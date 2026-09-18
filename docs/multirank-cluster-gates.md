@@ -445,13 +445,18 @@ What to collect from the head's `globalfit_run.log`:
    also records `n_compute`; both feed the epoch's cache fingerprint as
    `|wref=<walker_ref>`, so a restart whose global argmax moved restarts the
    stage-B sweep (and any in-flight comb scan) cleanly instead of stitching
-   two residuals' rows into one grid. **Known limitation (ruled 2026-09-17,
-   decide before the first long cluster run): the COMPLETED comb cache
-   (stage A's peak-selection scan, `*_comb.npz`) is reloaded on file
-   existence alone, NOT fingerprinted by `walker_ref`** — a refit whose
-   argmax moved re-selects peaks from the OLD walker's comb scan. This is a
-   proposal-quality risk, not a correctness one: stage B is still scored
-   against the new reference row and is itself correctly invalidated.
+   two residuals' rows into one grid. **By design (user ruling 2026-09-17,
+   ACCEPTED — not an open decision): the COMPLETED comb cache (stage A's
+   peak-selection scan, `*_comb.npz`) is reloaded on file existence alone,
+   NOT fingerprinted by `walker_ref`.** A refit whose argmax moved therefore
+   re-selects peaks from the previous walker's comb scan, and that is fine:
+   the comb is scanned inside the GB-FREE window, i.e. on the residual with
+   the reference walker's OWN galactic binaries removed, so two walkers'
+   combs differ only through their non-GB branches (MBH/EMRI/SOBBH draws),
+   and the peaks a comb proposes are births the RJ step still
+   Metropolis-corrects. Stage B — the part that is walker-specific — is
+   scored against the new reference row and is correctly invalidated by the
+   `|wref=` salt.
    **Budget ONE extra sweep on the first relaunch after this branch lands.**
    Appending `|wref=<w>` changed the salt, so every checkpoint a pre-branch
    process left IN FLIGHT is invalid once — even when the reference walker

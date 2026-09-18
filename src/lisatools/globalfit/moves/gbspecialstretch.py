@@ -22960,17 +22960,20 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
             # rows into one grid. With ``wref`` in the key those CHECKPOINTS
             # are invalid and each sweep restarts cleanly.
             #
-            # WHAT IT DOES NOT COVER -- the ruled known limitation (2026-09-17;
-            # docs/multirank-cluster-gates.md Step 5 item 1 carries the full
-            # text): ``fingerprint_extra`` salts ``ckpt_fingerprint``, i.e.
-            # the in-flight PROGRESS files only. A COMPLETED
-            # ``*_comb.npz`` is not a checkpoint -- ``run_fstat_grid_fit``
-            # reloads it on ``os.path.exists`` alone and re-selects peaks
-            # from it -- so a restart whose argmax moved still chooses its
-            # peak BOXES from the old walker's comb scan, and only the
-            # stage-B values inside those boxes are guaranteed to be scored
-            # at the new reference. A proposal-quality effect, not a
-            # correctness one (births are MH-corrected).
+            # WHAT IT DOES NOT COVER, BY DESIGN (user ruling 2026-09-17,
+            # ACCEPTED -- docs/multirank-cluster-gates.md Step 5 item 1):
+            # ``fingerprint_extra`` salts ``ckpt_fingerprint``, i.e. the
+            # in-flight PROGRESS files only. A COMPLETED ``*_comb.npz`` is
+            # not a checkpoint -- ``run_fstat_grid_fit`` reloads it on
+            # ``os.path.exists`` alone -- so a restart whose argmax moved
+            # still chooses its peak BOXES from the previous walker's comb
+            # scan. That is deliberate and cheap: the comb is scanned inside
+            # the GB-FREE window, on the residual with the reference walker's
+            # OWN galactic binaries removed, so two walkers' combs differ
+            # only through their non-GB branches, and a comb only nominates
+            # birth boxes -- the RJ step Metropolis-corrects every birth, and
+            # the stage-B values inside those boxes ARE scored at the new
+            # reference (the salt invalidates them).
             # ``DONE.json``'s ``walker_ref`` stays the audit trail; this is
             # the enforcement.
             fingerprint_extra=fingerprint_extra,
