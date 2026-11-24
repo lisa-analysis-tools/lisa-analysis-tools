@@ -113,5 +113,310 @@ class TestOrbitsWrapJAX(unittest.TestCase):
         )
 
 
+# --------------------------------------------------------------------------------------
+# Direct response (h_+ + i h_x  ->  link projections  ->  TDI)
+# --------------------------------------------------------------------------------------
+_DT = 10.0
+_T_BUFFER = 10000.0
+_T0 = 30000.0
+_SKY = (1.1, 0.35)
+
+
+def _waveform(n, dt=_DT, amp=1e-21, f0=3e-3, fdot=1e-11):
+    t = np.arange(n) * dt
+    envelope = 1.0 + 0.3 * np.sin(2e-6 * t)
+    return amp * envelope * np.exp(2j * np.pi * (f0 * t + 0.5 * fdot * t * t))
+
+
+def _index_spacing(n):
+    """Spacing of doubles at the sample index: the scale of the worst-sample disagreement.
+
+    A delayed time is rounded to the spacing of doubles at the absolute time, i.e. to about
+    ``spacing(n)`` samples. A last-bit difference upstream (``cos`` of the sky angles, a
+    position) flips that rounding on a few samples in a thousand, on any two builds. The
+    other samples agree at machine precision, which :func:`_bulk` checks.
+    """
+    return float(np.spacing(float(n)))
+
+
+def _rel(a, b):
+    a = np.asarray(a)
+    b = np.asarray(b)
+    return float(np.abs(a - b).max() / np.abs(b).max())
+
+
+def _bulk(a, b):
+    """Median absolute difference over the non-zero part of ``b``, relative to ``max|b|``."""
+    a = np.asarray(a)
+    b = np.asarray(b)
+    keep = b != 0.0
+    return float(np.median(np.abs(a - b)[keep]) / np.abs(b).max())
+
+
+def _frontend(backend, n, orbits_cls=EqualArmlengthOrbits, **kwargs):
+    from lisatools.response.directresponse import pyResponseTDI
+
+    return pyResponseTDI(
+        1.0 / _DT, n, orbits=orbits_cls(force_backend="cpu"), force_backend=backend, **kwargs
+    )
+
+
+def _both(n, h, lam, beta, t0=_T0, shift=0.0, orbits_cls=EqualArmlengthOrbits, **kwargs):
+    """(y_gw, channels) from the CPU and from the JAX frontend."""
+    out = {}
+    for backend in ("cpu", "jax"):
+        resp = _frontend(backend, n, orbits_cls=orbits_cls, **kwargs)
+        h_in = jnp.asarray(h) if backend == "jax" else h
+        resp.get_projections(h_in, lam, beta, t0=t0, t0_shift_to_data=shift, t_buffer=_T_BUFFER)
+        y_gw = np.asarray(resp.y_gw)
+        channels = np.asarray(resp.get_tdi_delays())
+        out[backend] = (y_gw, channels)
+    return out["cpu"], out["jax"]
+
+
+@unittest.skipUnless(HAS_JAX, "jax is not installed")
+class TestJaxDirectResponseFrontend(unittest.TestCase):
+    """pyResponseTDI(force_backend="jax") against pyResponseTDI(force_backend="cpu")."""
+
+    def _check(self, n, proj_factor=6.0, tdi_factor=40.0, **kwargs):
+        h = _waveform(n)
+        (y_cpu, c_cpu), (y_jax, c_jax) = _both(n, h, *_SKY, shift=3.3, **kwargs)
+        self.assertEqual(y_jax.shape, y_cpu.shape)
+        self.assertEqual(c_jax.shape, c_cpu.shape)
+        self.assertGreater(np.abs(c_cpu).max(), 0.0)
+        self.assertLess(_rel(y_jax, y_cpu), proj_factor * _index_spacing(n))
+        self.assertLess(_rel(c_jax, c_cpu), tdi_factor * _index_spacing(n))
+        self.assertLess(_bulk(y_jax, y_cpu), 1e-14)
+        self.assertLess(_bulk(c_jax, c_cpu), 2e-13)
+
+    def test_first_generation_short_input(self):
+        self._check(4096, tdi="1st generation")
+
+    def test_first_generation(self):
+        self._check(32768, tdi="1st generation")
+
+    def test_second_generation(self):
+        self._check(32768, tdi="2nd generation")
+
+    def test_second_generation_long_input(self):
+        self._check(131072, tdi="2nd generation")
+
+    def test_second_generation_esa_orbits(self):
+        self._check(32768, tdi="2nd generation", orbits_cls=ESAOrbits)
+
+    def test_low_order(self):
+        self._check(32768, tdi="2nd generation", order=8)
+
+    def test_aet_channels(self):
+        self._check(32768, tdi="2nd generation", tdi_chan="AET")
+
+    def test_ae_channels(self):
+        n = 32768
+        (_, c_cpu), (_, c_jax) = _both(n, _waveform(n), *_SKY, tdi="2nd generation", tdi_chan="AE")
+        self.assertEqual(c_jax.shape, (2, n))
+        self.assertLess(_rel(c_jax, c_cpu), 40.0 * _index_spacing(n))
+
+    def test_batch_with_per_source_start_and_shift(self):
+        n = 32768
+        h = np.stack([_waveform(n), _waveform(n, amp=2e-21, f0=5e-3)])
+        lam = np.array([1.1, 4.0])
+        beta = np.array([0.35, -0.8])
+        t0 = np.array([30000.0, 250000.0])
+        shift = np.array([3.3, -4.1])
+        (y_cpu, c_cpu), (y_jax, c_jax) = _both(
+            n, h, lam, beta, t0=t0, shift=shift, tdi="2nd generation"
+        )
+        self.assertEqual(y_jax.shape, (2, 6, n))
+        self.assertEqual(c_jax.shape, (3, 2, n))
+        for b in range(2):
+            self.assertLess(_rel(y_jax[b], y_cpu[b]), 6.0 * _index_spacing(n))
+            self.assertLess(_rel(c_jax[:, b], c_cpu[:, b]), 40.0 * _index_spacing(n))
+
+    def test_output_is_zero_outside_the_valid_range(self):
+        n = 32768
+        (_, c_cpu), (_, c_jax) = _both(n, _waveform(n), *_SKY, tdi="2nd generation")
+        start = int(_T_BUFFER / _DT)
+        self.assertTrue(np.all(c_jax[:, :start] == 0.0))
+        self.assertTrue(np.all(c_jax[:, n - start :] == 0.0))
+        self.assertTrue(np.all(c_cpu[:, :start] == 0.0))
+
+    def test_white_noise_inner_products(self):
+        """<h|h> and <d|h> (d = C++, h = JAX), reported against the 1e-12 rule of CLAUDE.md."""
+        n = 131072
+        (_, c_cpu), (_, c_jax) = _both(n, _waveform(n), *_SKY, tdi="2nd generation")
+        hh_cpu = float(np.sum(c_cpu * c_cpu))
+        hh_jax = float(np.sum(c_jax * c_jax))
+        dh = float(np.sum(c_cpu * c_jax))
+        rel_hh = abs(hh_jax - hh_cpu) / hh_cpu
+        rel_dh = abs(dh - hh_cpu) / hh_cpu
+        print(f"\n[jax direct response] n={n}: <h|h> reldiff {rel_hh:.2e}, <d|h> reldiff {rel_dh:.2e}")
+        self.assertLess(rel_hh, 1e-12)
+        self.assertLess(rel_dh, 1e-12)
+
+    def test_quintic_projection_is_not_available(self):
+        n = 4096
+        resp = _frontend("jax", n, tdi="1st generation")
+        with self.assertRaises(NotImplementedError):
+            resp.get_projections(
+                jnp.asarray(_waveform(n)), *_SKY, t0=_T0, t_buffer=_T_BUFFER, use_spline=True
+            )
+
+    def test_gradient_through_the_frontend(self):
+        n = 8192
+        resp = _frontend("jax", n, tdi="1st generation")
+        h = jnp.asarray(_waveform(n))
+
+        def loss(lam):
+            resp.get_projections(h, lam, _SKY[1], t0=_T0, t_buffer=_T_BUFFER)
+            x = resp.get_tdi_delays()[0]
+            return jnp.sum(x * x) * 1e40
+
+        grad = float(jax.grad(loss)(_SKY[0]))
+        eps = 1e-6
+        fd = float((loss(_SKY[0] + eps) - loss(_SKY[0] - eps)) / (2 * eps))
+        self.assertNotEqual(fd, 0.0)
+        self.assertLess(abs(grad - fd), 1e-6 * abs(fd))
+
+
+@unittest.skipUnless(HAS_JAX, "jax is not installed")
+class TestJaxResponseWrapper(unittest.TestCase):
+    """ResponseWrapper(force_backend="jax") against the CPU one."""
+
+    class _Wave:
+        def __call__(self, amp, f0, lam, beta, T=None, dt=None):
+            from lisatools.utils.constants import YRSID_SI
+
+            n = int(T * YRSID_SI / dt)
+            return _waveform(n, dt=dt, amp=amp, f0=f0)
+
+    def _run(self, backend, remove_garbage):
+        from lisatools.response.directresponse import ResponseWrapper
+
+        wrapper = ResponseWrapper(
+            self._Wave(), 0.01, _DT, 2, 3,
+            t0=_T0, t_buffer=_T_BUFFER, remove_garbage=remove_garbage,
+            orbits=EqualArmlengthOrbits(force_backend="cpu"), force_backend=backend,
+            tdi="2nd generation", n_overide=32768,
+        )
+        return [np.asarray(c) for c in wrapper(1e-21, 3e-3, *_SKY)]
+
+    def test_remove_garbage(self):
+        cpu = self._run("cpu", True)
+        out = self._run("jax", True)
+        self.assertEqual(out[0].shape, cpu[0].shape)
+        self.assertLess(_rel(np.asarray(out), np.asarray(cpu)), 40.0 * _index_spacing(32768))
+
+    def test_zero_garbage(self):
+        cpu = self._run("cpu", "zero")
+        out = self._run("jax", "zero")
+        self.assertEqual(out[0].shape, (32768,))
+        self.assertTrue(np.all(out[0][:1000] == 0.0))
+        self.assertLess(_rel(np.asarray(out), np.asarray(cpu)), 40.0 * _index_spacing(32768))
+
+
+@unittest.skipUnless(HAS_JAX, "jax is not installed")
+class TestJaxDirectResponseFunctions(unittest.TestCase):
+    """The functional layer: arrays in, arrays out, under jit, vmap and grad."""
+
+    @classmethod
+    def setUpClass(cls):
+        from lisatools.jax.orbits import OrbitsWrapJAX
+        from lisatools.jax.response.tdi_config import TDIConfigWrapJAX
+        from lisatools.response.tdiconfig import TDIConfig
+
+        cls.n = 8192
+        cls.order = 25
+        cls.start = 1000
+        cls.proj_start = 700
+        cls.orbits = OrbitsWrapJAX(*EqualArmlengthOrbits(force_backend="cpu").pycppdetector_args)
+        cls.tdi_config = TDIConfigWrapJAX(
+            *TDIConfig("2nd generation", force_backend="cpu").pytdiconfig_args
+        )
+        cls.h = jnp.asarray(_waveform(cls.n))
+
+    def _xyz(self, lam, beta, t0, scale=1.0):
+        from lisatools.jax.response.direct import get_projections, get_tdi_delays
+
+        y_gw = get_projections(
+            scale * self.h, lam, beta, t0, 0.0,
+            orbits=self.orbits, dt=_DT, order=self.order, start_ind=self.proj_start,
+        )
+        return get_tdi_delays(
+            y_gw, t0, orbits=self.orbits, tdi_config=self.tdi_config,
+            dt=_DT, order=self.order, start_ind=self.start,
+        )
+
+    def test_shapes(self):
+        xyz = self._xyz(*_SKY, _T0)
+        self.assertEqual(xyz.shape, (3, self.n))
+
+    def test_tdi_stage_alone_matches_cpu_everywhere(self):
+        """From the same projections the TDI stage has no rounding to flip: every sample agrees."""
+        n = 32768
+        cpu = _frontend("cpu", n, tdi="2nd generation")
+        cpu.get_projections(_waveform(n), *_SKY, t0=_T0, t0_shift_to_data=3.3, t_buffer=_T_BUFFER)
+        ref = np.asarray(cpu.get_tdi_delays())
+        from lisatools.jax.response.direct import get_tdi_delays
+
+        out = get_tdi_delays(
+            jnp.asarray(cpu.y_gw), _T0 + 3.3, orbits=self.orbits, tdi_config=self.tdi_config,
+            dt=_DT, order=25, start_ind=cpu.tdi_start_ind,
+        )
+        self.assertLess(_rel(out, ref), 1e-12)
+
+    def test_fraction_of_a_large_delay_is_exact(self):
+        """The fraction is the exactly rounded ``1 + index - delay * fs`` (as a fused multiply-add)."""
+        from fractions import Fraction
+
+        from lisatools.jax.response.direct import delay_to_index
+
+        delay, fs = 1234567.891, 0.1
+        index, fraction = delay_to_index(jnp.asarray([delay]), fs)
+        exact = 1 + int(index[0]) - Fraction(delay) * Fraction(fs)
+        self.assertEqual(float(fraction[0]), float(exact))
+        # negative control: the two-rounding form is off by more than a thousand spacings here
+        naive = 1.0 + float(index[0]) - delay * fs
+        self.assertGreater(abs(naive - float(exact)), 1000 * np.spacing(float(exact)))
+
+    def test_lagrange_coefficients_are_those_of_the_frontend(self):
+        from lisatools.jax.response.direct import lagrange_coefficients
+
+        for order in (8, 25):
+            cpu = _frontend("cpu", 4096, order=order)
+            half, coeffs = lagrange_coefficients(order)
+            self.assertEqual(half, cpu.half_order)
+            np.testing.assert_array_equal(coeffs, np.asarray(cpu.E_in)[: half - 1])
+
+    def test_jit_gives_the_same_arrays(self):
+        ref = np.asarray(self._xyz(*_SKY, _T0))
+        out = np.asarray(jax.jit(self._xyz)(*_SKY, _T0))
+        self.assertLess(_rel(out, ref), 40.0 * _index_spacing(self.n))
+        self.assertLess(_bulk(out, ref), 2e-13)
+
+    def test_vmap_over_sky(self):
+        lam = jnp.asarray([1.1, 4.0])
+        beta = jnp.asarray([0.35, -0.8])
+        out = jax.vmap(lambda a, b: self._xyz(a, b, _T0))(lam, beta)
+        self.assertEqual(out.shape, (2, 3, self.n))
+        ref = self._xyz(4.0, -0.8, _T0)
+        self.assertLess(_rel(out[1], ref), 40.0 * _index_spacing(self.n))
+        self.assertLess(_bulk(out[1], ref), 2e-13)
+
+    def test_gradients_match_finite_differences(self):
+        def loss(p):
+            xyz = self._xyz(p[0], p[1], p[2], scale=p[3])
+            return jnp.sum(xyz * xyz) * 1e40
+
+        p0 = jnp.asarray([_SKY[0], _SKY[1], _T0, 1.0])
+        grad = np.asarray(jax.jit(jax.grad(loss))(p0))
+        loss_jit = jax.jit(loss)
+        steps = [1e-6, 1e-6, 1e-1, 1e-6]
+        for i, eps in enumerate(steps):
+            dp = jnp.zeros(4).at[i].set(eps)
+            fd = float((loss_jit(p0 + dp) - loss_jit(p0 - dp)) / (2 * eps))
+            self.assertNotEqual(fd, 0.0)
+            self.assertLess(abs(grad[i] - fd), 2e-5 * abs(fd), msg=f"parameter {i}")
+
+
 if __name__ == "__main__":
     unittest.main()
