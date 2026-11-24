@@ -127,6 +127,21 @@ class StageSpec(_Spec):
         return any(v is not None for v in (self.num_prop_repeats, self.inner_move_weights, self.flow_weight))
 
 
+class MoveStageSpec(_Spec):
+    """What a recipe stage sets on ONE move of a block with several (a gb ``extra_moves`` entry): attribute
+    path -> value, as ``StageSpec.attributes``, set after the block's own ``stages`` and going over them."""
+
+    attributes: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _paths_read(self):
+        from lisatools.utils.utility import attribute_path
+
+        for path in self.attributes:
+            attribute_path(path)
+        return self
+
+
 class AdaptiveRepeatsSpec(_Spec):
     """A source block's proposal repeats follow its inner autocorrelation time (``recipe.RepeatController``).
 
@@ -226,13 +241,35 @@ class FlowSpec(_Spec):
         return self
 
 
+class InfoMatrixSpec(_Spec):
+    """The settings of a source block's information matrix (``lisatools.globalfit.infomatrix.InfoMatrixGenerator``).
+
+    The generator gives the starting scatter of ``search.spread: info_matrix``. The builder gives it the branch
+    prior, or one prior per source with ``proposal_priors``; the waveform, the PSD and the grid reach it at each
+    call. ``distance_cap`` shortens the scatter where the waveform is not linear over one sigma.
+    """
+
+    more_accurate: bool = True  # five-point stencil for the derivatives (three-point without)
+    # the ladder of derivative steps to choose from: one for every parameter, or one per parameter;
+    # None -> the default ladder of lisatools.diagnostic.estimate_eps
+    steps: list[float] | list[list[float]] | None = None
+    # estimate a leaf's derivative steps again after this many uses; None -> once per leaf
+    eps_every: PositiveInt | None = None
+    # cap of the starting scatter: each principal axis of the scatter is shortened until one sigma along it
+    # changes the waveform by at most this <dh|dh>; None -> no cap
+    distance_cap: PositiveFloat | None = None
+
+
 class SearchSpec(_Spec):
     """How a block's walkers are seeded: the arguments of the branch's search interface.
 
     The interface (``lisatools.globalfit.searches``) gets the prior's transform and periodicity from
     the builder and seeds through the inverse transform (``GlobalFit.load_info``, fresh starts). A block
     without ``search`` gets its ``DEFAULT_SEARCH``: none for source branches (they start empty), ``prior`` for
-    psd/galfor. The psd max-likelihood search runs whatever the seeding. ``kwargs`` are the interface
+    psd/galfor. The psd max-likelihood search runs whatever the seeding. ``spread`` scatters the walkers
+    around a point: numbers, or ``info_matrix`` for the covariance from the information matrix at each
+    source's point (mbh, emri, sobbh; a ``catalog`` or ``point_estimate`` search over all parameters, with the
+    block's ``info_matrix`` settings). ``kwargs`` are the interface
     class's own arguments (e.g. ``evolve_to_data_start`` of the GB interface), checked against that class
     at load.
     """
@@ -242,8 +279,14 @@ class SearchSpec(_Spec):
     # .h5/.hdf5 catalogue table (one root dataset per catalogue column); catalog reads the injection catalogue, no file
     search_path: RunPath | None = None
     parameters_searched: list[str] | Literal["all"] = "all"  # names in the prior's input (sampling) basis
-    # scalar, per-parameter (1-D), full covariance (2-D) or one covariance per leaf (3-D)
-    spread: float | list[float] | list[list[float]] | list[list[list[float]]] | None = None
+    # scalar, per-parameter (1-D), full covariance (2-D) or one covariance per leaf (3-D); or "info_matrix": the
+    # covariance from the information matrix at each source's point (source blocks; see the block's info_matrix)
+    spread: (
+        Literal["info_matrix"] | float | list[float] | list[list[float]] | list[list[list[float]]] | None
+    ) = None
+    # with spread "info_matrix": the numeric spread (same forms as spread) of a source whose information matrix
+    # cannot be computed (e.g. a search point on the edge of the prior); None -> such a source stops the run
+    fallback_spread: float | list[float] | list[list[float]] | list[list[list[float]]] | None = None
     is_eryn_backend: bool = False  # search results are an eryn backend, already in the sampling basis
     max_resample_tries: PositiveInt = 50  # redraws of walkers that land outside the prior around a point value
     kwargs: dict[str, Any] = Field(default_factory=dict)  # the interface class's own arguments
@@ -259,6 +302,22 @@ class SearchSpec(_Spec):
             )
         if self.search_type in ("catalog", "point_estimate") and self.spread is None:
             raise ValueError(f"search_type {self.search_type!r} needs spread.")
+        if self.spread == "info_matrix":
+            if self.search_type not in ("catalog", "point_estimate"):
+                raise ValueError(
+                    f"spread 'info_matrix' scatters around one point per source (search_type catalog or "
+                    f"point_estimate), not with search_type {self.search_type!r}."
+                )
+            if self.parameters_searched != "all":
+                raise ValueError(
+                    "spread 'info_matrix' is the covariance of every parameter at the point: it needs "
+                    "parameters_searched: all."
+                )
+        if self.fallback_spread is not None and self.spread != "info_matrix":
+            raise ValueError(
+                "fallback_spread is the numeric spread of the sources whose information matrix cannot be computed: "
+                "it needs spread 'info_matrix'; a numeric spread goes in spread."
+            )
         if self.search_path is not None and not self.search_path.exists():
             raise ValueError(f"search_path {self.search_path} does not exist.")
         return self
@@ -332,6 +391,9 @@ class BlockBase(_Spec):
     SEARCH_TYPES: ClassVar[tuple[str, ...]] = ("prior", "samples", "point_estimate", "catalog")
     # the interface's seeding without a `search:` (None -> no interface: load_info leaves the branch off)
     DEFAULT_SEARCH: ClassVar[SearchSpec | None] = None
+    # True -> the block may scatter its seeds with the information matrix of its waveform (source blocks with a
+    # Settings.signal_gen)
+    SUPPORTS_INFO_MATRIX: ClassVar[bool] = False
 
     type: str  # block type == file stem == branch name (source_info / priors / recipe key)
     priors: PriorRef
@@ -349,6 +411,20 @@ class BlockBase(_Spec):
             )
         return self
 
+    @property
+    def uses_info_matrix(self) -> bool:
+        """The block scatters its seeds with the information matrix."""
+        return self.search is not None and self.search.spread == "info_matrix"
+
+    @model_validator(mode="after")
+    def _info_matrix_is_available(self):
+        given = getattr(self, "info_matrix", None) is not None  # by value: a snapshot writes the key out as null
+        if (self.uses_info_matrix or given) and not self.SUPPORTS_INFO_MATRIX:
+            raise ValueError(
+                f"the {self.type!r} block has no information matrix: leave out spread 'info_matrix' and info_matrix."
+            )
+        return self
+
     @model_validator(mode="after")
     def _search_kwargs_fit_the_interface(self):
         if self.search is None or not self.search.kwargs:
@@ -360,9 +436,9 @@ class BlockBase(_Spec):
         check_kwargs(self.search.kwargs, interface, SEARCH_INTERFACE_FILLED)
         return self
 
-    def parse_prior_information(self, g: GeneralSetup) -> dict[str, Any]:
+    def parse_prior_information(self, g: GeneralSetup, reference_time: float | None=None) -> dict[str, Any]:
         """Return the prior, transform container, periodicity and basis for this block's priors."""
-        priors_obj = make_priors(self, g)
+        priors_obj = make_priors(self, g, reference_time)
         branch = priors_obj.branch_name
         if branch != self.type:
             raise ValueError(
@@ -412,6 +488,16 @@ class MoveBlock(BlockBase):
     inner_moves: list[MoveSpec] | None = None  # None -> the Setup's default (StretchMove)
 
     @model_validator(mode="after")
+    def _no_info_matrix_move(self):
+        # eryn's InfoMatrixMove needs its covariances from the PE move, which does not supply them
+        if any(move.class_name == "InfoMatrixMove" for move in self.inner_moves or []):
+            raise ValueError(
+                "InfoMatrixMove is not available as an inner move: the information matrix only scatters the "
+                "starting points (search.spread 'info_matrix')."
+            )
+        return self
+
+    @model_validator(mode="after")
     def _pe_move_is_available(self):
         check_pe_move(self.pe_move, self.PE_MOVES)
         return self
@@ -456,6 +542,10 @@ class SourceBlock(MoveBlock):
     SETTINGS_NAME: ClassVar[str]      # Settings / Setup classes in lisatools.globalfit.stock.erebor
     SETUP_NAME: ClassVar[str]
     NEEDS_REFERENCE_TIME: ClassVar[bool] = True
+    # the residuals of a seeded state are rebuilt with one waveform call per leaf over the walkers (False: one
+    # call per walker)
+    BATCHED_SIGNAL_GEN: ClassVar[bool] = False
+    SUPPORTS_INFO_MATRIX: ClassVar[bool] = True
     # waveform methods the special PE move must be told about (TDMBHSpecialMove sets its own)
     WAVEFORM_METHODS: ClassVar[dict[str, str]] = {}
     LIKE_KWARGS_FROM_WAVEFORM_KWARGS: ClassVar[bool] = False  # the likelihood call takes the waveform kwargs too
@@ -481,13 +571,26 @@ class SourceBlock(MoveBlock):
     adaptive_repeats: AdaptiveRepeatsSpec | None = None
     # per-leaf priors for the PE move (the branch prior `priors` stays for the transform, seeding and sampler)
     proposal_priors: ProposalPriorsSpec | None = None
+    # the information matrix behind search.spread 'info_matrix'; None -> the spec's defaults
+    info_matrix: InfoMatrixSpec | None = None
+
+    @model_validator(mode="after")
+    def _info_matrix_fits_the_block(self):
+        if not self.SUPPORTS_INFO_MATRIX:  # refused in _info_matrix_is_available
+            return self
+        if self.info_matrix is not None and not self.uses_info_matrix:
+            raise ValueError(
+                "info_matrix: the block uses no information matrix; give search.spread 'info_matrix' or leave "
+                "info_matrix out."
+            )
+        return self
 
     @model_validator(mode="after")
     def _proposal_priors_fit_the_leaves(self):
         if self.proposal_priors is None:
             return self
-        if self.nleaves != "auto":
-            raise ValueError("proposal_priors: the leaves are the source ids, so nleaves must be 'auto'.")
+        # if self.nleaves != "auto":
+        #     raise ValueError("proposal_priors: the leaves are the source ids, so nleaves must be 'auto'.")
         if self.search is not None and self.search.search_type == "prior":
             raise ValueError(
                 "proposal_priors: a prior search draws from the branch prior, outside the per-leaf priors; "
@@ -637,12 +740,23 @@ class SourceBlock(MoveBlock):
         """Builder-filled kwargs of the inner moves, by move class name (e.g. ``SkyMove``)."""
         return {}
 
+    def frequency_ranges(self, ctx: BuildContext, info: dict[str, Any]) -> list[tuple[float, float]]:
+        """The frequency ranges ``SourceMetadata`` records: the analysis band (``info``: the parsed priors, for
+        the blocks whose leaves have bounds of their own)."""
+        return [(ctx.general.start_freq, ctx.general.end_freq)]
+
+    def metadata_comment(self, ctx: BuildContext) -> str:
+        """``SourceMetadata.comment``: the epoch the sampled (and written) waveform quantities are referenced to."""
+        if self.time_reference == "mojito":
+            return "The waveform quantities are referenced to the MOJITO_REFERENCE_TIME (t_init)."
+        return "The waveform quantities are referenced to the data start (t_0)."
+
     def build_source(self, ctx: BuildContext) -> BlockBuild:
         """Build this branch's Setup and metadata (the waveform class is resolved, not constructed)."""
         erebor = importlib.import_module("lisatools.globalfit.stock.erebor")
         g = ctx.general
 
-        info = self.parse_prior_information(g)
+        info = self.parse_prior_information(g, self.waveform_t0(ctx))
         nleaves = self.resolve_nleaves(ctx.cfg)
         init_kwargs = {**deepcopy(self.waveform.kwargs), **self.engine_waveform_kwargs(ctx)}
         waveform_class = find_class(self.waveform.class_name, self.WAVEFORM_MODULES)
@@ -652,9 +766,22 @@ class SourceBlock(MoveBlock):
         if self.search is not None:
             signal_gen = SignalGen(
                 WaveformHandle(waveform_class, init_kwargs), "get_signals_for_residuals",
-                info["transform_fn"], self.waveform.runtime_kwargs,
+                info["transform_fn"], self.waveform.runtime_kwargs, supports_batch=self.BATCHED_SIGNAL_GEN,
             )
         search_interface = make_search_interface(self, info)
+        # the leaves' own priors (proposal_priors): the seeds of a leaf are drawn inside its prior, and the
+        # information matrix of its starting scatter is bounded by it; the same list the PE move gets
+        leaf_priors = None
+        if self.proposal_priors is not None and search_interface is not None:
+            leaf_priors = make_proposal_priors(self, ctx.cfg, info["priors"][self.type])
+            search_interface.leaf_priors = leaf_priors
+        # the generator of the starting scatter: the search interface reads it from the Settings when it seeds
+        info_matrix_gen = None
+        if self.uses_info_matrix:
+            from lisatools.globalfit.infomatrix import InfoMatrixGenerator
+
+            prior = info["priors"][self.type] if leaf_priors is None else leaf_priors
+            info_matrix_gen = InfoMatrixGenerator(prior, **(self.info_matrix or InfoMatrixSpec()).model_dump())
         injection = info["injection"]  # the YAML's, if given
         if injection is None and search_interface is not None and search_interface.search_type == "catalog":
             # the diagnostic plots' truths: here, so a restart (which does not seed) keeps them
@@ -678,12 +805,14 @@ class SourceBlock(MoveBlock):
             injection=injection,
             search_interface=search_interface,
             signal_gen=signal_gen,
+            info_matrix_gen=info_matrix_gen,
         )
         setup = getattr(erebor, self.SETUP_NAME)(settings)
         if self.flow is not None:
             # after the Setup, so a block without inner_moves keeps the Setup's default next to the flow
             setup.inner_moves = [*setup.inner_moves, (make_flow_move(self, ctx, info, nleaves), self.flow.weight)]
-        return BlockBuild(setup, source_metadata(self, init_kwargs, g), waveform_class, resolve_td_generator(self, ctx))
+        metadata = source_metadata(self, ctx, init_kwargs, self.frequency_ranges(ctx, info))
+        return BlockBuild(setup, metadata, waveform_class, resolve_td_generator(self, ctx))
 
 # --- build helpers (heavy imports stay inside functions) ---
 
@@ -752,7 +881,9 @@ def make_search_interface(block: BlockBase, info: dict[str, Any], defaults: dict
         transform=info["transform_fn"],
         parameters_searched=parameters,
         search_path=None if spec.search_path is None else str(spec.search_path),
-        spread=None if spec.spread is None else np.asarray(spec.spread, dtype=float),
+        # "info_matrix" as it is: the interface computes the covariances when it seeds
+        spread=spec.spread if spec.spread is None or isinstance(spec.spread, str) else np.asarray(spec.spread, dtype=float),
+        fallback_spread=None if spec.fallback_spread is None else np.asarray(spec.fallback_spread, dtype=float),
         is_eryn_backend=spec.is_eryn_backend,
         periodic=info["periodic"],
         max_resample_tries=spec.max_resample_tries,
@@ -781,7 +912,9 @@ TIME_REFERENCE_NAMES = {"mojito": "MOJITO_REFERENCE_TIME", "data_start": "data_s
 def waveform_metadata_config(init_kwargs: dict, time_reference: str) -> dict:
     """What SourceMetadata records: no live objects (data/STFT settings, orbits), CPU backend (as the settings
     files did), and what ``waveform_t0`` is (the sampled times and phases are referenced to it)."""
-    config = {k: v for k, v in init_kwargs.items() if k not in ("data_td_settings", "settings", "orbits")}
+    # * A copy of its own: the waveform is built from init_kwargs later and may write into its nested dicts
+    # * (few puts the trajectory class into inspiral_kwargs["func"]), which must not reach the metadata.
+    config = deepcopy({k: v for k, v in init_kwargs.items() if k not in ("data_td_settings", "settings", "orbits")})
     config["force_backend"] = "cpu"
     config["time_reference"] = TIME_REFERENCE_NAMES[time_reference]
     return config
@@ -855,7 +988,7 @@ def make_flow_move(block: SourceBlock, ctx: BuildContext, info: dict[str, Any], 
     return flow_move
 
 
-def make_priors(block: BlockBase, general) -> GFBasePrior:
+def make_priors(block: BlockBase, general, reference_time: float | None=None) -> GFBasePrior:
     """``{name: prior}`` for the block's priors, with builder-filled kwargs (e.g. observation_time)."""
     from ereborpriors.base import GFBasePrior
 
@@ -866,7 +999,10 @@ def make_priors(block: BlockBase, general) -> GFBasePrior:
     else:
         cls = prior_class(block.priors.class_name)
         factory = getattr(cls, "prior_factory", cls)
-        engine = {"observation_time": general.Tobs}
+        # the source observation time is defined wrt the reference time, so 
+        # in the prior we have to account for the time shift between the reference time and the data start
+        shift = 0.0 if reference_time is None else general.data_t0 - reference_time
+        engine = {"observation_time": general.Tobs + shift}
         accepted = accepted_kwargs(factory)
 
         kwargs = deepcopy(block.priors.kwargs)
@@ -890,10 +1026,11 @@ def make_priors(block: BlockBase, general) -> GFBasePrior:
 
 def make_proposal_priors(block: SourceBlock, cfg, branch_prior) -> list:
     """The PE move's per-leaf priors (``block.proposal_priors``): leaf j gets the factory's prior for the j-th
-    sorted source id, the order the catalogue seeds the leaves in."""
+    sorted source id, the order the catalogue seeds the leaves in. A block with fewer leaves than source ids (a
+    fixed ``nleaves``: more sources injected than fitted) takes the first ``nleaves`` of them."""
     spec = block.proposal_priors
     tiles = getattr(prior_class(spec.class_name), spec.factory)(**deepcopy(spec.kwargs))
-    ids = sorted(cfg.data.source_ids[block.SOURCE_IDS_KEY])
+    ids = sorted(cfg.data.source_ids[block.SOURCE_IDS_KEY])[: block.resolve_nleaves(cfg)]
     missing = [i for i in ids if i >= len(tiles)]
     if missing:
         raise ValueError(f"proposal_priors: {spec.factory} gives {len(tiles)} priors, none for source ids {missing}.")
@@ -907,16 +1044,25 @@ def make_proposal_priors(block: SourceBlock, cfg, branch_prior) -> list:
     return leaf_priors
 
 
-def source_metadata(block: SourceBlock, init_kwargs: dict, general):
+def source_metadata(
+    block: SourceBlock, ctx: BuildContext, init_kwargs: dict, frequency_ranges: list[tuple[float, float]],
+):
+    """``t_0`` is the data start, ``t_init`` the epoch the block's waveforms are referenced to (``waveform_t0``);
+    the comment (``block.metadata_comment``) says which epoch the written quantities belong to."""
     from lisatools.globalfit.postprocessing import SourceMetadata
 
     return SourceMetadata(
+        t_0=float(ctx.general.data_t0),
+        t_init=float(block.waveform_t0(ctx)),
+        # stays False: a block whose written quantities are moved to another epoch (sobbh, in the
+        # postprocessing) documents the procedure in the comment instead
+        time_shift_corrected=False,
         source_type=block.SOURCE_TYPE,
-        frequency_ranges=[(general.start_freq, general.end_freq)],
+        frequency_ranges=frequency_ranges,
         waveform_model=block.waveform.class_name,
         waveform_model_code_link=block.links.waveform_model_code_link,
         waveform_model_config=waveform_metadata_config(init_kwargs, block.time_reference),
         prior_model_code_link=block.links.prior_model_code_link,
         prior_model_config_file=block.links.prior_model_config_file,
+        comment=block.metadata_comment(ctx),
     )
-

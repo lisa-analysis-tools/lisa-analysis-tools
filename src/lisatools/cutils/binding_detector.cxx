@@ -947,12 +947,13 @@ void domains_part(nb::module_ &m) {
 #else
     nb::class_<STFTFresnelWrap>(m, "STFTFresnelWrapCPU")
 #endif
-    .def(nb::init<int, int, int, double, double, double, double, double, double, bool, bool,
-                  double>(),
+    .def(nb::init<int, int, int, double, double, double, double, double, double, bool, bool, int,
+                  double, double>(),
          nb::arg("num_times"), nb::arg("num_freqs"), nb::arg("num_channels"),
          nb::arg("t0"), nb::arg("f_min"), nb::arg("f_max"),
          nb::arg("dt"), nb::arg("df"), nb::arg("window_alpha") = 0.0,
          nb::arg("use_midpoint") = false, nb::arg("linear_envelope") = false,
+         nb::arg("window_samples") = 0, nb::arg("sample_cadence") = 0.0,
          // Negative: the contiguous-grid window length seg_duration = dt.
          nb::arg("seg_duration") = -1.0)
     .def_prop_ro("seg_duration", [](STFTFresnelWrap& self) { return self.fresnel->seg_duration; })

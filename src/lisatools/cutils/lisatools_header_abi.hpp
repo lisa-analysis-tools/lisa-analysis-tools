@@ -33,7 +33,8 @@
 // History:
 //   1 - initial marker.
 //   2 - STFTSettings gains seg_duration (window length, apart from the hop dt) and an explicit
-//       diff_comp (overlapping STFT grids).
+//       diff_comp (overlapping STFT grids); STFTFresnel gains window_samples, sample_cadence
+//       and window_span (symmetric Tukey window).
 
 #define LISATOOLS_HEADER_ABI_VERSION 2
 

@@ -115,8 +115,10 @@ def _jax_gpus(gpus: list[int]) -> list:
     devices it started with (e.g. every card, each with its memory preallocated), which the count check reports.
     """
     import jax
-
+    import os
+    os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"  # avoid preallocating every card's memory
     jax.config.update("jax_cuda_visible_devices", ",".join(str(gpu) for gpu in gpus))
+    
     return _keeping_current_device(lambda: jax.devices("gpu"))
 
 
@@ -534,6 +536,7 @@ class RunConfig(_Section):
             named = {"stages": set(getattr(block, "stages", None) or ())}
             for key, spec in (getattr(block, "extra_moves", None) or {}).items():
                 named[f"extra_moves {key} stage_weights"] = set(spec.stage_weights)
+                named[f"extra_moves {key} stages"] = set(spec.stages)
             for where, stages in named.items():
                 unknown = sorted(stages - set(names))
                 if unknown:

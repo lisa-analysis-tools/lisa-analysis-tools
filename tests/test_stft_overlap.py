@@ -256,6 +256,20 @@ class NativeGridTest(unittest.TestCase):
                 fresnel = backend.STFTFresnelWrap(*grid, window_alpha=1.0, seg_duration=DAY)
                 self.assertEqual((fresnel.seg_duration, fresnel.taper_duration), (DAY, DAY / 2.0))
 
+    def test_symmetric_window_fills_the_segment(self):
+        """The N samples of the symmetric window fill seg_duration, not the hop."""
+        num_samples, cadence = 8640, DAY / 8640
+        for name, backend in _native_backends():
+            with self.subTest(backend=name):
+                grid = (3, 4, 3, NATIVE_T0, 1e-3, 1e-3 + 4 / DAY, DAY / 3.0, 1.0 / DAY)
+                window = dict(window_alpha=1.0, window_samples=num_samples, sample_cadence=cadence)
+                fresnel = backend.STFTFresnelWrap(*grid, seg_duration=DAY, **window)
+                span = (num_samples - 1) * cadence
+                self.assertEqual((fresnel.seg_duration, fresnel.taper_duration), (DAY, span / 2.0))
+                # ! Without seg_duration the segment is the hop, which these samples overfill.
+                with self.assertRaises(ValueError):
+                    backend.STFTFresnelWrap(*grid, **window)
+
     def test_inner_product_weight_is_diff_comp(self):
         for name, backend in _native_backends():
             with self.subTest(backend=name):
@@ -372,6 +386,24 @@ class GuardTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             STFTComputationGroup(SimpleNamespace(settings=self.settings), window_alpha=0.2)
+
+    def test_computation_group_keeps_the_periodic_window(self):
+        """The symmetric window belongs to tukey()-windowed contiguous data: an overlapping grid
+        hands the Fresnel wrap no samples, a contiguous one its N and h."""
+        from types import SimpleNamespace
+
+        from lisatools.domaincomputation import STFTComputationGroup
+
+        def window_kwargs(settings):
+            stub = SimpleNamespace(settings=settings, window_alpha=1.0, use_sym_window=True)
+            return STFTComputationGroup._fresnel_window_kwargs(stub)
+
+        self.assertEqual(self.settings.sample_cadence, DT)
+        self.assertEqual(window_kwargs(self.settings), {})
+        contiguous = get_stft_settings(record_times(), NPERSEG * DT, force_backend="cpu")
+        self.assertEqual(
+            window_kwargs(contiguous), dict(window_samples=NPERSEG, sample_cadence=DT)
+        )
 
     def test_store_window_cells_keep_overlap(self):
         """The GB band buffer's store-window cells are windows of the same overlapping grid."""

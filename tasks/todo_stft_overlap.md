@@ -78,3 +78,34 @@ inner-product weight (`diff_comp`). Plan: `~/.claude/plans/nifty-weaving-storm.m
 - gbbands store-window cells dropped `overlap` (args round-trip); fixed + test.
 - Harness lesson: KinematicsTableWrap keeps raw pointers; a shim must keep the field arrays alive
   (the Phase 0 script did not, and only got away with it).
+
+---
+
+# Merge of l2d-dev (2026-11-24)
+
+`origin/l2d-dev` (cd31460d, 105 commits) merged into `feat/stft-overlap`. Eight files conflicted, all
+where the overlap geometry (`seg_duration`, `overlap`) meets l2d-dev's symmetric Tukey window
+(`window_samples`, `sample_cadence`, `window_span`).
+
+## Resolution
+- `STFTFresnel` / `STFTFresnelWrap`: both argument sets, `(..., window_samples, sample_cadence,
+  seg_duration)`; every Python call passes them by keyword.
+- The periodic window spans `seg_duration` (was `dt`); the symmetric window's N samples must fill
+  `seg_duration` (wrap check and DFFR check; was `dt`). On a contiguous grid both are `dt`.
+- `STFTSettings`: `sample_cadence` and `overlap`; `get_stft_settings` sets `sample_cadence` on both
+  the contiguous and the overlapping grid; the store-window cells of gbbands keep both.
+- `STFTComputationGroup._fresnel_window_kwargs` returns nothing on an overlapping grid: its data
+  are cut with `segment_window`, not `tukey()`, so its templates keep the periodic window whatever
+  `use_sym_window` says.
+- ABI stays 2 (no downstream asserts the value); its history line names the symmetric-window fields.
+
+## Review (CPU, macOS, scratch builds of LAT and of GBGPU l2d-dev 34fb1e9 against the merged headers)
+- `test_stft_overlap` 26 OK (two new tests for the points above), `test_fresnel` 14 OK,
+  `test_stft_noise_layout` 15 OK, `test_stft_store_windows` 16 OK, `test_stft_cross_terms` 8 OK,
+  `test_gb_likelihood_engine` 16 OK, `test_l2d_gb` 18 OK, `test_gb_search_interface` 10 OK.
+- Oracle `scripts/dffr/stft_overlap_oracle.py cpu`: ALL OK (templates bit-exact, terms <= 1.9e-14,
+  gradient = rounding).
+- Nine further STFT/domain files give the same results on the merged build as on l2d-dev.
+- `test_gbspecial_flow_stft.test_in_model_propose_two_passes` errors (`_periodic_cache` missing on
+  `GBSpecialStretchMove`): the test and `gbspecialmove.py` are l2d-dev's, untouched by the merge.
+- [ ] GPU: rebuild LAT and GBGPU together, rerun the oracle and the suites.

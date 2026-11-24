@@ -1605,6 +1605,8 @@ class STFTSettings(DomainSettingsBase):
         min_freq: Lower edge of the active band (Hz). Defaults to ``0.0``.
         max_freq: Upper edge of the active band (Hz). If ``None``, the full range
             is used.
+        sample_cadence: Sample spacing of the time series the segments are cut from (seconds),
+            or ``None`` when unknown.
         overlap: Number of segments covering each sample, ``seg_duration / dt``.
             ``1`` (default) is the contiguous grid, windowed by the caller.
             ``3`` or more overlaps segments of ``overlap * dt`` under a Tukey
@@ -1622,6 +1624,7 @@ class STFTSettings(DomainSettingsBase):
     NF: int
     min_freq: Optional[float] = 0.0
     max_freq: Optional[float] = None
+    sample_cadence: Optional[float] = None
     overlap: int = 1
 
     def __init__(
@@ -1633,6 +1636,7 @@ class STFTSettings(DomainSettingsBase):
         NF: int,
         min_freq: Optional[float] = 0.0,
         max_freq: Optional[float] = None,
+        sample_cadence: Optional[float] = None,
         overlap: int = 1,
         **kwargs,
     ):
@@ -1653,6 +1657,7 @@ class STFTSettings(DomainSettingsBase):
         self.NF = NF
         self.min_freq = min_freq
         self.max_freq = max_freq
+        self.sample_cadence = sample_cadence
         super().__init__(**kwargs)
 
     def __repr__(self):
@@ -1792,7 +1797,10 @@ class STFTSettings(DomainSettingsBase):
     @property
     def kwargs(self) -> dict:
         kwargs = dict(
-            min_freq=self.min_freq_input, max_freq=self.max_freq_input, force_backend=self.backend
+            min_freq=self.min_freq_input,
+            max_freq=self.max_freq_input,
+            sample_cadence=self.sample_cadence,
+            force_backend=self.backend,
         )
         # * Only when it differs from the default, so contiguous grids keep their recorded kwargs.
         if self.overlap != 1:
@@ -1973,6 +1981,7 @@ class STFTSettings(DomainSettingsBase):
             NF=new_NF,
             min_freq=new_min_freq,
             max_freq=new_max_freq,
+            sample_cadence=self.sample_cadence,
             overlap=self.overlap,
             force_backend=self.backend,
         )
@@ -2018,7 +2027,15 @@ def get_stft_settings(
         # NT = int(np.ceil(N / (big_dt / dt))) # number of segments
         NT = int(np.floor(N / (big_dt / dt))) # number of segments
         return STFTSettings(
-            t0=t0, dt=big_dt, df=DF, NT=NT, NF=NF, min_freq=min_freq, max_freq=max_freq, **kwargs
+            t0=t0,
+            dt=big_dt,
+            df=DF,
+            NT=NT,
+            NF=NF,
+            min_freq=min_freq,
+            max_freq=max_freq,
+            sample_cadence=dt,
+            **kwargs,
         )
 
     if nperseg % overlap != 0:
@@ -2032,8 +2049,16 @@ def get_stft_settings(
     # * Every segment lies inside the record: the last one starts at (NT - 1) nhop.
     NT = (N - nperseg) // nhop + 1
     return STFTSettings(
-        t0=t0, dt=nhop * dt, df=DF, NT=NT, NF=NF, min_freq=min_freq, max_freq=max_freq,
-        overlap=overlap, **kwargs
+        t0=t0,
+        dt=nhop * dt,
+        df=DF,
+        NT=NT,
+        NF=NF,
+        min_freq=min_freq,
+        max_freq=max_freq,
+        sample_cadence=dt,
+        overlap=overlap,
+        **kwargs,
     )
 
 
@@ -2083,9 +2108,14 @@ class STFTSignal(STFTSettings, DomainBase):
             arr_here = np.log10(arr_here)
         if scale == "log":
             arr_here = np.log(arr_here)
+
+        norm = kwargs.pop("norm", None)
+        if norm is None:
+            from matplotlib.colors import LogNorm
+            norm = LogNorm()
         
         cb = ax.pcolormesh(
-            t_arr, f_arr, arr_here, shading="auto", cmap="cividis", **kwargs
+            t_arr, f_arr, arr_here, shading="auto", cmap="cividis", norm=norm, **kwargs
         )
 
         ax.set_yscale("log")

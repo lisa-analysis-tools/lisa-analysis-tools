@@ -165,11 +165,28 @@ public:
                     double t0, double f_min, double f_max,
                     double dt, double df, double window_alpha = 0.0,
                     bool use_midpoint = false, bool linear_envelope = false,
+                    int window_samples = 0, double sample_cadence = 0.0,
                     double seg_duration = -1.0)
     {
+        // ! The symmetric window spans (N - 1) h only if its N samples fill the segment exactly.
+        // * A negative seg_duration is the contiguous grid, whose segment is the hop dt.
+        const double segment_length = seg_duration < 0.0 ? dt : seg_duration;
+        if (window_samples != 0) {
+            if (window_samples < 2)
+                throw std::invalid_argument(
+                    "STFTFresnel: window_samples must be zero or at least two.");
+            if (!(sample_cadence > 0.0))
+                throw std::invalid_argument("STFTFresnel: sample_cadence must be positive.");
+            if (!(std::fabs(window_samples * sample_cadence - segment_length) <=
+                  1.0e-12 * segment_length))
+                throw std::invalid_argument(
+                    "STFTFresnel: window_samples * sample_cadence must equal the segment length "
+                    "(seg_duration, or dt on a contiguous grid) to within 1e-12.");
+        }
         fresnel = new STFTFresnel(num_times, num_freqs, num_channels,
                                   t0, f_min, f_max, dt, df, window_alpha,
-                                  use_midpoint, linear_envelope, seg_duration);
+                                  use_midpoint, linear_envelope, window_samples,
+                                  sample_cadence, seg_duration);
     }
 
     ~STFTFresnelWrap() { delete fresnel; }

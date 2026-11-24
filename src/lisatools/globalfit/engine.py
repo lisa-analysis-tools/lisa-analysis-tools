@@ -143,6 +143,10 @@ class Settings:
     # loops or ``subtract_initial_signal`` calls needed in the settings
     # file's recipe.
     signal_gen: Optional[Callable] = None
+    # Per-branch information-matrix covariance generator
+    # (``lisatools.globalfit.infomatrix.InfoMatrixGenerator``), read by the
+    # branch's search interface for the starting scatter. ``None``: not used.
+    info_matrix_gen: Optional[Any] = None
 
 
 # Type alias: a user-supplied domain spec is either a fully constructed
