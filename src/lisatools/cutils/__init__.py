@@ -88,6 +88,9 @@ class LISAToolsBackendMethods(BackendMethods):
     # Fused sparse-response -> WDM lookup sum (EMRI direct-to-WDM, 2026-10-02).
     # ``None`` on a module built before it landed (the Python lookup path is used).
     wdm_lookup_sum: typing.Optional[typing.Callable[(...), None]] = dataclasses.field(default=None, kw_only=True)
+    # EMRI mode sum of the exact-fill path (lat_emri_mode_sum, 2026-11-24). ``None`` on a module
+    # built before it landed (sparse_tracks.polarizations_from_item then uses its Python reference).
+    emri_mode_sum: typing.Optional[typing.Callable[(...), None]] = dataclasses.field(default=None, kw_only=True)
 
 
 class LISAToolsBackend:
@@ -121,6 +124,7 @@ class LISAToolsBackend:
     compute_logpdf: typing.Callable[(...), None]
     TDDenseTDIWaveformWrap: typing.Optional[object]
     wdm_lookup_sum: typing.Optional[typing.Callable[(...), None]]
+    emri_mode_sum: typing.Optional[typing.Callable[(...), None]]
     # Phase 3L.7k LISA-response Wraps (see LISAToolsBackendMethods).
     TDSplineTDIWaveformWrap: object
     FDSplineTDIWaveformWrap: object
@@ -155,6 +159,7 @@ class LISAToolsBackend:
         self.compute_logpdf = lisatools_backend_methods.compute_logpdf
         self.TDDenseTDIWaveformWrap = lisatools_backend_methods.TDDenseTDIWaveformWrap
         self.wdm_lookup_sum = lisatools_backend_methods.wdm_lookup_sum
+        self.emri_mode_sum = lisatools_backend_methods.emri_mode_sum
         # Phase 3L.7k -- LISA-response wraps absorbed from
         # fastlisaresponse cutils backend (which is being retired).
         self.TDSplineTDIWaveformWrap = lisatools_backend_methods.TDSplineTDIWaveformWrap
@@ -215,6 +220,7 @@ class LISAToolsCpuBackend(CpuBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapCPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
             TDSplineTDIWaveformWrap=_lat_pd.TDSplineTDIWaveformWrapCPU,
             FDSplineTDIWaveformWrap=_lat_pd.FDSplineTDIWaveformWrapCPU,
@@ -287,6 +293,7 @@ class LISAToolsCuda11xBackend(Cuda11xBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
             TDSplineTDIWaveformWrap=_lat_pd.TDSplineTDIWaveformWrapGPU,
             FDSplineTDIWaveformWrap=_lat_pd.FDSplineTDIWaveformWrapGPU,
@@ -356,6 +363,7 @@ class LISAToolsCuda12xBackend(Cuda12xBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
             TDSplineTDIWaveformWrap=_lat_pd.TDSplineTDIWaveformWrapGPU,
             FDSplineTDIWaveformWrap=_lat_pd.FDSplineTDIWaveformWrapGPU,
@@ -426,6 +434,7 @@ class LISAToolsCuda13xBackend(Cuda13xBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
             TDSplineTDIWaveformWrap=_lat_pd.TDSplineTDIWaveformWrapGPU,
             FDSplineTDIWaveformWrap=_lat_pd.FDSplineTDIWaveformWrapGPU,

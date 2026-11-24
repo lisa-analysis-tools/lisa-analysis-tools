@@ -20,6 +20,8 @@
 #include "binding_domains.hpp"       // STFTDomainWrap, FDDomainForStftWrap, STFTFresnelWrap
 #include "stft_cross_terms.hpp"      // stft_cross_terms_wrap (for tempering)
 #include "lat_stft_track_sum.hh"    // stft_track_sum_wrap (multi-component track templates)
+#include "lat_emri_mode_sum.hh"     // emri_mode_sum_wrap (EMRI polarizations, exact fill)
+#include <climits>
 
 // Phase 3J: this binding TU is the SOLE registration site for the shared
 // wrapper classes (OrbitsWrap, LISAResponseWrap, TDIConfigWrap, ...).
@@ -937,6 +939,51 @@ static void stft_fresnel_sum_tracks(
     stft_track_sum_wrap(*self.fresnel, args);
 }
 
+// emri_mode_sum (lat_emri_mode_sum.hh): a module function, one name in every backend module
+// (LISAToolsBackend.emri_mode_sum). The sizes come from t, t_knots and mkn; the other arrays are
+// checked against them. Every array must be C-contiguous (the caller flattens them).
+template<typename T>
+static T* mode_sum_pointer(array_type<T> input, const char* name, size_t expected) {
+    if (input.size() != expected)
+        throw std::invalid_argument(
+            std::string("emri_mode_sum: ") + name + " has length " + std::to_string(input.size()) +
+            ", expected " + std::to_string(expected) + ".");
+    return input.data();
+}
+
+static void emri_mode_sum_binding(
+    array_type<double> h_plus, array_type<double> h_cross, array_type<double> t, double t_stop,
+    array_type<double> t_knots, array_type<double> phase_coeffs, array_type<int> mkn,
+    array_type<double> amp_re, array_type<double> amp_im, double a_plus_re, double a_plus_im,
+    double a_cross_re, double a_cross_im)
+{
+    size_t samples = t.size();
+    size_t knots = t_knots.size();
+    size_t harmonics = mkn.size() / 3;
+    if ((knots < 1) || (mkn.size() != 3 * harmonics) || (samples > INT_MAX) || (knots > INT_MAX) ||
+        (harmonics > INT_MAX))
+        throw std::invalid_argument("emri_mode_sum: inconsistent sizes (no knot, or mkn not (S, 3)).");
+    size_t intervals = knots - 1;
+    EMRIModeSumArgs args;
+    args.h_plus = mode_sum_pointer(h_plus, "h_plus", samples);
+    args.h_cross = mode_sum_pointer(h_cross, "h_cross", samples);
+    args.t = t.data();
+    args.num_samples = static_cast<int>(samples);
+    args.t_stop = t_stop;
+    args.num_knots = static_cast<int>(knots);
+    args.t_knots = t_knots.data();
+    args.phase_coeffs = mode_sum_pointer(phase_coeffs, "phase_coeffs", intervals * 3 * 8);
+    args.num_harmonics = static_cast<int>(harmonics);
+    args.mkn = mkn.data();
+    args.amp_re = mode_sum_pointer(amp_re, "amp_re", harmonics * intervals * 4);
+    args.amp_im = mode_sum_pointer(amp_im, "amp_im", harmonics * intervals * 4);
+    args.a_plus_re = a_plus_re;
+    args.a_plus_im = a_plus_im;
+    args.a_cross_re = a_cross_re;
+    args.a_cross_im = a_cross_im;
+    emri_mode_sum_wrap(args);
+}
+
 void domains_part(nb::module_ &m) {
 
 #if defined(__CUDA_COMPILATION__) || defined(__CUDACC__)
@@ -1070,6 +1117,17 @@ NB_MODULE(pycppdetector, m) {
     // 2026-06 domains consolidation: STFT/FD domain wraps (STFTDomainWrap,
     // FDDomainForStftWrap, STFTFresnelWrap) from binding_domains.hpp.
     domains_part(m);
+    // EMRI mode sum of the exact-fill path (lat_emri_mode_sum.hh).
+    m.def("emri_mode_sum", &emri_mode_sum_binding,
+          nb::arg("h_plus"), nb::arg("h_cross"), nb::arg("t"), nb::arg("t_stop"),
+          nb::arg("t_knots"), nb::arg("phase_coeffs"), nb::arg("mkn"), nb::arg("amp_re"),
+          nb::arg("amp_im"), nb::arg("a_plus_re"), nb::arg("a_plus_im"), nb::arg("a_cross_re"),
+          nb::arg("a_cross_im"),
+          nb::call_guard<nb::gil_scoped_release>(),
+          "Polarizations h_plus, h_cross (N,) of one EMRI template at the times t (N,), summed over\n"
+          "its S harmonics (see lat_emri_mode_sum.hh): t_knots (K,), phase_coeffs (K-1, 3, 8),\n"
+          "mkn (S, 3) int32, amp_re and amp_im (S, K-1, 4), all flat and C-contiguous; zero outside\n"
+          "[t_knots[0], t_stop]; NaN everywhere if an |index| exceeds EMRI_MODE_SUM_MAX_INDEX.");
     m.def("check_orbits", &check_orbits, "Make sure that we can insert orbits properly.");
 
     m.def("get_module_path_cpp", &get_module_path, "Returns the file path of the module");

@@ -43,12 +43,15 @@ Environment knobs read here: ``EMRI_TRACER`` (``analytic``), ``EMRI_TRACER_H_FDO
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 
 import numpy as np
 from scipy.interpolate import CubicSpline
 
 from ...utils.constants import YRSID_SI
+
+logger = logging.getLogger(__name__)
 
 
 # ======================================================================
@@ -1025,8 +1028,40 @@ def _phase_powers(phi, u_max, xp):
 #: :func:`polarizations_from_item` (float rounding of a sample time, far below a sample)
 T_END_SLACK = 1e-6
 
+#: Largest ``|m|``, ``|k|``, ``|n|`` of a harmonic the compiled mode sum takes
+#: (``EMRI_MODE_SUM_MAX_INDEX``, cutils/lat_emri_mode_sum.hh); an item with a larger one goes
+#: through :func:`polarizations_from_item_reference`.
+MODE_SUM_MAX_INDEX = 128
 
-def polarizations_from_item(item, t_few, *, t_end=None, amp_factor=None, xp=np, chunk=4096):
+
+def _polarization_weights(psi, amp_factor):
+    """``(A_p, A_c)`` of :func:`polarizations_from_item`, complex: the kernel's at ``inc = 0``
+    (lat_spline_tdi_waveform.cu) times ``amp_factor`` (``None``: ``EMRITDIonFly.AMP_FACTOR``)."""
+    if amp_factor is None:
+        from .emritdionfly import EMRITDIonFly
+
+        amp_factor = EMRITDIonFly.AMP_FACTOR
+    c2p, s2p = np.cos(2.0 * psi), np.sin(2.0 * psi)
+    A_p = complex(-2.0 * c2p, 2.0 * s2p) * amp_factor
+    A_c = complex(-2.0 * s2p, -2.0 * c2p) * amp_factor
+    return A_p, A_c
+
+
+def _signal_stop(t_k, t_end):
+    """Last time with signal of :func:`polarizations_from_item`, ``t_end`` or ``t_k[-1]``.
+
+    Raises:
+        ValueError: ``t_end`` more than ``T_END_SLACK`` past ``t_k[-1]``.
+    """
+    stop = t_k[-1] if t_end is None else float(t_end)
+    if stop > t_k[-1] + T_END_SLACK:
+        raise ValueError(f"t_end {stop!r} is past the trajectory end {t_k[-1]!r}.")
+    return stop
+
+
+def polarizations_from_item(
+    item, t_few, *, t_end=None, amp_factor=None, xp=np, chunk=4096, implementation="kernel"
+):
     """``(h_plus, h_cross)`` of a template item at FEW-clock times, as production's ``wave_gen``.
 
     Sums the item's harmonics (the FEW holder's modes, -m partners included) at every sample,
@@ -1043,9 +1078,15 @@ def polarizations_from_item(item, t_few, *, t_end=None, amp_factor=None, xp=np, 
     e^{-i Phi_s})`` read as ``h_+ = Re``, ``h_x = -Im``.
 
     Evaluation follows ``TDDenseTDIWaveform::phases`` / ``strain_term``: DOPR853 dense output of
-    the fundamental phases, monomial cubics of the complex amplitudes in ``t - t_k[g]``, one knot
-    segment at a time and ``chunk`` samples per block; ``exp(-i mkn . Phi)`` is a product of
-    per-phase power tables.
+    the fundamental phases, monomial cubics of the complex amplitudes in ``t - t_k[g]``;
+    ``exp(-i mkn . Phi)`` is a product of per-phase power tables. ``implementation`` chooses who
+    evaluates it; the two agree to 1e-12 of the largest value:
+
+    * ``"kernel"``: ONE call of the compiled mode sum (cutils/lat_emri_mode_sum.{hh,cu}),
+      parallel over the samples, on the backend of ``xp`` (numpy: ``"cpu"``, cupy: ``"cuda"``).
+      It hands over to the reference, with one logged warning, when a harmonic index exceeds
+      ``MODE_SUM_MAX_INDEX`` or when the backend module was built without the kernel.
+    * ``"reference"``: :func:`polarizations_from_item_reference`, in Python.
 
     Args:
         item: ``((t_k, C, mkn, amp_re, amp_im), (psi, lam, beta))`` from
@@ -1060,19 +1101,67 @@ def polarizations_from_item(item, t_few, *, t_end=None, amp_factor=None, xp=np, 
         amp_factor (float, optional): The kernel's amplitude factor;
             default ``EMRITDIonFly.AMP_FACTOR``.
         xp: Array module (numpy or cupy).
-        chunk (int): Samples per block (temporaries of about ``64 S chunk`` bytes).
+        chunk (int): Samples per block of the reference (temporaries of about ``64 S chunk``
+            bytes).
+        implementation (str): ``"kernel"`` (default) or ``"reference"``.
 
     Returns:
         tuple: ``(h_plus, h_cross)``, real, shaped like ``t_few``, zero outside
         ``[t_k[0], t_end]``.
 
     Raises:
-        ValueError: ``t_end`` more than ``T_END_SLACK`` past the trajectory.
+        ValueError: ``t_end`` more than ``T_END_SLACK`` past the trajectory; an unknown
+            ``implementation``.
     """
-    if amp_factor is None:
-        from .emritdionfly import EMRITDIonFly
+    if implementation not in ("kernel", "reference"):
+        raise ValueError(f"implementation must be 'kernel' or 'reference', not {implementation!r}.")
+    kwargs = dict(t_end=t_end, amp_factor=amp_factor, xp=xp, chunk=chunk)
+    if implementation == "reference":
+        return polarizations_from_item_reference(item, t_few, **kwargs)
+    from ... import get_backend
 
-        amp_factor = EMRITDIonFly.AMP_FACTOR
+    def host(v):
+        return v.get() if hasattr(v, "get") else np.asarray(v)
+
+    (t_k, C, mkn, amp_re, amp_im), (psi, _lam, _beta) = item
+    t_k = np.asarray(host(t_k), dtype=float)
+    mkn = np.asarray(host(mkn), dtype=np.int64)  # (S, 3)
+    stop = _signal_stop(t_k, t_end)
+    backend = get_backend("cpu" if xp is np else "cuda")
+    largest = int(np.abs(mkn).max()) if mkn.size else 0
+    if largest > MODE_SUM_MAX_INDEX or backend.emri_mode_sum is None:
+        why = (
+            f"a harmonic index {largest} exceeds MODE_SUM_MAX_INDEX = {MODE_SUM_MAX_INDEX}"
+            if largest > MODE_SUM_MAX_INDEX
+            else f"the {backend.name} backend module has no emri_mode_sum (rebuild it)"
+        )
+        logger.warning("polarizations_from_item: %s; using the Python reference.", why)
+        return polarizations_from_item_reference(item, t_few, **kwargs)
+    A_p, A_c = _polarization_weights(psi, amp_factor)
+
+    def flat(a, dtype=xp.float64):
+        return xp.ascontiguousarray(xp.asarray(a, dtype=dtype)).reshape(-1)
+
+    t = xp.asarray(t_few, dtype=xp.float64)
+    shape = t.shape
+    t = flat(t)
+    hp = xp.empty(t.size, dtype=xp.float64)
+    hc = xp.empty(t.size, dtype=xp.float64)
+    if t.size:
+        arrays = (flat(t_k), flat(C), flat(mkn, xp.int32), flat(amp_re), flat(amp_im))
+        weights = (A_p.real, A_p.imag, A_c.real, A_c.imag)
+        backend.emri_mode_sum(hp, hc, t, float(stop), *arrays, *weights)
+    return hp.reshape(shape), hc.reshape(shape)
+
+
+def polarizations_from_item_reference(
+    item, t_few, *, t_end=None, amp_factor=None, xp=np, chunk=4096
+):
+    """The Python implementation of :func:`polarizations_from_item`, kept as its reference.
+
+    Same arguments, values and errors. The samples are sorted and evaluated one knot segment at
+    a time, ``chunk`` samples per block (temporaries of about ``64 S chunk`` bytes).
+    """
 
     def host(v):
         return v.get() if hasattr(v, "get") else np.asarray(v)
@@ -1086,11 +1175,7 @@ def polarizations_from_item(item, t_few, *, t_end=None, amp_factor=None, xp=np, 
     # power-table rows of every harmonic, for each fundamental phase some harmonic uses
     cols = [(j, int(np.abs(mkn[:, j]).max())) for j in range(3) if np.any(mkn[:, j])]
     rows = [xp.asarray(mkn[:, j] + u_max) for j, u_max in cols]
-
-    # the kernel's A_p, A_c at inc = 0 (lat_spline_tdi_waveform.cu), times amp_factor
-    c2p, s2p = np.cos(2.0 * psi), np.sin(2.0 * psi)
-    A_p = complex(-2.0 * c2p, 2.0 * s2p) * amp_factor
-    A_c = complex(-2.0 * s2p, -2.0 * c2p) * amp_factor
+    A_p, A_c = _polarization_weights(psi, amp_factor)
 
     t = xp.asarray(t_few, dtype=xp.float64)
     shape = t.shape
@@ -1098,9 +1183,7 @@ def polarizations_from_item(item, t_few, *, t_end=None, amp_factor=None, xp=np, 
     order = xp.argsort(t)
     ts = t[order]
     # samples of knot segment g: t_k[g] <= t < t_k[g + 1]; the last one also takes its end
-    stop = t_k[-1] if t_end is None else float(t_end)
-    if stop > t_k[-1] + T_END_SLACK:
-        raise ValueError(f"t_end {stop!r} is past the trajectory end {t_k[-1]!r}.")
+    stop = _signal_stop(t_k, t_end)
     bounds = host(xp.searchsorted(ts, xp.asarray(t_k), side="left")).astype(np.int64)
     bounds[-1] = int(host(xp.searchsorted(ts, xp.asarray([stop]), side="right"))[0])
     bounds = np.minimum(bounds, bounds[-1])                              # nothing after stop
