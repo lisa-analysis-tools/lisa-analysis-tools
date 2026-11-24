@@ -74,6 +74,7 @@ def _jax_methods_loader() -> LISAToolsBackendMethods:
     return LISAToolsBackendMethods(
         OrbitsWrap=OrbitsWrapJAX,
         Orbits=OrbitsWrapJAX,                          # JAX side: same class
+        KinematicsTableWrap=None,                      # STFT midpoint kinematics: no JAX version
         check_orbits=_check_orbits_jax,
         # SensitivityMatrixWrap=_unimplemented("SensitivityMatrixWrap"),  # XYZBackend disabled
         SensitivityMatrixWrap=None,

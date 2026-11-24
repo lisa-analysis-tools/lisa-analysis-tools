@@ -53,19 +53,25 @@ def _to_jnp(arr) -> jnp.ndarray:
 class OrbitsWrapJAX:
     """Pure-JAX analog of the C++ ``OrbitsWrap`` class.
 
-    Accepts the same 13-element tuple as ``OrbitsWrap(*pycppdetector_args)``:
-        (ltt_t0, ltt_dt, ltt_N, sc_t0, sc_dt, sc_N,
+    Accepts the same 13-element tuple as the C++ ``OrbitsWrap`` and
+    :attr:`lisatools.detector.Orbits.pycppdetector_args`, in the same order
+    (spacecraft grid first, then the light-travel-time grid):
+        (sc_t0, sc_dt, sc_N, ltt_t0, ltt_dt, ltt_N,
          n_flat, ltt_flat, x_flat, links, sc_r, sc_e, armlength)
+
+    The positions and the arm normals live on the spacecraft grid, the
+    light travel times on their own grid (as in ``Detector.cu``). The
+    tables may be numpy or cupy arrays; they are copied to JAX once.
     """
 
     def __init__(
         self,
-        ltt_t0: float,
-        ltt_dt: float,
-        ltt_N: int,
         sc_t0: float,
         sc_dt: float,
         sc_N: int,
+        ltt_t0: float,
+        ltt_dt: float,
+        ltt_N: int,
         n_flat,
         ltt_flat,
         x_flat,
@@ -86,18 +92,14 @@ class OrbitsWrapJAX:
         #   n_flat   : (N, NLINKS, 3)
         #   ltt_flat : (N, NLINKS)
         #   x_flat   : (N, NSC, 3)
-        n_arr = np.asarray(n_flat).reshape(self.sc_N, NLINKS, 3)
-        ltt_arr = np.asarray(ltt_flat).reshape(self.ltt_N, NLINKS)
-        x_arr = np.asarray(x_flat).reshape(self.sc_N, NSC, 3)
-
-        self.n = _to_jnp(n_arr)
-        self.ltt = _to_jnp(ltt_arr)
-        self.x = _to_jnp(x_arr)
+        self.n = _to_jnp(n_flat).reshape(self.sc_N, NLINKS, 3)
+        self.ltt = _to_jnp(ltt_flat).reshape(self.ltt_N, NLINKS)
+        self.x = _to_jnp(x_flat).reshape(self.sc_N, NSC, 3)
 
         # Ints stay as numpy (small fixed-size, used at trace time).
-        self.links = np.asarray(links, dtype=np.int32).copy()
-        self.sc_r = np.asarray(sc_r, dtype=np.int32).copy()
-        self.sc_e = np.asarray(sc_e, dtype=np.int32).copy()
+        self.links = np.asarray(_to_jnp(links), dtype=np.int32).copy()
+        self.sc_r = np.asarray(_to_jnp(sc_r), dtype=np.int32).copy()
+        self.sc_e = np.asarray(_to_jnp(sc_e), dtype=np.int32).copy()
 
         # Reverse map: link-code -> index in ``links``. Same as
         # ``Orbits::get_link_ind`` in C++.
@@ -113,26 +115,29 @@ class OrbitsWrapJAX:
                               values: jnp.ndarray) -> jnp.ndarray:
         """Linear interpolation along axis 0 of ``values``.
 
-        Matches the C++ ``Orbits::interpolate`` (linear in a uniform grid)
-        rather than the cubic-spline base path. The C++ wrapper uses the
-        same linear path when ``linear_interp_setup=True`` was passed to
-        ``configure()`` -- which is the only mode we accept.
+        Same expression as the C++ ``Orbits::interpolate`` on the window of
+        ``Orbits::get_window``: ``(up - down) / dt * (t - (t0 + dt * window))
+        + down``. The distance to the left node is taken from ``t`` directly;
+        forming it as the fractional part of ``(t - t0) / dt`` loses the
+        last bits of a large window index and moved positions by up to a
+        millimetre against the C++.
 
         ``t`` is any shape ``S``; ``values`` is shape ``(N, ...)``. Returns
         shape ``S + values.shape[1:]``.
+
+        Outside the table the window is clipped, so the first / last
+        interval is extrapolated. The C++ returns zero there instead (and
+        its callers zero the output); callers that can leave the table
+        must mask.
         """
-        x = (t - t0) / dt
-        # Clip indices to valid range; out-of-bounds is the caller's
-        # problem (the C++ kernels return zero via the ``is_okay``
-        # flag in ``get_tdi_Xf_single``; we just clip so the math
-        # doesn't NaN).
-        i0 = jnp.clip(jnp.floor(x).astype(jnp.int32), 0, N - 2)
-        i1 = i0 + 1
-        frac = x - i0.astype(x.dtype)
-        # Broadcast frac to value shape.
-        while frac.ndim < values[i0].ndim:
-            frac = frac[..., None]
-        return (1.0 - frac) * values[i0] + frac * values[i1]
+        window = jnp.clip(((t - t0) / dt).astype(jnp.int32), 0, N - 2)
+        down = values[window]
+        up = values[window + 1]
+        dx = t - (t0 + dt * window)
+        # Broadcast dx to value shape.
+        while dx.ndim < down.ndim:
+            dx = dx[..., None]
+        return ((up - down) / dt) * dx + down
 
     def get_pos(self, t: jnp.ndarray, sc: int) -> jnp.ndarray:
         """Spacecraft position at time(s) ``t``. ``sc`` is 1-indexed.
@@ -155,7 +160,7 @@ class OrbitsWrapJAX:
         """Arm normal vector (3,) at time(s) ``t`` for ``link_code``."""
         li = self.get_link_ind(link_code)
         return self._linear_interp_scalar(
-            t, self.ltt_t0, self.ltt_dt, self.ltt_N, self.n[:, li, :]
+            t, self.sc_t0, self.sc_dt, self.sc_N, self.n[:, li, :]
         )
 
     # ---- bulk variants for jit/vmap convenience ----
