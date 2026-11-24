@@ -1610,10 +1610,18 @@ class STFTSettings(DomainSettingsBase):
         overlap: Number of segments covering each sample, ``seg_duration / dt``.
             ``1`` (default) is the contiguous grid, windowed by the caller.
             ``3`` or more overlaps segments of ``overlap * dt`` under a Tukey
-            window with alpha = 1 (Hann), whose squares sum to the constant
+            window with alpha = 1 (Hann), whose squares sum to
             :attr:`window_power` at every sample: a Tukey window does so only
             at hop = alpha T / m with m >= 3, so at hop T / overlap it takes
             alpha = 1, and ``2`` is excluded.
+        sym_window: The segment window of an overlapping grid, for its data and
+            its templates alike. ``True`` (default) is the symmetric window of
+            LAT's ``tukey()`` (scipy's ``sym=True``), zero on the first and the
+            last of a segment's samples; it needs ``sample_cadence``, and its
+            squares sum to :attr:`window_power` only to within ``0.4 / N`` for
+            ``N`` samples per segment. ``False`` is the periodic window (scipy's
+            ``sym=False``), whose squares sum to it exactly. Unused on a
+            contiguous grid.
         **kwargs: Forwarded to :class:`DomainSettingsBase` (e.g. ``force_backend``).
     """
 
@@ -1626,6 +1634,7 @@ class STFTSettings(DomainSettingsBase):
     max_freq: Optional[float] = None
     sample_cadence: Optional[float] = None
     overlap: int = 1
+    sym_window: bool = True
 
     def __init__(
         self,
@@ -1638,6 +1647,7 @@ class STFTSettings(DomainSettingsBase):
         max_freq: Optional[float] = None,
         sample_cadence: Optional[float] = None,
         overlap: int = 1,
+        sym_window: bool = True,
         **kwargs,
     ):
         if overlap != int(overlap) or not (overlap == 1 or overlap >= 3):
@@ -1658,10 +1668,16 @@ class STFTSettings(DomainSettingsBase):
         self.min_freq = min_freq
         self.max_freq = max_freq
         self.sample_cadence = sample_cadence
+        self.sym_window = bool(sym_window)
+        if self.overlap > 1 and self.sym_window:
+            # ! The symmetric window is defined by a segment's samples: fail here, not at first use.
+            self._symmetric_window_samples()
         super().__init__(**kwargs)
 
     def __repr__(self):
         overlap = f", overlap={self.overlap}" if self.overlap != 1 else ""
+        if self.overlap != 1 and not self.sym_window:
+            overlap += ", sym_window=False"
         return (
             f"STFTSettings(t0={self.t0}, dt={self.dt}, df={self.df}, NT={self.NT}, NF={self.NF}, "
             f"min_freq={self.min_freq}, max_freq={self.max_freq}{overlap}, "
@@ -1674,6 +1690,7 @@ class STFTSettings(DomainSettingsBase):
         min_freq: Optional[float] = 0.0,
         max_freq: Optional[float] = None,
         overlap: int = 1,
+        sym_window: bool = True,
     ):
         """Build a ``(times, dt, force_backend) -> STFTSettings`` factory.
 
@@ -1686,6 +1703,7 @@ class STFTSettings(DomainSettingsBase):
                 times=times, big_dt=big_dt,
                 min_freq=min_freq, max_freq=max_freq,
                 overlap=overlap,
+                sym_window=sym_window,
                 force_backend=force_backend,
             )
         return _factory
@@ -1802,9 +1820,11 @@ class STFTSettings(DomainSettingsBase):
             sample_cadence=self.sample_cadence,
             force_backend=self.backend,
         )
-        # * Only when it differs from the default, so contiguous grids keep their recorded kwargs.
+        # * Only when they differ from the defaults, so contiguous grids keep their recorded kwargs.
         if self.overlap != 1:
             kwargs["overlap"] = self.overlap
+        if not self.sym_window:
+            kwargs["sym_window"] = False
         return kwargs
 
     @property
@@ -1824,6 +1844,7 @@ class STFTSettings(DomainSettingsBase):
             and (value.dt == self.dt)
             and (value.df == self.df)
             and (value.overlap == self.overlap)
+            and (self.overlap == 1 or value.sym_window == self.sym_window)
             and (self.xp.isclose(value.t0, self.t0))
             and (self.xp.isclose(value.min_freq, self.min_freq))
             and (self.xp.isclose(value.max_freq, self.max_freq))
@@ -1834,15 +1855,34 @@ class STFTSettings(DomainSettingsBase):
         """Length of one segment (seconds): ``overlap`` hops."""
         return self.overlap * self.dt
 
+    def _symmetric_window_samples(self) -> int:
+        """N, the samples of a segment under the symmetric window."""
+        if self.sample_cadence is None:
+            raise ValueError(
+                "The symmetric segment window of an overlapping STFT grid needs the sample "
+                "spacing sample_cadence (get_stft_settings sets it); pass it, or "
+                "sym_window=False for the periodic window."
+            )
+        return self.get_nperseg(self.sample_cadence)
+
     @property
     def window_power(self) -> float:
-        """The constant sum of squared segment windows at every sample.
+        """The sum of squared segment windows at a sample, averaged over the samples.
 
         ``1`` on the contiguous grid (today's convention: the caller's taper is not
-        compensated); ``3 overlap / 8`` for the Tukey alpha = 1 (Hann) window at hop
-        ``seg_duration / overlap``.
+        compensated). On an overlapping grid, for the Tukey alpha = 1 (Hann) window at hop
+        ``seg_duration / overlap``: ``3 overlap / 8`` at every sample for the periodic window;
+        ``3 overlap / 8 * (N - 1) / N`` for the symmetric one, which spans ``N - 1`` of a
+        segment's ``N`` sample spacings, so that the sum departs from this mean by up to
+        ``0.4 / N`` of it from sample to sample.
         """
-        return 1.0 if self.overlap == 1 else 3.0 * self.overlap / 8.0
+        if self.overlap == 1:
+            return 1.0
+        power = 3.0 * self.overlap / 8.0
+        if self.sym_window:
+            nperseg = self._symmetric_window_samples()
+            power *= (nperseg - 1) / nperseg
+        return power
 
     @property
     def redundancy(self) -> float:
@@ -1851,27 +1891,41 @@ class STFTSettings(DomainSettingsBase):
         return 1.0 / self.overlap
 
     def segment_window(self, small_dt: float):
-        """The segment window of an overlapping grid: Tukey alpha = 1 (Hann) over ``get_nperseg(small_dt)``
-        samples, sampled at half-sample offsets so that its shifted squares sum exactly to
-        :attr:`window_power`. ``None`` on the contiguous grid, whose window the caller sets."""
+        """The segment window of an overlapping grid: Tukey alpha = 1 (Hann) over the
+        ``N = get_nperseg(small_dt)`` samples of a segment, the window the C++ templates
+        integrate. Symmetric (:attr:`sym_window`, the default): ``sin^2(pi n / (N - 1))``, the
+        alpha = 1 limit of LAT's ``tukey()``, zero on the first and the last sample. Periodic:
+        ``sin^2(pi n / N)``, zero on the first sample only. ``None`` on the contiguous grid,
+        whose window the caller sets."""
         if self.overlap == 1:
             return None
         nperseg = self.get_nperseg(small_dt)
-        return self.xp.sin(np.pi * (self.xp.arange(nperseg) + 0.5) / nperseg) ** 2
+        period = nperseg - 1 if self.sym_window else nperseg
+        return self.xp.sin(np.pi * self.xp.arange(nperseg) / period) ** 2
 
     def check_segment_window(self, window, small_dt: float):
         """Raise ``ValueError`` unless ``window`` fits this overlapping grid: ``nperseg`` samples
         whose squares, summed over the ``overlap`` segments covering a sample, equal
-        :attr:`window_power` at every sample."""
+        :attr:`window_power` at every sample: to rounding for the periodic window, to within
+        ``0.5 / nperseg`` for the symmetric one (its own departure stays below ``0.4 / nperseg``,
+        the periodic window's is ``1 / nperseg``)."""
         nperseg = self.get_nperseg(small_dt)
         nhop = self.get_nhop(small_dt)
         if window.shape != (nperseg,):
             raise ValueError(f"The segment window must have {nperseg} samples, got {window.shape}.")
+        tolerance = 1e-10
+        if self.sym_window:
+            if nperseg != self._symmetric_window_samples():
+                raise ValueError(
+                    f"The signal's sample spacing ({small_dt}) is not the sample_cadence of the "
+                    f"settings ({self.sample_cadence}), which sets the symmetric segment window."
+                )
+            tolerance = 0.5 / nperseg
         coverage = (window**2).reshape(self.overlap, nhop).sum(axis=0)
-        if not bool(self.xp.allclose(coverage, self.window_power, rtol=1e-10, atol=0.0)):
+        if not bool(self.xp.allclose(coverage, self.window_power, rtol=tolerance, atol=0.0)):
             raise ValueError(
                 "The squared segment windows must sum to window_power at every sample "
-                f"({self.window_power}); this window does not."
+                f"({self.window_power}, to within {tolerance:.1e} of it); this window does not."
             )
 
     @property
@@ -1983,6 +2037,7 @@ class STFTSettings(DomainSettingsBase):
             max_freq=new_max_freq,
             sample_cadence=self.sample_cadence,
             overlap=self.overlap,
+            sym_window=self.sym_window,
             force_backend=self.backend,
         )
 
@@ -2005,7 +2060,8 @@ def get_stft_settings(
         max_freq: Maximum frequency to consider.
         overlap: Segments covering each sample (see :class:`STFTSettings`); the hop is
             ``big_dt / overlap`` and must be a whole number of samples. Above 1 the
-            segments take a Tukey window with alpha = 1 (Hann).
+            segments take a Tukey window with alpha = 1 (Hann), symmetric unless
+            ``sym_window=False`` is among the keyword arguments.
         **kwargs: Additional keyword arguments to pass to STFTSettings.
 
     Returns:

@@ -398,7 +398,7 @@ class STFTComputationGroup(DomainKernelStrategy):
         window_alpha: float = 0.0,
         use_midpoint: bool = False,
         linear_envelope: bool = True,
-        use_sym_window: bool = True,
+        use_sym_window: bool | None = None,
     ):
         """
         Args:
@@ -419,14 +419,14 @@ class STFTComputationGroup(DomainKernelStrategy):
                 Defaults ``True``; ``False`` gives the const-envelope path, byte for
                 byte the kernel of before. ``STFTGBComputations`` defaults to ``True``
                 as well and checks that the two agree.
-            use_sym_window: If ``True`` (the default), the Fresnel transform models the
-                symmetric Tukey window of LAT's ``tukey()`` (scipy's ``sym=True``), zero on the
-                first and the last of a segment's samples, as ``windowfun`` windows the data; a
-                tapered window then needs the sample spacing ``sample_cadence`` of the STFT
-                settings.
-                ``False`` models the periodic window (scipy's ``sym=False``). An overlapping
-                grid always takes the periodic window: its data are cut with
-                ``settings.segment_window``, not with ``tukey()``.
+            use_sym_window: If ``True``, the Fresnel transform models the symmetric Tukey
+                window of LAT's ``tukey()`` (scipy's ``sym=True``), zero on the first and the
+                last of a segment's samples, as ``windowfun`` windows the data; a tapered window
+                then needs the sample spacing ``sample_cadence`` of the STFT settings.
+                ``False`` models the periodic window (scipy's ``sym=False``).
+                ``None`` (the default) is ``True`` on a contiguous grid. An overlapping grid
+                owns its segment window: ``None`` takes ``settings.sym_window``, the window
+                its data are cut with, and another value is refused.
         """
         from .domains import STFTSettings
 
@@ -440,6 +440,17 @@ class STFTComputationGroup(DomainKernelStrategy):
             raise ValueError(
                 f"An overlapping STFT grid (overlap = {acs.settings.overlap}) needs the Tukey "
                 f"alpha = 1 (Hann) template window, got window_alpha = {window_alpha}."
+            )
+        if acs.settings.overlap == 1:
+            use_sym_window = True if use_sym_window is None else bool(use_sym_window)
+        elif use_sym_window is None:
+            use_sym_window = acs.settings.sym_window
+        elif bool(use_sym_window) != acs.settings.sym_window:
+            # ! One switch for data and templates: the grid's sym_window.
+            raise ValueError(
+                f"use_sym_window = {use_sym_window} contradicts the segment window of the "
+                f"overlapping STFT grid (sym_window = {acs.settings.sym_window}); set the "
+                "window on the STFT settings."
             )
         super().__init__(acs, split_index, tdi_type, force_backend)
 
@@ -492,11 +503,6 @@ class STFTComputationGroup(DomainKernelStrategy):
         """N and h of the symmetric window for the STFTFresnelWrap; none for the periodic window
         and the boxcar."""
         if not getattr(self, "use_sym_window", True) or not self.window_alpha > 0.0:
-            return {}
-        # * An overlapping grid cuts its data with settings.segment_window, not with tukey():
-        # * the symmetric window does not sum to a constant power there, so its segments keep
-        # * the periodic window.
-        if self.settings.overlap != 1:
             return {}
         sample_cadence = getattr(self.settings, "sample_cadence", None)
         if sample_cadence is None:

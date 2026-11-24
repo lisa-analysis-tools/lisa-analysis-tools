@@ -1,8 +1,11 @@
 """Overlapping STFT grids: settings, the numerical STFT, its normalisation, the noise term, guards.
 
 A contiguous grid (overlap = 1) must be unchanged bit for bit. An overlapping grid puts a Tukey
-window with alpha = 1 (Hann) on segments of overlap hops, whose squares sum to window_power at every sample, so that
-differential_component weights the pixels to the time-domain inner product exactly (white noise).
+window with alpha = 1 (Hann) on segments of overlap hops, and differential_component weights the
+pixels by the summed squares window_power of the windows covering a sample. The periodic window
+sums to it exactly, so the pixels give the time-domain inner product exactly (white noise). The
+symmetric window, the default and the window of the C++ templates' default, spans one sample
+spacing less: its sum has the mean window_power and departs from it by up to 0.4 / N.
 """
 
 import unittest
@@ -108,11 +111,23 @@ class ContiguousGridTest(unittest.TestCase):
 
 
 class OverlappingGridTest(unittest.TestCase):
-    """overlap = 3: Tukey alpha = 1 (Hann) segments of NPERSEG samples every NHOP samples."""
+    """overlap = 3: Tukey alpha = 1 (Hann) segments of NPERSEG samples every NHOP samples, under
+    the default symmetric window."""
+
+    SYM_WINDOW = True
+    WINDOW_POWER = 9.0 / 8.0 * (NPERSEG - 1) / NPERSEG
+    WINDOW_KWARGS = {}
 
     def setUp(self):
         self.settings = get_stft_settings(
-            record_times(), NPERSEG * DT, overlap=OVERLAP, force_backend="cpu"
+            record_times(), NPERSEG * DT, overlap=OVERLAP, force_backend="cpu",
+            **self.WINDOW_KWARGS,
+        )
+
+    def _other_window_settings(self):
+        return get_stft_settings(
+            record_times(), NPERSEG * DT, overlap=OVERLAP, force_backend="cpu",
+            sym_window=not self.SYM_WINDOW,
         )
 
     def test_grid(self):
@@ -125,25 +140,58 @@ class OverlappingGridTest(unittest.TestCase):
         # * The last segment ends inside the record and one more would not.
         self.assertLessEqual((s.NT - 1) * NHOP + NPERSEG, N)
         self.assertGreater(s.NT * NHOP + NPERSEG, N)
-        self.assertEqual(s.window_power, 9.0 / 8.0)
+        self.assertEqual((s.sym_window, s.sample_cadence), (self.SYM_WINDOW, DT))
+        self.assertEqual(s.window_power, self.WINDOW_POWER)
         self.assertEqual(s.redundancy, 1.0 / 3.0)
-        self.assertEqual(s.differential_component, s.df / (9.0 / 8.0))
+        self.assertEqual(s.differential_component, s.df / self.WINDOW_POWER)
 
     def test_copies_keep_overlap(self):
         s = self.settings
         rebuilt = STFTSettings(*s.args, **s.kwargs)
         self.assertEqual(rebuilt, s)
-        self.assertEqual(rebuilt.overlap, OVERLAP)
+        self.assertEqual((rebuilt.overlap, rebuilt.sym_window), (OVERLAP, self.SYM_WINDOW))
+        # * Recorded only when it is not the default.
+        self.assertEqual("sym_window" in s.kwargs, not self.SYM_WINDOW)
         self.assertNotEqual(get_stft_settings(record_times(), NPERSEG * DT), s)
-        self.assertEqual(s.get_slice((slice(2, 10), slice(3, 20))).overlap, OVERLAP)
+        self.assertNotEqual(self._other_window_settings(), s)
+        sliced = s.get_slice((slice(2, 10), slice(3, 20)))
+        self.assertEqual((sliced.overlap, sliced.sym_window), (OVERLAP, self.SYM_WINDOW))
         signal = STFTSignal(np.zeros((1,) + s.basis_shape_active, dtype=complex), s)
         self.assertEqual(signal.settings.overlap, OVERLAP)
 
+    def _coverage(self):
+        """Summed squares of the windows covering a sample, per sample of a hop."""
+        window = self.settings.segment_window(DT)
+        return (window**2).reshape(OVERLAP, NHOP).sum(axis=0)
+
+    def test_window(self):
+        """The alpha = 1 limit of tukey(): zero on the first and the last sample of a segment."""
+        window = self.settings.segment_window(DT)
+        n = np.arange(NPERSEG)
+        np.testing.assert_allclose(
+            window, 0.5 * (1.0 - np.cos(2.0 * np.pi * n / (NPERSEG - 1))), rtol=0.0, atol=1e-15
+        )
+        self.assertEqual(window[0], 0.0)
+        self.assertLess(window[-1], 1e-30)
+        # * tukey() itself stops short of alpha = 1; next to it the two agree.
+        np.testing.assert_allclose(window, tukey(NPERSEG, 1.0 - 1e-12), rtol=0.0, atol=1e-10)
+
     def test_window_squares_sum_to_window_power(self):
+        """On average exactly, and within 0.4 / N of it at every sample."""
         window = self.settings.segment_window(DT)
         self.settings.check_segment_window(window, DT)
-        coverage = (window**2).reshape(OVERLAP, NHOP).sum(axis=0)
-        np.testing.assert_allclose(coverage, 9.0 / 8.0, rtol=1e-14)
+        coverage = self._coverage()
+        self.assertAlmostEqual(coverage.mean() / self.WINDOW_POWER, 1.0, delta=1e-14)
+        departure = np.abs(coverage / self.WINDOW_POWER - 1.0).max()
+        self.assertLess(departure, 0.4 / NPERSEG)
+        self.assertGreater(departure, 0.1 / NPERSEG)
+
+    def test_other_window_is_refused(self):
+        other = self._other_window_settings().segment_window(DT)
+        with self.assertRaises(ValueError):
+            self.settings.check_segment_window(other, DT)
+        with self.assertRaises(ValueError):
+            td_signal(np.zeros(N)).stft(self.settings, window=other)
 
     def test_frames(self):
         """Segment k holds samples k NHOP ... k NHOP + NPERSEG - 1 under the Tukey alpha = 1 window."""
@@ -155,8 +203,12 @@ class OverlappingGridTest(unittest.TestCase):
             segment = x[k * NHOP : k * NHOP + NPERSEG]
             np.testing.assert_array_equal(out[k], DT * np.fft.rfft(window * segment))
 
+    PARSEVAL_BOUND = 0.4 / NPERSEG  # the departure of the summed squares from window_power
+
     def test_white_noise_parseval(self):
-        """Pixels weighted by differential_component give the time-domain inner product."""
+        """Pixels weighted by differential_component give the time-domain inner product with each
+        sample weighted by its summed squares over window_power: exactly, and so within
+        PARSEVAL_BOUND of the plain inner product."""
         rng = np.random.default_rng(4)
         x = white_record(rng, self.settings)
         y = white_record(rng, self.settings)
@@ -166,8 +218,10 @@ class OverlappingGridTest(unittest.TestCase):
         diff = self.settings.differential_component
         norm = diff * np.sum(weights * np.abs(pixels_x) ** 2)
         cross = diff * np.sum(weights * (pixels_x.conj() * pixels_y).real)
-        self.assertAlmostEqual(norm / (DT * np.sum(x**2)), 1.0, delta=1e-12)
-        self.assertAlmostEqual(cross / (DT * np.sum(x * y)), 1.0, delta=1e-10)
+        sample_weight = self._coverage()[np.arange(N) % NHOP] / self.WINDOW_POWER
+        self.assertAlmostEqual(norm / (DT * np.sum(sample_weight * x**2)), 1.0, delta=1e-12)
+        self.assertAlmostEqual(cross / (DT * np.sum(sample_weight * x * y)), 1.0, delta=1e-10)
+        self.assertAlmostEqual(norm / (DT * np.sum(x**2)), 1.0, delta=self.PARSEVAL_BOUND)
 
     def test_noise_term_weighted_by_redundancy(self):
         det_c = np.random.default_rng(5).uniform(0.5, 2.0, size=(4, 7))
@@ -175,6 +229,35 @@ class OverlappingGridTest(unittest.TestCase):
         full = noise_likelihood_term(_PSDStub(contiguous, det_c))
         redundant = noise_likelihood_term(_PSDStub(self.settings, det_c))
         self.assertAlmostEqual(redundant / full, 1.0 / OVERLAP, delta=1e-15)
+
+
+class PeriodicWindowGridTest(OverlappingGridTest):
+    """sym_window = False: the periodic window, whose squares sum to 9 / 8 at every sample."""
+
+    SYM_WINDOW = False
+    WINDOW_POWER = 9.0 / 8.0
+    WINDOW_KWARGS = dict(sym_window=False)
+    PARSEVAL_BOUND = 1e-12
+
+    def test_window(self):
+        """Zero on the first sample only: the next zero opens the following period."""
+        window = self.settings.segment_window(DT)
+        np.testing.assert_allclose(
+            window, np.sin(np.pi * np.arange(NPERSEG) / NPERSEG) ** 2, rtol=0.0, atol=1e-15
+        )
+        self.assertEqual(window[0], 0.0)
+        self.assertGreater(window[-1], 1e-4)
+
+    def test_window_squares_sum_to_window_power(self):
+        self.settings.check_segment_window(self.settings.segment_window(DT), DT)
+        np.testing.assert_allclose(self._coverage(), 9.0 / 8.0, rtol=1e-14)
+
+    def test_needs_no_sample_cadence(self):
+        settings = STFTSettings(
+            T0, NHOP * DT, 1.0 / (NPERSEG * DT), 10, NPERSEG // 2 + 1, overlap=OVERLAP,
+            sym_window=False,
+        )
+        self.assertEqual(settings.window_power, 9.0 / 8.0)
 
 
 def _gpu_available():
@@ -210,6 +293,16 @@ class OverlappingGridGPUTest(unittest.TestCase):
 
 # * Native grid: one-day segments every third of a day, as in production.
 DAY = 86400.0
+NATIVE_CADENCE = 10.0
+NATIVE_SAMPLES = 8640
+#: A chirp 0.37 bins above bin 363 (4.2 mHz) and the bins of its transform around the carrier.
+CHIRP_CARRIER = (363 + 0.37) / DAY
+CHIRP_RATES = (4.0e-13, -4.0e-13, 1.0e-20)
+CHIRP_BINS = 363 + np.array([-19, -7, -1, 0, 1, 2, 7, 18])
+#: The templates against the direct sum over a segment's windowed samples, of the peak: with the
+#: grid's window (measured 1.1e-13 at most) and with the other window (measured 2.0e-4).
+OWN_WINDOW_BOUND = 1e-11
+OTHER_WINDOW_FLOOR = 1e-5
 NATIVE_T0 = 1.0e7
 
 
@@ -319,7 +412,9 @@ class NativeGridTest(unittest.TestCase):
 
         from lisatools.domaincomputation import STFTComputationGroup
 
-        settings = STFTSettings(NATIVE_T0, DAY / 3.0, 1.0 / DAY, 30, 5, overlap=3)
+        settings = STFTSettings(
+            NATIVE_T0, DAY / 3.0, 1.0 / DAY, 30, 5, sample_cadence=NATIVE_CADENCE, overlap=3
+        )
         calls = []
 
         class _Table:
@@ -338,6 +433,94 @@ class NativeGridTest(unittest.TestCase):
         self.assertEqual(calls, [(NATIVE_T0 + 0.5 * DAY, DAY / 3.0, 30)])
 
 
+class GroupWindowTest(unittest.TestCase):
+    """The grid's sym_window is the one switch: the data's segment window and the window the
+    group's C++ templates integrate are the same, for either value."""
+
+    NT = 6
+
+    def _settings(self, sym_window):
+        return STFTSettings(
+            t0=0.0, dt=DAY / 3.0, df=1.0 / DAY, NT=self.NT, NF=NATIVE_SAMPLES // 2 + 1,
+            min_freq=340.0 / DAY, max_freq=390.0 / DAY, sample_cadence=NATIVE_CADENCE,
+            overlap=3, sym_window=sym_window, force_backend="cpu",
+        )
+
+    def _group(self, settings, **window):
+        from lisatools.analysiscontainer import AnalysisContainer, AnalysisContainerArray
+        from lisatools.detector import EqualArmlengthOrbits
+        from lisatools.sensitivity import XYZSensitivityBackend
+
+        shape = (3, settings.NT, settings.NF_active)
+        sensitivity = XYZSensitivityBackend(
+            orbits=EqualArmlengthOrbits(force_backend="cpu"), settings=settings, force_backend="cpu"
+        )
+        sensitivity.sens_mat = np.zeros((3,) + shape, dtype=np.complex128)
+        sensitivity.invC = np.ones((3,) + shape, dtype=np.complex128)
+        sensitivity.detC = np.ones(shape[1:])
+        sensitivity.channel_shape = (3, 3)
+        container = AnalysisContainer(
+            settings.associated_class(np.zeros(shape, dtype=np.complex128), settings), sensitivity
+        )
+        group_kwargs = dict(tdi_type="XYZ", window_alpha=1.0, use_midpoint=True, **window)
+        return AnalysisContainerArray([container], domain_group_kwargs=group_kwargs).cpp_splits[0]
+
+    @staticmethod
+    def _template(fresnel, chirp_rate):
+        """The windowed transform of exp(i [0.3 + 2 pi f0 tau + pi alpha tau^2]), tau from the
+        midpoint of the segment starting at zero, at CHIRP_BINS."""
+        frequencies = CHIRP_BINS / DAY
+        output = np.zeros(frequencies.size, dtype=np.complex128)
+        fresnel.compute_fourier_values(
+            output, np.ones(1), np.full(1, 0.3), np.full(1, CHIRP_CARRIER), np.full(1, chirp_rate),
+            np.zeros(1), frequencies, 1.0, 1, frequencies.size,
+        )
+        return output
+
+    @staticmethod
+    def _direct_sum(window, chirp_rate):
+        """h sum_n w_n s(t_n) exp(-2 pi i f t_n) over the segment's samples t_n = n h."""
+        times = np.arange(NATIVE_SAMPLES) * NATIVE_CADENCE
+        tau = times - 0.5 * DAY
+        signal = window * np.exp(
+            1j * (0.3 + 2.0 * np.pi * CHIRP_CARRIER * tau + np.pi * chirp_rate * tau * tau)
+        )
+        return NATIVE_CADENCE * (np.exp(-2j * np.pi * np.outer(CHIRP_BINS / DAY, times)) @ signal)
+
+    def test_templates_integrate_the_data_window(self):
+        windows = {flag: self._settings(flag).segment_window(NATIVE_CADENCE) for flag in (True, False)}
+        for sym_window in (True, False):
+            settings = self._settings(sym_window)
+            group = self._group(settings)
+            self.assertEqual(group.use_sym_window, sym_window)
+            self.assertEqual(group.cpp_domain.diff_comp, settings.differential_component)
+            span = (NATIVE_SAMPLES - 1) * NATIVE_CADENCE if sym_window else DAY
+            self.assertEqual(
+                (group.cpp_fresnel.seg_duration, group.cpp_fresnel.taper_duration), (DAY, span / 2.0)
+            )
+            for chirp_rate in CHIRP_RATES:
+                with self.subTest(sym_window=sym_window, chirp_rate=chirp_rate):
+                    values = self._template(group.cpp_fresnel, chirp_rate)
+                    own = self._direct_sum(windows[sym_window], chirp_rate)
+                    other = self._direct_sum(windows[not sym_window], chirp_rate)
+                    peak = np.abs(own).max()
+                    own_error = np.abs(values - own).max() / peak
+                    other_error = np.abs(values - other).max() / peak
+                    self.assertLess(own_error, OWN_WINDOW_BOUND, msg=f"own: {own_error:.3e}")
+                    self.assertGreater(
+                        other_error, OTHER_WINDOW_FLOOR, msg=f"other: {other_error:.3e}"
+                    )
+
+    def test_group_agrees_with_the_grid(self):
+        """An explicit use_sym_window may repeat the grid's window, not contradict it."""
+        for sym_window in (True, False):
+            settings = self._settings(sym_window)
+            self.assertEqual(self._group(settings, use_sym_window=sym_window).use_sym_window,
+                             sym_window)
+            with self.assertRaises(ValueError):
+                self._group(settings, use_sym_window=not sym_window)
+
+
 class InvalidInputTest(unittest.TestCase):
     def test_overlap_two_is_refused(self):
         with self.assertRaises(ValueError):
@@ -346,6 +529,15 @@ class InvalidInputTest(unittest.TestCase):
     def test_df_must_match_segment(self):
         with self.assertRaises(ValueError):
             STFTSettings(T0, 32.0, 1.0 / 32.0, 10, 49, overlap=3)
+
+    def test_symmetric_window_needs_the_sample_spacing(self):
+        grid = (T0, NHOP * DT, 1.0 / (NPERSEG * DT), 10, NPERSEG // 2 + 1)
+        with self.assertRaises(ValueError):
+            STFTSettings(*grid, overlap=OVERLAP)
+        settings = STFTSettings(*grid, sample_cadence=DT, overlap=OVERLAP)
+        with self.assertRaises(ValueError):
+            # * A signal sampled at another spacing would get another window.
+            settings.check_segment_window(np.zeros(NPERSEG // 2), 2.0 * DT)
 
     def test_hop_must_be_whole_samples(self):
         with self.assertRaises(ValueError):
@@ -387,23 +579,38 @@ class GuardTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             STFTComputationGroup(SimpleNamespace(settings=self.settings), window_alpha=0.2)
 
-    def test_computation_group_keeps_the_periodic_window(self):
-        """The symmetric window belongs to tukey()-windowed contiguous data: an overlapping grid
-        hands the Fresnel wrap no samples, a contiguous one its N and h."""
+    def test_computation_group_window_arguments(self):
+        """The symmetric window hands the Fresnel wrap the N and h of a segment, not of a hop."""
         from types import SimpleNamespace
 
         from lisatools.domaincomputation import STFTComputationGroup
 
-        def window_kwargs(settings):
-            stub = SimpleNamespace(settings=settings, window_alpha=1.0, use_sym_window=True)
+        def window_kwargs(settings, use_sym_window):
+            stub = SimpleNamespace(
+                settings=settings, window_alpha=1.0, use_sym_window=use_sym_window
+            )
             return STFTComputationGroup._fresnel_window_kwargs(stub)
 
-        self.assertEqual(self.settings.sample_cadence, DT)
-        self.assertEqual(window_kwargs(self.settings), {})
+        symmetric = dict(window_samples=NPERSEG, sample_cadence=DT)
+        self.assertEqual(window_kwargs(self.settings, True), symmetric)
+        self.assertEqual(window_kwargs(self.settings, False), {})
         contiguous = get_stft_settings(record_times(), NPERSEG * DT, force_backend="cpu")
-        self.assertEqual(
-            window_kwargs(contiguous), dict(window_samples=NPERSEG, sample_cadence=DT)
+        self.assertEqual(window_kwargs(contiguous, True), symmetric)
+
+    def test_computation_group_refuses_another_window(self):
+        from types import SimpleNamespace
+
+        from lisatools.domaincomputation import STFTComputationGroup
+
+        periodic = get_stft_settings(
+            record_times(), NPERSEG * DT, overlap=OVERLAP, sym_window=False, force_backend="cpu"
         )
+        for settings, contradiction in ((self.settings, False), (periodic, True)):
+            with self.assertRaises(ValueError):
+                STFTComputationGroup(
+                    SimpleNamespace(settings=settings), window_alpha=1.0,
+                    use_sym_window=contradiction,
+                )
 
     def test_store_window_cells_keep_overlap(self):
         """The GB band buffer's store-window cells are windows of the same overlapping grid."""
@@ -417,6 +624,14 @@ class GuardTest(unittest.TestCase):
         self.assertEqual((cell.overlap, cell.dt, cell.seg_duration, cell.NF_active),
                          (OVERLAP, self.settings.dt, self.settings.seg_duration, 8))
         self.assertEqual(cell.differential_component, self.settings.differential_component)
+        periodic = get_stft_settings(
+            record_times(), NPERSEG * DT, overlap=OVERLAP, sym_window=False, min_freq=0.05,
+            max_freq=0.3, force_backend="cpu",
+        )
+        stub._basis_settings = periodic
+        cell = Buffer._build_per_band_basis_settings(stub)
+        self.assertEqual((cell.sym_window, cell.differential_component),
+                         (False, periodic.differential_component))
 
     def test_batched_psd_likelihood(self):
         from types import SimpleNamespace

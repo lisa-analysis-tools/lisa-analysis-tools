@@ -94,9 +94,8 @@ where the overlap geometry (`seg_duration`, `overlap`) meets l2d-dev's symmetric
   `seg_duration` (wrap check and DFFR check; was `dt`). On a contiguous grid both are `dt`.
 - `STFTSettings`: `sample_cadence` and `overlap`; `get_stft_settings` sets `sample_cadence` on both
   the contiguous and the overlapping grid; the store-window cells of gbbands keep both.
-- `STFTComputationGroup._fresnel_window_kwargs` returns nothing on an overlapping grid: its data
-  are cut with `segment_window`, not `tukey()`, so its templates keep the periodic window whatever
-  `use_sym_window` says.
+- `STFTComputationGroup._fresnel_window_kwargs` returned nothing on an overlapping grid (periodic
+  templates whatever `use_sym_window` said). Replaced the same day, see the next section.
 - ABI stays 2 (no downstream asserts the value); its history line names the symmetric-window fields.
 
 ## Review (CPU, macOS, scratch builds of LAT and of GBGPU l2d-dev 34fb1e9 against the merged headers)
@@ -109,3 +108,41 @@ where the overlap geometry (`seg_duration`, `overlap`) meets l2d-dev's symmetric
 - `test_gbspecial_flow_stft.test_in_model_propose_two_passes` errors (`_periodic_cache` missing on
   `GBSpecialStretchMove`): the test and `gbspecialmove.py` are l2d-dev's, untouched by the merge.
 - [ ] GPU: rebuild LAT and GBGPU together, rerun the oracle and the suites.
+
+---
+
+# Symmetric segment window on overlapping grids (2026-11-24)
+
+Decided with the user: an overlapping grid defaults to the symmetric Tukey alpha = 1 window, for
+data and templates alike, with the periodic window selectable in one place.
+
+## Checklist
+- [x] `STFTSettings.sym_window` (default `True`; needs `sample_cadence` on an overlapping grid):
+      `kwargs` (only when `False`), `__eq__`, `__repr__`, `get_slice`, `make_factory`,
+      `get_stft_settings` (through its kwargs), gbbands store-window cells
+- [x] `segment_window`: `sin^2(pi n / (N - 1))` symmetric, `sin^2(pi n / N)` periodic. The
+      half-sample-offset window of round 1 is gone: it matched neither C++ model (segment mismatch
+      2.2e-8 against the periodic templates)
+- [x] `window_power`: `3 overlap / 8`, times `(N - 1) / N` for the symmetric window (the mean of
+      the summed squares); `check_segment_window` to rounding (periodic) or `0.5 / N` (symmetric)
+- [x] `STFTComputationGroup(use_sym_window=None)`: `True` on a contiguous grid as before, the
+      grid's `sym_window` on an overlapping one; a contradicting value is refused
+- [x] Tests (41 in `test_stft_overlap`), oracle for both windows, docs/response/dffr/README.md
+- [ ] GPU: rebuild LAT and GBGPU together, rerun the oracle and the suites (no C++ changed here)
+
+## Review (CPU, macOS, scratch builds)
+- Why the symmetric window cannot sum exactly: its period is N - 1 samples and the hop N / overlap.
+  Largest departure from the mean 0.386 / N (overlap 3), 0.06 / N (overlap 4); 4.7e-5 at one day
+  of 10 s samples.
+- Templates against the direct sum over a segment's windowed samples (real group, one-day
+  segments, hop a third): 1.1e-13 of the peak at most with the grid's window, 2.0e-4 with the other.
+- Parseval (white noise): pixels times `differential_component` equal the time-domain sum with
+  each sample weighted by its summed squares / `window_power` to 1e-12, for both windows.
+- Oracle, both windows and both responses: ALL OK, templates bit-exact, terms <= 2.2e-14.
+- `test_fresnel`, `test_stft_store_windows`, `test_stft_cross_terms`, `test_gb_likelihood_engine`,
+  `test_l2d_gb`, `test_domain_backend_threading`, `test_sobbh_tf_setup`, `test_band_view`,
+  `test_gb_search_interface`: all OK.
+- Not wired for either window: the global-fit engine cuts STFT data with its own
+  `windowfun(window_type, nperseg, alpha)`, which an overlapping grid refuses unless it is the
+  grid's segment window; stft_band_structure, the batched PSD likelihood, GWTF and waveformbase
+  still refuse or bypass overlapping grids (round 1 guards).

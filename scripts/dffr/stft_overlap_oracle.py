@@ -8,13 +8,15 @@ from the three offset grids, for the 24 production sources and both responses:
 * ``fill_global_stft`` on the overlapping grid equals, segment by segment, the templates of the
   offset grids;
 * every inner product the C++ kernels return (d|h), (h|h), the five swap terms, the log-likelihood
-  gradient, the Fisher matrix and the F-statistic N and M (DFFR) equals 8/9 (the weight
-  df / window_power) times the sum over the three offset grids.
+  gradient, the Fisher matrix and the F-statistic N and M (DFFR) equals 1 / window_power (the
+  weight df / window_power over the offset grids' df) times the sum over the three offset grids:
+  8/9 for the periodic window, 8/9 N / (N - 1) for the symmetric one.
 
-The overlapping grid runs through a real ``STFTComputationGroup`` (seg_duration, diff_comp and the
-kinematics table from the group); the offset grids run through today's contiguous wraps. The grid
-start is a whole second and the hop 28800 s, so every segment start and midpoint is the same
-double on both sides.
+Both segment windows of the overlapping grid run: the symmetric one (``sym_window``, the default)
+and the periodic one. The overlapping grid runs through a real ``STFTComputationGroup``
+(seg_duration, diff_comp, the window and the kinematics table from the group); the offset grids
+run through today's contiguous wraps, with the same window. The grid start is a whole second and
+the hop 28800 s, so every segment start and midpoint is the same double on both sides.
 
     python stft_overlap_oracle.py [cpu|gpu] [--nt 8]
 """
@@ -57,7 +59,7 @@ def make_comp(orbits, device, response, nt):
     )
 
 
-def offset_group(comp, band, data, invc, response):
+def offset_group(comp, band, data, invc, response, sym_window):
     """Today's contiguous wraps on one offset grid, as the Phase 0 script builds them."""
     from lisatools.domaincomputation import KINEMATICS_TABLE_FIELDS
 
@@ -66,8 +68,12 @@ def offset_group(comp, band, data, invc, response):
     grid = (band.NT, band.NF_active, 3, band.t0, band.min_freq, band.max_freq, band.dt, band.df)
     domain = backend.STFTDomainWrap(*grid, data_d.reshape(-1), invc_d.reshape(-1), 1, 1,
                                     backend.TDITypeDict["XYZ"])
+    window = {}
+    if sym_window:
+        window = dict(window_samples=band.get_nperseg(band.sample_cadence),
+                      sample_cadence=band.sample_cadence)
     fresnel = backend.STFTFresnelWrap(*grid, window_alpha=HANN, use_midpoint=True,
-                                      linear_envelope=True)
+                                      linear_envelope=True, **window)
     kinematics, arrays = None, {}
     if response == "dffr":
         arrays = {n: xp.zeros(int(np.prod(s)) * band.NT) for n, s in KINEMATICS_TABLE_FIELDS}
@@ -172,12 +178,19 @@ def main():
 
     offset_bands = [production_settings(t0 + o * hop, nt, device)[0] for o in range(OVERLAP)]
     band0 = offset_bands[0]
-    overlap_band = STFTSettings(
-        t0=t0, dt=hop, df=band0.df, NT=OVERLAP * nt, NF=band0.NF, min_freq=band0.min_freq,
-        max_freq=band0.max_freq, overlap=OVERLAP, force_backend=device,
-    )
-    assert overlap_band.NF_active == band0.NF_active
-    assert overlap_band.differential_component == band0.df * 8.0 / 9.0
+    samples = band0.get_nperseg(band0.sample_cadence)
+    overlap_bands = {}
+    for sym_window in (True, False):
+        overlap_band = STFTSettings(
+            t0=t0, dt=hop, df=band0.df, NT=OVERLAP * nt, NF=band0.NF, min_freq=band0.min_freq,
+            max_freq=band0.max_freq, sample_cadence=band0.sample_cadence, overlap=OVERLAP,
+            sym_window=sym_window, force_backend=device,
+        )
+        assert overlap_band.NF_active == band0.NF_active
+        power = 9.0 / 8.0 * ((samples - 1) / samples if sym_window else 1.0)
+        assert overlap_band.window_power == power
+        assert overlap_band.differential_component == band0.df / power
+        overlap_bands[sym_window] = overlap_band
 
     params, _, _ = production_sources(band0)
     partner = params[::-1].copy()
@@ -193,22 +206,28 @@ def main():
     print(f"{params.shape[0]} sources, {nt} one-day segments per offset grid, "
           f"{OVERLAP * nt} overlapping segments, {band0.NF_active} bins, device {device}")
     failures = 0
-    for response in ("tdi_on_the_fly", "dffr"):
+    for sym_window, response in ((s, r) for s in (True, False) for r in ("tdi_on_the_fly", "dffr")):
+        overlap_band = overlap_bands[sym_window]
+        weight = 1.0 / overlap_band.window_power
         offsets = []
         for o, band in enumerate(offset_bands):
             comp = make_comp(orbits, device, response, nt)
-            comp.stft_comps = offset_group(comp, band, *draws[o], response)
+            comp.stft_comps = offset_group(comp, band, *draws[o], response, sym_window)
             offsets.append(evaluate(comp, params, partner, band))
 
         _keep, group = overlapping_group(overlap_band, data, invc, device)
+        assert group.use_sym_window == sym_window
         assert group.cpp_fresnel.seg_duration == SEGMENT_DURATION
+        span = (samples - 1) * band0.sample_cadence if sym_window else SEGMENT_DURATION
+        assert group.cpp_fresnel.taper_duration == span / 2.0
         assert group.cpp_domain.seg_duration == SEGMENT_DURATION
         assert group.cpp_domain.diff_comp == overlap_band.differential_component
         comp = make_comp(orbits, device, response, nt)
         comp.stft_comps = group
         overlapping = evaluate(comp, params, partner, overlap_band)
 
-        print(f"\n[{response}]")
+        print(f"\n[{response}, {'symmetric' if sym_window else 'periodic'} window, "
+              f"weight {weight:.10f}]")
         templates = overlapping["templates"]
         peak = np.abs(templates).reshape(len(templates), -1).max(axis=1)
         error = max(
@@ -224,13 +243,13 @@ def main():
         for name in overlapping:
             if name == "templates":
                 continue
-            expected = 8.0 / 9.0 * sum(offsets[o][name] for o in range(OVERLAP))
+            expected = weight * sum(offsets[o][name] for o in range(OVERLAP))
             errors[name] = relative_error(name, overlapping[name], expected)
             if name.startswith("grad"):
                 continue
             ok = errors[name] <= SCALAR_TOLERANCE
             failures += not ok
-            print(f"  {name:20s} = 8/9 sum over offsets: max rel {errors[name]:.2e}  "
+            print(f"  {name:20s} = weight * sum over offsets: max rel {errors[name]:.2e}  "
                   f"{'OK' if ok else 'FAIL'}")
         narrow, wide = errors["grad"], errors["grad wide steps"]
         ok = bool(np.all((narrow <= SCALAR_TOLERANCE)

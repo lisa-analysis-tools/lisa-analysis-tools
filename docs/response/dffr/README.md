@@ -220,6 +220,15 @@ These apply to both responses and were measured in the validation.
   symmetric window costs DFFR 1.6 % in `get_ll` and 3.6 % in `fill_global` (365 segments, 1024
   sources, an A100 MIG slice) and the existing response nothing; the periodic window runs as fast
   as before.
+  An overlapping grid (`STFTSettings(overlap=3)`) owns its segment window, Tukey with alpha = 1:
+  `STFTSettings.sym_window` (default `True`) selects it for the data (`segment_window`), for the
+  normalisation (`window_power`) and for the templates of both responses, and the group takes it
+  from there; `use_sym_window` may repeat it, not contradict it. The periodic window's squares sum
+  to 3 overlap / 8 at every sample. The symmetric window spans N - 1 of the N sample spacings of a
+  segment, so its squares sum to 3 overlap / 8 * (N - 1) / N on average and depart from that by up
+  to 0.4 / N from sample to sample (4.7e-5 at one day of 10 s samples, overlap 3). Either way the
+  templates equal the sum over a segment's windowed samples to 1e-13 of the peak; with the other
+  window they differ by 2e-4.
 - `linear_envelope`. With it, DFFR and the existing response agree to a median mismatch of 5.6e-10
   on the production fixtures; without it each holds the amplitude constant over a segment in its
   own way, and they differ by about 1e-5. The TDI generation changes nothing between them. Since
