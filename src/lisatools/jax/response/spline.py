@@ -85,3 +85,68 @@ def eval_cubic_spline(
     seg = jnp.clip(jnp.searchsorted(x, x_new, side="right") - 1, 0, n - 2)
     dx = x_new - x[seg]
     return y[seg] + c1[seg] * dx + c2[seg] * dx * dx + c3[seg] * dx * dx * dx
+
+
+# ``spline_type`` of GPUBackendTools for nodes with no assumed spacing.
+CUBIC_SPLINE_GENERAL_SPACING = 3
+
+
+class CubicSplineJAX:
+    """A batch of cubic splines fitted in JAX.
+
+    Stands in for :class:`gpubackendtools.interpolate.CubicSplineInterpolant` where derivatives
+    must pass through the fit: same storage (flat ``x``, ``y``, ``c1``, ``c2``, ``c3`` of length
+    ``ninterps * length``) and the same ``cpp_class_args`` tuple, which the backend's
+    ``CubicSplineWrap`` accepts.
+
+    Args:
+        x: Increasing nodes, shape ``(..., length)``.
+        y: Values at the nodes, same shape. Each leading index is one spline.
+    """
+
+    def __init__(self, x, y):
+        x = jnp.asarray(x)
+        y = jnp.asarray(y)
+        if x.shape != y.shape:
+            raise ValueError(f"x and y must have the same shape; got {x.shape} and {y.shape}.")
+        self.reshape_shape = x.shape
+        self.length = int(x.shape[-1])
+        self.ninterps = int(x.size // self.length)
+        self.spline_type = CUBIC_SPLINE_GENERAL_SPACING
+        x_rows = x.reshape(self.ninterps, self.length)
+        y_rows = y.reshape(self.ninterps, self.length)
+        c1, c2, c3 = jax.vmap(fit_cubic_spline)(x_rows, y_rows)
+        self.x_flat = x_rows.reshape(-1)
+        self.y_flat = y_rows.reshape(-1)
+        self.c1_flat = c1.reshape(-1)
+        self.c2_flat = c2.reshape(-1)
+        self.c3_flat = c3.reshape(-1)
+
+    @property
+    def cpp_class_args(self) -> tuple:
+        """Arguments of the backend ``CubicSplineWrap``."""
+        return (
+            self.x_flat, self.y_flat, self.c1_flat, self.c2_flat, self.c3_flat,
+            self.ninterps, self.length, self.spline_type,
+        )
+
+    def __call__(self, x_new) -> jnp.ndarray:
+        """Evaluate every spline at its own points.
+
+        Args:
+            x_new: Shape ``leading + (m,)`` with the leading shape of the fitted ``x``.
+
+        Returns:
+            Values, same shape as ``x_new``.
+        """
+        x_new = jnp.asarray(x_new)
+        if x_new.shape[:-1] != self.reshape_shape[:-1]:
+            raise ValueError(
+                f"x_new has leading shape {x_new.shape[:-1]}; the splines have {self.reshape_shape[:-1]}."
+            )
+        rows = tuple(
+            a.reshape(self.ninterps, self.length)
+            for a in (self.x_flat, self.y_flat, self.c1_flat, self.c2_flat, self.c3_flat)
+        )
+        out = jax.vmap(eval_cubic_spline)(*rows, x_new.reshape(self.ninterps, -1))
+        return out.reshape(x_new.shape)

@@ -42,3 +42,18 @@ class TDIConfigWrapJAX:
         self.channels = np.asarray(channels, dtype=np.int32)
         self.num_units = int(num_units)
         self.num_channels = int(num_channels)
+
+    # Hashable by content, so a configuration can be a static argument of a compiled kernel
+    # and two equal configurations share one compilation.
+    def _key(self) -> tuple:
+        arrays = (
+            self.unit_starts, self.unit_lengths, self.tdi_base_links,
+            self.tdi_link_combinations, self.tdi_signs, self.channels,
+        )
+        return tuple(a.tobytes() for a in arrays) + (self.num_units, self.num_channels)
+
+    def __hash__(self) -> int:
+        return hash(self._key())
+
+    def __eq__(self, other) -> bool:
+        return isinstance(other, TDIConfigWrapJAX) and self._key() == other._key()

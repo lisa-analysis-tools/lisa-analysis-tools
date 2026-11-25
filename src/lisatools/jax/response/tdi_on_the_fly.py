@@ -178,12 +178,17 @@ def fd_spline_tdi(
     *,
     orbits: OrbitsWrapJAX,
     tdi_config: TDIConfigWrapJAX,
+    apply_amplitude: bool = False,
 ) -> TDIArrays:
     """TDI on the fly for one source given by samples of its amplitude and frequency.
 
-    The response is built for a unit-amplitude wave of phase ``2 pi f(t) t``; the amplitude
-    spline then scales ``tdi_amp`` (and the complex samples), as in
-    ``FDSplineTDIWaveform::get_tdi``.
+    The response is built for a unit-amplitude wave of phase ``2 pi f(t) t``.
+
+    ``apply_amplitude`` decides whether the amplitude spline then scales ``tdi_amp`` and the
+    complex samples. The C++ defines that scaling (``FDSplineTDIWaveform::get_tdi``) but does
+    not run it: ``get_tdi`` is not virtual and ``LISATDIonTheFly::run_wave_tdi`` calls the base
+    one, so the C++ ``FDTDIonTheFly`` returns the unit-amplitude response. The default
+    (``False``) matches what the C++ returns; ``True`` is what its source describes.
 
     Args:
         t_nodes: Times of the samples [s], increasing, shape ``(m,)``.
@@ -196,6 +201,7 @@ def fd_spline_tdi(
         t_eval: Times at which the TDI channels are evaluated [s], shape ``(n,)``.
         orbits: The JAX orbits.
         tdi_config: The JAX TDI configuration.
+        apply_amplitude: Scale the output by the amplitude spline. Default ``False``.
 
     Returns:
         ``(channels, tdi_amp, tdi_phase, phase_ref)``, see :func:`run_single_source`.
@@ -205,5 +211,7 @@ def fd_spline_tdi(
     channels, tdi_amp, tdi_phase, phase_ref = run_single_source(
         params, t_eval, source, orbits, tdi_config
     )
+    if not apply_amplitude:
+        return channels, tdi_amp, tdi_phase, phase_ref
     amp = eval_cubic_spline(*_fitted(t_nodes, amp_nodes), t_eval)
     return channels * amp, tdi_amp * amp, tdi_phase, phase_ref

@@ -35,18 +35,19 @@ warnings.simplefilter("ignore", DeprecationWarning)
 _ORBIT_CACHE = {}
 
 
-def _orbits(orbits_cls=EqualArmlengthOrbits):
-    """CPU-backend orbits on a one-hour grid, built once per class.
+def _orbits(orbits_cls=EqualArmlengthOrbits, grid_step=3600.0):
+    """CPU-backend orbits on a coarse grid (one hour by default), built once per class and step.
 
     The default grid (``linear_interp_setup``: 50 s over the whole file) is 3 million rows and
     costs 3 GB to build; both
     backends read the same tables here, so a coarse grid tests the same code for 1/70 of that.
     """
-    if orbits_cls not in _ORBIT_CACHE:
-        orbits = orbits_cls(force_backend="cpu", linear_interp_setup=False, dt=3600.0)
+    key = (orbits_cls, grid_step)
+    if key not in _ORBIT_CACHE:
+        orbits = orbits_cls(force_backend="cpu", linear_interp_setup=False, dt=grid_step)
         orbits.pycppdetector_args  # build the grid once; copies of a configured orbit share it
-        _ORBIT_CACHE[orbits_cls] = orbits
-    return _ORBIT_CACHE[orbits_cls]
+        _ORBIT_CACHE[key] = orbits
+    return _ORBIT_CACHE[key]
 
 
 def _rel(a, b):
@@ -237,8 +238,265 @@ class TestJaxTDSplineKernel(unittest.TestCase):
         out = channels(0.0)
         self.assertTrue(bool(jnp.all(jnp.isfinite(out.real) & jnp.isfinite(out.imag))))
         self.assertGreater(float(jnp.abs(out).max()), 0.0)
-        grad = jax.jacfwd(lambda lam: jnp.abs(channels(lam)) ** 2)(0.0)
+        # reverse mode: an infinite 1 / (1 - k.n) behind a mask would still give 0 * inf = NaN
+        grad = jax.grad(lambda lam: jnp.sum(jnp.abs(channels(lam)) ** 2) * 1e40)(0.0)
         self.assertTrue(bool(jnp.all(jnp.isfinite(grad))))
+
+
+@unittest.skipUnless(HAS_JAX, "jax is not installed")
+class TestJaxFDSplineKernel(unittest.TestCase):
+    """fd_spline_tdi against the C++ FDSplineTDIWaveform (through the CPU FDTDIonTheFly)."""
+
+    t_eval = np.linspace(5.0e4, 1.9e7, 1024)
+
+    @staticmethod
+    def _freq_nodes():
+        t, amp, _ = _nodes()
+        freq = _F0[:, None] + _FDOT[:, None] * t[None, :]
+        return t, amp, freq
+
+    def test_matches_cpu(self):
+        from lisatools.jax.response.tdi_on_the_fly import fd_spline_tdi
+        from lisatools.response.tdiconfig import TDIConfig
+        from lisatools.response.tdionfly import FDTDIonTheFly
+
+        t, amp, freq = self._freq_nodes()
+        gen = FDTDIonTheFly(
+            self.t_eval, amp, freq, None, 0.1, 3, t_input=t,
+            tdi_config=TDIConfig("2nd generation", force_backend="cpu"),
+            orbits=_orbits(), force_backend="cpu",
+        )
+        ref = gen(_INC, _PSI, _LAM, _BETA)
+        orbits, tdi_config = _jax_handles()
+
+        def one(amp_i, freq_i, inc, psi, lam, beta):
+            return fd_spline_tdi(
+                jnp.asarray(t), amp_i, freq_i, inc, psi, lam, beta, jnp.asarray(self.t_eval),
+                orbits=orbits, tdi_config=tdi_config,
+            )
+
+        channels, tdi_amp, tdi_phase, phase_ref = jax.vmap(one)(
+            jnp.asarray(amp), jnp.asarray(freq),
+            jnp.asarray(_INC), jnp.asarray(_PSI), jnp.asarray(_LAM), jnp.asarray(_BETA),
+        )
+        ref_complex = _complex_tdi(ref.tdi_amp, ref.tdi_phase, ref.phase_ref)
+        self.assertGreater(np.abs(ref_complex).max(), 0.0)
+        self.assertLess(_rel(channels, ref_complex), 1e-9)
+        self.assertLess(_rel(tdi_amp, ref.tdi_amp), 1e-9)
+        self.assertLess(float(np.abs(np.asarray(phase_ref) - np.asarray(ref.phase_ref)).max()), 1e-8)
+        self.assertLess(float(np.abs(np.asarray(tdi_phase) - np.asarray(ref.tdi_phase)).max()), 1e-8)
+        # The C++ returns the response of a unit-amplitude wave: its amplitude spline is unused.
+        self.assertGreater(np.abs(np.asarray(ref.tdi_amp)).max(), 1e-3)
+
+    def test_apply_amplitude_scales_by_the_amplitude_spline(self):
+        from lisatools.jax.response.spline import eval_cubic_spline, fit_cubic_spline
+        from lisatools.jax.response.tdi_on_the_fly import fd_spline_tdi
+
+        t, amp, freq = self._freq_nodes()
+        orbits, tdi_config = _jax_handles()
+        args = (jnp.asarray(t), jnp.asarray(amp[0]), jnp.asarray(freq[0]),
+                _INC[0], _PSI[0], _LAM[0], _BETA[0], jnp.asarray(self.t_eval))
+        unit = fd_spline_tdi(*args, orbits=orbits, tdi_config=tdi_config)
+        scaled = fd_spline_tdi(*args, orbits=orbits, tdi_config=tdi_config, apply_amplitude=True)
+        amp_at = eval_cubic_spline(args[0], args[1], *fit_cubic_spline(args[0], args[1]), args[-1])
+        np.testing.assert_allclose(np.asarray(scaled[1]), np.asarray(unit[1] * amp_at), rtol=1e-14)
+        np.testing.assert_allclose(np.asarray(scaled[0]), np.asarray(unit[0] * amp_at), rtol=1e-14)
+        np.testing.assert_array_equal(np.asarray(scaled[2]), np.asarray(unit[2]))
+
+
+@unittest.skipUnless(HAS_JAX, "jax is not installed")
+class TestJaxTDTDIonTheFlyFrontend(unittest.TestCase):
+    """TDTDIonTheFly / FDTDIonTheFly with force_backend="jax" against the CPU ones."""
+
+    t_eval = np.linspace(5.0e4, 1.9e7, 1024)
+
+    def _generator(self, backend, amp_scale=1.0, generation="2nd generation"):
+        from lisatools.response.tdiconfig import TDIConfig
+        from lisatools.response.tdionfly import TDTDIonTheFly
+
+        t, amp, phase = _nodes()
+        to_backend = jnp.asarray if backend == "jax" else np.asarray
+        return TDTDIonTheFly(
+            to_backend(self.t_eval), amp_scale * to_backend(amp), to_backend(phase), 0.1, 3,
+            t_input=to_backend(t), tdi_config=TDIConfig(generation, force_backend=backend),
+            orbits=_orbits(), force_backend=backend,
+        )
+
+    def test_matches_cpu(self):
+        ref = self._generator("cpu")(_INC, _PSI, _LAM, _BETA)
+        out = self._generator("jax")(*(jnp.asarray(v) for v in (_INC, _PSI, _LAM, _BETA)))
+        self.assertEqual(out.tdi_amp.shape, (3, 3, self.t_eval.size))
+        ref_complex = _complex_tdi(ref.tdi_amp, ref.tdi_phase, ref.phase_ref)
+        self.assertLess(
+            _rel(_complex_tdi(out.tdi_amp, out.tdi_phase, out.phase_ref), ref_complex), 1e-9
+        )
+        self.assertLess(_rel(out.tdi_amp, ref.tdi_amp), 1e-9)
+        self.assertLess(float(np.abs(np.asarray(out.tdi_phase) - np.asarray(ref.tdi_phase)).max()), 1e-8)
+        self.assertLess(float(np.abs(np.asarray(out.phase_ref) - np.asarray(ref.phase_ref)).max()), 1e-8)
+        self.assertLess(_rel(out.X, ref.X), 1e-9)
+
+    def test_output_splines_match_cpu(self):
+        ref = self._generator("cpu")(_INC, _PSI, _LAM, _BETA, return_spline=True)
+        out = self._generator("jax")(
+            *(jnp.asarray(v) for v in (_INC, _PSI, _LAM, _BETA)), return_spline=True
+        )
+        t_dense = np.tile(np.linspace(1.0e5, 1.8e7, 5000), (3, 1))
+        expected = np.asarray(ref.eval_tdi(t_dense))
+        got = np.asarray(out.eval_tdi(jnp.asarray(t_dense)))
+        self.assertEqual(got.shape, expected.shape)
+        self.assertLess(_rel(got, expected), 1e-8)
+
+    def test_gradients_through_the_frontend(self):
+        """Derivatives pass through the frontend, including the spline fit of the input samples."""
+        angles = tuple(jnp.asarray(v) for v in (_INC, _PSI, _LAM, _BETA))
+
+        def loss(p):
+            out = self._generator("jax", amp_scale=p[0])(
+                angles[0], angles[1], angles[2] + p[1], angles[3]
+            )
+            return jnp.sum(out.tdi_amp**2) * 1e40
+
+        p0 = jnp.asarray([1.0, 0.0])
+        grad = np.asarray(jax.grad(loss)(p0))
+        # steps large enough to stay above the rounding noise of the loss (the phases are ~1e6 rad)
+        for i, eps in enumerate((1e-4, 1e-4)):
+            dp = jnp.zeros(2).at[i].set(eps)
+            fd = float((loss(p0 + dp) - loss(p0 - dp)) / (2 * eps))
+            self.assertNotEqual(fd, 0.0)
+            self.assertLess(abs(grad[i] - fd), 1e-5 * abs(fd), msg=f"parameter {i}")
+
+    def test_a_second_generator_reuses_the_compiled_kernel(self):
+        from lisatools.jax.response import wrappers
+
+        angles = tuple(jnp.asarray(v) for v in (_INC, _PSI, _LAM, _BETA))
+        self._generator("jax")(*angles)
+        compiled = wrappers.td_spline_kernel._cache_size()
+        self._generator("jax", amp_scale=2.0)(*angles)
+        self.assertEqual(wrappers.td_spline_kernel._cache_size(), compiled)
+
+    def test_orbit_and_spline_tables_are_arguments_of_the_kernel(self):
+        from lisatools.jax.response import wrappers
+
+        gen = self._generator("jax")
+        wave = gen.wave_gen
+        traced = jax.make_jaxpr(
+            lambda *args: wrappers.td_spline_function(*args, tdi_config=wave.tdi_config)
+        )(wave.orbits, wave.first_spline, wave.second_spline, jnp.ones((3, 4)), jnp.asarray(gen.t_arr))
+        shapes = [np.shape(c) for c in traced.consts]
+        rows = int(wave.orbits.sc_N)
+        nodes = _nodes()[0].size
+        self.assertFalse(any(rows in s or nodes in s for s in shapes), msg=str(shapes))
+
+    def test_fd_frontend_matches_cpu(self):
+        from lisatools.response.tdiconfig import TDIConfig
+        from lisatools.response.tdionfly import FDTDIonTheFly
+
+        t, amp, _ = _nodes()
+        freq = _F0[:, None] + _FDOT[:, None] * t[None, :]
+        out = {}
+        for backend in ("cpu", "jax"):
+            to_backend = jnp.asarray if backend == "jax" else np.asarray
+            gen = FDTDIonTheFly(
+                to_backend(self.t_eval), to_backend(amp), to_backend(freq), None, 0.1, 3,
+                t_input=to_backend(t), tdi_config=TDIConfig("2nd generation", force_backend=backend),
+                orbits=_orbits(), force_backend=backend,
+            )
+            out[backend] = gen(*(to_backend(v) for v in (_INC, _PSI, _LAM, _BETA)))
+        ref, got = out["cpu"], out["jax"]
+        ref_complex = _complex_tdi(ref.tdi_amp, ref.tdi_phase, ref.phase_ref)
+        self.assertLess(
+            _rel(_complex_tdi(got.tdi_amp, got.tdi_phase, got.phase_ref), ref_complex), 1e-9
+        )
+        np.testing.assert_allclose(np.asarray(got.f_arr), np.asarray(ref.f_arr), rtol=1e-12)
+
+
+@unittest.skipUnless(HAS_JAX, "jax is not installed")
+class TestOnTheFlyAgainstDirectResponse(unittest.TestCase):
+    """TDI on the fly (JAX) against the direct response on the CPU (C++) and on JAX.
+
+    The same source both ways: the on-the-fly kernel reads splines of its amplitude and phase
+    at the delayed times; the direct response interpolates dense samples of ``h_+ + i h_x``.
+    The two differ by how they see the piecewise-linear orbit: the direct response
+    interpolates its projections across the kinks at the orbit nodes, the on-the-fly kernel
+    evaluates on either side of them. That difference is proportional to the orbit grid step
+    (checked below) and does not depend on the interpolation order.
+    """
+
+    n = 16384
+    dt = 10.0
+    t0 = 30000.0
+    t_buffer = 10000.0
+    angles = (0.7, 0.4, 1.1, 0.35)  # inclination, polarization, longitude, latitude
+
+    @staticmethod
+    def _amp(t):
+        return 1e-21 * (1.0 + 0.3 * np.sin(2e-6 * t))
+
+    def _phase(self, t, f0):
+        return 2 * np.pi * (f0 * (t - self.t0) + 0.5e-11 * (t - self.t0) ** 2)
+
+    def _direct(self, backend, f0, generation, orbits):
+        """X, Y, Z of the direct response and the first valid sample index."""
+        from lisatools.response.directresponse import pyResponseTDI
+
+        inc, psi, lam, beta = self.angles
+        t = self.t0 + np.arange(self.n) * self.dt
+        amp, phase, cosi = self._amp(t), self._phase(t, f0), np.cos(inc)
+        hSp = -np.cos(phase) * amp * (1.0 + cosi * cosi)
+        hSc = -np.sin(phase) * 2.0 * amp * cosi
+        h = (hSp * np.cos(2 * psi) - hSc * np.sin(2 * psi)) + 1j * (
+            hSp * np.sin(2 * psi) + hSc * np.cos(2 * psi)
+        )
+        resp = pyResponseTDI(
+            1.0 / self.dt, self.n, tdi=generation, orbits=orbits, force_backend=backend
+        )
+        resp.get_projections(
+            jnp.asarray(h) if backend == "jax" else h, lam, beta, t0=self.t0, t_buffer=self.t_buffer
+        )
+        return np.asarray(resp.get_tdi_delays()), resp.tdi_start_ind
+
+    def _on_the_fly(self, f0, generation, orbits):
+        from lisatools.jax.orbits import OrbitsWrapJAX
+        from lisatools.jax.response.tdi_config import TDIConfigWrapJAX
+        from lisatools.jax.response.tdi_on_the_fly import td_spline_tdi
+        from lisatools.response.tdiconfig import TDIConfig
+
+        t = self.t0 + np.arange(self.n) * self.dt
+        t_nodes = np.arange(self.t0 - 3000.0, self.t0 + self.n * self.dt + 3000.0, 50.0)
+        channels = td_spline_tdi(
+            jnp.asarray(t_nodes), jnp.asarray(self._amp(t_nodes)),
+            jnp.asarray(self._phase(t_nodes, f0)), *self.angles, jnp.asarray(t),
+            orbits=OrbitsWrapJAX(*orbits.pycppdetector_args),
+            tdi_config=TDIConfigWrapJAX(*TDIConfig(generation, force_backend="cpu").pytdiconfig_args),
+        )[0]
+        return np.asarray(channels.real)  # the TDI of the real waveform
+
+    def _differences(self, f0, generation, orbits):
+        fly = self._on_the_fly(f0, generation, orbits)
+        out = {}
+        for backend in ("cpu", "jax"):
+            direct, start = self._direct(backend, f0, generation, orbits)
+            valid = slice(start, self.n - start)
+            out[backend] = _rel(fly[:, valid], direct[:, valid])
+        return out
+
+    def test_second_generation_matches_both_direct_responses(self):
+        diff = self._differences(3e-3, "2nd generation", _orbits())
+        self.assertLess(diff["cpu"], 5e-7)  # measured 1.2e-7 on the one-hour orbit grid
+        self.assertLess(diff["jax"], 5e-7)
+
+    def test_first_generation_esa_orbits_matches_both_direct_responses(self):
+        diff = self._differences(1e-2, "1st generation", _orbits(ESAOrbits))
+        self.assertLess(diff["cpu"], 1e-7)  # measured 1.4e-8
+        self.assertLess(diff["jax"], 1e-7)
+
+    def test_difference_is_proportional_to_the_orbit_grid_step(self):
+        coarse = self._differences(1e-3, "2nd generation", _orbits(grid_step=3600.0))
+        fine = self._differences(1e-3, "2nd generation", _orbits(grid_step=1200.0))
+        for backend in ("cpu", "jax"):
+            ratio = coarse[backend] / fine[backend]
+            self.assertGreater(ratio, 2.5, msg=backend)  # measured 3.0 for a step 3 times smaller
+            self.assertLess(ratio, 3.5, msg=backend)
 
 
 if __name__ == "__main__":
