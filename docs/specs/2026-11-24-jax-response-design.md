@@ -1,7 +1,8 @@
 # JAX response: direct response and TDI on the fly (design, 2026-11-24)
 
-Status: **rounds 1 (backend repair + direct response) and 2 (TDI on the fly) implemented**, on the
-CPU only; round 3 is a sketch.
+Status: **rounds 1 (backend repair + direct response), 2 (TDI on the fly) and 3a
+(`PhenomTHMTDIWaveform` computed in JAX, with a hand-over of the result to another backend)
+implemented**, on the CPU only; the later rounds are a sketch.
 Checklist: `tasks/todo_jax_response.md`.
 Branch `feat-jax-response` (from `origin/fix/l2d-dev-tmp` at `b86e3731`), worktree
 `.claude/worktrees/jax-response`.
@@ -148,6 +149,95 @@ the scaled output. Nothing in LAT, GBGPU or BBHx uses `FDTDIonTheFly`.
 Not done in round 2: any run on a GPU; `jit` / `vmap` of the frontends as a whole (use the
 functional layer); the all-JAX phentax waveform classes; the full project test suite (see the
 checklist).
+
+## Round 3a results: `PhenomTHMTDIWaveform` computed in JAX (2026-11-25)
+
+Decision by the user (2026-11-25): the generic setup (data, residuals, likelihood) still relies on
+cupy, so the class does waveform + response + FFT in JAX and must be able to **return the finished
+signal on another backend**. JAX output stays available, because derivatives need it.
+
+What changed:
+
+- `PhenomTHMTDIWaveform(force_backend="jax")` keeps the phentax output in JAX through the response
+  and the FFT / STFT. The DLPack hop that sat after phentax is gone on this backend
+  (`JaxBase._from_jax` returns the array as it is when the owner's `xp` is `jax.numpy`;
+  `_to_jax` passes JAX arrays and traced values through).
+- New argument **`output_backend`** on `TDWaveformBase` (passed through by
+  `TDPyResponseWaveformBase` and `TDTDIOnFlyWaveformBase`, listed in `wrapper_kwargs`). `None`
+  (default): results on the compute backend. With `force_backend="jax"` it may name another
+  backend (`"cpu"`, `"cuda12x"`, `"gpu"`): `__call__`, `get_signals_for_residuals` and
+  `get_td_signals` (the three methods the global fit uses) hand their result over once, at the
+  return. `compute_tdi_channels` always returns compute-backend arrays. Any other mixed pair
+  raises `ValueError`.
+- The hand-over: JAX to cupy by `cp.from_dlpack` (same device, no copy; the call the class made
+  after phentax before); JAX to numpy by `np.array` (one copy: the no-copy view of a JAX array is
+  read-only). Domain objects go through `DomainBase.with_backend`, which gained the JAX branches
+  (to JAX, and from JAX to cupy / numpy).
+- JAX-only branches at the in-place writes of the time-domain base: the scatter of
+  `build_common_grid`, the chunk assembly of `fft`, `_td_signal_on_grid`, and `tukey`. **The
+  numpy / cupy statements are unchanged** (they are on the path of the production runs and cupy
+  cannot be run here); one form for all three array modules can follow once it runs on the cluster.
+- A WDM target on the JAX backend raises `NotImplementedError` at construction (the WDM transform
+  writes in place).
+
+Measured on this Mac (arm64, JAX on CPU), JAX against the `cpu` backend, TDI 2 XYZ, order 25,
+3.8 days at 10 s, one-hour orbit grid:
+
+| Quantity | JAX vs `cpu` |
+|---|---|
+| Polarizations out of `wave_gen` | identical |
+| TDI channels, median sample / worst sample | 5e-16 / 1.8e-12 of the maximum |
+| `__call__` and `get_signals_for_residuals`, FD, worst sample | 5.4e-13 |
+| `__call__` and `get_signals_for_residuals`, STFT, worst sample | 2.8e-13 |
+| White-noise `<h|h>`, `<d|h>` (d = `cpu`, h = JAX), FD | 8e-16, 2e-16 |
+| White-noise `<h|h>`, `<d|h>`, STFT | 1e-15, 4e-16 |
+| `output_backend="cpu"` against the JAX result | identical, writable numpy arrays |
+
+Derivatives (`jax.grad` of `sum |signal|^2` against central finite differences, through
+`compute_tdi_channels` and through `__call__` to FD): all eleven parameters agree, to 2e-9 - 4e-8
+(`m1`, `m2`, `s1z`, `s2z`, `distance`, `phi_ref`, `inclination`, `psi`, `ra`, `dec`, `merger_time`;
+for `merger_time` the finite difference converges to the gradient as its step shrinks, 1e-3 at
+100 s down to 2e-9 at 0.05 s). Cost on this machine: a gradient in `ra` or `dec` takes about 1 s
+and one in `distance`, `phi_ref` or `inclination` about 10 s, with the process near 3 GB; a
+gradient in `merger_time` takes it to 4.9 GB, one in a mass to 7.0 GB (72 s). Only the first group
+is in the test suite.
+
+Compilation when the source length changes (single source, `compute_tdi_channels`):
+
+| Call | Time | Jitted functions compiled |
+|---|---|---|
+| First call | 9.0 s | 142 |
+| Same parameters, or new sky position | 0.07 s | 0 |
+| `merger_time` moved (same input length, output cut by one sample more or less) | 0.09 s | 6 small ones |
+| New source length (masses changed) | 1.3 - 1.5 s | 49, the response kernel (`one_source`) among them |
+| That length again | 0.04 s | 0 |
+
+So a new input length costs about 20 times a repeated one on this CPU. `wave_gen` cuts the padded
+phentax grid to each source's valid length and `wave_gen_batch` to the longest of the batch, so in
+a sampler most calls would have a new length, and each compiled shape stays in the cache. This is
+the main obstacle to sampling with this class on JAX; the remedy (keep the fixed-length padded
+grid on JAX) changes behaviour and is left for round 3c.
+
+Found on the way:
+
+- `build_common_grid` on numpy: a template that runs past the grid end gets its last grid sample
+  overwritten with zero (out-of-grid samples are zeroed and clipped onto the edge index, and the
+  last write wins). The Tukey window is zero on that sample, so the transformed output is not
+  affected. The JAX branch adds into the zero array and keeps the valid sample; the two backends
+  agree after the window. The numpy / cupy line was left as it is.
+- `isinstance(ra, float)` decides "single source" in `_apply_response`, so a traced `ra` (under
+  `jax.grad`) gives an output with a leading batch axis of one. Left as it is.
+- `get_signals_for_residuals` to FD needs the source inside the data span on any backend
+  (`pad_td_signal` does not clip a source that ends after the data); and `freq_max` above the
+  Nyquist frequency trips an assertion in `FDSignal`. Both pre-existing, both left.
+- `kwargs` is used to rebuild generators (`addremovemove.py`, one per device), so every
+  constructor of the family must accept every key of `wrapper_kwargs`. A test now checks it.
+
+Not done in round 3a: any run on a GPU, so **the hand-over to cupy has run nowhere** (it is tested
+with numpy as the output); GPU memory with two pools on one card (JAX now holds the response and
+the FFT as well as phentax); `jit` / `vmap` of the class as a whole; WDM on JAX;
+`PhenomTHMTDIOnFlyWaveform`; the SOBBH class; selecting JAX from the global-fit configuration. The
+default orbits (`orbits=None`) were not run on JAX (the stock grid costs 3 GB to build).
 
 ## Intent
 
@@ -349,8 +439,13 @@ Left to the builder:
 1. **Backend repair + direct response** (detailed in the checklist).
 2. **TDI on the fly** (TD and FD spline wraps, frontends, projection rework). Sketch only; to be
    detailed after round 1 is reviewed.
-3. **Later, sketch:** quintic projection; JAX-GPU validation and timing on the cluster; all-JAX phentax
-   MBH waveform classes; GBGPU re-exporting LAT's `run_wave_tdi`; forward-port to `dev`.
+3. **3a, done:** `PhenomTHMTDIWaveform` computed in JAX, result in JAX or handed to another backend
+   (see "Round 3a results").
+4. **Later, sketch:** 3b `PhenomTHMTDIOnFlyWaveform` on JAX; 3c fixed-length input on JAX (one
+   compilation instead of one per source length) and `jit` of the whole chain; 3d the global fit
+   (how a block asks for JAX compute; the builder passes `force_backend=g.force_backend` today),
+   with GPU validation, timing and memory on the cluster; quintic projection; WDM on JAX; the SOBBH
+   class; GBGPU re-exporting LAT's `run_wave_tdi`; forward-port to `dev`.
 
 ## Open questions for the user
 

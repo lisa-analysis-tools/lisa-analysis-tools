@@ -83,11 +83,33 @@ Checked against both direct responses (JAX and C++), as the user asked.
 - [ ] Re-run the GBGPU JAX kernels that call `get_tdi_Xf_single` (not done: no cheap test here)
 - [ ] User decision: the C++ FD path never applies its amplitude spline (see the design note)
 
-## Round 3 (sketch)
+## Round 3a: `PhenomTHMTDIWaveform` computed in JAX (plan approved 2026-11-25)
+Waveform, response and FFT in JAX; the result stays in JAX or is handed to another backend once,
+at the end (`output_backend`). The numpy / cupy statements are not edited: JAX-only branches.
+- [x] Unit tests without phentax (JAX vs numpy): `tukey`, `build_common_grid`, `fft` / `stft`,
+  `_td_signal_on_grid`, `_td_to_output_domain`, `with_backend`, `_to_jax` / `_from_jax`,
+  `output_backend`, WDM target raises
+- [x] `jaxbase.py`: `_to_jax` passes JAX arrays and tracers; `_from_jax` keeps JAX on the JAX backend
+- [x] `waveformbase.py`: `is_jax`; JAX branches at the three in-place writes; WDM on JAX raises
+- [x] `utility.py`: `tukey` on `jax.numpy`
+- [x] `domains.py`: `with_backend` to and from JAX
+- [x] `output_backend` on `TDWaveformBase` and its subclasses; applied in `__call__`,
+  `get_signals_for_residuals`, `get_td_signals`
+- [x] Integration tests with phentax, JAX vs `cpu`: every entry point, single and batch,
+  inner products, `output_backend="cpu"`
+- [x] Gradients vs finite differences (`distance`, `inclination`, `phi_ref`, `ra`, `dec`);
+  `m1`, spins, `merger_time` measured and reported
+- [x] Measured: compilations of the response kernels when the source length changes
+- [x] Mutation checks
+- [x] Existing CPU modules for the edited functions unchanged; rounds 1 and 2 modules pass
+- [x] Design note updated; committed
+
+## Later rounds (sketch)
+- 3b: `PhenomTHMTDIOnFlyWaveform` on JAX
+- 3c: fixed-length input on JAX if each new length recompiles; `jit` of the whole chain
+- 3d: the global fit (how a block asks for JAX compute), GPU validation, timing, memory
 - Quintic projection under JAX (needs a JAX quintic fit in GPUBackendTools)
-- JAX-GPU validation and timing on the cluster (no GPU on the Mac)
-- All-JAX phentax MBH classes (`PhenomTHMTDIWaveform`, `PhenomTHMTDIOnFlyWaveform`)
-- GBGPU re-exports LAT's `run_wave_tdi`; forward-port to `dev`
+- GBGPU re-exports LAT's `run_wave_tdi`; forward-port to `dev`; WDM on JAX; the SOBBH class
 
 ## Review
 
@@ -110,3 +132,29 @@ Round 2 (2026-11-25)
   `test_response_lagrange_prefactor`, `test_quintic_response`, `test_waveform_bin_edges`,
   `test_orbits`, `test_detector`. `test_global_fit_signal_gen_mojito` was not run.
 - Not done: GPU; GBGPU JAX re-run; full suite.
+
+Round 3a (2026-11-25)
+- `PhenomTHMTDIWaveform(force_backend="jax")`: phentax, response and FFT / STFT in JAX; results in
+  JAX, or handed once to `output_backend`. JAX vs `cpu`: TDI channels median 5e-16, worst sample
+  1.8e-12; FD / STFT worst sample 5e-13 / 3e-13; white-noise inner products 1e-15.
+- `jax.grad` vs finite differences: all eleven parameters agree to 2e-9 - 4e-8. In the suite:
+  `distance`, `phi_ref`, `inclination`, `ra`, `dec` (process near 3 GB). Not in the suite, measured
+  by hand: `merger_time` (4.9 GB) and the masses and spins (7.0 GB, 72 s for one gradient).
+- Compilations: none for a repeated source length (0.04 - 0.09 s per call), 49 functions for a new
+  length (1.3 - 1.5 s). Most calls of a sampler would have a new length: round 3c.
+- 18 mutations (each JAX branch undone or broken), all caught by the unit tests. The first pass
+  left one survivor (hand-over of `get_td_signals` for a single source); a test was added.
+- Regression caught before commit: `wrapper_kwargs` gained `output_backend` but
+  `TDTDIOnFlyWaveformBase.__init__` did not take it, so rebuilding an on-the-fly generator from its
+  `kwargs` (add / remove move) would have raised. Fixed, with a test over the three base classes.
+- Tests, one process each: `test_jax_phenom_waveform` 44 tests, 67 s, 3.0 GB;
+  `test_jax_phenom_gradients` 3 tests, 43 s, 3.7 GB; `test_waveform_bin_edges` 7,
+  `test_td_signal_gens` 14, `test_domains_stft_settings` 7 (0.3 GB each); `test_response_alignment`
+  4 (3.2 GB); `test_jax_direct_response` 30 (2.0 GB); `test_jax_tdi_on_the_fly` 19 (2.4 GB). All pass.
+- My own slip: the first gradient measurement (all eleven parameters, two paths, in one process)
+  peaked at 7.2 GB and ran past the foreground limit into the background. I should have costed one
+  gradient first; the later runs did.
+- Not run: `test_l2d_td`, `test_l2d_sources`, `test_l2d_recipe`, `test_l2d_sobbh`,
+  `test_sobbh_phase_convention`, `test_fresnel`, `test_global_fit_signal_gen_mojito` (they also
+  reach the edited functions); the whole suite; anything on a GPU. **The hand-over to cupy has run
+  nowhere.**
