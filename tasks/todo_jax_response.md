@@ -1,70 +1,87 @@
 # JAX response: direct response and TDI on the fly (2026-11-24)
 
-Design: `docs/specs/2026-11-24-jax-response-design.md`. Branch `feat-jax-response` (from `l2d-dev`),
-worktree `.claude/worktrees/jax-response`.
+Design: `docs/specs/2026-11-24-jax-response-design.md`. Branch `feat-jax-response` (from
+`origin/fix/l2d-dev-tmp`), worktree `.claude/worktrees/jax-response`.
 
-**Status: plan drafted, awaiting review. No package code written.**
+**Status: rounds 1 (direct response) and 2 (TDI on the fly) done on the CPU. Round 3 is a sketch.**
 
 ## Why
-The JAX backend has orbits, TDI config and the on-the-fly projection for analytic sources, but no
-direct response and no spline-fed on-the-fly wrap; `get_backend("jax")` does not even build on
-`l2d-dev`. Port both response paths so they run (and differentiate) on JAX, matching the CPU C++.
+The JAX backend had orbits, TDI config and the on-the-fly projection for analytic sources, but no
+direct response and no spline-fed on-the-fly wrap, and `get_backend("jax")` did not build. The user
+wants the response on JAX for derivatives and for running on GPU with JAX only.
 
-## Done so far (exploration)
+## Exploration
 - [x] Compared `src/lisatools/jax` and `src/lisatools/response` on `l2d-dev`, `dev`, `main`, remotes:
   no JAX direct response or spline-fed on-the-fly on any branch
 - [x] Read the C++ kernels to mirror: `LISAResponse.cu` (`response`, `TDI_delay`, `interp`),
   `lat_tdi_on_the_fly.cu` (`get_tdi`, `get_tdi_Xf_single`), `lat_spline_tdi_waveform.cu`
 - [x] Throwaway spike outside the repo: JAX vs C++ CPU, see the table in the design note
 - [x] Defects D1-D5 listed in the design note
-- [x] Residual vs C++ traced to the rounding of the delay in samples (error doubles per power of two
-  of the sample index)
 
 ## Round 1: backend repair + direct response
 
 Environment
-- [ ] Private venv in the worktree (`uv venv`, editable install of the worktree with the CPU native
-  build, `jax==0.8.3` / `jaxlib==0.8.3`). The shared `erebor_org_setup/.venv` is not touched.
+- [x] Private venv in the worktree (`.venv`, ignored by git): the shared venv's packages through a
+  `.pth`, its own `jaxlib==0.8.3`, an editable install of the worktree with the CPU native build.
+  The shared `erebor_org_setup/.venv` is not touched.
 
 Backend
-- [ ] `jax/backend.py`: pass `KinematicsTableWrap=None` (D1)
-- [ ] Test: `lisatools.get_backend("jax")` builds; the JAX loader names every field of
-  `LISAToolsBackendMethods` (fails when a slot is added and the JAX loader is forgotten)
+- [x] `jax/backend.py`: pass `KinematicsTableWrap=None` (D1)
+- [x] Test: `lisatools.get_backend("jax")` builds; the JAX loader names every field of
+  `LISAToolsBackendMethods`
 
 Orbits
-- [ ] `OrbitsWrapJAX`: C++ argument order (spacecraft grid first) (D3); normals on the spacecraft grid
-- [ ] `OrbitsWrapJAX`: C++ interpolation formula; zero outside the tables + an in-range mask (D4)
-- [ ] Test vs CPU `OrbitsWrap`: positions and light travel times, equal-arm and ESA orbits, in range
-  and out of range
+- [x] `OrbitsWrapJAX`: C++ argument order (spacecraft grid first) (D3); normals on the spacecraft grid
+- [x] `OrbitsWrapJAX`: C++ interpolation formula (the old one was off by up to 0.7 mm)
+- [x] Test vs CPU orbits: positions and light travel times, equal-arm and ESA orbits
+- [ ] Zero outside the tables + an in-range mask (D4): moved to round 2, with the projection that
+  needs it (the direct response never leaves the tables; the frontend trims to them)
 
 Direct response kernels (`jax/response/direct.py`)
-- [ ] `lagrange_delay(samples, order, delay_in_samples)`: exact prefactor, fixed-length stencil
-- [ ] `get_projections(h, lam, beta, t0, t0_shift, ...)` -> `(batch, 6, num_pts)`; `vmap` over the batch
-- [ ] `get_tdi_delays(y_gw, t0, ...)` -> `(batch, 3, num_pts)`; TDI units as one padded table
-- [ ] Tolerances vs C++: the residual follows the spacing of doubles at the sample index (rounding of
-  `clipped_delay * sampling_frequency`, see the design note); scale the test tolerances with it
+- [x] `lagrange_interp`, `delay_to_index`: exact prefactor, fixed-length stencil, exact fraction
+- [x] `get_projections(h, lam, beta, t0, t0_shift, ...)` -> `(6, n)`; links are a `vmap`
+- [x] `get_tdi_delays(y_gw, t0, ...)` -> `(3, n)`; TDI units as a padded table under `lax.scan`
+- [x] Residual vs C++ understood: fused multiply-add in the fractional delay (now reproduced) and
+  rare rounding flips of the delayed time (left); tolerances set from it
 
 Wrap + frontend
-- [ ] `LISAResponseWrapJAX` (binds orbits + TDI config); fill `LISAResponseWrap` / `LISAResponse` slots
-- [ ] `pyResponseTDI`: JAX branch in `get_projections` / `get_tdi_delays`; JAX in `supported_backends`;
-  CPU-backend orbits accepted under JAX; `use_spline=True` raises `NotImplementedError` under JAX
-- [ ] `ResponseWrapper` runs with `force_backend="jax"` (garbage removal on immutable arrays)
+- [x] `LISAResponseWrapJAX` (batch axis, compiled kernels); `LISAResponseWrap` / `LISAResponse` slots
+- [x] `pyResponseTDI`: JAX branch at the two kernel calls; JAX in `supported_backends`; CPU-backend
+  orbits accepted under JAX; `use_spline=True` raises `NotImplementedError` under JAX
+- [x] `ResponseWrapper` runs with `force_backend="jax"`
 
-Tests (`tests/test_jax_direct_response.py`, skipped when jax is missing)
-- [ ] Parity vs CPU: 1st / 2nd generation, equal-arm and ESA orbits, orders 8 and 25
-- [ ] Batch with per-source `t0` and `t0_shift_to_data`; XYZ / AET / AE
-- [ ] Inner products `<h|h>`, `<d|h>` vs CPU, reported against the 1e-12 rule of `CLAUDE.md`
-- [ ] `jax.jit` of the functional layer; `jax.grad` wrt sky and `t0` vs finite differences
-- [ ] Existing suites unchanged on CPU: `test_batched_response`, `test_response_alignment`,
-  `test_response_lagrange_prefactor`, `test_quintic_response`, `test_orbits`, `test_detector`
+Tests (`tests/test_jax_direct_response.py`, 27 tests, skipped when jax is missing)
+- [x] Parity vs CPU: 1st / 2nd generation, equal-arm and ESA orbits, orders 8 and 25, 4096 to 131072
+  samples; worst sample within a multiple of the index spacing, median sample within 1e-14 / 2e-13
+- [x] Batch with per-source `t0` and `t0_shift_to_data`; XYZ / AET / AE
+- [x] White-noise `<h|h>`, `<d|h>` vs CPU below 1e-12 (measured 1.5e-15, 8e-16)
+- [x] `jit`, `vmap` of the functional layer; `grad` wrt sky, `t0`, amplitude vs finite differences;
+  `grad` through the frontend
+- [x] Existing suites unchanged on CPU: `test_batched_response`, `test_response_alignment`,
+  `test_response_lagrange_prefactor`, `test_quintic_response`, `test_orbits`, `test_detector`,
+  `test_orbit_kinematics` (55 tests, 17 skipped, as before)
 
-## Round 2: TDI on the fly (sketch; to be detailed after round 1 is reviewed)
-- `jax/response/tdi_on_the_fly.py`: source-agnostic `run_wave_tdi` in LAT; spline-backed sources
-- `projection.py`: `|1 - k.n|` guard, out-of-range zeroing (D4), TDI units as a padded table
-  (compile time: 1 - 2 min today for 2nd generation)
-- `TDSplineTDIWaveformWrapJAX`, `FDSplineTDIWaveformWrapJAX`; backend slots
-- `TDTDIonTheFly` / `FDTDIonTheFly` JAX branch; `TDIOutput` splines through `gbt_jax`
-- Tests vs CPU at the complex-signal level (amplitude sign and 2 pi branch are a gauge)
+## Memory fix (2026-11-25)
+- [x] `OrbitsWrapJAX` is a pytree of its tables; kernels take it as an argument (no table baked in
+  as a constant) and gather only the rows they need
+- [x] Tests on a one-hour orbit grid built once; each JAX test module ~25 s, 2.0 - 2.5 GB, one process
+
+## Round 2: TDI on the fly
+Checked against both direct responses (JAX and C++), as the user asked.
+- [x] `projection.py`: `|1 - k.n|` guard, out-of-range zeroing (D4), TDI units as a padded table
+  (compile time 3 - 5 s for 2nd generation, was 1 - 2 min)
+- [x] `amp_phase_extract.py`: IEEE remainder of the reference phase (the 2 pi offset of the spike);
+  last-sample rule
+- [x] `jax/response/tdi_on_the_fly.py`: source-agnostic `run_single_source` / `run_wave_tdi` in LAT;
+  spline-backed sources; `td_spline_tdi`, `fd_spline_tdi`
+- [x] `jax/response/spline.py`: not-a-knot cubic spline fit in JAX, so derivatives pass through it
+- [x] `TDSplineTDIWaveformWrapJAX`, `FDSplineTDIWaveformWrapJAX`; backend slots
+- [x] `TDTDIonTheFly` / `FDTDIonTheFly` JAX branch; `TDIOutput` splines on JAX
+- [x] Tests (`tests/test_jax_tdi_on_the_fly.py`, 19): vs the C++ on-the-fly kernels and frontends; vs
+  the direct response on JAX and on C++ (difference proportional to the orbit grid step);
+  gradients through the frontend; kernel reuse; tables as arguments
+- [ ] Re-run the GBGPU JAX kernels that call `get_tdi_Xf_single` (not done: no cheap test here)
+- [ ] User decision: the C++ FD path never applies its amplitude spline (see the design note)
 
 ## Round 3 (sketch)
 - Quintic projection under JAX (needs a JAX quintic fit in GPUBackendTools)
@@ -73,4 +90,23 @@ Tests (`tests/test_jax_direct_response.py`, skipped when jax is missing)
 - GBGPU re-exports LAT's `run_wave_tdi`; forward-port to `dev`
 
 ## Review
-(to be filled after each round)
+
+Round 1 (2026-11-24)
+- Agreement with the CPU C++ (arm64): inner products 1e-15; median sample 6e-16 (projections) and
+  2e-14 (TDI); a few samples in a thousand differ by one rounding of the delayed time.
+- A mutation (dropping the exact fraction) fails three tests, so the tolerances are not slack.
+- Not done: any run on a GPU; a comparison against a C++ build without fused multiply-add.
+- Full project suite: run once on the round-1 commit (1061 tests, 4 failures, 44 errors, none in a
+  response or JAX test file; the errors read as environment ones: GBGPU native build out of step,
+  `FlowGaussianMove` missing from Eryn, no MPI library). The base-vs-branch comparison of those
+  modules was **not** completed (the runs were killed for memory) and the suite was not run again.
+
+Round 2 (2026-11-25)
+- On the fly vs the C++ kernels: 2e-10 (complex), 4e-9 rad (phase). On the fly vs both direct
+  responses: equal for the two, 1e-8 - 1e-6 on coarse orbit grids, proportional to the grid step.
+- Mutations (no out-of-table mask, no safe denominator, Python modulo) each fail a test.
+- Existing CPU tests of the two edited frontends pass in one process (49 tests, 11 skipped, 6.9 GB
+  peak from the stock orbit grid): `test_batched_response`, `test_response_alignment`,
+  `test_response_lagrange_prefactor`, `test_quintic_response`, `test_waveform_bin_edges`,
+  `test_orbits`, `test_detector`. `test_global_fit_signal_gen_mojito` was not run.
+- Not done: GPU; GBGPU JAX re-run; full suite.

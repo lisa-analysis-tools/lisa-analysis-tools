@@ -1,7 +1,153 @@
 # JAX response: direct response and TDI on the fly (design, 2026-11-24)
 
-Status: **draft, awaiting review**. Nothing below is implemented. Checklist: `tasks/todo_jax_response.md`.
-Branch `feat-jax-response` (from `l2d-dev` @ `cd31460d`), worktree `.claude/worktrees/jax-response`.
+Status: **rounds 1 (backend repair + direct response) and 2 (TDI on the fly) implemented**, on the
+CPU only; round 3 is a sketch.
+Checklist: `tasks/todo_jax_response.md`.
+Branch `feat-jax-response` (from `origin/fix/l2d-dev-tmp` at `b86e3731`), worktree
+`.claude/worktrees/jax-response`.
+
+## Decisions by the user (2026-11-24)
+
+- The JAX response is wanted for **derivatives** and for **running on GPU with JAX only**.
+- Base branch: `fix/l2d-dev-tmp`.
+- Order: the direct response first, checked against the C++ one; TDI on the fly after it, checked
+  against **both** direct responses (JAX and C++).
+
+## Round 1 results
+
+`pyResponseTDI` and `ResponseWrapper` run with `force_backend="jax"`; the functional layer is
+`lisatools.jax.response.direct` (`get_projections`, `get_tdi_delays`), the backend slot is
+`LISAResponseWrapJAX`. Measured against the CPU C++ on this Mac (arm64, JAX 0.8.3 on CPU), TDI 2,
+order 25, 131072 samples at 10 s:
+
+| Quantity | JAX vs C++ |
+|---|---|
+| White-noise `<h|h>`, `<d|h>` (d = C++, h = JAX) | 1.5e-15, 8e-16 |
+| Projections, median sample | 6e-16 of the maximum |
+| TDI, median sample | 2e-14 of the maximum |
+| TDI stage alone, from the C++ projections, every sample | 1e-14 |
+| Projections, worst sample | 4.6e-11 (0.4% of samples above 1e-14, 0.02% above 1e-13) |
+| TDI, worst sample | 1.5e-10 (0.8% of samples above 1e-13) |
+
+What sets these numbers (this replaces the reading in "Feasibility" below, which was half right):
+
+1. **The fractional delay.** `fraction = 1 + integer_delay - delay * sampling_frequency` contains a
+   product as large as the sample index. The C++ built here fuses the product into the subtraction
+   (one rounding; clang on arm64 and nvcc do this by default, gcc with `-march=native` on x86 can),
+   XLA does not (two roundings). That alone moved every sample by about one spacing of doubles at
+   the sample index, and made jitted and eager JAX disagree with each other by 1e-11. The JAX
+   kernel now subtracts the rounding error of the product explicitly (Dekker two-product), which
+   reproduces the fused result on any compiler. A mutation test confirms the tests depend on it.
+2. **The delayed time.** `t - k.x / c` is rounded to the spacing of doubles at the absolute time. Any
+   last-bit difference upstream (e.g. `cos` of the sky angles from two math libraries) flips that
+   rounding on a few samples in a thousand. This is the worst-sample row; it is present between any
+   two builds (jitted and eager JAX differ by the same amount) and I did not try to remove it.
+   Reproducing the fused multiply-add in this step too changed nothing, so it is not the cause.
+
+Not measured: JAX on GPU (none on this machine), and a C++ build without fused multiply-add (the
+worst-sample numbers would then apply to every sample; the test tolerances allow for it, the
+`1e-14` median checks do not).
+
+Also found and fixed on the way: `OrbitsWrapJAX` interpolated with the fractional index
+`(t - t0) / dt - floor(...)`, which moved positions by up to 0.7 mm (2e-12 relative) against the C++;
+it now uses the C++ expression and agrees to 4e-16.
+
+Side observation on the C++, not acted on: item 2 means each delayed time carries a rounding of the
+spacing of doubles at the absolute time (1.9e-9 s at t = 1e7 s, 1.5e-8 s at 1e8 s). Forming the
+delay in samples from the small part only (`i - (L + k.x / c - shift) * fs`) would remove it in every
+backend. That is a change to the C++ kernels and the user's call.
+
+Frontend behaviour under JAX:
+
+- `get_projections` / `get_tdi_delays` return and store `jax.numpy` arrays; CPU-backend `Orbits` are
+  accepted (their tables are copied to JAX once).
+- They can sit inside `jax.grad` (tested for the sky longitude). They cannot be jitted or vmapped
+  as a whole (Python-side checks on values); jit / vmap the functional layer instead.
+- `use_spline=True` raises `NotImplementedError`.
+- A waveform longer than `num_pts` is cut to `num_pts` (as the fix `18db12af` on `dev` does for the
+  C++; the C++ path on this base is untouched).
+
+Pre-existing, not touched: `pyResponseTDI.get_tdi_delays(y_gw=...)` reads `self.orbits`, which the
+class does not define, so entering projections directly fails on every backend.
+
+### Memory (found on 2026-11-25, fixed)
+
+One small direct-response call (8192 samples) peaked at 6.2 GB on JAX. Two causes:
+
+- The stock orbit grid (`linear_interp_setup=True`: 50 s over the whole file) has 3.16 million
+  rows; building it peaks at 2.9 GB on any backend. That is existing behaviour and is untouched.
+  A JAX response holds one more copy of the tables (0.8 GB).
+- My kernels closed over the orbit tables, so `jit` compiled them in as constants, and each link
+  sliced a whole column of the position table. Fixed: `OrbitsWrapJAX` is a pytree whose leaves
+  are the tables, the wraps pass it to the compiled kernels as an argument, and every lookup
+  gathers only the two rows around a time. Tests assert that no constant or intermediate value of
+  the kernels has the length of a table.
+
+The JAX tests use a one-hour orbit grid built once; each test module now runs in about 25 s at
+2.0 - 2.5 GB in one process. When you jit the functional layer yourself, pass the orbits as an
+argument of the jitted function.
+
+## Round 2 results
+
+`TDTDIonTheFly` and `FDTDIonTheFly` run with `force_backend="jax"`. The functional layer is
+`lisatools.jax.response.tdi_on_the_fly` (`td_spline_tdi`, `fd_spline_tdi`, `run_single_source`,
+`run_wave_tdi`); the backend slots are `TDSplineTDIWaveformWrapJAX` and
+`FDSplineTDIWaveformWrapJAX`.
+
+Against the C++ on-the-fly kernels on the CPU (3 sources, 1024 samples, TDI 1 and 2, equal-arm and
+ESA orbits):
+
+| Quantity | JAX vs C++ |
+|---|---|
+| Complex TDI samples | 2e-10 of the maximum |
+| `tdi_amp` | 2e-10 |
+| `tdi_phase` | 4e-9 rad |
+| `phase_ref` | 6e-11 rad |
+
+These are the size of one rounding of a phase of about 1e6 rad (2e-10 rad), amplified by the TDI
+cancellation; the 2 pi offset of the spike is gone (see the extraction fix below).
+
+Against the direct response, as the user asked: the same source through `td_spline_tdi` (JAX) and
+through `pyResponseTDI` on the CPU (C++) and on JAX. The two direct responses agree with each other
+far below the numbers here (median sample 2e-14, worst sample 1e-10, see round 1), so the on-the-fly
+result is at the same distance from both to the digits shown:
+
+| Case (16384 samples at 10 s, order 25) | Orbit grid 3600 s | 1200 s | 400 s |
+|---|---|---|---|
+| TDI 2, 1 mHz | 1.04e-6 | 3.5e-7 | 1.2e-7 |
+| TDI 2, 10 mHz | 1.3e-8 | 4.4e-9 | 1.5e-9 |
+
+The difference is proportional to the orbit grid step and does not change with the interpolation
+order (25 or 35). It comes from the piecewise-linear orbit: the direct response interpolates its
+projections across the kinks at the orbit nodes, the on-the-fly kernel evaluates on either side of
+them. Extrapolated to the stock 50 s grid it is about 1e-8 at 1 mHz and 2e-10 at 10 mHz; that
+case was not run (it needs the 3 GB orbit build).
+
+What changed in the existing JAX code:
+
+- `projection.get_tdi_Xf_single`: TDI units as a padded table under `lax.scan` (compile time for
+  the 2nd generation 3 - 5 s, was 1 - 2 min); the `|1 - k.n| < 1e-12` skip and the zero output
+  outside the orbit tables of the C++ (D4). The GBGPU JAX kernels call this function; they were
+  **not** re-run.
+- `amp_phase_extract`: the reference phase is reduced with the IEEE `remainder` of the C++ (the
+  Python modulo was the 2 pi offset); the last sample takes the sign of the one before it.
+- New `spline.py`: a not-a-knot cubic spline fit in JAX (tridiagonal solve), identical to scipy's
+  coefficients, so derivatives pass through the fit. GPUBackendTools' JAX path fits with scipy on
+  the host. Candidate to move into GPUBackendTools.
+
+Derivatives: `jax.grad` through `TDTDIonTheFly` on JAX agrees with finite differences for the sky
+longitude (2e-7) and for a scale of the amplitude samples, i.e. through the spline fit (3e-13).
+
+A finding about the C++ FD path, for the user to decide. `FDSplineTDIWaveform::get_tdi` multiplies
+`tdi_amp` by the amplitude spline, but it is never called: `get_tdi` is not virtual and
+`LISATDIonTheFly::run_wave_tdi` calls the base one. So the C++ `FDTDIonTheFly` returns the response
+of a unit-amplitude wave (amplitudes of order 1 for inputs of 1e-21) and its amplitude spline is
+unused. The JAX path returns the same by default; `fd_spline_tdi(..., apply_amplitude=True)` gives
+the scaled output. Nothing in LAT, GBGPU or BBHx uses `FDTDIonTheFly`.
+
+Not done in round 2: any run on a GPU; `jit` / `vmap` of the frontends as a whole (use the
+functional layer); the all-JAX phentax waveform classes; the full project test suite (see the
+checklist).
 
 ## Intent
 
@@ -12,7 +158,7 @@ Make the LISA response available on the JAX backend next to the CPU and CUDA one
 2. the **spline-fed TDI on the fly** (`TDTDIonTheFly`, `FDTDIonTheFly`; C++ `TDSplineTDIWaveform`,
    `FDSplineTDIWaveform` on top of `LISATDIonTheFly`).
 
-Why (my reading, not yet confirmed by the user): the phentax MBH generators are JAX but hand their
+Why (confirmed, see the decisions above): the phentax MBH generators are JAX but hand their
 output to the C++ response through cupy (`PhenomTHMTDIWaveform` -> `pyResponseTDI`,
 `PhenomTHMTDIOnFlyWaveform` -> `TDTDIonTheFly`). A JAX response keeps that chain in JAX end to end
 and makes it differentiable.
@@ -147,7 +293,7 @@ uses for JAX). One implementation of the frontend logic, differentiable undernea
 **C. A separate JAX-native API** (new response classes, no relation to `pyResponseTDI`). Cleanest for
 JAX-only users, but it duplicates the frontend logic and is not "JAX as one more backend".
 
-Choice: **B** (my recommendation; the user has not picked yet).
+Choice: **B** (my recommendation; the user answered the three open questions and did not object).
 
 ## Design (approach B)
 
@@ -208,7 +354,4 @@ Left to the builder:
 
 ## Open questions for the user
 
-1. What is the JAX response for: gradients through the full MBH chain, running on JAX-GPU without the
-   cupy hop, or something else? It decides how much of the frontends has to be traceable.
-2. Is `l2d-dev` the right base (rather than `dev`)?
-3. Rounds: direct response first, on the fly second, or both in one round?
+Answered on 2026-11-24, see "Decisions by the user" at the top.
