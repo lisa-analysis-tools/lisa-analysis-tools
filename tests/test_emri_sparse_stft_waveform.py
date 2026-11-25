@@ -364,9 +364,11 @@ class PolarizationFallbackTest(unittest.TestCase):
     def test_exact_fill_runs_the_kernel_on_the_waveform_backend(self):
         import lisatools.sources.emri.sparse_tracks as st
 
-        backend = self.sparse.backend
-        with mock.patch.object(st, "polarizations_from_item", wraps=st.polarizations_from_item) as entry, \
-                mock.patch.object(backend, "emri_mode_sum", wraps=backend.emri_mode_sum) as native:
+        backend, entry_point = self.sparse.backend, st.polarizations_from_item
+        with (
+            mock.patch.object(st, "polarizations_from_item", wraps=entry_point) as entry,
+            mock.patch.object(backend, "emri_mode_sum", wraps=backend.emri_mode_sum) as native,
+        ):
             self.sparse(*PLUNGE_PAR, **KW)
         self.assertIn(2, self.sparse.last_segment_mode)
         self.assertGreater(entry.call_count, 0)
@@ -382,8 +384,10 @@ class PolarizationFallbackTest(unittest.TestCase):
         reference = functools.partial(st.polarizations_from_item, implementation="reference")
         runs = {}
         for name, entry in (("kernel", st.polarizations_from_item), ("reference", reference)):
-            with mock.patch.object(st, "polarizations_from_item", entry), \
-                    mock.patch.object(backend, "emri_mode_sum", wraps=backend.emri_mode_sum) as native:
+            with (
+                mock.patch.object(st, "polarizations_from_item", entry),
+                mock.patch.object(backend, "emri_mode_sum", wraps=backend.emri_mode_sum) as native,
+            ):
                 runs[name] = self._outputs()
             # the kernel ran in the first run only: neither result is a silent fallback
             self.assertEqual(native.call_count > 0, name == "kernel")

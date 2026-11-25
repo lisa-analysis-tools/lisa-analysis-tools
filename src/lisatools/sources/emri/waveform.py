@@ -492,8 +492,8 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
 
         The holder's modes are summed into h+, hx (:func:`.sparse_tracks.polarizations_from_item`,
         the compiled mode sum on this waveform's backend) on production's input grid and the
-        production response is applied on windows of the
-        data (:mod:`lisatools.sources.windowed_response`): the samples of ``t`` are sorted into
+        production response is applied on windows of the data
+        (:mod:`lisatools.sources.windowed_response`): the samples of ``t`` are sorted into
         runs, runs closer than the response's margins are merged (computing the gap costs less
         than a second window), and each run costs its own length plus those margins.
 
