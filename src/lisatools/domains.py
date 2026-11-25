@@ -40,7 +40,7 @@ except (ModuleNotFoundError, ImportError):
     import numpy as cp  # type: ignore
 
 from . import detector as lisa_models
-from .utils.utility import AET, asnumpy, get_array_module
+from .utils.utility import AET, asnumpy, get_array_module, is_jax_module
 from .utils.constants import *
 from .utils.parallelbase import LISAToolsParallelModule
 from . import cutils
@@ -213,7 +213,23 @@ class DomainBase:
         new_settings = type(settings)(*settings.args, **new_kwargs)
         if new_settings.xp is self.xp:
             return self
-        if new_settings.backend.uses_cupy:
+        if is_jax_module(new_settings.xp):
+            # to JAX: device arrays by DLPack (as JaxBase._to_jax), host arrays by a copy to JAX
+            if isinstance(self.arr, cp.ndarray) and cp is not np:
+                import jax
+
+                aligned = self.arr if self.arr.data.ptr % 16 == 0 else self.arr.copy()
+                new_arr = jax.dlpack.from_dlpack(aligned)
+            else:
+                new_arr = new_settings.xp.asarray(self.arr)
+        elif is_jax_module(self.xp):
+            # from JAX: to cupy by DLPack on the same device, no copy (as JaxBase._from_jax); to
+            # numpy by a copy, because the no-copy view of a JAX array is read-only
+            if new_settings.backend.uses_cupy:
+                new_arr = new_settings.xp.from_dlpack(self.arr)
+            else:
+                new_arr = np.array(self.arr)
+        elif new_settings.backend.uses_cupy:
             new_arr = new_settings.xp.asarray(self.arr)
         else:
             new_arr = asnumpy(self.arr)

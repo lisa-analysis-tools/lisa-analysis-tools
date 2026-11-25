@@ -39,7 +39,7 @@ from ..domains import (
 )
 from ..utils.parallelbase import LISAToolsParallelModule
 from ..utils.typing import NDArrayLike, ArrayModule
-from ..utils.utility import tukey
+from ..utils.utility import is_jax_module, tukey
 
 if TYPE_CHECKING:
     try:
@@ -118,6 +118,12 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         transformed through the canonical ``TDSignal.transform`` chain. FD and
         STFT targets continue to be configured via ``stft_dt`` / the frequency
         bounds until the domain plumbing is unified.
+    output_backend: Backend on which :meth:`__call__`, :meth:`get_signals_for_residuals` and
+        :meth:`get_td_signals` return their result. ``None`` (default): the compute backend
+        (``force_backend``). With ``force_backend="jax"`` it may name another backend (``"cpu"``,
+        ``"cuda12x"``, ``"gpu"``): the waveform, the response and the FFT / STFT are computed with
+        JAX and the finished signal is handed over once, at the end. :meth:`compute_tdi_channels`
+        always returns arrays of the compute backend.
     """
 
     def __init__(
@@ -134,10 +140,12 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         freq_max: float = 1.0,
         fft_batch_size: int = 1,
         output_domain_settings: DomainSettingsBase = None,
+        output_backend: str = None,
         force_backend: str = "cpu",
     ) -> None:
 
         LISAToolsParallelModule.__init__(self, force_backend=force_backend)
+        self._set_output_backend(output_backend)
 
         self.waveform_t0 = waveform_t0
         self.domain_settings = data_td_settings
@@ -156,6 +164,11 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 "output_domain_settings currently supports WDMSettings only; "
                 "FD / STFT targets are configured via stft_dt / the frequency "
                 f"bounds. Got: {type(output_domain_settings).__name__}."
+            )
+        if self.is_jax and isinstance(output_domain_settings, WDMSettings):
+            raise NotImplementedError(
+                "WDM output is not available on the JAX backend yet (the WDM transform writes its "
+                "arrays in place). Use an FD or STFT target, or a cpu / cuda backend."
             )
         self.output_domain_settings = output_domain_settings
 
@@ -210,6 +223,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             "freq_max": self.freq_max,
             "fft_batch_size": self.fft_batch_size,
             "output_domain_settings": self.output_domain_settings,
+            "output_backend": self.output_backend,
             "force_backend": self.force_backend,
         }
 
@@ -223,6 +237,56 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
     def xp(self) -> ArrayModule:
         """Array module used for calculations."""
         return self.backend.xp
+
+    @property
+    def is_jax(self) -> bool:
+        """Whether the waveform, the response and the transforms are computed with JAX."""
+        return is_jax_module(self.xp)
+
+    #: Name given as ``output_backend`` (``None``: results stay on the compute backend).
+    output_backend = None
+    #: Backend the results are handed to, when it differs from the compute backend.
+    _output_backend = None
+
+    def _set_output_backend(self, output_backend: str | None) -> None:
+        """Record where :meth:`__call__`, :meth:`get_signals_for_residuals` and :meth:`get_td_signals`
+        return their result. Only a JAX computation can be handed to another backend."""
+        self.output_backend = output_backend
+        self._output_backend = None
+        if output_backend is None:
+            return
+
+        from lisatools import get_backend  # at call time: this module is imported by the package
+
+        backend = get_backend(output_backend)
+        if backend.name == self.backend_name:
+            return
+        if not self.is_jax:
+            raise ValueError(
+                f"output_backend='{output_backend}' differs from force_backend='{self.force_backend}': "
+                "only a computation on the JAX backend can be handed to another backend."
+            )
+        self._output_backend = backend
+
+    def _to_output_backend(self, out):
+        """Hand a finished result (array, domain object, or a tuple / array of them) to ``output_backend``.
+
+        One hand-over, after the last transform: to cupy by DLPack on the same device (no copy), to
+        numpy by a copy (the no-copy view of a JAX array is read-only). Nothing happens when no other
+        output backend was asked for.
+        """
+        backend = self._output_backend
+        if backend is None:
+            return out
+        if isinstance(out, tuple):
+            return tuple(self._to_output_backend(item) for item in out)
+        if isinstance(out, DomainBaseArray):
+            return DomainBaseArray([signal.with_backend(backend) for signal in out.signals])
+        if isinstance(out, DomainBase):
+            return out.with_backend(backend)
+        if backend.uses_cupy:
+            return backend.xp.from_dlpack(out)
+        return np.array(out)
 
     @property
     def tdi_buffer_time(self) -> float:
@@ -483,7 +547,15 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         safe_time_indices = self.xp.clip(
             grid_time_indices, 0, max(max_grid_length - 1, 0)
         )
-        padded_signals[batch_indices, channel_indices, safe_time_indices] = channels_to_scatter
+        if is_jax_module(self.xp):
+            # JAX arrays are immutable, and the order of several writes to one index is not defined.
+            # Out-of-grid samples were zeroed above and clipped onto an edge index, so adding into the
+            # zero array keeps the one valid sample of every index.
+            padded_signals = padded_signals.at[
+                batch_indices, channel_indices, safe_time_indices
+            ].add(channels_to_scatter)
+        else:
+            padded_signals[batch_indices, channel_indices, safe_time_indices] = channels_to_scatter
 
         return left_edges, padded_signals
 
@@ -670,17 +742,30 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
 
         # Loop over sources instead of one batched rfft to prevent oom errors from large FFTs
         n_freqs_full = n // 2 + 1
-        signal_fd = self.xp.empty(
-            (*outer_shape, n_freqs_full), dtype=self.xp.complex128
-        )
+        fft_batch_size = getattr(self, "fft_batch_size", 1)
 
-        fft_batch_size = getattr(self, "fft_batch_size", 1)  
+        if is_jax_module(self.xp):
+            # JAX arrays are immutable: the same chunks, joined instead of written into one array
+            chunks = [
+                self.xp.fft.rfft(signal_in[i:i + fft_batch_size], axis=-1) * self.dt
+                for i in range(0, num_binaries, fft_batch_size)
+            ]
+            if len(chunks) == 1:
+                signal_fd = chunks[0]
+            elif chunks:
+                signal_fd = self.xp.concatenate(chunks, axis=0)
+            else:
+                signal_fd = self.xp.zeros((*outer_shape, n_freqs_full), dtype=self.xp.complex128)
+        else:
+            signal_fd = self.xp.empty(
+                (*outer_shape, n_freqs_full), dtype=self.xp.complex128
+            )
 
-        for i in range(0, num_binaries, fft_batch_size):
-            start = i
-            end = min(i + fft_batch_size, num_binaries)
+            for i in range(0, num_binaries, fft_batch_size):
+                start = i
+                end = min(i + fft_batch_size, num_binaries)
 
-            signal_fd[start:end] = self.xp.fft.rfft(signal_in[start:end], axis=-1) * self.dt
+                signal_fd[start:end] = self.xp.fft.rfft(signal_in[start:end], axis=-1) * self.dt
 
         # The frequency bounds are found on the host: they depend on n and dt alone, and a device scalar used
         # as a slice bound is read back, which waits for everything queued on the device (the response
@@ -741,7 +826,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         self._common_grid_hint = None  # only a hint made by this call is used
         times, channels = self.compute_tdi_channels(*args, **kwargs)
         left_edges, padded = self.build_common_grid(times, channels)
-        return self.transform_to_domain(left_edges, padded)
+        return self._to_output_backend(self.transform_to_domain(left_edges, padded))
 
     def get_signals_for_residuals(self, *args, output_domain: str | None = None, domain_kwargs: dict | None = None, **kwargs) -> DomainBaseArray:
         """Generate per-source domain-wrapped signals for residual operations.
@@ -763,10 +848,14 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         times, channels = self.compute_tdi_channels(*args, **kwargs)
         if times.ndim == 2:
             return DomainBaseArray([
-                self._td_to_output_domain(times_in=times[i], signal_in=channels[i], output_domain=output_domain, domain_kwargs=domain_kwargs)
+                self._to_output_backend(
+                    self._td_to_output_domain(times_in=times[i], signal_in=channels[i], output_domain=output_domain, domain_kwargs=domain_kwargs)
+                )
                 for i in range(channels.shape[0])
             ])
-        return self._td_to_output_domain(times_in=times, signal_in=channels, output_domain=output_domain, domain_kwargs=domain_kwargs)
+        return self._to_output_backend(
+            self._td_to_output_domain(times_in=times, signal_in=channels, output_domain=output_domain, domain_kwargs=domain_kwargs)
+        )
 
     def get_td_signals(
         self, *args, td_settings: TDSettings | None = None, **kwargs
@@ -795,9 +884,10 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         times, channels = self.compute_tdi_channels(*args, **kwargs)
         if times.ndim == 2:
             return DomainBaseArray([
-                self._td_signal_on_grid(times[i], channels[i], td_settings) for i in range(channels.shape[0])
+                self._to_output_backend(self._td_signal_on_grid(times[i], channels[i], td_settings))
+                for i in range(channels.shape[0])
             ])
-        return self._td_signal_on_grid(times, channels, td_settings)
+        return self._to_output_backend(self._td_signal_on_grid(times, channels, td_settings))
 
     def _td_signal_on_grid(
         self, times: NDArrayLike, channels: NDArrayLike, td_settings: TDSettings | None
@@ -819,10 +909,15 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             )
         k_out = td_grid_offset(td_settings.t0, data.t0, data.dt)
 
-        out = self.xp.zeros(channels.shape[:-1] + (td_settings.N,), dtype=channels.dtype)
         lo, hi = max(k0, k_out), min(k0 + n, k_out + td_settings.N)
-        if lo < hi:
-            out[..., lo - k_out:hi - k_out] = channels[..., lo - k0:hi - k0]
+        if is_jax_module(self.xp) and lo < hi:
+            # JAX arrays are immutable: the overlapping samples, zero-padded to the grid
+            pad_width = [(0, 0)] * (channels.ndim - 1) + [(lo - k_out, k_out + td_settings.N - hi)]
+            out = self.xp.pad(channels[..., lo - k0:hi - k0], pad_width)
+        else:
+            out = self.xp.zeros(channels.shape[:-1] + (td_settings.N,), dtype=channels.dtype)
+            if lo < hi:
+                out[..., lo - k_out:hi - k_out] = channels[..., lo - k0:hi - k0]
         return TDSignal(out, TDSettings(*td_settings.args, t0=td_settings.t0, force_backend=self.force_backend))
 
 
@@ -850,6 +945,7 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         use_spline: bool = False,
         run_async: bool = False,
         output_domain_settings: DomainSettingsBase = None,
+        output_backend: str = None,
         force_backend: str = "cpu",
     ) -> None:
 
@@ -866,6 +962,7 @@ class TDPyResponseWaveformBase(TDWaveformBase):
             freq_max=freq_max,
             fft_batch_size=fft_batch_size,
             output_domain_settings=output_domain_settings,
+            output_backend=output_backend,
             force_backend=force_backend,
         )
 
@@ -1287,6 +1384,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         fft_batch_size: int = 1,
         zero_inclination: bool = False,
         output_domain_settings: DomainSettingsBase = None,
+        output_backend: str = None,
         force_backend: str = "cpu",
     ) -> None:
 
@@ -1308,6 +1406,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             freq_max=freq_max,
             fft_batch_size=fft_batch_size,
             output_domain_settings=output_domain_settings,
+            output_backend=output_backend,
             force_backend=force_backend,
         )
 
