@@ -490,8 +490,9 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
     def _fallback_channels(self, item, t, n_signal, n_prod):
         """Production channels ``(nch, len(t))`` of one template at the data samples ``t``.
 
-        The holder's modes are summed into h+, hx (:func:`.sparse_tracks.polarizations_from_item`)
-        on production's input grid and the production response is applied on windows of the
+        The holder's modes are summed into h+, hx (:func:`.sparse_tracks.polarizations_from_item`,
+        the compiled mode sum on this waveform's backend) on production's input grid and the
+        production response is applied on windows of the
         data (:mod:`lisatools.sources.windowed_response`): the samples of ``t`` are sorted into
         runs, runs closer than the response's margins are merged (computing the gap costs less
         than a second window), and each run costs its own length plus those margins.
@@ -530,7 +531,8 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             hc = xp.zeros(n_in, dtype=xp.float64)
             # production's FEW clock: input sample k at k dt
             t_few = xp.arange(k0 + n_zero, k0 + n_sum, dtype=xp.float64) * dt
-            hp[n_zero:n_sum], hc[n_zero:n_sum] = polarizations_from_item(item, t_few, t_end=t_end, xp=xp)
+            hp[n_zero:n_sum], hc[n_zero:n_sum] = polarizations_from_item(
+                item, t_few, t_end=t_end, xp=xp, backend=self.backend)
             run = response_on_window(self, span, k0, hp, hc, lam, beta, t_out)
             out[:, xp.asarray(order[a:b])] = run[:, xp.asarray(js[a:b] - j_lo)]
         return out

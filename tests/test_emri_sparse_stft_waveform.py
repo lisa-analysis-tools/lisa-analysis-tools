@@ -8,8 +8,10 @@ Every FEW ``GenerateEMRIWaveform`` holds about 5.5 GB while alive, and each wave
 one: the classes release theirs when done (:func:`_release`), or one test run holds several and
 is killed on a 24 GB machine.
 """
+import functools
 import gc
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -349,6 +351,50 @@ class PolarizationFallbackTest(unittest.TestCase):
                     self.assertFalse(np.any(self.ref[:, got.shape[-1]:]))
                 else:                                     # another response, tapered at the plunge
                     self.assertGreater(diff, 1e-9)
+
+    def _outputs(self):
+        """Segment modes and the outputs of the plunge: ``__call__``, ``get_signals_for_residuals``
+        and ``compute_tdi_channels``."""
+        template = self.sparse(*PLUNGE_PAR, **KW)[0]
+        mode = self.sparse.last_segment_mode.copy()
+        residual = np.asarray(self.sparse.get_signals_for_residuals(*PLUNGE_PAR, **KW).arr)
+        times, channels = self.sparse.compute_tdi_channels(*PLUNGE_PAR, **KW)
+        return mode, dict(template=template, residual=residual, times=times, channels=channels)
+
+    def test_exact_fill_runs_the_kernel_on_the_waveform_backend(self):
+        import lisatools.sources.emri.sparse_tracks as st
+
+        backend = self.sparse.backend
+        with mock.patch.object(st, "polarizations_from_item", wraps=st.polarizations_from_item) as entry, \
+                mock.patch.object(backend, "emri_mode_sum", wraps=backend.emri_mode_sum) as native:
+            self.sparse(*PLUNGE_PAR, **KW)
+        self.assertIn(2, self.sparse.last_segment_mode)
+        self.assertGreater(entry.call_count, 0)
+        for call in entry.call_args_list:
+            self.assertIs(call.kwargs.get("backend"), backend)
+            self.assertEqual(call.kwargs.get("implementation", "kernel"), "kernel")
+        self.assertEqual(native.call_count, entry.call_count)   # one kernel call each, no fallback
+
+    def test_kernel_and_reference_agree_end_to_end(self):
+        import lisatools.sources.emri.sparse_tracks as st
+
+        backend = self.sparse.backend
+        reference = functools.partial(st.polarizations_from_item, implementation="reference")
+        runs = {}
+        for name, entry in (("kernel", st.polarizations_from_item), ("reference", reference)):
+            with mock.patch.object(st, "polarizations_from_item", entry), \
+                    mock.patch.object(backend, "emri_mode_sum", wraps=backend.emri_mode_sum) as native:
+                runs[name] = self._outputs()
+            # the kernel ran in the first run only: neither result is a silent fallback
+            self.assertEqual(native.call_count > 0, name == "kernel")
+        (mode, got), (ref_mode, want) = runs["kernel"], runs["reference"]
+        np.testing.assert_array_equal(mode, ref_mode)
+        self.assertIn(2, mode)                           # segments filled from the exact series
+        for key, ref in want.items():
+            with self.subTest(output=key):
+                self.assertEqual(got[key].shape, ref.shape)
+                self.assertLessEqual(np.abs(got[key] - ref).max(), 1e-11 * np.abs(ref).max())
+                np.testing.assert_array_equal(got[key] == 0, ref == 0)
 
     def test_window_margins_are_enforced(self):
         from lisatools.sources.windowed_response import response_margins, response_on_window
