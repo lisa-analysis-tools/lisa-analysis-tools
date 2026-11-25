@@ -1028,10 +1028,23 @@ def _phase_powers(phi, u_max, xp):
 #: :func:`polarizations_from_item` (float rounding of a sample time, far below a sample)
 T_END_SLACK = 1e-6
 
-#: Largest ``|m|``, ``|k|``, ``|n|`` of a harmonic the compiled mode sum takes
-#: (``EMRI_MODE_SUM_MAX_INDEX``, cutils/lat_emri_mode_sum.hh); an item with a larger one goes
-#: through :func:`polarizations_from_item_reference`.
-MODE_SUM_MAX_INDEX = 128
+#: Largest ``|m|``, ``|k|``, ``|n|`` of the compiled mode sum of a backend module built before it
+#: exported its limit (power tables of 128 entries). A current module's limit is the backend's
+#: ``emri_mode_sum_max_index`` (``EMRI_MODE_SUM_MAX_INDEX``, cutils/lat_emri_mode_sum.hh).
+_UNEXPORTED_MAX_INDEX = 128
+
+#: ``(backend, reason)`` of the kernel fallbacks :func:`polarizations_from_item` already logged.
+_FALLBACKS_LOGGED = set()
+
+
+def _log_fallback_once(backend_name, reason, message):
+    """Log a fallback to the reference once per ``(backend_name, reason)`` and process."""
+    if (backend_name, reason) in _FALLBACKS_LOGGED:
+        return
+    _FALLBACKS_LOGGED.add((backend_name, reason))
+    logger.warning(
+        "polarizations_from_item: %s; using the Python reference (logged once).", message
+    )
 
 
 def _polarization_weights(psi, amp_factor):
@@ -1060,7 +1073,15 @@ def _signal_stop(t_k, t_end):
 
 
 def polarizations_from_item(
-    item, t_few, *, t_end=None, amp_factor=None, xp=np, chunk=4096, implementation="kernel"
+    item,
+    t_few,
+    *,
+    t_end=None,
+    amp_factor=None,
+    xp=np,
+    chunk=4096,
+    implementation="kernel",
+    backend=None,
 ):
     """``(h_plus, h_cross)`` of a template item at FEW-clock times, as production's ``wave_gen``.
 
@@ -1079,13 +1100,16 @@ def polarizations_from_item(
 
     Evaluation follows ``TDDenseTDIWaveform::phases`` / ``strain_term``: DOPR853 dense output of
     the fundamental phases, monomial cubics of the complex amplitudes in ``t - t_k[g]``;
-    ``exp(-i mkn . Phi)`` is a product of per-phase power tables. ``implementation`` chooses who
-    evaluates it; the two agree to 1e-12 of the largest value:
+    ``exp(-i mkn . Phi)`` is a product of powers of one complex exponential per fundamental
+    phase. ``implementation`` chooses who evaluates it; the two agree to 1e-12 of the largest
+    value:
 
     * ``"kernel"``: ONE call of the compiled mode sum (cutils/lat_emri_mode_sum.{hh,cu}),
-      parallel over the samples, on the backend of ``xp`` (numpy: ``"cpu"``, cupy: ``"cuda"``).
-      It hands over to the reference, with one logged warning, when a harmonic index exceeds
-      ``MODE_SUM_MAX_INDEX`` or when the backend module was built without the kernel.
+      parallel over the samples, on ``backend``. The reference runs instead when a harmonic
+      index exceeds the backend's ``emri_mode_sum_max_index`` (a warning per call), when the
+      backend module was built without the kernel, or when ``backend`` is ``None`` and the
+      backend of ``xp`` is not available (cupy without a lisatools CUDA plugin); these two are
+      logged once per backend and reason per process.
     * ``"reference"``: :func:`polarizations_from_item_reference`, in Python.
 
     Args:
@@ -1104,6 +1128,10 @@ def polarizations_from_item(
         chunk (int): Samples per block of the reference (temporaries of about ``64 S chunk``
             bytes).
         implementation (str): ``"kernel"`` (default) or ``"reference"``.
+        backend (optional): The lisatools backend of the kernel, an object or a name for
+            ``lisatools.get_backend`` (which raises if it is not available); its array module
+            must be ``xp``. ``None``: from ``xp``, numpy ``"cpu"``, cupy ``"cuda"`` (the first
+            CUDA backend available).
 
     Returns:
         tuple: ``(h_plus, h_cross)``, real, shaped like ``t_few``, zero outside
@@ -1111,13 +1139,15 @@ def polarizations_from_item(
 
     Raises:
         ValueError: ``t_end`` more than ``T_END_SLACK`` past the trajectory; an unknown
-            ``implementation``.
+            ``implementation``; a ``backend`` whose array module is not ``xp``.
     """
     if implementation not in ("kernel", "reference"):
         raise ValueError(f"implementation must be 'kernel' or 'reference', not {implementation!r}.")
     kwargs = dict(t_end=t_end, amp_factor=amp_factor, xp=xp, chunk=chunk)
     if implementation == "reference":
         return polarizations_from_item_reference(item, t_few, **kwargs)
+    from gpubackendtools.gpubackendtools import BackendAccessException
+
     from ... import get_backend
 
     def host(v):
@@ -1127,15 +1157,36 @@ def polarizations_from_item(
     t_k = np.asarray(host(t_k), dtype=float)
     mkn = np.asarray(host(mkn), dtype=np.int64)  # (S, 3)
     stop = _signal_stop(t_k, t_end)
-    backend = get_backend("cpu" if xp is np else "cuda")
-    largest = int(np.abs(mkn).max()) if mkn.size else 0
-    if largest > MODE_SUM_MAX_INDEX or backend.emri_mode_sum is None:
-        why = (
-            f"a harmonic index {largest} exceeds MODE_SUM_MAX_INDEX = {MODE_SUM_MAX_INDEX}"
-            if largest > MODE_SUM_MAX_INDEX
-            else f"the {backend.name} backend module has no emri_mode_sum (rebuild it)"
+    if backend is None:
+        name = "cpu" if xp is np else "cuda"
+        try:
+            backend = get_backend(name)
+        except BackendAccessException:
+            _log_fallback_once(name, "unavailable", f"no lisatools {name!r} backend is available")
+            return polarizations_from_item_reference(item, t_few, **kwargs)
+    elif isinstance(backend, str):
+        backend = get_backend(backend)
+    if backend.xp is not xp:
+        raise ValueError(
+            f"the {backend.name} backend works on {backend.xp.__name__} arrays, not "
+            f"{xp.__name__}."
         )
-        logger.warning("polarizations_from_item: %s; using the Python reference.", why)
+    mode_sum = getattr(backend, "emri_mode_sum", None)
+    if mode_sum is None:
+        why = f"the {backend.name} backend module has no emri_mode_sum (rebuild it)"
+        _log_fallback_once(backend.name, "no kernel", why)
+        return polarizations_from_item_reference(item, t_few, **kwargs)
+    limit = getattr(backend, "emri_mode_sum_max_index", None)
+    limit = _UNEXPORTED_MAX_INDEX if limit is None else int(limit)
+    largest = int(np.abs(mkn).max()) if mkn.size else 0
+    if largest > limit:
+        logger.warning(
+            "polarizations_from_item: a harmonic index %d exceeds the limit %d of the "
+            "%s kernel; using the Python reference.",
+            largest,
+            limit,
+            backend.name,
+        )
         return polarizations_from_item_reference(item, t_few, **kwargs)
     A_p, A_c = _polarization_weights(psi, amp_factor)
 
@@ -1150,7 +1201,7 @@ def polarizations_from_item(
     if t.size:
         arrays = (flat(t_k), flat(C), flat(mkn, xp.int32), flat(amp_re), flat(amp_im))
         weights = (A_p.real, A_p.imag, A_c.real, A_c.imag)
-        backend.emri_mode_sum(hp, hc, t, float(stop), *arrays, *weights)
+        mode_sum(hp, hc, t, float(stop), *arrays, *weights)
     return hp.reshape(shape), hc.reshape(shape)
 
 

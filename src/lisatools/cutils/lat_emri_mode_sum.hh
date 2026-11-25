@@ -14,9 +14,13 @@
 //     h_plus = Re(A_p Z),  h_cross = Re(A_c Z),
 // zero for t < t_k[0] or t > t_stop. g is the interval with t_k[g] <= t < t_k[g + 1]; a sample
 // at or past the last knot, up to t_stop, uses the last interval.
-// * exp(-i q Phi) comes from per-sample power tables: one complex exponential per fundamental
-// * phase, powers by repeated multiplication, negative q as conjugates (thread-local tables of
-// * EMRI_MODE_SUM_MAX_INDEX + 1 entries per phase, filled up to the largest index in use).
+// * exp(-i q Phi) comes from a per-sample binary ladder: one complex exponential exp(-i Phi) per
+// * fundamental phase, its powers 2, 4, ..., 2^(EMRI_MODE_SUM_LADDER_BITS - 1) by repeated
+// * squaring (up to the largest |index| in use), then per harmonic and phase the product of the
+// * rungs of the set bits of |q|, conjugated for q < 0, kept for the next harmonic while |q|
+// * repeats. Thread-local arrays: the ladders, 2 x 3 x EMRI_MODE_SUM_LADDER_BITS doubles =
+// * 384 bytes, and the kept factors, 3 ints + 6 doubles = 60 bytes. Never one sin / cos per
+// * harmonic: the argument m Phi_phi + n Phi_r would round at eps |phase| (about 1e-9 rad).
 // * The phases are evaluated with every product rounded on its own, never fused into a
 // * multiply-add, as the reference's array arithmetic: they then equal the reference's to the bit
 // * (one ulp of a 1e6 rad phase is 1e-10 rad, 1e-8 of a harmonic with |q| = 100).
@@ -25,7 +29,8 @@
 
 #include "gbt_global.h"
 
-#define EMRI_MODE_SUM_MAX_INDEX 128
+#define EMRI_MODE_SUM_LADDER_BITS 8                                       // rungs 2^0 .. 2^7
+#define EMRI_MODE_SUM_MAX_INDEX ((1 << EMRI_MODE_SUM_LADDER_BITS) - 1)     // 255
 
 struct EMRIModeSumArgs {
   double *h_plus;              // (num_samples,) written

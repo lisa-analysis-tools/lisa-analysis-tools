@@ -2,30 +2,36 @@
 
 ``polarizations_from_item`` runs the kernel; ``polarizations_from_item_reference`` is the Python
 implementation it replaces, itself tested against production in
-test_emri_sparse_stft_waveform.py. FEW-free: synthetic items with uneven knots, smooth random
-coefficients, phases of the size of a real EMRI's (about 7e5 rad) and harmonics with their -m
-partners.
+test_emri_sparse_stft_waveform.py. No FEW computation: synthetic items with uneven knots, smooth
+random coefficients, phases of the size of a real EMRI's (about 7e5 rad) and harmonics with their
+-m partners. Every call passes ``amp_factor`` (``AMP``, not production's 1/2), so the default's
+lookup of ``EMRITDIonFly.AMP_FACTOR`` is never needed.
 
 * Parity to 1e-12 of the largest reference value, h_+ and h_x: every knot interval, the knots
-  themselves, unsorted times with duplicates, a 2-D ``t_few``.
-* Zeros before ``t_k[0]`` and after ``t_end`` (inside the trajectory, up to ``T_END_SLACK``
-  past it); ``ValueError`` beyond the slack.
+  themselves, two knots only, unsorted times with duplicates, a 2-D ``t_few``.
+* Zeros before ``t_k[0]``, after ``t_end`` (inside the trajectory, up to ``T_END_SLACK`` past
+  it) and at a NaN time; ``ValueError`` beyond the slack.
 * An empty ``t_few``.
-* Harmonic content: one, two or three fundamental phases, a (0, 0, 0) harmonic, indices at
-  ``MODE_SUM_MAX_INDEX``; the native function itself and its index limit.
-* An index above ``MODE_SUM_MAX_INDEX``: the reference, and one warning.
+* Harmonic content: one, two or three fundamental phases, a (0, 0, 0) harmonic, indices at the
+  backend's limit (255).
+* The native function: parity at its limit, NaN above it, size checks; outputs written in place
+  (float32 or strided ones raise), strided, read-only or int64 inputs converted.
+* An index above the limit: the reference, one warning per call.
+* A backend module without the kernel, cupy without a CUDA backend: the reference, one warning
+  per process. ``backend=`` by name or object.
 * ``implementation="reference"`` is the reference, bit for bit.
 * The CUDA backend against the CPU backend (skipped without a usable GPU).
 """
 
 import logging
 import unittest
+from unittest import mock
 
 import numpy as np
 
 import lisatools
+from lisatools.sources.emri import sparse_tracks
 from lisatools.sources.emri.sparse_tracks import (
-    MODE_SUM_MAX_INDEX,
     T_END_SLACK,
     polarizations_from_item,
     polarizations_from_item_reference,
@@ -35,6 +41,8 @@ LOGGER = "lisatools.sources.emri.sparse_tracks"
 T0 = 3.0e4  # FEW clock of the first knot [s]
 SPAN = 3.0e7  # trajectory length [s]
 TOL = 1e-12  # of the largest reference value
+AMP = 0.37  # amplitude factor of every call
+MAX_INDEX = lisatools.get_backend("cpu").emri_mode_sum_max_index
 
 
 def harmonics(seed=1, num=15):
@@ -80,15 +88,30 @@ def every_interval(t_k, seed=2, per=150):
     return np.concatenate(inside + [t_k])
 
 
+def reference(item, t, **kw):
+    kw.setdefault("amp_factor", AMP)
+    return polarizations_from_item_reference(item, t, **kw)
+
+
+class NumpyStandIn:
+    """numpy under another identity: an array module that is not numpy, as cupy is."""
+
+    __name__ = "numpy_stand_in"
+
+    def __getattr__(self, name):
+        return getattr(np, name)
+
+
 class ModeSumTest(unittest.TestCase):
     def kernel(self, item, t, **kw):
         """The kernel, which must not fall back to the reference (no warning)."""
+        kw.setdefault("amp_factor", AMP)
         with self.assertNoLogs(LOGGER, logging.WARNING):
             return polarizations_from_item(item, t, **kw)
 
     def assert_parity(self, item, t, **kw):
         got = self.kernel(item, t, **kw)
-        ref = polarizations_from_item_reference(item, t, **kw)
+        ref = reference(item, t, **kw)
         for name, g, r in zip(("h_plus", "h_cross"), got, ref):
             self.assertEqual(g.shape, np.shape(t), name)
             self.assertEqual(g.dtype, np.float64, name)
@@ -98,11 +121,20 @@ class ModeSumTest(unittest.TestCase):
             np.testing.assert_array_equal(g == 0, r == 0, name)
         return got, ref
 
+    def forget_logged_fallbacks(self):
+        sparse_tracks._FALLBACKS_LOGGED.clear()
+        self.addCleanup(sparse_tracks._FALLBACKS_LOGGED.clear)
+
     def test_every_interval_and_knot(self):
         item = synthetic_item(harmonics())
         t = every_interval(item[0][0])
         got, _ = self.assert_parity(item, t)
         # every sample lies in [t_k[0], t_k[-1]]: all signal
+        self.assertTrue(np.all(got[0] != 0) and np.all(got[1] != 0))
+
+    def test_two_knots(self):
+        item = synthetic_item(harmonics(), seed=12, K=2)
+        got, _ = self.assert_parity(item, every_interval(item[0][0], seed=13, per=500))
         self.assertTrue(np.all(got[0] != 0) and np.all(got[1] != 0))
 
     def test_unsorted_with_duplicates(self):
@@ -132,12 +164,11 @@ class ModeSumTest(unittest.TestCase):
         for t_end in (None, t_in, t_k[-1] + 0.5 * T_END_SLACK, t_k[-1] + T_END_SLACK):
             stop = t_k[-1] if t_end is None else t_end
             after = stop + np.array([1e-7, 1.0, 1e5])
-            t = rng.permutation(
-                np.concatenate([before, every_interval(t_k, per=40), past, [stop], after])
-            )
+            t = np.concatenate([before, every_interval(t_k, per=40), past, [stop], after])
+            t = rng.permutation(np.concatenate([t, [np.nan, np.nan]]))
             with self.subTest(t_end=t_end):
                 got, ref = self.assert_parity(item, t, t_end=t_end)
-                outside = (t < t_k[0]) | (t > stop)
+                outside = ~((t >= t_k[0]) & (t <= stop))  # NaN: outside
                 for h in got + ref:
                     self.assertTrue(np.all(h[outside] == 0) and np.all(h[~outside] != 0))
                 # samples past the last knot, up to t_end, are evaluated (on the last interval)
@@ -145,23 +176,23 @@ class ModeSumTest(unittest.TestCase):
                     self.assertGreaterEqual(int(np.count_nonzero(~outside & (t > t_k[-1]))), 3)
         for impl in (polarizations_from_item, polarizations_from_item_reference):
             with self.assertRaises(ValueError):
-                impl(item, t_k, t_end=t_k[-1] + 2 * T_END_SLACK)
+                impl(item, t_k, t_end=t_k[-1] + 2 * T_END_SLACK, amp_factor=AMP)
         # a single knot: no interval, no signal
         (t1, C, mkn, are, aim), angles = item
         one = ((t1[:1], C[:0], mkn, are[:, :0], aim[:, :0]), angles)
-        for h in self.kernel(one, t1[:3]) + polarizations_from_item_reference(one, t1[:3]):
+        for h in self.kernel(one, t1[:3]) + reference(one, t1[:3]):
             np.testing.assert_array_equal(h, 0.0)
 
     def test_empty_times(self):
         item = synthetic_item(harmonics())
         for shape in ((0,), (0, 4), (3, 0)):
             t = np.empty(shape)
-            for h in self.kernel(item, t) + polarizations_from_item_reference(item, t):
+            for h in self.kernel(item, t) + reference(item, t):
                 self.assertEqual(h.shape, shape)
                 self.assertEqual(h.dtype, np.float64)
 
     def test_harmonic_content(self):
-        M = MODE_SUM_MAX_INDEX
+        M = MAX_INDEX
         cases = {
             "Phi_phi": [(2, 0, 0), (-2, 0, 0), (5, 0, 0)],
             "Phi_theta": [(0, 1, 0), (0, -3, 0)],
@@ -172,7 +203,10 @@ class ModeSumTest(unittest.TestCase):
             "all three": [(2, 1, -1), (-2, -1, 1), (1, -2, 3), (0, 1, 5)],
             "(0, 0, 0) alone": [(0, 0, 0)],
             "(0, 0, 0) and others": [(0, 0, 0), (2, 0, 3), (-2, 0, -3)],
-            "MODE_SUM_MAX_INDEX": [(M, 0, 0), (-M, 0, 0), (0, M, -M), (1, -M, M), (2, 0, 1)],
+            "every rung": [(128, 0, 0), (0, 64, 0), (0, 0, -127), (37, -93, 200)],
+            "FEW order, |m| repeats": [(m, 0, n) for m in (1, 2, 3) for n in range(-3, 4)]
+            + [(-m, 0, -n) for m in (1, 2, 3) for n in range(-3, 4)],
+            "the limit": [(M, 0, 0), (-M, 0, 0), (0, M, -M), (1, -M, M), (2, 0, 1)],
         }
         for i, (name, mkn) in enumerate(cases.items()):
             item = synthetic_item(mkn, seed=20 + i)
@@ -181,25 +215,27 @@ class ModeSumTest(unittest.TestCase):
 
     def native_args(self, item, t):
         """Arguments of the native function for ``item`` at ``t`` (``t_end = t_k[-1]``,
-        ``amp_factor = 1/2``) and its two outputs."""
+        ``amp_factor = AMP``) and its two outputs."""
         (t_k, C, mkn, are, aim), (psi, _, _) = item
-        c2p, s2p = np.cos(2 * psi), np.sin(2 * psi)
-        A_p, A_c = complex(-c2p, s2p), complex(-s2p, -c2p)
+        c2p, s2p = np.cos(2.0 * psi), np.sin(2.0 * psi)
+        A_p = complex(-2.0 * c2p, 2.0 * s2p) * AMP
+        A_c = complex(-2.0 * s2p, -2.0 * c2p) * AMP
         hp, hc = np.empty(t.size), np.empty(t.size)
         arrays = (t_k, C, np.asarray(mkn, dtype=np.int32), are, aim)
         args = (hp, hc, t, t_k[-1], *(np.ascontiguousarray(a).reshape(-1) for a in arrays))
         return args + (A_p.real, A_p.imag, A_c.real, A_c.imag), (hp, hc)
 
     def test_native_function(self):
-        """The backend's native ``emri_mode_sum`` itself, its size checks and its index limit."""
+        """The backend's native ``emri_mode_sum`` itself, its index limit and its size checks."""
         mode_sum = lisatools.get_backend("cpu").emri_mode_sum
         self.assertIsNotNone(mode_sum, "the CPU backend module has no emri_mode_sum: rebuild it")
-        M = MODE_SUM_MAX_INDEX
+        self.assertEqual(MAX_INDEX, 255)
+        M = MAX_INDEX
         item = synthetic_item([(M, 0, 1), (-M, 0, -1), (0, M, -M)], seed=60)
         t = every_interval(item[0][0], seed=61, per=30)
         args, out = self.native_args(item, t)
         mode_sum(*args)
-        for g, r in zip(out, polarizations_from_item_reference(item, t, amp_factor=0.5)):
+        for g, r in zip(out, reference(item, t)):
             self.assertLessEqual(np.abs(g - r).max(), TOL * np.abs(r).max())
         # one index past the native limit: the whole output is NaN, inside and outside the signal
         for bad in ((M + 1, 0, 1), (0, 0, -(M + 1))):
@@ -207,33 +243,108 @@ class ModeSumTest(unittest.TestCase):
             args, out = self.native_args(item, np.concatenate([t, [T0 - 1.0]]))
             mode_sum(*args)
             self.assertTrue(np.all(np.isnan(out[0])) and np.all(np.isnan(out[1])), bad)
-        # sizes are checked: h_cross, phase_coeffs, mkn, amp_re one element short
+        # sizes are checked: h_plus, h_cross, phase_coeffs, mkn, amp_re, amp_im one element short
         args, _ = self.native_args(item, t)
-        for i in (1, 5, 6, 7):
+        for i in (0, 1, 5, 6, 7, 8):
             with self.subTest(argument=i), self.assertRaises(ValueError):
                 mode_sum(*args[:i], args[i][1:], *args[i + 1 :])
 
-    def test_index_above_max_uses_the_reference(self):
-        M = MODE_SUM_MAX_INDEX
+    def test_native_arrays(self):
+        """Outputs are written in place or refused; inputs are converted when needed."""
+        mode_sum = lisatools.get_backend("cpu").emri_mode_sum
+        item = synthetic_item(harmonics(), seed=63)
+        t = every_interval(item[0][0], seed=64, per=30)
+        args, out = self.native_args(item, t)
+        mode_sum(*args)
+        n = t.size
+        for i in (0, 1):  # a float32 or a strided output would be a temporary: refused
+            for bad in (np.empty(n, dtype=np.float32), np.empty(2 * n)[::2]):
+                with self.subTest(output=i, dtype=bad.dtype, strides=bad.strides):
+                    with self.assertRaises(TypeError):
+                        mode_sum(*args[:i], bad, *args[i + 1 :])
+        # a strided time array, read-only knots, int64 indices: the same values
+        t_k = args[4].copy()
+        t_k.setflags(write=False)
+        other = (np.repeat(t, 2)[::2], args[3], t_k, args[5], args[6].astype(np.int64))
+        again = (np.empty(n), np.empty(n))
+        mode_sum(*again, *other, *args[7:])
+        for g, r in zip(again, out):
+            np.testing.assert_array_equal(g, r)
+
+    def test_index_above_the_limit_uses_the_reference(self):
+        M = MAX_INDEX
         for bad in ((M + 1, 0, 0), (2, 0, -(M + 1))):
             item = synthetic_item([(2, 0, 1), (-2, 0, -1), bad], seed=70)
             t = every_interval(item[0][0], seed=71, per=40)
             with self.subTest(bad=bad):
-                with self.assertLogs(LOGGER, logging.WARNING) as logs:
-                    got = polarizations_from_item(item, t)
-                self.assertEqual(len(logs.records), 1)
-                for g, r in zip(got, polarizations_from_item_reference(item, t)):
-                    np.testing.assert_array_equal(g, r)
+                for _ in range(2):  # a warning on every call
+                    with self.assertLogs(LOGGER, logging.WARNING) as logs:
+                        got = polarizations_from_item(item, t, amp_factor=AMP)
+                    self.assertEqual(len(logs.records), 1)
+                    for g, r in zip(got, reference(item, t)):
+                        np.testing.assert_array_equal(g, r)
+
+    def test_missing_kernel_logged_once(self):
+        self.forget_logged_fallbacks()
+        item = synthetic_item(harmonics(), seed=72)
+        t = every_interval(item[0][0], seed=73, per=40)
+        ref = reference(item, t)
+        with mock.patch.object(lisatools.get_backend("cpu"), "emri_mode_sum", None):
+            with self.assertLogs(LOGGER, logging.WARNING) as logs:
+                first = polarizations_from_item(item, t, amp_factor=AMP)
+            self.assertEqual(len(logs.records), 1)
+            self.assertIn("has no emri_mode_sum", logs.records[0].getMessage())
+            with self.assertNoLogs(LOGGER, logging.WARNING):
+                second = polarizations_from_item(item, t, amp_factor=AMP)
+        for got in (first, second):
+            for g, r in zip(got, ref):
+                np.testing.assert_array_equal(g, r)
+
+    def test_unavailable_cuda_backend_logged_once(self):
+        try:
+            lisatools.get_backend("cuda")
+        except Exception:
+            pass
+        else:
+            self.skipTest("a lisatools CUDA backend is available")
+        self.forget_logged_fallbacks()
+        item = synthetic_item(harmonics(), seed=74)
+        t = every_interval(item[0][0], seed=75, per=40)
+        ref = reference(item, t)
+        xp = NumpyStandIn()  # not numpy: resolved to the (missing) CUDA backend
+        with self.assertLogs(LOGGER, logging.WARNING) as logs:
+            first = polarizations_from_item(item, t, amp_factor=AMP, xp=xp)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("'cuda'", logs.records[0].getMessage())
+        with self.assertNoLogs(LOGGER, logging.WARNING):
+            second = polarizations_from_item(item, t, amp_factor=AMP, xp=xp)
+        for got in (first, second):
+            for g, r in zip(got, ref):
+                np.testing.assert_array_equal(g, r)
+
+    def test_backend_keyword(self):
+        item = synthetic_item(harmonics(), seed=76)
+        t = every_interval(item[0][0], seed=77, per=40)
+        default = self.kernel(item, t)
+        for backend in ("cpu", lisatools.get_backend("cpu")):
+            with self.subTest(backend=backend):
+                for g, d in zip(self.kernel(item, t, backend=backend), default):
+                    np.testing.assert_array_equal(g, d)
+        with self.assertRaises(ValueError):  # the backend's array module is not xp
+            polarizations_from_item(item, t, amp_factor=AMP, xp=NumpyStandIn(), backend="cpu")
 
     def test_reference_on_request(self):
         item = synthetic_item(harmonics(), seed=80)
         t = np.random.default_rng(81).permutation(every_interval(item[0][0], seed=82, per=50))
+        t_end = item[0][0][-2]
         with self.assertNoLogs(LOGGER, logging.WARNING):
-            got = polarizations_from_item(item, t, t_end=item[0][0][-2], implementation="reference")
-        for g, r in zip(got, polarizations_from_item_reference(item, t, t_end=item[0][0][-2])):
+            got = polarizations_from_item(
+                item, t, t_end=t_end, amp_factor=AMP, implementation="reference"
+            )
+        for g, r in zip(got, reference(item, t, t_end=t_end)):
             np.testing.assert_array_equal(g, r)
         with self.assertRaises(ValueError):
-            polarizations_from_item(item, t, implementation="python")
+            polarizations_from_item(item, t, amp_factor=AMP, implementation="python")
 
 
 def _gpu_backend():
@@ -250,9 +361,12 @@ def _gpu_backend():
 @unittest.skipIf(_gpu_backend() is None, "no usable GPU backend")
 class ModeSumGPUTest(unittest.TestCase):
     def test_matches_cpu(self):
-        xp = lisatools.get_backend(_gpu_backend()).xp
-        M = MODE_SUM_MAX_INDEX
-        item = synthetic_item(harmonics() + [(M, 0, 1), (-M, 0, -1)], seed=90)
+        name = _gpu_backend()
+        backend = lisatools.get_backend(name)
+        xp = backend.xp
+        M = backend.emri_mode_sum_max_index
+        self.assertEqual(M, MAX_INDEX)
+        item = synthetic_item(harmonics() + [(M, 0, 1), (-M, 0, -1), (37, -93, 200)], seed=90)
         (t_k, C, mkn, are, aim), angles = item
         rng = np.random.default_rng(91)
         t = rng.permutation(
@@ -262,15 +376,18 @@ class ModeSumGPUTest(unittest.TestCase):
                     every_interval(t_k, seed=92),
                     t_k[1:4],
                     t_k[-1] + T_END_SLACK * np.array([0.5, 1.0, 2.0]),
+                    [np.nan],
                 ]
             )
         )
         t = t[: t.size // 4 * 4].reshape(4, -1)
         t_end = t_k[-1] + T_END_SLACK
-        cpu = polarizations_from_item(item, t, t_end=t_end)
+        cpu = polarizations_from_item(item, t, t_end=t_end, amp_factor=AMP)
         on_gpu = ((xp.asarray(t_k), xp.asarray(C), mkn, xp.asarray(are), xp.asarray(aim)), angles)
         with self.assertNoLogs(LOGGER, logging.WARNING):
-            gpu = polarizations_from_item(on_gpu, xp.asarray(t), t_end=t_end, xp=xp)
+            gpu = polarizations_from_item(
+                on_gpu, xp.asarray(t), t_end=t_end, amp_factor=AMP, xp=xp, backend=name
+            )
         for g, c in zip(gpu, cpu):
             self.assertIsInstance(g, xp.ndarray)
             g = g.get()

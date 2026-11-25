@@ -13,9 +13,31 @@ static CUDA_DEVICE inline double emri_mode_sum_mul(double a, double b) {
 #endif
 }
 
+// exp(-i a Phi), a > 0: the product of the ladder's rungs exp(-i 2^b Phi) of the set bits of a.
+static CUDA_DEVICE inline void emri_mode_sum_power(const double *rung_re, const double *rung_im,
+                                                   int a, double *re, double *im) {
+  double w_re = 1.0;
+  double w_im = 0.0;
+  bool first = true;
+  for (int b = 0; a != 0; b += 1, a >>= 1) {
+    if ((a & 1) == 0) continue;
+    if (first) {
+      w_re = rung_re[b];
+      w_im = rung_im[b];
+      first = false;
+    } else {
+      double r = w_re * rung_re[b] - w_im * rung_im[b];
+      w_im = w_re * rung_im[b] + w_im * rung_re[b];
+      w_re = r;
+    }
+  }
+  *re = w_re;
+  *im = w_im;
+}
+
 // One sample: h_plus[i], h_cross[i].
 static CUDA_DEVICE void emri_mode_sum_point(const EMRIModeSumArgs &args, int i) {
-  // Largest |index| of each fundamental phase: the extent of its power table (0: phase unused).
+  // Largest |index| of each fundamental phase: the extent of its ladder (0: phase unused).
   int u_max[3] = {0, 0, 0};
   bool in_range = true;
   for (int j = 0; j < args.num_harmonics; j += 1) {
@@ -56,9 +78,9 @@ static CUDA_DEVICE void emri_mode_sum_point(const EMRIModeSumArgs &args, int i) 
   double s = dx / (tk[g + 1] - tk[g]);
   double s1 = 1.0 - s;
 
-  // Power tables exp(-i q Phi_p), q = 0 .. u_max[p], of the phases in use.
-  double tab_re[3][EMRI_MODE_SUM_MAX_INDEX + 1];
-  double tab_im[3][EMRI_MODE_SUM_MAX_INDEX + 1];
+  // Binary ladders exp(-i 2^b Phi_p), 2^b <= u_max[p], of the phases in use.
+  double rung_re[3][EMRI_MODE_SUM_LADDER_BITS];
+  double rung_im[3][EMRI_MODE_SUM_LADDER_BITS];
   for (int p = 0; p < 3; p += 1) {
     if (u_max[p] == 0) continue;
     // FEW DOPR853 dense output, innermost first (TDDenseTDIWaveform::phases):
@@ -71,32 +93,38 @@ static CUDA_DEVICE void emri_mode_sum_point(const EMRIModeSumArgs &args, int i) 
     v = c[2] + emri_mode_sum_mul(s, v);
     v = c[1] + emri_mode_sum_mul(s1, v);
     double phase = c[0] + emri_mode_sum_mul(s, v);
-    double e_re = cos(phase);
-    double e_im = -sin(phase);
-    tab_re[p][0] = 1.0;
-    tab_im[p][0] = 0.0;
-    for (int q = 1; q <= u_max[p]; q += 1) {
-      double prev_re = tab_re[p][q - 1];
-      double prev_im = tab_im[p][q - 1];
-      tab_re[p][q] = prev_re * e_re - prev_im * e_im;
-      tab_im[p][q] = prev_re * e_im + prev_im * e_re;
+    rung_re[p][0] = cos(phase);  // exp(-i Phi_p): the one complex exponential of the phase
+    rung_im[p][0] = -sin(phase);
+    for (int b = 1; (u_max[p] >> b) != 0; b += 1) {
+      double prev_re = rung_re[p][b - 1];
+      double prev_im = rung_im[p][b - 1];
+      rung_re[p][b] = (prev_re - prev_im) * (prev_re + prev_im);
+      rung_im[p][b] = 2.0 * prev_re * prev_im;
     }
   }
 
-  // Z = sum_s c_s exp(-i (m Phi_phi + k Phi_theta + n Phi_r))
+  // Z = sum_s c_s exp(-i (m Phi_phi + k Phi_theta + n Phi_r)). exp(-i |q| Phi_p) is kept from one
+  // harmonic to the next while |q| repeats (FEW's modes run over n with m fixed).
   int intervals = args.num_knots - 1;
+  int kept[3] = {0, 0, 0};
+  double kept_re[3] = {1.0, 1.0, 1.0};
+  double kept_im[3] = {0.0, 0.0, 0.0};
   double z_re = 0.0;
   double z_im = 0.0;
   for (int j = 0; j < args.num_harmonics; j += 1) {
-    // product of the powers of the phases in use, in the reference's order
     double w_re = 1.0;
     double w_im = 0.0;
     bool first = true;
     for (int p = 0; p < 3; p += 1) {
-      if (u_max[p] == 0) continue;
       int q = args.mkn[3 * j + p];
-      double f_re = tab_re[p][(q < 0) ? -q : q];
-      double f_im = (q < 0) ? -tab_im[p][-q] : tab_im[p][q];
+      if (q == 0) continue;
+      int a = (q < 0) ? -q : q;
+      if (a != kept[p]) {
+        emri_mode_sum_power(rung_re[p], rung_im[p], a, &kept_re[p], &kept_im[p]);
+        kept[p] = a;
+      }
+      double f_re = kept_re[p];
+      double f_im = (q < 0) ? -kept_im[p] : kept_im[p];  // q < 0: the conjugate
       if (first) {
         w_re = f_re;
         w_im = f_im;
