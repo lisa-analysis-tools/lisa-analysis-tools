@@ -74,17 +74,31 @@ def extract_amplitude_and_phase(M: jnp.ndarray, phiR: jnp.ndarray
     count_increments = count_increments.at[1:-1].add(test2.astype(jnp.int32))
 
     count = jnp.cumsum(count_increments)
+    # The C++ gives the last sample the sign and jump of the one before it
+    # (``flip[Ns-1] = flip[Ns-2]``), also when a flip is detected on the last sample.
+    count = count.at[-1].set(count[-2])
 
     flip = jnp.where(count % 2 == 0, 1.0, -1.0)
     pjump = count.astype(As_raw.dtype) * jnp.pi
-
-    # As[Ns-1] = flip[Ns-2] * |M[Ns-1]| handled implicitly: flip is
-    # constant beyond the last increment so flip[-1] == flip[-2].
     As = flip * As_raw
 
-    v = jnp.remainder(phiR, 2.0 * jnp.pi)
+    v = _ieee_remainder(phiR, 2.0 * jnp.pi)
     Dphi = -jnp.arctan2(M.imag, M.real) + pjump - v
     return As, Dphi
+
+
+def _ieee_remainder(x: jnp.ndarray, period: float) -> jnp.ndarray:
+    """``remainder(x, period)`` of C: ``x`` minus the multiple of ``period`` nearest to it.
+
+    The result is in ``[-period / 2, period / 2]``. The Python modulo (``jnp.remainder``,
+    result in ``[0, period)``) differs from it by one period on half of the inputs, which
+    offset the extracted phase by 2 pi against the C++. ``fmod`` is exact, and so is the
+    correction by one period.
+    """
+    r = jnp.fmod(x, period)
+    half = 0.5 * period
+    r = jnp.where(r > half, r - period, r)
+    return jnp.where(r < -half, r + period, r)
 
 
 # --------------------------------------------------------------------
