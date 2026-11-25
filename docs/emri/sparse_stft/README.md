@@ -161,6 +161,15 @@ series, chosen by `fallback_via_polarizations`:
   of the data (`sources/windowed_response.py`). Those segments then **are** production's, plunge
   included (1e-16). About 4 us per sample on the CPU (20x cheaper).
 
+The mode sum of the production-response fallback is a compiled kernel,
+`cutils/lat_emri_mode_sum.{hh,cu}`: one call per window, parallel over the samples, on the
+waveform's backend (CPU and GPU from the same source). The Python implementation stays as its
+reference (`polarizations_from_item_reference`, or `implementation="reference"`): the kernel
+matches it to 1e-12, and the waveform's outputs agree below 1e-15. The reason is the GPU, where
+the Python loop's (knot interval x 4096 samples) blocks of about 80 array operations cost a fixed
+couple of milliseconds each: 9.5 ms per exact segment at 2 yr, 1-day segments and 5 s (0.55 us
+per sample, against 0.024 us for the dense template); on the CPU the two cost the same.
+
 How the production-response fallback reproduces production exactly:
 
 * **Production's sample counts** (`EMRISparseSTFTWaveform._production_samples`). The
