@@ -169,9 +169,10 @@ the kernel against it at 1e-12 and the waveform's outputs at 1e-11; about 1e-15 
 both. The reason is the GPU, where each (knot interval x 4096 samples) block of the Python loop,
 about 80 array operations, costs a fixed couple of milliseconds. There an exact segment cost
 9.5 ms in total, mode sum and response together (2 yr, 1-day segments, 5 s; 0.55 us per sample,
-against 0.024 us for the dense template). On the same GPU, with 8-hour segments and one source
-with 260 exact segments, the warm template took 0.97 s, of which 0.644 s was the mode sum and
-0.093 s the response on windows. On the CPU the two implementations cost the same.
+against 0.024 us for the dense template). On the same GPU, with the Python mode sum (before the
+kernel existed), 8-hour segments and one source with 260 exact segments, the warm template took
+0.97 s, of which 0.644 s was the mode sum and 0.093 s the response on windows; the kernel has not
+yet been built or timed on a GPU. On the CPU the two implementations cost the same.
 
 How the production-response fallback reproduces production exactly:
 
