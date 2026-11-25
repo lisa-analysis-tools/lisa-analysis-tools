@@ -17,10 +17,17 @@ series for the stretches a slowly-chirping model cannot represent
 Provenance: the helper functions and the two output classes are lifted from
 ``dev:src/lisatools/sources/emri/wdm_direct.py`` (e25ff72f), where they live next to the
 WDM-specific lookup assembly, verbatim but for :func:`signed_amplitude_through_nulls` (the
-response nulls, applied where the splines are built); :class:`EMRISparseResponse` re-packages
+response nulls, applied where the splines are built) and for the mode-amplitude splines
+(:func:`amplitude_cubics`: gpubackendtools' spline on the response's array module, where dev
+fits scipy's on the host); :class:`EMRISparseResponse` re-packages
 the domain-independent methods of ``EMRIDirectWDM`` (``_few_knots``, ``_sparse_grid``,
 ``_dense_kernel``, ``_dense_response``, ``_dense_td``). Docstrings of the lifted code still say
 "pixel" for an evaluation time.
+
+Where the data lives: the trajectory is integrated on the host, so the knots, the dense-output
+phase coefficients and the mode indices are host arrays; the mode amplitudes and the spherical
+harmonics stay on FEW's array module (the GPU on a GPU run) from the holder to the response
+kernel and the mode sum (:func:`holder_view`, :func:`dense_inputs_from_holder`).
 
 Harmonic tracks follow FEW's own conventions (few/waveform/base.py and
 few/summation/directmodesum.py):
@@ -47,11 +54,95 @@ import logging
 import os
 
 import numpy as np
-from scipy.interpolate import CubicSpline
 
 from ...utils.constants import YRSID_SI
 
 logger = logging.getLogger(__name__)
+
+
+def _host(a):
+    """``a`` on the host: a device array is copied, anything else goes through ``np.asarray``."""
+    return a.get() if hasattr(a, "get") else np.asarray(a)
+
+
+def _on_module(xp, a):
+    """``a`` as an array of ``xp``. An array of ``xp`` is returned as it is and a host array is
+    uploaded to a device module; a device array wanted on the host (a GPU FEW generator feeding
+    a CPU response) is copied there, which ``np.asarray`` refuses to do implicitly."""
+    if xp is np and hasattr(a, "__cuda_array_interface__"):
+        return a.get()
+    return xp.asarray(a)
+
+
+def _resolve_backend(backend, like=None):
+    """A lisatools backend from an object or a name; ``None``: the one of the array ``like``
+    (``"cpu"`` for a host array, the first CUDA backend available for a device array)."""
+    from ... import get_backend
+
+    if backend is None:
+        backend = "cuda" if hasattr(like, "__cuda_array_interface__") else "cpu"
+    return get_backend(backend) if isinstance(backend, str) else backend
+
+
+def amplitude_cubics(t_k, amps, backend=None):
+    """Cubic splines of the mode amplitudes over the trajectory knots, as monomial coefficients.
+
+    Not-a-knot splines (the default of scipy's ``CubicSpline``, which they reproduce to
+    rounding) of the real and the imaginary part of every column of ``amps``, fitted by
+    gpubackendtools' ``CubicSplineInterpolant`` on the backend's array module: amplitudes that
+    FEW left on a GPU are fitted there and never copied to the host.
+
+    With three knots the spline is the parabola through them and with two the line, as scipy
+    chooses too. They are written out here: the gpubackendtools fit needs four knots (three give
+    wrong values, two NaN, and on a GPU its solver ends the process: :data:`MIN_RESPONSE_POINTS`).
+
+    Args:
+        t_k: Knot times ``(K,)``, increasing.
+        amps: Complex amplitudes at the knots, ``(K, n)``, on the host or on the backend's
+            array module.
+        backend (optional): lisatools backend (an object or a name) whose array module holds
+            the result. ``None``: ``"cpu"`` for host ``amps``, the first CUDA backend otherwise.
+
+    Returns:
+        tuple: ``(c_re, c_im)``, each ``(n, K - 1, 4)`` float64 on the backend's array module:
+        on knot interval ``g`` the amplitude is ``sum_k (c_re + 1j c_im)[:, g, k] (t - t_k[g])**k``.
+
+    Raises:
+        ValueError: fewer than two knots.
+    """
+    backend = _resolve_backend(backend, amps)
+    xp = backend.xp
+    amps = _on_module(xp, amps)
+    K, n = int(amps.shape[0]), int(amps.shape[1])
+    if K < 2:
+        raise ValueError(f"amplitude_cubics needs at least 2 knots, got {K}.")
+    t = xp.asarray(np.asarray(_host(t_k), dtype=float).reshape(-1))
+    y = xp.ascontiguousarray(xp.concatenate([amps.real.T, amps.imag.T]), dtype=xp.float64)    # (2 n, K)
+    co = xp.zeros((2 * n, K - 1, 4))
+    if n == 0:
+        return co[:n], co[n:]
+    if K >= 4:
+        from gpubackendtools.interpolate import CubicSplineInterpolant
+
+        x = xp.ascontiguousarray(xp.tile(t, (2 * n, 1)))
+        # the fit classifies its knot spacing with a log10 of the knots, and FEW's first is t = 0
+        with np.errstate(divide="ignore", invalid="ignore"):
+            spl = CubicSplineInterpolant(x, y, force_backend=backend.name.split("_")[-1])
+        for k, name in enumerate(("y", "c1", "c2", "c3")):
+            co[:, :, k] = getattr(spl, name)[:, :K - 1]
+    else:
+        h = xp.diff(t)
+        d = xp.diff(y, axis=1) / h                       # first divided differences, (2 n, K - 1)
+        co[:, :, 0] = y[:, :K - 1]
+        if K == 2:
+            co[:, :, 1] = d
+        else:
+            # y0 + d0 (t - t0) + c (t - t0)(t - t1), expanded about t0 and about t1
+            c = (d[:, 1] - d[:, 0]) / (h[0] + h[1])
+            co[:, 0, 1] = d[:, 0] - c * h[0]
+            co[:, 1, 1] = d[:, 0] + c * h[0]
+            co[:, :, 2] = c[:, None]
+    return co[:n], co[n:]
 
 
 # ======================================================================
@@ -100,7 +191,8 @@ def harmonic_tracks_from_holder(holder, integrator, t_pixels, *, a, xI0, phase_o
     derivatives come from the integrator (the conventions in the module docstring).
 
     Args:
-        holder: FEW ``SparseInfoHolder`` (``return_sparse_holder=True``), host copy.
+        holder: FEW ``SparseInfoHolder`` (``return_sparse_holder=True``). This is host code:
+            arrays the holder keeps on a device are copied to the host.
         integrator: the trajectory integrator (``...inspiral_generator.inspiral_generator``)
             exposing ``eval_integrator_spline`` / ``eval_integrator_derivative_spline``; it
             must still hold ``holder``'s trajectory.
@@ -122,19 +214,29 @@ def harmonic_tracks_from_holder(holder, integrator, t_pixels, *, a, xI0, phase_o
     if a > 0:
         for arr in P:
             arr[:, 0] *= np.sign(xI0)
+    t_k = np.asarray(_host(holder.t_arr), dtype=float)
     if holder.integrate_backwards:
-        knots = _phase_columns(integrator, np.asarray(holder.t_arr, dtype=float), 0)
+        knots = _phase_columns(integrator, t_k, 0)
         if a > 0:
             knots[:, 0] *= np.sign(xI0)
         P[0] = P[0] + (knots[-1] + knots[0])[None, :]
 
-    t_k = np.asarray(holder.t_arr, dtype=float)
-    teuk = np.asarray(holder.teuk_modes)
-    nm = teuk.shape[1]
-    A = CubicSpline(t_k, teuk.real, axis=0)(t_pixels) + 1j * CubicSpline(t_k, teuk.imag, axis=0)(t_pixels)
-    ylms = np.asarray(holder.ylms)
+    # the amplitude splines of dense_inputs_from_holder, evaluated (end cubics outside the knots)
+    cr, ci = amplitude_cubics(t_k, _host(holder.teuk_modes), "cpu")
+    nm = cr.shape[0]
+    seg = np.clip(np.searchsorted(t_k, t_pixels, side="right") - 1, 0, t_k.size - 2)
+    dx = t_pixels - t_k[seg]
+
+    def at_pixels(c):                                               # (nm, K - 1, 4) -> (T, nm)
+        v = c[:, seg, 3]
+        for k in (2, 1, 0):
+            v = c[:, seg, k] + dx * v
+        return v.T
+
+    A = at_pixels(cr) + 1j * at_pixels(ci)
+    ylms = _host(holder.ylms)
     with_minus = ylms.shape[0] == 2 * nm
-    ls, ms, ks, ns = (np.asarray(x) for x in (holder.ls, holder.ms, holder.ks, holder.ns))
+    ls, ms, ks, ns = (_host(x) for x in (holder.ls, holder.ms, holder.ks, holder.ns))
     Wm = np.stack([ms, ks, ns]).astype(float)                       # (3, nm)
     D = [Pk @ Wm for Pk in P]                                       # each (T, nm)
     ph = D[0]
@@ -252,7 +354,7 @@ def tracer_from_tof_output(out, t_pixels, h=30.0, h_fdot=None, max_elems=None, s
     return tuple(xp.concatenate([p[k] for p in parts], axis=-1) for k in range(4))
 
 
-def dense_inputs_from_holder(holder, integrator, *, a, xI0):
+def dense_inputs_from_holder(holder, integrator, *, a, xI0, backend=None):
     """Inputs of :class:`lisatools.response.tdionfly.TDDenseTDIonTheFly` for one template.
 
     Returns ``(t_k (K,), phase_coeffs (K-1, 3, 8), mkn (S, 3), amp_re (S, K-1, 4),
@@ -260,14 +362,23 @@ def dense_inputs_from_holder(holder, integrator, *, a, xI0):
     (m >= 0 modes, then the -m partners). The DOPR853 dense-output coefficients carry every
     convention of ``harmonic_tracks_from_holder`` (massratio scaling, the integrator's backwards
     adjustment, sign(xI0) on Phi_phi for a > 0, the holder's backwards offset), so the dense
-    polynomial IS the track phase; the amplitude splines are the tracks' (scipy CubicSpline over
-    the knots, monomial coefficients in ``t - t_knot``).
+    polynomial IS the track phase; the amplitude splines are the tracks'
+    (:func:`amplitude_cubics` over the knots, monomial coefficients in ``t - t_knot``).
+
+    ``t_k``, ``phase_coeffs`` and ``mkn`` are host arrays (the trajectory is the host's).
+    ``amp_re`` and ``amp_im`` are on the backend's array module: the holder's amplitudes and
+    harmonics are used where they are, so on a GPU run nothing but the knots and the mode
+    indices is read back.
 
     Args:
-        holder: Host FEW sparse holder of the template (knots feed).
+        holder: FEW sparse holder of the template (knots feed), as FEW returns it or as
+            :func:`holder_view` / ``host_holder`` repackage it.
         integrator: The trajectory integrator, still holding ``holder``'s trajectory.
         a (float): Spin.
         xI0 (float): Inclination cosine (``< 0`` maps to ``(-a, +1)``).
+        backend (optional): lisatools backend (an object or a name) of the amplitude arrays.
+            ``None``: ``"cpu"`` when the holder's amplitudes are on the host, the first CUDA
+            backend otherwise.
 
     Returns:
         tuple: ``(t_k, phase_coeffs, mkn, amp_re, amp_im)``; ``t_k`` on the FEW clock.
@@ -275,7 +386,7 @@ def dense_inputs_from_holder(holder, integrator, *, a, xI0):
     if xI0 < 0:
         a, xI0 = -a, -xI0
     t_int = np.asarray(integrator.integrator_t_cache, dtype=float).copy()
-    t_k = np.asarray(holder.t_arr, dtype=float).copy()     # amplitude knots (FEW cuts the last at T)
+    t_k = np.array(_host(holder.t_arr), dtype=float)       # amplitude knots (FEW cuts the last at T)
     C = np.array(integrator.integrator_spline_coeff, dtype=float)[:, 3:6, :] / integrator.massratio
     if integrator.integrate_backwards:              # eval_integrator_spline's adjustment
         traj = np.asarray(integrator.trajectory)
@@ -288,25 +399,24 @@ def dense_inputs_from_holder(holder, integrator, *, a, xI0):
             knots[:, 0] *= np.sign(xI0)
         C[:, :, 0] += (knots[-1] + knots[0])[None, :]
     C = _dense_on_grid(t_int, C, t_k)                        # phases re-expressed on the amplitude knots
-    teuk = np.asarray(holder.teuk_modes)
-    nm = teuk.shape[1]
-    cr = CubicSpline(t_k, teuk.real, axis=0).c[::-1]         # (4, K-1, nm), a0..a3
-    ci = CubicSpline(t_k, teuk.imag, axis=0).c[::-1]
-    ylms = np.asarray(holder.ylms)
-    ls, ms, ks, ns = (np.asarray(x) for x in (holder.ls, holder.ms, holder.ks, holder.ns))
-    mkn, are, aim = [], [], []
-    for j in range(nm):                                      # A * Ylm
-        y = ylms[j]
-        are.append((y.real * cr[:, :, j] - y.imag * ci[:, :, j]).T)
-        aim.append((y.real * ci[:, :, j] + y.imag * cr[:, :, j]).T)
-        mkn.append((ms[j], ks[j], ns[j]))
-    if ylms.shape[0] == 2 * nm:                              # (-1)^l Y_{l,-m} conj(A), phase -Phi
-        for j in np.flatnonzero(ms != 0):
-            y = ((-1.0) ** ls[j]) * ylms[nm + j]
-            are.append((y.real * cr[:, :, j] + y.imag * ci[:, :, j]).T)
-            aim.append((-y.real * ci[:, :, j] + y.imag * cr[:, :, j]).T)
-            mkn.append((-ms[j], -ks[j], -ns[j]))
-    return t_k, C, np.array(mkn, dtype=np.int32), np.array(are), np.array(aim)
+    backend = _resolve_backend(backend, holder.teuk_modes)
+    xp = backend.xp
+    cr, ci = amplitude_cubics(t_k, holder.teuk_modes, backend)        # (nm, K - 1, 4), a0..a3
+    nm = int(cr.shape[0])
+    ylms = _on_module(xp, holder.ylms)
+    ls, ms, ks, ns = (_host(x) for x in (holder.ls, holder.ms, holder.ks, holder.ns))
+    yr, yi = ylms[:nm].real[:, None, None], ylms[:nm].imag[:, None, None]          # A * Ylm
+    are, aim = yr * cr - yi * ci, yr * ci + yi * cr
+    mkn = np.stack([ms, ks, ns], axis=1).astype(np.int32)
+    jm = np.flatnonzero(ms != 0)
+    if ylms.shape[0] == 2 * nm and jm.size:                  # (-1)^l Y_{l,-m} conj(A), phase -Phi
+        j = xp.asarray(jm)
+        y = xp.asarray((-1.0) ** ls[jm]) * ylms[nm + j]
+        yr, yi = y.real[:, None, None], y.imag[:, None, None]
+        are = xp.concatenate([are, yr * cr[j] + yi * ci[j]])
+        aim = xp.concatenate([aim, -yr * ci[j] + yi * cr[j]])
+        mkn = np.concatenate([mkn, -mkn[jm]])
+    return t_k, C, mkn, xp.ascontiguousarray(are), xp.ascontiguousarray(aim)
 
 
 def _dense_basis(s):
@@ -771,6 +881,32 @@ def subset_track(tr, pos):
 # Domain-independent driver (re-packaged from dev's EMRIDirectWDM)
 # ======================================================================
 
+def holder_view(H):
+    """A FEW ``SparseInfoHolder`` with its bookkeeping on the host and its data where FEW left it.
+
+    The knot times and the mode indices become host arrays: the response grid, the signal spans
+    and the mode list are host bookkeeping (on a GPU generator, five small copies).
+    ``teuk_modes``, ``ylms``, ``phases`` and ``freqs`` are FEW's own arrays, on its array module:
+    the amplitude splines are fitted there (:func:`amplitude_cubics`) and nothing reads
+    ``phases`` or ``freqs``. :func:`.emritdionfly.host_holder` copies every array to the host
+    instead.
+
+    Args:
+        H: FEW ``SparseInfoHolder`` (``return_sparse_holder=True`` output).
+
+    Returns:
+        types.SimpleNamespace: the holder's fields, ``integrate_backwards`` as a bool.
+    """
+    import types
+
+    return types.SimpleNamespace(
+        t_arr=np.asarray(_host(H.t_arr), dtype=float), teuk_modes=H.teuk_modes,
+        phases=getattr(H, "phases", None), freqs=getattr(H, "freqs", None), ylms=H.ylms,
+        ls=_host(H.ls), ms=_host(H.ms), ks=_host(H.ks), ns=_host(H.ns),
+        integrate_backwards=bool(getattr(H, "integrate_backwards", False)),
+    )
+
+
 class EMRISparseResponse:
     """FEW sparse holder -> sparse dense-kernel TDI response, for any output domain.
 
@@ -811,14 +947,16 @@ class EMRISparseResponse:
         self.sparse_dt = float(sparse_dt)
         self.traj_pad = float(traj_pad)
         self.force_backend = force_backend
-        self.xp = get_backend(force_backend).xp
+        self.backend = get_backend(force_backend)
+        self.xp = self.backend.xp
         self._orbit_span_cache = None
 
     # ------------------------------------------------------------------
     # FEW
     # ------------------------------------------------------------------
     def few_holder(self, few_args, mode_selection=None, **few_kwargs):
-        """ONE FEW call on the integrator's own knots -> host sparse holder.
+        """ONE FEW call on the integrator's own knots -> sparse holder (:func:`holder_view`: knots
+        and mode indices on the host, amplitudes and harmonics on FEW's array module).
 
         Args:
             few_args: ``(m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Phi_phi0,
@@ -833,7 +971,6 @@ class EMRISparseResponse:
         from few.utils.utility import get_viewing_angles
 
         from .domain import few_domain_guard
-        from .emritdionfly import host_holder
 
         m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Pp, Pt, Pr = few_args[:14]
         th, ph = get_viewing_angles(qS, phiS, qK, phiK)
@@ -851,7 +988,7 @@ class EMRISparseResponse:
         finally:
             self.few_gen.inspiral_kwargs.clear()
             self.few_gen.inspiral_kwargs.update(saved)
-        return host_holder(H)
+        return holder_view(H)
 
     def template_inputs(self, few_args, lam, beta, mode_selection=None, **few_kwargs):
         """FEW call + dense-kernel inputs of one template.
@@ -866,7 +1003,10 @@ class EMRISparseResponse:
 
         Returns:
             tuple: ``(item, H)``: the template item ``(dense inputs, (psi, lam, beta))`` and the
-            host holder. ``psi`` is FEW's polarization angle of the (ecliptic) ``few_args``
+            holder (:meth:`few_holder`). The item's amplitude arrays are on this response's
+            array module, its knots, phase coefficients and mode list on the host
+            (:func:`dense_inputs_from_holder`).
+            ``psi`` is FEW's polarization angle of the (ecliptic) ``few_args``
             angles: with ICRS orbits and ``(lam, beta)`` the catalogue's own (RA, Dec) this is
             the mixed-frame recipe validated against mojito (the same as the dense
             ``EMRITDIWaveform`` path, without an ecliptic -> ICRS round trip of the sky).
@@ -875,7 +1015,7 @@ class EMRISparseResponse:
 
         H = self.few_holder(few_args, mode_selection=mode_selection, **few_kwargs)
         integ = self.few_gen.inspiral_generator.inspiral_generator
-        dense_in = dense_inputs_from_holder(H, integ, a=few_args[2], xI0=few_args[5])
+        dense_in = dense_inputs_from_holder(H, integ, a=few_args[2], xI0=few_args[5], backend=self.backend)
         psi = get_polarization_angle(few_args[7], few_args[8], few_args[9], few_args[10])
         return (dense_in, (float(psi), float(lam), float(beta))), H
 
@@ -922,29 +1062,35 @@ class EMRISparseResponse:
         from ...response.tdionfly import TDDenseTDIonTheFly
         from .emritdionfly import EMRITDIonFly
 
+        xp = self.xp
         K = max(it[0][0].size for it in items)
         n_temp = len(items)
         t_k = np.empty((n_temp, K))
         C = np.zeros((n_temp, K - 1, 3, 8))
         n_k = np.zeros(n_temp, dtype=np.int32)
-        mkn, are, aim, offs, par, tk_abs, Cs = [], [], [], [0], [], [], []
+        offs = [0]
+        for it in items:
+            offs.append(offs[-1] + int(it[0][2].shape[0]))
+        # the amplitude cubics, padded to the batch's K knots on the response's array module
+        # (they are already there: template_inputs)
+        are = xp.zeros((offs[-1], K - 1, 4))
+        aim = xp.zeros((offs[-1], K - 1, 4))
+        mkn, par, tk_abs, Cs = [], [], [], []
         for b, ((tk, Cb, mk, ar, ai), (psi, lam, beta)) in enumerate(items):
             nk = tk.size
             tk = self.t_start + tk                                 # FEW clock -> absolute (the response's clock)
             t_k[b, :nk], t_k[b, nk:] = tk, tk[-1]
             C[b, :nk - 1] = Cb
             n_k[b] = nk
-            pad = ((0, 0), (0, K - nk), (0, 0))
             mkn.append(mk)
-            are.append(np.pad(ar, pad))
-            aim.append(np.pad(ai, pad))
-            offs.append(offs[-1] + mk.shape[0])
+            are[offs[b]:offs[b + 1], :nk - 1] = xp.asarray(ar)
+            aim[offs[b]:offs[b + 1], :nk - 1] = xp.asarray(ai)
             par.append((0.0, psi, lam, beta))
             tk_abs.append(tk)
             Cs.append(Cb)
         dense = TDDenseTDIonTheFly(
             t_abs, np.array(offs), np.concatenate(mkn),
-            t_k, n_k, C, np.concatenate(are), np.concatenate(aim), amp_factor=EMRITDIonFly.AMP_FACTOR,
+            t_k, n_k, C, are, aim, amp_factor=EMRITDIonFly.AMP_FACTOR,
             tdi_config=self.tdi_config, orbits=self.orbits, force_backend=self.force_backend)
         return dense, np.array(par), np.concatenate(mkn), tk_abs, Cs
 
@@ -1355,9 +1501,12 @@ class EMRITrackSource:
             self._out = response.tracks([self.items[b] for b in tracked], grids)
             temp = np.asarray(self._out._temp)
             self.component_row = self._tracked[temp]
-            x = self._out.x
-            x = x.get() if hasattr(x, "get") else np.asarray(x)
-            self._track_span = (x.min(axis=1), x.max(axis=1))
+            # a harmonic's track spans its template's response grid: the ends of the host grid
+            # (padding stays inside it), shifted as the response shifts them. The output's own
+            # times are on the response's device and are not read back for this.
+            g_lo = np.array([t0 + np.min(g) for g in grids])
+            g_hi = np.array([t0 + np.max(g) for g in grids])
+            self._track_span = (g_lo[temp], g_hi[temp])
             self._temp = temp
         else:
             self._out = None

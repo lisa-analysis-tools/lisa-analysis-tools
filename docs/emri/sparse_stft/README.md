@@ -85,6 +85,16 @@ in the orbits' frame; `psi` from FEW's `get_polarization_angle` of the ecliptic 
 convention is the production one: `(ra, dec)` in the orbits' frame for the response, converted to
 the ecliptic for FEW. The trajectory is integrated `traj_pad` (2000 s) past the data window.
 
+Where the item lives: FEW integrates the trajectory on the host, so the knots, the phase
+coefficients and the harmonic indices are host arrays. The mode amplitudes and the spherical
+harmonics stay on FEW's array module (the GPU on a GPU run): `amplitude_cubics` fits the
+amplitude splines there with gpubackendtools' `CubicSplineInterpolant` (not-a-knot, equal to
+scipy's `CubicSpline` to rounding; a parabola through three knots and a line through two, which
+that fit cannot do), the factors `Y_lm` are array operations, and the same `amp_re`, `amp_im`
+arrays go to the response kernel and to the mode sum of the exact fill. Only the knots and the
+mode indices are read back from the holder (`holder_view`). Verified on the CPU build; on a GPU
+by reading only.
+
 ### 2. Sparse TDI response (`EMRISparseResponse.tracks`, `ExactPhaseTDIOutput`)
 
 dev's dense TDI-on-the-fly kernel (`TDDenseTDIWaveform`, `cutils/lat_spline_tdi_waveform.cu`,
