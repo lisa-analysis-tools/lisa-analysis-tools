@@ -377,6 +377,36 @@ class PolarizationFallbackTest(unittest.TestCase):
             self.assertEqual(call.kwargs.get("implementation", "kernel"), "kernel")
         self.assertEqual(native.call_count, entry.call_count)   # one kernel call each, no fallback
 
+    def test_exact_fill_converts_the_item_once(self):
+        import lisatools.sources.emri.sparse_tracks as st
+
+        backend, convert = self.sparse.backend, st.kernel_item
+        t_k = self.item[0][0]
+        samples = self.sparse._production_samples(PLUNGE_PAR[0], PLUNGE_PAR[1], t_k[0], t_k[-1])
+        nper = self.sparse.nperseg
+        j = np.concatenate([np.arange(s * nper, (s + 1) * nper) for s in (0, 2, 3)])  # 2 windows
+        converted = []
+
+        def kernel_item(*args, **kwargs):
+            converted.append(convert(*args, **kwargs))
+            return converted[-1]
+
+        def address(a):
+            return a.__array_interface__["data"][0]
+
+        # the mock keeps every argument alive: a per-window copy would get a new address
+        with (
+            mock.patch.object(st, "kernel_item", kernel_item),
+            mock.patch.object(backend, "emri_mode_sum", wraps=backend.emri_mode_sum) as native,
+        ):
+            self.sparse._fallback_channels(self.item, self.sparse.data_t0 + j * DT, *samples)
+        self.assertEqual(len(converted), 1)                     # once, not once per window
+        calls = native.call_args_list
+        self.assertGreaterEqual(len(calls), 2)                  # one kernel call per window
+        once = [address(a) for a in converted[0][0]]          # t_k, C, mkn, amp_re, amp_im
+        for call in calls:                                      # handed over as they are
+            self.assertEqual([address(a) for a in call.args[4:9]], once)
+
     def test_kernel_and_reference_agree_end_to_end(self):
         import lisatools.sources.emri.sparse_tracks as st
 

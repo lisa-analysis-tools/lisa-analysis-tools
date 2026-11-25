@@ -164,11 +164,14 @@ series, chosen by `fallback_via_polarizations`:
 The mode sum of the production-response fallback is a compiled kernel,
 `cutils/lat_emri_mode_sum.{hh,cu}`: one call per window, parallel over the samples, on the
 waveform's backend (CPU and GPU from the same source). The Python implementation stays as its
-reference (`polarizations_from_item_reference`, or `implementation="reference"`): the kernel
-matches it to 1e-12, and the waveform's outputs agree below 1e-15. The reason is the GPU, where
-the Python loop's (knot interval x 4096 samples) blocks of about 80 array operations cost a fixed
-couple of milliseconds each: 9.5 ms per exact segment at 2 yr, 1-day segments and 5 s (0.55 us
-per sample, against 0.024 us for the dense template); on the CPU the two cost the same.
+reference (`polarizations_from_item_reference`, or `implementation="reference"`). The tests bound
+the kernel against it at 1e-12 and the waveform's outputs at 1e-11; about 1e-15 was measured for
+both. The reason is the GPU, where each (knot interval x 4096 samples) block of the Python loop,
+about 80 array operations, costs a fixed couple of milliseconds. There an exact segment cost
+9.5 ms in total, mode sum and response together (2 yr, 1-day segments, 5 s; 0.55 us per sample,
+against 0.024 us for the dense template). On the same GPU, with 8-hour segments and one source
+with 260 exact segments, the warm template took 0.97 s, of which 0.644 s was the mode sum and
+0.093 s the response on windows. On the CPU the two implementations cost the same.
 
 How the production-response fallback reproduces production exactly:
 

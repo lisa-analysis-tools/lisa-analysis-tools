@@ -1067,9 +1067,33 @@ def _signal_stop(t_k, t_end):
         ValueError: ``t_end`` more than ``T_END_SLACK`` past ``t_k[-1]``.
     """
     stop = t_k[-1] if t_end is None else float(t_end)
-    if stop > t_k[-1] + T_END_SLACK:
-        raise ValueError(f"t_end {stop!r} is past the trajectory end {t_k[-1]!r}.")
+    if not np.isfinite(stop) or stop > t_k[-1] + T_END_SLACK:
+        raise ValueError(f"t_end {stop!r} is not finite or past the trajectory end {t_k[-1]!r}.")
     return stop
+
+
+def kernel_item(item, xp=np):
+    """The template item with its arrays in the compiled mode sum's layout, on ``xp``.
+
+    ``t_k``, the phase coefficients and the amplitudes as C-contiguous float64 arrays, ``mkn`` as
+    C-contiguous int32. :func:`polarizations_from_item` hands these to the kernel without a
+    conversion or a copy, so a caller that evaluates one template in several calls converts the
+    item, and on a GPU uploads it, once (``EMRISparseSTFTWaveform._fallback_channels``: one call
+    per window). The reference accepts it too.
+
+    Args:
+        item: As :func:`polarizations_from_item`.
+        xp: Array module of the kernel's backend (numpy or cupy).
+
+    Returns:
+        The item, ``((t_k, C, mkn, amp_re, amp_im), (psi, lam, beta))``.
+    """
+    (t_k, C, mkn, amp_re, amp_im), angles = item
+
+    def to(a, dtype=xp.float64):
+        return xp.ascontiguousarray(xp.asarray(a, dtype=dtype))
+
+    return (to(t_k), to(C), to(mkn, xp.int32), to(amp_re), to(amp_im)), angles
 
 
 def polarizations_from_item(
@@ -1114,7 +1138,8 @@ def polarizations_from_item(
 
     Args:
         item: ``((t_k, C, mkn, amp_re, amp_im), (psi, lam, beta))`` from
-            :meth:`EMRISparseResponse.template_inputs`.
+            :meth:`EMRISparseResponse.template_inputs`, shapes ``(K,)``, ``(K - 1, 3, 8)``,
+            ``(S, 3)``, ``(S, K - 1, 4)``, ``(S, K - 1, 4)``; or its :func:`kernel_item`.
         t_few: Sample times [s] since ``waveform_t0`` (FEW's clock), any shape and order.
         t_end (float, optional): Last time with signal [s, FEW clock]; ``None``: ``t_k[-1]``.
             The holder's trajectory runs past the data window, so production's last summed
@@ -1138,8 +1163,9 @@ def polarizations_from_item(
         ``[t_k[0], t_end]``.
 
     Raises:
-        ValueError: ``t_end`` more than ``T_END_SLACK`` past the trajectory; an unknown
-            ``implementation``; a ``backend`` whose array module is not ``xp``.
+        ValueError: ``t_end`` not finite or more than ``T_END_SLACK`` past the trajectory; an
+            unknown ``implementation``; with ``"kernel"``, an item whose arrays do not have the
+            shapes above; a ``backend`` whose array module is not ``xp``.
     """
     if implementation not in ("kernel", "reference"):
         raise ValueError(f"implementation must be 'kernel' or 'reference', not {implementation!r}.")
@@ -1154,9 +1180,16 @@ def polarizations_from_item(
         return v.get() if hasattr(v, "get") else np.asarray(v)
 
     (t_k, C, mkn, amp_re, amp_im), (psi, _lam, _beta) = item
-    t_k = np.asarray(host(t_k), dtype=float)
-    mkn = np.asarray(host(mkn), dtype=np.int64)  # (S, 3)
-    stop = _signal_stop(t_k, t_end)
+    # the arrays go to the kernel as they are; the host reads only the last knot and, below,
+    # the largest index (no array copy for a kernel_item on the backend's array module)
+    stop = _signal_stop(np.asarray(host(t_k[-1:]), dtype=float), t_end)
+    K, S = t_k.shape[0], mkn.shape[0]
+    layout = (tuple(C.shape), tuple(mkn.shape), tuple(amp_re.shape), tuple(amp_im.shape))
+    if layout != ((K - 1, 3, 8), (S, 3), (S, K - 1, 4), (S, K - 1, 4)):
+        raise ValueError(
+            f"item layout: C, mkn, amp_re, amp_im have shapes {layout}, not (K - 1, 3, 8), "
+            f"(S, 3), (S, K - 1, 4), (S, K - 1, 4) with K = {K}, S = {S}."
+        )
     if backend is None:
         name = "cpu" if xp is np else "cuda"
         try:
@@ -1178,7 +1211,7 @@ def polarizations_from_item(
         return polarizations_from_item_reference(item, t_few, **kwargs)
     limit = getattr(backend, "emri_mode_sum_max_index", None)
     limit = _UNEXPORTED_MAX_INDEX if limit is None else int(limit)
-    largest = int(np.abs(mkn).max()) if mkn.size else 0
+    largest = int(abs(mkn).max()) if mkn.size else 0
     if largest > limit:
         logger.warning(
             "polarizations_from_item: a harmonic index %d exceeds the limit %d of the "

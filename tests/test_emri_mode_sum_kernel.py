@@ -10,7 +10,10 @@ lookup of ``EMRITDIonFly.AMP_FACTOR`` is never needed.
 * Parity to 1e-12 of the largest reference value, h_+ and h_x: every knot interval, the knots
   themselves, two knots only, unsorted times with duplicates, a 2-D ``t_few``.
 * Zeros before ``t_k[0]``, after ``t_end`` (inside the trajectory, up to ``T_END_SLACK`` past
-  it) and at a NaN time; ``ValueError`` beyond the slack.
+  it) and at a NaN time; ``ValueError`` beyond the slack and for a NaN ``t_end``.
+* ``ValueError`` for an item whose arrays have the right sizes but the wrong shapes.
+* A :func:`kernel_item` reaches the native function without a conversion or a copy, call after
+  call (what ``EMRISparseSTFTWaveform._fallback_channels`` relies on, one call per window).
 * An empty ``t_few``.
 * Harmonic content: one, two or three fundamental phases, a (0, 0, 0) harmonic, indices at the
   backend's limit (255).
@@ -20,7 +23,8 @@ lookup of ``EMRITDIonFly.AMP_FACTOR`` is never needed.
 * A backend module without the kernel, cupy without a CUDA backend: the reference, one warning
   per process. ``backend=`` by name or object.
 * ``implementation="reference"`` is the reference, bit for bit.
-* The CUDA backend against the CPU backend (skipped without a usable GPU).
+* The CUDA backend against the CPU backend, for cupy items, numpy items (production's) and their
+  :func:`kernel_item` (skipped without a usable GPU).
 """
 
 import logging
@@ -33,6 +37,7 @@ import lisatools
 from lisatools.sources.emri import sparse_tracks
 from lisatools.sources.emri.sparse_tracks import (
     T_END_SLACK,
+    kernel_item,
     polarizations_from_item,
     polarizations_from_item_reference,
 )
@@ -175,13 +180,55 @@ class ModeSumTest(unittest.TestCase):
                 if stop > t_k[-1]:
                     self.assertGreaterEqual(int(np.count_nonzero(~outside & (t > t_k[-1]))), 3)
         for impl in (polarizations_from_item, polarizations_from_item_reference):
-            with self.assertRaises(ValueError):
-                impl(item, t_k, t_end=t_k[-1] + 2 * T_END_SLACK, amp_factor=AMP)
+            for t_end in (t_k[-1] + 2 * T_END_SLACK, np.nan):
+                with self.subTest(impl=impl.__name__, t_end=t_end), self.assertRaises(ValueError):
+                    impl(item, t_k, t_end=t_end, amp_factor=AMP)
         # a single knot: no interval, no signal
         (t1, C, mkn, are, aim), angles = item
         one = ((t1[:1], C[:0], mkn, are[:, :0], aim[:, :0]), angles)
         for h in self.kernel(one, t1[:3]) + reference(one, t1[:3]):
             np.testing.assert_array_equal(h, 0.0)
+
+    def test_item_layout_is_checked(self):
+        (t_k, C, mkn, are, aim), angles = synthetic_item(harmonics(), seed=14)
+        swapped = np.ascontiguousarray(are.transpose(1, 0, 2))  # (K - 1, S, 4): the same size
+        bad = {
+            "C": (t_k, np.ascontiguousarray(C.transpose(0, 2, 1)), mkn, are, aim),
+            "mkn": (t_k, C, mkn.reshape(-1), are, aim),
+            "amp_re": (t_k, C, mkn, swapped, aim),
+            "amp_im": (t_k, C, mkn, are, swapped),
+        }
+        for name, arrays in bad.items():
+            with self.subTest(array=name), self.assertRaises(ValueError):
+                polarizations_from_item((arrays, angles), t_k, amp_factor=AMP)
+
+    def test_kernel_item_reaches_the_kernel_without_a_copy(self):
+        (t_k, C, mkn, are, aim), angles = synthetic_item(harmonics(), seed=15)
+        host = ((t_k, C, mkn.astype(np.int64), are, aim), angles)  # production's int64 indices
+        item = kernel_item(host)
+        for a, dtype in zip(item[0], (np.float64, np.float64, np.int32, np.float64, np.float64)):
+            self.assertEqual(a.dtype, dtype)
+            self.assertTrue(a.flags.c_contiguous)
+
+        def address(a):
+            return a.__array_interface__["data"][0]
+
+        t = every_interval(t_k, seed=16, per=20)
+        windows = (t[:100], t[100:])  # two calls of one template, as two windows
+        cpu = lisatools.get_backend("cpu")
+        # the mock keeps every argument alive: a per-call copy would get a new address
+        with mock.patch.object(cpu, "emri_mode_sum", wraps=cpu.emri_mode_sum) as native:
+            got = [self.kernel(item, w) for w in windows]
+            want = [self.kernel(host, w) for w in windows]
+        calls = native.call_args_list
+        self.assertEqual(len(calls), 4)
+        for call in calls[:2]:  # the kernel item's own arrays, every call
+            self.assertEqual([address(a) for a in call.args[4:9]], [address(a) for a in item[0]])
+        for call in calls[2:]:  # the host item's int64 indices are converted on every call
+            self.assertNotEqual(address(call.args[6]), address(host[0][2]))
+        for g, w in zip(got, want):
+            for a, b in zip(g, w):
+                np.testing.assert_array_equal(a, b)
 
     def test_empty_times(self):
         item = synthetic_item(harmonics())
@@ -384,16 +431,20 @@ class ModeSumGPUTest(unittest.TestCase):
         t_end = t_k[-1] + T_END_SLACK
         cpu = polarizations_from_item(item, t, t_end=t_end, amp_factor=AMP)
         on_gpu = ((xp.asarray(t_k), xp.asarray(C), mkn, xp.asarray(are), xp.asarray(aim)), angles)
-        with self.assertNoLogs(LOGGER, logging.WARNING):
-            gpu = polarizations_from_item(
-                on_gpu, xp.asarray(t), t_end=t_end, amp_factor=AMP, xp=xp, backend=name
-            )
-        for g, c in zip(gpu, cpu):
-            self.assertIsInstance(g, xp.ndarray)
-            g = g.get()
-            self.assertEqual(g.shape, t.shape)
-            self.assertLessEqual(np.abs(g - c).max(), TOL * np.abs(c).max())
-            np.testing.assert_array_equal(g == 0, c == 0)
+        # cupy arrays; production's numpy arrays with xp = cupy; their kernel_item (uploaded once)
+        items = {"cupy": on_gpu, "numpy": item, "kernel_item": kernel_item(item, xp)}
+        for label, it in items.items():
+            with self.subTest(item=label):
+                with self.assertNoLogs(LOGGER, logging.WARNING):
+                    gpu = polarizations_from_item(
+                        it, xp.asarray(t), t_end=t_end, amp_factor=AMP, xp=xp, backend=name
+                    )
+                for g, c in zip(gpu, cpu):
+                    self.assertIsInstance(g, xp.ndarray)
+                    g = g.get()
+                    self.assertEqual(g.shape, t.shape)
+                    self.assertLessEqual(np.abs(g - c).max(), TOL * np.abs(c).max())
+                    np.testing.assert_array_equal(g == 0, c == 0)
 
 
 if __name__ == "__main__":

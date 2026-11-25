@@ -490,9 +490,11 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
     def _fallback_channels(self, item, t, n_signal, n_prod):
         """Production channels ``(nch, len(t))`` of one template at the data samples ``t``.
 
-        The holder's modes are summed into h+, hx (:func:`.sparse_tracks.polarizations_from_item`,
-        the compiled mode sum on this waveform's backend) on production's input grid and the
-        production response is applied on windows of the data
+        The holder's modes are summed into h+, hx (:func:`.sparse_tracks.polarizations_from_item`:
+        the compiled mode sum on this waveform's backend where that backend provides it, the
+        Python implementation otherwise; the item is converted for it, on a GPU uploaded, once
+        per call, not per window) on production's input grid and the production response is
+        applied on windows of the data
         (:mod:`lisatools.sources.windowed_response`): the samples of ``t`` are sorted into
         runs, runs closer than the response's margins are merged (computing the gap costs less
         than a second window), and each run costs its own length plus those margins.
@@ -504,7 +506,7 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
                 (:meth:`_production_samples`).
         """
         from ..windowed_response import response_margins, response_on_window, window_input_range
-        from .sparse_tracks import polarizations_from_item
+        from .sparse_tracks import kernel_item, polarizations_from_item
 
         xp = self.xp
         dt = float(self.dt)
@@ -519,6 +521,7 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         cuts = np.flatnonzero(np.diff(js) > left + fwd + 1) + 1
         span = (float(self.waveform_t0), int(n_prod))
         t_end = (int(n_signal) - 1) * dt         # FEW clock of production's last summed sample
+        item = kernel_item(item, xp)             # once: every window reuses these arrays
         _psi, lam, beta = item[1]
         for a, b in zip(np.r_[0, cuts], np.r_[cuts, js.size]):
             j_lo, j_hi = int(js[a]), int(js[b - 1])
