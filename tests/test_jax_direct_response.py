@@ -31,6 +31,23 @@ from lisatools.detector import EqualArmlengthOrbits, ESAOrbits
 warnings.simplefilter("ignore", DeprecationWarning)
 
 
+_ORBIT_CACHE = {}
+
+
+def _orbits(orbits_cls=EqualArmlengthOrbits):
+    """CPU-backend orbits on a one-hour grid, built once per class.
+
+    The default grid (``linear_interp_setup``: 50 s over the whole file) is 3 million rows and
+    costs 3 GB to build; both
+    backends read the same tables here, so a coarse grid tests the same code for 1/70 of that.
+    """
+    if orbits_cls not in _ORBIT_CACHE:
+        orbits = orbits_cls(force_backend="cpu", linear_interp_setup=False, dt=3600.0)
+        orbits.pycppdetector_args  # build the grid once; copies of a configured orbit share it
+        _ORBIT_CACHE[orbits_cls] = orbits
+    return _ORBIT_CACHE[orbits_cls]
+
+
 @unittest.skipUnless(HAS_JAX, "jax is not installed")
 class TestJaxBackend(unittest.TestCase):
     def test_backend_builds(self):
@@ -55,7 +72,7 @@ class TestJaxBackend(unittest.TestCase):
 
 
 def _cpu_orbit_tables(orbits_cls):
-    orbits = orbits_cls(force_backend="cpu")
+    orbits = _orbits(orbits_cls)
     return orbits, orbits.pycppdetector_args
 
 
@@ -113,6 +130,73 @@ class TestOrbitsWrapJAX(unittest.TestCase):
         )
 
 
+def _table_sized_values(closed_jaxpr, table_rows):
+    """Constants and intermediate values of a traced function that are as long as an orbit table."""
+    found = [("const", np.shape(c)) for c in closed_jaxpr.consts if table_rows in np.shape(c)]
+
+    def walk(jaxpr):
+        for eqn in jaxpr.eqns:
+            for var in eqn.outvars:
+                shape = getattr(var.aval, "shape", ())
+                if table_rows in shape:
+                    found.append((str(eqn.primitive), shape))
+            for param in eqn.params.values():
+                sub = getattr(param, "jaxpr", param)
+                if hasattr(sub, "eqns"):
+                    walk(sub)
+
+    walk(closed_jaxpr.jaxpr)
+    return found
+
+
+@unittest.skipUnless(HAS_JAX, "jax is not installed")
+class TestJaxOrbitTablesStayOutOfTheKernels(unittest.TestCase):
+    """The orbit tables are arguments of the compiled kernels and are read row by row.
+
+    A table closed over by a jitted function is baked into it as a constant, and slicing a
+    column of it copies the column: with the stock 3-million-row tables one small response call
+    then peaked at 6 GB.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from lisatools.response.tdiconfig import TDIConfig
+
+        backend = lisatools.get_backend("jax")
+        cls.orbits = backend.OrbitsWrap(*_orbits().pycppdetector_args)
+        cls.response = backend.LISAResponseWrap(
+            cls.orbits,
+            backend.TDIConfigWrap(*TDIConfig("2nd generation", force_backend="cpu").pytdiconfig_args),
+        )
+        cls.rows = int(cls.orbits.sc_N)
+        cls.n = 4096
+
+    def test_orbits_are_a_pytree_of_their_tables(self):
+        leaves = jax.tree_util.tree_leaves(self.orbits)
+        self.assertEqual(sorted(leaf.shape for leaf in leaves),
+                         sorted([(self.rows, 6, 3), (self.rows, 6), (self.rows, 3, 3)]))
+        pos = jax.jit(lambda orbits, t: orbits.get_pos(t, 2))(self.orbits, jnp.asarray([1.0e6]))
+        np.testing.assert_array_equal(
+            np.asarray(pos), np.asarray(self.orbits.get_pos(jnp.asarray([1.0e6]), 2))
+        )
+
+    def test_projection_kernel(self):
+        fn = self.response.projection_function(order=25, start_ind=700)
+        one = jnp.ones(1)
+        traced = jax.make_jaxpr(fn)(
+            self.orbits, jnp.ones((1, self.n), dtype=jnp.complex128), one, one, one * 3.0e4, one,
+            jnp.arange(self.n) * 10.0, 0.1,
+        )
+        self.assertEqual(_table_sized_values(traced, self.rows), [])
+
+    def test_tdi_kernel(self):
+        fn = self.response.tdi_function(order=25, start_ind=1000)
+        traced = jax.make_jaxpr(fn)(
+            self.orbits, jnp.ones((1, 6, self.n)), jnp.ones(1) * 3.0e4, jnp.arange(self.n) * 10.0, 0.1
+        )
+        self.assertEqual(_table_sized_values(traced, self.rows), [])
+
+
 # --------------------------------------------------------------------------------------
 # Direct response (h_+ + i h_x  ->  link projections  ->  TDI)
 # --------------------------------------------------------------------------------------
@@ -157,7 +241,7 @@ def _frontend(backend, n, orbits_cls=EqualArmlengthOrbits, **kwargs):
     from lisatools.response.directresponse import pyResponseTDI
 
     return pyResponseTDI(
-        1.0 / _DT, n, orbits=orbits_cls(force_backend="cpu"), force_backend=backend, **kwargs
+        1.0 / _DT, n, orbits=_orbits(orbits_cls), force_backend=backend, **kwargs
     )
 
 
@@ -295,7 +379,7 @@ class TestJaxResponseWrapper(unittest.TestCase):
         wrapper = ResponseWrapper(
             self._Wave(), 0.01, _DT, 2, 3,
             t0=_T0, t_buffer=_T_BUFFER, remove_garbage=remove_garbage,
-            orbits=EqualArmlengthOrbits(force_backend="cpu"), force_backend=backend,
+            orbits=_orbits(), force_backend=backend,
             tdi="2nd generation", n_overide=32768,
         )
         return [np.asarray(c) for c in wrapper(1e-21, 3e-3, *_SKY)]
@@ -328,7 +412,7 @@ class TestJaxDirectResponseFunctions(unittest.TestCase):
         cls.order = 25
         cls.start = 1000
         cls.proj_start = 700
-        cls.orbits = OrbitsWrapJAX(*EqualArmlengthOrbits(force_backend="cpu").pycppdetector_args)
+        cls.orbits = OrbitsWrapJAX(*_orbits().pycppdetector_args)
         cls.tdi_config = TDIConfigWrapJAX(
             *TDIConfig("2nd generation", force_backend="cpu").pytdiconfig_args
         )

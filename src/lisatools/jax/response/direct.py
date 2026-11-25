@@ -15,6 +15,10 @@ expressed in samples (a number as large as the sample index).
 
 Static at trace time: the number of samples, the interpolation order, the start index and the
 TDI combination. Traced: everything else.
+
+``orbits`` is a pytree of its tables. When you jit one of these functions yourself, make the
+orbits an argument of the jitted function (``jax.jit(lambda orbits, h, ...: ...)``); a table that
+is closed over is compiled in as a constant, and the stock tables have 3 million rows.
 """
 
 from __future__ import annotations
@@ -206,11 +210,10 @@ def get_projections(
     polarizations = jnp.stack([jnp.real(h), jnp.imag(h)])
 
     def one_link(link_ind, rec_ind, em_ind):
-        interp = orbits._linear_interp_scalar
-        ltt = interp(t, orbits.ltt_t0, orbits.ltt_dt, orbits.ltt_N, orbits.ltt[:, link_ind])
+        ltt = orbits.interp_ltt(t, link_ind)
         t_em = t - ltt
-        x_rec = interp(t, orbits.sc_t0, orbits.sc_dt, orbits.sc_N, orbits.x[:, rec_ind, :])
-        x_em = interp(t_em, orbits.sc_t0, orbits.sc_dt, orbits.sc_N, orbits.x[:, em_ind, :])
+        x_rec = orbits.interp_pos(t, rec_ind)
+        x_em = orbits.interp_pos(t_em, em_ind)
 
         arm = x_rec - x_em
         arm = arm / jnp.sqrt(_dot3(arm, arm))[..., None]
@@ -238,7 +241,7 @@ def get_projections(
     return jnp.pad(y_gw, ((0, 0), (start_ind, start_ind)))
 
 
-def _tdi_unit_table(orbits: OrbitsWrapJAX, tdi_config: TDIConfigWrapJAX):
+def tdi_unit_table(orbits: OrbitsWrapJAX, tdi_config: TDIConfigWrapJAX):
     """The TDI combination as fixed-shape arrays, one row per unit.
 
     Each unit's list of delay links is padded to the longest one; ``mask`` is 0 on the padding
@@ -302,7 +305,7 @@ def get_tdi_delays(
     n = y_gw.shape[-1]
     fs = 1.0 / dt if sampling_frequency is None else sampling_frequency
     half, coeffs = lagrange_coefficients(order)
-    links, mask, base, signs, channels = _tdi_unit_table(orbits, tdi_config)
+    links, mask, base, signs, channels = tdi_unit_table(orbits, tdi_config)
 
     t = _relative_times(n, dt, t_rel, start_ind) + t0
     # Light travel time of every link at the output times, (6, m).
