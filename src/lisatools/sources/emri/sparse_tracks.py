@@ -1228,6 +1228,9 @@ class EMRISparseResponse:
     def tracks(self, items, t_grid):
         """ONE dense-kernel call for ``items`` on the sparse grid(s) -> :class:`ExactPhaseTDIOutput`.
 
+        A template's padded grid, and with it its splines, depends on the longest grid of the
+        call: :meth:`tracks_by_grid_length` keeps every template on its own grid.
+
         Args:
             items (list): template items (:meth:`template_inputs`).
             t_grid: response times (FEW clock): one array shared by every template, or one
@@ -1261,6 +1264,37 @@ class EMRISparseResponse:
         # outside the trajectory the kernel holds the reference phase at the trajectory end (no jump)
         out = dense(par, return_spline=False)
         return ExactPhaseTDIOutput(out, tk_abs, Cs, mkn, dense.sub_temp_host)
+
+    def tracks_by_grid_length(self, items, grids):
+        """:meth:`tracks` once per length of response grid, every template on its own grid.
+
+        The templates whose grids have the same number of points share one kernel call, so no
+        grid is padded and a template's output does not depend on the other templates (on the
+        CPU, bit for bit: the kernel and the splines work per template, and a call's padding
+        of the knots is exact).
+
+        Args:
+            items (list): template items (:meth:`template_inputs`).
+            grids (list): one response grid per item (FEW clock, :meth:`sparse_grid`).
+
+        Returns:
+            list: ``(members, out)`` per grid length, shortest first: ``members`` the
+            positions in ``items`` of the group's templates (host ``int64``, increasing) and
+            ``out`` their :class:`ExactPhaseTDIOutput`, whose template ``j`` is
+            ``items[members[j]]``.
+
+        Raises:
+            ValueError: ``items`` and ``grids`` of different lengths.
+            WaveformDomainError: a grid of fewer than :data:`MIN_RESPONSE_POINTS` points.
+        """
+        if len(items) != len(grids):
+            raise ValueError("items and grids must have the same length")
+        sizes = np.array([int(np.size(g)) for g in grids], dtype=np.int64)
+        groups = []
+        for n in np.unique(sizes):
+            members = np.flatnonzero(sizes == n)
+            groups.append((members, self.tracks([items[i] for i in members], [grids[i] for i in members])))
+        return groups
 
     def td_channels(self, item, ts, sum_subs=False, stop_taper=0.0):
         """EXACT channel time series of one template at the absolute sample times ``ts``.
@@ -1633,6 +1667,11 @@ class EMRITrackSource:
     A template whose inspiral ends before the window has no component and an empty signal
     span (its row stays zero). One whose trajectory is too short for the response splines has
     no component either, and its row is evaluated from the exact time series.
+
+    The response of the other templates runs once per length of response grid, each template
+    on its own grid (:meth:`EMRISparseResponse.tracks_by_grid_length`), so a row's tracks do not
+    depend on the other rows of the batch or on their order. The components are in row order,
+    a row's harmonics in their order.
     """
 
     def __init__(self, response, items, holders, stop_taper=120.0, channels_fn=None):
@@ -1660,19 +1699,33 @@ class EMRITrackSource:
                 grids.append(g)
         self._signal_span = (sig_lo, sig_hi)
         self._tracked = np.array(tracked, dtype=np.int64)
+        self._outs = []
         if tracked:
-            self._out = response.tracks([self.items[b] for b in tracked], grids)
-            temp = np.asarray(self._out._temp)
+            groups = response.tracks_by_grid_length([self.items[b] for b in tracked], grids)
+            # every harmonic of every group: its group, its row in the group's output and its
+            # template (a position in ``tracked``), then sorted by template
+            group, sub, temp = [], [], []
+            for g, (members, out) in enumerate(groups):
+                local = np.asarray(out._temp, dtype=np.int64)
+                group.append(np.full(local.size, g, dtype=np.int64))
+                sub.append(np.arange(local.size, dtype=np.int64))
+                temp.append(np.asarray(members, dtype=np.int64)[local])
+                self._outs.append(out)
+            temp = np.concatenate(temp)
+            order = np.argsort(temp, kind="stable")
+            self._group = np.concatenate(group)[order]
+            self._sub = np.concatenate(sub)[order]
+            temp = temp[order]
             self.component_row = self._tracked[temp]
-            # a harmonic's track spans its template's response grid: the ends of the host grid
-            # (padding stays inside it), shifted as the response shifts them. The output's own
-            # times are on the response's device and are not read back for this.
+            # a harmonic's track spans its template's response grid: the ends of the host grid,
+            # shifted as the response shifts them. The output's own times are on the
+            # response's device and are not read back for this.
             g_lo = np.array([t0 + np.min(g) for g in grids])
             g_hi = np.array([t0 + np.max(g) for g in grids])
             self._track_span = (g_lo[temp], g_hi[temp])
             self._temp = temp
         else:
-            self._out = None
+            self._group = self._sub = np.zeros(0, dtype=np.int64)
             self.component_row = np.zeros(0, dtype=np.int64)
             self._track_span = (np.zeros(0), np.zeros(0))
             self._temp = np.zeros(0, dtype=np.int64)
@@ -1686,17 +1739,19 @@ class EMRITrackSource:
 
     def eval_tracks(self, t_anchor):
         """``(amp, phase, f, fdot)``, each ``(num harmonics, nch, NT)``; anchors outside a
-        template's response grid are evaluated at its nearest end (ignored by the caller)."""
+        template's response grid are evaluated at its nearest end (ignored by the caller). Each
+        template from the output of its group."""
         xp = self.xp
         t = xp.asarray(t_anchor, dtype=float)
         nch = self.response.tdi_config.nchannels
         outs = [xp.zeros((self._temp.size, nch, int(t.size))) for _ in range(4)]
         lo, hi = self._track_span
         for b in np.unique(self._temp):
-            subs = np.flatnonzero(self._temp == b)
-            vals = self._out.eval_tracer(xp.clip(t, float(lo[subs[0]]), float(hi[subs[0]])), subs)
+            comps = np.flatnonzero(self._temp == b)
+            out = self._outs[int(self._group[comps[0]])]
+            vals = out.eval_tracer(xp.clip(t, float(lo[comps[0]]), float(hi[comps[0]])), self._sub[comps])
             for o, v in zip(outs, vals):
-                o[xp.asarray(subs)] = v
+                o[xp.asarray(comps)] = v
         return tuple(outs)
 
     def td_channels(self, row, t):

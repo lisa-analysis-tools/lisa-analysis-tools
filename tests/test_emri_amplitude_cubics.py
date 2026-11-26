@@ -284,28 +284,30 @@ class TrackSpanTest(unittest.TestCase):
     response grid, which the host built; the response output is not read back for it."""
 
     def test_track_span_comes_from_the_host_grids(self):
-        from lisatools.sources.emri.sparse_tracks import EMRITrackSource, pad_grid
+        from lisatools.sources.emri.sparse_tracks import EMRISparseResponse, EMRITrackSource
 
         t_start = 2.0e7 + 1.0 / 3.0
         grids = [np.array([700.0, 1900.5, 3000.25, 4500.125]),
                  np.array([650.0, 660.0, 1e3 / 3.0 + 700.0, 8000.0, 90000.0, 123456.789])]
-        temp = np.array([0, 0, 1, 1, 1])              # template of every harmonic
-        made = {}
+        harmonics = [2, 3]                            # the items: their numbers of harmonics
+        made = []
 
-        def tracks(items, t_grid):
-            N = max(g.size for g in t_grid)
-            made["x"] = (t_start + np.stack([pad_grid(g, N) for g in t_grid]))[temp]
-            return SimpleNamespace(_temp=temp, x=_on_device(made["x"]))
+        def tracks(items, t_grid):                    # the grids of a call have one length
+            temp = np.repeat(np.arange(len(items)), items)
+            made.append((t_start + np.stack(t_grid))[temp])
+            return SimpleNamespace(_temp=temp, x=_on_device(made[-1]))
 
         response = SimpleNamespace(t_start=t_start, xp=np, DELAY_MARGIN=600.0, tracks=tracks,
                                    ends_before_window=lambda H: False, sparse_grid=lambda H: H.grid)
+        response.tracks_by_grid_length = lambda items, g: EMRISparseResponse.tracks_by_grid_length(
+            response, items, g)
         holders = [SimpleNamespace(t_arr=np.array([0.0, 2e5]), grid=g) for g in grids]
-        source = EMRITrackSource(response, [None, None], holders)
+        source = EMRITrackSource(response, harmonics, holders)
 
-        lo, hi = source.track_span()
-        np.testing.assert_array_equal(lo, made["x"].min(axis=1))
-        np.testing.assert_array_equal(hi, made["x"].max(axis=1))
-        np.testing.assert_array_equal(source.component_row, temp)
+        lo, hi = source.track_span()                  # one call per grid length, shortest first
+        np.testing.assert_array_equal(lo, np.concatenate([x.min(axis=1) for x in made]))
+        np.testing.assert_array_equal(hi, np.concatenate([x.max(axis=1) for x in made]))
+        np.testing.assert_array_equal(source.component_row, [0, 0, 1, 1, 1])
 
 
 if __name__ == "__main__":
