@@ -802,7 +802,7 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         data_td_settings: TDSettings,
         tdi_generation: str = "2nd generation",
         tdi_channels: str = "XYZ",
-        sampling_frequency: float = 0.4,
+        sampling_frequency: float | None = None,
         orbits: Orbits = None,
         order: int = 35,
         tukey_alpha: float = 0.01,
@@ -817,6 +817,19 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         output_domain_settings: DomainSettingsBase = None,
         force_backend: str = "cpu",
     ) -> None:
+
+        # pyResponseTDI must run at the data rate: wave_gen samples h+/hx at the data dt and
+        # _apply_response pads, labels and trims in data samples. Any other rate makes the
+        # kernels read the strain at the wrong rate (delays and orbit times rescaled) and puts
+        # their t_buffer edge (tdi_start_ind, in response samples) off the num_buffer_ponts pad,
+        # which silently zeroes the end of every signal, merger included.
+        if sampling_frequency is None:
+            sampling_frequency = 1.0 / data_td_settings.dt
+        elif not np.isclose(sampling_frequency * data_td_settings.dt, 1.0, rtol=0.0, atol=1e-12):
+            raise ValueError(
+                f"sampling_frequency={sampling_frequency} must be 1 / data dt = "
+                f"{1.0 / data_td_settings.dt} (or None to derive it from data_td_settings)."
+            )
 
         super().__init__(
             waveform_t0=waveform_t0,
@@ -945,8 +958,10 @@ class TDPyResponseWaveformBase(TDWaveformBase):
 
         shifted_t_arr = t_arr + self.xp.asarray(merger_time)[:, None] + self.waveform_t0
 
-        # pad with zeros by num_buffer_ponts
-        num_buffer_ponts = int(self.buffer_time / self.dt)
+        # pad with zeros by num_buffer_ponts: the same expression as the response's own
+        # tdi_start_ind (int(t_buffer / response.dt)), the edge its kernels leave unfilled
+        # at BOTH ends, so the right-hand unfilled samples are exactly the pad trimmed below.
+        num_buffer_ponts = int(self.buffer_time / self.response.dt)
 
         pad_idx_right = self.xp.arange(1, num_buffer_ponts + 1)[None, :]
         # pad_idx_left = self.xp.arange(num_buffer_ponts, 0, -1)[None, :]
