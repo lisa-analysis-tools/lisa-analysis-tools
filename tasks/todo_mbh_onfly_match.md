@@ -57,10 +57,21 @@ post-merger grid, pad rounds up), 2096d2dc (full adaptive grid, no onset ramp, p
 The EMRI sparse line (feat-emri-sparse-stft -> modesum-kernel -> device-frontend, base 2026-11-19)
 carries dev's lat_spline_tdi_waveform.cu byte-identical and +308 lines in tdionfly.py. The
 "heterodyned likelihood" is the GB chunked-het/signal-het code, identical on all three lines.
-- [ ] dev-validate: private build of dev; per-issue matrix (sampling_frequency, max_length, double
-      inclination, TDI-null spline, detector-frame nodes, ramp, trims) + harness numbers on dev.
-- [ ] emri-het-validate: trial merge of this branch onto feat-emri-device-frontend; conflicts;
-      private build; EMRI sparse + tdionfly + chunked/signal-het tests; harness.
+- [x] dev-validate (dev @ e25ff72f, private build, dev unchanged): dev still has issue 1 (A 0.4 Hz
+      default; global fit safe, builders pass 1/dt), 3 (double inclination: 46% peak error as shipped),
+      4 (amp/phase TDI spline) and 5 (SSB-frame nodes); 2 and the right trim fixed differently (C++
+      scratch tiers d6f746b8, 2e5f1987); 6 partly (per-call delta_t, default data dt). Our 3/4/5/6
+      patched onto dev at runtime reproduce this branch to every printed digit. dev's own on-the-fly
+      tests pass; 3 of 4 fail on our branch by design (ramp, delta_t API, leading trim). Not on this
+      branch (by patch id): d6f746b8, 52f9ca50, e339bd9b, 5d42b6e2, 805fbc79 (GPU), 18db12af, 198e2146.
+      Logs: $JOB/devval/.
+- [x] emri-het-validate: trial merge 48aa2e08 on `trial-merge-emri-mbh-onfly` (one mechanical conflict
+      in TDIonTheFly.__call__: EMRI stage timer + force_backend kept). Test outcomes identical on 25
+      files (+11 new pass). GB het (chunked/signal/wdm_het, GBGPU) never touches the changed Python.
+      Chunking is a no-op outside the MBH wrapper. Envelope eval_tdi: identical (<=1e-9) for slow
+      envelopes and GB tones, but 3-4x worse between nodes for fast amplitude-phase swings on 1-2 h
+      nodes (production EMRI sparse path uses its own output class, unaffected). ~49 EMRI tests and
+      the EMRI accuracy scripts blocked by `No module named 'few'` (pre-existing). Logs: $JOB/emrival/.
 - [x] lead: light-system residual. Cause: the (2,1) mode amplitude passes through zero ~24 s before
       merger (4e5+3e5, s1z 0.3, s2z -0.2: min 7e-5 of max at SSB t=-23.93 s, phase step +pi in 0.06 s).
       phentax returns (|A|, arg): a C0 kink + pi step that B's cubic splines (input amp/phase AND
