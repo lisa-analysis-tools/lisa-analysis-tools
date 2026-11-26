@@ -61,5 +61,17 @@ carries dev's lat_spline_tdi_waveform.cu byte-identical and +308 lines in tdionf
       inclination, TDI-null spline, detector-frame nodes, ramp, trims) + harness numbers on dev.
 - [ ] emri-het-validate: trial merge of this branch onto feat-emri-device-frontend; conflicts;
       private build; EMRI sparse + tdionfly + chunked/signal-het tests; harness.
-- [ ] lead: light-system residual (pyResponse vs on-the-fly link formula diff).
+- [x] lead: light-system residual. Cause: the (2,1) mode amplitude passes through zero ~24 s before
+      merger (4e5+3e5, s1z 0.3, s2z -0.2: min 7e-5 of max at SSB t=-23.93 s, phase step +pi in 0.06 s).
+      phentax returns (|A|, arg): a C0 kink + pi step that B's cubic splines (input amp/phase AND
+      output envelope/phase_ref) ring on -> 3-6e-4 of peak at merger. Dropping the 21 mode removes it.
+      Not a "light" effect per se: it depends on mass ratio/spins (heavy 1e6+5e5 has no zero).
+      Response formulas are identical line by line; phentax is grid-independent to 1e-13.
+      Floor left at the peak (1-2e-5) is the REFERENCE's own dt=5 error (A(5) vs A(1.25): 1.2e-5;
+      A(2.5): 1.8e-6; Lagrange order 15 -> 8.8e-5).
+      Prototype (script monkeypatch, $JOB/light/envelope_modes.py): feed each mode as Re/Im of
+      E = A exp(i(phi - r phi_22)) on carriers r phi_22 and r phi_22 + pi/2 (r = m/2; kernel is linear
+      and takes signed amplitudes): light bump 5.1e-4 -> 1.4e-6, white mm 1.5e-8 -> 7.9e-11; heavy
+      unchanged (5.6e-12). Cost x1.9 (all modes) or ~+25% if applied to |m|=1 only.
+- [ ] Decide with the user: envelope feed in the MBH adapter (all modes vs |m|=1) vs a phentax-side fix.
 - [ ] Decide with the user: keep Python chunking vs port d6f746b8 (C++ rebuild).
