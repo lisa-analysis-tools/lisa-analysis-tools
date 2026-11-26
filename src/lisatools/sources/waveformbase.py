@@ -37,6 +37,7 @@ from ..domains import (
     place_td_signal_on_grid,
     td_grid_offset,
 )
+from ..utils.constants import C_SI
 from ..utils.parallelbase import LISAToolsParallelModule
 from ..utils.typing import NDArrayLike, ArrayModule
 from ..utils.utility import tukey
@@ -1479,6 +1480,34 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         """
         return input_times
 
+    def detector_frame_delay(
+        self, ra: NDArrayLike, dec: NDArrayLike, merger_time: NDArrayLike
+    ) -> NDArrayLike:
+        """SSB-to-spacecraft-1 arrival delay ``k . x_1(t_merger) / c`` of each source, in seconds.
+
+        Uses the same propagation vector as the on-the-fly response
+        (``LISATDIonTheFly::get_sky_vectors``, sky in the orbits frame): a plane wave reaches
+        spacecraft 1 at detector time ``t`` with the SSB-frame phase of ``t - k . x_1 / c``.
+
+        Args:
+            ra: Right ascension (orbits-frame longitude), shape (Nbatch,).
+            dec: Declination (orbits-frame latitude), shape (Nbatch,).
+            merger_time: Merger time relative to ``waveform_t0``, shape (Nbatch,).
+
+        Returns:
+            Delay per source, shape (Nbatch,), on ``self.xp``.
+        """
+
+        def host(a):
+            return np.atleast_1d(np.asarray(a.get() if hasattr(a, "get") else a, dtype=np.float64))
+
+        ra, dec = host(ra), host(dec)
+        t_merger = host(merger_time) + self.waveform_t0
+        x1 = self.orbits.get_pos(self.orbits.xp.asarray(t_merger), 1)
+        x1 = host(x1).reshape(-1, 3)
+        k = -np.stack([np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)], axis=-1)
+        return self.xp.asarray(np.sum(k * x1, axis=-1) / C_SI)
+
     def get_dense_times(self, eval_times: NDArrayLike) -> NDArrayLike:
         """
         Get a dense time array on which to evaluate the TDI on-the-fly response. This can be used to ensure that the output response is sampled on a regular grid, even if the input amplitude and phase arrays are sampled irregularly.
@@ -1561,6 +1590,13 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         # step 2: Define the time array on which we are gonna evaluate the respone. it will be taken from the non padded one.
         evaluation_times = self.get_evaluation_times(input_times)
+        # The input nodes are SSB-frame times, dense around the SSB merger. The TDI is evaluated
+        # at detector-frame times, where the merger arrives k.x/c (up to ~500 s) earlier or
+        # later. Shift the nodes by that delay so the dense part lands on the detector-frame merger.
+        evaluation_times = (
+            evaluation_times
+            + self.xp.repeat(self.detector_frame_delay(ra, dec, merger_time), num_modes)[:, None]
+        )
 
         # now padd with 500 seconds on each side
         padded_times, padded_amplitudes, padded_phases = self.pad(
