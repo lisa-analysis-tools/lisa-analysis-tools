@@ -524,6 +524,13 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
     :math:`(1+\\cos^2\\iota)/2` and :math:`\\cos\\iota` a second time.
 
     Args:
+        waveform_delta_t: Keyword-only. ``delta_t`` [s] passed to phentax for the mode amplitudes and
+            phases. It is the node spacing of a uniform grid. With ``coarse_grain=True`` it is only
+            the floor on the post-merger step (phentax uses ``max(C, delta_t)``). The nodes are
+            splined, so they must resolve the waveform itself, not the data: when it equals a 5 s
+            data cadence, the 33/44 ringdown of a 3e5 Msun binary (~0.1 Hz) aliases in the per-mode
+            phase unwrap. ``None`` (default) gives 0.1 s with coarse graining (the post-merger step
+            is then the mass-scaled ``C``) and the data ``dt`` without it.
 
     """
 
@@ -536,6 +543,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         use_reference_time: bool = True,
         use_coalescence_time: bool = False,
         *args: Any,
+        waveform_delta_t: Optional[float] = None,
         **kwargs: Any,
     ) -> None:
 
@@ -544,6 +552,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
                 "PhenomTHMTDIOnFlyWaveform needs zero_inclination=True: phentax's mode amplitudes "
                 "already include the spin-weighted spherical harmonics of the inclination."
             )
+        self.waveform_delta_t = waveform_delta_t
 
         TDTDIOnFlyWaveformBase.__init__(
             self,
@@ -572,8 +581,16 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         return {
             **phenom_kwargs,
             **wrapper_kwargs,
+            "waveform_delta_t": self.waveform_delta_t,
         }
-        
+
+    @property
+    def phentax_delta_t(self) -> float:
+        """``delta_t`` [s] handed to phentax (see ``waveform_delta_t``)."""
+        if self.waveform_delta_t is not None:
+            return self.waveform_delta_t
+        return 0.1 if self.waveform.coarse_grain else self.dt
+
     def get_amp_phase(
         self,
         m1: NDArrayLike,
@@ -628,7 +645,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             self._to_jax(phi_ref),
             self._to_jax(inclination),
             self._to_jax(psi),
-            delta_t=self.dt,
+            delta_t=self.phentax_delta_t,
             **reference_kwargs
         )
         #amplitude.block_until_ready()  # ensure all outputs are ready before moving to self.xp
