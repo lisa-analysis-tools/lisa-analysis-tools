@@ -554,15 +554,53 @@ class TDTDIOutput(TDIOutput):
             tdi_output.x, tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref, fill_splines=fill_splines, force_backend=tdi_output.backend.name.split("_")[-1]
         )
 
+    @property
+    def tdi_envelope_spl(self) -> CubicSplineInterpolant:
+        """Spline of the slowly varying complex TDI envelope ``c = tdi_amp * exp(-1j * tdi_phase)``.
+
+        Real parts are stacked on the channel axis before the imaginary parts, so the spline
+        holds ``2 * nchannels`` curves per sub-source. It is rebuilt whenever ``x``,
+        ``tdi_amp`` or ``tdi_phase`` are replaced.
+
+        ``c`` is what the response actually computes at each node once the carrier
+        ``phase_ref`` is removed, and it passes smoothly through a TDI transfer-function null.
+        The split into ``(tdi_amp, tdi_phase)`` does not: where a mode's frequency crosses a
+        null (``f ~ n / (4 L)`` for 2nd-generation TDI, ~0.03 Hz steps, reached by the
+        merger-ringdown of lighter MBHs) the amplitude dips to ~0 while the phase swings by ~pi
+        within one node interval. A node next to the null then carries a phase that is off by
+        up to ~pi/2, and the cubic phase spline rings around it.
+        """
+        src = (self.x, self._tdi_amp, self._tdi_phase)
+        cached = getattr(self, "_envelope_cache", None)
+        if cached is None or any(a is not b for a, b in zip(cached[0], src)):
+            env = self._tdi_amp * self.xp.exp(-1j * self._tdi_phase)
+            spl = self.build_spline(self.x, self.xp.concatenate([env.real, env.imag], axis=-2))
+            self._envelope_cache = (src, spl)
+        return self._envelope_cache[1]
+
     def eval_tdi(self, t_new: np.ndarray, **kwargs) -> np.ndarray:
-        tdi_amp_new, tdi_phase_new, phase_ref_new = self.eval_spline_vals(t_new, **kwargs)
-        tdi_output = self.xp.real(tdi_amp_new * self.xp.exp(-1j * (tdi_phase_new + phase_ref_new[:, None, :])))
-        return tdi_output
-    
+        """Evaluate the real TDI channels at ``t_new``.
+
+        The complex envelope ``c`` (see :attr:`tdi_envelope_spl`) and the carrier ``phase_ref``
+        are splined separately, and ``Re(c * exp(-1j * phase_ref))`` is returned. At the nodes this
+        equals ``tdi_amp * cos(tdi_phase + phase_ref)`` exactly.
+        """
+        nchannels = self.tdi_amp.shape[-2]
+        if t_new.ndim == 1:
+            t_env = self.xp.tile(t_new, (self.num_bin, 2 * nchannels, 1))
+            t_ref = self.xp.tile(t_new, (self.num_bin, 1))
+        else:
+            t_env = self.xp.repeat(t_new[:, None, :], 2 * nchannels, axis=1)
+            t_ref = t_new
+
+        env = self.tdi_envelope_spl(t_env, **kwargs)
+        phase_ref = self.phase_ref_spl(t_ref, **kwargs)[:, None, :]
+        return env[:, :nchannels] * self.xp.cos(phase_ref) + env[:, nchannels:] * self.xp.sin(phase_ref)
+
     @property
     def t_arr(self) -> np.ndarray:
         return self.x
-        
+
     
 class FDTDIOutput(TDIOutput):
     def eval_tdi(self, f_new: np.ndarray, **kwargs) -> np.ndarray:
