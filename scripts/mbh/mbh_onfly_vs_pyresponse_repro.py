@@ -85,6 +85,7 @@ def build(args):
         data_td_settings=td,
         tdi_generation="2nd generation",
         tdi_channels="XYZ",
+        sampling_frequency=1.0 / DT,  # the wrappers' 0.4 Hz default disagrees with dt=5 s
         orbits=orbits,
         start_freq=args.start_freq,
         use_reference_time=True,
