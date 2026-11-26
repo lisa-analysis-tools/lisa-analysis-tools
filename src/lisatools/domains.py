@@ -586,6 +586,11 @@ def _apply_stft_add(target, sign, template_arr, template_settings):
             f"({template_settings.overlap}) must match for STFT add_signal: the templates must be "
             "built on the data's segment grid."
         )
+    if data_settings.overlap != 1 and data_settings.sym_window != template_settings.sym_window:
+        raise ValueError(
+            f"Data segment window (sym_window = {data_settings.sym_window}) and template segment "
+            f"window (sym_window = {template_settings.sym_window}) must match for STFT add_signal."
+        )
     if not np.isclose(data_settings.df, template_settings.df):
         raise ValueError(
             f"Data df ({data_settings.df}) and template df "
@@ -1905,9 +1910,7 @@ class STFTSettings(DomainSettingsBase):
         whose window the caller sets."""
         if self.overlap == 1:
             return None
-        nperseg = self.get_nperseg(small_dt)
-        period = nperseg - 1 if self.sym_window else nperseg
-        return self.xp.sin(np.pi * self.xp.arange(nperseg) / period) ** 2
+        return stft_segment_window(self.get_nperseg(small_dt), self.sym_window, xp=self.xp)
 
     def check_segment_window(self, window, small_dt: float):
         """Raise ``ValueError`` unless ``window`` fits this overlapping grid: ``nperseg`` samples
@@ -2046,6 +2049,14 @@ class STFTSettings(DomainSettingsBase):
             sym_window=self.sym_window,
             force_backend=self.backend,
         )
+
+
+def stft_segment_window(nperseg: int, sym_window: bool = True, xp=np):
+    """The segment window of an overlapping STFT grid over ``nperseg`` samples: Tukey with
+    alpha = 1 (Hann), symmetric (``sin^2(pi n / (nperseg - 1))``) or periodic
+    (``sin^2(pi n / nperseg)``). See :meth:`STFTSettings.segment_window`."""
+    period = nperseg - 1 if sym_window else nperseg
+    return xp.sin(np.pi * xp.arange(nperseg) / period) ** 2
 
 
 def get_stft_settings(

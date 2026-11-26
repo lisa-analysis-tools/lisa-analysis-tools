@@ -146,3 +146,41 @@ data and templates alike, with the periodic window selectable in one place.
   `windowfun(window_type, nperseg, alpha)`, which an overlapping grid refuses unless it is the
   grid's segment window; stft_band_structure, the batched PSD likelihood, GWTF and waveformbase
   still refuse or bypass overlapping grids (round 1 guards).
+
+---
+
+# Round 3 — the global-fit pipeline on overlapping grids, CPU part (2026-11-26)
+
+GPU validation deferred to the end (no GPU access); everything below runs on CPU.
+
+## Checklist
+- [x] `STFTSettings.span` = (NT - 1) dt + seg_duration; GB band layout (guard lifted), coherent bin,
+      F-statistic epoch, store-window track count use it (NT dt was short by overlap - 1 hops)
+- [x] Noise model: on an overlapping grid `window_values` scaled to unit mean power (the window's power
+      is in `differential_component`); normalisation 1, convolution kernel sums to 1
+- [x] Batched PSD likelihood (C++, fused convolution): kernels at weight w / r, sums times r =>
+      log-det weighted by the redundancy r; no C++ change; redundant basis runs synchronously
+- [x] Engine + postprocessing: overlapping grid cut with `segment_window`, `window_alpha = 1`
+- [x] Waveforms (`TDWaveformBase` + both subclasses): `stft_overlap`, `stft_sym_window`; residual path
+      pads to every segment holding a source sample and windows with the grid's window; raw path frames
+      by the hop; on-the-fly dense grid aligned to the hop; `_apply_stft_add` refuses another window
+- [x] Builder: `GeneralSetup.stft_dt` is the segment length (the waveforms' meaning), `stft_overlap`;
+      `engine_waveform_kwargs` adds overlap + window on overlapping grids only
+- [x] L2D config: `domain.overlap` (1 or >= 3), `domain.segment_window` (symmetric | periodic);
+      hop must be whole samples; window.type / taper_duration refused on overlapping grids (by value,
+      so snapshots reload)
+- [ ] GWTF (SOBBH STFT generator, pygwtf) still refuses overlapping grids
+- [ ] GPU: rebuild LAT + GBGPU, oracle + suites; PSD kernels at the new weight on GPU
+- [ ] Injection run: GB + PSD on overlap 3 vs contiguous
+
+## Review (CPU, scratch builds, one module at a time)
+- Noise model: overlapping log-likelihood = twin-grid quadratic / window_power - redundancy * log-det to
+  1e-11 (plain), 1e-10 (window convolution); normalisation 1, kernel sum 1.
+- Waveforms: both paths equal the data grid's STFT of each source alone to 1e-13 of the peak, both
+  windows, for sources starting before the data, mid-hop, and running past its end.
+- Modules (peak RSS): test_stft_overlap 51 OK (0.35 GB), test_l2d_io 84 OK (0.30 GB),
+  test_td_signal_gens, test_l2d_load_settings, test_l2d_blocks, test_l2d_td OK (< 0.4 GB),
+  test_noise_covariance_batched and test_stft_store_windows as baseline.
+- test_l2d_sources: 21 errors, all the ereborpriors coalescence-time prior (maximum < 0); same on the
+  installed l2d-dev, unrelated.
+- The native tests now share one coarse orbit grid: the default grid takes 2 GB per object.

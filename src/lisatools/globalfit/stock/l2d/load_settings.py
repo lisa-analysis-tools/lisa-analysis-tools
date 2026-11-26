@@ -31,7 +31,8 @@ def _domain_factory(domain):
         return FDSettings.make_factory(min_freq=domain.min_freq, max_freq=domain.max_freq)
     if isinstance(domain, STFTDomain):
         return STFTSettings.make_factory(
-            big_dt=domain.segment_duration, min_freq=domain.min_freq, max_freq=domain.max_freq
+            big_dt=domain.segment_duration, min_freq=domain.min_freq, max_freq=domain.max_freq,
+            overlap=domain.overlap, sym_window=domain.segment_window == "symmetric",
         )
     raise TypeError(f"no domain factory for {type(domain).__name__}")
 

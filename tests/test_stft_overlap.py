@@ -698,6 +698,172 @@ class EngineWindowTest(unittest.TestCase):
             td_signal(np.zeros(N)).stft(settings, window=window)
 
 
+class WaveformTemplateTest(unittest.TestCase):
+    """The TD waveforms' templates on an overlapping grid: the residual path
+    (get_signals_for_residuals, added to the data) and the batched raw path (__call__, as the
+    likelihood kernels read it) both equal the data grid's STFT of the source alone, for sources
+    that start before the data, inside it at no hop boundary, and run past its end."""
+
+    LENGTH = 500
+    STARTS = np.array([-100, 1007, 3500])  # sample offsets from the data start
+
+    def _waveform(self, sym_window=True, overlap=OVERLAP):
+        from lisatools.sources.waveformbase import TDWaveformBase
+
+        channels = np.random.default_rng(12).standard_normal((len(self.STARTS), 3, self.LENGTH))
+        length = self.LENGTH
+
+        class _Toy(TDWaveformBase):
+            def compute_tdi_channels(self, starts):
+                starts = np.atleast_1d(starts)
+                times = T0 + (starts[:, None] + np.arange(length)[None, :]) * DT
+                index = [int(np.flatnonzero(WaveformTemplateTest.STARTS == s)[0]) for s in starts]
+                return times, channels[index].copy()
+
+        wave = _Toy(
+            waveform_t0=T0, data_td_settings=TDSettings(N=N, dt=DT, t0=T0, force_backend="cpu"),
+            orbits=_orbits(), stft_dt=NPERSEG * DT, freq_min=0.0, freq_max=0.5,
+            stft_overlap=overlap, stft_sym_window=sym_window, force_backend="cpu",
+        )
+        return wave, channels
+
+    def _data_settings(self, sym_window=True):
+        return get_stft_settings(
+            record_times(), NPERSEG * DT, overlap=OVERLAP, sym_window=sym_window, min_freq=0.0,
+            max_freq=0.5, force_backend="cpu",
+        )
+
+    def _references(self, settings, channels):
+        """The data grid's STFT of each source alone, placed on the data samples."""
+        references = []
+        for start, source in zip(self.STARTS, channels):
+            x = np.zeros((3, N))
+            lo, hi = max(start, 0), min(start + self.LENGTH, N)
+            x[:, lo:hi] = source[:, lo - start:hi - start]
+            references.append(td_signal(x).stft(settings).arr)
+        return references
+
+    def test_kwargs(self):
+        wave, _ = self._waveform()
+        self.assertEqual((wave.nperseg, wave.nhop), (NPERSEG, NHOP))
+        self.assertEqual(
+            (wave.wrapper_kwargs["stft_overlap"], wave.wrapper_kwargs["stft_sym_window"]), (OVERLAP, True)
+        )
+        contiguous, _ = self._waveform(overlap=1)
+        self.assertEqual(contiguous.nhop, NPERSEG)
+        self.assertNotIn("stft_overlap", contiguous.wrapper_kwargs)
+        with self.assertRaises(ValueError):
+            self._waveform(overlap=2)
+
+    def test_residual_path(self):
+        for sym_window in (True, False):
+            wave, channels = self._waveform(sym_window)
+            settings = self._data_settings(sym_window)
+            self.assertEqual(settings.NF_active, settings.NF)
+            references = self._references(settings, channels)
+            signals = wave.get_signals_for_residuals(self.STARTS).signals
+            for start, signal, reference in zip(self.STARTS, signals, references):
+                with self.subTest(sym_window=sym_window, start=int(start)):
+                    self.assertEqual(
+                        (signal.settings.overlap, signal.settings.sym_window), (OVERLAP, sym_window)
+                    )
+                    target = STFTSignal(np.zeros_like(reference), settings)
+                    _apply_stft_add(target, 1.0, signal.arr, signal.settings)
+                    np.testing.assert_allclose(
+                        target.arr, reference, rtol=0.0, atol=1e-13 * np.abs(reference).max()
+                    )
+            # * A template under the other window is refused.
+            other = self._data_settings(not sym_window)
+            with self.assertRaises(ValueError):
+                _apply_stft_add(
+                    STFTSignal(np.zeros_like(references[0]), other), 1.0, signals[0].arr,
+                    signals[0].settings,
+                )
+
+    def test_raw_path(self):
+        for sym_window in (True, False):
+            wave, channels = self._waveform(sym_window)
+            settings = self._data_settings(sym_window)
+            references = self._references(settings, channels)
+            templates, start_freqs, start_times = wave(self.STARTS)
+            self.assertEqual(float(start_freqs[0]), 0.0)
+            num_segments = templates.shape[2]
+            for i, reference in enumerate(references):
+                with self.subTest(sym_window=sym_window, start=int(self.STARTS[i])):
+                    first = int(round((float(start_times[i]) - T0) / settings.dt))
+                    held = np.flatnonzero(np.abs(reference).max(axis=(0, 2)) > 0.0)
+                    # * Every data segment that holds the source is in the template.
+                    self.assertLessEqual(first, held[0])
+                    self.assertGreaterEqual(first + num_segments - 1, held[-1])
+                    for k in range(num_segments):
+                        j = first + k
+                        if 0 <= j < settings.NT:
+                            np.testing.assert_allclose(
+                                templates[i, :, k], reference[:, j], rtol=0.0,
+                                atol=1e-13 * np.abs(reference).max(),
+                            )
+
+    def test_waveform_bases_accept_the_overlap(self):
+        from lisatools.globalfit.stock.l2d.blocks.utility import accepted_kwargs
+        from lisatools.sources.waveformbase import TDPyResponseWaveformBase, TDTDIOnFlyWaveformBase
+
+        for cls in (TDPyResponseWaveformBase, TDTDIOnFlyWaveformBase):
+            self.assertLessEqual({"stft_overlap", "stft_sym_window"}, accepted_kwargs(cls))
+
+
+class BuilderTest(unittest.TestCase):
+    """The run config and the block builder carry the overlap to the data and the waveforms."""
+
+    def test_domain_factory(self):
+        from lisatools.globalfit.stock.l2d.io import STFTDomain
+        from lisatools.globalfit.stock.l2d.load_settings import _domain_factory
+
+        for window, sym_window in (("symmetric", True), ("periodic", False)):
+            domain = STFTDomain(
+                type="stft", min_freq=0.05, max_freq=0.3, segment_duration=NPERSEG * DT,
+                overlap=OVERLAP, segment_window=window,
+            )
+            settings = _domain_factory(domain)(record_times(), DT, "cpu")
+            self.assertEqual(
+                (settings.overlap, settings.sym_window, settings.seg_duration),
+                (OVERLAP, sym_window, NPERSEG * DT),
+            )
+        contiguous = _domain_factory(
+            STFTDomain(type="stft", min_freq=0.05, max_freq=0.3, segment_duration=NPERSEG * DT)
+        )(record_times(), DT, "cpu")
+        self.assertEqual((contiguous.overlap, contiguous.dt), (1, NPERSEG * DT))
+
+    def test_engine_waveform_kwargs(self):
+        from types import SimpleNamespace
+
+        from lisatools.globalfit.engine import GeneralSetup
+        from lisatools.globalfit.stock.l2d.blocks.base import engine_waveform_kwargs
+
+        def kwargs(settings):
+            general = SimpleNamespace(
+                domain_settings=settings, data_td_settings=None, dt=DT, force_backend="cpu",
+                gpu_backend="cuda12x", orbits="orbits", gpu_orbits=None, window_alpha=1.0,
+                start_freq=0.05, end_freq=0.3,
+            )
+            general.stft_dt = GeneralSetup.stft_dt.fget(general)
+            general.stft_overlap = GeneralSetup.stft_overlap.fget(general)
+            block = SimpleNamespace(waveform_t0=lambda ctx: T0)
+            return engine_waveform_kwargs(SimpleNamespace(general=general), block)
+
+        periodic = get_stft_settings(
+            record_times(), NPERSEG * DT, overlap=OVERLAP, sym_window=False, force_backend="cpu"
+        )
+        filled = kwargs(periodic)
+        # * The waveforms' stft_dt is the segment length, not the hop.
+        self.assertEqual(
+            (filled["stft_dt"], filled["stft_overlap"], filled["stft_sym_window"]),
+            (NPERSEG * DT, OVERLAP, False),
+        )
+        filled = kwargs(get_stft_settings(record_times(), NPERSEG * DT, force_backend="cpu"))
+        self.assertEqual(filled["stft_dt"], NPERSEG * DT)
+        self.assertFalse({"stft_overlap", "stft_sym_window"} & set(filled))
+
+
 class GuardTest(unittest.TestCase):
     """Consumers that still assume contiguous segments refuse an overlapping grid."""
 

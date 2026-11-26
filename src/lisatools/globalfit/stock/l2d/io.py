@@ -264,6 +264,28 @@ class FDDomain(_Band):
 class STFTDomain(_Band):
     type: Literal["stft"]
     segment_duration: Duration  # -> STFTSettings.make_factory(big_dt=...)
+    # Segments covering each data sample: 1 is the contiguous grid; 3 or more overlaps segments
+    # segment_duration / overlap apart under a Tukey alpha = 1 window, the window section unused.
+    overlap: int = 1  # -> STFTSettings(overlap=...)
+    # The overlapping grid's segment window (data and templates): symmetric, zero on the first and
+    # the last sample (LAT's tukey()), or periodic. Overlap above 1 only.
+    segment_window: Literal["symmetric", "periodic"] = "symmetric"  # -> STFTSettings(sym_window=...)
+
+    @model_validator(mode="after")
+    def _overlap_is_valid(self):
+        if not (self.overlap == 1 or self.overlap >= 3):
+            raise ValueError(
+                f"domain.overlap must be 1 (contiguous segments) or at least 3, got {self.overlap}: "
+                "a Tukey window's squares sum to a constant only at a hop of a third of the segment "
+                "or less."
+            )
+        # * By value, not by the fields given: the run snapshot writes every field back.
+        if self.overlap == 1 and self.segment_window != "symmetric":
+            raise ValueError(
+                "domain.segment_window applies to overlapping segments (domain.overlap >= 3); "
+                "contiguous segments take the window section."
+            )
+        return self
 
 
 Domain = Annotated[FDDomain | STFTDomain, Field(discriminator="type")]
@@ -438,6 +460,26 @@ class RunConfig(_Section):
                     f"domain.segment_duration ({self.domain.segment_duration} s) must be a whole number of "
                     f"data.dt ({self.data.dt} s)."
                 )
+            if self.domain.overlap != 1:
+                # * The segments take the grid's own Tukey alpha = 1 window (STFTSettings.segment_window).
+                if round(steps) % self.domain.overlap:
+                    raise ValueError(
+                        f"the hop domain.segment_duration / domain.overlap must be a whole number of data.dt: "
+                        f"{round(steps)} samples per segment do not divide by {self.domain.overlap}."
+                    )
+                # * By value, not by the fields given: the run snapshot writes every field back.
+                defaults = WindowSection()
+                unused = {
+                    name for name in ("type", "taper_duration")
+                    if getattr(self.window, name) != getattr(defaults, name)
+                }
+                if unused:
+                    raise ValueError(
+                        f"window.{', window.'.join(sorted(unused))} apply to contiguous segments only: overlapping "
+                        "segments (domain.overlap >= 3) take their own Tukey alpha = 1 window "
+                        "(domain.segment_window)."
+                    )
+                return self
             span, what = float(self.domain.segment_duration), "an stft segment"
         else:
             span, what = float(self.data.Tobs), "the data (data.Tobs)"

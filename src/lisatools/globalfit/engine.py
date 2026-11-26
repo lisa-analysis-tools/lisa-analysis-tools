@@ -576,9 +576,17 @@ class GeneralSetup(Setup, GeneralSettings):
 
     @property
     def stft_dt(self) -> Optional[float]:
-        """STFT hop time, if applicable."""
+        """Length of an STFT segment, the waveforms' ``stft_dt``, if applicable: the hop between
+        segment starts on a contiguous grid, ``overlap`` hops on an overlapping one."""
         if isinstance(self.domain_settings, STFTSettings):
-            return self.domain_settings.dt
+            return self.domain_settings.seg_duration
+        return None
+
+    @property
+    def stft_overlap(self) -> Optional[int]:
+        """Segments covering each sample of the STFT grid, if applicable."""
+        if isinstance(self.domain_settings, STFTSettings):
+            return self.domain_settings.overlap
         return None
     
     @property

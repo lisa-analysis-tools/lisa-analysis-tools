@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 # Waveform constructor arguments the builder fills from GeneralSetup / the block's time_reference.
 ENGINE_WAVEFORM_KWARGS = frozenset({
     "waveform_t0", "data_td_settings", "sampling_frequency", "orbits", "tukey_alpha",
-    "stft_dt", "freq_min", "freq_max", "force_backend",
+    "stft_dt", "freq_min", "freq_max", "force_backend", "stft_overlap", "stft_sym_window",
 })
 MOVE_MODULES = ("eryn.moves", "lisatools.sampling.moves.skymodehop")
 # filled by the block builder (e.g. MBHBlock.filled_move_kwargs); the YAML gives only `which` and the weight
@@ -891,9 +891,13 @@ def make_search_interface(block: BlockBase, info: dict[str, Any], defaults: dict
     )
 
 def engine_waveform_kwargs(ctx: BuildContext, block: SourceBlock) -> dict[str, Any]:
-    """The waveform constructor arguments the engine owns (see ``ENGINE_WAVEFORM_KWARGS``)."""
+    """The waveform constructor arguments the engine owns (see ``ENGINE_WAVEFORM_KWARGS``).
+
+    An overlapping STFT grid adds its overlap and segment window, so that the templates are cut
+    like the data; a contiguous grid leaves both out, as before.
+    """
     g = ctx.general
-    return dict(
+    kwargs = dict(
         waveform_t0=block.waveform_t0(ctx),
         data_td_settings=g.data_td_settings,
         sampling_frequency=1.0 / g.dt,
@@ -904,6 +908,9 @@ def engine_waveform_kwargs(ctx: BuildContext, block: SourceBlock) -> dict[str, A
         freq_max=g.end_freq,
         force_backend=g.force_backend,
     )
+    if (g.stft_overlap or 1) != 1:
+        kwargs.update(stft_overlap=g.stft_overlap, stft_sym_window=g.domain_settings.sym_window)
+    return kwargs
 
 # SourceMetadata name of each time_reference (next to the absolute waveform_t0 it resolved to)
 TIME_REFERENCE_NAMES = {"mojito": "MOJITO_REFERENCE_TIME", "data_start": "data_start"}

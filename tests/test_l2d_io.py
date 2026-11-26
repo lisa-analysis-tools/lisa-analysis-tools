@@ -337,6 +337,57 @@ class DomainTest(_RunFolder):
                 self.assertLoadError("value_error", "domain.fd", domain=f"{{type: fd, {band}}}")
 
 
+class OverlapTest(_RunFolder):
+    """domain.overlap and domain.segment_window: overlapping STFT segments."""
+
+    STFT = "{type: stft, min_freq: 1e-4, max_freq: 2.9e-2, segment_duration: 2 h%s}"
+
+    def test_defaults(self):
+        domain = self.load(domain=self.STFT.replace("2 h", "1 day") % "").domain
+        self.assertEqual((domain.overlap, domain.segment_window), (1, "symmetric"))
+
+    def test_overlapping(self):
+        cfg = self.load(domain=self.STFT % ", overlap: 3, segment_window: periodic")
+        self.assertEqual((cfg.domain.overlap, cfg.domain.segment_window), (3, "periodic"))
+        # * The window section's taper does not apply: auto = 1e4 s would not fit a 2 h segment.
+        self.assertEqual(self.load(domain=self.STFT % ", overlap: 4").domain.overlap, 4)
+
+    def test_overlap_two_or_less_than_one(self):
+        for overlap in (2, 0):
+            with self.subTest(overlap=overlap):
+                self.assertLoadError("value_error", "domain.stft", domain=self.STFT % f", overlap: {overlap}")
+
+    def test_segment_window_needs_overlap(self):
+        self.assertLoadError(
+            "value_error", "domain.stft", msg="overlapping segments", domain=self.STFT % ", segment_window: periodic"
+        )
+
+    def test_hop_is_a_whole_number_of_samples(self):
+        # * 2 h at 5 s is 1440 samples, which 7 does not divide
+        self.assertLoadError("value_error", "", msg="whole number of data.dt", domain=self.STFT % ", overlap: 7")
+
+    def test_window_section_is_refused(self):
+        for window in ("{type: planck}", "{taper_duration: 1 h}"):
+            with self.subTest(window=window):
+                self.assertLoadError(
+                    "value_error", "", msg="apply to contiguous segments only",
+                    domain=self.STFT % ", overlap: 3", window=window,
+                )
+
+    def test_snapshot_round_trip(self):
+        """The snapshot writes every field back, defaults included; both grids reload from it."""
+        for extra in ("", ", overlap: 3, segment_window: periodic"):
+            with self.subTest(extra=extra):
+                domain = self.STFT % extra
+                if not extra:
+                    domain = domain.replace("2 h", "1 day")  # the auto taper fits a contiguous 1 day segment
+                cfg = self.load(domain=domain)
+                text = yaml.safe_dump(cfg.model_dump(mode="json", by_alias=True), sort_keys=False)
+                reloaded = RunConfig.model_validate(yaml.safe_load(text))
+                self.assertEqual(reloaded.domain, cfg.domain)
+                self.assertEqual(reloaded.window, cfg.window)
+
+
 class WindowTest(_RunFolder):
     def test_defaults(self):
         window = self.load().window

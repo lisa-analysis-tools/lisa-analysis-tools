@@ -40,6 +40,7 @@ from ..domains import (
 from ..utils.parallelbase import LISAToolsParallelModule
 from ..utils.typing import NDArrayLike, ArrayModule
 from ..utils.utility import tukey
+from ..domains import stft_segment_window
 
 if TYPE_CHECKING:
     try:
@@ -107,6 +108,13 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
     response_kwargs: Keyword arguments for the TDI response.
     buffer_time: Time in seconds to add as buffer to the TDI response to ensure proper calculation at the beginning and end of the signal.
     tukey_alpha: Alpha parameter for the Tukey window applied to the output signal. Only applied if settings_class is not None.
+        Not used on an overlapping STFT grid, whose segments take the grid's own window.
+    stft_dt: Length of an STFT segment in seconds; ``None`` for the frequency domain.
+    stft_overlap: Segments covering each sample of the STFT grid (see :class:`STFTSettings`).
+        ``1`` (default) is the contiguous grid; above it the segment starts are ``stft_dt / stft_overlap``
+        apart and the segments take the Tukey alpha = 1 window of the grid instead of ``tukey_alpha``.
+    stft_sym_window: The segment window of an overlapping grid, the grid's ``sym_window``:
+        symmetric (default) or periodic.
     force_uniform_stft: If True, batched calls in STFT mode will force all signals onto a common STFT grid
         spanning the union of all source time ranges. If False (default), each source retains its natural
         STFT grid derived from its own time range. Only relevant for batched calls with output_domain='STFT'.
@@ -135,6 +143,8 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         fft_batch_size: int = 1,
         output_domain_settings: DomainSettingsBase = None,
         force_backend: str = "cpu",
+        stft_overlap: int = 1,
+        stft_sym_window: bool = True,
     ) -> None:
 
         LISAToolsParallelModule.__init__(self, force_backend=force_backend)
@@ -171,6 +181,9 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 )
             self.transform_to_domain = self.fft
             self.nperseg = None
+            self.nhop = None
+            if stft_overlap != 1:
+                raise ValueError("stft_overlap needs stft_dt, the length of an STFT segment.")
 
         else:
             assert output_domain_settings is None, (
@@ -187,8 +200,22 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             logger.info(
                 f"STFT timestep set to {stft_dt}. This corresponds to {nperseg} points per time segment"
             )
+            if stft_overlap != int(stft_overlap) or not (stft_overlap == 1 or stft_overlap >= 3):
+                raise ValueError(
+                    f"stft_overlap must be 1 or an integer of at least 3, got {stft_overlap}."
+                )
+            if nperseg % int(stft_overlap) != 0:
+                raise ValueError(
+                    f"The hop stft_dt / stft_overlap must be a whole number of samples: {nperseg} "
+                    f"samples per segment do not divide by stft_overlap = {stft_overlap}."
+                )
             self.nperseg = nperseg
+            # * Samples between segment starts: nperseg on a contiguous grid.
+            self.nhop = nperseg // int(stft_overlap)
             self.transform_to_domain = self.stft
+
+        self.stft_overlap = int(stft_overlap)
+        self.stft_sym_window = bool(stft_sym_window)
 
         self.freq_min = freq_min
         self.freq_max = freq_max
@@ -197,7 +224,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
     @property
     def wrapper_kwargs(self) -> dict:
         """Dictionary of waveform settings used to initialize the waveform, for reproducibility and debugging."""
-        return {
+        kwargs = {
             "waveform_t0": self.waveform_t0,
             "data_td_settings": self.domain_settings,
             "tdi_generation": self.tdi_generation,
@@ -212,6 +239,11 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             "output_domain_settings": self.output_domain_settings,
             "force_backend": self.force_backend,
         }
+        # * Only on an overlapping grid, so contiguous grids keep their recorded kwargs.
+        if self.stft_overlap != 1:
+            kwargs["stft_overlap"] = self.stft_overlap
+            kwargs["stft_sym_window"] = self.stft_sym_window
+        return kwargs
 
 
     @property
@@ -253,7 +285,8 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             # full N-sample time array on every access.
             ds = self.domain_settings
             # on the waveform's array module: the data settings may live on another backend
-            return ds.t0 + self.xp.arange(0, ds.N, self.nperseg) * ds.dt
+            # * The segment starts: every nhop samples, nperseg of them on a contiguous grid.
+            return ds.t0 + self.xp.arange(0, ds.N, self.nhop) * ds.dt
         else:
             return None
 
@@ -300,7 +333,11 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             f"orbits={self.orbits}, "
             f"tukey_alpha={self.tukey_alpha}, "
             f"stft_dt={self.nperseg * self.dt if self.nperseg else None}, "
-            f"freq_min={self.freq_min}, "
+            + (
+                f"stft_overlap={self.stft_overlap}, stft_sym_window={self.stft_sym_window}, "
+                if self.stft_overlap != 1 else ""
+            )
+            + f"freq_min={self.freq_min}, "
             f"freq_max={self.freq_max}, "
             f"force_backend='{self.force_backend}')"
         )
@@ -343,6 +380,8 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 big_dt=self.nperseg * self.dt,
                 min_freq=self.freq_min,
                 max_freq=self.freq_max,
+                overlap=self.stft_overlap,
+                sym_window=self.stft_sym_window,
                 force_backend=self.force_backend,
             )
         elif self.analysis_domain == "FD":
@@ -374,7 +413,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         start_times = times[:, 0]
         end_times = times[:, -1]
 
-        if self.analysis_domain == "STFT":
+        if self.analysis_domain == "STFT" and self.stft_overlap == 1:
             # Use integer STFT-segment indices from stft_t_arr.  digitize caps
             # right_edges_i at len(stft_t_arr)=NT so each source's individual
             # grid_length is naturally bounded to the data end.
@@ -382,7 +421,17 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             right_edges_i = self.xp.digitize(end_times, self.stft_t_arr)
             left_edges = self.stft_t_arr[left_edges_i - 1]
             grid_length = (right_edges_i - left_edges_i + 1) * self.nperseg
-            
+
+        elif self.analysis_domain == "STFT":
+            # * Overlapping grid: every segment that holds a sample of the source. The first
+            # * starts overlap - 1 hops before the hop of the source's first sample (not before
+            # * the data), the last at the hop of its last sample; they are nhop samples apart.
+            first_i = self.xp.digitize(start_times, self.stft_t_arr) - 1
+            first_i = self.xp.maximum(first_i - (self.stft_overlap - 1), 0)
+            last_i = self.xp.digitize(end_times, self.stft_t_arr) - 1
+            left_edges = self.stft_t_arr[first_i]
+            grid_length = (last_i - first_i) * self.nhop + self.nperseg
+
         elif self.analysis_domain == "FD":
             left_edges = self.xp.full(shape=start_times.shape, fill_value=self.data_t0)
             grid_length = self.xp.full(shape=start_times.shape, fill_value=self.domain_settings.N)
@@ -419,13 +468,15 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         # STFT per-source safety mask: #todo not really sure we need this, will come back later
         safe_samples_per_source = None
         if self.analysis_domain == "STFT":
-            NT = self.domain_settings.N // self.nperseg
-            segment_dt = self.dt * self.nperseg
+            # * The segments that lie inside the data, and the samples the ones from the
+            # * source's first segment on take: (NT - t_idx) nperseg on a contiguous grid.
+            NT = (self.domain_settings.N - self.nperseg) // self.nhop + 1
+            hop_dt = self.dt * self.nhop
             t_idx = self.xp.rint(
-                (left_edges - self.data_t0) / segment_dt
+                (left_edges - self.data_t0) / hop_dt
             ).astype(int)
-            safe_samples_per_source = (
-                self.xp.maximum(NT - t_idx, 0) * self.nperseg
+            safe_samples_per_source = self.xp.where(
+                NT > t_idx, (NT - t_idx - 1) * self.nhop + self.nperseg, 0
             )[:, None, None]  # (num_bin, 1, 1) for broadcasting with grid_time_indices
 
         # create a common grid
@@ -551,18 +602,36 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 self.nperseg if use_default_domain else round(domain_kwargs["big_dt"] / dt_here)
             )
 
-            # We must right-pad to a multiple of nperseg, otherwise the STFT
-            # framing (NT = N // nperseg) will silently truncate the end of the
-            # signal (which often contains the merger!)
-
+            overlap = self.stft_overlap if use_default_domain else int(domain_kwargs.get("overlap", 1))
             n_to_data_t0 = round(float((t0_here - self.data_t0) / dt_here))
-            n_left = n_to_data_t0 % nperseg
-            current_padded_len = times_in.shape[-1] + n_left
-            target_n = current_padded_len + (nperseg - (current_padded_len % nperseg)) % nperseg
 
-            padded_times, padded_signal = self._pad_td_signal(
-                times_in, signal_in, align_samples=nperseg, target_n=target_n
-            )
+            if overlap == 1:
+                # We must right-pad to a multiple of nperseg, otherwise the STFT
+                # framing (NT = N // nperseg) will silently truncate the end of the
+                # signal (which often contains the merger!)
+                n_left = n_to_data_t0 % nperseg
+                current_padded_len = times_in.shape[-1] + n_left
+                target_n = current_padded_len + (nperseg - (current_padded_len % nperseg)) % nperseg
+
+                padded_times, padded_signal = self._pad_td_signal(
+                    times_in, signal_in, align_samples=nperseg, target_n=target_n
+                )
+            else:
+                # * Overlapping grid: pad to every segment that holds a sample of the source.
+                # * The first starts overlap - 1 hops before the hop of the source's first
+                # * sample, the last at the hop of its last sample. Segments before or after
+                # * the data's own are dropped when the template is added to them.
+                nhop = nperseg // overlap
+                n_left = n_to_data_t0 % nhop + (nperseg - nhop)
+                num_samples = times_in.shape[-1]
+                target_n = ((n_left + num_samples - 1) // nhop) * nhop + nperseg
+                padded_signal = self.xp.zeros(
+                    signal_in.shape[:-1] + (target_n,), dtype=signal_in.dtype
+                )
+                padded_signal[..., n_left:n_left + num_samples] = signal_in
+                padded_times = (
+                    self.data_t0 + (n_to_data_t0 - n_left + self.xp.arange(target_n)) * dt_here
+                )
 
             if use_default_domain:
                 out_settings = self.get_output_settings(padded_times)
@@ -572,7 +641,12 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 )
 
             nperseg = out_settings.get_nperseg(dt_here)
-            window = tukey(nperseg, alpha=self.tukey_alpha, xp=self.xp)
+            # * An overlapping grid's segments take the grid's own window, not tukey_alpha.
+            window = (
+                tukey(nperseg, alpha=self.tukey_alpha, xp=self.xp)
+                if overlap == 1
+                else out_settings.segment_window(dt_here)
+            )
 
         elif output_domain == "FD":
             # Pad to full data length FIRST, then window at that length.
@@ -610,7 +684,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         return padded_td_signal.transform(out_settings, window=window)
 
     def fft(
-        self, start_times: NDArrayLike, signal_in: NDArrayLike
+        self, start_times: NDArrayLike, signal_in: NDArrayLike, window: NDArrayLike = None
     ) -> Tuple[NDArrayLike, NDArrayLike]:
         """
         Transform pre-padded time domain data to the FD basis.
@@ -622,6 +696,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             start_times (Array): Start time for each binary, shape `(num_binaries,)`.
                 Not used in the FD transform but kept for signature consistency with `stft`.
             signal_in (Array): Time domain input signal with shape `(num_binaries, num_channels, num_times)`
+            window (Array): Window over the last axis; the Tukey window of ``tukey_alpha`` if ``None``.
 
         Returns:
             signal_out (Array): The transformed signal with shape `(num_binaries, num_channels, num_freqs)`
@@ -632,7 +707,8 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         
         outer_shape = signal_in.shape[:-1]
 
-        window = tukey(n, alpha=self.tukey_alpha, xp=self.xp)
+        if window is None:
+            window = tukey(n, alpha=self.tukey_alpha, xp=self.xp)
         # In-place windowing: avoids a (num_binaries, num_channels, N_data) copy.
         # signal_in is the padded array from build_common_grid and is not used after this call.
         signal_in *= window
@@ -689,11 +765,23 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             start_times (Array): Starting times for the likelihood calculation, shape `(num_binaries,)`
         """
         num_binaries, num_channels = signal_in.shape[:2]
-        signal_in = signal_in.reshape(
-            num_binaries, num_channels, -1, self.nperseg
-        )  # (num_binaries, num_channels, num_segments, num_times_per_segment)
+        if self.stft_overlap == 1:
+            window = None
+            signal_in = signal_in.reshape(
+                num_binaries, num_channels, -1, self.nperseg
+            )  # (num_binaries, num_channels, num_segments, num_times_per_segment)
+        else:
+            # * Overlapping grid: segment k holds samples k nhop ... k nhop + nperseg - 1, under
+            # * the grid's own segment window.
+            num_segments = (signal_in.shape[-1] - self.nperseg) // self.nhop + 1
+            frames = (
+                self.xp.arange(num_segments)[:, None] * self.nhop
+                + self.xp.arange(self.nperseg)[None, :]
+            )
+            signal_in = signal_in[..., frames]
+            window = stft_segment_window(self.nperseg, self.stft_sym_window, xp=self.xp)
 
-        signal_out, start_freqs = self.fft(start_times, signal_in)
+        signal_out, start_freqs = self.fft(start_times, signal_in, window=window)
 
         return signal_out, start_freqs, start_times
 
@@ -816,6 +904,8 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         run_async: bool = False,
         output_domain_settings: DomainSettingsBase = None,
         force_backend: str = "cpu",
+        stft_overlap: int = 1,
+        stft_sym_window: bool = True,
     ) -> None:
 
         super().__init__(
@@ -832,6 +922,8 @@ class TDPyResponseWaveformBase(TDWaveformBase):
             fft_batch_size=fft_batch_size,
             output_domain_settings=output_domain_settings,
             force_backend=force_backend,
+            stft_overlap=stft_overlap,
+            stft_sym_window=stft_sym_window,
         )
 
         if signal_duration is None:
@@ -1236,6 +1328,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         zero_inclination: bool = False,
         output_domain_settings: DomainSettingsBase = None,
         force_backend: str = "cpu",
+        stft_overlap: int = 1,
+        stft_sym_window: bool = True,
     ) -> None:
 
         if tdi_channels != "XYZ":
@@ -1257,6 +1351,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             fft_batch_size=fft_batch_size,
             output_domain_settings=output_domain_settings,
             force_backend=force_backend,
+            stft_overlap=stft_overlap,
+            stft_sym_window=stft_sym_window,
         )
 
         self.zero_inclination = zero_inclination
@@ -1405,7 +1501,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         t0 = self.data_t0
         dt = self.dt
-        segment_dt = self.nperseg * dt if self.analysis_domain == "STFT" else dt
+        # * Aligned to the segment starts: every nhop samples, nperseg on a contiguous grid.
+        segment_dt = self.nhop * dt if self.analysis_domain == "STFT" else dt
 
         # Use floor to ensure we don't truncate the start of the evaluation times,
         # which is crucial for not cutting off SNR in STFT block segmentations.
@@ -1415,8 +1512,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         num_times = int(self.xp.ceil(max_duration / self.dt)) + 1
 
         if self.analysis_domain == "STFT":
-            # make sure num_times is a multiple of nperseg for the STFT case
-            num_times = int(np.ceil(num_times / self.nperseg) * self.nperseg)
+            # make sure num_times is a multiple of the hop (nperseg on a contiguous grid)
+            num_times = int(np.ceil(num_times / self.nhop) * self.nhop)
 
         return start_times[:, None] + self.xp.arange(num_times)[None, :] * self.dt
 
