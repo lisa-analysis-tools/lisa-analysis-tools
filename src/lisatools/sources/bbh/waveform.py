@@ -624,7 +624,9 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         taper_length = int(self.tdi_buffer_time * 5 / self.dt)
         ramp = self._leading_onset_ramp(num_points=num_keep, num_pad=num_pad, taper_length=taper_length, xp=self.xp)  # (Nbatch, num_keep)
 
-        return times_out, amplitude[..., -num_keep:] * ramp, phase[..., -num_keep:] * ramp # should we also apply the ramp to the phase? 
+        # The onset ramp tapers the strain, i.e. each mode's amplitude (the reference applies it
+        # to h+/hx); multiplying it into the phase would bend the frequency over the ramp.
+        return times_out, amplitude[..., -num_keep:] * ramp[:, None, :], phase[..., -num_keep:]
 
     def process_amp_phase(
         self, amp: NDArrayLike, phase: NDArrayLike
