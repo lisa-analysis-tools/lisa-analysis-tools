@@ -11,15 +11,41 @@ Repro: `scripts/mbh/mbh_onfly_vs_pyresponse_repro.py` (f7d21f0e).
 - [x] B deviates from the validated `bbhx.MBHTDIonFly`: phentax `delta_t=dt` (not `dt_min=0.1`),
       response inclination not zeroed by default, onset ramp multiplied into the phase, edge padding.
 
-## Team (one worktree each, merged back here)
-- [ ] ref    (`wt-mbh-onfly-ref`, `fix-mbh-ref`): root-cause + fix A's tail truncation.
-- [ ] onfly  (`wt-mbh-onfly-onfly`, `fix-mbh-onfly`): B structural deviations (eval grid, ramp, pad, inclination).
-- [ ] merger (`wt-mbh-onfly-merger`, `fix-mbh-merger`): merger-region diagnostics (grid density, mode
+## Team (one worktree each, merged back here; worktrees removed, branches kept)
+- [x] ref    (`fix-mbh-ref`): root-cause + fix A's tail truncation.
+- [x] onfly  (`fix-mbh-onfly`): B structural deviations (eval grid, ramp, pad, inclination).
+- [x] merger (`fix-mbh-merger`): merger-region diagnostics (grid density, mode
       continuity, waveform-level reconstruction, spline overshoot).
 
 ## Integration
-- [ ] Merge the three branches here; rerun the harness over a parameter grid (masses, inclinations, sky).
-- [ ] Unit tests touching the wrappers pass.
-- [ ] Review section below.
+- [x] Merge the three branches here; rerun the harness over a parameter grid (masses, inclinations, sky).
+- [x] Unit tests touching the wrappers pass (base vs fix: identical 21 pre-existing errors, all the
+      coalescence-time prior ValueError in test_l2d_sources; +11 new tests pass).
+- [x] Review section below.
 
 ## Review
+Root causes (all Python, no C++ change):
+1. `TDPyResponseWaveformBase` (A) defaulted `sampling_frequency=0.4` regardless of the data dt: at
+   dt=5 the kernel read the strain at the wrong rate and zeroed the last `buffer_time` (merger
+   included). Callers passing `1/dt` (l2d engine) were unaffected. Now defaults to 1/dt, raises
+   on a mismatch. (7b882efb)
+2. B kept only the last `max_length=2000` evaluation nodes (a real GPU shared-memory limit, ~2300
+   points/call): now evaluated over the whole signal in phase-aligned chunks. (07a6c2c5)
+3. B applied the inclination twice (phentax modes already carry -2Y_lm(inc)); the MBH adapter now
+   forces `zero_inclination=True`. (a27c57f5)
+4. Merger spike proper: separate amp/phase splines of the TDI output ring where a mode crosses a
+   TDI transfer null (0.03/0.06 Hz) -> spline the complex envelope instead. (59957f61)
+5. B evaluated on SSB-frame nodes, so the detector-frame merger (k.x/c up to ~500 s away) fell on
+   coarse inspiral nodes, and a 600 s right-edge trim zeroed late-arriving mergers. (f26db043)
+6. Smaller: onset ramp multiplied into the phase, sample-count ramp on coarse grids, edge-mode
+   padding, phase junk in batch padding, phentax delta_t tied to the data dt.
+
+Results (harness, 1e6+5e5, inc 1, 12 d signal): all-band mismatch ~1 -> 1e-10 (white) / 2e-9
+(PSD); merger peak residual 0.46 -> 6e-6 of peak, stock and coarse-grained settings alike.
+
+Remaining: light (4e5+3e5) edge-on systems keep a ~2-6e-4-of-peak residual at merger (white mm
+~1e-8), independent of A's dt and Lagrange order and of negative modes; it shrinks with B's
+per-mode input node spacing (5 s -> 1 s: 6.1e-4 -> 1.65e-4) but not as h^4. Not chased further.
+Flags: dense per-mode TDI now spans the whole signal (GPU memory ~ num_modes x A's); the GPU
+chunk limit could be lifted by moving the kernel scratch to global memory; SOBBHTDIonFly
+evaluates every sample in one call and can pass `max_points_per_call`.

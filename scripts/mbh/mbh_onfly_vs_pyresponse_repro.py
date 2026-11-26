@@ -63,7 +63,7 @@ def parse():
     p.add_argument("--tmerge-days", type=float, default=20.0, help="merger time after T0 [days]")
     p.add_argument("--data-days", type=float, default=30.0, help="data window length [days]")
     p.add_argument("--tobs-days", type=float, default=30.0, help="phentax T (waveform duration) [days]")
-    p.add_argument("--start-freq", type=float, default=7e-5)
+    p.add_argument("--start-freq", type=float, default=2e-4, help="7e-5 gives a ~200 d inspiral, longer than --tobs-days")
     p.add_argument("--order", type=int, default=30)
     p.add_argument("--buffer-time", type=float, default=15_000)
     p.add_argument("--onfly-kw", type=str, default="{}")
