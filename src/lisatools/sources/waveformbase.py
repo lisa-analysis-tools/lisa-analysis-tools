@@ -1302,8 +1302,12 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
     @property
     def max_length(self) -> int:
         """
-        maximum number of evaluation time points that can be stored in a gpu register.
-        These may not be enough in some regions of the parameter space
+        Legacy cap on the number of evaluation times, no longer applied by this base class.
+
+        The spline-TDI kernels place their per-sample scratch (``21 * N`` bytes per block) in
+        tiers: default dynamic shared memory, opt-in shared memory, then per-block global memory
+        (``spline_tdi_prepare_scratch``), so one call takes an evaluation grid of any length and
+        :meth:`get_evaluation_times` keeps the whole signal.
         """
         return 2_000
 
@@ -1409,6 +1413,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         """
         Get the time array on which to evaluate the TDI on-the-fly response. By default, this uses the same as the input time array from the amplitude and phase generation, but subclasses can override this method to define a different evaluation grid if needed (e.g. a regular grid).
 
+        The grid covers the whole signal, less the TDI buffer at each end. Its length is not
+        bounded: the kernel's tiered scratch takes any number of evaluation times.
+
         Args:
             input_times (Array): times used for amp/phase generation, shape (num_binaries  * num_modes, num_times)
 
@@ -1419,11 +1426,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         start_buffer, end_buffer, _, _ = self.get_tdi_buffers(delta_t)
 
-        in_times = input_times[:, start_buffer:-end_buffer]
-        # evaluation_times = self.xp.concatenate([in_times[:, :1], in_times[:, -self.max_length :]], axis=-1)
-        evaluation_times = in_times[:, -self.max_length :]
-
-        return evaluation_times
+        return input_times[:, start_buffer:-end_buffer]
 
     def get_dense_times(self, eval_times: NDArrayLike) -> NDArrayLike:
         """
