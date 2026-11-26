@@ -233,9 +233,15 @@ class FallbackBookkeepingTest(unittest.TestCase):
 # (b) kernel_item
 # --------------------------------------------------------------------------------------------
 class _Opaque(_RaisingOnDevice):
-    """A device array the host never computes with: reading it back, indexing it, a ufunc or an
-    array function of it fails the test. Only a kernel reads it (the CPU kernel through its
-    buffer, as a GPU kernel reads device memory)."""
+    """A device array the host never computes with: reading it back (``.get()``, ``.item()``,
+    ``.tolist()``, ``.tobytes()``, ``int()``, ``float()``, ``bool()``, iteration), indexing it, a
+    ufunc or an array function of it fails the test. Only a kernel reads it (the CPU kernel
+    through its buffer, as a GPU kernel reads device memory).
+
+    Not seen: ``np.asarray`` / ``np.ascontiguousarray`` of it return a plain view (numpy calls no
+    hook for an ndarray subclass), which is also how the CPU kernel's arrays are handed over
+    (``xp.asarray`` with ``xp`` numpy); ``.copy()`` and ``.view()`` (they stay on the device with
+    cupy)."""
 
     def __array_ufunc__(self, *args, **kwargs):
         raise AssertionError("the host computed with a device array")
@@ -245,6 +251,12 @@ class _Opaque(_RaisingOnDevice):
 
     def __getitem__(self, key):
         raise AssertionError("the host indexed a device array")
+
+    def _read_back(self, *args, **kwargs):
+        raise AssertionError("a device array was read back to the host")
+
+    item = tolist = tobytes = __iter__ = _read_back
+    __int__ = __float__ = __complex__ = __index__ = __bool__ = _read_back
 
 
 class _OpaqueDevice:

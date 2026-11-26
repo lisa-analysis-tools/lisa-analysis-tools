@@ -212,14 +212,24 @@ class ClassificationTest(unittest.TestCase):
 
 
 class _OnDevice(np.ndarray):
-    """An array of :class:`_StandInDevice`: what is computed from it stays on the device, mixing
-    it with a host array fails (as with cupy), and reading it back (``.get()``) is logged."""
+    """An array of :class:`_StandInDevice`: what is computed from it stays on the device, a ufunc
+    or an array function mixing it with a host array fails (as with cupy), reading it back
+    (``.get()``) is logged, and so is, as an upload, a host array or list used as an index into
+    it or assigned into it (cupy uploads those implicitly)."""
 
     device = None
 
     def get(self):
         _OnDevice.device.reads.append(self.shape)
         return self.view(np.ndarray).copy()
+
+    def __getitem__(self, key):
+        _OnDevice.device.uploads.extend(_host_index_shapes(key))
+        return super().__getitem__(key)
+
+    def __setitem__(self, key, value):
+        _OnDevice.device.uploads.extend(_host_index_shapes(key) + _host_index_shapes((value,)))
+        super().__setitem__(key, value)
 
     def __array_ufunc__(self, ufunc, method, *inputs, **kwargs):
         if method == "at":
@@ -250,6 +260,12 @@ def _on_device(a):
     return a
 
 
+def _host_index_shapes(index):
+    """Shapes of the host arrays and lists in an index (a tuple: one entry per axis)."""
+    parts = index if isinstance(index, tuple) else (index,)
+    return [np.shape(p) for p in parts if type(p) is np.ndarray or isinstance(p, list)]
+
+
 def _arrays_in(args, kwargs):
     """The arrays among the arguments of a call, one level into lists and tuples."""
     flat = [b for a in (*args, *kwargs.values()) for b in (a if isinstance(a, (list, tuple)) else (a,))]
@@ -260,12 +276,14 @@ class _StandInDevice:
     """numpy dressed as a device array module: every array it makes is an :class:`_OnDevice`.
     Logs the shapes of the host arrays uploaded and of the device arrays read back (``.get()``).
 
-    An upload is ``asarray`` / ``array`` / ``ascontiguousarray`` of a host array, and a host array
-    handed to any other function of the module (which cupy would refuse or copy). Not seen: a
-    scalar reduction (``x.max()``, ``x.any()``) is a numpy scalar, which converts to a Python
-    number without a logged read (cupy keeps a 0-d device array, read back by ``int()``,
-    ``float()`` or ``bool()``); ``np.asarray`` of a device array returns it without a logged read
-    (cupy raises): patch the module's ``np`` with :class:`_HostOnlyNumpy` to see that."""
+    An upload is ``asarray`` / ``array`` / ``ascontiguousarray`` of a host array, a host array
+    handed to any other function of the module (which cupy would refuse or copy), and a host
+    array or list in an index of a device array or assigned into one (:class:`_OnDevice`). Not
+    seen: a full scalar reduction (``x.max()``, ``x.any()``) or a single-element index
+    (``x[0]``) is a numpy scalar, which converts to a Python number without a logged read (cupy
+    keeps a 0-d device array, read back by ``int()``, ``float()`` or ``bool()``); ``np.asarray``
+    of a device array returns it without a logged read (cupy raises): patch the module's ``np``
+    with :class:`_HostOnlyNumpy` to see that."""
 
     _UPLOADS = ("asarray", "array", "ascontiguousarray")
 
