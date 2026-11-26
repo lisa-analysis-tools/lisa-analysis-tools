@@ -86,3 +86,20 @@ carries dev's lat_spline_tdi_waveform.cu byte-identical and +308 lines in tdionf
       unchanged (5.6e-12). Cost x1.9 (all modes) or ~+25% if applied to |m|=1 only.
 - [ ] Decide with the user: envelope feed in the MBH adapter (all modes vs |m|=1) vs a phentax-side fix.
 - [ ] Decide with the user: keep Python chunking vs port d6f746b8 (C++ rebuild).
+
+## Round 3 (2026-11-26): rebased onto feat-emri-sparse-stft (user: match dev as closely as possible)
+Branch `fix-mbh-onfly-emri-sparse` (worktree `wt-mbh-onfly-emri`) = feat-emri-sparse-stft 992a5fab
+(dev's spline-TDI C++ via de2a4d5a: tiered scratch, TDDenseTDIWaveform, GPU fixes) + our commits.
+`fix-mbh-onfly-merger-spike` kept unchanged as the pre-rebase reference.
+- [x] Python chunking (07a6c2c5 tdionfly part) dropped: the tiered scratch has no length cap, as on
+      dev. Its waveformbase part (whole-grid evaluation) kept; max_length kept but no longer applied.
+- [x] 74856cc1 / f26db043 / e3db088d conflicts resolved to the validated state; the 9da02bb1 merge
+      resolution (pad by tdi_buffer_time + max|detector delay|) ported as its own commit.
+- [x] Chunking tests dropped; conditioning tests kept as tests/test_tdionfly_wrapper_conditioning.py.
+- [x] Verified on a private build (C++ = base): harness identical to the pre-rebase branch (heavy
+      stock 1.012e-10 / 1.953e-9, coarse 9.156e-11 / 1.779e-9, light 2.92e-4 bump at +285 s); one
+      unchunked call with ~1.1M evaluation nodes per mode (CPU) gives 1.01e-10. Tests base vs new on
+      25 files: 228/19F/13E/25S vs 237/19F/13E/25S, the only differences being the 9 new passing tests
+      (failures/errors pre-existing: FEW missing, compiled GBGPU mismatch, sighet env, l2d_sources prior).
+- [ ] GPU: the tiered-scratch path with N >> 2300 must be checked on the box (no nvcc here).
+- [ ] Round 2 items (null handling vs signed_amplitude_through_nulls, 21-mode zero, dev's MBH Python API).
