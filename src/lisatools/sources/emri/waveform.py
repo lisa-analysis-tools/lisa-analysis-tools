@@ -114,6 +114,11 @@ class EMRITDIWaveform(TDPyResponseWaveformBase):
         **kwargs: Additional keyword arguments forwarded to :class:`TDPyResponseWaveformBase`.
     """
 
+    #: Whether ``__call__`` takes arrays of parameters, one template per row in one call
+    #: (:class:`~lisatools.globalfit.moves.emrispecialmove.EMRISpecialMove` then scores a split
+    #: in one call). The dense time series is built per source.
+    accepts_batch = False
+
     default_kwargs = {
         "frame": "detector",
         "return_list": False,
@@ -414,6 +419,9 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             segments are the production template's; about 20x cheaper per sample on the CPU.
         **kwargs: As :class:`EMRITDIWaveform`.
     """
+
+    #: One FEW call per row, then one response, one track evaluation and one fill for the rows.
+    accepts_batch = True
 
     def __init__(self, *args: Any, n_side: int = 30, cubic_tol: float = 0.03,
                  max_half_width: Optional[int] = None, sparse_dt: float = 43200.0,

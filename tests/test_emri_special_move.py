@@ -1,19 +1,21 @@
-"""Equivalence tests for :class:`EMRISpecialMove`'s per-source likelihood path.
+"""Equivalence tests for :class:`EMRISpecialMove`'s host-float likelihood path.
 
-EMRI waveforms are per-source / scalar-float, so :class:`EMRISpecialMove`
-overrides :meth:`_compute_like_chunk` to generate sources one at a time (numpy
-floats) and concatenate the single-source templates into the batched array the
-C++ likelihood consumes. These tests drive that production override against the
-**real C++ FD / STFT kernels** (via the ``_ACSHost`` fixture from
-``test_aca_cpp_likelihood_backend``) and assert it reproduces the existing
-**batched** forwarder (``cpp_template_likelihood``) elementwise.
+EMRI waveforms take host floats, so :class:`EMRISpecialMove` overrides
+:meth:`_compute_like_chunk` to generate each split's templates from numpy floats:
+in one call with the split's rows when the waveform's ``accepts_batch`` is true,
+otherwise one source at a time, concatenating the single-source templates into
+the batched array the C++ likelihood consumes. These tests drive that production
+override against the **real C++ FD / STFT kernels** (via the ``_ACSHost`` fixture
+from ``test_aca_cpp_likelihood_backend``) and assert both modes reproduce the
+existing **batched** forwarder (``cpp_template_likelihood``) elementwise, and
+each other bit for bit.
 
-A fake per-source generator returns, for a scalar coordinate ``c == batch row b``,
-the single-source template ``templ[b][None]`` (+ start_freqs / start_times),
-mimicking the ``(1, ch, ...)`` leading-axis output of a real single-source
-``__call__``. Encoding the global batch-row index in the coordinate lets the
-per-source path land each template at the correct flat position regardless of
-split routing or ``batch_size_per_gpu`` chunking.
+A fake generator returns, for coordinates ``c == batch rows b``, the templates
+``templ[b]`` (+ start_freqs / start_times), with the ``(1, ch, ...)`` leading
+axis of a real single-source ``__call__`` for a scalar. Encoding the global
+batch-row index in the coordinate lets the move land each template at the
+correct flat position regardless of split routing or ``batch_size_per_gpu``
+chunking.
 """
 
 from __future__ import annotations
@@ -35,20 +37,35 @@ except ImportError:
 
 
 class _FakeEMRIGen:
-    """Per-source generator: ``__call__(scalar c) -> single-source template for row int(c)``."""
+    """Generator of the templates of rows ``c``: ``__call__(c) -> (templ[c], sf[c][, st[c]])``.
 
-    def __init__(self, templ, sf, st=None):
+    A scalar ``c`` (one row, as the per-row loop calls it) gives a single-source leading axis
+    ``(1, ch, ...)``; an array of rows (a batching waveform's call) gives ``(len(c), ch, ...)``.
+    Every call is recorded in ``calls`` as ``(rows, columns are host numpy arrays)``; a call that
+    contains a row of ``refuse`` raises ``refusal`` (FEW refusing that row).
+    """
+
+    def __init__(self, templ, sf, st=None, accepts_batch=False, refuse=(), refusal=None):
         self.templ = templ  # (nb, ch, ...)
         self.sf = sf        # (nb,)
         self.st = st        # (nb,) or None
         self.xp = np
+        self.accepts_batch = accepts_batch
+        self.refuse = set(refuse)
+        self.refusal = refusal
+        self.calls = []
 
     def __call__(self, c, **kw):
-        b = int(round(float(c)))
-        sig = self.templ[b][None]  # (1, ch, ...) — single-source leading axis
-        sfb = np.asarray([self.sf[b]], dtype=np.float64)
+        rows = [int(round(float(v))) for v in np.atleast_1d(c)]
+        self.calls.append((tuple(rows), type(c) is np.ndarray))
+        refused = self.refuse.intersection(rows)
+        if refused:
+            raise self.refusal(f"row {min(refused)} refused")
+        b = np.array(rows)
+        sig = self.templ[b]
+        sfb = np.asarray(self.sf[b], dtype=np.float64)
         if self.st is not None:
-            return sig, sfb, np.asarray([self.st[b]], dtype=np.float64)
+            return sig, sfb, np.asarray(self.st[b], dtype=np.float64)
         return sig, sfb
 
 
@@ -70,44 +87,104 @@ def _make_move(host, gen, batch_size_per_gpu, run_threaded):
     return m
 
 
-class TestEMRISpecialMoveFD(unittest.TestCase):
-    """Per-source EMRISpecialMove == batched forwarder over the real FD kernel."""
+def _split_chunks(move, data_index, coords_in):
+    """The rows of every (``batch_size_per_gpu`` chunk, split) pair the move scores, as tuples."""
+    chunks = []
+    for sub in move.iter_gpu_batch_positions(data_index):
+        rows = coords_in[sub, 0]
+        positions_per_split, _, _ = move.acs.unpack_indices(data_index[sub])
+        chunks += [tuple(int(r) for r in rows[p]) for p in positions_per_split if len(p)]
+    return chunks
+
+
+class _BatchedCallsMixin:
+    """A batching generator is called once per split chunk, with that chunk's rows as host numpy
+    columns; a per-row generator once per row. Both give the same templates, start frequencies,
+    start times and likelihoods, bit for bit, and match the batched forwarder."""
+
+    def _check(self, host, data_index, templ, sf, st, sizes):
+        ref = host.cpp_template_likelihood(data_index, templ, sf, start_times=st)
+        coords_in = np.arange(len(data_index), dtype=float).reshape(-1, 1)
+        for B in sizes:
+            for threaded in (False, True):
+                with self.subTest(batch_size_per_gpu=B, run_threaded=threaded):
+                    out = {}
+                    for batch in (False, True):
+                        gen = _FakeEMRIGen(templ, sf, st=st, accepts_batch=batch)
+                        move = _make_move(host, gen, B, threaded)
+                        out[batch] = move.compute_like(coords_in, data_index)
+                        chunks = _split_chunks(move, data_index, coords_in)
+                        rows = [(c,) for chunk in chunks for c in chunk]
+                        self.assertEqual(sorted(r for r, _ in gen.calls), sorted(chunks if batch else rows))
+                        self.assertTrue(all(host_array is batch for _, host_array in gen.calls))
+                    np.testing.assert_array_equal(out[True], out[False])
+                    np.testing.assert_allclose(out[True], ref, rtol=1e-10, atol=1e-10)
+
+        # the split's outputs themselves: one call against the per-row concatenation
+        coords_split = np.array([[3.0], [0.0], [5.0]])
+        per_row, batched = (_make_move(host, _FakeEMRIGen(templ, sf, st=st, accepts_batch=batch), None, False)
+                            ._emri_signal_op(coords_split, 0) for batch in (False, True))
+        self.assertEqual(len(batched), 2 if st is None else 3)
+        for a, b in zip(batched, per_row):
+            np.testing.assert_array_equal(a, b)
+
+
+class TestEMRISpecialMoveFD(_BatchedCallsMixin, unittest.TestCase):
+    """EMRISpecialMove == batched forwarder over the real FD kernel."""
 
     def test_matches_batched_forwarder(self):
         fixt = _kernels.TestFDForwarderRealKernel()
         host = fixt._make_host(num_acs=6, num_splits=3)
         data_index, templ, sf = fixt._batch(6, nb=20)  # tiled walker-ids (prev_logl)
-        ref = host.cpp_template_likelihood(data_index, templ, sf, start_times=None)
-
-        gen = _FakeEMRIGen(templ, sf, st=None)
-        coords_in = np.arange(len(data_index), dtype=float).reshape(-1, 1)
-
-        for B in (None, 1, 2, 7, 1000):
-            for threaded in (False, True):
-                with self.subTest(batch_size_per_gpu=B, run_threaded=threaded):
-                    move = _make_move(host, gen, B, threaded)
-                    out = move.compute_like(coords_in, data_index)
-                    np.testing.assert_allclose(out, ref, rtol=1e-10, atol=1e-10)
+        self._check(host, data_index, templ, sf, None, sizes=(None, 1, 2, 7, 1000))
 
 
-class TestEMRISpecialMoveSTFT(unittest.TestCase):
-    """Per-source EMRISpecialMove == batched forwarder over the real STFT kernel."""
+class TestEMRISpecialMoveSTFT(_BatchedCallsMixin, unittest.TestCase):
+    """EMRISpecialMove == batched forwarder over the real STFT kernel."""
 
     def test_matches_batched_forwarder(self):
         fixt = _kernels.TestSTFTForwarderRealKernel()
         host = fixt._make_host(num_acs=4, num_splits=2)
         data_index, templ, sf, st = fixt._batch(4, nb=14)
-        ref = host.cpp_template_likelihood(data_index, templ, sf, start_times=st)
+        self._check(host, data_index, templ, sf, st, sizes=(None, 1, 2, 3, 1000))
 
-        gen = _FakeEMRIGen(templ, sf, st=st)
-        coords_in = np.arange(len(data_index), dtype=float).reshape(-1, 1)
 
-        for B in (None, 1, 2, 3, 1000):
-            for threaded in (False, True):
-                with self.subTest(batch_size_per_gpu=B, run_threaded=threaded):
-                    move = _make_move(host, gen, B, threaded)
-                    out = move.compute_like(coords_in, data_index)
-                    np.testing.assert_allclose(out, ref, rtol=1e-10, atol=1e-10)
+class TestEMRIRefusedRow(unittest.TestCase):
+    """A batch FEW refuses is redone row by row: the refused row raises as it does without
+    batching, after the same rows; no other exception falls back."""
+
+    def setUp(self):
+        fixt = _kernels.TestSTFTForwarderRealKernel()
+        self.host = fixt._make_host(num_acs=4, num_splits=2)
+        _, self.templ, self.sf, self.st = fixt._batch(4, nb=14)
+        self.coords_split = np.array([[3.0], [0.0], [5.0], [2.0]])
+
+    def _run(self, accepts_batch, refusal):
+        gen = _FakeEMRIGen(self.templ, self.sf, st=self.st, accepts_batch=accepts_batch,
+                           refuse={5}, refusal=refusal)
+        move = _make_move(self.host, gen, None, False)
+        with self.assertRaises(refusal) as caught:
+            move._emri_signal_op(self.coords_split, 0)
+        return str(caught.exception), gen.calls
+
+    def test_refused_row_surfaces_as_without_batching(self):
+        from lisatools.utils.exceptions import WaveformDomainError
+
+        message, calls = self._run(True, WaveformDomainError)
+        message_rows, calls_rows = self._run(False, WaveformDomainError)
+        self.assertEqual(message, message_rows)
+        self.assertEqual(calls_rows, [((3,), False), ((0,), False), ((5,), False)])
+        self.assertEqual(calls, [((3, 0, 5, 2), True)] + calls_rows)
+
+    def test_other_errors_are_not_caught(self):
+        _, calls = self._run(True, ValueError)
+        self.assertEqual(calls, [((3, 0, 5, 2), True)])
+
+    def test_batching_flag_of_the_waveforms(self):
+        from lisatools.sources.emri.waveform import EMRISparseSTFTWaveform, EMRITDIWaveform
+
+        self.assertIs(EMRITDIWaveform.accepts_batch, False)
+        self.assertIs(EMRISparseSTFTWaveform.accepts_batch, True)
 
 
 class _FakeBookkeepingGen:

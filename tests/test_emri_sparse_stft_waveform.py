@@ -103,6 +103,45 @@ class SparseSTFTWaveformTest(unittest.TestCase):
         np.testing.assert_allclose(out[1], self.sparse(*other, **KW)[0][0], rtol=1e-12, atol=1e-12 * np.abs(single).max())
         self.assertGreater(_mismatch(out[0], out[1]), 0.1)
 
+    def test_move_scores_rows_in_one_call(self):
+        """The move's one call for a split equals the single-row calls and its per-row loop, bit for
+        bit, for two rows on response grids of different lengths (one kernel call each)."""
+        from few.trajectory.pool import reset_stepper
+        from lisatools.globalfit.moves.emrispecialmove import EMRISpecialMove
+
+        other = list(PAR)
+        other[3] = 9.0
+        rows = np.array([PAR, other])
+        move = EMRISpecialMove.__new__(EMRISpecialMove)
+        move._waveform_generators = [self.sparse]
+        move.waveform_like_method = "__call__"
+        move.waveform_like_kwargs = KW
+        response, _ = self.sparse._sparse_setup()
+        inspiral = response.few_gen.inspiral_generator
+
+        def fresh(fn):
+            # FEW's DOPR853 keeps its step-size controller state from one trajectory to the next:
+            # every sequence of FEW calls starts from a fresh stepper, so the comparisons see the
+            # rows and not the previous trajectory
+            reset_stepper(inspiral)
+            return fn()
+
+        record = mock.patch.object(response, "tracks_by_grid_length", wraps=response.tracks_by_grid_length)
+        with record as by_length:
+            single = [fresh(lambda: self.sparse(*rows[0], **KW))]
+            single.append(self.sparse(*rows[1], **KW))
+            batched = fresh(lambda: move._emri_signal_op(rows, 0))
+        self.assertEqual(by_length.call_count, 3)
+        sizes = [np.size(g) for g in by_length.call_args_list[2].args[1]]
+        self.assertNotEqual(sizes[0], sizes[1])
+        with mock.patch.object(self.sparse, "accepts_batch", False):
+            per_row = fresh(lambda: move._emri_signal_op(rows, 0))
+
+        self.assertEqual(batched[0].shape, (2,) + single[0][0].shape[1:])
+        for k in range(3):
+            np.testing.assert_array_equal(batched[k], np.concatenate([s[k] for s in single]))
+            np.testing.assert_array_equal(batched[k], per_row[k])
+
     def test_residual_signals_are_the_scored_templates(self):
         from lisatools.domains import DomainBaseArray, STFTSignal
 

@@ -1,15 +1,17 @@
-"""EMRI-specific multi-GPU MCMC move (per-source waveform generation).
+"""EMRI-specific multi-GPU MCMC move (host-float waveform generation).
 
-EMRI waveforms (``few.GenerateEMRIWaveform``) take **scalar floats** and use
+EMRI waveforms (``few.GenerateEMRIWaveform``) take **host floats** and use
 numpy internally, so they cannot be driven through the batched, cupy-array
 likelihood path of :class:`MultiGPUResidualAddRemoveMove` (which hands the
 waveform a per-parameter tuple of cupy arrays for the whole split at once).
 
 :class:`EMRISpecialMove` overrides only the per-chunk likelihood so that, within
-each GPU split, sources are generated **one at a time** from numpy-float
-coordinates and the resulting single-source templates are concatenated into the
-batched array the C++ likelihood expects.  Cross-GPU parallelism is preserved:
-each split's per-source loop runs in its own thread (``run_threaded=True``) via
+each GPU split, the templates are generated from numpy-float coordinates: in
+one call with the split's rows when the waveform takes arrays of parameters
+(``accepts_batch``, the sparse STFT template), otherwise **one at a time** with
+the single-source templates concatenated into the batched array the C++
+likelihood expects.  Cross-GPU parallelism is preserved:
+each split's generation runs in its own thread (``run_threaded=True``) via
 :meth:`~lisatools.analysiscontainer.AnalysisContainerArray._loop_operation`, and
 ``batch_size_per_gpu`` (from the base move) bounds how many templates are held
 per device at once.
@@ -27,18 +29,25 @@ import logging
 
 import numpy as np
 
+from ...utils.exceptions import WaveformDomainError
 from .addremovemove import MultiGPUResidualAddRemoveMove
 
 logger = logging.getLogger(__name__)
 
 
 class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
-    """Multi-GPU add/remove move for per-source (scalar-float) EMRI waveforms.
+    """Multi-GPU add/remove move for host-float EMRI waveforms.
 
     Same constructor and behaviour as :class:`MultiGPUResidualAddRemoveMove`.
     The only difference is :meth:`_compute_like_chunk`, which replaces the
-    batched, cupy-array waveform call with a per-source loop (per split) and
-    re-stacks the single-source templates for the shared C++ likelihood.
+    batched, cupy-array waveform call with host-float calls per split: one call
+    with the split's rows when the waveform's ``accepts_batch`` is true, a
+    per-source loop whose single-source templates are re-stacked otherwise.
+
+    Memory: with a batching waveform ``batch_size_per_gpu`` rows are held at once
+    on each device, ``nch * NT * NF * 16`` bytes each (complex128 STFT templates;
+    ``None``: all of the split's rows). The per-source loop holds as many in its
+    concatenated array, plus the single-source templates it concatenates.
     """
 
     def _compute_like_chunk(
@@ -47,10 +56,10 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
         """Per-source likelihood for one (already-sized) batch of rows.
 
         Mirrors :meth:`MultiGPUResidualAddRemoveMove._compute_like_chunk` but
-        keeps the coordinates as **numpy host floats** and generates each source
-        individually (EMRI cannot accept cupy arrays / batched inputs).  The
-        per-source templates are concatenated per split into the
-        ``(N_split, nchannels, ...)`` array consumed by ``cpp_signal_likelihood``.
+        keeps the coordinates as **numpy host floats** (EMRI cannot accept cupy
+        arrays) and generates each split's templates with
+        :meth:`_emri_signal_op`, as the ``(N_split, nchannels, ...)`` array
+        consumed by ``cpp_signal_likelihood``.
 
         Args:
             coords_in: Transformed coordinates, shape ``(n_sources, ndim)``.
@@ -80,8 +89,8 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
         # One op method applied to every split; ``split_idx`` (threaded through
         # the args) selects that split's waveform replica / GPU.  _loop_operation
         # enters each split's device context and runs the splits concurrently
-        # under ``run_threaded`` -- the per-source loop within a split is serial
-        # (few is inherently per-source) but splits overlap across GPUs.
+        # under ``run_threaded`` -- the generation within a split is serial but
+        # splits overlap across GPUs.
         likelihood_args_per_split = self.acs._loop_operation(
             operation=self._emri_signal_op,
             operation_args_per_split=[
@@ -148,16 +157,19 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
         return inds
 
     def _emri_signal_op(self, coords_split: np.ndarray, split_idx: int):
-        """Generate split ``split_idx``'s sources one at a time and stack them.
+        """Generate split ``split_idx``'s templates, in one call if the waveform takes a batch.
 
         Runs inside ``_loop_operation``'s device context for ``split_idx`` (so
-        every generated array lands on that split's GPU).  Each source is
-        produced from **scalar numpy floats** via the split's waveform replica's
-        ``waveform_like_method`` (``__call__``), which routes through the
-        waveform's single-source path and returns
-        ``(signal (1, nch, ...), start_freqs (1,)[, start_times (1,)])``.  The
-        per-source outputs are concatenated along axis 0 into the
-        ``(template_vals, start_freqs[, start_times])`` tuple consumed by
+        every generated array lands on that split's GPU), through the split's
+        waveform replica's ``waveform_like_method`` (``__call__``). When the
+        replica's ``accepts_batch`` is true it is called once with the columns
+        of ``coords_split`` (numpy host arrays, as FEW needs host floats) and its
+        outputs are returned as they are. Otherwise, or when that call raises
+        :class:`~lisatools.utils.exceptions.WaveformDomainError` (FEW refuses a
+        row), each source is produced from **scalar numpy floats**, returning
+        ``(signal (1, nch, ...), start_freqs (1,)[, start_times (1,)])``, and the
+        per-source outputs are concatenated along axis 0. Either way the result
+        is the ``(template_vals, start_freqs[, start_times])`` tuple consumed by
         :meth:`~lisatools.analysiscontainer.AnalysisContainerArray.cpp_signal_likelihood`.
 
         Args:
@@ -169,10 +181,23 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
             ``(template_vals, start_freqs)`` for FD, or
             ``(template_vals, start_freqs, start_times)`` for STFT/WDM, with
             ``template_vals`` of shape ``(n_sources_in_split, nchannels, ...)``.
+
+        Raises:
+            WaveformDomainError: FEW refuses a row (raised by the per-source loop,
+                at that row).
         """
-        like = getattr(self.waveform_generators[split_idx], self.waveform_like_method)
-        xp = self.waveform_generators[split_idx].xp
+        generator = self.waveform_generators[split_idx]
+        like = getattr(generator, self.waveform_like_method)
+        xp = generator.xp
         like_kwargs = self.waveform_like_kwargs
+
+        if getattr(generator, "accepts_batch", False):
+            try:
+                return like(*coords_split.T, **like_kwargs)
+            except WaveformDomainError:
+                # FEW refused a row: redo the split row by row, so the refused row raises as
+                # it does without batching
+                pass
 
         signals, start_freqs, start_times = [], [], []
         for row in coords_split:
