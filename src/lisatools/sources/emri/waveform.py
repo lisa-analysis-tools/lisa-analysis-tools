@@ -354,6 +354,30 @@ class EMRITDIWaveform(TDPyResponseWaveformBase):
         return super()._apply_response(t_arr, h_plus, h_cross, ra, dec, merger_time, num_pad=num_pad)
 
 
+def _sample_runs(j, gap: int, xp):
+    """Runs of the sample indices ``j`` (int64 on the array module ``xp``), with one read-back.
+
+    Args:
+        j: ``(n,)`` sample indices, ``n >= 1``.
+        gap (int): Consecutive indices more than ``gap`` apart start a new run.
+        xp: Array module of ``j``.
+
+    Returns:
+        ``(in_order, runs)``: whether ``j`` is non-decreasing, and ``(a, b, j[a], j[b - 1])``
+        (Python ints) of each run ``j[a:b]``; for ``j`` out of order, one run of all of ``j``
+        (sort it, then call again).
+    """
+    step = j[1:] - j[:-1]
+    unsorted = (step < 0).any(keepdims=True)
+    cuts = xp.flatnonzero((step > gap) & ~unsorted) + 1
+    starts = xp.concatenate([xp.zeros(1, dtype=cuts.dtype), cuts])
+    stops = xp.concatenate([cuts, xp.full(1, j.size, dtype=cuts.dtype)])
+    packed = xp.concatenate([unsorted.astype(cuts.dtype), starts, stops, j[starts], j[stops - 1]])
+    packed = packed.get() if hasattr(packed, "get") else packed
+    bounds = packed[1:].reshape(4, -1).T
+    return not packed[0], [tuple(int(v) for v in run) for run in bounds]
+
+
 class EMRISparseSTFTWaveform(EMRITDIWaveform):
     """:class:`EMRITDIWaveform` whose likelihood templates are built from sparse harmonic tracks.
 
@@ -497,11 +521,14 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         applied on windows of the data
         (:mod:`lisatools.sources.windowed_response`): the samples of ``t`` are sorted into
         runs, runs closer than the response's margins are merged (computing the gap costs less
-        than a second window), and each run costs its own length plus those margins.
+        than a second window), and each run costs its own length plus those margins. The sample
+        indices, their order and the runs stay on the array module: the host gets the run
+        boundaries only (one read-back; unsorted input is sorted there after a first, short one).
 
         Args:
             item: The template item (:meth:`EMRISparseResponse.template_inputs`).
-            t: Data sample times [s] (``data_t0 + j dt``), any order and grouping.
+            t: Data sample times [s] (``data_t0 + j dt``), any order and grouping, on this
+                waveform's array module (a host array is uploaded).
             n_signal, n_prod (int): Production's polarization samples
                 (:meth:`_production_samples`).
         """
@@ -509,23 +536,25 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         from .sparse_tracks import kernel_item, polarizations_from_item
 
         xp = self.xp
-        dt = float(self.dt)
-        t_host = np.asarray(t.get() if hasattr(t, "get") else t, dtype=float).reshape(-1)
-        out = xp.zeros((len(self.tdi_channels), t_host.size), dtype=xp.float64)
-        if t_host.size == 0:
+        dt, t0 = float(self.dt), float(self.data_t0)
+        t = xp.asarray(t, dtype=xp.float64).reshape(-1)
+        out = xp.zeros((len(self.tdi_channels), t.size), dtype=xp.float64)
+        if t.size == 0:
             return out
-        j = np.rint((t_host - float(self.data_t0)) / dt).astype(np.int64)
-        order = np.argsort(j, kind="stable")
-        js = j[order]
         left, _back, fwd = response_margins(self)
-        cuts = np.flatnonzero(np.diff(js) > left + fwd + 1) + 1
+        j = xp.rint((t - t0) / dt).astype(xp.int64)
+        in_order, runs = _sample_runs(j, left + fwd + 1, xp)
+        order = None
+        if not in_order:
+            order = xp.argsort(j, kind="stable")
+            j = j[order]
+            _, runs = _sample_runs(j, left + fwd + 1, xp)
         span = (float(self.waveform_t0), int(n_prod))
         t_end = (int(n_signal) - 1) * dt         # FEW clock of production's last summed sample
         item = kernel_item(item, xp)             # once: every window reuses these arrays
         _psi, lam, beta = item[1]
-        for a, b in zip(np.r_[0, cuts], np.r_[cuts, js.size]):
-            j_lo, j_hi = int(js[a]), int(js[b - 1])
-            t_out = float(self.data_t0) + np.arange(j_lo, j_hi + 1) * dt
+        for a, b, j_lo, j_hi in runs:
+            t_out = t0 + np.arange(j_lo, j_hi + 1) * dt
             k0, n_in, n_zero = window_input_range(self, span, t_out[0], t_out[-1])
             n_sum = min(n_in, int(n_signal) - k0)    # summed samples of the window (then padding)
             if n_in == 0 or n_sum <= n_zero:
@@ -537,7 +566,8 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             hp[n_zero:n_sum], hc[n_zero:n_sum] = polarizations_from_item(
                 item, t_few, t_end=t_end, xp=xp, backend=self.backend)
             run = response_on_window(self, span, k0, hp, hc, lam, beta, t_out)
-            out[:, xp.asarray(order[a:b])] = run[:, xp.asarray(js[a:b] - j_lo)]
+            # every sample takes the value at its own index (equal indices: the same value)
+            out[:, slice(a, b) if order is None else order[a:b]] = run[:, j[a:b] - j_lo]
         return out
 
     def _track_source(self, *args, ra=None, dec=None, **kwargs):

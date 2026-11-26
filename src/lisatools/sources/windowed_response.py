@@ -86,6 +86,27 @@ def _grid_shift(wf, t_first: float) -> float:
     return delta - float(np.rint(delta / wf.dt)) * float(wf.dt)
 
 
+def _first_label(wf, t_w0: float, k0: int) -> float:
+    """``times[0]`` of ``wf._apply_response`` for the input of :func:`response_on_window`, on the
+    host: its first output time label at or after ``data_t0``.
+
+    The same float operations on the same host values as ``_apply_response``: input sample
+    ``k0 + k`` labelled ``((t_w0 - waveform_t0) + (k0 + k) dt) + waveform_t0`` (``merger_time``
+    0, as every ``_apply_response`` of the package forces it, adds nothing), shifted by
+    ``t0_shift_to_data``, the labels before ``data_t0`` dropped. So the value is the device's,
+    without reading it back. If every label lies before ``data_t0`` (the response returns none),
+    it is the label the next input sample would have.
+    """
+    dt, w0 = float(wf.dt), float(wf.waveform_t0)
+
+    def label(k):
+        return ((t_w0 - w0) + float(k0 + k) * dt) + w0
+
+    shift = _grid_shift(wf, label(0))
+    first = max(0, int(np.rint((float(wf.data_t0) - (label(0) + shift)) / dt)))
+    return label(first) + shift
+
+
 def window_input_range(wf, span, t_out_first: float, t_out_last: float) -> Tuple[int, int, int]:
     """Production input samples needed for the output samples ``[t_out_first, t_out_last]``.
 
@@ -157,9 +178,9 @@ def response_on_window(wf, span, k0: int, h_plus, h_cross, ra: float, dec: float
 
     # production's time labels: input sample k at t_w0 + k dt (merger_time 0 adds nothing)
     t_arr = (t_w0 - float(wf.waveform_t0)) + xp.arange(k0, k0 + n_in, dtype=xp.float64) * dt
-    times, chans = wf._apply_response(t_arr, xp.asarray(h_plus), xp.asarray(h_cross),
-                                      float(ra), float(dec), 0.0)
-    j0 = int(np.rint((t_out[0] - float(times[0])) / dt))
+    _times, chans = wf._apply_response(t_arr, xp.asarray(h_plus), xp.asarray(h_cross),
+                                       float(ra), float(dec), 0.0)
+    j0 = int(np.rint((t_out[0] - _first_label(wf, t_w0, k0)) / dt))
     a, b = max(0, -j0), min(t_out.size, int(chans.shape[-1]) - j0)
     if a < b:
         out[:, a:b] = chans[:, j0 + a:j0 + b]

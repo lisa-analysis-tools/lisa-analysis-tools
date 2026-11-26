@@ -2,16 +2,19 @@
 
 Every segment of a template row is filled from the tracks, from the row's exact time series
 (dense) or left zero. The classification runs on the accumulator's array module: only the
-``(rows, segments)`` mode comes to the host, for the loop over the dense segments. These tests
-pin the template and the classification to the implementation that classified on the host (kept
-here as the reference), and check on a stand-in device that nothing else is read back and no
-``(components, segments)`` array is uploaded. No FEW generator is needed: the source is
-synthetic, the accumulator the real CPU one.
+``(rows, segments)`` mode comes to the host, for the loop over the dense segments, which takes
+their start times from the resident segment starts. These tests pin the template and the
+classification to the implementation that classified on the host (kept here as the reference),
+and check on a stand-in device that nothing else is read back and what is uploaded: no
+``(components, segments)`` array, and the segment indices of a block of dense segments once. No
+FEW generator is needed: the source is synthetic, the accumulator the real CPU one.
 """
 import unittest
+from unittest import mock
 
 import numpy as np
 
+from lisatools import stft_tracks
 from lisatools.stft_tracks import (SparseTrackSource, STFTTrackAccumulator, cubic_phase_error, periodic_tukey,
                                    stft_templates_from_tracks, track_half_width)
 
@@ -247,10 +250,22 @@ def _on_device(a):
     return a
 
 
+def _arrays_in(args, kwargs):
+    """The arrays among the arguments of a call, one level into lists and tuples."""
+    flat = [b for a in (*args, *kwargs.values()) for b in (a if isinstance(a, (list, tuple)) else (a,))]
+    return [a for a in flat if isinstance(a, np.ndarray)]
+
+
 class _StandInDevice:
     """numpy dressed as a device array module: every array it makes is an :class:`_OnDevice`.
-    Logs the shapes of the host arrays uploaded (``asarray`` / ``array`` / ``ascontiguousarray``
-    of a host array) and of the device arrays read back."""
+    Logs the shapes of the host arrays uploaded and of the device arrays read back (``.get()``).
+
+    An upload is ``asarray`` / ``array`` / ``ascontiguousarray`` of a host array, and a host array
+    handed to any other function of the module (which cupy would refuse or copy). Not seen: a
+    scalar reduction (``x.max()``, ``x.any()``) is a numpy scalar, which converts to a Python
+    number without a logged read (cupy keeps a 0-d device array, read back by ``int()``,
+    ``float()`` or ``bool()``); ``np.asarray`` of a device array returns it without a logged read
+    (cupy raises): patch the module's ``np`` with :class:`_HostOnlyNumpy` to see that."""
 
     _UPLOADS = ("asarray", "array", "ascontiguousarray")
 
@@ -264,35 +279,60 @@ class _StandInDevice:
             return obj
 
         def call(*args, **kwargs):
-            if name in self._UPLOADS and not isinstance(args[0], _OnDevice):
-                self.uploads.append(np.shape(args[0]))
+            if name in self._UPLOADS:
+                if not isinstance(args[0], _OnDevice):
+                    self.uploads.append(np.shape(args[0]))
+            else:
+                self.uploads.extend(a.shape for a in _arrays_in(args, kwargs) if not isinstance(a, _OnDevice))
             return _on_device(obj(*args, **kwargs))
 
         return call
 
 
-class StaysOnTheArrayModuleTest(unittest.TestCase):
-    """With every array of the accumulator's module on a stand-in device, the classification
-    reads back only the ``(rows, segments)`` mode and uploads no ``(components, segments)``
-    array; ``cubic`` and ``half_width`` are returned on the device."""
+class _HostOnlyNumpy:
+    """numpy that refuses an :class:`_OnDevice` argument (as numpy's ``asarray`` refuses a cupy
+    array, and as the package's rule forbids a ``np.`` function on an ``xp`` array). Patched in
+    as a module's ``np``; types, constants and submodules (``np.fft``) pass through unchecked."""
 
-    def test_only_the_mode_comes_to_the_host(self):
-        ref, ref_info = _host_classified_templates(_RandomTracks(), _accumulator(), SEG, DT,
-                                                   max_half_width=MAX_HALF_WIDTH, **KW)
+    def __getattr__(self, name):
+        obj = getattr(np, name)
+        if isinstance(obj, type) or not callable(obj):
+            return obj
+
+        def call(*args, **kwargs):
+            if any(isinstance(a, _OnDevice) for a in _arrays_in(args, kwargs)):
+                raise TypeError(f"np.{name} of a device array")
+            return obj(*args, **kwargs)
+
+        return call
+
+
+class StaysOnTheArrayModuleTest(unittest.TestCase):
+    """With every array of the accumulator's module on a stand-in device (and ``lisatools.stft_tracks``
+    refusing a ``np.`` function of a device array), the template reads back only the
+    ``(rows, segments)`` mode, once. It uploads the component rows, the segment starts and the
+    spans, then, per block of dense segments, the block's segment indices once (the block's
+    sample times come from the resident segment starts); ``cubic`` and ``half_width`` are returned
+    on the device."""
+
+    def check(self, fallback_block):
+        kw = dict(KW, max_half_width=MAX_HALF_WIDTH, fallback_block=fallback_block)
+        ref, ref_info = _host_classified_templates(_RandomTracks(), _accumulator(), SEG, DT, **kw)
         device = _StandInDevice()
         acc = _accumulator()
         acc.xp = device
         src = _RandomTracks(xp=device)
         device.reads.clear()
         device.uploads.clear()
-        out, info = stft_templates_from_tracks(src, acc, SEG, DT, max_half_width=MAX_HALF_WIDTH,
-                                               return_info=True, **KW)
-        rows_by_seg = (src.num_rows, NUM_SEG)
-        self.assertTrue(device.reads)
-        self.assertEqual(set(device.reads), {rows_by_seg})
-        comps_by_seg = (src.component_row.size, NUM_SEG)
-        self.assertNotIn(comps_by_seg, device.uploads)
-        self.assertNotIn(rows_by_seg, device.uploads)
+        with mock.patch.object(stft_tracks, "np", _HostOnlyNumpy()):
+            out, info = stft_templates_from_tracks(src, acc, SEG, DT, return_info=True, **kw)
+        num_comp, num_rows = src.component_row.size, src.num_rows
+        self.assertEqual(device.reads, [(num_rows, NUM_SEG)])
+        classification = [(num_comp,), (NUM_SEG,), (num_comp, 1), (num_comp, 1), (num_rows, 1), (num_rows, 1)]
+        per_call = max(1, fallback_block // (3 * int(round(T_SEG / DT))))
+        blocks = [(len(range(i, min(i + per_call, n))),)
+                  for n in (info["mode"] == 2).sum(axis=1) for i in range(0, n, per_call)]
+        self.assertEqual(device.uploads, classification + blocks)
         self.assertIs(type(info["mode"]), np.ndarray)
         self.assertIsInstance(info["cubic"], _OnDevice)
         self.assertIsInstance(info["half_width"], _OnDevice)
@@ -300,6 +340,17 @@ class StaysOnTheArrayModuleTest(unittest.TestCase):
         for got, want in ((out, ref), (info["mode"], ref_info["mode"]), (info["cubic"], ref_info["cubic"]),
                           (info["half_width"], ref_info["half_width"])):
             _assert_identical(got, want)
+        return blocks
+
+    def test_only_the_mode_comes_to_the_host(self):
+        blocks = self.check(20_000_000)
+        self.assertEqual(len(blocks), 4)                     # one block per row with dense segments
+
+    def test_dense_blocks_upload_their_segment_indices_once(self):
+        blocks = self.check(3 * 100 * 4)                     # four segments per dense evaluation
+        self.assertGreater(len(blocks), 4)
+        self.assertIn((4,), blocks)
+        self.assertTrue(any(b[0] < 4 for b in blocks))
 
 
 if __name__ == "__main__":

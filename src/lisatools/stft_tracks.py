@@ -335,11 +335,11 @@ def stft_templates_from_tracks(source: SparseTrackSource, accumulator: STFTTrack
         for r in np.flatnonzero(dense.any(axis=1)):
             js = np.flatnonzero(dense[r])
             for i in range(0, js.size, per_call):
-                jb = js[i:i + per_call]
-                t = (xp.asarray(seg[jb])[:, None] + offsets[None, :]).reshape(-1)
+                jb = xp.asarray(js[i:i + per_call])     # once: the sample times and the write-back
+                t = (seg_x[jb][:, None] + offsets[None, :]).reshape(-1)
                 x = xp.asarray(source.td_channels(int(r), t)).reshape(nch, jb.size, nper)
                 spec = data_dt * xp.fft.rfft(x * w, axis=-1)
-                out[int(r)][:, xp.asarray(jb)] = spec[..., bin_lo:bin_lo + accumulator.num_freqs]
+                out[int(r)][:, jb] = spec[..., bin_lo:bin_lo + accumulator.num_freqs]
     if return_info:
         return out, dict(mode=mode, cubic=cubic, half_width=half_width)
     return out

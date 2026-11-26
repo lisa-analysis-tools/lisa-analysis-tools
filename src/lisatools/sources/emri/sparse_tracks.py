@@ -1337,16 +1337,36 @@ def _polarization_weights(psi, amp_factor):
     return A_p, A_c
 
 
-def _signal_stop(t_k, t_end):
-    """Last time with signal of :func:`polarizations_from_item`, ``t_end`` or ``t_k[-1]``.
+def _signal_stop(t_last, t_end):
+    """Last time with signal of :func:`polarizations_from_item`, ``t_end`` or the last knot
+    ``t_last``.
 
     Raises:
-        ValueError: ``t_end`` more than ``T_END_SLACK`` past ``t_k[-1]``.
+        ValueError: ``t_end`` more than ``T_END_SLACK`` past ``t_last``.
     """
-    stop = t_k[-1] if t_end is None else float(t_end)
-    if not np.isfinite(stop) or stop > t_k[-1] + T_END_SLACK:
-        raise ValueError(f"t_end {stop!r} is not finite or past the trajectory end {t_k[-1]!r}.")
+    stop = t_last if t_end is None else float(t_end)
+    if not np.isfinite(stop) or stop > t_last + T_END_SLACK:
+        raise ValueError(f"t_end {stop!r} is not finite or past the trajectory end {t_last!r}.")
     return stop
+
+
+class KernelItem(tuple):
+    """A template item in the compiled mode sum's layout, from :func:`kernel_item`.
+
+    Unpacks as the item, ``((t_k, C, mkn, amp_re, amp_im), (psi, lam, beta))``, and carries as
+    host values what :func:`polarizations_from_item` needs on the host: ``t_last``, the last
+    knot [s, FEW clock], and ``max_index``, the largest ``|m|``, ``|k|``, ``|n|`` (0 without
+    harmonics). With them a call reads none of the item's arrays back.
+    """
+
+    def __new__(cls, arrays, angles, t_last, max_index):
+        new = super().__new__(cls, (tuple(arrays), angles))
+        new.t_last = float(t_last)
+        new.max_index = int(max_index)
+        return new
+
+    def __getnewargs__(self):
+        return (*self, self.t_last, self.max_index)
 
 
 def kernel_item(item, xp=np):
@@ -1354,23 +1374,30 @@ def kernel_item(item, xp=np):
 
     ``t_k``, the phase coefficients and the amplitudes as C-contiguous float64 arrays, ``mkn`` as
     C-contiguous int32. :func:`polarizations_from_item` hands these to the kernel without a
-    conversion or a copy, so a caller that evaluates one template in several calls converts the
-    item, and on a GPU uploads it, once (``EMRISparseSTFTWaveform._fallback_channels``: one call
-    per window). The reference accepts it too.
+    conversion or a copy, and takes the last knot and the largest index from the
+    :class:`KernelItem`'s host values, so a caller that evaluates one template in several calls
+    converts the item, and on a GPU uploads it, once, and reads nothing back per call
+    (``EMRISparseSTFTWaveform._fallback_channels``: one call per window). The reference accepts
+    it too.
 
     Args:
         item: As :func:`polarizations_from_item`.
         xp: Array module of the kernel's backend (numpy or cupy).
 
     Returns:
-        The item, ``((t_k, C, mkn, amp_re, amp_im), (psi, lam, beta))``.
+        :class:`KernelItem`: the item, ``((t_k, C, mkn, amp_re, amp_im), (psi, lam, beta))``.
     """
     (t_k, C, mkn, amp_re, amp_im), angles = item
 
     def to(a, dtype=xp.float64):
         return xp.ascontiguousarray(xp.asarray(a, dtype=dtype))
 
-    return (to(t_k), to(C), to(mkn, xp.int32), to(amp_re), to(amp_im)), angles
+    # host values from the item as given (production's knots and mode list are host arrays)
+    t_last = np.asarray(_host(t_k[-1:]), dtype=float)[-1]
+    mkn_host = np.asarray(_host(mkn))
+    max_index = int(np.abs(mkn_host).max()) if mkn_host.size else 0
+    arrays = (to(t_k), to(C), to(mkn, xp.int32), to(amp_re), to(amp_im))
+    return KernelItem(arrays, angles, t_last, max_index)
 
 
 def polarizations_from_item(
@@ -1457,9 +1484,11 @@ def polarizations_from_item(
         return v.get() if hasattr(v, "get") else np.asarray(v)
 
     (t_k, C, mkn, amp_re, amp_im), (psi, _lam, _beta) = item
-    # the arrays go to the kernel as they are; the host reads only the last knot and, below,
-    # the largest index (no array copy for a kernel_item on the backend's array module)
-    stop = _signal_stop(np.asarray(host(t_k[-1:]), dtype=float), t_end)
+    # the arrays go to the kernel as they are; the host needs only the last knot and, below,
+    # the largest index: a KernelItem carries both, a plain item has them read back
+    carried = isinstance(item, KernelItem)
+    t_last = item.t_last if carried else np.asarray(host(t_k[-1:]), dtype=float)[-1]
+    stop = _signal_stop(t_last, t_end)
     K, S = t_k.shape[0], mkn.shape[0]
     layout = (tuple(C.shape), tuple(mkn.shape), tuple(amp_re.shape), tuple(amp_im.shape))
     if layout != ((K - 1, 3, 8), (S, 3), (S, K - 1, 4), (S, K - 1, 4)):
@@ -1488,7 +1517,10 @@ def polarizations_from_item(
         return polarizations_from_item_reference(item, t_few, **kwargs)
     limit = getattr(backend, "emri_mode_sum_max_index", None)
     limit = _UNEXPORTED_MAX_INDEX if limit is None else int(limit)
-    largest = int(abs(mkn).max()) if mkn.size else 0
+    if carried:
+        largest = item.max_index
+    else:
+        largest = int(abs(mkn).max()) if mkn.size else 0
     if largest > limit:
         logger.warning(
             "polarizations_from_item: a harmonic index %d exceeds the limit %d of the "
@@ -1544,7 +1576,7 @@ def polarizations_from_item_reference(
     order = xp.argsort(t)
     ts = t[order]
     # samples of knot segment g: t_k[g] <= t < t_k[g + 1]; the last one also takes its end
-    stop = _signal_stop(t_k, t_end)
+    stop = _signal_stop(t_k[-1], t_end)
     bounds = host(xp.searchsorted(ts, xp.asarray(t_k), side="left")).astype(np.int64)
     bounds[-1] = int(host(xp.searchsorted(ts, xp.asarray([stop]), side="right"))[0])
     bounds = np.minimum(bounds, bounds[-1])                              # nothing after stop
