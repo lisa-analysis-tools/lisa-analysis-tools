@@ -1391,7 +1391,10 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
     def get_tdi_buffers(self, delta_t: np.ndarray) -> Tuple[int, int, float, float]:
         """
-        Get the number of buffer points to add at the beginning and end of the time array based on the TDI buffer time and the maximum time step in the input time array.
+        Get the number of buffer points to add at the beginning and end of the time array based on the TDI buffer time and the time steps at the edges of the input time array.
+
+        The point counts are rounded up, so the buffers span at least ``tdi_buffer_time`` on
+        each side (it bounds the largest delay the response reads the waveform at).
 
         Args:
             delta_t (Array): Array of time steps between consecutive time points, shape (num_binaries * num_modes, num_times - 1).
@@ -1402,8 +1405,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         left_dt = self.xp.min(delta_t[:, 0])
         right_dt = self.xp.min(delta_t[:, -1])
 
-        start_buffer = max(int(self.tdi_buffer_time / left_dt), 1)
-        end_buffer = max(int(self.tdi_buffer_time / right_dt), 1)
+        start_buffer = max(int(np.ceil(float(self.tdi_buffer_time / left_dt))), 1)
+        end_buffer = max(int(np.ceil(float(self.tdi_buffer_time / right_dt))), 1)
 
         return start_buffer, end_buffer, left_dt, right_dt
 
@@ -1414,7 +1417,13 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         input_phases: NDArrayLike,
     ) -> Tuple[NDArrayLike, NDArrayLike, NDArrayLike]:
         """
-        Add a 500 s buffer at both sides to make sure that we can compute tdi on the times we are actually interested in.
+        Extend the amplitude/phase input by ``tdi_buffer_time`` on both sides, so the response
+        can read the waveform at every delay it needs for any evaluation time inside the
+        generated span.
+
+        Outside the generated span there is no signal: the amplitude is padded with zeros (as the
+        reference pads h+/hx) and the phase continues linearly with the edge slope, so the phase
+        spline has no kink at the edges.
 
         Args:
             input_times (Array): input time array, shape (num_binaries * num_modes, num_times)
@@ -1438,10 +1447,18 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         )
 
         padded_amplitudes = self.xp.pad(
-            input_amplitudes, ((0, 0), (pad_length_left, pad_length_right)), mode="edge"
+            input_amplitudes, ((0, 0), (pad_length_left, pad_length_right)), mode="constant"
         )
-        padded_phases = self.xp.pad(
-            input_phases, ((0, 0), (pad_length_left, pad_length_right)), mode="edge"
+        slope_left = (input_phases[:, 1:2] - input_phases[:, 0:1]) / delta_t[:, 0:1]
+        slope_right = (input_phases[:, -1:] - input_phases[:, -2:-1]) / delta_t[:, -1:]
+        padded_phases = self.xp.concatenate(
+            [
+                input_phases[:, 0:1] + slope_left * (padded_times[:, :pad_length_left] - input_times[:, 0:1]),
+                input_phases,
+                input_phases[:, -1:]
+                + slope_right * (padded_times[:, padded_times.shape[-1] - pad_length_right :] - input_times[:, -1:]),
+            ],
+            axis=-1,
         )
 
         return padded_times, padded_amplitudes, padded_phases
@@ -1450,8 +1467,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         """
         Get the time array on which to evaluate the TDI on-the-fly response. By default, this uses the same as the input time array from the amplitude and phase generation, but subclasses can override this method to define a different evaluation grid if needed (e.g. a regular grid).
 
-        The grid covers the whole signal, less the TDI buffer at each end. Its length is not
-        bounded: the kernel's tiered scratch takes any number of evaluation times.
+        The grid covers the whole generated span: :meth:`pad` extends the input by
+        ``tdi_buffer_time`` on both sides, so every delayed read stays inside the input splines.
+        Its length is not bounded: the kernel's tiered scratch takes any number of evaluation times.
 
         Args:
             input_times (Array): times used for amp/phase generation, shape (num_binaries  * num_modes, num_times)
@@ -1459,11 +1477,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         Returns:
             evaluation times of shape (num_binaries * num_modes, num_eval_times).
         """
-        delta_t = self.xp.diff(input_times, axis=-1)
-
-        start_buffer, end_buffer, _, _ = self.get_tdi_buffers(delta_t)
-
-        return input_times[:, start_buffer:-end_buffer]
+        return input_times
 
     def get_dense_times(self, eval_times: NDArrayLike) -> NDArrayLike:
         """
