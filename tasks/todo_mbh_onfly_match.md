@@ -49,3 +49,17 @@ per-mode input node spacing (5 s -> 1 s: 6.1e-4 -> 1.65e-4) but not as h^4. Not 
 Flags: dense per-mode TDI now spans the whole signal (GPU memory ~ num_modes x A's); the GPU
 chunk limit could be lifted by moving the kernel scratch to global memory; SOBBHTDIonFly
 evaluates every sample in one call and can pass `max_points_per_call`.
+
+## Round 2 (2026-11-26): validate against dev + EMRI sparse/het lines; light-system residual
+Context: `dev` (diverged 2026-07-08, never merged into l2d-dev) already has d6f746b8 (C++ tiered
+spline-TDI scratch: shared -> opt-in -> global; removes the ~2300-point GPU cap), 2e5f1987 (keep
+post-merger grid, pad rounds up), 2096d2dc (full adaptive grid, no onset ramp, per-call delta_t).
+The EMRI sparse line (feat-emri-sparse-stft -> modesum-kernel -> device-frontend, base 2026-11-19)
+carries dev's lat_spline_tdi_waveform.cu byte-identical and +308 lines in tdionfly.py. The
+"heterodyned likelihood" is the GB chunked-het/signal-het code, identical on all three lines.
+- [ ] dev-validate: private build of dev; per-issue matrix (sampling_frequency, max_length, double
+      inclination, TDI-null spline, detector-frame nodes, ramp, trims) + harness numbers on dev.
+- [ ] emri-het-validate: trial merge of this branch onto feat-emri-device-frontend; conflicts;
+      private build; EMRI sparse + tdionfly + chunked/signal-het tests; harness.
+- [ ] lead: light-system residual (pyResponse vs on-the-fly link formula diff).
+- [ ] Decide with the user: keep Python chunking vs port d6f746b8 (C++ rebuild).
