@@ -651,7 +651,45 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
 
         # The onset ramp tapers the strain, i.e. each mode's amplitude (the reference applies it
         # to h+/hx); multiplying it into the phase would bend the frequency over the ramp.
-        return times_out, amplitude[..., -num_keep:] * ramp[:, None, :], phase[..., -num_keep:]
+        amplitude = amplitude[..., -num_keep:] * ramp[:, None, :]
+        phase = self._extend_phase_into_padding(times_out, phase[..., -num_keep:], num_pad, xp=self.xp)
+
+        return times_out, amplitude, phase
+
+    @staticmethod
+    def _extend_phase_into_padding(
+        times: NDArrayLike, phase: NDArrayLike, num_pad: NDArrayLike, xp: ArrayModule
+    ) -> NDArrayLike:
+        """
+        Continue each source's mode phases linearly into its leading batch padding.
+
+        Sources shorter than the longest in a batch are left-padded (see :meth:`trim_and_shift_times`)
+        where phentax's mask leaves the phase at 0 or pi. The amplitude there is zero, but the
+        jump to the first valid phase within one padding step makes the phase spline overshoot
+        over the first valid intervals, where the amplitude is not zero, and puts spurious
+        high-frequency strain at the onset. A linear continuation with the first valid slope
+        keeps the spline smooth, so a source gives the same template alone or in a batch.
+
+        Args:
+            times: Time arrays, shape (Nbatch, num_points).
+            phase: Mode phases, shape (Nbatch, num_modes, num_points).
+            num_pad: Number of leading padding points per source, shape (Nbatch,).
+            xp: Array module (numpy or cupy).
+
+        Returns:
+            Phases of the same shape, with the padding entries replaced.
+        """
+        num_points = times.shape[-1]
+        rows = xp.arange(times.shape[0])
+        first = xp.asarray(num_pad, dtype=int)
+        second = xp.minimum(first + 1, num_points - 1)
+        t_first = times[rows, first]
+        phase_first = phase[rows, :, first]  # (Nbatch, num_modes)
+        step = times[rows, second] - t_first  # 0 only for a source with a single valid sample
+        slope = (phase[rows, :, second] - phase_first) / xp.where(step > 0, step, 1.0)[:, None]
+        continued = phase_first[:, :, None] + slope[:, :, None] * (times - t_first[:, None])[:, None, :]
+        is_pad = (xp.arange(num_points)[None, :] < first[:, None])[:, None, :]
+        return xp.where(is_pad, continued, phase)
 
     def process_amp_phase(
         self, amp: NDArrayLike, phase: NDArrayLike
