@@ -256,8 +256,10 @@ def stft_templates_from_tracks(source: SparseTrackSource, accumulator: STFTTrack
         window: ``(samples per segment,)`` window of the dense segments; default the window of
             the accumulator (symmetric with ``window_samples``, periodic without).
         fallback_block: Largest number of (channel, sample) values of one dense evaluation.
-        return_info: Also return a dict with ``mode`` ``(num_rows, NT)`` (0 zero, 1 tracks,
-            2 dense), ``cubic`` and ``half_width`` ``(C, NT)``.
+        return_info: Also return a dict with ``mode`` ``(num_rows, NT)``, a host ``int8`` array
+            (0 zero, 1 tracks, 2 dense), and ``cubic`` and ``half_width`` ``(C, NT)`` on the
+            accumulator's array module (``half_width`` ``int32``, -1 where the component is not
+            accumulated).
 
     Returns:
         ``(num_rows, nch, NT, accumulator.num_freqs)`` complex128 on the accumulator's backend
@@ -281,30 +283,33 @@ def stft_templates_from_tracks(source: SparseTrackSource, accumulator: STFTTrack
         return a.get() if hasattr(a, "get") else np.asarray(a)
 
     seg = np.asarray(host(segment_start), dtype=float).reshape(-1)
-    num_seg = seg.size
-    rows = np.asarray(host(source.component_row), dtype=np.int64).reshape(-1)
     num_rows = int(source.num_rows)
-    t_mid = seg + 0.5 * T
-    amp, phase, f, fdot = source.eval_tracks(xp.asarray(t_mid))
+    rows = xp.asarray(np.asarray(host(source.component_row)).reshape(-1), dtype=xp.int32)
+    seg_x = xp.asarray(seg)
+    t_mid = seg_x + 0.5 * T
+    amp, phase, f, fdot = source.eval_tracks(t_mid)
 
-    # --- classification, on the host: (C, NT) and (num_rows, NT) are small
-    t_lo, t_hi = (np.asarray(host(v), dtype=float).reshape(-1, 1) for v in source.track_span())
-    s_lo, s_hi = (np.asarray(host(v), dtype=float).reshape(-1, 1) for v in source.signal_span())
-    in_track = (seg[None, :] >= t_lo) & (seg[None, :] + T <= t_hi)                # (C, NT)
-    in_signal = (seg[None, :] < s_hi) & (seg[None, :] + T > s_lo)                 # (R, NT)
-    half_width = host(track_half_width(fdot, T, n_side, xp=xp)).astype(np.int64)
-    cubic = host(cubic_phase_error(fdot, t_mid, T, valid=xp.asarray(in_track), xp=xp))
-    finite = host(xp.isfinite(amp).all(axis=1) & xp.isfinite(phase).all(axis=1)
-                  & xp.isfinite(f).all(axis=1) & xp.isfinite(fdot).all(axis=1))
+    # --- classification, on the array module: only the (num_rows, NT) mode comes to the host
+    t_lo, t_hi = (xp.asarray(np.asarray(host(v), dtype=float).reshape(-1, 1)) for v in source.track_span())
+    s_lo, s_hi = (xp.asarray(np.asarray(host(v), dtype=float).reshape(-1, 1)) for v in source.signal_span())
+    in_track = (seg_x[None, :] >= t_lo) & (seg_x[None, :] + T <= t_hi)            # (C, NT)
+    in_signal = (seg_x[None, :] < s_hi) & (seg_x[None, :] + T > s_lo)             # (R, NT)
+    half_width = track_half_width(fdot, T, n_side, xp=xp)
+    cubic = cubic_phase_error(fdot, t_mid, T, valid=in_track, xp=xp)
+    finite = (xp.isfinite(amp).all(axis=1) & xp.isfinite(phase).all(axis=1)
+              & xp.isfinite(f).all(axis=1) & xp.isfinite(fdot).all(axis=1))
     bad = ~in_track | ~finite | ~(cubic <= cubic_tol)
     if max_half_width is not None:
         bad |= half_width > int(max_half_width)
-    row_bad = np.zeros((num_rows, num_seg), dtype=bool)
-    np.logical_or.at(row_bad, rows, bad)
-    row_bad[np.bincount(rows, minlength=num_rows) == 0] = True   # a row without tracks is dense
-    dense = in_signal & row_bad
-    use_tracks = in_signal & ~row_bad
-    half_width = np.where(use_tracks[rows], half_width, -1).astype(np.int32)
+    # a row is bad where any of its components is (the product with the membership counts them)
+    # and everywhere when it has none: such a row is dense
+    member = rows[None, :] == xp.arange(num_rows)[:, None]                         # (R, C)
+    row_bad = (member.astype(xp.float64) @ bad.astype(xp.float64)) > 0.0
+    row_bad |= ~member.any(axis=1)[:, None]
+    mode = xp.where(in_signal, xp.where(row_bad, 2, 1), 0).astype(xp.int8)       # 0 zero, 1 tracks, 2 dense
+    half_width = xp.where(mode[rows] == 1, half_width, -1).astype(xp.int32)
+    mode = host(mode)
+    dense = mode == 2
 
     out = accumulator(amp, phase, f, fdot, component_row=rows, num_rows=num_rows,
                       half_width=half_width)
@@ -336,6 +341,5 @@ def stft_templates_from_tracks(source: SparseTrackSource, accumulator: STFTTrack
                 spec = data_dt * xp.fft.rfft(x * w, axis=-1)
                 out[int(r)][:, xp.asarray(jb)] = spec[..., bin_lo:bin_lo + accumulator.num_freqs]
     if return_info:
-        mode = np.where(dense, 2, np.where(use_tracks, 1, 0)).astype(np.int8)
         return out, dict(mode=mode, cubic=cubic, half_width=half_width)
     return out
