@@ -103,3 +103,50 @@ Branch `fix-mbh-onfly-emri-sparse` (worktree `wt-mbh-onfly-emri`) = feat-emri-sp
       (failures/errors pre-existing: FEW missing, compiled GBGPU mismatch, sighet env, l2d_sources prior).
 - [ ] GPU: the tiered-scratch path with N >> 2300 must be checked on the box (no nvcc here).
 - [ ] Round 2 items (null handling vs signed_amplitude_through_nulls, 21-mode zero, dev's MBH Python API).
+
+## Round 4 (2026-11-26): spike, 21-mode zero fix + is the onset ramp needed (user-approved, scripts only)
+Throwaway scripts in $JOB/r4 (monkeypatches on the private build emri_rebase/site_new = this branch).
+User: "check if the onset ramp is needed at all; I introduced it to prevent spikes in the fft from a
+sudden jump, but maybe the issue was caused by something else".
+Context found: A zeroes its first buffer_time (6000-15000 s) per source, longer than the 3000 s ramp, so
+A's ramp never reaches A's output; B ramps from its first node. The heavy full-band 1e-10 sits at B's
+onset (peak |B-A| 2e-6 at ramp end), merger-only it is 5.6e-12. Production (mojito mbh settings:
+start_freq 1e-4, phentax Tobs 1/24 yr, year-long data) puts every template onset inside the data.
+Ramp origin 468976ce (2026-05-28, "jump from zero in the batch"), before 8cd9975f fixed the 0/pi phase
+phentax leaves in the batch padding (a known source of spurious onset strain).
+- [x] nulls: per case (heavy stock, heavy cg, light cg, near-q1 spin-asym, q=10) A once, B with input
+      {abs/arg, Re/Im feed, signed amplitude on the carrier residual} x output {Re/Im envelope, signed
+      amp/phase (EMRI helper)}; merger-window peaks, onset-excluded white/PSD mm, call time, flip counts
+      and phase headroom (misfire check). Logs $JOB/r4/nulls_<case>.log.
+      Input: signed amplitude (EMRI helper applied to phi_lm - (m/2) phi_22, flip -> amp sign) = Re/Im feed
+      on light (bump 3.0e-4 -> 1.9e-5 = A's own floor, white mm 1.5e-8 -> 7.9e-11) at 1x cost (Re/Im
+      1.5-2.2x); identical to the branch to every printed digit on heavy/heavy-cg/near-q1/q10 (0 flips);
+      one flip in light (21 and its -m partner at t = -28.5 s); max residual step 0.136 rad/node in all
+      cases (misfire at pi/2). Re/Im is slightly worse on some grids (heavy +200-400 s 5.2e-10 vs 1.9e-10).
+      Output: EMRI helper worse than the Re/Im envelope for MBH: light 8e-4 vs 3e-4, near-q1 inspiral
+      3.1e-4 vs 1.1e-5 (mm 2.5e-9 vs 1.2e-11), headroom 1.30-1.47 rad -> keep the envelope.
+      Heavy merger-only (onset cut) white mm 1.7e-12: the harness's 1e-10 is the onset.
+- [x] onset: references from A started earlier: R_full (no truncation), R_step (h x H(t-t_on)),
+      R_ramp (h x B's 3000 s time ramp from t_on); compare B_on vs R_ramp, B_off vs R_step, A vs R_ramp
+      at the onset; physics: approx-PSD chi^2 of R_step/R_ramp vs R_full (Tukey data window) and vs each
+      other. Logs $JOB/r4/onset_<case>.log, chi^2 $JOB/r4/chi2band.py (X only; the 2nd-gen PSD shape is
+      used below the first TDI null, 0.025 Hz, else the null bins dominate).
+      Abrupt start: TDI burst 7.2e4 (heavy) / 2.8e2 (light) x the local amplitude = 7-9% of the merger
+      peak. chi^2 vs R_full (heavy SNR^2 6.9e5 / light 3.4e4), 2nd-gen <0.025 Hz | 1st-gen full band:
+        heavy  R_step 280 | 380   R_ramp 16 | 0.026   A 16 | 0.026   B_on 16 | 0.026   B_off 280 | 1600
+        light  R_step 730 | 100   R_ramp 680 | 19     A 760 | 22     B_on 680 | 21     B_off 910 | 1600
+      B_on vs R_ramp: 9.4e-7 heavy stock, 3.3e-3 heavy cg (ramp under-resolved by cg nodes), 0.1/4.2e-3
+      light; B_on vs A 0.9 heavy / 68 light = A's zeroed onset (A's ramp is dead code: it zeroes its first
+      buffer_time >= 6000 s > the 3000 s ramp). Full-band mm B_on vs R_ramp 1.67e-12 heavy (= merger-only),
+      B_on vs A 1.01e-10: the harness floor is A's onset, not B. Truncation itself (any onset) costs
+      chi^2 16 (heavy, 12.8 d before merger) to 680 (light, 13 h) at these SNRs.
+      Conclusion: keep B's amplitude-only time ramp (dev's 2096d2dc drops it -> B gets the burst back).
+- [x] batch: B ramp off in a 2-source batch vs single calls, with and without 8cd9975f's padding phase.
+      [4e5+3e5, 8e5+5e5], stock: B branch 4.7e-8; B ramp off 8.3e-2 of peak at onset-5 s (mm 1.5e-4) even
+      with the phase continued; raw padding phase 1.6e-1; ramp(amp)+raw phase 3.2e-7; June ramp(amp+phase)
+      5.2e-8; A ramp on/off 4e-13 (its per-source buffer_time zeroing, 2b95109c 2026-11-03, postdates the
+      ramp). Inputs identical batch vs single (amp 1e-16, phase 1e-12): the difference is the output
+      spline ringing back from the step into the zero padding; a single call cuts at its first node.
+      Ramp off, the abrupt strain onset gives a ~35 s TDI burst (2nd-gen TDI terms switch on one delay at a
+      time, the low-f cancellation is incomplete): this is the broadband "spike". The ramp is doing real work.
+- [x] Report to the user; pick the 21-mode fix and the ramp policy with them (proposal sent 2026-11-26).
