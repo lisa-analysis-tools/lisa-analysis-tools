@@ -251,6 +251,28 @@ class PhenomTHMWaveformBase(JaxBase):
         x = xp.clip(offset / float(taper_length), 0.0, 1.0)
         return 0.5 * (1.0 - xp.cos(xp.pi * x))
 
+    @staticmethod
+    def _leading_onset_ramp_in_time(times: NDArrayLike, num_pad: NDArrayLike, taper_time: float, xp: ArrayModule) -> NDArrayLike:
+        """
+        Time-based version of :meth:`_leading_onset_ramp`, for non-uniform (coarse-grained) time grids.
+
+        The ramp rises over ``taper_time`` seconds from each source's first valid sample, whatever
+        the sample spacing. On a uniform grid of spacing ``dt`` it equals
+        ``_leading_onset_ramp(..., taper_length=taper_time / dt)``.
+
+        Args:
+            times: Time arrays, shape (Nbatch, num_points).
+            num_pad: Number of initial points that are invalid, shape (Nbatch,).
+            taper_time: Duration of the taper in seconds.
+            xp: Array module (numpy or cupy).
+
+        Returns:
+            Ramp array of shape (Nbatch, num_points).
+        """
+        first_valid = times[xp.arange(times.shape[0]), xp.asarray(num_pad, dtype=int)]
+        x = xp.clip((times - first_valid[:, None]) / float(taper_time), 0.0, 1.0)
+        return 0.5 * (1.0 - xp.cos(xp.pi * x))
+
     def get_reference_quantities(self,
                                 merger_time: float | NDArrayLike, 
                                 start_freq: float | NDArrayLike = None,
@@ -621,8 +643,11 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         num_keep = times_out.shape[-1]
 
         num_pad = num_keep - mask.sum(axis=1).astype(int)  # (Nbatch,)
-        taper_length = int(self.tdi_buffer_time * 5 / self.dt)
-        ramp = self._leading_onset_ramp(num_points=num_keep, num_pad=num_pad, taper_length=taper_length, xp=self.xp)  # (Nbatch, num_keep)
+        # Same taper duration as the reference's taper_length samples at the data dt, but defined
+        # in time: with coarse graining the grid is far sparser than dt at the start, and a
+        # sample-count ramp would stretch over hours.
+        taper_time = int(self.tdi_buffer_time * 5 / self.dt) * self.dt
+        ramp = self._leading_onset_ramp_in_time(times_out, num_pad, taper_time, xp=self.xp)  # (Nbatch, num_keep)
 
         # The onset ramp tapers the strain, i.e. each mode's amplitude (the reference applies it
         # to h+/hx); multiplying it into the phase would bend the frequency over the ramp.
