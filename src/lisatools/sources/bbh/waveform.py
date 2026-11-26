@@ -496,6 +496,11 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
 
     This class inherits from :class:`TDTDIOnFlyWaveformBase`, which means that it generates the waveform sparsely and evaluate the tdi delays on splined versions of each mode's amplitude and phase.
 
+    The response always runs with zero inclination: phentax's strain components
+    :math:`h_{lm}\\,{}_{-2}Y_{lm}(\\iota, \\pi/2 - \\phi_{\\rm ref})` already carry the
+    inclination, and the on-the-fly response would otherwise apply the quadrupole factors
+    :math:`(1+\\cos^2\\iota)/2` and :math:`\\cos\\iota` a second time.
+
     Args:
 
     """
@@ -512,9 +517,16 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         **kwargs: Any,
     ) -> None:
 
+        if not kwargs.pop("zero_inclination", True):
+            raise ValueError(
+                "PhenomTHMTDIOnFlyWaveform needs zero_inclination=True: phentax's mode amplitudes "
+                "already include the spin-weighted spherical harmonics of the inclination."
+            )
+
         TDTDIOnFlyWaveformBase.__init__(
             self,
             *args,
+            zero_inclination=True,
             **kwargs,
         )
 
