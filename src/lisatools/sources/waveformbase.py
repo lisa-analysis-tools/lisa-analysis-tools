@@ -1390,24 +1390,28 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         param = self.xp.asarray(param)
         return self.xp.repeat(param, num_modes)
 
-    def get_tdi_buffers(self, delta_t: np.ndarray) -> Tuple[int, int, float, float]:
+    def get_tdi_buffers(
+        self, delta_t: np.ndarray, buffer_time: float | None = None
+    ) -> Tuple[int, int, float, float]:
         """
         Get the number of buffer points to add at the beginning and end of the time array based on the TDI buffer time and the time steps at the edges of the input time array.
 
-        The point counts are rounded up, so the buffers span at least ``tdi_buffer_time`` on
-        each side (it bounds the largest delay the response reads the waveform at).
+        The point counts are rounded up, so the buffers span at least ``buffer_time`` on each side.
 
         Args:
             delta_t (Array): Array of time steps between consecutive time points, shape (num_binaries * num_modes, num_times - 1).
+            buffer_time: Time each buffer must span, in seconds. Defaults to ``tdi_buffer_time``.
         Returns:
             Tuple of (start_buffer, end_buffer, left_dt, right_dt) in number of points and time steps.
         """
+        if buffer_time is None:
+            buffer_time = self.tdi_buffer_time
 
         left_dt = self.xp.min(delta_t[:, 0])
         right_dt = self.xp.min(delta_t[:, -1])
 
-        start_buffer = max(int(np.ceil(float(self.tdi_buffer_time / left_dt))), 1)
-        end_buffer = max(int(np.ceil(float(self.tdi_buffer_time / right_dt))), 1)
+        start_buffer = max(int(np.ceil(float(buffer_time / left_dt))), 1)
+        end_buffer = max(int(np.ceil(float(buffer_time / right_dt))), 1)
 
         return start_buffer, end_buffer, left_dt, right_dt
 
@@ -1416,11 +1420,12 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         input_times: NDArrayLike,
         input_amplitudes: NDArrayLike,
         input_phases: NDArrayLike,
+        buffer_time: float | None = None,
     ) -> Tuple[NDArrayLike, NDArrayLike, NDArrayLike]:
         """
-        Extend the amplitude/phase input by ``tdi_buffer_time`` on both sides, so the response
-        can read the waveform at every delay it needs for any evaluation time inside the
-        generated span.
+        Extend the amplitude/phase input by ``buffer_time`` (default ``tdi_buffer_time``) on both
+        sides, so the response can read the waveform at every delay it needs for any evaluation
+        time inside the generated span.
 
         Outside the generated span there is no signal: the amplitude is padded with zeros (as the
         reference pads h+/hx) and the phase continues linearly with the edge slope, so the phase
@@ -1430,13 +1435,14 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             input_times (Array): input time array, shape (num_binaries * num_modes, num_times)
             input_amplitudes (Array): input amplitude array, shape (num_binaries * num_modes, num_times)
             input_phases (Array): input phase array, shape (num_binaries * num_modes, num_times)
+            buffer_time: Time each pad must span, in seconds. Defaults to ``tdi_buffer_time``.
 
         Returns:
             Padded time, amplitude and phase arrays with shape (num_binaries * num_modes, num_times + 2 * buffer_length).
         """
         delta_t = self.xp.diff(input_times, axis=-1)
 
-        pad_length_left, pad_length_right, left_dt, right_dt = self.get_tdi_buffers(delta_t)
+        pad_length_left, pad_length_right, left_dt, right_dt = self.get_tdi_buffers(delta_t, buffer_time)
 
         padded_times = self.xp.concatenate(
             [
@@ -1468,9 +1474,10 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         """
         Get the time array on which to evaluate the TDI on-the-fly response. By default, this uses the same as the input time array from the amplitude and phase generation, but subclasses can override this method to define a different evaluation grid if needed (e.g. a regular grid).
 
-        The grid covers the whole generated span: :meth:`pad` extends the input by
-        ``tdi_buffer_time`` on both sides, so every delayed read stays inside the input splines.
-        Its length is not bounded: the kernel's tiered scratch takes any number of evaluation times.
+        The grid covers the whole generated span (SSB frame); :meth:`compute_tdi_channels` then
+        shifts it into the detector frame (:meth:`detector_frame_delay`) and pads the input so
+        every delayed read stays inside the input splines. Its length is not bounded:
+        the kernel's tiered scratch takes any number of evaluation times.
 
         Args:
             input_times (Array): times used for amp/phase generation, shape (num_binaries  * num_modes, num_times)
@@ -1593,14 +1600,17 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         # The input nodes are SSB-frame times, dense around the SSB merger. The TDI is evaluated
         # at detector-frame times, where the merger arrives k.x/c (up to ~500 s) earlier or
         # later. Shift the nodes by that delay so the dense part lands on the detector-frame merger.
-        evaluation_times = (
-            evaluation_times
-            + self.xp.repeat(self.detector_frame_delay(ra, dec, merger_time), num_modes)[:, None]
-        )
+        delay = self.detector_frame_delay(ra, dec, merger_time)
+        evaluation_times = evaluation_times + self.xp.repeat(delay, num_modes)[:, None]
 
-        # now padd with 500 seconds on each side
+        # Pad the input on both sides. A node t (shifted by D = k.x_1(t_merger)/c) reads the
+        # waveform at t - k.x(t)/c minus the TDI delays, i.e. up to |D| + tdi_buffer_time from
+        # the SSB node it came from (k.x(t)/c drifts away from D over a long signal).
         padded_times, padded_amplitudes, padded_phases = self.pad(
-            input_times, input_amplitudes, input_phases
+            input_times,
+            input_amplitudes,
+            input_phases,
+            buffer_time=self.tdi_buffer_time + float(self.xp.max(self.xp.abs(delay))),
         )
 
         tdi_generator = TDTDIonTheFly(
