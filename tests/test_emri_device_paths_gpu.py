@@ -3,13 +3,16 @@
 Each comparison is a method of :class:`_DevicePaths` that runs the SAME computation on two
 backends, the ``cpu`` one and ``self.dev``, and compares the ``dev`` result, copied to the host,
 with the CPU one: to ``1e-12`` of the largest CPU value, exactly where the path is indexing or
-logic, and to a stated looser bound where a compiled kernel's own GPU parity is looser. No FEW
-generator is needed: the inputs are the synthetic ones of the CPU tests of each path.
+logic, and to a stated looser bound where a compiled kernel's own GPU parity is looser. The
+results are kept by position, the CPU's first, never by backend name. No FEW generator is
+needed: the inputs are the synthetic ones of the CPU tests of each path.
 
 - :class:`DevicePathsGPUTest`: ``dev`` is the first usable CUDA backend (``_gpu_backend()`` of
   ``tests/test_emri_mode_sum_kernel.py``: cuda13x, cuda12x, cuda11x). It is the validation.
-- :class:`CPUSelfCheckTest`: ``dev = "cpu"``. Trivially equal; it runs every test body (inputs,
-  calls, comparisons) on a machine without CUDA, so that the GPU run does not fail on the test.
+- :class:`CPUSelfCheckTest`: ``dev = "cpu"``. It compares two independent CPU runs of each
+  computation, so state shared between the runs would show here, and it runs every test body
+  (inputs, calls, comparisons) on a machine without CUDA, so that the GPU run does not fail on
+  the test.
 
 Run on the GPU box, from the repository root (CUDA build of lisatools and cupy installed)::
 
@@ -121,6 +124,8 @@ class _DevicePaths:
     _cache = {}
 
     def backends(self):
+        """The two sides of a comparison, the reference first; a test keeps its results in this
+        order (both are ``"cpu"`` in the self-check)."""
         return ("cpu", self.dev)
 
     @staticmethod
@@ -162,20 +167,21 @@ class _DevicePaths:
                 rng = np.random.default_rng(100 + K)
                 t_k = ac._knots(K, rng)
                 teuk = ac._amplitudes(K, 5, rng)
-                res = {}
+                res = []
                 for name in self.backends():
                     cr, ci = amplitude_cubics(t_k, self.xp(name).asarray(teuk), backend=name)
                     self.assert_on(cr, name)
                     self.assert_on(ci, name)
-                    res[name] = [ac._cubic_values(t_k, _host(c)) for c in (cr, ci)]
-                _assert_tree_close(res[self.dev], res["cpu"])
+                    res.append([ac._cubic_values(t_k, _host(c)) for c in (cr, ci)])
+                ref, got = res
+                _assert_tree_close(got, ref)
 
     def test_dense_inputs_and_tracks_from_a_device_holder(self):
         from lisatools.sources.emri.sparse_tracks import dense_inputs_from_holder, harmonic_tracks_from_holder
 
         for K in (50, 4, 3, 2):
             with self.subTest(knots=K):
-                res = {}
+                res = []
                 for name in self.backends():
                     rng = np.random.default_rng(11 + K)
                     t_k = ac._knots(K, rng)
@@ -188,9 +194,9 @@ class _DevicePaths:
                     self.assert_on(aim, name)
                     t = np.sort(rng.uniform(t_k[0], t_k[-1], 50))
                     tracks = harmonic_tracks_from_holder(H, integ, t, a=0.9, xI0=1.0, phase_only=True)
-                    res[name] = (t_out, C, mkn, [ac._cubic_values(t_k, _host(c)) for c in (are, aim)],
-                                 [vars(tr) for tr in tracks])
-                (t_out, C, mkn, cubics, tracks), ref = res[self.dev], res["cpu"]
+                    res.append((t_out, C, mkn, [ac._cubic_values(t_k, _host(c)) for c in (are, aim)],
+                                [vars(tr) for tr in tracks]))
+                ref, (t_out, C, mkn, cubics, tracks) = res
                 for got, want in zip((t_out, C, mkn), ref[:3]):
                     _assert_identical(got, want)
                 _assert_tree_close(cubics, ref[3])
@@ -224,39 +230,42 @@ class _DevicePaths:
                 for (t_k, C, mkn, are, aim), sky in (bi.ROWS[r] for r in rows)]
 
     def check_evaluators(self, outs, cases):
-        """Every evaluator of ``outs[name]`` (one output per backend) on ``cases``
-        (``(label, subs, times)``), against the CPU; ``eval_tdi`` to the rounding of its phase
-        (``1e-14 max|amp| (1 + max|phase|)``: a phase of ``1e4 - 1e5`` rad moved by an ulp
-        moves ``amp exp(-i phase)`` by that much), the others to ``TOL``."""
+        """Every evaluator of the device output on ``cases`` (``(label, subs, times)``), against
+        the CPU one (``outs``: one output per backend, in :meth:`backends` order); ``eval_tdi``
+        to the rounding of its phase (``1e-14 max|amp| (1 + max|phase|)``: a phase of
+        ``1e4 - 1e5`` rad moved by an ulp moves ``amp exp(-i phase)`` by that much), the others
+        to ``TOL``."""
+        ref_out, dev_out = outs
         for label, subs, t in cases:
-            amp, phase = (np.abs(_host(a)).max() for a in outs["cpu"].eval_tracer(t, subs)[:2])
+            amp, phase = (np.abs(_host(a)).max() for a in ref_out.eval_tracer(t, subs)[:2])
             for fn, _ in te._EVALUATORS:
                 with self.subTest(case=label, evaluator=fn):
-                    got, ref = (getattr(outs[name], fn)(self.xp(name).asarray(t), subs)
-                                for name in (self.dev, "cpu"))
+                    got, ref = (getattr(out, fn)(self.xp(name).asarray(t), subs)
+                                for out, name in ((dev_out, self.dev), (ref_out, "cpu")))
                     if fn == "eval_tdi":
                         _assert_close(got, _host(ref), atol=1e-14 * amp * (1 + phase))
                     else:
                         _assert_tree_close(got, ref)
         name = self.dev
         with self.pool_kept(self.xp(name)):
-            outs[name].eval_tracer(self.xp(name).asarray(cases[0][2]), cases[0][1])
+            dev_out.eval_tracer(self.xp(name).asarray(cases[0][2]), cases[0][1])
 
     def test_one_response_call_with_device_amplitudes(self):
         rows = (0, 2, 3)                          # two grid lengths: the shorter grid is padded
-        outs = {}
+        outs = []
         for name in self.backends():
             resp = self.response(name)
             items = self.items_on(name, rows)
             grids = [resp.sparse_grid(bi._holder(it)) for it in items]
-            outs[name] = resp.tracks(items, grids)
-            self.assert_on(outs[name].x, name)
-        _assert_identical(outs[self.dev].x, outs["cpu"].x)
-        x = _host(outs["cpu"].x)
+            outs.append(resp.tracks(items, grids))
+            self.assert_on(outs[-1].x, name)
+        ref, got = outs
+        _assert_identical(got.x, ref.x)
+        x = _host(ref.x)
         lo, hi = x[:, 0].max(), x[:, -1].min()
         rng = np.random.default_rng(3)
         inside = np.concatenate([rng.uniform(lo, hi, 200), np.unique(x[(x >= lo) & (x <= hi)]), [lo, hi]])
-        temp = outs["cpu"]._temp
+        temp = ref._temp
         cases = [("all", None, rng.permutation(inside)),
                  ("template 2", np.flatnonzero(temp == 2), inside)]
         self.check_evaluators(outs, cases)
@@ -265,7 +274,7 @@ class _DevicePaths:
         from lisatools.response import tdionfly
 
         real = tdionfly.TDTDIOutput
-        fixtures = {}
+        fixtures = []
         for name in self.backends():
             xp = self.xp(name)
 
@@ -276,13 +285,14 @@ class _DevicePaths:
             fixture = type("Fixture", (), {})
             with mock.patch.object(tdionfly, "TDTDIOutput", on_backend):
                 te._TrackEvaluationTests.setUpClass.__func__(fixture)
-            fixtures[name] = fixture
-        cases = [(label, subs, t) for label, subs, _, t in te._TrackEvaluationTests._cases(fixtures["cpu"])]
+            fixtures.append(fixture)
+        ref, dev = fixtures
+        cases = [(label, subs, t) for label, subs, _, t in te._TrackEvaluationTests._cases(ref)]
         for k, cls_name in enumerate(("SplinedTDIOutput", "ExactPhaseTDIOutput")):
             with self.subTest(output=cls_name):
-                outs = {name: fixtures[name].outputs[k] for name in self.backends()}
-                self.assertEqual(type(outs[self.dev]).__name__, cls_name)
-                self.assert_on(outs[self.dev].x, self.dev)
+                outs = (ref.outputs[k], dev.outputs[k])
+                self.assertEqual(type(outs[1]).__name__, cls_name)
+                self.assert_on(outs[1].x, self.dev)
                 self.check_evaluators(outs, cases)
 
     # ---------------------------------------------------------------------------------------
@@ -294,13 +304,13 @@ class _DevicePaths:
 
         for empty, cap in ((False, None), (False, cl.MAX_HALF_WIDTH), (True, None)):
             with self.subTest(empty=empty, max_half_width=cap):
-                res = {}
+                res = []
                 for name in self.backends():
                     src = cl._RandomTracks(xp=self.xp(name), empty=empty)
                     acc = STFTTrackAccumulator(cl.T_SEG, 5.0 / cl.T_SEG, 40, 0.3, force_backend=name)
-                    res[name] = stft_templates_from_tracks(src, acc, cl.SEG, cl.DT, return_info=True,
-                                                           **dict(cl.KW, max_half_width=cap))
-                (out, info), (ref, ref_info) = res[self.dev], res["cpu"]
+                    res.append(stft_templates_from_tracks(src, acc, cl.SEG, cl.DT, return_info=True,
+                                                          **dict(cl.KW, max_half_width=cap)))
+                (ref, ref_info), (out, info) = res
                 self.assertIsInstance(info["mode"], np.ndarray)
                 _assert_identical(info["mode"], ref_info["mode"])
                 self.assertTrue(np.any(ref_info["mode"] == 2))             # dense segments filled
@@ -352,7 +362,7 @@ class _DevicePaths:
                                             t_k[1:4], t_k[-1] + T_END_SLACK * np.array([0.5, 1.0, 2.0])]))
         t = t[: t.size // 4 * 4].reshape(4, -1)
         t_end = t_k[-1] + T_END_SLACK
-        res = {}
+        res = []
         for name in self.backends():
             xp = self.xp(name)
             on_device = tuple(xp.asarray(a) for a in (t_k, C, mkn, are, aim))   # every array, as FEW's
@@ -362,22 +372,26 @@ class _DevicePaths:
             self.assertEqual((k.t_last, k.max_index), (float(t_k[-1]), int(np.abs(mkn).max())))
             for a in k[0]:
                 self.assert_on(a, name)
+            # the lookup of polarizations_from_item: without the kernel it falls back to the
+            # reference and logs that once per process, which assertNoLogs alone can miss
+            self.assertIsNotNone(getattr(lisatools.get_backend(name), "emri_mode_sum", None))
             with self.assertNoLogs(mk.LOGGER, logging.WARNING):          # the compiled kernel ran
-                res[name] = polarizations_from_item(k, xp.asarray(t), t_end=t_end, amp_factor=mk.AMP,
-                                                    xp=xp, backend=name)
-            for a in res[name]:
+                res.append(polarizations_from_item(k, xp.asarray(t), t_end=t_end, amp_factor=mk.AMP,
+                                                   xp=xp, backend=name))
+            for a in res[-1]:
                 self.assert_on(a, name)
-        _assert_tree_close([_host(a) for a in res[self.dev]], [_host(a) for a in res["cpu"]])
+        ref, got = res
+        _assert_tree_close([_host(a) for a in got], [_host(a) for a in ref])
 
     def test_first_label_is_the_device_label(self):
         import lisatools.sources.windowed_response as wr
 
         offsets = {"on the grid": 86400.0, "3.7 s off": 1996.3, "tie": 86405.0}
-        res = {}
+        res = []
         for name in self.backends():
             orbits = self.response(name).orbits                     # one orbit table per backend
             xp = self.xp(name)
-            res[name] = []
+            res.append([])
             for label, offset in offsets.items():
                 wf = self.cached(("waveform", name, label), lambda: _response_waveform(name, offset, orbits))
                 for span, k0, hp, hc, t_out in bk.FirstLabelTest.windows(self, wf):
@@ -393,12 +407,13 @@ class _DevicePaths:
                                                       xp.asarray(t_out))
                     self.assertEqual(len(labels), 1)
                     first = wr._first_label(wf, span[0], k0)
-                    with self.subTest(backend=name, waveform=label, window=len(res[name])):
+                    with self.subTest(backend=name, waveform=label, window=len(res[-1])):
                         # the host label is the backend's own times[0], bit for bit
                         self.assertEqual(bk._bits(first), bk._bits(labels[0]))
-                    res[name].append((first, chans))
-        self.assertEqual(len(res[self.dev]), len(res["cpu"]))
-        for i, ((first, chans), (ref_first, ref_chans)) in enumerate(zip(res[self.dev], res["cpu"])):
+                    res[-1].append((first, chans))
+        ref, got = res
+        self.assertEqual(len(got), len(ref))
+        for i, ((first, chans), (ref_first, ref_chans)) in enumerate(zip(got, ref)):
             with self.subTest(window=i):
                 self.assertEqual(bk._bits(first), bk._bits(ref_first))
                 self.assert_on(chans, self.dev)
@@ -416,7 +431,7 @@ class _DevicePaths:
         order = (3, 0, 4, 2, 1)                    # every handling of bi.ROWS, out of order
         t = bi._times(self.response("cpu"))
         nper = int(bi.T_SEG / bi.DT)
-        res = {}
+        res = []
         for name in self.backends():
             resp = self.response(name)
             items = self.items_on(name, order)
@@ -425,12 +440,12 @@ class _DevicePaths:
             groups = resp.tracks_by_grid_length(self.items_on(name, (3, 0, 2)), grids)
             src = EMRITrackSource(resp, items, holders)
             acc = STFTTrackAccumulator(bi.T_SEG, 0.0, nper // 2 + 1, bi.ALPHA, force_backend=name)
-            res[name] = dict(
+            res.append(dict(
                 members=[m for m, _ in groups], x=[out.x for _, out in groups],
                 tracks=src.eval_tracks(self.xp(name).asarray(t)), track_span=src.track_span(),
                 signal_span=src.signal_span(), component_row=src.component_row,
-                template=stft_templates_from_tracks(src, acc, bi.SEG, bi.DT, n_side=40, return_info=True))
-        got, ref = res[self.dev], res["cpu"]
+                template=stft_templates_from_tracks(src, acc, bi.SEG, bi.DT, n_side=40, return_info=True)))
+        ref, got = res
         self.assertEqual([m.tolist() for m in ref["members"]], [[0], [1, 2]])
         for key in ("members", "x", "track_span", "signal_span"):
             with self.subTest(key):

@@ -285,7 +285,7 @@ class KernelItemTest(unittest.TestCase):
         self.assertEqual((psi, lam, beta), item[1])
         self.assertEqual(k.t_last, float(item[0][0][-1]))
         self.assertEqual(k.max_index, int(np.abs(item[0][2]).max()))
-        self.assertIs(k[0][0], t_k)
+        self.assertIs(k[0][0], item[0][0])                      # a float64 host t_k: no copy
         for other in (copy.copy(k), copy.deepcopy(k), pickle.loads(pickle.dumps(k))):
             self.assertIsInstance(other, KernelItem)
             self.assertEqual((other.t_last, other.max_index), (k.t_last, k.max_index))
