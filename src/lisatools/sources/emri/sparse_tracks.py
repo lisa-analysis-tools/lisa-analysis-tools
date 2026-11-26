@@ -574,6 +574,40 @@ def signed_amplitude_through_nulls(tdi_amp, tdi_phase, xp=np):
     return tdi_amp * (1.0 - 2.0 * (shift % 2)), tdi_phase - np.pi * shift
 
 
+def _cubic_at(spl, idx, dx, orders=(0,)):
+    """Values and derivatives of a gpubackendtools ``CubicSplineInterpolant``, from its coefficients.
+
+    The expressions of ``CubicSplineInterpolant.__call__``, without its per-call search, checks
+    and host synchronisations: the caller has located the knot intervals.
+
+    Args:
+        spl: The spline (its coefficient arrays ``y_flat``, ``c1_flat``, ``c2_flat``,
+            ``c3_flat``: rows of ``spl.length`` values).
+        idx: Flat positions ``row * spl.length + interval`` of the intervals, on the spline's
+            array module, any shape.
+        dx: Offsets of the times from the intervals' first knots, broadcastable to ``idx``.
+        orders (tuple, optional): Derivative orders, each 0, 1 or 2. Default ``(0,)``.
+
+    Returns:
+        tuple: One array per order, of the broadcast shape of ``idx`` and ``dx``.
+
+    Raises:
+        ValueError: An order other than 0, 1 or 2.
+    """
+    c1, c2, c3 = (getattr(spl, k)[idx] for k in ("c1_flat", "c2_flat", "c3_flat"))
+    vals = []
+    for d in orders:
+        if d == 0:
+            vals.append(spl.y_flat[idx] + c1 * dx + c2 * dx**2 + c3 * dx**3)
+        elif d == 1:
+            vals.append(c1 + 2 * c2 * dx + 3 * c3 * dx**2)
+        elif d == 2:
+            vals.append(2 * c2 + 6 * c3 * dx)
+        else:
+            raise ValueError(f"derivative order {d!r} is not 0, 1 or 2")
+    return tuple(vals)
+
+
 class SplinedTDIOutput:
     """A dense TDI response's amplitude and phase splined over its output grid, evaluable for
     any SUBSET of harmonics (a mode-batched caller keeps every temporary at a block's size).
@@ -584,6 +618,11 @@ class SplinedTDIOutput:
     :func:`tracer_from_tof_output` and the plunge tail read from a ``TDTDIOutput``: ``x``,
     ``xp``, ``nch``, ``eval_spline_vals(t, subs=None)`` (``(amp, r, carrier)``),
     ``eval_phase(t, subs=None)`` and ``eval_tdi(t)``. Used with ``response_grid="pixels"``.
+
+    The splines are evaluated from their coefficients (:func:`_cubic_at`): the harmonics of a
+    template share its response grid, so each call searches the grid once per template
+    (:meth:`_locate`) for every harmonic, channel and spline. A time outside a template's grid
+    raises ``ValueError`` (the splines are not extrapolated).
 
     Args:
         out (TDTDIOutput): Raw dense-kernel output (``return_spline=False``): ``x``
@@ -623,56 +662,130 @@ class SplinedTDIOutput:
         """``subs`` as a flat int64 host array (all harmonics for ``None``)."""
         return np.arange(self.num_sub) if subs is None else np.asarray(subs, dtype=np.int64).reshape(-1)
 
+    def _locate(self, t, row):
+        """The knot interval of harmonic ``row``'s response grid holding each time ``t`` and the
+        offset into it, ``(seg, dx)``, each ``(len(t),)``. gpubackendtools' rule: the interval
+        ``searchsorted(x, t, side="right") - 1``, the grid's last point in the last interval.
+
+        Raises:
+            ValueError: A time outside the grid (or NaN).
+        """
+        xp = self.xp
+        x = self.x[int(row)]
+        # the one value read back to the host per template and call
+        if not bool(xp.all((t >= x[0]) & (t <= x[-1]))):
+            raise ValueError("times outside the response grid of the harmonics' template: the "
+                             "splines are not extrapolated")
+        seg = xp.minimum(xp.searchsorted(x, t, side="right") - 1, int(x.shape[0]) - 2)
+        return seg, t - x[seg]
+
+    def _by_template(self, t, subs, fn):
+        """``fn(b, rows, seg, dx)`` for every template ``b`` among the harmonics ``subs``,
+        assembled in ``subs`` order.
+
+        ``rows`` are ``b``'s harmonics (in ``subs`` order) and ``seg``, ``dx`` the times'
+        intervals of its response grid (:meth:`_locate`), shared by everything ``fn``
+        evaluates. ``fn`` returns a tuple of arrays whose first axis runs over ``rows``.
+
+        Raises:
+            ValueError: No harmonic, or a time outside a template's grid.
+        """
+        xp = self.xp
+        if subs.size == 0:
+            raise ValueError("no harmonic to evaluate")
+        temp = self._temp[subs]
+        templates = np.unique(temp)
+        if templates.size == 1:                  # the rows are subs, in order: nothing to assemble
+            return fn(int(templates[0]), subs, *self._locate(t, subs[0]))
+        outs = None
+        for b in templates:
+            pos = np.flatnonzero(temp == b)
+            vals = fn(int(b), subs[pos], *self._locate(t, subs[pos[0]]))
+            if outs is None:
+                outs = tuple(xp.empty((subs.size,) + v.shape[1:]) for v in vals)
+            dst = xp.asarray(pos)
+            for o, v in zip(outs, vals):
+                o[dst] = v
+        return outs
+
+    def _chan_index(self, rows, seg):
+        """Flat positions in a channel spline's coefficients (row ``s * nch + ch``) of the
+        harmonics ``rows`` at the intervals ``seg``: ``(len(rows), nch, len(seg))``."""
+        start = (rows[:, None] * self.nch + np.arange(self.nch)[None, :]) * int(self.x.shape[-1])
+        return self.xp.asarray(start)[:, :, None] + seg[None, None, :]
+
+    def _carrier_at(self, b, t, rows, seg, dx, derivs=False):
+        """Carrier of template ``b``'s harmonics ``rows`` at the times ``t`` (intervals ``seg``,
+        offsets ``dx`` of the response grid): ``(carrier,)``, with ``derivs`` also its first two
+        time derivatives, each ``(len(rows), len(t))``. Here the carrier spline (row ``s``)."""
+        idx = self.xp.asarray(rows * int(self.x.shape[-1]))[:, None] + seg[None, :]
+        return _cubic_at(self._car_spl, idx, dx, (0, 1, 2) if derivs else (0,))
+
     def _eval_chan(self, spl, t, subs, derivative=0):
         """A per-(harmonic, channel) spline at the shared times ``t``: ``(len(subs), nch, M)``."""
-        xp = self.xp
-        t = xp.asarray(t, dtype=float)
-        n = subs.size
-        ind = xp.asarray(subs[:, None] * self.nch + np.arange(self.nch)[None, :])
-        return spl(xp.tile(t, (n, self.nch, 1)), ind_interps=ind, derivative=derivative)
+        t = self.xp.asarray(t, dtype=float)
+        return self._by_template(t, subs, lambda b, rows, seg, dx: _cubic_at(
+            spl, self._chan_index(rows, seg), dx, (derivative,)))[0]
 
     def carrier(self, t, subs=None):
         """Carrier phase ``(len(subs), len(t))``."""
-        xp = self.xp
         subs = self._subs(subs)
-        t = xp.asarray(t, dtype=float)
-        return self._car_spl(xp.tile(t, (subs.size, 1)), ind_interps=xp.asarray(subs))
+        t = self.xp.asarray(t, dtype=float)
+        return self._by_template(t, subs, lambda b, rows, seg, dx: self._carrier_at(b, t, rows, seg, dx))[0]
 
     def carrier_derivs(self, t, subs=None):
         """Carrier phase and its first two time derivatives, each ``(len(subs), len(t))``."""
-        xp = self.xp
         subs = self._subs(subs)
-        tt = xp.tile(xp.asarray(t, dtype=float), (subs.size, 1))
-        ind = xp.asarray(subs)
-        return tuple(self._car_spl(tt, ind_interps=ind, derivative=d) for d in (0, 1, 2))
+        t = self.xp.asarray(t, dtype=float)
+        return self._by_template(
+            t, subs, lambda b, rows, seg, dx: self._carrier_at(b, t, rows, seg, dx, derivs=True))
 
     def eval_tracer(self, t, subs=None):
         """``(amp, phase, f, fdot)`` at times ``t`` with ANALYTIC derivatives, one evaluation
         per time: ``f = (carrier' + r') / 2 pi`` and ``fdot = (carrier'' + r'') / 2 pi`` (the
         residual spline's own derivatives, the carrier's exact ones). A negative-frequency sub
         (a -m partner) is mirrored as in :func:`tracer_from_tof_output`. Each ``(len(subs),
-        nch, len(t))``."""
+        nch, len(t))``. ``subs`` may hold harmonics of several templates."""
         xp = self.xp
         subs = self._subs(subs)
-        car, car1, car2 = self.carrier_derivs(t, subs)
-        amp = self._eval_chan(self._amp_spl, t, subs)
-        ph = self._eval_chan(self._res_spl, t, subs) + car[:, None, :]
-        f = (self._eval_chan(self._res_spl, t, subs, derivative=1) + car1[:, None, :]) / (2 * np.pi)
-        fdot = (self._eval_chan(self._res_spl, t, subs, derivative=2) + car2[:, None, :]) / (2 * np.pi)
-        neg = f < 0
-        return amp, xp.where(neg, -ph, ph), xp.where(neg, -f, f), xp.where(neg, -fdot, fdot)
+        t = xp.asarray(t, dtype=float)
+
+        def tracer(b, rows, seg, dx):
+            idx = self._chan_index(rows, seg)
+            amp, = _cubic_at(self._amp_spl, idx, dx)
+            r, r1, r2 = _cubic_at(self._res_spl, idx, dx, (0, 1, 2))
+            car, car1, car2 = self._carrier_at(b, t, rows, seg, dx, derivs=True)
+            ph = r + car[:, None, :]
+            f = (r1 + car1[:, None, :]) / (2 * np.pi)
+            fdot = (r2 + car2[:, None, :]) / (2 * np.pi)
+            neg = f < 0
+            return amp, xp.where(neg, -ph, ph), xp.where(neg, -f, f), xp.where(neg, -fdot, fdot)
+
+        return self._by_template(t, subs, tracer)
 
     def eval_spline_vals(self, t, subs=None):
         """``(amp, r, carrier)`` at the shared times ``t``: ``(S, nch, M)``, ``(S, nch, M)``,
         ``(S, M)`` for ``S = len(subs)``."""
         subs = self._subs(subs)
-        return (self._eval_chan(self._amp_spl, t, subs), self._eval_chan(self._res_spl, t, subs),
-                self.carrier(t, subs))
+        t = self.xp.asarray(t, dtype=float)
+
+        def vals(b, rows, seg, dx):
+            idx = self._chan_index(rows, seg)
+            return (_cubic_at(self._amp_spl, idx, dx)[0], _cubic_at(self._res_spl, idx, dx)[0],
+                    self._carrier_at(b, t, rows, seg, dx)[0])
+
+        return self._by_template(t, subs, vals)
 
     def eval_phase(self, t, subs=None):
         """Channel phase ``r + carrier`` only (no amplitude): ``(len(subs), nch, len(t))``."""
         subs = self._subs(subs)
-        return self._eval_chan(self._res_spl, t, subs) + self.carrier(t, subs)[:, None, :]
+        t = self.xp.asarray(t, dtype=float)
+
+        def phase(b, rows, seg, dx):
+            r, = _cubic_at(self._res_spl, self._chan_index(rows, seg), dx)
+            return (r + self._carrier_at(b, t, rows, seg, dx)[0][:, None, :],)
+
+        return self._by_template(t, subs, phase)[0]
 
     def eval_tdi(self, t, subs=None):
         """Channel time series ``Re[amp exp(-i (r + carrier))]``, ``(len(subs), nch, len(t))``."""
@@ -751,6 +864,13 @@ class ExactPhaseTDIOutput(SplinedTDIOutput):
     def _carrier_spline(self, out):
         """No carrier spline: the carrier is exact (:meth:`carrier`)."""
         return None
+
+    def _carrier_at(self, b, t, rows, seg, dx, derivs=False):
+        """The exact carrier of :meth:`carrier` (with ``derivs``: of :meth:`carrier_derivs`) for
+        template ``b``'s harmonics ``rows``: from its own knots, so the response grid's ``seg``
+        and ``dx`` are not used."""
+        mk = self._mkn[self.xp.asarray(rows)]
+        return tuple(mk @ P.T for P in (self._P3_derivs(b, t) if derivs else (self._P3(b, t),)))
 
     def _P3(self, b, t):
         """Template ``b``'s three fundamental phases at the 1-D times ``t``: ``(len(t), 3)``."""
