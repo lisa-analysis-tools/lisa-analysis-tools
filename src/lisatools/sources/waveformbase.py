@@ -1241,7 +1241,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         data_td_settings: TDSettings,
         tdi_generation: str = "2nd generation",
         tdi_channels: str = "XYZ",
-        sampling_frequency: float = 0.4,
+        sampling_frequency: float | None = None,
         orbits: Orbits = None,
         tukey_alpha: float = 0.01,
         stft_dt: float = None,
@@ -1256,6 +1256,18 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         if tdi_channels != "XYZ":
             raise NotImplementedError(
                 "Only XYZ channels are supported for TDI on-the-fly waveforms for now."
+            )
+
+        # The on-the-fly kernel evaluates the response at the evaluation times themselves and
+        # never reads this rate (TDTDIonTheFly overrides its dt from them). It is pinned to the
+        # data rate anyway, as in TDPyResponseWaveformBase, so the two wrappers accept the same
+        # settings and wrapper_kwargs never records a rate the data do not have.
+        if sampling_frequency is None:
+            sampling_frequency = 1.0 / data_td_settings.dt
+        elif not np.isclose(sampling_frequency * data_td_settings.dt, 1.0, rtol=0.0, atol=1e-12):
+            raise ValueError(
+                f"sampling_frequency={sampling_frequency} must be 1 / data dt = "
+                f"{1.0 / data_td_settings.dt} (or None to derive it from data_td_settings)."
             )
 
         super().__init__(
