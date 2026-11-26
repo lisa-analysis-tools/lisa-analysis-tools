@@ -427,9 +427,7 @@ class GeneralSetup(Setup, GeneralSettings):
         # transform inside data_processor.pour() handles the projection.
         # Dispatch is by DomainSettingsBase child class -- never a string flag.
         if isinstance(domain_settings, STFTSettings):
-            nperseg = domain_settings.get_nperseg(dt)
-            self.window_alpha = self.window_taper_duration / (nperseg * dt)
-            window, _ = windowfun(self.window_type, nperseg, alpha=self.window_alpha)
+            window, self.window_alpha = self._stft_segment_window(domain_settings, dt)
             plot_kwargs_list = [
                 dict(channel=0, plot_type="stft", filename=self.artifacts_file_dir + "stft_data.png"),
                 dict(channel=0, plot_type="fd", time_bin=0, filename=self.artifacts_file_dir + "fd_data.png"),
@@ -553,6 +551,28 @@ class GeneralSetup(Setup, GeneralSettings):
             )
 
             self.logger.debug(f"Using sensitivity backend {type(self.sensitivity_backend).__name__} with kwargs: {self.sensitivity_backend.kwargs}")
+
+    def _stft_segment_window(self, domain_settings: STFTSettings, dt: float):
+        """The window of one STFT segment of data sampled at ``dt`` and its Tukey taper
+        fraction, which the templates take as ``window_alpha``: ``(window, window_alpha)``.
+
+        A contiguous grid is windowed with ``window_type`` at the taper
+        ``window_taper_duration``. An overlapping grid owns its segment window, Tukey with
+        alpha = 1, symmetric or periodic by its ``sym_window``: the two settings do not apply.
+        """
+        nperseg = domain_settings.get_nperseg(dt)
+        if domain_settings.overlap == 1:
+            window_alpha = self.window_taper_duration / (nperseg * dt)
+            window, _ = windowfun(self.window_type, nperseg, alpha=window_alpha)
+            return window, window_alpha
+        self.logger.info(
+            f"Overlapping STFT grid (overlap = {domain_settings.overlap}): the segments take the "
+            f"Tukey alpha = 1 window of the grid "
+            f"({'symmetric' if domain_settings.sym_window else 'periodic'}); window_type = "
+            f"{self.window_type!r} and window_taper_duration = {self.window_taper_duration} are "
+            "not used."
+        )
+        return asnumpy(domain_settings.segment_window(dt)), 1.0
 
     @property
     def stft_dt(self) -> Optional[float]:

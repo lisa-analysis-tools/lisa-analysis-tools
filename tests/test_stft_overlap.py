@@ -85,6 +85,7 @@ class ContiguousGridTest(unittest.TestCase):
             (T0, NPERSEG * DT, 1.0 / (NPERSEG * DT), N // NPERSEG, NPERSEG // 2 + 1, 1),
         )
         self.assertEqual(s.seg_duration, s.dt)
+        self.assertEqual(s.span, s.NT * s.dt)
         self.assertEqual(s.differential_component, s.df)
         self.assertEqual(s.redundancy, 1.0)
         self.assertIsNone(s.segment_window(DT))
@@ -144,6 +145,8 @@ class OverlappingGridTest(unittest.TestCase):
         self.assertEqual(s.window_power, self.WINDOW_POWER)
         self.assertEqual(s.redundancy, 1.0 / 3.0)
         self.assertEqual(s.differential_component, s.df / self.WINDOW_POWER)
+        # * From the first segment's start to the last one's end.
+        self.assertEqual(s.span, (s.NT - 1) * NHOP * DT + NPERSEG * DT)
 
     def test_copies_keep_overlap(self):
         s = self.settings
@@ -315,6 +318,21 @@ def _native_backends():
     return [(name, lisatools.get_backend(name)) for name in names]
 
 
+_ORBITS = []
+
+
+def _orbits():
+    """One set of equal-arm orbits for every native test, on a coarse grid over the first days:
+    the default grid, dense for linear interpolation over the mission, takes 2 GB per object."""
+    if not _ORBITS:
+        from lisatools.detector import EqualArmlengthOrbits
+
+        _ORBITS.append(EqualArmlengthOrbits(
+            force_backend="cpu", linear_interp_setup=False, t_arr=np.arange(0.0, 6.0 * DAY, 600.0)
+        ))
+    return _ORBITS[0]
+
+
 def _host(array):
     return array.get() if hasattr(array, "get") else np.asarray(array)
 
@@ -448,12 +466,11 @@ class GroupWindowTest(unittest.TestCase):
 
     def _group(self, settings, **window):
         from lisatools.analysiscontainer import AnalysisContainer, AnalysisContainerArray
-        from lisatools.detector import EqualArmlengthOrbits
         from lisatools.sensitivity import XYZSensitivityBackend
 
         shape = (3, settings.NT, settings.NF_active)
         sensitivity = XYZSensitivityBackend(
-            orbits=EqualArmlengthOrbits(force_backend="cpu"), settings=settings, force_backend="cpu"
+            orbits=_orbits(), settings=settings, force_backend="cpu"
         )
         sensitivity.sens_mat = np.zeros((3,) + shape, dtype=np.complex128)
         sensitivity.invC = np.ones((3,) + shape, dtype=np.complex128)
@@ -552,6 +569,135 @@ class InvalidInputTest(unittest.TestCase):
             signal.stft(settings, window=np.ones(NPERSEG - 1))
 
 
+class NoiseModelTest(unittest.TestCase):
+    """The noise model and the batched PSD likelihood on an overlapping grid.
+
+    The contiguous twin shares the grid's segment starts, bins and hence covariance, with the
+    weight df and one degree of freedom per pixel: its log-likelihood at two data scales gives
+    the quadratic and the log-det sums that the overlapping grid weights by df / window_power
+    and by its redundancy."""
+
+    NT, WALKERS = 6, 4
+
+    def _settings(self, overlap, **kwargs):
+        return STFTSettings(
+            t0=0.0, dt=DAY / 3.0, df=1.0 / DAY, NT=self.NT, NF=NATIVE_SAMPLES // 2 + 1,
+            min_freq=1.0e-3, max_freq=1.0e-3 + 120.0 / DAY, sample_cadence=NATIVE_CADENCE,
+            overlap=overlap, force_backend="cpu", **kwargs,
+        )
+
+    def _backend(self, settings, **kwargs):
+        from lisatools.sensitivity import XYZSensitivityBackend
+
+        return XYZSensitivityBackend(
+            orbits=_orbits(), settings=settings, force_backend="cpu", **kwargs
+        )
+
+    def setUp(self):
+        rng = np.random.default_rng(11)
+        k = self.WALKERS
+        self.params = np.column_stack([
+            15e-12 * (1 + 0.1 * rng.random(k)), 3e-15 * (1 + 0.1 * rng.random(k)),
+            1e-43 * rng.random(k), 1.5 * rng.random(k), 1e-3 * rng.random(k) + 1e-4,
+            2e-3 * rng.random(k) + 1e-3, 1e-3 * rng.random(k) + 5e-4,
+        ])
+        self.index = np.arange(k, dtype=np.int32)
+        self.overlapping = self._settings(3)
+        self.window = np.asarray(self.overlapping.segment_window(NATIVE_CADENCE))
+        size = 3 * self.NT * self.overlapping.NF_active
+        # * Noise-like: 2 df d^H C^-1 d of order one per pixel at these noise levels.
+        self.data = 1e-20 * np.sqrt(DAY) * (
+            rng.standard_normal((k, size)) + 1j * rng.standard_normal((k, size))
+        )
+
+    def _sums(self, twin):
+        """(-2 df sum Q, sum log|det C|) per walker, from the twin at two data scales."""
+        once = twin.compute_log_like(self.data, self.index, *self.params.T)
+        twice = twin.compute_log_like(np.sqrt(2.0) * self.data, self.index, *self.params.T)
+        quadratic = twice - once
+        return quadratic, quadratic - once
+
+    def _expected(self, twin):
+        quadratic, log_det = self._sums(twin)
+        self.assertTrue(np.all(quadratic < 0.0) and np.all(np.isfinite(log_det)))
+        s = self.overlapping
+        return quadratic / s.window_power - s.redundancy * log_det
+
+    def test_log_det_weighted_by_the_redundancy(self):
+        expected = self._expected(self._backend(self._settings(1)))
+        value = self._backend(self.overlapping).compute_log_like(
+            self.data, self.index, *self.params.T
+        )
+        np.testing.assert_allclose(value, expected, rtol=1e-11)
+        # * Not the plain sum: the log-det of every pixel counted in full differs.
+        plain = self._sums(self._backend(self._settings(1)))
+        self.assertGreater(
+            np.abs(value - (plain[0] / self.overlapping.window_power - plain[1])).min(), 1.0
+        )
+
+    def test_window_values_keep_the_level(self):
+        """The window's loss of power is in differential_component: the noise model of an
+        overlapping grid takes the window's shape only."""
+        power = np.sum(self.window**2) / self.window.size
+        self.assertAlmostEqual(power * 3 / self.overlapping.window_power, 1.0, delta=1e-14)
+        contiguous = self._backend(self._settings(1), window_values=self.window)
+        np.testing.assert_allclose(contiguous.noise_normalization, power, rtol=1e-14)
+        windowed = self._backend(self.overlapping, window_values=self.window)
+        np.testing.assert_allclose(windowed.noise_normalization, 1.0, rtol=1e-14)
+        plain = self._backend(self.overlapping)
+        np.testing.assert_allclose(
+            windowed.compute_log_like(self.data, self.index, *self.params.T),
+            plain.compute_log_like(self.data, self.index, *self.params.T), rtol=1e-12,
+        )
+
+    def test_convolved_window_keeps_the_level(self):
+        """The convolution kernel of an overlapping grid sums to one, and its likelihood is the
+        twin's under the same unit-power window, weighted as above."""
+        unit_window = self.window / np.sqrt(np.sum(self.window**2) / self.window.size)
+        convolved = self._backend(
+            self.overlapping, window_values=self.window, convolve_window=True
+        )
+        self.assertAlmostEqual(float(np.sum(convolved.window_kernel)), 1.0, delta=1e-13)
+        twin = self._backend(self._settings(1), window_values=unit_window, convolve_window=True)
+        self.assertAlmostEqual(float(np.sum(twin.window_kernel)), 1.0, delta=1e-13)
+        value = convolved.compute_log_like(self.data, self.index, *self.params.T)
+        np.testing.assert_allclose(value, self._expected(twin), rtol=1e-10)
+
+
+class EngineWindowTest(unittest.TestCase):
+    """The engine cuts the data of an overlapping grid with the grid's own segment window."""
+
+    def _window(self, settings):
+        import logging
+        from types import SimpleNamespace
+
+        from lisatools.globalfit.engine import GeneralSetup
+
+        stub = SimpleNamespace(
+            window_type="tukey", window_taper_duration=10.0 * DT,
+            logger=logging.getLogger("test_stft_overlap"),
+        )
+        return GeneralSetup._stft_segment_window(stub, settings, DT)
+
+    def test_contiguous_grid_keeps_the_configured_taper(self):
+        settings = get_stft_settings(record_times(), NPERSEG * DT, force_backend="cpu")
+        window, window_alpha = self._window(settings)
+        self.assertEqual(window_alpha, 10.0 / NPERSEG)
+        np.testing.assert_array_equal(window, tukey(NPERSEG, 10.0 / NPERSEG))
+
+    def test_overlapping_grid_takes_its_segment_window(self):
+        for sym_window in (True, False):
+            settings = get_stft_settings(
+                record_times(), NPERSEG * DT, overlap=OVERLAP, sym_window=sym_window,
+                force_backend="cpu",
+            )
+            window, window_alpha = self._window(settings)
+            self.assertEqual(window_alpha, 1.0)
+            np.testing.assert_array_equal(window, settings.segment_window(DT))
+            # * The transform takes it, and the group takes its taper fraction.
+            td_signal(np.zeros(N)).stft(settings, window=window)
+
+
 class GuardTest(unittest.TestCase):
     """Consumers that still assume contiguous segments refuse an overlapping grid."""
 
@@ -633,20 +779,21 @@ class GuardTest(unittest.TestCase):
         self.assertEqual((cell.sym_window, cell.differential_component),
                          (False, periodic.differential_component))
 
-    def test_batched_psd_likelihood(self):
-        from types import SimpleNamespace
-
-        from lisatools.sensitivity import XYZSensitivityBackend
-
-        stub = SimpleNamespace(basis_settings=self.settings)
-        with self.assertRaises(NotImplementedError):
-            XYZSensitivityBackend._log_like_batch(stub, *([None] * 14))
-
-    def test_band_structure(self):
+    def test_band_structure_spans_the_segments(self):
+        """The band layout takes the time the segments cover, not NT hops."""
         from lisatools.globalfit.moves.gbbandstructure import stft_band_structure
 
-        with self.assertRaises(NotImplementedError):
-            stft_band_structure(self.settings, 0.1)
+        structure = stft_band_structure(self.settings, 1.0)
+        self.assertEqual(structure.tobs_s, self.settings.span)
+        self.assertGreater(structure.tobs_s, self.settings.NT * self.settings.dt)
+        contiguous = get_stft_settings(
+            record_times(), NPERSEG * DT, min_freq=0.05, max_freq=0.3, force_backend="cpu"
+        )
+        # * The record holds whole segments but for 17 samples: both grids span the same time.
+        self.assertEqual(contiguous.span, self.settings.span)
+        np.testing.assert_array_equal(
+            np.asarray(structure.edges_hz), np.asarray(stft_band_structure(contiguous, 1.0).edges_hz)
+        )
 
     def test_gwtf_generator(self):
         try:

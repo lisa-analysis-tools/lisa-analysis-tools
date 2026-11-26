@@ -2184,7 +2184,7 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         data_index = xp.asarray(data_index).astype(xp.int64)
         t_ref = float(self.gb_stft_comp.t_ref)
         time_first = float(settings.t0) - t_ref
-        time_last = float(settings.t0) + int(settings.NT) * float(settings.dt) - t_ref
+        time_last = float(settings.t0) + float(settings.span) - t_ref
         f0, fdot = params_phys[:, 1], params_phys[:, 2]
         f_first = f0 + fdot * time_first
         f_last = f0 + fdot * time_last

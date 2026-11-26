@@ -2214,7 +2214,10 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             normalising the resulting PSD (accounts for windowing-induced loss
             of power). If ``convolve_window`` is ``True``, the window values are
             convolved with the sensitivity matrix components along the main frequency diagonal. 
-            Otherwise, only the amplitude is corrected.
+            Otherwise, only the amplitude is corrected. On an overlapping STFT grid the
+            loss of power is in the settings' ``differential_component`` already, so the
+            window is scaled to unit mean power here: the amplitude is left alone and the
+            convolution keeps the PSD's level.
         convolve_window: Whether to convolve the window with the sensitivity
             matrix components along the main frequency diagonal. Default is ``False``.
             If ``True``, the backend likelihood computation will be split in two steps, with the convolution applied in python.
@@ -2747,6 +2750,15 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             assert self.window_values.ndim == 1, "window_values must be a 1D array"
 
             num_points = self.window_values.shape[0]
+
+            if getattr(self.basis_settings, "overlap", 1) != 1:
+                # * An overlapping STFT grid already divides its inner products by the summed
+                # * squares of the segment windows (differential_component = df / window_power),
+                # * so the noise model takes the window's shape only: scaled to unit mean power,
+                # * its normalisation is one and its convolution kernel sums to one.
+                self.window_values = self.window_values / self.xp.sqrt(
+                    self.xp.sum(self.window_values ** 2) / num_points
+                )
 
             if self.convolve_window:
                 self.window_kernel = self._get_window_kernel()
@@ -3872,15 +3884,36 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
     ):
         """One ``psd_likelihood_wrap`` call for ``len(log_like_out)`` PSDs; writes into
         ``log_like_out`` (contiguous). Arguments are sanitized 1D arrays, see
-        :meth:`compute_log_like`."""
+        :meth:`compute_log_like`.
+
+        Every kernel sums ``-2 w Q - log|det C|`` over the basis elements, with ``w`` the weight
+        of the quadratic form ``Q``. A redundant basis (an overlapping STFT grid) weights the
+        log-det by its redundancy ``r``, as :func:`lisatools.diagnostic.noise_likelihood_term`
+        does: ``-2 w Q - r log|det C| = r (-2 (w / r) Q - log|det C|)``, so the kernels run at
+        the weight ``w / r`` (:attr:`_log_like_weight`) and their sums are scaled by ``r`` here.
+        """
         redundancy = getattr(self.basis_settings, "redundancy", 1.0)
+        # ! The scaling needs the finished sums: a redundant basis runs its kernels synchronously.
+        self._log_like_batch_kernels(
+            log_like_out, data, data_index, Soms, Sa, Amp, alpha, f_1, kn, f_2,
+            knots_position, knots_amplitude, convolve_window, run_async and redundancy == 1.0,
+        )
         if redundancy != 1.0:
-            # ! Both kernels below count a full log-det per basis element; a redundant basis needs
-            # ! it weighted by the redundancy (diagnostic.noise_likelihood_term does so).
-            raise NotImplementedError(
-                f"The batched PSD likelihood supports non-redundant bases only, got redundancy = "
-                f"{redundancy} (an overlapping STFT grid)."
-            )
+            log_like_out *= redundancy
+
+    @property
+    def _log_like_weight(self) -> float:
+        """Weight of the quadratic form in the kernels of :meth:`_log_like_batch`: the
+        differential component, over the redundancy of the basis."""
+        return float(self.basis_settings.differential_component) / getattr(
+            self.basis_settings, "redundancy", 1.0
+        )
+
+    def _log_like_batch_kernels(
+        self, log_like_out, data, data_index, Soms, Sa, Amp, alpha, f_1, kn, f_2,
+        knots_position, knots_amplitude, convolve_window, run_async,
+    ):
+        """The kernel calls of :meth:`_log_like_batch`, at the weight :attr:`_log_like_weight`."""
         xp = self.xp
         num_psds = len(log_like_out)
 
@@ -3948,7 +3981,7 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             f_2,
             splines_weights_isi_oms,
             splines_weights_testmass,
-            self.basis_settings.differential_component,
+            self._log_like_weight,
             self.num_freqs,
             self.num_times,
             self.dips_mask,

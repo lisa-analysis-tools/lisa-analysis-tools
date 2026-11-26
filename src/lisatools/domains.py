@@ -1855,6 +1855,12 @@ class STFTSettings(DomainSettingsBase):
         """Length of one segment (seconds): ``overlap`` hops."""
         return self.overlap * self.dt
 
+    @property
+    def span(self) -> float:
+        """Time the segments cover (seconds), from the first start to the last end:
+        ``(NT - 1) dt + seg_duration``, which is ``NT dt`` on a contiguous grid."""
+        return (self.NT + self.overlap - 1) * self.dt
+
     def _symmetric_window_samples(self) -> int:
         """N, the samples of a segment under the symmetric window."""
         if self.sample_cadence is None:
@@ -1983,7 +1989,7 @@ class STFTSettings(DomainSettingsBase):
         if tmin < self.t0:
             raise ValueError("tmin must be greater than or equal to t0.")
         # * The last segment ends overlap - 1 hops after the last start: t0 + NT dt when contiguous.
-        if tmax > self.t0 + (self.NT + self.overlap - 1) * self.dt:
+        if tmax > self.t0 + self.span:
             raise ValueError("tmax must be less than or equal to the end of the last segment.")
         f_min_active = self.f_arr[0]
         f_max_active = self.f_arr[-1]

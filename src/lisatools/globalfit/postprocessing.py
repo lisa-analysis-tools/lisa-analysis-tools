@@ -30,7 +30,7 @@ from tqdm import tqdm
 from ..analysiscontainer import AnalysisContainerArray
 from ..datacontainer import DataResidualArray
 from ..domains import FDSettings, STFTSettings, TDSettings
-from ..utils.utility import windowfun
+from ..utils.utility import asnumpy, windowfun
 from .gathergalaxy import gather_gb_samples
 
 if TYPE_CHECKING:
@@ -1325,7 +1325,11 @@ class RunMetadata(MetadataBase):
                 f"Domain settings of type '{type(domain_settings).__name__}' not supported"
             )
 
-        window_values, _ = windowfun(self.window_type, N, alpha=self.window_alpha)
+        if isinstance(domain_settings, STFTSettings) and domain_settings.overlap != 1:
+            # * An overlapping grid owns its segment window (the engine cut the data with it).
+            window_values = asnumpy(domain_settings.segment_window(self.time_step))
+        else:
+            window_values, _ = windowfun(self.window_type, N, alpha=self.window_alpha)
 
         if "data_td_settings" not in sensitivity_kwargs:
             data_td_settings = self.get_data_td_settings()

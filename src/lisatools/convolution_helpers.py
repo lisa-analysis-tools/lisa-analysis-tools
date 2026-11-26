@@ -226,7 +226,7 @@ def _fused_ll_compiled(backend, bases, coeffs, data, data_index, gal_conv, gal_r
     _require_compiled(backend, "psd_likelihood_basis_wrap")(
         out, data, data_index, coeffs, *bases, *gal_args, *spl_args,
         xp.ascontiguousarray(backend.dips_mask, dtype=bool).reshape(-1),
-        float(backend.basis_settings.differential_component),
+        backend._log_like_weight,
         num_freqs, num_times, num_psds, data.size // (3 * total), n_basis,
     )
     return out

@@ -6731,13 +6731,13 @@ class GBSplitMergeCellsMixin:
     def _coherent_bin_mhz(self):
         """One coherent resolution element, 1 / Tobs, in mHz: the unit of the settings given in bins.
 
-        On FD and WDM production's ``df`` is 1 / Tobs. On STFT the bin comes from the span ``NT * dt`` that the band
-        layout uses (``gbbandstructure.stft_band_structure``).
+        On FD and WDM production's ``df`` is 1 / Tobs. On STFT the bin comes from the span of the segments that the
+        band layout uses (``gbbandstructure.stft_band_structure``).
         """
         settings = getattr(self, "_basis_settings", None)
         # ! STFTSettings.df is the segment's pixel spacing 1 / dt, not 1 / Tobs (714 times wider over 714 days)
         if isinstance(settings, STFTSettings):
-            return 1e3 / (float(settings.NT) * float(settings.dt))
+            return 1e3 / float(settings.span)
         return self.df * 1e3
 
     def _cell_state(self, band_sorter, picked, kernel_width, cutoff, blocked=None):
@@ -7266,10 +7266,10 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
                 f"{type(self).__name__} takes its F-statistic and swap rows from the DFFR response "
                 f"only, not {response!r}."
             )
-        # * The span T = NT dt and the epoch fraction mu = (t0 + T / 2 - t_ref) / T: f0, fdot and
+        # * The span T of the segments and the epoch fraction mu = (t0 + T / 2 - t_ref) / T: f0, fdot and
         # * phi0 are values at the comp's t_ref, the catalogue epoch (the move's own t_ref argument
         # * belongs to the FD computation)
-        self._observation_seconds = float(settings.NT) * float(settings.dt)
+        self._observation_seconds = float(settings.span)
         reference_time = float(self.gb_stft_comp.t_ref)
         self._epoch_fraction = (
             (float(settings.t0) + 0.5 * self._observation_seconds - reference_time)

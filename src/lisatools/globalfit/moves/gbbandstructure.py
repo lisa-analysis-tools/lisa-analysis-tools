@@ -302,13 +302,15 @@ def stft_band_structure(domain_settings: STFTSettings, alpha: float, *,
 
     Every grid quantity comes from ``domain_settings``: ``min_freq`` and
     ``max_freq`` (already snapped to the grid by their setters), ``df`` as the
-    pixel spacing, and ``NT * dt`` as the span.
+    pixel spacing, and ``span`` as the observation time.
 
-    ``STFTSettings.dt`` IS the segment length DT_STFT, not the data
-    cadence, and ``df`` IS DF_STFT = 1/dt. There is no ``Tobs`` attribute,
-    and ``get_stft_settings`` FLOORS ``NT``, so ``NT * dt`` can be shorter
-    than the record the settings were built from. That shorter span is the
-    right one: it is what the layout actually sees.
+    ``STFTSettings.dt`` is the spacing of the segment starts, not the data
+    cadence: the segment length DT_STFT on a contiguous grid, where ``df`` IS
+    DF_STFT = 1/dt, and a hop of it on an overlapping one. There is no
+    ``Tobs`` attribute, and ``get_stft_settings`` FLOORS ``NT``, so the span
+    of the segments, ``NT * dt`` when contiguous, can be shorter than the
+    record the settings were built from. That shorter span is the right one:
+    it is what the layout actually sees.
 
     ``k = 4``, ``q = 0.99`` and the midpoint convention are the decided
     recipe. ``max_over_band`` (the maximum over the trial span, iterated to a
@@ -321,18 +323,12 @@ def stft_band_structure(domain_settings: STFTSettings, alpha: float, *,
     Sequential scalar recurrence, so it runs on the host whatever ``xp``
     is; only the finished edge array is moved, once.
     """
-    if domain_settings.overlap != 1:
-        # ! The span below is NT * dt, the length of contiguous segments only.
-        raise NotImplementedError(
-            f"stft_band_structure supports contiguous STFT grids only (overlap = 1), got "
-            f"overlap = {domain_settings.overlap}."
-        )
     if convention not in ("midpoint", "max_over_band"):
         raise ValueError(f"convention must be 'midpoint' or 'max_over_band'; "
                          f"got {convention!r}")
     min_freq = float(domain_settings.min_freq)
     max_freq = float(domain_settings.max_freq)
-    tobs_s = float(domain_settings.NT) * float(domain_settings.dt)
+    tobs_s = float(domain_settings.span)
     if not max_freq > min_freq > 0.0:
         raise ValueError(f"need 0 < min_freq < max_freq; got {min_freq}, {max_freq}")
 
