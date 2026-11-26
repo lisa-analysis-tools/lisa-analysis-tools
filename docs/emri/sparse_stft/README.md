@@ -267,8 +267,12 @@ template, start_freqs, start_times = wf(m1, m2, a, p0, e0, x0, dist, qK, phiK,
 ```
 
 Batches: pass 1-D arrays for the parameters (one FEW call per source, one accumulator launch for
-the batch). The l2d EMRI block resolves waveform classes in `lisatools.sources.emri.waveform`, so
-in the run configuration:
+the batch). The sparse response runs once per response-grid length (a batch with G distinct
+lengths is G kernel calls) and rows never share a padded grid, so a row's template does not
+depend on its batch; `EMRISpecialMove` scores a split's rows in one waveform call when the
+waveform sets `accepts_batch` (`EMRISparseSTFTWaveform` does), and one row per call when that
+call raises `WaveformDomainError`. The l2d EMRI block resolves waveform classes in
+`lisatools.sources.emri.waveform`, so in the run configuration:
 
 ```yaml
 waveform:

@@ -6,7 +6,9 @@ through its own ``_apply_response``. The caller says where production's input se
 ``0 <= k < n_prod`` and zeros elsewhere), the only source-specific piece. Fed production's own
 ``h_plus``, ``h_cross`` on :func:`window_input_range`, :func:`response_on_window` returns the
 channels of ``compute_tdi_channels`` at the requested data samples, to the float floor of
-production itself.
+production itself. Their alignment rests on the base class's time-label arithmetic in
+``_apply_response`` (the labels, ``t0_shift_to_data``, the cut at ``data_t0``), which
+:func:`_first_label` emulates on the host with the same float operations.
 
 Where the margins come from (``pyResponseTDI`` and ``LISAResponse.cu``):
 
@@ -91,11 +93,11 @@ def _first_label(wf, t_w0: float, k0: int) -> float:
     host: its first output time label at or after ``data_t0``.
 
     The same float operations on the same host values as ``_apply_response``: input sample
-    ``k0 + k`` labelled ``((t_w0 - waveform_t0) + (k0 + k) dt) + waveform_t0`` (``merger_time``
-    0, as every ``_apply_response`` of the package forces it, adds nothing), shifted by
+    ``k0 + k`` labelled ``((t_w0 - waveform_t0) + (k0 + k) dt) + waveform_t0`` (the
+    ``merger_time`` ``0.0`` that :func:`response_on_window` passes adds nothing), shifted by
     ``t0_shift_to_data``, the labels before ``data_t0`` dropped. So the value is the device's,
     without reading it back. If every label lies before ``data_t0`` (the response returns none),
-    it is the label the next input sample would have.
+    it is the label at about ``data_t0``, that of an input index past the end of the input.
     """
     dt, w0 = float(wf.dt), float(wf.waveform_t0)
 

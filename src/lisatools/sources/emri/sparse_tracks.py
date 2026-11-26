@@ -1705,9 +1705,9 @@ class EMRITrackSource:
             # every harmonic of every group: its group, its row in the group's output and its
             # template (a position in ``tracked``), then sorted by template
             group, sub, temp = [], [], []
-            for g, (members, out) in enumerate(groups):
+            for group_index, (members, out) in enumerate(groups):
                 local = np.asarray(out._temp, dtype=np.int64)
-                group.append(np.full(local.size, g, dtype=np.int64))
+                group.append(np.full(local.size, group_index, dtype=np.int64))
                 sub.append(np.arange(local.size, dtype=np.int64))
                 temp.append(np.asarray(members, dtype=np.int64)[local])
                 self._outs.append(out)
