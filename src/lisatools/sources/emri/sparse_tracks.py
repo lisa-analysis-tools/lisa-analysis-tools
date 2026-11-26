@@ -664,8 +664,19 @@ class SplinedTDIOutput:
 
     def _locate(self, t, row):
         """The knot interval of harmonic ``row``'s response grid holding each time ``t`` and the
-        offset into it, ``(seg, dx)``, each ``(len(t),)``. gpubackendtools' rule: the interval
-        ``searchsorted(x, t, side="right") - 1``, the grid's last point in the last interval.
+        offset into it, ``(seg, dx)``, each ``(len(t),)``: ``searchsorted(x, t, side="right") -
+        1`` on the template's own grid, the grid's last point in the last interval.
+
+        gpubackendtools' ``CubicSplineInterpolant.__call__`` states the same rule but searches
+        all rows of a call at once, row ``k`` shifted by ``k (span + 1)``: a time within about
+        half an ulp of that shift below a grid point (a few microseconds for 594 rows over a
+        year, up to thousands of ulp of the time) rounds onto the point there and takes the
+        interval after it. Here it takes the one it lies in. The two cubics agree there to
+        rounding in value and first derivative (5e-16 of the largest) and in the second
+        derivative to the spline's continuity at the knot (measured at that size: up to 6e-9 of
+        the largest ``fdot`` with the parent's carrier spline of ~1e7 rad, 8e-13 with the exact
+        carrier). At a grid point, at any other time and on a call's first row the two agree
+        bit for bit.
 
         Raises:
             ValueError: A time outside the grid (or NaN).

@@ -3,10 +3,12 @@
 :class:`SplinedTDIOutput` and :class:`ExactPhaseTDIOutput` spline the response's amplitude and
 phase with gpubackendtools' ``CubicSplineInterpolant`` and evaluate the splines from their
 coefficient arrays, with one search of the response grid per template and call. These tests pin
-every evaluator, bit for bit on the CPU, to the splines' own ``__call__`` (the implementation
-before, kept here as the reference), for two templates on different response grids padded to a
-common length as :meth:`EMRISparseResponse.tracks` pads them. No FEW generator is needed: the
-response output and the dense-output phases are synthetic.
+every evaluator on the CPU to the splines' own ``__call__`` (the implementation before, kept here
+as the reference): bit for bit at grid points and generic times, for two templates on different
+response grids padded to a common length as :meth:`EMRISparseResponse.tracks` pads them. Just
+below a grid point ``__call__``'s search of all rows at once could take the next interval: there
+the differences are bounded instead (:class:`NearGridPointTest`, at the size of a production
+row). No FEW generator is needed: the response output and the dense-output phases are synthetic.
 """
 import unittest
 from unittest import mock
@@ -150,6 +152,19 @@ def _forbidden_call(self, *args, **kwargs):
     raise AssertionError("CubicSplineInterpolant.__call__ was used")
 
 
+def year_outputs():
+    """One template at the size of a production row: 198 harmonics, 3 channels and a
+    1500-point response grid over a year (:func:`sparse_response_grid` of 300 uneven knots,
+    padded with :func:`pad_grid`). Returns ``(grid, (SplinedTDIOutput, ExactPhaseTDIOutput))``."""
+    from lisatools.sources.emri.sparse_tracks import pad_grid, sparse_response_grid
+
+    rng = np.random.default_rng(5)
+    t_k = _knots(0.0, 365 * DAY, 300, rng)
+    grid = T0 + pad_grid(sparse_response_grid(t_k, 0.0, 365 * DAY, 43200.0, 600.0), 1500)
+    mkn = np.stack([rng.integers(-10, 11, 198), np.zeros(198, dtype=int), rng.integers(-20, 21, 198)], axis=1)
+    return grid, build_outputs([T0 + t_k], [grid], [mkn])
+
+
 class _TrackEvaluationTests:
     """Shared by the splined carrier (:class:`SplinedTDIOutput`) and the exact one
     (:class:`ExactPhaseTDIOutput`); ``self.out`` is set by the subclass."""
@@ -246,6 +261,78 @@ class ExactCarrierTest(_TrackEvaluationTests, unittest.TestCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.out = cls.outputs[1]
+
+
+#: Times ``point - j ulp(point)`` just below a response-grid point, for these ``j``.
+_ULPS_BELOW = (0, 1, 2, 16, 256, 512, 4096)
+
+#: Accepted ``|new - old|`` just below a grid point, relative to the output's largest ``|old|``:
+#: values, phases and first derivatives at rounding level; a second derivative to the spline's
+#: continuity at the knot, much looser for the parent's carrier spline of ~1e7 rad.
+_REL = 1e-14
+_FDOT_REL = {"SplinedTDIOutput": 1e-7, "ExactPhaseTDIOutput": 1e-11}
+
+#: Per evaluator, what each output is: ``"fdot"`` a second time derivative, ``"tdi"`` the
+#: channel ``Re[amp exp(-i phase)]``, ``"val"`` anything else.
+_KINDS = {"eval_tracer": ("val", "val", "val", "fdot"), "eval_spline_vals": ("val", "val", "val"),
+          "eval_phase": ("val",), "eval_tdi": ("tdi",), "carrier": ("val",),
+          "carrier_derivs": ("val", "val", "fdot")}
+
+
+class NearGridPointTest(unittest.TestCase):
+    """Times just below a response-grid point, at the size of a production row.
+
+    The evaluators find a time's interval on its template's own grid
+    (``searchsorted(x, t, side="right") - 1``). gpubackendtools' ``__call__`` searched all rows
+    of a call at once, row ``k`` shifted by ``k (span + 1)``, so a time within about half an ulp
+    of that shift below a grid point rounded onto the point and was evaluated on the interval
+    after it (here up to 512 ulp below; the reach grows with the rows and the span). The two
+    cubics agree there to rounding in value and first derivative and to the spline's
+    continuity in the second. Row 0 of the old call is not shifted and stays exact, as does
+    every time on a grid point.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        grid, cls.outputs = year_outputs()
+        cls.points = grid[1:]                       # below the first point is outside the grid
+
+    def _below(self, j):
+        return self.points - j * np.spacing(self.points)
+
+    def test_against_the_spline_call(self):
+        for out in self.outputs:
+            cls = type(out).__name__
+            subs = np.arange(out.num_sub)          # all rows, so the old call shifts rows k > 0
+            for j in _ULPS_BELOW:
+                t = self._below(j)
+                amp, res, car = _ref_eval_spline_vals(out, t, subs)
+                # Re[a exp(-i phi)] moves by at most |da| + |a| |dphi|
+                tdi_scale = np.abs(amp).max() * (1.0 + np.abs(res + car[:, None, :]).max())
+                del amp, res, car
+                for name, ref in _EVALUATORS:
+                    got, want = getattr(out, name)(t, subs=subs), ref(out, t, subs)
+                    if not isinstance(want, tuple):
+                        got, want = (got,), (want,)
+                    for k, (g, w, kind) in enumerate(zip(got, want, _KINDS[name])):
+                        with self.subTest(output=cls, method=name, k=k, ulps_below=j):
+                            if j == 0:
+                                np.testing.assert_array_equal(g, w)
+                                continue
+                            first = (0,) * (w.ndim - 1)        # harmonic 0, channel 0
+                            np.testing.assert_array_equal(g[first], w[first])
+                            scale = tdi_scale if kind == "tdi" else np.abs(w).max()
+                            rel = _FDOT_REL[cls] if kind == "fdot" else _REL
+                            np.testing.assert_allclose(g, w, rtol=0, atol=rel * scale)
+
+    def test_the_old_call_used_the_next_interval(self):
+        """The premise of the test above: at 16 ulp below the points the two differ."""
+        t = self._below(16)
+        for out in self.outputs:
+            subs = np.arange(out.num_sub)
+            with self.subTest(output=type(out).__name__):
+                amp, amp_ref = out.eval_tracer(t, subs)[0], ref_eval_tracer(out, t, subs)[0]
+                self.assertGreater(int(np.sum(amp != amp_ref)), 0)
 
 
 if __name__ == "__main__":
