@@ -16,6 +16,7 @@ from ...domains import DomainSettingsBase
 from ...utils.constants import *
 from ...utils.typing import NDArrayLike
 from ...jax.jaxbase import JaxBase
+from ...response.tdionfly import signed_amplitude_through_nulls
 from ..waveformbase import SNRWaveform, TDPyResponseWaveformBase, TDTDIOnFlyWaveformBase
 
 try:
@@ -591,6 +592,48 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             return self.waveform_delta_t
         return 0.1 if self.waveform.coarse_grain else self.dt
 
+    @property
+    def mode_m(self) -> NDArrayLike:
+        """Signed azimuthal number ``m`` of each output mode, in phentax's order.
+
+        The ``m >= 0`` modes (``waveform.mms``, the 22 mode first), then the ``m < 0`` partners
+        when ``include_negative_modes`` is on (``waveform.negative_mms``).
+        """
+        ells, mms = np.asarray(self.waveform.ells), np.asarray(self.waveform.mms)
+        if ells[0] != 2 or mms[0] != 2:
+            raise ValueError(f"phentax's first mode must be the 22 mode, got ({ells[0]}, {mms[0]})")
+        m = np.concatenate([mms, np.asarray(self.waveform.negative_mms)]).astype(float)
+        return self.xp.asarray(m)
+
+    @staticmethod
+    def _sign_through_amplitude_zeros(
+        amp: NDArrayLike, phase: NDArrayLike, m: NDArrayLike, xp: ArrayModule
+    ) -> Tuple[NDArrayLike, NDArrayLike]:
+        """Turn each step of pi at a zero of a mode amplitude into a sign change of the amplitude.
+
+        Phentax returns ``(|A|, unwrap(arg))`` per mode, so where a mode amplitude passes through
+        zero (the (2, 1) mode near merger for some mass ratios and spins) the amplitude has a kink
+        and the phase a step of pi, which the on-the-fly splines ring on. The phase minus its
+        carrier ``(m / 2) phi_22`` moves slowly, so the step stands out there and
+        :func:`~lisatools.response.tdionfly.signed_amplitude_through_nulls` decides it. The complex
+        mode ``amp exp(i phase)`` is unchanged at every node, and a mode without a zero is
+        returned bit for bit.
+
+        Args:
+            amp: Mode amplitudes, shape (Nbatch, num_modes, num_points).
+            phase: Mode phases, same shape; mode 0 is the 22 mode.
+            m: Signed ``m`` per mode, shape (num_modes,).
+            xp: Array module (numpy or cupy).
+
+        Returns:
+            ``(amp, phase)`` of the same shapes.
+        """
+        carrier = (xp.asarray(m) / 2.0)[None, :, None] * phase[:, :1, :]
+        residual = phase - carrier
+        amp_signed, residual_signed = signed_amplitude_through_nulls(amp, residual, xp=xp)
+        # residual - residual_signed is pi times the flips so far (exactly 0 without a flip)
+        return amp_signed, phase - (residual - residual_signed)
+
     def get_amp_phase(
         self,
         m1: NDArrayLike,
@@ -670,6 +713,9 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         # to h+/hx); multiplying it into the phase would bend the frequency over the ramp.
         amplitude = amplitude[..., -num_keep:] * ramp[:, None, :]
         phase = self._extend_phase_into_padding(times_out, phase[..., -num_keep:], num_pad, xp=self.xp)
+
+        # a zero of a mode amplitude reaches the splines as a sign change, not as a step of pi
+        amplitude, phase = self._sign_through_amplitude_zeros(amplitude, phase, self.mode_m, xp=self.xp)
 
         return times_out, amplitude, phase
 
