@@ -398,7 +398,36 @@ class TDTDIonTheFly(TDIonTheFly):
         return TDTDIOutput(
             tdi_output.x, tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref, fill_splines=fill_splines
         )
-    
+
+
+def signed_amplitude_through_nulls(amp, phase, xp=np):
+    """``(amp, phase)`` made continuous through the zeros of a signed amplitude.
+
+    Where a signed amplitude passes through zero, the same complex value ``amp exp(+-i phase)``
+    can be written with a sign change of the amplitude or with a step of pi in the phase. A
+    spline follows the first between two samples and not the second. Here every step of ``phase``
+    between neighbouring samples is reduced by its nearest multiple of pi, and an odd multiple
+    changes the sign of the amplitude from there on: the values at the samples describe the same
+    complex quantity as before. This needs ``phase`` to move by less than pi / 2 between samples
+    wherever the amplitude is not negligible; a non-finite step is left alone.
+
+    Uses: the nulls of the TDI response of an EMRI harmonic on its uneven response grid
+    (:class:`~lisatools.sources.emri.sparse_tracks.SplinedTDIOutput`), and the zeros of an MBH
+    mode amplitude, decided on the mode phase minus its ``(m / 2) phi_22`` carrier
+    (:class:`~lisatools.sources.bbh.waveform.PhenomTHMTDIOnFlyWaveform`).
+
+    Args:
+        amp, phase: ``(..., N)`` along the samples.
+        xp: Array module of the inputs.
+
+    Returns:
+        ``(amp, phase)`` with the shapes of the inputs.
+    """
+    steps = xp.rint(xp.diff(phase, axis=-1) / np.pi)
+    steps = xp.where(xp.isfinite(steps), steps, 0.0)     # a time without a phase stays local
+    shift = xp.concatenate([xp.zeros_like(phase[..., :1]), xp.cumsum(steps, axis=-1)], axis=-1)
+    return amp * (1.0 - 2.0 * (shift % 2)), phase - np.pi * shift
+
 
 class TDIOutput(FastLISAResponseParallelModule):
     def __init__(self, x, tdi_amp, tdi_phase, phase_ref, fill_splines=True, **kwargs):
