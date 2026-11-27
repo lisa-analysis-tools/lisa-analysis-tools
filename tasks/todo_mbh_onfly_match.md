@@ -154,7 +154,20 @@ phentax leaves in the batch padding (a known source of spurious onset strain).
 ## Round 2 implementation (2026-11-27, user: "yes go ahead with round 2")
 Spec docs/superpowers/specs/2026-11-27-mbh-onfly-round2-design.md, plan
 docs/superpowers/plans/2026-11-27-mbh-onfly-round2.md (inline execution).
-- [ ] Task 1: signed_amplitude_through_nulls moves to response/tdionfly.py (+ helper tests)
-- [ ] Task 2: MBH adapter signs modes through amplitude zeros (mode_m, _sign_through_amplitude_zeros)
-- [ ] Task 3: onset_taper_time + ramp comment; harness --ref-onset ramp (default) / zeroed
-- [ ] Task 4: branch verification (round-3 test list) and records
+- [x] Task 1: signed_amplitude_through_nulls moves to response/tdionfly.py (+ helper tests) — 2471c685
+- [x] Task 2: MBH adapter signs modes through amplitude zeros (mode_m, _sign_through_amplitude_zeros) — 87dea8d4
+- [x] Task 3: onset_taper_time + ramp comment; harness --ref-onset ramp (default) / zeroed — 49c19336
+- [x] Task 4: branch verification (round-3 test list) and records
+Review (2026-11-27):
+- Harness (CPU, private build), full-band white / PSD mismatch:
+  heavy, ramp reference 1.672e-12 / 2.797e-11 (vs zeroed A: 1.012e-10 / 1.953e-09, identical to round 3,
+  so B is bit-unchanged for a system without a zero); heavy-cg ramp 2.122e-11 / 3.042e-10;
+  light-cg ramp: merger peak |B-A| 1.7-2.4e-5 of peak at +330..370 s (was 2.92e-4 at +285 s; what is
+  left is A's own dt=5 floor), white 9.2e-11, PSD 1.08e-7.
+- Tests on the round-3 list (21 files present) + the new file: 246 passed / 19 failed / 13 errors /
+  43 skipped vs round 3 237 / 19 / 13 / 42: the differences are the 9 new passing tests and the EMRI
+  re-export test, which skips without FEW. Failures and errors pre-existing (FEW, compiled GBGPU, l2d_sources).
+- Expected merge note: feat-emri-device-frontend adds code right after the helper's old place in
+  sources/emri/sparse_tracks.py: keep their addition, drop the helper body (now imported from tdionfly).
+- Open: GPU run on the box (tiered scratch at N >> 2300, and the new adapter code on cupy); dev's
+  per-call delta_t API; coarse-grid ramp resolution (chi^2 ~3e-3); production template truncation.
