@@ -150,3 +150,11 @@ phentax leaves in the batch padding (a known source of spurious onset strain).
       Ramp off, the abrupt strain onset gives a ~35 s TDI burst (2nd-gen TDI terms switch on one delay at a
       time, the low-f cancellation is incomplete): this is the broadband "spike". The ramp is doing real work.
 - [x] Report to the user; pick the 21-mode fix and the ramp policy with them (proposal sent 2026-11-26).
+
+## Round 2 implementation (2026-11-27, user: "yes go ahead with round 2")
+Spec docs/superpowers/specs/2026-11-27-mbh-onfly-round2-design.md, plan
+docs/superpowers/plans/2026-11-27-mbh-onfly-round2.md (inline execution).
+- [ ] Task 1: signed_amplitude_through_nulls moves to response/tdionfly.py (+ helper tests)
+- [ ] Task 2: MBH adapter signs modes through amplitude zeros (mode_m, _sign_through_amplitude_zeros)
+- [ ] Task 3: onset_taper_time + ramp comment; harness --ref-onset ramp (default) / zeroed
+- [ ] Task 4: branch verification (round-3 test list) and records
