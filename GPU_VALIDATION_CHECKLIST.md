@@ -79,6 +79,20 @@ items arise; check off with notes + date when validated.
 - [ ] **ICRS orbits end-to-end**: `L1Orbits(frame='icrs')` + raw catalogue
   `(ra, dec, psi_icrs)` through the response on GPU; CPU smoke verified
   injection/template overlap = 1.0 in synthetic mode.
+- [ ] **On-the-fly MBH template = CPU (box gate)**: `pytest -rA tests/test_mbh_onfly_gpu.py`
+  (phentax on JAX-GPU; phentax turns on x64 itself). Compares `PhenomTHMTDIOnFlyWaveform` GPU vs
+  CPU on 1647 / 4976 / 9723 / 221545 evaluation nodes per mode (light-cg, heavy-cg, light, heavy:
+  shared, opt-in and global spline-TDI scratch tiers of d6f746b8, never GPU-validated), the (2,1)
+  amplitude-zero sign change on cupy, and `PhenomTHMTDIWaveform` (pyResponse) GPU vs CPU. First
+  thresholds: white mismatch < 1e-10, peak |GPU - CPU| < 1e-5 of the peak; record the measured
+  values (failure messages print them) and tighten. `MBH_GPU_GATE_BACKEND=cpu` runs it CPU vs CPU.
+- [ ] **MBH harness on GPU** (`scripts/mbh/mbh_onfly_vs_pyresponse_repro.py --backend cuda12x`),
+  compared with the CPU numbers (full-band white / PSD-shape mismatch, 2026-11-27):
+  default heavy 1.672e-12 / 2.797e-11; `--phentax-kw '{"coarse_grain": true}'` 2.122e-11 / 3.042e-10;
+  light `--m1 4e5 --m2 3e5 --inc 1.5708 --ra 4.0 --dec 0.9 --psi 1.1 --start-freq 1e-3
+  --buffer-time 6000 --phentax-kw '{"coarse_grain": true}'` 9.199e-11 / 1.080e-07 (merger peak
+  1.7-2.4e-5 of peak); largest grid `--onfly-kw '{"waveform_delta_t": 1.0}' --ref-onset zeroed`
+  (~1.1M nodes per mode) 1.011e-10 / 2.288e-09. Timings include the device-to-host copy.
 
 ## Cross-cutting
 

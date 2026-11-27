@@ -171,3 +171,21 @@ Review (2026-11-27):
   sources/emri/sparse_tracks.py: keep their addition, drop the helper body (now imported from tdionfly).
 - Open: GPU run on the box (tiered scratch at N >> 2300, and the new adapter code on cupy); dev's
   per-call delta_t API; coarse-grid ramp resolution (chi^2 ~3e-3); production template truncation.
+
+## GPU readiness (2026-11-27, user: "can you start making it gpu friendly?")
+Static audit of the on-the-fly MBH path (adapter, waveformbase on-the-fly, envelope eval_tdi, helper):
+xp-only except explicit, small host syncs (trim_and_shift_times max, get_tdi_buffers float of a 0-d,
+detector_frame_delay .get() of ra/dec/t_merger and x1, compute_tdi_channels float(max|delay|),
+mode_m from phentax's mode tables). No CUDA here: the box validates kernels and JAX-GPU.
+Nodes per mode (eval grid): light-cg 1647, heavy-cg 4976, light stock 9723, heavy stock 221545 -> the
+four cases span the scratch tiers (shared < ~2300 < opt-in < global).
+- [x] Harness: --backend (default cpu) for data settings, orbits, A and B; host() copies for outputs
+      and t_on; timings include the device->host copy (syncs). CPU numbers must not change: heavy-cg
+      and light-cg reruns identical to Task 3 (all lines but the timing line).
+- [x] Box gate tests/test_mbh_onfly_gpu.py (skips without a CUDA backend): B GPU vs CPU on the four
+      cases (white mm < 1e-10, peak |diff| < 1e-5 of peak, first thresholds), 21-mode sign change on
+      cupy, A GPU vs CPU on light. MBH_GPU_GATE_BACKEND=cpu runs it CPU vs CPU here to check the test.
+      Done: 6 skip here without CUDA; forced cpu 6 pass in 127 s (heavy stock 54 s).
+      Checked (cupy v13.3.0 source): xp.atleast_1d(numpy or float) converts via cupy.asarray, so A
+      takes host parameters on the GPU; no library change needed.
+- [x] GPU_VALIDATION_CHECKLIST.md: MBH on-the-fly items with the commands and the CPU numbers.
