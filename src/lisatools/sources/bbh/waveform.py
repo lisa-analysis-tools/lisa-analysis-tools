@@ -593,6 +593,16 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         return 0.1 if self.waveform.coarse_grain else self.dt
 
     @property
+    def onset_taper_time(self) -> float:
+        """Duration [s] of the raised-cosine onset ramp on the mode amplitudes.
+
+        Same duration as the reference's ``taper_length`` samples at the data dt, but defined in
+        time: with coarse graining the grid is far sparser than dt at the start, and a sample-count
+        ramp would stretch over hours.
+        """
+        return int(self.tdi_buffer_time * 5 / self.dt) * self.dt
+
+    @property
     def mode_m(self) -> NDArrayLike:
         """Signed azimuthal number ``m`` of each output mode, in phentax's order.
 
@@ -703,11 +713,11 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         num_keep = times_out.shape[-1]
 
         num_pad = num_keep - mask.sum(axis=1).astype(int)  # (Nbatch,)
-        # Same taper duration as the reference's taper_length samples at the data dt, but defined
-        # in time: with coarse graining the grid is far sparser than dt at the start, and a
-        # sample-count ramp would stretch over hours.
-        taper_time = int(self.tdi_buffer_time * 5 / self.dt) * self.dt
-        ramp = self._leading_onset_ramp_in_time(times_out, num_pad, taper_time, xp=self.xp)  # (Nbatch, num_keep)
+        # The onset ramp is needed (round 4, 2026-11-26): an abrupt strain onset switches the
+        # 2nd-generation TDI terms on one delay at a time, so the low-frequency cancellation is lost
+        # for ~35 s and the template gets a broadband burst at ~8% of the merger peak. The ramp
+        # also keeps a source's template independent of its batch companions.
+        ramp = self._leading_onset_ramp_in_time(times_out, num_pad, self.onset_taper_time, xp=self.xp)  # (Nbatch, num_keep)
 
         # The onset ramp tapers the strain, i.e. each mode's amplitude (the reference applies it
         # to h+/hx); multiplying it into the phase would bend the frequency over the ramp.

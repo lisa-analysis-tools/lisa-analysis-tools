@@ -67,7 +67,25 @@ class OnTheFlyWrapperTest(unittest.TestCase):
                                       zero_inclination=False, force_backend="cpu")
 
 
+def _phentax_onfly(dt=5.0):
+    """The harness's on-the-fly MBH wrapper (30 days of data, coarse-grained phentax)."""
+    td = TDSettings(int(30 * 86400 / dt), dt, t0=T0, force_backend="cpu")
+    return PhenomTHMTDIOnFlyWaveform(
+        waveform_kwargs=dict(higher_modes=[21, 33, 44], include_negative_modes=True, t_low_fit=True,
+                             coarse_grain=True),
+        Tobs=30 * 86400.0, waveform_t0=T0, data_td_settings=td, tdi_generation="2nd generation",
+        tdi_channels="XYZ", sampling_frequency=1.0 / dt, orbits=EqualArmlengthOrbits(force_backend="cpu"),
+        start_freq=1e-3, use_reference_time=True, force_backend="cpu",
+    )
+
+
 class OnsetConditioningTest(unittest.TestCase):
+    @unittest.skipUnless(phentax_available, "phentax not available")
+    def test_onset_taper_time(self):
+        # the raised-cosine onset ramp spans 5 * tdi_buffer_time (600 s), on the data dt
+        self.assertEqual(_phentax_onfly(dt=5.0).onset_taper_time, 3000.0)
+        self.assertEqual(_phentax_onfly(dt=7.0).onset_taper_time, 2996.0)
+
     def test_time_ramp_equals_sample_ramp_on_a_uniform_grid(self):
         dt, n = 5.0, 3000
         num_pad = np.array([0, 700])
@@ -140,14 +158,7 @@ class ModeZeroTest(unittest.TestCase):
     @unittest.skipUnless(phentax_available, "phentax not available")
     def test_phentax_light_and_heavy(self):
         day = 86400.0
-        td = TDSettings(518400, 5.0, t0=T0, force_backend="cpu")
-        wave = PhenomTHMTDIOnFlyWaveform(
-            waveform_kwargs=dict(higher_modes=[21, 33, 44], include_negative_modes=True, t_low_fit=True,
-                                 coarse_grain=True),
-            Tobs=30 * day, waveform_t0=T0, data_td_settings=td, tdi_generation="2nd generation",
-            tdi_channels="XYZ", sampling_frequency=0.2, orbits=EqualArmlengthOrbits(force_backend="cpu"),
-            start_freq=1e-3, use_reference_time=True, force_backend="cpu",
-        )
+        wave = _phentax_onfly()
         np.testing.assert_array_equal(np.asarray(wave.mode_m), [2, 1, 3, 4, -2, -1, -3, -4])
         p = lambda *x: [np.atleast_1d(float(v)) for v in x]
         light = p(4e5, 3e5, 0.3, -0.2, 3e4, 0.7, np.pi / 2, 1.1, 4.0, 0.9, 20 * day)

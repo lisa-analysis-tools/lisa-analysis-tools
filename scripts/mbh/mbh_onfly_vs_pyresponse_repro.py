@@ -15,6 +15,13 @@ Usage (from anywhere; needs the overlay env, see the job's ``wtpy`` wrapper):
 
 ``--onfly-kw`` / ``--phentax-kw`` are JSON dicts merged into the on-the-fly wrapper kwargs and its
 phentax ``waveform_kwargs`` so hypotheses can be tested without editing this file.
+
+``--ref-onset`` picks how the reference treats the template onset:
+* ``ramp`` (default): A starts early (``--ref-start-freq``, so its own zeroed ``buffer_time`` lies
+  before B's onset) and its h+/hx get B's raised-cosine onset ramp from B's first node. A and B then
+  describe the same truncated signal and the numbers measure B's error over the whole signal.
+* ``zeroed``: A as built. Its first ``buffer_time`` after the onset is zeroed while B ramps, so the
+  onset dominates the full-band numbers (1e-10 white on the heavy default, 2.8e-7 light).
 """
 
 from __future__ import annotations
@@ -69,9 +76,39 @@ def parse():
     p.add_argument("--onfly-kw", type=str, default="{}")
     p.add_argument("--phentax-kw", type=str, default="{}")
     p.add_argument("--ref-phentax-kw", type=str, default="{}")
+    p.add_argument("--ref-onset", choices=("ramp", "zeroed"), default="ramp",
+                   help="reference onset: B's ramp on an early-started A, or A as built")
+    p.add_argument("--ref-start-freq", type=float, default=1e-5,
+                   help="start frequency of A with --ref-onset ramp [Hz] (capped by --tobs-days)")
     p.add_argument("--out", type=str, default=None, help="directory for npz + png (optional)")
     p.add_argument("--tag", type=str, default="run")
     return p.parse_args()
+
+
+class RampedOnsetReference(PhenomTHMTDIWaveform):
+    """A started early, with B's raised-cosine onset ramp applied to h+/hx from ``t_on``.
+
+    ``t_on`` (B's first node, phentax frame) and ``taper`` (``B.onset_taper_time``) are set before
+    the first call. The early start puts A's zeroed first ``buffer_time`` before B's onset.
+    """
+
+    t_on = None
+    taper = None
+
+    def wave_gen_batch(self, *args, **kwargs):
+        t, hp, hc, *rest = super().wave_gen_batch(*args, **kwargs)
+        xp = self.xp
+        num_pad = rest[0] if rest else xp.zeros(t.shape[0], dtype=int)
+        first = np.asarray(t[xp.arange(t.shape[0]), xp.asarray(num_pad, dtype=int)])
+        # A zeroes its first buffer_time; its retarded reads reach ~600 s further
+        if np.any(first + self.buffer_time + 600.0 >= self.t_on):
+            raise ValueError(
+                f"reference starts at {first.min():.0f} s, too late for B's onset at {self.t_on:.0f} s "
+                f"(needs buffer_time + 600 s before it): lower --ref-start-freq or raise --tobs-days"
+            )
+        x = xp.clip((t - self.t_on) / self.taper, 0.0, 1.0)
+        w = 0.5 * (1.0 - xp.cos(np.pi * x))
+        return (t, hp * w, hc * w, *rest)
 
 
 def build(args):
@@ -92,9 +129,15 @@ def build(args):
         force_backend="cpu",
     )
     ref_wk = {**BASE_PHENTAX, **json.loads(args.ref_phentax_kw)}
-    A = PhenomTHMTDIWaveform(
-        waveform_kwargs=ref_wk, Tobs=tobs, order=args.order, buffer_time=args.buffer_time, **common
-    )
+    if args.ref_onset == "ramp":
+        A = RampedOnsetReference(
+            waveform_kwargs=ref_wk, Tobs=tobs, order=args.order, buffer_time=args.buffer_time,
+            **{**common, "start_freq": args.ref_start_freq},
+        )
+    else:
+        A = PhenomTHMTDIWaveform(
+            waveform_kwargs=ref_wk, Tobs=tobs, order=args.order, buffer_time=args.buffer_time, **common
+        )
     onfly_wk = {**BASE_PHENTAX, **json.loads(args.phentax_kw)}
     B = PhenomTHMTDIOnFlyWaveform(
         waveform_kwargs=onfly_wk, Tobs=tobs, **common, **json.loads(args.onfly_kw)
@@ -134,6 +177,9 @@ def main():
     args = parse()
     td, A, B = build(args)
     pr = params(args)
+    if args.ref_onset == "ramp":
+        A.t_on = float(np.asarray(B.get_amp_phase(*pr)[0])[0, 0])
+        A.taper = B.onset_taper_time
 
     t = time.perf_counter()
     sa = A.get_td_signals(*pr, td_settings=td)
@@ -149,6 +195,11 @@ def main():
 
     print(f"# {args.tag}: gen A {ta:.1f}s  B {tb:.1f}s   N={td.N}  dt={DT}")
     print(f"# masses {args.m1:.3g},{args.m2:.3g}  inc={args.inc}  onfly_kw={args.onfly_kw}  phentax_kw={args.phentax_kw}")
+    if args.ref_onset == "ramp":
+        print(f"# reference: A from {args.ref_start_freq:g} Hz with B's {A.taper:.0f} s onset ramp from "
+              f"t-tm={A.t_on:.0f} s (source frame)")
+    else:
+        print("# reference: A as built (first buffer_time after its onset zeroed)")
     res = xb - xa
     for ch, name in enumerate("XYZ"):
         amax = np.max(np.abs(xa[ch]))
