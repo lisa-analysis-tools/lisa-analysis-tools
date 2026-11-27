@@ -16,6 +16,10 @@ Usage (from anywhere; needs the overlay env, see the job's ``wtpy`` wrapper):
 ``--onfly-kw`` / ``--phentax-kw`` are JSON dicts merged into the on-the-fly wrapper kwargs and its
 phentax ``waveform_kwargs`` so hypotheses can be tested without editing this file.
 
+``--backend`` (default ``cpu``) puts the data settings, the orbits, A and B on a lisatools backend
+(``cuda12x``, ``cuda11x``, ...); results are copied to the host for the metrics, and the timings
+include that copy, so they cover the device work.
+
 ``--ref-onset`` picks how the reference treats the template onset:
 * ``ramp`` (default): A starts early (``--ref-start-freq``, so its own zeroed ``buffer_time`` lies
   before B's onset) and its h+/hx get B's raised-cosine onset ramp from B's first node. A and B then
@@ -72,6 +76,8 @@ def parse():
     p.add_argument("--tobs-days", type=float, default=30.0, help="phentax T (waveform duration) [days]")
     p.add_argument("--start-freq", type=float, default=2e-4, help="7e-5 gives a ~200 d inspiral, longer than --tobs-days")
     p.add_argument("--order", type=int, default=30)
+    p.add_argument("--backend", type=str, default="cpu",
+                   help="lisatools backend for the data settings, orbits, A and B (cpu, cuda12x, ...)")
     p.add_argument("--buffer-time", type=float, default=15_000)
     p.add_argument("--onfly-kw", type=str, default="{}")
     p.add_argument("--phentax-kw", type=str, default="{}")
@@ -99,7 +105,7 @@ class RampedOnsetReference(PhenomTHMTDIWaveform):
         t, hp, hc, *rest = super().wave_gen_batch(*args, **kwargs)
         xp = self.xp
         num_pad = rest[0] if rest else xp.zeros(t.shape[0], dtype=int)
-        first = np.asarray(t[xp.arange(t.shape[0]), xp.asarray(num_pad, dtype=int)])
+        first = host(t[xp.arange(t.shape[0]), xp.asarray(num_pad, dtype=int)])
         # A zeroes its first buffer_time; its retarded reads reach ~600 s further
         if np.any(first + self.buffer_time + 600.0 >= self.t_on):
             raise ValueError(
@@ -111,10 +117,20 @@ class RampedOnsetReference(PhenomTHMTDIWaveform):
         return (t, hp * w, hc * w, *rest)
 
 
+def host(x):
+    """``x`` as a NumPy array (copied from the device for a CuPy array)."""
+    return x.get() if hasattr(x, "get") else np.asarray(x)
+
+
+def first_signal(s):
+    """The channels of the first (only) source of a ``get_td_signals`` result, on the host."""
+    return host(s[0].arr if hasattr(s, "__getitem__") else s.arr)
+
+
 def build(args):
     N = int(round(args.data_days * DAY / DT))
-    td = TDSettings(N, DT, t0=T0, force_backend="cpu")
-    orbits = EqualArmlengthOrbits(force_backend="cpu")
+    td = TDSettings(N, DT, t0=T0, force_backend=args.backend)
+    orbits = EqualArmlengthOrbits(force_backend=args.backend)
     tobs = args.tobs_days * DAY
 
     common = dict(
@@ -126,7 +142,7 @@ def build(args):
         orbits=orbits,
         start_freq=args.start_freq,
         use_reference_time=True,
-        force_backend="cpu",
+        force_backend=args.backend,
     )
     ref_wk = {**BASE_PHENTAX, **json.loads(args.ref_phentax_kw)}
     if args.ref_onset == "ramp":
@@ -178,22 +194,20 @@ def main():
     td, A, B = build(args)
     pr = params(args)
     if args.ref_onset == "ramp":
-        A.t_on = float(np.asarray(B.get_amp_phase(*pr)[0])[0, 0])
+        A.t_on = float(host(B.get_amp_phase(*pr)[0])[0, 0])
         A.taper = B.onset_taper_time
 
+    # the copy to the host waits for the device, so the timings cover the GPU work
     t = time.perf_counter()
-    sa = A.get_td_signals(*pr, td_settings=td)
+    xa = first_signal(A.get_td_signals(*pr, td_settings=td))
     ta = time.perf_counter() - t
     t = time.perf_counter()
-    sb = B.get_td_signals(*pr, td_settings=td)
+    xb = first_signal(B.get_td_signals(*pr, td_settings=td))
     tb = time.perf_counter() - t
-
-    xa = np.asarray(sa[0].arr if hasattr(sa, "__getitem__") else sa.arr)
-    xb = np.asarray(sb[0].arr if hasattr(sb, "__getitem__") else sb.arr)
     times = T0 + np.arange(td.N) * DT
     t_merge_abs = T0 + args.tmerge_days * DAY
 
-    print(f"# {args.tag}: gen A {ta:.1f}s  B {tb:.1f}s   N={td.N}  dt={DT}")
+    print(f"# {args.tag}: gen A {ta:.1f}s  B {tb:.1f}s   N={td.N}  dt={DT}  backend={args.backend}")
     print(f"# masses {args.m1:.3g},{args.m2:.3g}  inc={args.inc}  onfly_kw={args.onfly_kw}  phentax_kw={args.phentax_kw}")
     if args.ref_onset == "ramp":
         print(f"# reference: A from {args.ref_start_freq:g} Hz with B's {A.taper:.0f} s onset ramp from "
