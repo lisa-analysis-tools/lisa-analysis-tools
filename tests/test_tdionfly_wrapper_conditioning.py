@@ -15,7 +15,7 @@ import numpy as np
 
 from lisatools.detector import EqualArmlengthOrbits
 from lisatools.domains import TDSettings
-from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform, PhenomTHMWaveformBase
+from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform, PhenomTHMWaveformBase, phentax_available
 from lisatools.sources.waveformbase import TDTDIOnFlyWaveformBase
 
 T0 = 97729089.327664
@@ -85,6 +85,85 @@ class OnsetConditioningTest(unittest.TestCase):
         phase[1, :, :4] = np.pi  # phentax's masked values in the second source's padding
         out = PhenomTHMTDIOnFlyWaveform._extend_phase_into_padding(t, phase, num_pad, np)
         np.testing.assert_allclose(out, expected, rtol=0, atol=1e-12)
+
+
+def _sign_changes(a):
+    s = np.sign(a[a != 0])
+    return int(np.count_nonzero(np.diff(s)))
+
+
+class ModeZeroTest(unittest.TestCase):
+    """A zero of a mode amplitude reaches the response as a sign change, not as a step of pi."""
+
+    t = 5.0 * np.arange(200)
+    phi22 = 0.3 * t
+    s = np.tanh((t - 502.5) / 20.0)  # signed amplitude through zero between samples 100 and 101
+
+    def _modes(self, m):
+        step = np.pi * (self.s < 0)
+        amp = [np.ones_like(self.t)] + [np.abs(self.s)] * (len(m) - 1)
+        phase = [self.phi22] + [mi / 2 * self.phi22 + 0.1 + step for mi in m[1:]]
+        return np.array(amp)[None], np.array(phase)[None]
+
+    def _check_one_sign_change(self, m):
+        amp, phase = self._modes(m)
+        a, p = PhenomTHMTDIOnFlyWaveform._sign_through_amplitude_zeros(amp, phase, np.array(m), np)
+        np.testing.assert_array_equal(a[0, 0], amp[0, 0])
+        np.testing.assert_array_equal(p[0, 0], phase[0, 0])
+        for k in range(1, len(m)):
+            self.assertEqual(_sign_changes(a[0, k]), 1)
+        np.testing.assert_allclose(a * np.exp(1j * p), amp * np.exp(1j * phase), rtol=0, atol=1e-12)
+
+    def test_zero_of_one_mode_becomes_a_sign_change(self):
+        self._check_one_sign_change([2.0, 1.0, -1.0])
+
+    def test_without_negative_modes(self):
+        self._check_one_sign_change([2.0, 1.0])
+
+    def test_no_zero_is_bit_identical(self):
+        m = np.array([2.0, 1.0, 3.0, -1.0])
+        amp = (1.0 + 0.3 * np.cos(0.01 * self.t))[None, None].repeat(4, 1)
+        phase = m[None, :, None] / 2 * self.phi22 + 0.2 * np.sin(0.01 * self.t)
+        a, p = PhenomTHMTDIOnFlyWaveform._sign_through_amplitude_zeros(amp, phase, m, np)
+        np.testing.assert_array_equal(a, amp)
+        np.testing.assert_array_equal(p, phase)
+
+    def test_batch_padding_stays_zero(self):
+        m = np.array([2.0, 1.0])
+        phase = (m[None, :, None] / 2 * self.phi22 + 0.1).repeat(2, 0)  # linear, also in the padding
+        amp = np.ones_like(phase)
+        amp[1, :, :4] = 0.0  # the second source's batch padding
+        a, p = PhenomTHMTDIOnFlyWaveform._sign_through_amplitude_zeros(amp, phase, m, np)
+        np.testing.assert_array_equal(a[1, :, :4], 0.0)
+        self.assertTrue(np.all(a >= 0.0))
+
+    @unittest.skipUnless(phentax_available, "phentax not available")
+    def test_phentax_light_and_heavy(self):
+        day = 86400.0
+        td = TDSettings(518400, 5.0, t0=T0, force_backend="cpu")
+        wave = PhenomTHMTDIOnFlyWaveform(
+            waveform_kwargs=dict(higher_modes=[21, 33, 44], include_negative_modes=True, t_low_fit=True,
+                                 coarse_grain=True),
+            Tobs=30 * day, waveform_t0=T0, data_td_settings=td, tdi_generation="2nd generation",
+            tdi_channels="XYZ", sampling_frequency=0.2, orbits=EqualArmlengthOrbits(force_backend="cpu"),
+            start_freq=1e-3, use_reference_time=True, force_backend="cpu",
+        )
+        np.testing.assert_array_equal(np.asarray(wave.mode_m), [2, 1, 3, 4, -2, -1, -3, -4])
+        p = lambda *x: [np.atleast_1d(float(v)) for v in x]
+        light = p(4e5, 3e5, 0.3, -0.2, 3e4, 0.7, np.pi / 2, 1.1, 4.0, 0.9, 20 * day)
+        t, amp, _ = wave.get_amp_phase(*light)
+        t, amp = np.asarray(t)[0], np.asarray(amp)[0]
+        for k in range(amp.shape[0]):
+            if k in (1, 5):  # (2, 1) and (2, -1)
+                self.assertEqual(_sign_changes(amp[k]), 1)
+                nz = amp[k] != 0
+                flip = np.flatnonzero(np.diff(np.sign(amp[k][nz])))[0]
+                self.assertLess(abs(t[nz][flip]), 100.0)
+            else:
+                self.assertTrue(np.all(amp[k] >= 0.0), k)
+        heavy = p(1e6, 5e5, 0.3, -0.2, 3e4, 0.7, 1.0, 0.4, 1.3, -0.35, 20 * day)
+        _, amp, _ = wave.get_amp_phase(*heavy, start_freq=2e-4)
+        self.assertTrue(np.all(np.asarray(amp) >= 0.0))
 
 
 if __name__ == "__main__":
