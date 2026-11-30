@@ -111,6 +111,10 @@ class EmptyTemplateTest(unittest.TestCase):
 class FakeResponse:
     """Stands in for pyResponseTDI: three channels equal to the real part of the strain."""
 
+    #: The response's sample step, which ``_apply_response`` reads for its edge pad; pyResponseTDI
+    #: runs at the data rate.
+    dt = DT
+
     def get_projections(self, strain, **kwargs):
         self.strain = np.atleast_2d(strain)
 
