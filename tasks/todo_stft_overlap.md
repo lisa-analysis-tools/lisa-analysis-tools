@@ -158,8 +158,9 @@ GPU validation deferred to the end (no GPU access); everything below runs on CPU
       F-statistic epoch, store-window track count use it (NT dt was short by overlap - 1 hops)
 - [x] Noise model: on an overlapping grid `window_values` scaled to unit mean power (the window's power
       is in `differential_component`); normalisation 1, convolution kernel sums to 1
-- [x] Batched PSD likelihood (C++, fused convolution): kernels at weight w / r, sums times r =>
-      log-det weighted by the redundancy r; no C++ change; redundant basis runs synchronously
+- [x] Batched PSD likelihood: log-det weighted by the redundancy r. First as a Python identity
+      (kernels at weight w / r, sums times r, synchronous); replaced 2026-12-01 by a kernel
+      argument, see "PSD kernels: log_det_weight" below
 - [x] Engine + postprocessing: overlapping grid cut with `segment_window`, `window_alpha = 1`
 - [x] Waveforms (`TDWaveformBase` + both subclasses): `stft_overlap`, `stft_sym_window`; residual path
       pads to every segment holding a source sample and windows with the grid's window; raw path frames
@@ -184,3 +185,31 @@ GPU validation deferred to the end (no GPU access); everything below runs on CPU
 - test_l2d_sources: 21 errors, all the ereborpriors coalescence-time prior (maximum < 0); same on the
   installed l2d-dev, unrelated.
 - The native tests now share one coarse orbit grid: the default grid takes 2 GB per object.
+
+---
+
+# PSD kernels: log_det_weight (2026-12-01)
+
+The user asked for the kernel change in place of the Python identity: both implementations in, the
+CPU an exact mirror of the GPU, tested locally.
+
+## Checklist
+- [x] `psd_likelihood_xyz_kernel` and `psd_likelihood_basis_kernel` (PSD.cu, one source for CPU and
+      GPU): `log_det_weight`, term = -2 w Q - log_det_weight log|det C|
+- [x] `XYZSensitivityMatrix::psd_likelihood_wrap` / `psd_likelihood_basis_wrap`, PSD.hpp, the two
+      nanobind wraps: trailing `log_det_weight = 1.0`
+- [x] Python: `XYZSensitivityBackend._log_det_weight` (the basis redundancy) passed to both kernels;
+      the weight-rescaling wrapper and the forced synchronous run are gone, `run_async` reaches the
+      kernels on every grid
+- [ ] GPU: compile with nvcc; PSD likelihood GPU = CPU on a contiguous and an overlapping grid, with
+      `run_async` on and off
+
+## Review (CPU scratch build)
+- Against the values recorded with the previous build: contiguous STFT (plain, window, convolved)
+  and FD bit-identical; overlapping within 2.2e-16 of the Python identity.
+- `test_stft_overlap` 52 OK (0.35 GB): the overlapping likelihood equals the twin grid's sums
+  reweighted, for the in-kernel covariance and for both convolution modes ("exact": basis kernel,
+  "legacy": first kernel on a covariance handed in). The test data are now noise-like (quadratic
+  term about 10 per pixel), so the log-det sum is the larger part of the value.
+- `test_noise_covariance_batched` likelihood classes: 7 of 8 OK (4.95 GB); the one failure,
+  `test_per_walker_knots_match_looped`, is one of the two the l2d-dev baseline has.

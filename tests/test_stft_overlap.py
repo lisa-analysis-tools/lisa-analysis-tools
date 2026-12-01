@@ -605,8 +605,9 @@ class NoiseModelTest(unittest.TestCase):
         self.overlapping = self._settings(3)
         self.window = np.asarray(self.overlapping.segment_window(NATIVE_CADENCE))
         size = 3 * self.NT * self.overlapping.NF_active
-        # * Noise-like: 2 df d^H C^-1 d of order one per pixel at these noise levels.
-        self.data = 1e-20 * np.sqrt(DAY) * (
+        # * Noise-like: 2 df d^H C^-1 d of a few per pixel at these noise levels, so that the
+        # * log-det sum weighs as much as the quadratic one.
+        self.data = 2.4e-21 * (
             rng.standard_normal((k, size)) + 1j * rng.standard_normal((k, size))
         )
 
@@ -654,14 +655,28 @@ class NoiseModelTest(unittest.TestCase):
         """The convolution kernel of an overlapping grid sums to one, and its likelihood is the
         twin's under the same unit-power window, weighted as above."""
         unit_window = self.window / np.sqrt(np.sum(self.window**2) / self.window.size)
-        convolved = self._backend(
-            self.overlapping, window_values=self.window, convolve_window=True
+        # * "exact" runs the kernel that assembles the covariance from convolved bases, "legacy"
+        # * the first kernel on a convolved covariance handed in: both take the log-det weight.
+        for mode in ("exact", "legacy"):
+            with self.subTest(mode=mode):
+                kwargs = dict(convolve_window=True, window_convolution_mode=mode)
+                convolved = self._backend(self.overlapping, window_values=self.window, **kwargs)
+                self.assertAlmostEqual(float(np.sum(convolved.window_kernel)), 1.0, delta=1e-13)
+                twin = self._backend(self._settings(1), window_values=unit_window, **kwargs)
+                self.assertAlmostEqual(float(np.sum(twin.window_kernel)), 1.0, delta=1e-13)
+                value = convolved.compute_log_like(self.data, self.index, *self.params.T)
+                np.testing.assert_allclose(value, self._expected(twin), rtol=1e-10)
+
+    def test_log_det_weight_is_the_redundancy(self):
+        """The weight the kernels take: one on a contiguous grid, 1 / overlap on an overlapping
+        one, whatever run_async says (the kernels apply it themselves)."""
+        self.assertEqual(self._backend(self._settings(1))._log_det_weight, 1.0)
+        backend = self._backend(self.overlapping)
+        self.assertEqual(backend._log_det_weight, 1.0 / 3.0)
+        np.testing.assert_array_equal(
+            backend.compute_log_like(self.data, self.index, *self.params.T, run_async=True),
+            backend.compute_log_like(self.data, self.index, *self.params.T, run_async=False),
         )
-        self.assertAlmostEqual(float(np.sum(convolved.window_kernel)), 1.0, delta=1e-13)
-        twin = self._backend(self._settings(1), window_values=unit_window, convolve_window=True)
-        self.assertAlmostEqual(float(np.sum(twin.window_kernel)), 1.0, delta=1e-13)
-        value = convolved.compute_log_like(self.data, self.index, *self.params.T)
-        np.testing.assert_allclose(value, self._expected(twin), rtol=1e-10)
 
 
 class EngineWindowTest(unittest.TestCase):

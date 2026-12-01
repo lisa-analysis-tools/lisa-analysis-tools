@@ -3886,34 +3886,10 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
         ``log_like_out`` (contiguous). Arguments are sanitized 1D arrays, see
         :meth:`compute_log_like`.
 
-        Every kernel sums ``-2 w Q - log|det C|`` over the basis elements, with ``w`` the weight
-        of the quadratic form ``Q``. A redundant basis (an overlapping STFT grid) weights the
-        log-det by its redundancy ``r``, as :func:`lisatools.diagnostic.noise_likelihood_term`
-        does: ``-2 w Q - r log|det C| = r (-2 (w / r) Q - log|det C|)``, so the kernels run at
-        the weight ``w / r`` (:attr:`_log_like_weight`) and their sums are scaled by ``r`` here.
+        Every kernel sums ``-2 w Q - r log|det C|`` over the basis elements: ``w`` is the
+        differential component, the weight of the quadratic form ``Q``, and ``r`` is
+        :attr:`_log_det_weight`.
         """
-        redundancy = getattr(self.basis_settings, "redundancy", 1.0)
-        # ! The scaling needs the finished sums: a redundant basis runs its kernels synchronously.
-        self._log_like_batch_kernels(
-            log_like_out, data, data_index, Soms, Sa, Amp, alpha, f_1, kn, f_2,
-            knots_position, knots_amplitude, convolve_window, run_async and redundancy == 1.0,
-        )
-        if redundancy != 1.0:
-            log_like_out *= redundancy
-
-    @property
-    def _log_like_weight(self) -> float:
-        """Weight of the quadratic form in the kernels of :meth:`_log_like_batch`: the
-        differential component, over the redundancy of the basis."""
-        return float(self.basis_settings.differential_component) / getattr(
-            self.basis_settings, "redundancy", 1.0
-        )
-
-    def _log_like_batch_kernels(
-        self, log_like_out, data, data_index, Soms, Sa, Amp, alpha, f_1, kn, f_2,
-        knots_position, knots_amplitude, convolve_window, run_async,
-    ):
-        """The kernel calls of :meth:`_log_like_batch`, at the weight :attr:`_log_like_weight`."""
         xp = self.xp
         num_psds = len(log_like_out)
 
@@ -3981,7 +3957,7 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             f_2,
             splines_weights_isi_oms,
             splines_weights_testmass,
-            self._log_like_weight,
+            self.basis_settings.differential_component,
             self.num_freqs,
             self.num_times,
             self.dips_mask,
@@ -3993,8 +3969,17 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             c02_all,
             c12_all,
             convolve_window,
-            run_async
+            run_async,
+            self._log_det_weight,
         )
+
+    @property
+    def _log_det_weight(self) -> float:
+        """Weight of ``log|det C|`` per basis element in the batched PSD likelihood: the
+        redundancy of the basis, as in :func:`lisatools.diagnostic.noise_likelihood_term`. One
+        for a basis with one degree of freedom per element, ``1 / overlap`` on an overlapping
+        STFT grid."""
+        return float(getattr(self.basis_settings, "redundancy", 1.0))
 
     def smooth_sensitivity_matrix(
         self,

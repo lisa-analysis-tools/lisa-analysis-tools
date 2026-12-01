@@ -228,7 +228,9 @@ public:
         double differential_component, int num_freqs, int num_times,
         bool *dips_mask, int num_psds, 
         double *c00_all, double *c11_all, double *c22_all, cmplx *c01_all, cmplx *c02_all, cmplx *c12_all,
-        bool use_external_matrix = false, bool run_async = false);
+        bool use_external_matrix = false, bool run_async = false,
+        // Weight of log|det C| per basis element: the redundancy of an overlapping STFT grid.
+        double log_det_weight = 1.0);
 
     // Fused likelihood from precomputed (window-convolved) bases, see PSD.cu
     // psd_likelihood_basis_kernel. Per PSD p and bin idx = t * num_freqs + f:
@@ -245,7 +247,8 @@ public:
         double *spline_weights, long long spl_psd_stride, long long spl_noise_stride,
         long long spl_f_stride,
         bool *dips_mask, double differential_component,
-        int num_freqs, int num_times, int num_psds, bool run_async = false);
+        int num_freqs, int num_times, int num_psds, bool run_async = false,
+        double log_det_weight = 1.0);
 
     // XX galactic rows out[psd_i * num_freqs + f_idx] = get_galactic_row_single(freqs[f_idx],
     // time_index, f_idx, ...): freqs must be a PREFIX of the active grid (f_idx addresses

@@ -174,7 +174,7 @@ void XYZSensitivityMatrixWrap::psd_likelihood_wrap(
     array_type<double> c00_all, array_type<double> c11_all, array_type<double> c22_all,
     array_type<std::complex<double>> c01_all, array_type<std::complex<double>> c02_all,
     array_type<std::complex<double>> c12_all,
-    bool use_external_matrix, bool run_async)
+    bool use_external_matrix, bool run_async, double log_det_weight)
 {
     int total_tf_pairs = num_times * num_freqs;
 
@@ -224,7 +224,8 @@ void XYZSensitivityMatrixWrap::psd_likelihood_wrap(
         num_psds,
         _c00, _c11, _c22, _c01, _c02, _c12,
         use_external_matrix,
-        run_async
+        run_async,
+        log_det_weight
     );
 }
 
@@ -240,7 +241,7 @@ void XYZSensitivityMatrixWrap::psd_likelihood_basis_wrap(
     long long spl_psd_stride, long long spl_noise_stride, long long spl_f_stride,
     array_type<bool> dips_mask, double differential_component,
     int num_freqs, int num_times, int num_psds, int num_data, int n_basis,
-    bool run_async)
+    bool run_async, double log_det_weight)
 {
     int total_tf_pairs = num_times * num_freqs;  // one block of bins; products below are size_t
 
@@ -274,7 +275,7 @@ void XYZSensitivityMatrixWrap::psd_likelihood_basis_wrap(
         _gal_conv, (_gal_conv == nullptr) ? 0 : n_gal, gal_psd_stride, gal_t_stride, _gal_ratios,
         _spl, spl_psd_stride, spl_noise_stride, spl_f_stride,
         return_pointer_and_check_length(dips_mask, "dips_mask", total_tf_pairs, 1),
-        differential_component, num_freqs, num_times, num_psds, run_async);
+        differential_component, num_freqs, num_times, num_psds, run_async, log_det_weight);
 }
 
 void XYZSensitivityMatrixWrap::get_galactic_row_wrap(
@@ -714,10 +715,12 @@ void detector_part(nb::module_ &m) {
          nb::arg("c01_all"), nb::arg("c02_all"), nb::arg("c12_all"),
          nb::arg("use_external_matrix") = false,
          nb::arg("run_async") = false,
+         nb::arg("log_det_weight") = 1.0,
          nb::call_guard<nb::gil_scoped_release>(),
          "Compute PSD likelihood. With use_external_matrix, the covariance entries are read from "
          "c*_all (num_psds * num_times * num_freqs each) instead of being computed in-kernel, and "
-         "the spline weights may be empty; otherwise c*_all may be empty.")
+         "the spline weights may be empty; otherwise c*_all may be empty. log_det_weight weights "
+         "log|det C| per basis element: the redundancy of an overlapping STFT grid.")
     .def("psd_likelihood_basis_wrap", &XYZSensitivityMatrixWrap::psd_likelihood_basis_wrap,
          nb::arg("like_contrib_final"), nb::arg("data"), nb::arg("data_index_all"), nb::arg("coeffs"),
          nb::arg("B00"), nb::arg("B11"), nb::arg("B22"), nb::arg("B01"), nb::arg("B02"), nb::arg("B12"),
@@ -729,6 +732,7 @@ void detector_part(nb::module_ &m) {
          nb::arg("num_freqs"), nb::arg("num_times"), nb::arg("num_psds"), nb::arg("num_data"),
          nb::arg("n_basis"),
          nb::arg("run_async") = false,
+         nb::arg("log_det_weight") = 1.0,
          nb::call_guard<nb::gil_scoped_release>(),
          "Log-likelihood per PSD with the covariance assembled from precomputed bases:\n"
          "c_k = sum_b coeffs[p, b] w_b(p, f) B_k[b, t * nf + f] + gal_ratios[t, k'] gal_conv[p, t, f]\n"

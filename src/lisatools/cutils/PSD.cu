@@ -291,7 +291,10 @@ double quadratic_form(cmplx d_X, cmplx d_Y, cmplx d_Z, double i00, cmplx i01,
  * num_times.
  * @param num_freqs Number of frequency bins.
  * @param num_times Number of time segments.
- * @param differential_component Frequency resolution.
+ * @param differential_component Weight of the quadratic form: the frequency resolution, or
+ * the inner-product weight of the basis.
+ * @param log_det_weight Weight of log|det C|: 1 for a basis with one degree of freedom per
+ * element, the redundancy (1 / overlap) of an overlapping STFT grid.
  * @param num_psds Number of PSD configurations (batch size).
  */
 CUDA_KERNEL void psd_likelihood_xyz_kernel(
@@ -300,7 +303,8 @@ CUDA_KERNEL void psd_likelihood_xyz_kernel(
     double *Soms_d_in_all, double *Sa_a_in_all,
     double *Amp_all, double *alpha_all, double *f_1_all, double *f_knee_all, double *f_2_all,
     double *spline_in_isi_oms_all, double *spline_in_testmass_all,
-    double differential_component, int num_freqs, int num_times, bool *dips_mask, int num_psds, 
+    double differential_component, double log_det_weight,
+    int num_freqs, int num_times, bool *dips_mask, int num_psds, 
     double *c00_all, double *c11_all, double *c22_all, cmplx *c01_all, cmplx *c02_all, cmplx *c12_all,
     bool use_external_matrix,
     XYZSensitivityMatrix sensitivity_matrix)
@@ -456,7 +460,9 @@ CUDA_KERNEL void psd_likelihood_xyz_kernel(
             }
 
             // Likelihood Accumulation
-            double term = -0.5 * (4.0 * differential_component * Q) - log(std::abs(det));
+            // A weight of one multiplies exactly: the sum is then the one of before.
+            double term = -0.5 * (4.0 * differential_component * Q)
+                          - log_det_weight * log(std::abs(det));
             // Kahan Summation
             double y = term - compensation[tid];
             double t = like_vals[tid] + y;
@@ -558,7 +564,7 @@ void XYZSensitivityMatrix::psd_likelihood_wrap(
     double differential_component, int num_freqs,
     int num_times, bool* dips_mask, int num_psds,
     double *c00_all, double *c11_all, double *c22_all, cmplx *c01_all, cmplx *c02_all, cmplx *c12_all,
-    bool use_external_matrix, bool run_async
+    bool use_external_matrix, bool run_async, double log_det_weight
   ) {
   int total_tf_pairs = num_times * num_freqs;
 
@@ -589,7 +595,7 @@ void XYZSensitivityMatrix::psd_likelihood_wrap(
   psd_likelihood_xyz_kernel<<<grid, NUM_THREADS_LIKE>>>(
       like_contrib, f_arr, data, data_index_all, time_index_all, Soms_d_in_all,
       Sa_a_in_all, Amp_all, alpha_all,f_1_all, f_knee_all, f_2_all,
-      spline_in_isi_oms_all, spline_in_testmass_all, differential_component,
+      spline_in_isi_oms_all, spline_in_testmass_all, differential_component, log_det_weight,
       num_freqs, num_times, dips_mask, num_psds, c00_all, c11_all, c22_all, c01_all, c02_all, c12_all,
       use_external_matrix, *this);
 
@@ -617,7 +623,7 @@ void XYZSensitivityMatrix::psd_likelihood_wrap(
         Soms_d_in_all, Sa_a_in_all,
         Amp_all, alpha_all, f_1_all, f_knee_all, f_2_all,
         spline_in_isi_oms_all, spline_in_testmass_all,
-        differential_component, num_freqs, num_times, dips_mask, num_psds, 
+        differential_component, log_det_weight, num_freqs, num_times, dips_mask, num_psds, 
         c00_all, c11_all, c22_all, c01_all, c02_all, c12_all,
         use_external_matrix, *this);
 #endif
@@ -1429,7 +1435,8 @@ void XYZSensitivityMatrix::get_galactic_row_arr(
  * (00, 01, 02, 11, 12, 22), real galactic cross terms, and w_b the spline weight of
  * noise type b / n_noise_par (1 without spline weights). Then exactly the algebra of
  * psd_likelihood_xyz_kernel: dip-mask skip, invert_3x3_hermitian, skip on det == 0 /
- * non-finite, quadratic_form, skip on non-finite / negative Q, Kahan sums.
+ * non-finite, quadratic_form, skip on non-finite / negative Q, Kahan sums, and the same
+ * weights of the quadratic form and of log|det C|.
  *
  * GPU grid: 1D, PSD-fastest (psd_i = blockIdx.x % num_psds): the blocks working on the
  * same (t, f) chunk for different PSDs run together, so the bases (shared by all PSDs)
@@ -1444,7 +1451,7 @@ CUDA_KERNEL void psd_likelihood_basis_kernel(
     double *gal_conv, int n_gal, long long gal_psd_stride, long long gal_t_stride,
     double *gal_ratios,
     double *spl, long long spl_psd_stride, long long spl_noise_stride, long long spl_f_stride,
-    bool *dips_mask, double differential_component,
+    bool *dips_mask, double differential_component, double log_det_weight,
     int num_freqs, int num_times, int num_psds, int num_blocks_tf)
 {
   int tid;
@@ -1530,7 +1537,8 @@ CUDA_KERNEL void psd_likelihood_basis_kernel(
       const double Q = quadratic_form(d_X, d_Y, d_Z, i00, i01, i02, i11, i12, i22);
       if (!isfinite(Q) || Q < 0.0) continue;
 
-      const double term = -0.5 * (4.0 * differential_component * Q) - log(std::abs(det));
+      const double term = -0.5 * (4.0 * differential_component * Q)
+                          - log_det_weight * log(std::abs(det));
       // Kahan summation (as psd_likelihood_xyz_kernel)
       const double y = term - compensation[tid];
       const double t = like_vals[tid] + y;
@@ -1564,7 +1572,7 @@ void XYZSensitivityMatrix::psd_likelihood_basis_wrap(
     double *spline_weights, long long spl_psd_stride, long long spl_noise_stride,
     long long spl_f_stride,
     bool *dips_mask, double differential_component,
-    int num_freqs, int num_times, int num_psds, bool run_async)
+    int num_freqs, int num_times, int num_psds, bool run_async, double log_det_weight)
 {
   if (spline_weights != nullptr && n_basis != 2 * n_noise_par)
     throw std::invalid_argument("psd_likelihood_basis: spline weights need n_basis == 2 * n_noise_par");
@@ -1591,7 +1599,8 @@ void XYZSensitivityMatrix::psd_likelihood_basis_wrap(
       B00, B11, B22, B01, B02, B12,
       gal_conv, n_gal, gal_psd_stride, gal_t_stride, gal_ratios,
       spline_weights, spl_psd_stride, spl_noise_stride, spl_f_stride,
-      dips_mask, differential_component, num_freqs, num_times, num_psds, num_blocks);
+      dips_mask, differential_component, log_det_weight,
+      num_freqs, num_times, num_psds, num_blocks);
   gpuErrchk(cudaGetLastError());
 
   dim3 grid_reduc(1, std::min(num_psds, 65535), 1);
@@ -1611,7 +1620,7 @@ void XYZSensitivityMatrix::psd_likelihood_basis_wrap(
       B00, B11, B22, B01, B02, B12,
       gal_conv, n_gal, gal_psd_stride, gal_t_stride, gal_ratios,
       spline_weights, spl_psd_stride, spl_noise_stride, spl_f_stride,
-      dips_mask, differential_component, num_freqs, num_times, num_psds, 1);
+      dips_mask, differential_component, log_det_weight, num_freqs, num_times, num_psds, 1);
 #endif
 }
 

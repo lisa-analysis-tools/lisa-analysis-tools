@@ -388,7 +388,7 @@ public:
         array_type<double> c00_all, array_type<double> c11_all, array_type<double> c22_all,
         array_type<std::complex<double>> c01_all, array_type<std::complex<double>> c02_all,
         array_type<std::complex<double>> c12_all,
-        bool use_external_matrix = false, bool run_async = false);
+        bool use_external_matrix = false, bool run_async = false, double log_det_weight = 1.0);
 
     // Fused likelihood from precomputed (window-convolved) covariance bases; see
     // XYZSensitivityMatrix::psd_likelihood_basis_wrap (PSD.hpp / PSD.cu).
@@ -404,7 +404,7 @@ public:
         long long spl_psd_stride, long long spl_noise_stride, long long spl_f_stride,
         array_type<bool> dips_mask, double differential_component,
         int num_freqs, int num_times, int num_psds, int num_data, int n_basis,
-        bool run_async = false);
+        bool run_async = false, double log_det_weight = 1.0);
 
     // XX galactic rows (num_psds, num_freqs) on a frequency prefix of the active grid.
     void get_galactic_row_wrap(
