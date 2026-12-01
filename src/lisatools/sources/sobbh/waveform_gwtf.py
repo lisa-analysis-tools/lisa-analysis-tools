@@ -3,7 +3,8 @@
 Waveform/likelihood/inner-product generator using the gwtf package (https://github.com/cchapmanbird/gwtf).
 
 The waveform used here is TaylorT3, same as what is used in waveform.py.
-The fresnel approximation is applied in a box-car window scenario to model the time-frequency waveform.
+The fresnel approximation models the time-frequency waveform of each segment under a box-car or a Tukey window:
+on an overlapping STFT grid, the grid's own Tukey alpha = 1 segment window.
 Using a leading order time-frequency local response function.
 
 """
@@ -50,6 +51,11 @@ class GWTF_generator:
         - The TDI transfer-function nulls are removed with psd_drop_bands (invC set to zero there).
         - tukey_alpha: None -> box-car Fresnel kernel. Otherwise the Tukey-windowed Fresnel kernel with this taper
           fraction, which should match the per-segment STFT window of the data (window_taper_duration / dT).
+        - Overlapping grid (settings.overlap >= 3): the segments start settings.dt apart and are cut by the grid's
+          segment window (settings.segment_window, Tukey alpha = 1), so the Tukey kernel with alpha = 1 is used over
+          the window's span: settings.seg_duration for the periodic window, one sample less for the symmetric one,
+          which is zero on the last sample. The inner products carry settings.differential_component, so that
+          their sum over the segments counts the data once. Needs a pygwtf with config 'dT_hop'.
 
         Frequency grid: the gwtf grid is the lisatools active band, STFT bins settings.ind_min..settings.ind_max
         (nF = settings.NF_active), with gwtf bin 0 centred on settings.f_arr[0] (config 'fmin').
@@ -63,17 +69,18 @@ class GWTF_generator:
             psd_drop_bands: List of (f_lo, f_hi) tuples [Hz] where the inverse covariance is set to zero (zero information).
             tukey_alpha: Tukey window alpha parameter for the Fresnel kernel. 
                 If None, a box-car kernel is used. Otherwise, the Tukey windowed Fresnel kernel is used.
+                On an overlapping grid the kernel is the grid's Tukey alpha = 1 window: None or 1.
             phase_at_coalescence: meaning of parameter column 7. False (default): phi_0, the orbital phase at the
                 data start settings.t0 (where the GW frequency is f0), converted internally to the coalescence
                 phase pygwtf takes. True: phi_coal, the coalescence phase, passed through. Same convention as
                 SOBBHTaylorT3TDIWaveform(phase_at_coalescence=...).
         """
 
-        if settings.overlap != 1:
-            # ! gwtf builds its pixels on contiguous segments of length settings.dt.
-            raise NotImplementedError(
-                f"GWTF_generator supports contiguous STFT grids only (overlap = 1), got "
-                f"overlap = {settings.overlap}."
+        overlapping = settings.overlap != 1
+        if overlapping and tukey_alpha is not None and float(tukey_alpha) != 1.0:
+            raise ValueError(
+                f"An overlapping STFT grid (overlap = {settings.overlap}) is cut by its own Tukey alpha = 1 "
+                f"segment window: tukey_alpha must be None or 1, got {tukey_alpha}."
             )
 
         # Constructor arguments, used by MultiGPUResidualAddRemoveMove to build one replica per GPU
@@ -81,7 +88,7 @@ class GWTF_generator:
 
         self.psd_drop_bands = psd_drop_bands
         self.tukey_alpha = tukey_alpha
-        self.use_tukey = tukey_alpha is not None
+        self.use_tukey = overlapping or tukey_alpha is not None
         self.phase_at_coalescence = bool(phase_at_coalescence)
 
         self.kwargs = dict(settings=settings,
@@ -97,20 +104,26 @@ class GWTF_generator:
         self.settings = settings
 
         self.dF = settings.df # Frequency bin width
-        self.dT = settings.dt # Time bin width
+        self.dT_hop = settings.dt # Time between the starts of consecutive segments
+        # Time the window of a segment spans: the segment itself, but for the symmetric window of an overlapping
+        # grid, sin^2(pi n / (N - 1)) over the N samples of a segment, which spans N - 1 sample spacings.
+        if overlapping and settings.sym_window:
+            self.dT = (settings._symmetric_window_samples() - 1) * settings.sample_cadence
+        else:
+            self.dT = settings.seg_duration
 
         self.nT = settings.NT # Number of time segments
         # The gwtf grid is the lisatools active band, STFT bins settings.ind_min..settings.ind_max ('fmin' = settings.f_arr[0] below).
         self.nF = settings.NF_active # Number of gwtf frequency bins (must match the data/invC width)
 
         # gwtf t=0 is the start of the first segment, i.e. settings.t0 (= t_init + 850.5 + pad_trim)
-        self.t_grid = settings.t0 + np.arange(self.nT + 1) * self.dT # (nT+1,) segment edges for GWTF
+        self.t_starts = settings.t0 + np.arange(self.nT) * self.dT_hop # (nT,) segment starts for GWTF
         self.f_grid = settings.f_arr # (nF,) central frequency grid for GWTF
 
         self.T_obs = T_obs # Observation time in seconds.
 
-        # midpoints of the time segments, used for the spacecraft positions and LTTs.
-        t_midpoints = orbits.xp.asarray(self.t_grid[:-1] + self.dT/2) # (nT,) on the orbits backend
+        # midpoints of the segment windows, used for the spacecraft positions and LTTs.
+        t_midpoints = orbits.xp.asarray(self.t_starts + self.dT/2) # (nT,) on the orbits backend
 
         # Compute orbital quantities for response from the orbits object.
         # NOTE: Spacecraft positions are computed in equitorial frame, so the response function needs (ra,dec) instead of (lon,lat) for the sky location.
@@ -126,7 +139,10 @@ class GWTF_generator:
                   'dF':self.dF,
                   'fmin': float(settings.f_arr[0]),        # centre of active bin 0 = ind_min*dF
                   'kernel_width':fresnel_kernel_width}
-        if self.use_tukey:
+        if overlapping:
+            config['dT_hop'] = self.dT_hop
+            config['alpha'] = 1.0
+        elif self.use_tukey:
             config['alpha'] = float(tukey_alpha)
 
         if use_GPU:
@@ -153,6 +169,16 @@ class GWTF_generator:
                                                                 use_tukey = self.use_tukey,
                                                                 full_invC = True, # Full inverse covariance kernels (required: invC is only passed at call time).
                                                                 )
+
+        if overlapping and self.nT > 1:
+            # ! a pygwtf without config 'dT_hop' ignores it and would space the segments by their duration
+            hop = float(asnumpy(self.inner_product_statistics_object.t_tranche[1]))
+            if hop != self.dT_hop:
+                raise NotImplementedError(
+                    f"The installed pygwtf does not support overlapping segments (config 'dT_hop'): its segments "
+                    f"start {hop} s apart instead of {self.dT_hop} s. GWTF_generator needs it for overlap = "
+                    f"{settings.overlap}."
+                )
 
         # Waveform-only generator (non-gf_mode), built lazily in compute_time_frequency_waveform.
         # Only used for the residuals at the last step.
@@ -200,14 +226,17 @@ class GWTF_generator:
         (segment, bin), no matrix inversion. The full complex 3x3 matrix is kept, including the
         off-diagonal AET terms, so the gwtf inner products equal lisatools' XYZ inner products.
 
-        The 4*dF inner-product factor is folded in here, once, so compute_inner_products passes the
-        result to gwtf with invC_prefolded=True (no per-call multiply or copy). Bins with f <= 0 and
-        the psd_drop_bands are set to zero (zero information).
+        The inner-product factor, 4 times settings.differential_component, is folded in here, once, so
+        compute_inner_products passes the result to gwtf with invC_prefolded=True (no per-call multiply or copy).
+        It is 4*dF on a contiguous grid and 4*dF / settings.window_power on an overlapping one, where the sum over
+        segments would otherwise count the data window_power times. Bins with f <= 0 and the psd_drop_bands are set
+        to zero (zero information).
 
         Parameters:
             invC: ([#nWalkers,] 3, 3, #nT, #NF_active) XYZ inverse covariance.
         Returns:
-            ([#nWalkers,] #nT, #nF, 3 AET, 3 AET) contiguous array on self.xp, same dtype as invC, times 4*dF.
+            ([#nWalkers,] #nT, #nF, 3 AET, 3 AET) contiguous array on self.xp, same dtype as invC, times
+            4 * settings.differential_component.
         """
         invC = self.xp.asarray(invC)
         batched = invC.ndim == 5
@@ -222,7 +251,8 @@ class GWTF_generator:
         for w in range(invC.shape[0]):
             out[w] = self.xp.einsum("ci,ijkl,dj->klcd", M, invC[w], M)   # rotate, keep the full complex matrix
 
-        out *= 4*self.dF # Fold in the 4*dF inner-product factor once; gwtf is called with invC_prefolded=True
+        # Fold in the inner-product factor once (4*dF on a contiguous grid); gwtf is called with invC_prefolded=True
+        out *= 4*float(self.settings.differential_component)
 
         f = self.xp.asarray(self.settings.f_arr)
         drop = f <= 0 # Drop the DC bin (f=0) and any negative frequencies (shouldn't be present, but just in case).
@@ -368,7 +398,8 @@ class GWTF_generator:
 
         data: (#nWalkers, #nT, #nF, 3 AET) on the gwtf grid (to_gwtf_layout_from_xyz).
 
-        noise: (#nWalkers, #nT, #nF, 3, 3) AET inverse covariance with 4*dF folded in (invC_aet_from_invC).
+        noise: (#nWalkers, #nT, #nF, 3, 3) AET inverse covariance with the inner-product factor folded in
+            (invC_aet_from_invC).
 
         Returns d_h, h_h each of shape (#nSources, #nT).
         """
@@ -397,7 +428,8 @@ class GWTF_generator:
             params: (#nSources, 11) array of parameters, see _to_gwtf_parameters.
             data_indices: (#nSources,) array of indices corresponding to walker for the data and invC arrays for each source.
             data: (#nWalkers, #nT, #nF, 3 AET) on the gwtf grid (to_gwtf_layout_from_xyz).
-            noise: (#nWalkers, #nT, #nF, 3, 3) AET inverse covariance with 4*dF folded in (invC_aet_from_invC).
+            noise: (#nWalkers, #nT, #nF, 3, 3) AET inverse covariance with the inner-product factor folded in
+                (invC_aet_from_invC).
 
         Returns d_h_per_source, h_h_per_source each of shape (#nSources,).
 

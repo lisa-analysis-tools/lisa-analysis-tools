@@ -213,3 +213,43 @@ CPU an exact mirror of the GPU, tested locally.
   term about 10 per pixel), so the log-det sum is the larger part of the value.
 - `test_noise_covariance_batched` likelihood classes: 7 of 8 OK (4.95 GB); the one failure,
   `test_per_walker_knots_match_looped`, is one of the two the l2d-dev baseline has.
+
+---
+
+# SOBBH template (gwtf) on overlapping grids (2026-12-01)
+
+The user forked gwtf (`../gwtf-fork`, origin `asantini29/gwtf`) and asked for the overlapping grid in a
+branch there. Worktree `../wt-gwtf-overlap`, branch `feat/overlapping-segments` (commit 4a9367c, local).
+
+## Checklist
+- [x] pygwtf: config `dT_hop`, the time between segment starts, apart from `dT`, the segment duration
+      (default `dT`): waveform, statistic, semi-coherent and block-vectorised GPU kernels, the segment
+      range of a source, `t_tranche`
+- [x] pygwtf tests (`tests/test_overlapping_segments.py`, the fork's first): 21 OK, 0.35 GB
+- [x] LAT `GWTF_generator`: the contiguous-only guard is gone. Overlapping grid -> `dT_hop = settings.dt`,
+      Tukey alpha = 1 kernel over the window span (`seg_duration`, or `(N - 1) sample_cadence` for the
+      symmetric window), response at the window midpoints, inner products folded with
+      `4 * settings.differential_component`. A pygwtf without `dT_hop` is refused (`NotImplementedError`)
+- [x] LAT tests: `GWTFGeneratorTest` in `tests/test_stft_overlap.py`
+- [ ] The venv's pygwtf is an editable install of `../gwtf` (upstream main, no `dT_hop`): the overlapping
+      SOBBH path needs the fork branch installed (the user's call; the tests skip until then)
+- [ ] GPU: the fork's cuda kernels (thread-per-source and block-vectorised) are untested on a GPU
+- [ ] Not changed: gwtf's own noise convention. Its non-prefolded paths and the semi-coherent statistic
+      count the data `dT / dT_hop` times unless the caller scales the noise
+
+## Review (CPU)
+- pygwtf, contiguous grids: 34 arrays (TT and TDI waveforms, per-segment statistics, mixed precision,
+  semi-coherent, global-fit full invC, segment ranges) bit-identical to the fork's main.
+- pygwtf, overlapping grids: the kernel equals the per-segment Fresnel formula at
+  `i * dT_hop + dT / 2` to 1e-13; with exact Fresnel integrals that formula equals the FFT of the
+  Hann-windowed signal to 8e-6 for both windows (5e-4 with the other window's span); the kernel itself
+  agrees to 1 %, its approximate-Fresnel floor, as on contiguous grids.
+- LAT wrapper, contiguous grids: 24 arrays (templates, folded invC, d_h, h_h; box-car, Tukey 0.1 and 1,
+  both phase conventions) bit-identical between the old wrapper on the installed pygwtf and the new one
+  on the fork branch.
+- LAT wrapper, overlapping grids: overlap with the time-domain waveform through the grid's STFT 0.996
+  for both windows (contiguous box-car: 0.980), same phase offset as the contiguous grid to 1e-3 rad;
+  `<h|h>` per unit of data equals the contiguous grid's to 1 % once the uncovered end hops are counted.
+- `test_stft_overlap`: 57 OK, 1 GPU skip (0.71 GB) on the fork branch; on the installed pygwtf the four
+  overlapping gwtf tests skip and the refusal test passes.
+- The time-domain comparison needs JAX: run with a scratch jaxlib overlay, the shared venv untouched.

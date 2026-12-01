@@ -976,13 +976,169 @@ class GuardTest(unittest.TestCase):
             np.asarray(structure.edges_hz), np.asarray(stft_band_structure(contiguous, 1.0).edges_hz)
         )
 
-    def test_gwtf_generator(self):
+
+def _gwtf_segments_can_overlap():
+    """Whether the installed pygwtf spaces its segments by config 'dT_hop' (overlapping segments)."""
+    from pygwtf.generator import AnalyticTimeFrequencyWaveform
+    from pygwtf.models import TaylorT3Spin
+
+    config = dict(nT=2, nF=4, dT=3.0, dF=1.0 / 3.0, dT_hop=1.0, kernel_width=1)
+    probe = AnalyticTimeFrequencyWaveform(TaylorT3Spin, config, tdi_type=None, spacecraft_ltts=np.zeros((2, 3)))
+    return float(probe.t_tranche[1]) == 1.0
+
+
+class GWTFGeneratorTest(unittest.TestCase):
+    """``GWTF_generator`` (the SOBBH time-frequency template) on an overlapping grid: 4 days at 5 s, one-day
+    segments a third of a day apart."""
+
+    SAMPLE_DT, BIG_DT, T0, DAYS = 5.0, DAY, 1.0e5, 4
+    # m1, m2, s1, s2, dist [Gpc], inc, f0 [Hz, data start], phi_coal, psi, ra, dec
+    SOURCE = np.array([25.0, 18.0, -0.5, 0.4, 0.05, 2.1, 0.018, 0.3, 1.3, 4.5, -0.8])
+    GRIDS = {"symmetric": dict(overlap=OVERLAP), "periodic": dict(overlap=OVERLAP, sym_window=False)}
+
+    @classmethod
+    def setUpClass(cls):
         try:
-            from lisatools.sources.sobbh.waveform_gwtf import GWTF_generator
+            from lisatools.sources.sobbh import waveform_gwtf
         except ImportError as error:
-            self.skipTest(f"pygwtf unavailable: {error}")
-        with self.assertRaises(NotImplementedError):
-            GWTF_generator(settings=self.settings, orbits=None, T_obs=1.0)
+            raise unittest.SkipTest(f"pygwtf unavailable: {error}")
+        cls.module = waveform_gwtf
+        cls.segments_can_overlap = _gwtf_segments_can_overlap()
+        cls.cache = {}
+
+    def need_overlapping_segments(self):
+        if not self.segments_can_overlap:
+            self.skipTest("the installed pygwtf has no overlapping segments (config 'dT_hop')")
+
+    def grid(self, **kwargs):
+        times = self.T0 + np.arange(int(self.DAYS * DAY / self.SAMPLE_DT)) * self.SAMPLE_DT
+        return get_stft_settings(
+            times, self.BIG_DT, min_freq=4e-3, max_freq=4e-2, force_backend="cpu", **kwargs
+        )
+
+    def generator(self, settings, **kwargs):
+        return self.module.GWTF_generator(
+            settings=settings, orbits=_orbits(), T_obs=settings.span, fresnel_kernel_width=16,
+            use_GPU=False, phase_at_coalescence=True, **kwargs,
+        )
+
+    def template(self, name, **kwargs):
+        """(settings, generator, XYZ template (3, NT, NF)) on the named grid, built once."""
+        key = (name, tuple(sorted(kwargs.items())))
+        if key not in self.cache:
+            settings = self.grid(**self.GRIDS.get(name, {}))
+            generator = self.generator(settings, **kwargs)
+            signal = np.asarray(generator.get_signals_for_residuals(*self.SOURCE).arr)
+            self.cache[key] = (settings, generator, signal)
+        return self.cache[key]
+
+    def test_grid_is_the_segment_window(self):
+        """Segments settings.dt apart, cut by the Tukey alpha = 1 kernel over the span of the grid's window."""
+        self.need_overlapping_segments()
+        nperseg = round(self.BIG_DT / self.SAMPLE_DT)
+        spans = {"symmetric": (nperseg - 1) * self.SAMPLE_DT, "periodic": self.BIG_DT}
+        for name, span in spans.items():
+            with self.subTest(window=name):
+                settings, generator, signal = self.template(name)
+                config = generator.inner_product_statistics_object.config
+                self.assertEqual(
+                    (config["dT_hop"], config["dT"], config["dF"], config["alpha"]),
+                    (settings.dt, span, settings.df, 1.0),
+                )
+                self.assertEqual(signal.shape, (3, settings.NT, settings.NF_active))
+                self.assertTrue(np.all(np.any(signal != 0, axis=(0, 2))))
+                # * the per-GPU replicas are rebuilt from kwargs
+                replica = self.module.GWTF_generator(**generator.kwargs)
+                self.assertEqual(replica.config, generator.config)
+
+    def test_every_third_segment_is_a_contiguous_segment(self):
+        """Segments 0, 3, 6, ... of the periodic grid are the one-day segments of the contiguous grid under the
+        same window: the same kernel, with the response at the same midpoints."""
+        self.need_overlapping_segments()
+        _, _, overlapping = self.template("periodic")
+        _, _, contiguous = self.template("contiguous", tukey_alpha=1.0)
+        self.assertEqual(overlapping[:, ::OVERLAP].shape, contiguous.shape)
+        np.testing.assert_allclose(
+            overlapping[:, ::OVERLAP], contiguous, rtol=0, atol=1e-7 * np.abs(contiguous).max()
+        )
+
+    def test_inner_products_count_the_data_once(self):
+        """<h|h> summed over the segments carries settings.differential_component: per unit of data it is the
+        contiguous grid's, short of the two hops at each end that fewer than OVERLAP segments cover."""
+        self.need_overlapping_segments()
+
+        def h_h(name):
+            settings, generator, signal = self.template(name)
+            identity = np.zeros((3, 3) + signal.shape[1:], dtype=np.complex128)
+            identity[np.arange(3), np.arange(3)] = 1.0
+            products = generator.compute_inner_products(
+                self.SOURCE[None], np.array([0]), generator.to_gwtf_layout_from_xyz(signal)[None],
+                generator.invC_aet_from_invC(identity)[None],
+            )
+            direct = 4 * settings.differential_component * np.sum(np.abs(signal) ** 2)
+            for product in products:
+                np.testing.assert_allclose(product[0], direct, rtol=1e-10)
+            return direct, settings
+
+        box_car, contiguous = h_h("contiguous")
+        for name in self.GRIDS:
+            with self.subTest(window=name):
+                value, settings = h_h(name)
+                covered = settings.NT / (contiguous.NT * OVERLAP)  # 10 segments out of the 12 of a full cover
+                self.assertAlmostEqual(value / box_car / covered, 1.0, delta=0.02)
+
+    def test_matches_the_time_domain_waveform(self):
+        """The template against the time-domain waveform through the grid's own STFT: closer than the
+        contiguous box-car grid's, with the same phase offset (gwtf's coalescence time)."""
+        self.need_overlapping_segments()
+        from lisatools.domains import TDSettings
+        from lisatools.sources.sobbh import SOBBHTaylorT3TDIWaveform
+
+        def match(name):
+            settings, _, template = self.template(name)
+            samples = TDSettings(
+                N=round(settings.span / self.SAMPLE_DT), dt=self.SAMPLE_DT, t0=settings.t0, force_backend="cpu"
+            )
+            try:
+                waveform = SOBBHTaylorT3TDIWaveform(
+                    phase_at_coalescence=True, data_td_settings=samples, tdi_generation="2nd generation",
+                    tdi_channels="XYZ", sampling_frequency=1.0 / self.SAMPLE_DT, orbits=_orbits(), order=25,
+                    buffer_time=1.0e4, force_backend="cpu", waveform_t0=settings.t0,
+                )
+            except ImportError as error:
+                self.skipTest(f"the time-domain SOBBH waveform is unavailable: {error}")
+            reference = np.asarray(
+                waveform.get_td_signals(*self.SOURCE, td_settings=samples).transform(settings).arr
+            )
+            self.assertEqual(template.shape, reference.shape)
+            norm = np.sqrt(np.sum(np.abs(template) ** 2) * np.sum(np.abs(reference) ** 2))
+            return np.sum(np.conj(template) * reference) / norm
+
+        box_car = match("contiguous")
+        self.assertGreater(abs(box_car), 0.95)
+        for name in self.GRIDS:
+            with self.subTest(window=name):
+                overlap = match(name)
+                self.assertGreater(abs(overlap), 0.99)
+                self.assertAlmostEqual(np.angle(overlap), np.angle(box_car), delta=0.01)
+
+    def test_tukey_alpha_is_the_grid_window(self):
+        settings = self.grid(overlap=OVERLAP)
+        with self.assertRaisesRegex(ValueError, "tukey_alpha must be None or 1"):
+            self.generator(settings, tukey_alpha=0.3)
+
+    def test_refuses_a_pygwtf_without_overlapping_segments(self):
+        """A pygwtf that ignores config 'dT_hop' would space the segments by their duration."""
+        from unittest import mock
+
+        class Contiguous(self.module.AnalyticTimeFrequencyWaveform):
+            def __init__(self, *args, config, **kwargs):
+                super().__init__(*args, config={k: v for k, v in config.items() if k != "dT_hop"}, **kwargs)
+
+        with mock.patch.object(self.module, "AnalyticTimeFrequencyWaveform", Contiguous):
+            with self.assertRaisesRegex(NotImplementedError, "dT_hop"):
+                self.generator(self.grid(overlap=OVERLAP))
+            self.generator(self.grid())  # the contiguous grid is unaffected
 
 
 if __name__ == "__main__":
