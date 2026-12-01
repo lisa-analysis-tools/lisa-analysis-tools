@@ -1248,6 +1248,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
     pad_out_of_prior: whether to pad proposed sources that are out of the prior bounds to avoid JIT compilation issues. If True, proposed sources that are out of the prior bounds will be replaced with the first in-prior point. 
     run_async: whether to run the waveform generation and likelihood computation asynchronously for each GPU. If True, the synchronization will happen on the python side after the kernel calls. 
     run_threaded: whether to run the waveform generation and likelihood computation in separate threads for each GPU.
+    parallel: ``"serial"``, ``"threads"`` or ``"workers"``; replaces ``run_threaded`` (``None``: threads if ``run_threaded`` else serial). With ``"workers"`` the proposals' likelihoods are computed by one worker process per GPU (``dcga.worker_pool``) against a snapshot of the residuals taken before each leaf.
     waveform_like_method: name of the method of the waveform generator class to use for generating the waveforms for likelihood computation. If None, will use the same method as waveform_gen_method.
     """
     def __init__(
@@ -1271,6 +1272,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         run_threaded: bool = False,
         waveform_like_method: str = None,
         batch_size_per_gpu: int = None,
+        parallel: str | None = None,
         **kwargs
     ):
         ResidualAddOneRemoveOneMove.__init__(
@@ -1301,12 +1303,59 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
             run_async=run_async,
             run_threaded=run_threaded,
             batch_size_per_gpu=batch_size_per_gpu,
+            parallel=parallel,
         )
 
         self.waveform_gen_method = waveform_gen_method
         self.waveform_like_method = waveform_like_method or waveform_gen_method
 
         self.ensure_waveform_gen_replicas(waveform_gen)
+
+        if self.parallel == "workers":
+            self._start_workers()
+
+    #: whether the move's likelihood can run in worker processes (``parallel="workers"``)
+    SUPPORTS_WORKERS = False
+    #: this branch's residual and noise copies in the workers; ``None`` unless ``parallel="workers"``
+    _snapshot = None
+
+    @property
+    def worker_pool(self):
+        """The container's worker pool (``parallel="workers"``)."""
+        return self.acs.worker_pool
+
+    @property
+    def worker_generator_name(self) -> str:
+        """Key of this branch's waveform generator in each worker's ``ctx.objects``."""
+        return f"{self.branch_name}/generator"
+
+    def _start_workers(self) -> None:
+        """Give every worker its own waveform generator and prepare this branch's snapshots.
+
+        The generator is built in the worker from the class and recorded arguments of the main process's
+        replica, as :meth:`create_waveform_gen_replicas` builds one per device: device objects cannot cross
+        a process boundary. The main process keeps its replicas for the accepted sources' bookkeeping.
+        """
+        from ...utils.cardsnapshot import CardSnapshot
+        from ...utils.cardworkers import as_recipe, build_from_recipe
+
+        if not self.SUPPORTS_WORKERS:
+            raise NotImplementedError(f"{type(self).__name__} does not support parallel='workers'.")
+        pool = self.worker_pool
+        replica = self._waveform_generators[0]
+        recipe = (type(replica), as_recipe(dict(replica.kwargs)))
+        pool.build(self.worker_generator_name, build_from_recipe, [recipe] * pool.num_workers)
+        self._snapshot = CardSnapshot(pool, self.acs, name=self.branch_name)
+
+    def propose(self, model, state):
+        if self._snapshot is None:
+            return super().propose(model, state)
+        # the noise does not change while this branch proposes; the residuals are sent before each leaf
+        self._snapshot.load_noise()
+        try:
+            return super().propose(model, state)
+        finally:
+            self._snapshot.release()
 
     def ensure_waveform_gen_replicas(self, waveform_gen: Any | list[Any]):
         """
@@ -1427,6 +1476,9 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         if on_gpu:
             self.acs.free_gpu_memory()
 
+        if self._snapshot is not None:
+            self._snapshot.mark_stale()  # the workers' copy no longer matches: reloaded in setup_likelihood_here
+
         data_index = np.arange(coords.shape[0])
         positions_per_split, _, _ = self.acs.unpack_indices(data_index)
 
@@ -1481,9 +1533,14 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
     def setup_likelihood_here(self, coords: np.ndarray) -> None:
         """
         Set up the likelihood computation. In the general case, this means computing the :math:\\langle d | d \\rangle term.
+
+        With ``parallel="workers"`` the residuals, which now hold everything but the leaf being updated and
+        stay as they are until its repeats are done, are also copied to the workers with those terms.
         """
 
         self.acs.compute_d_d_terms()
+        if self._snapshot is not None:
+            self._snapshot.load_residuals()
 
     def compute_like(self, coords_in: np.ndarray, data_index: np.ndarray) -> np.ndarray:
         """

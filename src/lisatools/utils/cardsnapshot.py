@@ -178,10 +178,27 @@ class CardSnapshot:
                 "Snapshots of containers that share external noise rows are not supported."
             )
         self.pool, self.acs, self.name = pool, acs, name
-        self._segments: dict = (
-            {}
-        )  # split -> the shared-memory segment of its residuals, kept between leaves
+        # split -> the shared-memory segment of its residuals, kept between leaves
+        self._segments: dict = {}
         self._noise_loaded = False
+        self._current = False
+
+    @property
+    def current(self) -> bool:
+        """Whether the workers hold the residuals as they are now: loaded, and not marked stale since."""
+        return self._current
+
+    def mark_stale(self) -> None:
+        """The container's residuals changed: scoring needs a new :meth:`load_residuals` first."""
+        self._current = False
+
+    def require_current(self) -> None:
+        """Raise unless the workers hold the current residuals (see :attr:`current`)."""
+        if not self._current:
+            raise RuntimeError(
+                f"The workers' copy of the residuals of {self.name!r} is missing or out of date: "
+                "load_residuals must follow every change of the residuals and precede the likelihoods."
+            )
 
     # ---- the three calls of a source block ----
 
@@ -247,7 +264,9 @@ class CardSnapshot:
             terms = terms.get() if hasattr(terms, "get") else np.asarray(terms)
             args.append((self.name, self._spec(segment, array), np.array(terms, dtype=np.float64)))
         copied = time.perf_counter() - start
+        self._current = False
         in_workers = self.pool.run(_op_load_residuals, args)
+        self._current = True
         logger.debug(
             f"snapshot {self.name!r}: residuals to {len(args)} workers, {copied:.2f} s out of the main process, "
             f"up to {max(in_workers):.2f} s into a worker"
@@ -265,6 +284,7 @@ class CardSnapshot:
                 held = self.pool.run(_op_release, [(self.name,)] * self.pool.num_workers)
         finally:
             self._noise_loaded = False
+            self._current = False
             for segment in self._segments.values():
                 segment.close()
                 segment.unlink()

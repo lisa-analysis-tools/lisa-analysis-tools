@@ -226,13 +226,30 @@ class EMRITDIWaveform(TDPyResponseWaveformBase):
         kwargs["T"] = int(merger_time / self.dt) * self.dt / YRSID_SI  # convert to years
         kwargs["dt"] = self.dt
 
-        wave_out = self.waveform(m1, m2, a, p0, e0, x0, distance, qS, phiS, qK, phiK, Phi_phi0, Phi_theta0, Phi_r0, **kwargs)
+        try:
+            wave_out = self.waveform(m1, m2, a, p0, e0, x0, distance, qS, phiS, qK, phiK, Phi_phi0, Phi_theta0, Phi_r0, **kwargs)
+        finally:
+            self._forget_integrator_error()
 
         times = self.xp.arange(0, wave_out.shape[0]) * self.dt
         hplus = wave_out.real
         hcross = -1 * wave_out.imag
 
         return times, hplus, hcross
+
+    def _forget_integrator_error(self) -> None:
+        """Drop the exception few's integrator keeps from its last failed step (``Integrate.last_error``).
+
+        Its traceback holds every frame of the call that raised it, this generator's callers included, so
+        their local arrays (templates, likelihood buffers) would stay alive until another step fails.
+        """
+        obj = getattr(self.waveform, "waveform_generator", None)
+        for _ in range(3):  # waveform -> trajectory module -> its integrator
+            obj = getattr(obj, "inspiral_generator", None)
+            if obj is None:
+                return
+            if getattr(obj, "last_error", None) is not None:
+                obj.last_error = None
 
     def wave_gen_batch(
             self, 

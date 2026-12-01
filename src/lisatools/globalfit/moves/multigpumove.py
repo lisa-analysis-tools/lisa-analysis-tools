@@ -16,6 +16,20 @@ from ...analysiscontainer import AnalysisContainerArray
 logger = getLogger(__name__)
 
 
+#: how a move spreads its per-split work: one split after the other, one thread per split (one
+#: interpreter, one CUDA process), or one worker process per split (:mod:`lisatools.utils.cardworkers`)
+PARALLEL_MODES = ("serial", "threads", "workers")
+
+
+def resolve_parallel(parallel: str | None, run_threaded: bool) -> str:
+    """The ``parallel`` mode of a move; without one, ``run_threaded`` decides between threads and serial."""
+    if parallel is None:
+        return "threads" if run_threaded else "serial"
+    if parallel not in PARALLEL_MODES:
+        raise ValueError(f"parallel must be one of {PARALLEL_MODES}, got {parallel!r}.")
+    return parallel
+
+
 class MultiGPUMoveBase:
     def __init__(
         self,
@@ -23,6 +37,7 @@ class MultiGPUMoveBase:
         run_async: bool = False,
         run_threaded: bool = False,
         batch_size_per_gpu: int = None,
+        parallel: str | None = None,
     ):
         # The C++ likelihood coordinator now lives on ``AnalysisContainerArray``
         # (DCGA was absorbed). Accept either an ACA or a (deprecated)
@@ -31,7 +46,8 @@ class MultiGPUMoveBase:
         # resolve both to the real ACA. We no longer store the DCGA itself.
         self.acs = acs
         self._run_async = run_async
-        self._run_threaded = run_threaded
+        self._parallel = resolve_parallel(parallel, run_threaded)
+        self._run_threaded = self._parallel != "serial"
         # Cap on the number of waveform+likelihood evaluations a single device
         # runs at once. ``None`` keeps the all-at-once behaviour (every walker
         # on a split evaluated in one call); see :meth:`run_in_gpu_batches`.
@@ -41,8 +57,21 @@ class MultiGPUMoveBase:
     def run_async(self) -> bool:
         return self._run_async
 
+    #: the mode given at construction; ``None`` on an object set up without it, where ``_run_threaded`` decides
+    _parallel = None
+
+    @property
+    def parallel(self) -> str:
+        """One of :data:`PARALLEL_MODES`."""
+        return self._parallel or ("threads" if self._run_threaded else "serial")
+
     @property
     def run_threaded(self) -> bool:
+        """Whether the per-split work of the main process runs in threads.
+
+        Also with ``parallel="workers"``: there the proposals' likelihoods go to the workers, and what
+        stays in the main process (adding and removing the accepted sources) is threaded as before.
+        """
         return self._run_threaded
 
     @property

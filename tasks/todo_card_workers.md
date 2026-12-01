@@ -1,6 +1,6 @@
 # Plan: one worker process per card for the MBH and EMRI moves
 
-Status: draft approved 2026-12-01; steps 0, 1 and 2 done. Steps 3-8 not started. Worktree `card-workers`, branch `feat-card-workers`.
+Status: draft approved 2026-12-01; steps 0-4 done (4 verified on one card only). Steps 5-8 not started. Worktree `card-workers`, branch `feat-card-workers`.
 
 ## Why
 
@@ -118,10 +118,43 @@ init kwargs. The main process keeps its replicas for the bookkeeping waveforms.
       over three reloads, residuals 0.6-0.7 s per leaf, noise 12 s once per block (first use of a
       fresh segment), worker back to the generator's 7.5 GiB after release.
       Not supported (raises): containers that share external noise rows (the GB band buffer).
-- [ ] **3. `parallel` key:** accepted values, mapping from `run_threaded`, validation. Pool
-      created once in the recipe setup and passed to the moves (never deep-copied).
-- [ ] **4. EMRI move, `parallel: workers`:** `_compute_like_chunk` sends each split's rows to its
-      worker; `setup_likelihood_here` pushes the snapshot; block end releases.
+- [x] **3. `parallel` key:** `MultiGPUMoveBase` and `MultiGPUResidualAddRemoveMove` take
+      `parallel: "serial" | "threads" | "workers"`; without it `run_threaded` decides as before.
+      `run_threaded` stays true with workers (the main process's bookkeeping of accepted sources is
+      threaded as today). The pool is `acs.worker_pool`, lazy, next to `acs.thread_pool`: made on
+      first use in the sampling process (moves are built in `setup_recipe`, after the deep copies),
+      shared by every move on that container. A pool cannot be pickled, so a later deep copy of the
+      container fails loudly instead of duplicating workers.
+- [x] **4. EMRI move, `parallel: workers`:** at construction each worker builds its generator from
+      the class and recorded arguments of the main replica (`as_recipe` turns orbits and domain
+      settings into rebuild instructions, the protocol `devicereplicas` already uses). `propose`
+      loads the noise before the first leaf and releases after the last; `setup_likelihood_here`
+      sends the residuals after the data terms are computed; `_compute_like_chunk` sends each split's
+      rows to its worker (`_worker_likelihood`: templates + kernel + host copy in one call).
+      Moves without support refuse the mode (`SUPPORTS_WORKERS`).
+      Also: `EMRITDIWaveform.wave_gen` drops few's stored integrator error after every call
+      (threads and workers alike), which is what kept templates and buffers alive.
+      Verified: `tests/test_emri_move_workers.py` (CPU, real STFT kernel, stand-in generator):
+      workers = threads = serial, bit for bit, including an empty split and a residual reload;
+      `gf_dev/card_workers/move_path_gpu_check.py` on card 7 with the real EMRI generator built from
+      its recipe: identical likelihoods, worker back to 7.5 GiB after release. The 8 existing test
+      files that touch this code give the same result as the unchanged checkout (2 errors in
+      `test_l2d_ports`, present before).
+      Guard: the move marks the snapshot stale whenever it adds or removes sources
+      (`_apply_cold_chain_sources`) and the workers path refuses to score until the residuals are
+      reloaded, so a likelihood against old residuals is an error, never a wrong number. Read of
+      `propose`: every `compute_like` (entry likelihoods, proposals, the walker-permuting swap) falls
+      between a leaf's `setup_likelihood_here` and its `remove_cold_chain_sources`.
+      Threaded path, what changed: `_emri_signal_op` now calls the shared stacking helper, `wave_gen`
+      clears few's stored error, `parallel`/`run_threaded` are resolved in one place. EMRI generator
+      outputs are unchanged: 8 of 8 output hashes equal to the unchanged checkout on card 7.
+      YAML: `check_pe_move` accepts `parallel: workers` next to `run_threaded: true` (tested).
+      Not verified: a whole `propose` of the real move in a run (needs the full recipe on a free
+      card), more than one card, `batch_size_per_gpu` with workers on a card.
+      **Host memory, to settle before step 5:** a worker with the EMRI generator built holds
+      13.6 GiB resident (0.42 GiB when idle). Seven workers are ~95 GiB on top of the job's current
+      76 GiB (`MemoryUsage`), against `request_memory = 120 GB`, plus ~12 GiB of residual segments.
+      Either the request goes up or the main process stops keeping its own seven EMRI replicas.
 - [ ] **5. Verification (needs two free cards):** likelihoods identical to the threaded path on
       stored run coordinates; measured templates per second against threads; memory per card
       before, during and after a block; a short end-to-end run of the EMRI block.

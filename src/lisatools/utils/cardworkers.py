@@ -41,6 +41,10 @@ __all__ = [
     "WorkerContext",
     "visible_device_for",
     "cap_fft_plan_cache",
+    "Rebuild",
+    "as_recipe",
+    "from_recipe",
+    "build_from_recipe",
 ]
 
 logger = logging.getLogger(__name__)
@@ -112,6 +116,59 @@ def cap_fft_plan_cache(ctx: WorkerContext) -> None:
     from .device import limit_fft_plan_cache
 
     limit_fft_plan_cache(cupy, [0])
+
+
+@dataclass(frozen=True)
+class Rebuild:
+    """A device object as its class and recorded constructor arguments, to be built again in a worker."""
+
+    cls: type
+    args: tuple
+    kwargs: dict
+    configure: bool = False
+
+    def build(self):
+        obj = self.cls(*from_recipe(self.args), **from_recipe(self.kwargs))
+        if self.configure:
+            obj._ensure_configured()
+        return obj
+
+
+def as_recipe(value):
+    """``value`` with every orbits and domain-settings object replaced by a :class:`Rebuild` of it.
+
+    These hold device arrays of the process that made them; both record how they were constructed
+    (``args`` / ``kwargs``), which is how the per-device replicas of a multi-card run are made already
+    (:mod:`lisatools.utils.devicereplicas`). Containers are walked; anything else is kept and must pickle.
+    """
+    from ..detector import Orbits
+    from ..domains import DomainSettingsBase
+
+    if isinstance(value, Orbits):
+        return Rebuild(type(value), tuple(value.args), dict(value.kwargs), configure=True)
+    if isinstance(value, DomainSettingsBase):
+        return Rebuild(type(value), as_recipe(tuple(value.args)), as_recipe(dict(value.kwargs)))
+    if isinstance(value, dict):
+        return {k: as_recipe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(as_recipe(v) for v in value)
+    return value
+
+
+def from_recipe(value):
+    """The inverse of :func:`as_recipe`, run in the process that will own the objects."""
+    if isinstance(value, Rebuild):
+        return value.build()
+    if isinstance(value, dict):
+        return {k: from_recipe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(from_recipe(v) for v in value)
+    return value
+
+
+def build_from_recipe(cls, kwargs_recipe: dict):
+    """``cls(**kwargs)`` from the :func:`as_recipe` form of its keyword arguments (a factory for ``build``)."""
+    return cls(**from_recipe(kwargs_recipe))
 
 
 def _resident_bytes() -> int:

@@ -1,0 +1,190 @@
+"""``parallel="workers"`` of the EMRI move against its threaded path, on CPU with a stand-in generator.
+
+The move's two likelihood paths (threads in the main process, one worker process per split) are driven
+through ``EMRISpecialMove._compute_like_chunk`` over the stub container of
+``test_aca_cpp_likelihood_backend`` and the real C++ STFT kernel. The generator is a deterministic
+stand-in for the EMRI waveform (one source per call, scalar floats in), so no waveform package is needed.
+"""
+
+import unittest
+
+import numpy as np
+
+from lisatools.analysiscontainer import AnalysisContainerArray
+from lisatools.detector import EqualArmlengthOrbits, Orbits
+from lisatools.domains import STFTSettings
+from lisatools.globalfit.moves.emrispecialmove import EMRISpecialMove
+from lisatools.globalfit.moves.multigpumove import MultiGPUMoveBase, resolve_parallel
+from lisatools.utils.cardsnapshot import CardSnapshot
+from lisatools.utils.cardworkers import Rebuild, as_recipe, build_from_recipe, from_recipe
+from tests import test_aca_cpp_likelihood_backend as aca_tests
+
+NCH, NT, NF = 3, 4, 8
+
+
+class FakeGenerator:
+    """One source per call from scalar floats, like the EMRI generator's single-source path."""
+
+    xp = np
+
+    def __init__(self, scale: float = 1.0, settings=None):
+        self.scale = scale
+        self.settings = settings
+
+    @property
+    def kwargs(self):
+        return {"scale": self.scale, "settings": self.settings}
+
+    def __call__(self, a, b, c, shift=0.0):
+        assert all(isinstance(x, float) for x in (a, b, c))
+        grid = np.arange(NCH * NT * NF, dtype=float).reshape(1, NCH, NT, NF)
+        signal = self.scale * (a * np.cos(b * grid) + 1j * c * np.sin(grid + shift))
+        return signal, np.full(1, aca_tests.TestSTFTForwarderRealKernel.DF), np.zeros(1)
+
+
+class _Host(aca_tests._ACSHost):
+    worker_pool = AnalysisContainerArray.worker_pool
+    _worker_pool = None
+
+
+def make_move(parallel: str, host):
+    """The parts of an ``EMRISpecialMove`` its likelihood path reads, without the sampler around it."""
+    move = EMRISpecialMove.__new__(EMRISpecialMove)
+    MultiGPUMoveBase.__init__(move, acs=host, run_async=False, parallel=parallel)
+    move.branch_name = "emri"
+    move.waveform_like_method = "__call__"
+    move.waveform_like_kwargs = {"shift": 0.25}
+    settings = host.settings
+    move._waveform_generators = [FakeGenerator(2.0, settings) for _ in range(host.num_splits)]
+    if parallel == "workers":
+        move._start_workers()
+    return move
+
+
+class ParallelKeyTest(unittest.TestCase):
+    def test_resolution(self):
+        self.assertEqual(resolve_parallel(None, False), "serial")
+        self.assertEqual(resolve_parallel(None, True), "threads")
+        self.assertEqual(resolve_parallel("workers", False), "workers")
+        self.assertEqual(resolve_parallel("serial", True), "serial")
+        with self.assertRaises(ValueError):
+            resolve_parallel("processes", True)
+
+    def test_run_threaded_follows_parallel(self):
+        for parallel, threaded in (("serial", False), ("threads", True), ("workers", True)):
+            base = MultiGPUMoveBase(parallel=parallel)
+            self.assertEqual((base.parallel, base.run_threaded), (parallel, threaded))
+        self.assertEqual(MultiGPUMoveBase(run_threaded=True).parallel, "threads")
+
+
+class YamlKeyTest(unittest.TestCase):
+    def test_block_accepts_parallel_next_to_run_threaded(self):
+        from lisatools.globalfit.stock.l2d.blocks import base
+        from lisatools.globalfit.stock.l2d.blocks.emri import EMRIBlock
+
+        def spec(**kwargs):
+            return base.ClassSpec(**{"class": "EMRISpecialMove", "kwargs": kwargs})
+
+        checked = base.check_pe_move(spec(run_threaded=True, parallel="workers"), EMRIBlock.PE_MOVES)
+        self.assertIs(checked, EMRISpecialMove)
+        with self.assertRaises(Exception):
+            base.check_pe_move(spec(paralel="workers"), EMRIBlock.PE_MOVES)
+
+
+class RecipeTest(unittest.TestCase):
+    def test_settings_and_orbits_are_rebuilt(self):
+        settings = STFTSettings(
+            t0=0.0, dt=10.0, df=1e-3, NT=4, NF=9, min_freq=1e-3, max_freq=8e-3, force_backend="cpu"
+        )
+        orbits = EqualArmlengthOrbits(force_backend="cpu")
+        recipe = as_recipe({"settings": settings, "nested": {"orbits": orbits}, "plain": [1, "a"]})
+        self.assertIsInstance(recipe["settings"], Rebuild)
+        self.assertIsInstance(recipe["nested"]["orbits"], Rebuild)
+        self.assertEqual(recipe["plain"], [1, "a"])
+        built = from_recipe(recipe)
+        self.assertIsNot(built["settings"], settings)
+        self.assertEqual(
+            (built["settings"].NT, built["settings"].NF_active), (settings.NT, settings.NF_active)
+        )
+        self.assertIsInstance(built["nested"]["orbits"], Orbits)
+        self.assertTrue(built["nested"]["orbits"].configured)
+        gen = build_from_recipe(FakeGenerator, as_recipe(FakeGenerator(3.0, settings).kwargs))
+        self.assertEqual((gen.scale, gen.settings.NT), (3.0, settings.NT))
+
+
+class EMRIMoveWorkersTest(unittest.TestCase):
+    NUM_ACS, NUM_SPLITS = 6, 2
+
+    def setUp(self):
+        maker = aca_tests.TestSTFTForwarderRealKernel()
+        base = maker._make_host(num_acs=self.NUM_ACS, num_splits=self.NUM_SPLITS)
+        data, invC, d_d = base._raw
+        self.host = _Host(
+            base.settings,
+            data,
+            invC,
+            d_d,
+            nchannels=NCH,
+            num_splits=self.NUM_SPLITS,
+            data_dtype=complex,
+        )
+        self.host._ensure_cpp_splits()
+        self.addCleanup(
+            lambda: self.host._worker_pool is not None and self.host._worker_pool.close()
+        )
+        rng = np.random.default_rng(11)
+        self.coords = rng.uniform(0.5, 1.5, size=(10, 3))
+        self.data_index = rng.integers(0, self.NUM_ACS, size=10).astype(np.int32)
+
+    def test_workers_match_threads_and_serial(self):
+        reference = make_move("serial", self.host)._compute_like_chunk(self.coords, self.data_index)
+        threads = make_move("threads", self.host)._compute_like_chunk(self.coords, self.data_index)
+        np.testing.assert_array_equal(threads, reference)
+
+        move = make_move("workers", self.host)
+        self.assertIsInstance(move._snapshot, CardSnapshot)
+        with self.assertRaises(RuntimeError):
+            move._compute_like_chunk(self.coords, self.data_index)  # nothing loaded yet
+        move._snapshot.load_noise()  # as propose does before the first leaf
+        move.setup_likelihood_here(None)  # as before each leaf
+        workers = move._compute_like_chunk(self.coords, self.data_index)
+        np.testing.assert_array_equal(workers, reference)
+        self.assertEqual(workers.shape, (10,))
+        self.assertGreater(np.ptp(workers), 0.0)
+
+        # a batch that leaves one split without rows
+        on_first = self.data_index[self.data_index < self.NUM_ACS // 2]
+        coords = self.coords[: len(on_first)]
+        np.testing.assert_array_equal(
+            move._compute_like_chunk(coords, on_first),
+            make_move("serial", self.host)._compute_like_chunk(coords, on_first),
+        )
+
+        # the next leaf: the main process changes its residuals, the setup sends them again
+        for split in range(self.NUM_SPLITS):
+            self.host.linear_data_arr[split] *= 0.5
+            self.host.cpp_split(split).d_d = self.host.cpp_split(split).d_d * 0.25
+        move._snapshot.mark_stale()  # what the move does when it adds or removes sources
+        with self.assertRaises(RuntimeError) as raised:
+            move._compute_like_chunk(
+                self.coords, self.data_index
+            )  # never score against old residuals
+        self.assertIn("out of date", str(raised.exception))
+        move.setup_likelihood_here(None)
+        np.testing.assert_array_equal(
+            move._compute_like_chunk(self.coords, self.data_index),
+            make_move("serial", self.host)._compute_like_chunk(self.coords, self.data_index),
+        )
+        self.assertEqual(move._snapshot.release(), [0, 0])
+
+    def test_moves_without_support_refuse(self):
+        from lisatools.globalfit.moves.addremovemove import MultiGPUResidualAddRemoveMove
+
+        move = MultiGPUResidualAddRemoveMove.__new__(MultiGPUResidualAddRemoveMove)
+        MultiGPUMoveBase.__init__(move, acs=self.host, parallel="workers")
+        with self.assertRaises(NotImplementedError):
+            move._start_workers()
+
+
+if __name__ == "__main__":
+    unittest.main()
