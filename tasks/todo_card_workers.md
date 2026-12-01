@@ -1,6 +1,6 @@
 # Plan: one worker process per card for the MBH and EMRI moves
 
-Status: draft approved 2026-12-01; steps 0 and 1 done. Steps 2-8 not started. Worktree `card-workers`, branch `feat-card-workers`.
+Status: draft approved 2026-12-01; steps 0, 1 and 2 done. Steps 3-8 not started. Worktree `card-workers`, branch `feat-card-workers`.
 
 ## Why
 
@@ -104,8 +104,20 @@ init kwargs. The main process keeps its replicas for the bookkeeping waveforms.
       (step 3, to be settled where the flow executor is attached).
       Development: `PYTHONPATH=gf_dev/card_workers/wt_site` makes this worktree's lisatools the one
       imported, also in spawned workers (the usual launcher is not inherited by them).
-- [ ] **2. Snapshot protocol:** `load_noise` (per block), `load_residuals` (per leaf, shared
-      memory), `release` (per block). Workers compute the data terms on load.
+- [x] **2. Snapshot protocol** (`src/lisatools/utils/cardsnapshot.py`, tests in
+      `tests/test_cardsnapshot.py`): `CardSnapshot(pool, acs, name)` with `load_noise()` (per block),
+      `load_residuals()` (per leaf, after the main process computed its data terms, which are sent
+      along) and `release()` (per block). Each worker ends up with a `CardWorkspace` in
+      `ctx.objects[name]` whose `group` is the container's own per-card likelihood class over the
+      worker's copies. Several snapshots (source blocks) can live in one pool under different names.
+      Residual segments are kept between leaves; noise segments are removed as soon as the workers
+      have read them, so host memory holds residuals only.
+      Verified: 7 CPU tests with the real STFT kernel in two workers (identical likelihoods, reload
+      follows in-place changes, release removes workspace and segments, two snapshots in one pool);
+      `gf_dev/card_workers/snapshot_gpu_check.py` on card 7, run-sized: identical EMRI likelihoods
+      over three reloads, residuals 0.6-0.7 s per leaf, noise 12 s once per block (first use of a
+      fresh segment), worker back to the generator's 7.5 GiB after release.
+      Not supported (raises): containers that share external noise rows (the GB band buffer).
 - [ ] **3. `parallel` key:** accepted values, mapping from `run_threaded`, validation. Pool
       created once in the recipe setup and passed to the moves (never deep-copied).
 - [ ] **4. EMRI move, `parallel: workers`:** `_compute_like_chunk` sends each split's rows to its

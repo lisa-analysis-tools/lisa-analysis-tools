@@ -286,6 +286,10 @@ class CardWorkerPool:
     def broken(self) -> bool:
         return self._broken is not None
 
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
     def __reduce__(self):
         raise TypeError(
             "A CardWorkerPool belongs to the process that made it and cannot be pickled."

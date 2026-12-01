@@ -1,0 +1,297 @@
+"""Read-only copies of a container's residuals and noise in the workers of a :class:`CardWorkerPool`.
+
+The main process stays the only owner of the residuals. Within one leaf of an add/remove move the residual
+does not change (the leaf's source is taken out before the repeats and the accepted one is put back after
+them), so a worker can score proposals against a snapshot taken in the likelihood setup of the leaf:
+
+* :meth:`CardSnapshot.load_noise` once per source block (the noise does not change within a block),
+* :meth:`CardSnapshot.load_residuals` before each leaf, after the main process computed its data terms,
+* :meth:`CardSnapshot.release` when the block is done: the workers return the memory to the driver.
+
+Arrays travel through host shared memory (card -> host in the main process, host -> card in the worker);
+two processes cannot share a card's memory through cupy. In each worker the snapshot ends up as a
+:class:`CardWorkspace` in ``ctx.objects[name]``, whose ``group`` is the same per-card likelihood object the
+container builds for a split (``STFTComputationGroup`` etc.), over the worker's own copies.
+"""
+
+from __future__ import annotations
+
+import gc
+import logging
+import time
+from dataclasses import dataclass
+from multiprocessing import shared_memory
+from typing import Any, Optional
+
+import numpy as np
+
+from .cardworkers import CardWorkerPool, WorkerContext
+
+__all__ = ["CardSnapshot", "CardWorkspace"]
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class CardWorkspace:
+    """One card's snapshot inside its worker.
+
+    Attributes:
+        layout: what the main process sent with the noise (see :meth:`CardSnapshot.load_noise`).
+        noise: this card's flat noise array, as ``AnalysisContainerArray.linear_psd_arr[split]``.
+        data: this card's flat residual array, as ``linear_data_arr[split]``; ``None`` until loaded.
+        group: the per-card likelihood object over ``data`` and ``noise``; ``None`` until residuals are loaded.
+    """
+
+    layout: dict
+    noise: Any
+    data: Any = None
+    group: Any = None
+
+
+class _WorkspaceHost:
+    """What a likelihood strategy reads from an ``AnalysisContainerArray``, for one card, from plain arrays."""
+
+    external_noise_rows = False
+
+    def __init__(self, settings, nchannels: int, num_data: int, data, noise, on_card: bool):
+        self.settings = settings
+        self.nchannels = nchannels
+        self.gpus = [0] if on_card else None  # the worker's card is its device 0
+        self.gpu_splits = [np.arange(num_data)]
+        self.linear_data_arr = [data]
+        self.linear_psd_arr = [noise]
+        self.acs = np.empty(
+            num_data, dtype=object
+        )  # no containers here: the data terms are sent, not computed
+
+
+def _snapshot_strategy(strategy_class):
+    """``strategy_class`` without the per-container noise model: the signal likelihood reads the arrays only."""
+
+    class SnapshotStrategy(strategy_class):
+        def build_cpp_objects(self):
+            self._orbits = None
+            self._sensitivity_backend = None
+
+    SnapshotStrategy.__name__ = "Snapshot" + strategy_class.__name__
+    return SnapshotStrategy
+
+
+def _array_module(ctx: WorkerContext):
+    if ctx.gpu is None:
+        return np
+    import cupy
+
+    return cupy
+
+
+def _read_shared(xp, spec: tuple, into=None):
+    """The array described by ``spec = (segment name, shape, dtype)``, on the worker's device.
+
+    Written into ``into`` when that is an array of the same shape and dtype (no new allocation).
+    """
+    name, shape, dtype = spec
+    shm = shared_memory.SharedMemory(name=name)
+    view = None
+    try:
+        view = np.ndarray(shape, dtype=dtype, buffer=shm.buf)
+        if into is not None and into.shape == tuple(shape) and into.dtype == np.dtype(dtype):
+            if xp is np:
+                into[...] = view
+            else:
+                into.set(view)
+            return into
+        return xp.array(view)  # a copy: the segment does not outlive this call
+    finally:
+        del view
+        shm.close()
+
+
+def _op_load_noise(ctx: WorkerContext, name: str, spec: tuple, layout: dict) -> float:
+    start = time.perf_counter()
+    _op_release(ctx, name)
+    ctx.objects[name] = CardWorkspace(layout=layout, noise=_read_shared(_array_module(ctx), spec))
+    return time.perf_counter() - start
+
+
+def _op_load_residuals(ctx: WorkerContext, name: str, spec: tuple, d_d: np.ndarray) -> float:
+    start = time.perf_counter()
+    workspace = ctx.objects.get(name)
+    if workspace is None:
+        raise RuntimeError(f"No noise loaded for snapshot {name!r}: call load_noise first.")
+    xp, layout = _array_module(ctx), workspace.layout
+    workspace.group = None  # the old group points into the arrays: gone before they are touched
+    workspace.data = _read_shared(xp, spec, into=workspace.data)
+    settings_class, settings_args, settings_kwargs = layout["settings"]
+    host = _WorkspaceHost(
+        settings_class(*settings_args, **settings_kwargs),
+        layout["nchannels"],
+        layout["num_data"],
+        workspace.data,
+        workspace.noise,
+        on_card=ctx.gpu is not None,
+    )
+    group = _snapshot_strategy(layout["strategy_class"])(
+        host,
+        split_index=0,
+        force_backend="cpu" if ctx.gpu is None else "gpu",
+        **layout["strategy_kwargs"],
+    )
+    group.d_d = xp.asarray(d_d, dtype=xp.float64)
+    workspace.group = group
+    return time.perf_counter() - start
+
+
+def _op_release(ctx: WorkerContext, name: str) -> int:
+    """Drop the snapshot and hand the freed blocks back to the driver; bytes the cupy pool still holds."""
+    ctx.objects.pop(name, None)
+    gc.collect()
+    if ctx.gpu is None:
+        return 0
+    import cupy
+
+    pool = cupy.get_default_memory_pool()
+    pool.free_all_blocks()
+    return int(pool.total_bytes())
+
+
+class CardSnapshot:
+    """Snapshots of ``acs`` (an ``AnalysisContainerArray``) in the workers of ``pool``, one split per worker.
+
+    Args:
+        pool: the worker pool; its workers must match the container's splits (same cards, same order).
+        acs: the container whose residuals and noise are copied. It is only read.
+        name: key of the :class:`CardWorkspace` in each worker's ``ctx.objects``.
+    """
+
+    def __init__(self, pool: CardWorkerPool, acs, name: str = "likelihood"):
+        if pool.num_workers != acs.num_splits:
+            raise ValueError(
+                f"The pool has {pool.num_workers} workers for {acs.num_splits} splits."
+            )
+        acs_gpus = None if acs.gpus is None else [int(g) for g in acs.gpus]
+        if pool.gpus != acs_gpus:
+            raise ValueError(f"The pool's cards {pool.gpus} are not the container's {acs_gpus}.")
+        if getattr(acs, "external_noise_rows", False):
+            raise NotImplementedError(
+                "Snapshots of containers that share external noise rows are not supported."
+            )
+        self.pool, self.acs, self.name = pool, acs, name
+        self._segments: dict = (
+            {}
+        )  # split -> the shared-memory segment of its residuals, kept between leaves
+        self._noise_loaded = False
+
+    # ---- the three calls of a source block ----
+
+    def load_noise(self) -> None:
+        """Copy every split's noise to its worker. Once per source block, before :meth:`load_residuals`."""
+        start = time.perf_counter()
+        strategy = self.acs.cpp_split(0)
+        settings = self.acs.settings
+        segments, args = [], []
+        try:
+            for split in range(self.acs.num_splits):
+                array = self.acs.linear_psd_arr[split]
+                segments.append(self._to_shared(array))
+                layout = dict(
+                    settings=(type(settings), tuple(settings.args), dict(settings.kwargs)),
+                    nchannels=int(self.acs.nchannels),
+                    num_data=len(self.acs.gpu_splits[split]),
+                    strategy_class=type(strategy),
+                    strategy_kwargs=dict(self.acs.domain_group_kwargs),
+                )
+                args.append((self.name, self._spec(segments[-1], array), layout))
+            copied = time.perf_counter() - start
+            in_workers = self.pool.run(_op_load_noise, args)
+        finally:
+            # the noise is sent once per block: its segments are not worth keeping in host memory
+            for segment in segments:
+                segment.close()
+                segment.unlink()
+        self._noise_loaded = True
+        logger.debug(
+            f"snapshot {self.name!r}: noise to {len(args)} workers, {copied:.2f} s out of the main process, "
+            f"up to {max(in_workers):.2f} s into a worker"
+        )
+
+    def load_residuals(self, d_d=None) -> None:
+        """Copy every split's residuals to its worker and (re)build the workers' likelihood objects.
+
+        Args:
+            d_d: per split, the data terms of its containers (host arrays, in intra-split order).
+                Default: the ones the container's own per-split objects hold, so call this after the
+                container computed them for the current residuals (``compute_d_d_terms``).
+        """
+        if not self._noise_loaded:
+            raise RuntimeError("load_noise must be called before load_residuals.")
+        start = time.perf_counter()
+        args = []
+        for split in range(self.acs.num_splits):
+            array = self.acs.linear_data_arr[split]
+            segment = self._segments.get(split)
+            if segment is None or segment.size < array.nbytes:
+                if segment is not None:
+                    segment.close()
+                    segment.unlink()
+                segment = self._segments[split] = shared_memory.SharedMemory(
+                    create=True, size=array.nbytes
+                )
+            self._write(array, segment)
+            terms = self.acs.cpp_split(split).d_d if d_d is None else d_d[split]
+            if terms is None:
+                raise RuntimeError(
+                    "The container has no data terms yet: call compute_d_d_terms first."
+                )
+            terms = terms.get() if hasattr(terms, "get") else np.asarray(terms)
+            args.append((self.name, self._spec(segment, array), np.array(terms, dtype=np.float64)))
+        copied = time.perf_counter() - start
+        in_workers = self.pool.run(_op_load_residuals, args)
+        logger.debug(
+            f"snapshot {self.name!r}: residuals to {len(args)} workers, {copied:.2f} s out of the main process, "
+            f"up to {max(in_workers):.2f} s into a worker"
+        )
+
+    def release(self) -> list:
+        """Workers drop their snapshot and free their pools; the host segments are removed.
+
+        Returns per worker the bytes its cupy pool still holds (0 on the CPU path). Idempotent; a broken
+        or closed pool is left alone (its workers are gone or going) and only the segments are removed.
+        """
+        held = []
+        try:
+            if self._noise_loaded and not self.pool.broken and not self.pool.closed:
+                held = self.pool.run(_op_release, [(self.name,)] * self.pool.num_workers)
+        finally:
+            self._noise_loaded = False
+            for segment in self._segments.values():
+                segment.close()
+                segment.unlink()
+            self._segments.clear()
+        return held
+
+    # ---- internals ----
+
+    @staticmethod
+    def _spec(segment, array) -> tuple:
+        return segment.name, tuple(array.shape), array.dtype.str
+
+    @staticmethod
+    def _write(array, segment) -> None:
+        view = np.ndarray(array.shape, dtype=array.dtype, buffer=segment.buf)
+        if hasattr(array, "get"):
+            array.get(out=view)  # card -> host, straight into the segment
+        else:
+            view[...] = array
+        del view
+
+    def _to_shared(self, array):
+        segment = shared_memory.SharedMemory(create=True, size=max(1, array.nbytes))
+        try:
+            self._write(array, segment)
+        except BaseException:
+            segment.close()
+            segment.unlink()
+            raise
+        return segment
