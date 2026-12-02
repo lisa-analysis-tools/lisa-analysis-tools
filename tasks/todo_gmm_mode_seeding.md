@@ -473,3 +473,23 @@ other cards visible. Usage: `python gf_dev/infomat/wt_python.py gf_dev/gmm_seedi
   deviation 0.90-1.07 of the covariance's sigma in every parameter and mode, the two modes at
   |sin_delta| ~ 0.97 included. **Not run:** the information-matrix seeding of all 12 temperatures and of all 20
   sources in one go (the hot rungs' covariances were not computed).
+
+## Review fixes (2026-12-02)
+
+Fixes for the deep review of `52904662..77f2ead6`. One opus subagent per task; the agents that share a file
+run one after the other. I read every diff, run the tests and commit.
+
+- [ ] **Fix 1 (must).** A `point_estimate` search never subsamples its rows: `stack_sources` pads for every
+  `point_estimate` search, so several rows without `multimodal` are always refused with the hint (today a
+  folder with a one-row file is cut to one random row per source, with only a warning).
+  `searches.py`, `tests/test_search_multimodal.py`. Agent A.
+- [ ] **Fix 5.** Delete `RealCandidatesTest` (a private path and today's counts). Same test file, agent A.
+- [ ] **Fix 2 (should).** Reused derivative steps keep the prior guard: on a call that reuses cached steps, the
+  parameters whose stencil leaves the prior at the new point get a step estimated for that call only; the cache
+  is untouched. `infomatrix.py`, `tests/test_globalfit_infomatrix.py`. Agent B, in parallel with A.
+- [ ] **Fix 3 (should).** One path in `draw_from_point_value`: one point per source is lifted to one mode per
+  source and `with_modes` goes. Agent C, after A (same file).
+- [ ] **Fix 4: not applied as proposed.** A hard check "every mode inside the prior" before the matrices would
+  refuse a point just outside the prior, which a numeric or fallback spread seeds today by redrawing. With
+  fix 2 a mode outside the prior no longer reaches the waveform and stops at once when there is no fallback.
+- [ ] Verify: the five test files, the toy reproductions of the review, the diff.
