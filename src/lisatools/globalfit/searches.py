@@ -78,6 +78,7 @@ class BaseSearchInterface(ABC):
                  parameters_searched: typing.Optional[list[str]] = None,
                  search_path: typing.Optional[str] = None,
                  spread: typing.Optional[float | np.ndarray | str] = None,
+                 multimodal: bool = False,
                  is_eryn_backend: bool = False,
                  periodic: typing.Optional[dict[str, dict[str, float]]] = None,
                  max_resample_tries: int = 50,
@@ -103,6 +104,12 @@ class BaseSearchInterface(ABC):
             (``parameters_searched`` left out, or the whole sampling basis in its order); the noise is
             ``general_info.fixed_psd_kwargs``. Cost: the derivative steps are estimated once per source, of order
             44 waveforms per parameter. No other string is accepted.
+        multimodal : bool, optional
+            ``point_estimate`` only: the search gives several points per source, one per mode of its posterior
+            (e.g. the sky modes of an MBHB), and the walkers of the source are split evenly over them, each
+            scattered around its own point with ``spread``. The points are read with the shape rules of
+            :meth:`read_samples_from_file`, the samples axis holding the modes; sources may have different
+            numbers of modes. Default is False (one point per source).
         is_eryn_backend : bool, optional
             Whether the search results are from an Eryn backend. If True, the search results are assumed to be in the sampling basis and no inverse transform is applied.
         periodic : dict, optional
@@ -129,6 +136,8 @@ class BaseSearchInterface(ABC):
         self.max_resample_tries = int(max_resample_tries)
         self.search_path = search_path
         self.spread = spread
+        self.multimodal = bool(multimodal)
+        self.mode_labels = None  # (num_temps, num_walkers, num_leaves) mode of each walker at the last draw_from_point_value
         self.transform = transform
         self.is_eryn_backend = is_eryn_backend
         self.parameters_searched = self.get_parameters_searched_indices(parameters_searched) if parameters_searched is not None else np.arange(len(self.sampling_basis))
@@ -219,6 +228,12 @@ class BaseSearchInterface(ABC):
         # check if the search type is allowed
         if self.search_type not in self.allowed_search_types:
             raise ValueError(f"Search type {self.search_type} is not allowed. Allowed types are: {self.allowed_search_types}")
+
+        if self.multimodal and self.search_type != "point_estimate":
+            raise ValueError(
+                f"multimodal seeds around several points per source: it needs search type point_estimate, not "
+                f"{self.search_type}"
+            )
 
         if self.search_type not in ["catalog", "prior"] and self.search_path is None:
             raise ValueError(f"Search path must be provided for search type {self.search_type}")
@@ -325,6 +340,11 @@ class BaseSearchInterface(ABC):
         catalogue column, unpacked per entry by ``unpack_catalog_entries`` into the array of the columns' shape
         (``(num_rows,)`` columns give the 2-D array above, ``(num_sources, num_samples)`` columns the 3-D one).
 
+        With ``multimodal`` the samples axis holds the modes of each source, ``(num_leaves, num_modes, num_dim)``:
+        sources with fewer modes than the largest count are padded with NaN rows (a single file may hold such
+        rows itself), instead of every source being subsampled to the smallest count. A mode is a row with every
+        entry finite (:meth:`mode_mask`); only those rows are inverse-transformed.
+
         Eryn backends (``is_eryn_backend``) are read from the cold chain as ``(num_leaves, num_samples, num_dim)``
         and must already be in the sampling basis of this branch (no inverse transform is applied). Only the samples
         where a leaf is active are kept, and leaves that are never active are dropped; for reversible-jump chains,
@@ -352,6 +372,13 @@ class BaseSearchInterface(ABC):
         supported_extensions = ["npy", *hdf5_extensions]
 
         def stack_sources(all_samples, source_label):
+            if self.multimodal:
+                # * the rows are modes, not samples: none is dropped, sources with fewer are padded with NaN rows
+                num_modes = max(samples_leaf.shape[1] for samples_leaf in all_samples)
+                return np.concatenate([
+                    np.pad(samples_leaf, ((0, 0), (0, num_modes - samples_leaf.shape[1]), (0, 0)), constant_values=np.nan)
+                    for samples_leaf in all_samples
+                ], axis=0)  # shape: (num_leaves, num_modes, num_dim)
             # sources can have different numbers of samples: subsample each to the smallest so they can be stacked
             num_samples = min(samples_leaf.shape[1] for samples_leaf in all_samples)
             if any(samples_leaf.shape[1] != num_samples for samples_leaf in all_samples):
@@ -402,6 +429,17 @@ class BaseSearchInterface(ABC):
             elif samples.ndim != 3:
                 raise ValueError(f"Samples in {filepath} must be 1-D, 2-D or 3-D; got shape {samples.shape}")
 
+            if self.multimodal:
+                # * NaN rows are padding and stay NaN: only the modes go through the inverse transform
+                try:
+                    modes = self.mode_mask(samples)
+                except ValueError as error:
+                    raise ValueError(f"{filepath}: {error}") from error
+                transformed = self.transform_to_sampling_basis(samples[modes])
+                padded = np.full((*samples.shape[:-1], transformed.shape[-1]), np.nan)
+                padded[modes] = transformed
+                return padded
+
             return self.transform_to_sampling_basis(samples)  # physical basis -> sampling basis
 
         if os.path.isfile(self.search_path):
@@ -425,6 +463,43 @@ class BaseSearchInterface(ABC):
         logger.info(f"Read samples from {self.search_path} with shape {samples.shape}")
 
         return samples
+
+    @staticmethod
+    def mode_mask(points: np.ndarray) -> np.ndarray:
+        """Which rows of ``points``, shape ``(num_leaves, num_modes, num_dim)``, are modes: boolean
+        ``(num_leaves, num_modes)``, True where every entry of the row is finite (the other rows are NaN padding).
+
+        Raises
+        ------
+        ValueError
+            If a row is finite only in part, or a leaf has no mode.
+        """
+        finite = np.isfinite(np.asarray(points, dtype=float))
+        modes = finite.all(axis=-1)
+        broken = np.argwhere(finite.any(axis=-1) & ~modes)
+        if len(broken):
+            leaf, row = broken[0]
+            raise ValueError(
+                f"leaf {leaf}, row {row} is finite only in part ({np.asarray(points)[leaf, row].tolist()}): a mode "
+                "has every parameter, and a padding row is all NaN"
+            )
+        empty = np.flatnonzero(~modes.any(axis=-1))
+        if len(empty):
+            raise ValueError(f"leaf {empty[0]} has no mode: all its rows are padding")
+        return modes
+
+    @staticmethod
+    def assign_walkers_to_modes(num_walkers: int, num_modes: int) -> np.ndarray:
+        """The mode of each walker, integer labels of shape ``(num_walkers,)``: an even split, shuffled.
+
+        Every mode gets ``num_walkers // num_modes`` walkers and ``num_walkers % num_modes`` modes, picked at
+        random, get one more (with fewer walkers than modes, that many random modes get one walker). With one
+        mode nothing is drawn from ``np.random``, so one point per source keeps its random stream.
+        """
+        if num_modes == 1:
+            return np.zeros(num_walkers, dtype=int)
+        labels = np.random.permutation(num_modes)[np.arange(num_walkers) % num_modes]
+        return np.random.permutation(labels)
 
     @staticmethod
     def read_file_as_catalog(filepath: str) -> tuple[list[dict], tuple[int, ...]]:
