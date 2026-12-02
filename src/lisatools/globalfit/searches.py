@@ -236,6 +236,10 @@ class BaseSearchInterface(ABC):
                 f"multimodal seeds around several points per source: it needs search type point_estimate, not "
                 f"{self.search_type}"
             )
+        if self.multimodal and self.is_eryn_backend:
+            raise ValueError(
+                "multimodal reads one point per mode of each source; the samples of an eryn backend are not modes"
+            )
 
         if self.search_type not in ["catalog", "prior"] and self.search_path is None:
             raise ValueError(f"Search path must be provided for search type {self.search_type}")

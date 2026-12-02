@@ -1,6 +1,6 @@
 # Multi-mode walker seeding Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended: the user's standing rule is no subagents unless asked) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended: the user's standing rule is no subagents unless asked) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Let a `point_estimate` search seed each source's walkers around several points (the modes of its
 posterior, 1 to 8 for an MBHB) instead of one, with the covariance of each mode built as today (numeric spread
@@ -56,12 +56,12 @@ decision it relies on.
 6. **Covariance forms with modes**: numeric spread -> one per leaf, `(num_leaves, num_dim, num_dim)`, shared by
    the leaf's modes and divided by beta as today; `"info_matrix"` -> one per temperature, leaf and mode,
    `(num_temps, num_leaves, num_modes, num_dim, num_dim)`, used as it is.
-7. **Information-matrix derivative steps are re-estimated at every mode.** The generator caches steps per
-   `leaf` key and the key must stay the source index (per-leaf priors are indexed by it), so the cache of the
-   leaf is dropped (`info_matrix_gen.clear(leaf)`) before each mode after the first. Cost: 75 step estimates
-   instead of 20 for the current MBH candidates. **Open to the user:** reuse the first mode's steps instead
-   (cheaper). Whether the steps really differ between the modes of a source has not been measured; Task 7
-   Step 4 measures it, and the decision can be revisited on that number.
+7. **Information-matrix derivative steps are estimated once per source and reused for its modes** (user's
+   decision, 2026-12-02). The generator caches steps per `leaf` key and every mode is called with the source
+   index, so the steps estimated at a source's first mode serve its other modes with no extra code; the
+   interface never calls `info_matrix_gen.clear`. A generator built with `eps_every` re-estimates on its own
+   schedule, as it does today. Task 7 Step 4 tests the reuse on a real 8-mode source (reused against
+   re-estimated at every mode).
 8. **Directory order stays `sorted(os.listdir)`** (lexicographic: `candidate_0_18`, `candidate_10_3`, ...).
    Out of scope; noted because leaf `k` is not candidate `k`.
 
@@ -92,7 +92,7 @@ decision it relies on.
   all finite. Raises `ValueError` for a row that is partly NaN (message names leaf and row) and for a leaf with
   no mode.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_search_multimodal.py`. Reuse the toy fixtures by
+- [x] **Step 1: Write the failing tests** in `tests/test_search_multimodal.py`. Reuse the toy fixtures by
   import: `from tests.test_search_info_matrix import SearchInfoMatrixCase, BRANCH, NDIM, POINTS`. Module data:
 
 ```python
@@ -120,10 +120,10 @@ class MultimodalCase(SearchInfoMatrixCase):
     `multimodal=False` on
     `write_directory()` gives shape `(2, 2, NDIM)` (today's behaviour).
 
-- [ ] **Step 2: Run** `$PY -m unittest tests.test_search_multimodal -v` — expected: errors,
+- [x] **Step 2: Run** `$PY -m unittest tests.test_search_multimodal -v` — expected: errors,
   `unexpected keyword argument 'multimodal'`.
 
-- [ ] **Step 3: Implement.**
+- [x] **Step 3: Implement.**
   - `__init__`: add `multimodal` after `spread`, store it, document it in the docstring (decisions 1-3).
   - `validate_search_type`: `multimodal` with a `search_type` other than `"point_estimate"` -> `ValueError`.
   - `stack_sources`: when `self.multimodal`, pad every source along axis 1 to the largest count with NaN
@@ -133,10 +133,10 @@ class MultimodalCase(SearchInfoMatrixCase):
   - `mode_mask` as specified above.
   - Update the `read_samples_from_file` docstring (the modes reading of the shape rules, decision 2).
 
-- [ ] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal tests.test_search_info_matrix tests.test_gb_search_interface -v`
+- [x] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal tests.test_search_info_matrix tests.test_gb_search_interface -v`
   — expected: all pass.
 
-- [ ] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
+- [x] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
   `feat(searches): read multi-mode point estimates as NaN-padded (leaves, modes, ndim)`.
 
 ### Task 2: Walker-to-mode assignment
@@ -150,7 +150,7 @@ class MultimodalCase(SearchInfoMatrixCase):
   static; integer labels of shape `(num_walkers,)` in `[0, num_modes)`. Uses the `np.random` module state, as
   the rest of the file does. With `num_modes == 1` it returns zeros **without any `np.random` call**.
 
-- [ ] **Step 1: Write the failing tests** (class `AssignmentTest(unittest.TestCase)`):
+- [x] **Step 1: Write the failing tests** (class `AssignmentTest(unittest.TestCase)`):
   - `test_even_split`: `(24, 8)` -> `np.bincount(labels, minlength=8)` is all 3.
   - `test_remainder_goes_to_distinct_modes`: `(20, 8)` -> sorted counts are `[2, 2, 2, 2, 3, 3, 3, 3]`.
   - `test_which_modes_get_the_extra_is_random`: over seeds 0..49 with `(20, 8)`, every mode has count 3 at
@@ -160,9 +160,9 @@ class MultimodalCase(SearchInfoMatrixCase):
   - `test_one_mode_leaves_the_random_stream_alone`: seed, call `(10, 1)`, then `np.random.rand()` equals the
     value obtained after seeding alone; labels are all 0.
 
-- [ ] **Step 2: Run** — expected: `AttributeError: ... has no attribute 'assign_walkers_to_modes'`.
+- [x] **Step 2: Run** — expected: `AttributeError: ... has no attribute 'assign_walkers_to_modes'`.
 
-- [ ] **Step 3: Implement.** The algorithm (two shuffles, so both the modes receiving the extra walkers and
+- [x] **Step 3: Implement.** The algorithm (two shuffles, so both the modes receiving the extra walkers and
   the walkers of each mode are random):
 
 ```python
@@ -172,9 +172,9 @@ labels = np.random.permutation(num_modes)[np.arange(num_walkers) % num_modes]
 return np.random.permutation(labels)
 ```
 
-- [ ] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal.AssignmentTest -v` — expected: pass.
+- [x] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal.AssignmentTest -v` — expected: pass.
 
-- [ ] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
+- [x] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
   `feat(searches): shuffled even split of walkers over modes`.
 
 ### Task 3: Covariances per mode
@@ -193,7 +193,7 @@ return np.random.permutation(labels)
 - Produces: `info_matrix_covariances(curr, starting_points, betas)` with the same two input forms.
   `self.fallback_leaves` holds leaf indices for 2-D input (unchanged) and `(leaf, mode)` tuples for 3-D input.
 
-- [ ] **Step 1: Write the failing tests** (class `CovarianceTest(MultimodalCase)`, points = the padded
+- [x] **Step 1: Write the failing tests** (class `CovarianceTest(MultimodalCase)`, points = the padded
   `(2, 3, NDIM)` array, `betas = [1.0, 0.25]`):
   - `test_numeric_spread_is_one_per_leaf`: `spread=0.1` -> shape `(2, NDIM, NDIM)`, each `0.01 * eye`.
   - `test_info_matrix_shape_and_padding`: shape `(2, 2, 3, NDIM, NDIM)`; `covs[:, 1, 2]` is all NaN; every
@@ -203,29 +203,30 @@ return np.random.permutation(labels)
     (`np.testing.assert_allclose`, rtol 1e-12).
   - `test_one_generator_call_per_mode_with_the_source_index`: the `RecordingGenerator` saw 5 calls, with
     `leaf` values `[0, 0, 0, 1, 1]`.
-  - `test_steps_are_estimated_at_every_mode`: `mock.patch.object(self.gen, "clear", wraps=self.gen.clear)`;
-    called with `0` twice and `1` once (before each mode after the first of a leaf); never with no argument.
+  - `test_steps_are_estimated_once_per_source`: `mock.patch("lisatools.globalfit.infomatrix.estimate_eps",
+    wraps=infomatrix.estimate_eps)` is called twice (once per leaf) for the 5 modes, and
+    `mock.patch.object(self.gen, "clear")` is never called.
   - `test_a_failing_mode_takes_the_fallback`: generator failing at one point (as
     `test_a_failing_source_takes_the_fallback_spread` does), `fallback_spread=0.05` ->
     `fallback_leaves == [(0, 1)]`, that entry equals `0.0025 * eye / beta` per temperature, the others are
     the information-matrix ones.
   - `test_two_d_input_is_unchanged`: `info_matrix_covariances(curr, POINTS, betas)` has shape
-    `(2, 2, NDIM, NDIM)`, `fallback_leaves == []`, and `clear` is never called.
+    `(2, 2, NDIM, NDIM)` and `fallback_leaves == []`.
 
-- [ ] **Step 2: Run** — expected: failures (`too many values to unpack` on the 3-D points).
+- [x] **Step 2: Run** — expected: failures (`too many values to unpack` on the 3-D points).
 
-- [ ] **Step 3: Implement.** Move the body of the per-leaf loop of `info_matrix_covariances` (generator call,
+- [x] **Step 3: Implement.** Move the body of the per-leaf loop of `info_matrix_covariances` (generator call,
   failure/fallback handling, log line) into a private method called once per point with the source index;
   the public method loops over leaves for 2-D input exactly as today and over the True entries of
-  `mode_mask` for 3-D input, calling `info_matrix_gen.clear(leaf)` before every mode but the leaf's first
-  (decision 7). The failure message and log line of a multi-mode source also name the mode.
+  `mode_mask` for 3-D input, every mode with `leaf=` its source index (decision 7: the cached steps of the
+  source are reused). The failure message and log line of a multi-mode source also name the mode.
   `covariances_from_spread`: numeric branch takes `(starting_points.shape[0], starting_points.shape[-1])`.
   Update both docstrings.
 
-- [ ] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal tests.test_search_info_matrix -v` —
+- [x] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal tests.test_search_info_matrix -v` —
   expected: all pass (the existing `CovariancesTest` pins the unchanged 2-D behaviour).
 
-- [ ] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
+- [x] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
   `feat(searches): information-matrix and numeric covariances per mode`.
 
 ### Task 4: Drawing around the modes
@@ -246,7 +247,7 @@ return np.random.permutation(labels)
 - Produces: `self.mode_labels`, integer `(num_temps, num_walkers, num_leaves)`, the mode each walker was
   drawn from at the last call (all 0 for 2-D points); a diagnostic, and what the tests read.
 
-- [ ] **Step 1: Write the failing tests** (class `DrawTest(MultimodalCase)`; tight covariance `1e-8 * eye`
+- [x] **Step 1: Write the failing tests** (class `DrawTest(MultimodalCase)`; tight covariance `1e-8 * eye`
   per leaf, 12 walkers, `betas=[1.0, 1.0]` unless stated; nearest mode of a draw = argmin of the distance to
   the leaf's finite modes):
   - `test_every_walker_sits_on_its_mode`: for each (t, walker, leaf) the nearest mode equals
@@ -269,9 +270,9 @@ return np.random.permutation(labels)
   - `test_two_d_points_keep_the_random_stream`: seed 11, call with `POINTS` and a `(2, NDIM, NDIM)`
     covariance; the result equals a reference array hard-coded in the test. Produce the reference by running
     this exact seeded call on the code as it is **before Step 3** and pasting the printed array.
-- [ ] **Step 2: Run** — expected: failures on the 3-D points (`too many values to unpack`).
+- [x] **Step 2: Run** — expected: failures on the 3-D points (`too many values to unpack`).
 
-- [ ] **Step 3: Implement.** Treat 2-D points as the one-mode case of the same loop: per (leaf, t), get the
+- [x] **Step 3: Implement.** Treat 2-D points as the one-mode case of the same loop: per (leaf, t), get the
   labels (`assign_walkers_to_modes(num_walkers, number of modes of the leaf)`, mapped to the row indices of
   the leaf's True `mode_mask` entries), then for each mode run the existing draw + prior-resample loop on that
   mode's walkers with that mode's center and covariance. The resample loop moves into a private helper
@@ -280,10 +281,10 @@ return np.random.permutation(labels)
   Order of `np.random` calls for a one-mode leaf must be exactly today's (the last test pins it).
   Update the docstring.
 
-- [ ] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal tests.test_search_info_matrix tests.test_gb_search_interface -v`
+- [x] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal tests.test_search_info_matrix tests.test_gb_search_interface -v`
   — expected: all pass (`DrawFromPointValueTest`, `LeafPriorsTest` pin the 2-D behaviour).
 
-- [ ] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
+- [x] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
   `feat(searches): draw walkers around the modes of each source`.
 
 ### Task 5: Wire into `generate_initial_draws`, end to end
@@ -295,7 +296,7 @@ return np.random.permutation(labels)
 **Interfaces:**
 - Consumes: everything above. No new public name.
 
-- [ ] **Step 1: Write the failing tests** (class `EndToEndTest(MultimodalCase)`):
+- [x] **Step 1: Write the failing tests** (class `EndToEndTest(MultimodalCase)`):
   - `test_generate_initial_draws_numeric_spread`: `multimodal=True`, `spread=1e-4`, directory input, 12
     walkers, the toy `betas` -> shape `(2, 12, 2, NDIM)`, all finite, inside the prior, and each of the 3 + 2
     modes has at least one walker within `1e-2` at t=0.
@@ -314,20 +315,20 @@ return np.random.permutation(labels)
     `read_samples_from_file()` has shape `(20, 8, 11)` and
     `mode_mask(...).sum() == 75`.
 
-- [ ] **Step 2: Run** — expected: failures (`point_estimate expects one point per source`).
+- [x] **Step 2: Run** — expected: failures (`point_estimate expects one point per source`).
 
-- [ ] **Step 3: Implement.** In the `point_estimate` branch: with `self.multimodal`, keep the 3-D points
+- [x] **Step 3: Implement.** In the `point_estimate` branch: with `self.multimodal`, keep the 3-D points
   (`wrap_periodic` already works on any leading shape and leaves NaN as NaN), validate them with `mode_mask`,
   and pass them on; without it, today's code, with the error message extended by
   "pass multimodal=True to seed around several modes per source". Log one line with the number of modes per
   leaf. Extend the class docstring with a short paragraph on `multimodal` (layout, equal weights, even split).
 
-- [ ] **Step 4: Run the whole set** —
+- [x] **Step 4: Run the whole set** —
   `$PY -m unittest tests.test_search_multimodal tests.test_search_info_matrix tests.test_gb_search_interface tests.test_load_info_seeding`
   — expected: every new test passes and the other three files show exactly the baseline (54 pass, the 3
   `RebuildTest` errors).
 
-- [ ] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
+- [x] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
   `feat(searches): multimodal point_estimate seeding end to end`.
 
 ### Task 6: `multimodal` in the YAML `search:` block
@@ -346,20 +347,20 @@ explicit list. Without this task the flag cannot be set from a run folder.
 - Consumes: `BaseSearchInterface(..., multimodal=...)` (Task 1).
 - Produces: `SearchSpec.multimodal: bool = False`, YAML key `search.multimodal`.
 
-- [ ] **Step 1: Write the failing tests:**
+- [x] **Step 1: Write the failing tests:**
   - `test_multimodal_reaches_the_interface`: a block whose search has `search_type: point_estimate`,
     `multimodal: true` -> `make_search_interface(...).multimodal is True`; without the key, `False`.
   - `test_multimodal_needs_point_estimate`: `multimodal: true` with `search_type: samples` (and with
     `catalog`) fails validation with a message containing `multimodal`.
-- [ ] **Step 2: Run** `$PY -m unittest tests.test_l2d_info_matrix -v` — expected: the two new tests fail
+- [x] **Step 2: Run** `$PY -m unittest tests.test_l2d_info_matrix -v` — expected: the two new tests fail
   (the spec refuses the unknown key).
-- [ ] **Step 3: Implement.** Field with a one-line comment in the style of its neighbours ("several points per
+- [x] **Step 3: Implement.** Field with a one-line comment in the style of its neighbours ("several points per
   source, one per posterior mode: walkers are split evenly over them; point_estimate only"); the same rule as
   the interface in `_same_rules_as_the_interface`; `multimodal=spec.multimodal` in `make_search_interface`.
   Update the `SearchSpec` docstring.
-- [ ] **Step 4: Run** `$PY -m unittest tests.test_l2d_info_matrix tests.test_l2d_blocks tests.test_l2d_load_settings`
+- [x] **Step 4: Run** `$PY -m unittest tests.test_l2d_info_matrix tests.test_l2d_blocks tests.test_l2d_load_settings`
   — expected: pass (record the baseline of these three files before Step 3 and compare).
-- [ ] **Step 5: Commit** `src/lisatools/globalfit/stock/l2d/blocks/base.py` and
+- [x] **Step 5: Commit** `src/lisatools/globalfit/stock/l2d/blocks/base.py` and
   `tests/test_l2d_info_matrix.py` only: `feat(l2d): multimodal key of the search block`.
 
 ### Task 7: Check on the real MBH candidates
@@ -369,22 +370,59 @@ No source change; a script and a figure for the user to judge the seeds.
 **Files:**
 - Create: `gf_dev/gmm_seeding/check_mbh_modes.py` (untracked dev script, not committed)
 
-- [ ] **Step 1:** Build the MBH interface through the l2d loader from a copy of
+- [x] **Step 1:** Build the MBH interface through the l2d loader from a copy of
   `mojito_input/mojito_run_2/blocks/mbh.yaml` (the block that seeds the MBHs today, from
   `candidates_with_psd/` with `spread: info_matrix`), changed to `search_path: .../candidates_with_multimodality/`,
   `multimodal: true` and `spread:` the block's current `fallback_spread` vector (numeric, no waveform needed);
   draw 80 walkers at beta 1. Do not edit the block in `mojito_run_2` itself.
-- [ ] **Step 2:** Print, per source: number of modes, walkers per mode, `resample_passes`. Any source whose
+- [x] **Step 2:** Print, per source: number of modes, walkers per mode, `resample_passes`. Any source whose
   modes fall outside the prior shows up here as a `RuntimeError` naming leaf and mode — report it, do not
   widen anything.
-- [ ] **Step 3:** Save a sky scatter (`alpha`, `sin_delta`) of the seeds of the two 8-mode sources
+- [x] **Step 3:** Save a sky scatter (`alpha`, `sin_delta`) of the seeds of the two 8-mode sources
   (`candidate_0_18`, `candidate_4_12`) with the mode points overlaid; report the path.
 - [ ] **Step 4:** `"info_matrix"` spread on the real waveform needs a GPU and the run's noise: run it only
-  with the user's go-ahead and on a card they name. When it runs, also print the estimated derivative steps
-  (`info_matrix_gen.last["eps"]`) of every mode of one 8-mode source: their spread across modes is the number
-  decision 7 rests on.
+  with the user's go-ahead and on a card they name. When it runs, for one 8-mode source compute the covariance of
+  every mode twice — with the steps of the first mode reused (the shipped behaviour) and with
+  `info_matrix_gen.clear(leaf)` before each mode (re-estimated) — and report, per mode, the steps of both and
+  the largest relative difference of the per-parameter sigmas. This is the test of decision 7.
 
-## Review (to fill in after execution)
+## Review (2026-12-02)
 
-- [ ] Results of the full test run and of Task 6
-- [ ] Deviations from this plan and why
+**Done: Tasks 1-6 and Task 7 Steps 1-3. Open: Task 7 Step 4** (the step-reuse test on the real waveform; all 8
+cards were taken by a production run, so it was not run; the script is ready, see below).
+
+Commits on `feat-gmm-mode-seeding`: `cbc2234c` (Tasks 1-2), `f2932d91` (Tasks 3-5), `7114b6ad` (Task 6), plus
+the refusal of `multimodal` with an eryn backend and this review.
+
+**Tests.** `tests/test_search_multimodal.py`: 40 tests, all pass (each class was run failing before its code
+existed). Together with `test_search_info_matrix`, `test_gb_search_interface`, `test_load_info_seeding` and the
+`test_l2d_{info_matrix,blocks,load_settings,io,recipe,sources,gb,run}` files: 424 tests, the only errors are
+the 3 of `RebuildTest` that were there before (`'FakeACS' object has no attribute 'xp'`).
+
+**Real candidates** (`gf_dev/gmm_seeding/check_mbh_modes.py`, untracked; prior, transform and periodicity of the
+`mojito_run_2` mbh block, its `fallback_spread` as the numeric spread, 42 walkers x 12 temperatures):
+- 75 modes of 20 sources read as `(20, 8, 11)`; no mode is outside the prior.
+- All `(12, 42, 20, 11)` seeds are finite and inside the prior; at most 6 resample passes for a source.
+- Walkers per mode at beta 1: 21/21 for the 2-mode sources, 5 or 6 for the two 8-mode sources.
+- Sky scatter of the two 8-mode sources: `gf_dev/gmm_seeding/mbh_mode_seeds_sky.png`.
+
+**Deviations from the plan**
+- Tasks 1-2 and Tasks 3-5 were committed as two commits, not five (they were written and tested together).
+- Task 3: no private per-point method; `info_matrix_covariances` has one loop over `(leaf,)` or `(leaf, mode)`
+  targets, which keeps the 2-D path line for line.
+- Task 4: the hard-coded reference array was not needed. The existing
+  `test_per_leaf_covariances_are_divided_by_beta_as_before` already pins the one-point random stream by formula,
+  and the new `test_one_mode_per_source_keeps_the_random_stream` ties the one-mode case to it.
+- Task 3 test of decision 7: a later mode of a source equals the covariance with its own steps within 5 % in
+  the toy model (the diagonals agree to all printed digits), the first mode to 1e-12.
+- Added, not in the plan: `multimodal` with `is_eryn_backend` is refused (chain samples are not modes); the
+  `RuntimeError` of a walker stuck outside the prior names the modes concerned.
+- Task 7 Step 1 builds the prior with `MBHBPrior.prior_factory(observation_time=713 d)` directly instead of
+  loading the whole run folder (no data or waveform needed for a numeric spread).
+- Final review: my own read of the diff, no separate reviewer (no subagents unless asked).
+
+**Open: decision 7 on the real waveform.** `gf_dev/gmm_seeding/step_reuse.py` (untracked, NOT run) compares, for
+every mode of one candidate, the information matrix with the first mode's steps against the one with the
+mode's own steps, on the dev harness of the infomat worktree:
+`CUDA_VISIBLE_DEVICES=0,1,2,<gpu> python gf_dev/infomat/wt_python.py gf_dev/gmm_seeding/step_reuse.py`.
+Before trusting its numbers, check that the candidates' `t_c` is in the time frame the harness waveform expects.

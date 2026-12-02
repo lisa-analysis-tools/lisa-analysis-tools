@@ -114,6 +114,11 @@ class ReadTest(MultimodalCase):
             with self.assertRaisesRegex(ValueError, "multimodal"):
                 self.make_interface(search_type=search_type, spread=0.1, multimodal=True)
 
+    def test_multimodal_refuses_an_eryn_backend(self):
+        # the samples of a chain are not modes
+        with self.assertRaisesRegex(ValueError, "multimodal.*eryn"):
+            self.make_multimodal(is_eryn_backend=True)
+
     def test_without_the_flag_sources_are_still_subsampled(self):
         interface = self.make_interface(search_type="samples", spread=None, search_path=self.write_directory())
         with self.assertLogs(SEARCH_LOGGER, level="WARNING"):
