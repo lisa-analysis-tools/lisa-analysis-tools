@@ -1,6 +1,6 @@
 # Plan: one worker process per card for the MBH and EMRI moves
 
-Status: draft approved 2026-12-01; steps 0-4 done (4 verified on one card only). Steps 5-8 not started. Worktree `card-workers`, branch `feat-card-workers`.
+Status: draft approved 2026-12-01; steps 0-4 and 5b done (verified on one card only). Steps 5-8 not started. Worktree `card-workers`, branch `feat-card-workers`.
 
 ## Why
 
@@ -151,17 +151,189 @@ init kwargs. The main process keeps its replicas for the bookkeeping waveforms.
       YAML: `check_pe_move` accepts `parallel: workers` next to `run_threaded: true` (tested).
       Not verified: a whole `propose` of the real move in a run (needs the full recipe on a free
       card), more than one card, `batch_size_per_gpu` with workers on a card.
-      **Host memory, to settle before step 5:** a worker with the EMRI generator built holds
-      13.6 GiB resident (0.42 GiB when idle). Seven workers are ~95 GiB on top of the job's current
-      76 GiB (`MemoryUsage`), against `request_memory = 120 GB`, plus ~12 GiB of residual segments.
-      Either the request goes up or the main process stops keeping its own seven EMRI replicas.
+      **Whole `propose` in a real run (card 7, 2026-12-01):** `gf_dev/card_workers/make_run_check.py`
+      writes two cut-down run folders (EMRI + PSD, two EMRI sources, 6 walkers, two iterations) that
+      differ only in `parallel`. Both ran to the end through `scripts/run_global.py`. In workers mode:
+      no error, no stale-snapshot refusal, no non-finite likelihood, and the move's own expose
+      invariant (workers' entry likelihoods against the main container's, checked at every leaf) raised
+      no warning. EMRI move: 51 s threaded, 75 s with workers (first leaf 50 s with the noise load and
+      first use of the segments, second leaf 25 s as threaded); one card, so no gain expected.
+      The two chains are not equal and cannot be: the PSD chain already differs at iteration 0, before
+      the EMRI move runs, so the run is not reproducible from its seed.
+      **Host memory:** the EMRI generator costs ~5.3 GiB resident in whichever process builds it.
+      A worker first measured 13.6 GiB because cupy kept the pinned staging buffer of the snapshot
+      upload; the workers now free it after each load: 5.0 GiB measured (6.7 GiB while its template
+      segment exists, after 5b).
+      Budget for a seven-card workers run of the EMRI block, against `request_memory = 120 GB`:
+      | item | GiB | status |
+      |---|---|---|
+      | the job today (`MemoryUsage`, seven EMRI replicas in the main process) | 76 | measured |
+      | six main-process replicas no longer built (5b) | -32 | by construction, not measured |
+      | seven workers with their generator | +35 | measured per worker |
+      | residual segments, kept between leaves | +12 | measured per card |
+      | template segments, until the block is released | +12 | measured per card |
+      | total | ~103 | 135 if the saving does not materialise |
+      So the request should go up for the first multi-card run, until the saving is measured.
 - [ ] **5. Verification (needs two free cards):** likelihoods identical to the threaded path on
       stored run coordinates; measured templates per second against threads; memory per card
       before, during and after a block; a short end-to-end run of the EMRI block.
+- [x] **5b. Bookkeeping templates from the workers (agreed 2026-12-02; done before step 5 because the
+      other cards were busy; verified on one card only).**
+      In workers mode `_apply_cold_chain_sources` asks the workers for the templates
+      (`_worker_residual_templates`): the worker generates them with `waveform_gen_method`, writes the
+      arrays to a segment it owns and reuses (`WorkerSegment`) and returns each signal's settings as
+      class + args + kwargs; the main process rebuilds each signal on the card that owns the walker
+      (`settings.associated_class(array, settings)`) and calls `acs.signal_operation` as before. The
+      residual stays owned by the main process. `create_waveform_gen_replicas` builds only the main
+      device's replica in workers mode (start-up / resume rebuild through `signal_gen`, diagnostics).
+      Verified:
+      - CPU (`tests/test_emri_move_workers.py`): for every walker the applied sign, signal type,
+        settings and array are identical to the threaded path; one main replica is built.
+      - Card 7, real EMRI generator (`move_path_gpu_check.py`): 6 of 6 worker templates bit-identical
+        to the main generator's; 0.28 GiB each; main reads six onto the card in 1.1 s.
+      - Real run (`make_run_check.py`, workers mode): no error, no expose-invariant warning.
+      - Resume check (`run_full_precision.py` + `compare_resume.py`): the engine rebuilds the
+        residuals from the stored state with fresh templates; its likelihoods equal the stored ones
+        to the last digit for all 6 walkers, in the workers run and in the threaded baseline. The
+        state had changed over the iteration (9 of 12 walker-leaf sources moved, likelihoods by
+        76-2750), so a wrong, missing or stale template would show. Resolution of this check: 2e-7 in
+        ln L (the values are ~1.66e9); finer agreement rests on the bit-identical templates above.
+      - Negative control (`run_negative_control.py`): the same workers run with every bookkeeping
+        template scaled by 1 + 1e-4 on the main side (24 templates). Its resume differs from the stored
+        likelihoods by 0.06-0.34 for 5 of 6 walkers (0 for the one whose sources did not move, where
+        add-back and subtraction cancel). So the resume check does fail on wrong templates, and by
+        linear scaling it resolves relative template errors of about 1e-10 for sources that moved.
+        The move's expose invariant does not notice a 1e-4 error (its tolerance is 1 in ln L).
+      - No shared-memory warning or leak in any run log; nothing left in `/dev/shm` afterwards.
+      - Every consumer of the per-card replica list was read (`rg waveform_generators` over the
+        package and scripts): the threaded per-split operations (not used in workers mode), index 0
+        (kept), the SOBBH move (refuses workers mode) and `get_waveforms_here` (no caller; would fail
+        loudly on the length mismatch).
+      - Existing tests: same result as the unchanged checkout (2 errors in `test_l2d_ports`).
+      Cost measured on card 7 (shared with another user's job, 3 repeats per leaf): about +6 s per
+      leaf per card (twelve template transfers and one residual snapshot), i.e. +20% there. The cost
+      does not depend on the number of repeats, so for the production 50 repeats (~415 s per leaf) it
+      extrapolates to about 1.5%; that figure is not measured.
+      Peak memory: the worker holds all of a card's templates at once before writing them (six x
+      0.28 GiB = 1.7 GiB on the card, where the threaded path holds one), next to its snapshot, and the
+      template segment keeps the same 1.7 GiB in host memory until the block's snapshot is released.
+      Not verified: more than one card (templates read onto a card where the main process has no
+      generator; a whole multi-card `propose` in workers mode has never run), and therefore the memory
+      saving itself, which on one card is zero by construction.
 - [ ] **6. Cross-check in production mode:** every N iterations recompute a few likelihoods in the
       main process and compare (reuse `iters_compare_likelihood`).
-- [ ] **7. MBH move:** same steps, plus the JAX arena accounting. Only after step 5 shows the gain.
-- [ ] **8. Docs and YAML reference:** `parallel` in the block templates and `docs/conventions.md`.
+- [x] **7. MBH move (done on one card 2026-12-02, before step 5 at the user's request).**
+      Design agreed with the user: the workers likelihood path lives in the base
+      `MultiGPUResidualAddRemoveMove`, mirroring the threaded setup (base = one batched generator call
+      per split, EMRI overrides with its per-source loop):
+      - `_compute_like_chunk_in_workers` and `_worker_likelihood` are in the base module; the one
+        extension point is `worker_templates()`, which returns the module-level function that turns a
+        split's rows into the kernel's arguments (`batched_templates` by default,
+        `single_source_templates` for EMRI). `TDMBHSpecialMove` needs no code of its own.
+      - Support stays opt-in per move (`SUPPORTS_WORKERS`): the machinery is shared, but a move
+        declares it only after its generator was checked in a worker (rebuilt from recorded arguments,
+        identical output). True for EMRI and TD MBH; SOBBH and the bare base class refuse.
+      - The threaded path was not restructured: it is the baseline of step 5. Later, threads and
+        workers could run the same per-split function, which would also merge the threaded path's two
+        fan-outs into one.
+      Verified on card 7 (shared with another user's job):
+      - CPU test: the batched workers path equals the container's kernel on the same templates and the
+        per-source move, also with `batch_size_per_gpu` chunks.
+      - Real PhenomTHM generator rebuilt in a worker from its recipe (JAX in the worker process), 36
+        stored walkers: likelihoods bit-identical to the main process; bookkeeping templates
+        bit-identical (6 of 6), 0.024 GiB each (62 segments), six read onto the card in 0.11 s.
+      - Cut-down real run (MBH + PSD, `make_run_check.py ... mbh`): workers mode clean (no error, no
+        expose-invariant warning, no shared-memory leak); resume check: rebuilt = stored likelihoods to
+        the last digit for all 6 walkers, 12 of 12 sources having moved (threaded baseline equal too).
+      - EMRI again after the move into the base class: cut-down workers run clean, resume check
+        rebuilt = stored for all 6 walkers; single-card check identical as before.
+      - Related existing tests: same result as the unchanged checkout.
+      Measured: empty round trip to a worker 48 microseconds; one 36-template batch takes the same time
+      in a worker as in the main process when both see only card 7 (1.30 vs 1.27 s, card shared; 0.54 s
+      on a free card); first call in a worker 41 s (JAX compilation, once per worker and per batch
+      shape, another ~30 s for the single-source shape of the bookkeeping); worker card memory: cupy
+      1.3-3.9 GiB in use + JAX arena 3.6 GiB (peak 2.0) at batch 36; worker host memory 5.6 GiB.
+      Not verified: more than one card, hence the speed-up. For MBH this is the open question, since
+      the serial wait of the threaded run is not identified (see below).
+
+### What SOBBH would need (not done)
+
+`SOBBHSpecialMove` does not use the shared kernel: its generator computes the inner products itself
+(`compute_inner_products`) from arrays it derives from the residual and the noise at each leaf
+(`_data_gwtf`, `_invC_gwtf`). Pool, snapshots, bookkeeping templates and the `propose` hooks apply as
+they are. Two more hooks are needed: a worker-side step after each residual load that derives those
+arrays from the snapshot, and a per-split likelihood function of its own in place of the kernel-based
+`_worker_likelihood` (generalising the hook from "templates" to "split likelihood").
+
+### Finding: the plan-cache cap makes the MBH call wait for its card (2026-12-02)
+
+Every transforming thread keeps one cuFFT plan (`limit_fft_plan_cache`, commit 84d4031c). A batch of 36
+templates is transformed as 4 x 8 + 4 (`fft_batch_size: 8`): two shapes, so the single plan is replaced
+twice per call, and replacing a plan waits for the transforms in flight.
+Measured on card 7, one visible card, one cached plan:
+| setting | call returns after | card done at |
+|---|---|---|
+| `fft_batch_size: 8` (the run's) | 1.51 s | 1.51 s |
+| `fft_batch_size: 12` (36 = 3 x 12) | 0.46-0.48 s | ~1.5 s |
+| 8, two cached plans | 0.38-0.50 s | ~1.5 s |
+Outputs with 8 and 12 are bit-identical (same hash). Making a plan costs 15 ms; the two plans are
+0.10 and 0.21 GiB. Python's lock is not held during the wait (heartbeat test, one thread).
+What this does and does not show: as configured, each card's MBH call returns only when its card is
+done, so the move's asynchronous design (launch on every card, wait once) is not in effect. In a threaded
+run that alone need not cost anything: a thread that waits with Python's lock released still overlaps
+with the other cards' threads, and the lock is released here (heartbeat test, one thread). It explains the
+cards taking turns (the ~440 ms serial bursts) only if the wait holds something process-wide, e.g. inside
+the CUDA driver, which one card cannot show. So this is an experiment to run, not a fix: in threads mode
+on two or more cards, `fft_batch_size: 12` (or two cached plans) against the current setting. If it
+restores the overlap, the MBH block needs that YAML change and not workers. No earlier log settles it:
+the only 7-card log from before the cap (job 17) ran one repeat per leaf.
+Dropping a plan while its transforms are in flight waits for them (8 ms against 0.1 ms idle in
+`cufft_plan_cost.py`): that is the mechanism of the in-call wait.
+
+### Slip: two check scripts ran with every card visible
+
+`move_path_gpu_check.py mbh 7` (12:14-12:18) and `mbh_worker_vs_main.py 7` (12:27-12:31) took a device
+id but did not restrict `CUDA_VISIBLE_DEVICES`. Three timings of the same 36-template batch:
+0.54 s on a free card with one card visible; ~1.3 s on the busy card 7 with one card visible (main
+process and worker alike); 0.57-0.76 s in those two main processes, on the busy card 7 but with every
+card visible. Free-card speed on a busy card means that most of that work most likely ran elsewhere,
+i.e. on a production card, presumably JAX's default device (card 0). The conversion code
+(`JaxBase._to_jax`) is written to keep work on the caller's cupy device, so I cannot point at the line
+responsible, and I will not repeat the run to find out. At the least those processes held a JAX context
+and a small arena on card 0. No effect on the production run is visible: 50 MBH repeats took 2.6-3.7 min
+before, during and after; no error; memory unchanged.
+A third slip of the same kind stayed on card 7: `mbh_generator_memory.py` first started JAX before
+lisatools had set `XLA_PYTHON_CLIENT_PREALLOCATE=false`, so JAX reserved most of the card's free memory
+for the seconds until the script failed.
+All scripts in `gf_dev/card_workers/` now set the visible card before importing cupy or JAX, the run
+wrappers refuse to start without it, and scripts that start JAX themselves set the preallocation flag.
+
+### Worker memory with both blocks (measured per generator on card 7; totals are estimates)
+
+| in a worker, per card | card memory | host memory |
+|---|---|---|
+| EMRI generator | 7.4-8.8 GiB | ~5.0 GiB |
+| MBH generator | 1.3 GiB built, 3.9 GiB after a batch of 36 | ~5.5 GiB |
+| JAX arena (MBH, batch 36) | 3.6 GiB (peak in use 2.0) | |
+| CUDA context | ~0.4 GiB | |
+| snapshot of the proposing block (released at its end) | 6.6 GiB in the checks (6 walkers) | residual segment 1.65 GiB |
+| bookkeeping templates of a leaf | 1.7 GiB (EMRI), 0.14 GiB (MBH) | the same, until release |
+The two host figures were measured in separate processes and share the libraries, so a worker with both
+generators is somewhere between 6 and 10 GiB; not measured. For seven cards that is 40-70 GiB of workers,
+plus ~24 GiB of segments while a block proposes, plus the main process (76 GiB today, less the replicas
+it no longer builds: about -32 GiB for EMRI by construction). Ask for about 200 GB for the first
+multi-card run with both blocks and measure.
+
+### Two retention bugs found on the way (both: a stored exception keeps its traceback)
+
+- few: `Integrate.last_error` (fixed on our side in `EMRITDIWaveform.wave_gen`, see step 4).
+- gpubackendtools: resolving the `"gpu"` alias tries the CUDA backends in turn and the manager keeps the
+  exception of each one that is not installed (`BackendStatusUnavailable(reason=e)`). In an MBH worker
+  the first resolution happened while its first likelihood workspace was built, so that workspace and
+  its 6.6 GiB of residual and noise were never freed (`mbh_worker_release_trace.py`). The workers are
+  now given the container's exact backend name, which involves no failed attempt: after release an
+  MBH worker is back to its generator (1.3-3.9 GiB) in every sequence tried. The same mechanism exists
+  in the main process of any run, pinning whatever frames first resolved the alias; not examined.
 
 ## Gates
 
