@@ -111,7 +111,7 @@ class BaseSearchInterface(ABC):
             (e.g. the sky modes of an MBHB), and the walkers of the source are split evenly over them, each
             scattered around its own point with ``spread``. The points are read with the shape rules of
             :meth:`read_samples_from_file`, the samples axis holding the modes; sources may have different
-            numbers of modes. Default is False (one point per source).
+            numbers of modes. Default is False (one point per source: a source with several rows is refused).
         is_eryn_backend : bool, optional
             Whether the search results are from an Eryn backend. If True, the search results are assumed to be in the sampling basis and no inverse transform is applied.
         periodic : dict, optional
@@ -346,10 +346,14 @@ class BaseSearchInterface(ABC):
         catalogue column, unpacked per entry by ``unpack_catalog_entries`` into the array of the columns' shape
         (``(num_rows,)`` columns give the 2-D array above, ``(num_sources, num_samples)`` columns the 3-D one).
 
-        With ``multimodal`` the samples axis holds the modes of each source, ``(num_leaves, num_modes, num_dim)``:
-        sources with fewer modes than the largest count are padded with NaN rows (a single file may hold such
-        rows itself), instead of every source being subsampled to the smallest count. A mode is a row with every
-        entry finite (:meth:`mode_mask`); only those rows are inverse-transformed.
+        When the sources of a directory have different numbers of rows, a ``samples`` search subsamples each to the
+        smallest count. A ``point_estimate`` search never drops a row: sources with fewer rows than the largest
+        count are padded with NaN rows. Without ``multimodal``, :meth:`generate_initial_draws` then refuses more
+        than one row per source.
+
+        With ``multimodal`` the samples axis holds the modes of each source, ``(num_leaves, num_modes, num_dim)``,
+        padded as above (a single file may hold such rows itself). A mode is a row with every entry finite
+        (:meth:`mode_mask`); only those rows are inverse-transformed.
 
         Eryn backends (``is_eryn_backend``) are read from the cold chain as ``(num_leaves, num_samples, num_dim)``
         and must already be in the sampling basis of this branch (no inverse transform is applied). Only the samples
@@ -378,14 +382,16 @@ class BaseSearchInterface(ABC):
         supported_extensions = ["npy", *hdf5_extensions]
 
         def stack_sources(all_samples, source_label):
-            if self.multimodal:
-                # * the rows are modes, not samples: none is dropped, sources with fewer are padded with NaN rows
+            if self.search_type == "point_estimate":
+                # * the rows are points (modes with multimodal), never samples: none is dropped, sources with fewer
+                # * are padded with NaN rows. Without multimodal, several rows are then refused by
+                # * generate_initial_draws instead of being cut to one random row.
                 num_modes = max(samples_leaf.shape[1] for samples_leaf in all_samples)
                 return np.concatenate([
                     np.pad(samples_leaf, ((0, 0), (0, num_modes - samples_leaf.shape[1]), (0, 0)), constant_values=np.nan)
                     for samples_leaf in all_samples
                 ], axis=0)  # shape: (num_leaves, num_modes, num_dim)
-            # sources can have different numbers of samples: subsample each to the smallest so they can be stacked
+            # samples: sources can have different numbers of them, subsample each to the smallest so they can be stacked
             num_samples = min(samples_leaf.shape[1] for samples_leaf in all_samples)
             if any(samples_leaf.shape[1] != num_samples for samples_leaf in all_samples):
                 logger.warning(f"Sources in {source_label} have different numbers of samples; randomly subsampling each to {num_samples}")

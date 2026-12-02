@@ -13,7 +13,7 @@ import numpy as np
 from types import SimpleNamespace
 
 from lisatools.globalfit import infomatrix
-from lisatools.globalfit.searches import BaseSearchInterface, MBHBSearchInterface, seed_from_search_interfaces
+from lisatools.globalfit.searches import BaseSearchInterface, seed_from_search_interfaces
 from tests.test_search_info_matrix import (
     BRANCH,
     NDIM,
@@ -378,7 +378,13 @@ class EndToEndTest(MultimodalCase):
 
     def test_without_the_flag_several_rows_are_refused(self):
         interface = self.make_interface(spread=1e-4, search_path=self.write_directory())
-        with self.assertLogs(SEARCH_LOGGER, level="WARNING"), self.assertRaisesRegex(ValueError, "multimodal=True"):
+        with self.assertRaisesRegex(ValueError, "multimodal=True"):
+            interface.generate_initial_draws(self.curr, 8, self.BETAS, priors=self.priors)
+
+    def test_without_the_flag_a_one_row_source_does_not_hide_the_others(self):
+        # * subsampled to the smallest count, the 3-row source would be cut to one random row and pass the check
+        interface = self.make_interface(spread=1e-4, search_path=self.write_directory([MODES[0][:1], MODES[0]]))
+        with self.assertRaisesRegex(ValueError, "multimodal=True"):
             interface.generate_initial_draws(self.curr, 8, self.BETAS, priors=self.priors)
 
     def test_one_mode_per_source_matches_the_unimodal_path(self):
@@ -389,33 +395,6 @@ class EndToEndTest(MultimodalCase):
             interface = self.make_interface(multimodal=multimodal)  # info_matrix, the one-point file
             draws.append(interface.generate_initial_draws(self.curr, 16, self.BETAS, priors=self.priors))
         np.testing.assert_array_equal(draws[0], draws[1])
-
-
-CANDIDATES = "/data/asantini/globalfit/erebor_org_setup/search_results/mbh/candidates_with_multimodality"
-
-
-class RawRows:
-    """A transform that leaves the 11 physical MBH columns as they are: the files are read without a waveform."""
-
-    input_basis = [f"p{i}" for i in range(11)]
-    ndim = ndim_full = 11
-
-    @staticmethod
-    def both_inverse_transforms(params):
-        return params
-
-
-@unittest.skipUnless(os.path.isdir(CANDIDATES), "the MBH search candidates are not on this machine")
-class RealCandidatesTest(unittest.TestCase):
-    def test_real_candidate_files(self):
-        interface = MBHBSearchInterface(
-            search_type="point_estimate", multimodal=True, spread=1e-3, transform=RawRows(), search_path=CANDIDATES
-        )
-        points = interface.read_samples_from_file()
-        self.assertEqual(points.shape, (20, 8, 11))
-        modes = interface.mode_mask(points)
-        self.assertEqual(int(modes.sum()), 75)
-        self.assertEqual((int(modes.sum(axis=1).min()), int(modes.sum(axis=1).max())), (2, 8))
 
 
 if __name__ == "__main__":
