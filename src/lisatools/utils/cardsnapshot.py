@@ -108,10 +108,19 @@ def _read_shared(xp, spec: tuple, into=None):
         shm.close()
 
 
+def _free_upload_buffers(ctx: WorkerContext) -> None:
+    """Give back the pinned host memory cupy staged an upload through: it would stay as large as the array."""
+    if ctx.gpu is not None:
+        import cupy
+
+        cupy.get_default_pinned_memory_pool().free_all_blocks()
+
+
 def _op_load_noise(ctx: WorkerContext, name: str, spec: tuple, layout: dict) -> float:
     start = time.perf_counter()
     _op_release(ctx, name)
     ctx.objects[name] = CardWorkspace(layout=layout, noise=_read_shared(_array_module(ctx), spec))
+    _free_upload_buffers(ctx)
     return time.perf_counter() - start
 
 
@@ -123,6 +132,7 @@ def _op_load_residuals(ctx: WorkerContext, name: str, spec: tuple, d_d: np.ndarr
     xp, layout = _array_module(ctx), workspace.layout
     workspace.group = None  # the old group points into the arrays: gone before they are touched
     workspace.data = _read_shared(xp, spec, into=workspace.data)
+    _free_upload_buffers(ctx)
     settings_class, settings_args, settings_kwargs = layout["settings"]
     host = _WorkspaceHost(
         settings_class(*settings_args, **settings_kwargs),
