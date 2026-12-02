@@ -328,6 +328,14 @@ class DrawTest(MultimodalCase):
         np.testing.assert_array_equal(self.draw(POINTS[:, None], per_mode, betas=(1.0, 0.25), seed=11), plain)
         np.testing.assert_array_equal(self.interface.mode_labels, np.zeros((2, 12, 2), dtype=int))
 
+    def test_one_point_with_nan_is_refused_at_once(self):
+        """One point per source goes through ``mode_mask`` too: a NaN is refused before any draw, not after the
+        resample passes."""
+        broken = POINTS.astype(float)
+        broken[1, 0] = np.nan
+        with self.assertRaisesRegex(ValueError, "leaf 1"):
+            self.draw(broken)
+
 
 class EndToEndTest(MultimodalCase):
     NUM_WALKERS = 60

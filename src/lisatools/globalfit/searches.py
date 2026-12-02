@@ -743,26 +743,28 @@ class BaseSearchInterface(ABC):
         """
         Scatter walkers around the given starting points, optionally scaling the covariance by betas and enforcing priors.
 
+        Every source has one or more modes. The walkers of a leaf are split evenly over its modes
+        (:meth:`assign_walkers_to_modes`, anew for every temperature), each scattered around its own mode and, when
+        it lands outside the prior, redrawn around the same mode. One point per source is one mode per source: it is
+        lifted to that form first, and with one mode no extra random number is drawn. The mode of every walker is
+        kept in ``mode_labels``, shape (num_temps, num_walkers, num_leaves).
+
         Parameters
         ----------
         starting_points : np.ndarray
-            Array of shape (num_leaves, num_dim) representing the starting points for each leaf. These must already be in the sampling basis.
-            With several modes per source: shape (num_leaves, num_modes, num_dim), NaN rows as padding (see
-            :meth:`mode_mask`). The walkers of a leaf are then split evenly over its modes
-            (:meth:`assign_walkers_to_modes`, anew for every temperature), each scattered around its own mode and,
-            when it lands outside the prior, redrawn around the same mode. ``covariances`` is then one per leaf,
-            shape (num_leaves, num_dim, num_dim), shared by the modes and divided by beta; or one per temperature,
-            leaf and mode, shape (num_temps, num_leaves, num_modes, num_dim, num_dim), used as it is. The mode of
-            every walker is kept in ``mode_labels``, shape (num_temps, num_walkers, num_leaves).
+            Shape (num_leaves, num_dim), one point per leaf; or (num_leaves, num_modes, num_dim), several modes per
+            leaf, NaN rows as padding (see :meth:`mode_mask`). These must already be in the sampling basis.
         covariances : np.ndarray
-            Either one covariance per leaf, shape (num_leaves, num_dim, num_dim), divided by beta for each temperature
-            (``cov / max(beta, 1e-10)``); or one per temperature and leaf, shape (num_temps, num_leaves, num_dim,
-            num_dim), used as it is: the temperature is already inside (see :meth:`info_matrix_covariances`) and
-            nothing is divided by beta. ``num_temps`` is ``len(betas)``, or 1 without ``betas``.
+            Either one covariance per leaf, shape (num_leaves, num_dim, num_dim), shared by its modes and divided by
+            beta for each temperature (``cov / max(beta, 1e-10)``); or one per temperature, leaf and mode, used as it
+            is: the temperature is already inside (see :meth:`info_matrix_covariances`) and nothing is divided by
+            beta. Its shape is then (num_temps, num_leaves, num_dim, num_dim) with one point per leaf, and
+            (num_temps, num_leaves, num_modes, num_dim, num_dim) with modes. ``num_temps`` is ``len(betas)``, or 1
+            without ``betas``.
         num_walkers : int
             Number of walkers to scatter around each starting point.
         betas : np.ndarray, optional
-            Array of shape (num_temps,) representing the inverse temperatures for each temperature. If provided, per-leaf covariances (3-D) will be scaled by 1/beta for each temperature; covariances with a temperature axis (4-D) are not scaled.
+            Array of shape (num_temps,) representing the inverse temperatures for each temperature. If provided, per-leaf covariances (3-D) will be scaled by 1/beta for each temperature; covariances with a temperature axis are not scaled.
         priors : ProbDistContainer, optional
             A container of prior distributions for each branch. If provided, walkers will be resampled until they fall within the support of the prior.
         max_resample_tries : int, optional
@@ -774,37 +776,32 @@ class BaseSearchInterface(ABC):
             Array of shape (num_temps, num_walkers, num_leaves, num_dim) containing the scattered walker coordinates for each temperature, walker, leaf, and dimension.
         """
         starting_points = np.asarray(starting_points, dtype=float)
-        with_modes = starting_points.ndim == 3
-        if with_modes:
-            num_leaves, num_modes, num_dim = starting_points.shape
-            modes = self.mode_mask(starting_points)
-        else:
-            num_leaves, num_dim = starting_points.shape
+        covariances = np.asarray(covariances)
+        given = covariances.shape  # * the errors name the shape the caller passed
+        if starting_points.ndim == 2:
+            # * One point per source is one mode per source. A covariance with a temperature axis gets a mode axis
+            # * after its leaf axis (a 5-D one becomes 6-D, and is refused as before).
+            starting_points = starting_points[:, None]
+            if covariances.ndim > 3:
+                covariances = covariances[:, :, None]
+        num_leaves, num_modes, num_dim = starting_points.shape
+        modes = self.mode_mask(starting_points)
 
         num_temps = len(betas) if betas is not None else 1
 
-        covariances = np.asarray(covariances)
-        if with_modes:
-            per_temperature = covariances.ndim == 5
-            if covariances.shape != (num_leaves, num_dim, num_dim) and (
-                not per_temperature or covariances.shape[1:] != (num_leaves, num_modes, num_dim, num_dim)
-            ):
-                raise ValueError(
-                    f"with modes, covariances must have shape (num_leaves, num_dim, num_dim) = "
-                    f"{(num_leaves, num_dim, num_dim)} (one per leaf, shared by its modes) or (num_temps, num_leaves, "
-                    f"num_modes, num_dim, num_dim) = {(num_temps, num_leaves, num_modes, num_dim, num_dim)}; got "
-                    f"{covariances.shape}"
-                )
-        else:
-            per_temperature = covariances.ndim == 4
-            if covariances.shape[-3:] != (num_leaves, num_dim, num_dim) or covariances.ndim not in (3, 4):
-                raise ValueError(
-                    f"covariances must have shape (num_leaves, num_dim, num_dim) = {(num_leaves, num_dim, num_dim)}, "
-                    f"with an optional leading temperature axis; got {covariances.shape}"
-                )
+        per_temperature = covariances.ndim == 5
+        if covariances.shape != (num_leaves, num_dim, num_dim) and (
+            not per_temperature or covariances.shape[1:] != (num_leaves, num_modes, num_dim, num_dim)
+        ):
+            raise ValueError(
+                f"covariances must have shape (num_leaves, num_dim, num_dim) = {(num_leaves, num_dim, num_dim)} "
+                f"(one per leaf, shared by its modes), or one per temperature: (num_temps, num_leaves, num_dim, "
+                f"num_dim) with one point per source, (num_temps, num_leaves, num_modes, num_dim, num_dim) = "
+                f"{(num_temps, num_leaves, num_modes, num_dim, num_dim)} with modes; got {given}"
+            )
         if per_temperature and covariances.shape[0] != num_temps:
             raise ValueError(
-                f"covariances hold {covariances.shape[0]} temperatures (shape {covariances.shape}), but the walkers "
+                f"covariances hold {covariances.shape[0]} temperatures (shape {given}), but the walkers "
                 f"are drawn at {num_temps}"
             )
 
@@ -827,9 +824,9 @@ class BaseSearchInterface(ABC):
         parameters_searched = self.parameters_searched if self.parameters_searched is not None else np.arange(num_dim)
 
         for leaf in range(num_leaves):
-            # * the modes of the leaf: the rows of starting_points[leaf] that are not padding (one point: one mode)
-            rows = np.flatnonzero(modes[leaf]) if with_modes else np.zeros(1, dtype=int)
-            centers = starting_points[leaf, rows] if with_modes else starting_points[leaf][None]
+            # * the modes of the leaf: the rows of starting_points[leaf] that are not padding
+            rows = np.flatnonzero(modes[leaf])
+            centers = starting_points[leaf, rows]
             if num_walkers < len(rows):
                 logger.warning(
                     f"{self.branch_name} leaf {leaf} has {len(rows)} modes for {num_walkers} walkers per temperature: "
@@ -839,10 +836,8 @@ class BaseSearchInterface(ABC):
             leaf_prior = branch_prior if self.leaf_priors is None else self.leaf_priors[leaf]
             for t in range(num_temps):
                 # * one covariance per mode of the leaf
-                if with_modes and per_temperature:
+                if per_temperature:
                     scaled_covs = covariances[t, leaf, rows]  # the temperature is already inside
-                elif per_temperature:
-                    scaled_covs = covariances[t, leaf][None]  # the temperature is already inside
                 elif betas is not None:
                     scaled_covs = [covariances[leaf] / max(betas[t], 1e-10)] * len(rows)
                 else:
@@ -875,8 +870,9 @@ class BaseSearchInterface(ABC):
                     if tries >= max_resample_tries:
                         n_bad = int(bad.sum())
                         bad_modes = np.unique(labels[bad])
-                        of_modes = f" (modes {rows[bad_modes].tolist()})" if with_modes else ""
-                        bad_centers = centers[bad_modes] if with_modes else centers[0]
+                        # * a leaf with one mode is reported as one point per source always was
+                        of_modes = f" (modes {rows[bad_modes].tolist()})" if len(rows) > 1 else ""
+                        bad_centers = centers[bad_modes] if len(rows) > 1 else centers[0]
                         raise RuntimeError(
                             f"scatter_around_injection: leaf={leaf} temp={t}: "
                             f"{n_bad}/{num_walkers} walkers{of_modes} still outside prior support "
