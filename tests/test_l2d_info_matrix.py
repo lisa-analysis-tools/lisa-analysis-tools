@@ -163,6 +163,18 @@ class InfoMatrixSchemaTest(_Recipe):
             blocks=mbh(search={"search_type": "catalog", "spread": SPREAD, "fallback_spread": SPREAD}),
         )
 
+    def test_multimodal_loads_with_a_point_estimate_search(self):
+        points = self.run_dir / "mbh_modes.npy"
+        np.save(points, np.ones((2, 3, 11)))
+        search = {"search_type": "point_estimate", "search_path": str(points), "spread": SPREAD}
+        self.assertTrue(self.config(mbh(search={**search, "multimodal": True})).blocks["mbh"].search.multimodal)
+        self.assertFalse(self.config(mbh(search=search)).blocks["mbh"].search.multimodal)
+        for other in ({"search_type": "catalog", "spread": SPREAD}, {**search, "search_type": "samples"}):
+            self.assertRunError(
+                "value_error", "blocks.mbh.mbh.search", msg="multimodal seeds around several points per source",
+                blocks=mbh(search={**other, "multimodal": True}),
+            )
+
     def test_psd_takes_no_information_matrix(self):
         point = self.run_dir / "psd_point.npy"
         np.save(point, np.array([1.5e-11, 3e-15]))
@@ -251,6 +263,15 @@ class InfoMatrixBuildTest(_Built):
         self.assertIsNone(interface.leaf_priors)
         _, built = self.build(mbh(search=INFO_SEARCH))
         self.assertIsNone(built["mbh"].setup.search_interface.fallback_spread)
+
+    def test_multimodal_reaches_the_interface(self):
+        points = self.run_dir / "mbh_modes.npy"
+        np.save(points, np.ones((2, 3, 11)))
+        search = {"search_type": "point_estimate", "search_path": str(points), "spread": SPREAD}
+        _, built = self.build(mbh(search={**search, "multimodal": True}))
+        self.assertTrue(built["mbh"].setup.search_interface.multimodal)
+        _, built = self.build(mbh(search=search))
+        self.assertFalse(built["mbh"].setup.search_interface.multimodal)
 
     def test_per_leaf_priors_reach_the_interface_and_the_generator(self):
         from lisatools.globalfit.stock.l2d.blocks import base
