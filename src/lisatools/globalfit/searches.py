@@ -56,7 +56,9 @@ class BaseSearchInterface(ABC):
     """
     Base class for search interfaces.
 
-    The ``point_estimate`` and ``catalog`` searches scatter the walkers around one point per source with a
+    The ``point_estimate`` and ``catalog`` searches scatter the walkers around one point per source (several with
+    ``multimodal``, a ``point_estimate`` search: one per mode of the source's posterior, with equal shares of the
+    walkers) with a
     covariance given by ``spread``: numbers (a covariance for all sources or one per source, divided by beta per
     temperature), or the string ``"info_matrix"``. With the string, the covariance of a source is the inverse of its information
     matrix at the starting point plus the prior precision, one matrix per temperature from ``beta`` times the
@@ -584,14 +586,23 @@ class BaseSearchInterface(ABC):
         curr : CurrentInfoGlobalFit
             The current information holder for the global fit.
         starting_points : np.ndarray
-            Array of shape (num_leaves, num_dim), in the sampling basis.
+            Array of shape (num_leaves, num_dim), in the sampling basis; or, with several modes per source,
+            (num_leaves, num_modes, num_dim) with NaN rows as padding (see :meth:`mode_mask`).
         betas : np.ndarray, optional
             Inverse temperatures, shape (num_temps,). ``None``: one temperature at beta 1.
 
         Returns
         -------
         np.ndarray
-            Array of shape (num_temps, num_leaves, num_dim, num_dim).
+            Array of shape (num_temps, num_leaves, num_dim, num_dim); with modes,
+            (num_temps, num_leaves, num_modes, num_dim, num_dim), NaN at the padding.
+
+        Notes
+        -----
+        With modes, every mode of a source is one call of the generator with ``leaf`` the source index (the index
+        of its prior and of its cached derivative steps): the steps estimated at the first mode of a source are
+        reused at its other modes, unless the generator re-estimates them itself (``eps_every``).
+        ``fallback_leaves`` then holds ``(leaf, mode)`` pairs.
 
         Raises
         ------
@@ -635,24 +646,33 @@ class BaseSearchInterface(ABC):
         psd = general_info.sensitivity_backend("info_matrix", **general_info.fixed_psd_kwargs)
 
         starting_points = np.asarray(starting_points, dtype=float)
-        num_leaves, num_dim = starting_points.shape
         betas = np.ones(1) if betas is None else np.asarray(betas, dtype=float)
+        if starting_points.ndim == 3:  # several modes per source
+            num_leaves, num_modes, num_dim = starting_points.shape
+            # * (leaf, mode): where the covariance goes, after the temperature axis
+            targets = [(int(leaf), int(mode)) for leaf, mode in np.argwhere(self.mode_mask(starting_points))]
+            covs = np.full((len(betas), num_leaves, num_modes, num_dim, num_dim), np.nan)
+        else:
+            num_leaves, num_dim = starting_points.shape
+            targets = [(leaf,) for leaf in range(num_leaves)]
+            covs = np.empty((len(betas), num_leaves, num_dim, num_dim), dtype=float)
 
-        covs = np.empty((len(betas), num_leaves, num_dim, num_dim), dtype=float)
         fallback = None
         if self.fallback_spread is not None:
             fallback = self.get_covariance_matrices_from_spread(num_leaves, num_dim, spread=self.fallback_spread)
         self.fallback_leaves = []
-        for leaf in range(num_leaves):
+        for target in targets:
+            leaf, point = target[0], starting_points[target]
+            source = f"source {leaf}" if len(target) == 1 else f"source {leaf}, mode {target[1]}"
+            where = (slice(None), *target)
             try:
                 # * cap=True: the starting scatter only (the generator caps if it has a distance_cap)
-                covs[:, leaf] = info_matrix_gen(
-                    starting_points[leaf], signal_gen, psd, grid, leaf=leaf, betas=betas, cap=True
-                )
+                # * leaf: the source, also for each of its modes (its prior, and its cached derivative steps)
+                covs[where] = info_matrix_gen(point, signal_gen, psd, grid, leaf=leaf, betas=betas, cap=True)
             except Exception as error:
                 message = (
-                    f"The information-matrix covariance of branch {self.branch_name}, source {leaf} failed at the "
-                    f"starting point {starting_points[leaf].tolist()} (sampling basis {list(self.sampling_basis)}): "
+                    f"The information-matrix covariance of branch {self.branch_name}, {source} failed at the "
+                    f"starting point {point.tolist()} (sampling basis {list(self.sampling_basis)}): "
                     f"{error}"
                 )
                 if fallback is None:
@@ -660,8 +680,8 @@ class BaseSearchInterface(ABC):
                     raise error_class(message) from error
                 # * The source is seeded with the numeric fallback, widened by 1 / beta as a numeric spread is.
                 logger.warning(f"{message} Seeding this source with fallback_spread instead.")
-                covs[:, leaf] = fallback[leaf][None] / np.maximum(betas, 1e-10)[:, None, None]
-                self.fallback_leaves.append(leaf)
+                covs[where] = fallback[leaf][None] / np.maximum(betas, 1e-10)[:, None, None]
+                self.fallback_leaves.append(leaf if len(target) == 1 else target)
                 continue
             last = getattr(info_matrix_gen, "last", None) or {}
             # * Only what the generator reports about its cap: nothing is added when it did not run.
@@ -672,7 +692,7 @@ class BaseSearchInterface(ABC):
             if extents is not None and np.size(extents) > 0:
                 cap_report += f", smallest extent {float(np.min(np.asarray(extents, dtype=float))):.3g}"
             logger.info(
-                f"Information-matrix covariance of {self.branch_name} source {leaf}: "
+                f"Information-matrix covariance of {self.branch_name} {source}: "
                 f"{last.get('time', float('nan')):.2f} s, steps {np.asarray(last.get('eps', [])).tolist()}, "
                 f"condition number {last.get('condition', float('nan')):.3e}{cap_report}"
             )
@@ -682,11 +702,15 @@ class BaseSearchInterface(ABC):
     def covariances_from_spread(self, curr: CurrentInfoGlobalFit, starting_points: np.ndarray,
                                 betas: typing.Optional[typing.Union[np.ndarray, list[float]]]) -> np.ndarray:
         """The covariances of ``spread`` around the starting points: per leaf for numbers, and per temperature and
-        leaf (:meth:`info_matrix_covariances`) for the string ``"info_matrix"``."""
+        leaf (:meth:`info_matrix_covariances`) for the string ``"info_matrix"``.
+
+        With several modes per source (``starting_points`` of shape (num_leaves, num_modes, num_dim)) the numbers
+        still give one covariance per leaf, shared by its modes, and ``"info_matrix"`` one per temperature, leaf
+        and mode."""
         # isinstance, not ==: comparing an array spread with a string is not a single truth value
         if isinstance(self.spread, str):
             return self.info_matrix_covariances(curr, starting_points, betas)
-        return self.get_covariance_matrices_from_spread(*starting_points.shape)
+        return self.get_covariance_matrices_from_spread(starting_points.shape[0], starting_points.shape[-1])
 
     def get_covariance_matrices_from_samples(self, samples: np.ndarray) -> np.ndarray:
         """
@@ -713,6 +737,13 @@ class BaseSearchInterface(ABC):
         ----------
         starting_points : np.ndarray
             Array of shape (num_leaves, num_dim) representing the starting points for each leaf. These must already be in the sampling basis.
+            With several modes per source: shape (num_leaves, num_modes, num_dim), NaN rows as padding (see
+            :meth:`mode_mask`). The walkers of a leaf are then split evenly over its modes
+            (:meth:`assign_walkers_to_modes`, anew for every temperature), each scattered around its own mode and,
+            when it lands outside the prior, redrawn around the same mode. ``covariances`` is then one per leaf,
+            shape (num_leaves, num_dim, num_dim), shared by the modes and divided by beta; or one per temperature,
+            leaf and mode, shape (num_temps, num_leaves, num_modes, num_dim, num_dim), used as it is. The mode of
+            every walker is kept in ``mode_labels``, shape (num_temps, num_walkers, num_leaves).
         covariances : np.ndarray
             Either one covariance per leaf, shape (num_leaves, num_dim, num_dim), divided by beta for each temperature
             (``cov / max(beta, 1e-10)``); or one per temperature and leaf, shape (num_temps, num_leaves, num_dim,
@@ -732,17 +763,35 @@ class BaseSearchInterface(ABC):
         np.ndarray
             Array of shape (num_temps, num_walkers, num_leaves, num_dim) containing the scattered walker coordinates for each temperature, walker, leaf, and dimension.
         """
-        num_leaves, num_dim = starting_points.shape
+        starting_points = np.asarray(starting_points, dtype=float)
+        with_modes = starting_points.ndim == 3
+        if with_modes:
+            num_leaves, num_modes, num_dim = starting_points.shape
+            modes = self.mode_mask(starting_points)
+        else:
+            num_leaves, num_dim = starting_points.shape
 
         num_temps = len(betas) if betas is not None else 1
 
         covariances = np.asarray(covariances)
-        per_temperature = covariances.ndim == 4
-        if covariances.shape[-3:] != (num_leaves, num_dim, num_dim) or covariances.ndim not in (3, 4):
-            raise ValueError(
-                f"covariances must have shape (num_leaves, num_dim, num_dim) = {(num_leaves, num_dim, num_dim)}, "
-                f"with an optional leading temperature axis; got {covariances.shape}"
-            )
+        if with_modes:
+            per_temperature = covariances.ndim == 5
+            if covariances.shape != (num_leaves, num_dim, num_dim) and (
+                not per_temperature or covariances.shape[1:] != (num_leaves, num_modes, num_dim, num_dim)
+            ):
+                raise ValueError(
+                    f"with modes, covariances must have shape (num_leaves, num_dim, num_dim) = "
+                    f"{(num_leaves, num_dim, num_dim)} (one per leaf, shared by its modes) or (num_temps, num_leaves, "
+                    f"num_modes, num_dim, num_dim) = {(num_temps, num_leaves, num_modes, num_dim, num_dim)}; got "
+                    f"{covariances.shape}"
+                )
+        else:
+            per_temperature = covariances.ndim == 4
+            if covariances.shape[-3:] != (num_leaves, num_dim, num_dim) or covariances.ndim not in (3, 4):
+                raise ValueError(
+                    f"covariances must have shape (num_leaves, num_dim, num_dim) = {(num_leaves, num_dim, num_dim)}, "
+                    f"with an optional leading temperature axis; got {covariances.shape}"
+                )
         if per_temperature and covariances.shape[0] != num_temps:
             raise ValueError(
                 f"covariances hold {covariances.shape[0]} temperatures (shape {covariances.shape}), but the walkers "
@@ -762,24 +811,51 @@ class BaseSearchInterface(ABC):
 
         # * resample passes each (temperature, leaf) needed: a diagnostic of how much of the scatter the prior cuts
         self.resample_passes = np.zeros((num_temps, num_leaves), dtype=int)
+        # * the mode (row of starting_points[leaf]) each walker is drawn around; 0 with one point per source
+        self.mode_labels = np.zeros((num_temps, num_walkers, num_leaves), dtype=int)
         coords = branch_prior.rvs(size=(num_temps, num_walkers, num_leaves)) # np.empty((num_temps, num_walkers, num_leaves, num_dim), dtype=float)
         parameters_searched = self.parameters_searched if self.parameters_searched is not None else np.arange(num_dim)
-    
+
         for leaf in range(num_leaves):
-            center = starting_points[leaf]
+            # * the modes of the leaf: the rows of starting_points[leaf] that are not padding (one point: one mode)
+            rows = np.flatnonzero(modes[leaf]) if with_modes else np.zeros(1, dtype=int)
+            centers = starting_points[leaf, rows] if with_modes else starting_points[leaf][None]
+            if num_walkers < len(rows):
+                logger.warning(
+                    f"{self.branch_name} leaf {leaf} has {len(rows)} modes for {num_walkers} walkers per temperature: "
+                    f"{len(rows) - num_walkers} modes, picked at random at each temperature, get no walker"
+                )
             # * the prior the walkers of this leaf must be inside: its own, if the leaves have their own
             leaf_prior = branch_prior if self.leaf_priors is None else self.leaf_priors[leaf]
-            leaf_cov = None if per_temperature else covariances[leaf]
             for t in range(num_temps):
-                if per_temperature:
-                    scaled_cov = covariances[t, leaf]  # the temperature is already inside
+                # * one covariance per mode of the leaf
+                if with_modes and per_temperature:
+                    scaled_covs = covariances[t, leaf, rows]  # the temperature is already inside
+                elif per_temperature:
+                    scaled_covs = covariances[t, leaf][None]  # the temperature is already inside
                 elif betas is not None:
-                    scaled_cov = leaf_cov / max(betas[t], 1e-10)
+                    scaled_covs = [covariances[leaf] / max(betas[t], 1e-10)] * len(rows)
                 else:
-                    scaled_cov = leaf_cov
-    
-                draws = np.random.multivariate_normal(center, scaled_cov, size=num_walkers)
-    
+                    scaled_covs = [covariances[leaf]] * len(rows)
+
+                # * an even split over the modes; with one mode no random number is used
+                labels = self.assign_walkers_to_modes(num_walkers, len(rows))
+                self.mode_labels[t, :, leaf] = rows[labels]
+
+                def scatter(walkers):
+                    """Draws for the walkers of the boolean mask, each around its own mode."""
+                    labels_drawn = labels[walkers]
+                    draws = np.empty((len(labels_drawn), num_dim))
+                    for mode in range(len(rows)):
+                        of_mode = labels_drawn == mode
+                        if of_mode.any():
+                            draws[of_mode] = np.random.multivariate_normal(
+                                centers[mode], scaled_covs[mode], size=int(of_mode.sum())
+                            )
+                    return draws
+
+                draws = scatter(np.ones(num_walkers, dtype=bool))
+
                 draws_tmp = leaf_prior.rvs(size=(num_walkers,))
                 draws_tmp[:, parameters_searched] = draws
 
@@ -788,26 +864,26 @@ class BaseSearchInterface(ABC):
                 while bad.any():
                     if tries >= max_resample_tries:
                         n_bad = int(bad.sum())
+                        bad_modes = np.unique(labels[bad])
+                        of_modes = f" (modes {rows[bad_modes].tolist()})" if with_modes else ""
+                        bad_centers = centers[bad_modes] if with_modes else centers[0]
                         raise RuntimeError(
                             f"scatter_around_injection: leaf={leaf} temp={t}: "
-                            f"{n_bad}/{num_walkers} walkers still outside prior support "
+                            f"{n_bad}/{num_walkers} walkers{of_modes} still outside prior support "
                             f"after {max_resample_tries} resample passes. "
-                            f"Injection sampling-basis params = {center.tolist()}. "
+                            f"Injection sampling-basis params = {bad_centers.tolist()}. "
                             f"Likely the injection sits on / outside a prior edge, or "
                             f"the scatter is too wide for the prior range."
                             f"Last resampled points (showing up to 10): {draws_tmp[bad][:10].tolist()}"
                         )
-                    redraws = np.random.multivariate_normal(
-                        center, scaled_cov, size=int(bad.sum())
-                    )
-                    draws_tmp[np.ix_(bad, parameters_searched)] = redraws
+                    draws_tmp[np.ix_(bad, parameters_searched)] = scatter(bad)
                     bad = ~np.isfinite(leaf_prior.logpdf(draws_tmp))
                     tries += 1
                 self.resample_passes[t, leaf] = tries
 
                 coords[t, :, leaf] = draws_tmp
         return coords
-    
+
     def draw_from_distribution(self, 
                         num_walkers: int, 
                         distribution: typing.Union[typing.Callable[..., np.ndarray], list[typing.Callable[..., np.ndarray]]],
@@ -918,9 +994,19 @@ class BaseSearchInterface(ABC):
 
             elif self.search_type == "point_estimate":
                 starting_points = self.read_samples_from_file(curr)
-                if starting_points.ndim == 3:
+                if self.multimodal:
+                    # * (num_leaves, num_modes, num_dim), NaN rows as padding: kept, each leaf seeded around its modes
+                    num_modes = self.mode_mask(starting_points).sum(axis=1)
+                    logger.info(
+                        f"Seeding {self.branch_name} around {int(num_modes.sum())} modes of {len(num_modes)} sources "
+                        f"(modes per source: {num_modes.tolist()})"
+                    )
+                elif starting_points.ndim == 3:
                     if starting_points.shape[1] != 1:
-                        raise ValueError(f"point_estimate expects one point per source; got shape {starting_points.shape}")
+                        raise ValueError(
+                            f"point_estimate expects one point per source; got shape {starting_points.shape}. "
+                            "Pass multimodal=True to seed around several points (modes) per source."
+                        )
                     starting_points = starting_points[:, 0, :]  # shape: (num_leaves, num_dim)
                 starting_points = self.wrap_periodic(starting_points)
                 covariances = self.covariances_from_spread(curr, starting_points, betas)
