@@ -479,17 +479,37 @@ other cards visible. Usage: `python gf_dev/infomat/wt_python.py gf_dev/gmm_seedi
 Fixes for the deep review of `52904662..77f2ead6`. One opus subagent per task; the agents that share a file
 run one after the other. I read every diff, run the tests and commit.
 
-- [ ] **Fix 1 (must).** A `point_estimate` search never subsamples its rows: `stack_sources` pads for every
+- [x] **Fix 1 (must).** A `point_estimate` search never subsamples its rows: `stack_sources` pads for every
   `point_estimate` search, so several rows without `multimodal` are always refused with the hint (today a
   folder with a one-row file is cut to one random row per source, with only a warning).
   `searches.py`, `tests/test_search_multimodal.py`. Agent A.
-- [ ] **Fix 5.** Delete `RealCandidatesTest` (a private path and today's counts). Same test file, agent A.
-- [ ] **Fix 2 (should).** Reused derivative steps keep the prior guard: on a call that reuses cached steps, the
+- [x] **Fix 5.** Delete `RealCandidatesTest` (a private path and today's counts). Same test file, agent A.
+- [x] **Fix 2 (should).** Reused derivative steps keep the prior guard: on a call that reuses cached steps, the
   parameters whose stencil leaves the prior at the new point get a step estimated for that call only; the cache
   is untouched. `infomatrix.py`, `tests/test_globalfit_infomatrix.py`. Agent B, in parallel with A.
-- [ ] **Fix 3 (should).** One path in `draw_from_point_value`: one point per source is lifted to one mode per
+- [x] **Fix 3 (should).** One path in `draw_from_point_value`: one point per source is lifted to one mode per
   source and `with_modes` goes. Agent C, after A (same file).
 - [ ] **Fix 4: not applied as proposed.** A hard check "every mode inside the prior" before the matrices would
   refuse a point just outside the prior, which a numeric or fallback spread seeds today by redrawing. With
   fix 2 a mode outside the prior no longer reaches the waveform and stops at once when there is no fallback.
-- [ ] Verify: the five test files, the toy reproductions of the review, the diff.
+- [x] Verify: the five test files, the toy reproductions of the review, the diff.
+
+**Result.** Commits `84cf56ad` (fixes 1 and 5), `ff44de59` (fix 2), `dc8ea19f` (fix 3). Each diff was read and
+the tests re-run outside the agents.
+
+- Tests: the 15 test files that touch `searches.py` or `infomatrix.py`, on CPU: 470 tests, 4 errors, 1 skipped.
+  The errors are the 3 `RebuildTest` ones (`'FakeACS' object has no attribute 'xp'`) and
+  `ChirpBasisTest.test_move_keeps_the_wrapped_density_with_this_basis`, which stops inside Eryn's
+  `InfoMatrixMove.__init__` before any code of this branch runs. None is in a test or a function changed here.
+- Fix 1: a folder with a 1-row and a 3-row file without the flag is now refused with the hint (before: every
+  source cut to one random row, warning only).
+- Fix 2: on the toy, the later mode 1.5 steps from the amp edge is no longer evaluated outside the prior (largest
+  amp asked 2.99835, as with its own steps; before 3.00075). A mode outside the prior now fails in the generator
+  without a waveform call, and takes the fallback when there is one. A call whose cached steps fit costs one
+  prior evaluation per parameter more and returns what it did.
+- Fix 3: the same draws for every input that worked (the stream tests pass unchanged, and 9 recorded inputs
+  compared before and after). The method is 6 lines of code shorter, not the 15 estimated in the review. A NaN in
+  a one-point input is now a `ValueError` at once (before: a `RuntimeError` after all the resample passes).
+- Real candidates (CPU): seeds from the stored covariances of `candidate_0_18`, 42 and 4000 walkers: all inside
+  the prior, no redraw, 5-6 and 500 walkers per mode, as before the fixes.
+- Still open: fix 4 (see its item above), and the points listed as not run in the review section. The fixes were not run on a GPU.
