@@ -210,7 +210,7 @@ def _op_load_residuals(ctx: WorkerContext, name: str, spec: tuple, d_d: np.ndarr
     group = _snapshot_strategy(layout["strategy_class"])(
         host,
         split_index=0,
-        force_backend="cpu" if ctx.gpu is None else "gpu",
+        force_backend=layout["backend_name"],
         **layout["strategy_kwargs"],
     )
     group.d_d = xp.asarray(d_d, dtype=xp.float64)
@@ -295,6 +295,11 @@ class CardSnapshot:
                     nchannels=int(self.acs.nchannels),
                     num_data=len(self.acs.gpu_splits[split]),
                     strategy_class=type(strategy),
+                    # The container's own backend, by its exact name. With the "gpu" alias the worker would
+                    # try the CUDA backends in turn, and the backends manager keeps the exception of each
+                    # one that is not installed, with its traceback: every frame of the workspace's
+                    # construction, and so the workspace and its arrays, for the life of the worker.
+                    backend_name=strategy.backend.name,
                     strategy_kwargs=dict(self.acs.domain_group_kwargs),
                 )
                 args.append((self.name, self._spec(segments[-1], array), layout))
