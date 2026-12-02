@@ -392,14 +392,16 @@ No source change; a script and a figure for the user to judge the seeds.
 cards were taken by a production run, so it was not run; the script is ready, see below).
 
 Commits on `feat-gmm-mode-seeding`: `cbc2234c` (Tasks 1-2), `f2932d91` (Tasks 3-5), `7114b6ad` (Task 6), plus
-the refusal of `multimodal` with an eryn backend and this review.
+`77f2ead6` (the refusal of `multimodal` with an eryn backend and this review; the tip of the feature), and
+`2dbf36db` on top: the Task 7 dev scripts and figure under `gf_dev/gmm_seeding/`, committed only so that they
+outlive the worktree. Drop that commit before merging.
 
 **Tests.** `tests/test_search_multimodal.py`: 40 tests, all pass (each class was run failing before its code
 existed). Together with `test_search_info_matrix`, `test_gb_search_interface`, `test_load_info_seeding` and the
 `test_l2d_{info_matrix,blocks,load_settings,io,recipe,sources,gb,run}` files: 424 tests, the only errors are
 the 3 of `RebuildTest` that were there before (`'FakeACS' object has no attribute 'xp'`).
 
-**Real candidates** (`gf_dev/gmm_seeding/check_mbh_modes.py`, untracked; prior, transform and periodicity of the
+**Real candidates** (`gf_dev/gmm_seeding/check_mbh_modes.py`; prior, transform and periodicity of the
 `mojito_run_2` mbh block, its `fallback_spread` as the numeric spread, 42 walkers x 12 temperatures):
 - 75 modes of 20 sources read as `(20, 8, 11)`; no mode is outside the prior.
 - All `(12, 42, 20, 11)` seeds are finite and inside the prior; at most 6 resample passes for a source.
@@ -414,15 +416,21 @@ the 3 of `RebuildTest` that were there before (`'FakeACS' object has no attribut
   `test_per_leaf_covariances_are_divided_by_beta_as_before` already pins the one-point random stream by formula,
   and the new `test_one_mode_per_source_keeps_the_random_stream` ties the one-mode case to it.
 - Task 3 test of decision 7: a later mode of a source equals the covariance with its own steps within 5 % in
-  the toy model (the diagonals agree to all printed digits), the first mode to 1e-12.
+  the toy model, the first mode to 1e-12. The toy model has no sky, so this pins the mechanics (one estimate
+  per source) and is no evidence that reuse is good for MBH sky modes: that is the open item below.
 - Added, not in the plan: `multimodal` with `is_eryn_backend` is refused (chain samples are not modes); the
   `RuntimeError` of a walker stuck outside the prior names the modes concerned.
 - Task 7 Step 1 builds the prior with `MBHBPrior.prior_factory(observation_time=713 d)` directly instead of
   loading the whole run folder (no data or waveform needed for a numeric spread).
 - Final review: my own read of the diff, no separate reviewer (no subagents unless asked).
 
-**Open: decision 7 on the real waveform.** `gf_dev/gmm_seeding/step_reuse.py` (untracked, NOT run) compares, for
-every mode of one candidate, the information matrix with the first mode's steps against the one with the
-mode's own steps, on the dev harness of the infomat worktree:
+**Per-leaf priors (`proposal_priors`).** Not exercised with `multimodal` beyond the toy tiles: a mode outside
+its leaf's own prior stops the seeding with the `RuntimeError` naming the leaf and the modes. The MBH block of
+`mojito_run_2` has `proposal_priors: null`.
+
+**Open: decision 7 on the real waveform.** `gf_dev/gmm_seeding/step_reuse.py` (NOT run) compares, for
+every mode of one candidate, the covariance of `InfoMatrixGenerator` with the first mode's steps reused against
+the one with the steps estimated at the mode (`clear(leaf)` in between), and lists the modes whose matrix
+fails with the reused steps, on the dev harness of the infomat worktree:
 `CUDA_VISIBLE_DEVICES=0,1,2,<gpu> python gf_dev/infomat/wt_python.py gf_dev/gmm_seeding/step_reuse.py`.
 Before trusting its numbers, check that the candidates' `t_c` is in the time frame the harness waveform expects.
