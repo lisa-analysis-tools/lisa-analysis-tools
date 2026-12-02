@@ -380,7 +380,7 @@ No source change; a script and a figure for the user to judge the seeds.
   widen anything.
 - [x] **Step 3:** Save a sky scatter (`alpha`, `sin_delta`) of the seeds of the two 8-mode sources
   (`candidate_0_18`, `candidate_4_12`) with the mode points overlaid; report the path.
-- [ ] **Step 4:** `"info_matrix"` spread on the real waveform needs a GPU and the run's noise: run it only
+- [x] **Step 4:** `"info_matrix"` spread on the real waveform needs a GPU and the run's noise: run it only
   with the user's go-ahead and on a card they name. When it runs, for one 8-mode source compute the covariance of
   every mode twice — with the steps of the first mode reused (the shipped behaviour) and with
   `info_matrix_gen.clear(leaf)` before each mode (re-estimated) — and report, per mode, the steps of both and
@@ -388,8 +388,8 @@ No source change; a script and a figure for the user to judge the seeds.
 
 ## Review (2026-12-02)
 
-**Done: Tasks 1-6 and Task 7 Steps 1-3. Open: Task 7 Step 4** (the step-reuse test on the real waveform; all 8
-cards were taken by a production run, so it was not run; the script is ready, see below).
+**Done: Tasks 1-7.** Task 7 Step 4 (the step-reuse test on the real waveform) ran on card 7 once the user gave
+it; results at the end of this section.
 
 Commits on `feat-gmm-mode-seeding`: `cbc2234c` (Tasks 1-2), `f2932d91` (Tasks 3-5), `7114b6ad` (Task 6), plus
 `77f2ead6` (the refusal of `multimodal` with an eryn backend and this review; the tip of the feature), and
@@ -428,9 +428,35 @@ the 3 of `RebuildTest` that were there before (`'FakeACS' object has no attribut
 its leaf's own prior stops the seeding with the `RuntimeError` naming the leaf and the modes. The MBH block of
 `mojito_run_2` has `proposal_priors: null`.
 
-**Open: decision 7 on the real waveform.** `gf_dev/gmm_seeding/step_reuse.py` (NOT run) compares, for
-every mode of one candidate, the covariance of `InfoMatrixGenerator` with the first mode's steps reused against
-the one with the steps estimated at the mode (`clear(leaf)` in between), and lists the modes whose matrix
-fails with the reused steps, on the dev harness of the infomat worktree:
-`CUDA_VISIBLE_DEVICES=0,1,2,<gpu> python gf_dev/infomat/wt_python.py gf_dev/gmm_seeding/step_reuse.py`.
-Before trusting its numbers, check that the candidates' `t_c` is in the time frame the harness waveform expects.
+**Decision 7 on the real waveform: reuse holds** (`gf_dev/gmm_seeding/step_reuse.py`, card 7, 2026-12-02).
+The script builds the mbh block of `mojito_run_2` alone (its waveform, prior, `distance_cap: 1`,
+`fallback_spread`; `time_reference: mojito`, the frame of the search files the block already seeds from), seeds
+it from one candidate with `multimodal: true`, and compares the seeding's own call
+(`interface.info_matrix_covariances`: steps of the first mode reused) with the same generator re-estimating the
+steps at every mode. It replaces the first draft built on the dev harness of the infomat worktree, which made
+other cards visible. Usage: `python gf_dev/infomat/wt_python.py gf_dev/gmm_seeding/step_reuse.py <card> [candidate]`.
+
+| | `candidate_0_18` (m1 1.2e7, 8 modes) | `candidate_10_3` (m1 6.8e5, 4 modes) |
+|---|---|---|
+| modes that failed / took the fallback | none | none |
+| steps reused / own, largest factors | logM 10 (1e4 at one mode), t_c 10, sin_delta 10, s2z 10, alpha 8, psi 3 | alpha 3.7, psi 1.6, t_c 10 (one mode) |
+| information diagonal, largest difference | 5e-4 | 6e-6 |
+| 1-sigma widths (no cap, no prior), largest difference | 22 % (mode 3: logM, s1z, phi_ref narrower); 10 % and 8 % at two modes; <= 2.3 % at the other four | 3e-5 |
+| seeding widths (cap and prior in), per parameter | 20 % at mode 3, <= 9 % elsewhere | 3e-5 |
+| seeding widths along the principal directions, reused / own | 0.78 to 1.20 over all modes | 1.000 |
+| seconds per mode: first / each other (reused) / own steps | 209 / 33-44 / 170-185 | 225 / 40 / 190 |
+
+- The steps do depend on the mode (factors of 10 in several parameters), but the covariances barely do: the
+  starting scatter of a reused mode is within about 20 % of the one with its own steps in the worst mode of the
+  heavy source, and identical to 1e-4 for the light one. The two modes of `candidate_0_18` at |sin_delta| ~ 0.97
+  did not fail. Which of the two sets of steps is the better one at mode 3 was not determined.
+- Reuse makes every mode after the first about 5 times cheaper. Extrapolated to the 75 modes of the 20
+  candidates on one card: about 1.7 h with reuse against about 3.9 h re-estimating (the 20 one-point seeds of
+  today: about 1.2 h). Not measured over all sources: two of the twenty were run.
+- First real-waveform run of the multimodal path: `(1, 8, 11)` points read through the run's transform, 8
+  generator calls with `leaf=0`, steps estimated at call 0 only, no fallback.
+- Card 7 is shared: the first attempt died with a GPU out-of-memory when another job filled the card. The
+  script now does its work in a child process, keeps every finished piece in `<work>/progress.pkl`, waits for
+  30 GiB of free memory before each generator call, frees its cupy pool between calls, and starts the child
+  again (up to 8 times). It holds about 5 GiB at rest.
+- Raw numbers: `gf_dev/gmm_seeding/step_reuse_candidate_0_18.npz`, `step_reuse_candidate_10_3.npz`.
