@@ -1,6 +1,6 @@
 # Multi-mode walker seeding Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans (recommended: the user's standing rule is no subagents unless asked) or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let a `point_estimate` search seed each source's walkers around several points (the modes of its
 posterior, 1 to 8 for an MBHB) instead of one, with the covariance of each mode built as today (numeric spread
@@ -13,7 +13,9 @@ existing prior-resample loop. The modes axis ends inside `generate_initial_draws
 `(num_temps, num_walkers, num_leaves, num_dim)`, so `populate_state`, `subset_inds`, `leaf_priors` and the GB
 override are untouched. No mixture object is built (seeding only).
 
-**Tech Stack:** numpy, `unittest`; all changes in `src/lisatools/globalfit/searches.py`.
+**Tech Stack:** numpy, `unittest`, pydantic (the YAML spec). The logic is all in
+`src/lisatools/globalfit/searches.py`; `src/lisatools/globalfit/stock/l2d/blocks/base.py` only passes the new
+flag from the YAML `search:` block to the interface.
 
 **Spec:** the design agreed in conversation on 2026-12-02 (no separate design file); this plan restates every
 decision it relies on.
@@ -26,6 +28,8 @@ decision it relies on.
   checkout): `PY="/data/asantini/globalfit/erebor_org_setup/.venv/bin/python gf_dev/infomat/wt_python.py"`,
   then `$PY -m unittest tests.test_search_multimodal -v`. The launcher is already copied in (untracked; do not
   commit it).
+- Every commit step adds only the files its task names (`git add <those paths>`), never `git add -A`: the
+  launcher and the Task 7 script stay untracked.
 - Baseline before any change: `tests.test_search_info_matrix`, `tests.test_gb_search_interface`,
   `tests.test_load_info_seeding` = 57 tests, 54 pass, 3 errors in `RebuildTest`
   (`'FakeACS' object has no attribute 'xp'`), pre-existing and out of scope. The same 54 must still pass.
@@ -56,7 +60,8 @@ decision it relies on.
    `leaf` key and the key must stay the source index (per-leaf priors are indexed by it), so the cache of the
    leaf is dropped (`info_matrix_gen.clear(leaf)`) before each mode after the first. Cost: 75 step estimates
    instead of 20 for the current MBH candidates. **Open to the user:** reuse the first mode's steps instead
-   (cheaper, sky-dependent steps may be off at the other modes).
+   (cheaper). Whether the steps really differ between the modes of a source has not been measured; Task 7
+   Step 4 measures it, and the decision can be revisited on that number.
 8. **Directory order stays `sorted(os.listdir)`** (lexicographic: `candidate_0_18`, `candidate_10_3`, ...).
    Out of scope; noted because leaf `k` is not candidate `k`.
 
@@ -64,7 +69,7 @@ decision it relies on.
 
 1. A partially-NaN row (a corrupted mode) must raise naming the leaf and row, not seed NaN walkers. -> Task 1.
 2. NaN padding must never reach the inverse transform (the MBH transform is not NaN-safe by contract). -> Task 1.
-3. Fewer walkers than modes must warn and still fill every walker. -> Task 2.
+3. Fewer walkers than modes must warn and still fill every walker. -> Task 4.
 4. A mode on a prior edge: its walkers are redrawn from the same mode, never moved to another. -> Task 4.
 5. `multimodal=False` with a multi-row per-source file must still raise, and the message must name the flag.
    -> Task 5.
@@ -109,9 +114,10 @@ class MultimodalCase(SearchInfoMatrixCase):
   - `test_mode_mask`: `mode_mask` of the padded array is `[[True, True, True], [True, True, False]]`.
   - `test_partly_nan_row_is_refused`: `assertRaisesRegex(ValueError, "leaf 1.*row 1")`.
   - `test_leaf_without_modes_is_refused`: an all-NaN leaf raises `ValueError`.
-  - `test_multimodal_needs_point_estimate`: `multimodal=True` with `search_type` `"samples"` or `"catalog"`
-    raises `ValueError` matching `"multimodal"`.
-  - `test_without_the_flag_sources_are_still_subsampled`: `search_type="samples"`, `multimodal=False` on
+  - `test_multimodal_needs_point_estimate`: `multimodal=True`, `spread=0.1` (numeric, so that only the flag
+    can be refused) with `search_type` `"samples"` or `"catalog"` raises `ValueError` matching `"multimodal"`.
+  - `test_without_the_flag_sources_are_still_subsampled`: `search_type="samples"`, `spread=None`,
+    `multimodal=False` on
     `write_directory()` gives shape `(2, 2, NDIM)` (today's behaviour).
 
 - [ ] **Step 2: Run** `$PY -m unittest tests.test_search_multimodal -v` — expected: errors,
@@ -130,7 +136,8 @@ class MultimodalCase(SearchInfoMatrixCase):
 - [ ] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal tests.test_search_info_matrix tests.test_gb_search_interface -v`
   — expected: all pass.
 
-- [ ] **Step 5: Commit** `feat(searches): read multi-mode point estimates as NaN-padded (leaves, modes, ndim)`.
+- [ ] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
+  `feat(searches): read multi-mode point estimates as NaN-padded (leaves, modes, ndim)`.
 
 ### Task 2: Walker-to-mode assignment
 
@@ -167,7 +174,8 @@ return np.random.permutation(labels)
 
 - [ ] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal.AssignmentTest -v` — expected: pass.
 
-- [ ] **Step 5: Commit** `feat(searches): shuffled even split of walkers over modes`.
+- [ ] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
+  `feat(searches): shuffled even split of walkers over modes`.
 
 ### Task 3: Covariances per mode
 
@@ -217,7 +225,8 @@ return np.random.permutation(labels)
 - [ ] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal tests.test_search_info_matrix -v` —
   expected: all pass (the existing `CovariancesTest` pins the unchanged 2-D behaviour).
 
-- [ ] **Step 5: Commit** `feat(searches): information-matrix and numeric covariances per mode`.
+- [ ] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
+  `feat(searches): information-matrix and numeric covariances per mode`.
 
 ### Task 4: Drawing around the modes
 
@@ -274,7 +283,8 @@ return np.random.permutation(labels)
 - [ ] **Step 4: Run** `$PY -m unittest tests.test_search_multimodal tests.test_search_info_matrix tests.test_gb_search_interface -v`
   — expected: all pass (`DrawFromPointValueTest`, `LeafPriorsTest` pin the 2-D behaviour).
 
-- [ ] **Step 5: Commit** `feat(searches): draw walkers around the modes of each source`.
+- [ ] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
+  `feat(searches): draw walkers around the modes of each source`.
 
 ### Task 5: Wire into `generate_initial_draws`, end to end
 
@@ -317,25 +327,62 @@ return np.random.permutation(labels)
   — expected: every new test passes and the other three files show exactly the baseline (54 pass, the 3
   `RebuildTest` errors).
 
-- [ ] **Step 5: Commit** `feat(searches): multimodal point_estimate seeding end to end`.
+- [ ] **Step 5: Commit** `src/lisatools/globalfit/searches.py` and `tests/test_search_multimodal.py` only:
+  `feat(searches): multimodal point_estimate seeding end to end`.
 
-### Task 6: Check on the real MBH candidates
+### Task 6: `multimodal` in the YAML `search:` block
+
+Real runs never call the interface constructor directly: `make_search_interface`
+(`stock/l2d/blocks/base.py` ~862-890) builds it from the block's `SearchSpec` (~277-322), whose fields are an
+explicit list. Without this task the flag cannot be set from a run folder.
+
+**Files:**
+- Modify: `src/lisatools/globalfit/stock/l2d/blocks/base.py` (`SearchSpec`, `_same_rules_as_the_interface`,
+  `make_search_interface`)
+- Test: `tests/test_l2d_info_matrix.py` (where `fallback_spread` of the same spec is tested; follow its
+  fixtures)
+
+**Interfaces:**
+- Consumes: `BaseSearchInterface(..., multimodal=...)` (Task 1).
+- Produces: `SearchSpec.multimodal: bool = False`, YAML key `search.multimodal`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `test_multimodal_reaches_the_interface`: a block whose search has `search_type: point_estimate`,
+    `multimodal: true` -> `make_search_interface(...).multimodal is True`; without the key, `False`.
+  - `test_multimodal_needs_point_estimate`: `multimodal: true` with `search_type: samples` (and with
+    `catalog`) fails validation with a message containing `multimodal`.
+- [ ] **Step 2: Run** `$PY -m unittest tests.test_l2d_info_matrix -v` — expected: the two new tests fail
+  (the spec refuses the unknown key).
+- [ ] **Step 3: Implement.** Field with a one-line comment in the style of its neighbours ("several points per
+  source, one per posterior mode: walkers are split evenly over them; point_estimate only"); the same rule as
+  the interface in `_same_rules_as_the_interface`; `multimodal=spec.multimodal` in `make_search_interface`.
+  Update the `SearchSpec` docstring.
+- [ ] **Step 4: Run** `$PY -m unittest tests.test_l2d_info_matrix tests.test_l2d_blocks tests.test_l2d_load_settings`
+  — expected: pass (record the baseline of these three files before Step 3 and compare).
+- [ ] **Step 5: Commit** `src/lisatools/globalfit/stock/l2d/blocks/base.py` and
+  `tests/test_l2d_info_matrix.py` only: `feat(l2d): multimodal key of the search block`.
+
+### Task 7: Check on the real MBH candidates
 
 No source change; a script and a figure for the user to judge the seeds.
 
 **Files:**
 - Create: `gf_dev/gmm_seeding/check_mbh_modes.py` (untracked dev script, not committed)
 
-- [ ] **Step 1:** Build the MBH interface as `mojito_input/mbh_psd_global_fit_settings.py` does (same
-  transform, priors and `periodic`), with `multimodal=True`, the candidates directory, and a numeric spread;
-  call `draw_from_point_value` for 80 walkers at beta 1.
+- [ ] **Step 1:** Build the MBH interface through the l2d loader from a copy of
+  `mojito_input/mojito_run_2/blocks/mbh.yaml` (the block that seeds the MBHs today, from
+  `candidates_with_psd/` with `spread: info_matrix`), changed to `search_path: .../candidates_with_multimodality/`,
+  `multimodal: true` and `spread:` the block's current `fallback_spread` vector (numeric, no waveform needed);
+  draw 80 walkers at beta 1. Do not edit the block in `mojito_run_2` itself.
 - [ ] **Step 2:** Print, per source: number of modes, walkers per mode, `resample_passes`. Any source whose
   modes fall outside the prior shows up here as a `RuntimeError` naming leaf and mode — report it, do not
   widen anything.
 - [ ] **Step 3:** Save a sky scatter (`alpha`, `sin_delta`) of the seeds of the two 8-mode sources
   (`candidate_0_18`, `candidate_4_12`) with the mode points overlaid; report the path.
 - [ ] **Step 4:** `"info_matrix"` spread on the real waveform needs a GPU and the run's noise: run it only
-  with the user's go-ahead and on a card they name.
+  with the user's go-ahead and on a card they name. When it runs, also print the estimated derivative steps
+  (`info_matrix_gen.last["eps"]`) of every mode of one 8-mode source: their spread across modes is the number
+  decision 7 rests on.
 
 ## Review (to fill in after execution)
 
