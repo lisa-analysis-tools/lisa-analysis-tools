@@ -1226,6 +1226,45 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
 # per-device waveform-generator replicas. Kept through the merge; its
 # interaction with the dev-side ACA sharding is reviewed in the dedicated
 # multi-GPU pass.
+def batched_templates(generator, like_method: str, like_kwargs: dict, coords_split: np.ndarray) -> tuple:
+    """One split's rows as the likelihood kernel's arguments, from a single batched call of ``generator``.
+
+    What ``make_args_tuple`` and the per-split waveform call do in the threaded path, for the process that
+    owns the generator: one device array per parameter (each its own buffer, as JAX needs), then
+    ``generator.<like_method>(*arrays, **like_kwargs)``, which returns
+    ``(template_vals, start_freqs[, start_times])``.
+
+    This is the default of :meth:`MultiGPUResidualAddRemoveMove.worker_templates`. A move whose generator
+    cannot take a batch supplies a function with the same signature (the EMRI move's per-source loop).
+    """
+    array = generator.xp.array
+    args = tuple(array(coords_split[:, i]) for i in range(coords_split.shape[1]))
+    return getattr(generator, like_method)(*args, **like_kwargs)
+
+
+def _worker_likelihood(
+    ctx, generator_name, snapshot_name, templates, like_method, like_kwargs, coords_split, data_index,
+    noise_index, run_async,
+) -> np.ndarray:
+    """One split's templates and likelihoods, in its worker process (``parallel="workers"``).
+
+    What the two per-split fan-outs of the threaded path do for one split, in one call: the templates from
+    the worker's own generator (``templates``, see :func:`batched_templates`), then the batched kernel
+    against the worker's snapshot of the residuals. Returns host likelihoods, one per row.
+    """
+    generator = ctx.objects[generator_name]
+    group = ctx.objects[snapshot_name].group
+    likelihood_args = templates(generator, like_method, like_kwargs, coords_split)
+    index = group.xp.asarray
+    out = group.compute_signal_likelihood(
+        index(data_index, dtype=group.xp.int32),
+        index(noise_index, dtype=group.xp.int32),
+        *likelihood_args,
+        run_async=run_async,
+    )
+    return np.asarray(asnumpy(out), dtype=np.float64)
+
+
 def _worker_residual_templates(ctx, generator_name, segment_name, method, method_kwargs, rows) -> tuple:
     """One split's residual-side templates, generated in its worker and left in shared memory.
 
@@ -1355,7 +1394,9 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         if self.parallel == "workers":
             self._start_workers()
 
-    #: whether the move's likelihood can run in worker processes (``parallel="workers"``)
+    #: Whether this move may run with ``parallel="workers"``. The machinery is here in the base class; a
+    #: move opts in once its generator has been checked in a worker (rebuilt from its recorded arguments,
+    #: same output). A move that needs more than templates + the shared kernel overrides the workers path.
     SUPPORTS_WORKERS = False
     #: this branch's residual and noise copies in the workers; ``None`` unless ``parallel="workers"``
     _snapshot = None
@@ -1392,6 +1433,56 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         recipe = (type(replica), as_recipe(dict(replica.kwargs)))
         pool.build(self.worker_generator_name, build_from_recipe, [recipe] * pool.num_workers)
         self._snapshot = CardSnapshot(pool, self.acs, name=self.branch_name)
+
+    def worker_templates(self):
+        """The function with which a worker turns one split's rows into the likelihood kernel's arguments.
+
+        Module level (it is sent to the workers by name), with the signature of :func:`batched_templates`,
+        the default: one generator call for the whole split. The workers' twin of overriding
+        :meth:`_compute_like_chunk` for the threaded path.
+        """
+        return batched_templates
+
+    def _compute_like_chunk_in_workers(self, coords_in: np.ndarray, data_index: np.ndarray) -> np.ndarray:
+        """:meth:`_compute_like_chunk` with ``parallel="workers"``: likelihoods in the order of the rows.
+
+        Every worker gets its split's rows (host values) and intra-split indices and answers with host
+        likelihoods computed against the snapshot of the current leaf (:meth:`setup_likelihood_here`).
+        """
+        self._snapshot.require_current()
+        positions_per_split, data_intra_index_per_split, _ = self.acs.unpack_indices(data_index)
+        coords_per_split = self.acs.unpack_coords(positions_per_split, coords_in, keep_tuple=False)
+        args = []
+        for i in range(self.acs.num_splits):
+            intra = np.asarray(asnumpy(data_intra_index_per_split[i]), dtype=np.int32)
+            args.append(
+                (
+                    self.worker_generator_name,
+                    self._snapshot.name,
+                    self.worker_templates(),
+                    self.waveform_like_method,
+                    self.waveform_like_kwargs,
+                    coords_per_split[i],
+                    intra,
+                    intra,  # every container holds its own noise row
+                    self.run_async,
+                )
+            )
+        per_split = self.worker_pool.run(_worker_likelihood, args, positions_per_split=positions_per_split)
+        likelihoods = np.full(sum(len(p) for p in positions_per_split), -1e300, dtype=np.float64)
+        for positions, values in zip(positions_per_split, per_split):
+            if len(positions) > 0:
+                likelihoods[positions] = values
+        return self._finite_or_floor(likelihoods)
+
+    @staticmethod
+    def _finite_or_floor(likelihoods: np.ndarray) -> np.ndarray:
+        """``likelihoods`` with non-finite entries (warned about) replaced by the floor ``-1e300``."""
+        if np.any(~np.isfinite(likelihoods)):
+            logger.warning(
+                f"Non-finite likelihoods encountered: {likelihoods}. This could be a sign of numerical issues."
+            )
+        return np.where(np.isfinite(likelihoods), likelihoods, -1e300)
 
     def propose(self, model, state):
         if self._snapshot is None:
@@ -1668,7 +1759,13 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         This is the original :meth:`compute_like` body: every row in
         ``coords_in`` is generated and scored across the devices in one pass.
         :meth:`compute_like` calls it once per per-GPU sub-batch.
+
+        With ``parallel="workers"`` the same work is done by the worker processes
+        (:meth:`_compute_like_chunk_in_workers`).
         """
+
+        if self.parallel == "workers":
+            return self._compute_like_chunk_in_workers(coords_in, data_index)
 
         positions_per_split, data_intra_index_per_split, waveform_args_per_split = self.prepare_inputs(coords_in, data_index)
 

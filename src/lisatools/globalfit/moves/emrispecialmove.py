@@ -27,22 +27,24 @@ import logging
 
 import numpy as np
 
-from ...utils.utility import asnumpy
 from .addremovemove import MultiGPUResidualAddRemoveMove
 
 logger = logging.getLogger(__name__)
 
 
-def _stack_single_source_templates(like, xp, coords_split, like_kwargs) -> tuple:
+def single_source_templates(generator, like_method: str, like_kwargs: dict, coords_split: np.ndarray) -> tuple:
     """Generate ``coords_split``'s sources one at a time and stack them for the batched likelihood kernel.
 
-    Each source is produced from **scalar numpy floats** by ``like`` (the generator's single-source path),
-    which returns ``(signal (1, nch, ...), start_freqs (1,)[, start_times (1,)])``.
+    The EMRI twin of :func:`~lisatools.globalfit.moves.addremovemove.batched_templates`, with its
+    signature. Each source is produced from **scalar numpy floats** by ``generator.<like_method>`` (the
+    generator's single-source path), which returns
+    ``(signal (1, nch, ...), start_freqs (1,)[, start_times (1,)])``.
 
     Returns:
         ``(template_vals, start_freqs)`` for FD, or ``(template_vals, start_freqs, start_times)`` for
         STFT/WDM, with ``template_vals`` of shape ``(n_sources_in_split, nchannels, ...)``.
     """
+    like, xp = getattr(generator, like_method), generator.xp
     signals, start_freqs, start_times = [], [], []
     for row in coords_split:
         out = like(*row, **like_kwargs)
@@ -56,29 +58,6 @@ def _stack_single_source_templates(like, xp, coords_split, like_kwargs) -> tuple
     if start_times:
         return template_vals, start_freqs, xp.concatenate(start_times)
     return template_vals, start_freqs
-
-
-def _worker_likelihood(
-    ctx, generator_name, snapshot_name, like_method, like_kwargs, coords_split, data_index, noise_index, run_async
-) -> np.ndarray:
-    """One split's templates and likelihoods, in its worker process (``parallel="workers"``).
-
-    What the two per-split fan-outs of the threaded path do for one split, in one call: the per-source
-    templates from the worker's own generator, then the batched kernel against the worker's snapshot.
-    """
-    generator = ctx.objects[generator_name]
-    group = ctx.objects[snapshot_name].group
-    xp = group.xp
-    likelihood_args = _stack_single_source_templates(
-        getattr(generator, like_method), generator.xp, coords_split, like_kwargs
-    )
-    out = group.compute_signal_likelihood(
-        xp.asarray(data_index, dtype=xp.int32),
-        xp.asarray(noise_index, dtype=xp.int32),
-        *likelihood_args,
-        run_async=run_async,
-    )
-    return np.asarray(asnumpy(out), dtype=np.float64)
 
 
 class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
@@ -110,6 +89,10 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
         Returns:
             ll: Likelihood per source, shape ``(n_sources,)``.
         """
+        if self.parallel == "workers":
+            # the base class's workers path, with this move's per-source templates (worker_templates)
+            return self._compute_like_chunk_in_workers(coords_in, data_index)
+
         # Route walkers to splits; keep coords as numpy host floats -- we do NOT
         # place the *parameters* on the device, because few needs scalar numpy
         # floats (cupy arrays break its numpy-internal frame transforms).
@@ -119,13 +102,6 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
         coords_per_split = self.acs.unpack_coords(
             positions_per_split, coords_in, keep_tuple=False
         )
-
-        if self.parallel == "workers":
-            return self._finite_or_floor(
-                self._compute_like_chunk_in_workers(
-                    positions_per_split, data_intra_index_per_split, coords_per_split
-                )
-            )
 
         # The routing index must live on each split's device for the C++
         # likelihood kernel (cpp_signal_likelihood -> ascontiguousarray on
@@ -170,44 +146,9 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
 
         return self._finite_or_floor(likelihoods)
 
-    @staticmethod
-    def _finite_or_floor(likelihoods: np.ndarray) -> np.ndarray:
-        if np.any(~np.isfinite(likelihoods)):
-            logger.warning(
-                f"Non-finite likelihoods encountered: {likelihoods}. "
-                f"This could be a sign of numerical issues."
-            )
-
-        return np.where(np.isfinite(likelihoods), likelihoods, -1e300)
-
-    def _compute_like_chunk_in_workers(
-        self, positions_per_split, data_intra_index_per_split, coords_per_split
-    ) -> np.ndarray:
-        """The chunk's likelihoods from the worker processes, in the order of the input rows.
-
-        Every worker gets its split's rows (host floats) and intra-split indices and answers with host
-        likelihoods computed against the snapshot of this leaf (:meth:`setup_likelihood_here`).
-        """
-        self._snapshot.require_current()
-        args = [
-            (
-                self.worker_generator_name,
-                self._snapshot.name,
-                self.waveform_like_method,
-                self.waveform_like_kwargs,
-                coords_per_split[i],
-                np.asarray(data_intra_index_per_split[i], dtype=np.int32),
-                np.asarray(data_intra_index_per_split[i], dtype=np.int32),
-                self.run_async,
-            )
-            for i in range(self.acs.num_splits)
-        ]
-        per_split = self.worker_pool.run(_worker_likelihood, args, positions_per_split=positions_per_split)
-        likelihoods = np.full(sum(len(p) for p in positions_per_split), -1e300, dtype=np.float64)
-        for positions, values in zip(positions_per_split, per_split):
-            if len(positions) > 0:
-                likelihoods[positions] = values
-        return likelihoods
+    def worker_templates(self):
+        """Per-source templates in the workers too: the generator takes one source of scalar floats."""
+        return single_source_templates
 
     def get_split_inds(self) -> np.ndarray:
         """Half-split the ensemble with per-GPU-balanced membership.
@@ -261,7 +202,6 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
             ``(template_vals, start_freqs, start_times)`` for STFT/WDM, with
             ``template_vals`` of shape ``(n_sources_in_split, nchannels, ...)``.
         """
-        generator = self.waveform_generators[split_idx]
-        return _stack_single_source_templates(
-            getattr(generator, self.waveform_like_method), generator.xp, coords_split, self.waveform_like_kwargs
+        return single_source_templates(
+            self.waveform_generators[split_idx], self.waveform_like_method, self.waveform_like_kwargs, coords_split
         )

@@ -49,6 +49,25 @@ class FakeGenerator:
         return signal, np.full(1, aca_tests.TestSTFTForwarderRealKernel.DF), np.zeros(1)
 
 
+class FakeBatchedGenerator(FakeGenerator):
+    """The same signals for a whole split in one call, from one array per parameter (the MBH way)."""
+
+    def __call__(self, a, b, c, shift=0.0):
+        a, b, c = (
+            np.atleast_1d(np.asarray(x, dtype=float))[:, None, None, None] for x in (a, b, c)
+        )
+        grid = np.arange(NCH * NT * NF, dtype=float).reshape(1, NCH, NT, NF)
+        signal = self.scale * (a * np.cos(b * grid) + 1j * c * np.sin(grid + shift))
+        n = signal.shape[0]
+        return signal, np.full(n, aca_tests.TestSTFTForwarderRealKernel.DF), np.zeros(n)
+
+    def get_signals_for_residuals(self, a, b, c, shift=0.0):
+        from lisatools.domains import STFTSignal
+
+        signal, _, _ = self(a, b, c, shift=shift)
+        return STFTSignal(signal[0], self.settings)
+
+
 class _Host(aca_tests._ACSHost):
     worker_pool = AnalysisContainerArray.worker_pool
     _worker_pool = None
@@ -67,9 +86,9 @@ class _Host(aca_tests._ACSHost):
         )
 
 
-def make_move(parallel: str, host):
-    """The parts of an ``EMRISpecialMove`` its likelihood path reads, without the sampler around it."""
-    move = EMRISpecialMove.__new__(EMRISpecialMove)
+def make_move(parallel: str, host, move_class=EMRISpecialMove, generator_class=FakeGenerator):
+    """The parts of a move its likelihood path reads, without the sampler around it."""
+    move = move_class.__new__(move_class)
     MultiGPUMoveBase.__init__(move, acs=host, run_async=False, parallel=parallel)
     move.branch_name = "emri"
     move.waveform_like_method = "__call__"
@@ -77,7 +96,7 @@ def make_move(parallel: str, host):
     move.waveform_gen_method = "get_signals_for_residuals"
     move.waveform_gen_kwargs = {"shift": 0.5}
     settings = host.settings
-    move._waveform_generators = [FakeGenerator(2.0, settings) for _ in range(host.num_splits)]
+    move._waveform_generators = [generator_class(2.0, settings) for _ in range(host.num_splits)]
     if parallel == "workers":
         move._start_workers()
     return move
@@ -241,13 +260,62 @@ class EMRIMoveWorkersTest(unittest.TestCase):
             MultiGPUResidualAddRemoveMove.create_waveform_gen_replicas(move)
             self.assertEqual(len(move.waveform_generators), expected)
 
-    def test_moves_without_support_refuse(self):
-        from lisatools.globalfit.moves.addremovemove import MultiGPUResidualAddRemoveMove
+    def test_moves_declare_their_support(self):
+        from lisatools.globalfit.moves.addremovemove import (
+            MultiGPUResidualAddRemoveMove,
+            batched_templates,
+        )
+        from lisatools.globalfit.moves.emrispecialmove import single_source_templates
+        from lisatools.globalfit.moves.mbhspecialmove import TDMBHSpecialMove
+        from lisatools.globalfit.moves.sobbhspecialmove import SOBBHSpecialMove
 
-        move = MultiGPUResidualAddRemoveMove.__new__(MultiGPUResidualAddRemoveMove)
-        MultiGPUMoveBase.__init__(move, acs=self.host, parallel="workers")
-        with self.assertRaises(NotImplementedError):
-            move._start_workers()
+        self.assertTrue(EMRISpecialMove.SUPPORTS_WORKERS)
+        self.assertTrue(TDMBHSpecialMove.SUPPORTS_WORKERS)
+        self.assertIs(EMRISpecialMove.worker_templates(None), single_source_templates)
+        self.assertIs(TDMBHSpecialMove.worker_templates(None), batched_templates)
+        for unsupported in (
+            MultiGPUResidualAddRemoveMove,
+            SOBBHSpecialMove,
+        ):  # opt-in, after a check
+            move = unsupported.__new__(unsupported)
+            MultiGPUMoveBase.__init__(move, acs=self.host, parallel="workers")
+            with self.assertRaises(NotImplementedError):
+                move._start_workers()
+
+    def test_batched_move_in_workers_matches_the_kernel_and_the_per_source_move(self):
+        """The base class's workers path (one generator call per split), as the MBH move uses it."""
+        from lisatools.globalfit.moves.mbhspecialmove import TDMBHSpecialMove
+
+        move = make_move("workers", self.host, TDMBHSpecialMove, FakeBatchedGenerator)
+        move._snapshot.load_noise()
+        move.setup_likelihood_here(None)
+        workers = move._compute_like_chunk(self.coords, self.data_index)
+
+        # reference: the same batched templates scored by the container's own per-split kernel objects
+        positions, intra, _ = self.host.unpack_indices(self.data_index)
+        generator = FakeBatchedGenerator(2.0, self.host.settings)
+        reference = np.full(len(self.data_index), np.nan)
+        for split, rows in enumerate(positions):
+            if len(rows) == 0:
+                continue
+            templates = generator(*self.coords[rows].T, **move.waveform_like_kwargs)
+            index = np.asarray(intra[split], dtype=np.int32)
+            reference[rows] = self.host.cpp_split(split).compute_signal_likelihood(
+                index, index, *templates
+            )
+        np.testing.assert_array_equal(workers, reference)
+        self.assertGreater(np.ptp(workers), 0.0)
+
+        # and the per-source move on the same rows: one source per call, stacked, gives the same numbers
+        per_source = make_move("serial", self.host)._compute_like_chunk(
+            self.coords, self.data_index
+        )
+        np.testing.assert_array_equal(workers, per_source)
+
+        # batch_size_per_gpu: several chunks per split through the same workers
+        move.batch_size_per_gpu = 2
+        np.testing.assert_array_equal(move.compute_like(self.coords, self.data_index), reference)
+        self.assertEqual(move._snapshot.release(), [0, 0])
 
 
 if __name__ == "__main__":
