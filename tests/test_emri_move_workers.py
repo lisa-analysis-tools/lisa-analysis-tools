@@ -35,6 +35,13 @@ class FakeGenerator:
     def kwargs(self):
         return {"scale": self.scale, "settings": self.settings}
 
+    def get_signals_for_residuals(self, a, b, c, shift=0.0):
+        """The residual-side signal of one source: a domain signal on the generator's own grid."""
+        from lisatools.domains import STFTSignal
+
+        signal, _, _ = self(float(a), float(b), float(c), shift=shift)
+        return STFTSignal(signal[0], self.settings)
+
     def __call__(self, a, b, c, shift=0.0):
         assert all(isinstance(x, float) for x in (a, b, c))
         grid = np.arange(NCH * NT * NF, dtype=float).reshape(1, NCH, NT, NF)
@@ -46,6 +53,19 @@ class _Host(aca_tests._ACSHost):
     worker_pool = AnalysisContainerArray.worker_pool
     _worker_pool = None
 
+    def signal_operation(self, sign, templates, data_index=None):
+        """Record what the move applies to the residuals (the stub containers hold no real data)."""
+        if not hasattr(self, "applied"):
+            self.applied = {}
+        (signal,) = templates
+        (walker,) = data_index
+        self.applied[int(walker)] = (
+            sign,
+            type(signal).__name__,
+            np.array(signal.arr),
+            tuple(signal.settings.args),
+        )
+
 
 def make_move(parallel: str, host):
     """The parts of an ``EMRISpecialMove`` its likelihood path reads, without the sampler around it."""
@@ -54,6 +74,8 @@ def make_move(parallel: str, host):
     move.branch_name = "emri"
     move.waveform_like_method = "__call__"
     move.waveform_like_kwargs = {"shift": 0.25}
+    move.waveform_gen_method = "get_signals_for_residuals"
+    move.waveform_gen_kwargs = {"shift": 0.5}
     settings = host.settings
     move._waveform_generators = [FakeGenerator(2.0, settings) for _ in range(host.num_splits)]
     if parallel == "workers":
@@ -85,7 +107,9 @@ class YamlKeyTest(unittest.TestCase):
         def spec(**kwargs):
             return base.ClassSpec(**{"class": "EMRISpecialMove", "kwargs": kwargs})
 
-        checked = base.check_pe_move(spec(run_threaded=True, parallel="workers"), EMRIBlock.PE_MOVES)
+        checked = base.check_pe_move(
+            spec(run_threaded=True, parallel="workers"), EMRIBlock.PE_MOVES
+        )
         self.assertIs(checked, EMRISpecialMove)
         with self.assertRaises(Exception):
             base.check_pe_move(spec(paralel="workers"), EMRIBlock.PE_MOVES)
@@ -176,6 +200,46 @@ class EMRIMoveWorkersTest(unittest.TestCase):
             make_move("serial", self.host)._compute_like_chunk(self.coords, self.data_index),
         )
         self.assertEqual(move._snapshot.release(), [0, 0])
+
+    def test_bookkeeping_templates_come_from_the_workers(self):
+        coords = np.random.default_rng(3).uniform(
+            0.5, 1.5, size=(self.NUM_ACS, 3)
+        )  # one source per walker
+        applied = {}
+        for parallel in ("threads", "workers"):
+            move = make_move(parallel, self.host)
+            if parallel == "workers":
+                move._waveform_generators = move._waveform_generators[
+                    :1
+                ]  # the main process keeps one
+                move._snapshot.load_noise()
+                move.setup_likelihood_here(None)
+                self.assertTrue(move._snapshot.current)
+            self.host.applied = {}
+            move._apply_cold_chain_sources(coords, sign=-1)
+            applied[parallel] = self.host.applied
+            if parallel == "workers":
+                self.assertFalse(
+                    move._snapshot.current
+                )  # the residuals changed: reload before scoring
+                self.assertEqual(move._snapshot.release(), [0, 0])
+        self.assertEqual(sorted(applied["workers"]), list(range(self.NUM_ACS)))
+        for walker, (sign, kind, arr, args) in applied["threads"].items():
+            w_sign, w_kind, w_arr, w_args = applied["workers"][walker]
+            self.assertEqual((w_sign, w_kind, w_args), (sign, kind, args))
+            np.testing.assert_array_equal(w_arr, arr)
+        self.assertGreater(np.abs(applied["workers"][0][2]).max(), 0.0)
+
+    def test_main_process_keeps_one_replica_with_workers(self):
+        from lisatools.globalfit.moves.addremovemove import MultiGPUResidualAddRemoveMove
+
+        for parallel, expected in (("threads", self.NUM_SPLITS), ("workers", 1)):
+            move = EMRISpecialMove.__new__(EMRISpecialMove)
+            MultiGPUMoveBase.__init__(move, acs=self.host, parallel=parallel)
+            move.waveform_gen = FakeGenerator(1.0, self.host.settings)
+            self.host.cpp_split = lambda i: type("S", (), {"orbits": None})()
+            MultiGPUResidualAddRemoveMove.create_waveform_gen_replicas(move)
+            self.assertEqual(len(move.waveform_generators), expected)
 
     def test_moves_without_support_refuse(self):
         from lisatools.globalfit.moves.addremovemove import MultiGPUResidualAddRemoveMove

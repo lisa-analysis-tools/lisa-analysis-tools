@@ -1226,6 +1226,44 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
 # per-device waveform-generator replicas. Kept through the merge; its
 # interaction with the dev-side ACA sharding is reviewed in the dedicated
 # multi-GPU pass.
+def _worker_residual_templates(ctx, generator_name, segment_name, method, method_kwargs, rows) -> tuple:
+    """One split's residual-side templates, generated in its worker and left in shared memory.
+
+    For ``parallel="workers"``: the main process holds no generator on this card, so the templates of the
+    sources it adds to or takes out of its residuals come from the worker. Each template is the generator's
+    domain signal for one source; its array goes through the worker's :class:`WorkerSegment` and its
+    settings travel as their class and recorded arguments.
+
+    Memory: the worker holds all of the split's templates on its card until they are written (the threaded
+    path holds one at a time), next to its snapshot, and the segment keeps them in host memory until the
+    branch's snapshot is released.
+
+    Returns:
+        ``(segment name, entries, settings)`` with one entry and one ``(class, args, kwargs)`` per row.
+    """
+    from ...utils.cardsnapshot import WorkerSegment
+
+    generator = ctx.objects[generator_name]
+    wave_gen = getattr(generator, method)
+    arrays, settings = [], []
+    for row in rows:
+        signal = wave_gen(*row, **method_kwargs)
+        if not isinstance(signal, DomainBase):
+            raise TypeError(
+                f"{type(generator).__name__}.{method} returned a {type(signal).__name__}; the workers "
+                "can only hand a single domain signal per source to the main process."
+            )
+        own = signal.settings
+        arrays.append(signal.arr)
+        settings.append((type(own), tuple(own.args), dict(own.kwargs)))
+        del signal
+    segment = ctx.objects.get(segment_name)
+    if segment is None:
+        segment = ctx.objects[segment_name] = WorkerSegment()
+    name, entries = segment.write(arrays)
+    return name, entries, settings
+
+
 class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBase):
     """
     Wrapper around ResidualAddOneRemoveOneMove that runs the waveform generation and likelihood computation on multiple GPUs.
@@ -1309,6 +1347,9 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         self.waveform_gen_method = waveform_gen_method
         self.waveform_like_method = waveform_like_method or waveform_gen_method
 
+        if self.parallel == "workers":
+            self._check_workers_supported()  # before anything is built
+
         self.ensure_waveform_gen_replicas(waveform_gen)
 
         if self.parallel == "workers":
@@ -1329,18 +1370,23 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         """Key of this branch's waveform generator in each worker's ``ctx.objects``."""
         return f"{self.branch_name}/generator"
 
+    def _check_workers_supported(self) -> None:
+        if not self.SUPPORTS_WORKERS:
+            raise NotImplementedError(f"{type(self).__name__} does not support parallel='workers'.")
+
     def _start_workers(self) -> None:
         """Give every worker its own waveform generator and prepare this branch's snapshots.
 
         The generator is built in the worker from the class and recorded arguments of the main process's
         replica, as :meth:`create_waveform_gen_replicas` builds one per device: device objects cannot cross
-        a process boundary. The main process keeps its replicas for the accepted sources' bookkeeping.
+        a process boundary. The workers' generators serve the proposals' likelihoods and the templates of
+        the sources the main process adds to or takes out of its residuals
+        (:meth:`_apply_cold_chain_sources`); the main process keeps the one replica on its main device.
         """
         from ...utils.cardsnapshot import CardSnapshot
         from ...utils.cardworkers import as_recipe, build_from_recipe
 
-        if not self.SUPPORTS_WORKERS:
-            raise NotImplementedError(f"{type(self).__name__} does not support parallel='workers'.")
+        self._check_workers_supported()
         pool = self.worker_pool
         replica = self._waveform_generators[0]
         recipe = (type(replica), as_recipe(dict(replica.kwargs)))
@@ -1379,12 +1425,18 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
     def create_waveform_gen_replicas(self, ):
         """
         Create replicas of the waveform generator for each GPU.
+
+        With ``parallel="workers"`` only the main device gets one: the per-device generators live in the
+        worker processes (:meth:`_start_workers`).
         """
 
         self._waveform_generators = []
-        for i, device in enumerate(
-            self.acs.gpus if self.acs.gpus is not None else [None] * self.acs.num_splits
-        ):
+        devices = self.acs.gpus if self.acs.gpus is not None else [None] * self.acs.num_splits
+        if self.parallel == "workers":
+            # the workers hold the per-device generators (proposals and bookkeeping templates); the main
+            # process keeps the one on its main device, for what is built outside the move
+            devices = devices[:1]
+        for i, device in enumerate(devices):
             if not hasattr(self.waveform_gen, "kwargs"):
                 raise ValueError("Waveform generator must have a 'kwargs' attribute that contains the keyword arguments to initialize the waveform generator.")    
             
@@ -1471,6 +1523,9 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         concurrent application across splits is safe. Peak memory per device
         stays at one template + generation transients, as in the base
         implementation.
+
+        With ``parallel="workers"`` the templates are generated by the workers instead
+        (:meth:`_templates_from_workers`) and applied here in the same way.
         """
         on_gpu = self.acs.gpus is not None
         if on_gpu:
@@ -1482,16 +1537,20 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         data_index = np.arange(coords.shape[0])
         positions_per_split, _, _ = self.acs.unpack_indices(data_index)
 
-        def _generate_and_apply(positions: np.ndarray, split_idx: int):
-            wave_gen = getattr(
-                self.waveform_generators[split_idx], self.waveform_gen_method
-            )
-            for pos in positions:
-                sig = wave_gen(*coords[int(pos)], **self.waveform_gen_kwargs)
-                self.acs.signal_operation(
-                    sign, [sig], data_index=np.array([int(pos)])
+        if self.parallel == "workers":
+            _generate_and_apply = self._templates_from_workers(coords, sign, positions_per_split)
+        else:
+
+            def _generate_and_apply(positions: np.ndarray, split_idx: int):
+                wave_gen = getattr(
+                    self.waveform_generators[split_idx], self.waveform_gen_method
                 )
-                del sig
+                for pos in positions:
+                    sig = wave_gen(*coords[int(pos)], **self.waveform_gen_kwargs)
+                    self.acs.signal_operation(
+                        sign, [sig], data_index=np.array([int(pos)])
+                    )
+                    del sig
 
         self.acs._loop_operation(
             operation=_generate_and_apply,
@@ -1505,6 +1564,45 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         if on_gpu:
             self.acs.synchronize()
             self.acs.free_gpu_memory()
+            if self.parallel == "workers":
+                # the pinned host memory the templates were uploaded through, as large as a template
+                self.acs.xp.get_default_pinned_memory_pool().free_all_blocks()
+
+    def _templates_from_workers(self, coords: np.ndarray, sign: int, positions_per_split):
+        """The per-split operation of :meth:`_apply_cold_chain_sources` for ``parallel="workers"``.
+
+        Every worker generates its split's templates at once and leaves them in shared memory
+        (:func:`_worker_residual_templates`). The returned operation, run in the split's device context
+        like the threaded one, rebuilds each signal on the card that owns the walker's residual and
+        applies it with the same ``signal_operation`` call. The residuals stay the main process's.
+        """
+        from ...utils.cardsnapshot import attached_segment, read_entry, templates_segment_name
+
+        replies = self.worker_pool.run(
+            _worker_residual_templates,
+            [
+                (
+                    self.worker_generator_name,
+                    templates_segment_name(self._snapshot.name),
+                    self.waveform_gen_method,
+                    self.waveform_gen_kwargs,
+                    coords[positions_per_split[i]],
+                )
+                for i in range(self.acs.num_splits)
+            ],
+            positions_per_split=positions_per_split,
+        )
+
+        def _apply(positions: np.ndarray, split_idx: int):
+            name, entries, settings = replies[split_idx]
+            with attached_segment(name) as buffer:
+                for pos, entry, (settings_class, args, kwargs) in zip(positions, entries, settings):
+                    own = settings_class(*args, **kwargs)
+                    sig = own.associated_class(read_entry(buffer, entry, self.acs.xp), own)
+                    self.acs.signal_operation(sign, [sig], data_index=np.array([int(pos)]))
+                    del sig
+
+        return _apply
 
     def get_waveforms_here(self, coords: np.ndarray) -> list[DomainBase]:
         """Get the waveforms for the given source coordinates.

@@ -16,9 +16,11 @@ container builds for a split (``STFTComputationGroup`` etc.), over the worker's 
 
 from __future__ import annotations
 
+import atexit
 import gc
 import logging
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from multiprocessing import shared_memory
 from typing import Any, Optional
@@ -27,7 +29,7 @@ import numpy as np
 
 from .cardworkers import CardWorkerPool, WorkerContext
 
-__all__ = ["CardSnapshot", "CardWorkspace"]
+__all__ = ["CardSnapshot", "CardWorkspace", "WorkerSegment", "attached_segment", "read_entry"]
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,69 @@ class CardWorkspace:
     noise: Any
     data: Any = None
     group: Any = None
+
+
+def templates_segment_name(snapshot_name: str) -> str:
+    """Key, in a worker's ``ctx.objects``, of the segment its templates for the main process go through."""
+    return f"{snapshot_name}/templates"
+
+
+class WorkerSegment:
+    """A shared-memory segment a worker owns and reuses to hand arrays to the main process.
+
+    The reverse direction of the snapshots: :meth:`write` copies device arrays into the segment (card ->
+    host) and returns what the main process needs to read them back (:func:`attached_segment`,
+    :func:`read_entry`). The segment grows when needed and is removed by :meth:`close`, at the latest when
+    the worker exits.
+    """
+
+    def __init__(self):
+        self._shm = None
+        atexit.register(self.close)
+
+    def write(self, arrays) -> tuple:
+        """Copy ``arrays`` into the segment; returns ``(segment name, [(offset, shape, dtype), ...])``."""
+        total = sum(int(a.nbytes) for a in arrays)
+        if self._shm is None or self._shm.size < total:
+            self.close()
+            self._shm = shared_memory.SharedMemory(create=True, size=max(1, total))
+        entries, offset = [], 0
+        for array in arrays:
+            view = np.ndarray(array.shape, dtype=array.dtype, buffer=self._shm.buf, offset=offset)
+            if hasattr(array, "get"):
+                array.get(out=view)
+            else:
+                view[...] = array
+            del view
+            entries.append((offset, tuple(array.shape), array.dtype.str))
+            offset += int(array.nbytes)
+        return self._shm.name, entries
+
+    def close(self) -> None:
+        if self._shm is not None:
+            self._shm.close()
+            self._shm.unlink()
+            self._shm = None
+
+
+@contextmanager
+def attached_segment(name: str):
+    """The buffer of another process's segment, for :func:`read_entry`; detached on exit."""
+    shm = shared_memory.SharedMemory(name=name)
+    try:
+        yield shm.buf
+    finally:
+        shm.close()
+
+
+def read_entry(buffer, entry: tuple, xp):
+    """A copy, on ``xp``'s current device, of the array a :meth:`WorkerSegment.write` entry describes."""
+    offset, shape, dtype = entry
+    view = np.ndarray(shape, dtype=dtype, buffer=buffer, offset=offset)
+    try:
+        return xp.array(view)
+    finally:
+        del view
 
 
 class _WorkspaceHost:
@@ -156,6 +221,9 @@ def _op_load_residuals(ctx: WorkerContext, name: str, spec: tuple, d_d: np.ndarr
 def _op_release(ctx: WorkerContext, name: str) -> int:
     """Drop the snapshot and hand the freed blocks back to the driver; bytes the cupy pool still holds."""
     ctx.objects.pop(name, None)
+    segment = ctx.objects.pop(templates_segment_name(name), None)
+    if segment is not None:
+        segment.close()
     gc.collect()
     if ctx.gpu is None:
         return 0
