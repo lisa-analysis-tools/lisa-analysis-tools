@@ -132,3 +132,14 @@ untested thing"; they reverted the waveform code to the remote version. Rule: an
 however well it tests on one card, goes in a worktree first, also when the user's own related edit sits uncommitted
 in the main checkout (copy their diff into the worktree instead). The main checkout is what the next submission
 runs. An offer I made ("in a worktree") stays binding when the user says "yes".
+
+## 2026-12-02 - restrict the visible cards, do not just pick a device
+
+While the production run held cards 0-6 I ran two check scripts that selected card 7 with
+`cupy.cuda.Device(7)` but left every card visible. JAX initialises every visible card and builds constants on
+its default device (card 0), and cupy returns to device 0 when a device context ends, so those processes touched
+a production card. Rule: any script I run next to a production job sets `CUDA_VISIBLE_DEVICES` to the card I am
+allowed, in the script itself and before cupy or JAX are imported, and addresses it as device 0. A device id
+argument alone is never enough. Comparisons between a process that sees every card and one that sees a single
+card are not valid either.
+

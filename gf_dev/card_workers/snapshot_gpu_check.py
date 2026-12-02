@@ -1,11 +1,16 @@
 """Step 2 on a card: ``CardSnapshot`` with a run-sized residual and noise, EMRI likelihoods from the worker
 against the main process, transfer times and what the worker holds after release.
 
-    PYTHONPATH=gf_dev/card_workers/wt_site python gf_dev/card_workers/snapshot_gpu_check.py [device id, default 7]
+    PYTHONPATH=gf_dev/card_workers/wt_site python gf_dev/card_workers/snapshot_gpu_check.py [physical card, default 7]
 """
 import logging
 import os
 import sys
+
+# Only the card under test is visible to this process and its workers, and it is device 0 here. Set before
+# cupy or JAX are imported: JAX initialises every visible card, and cupy returns to device 0 when a device
+# context ends, so passing a device id alone would still touch other cards.
+os.environ["CUDA_VISIBLE_DEVICES"] = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("CUDA_VISIBLE_DEVICES", "7")
 import time
 
 import numpy as np
@@ -38,7 +43,7 @@ def main():
 
     logging.basicConfig(level=logging.WARNING, format="%(name)s: %(message)s")
     logging.getLogger("lisatools.utils.cardsnapshot").setLevel(logging.DEBUG)
-    gpu = int(sys.argv[1]) if len(sys.argv) > 1 else 7
+    gpu = 0  # the one visible card (see the top of the file)
     with cp.cuda.Device(gpu):
         rows, data_index = sc.load_rows()[:NUM], np.arange(NUM, dtype=np.int32)
         rng = cp.random.default_rng(3)

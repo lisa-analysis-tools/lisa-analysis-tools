@@ -1,10 +1,15 @@
 """The step 0 comparison again, through ``CardWorkerPool``: EMRI likelihoods from a pool worker on one card
 against the main process. Run with the worktree redirect:
 
-    PYTHONPATH=gf_dev/card_workers/wt_site python gf_dev/card_workers/spike_pool.py [device id, default 7]
+    PYTHONPATH=gf_dev/card_workers/wt_site python gf_dev/card_workers/spike_pool.py [physical card, default 7]
 """
 import os
 import sys
+
+# Only the card under test is visible to this process and its workers, and it is device 0 here. Set before
+# cupy or JAX are imported: JAX initialises every visible card, and cupy returns to device 0 when a device
+# context ends, so passing a device id alone would still touch other cards.
+os.environ["CUDA_VISIBLE_DEVICES"] = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("CUDA_VISIBLE_DEVICES", "7")
 import time
 from multiprocessing import shared_memory
 
@@ -49,7 +54,7 @@ def op_release(ctx):
 def main():
     import cupy as cp
 
-    gpu = int(sys.argv[1]) if len(sys.argv) > 1 else 7
+    gpu = 0  # the one visible card (see the top of the file)
     with cp.cuda.Device(gpu):
         rows, data_index = sc.load_rows()[:NUM], np.arange(NUM, dtype=np.int32)
         rng = cp.random.default_rng(3)
