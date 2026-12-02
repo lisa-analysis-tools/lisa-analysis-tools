@@ -392,14 +392,17 @@ No source change; a script and a figure for the user to judge the seeds.
 it; results at the end of this section.
 
 Commits on `feat-gmm-mode-seeding`: `cbc2234c` (Tasks 1-2), `f2932d91` (Tasks 3-5), `7114b6ad` (Task 6) and
-`77f2ead6` (the refusal of `multimodal` with an eryn backend). **Code and tests are final at `77f2ead6`**: every
-later commit touches only `tasks/` (this review) and `gf_dev/gmm_seeding/` (the Task 7 scripts, figure and
-result files, committed so that they outlive the worktree; contrary to the Global Constraints above, which
-planned to leave them untracked). To merge the feature without the dev files, take `src/` and `tests/` at
-`77f2ead6` plus this file; the worktree launcher `gf_dev/infomat/wt_python.py` is the only untracked file.
+`77f2ead6` (the refusal of `multimodal` with an eryn backend). The commits after it up to `6e4ccd16` touch only
+`tasks/` (this review) and `gf_dev/gmm_seeding/` (the Task 7 scripts, figure and result files, committed so
+that they outlive the worktree; contrary to the Global Constraints above, which planned to leave them
+untracked). **The review fixes come after those and change `src/` and `tests/` again**: `84cf56ad`, `ff44de59`
+and `dc8ea19f` (section "Review fixes" at the end). So `77f2ead6` is no longer the last code commit. To merge
+the feature without the dev files, take `src/` and `tests/` at the tip of the branch plus this file, or
+cherry-pick the three fix commits onto `77f2ead6`. The worktree launcher `gf_dev/infomat/wt_python.py` is the
+only untracked file.
 
 **Tests.** `tests/test_search_multimodal.py`: 40 tests, all pass (each class was run failing before its code
-existed). Together with `test_search_info_matrix`, `test_gb_search_interface`, `test_load_info_seeding` and the
+existed). (41 after the review fixes: the real-candidates test went and two tests were added.) Together with `test_search_info_matrix`, `test_gb_search_interface`, `test_load_info_seeding` and the
 `test_l2d_{info_matrix,blocks,load_settings,io,recipe,sources,gb,run}` files: 424 tests, the only errors are
 the 3 of `RebuildTest` that were there before (`'FakeACS' object has no attribute 'xp'`).
 
@@ -484,6 +487,8 @@ run one after the other. I read every diff, run the tests and commit.
   folder with a one-row file is cut to one random row per source, with only a warning).
   `searches.py`, `tests/test_search_multimodal.py`. Agent A.
 - [x] **Fix 5.** Delete `RealCandidatesTest` (a private path and today's counts). Same test file, agent A.
+  The real folder is still checked by `gf_dev/gmm_seeding/check_mbh_modes.py`, which is in the dev commits: a
+  merge without the dev files leaves no check of the real folder.
 - [x] **Fix 2 (should).** Reused derivative steps keep the prior guard: on a call that reuses cached steps, the
   parameters whose stencil leaves the prior at the new point get a step estimated for that call only; the cache
   is untouched. `infomatrix.py`, `tests/test_globalfit_infomatrix.py`. Agent B, in parallel with A.
@@ -492,6 +497,10 @@ run one after the other. I read every diff, run the tests and commit.
 - [ ] **Fix 4: not applied as proposed.** A hard check "every mode inside the prior" before the matrices would
   refuse a point just outside the prior, which a numeric or fallback spread seeds today by redrawing. With
   fix 2 a mode outside the prior no longer reaches the waveform and stops at once when there is no fallback.
+  Measured on the toy: a point 1e-4 below the amp edge is seeded with a numeric spread of 1e-3 (as one point and
+  as a mode) and with `info_matrix` plus a fallback of 1e-3, in 3 to 4 resample passes. What stays: with a
+  fallback, a mode far outside the prior stops the seeding only after every matrix (5 of 5 calls on the toy).
+  The strict check is about 6 lines if wanted; it is the user's choice.
 - [x] Verify: the five test files, the toy reproductions of the review, the diff.
 
 **Result.** Commits `84cf56ad` (fixes 1 and 5), `ff44de59` (fix 2), `dc8ea19f` (fix 3). Each diff was read and
