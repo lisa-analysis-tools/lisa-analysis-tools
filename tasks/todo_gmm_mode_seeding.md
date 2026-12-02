@@ -391,10 +391,12 @@ No source change; a script and a figure for the user to judge the seeds.
 **Done: Tasks 1-7.** Task 7 Step 4 (the step-reuse test on the real waveform) ran on card 7 once the user gave
 it; results at the end of this section.
 
-Commits on `feat-gmm-mode-seeding`: `cbc2234c` (Tasks 1-2), `f2932d91` (Tasks 3-5), `7114b6ad` (Task 6), plus
-`77f2ead6` (the refusal of `multimodal` with an eryn backend and this review; the tip of the feature), and
-`2dbf36db` on top: the Task 7 dev scripts and figure under `gf_dev/gmm_seeding/`, committed only so that they
-outlive the worktree. Drop that commit before merging.
+Commits on `feat-gmm-mode-seeding`: `cbc2234c` (Tasks 1-2), `f2932d91` (Tasks 3-5), `7114b6ad` (Task 6) and
+`77f2ead6` (the refusal of `multimodal` with an eryn backend). **Code and tests are final at `77f2ead6`**: every
+later commit touches only `tasks/` (this review) and `gf_dev/gmm_seeding/` (the Task 7 scripts, figure and
+result files, committed so that they outlive the worktree; contrary to the Global Constraints above, which
+planned to leave them untracked). To merge the feature without the dev files, take `src/` and `tests/` at
+`77f2ead6` plus this file; the worktree launcher `gf_dev/infomat/wt_python.py` is the only untracked file.
 
 **Tests.** `tests/test_search_multimodal.py`: 40 tests, all pass (each class was run failing before its code
 existed). Together with `test_search_info_matrix`, `test_gb_search_interface`, `test_load_info_seeding` and the
@@ -460,3 +462,14 @@ other cards visible. Usage: `python gf_dev/infomat/wt_python.py gf_dev/gmm_seedi
   30 GiB of free memory before each generator call, frees its cupy pool between calls, and starts the child
   again (up to 8 times). It holds about 5 GiB at rest.
 - Raw numbers: `gf_dev/gmm_seeding/step_reuse_candidate_0_18.npz`, `step_reuse_candidate_10_3.npz`.
+- Coverage: 2 of the 20 sources, 10 modes other than the first. In the heavy source the first mode is the odd
+  one out (the seven others all chose the same `t_c` step and a larger `logM` step than it did), so the reused
+  steps, and the 22 %, depend on which row comes first in the candidate file.
+- Time frame: for `candidate_0_18`, `candidate_10_3` and `candidate_8_0` the `t_c` of the one-point file in
+  `candidates_with_psd/` (what the block seeds from today) lies inside the range of the modes' `t_c`, and the
+  masses agree to a few percent: the multimodal files are in the frame the block already uses.
+- Seeds drawn (CPU) from the real covariances of `candidate_0_18` (steps reused) with the run's prior, beta 1:
+  42 and 4000 walkers all finite and inside the prior with no redraw, 5-6 (500) walkers per mode, seed standard
+  deviation 0.90-1.07 of the covariance's sigma in every parameter and mode, the two modes at
+  |sin_delta| ~ 0.97 included. **Not run:** the information-matrix seeding of all 12 temperatures and of all 20
+  sources in one go (the hot rungs' covariances were not computed).
