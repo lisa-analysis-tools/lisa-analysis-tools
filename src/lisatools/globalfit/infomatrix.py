@@ -18,7 +18,7 @@ import numpy as np
 from eryn.utils import TransformContainer
 
 from .. import domains
-from ..diagnostic import _place_on_grid, covariance, estimate_eps, info_matrix, inner_product
+from ..diagnostic import _place_on_grid, _stencil_problem, covariance, estimate_eps, info_matrix, inner_product
 
 # the waveform-distance cap of :class:`InfoMatrixGenerator`
 CAP_TOLERANCE = 1.5  # a direction within ``CAP_TOLERANCE * distance_cap`` at one sigma is left alone
@@ -152,7 +152,9 @@ class InfoMatrixGenerator:
       part: ``len(ladder)`` derivatives per parameter), with the number of calls since they were
       estimated. ``leaf=None`` is a leaf like any other. The ladder steps whose stencil leaves the support
       of ``prior`` are skipped (near a parameter edge the transform to the waveform parameters gives NaN,
-      which can crash a GPU waveform instead of raising).
+      which can crash a GPU waveform instead of raising). A call that reuses the cached steps tests them
+      at its own point in the same way: a parameter whose cached step leaves the prior there gets a step
+      estimated at that point, for that call only; the cache is not changed.
 
     The waveform, the PSD and the grid are call arguments and are never stored: they differ between the
     starting scatter and the proposal (and between calls of the proposal). The object therefore survives
@@ -187,7 +189,8 @@ class InfoMatrixGenerator:
         steps: Step ladder(s) passed to :func:`~lisatools.diagnostic.estimate_eps`.
         eps_every: Re-estimate the steps of a leaf once they have been used for this many calls
             (``eps_every=2``: estimated on calls 1, 3, 5, ... of that leaf). ``None``: estimate once per
-            leaf and never again (until :meth:`clear`).
+            leaf and never again (until :meth:`clear`). A call that estimates only the steps that leave
+            the prior at its point (see above) counts as a call that used the cached steps.
         num_prior_draws: Number of prior draws for the prior precision.
         seed: Seed of those draws.
         proposal_basis: :class:`ProposalBasis` of the calls with ``in_proposal_basis=True``. ``None``: there
@@ -198,7 +201,8 @@ class InfoMatrixGenerator:
     Attributes:
         last: Diagnostics of the last successful call (empty before it): ``leaf``, ``basis`` (name of the
             proposal basis, ``None`` for the sampling basis), ``point`` (in that basis), ``eps``
-            (steps used), ``estimated`` (whether the steps were estimated in that call),
+            (steps used in that call, also those estimated for it alone), ``estimated`` (whether the
+            cached steps of the leaf were estimated in that call),
             ``info_matrix`` (``M``), ``condition`` (largest / smallest eigenvalue of
             ``M + diag(prior_precision)`` scaled to unit diagonal), ``time`` (seconds) and, of the
             distance cap, ``extents`` (the fraction ``r_k`` of its one sigma each principal axis keeps, in
@@ -349,7 +353,9 @@ class InfoMatrixGenerator:
 
         Raises:
             ValueError: If the steps cannot be estimated or the information matrix is not finite. The
-                message names the leaf and the point; no steps are cached for that call. Also if
+                message names the leaf and the point; no steps are cached for that call. This includes a
+                call with cached steps whose stencil leaves the prior at ``point`` and for which no step
+                fits there (e.g. ``point`` outside the prior); the waveform is then not called. Also if
                 ``in_proposal_basis`` is asked of a generator without ``proposal_basis``, and if the
                 cap cannot evaluate the waveform at ``point``.
         """
@@ -390,17 +396,31 @@ class InfoMatrixGenerator:
 
         cached = steps_cache.get(leaf)
         estimated = cached is None or (self.eps_every is not None and cached[1] >= self.eps_every)
-        if estimated:
-            try:
-                support = _PriorSupport(self.prior_of(leaf), basis)
+        try:
+            support = _PriorSupport(self.prior_of(leaf), basis)
+            if estimated:
                 eps = estimate_eps(waveform, point, steps=self.steps, prior=support, **kwargs)
-            except ValueError as error:
-                raise ValueError(
-                    f"InfoMatrixGenerator: the steps of leaf {leaf} could not be estimated at point "
-                    f"{point.tolist()}: {error}"
-                ) from error
-        else:
-            eps = cached[0]
+            else:
+                # the cached steps are from another point: a step whose stencil leaves the prior here is
+                # estimated again for this call only (written back, edge steps would shrink the leaf's steps)
+                eps = cached[0].copy()
+                redo = [
+                    i
+                    for i, step in enumerate(eps)
+                    if _stencil_problem(
+                        step, point, i, self.more_accurate, kwargs.get("parameter_transforms"), support
+                    )
+                ]
+                if redo:
+                    steps = self.steps
+                    if steps is not None and np.ndim(steps[0]) != 0:
+                        steps = [steps[i] for i in redo]
+                    eps[redo] = estimate_eps(waveform, point, deriv_inds=redo, steps=steps, prior=support, **kwargs)
+        except ValueError as error:
+            raise ValueError(
+                f"InfoMatrixGenerator: the steps of leaf {leaf} could not be estimated at point "
+                f"{point.tolist()}: {error}"
+            ) from error
 
         info = info_matrix(eps, waveform, point, **kwargs)
         if not np.all(np.isfinite(info)):

@@ -2,6 +2,7 @@
 
 import copy
 import unittest
+import warnings
 
 import numpy as np
 from eryn.priors import ProbDistContainer, UniformDistribution
@@ -265,6 +266,62 @@ class PriorSupportTest(InfoMatrixGeneratorTest):
         with self.assertWarns(UserWarning), self.assertRaisesRegex(ValueError, "leaf None.*Parameter 1"):
             self.call(point=point)
 
+    def recorded(self, seen):
+        def waveform(*params):
+            seen.append(np.array(params))
+            return self.waveform(*params)
+
+        return waveform
+
+    def test_reused_steps_stay_inside_the_prior_and_leave_the_cache_alone(self):
+        cov = self.call(leaf=0)
+        cached = self.gen.last["eps"].copy()
+        point = self.point.copy()
+        point[0] = BOUNDS[0][1] - 1.5 * cached[0]  # inside the prior, closer than two cached steps to its edge
+        seen = []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            edge_cov = self.call(point=point, waveform=self.recorded(seen), leaf=0)
+        low, high = np.array(BOUNDS).T
+        self.assertTrue(np.all((low <= np.array(seen)) & (np.array(seen) <= high)))
+        self.assertIn("parameter 0: skipping the steps", " ".join(str(w.message) for w in caught))
+        self.assertTrue(np.all(np.isfinite(edge_cov)))
+        self.assertFalse(self.gen.last["estimated"])
+        self.assertLess(self.gen.last["eps"][0], cached[0])
+        np.testing.assert_array_equal(self.gen.last["eps"][1:], cached[1:])
+        # the cache is unchanged: back at the first point, the same steps and the same covariance
+        before = self.waveform.calls
+        np.testing.assert_array_equal(self.call(leaf=0), cov)
+        self.assertEqual(self.waveform.calls - before, INFO_CALLS)
+        np.testing.assert_array_equal(self.gen.last["eps"], cached)
+
+    def test_reused_steps_at_a_point_outside_the_prior_raise(self):
+        self.call(leaf=0)
+        point = self.point.copy()
+        point[0] = 5.0
+        seen = []
+        with self.assertWarns(UserWarning), self.assertRaisesRegex(ValueError, "steps of leaf 0 could not be estimated"):
+            self.call(point=point, waveform=self.recorded(seen), leaf=0)
+        self.assertEqual(seen, [])
+        self.assertEqual(self.calls_of(leaf=0), INFO_CALLS)
+
+    def test_reused_steps_with_one_ladder_per_parameter(self):
+        ladders = [np.logspace(-7, -3, 5), 3 * np.logspace(-9, -4, 6), np.logspace(-6, -2, 5), np.logspace(-5, -1, 5)]
+        self.gen = InfoMatrixGenerator(make_prior(), steps=ladders)
+        self.call(leaf=0)
+        cached = self.gen.last["eps"].copy()
+        point = self.point.copy()
+        point[1] = BOUNDS[1][1] - 1.5 * cached[1]  # f0 next to its upper edge: the ladder of parameter 1
+        seen = []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.call(point=point, waveform=self.recorded(seen), leaf=0)
+        self.assertTrue(all(f0 <= BOUNDS[1][1] for f0 in np.array(seen)[:, 1]))
+        self.assertIn("parameter 1: skipping the steps", " ".join(str(w.message) for w in caught))
+        self.assertIn(self.gen.last["eps"][1], ladders[1])
+        self.assertLess(self.gen.last["eps"][1], cached[1])
+        np.testing.assert_array_equal(self.gen.last["eps"][[0, 2, 3]], cached[[0, 2, 3]])
+
     def test_periodic_columns_are_wrapped(self):
         class Periodic:  # the two methods of the erebor priors that the support reads
             def __init__(self, prior):
@@ -458,6 +515,26 @@ class ProposalBasisGeneratorTest(InfoMatrixGeneratorTest):
             sampling * np.outer(factor, factor) / np.outer(scale, scale),
             atol=2e-4,
         )
+
+    def test_reused_steps_in_the_proposal_basis_stay_inside_the_prior(self):
+        cov = self.call(leaf=0, in_proposal_basis=True)
+        cached = self.gen.last["eps"].copy()
+        point = self.point.copy()
+        point[3] = BOUNDS[3][1] - 1.5 * cached[3]  # the toy basis leaves tc alone
+        seen = []
+
+        def waveform(*params):
+            seen.append(np.array(params))
+            return self.waveform(*params)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            edge_cov = self.call(point=point, waveform=waveform, leaf=0, in_proposal_basis=True)
+        self.assertTrue(all(tc <= BOUNDS[3][1] for tc in np.array(seen)[:, 3]))
+        self.assertTrue(np.all(np.isfinite(edge_cov)))
+        self.assertFalse(self.gen.last["estimated"])
+        self.assertEqual(self.calls_of(leaf=0, in_proposal_basis=True), INFO_CALLS)
+        np.testing.assert_array_equal(self.call(leaf=0, in_proposal_basis=True), cov)
 
     def test_proposal_basis_call_without_a_basis_raises(self):
         with self.assertRaisesRegex(ValueError, "proposal_basis"):
@@ -686,7 +763,7 @@ class DistanceCapTest(unittest.TestCase):
         single = InfoMatrixGenerator(uniform_prior(narrow), steps=self.STEPS)
         np.testing.assert_array_equal(narrow_cov, single(point, waveform, self.psd, self.settings, leaf=1))
         # the derivative steps stay inside the leaf's own prior: a point outside it has none
-        # (a fresh generator: the steps of a leaf are estimated, and checked, once)
+        # (a fresh generator, so that the steps of the leaf are estimated at that point)
         fresh = InfoMatrixGenerator([uniform_prior(bounds), uniform_prior(narrow)], steps=self.STEPS)
         with self.assertWarns(UserWarning), self.assertRaisesRegex(ValueError, "leaf 1"):
             fresh(np.array([2.0, -1.3]), waveform, self.psd, self.settings, leaf=1)
