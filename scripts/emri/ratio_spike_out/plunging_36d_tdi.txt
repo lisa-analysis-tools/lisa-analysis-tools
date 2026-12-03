@@ -1,0 +1,79 @@
+preset plunging: 144 segments of 6 h, 646 bins; 41 FEW modes, 80 harmonics x 3 channels; SNR 50.0; segments covered by the reference's tracks: 133 (today: 109 tracks, 24 exact fill); setup 25 s
+exact fill of those segments: 1.15 s; they hold SNR^2 2469.8, the last 2: 127.0
+step with <dh|dh> = 1: m1 1.18e-01, m2 3.65e-05, a 2.81e-07, p0 4.72e-07, e0 3.84e-07, dist 3.97e-01, qK 8.53e-03, phiK 3.07e-02, Phi_phi0 9.06e-03, Phi_r0 1.53e-02, ra 4.55e-03, dec 2.43e-03
+30 proposals: exact templates and envelopes in 36 s
+tables + rebuilt templates: 8 s. The reference rebuilt from its own tables against its exact fill, per segment: median 1.8e-06, largest 5.5e-03 (segment 132 of 133); the proposals below use h0 exact + tables for the DIFFERENCE only
+
+=== all: 133 segments from tables
+ direction scale   <dh|dh> | rel dh with 1, 2, 3 numbers per (harmonic, channel, segment) | error of logL - logL0 with 3 numbers:  quadratic     linear  noise std
+        m1     1      1.00 |   2.6e-01   3.6e-02   5.8e-03                                      |                                          -8.2e-05   -3.2e-05    5.8e-03
+        m2     1      1.00 |   3.0e-01   4.6e-02   8.3e-03                                      |                                          -1.5e-04    4.7e-05    8.3e-03
+         a     1      1.00 |   3.1e-01   5.4e-02   1.2e-02                                      |                                          -1.7e-04   -2.6e-05    1.2e-02
+        p0     1      1.00 |   2.7e-01   3.7e-02   6.6e-03                                      |                                          -7.0e-05   -2.2e-05    6.6e-03
+        e0     1      1.00 |   1.7e-01   2.0e-02   2.7e-03                                      |                                          -2.3e-05   -1.6e-05    2.7e-03
+      dist     1      0.97 |   5.1e-02   4.6e-03   1.0e-03                                      |                                          -3.5e-06   -3.1e-06    1.0e-03
+        qK     1      1.01 |   5.1e-02   4.6e-03   1.0e-03                                      |                                          -3.8e-06   -4.7e-06    1.0e-03
+      phiK     1      0.97 |   6.1e-02   5.3e-03   1.0e-03                                      |                                          -2.2e-06   -5.9e-06    1.0e-03
+  Phi_phi0     1      1.00 |   1.1e-01   9.4e-03   1.2e-03                                      |                                          -1.4e-06    3.4e-06    1.2e-03
+    Phi_r0     1      1.00 |   4.2e-02   3.7e-03   1.3e-03                                      |                                          -1.0e-05   -3.4e-07    1.3e-03
+        ra     1      0.99 |   2.8e-01   3.7e-02   5.8e-03                                      |                                          -7.8e-05   -2.9e-05    5.8e-03
+       dec     1      1.01 |   2.0e-01   2.6e-02   3.9e-03                                      |                                          -3.8e-05    2.1e-05    3.9e-03
+  random 0     1      0.24 |   1.7e-02   9.0e-03   8.5e-03                                      |                                          -3.0e-05    5.3e-05    4.2e-03
+  random 1     1      0.47 |   9.3e-02   1.0e-02   6.7e-03                                      |                                          -7.5e-06    1.4e-04    4.6e-03
+  random 2     1      0.22 |   1.9e-01   4.9e-02   2.5e-02                                      |                                          -5.5e-05    6.2e-05    1.2e-02
+        m1    10     98.83 |   2.5e-01   3.3e-02   5.6e-03                                      |                                          -7.6e-03   -2.4e-04    5.6e-02
+        m2    10     98.31 |   2.8e-01   4.3e-02   8.3e-03                                      |                                          -1.3e-02    3.1e-04    8.3e-02
+         a    10     98.08 |   2.9e-01   4.8e-02   1.0e-02                                      |                                          -2.0e-02   -3.3e-04    9.9e-02
+        p0    10     98.75 |   2.5e-01   3.6e-02   6.3e-03                                      |                                          -6.5e-03   -1.6e-04    6.3e-02
+        e0    10     99.36 |   1.7e-01   1.9e-02   2.6e-03                                      |                                           5.1e-04   -9.2e-06    2.6e-02
+      dist    10     70.00 |   5.1e-02   4.6e-03   1.0e-03                                      |                                          -2.5e-04   -2.7e-05    8.6e-03
+        qK    10    107.05 |   5.0e-02   4.5e-03   1.0e-03                                      |                                          -4.0e-04   -5.3e-05    1.1e-02
+      phiK    10     70.65 |   5.7e-02   5.1e-03   9.9e-04                                      |                                          -1.6e-04   -4.5e-05    8.3e-03
+  Phi_phi0    10     99.58 |   1.1e-01   9.3e-03   1.2e-03                                      |                                          -1.3e-04    3.1e-05    1.2e-02
+    Phi_r0    10     98.43 |   4.2e-02   3.7e-03   1.3e-03                                      |                                          -1.1e-03    3.6e-06    1.3e-02
+        ra    10     87.59 |   2.6e-01   3.4e-02   5.5e-03                                      |                                          -6.3e-03   -2.0e-04    5.1e-02
+       dec    10    106.47 |   1.9e-01   2.4e-02   3.9e-03                                      |                                          -3.7e-03    1.9e-04    4.0e-02
+  random 0    10     38.95 |   2.2e-01   3.0e-02   5.1e-03                                      |                                          -3.5e-03    2.9e-04    3.2e-02
+  random 1    10     22.61 |   4.2e-02   1.9e-02   5.8e-03                                      |                                           7.9e-06    3.0e-04    2.7e-02
+  random 2    10     64.22 |   2.0e-01   2.5e-02   3.8e-03                                      |                                          -2.2e-03    1.6e-04    3.1e-02
+  worst at scale 1: rel dh 2.5e-02; logL error: quadratic 1.7e-04, linear 1.4e-04, noise std 1.2e-02
+  worst at scale 10: rel dh 1.0e-02; logL error: quadratic 2.0e-02, linear 3.3e-04, noise std 9.9e-02
+
+=== tail exact: 131 segments from tables
+ direction scale   <dh|dh> | rel dh with 1, 2, 3 numbers per (harmonic, channel, segment) | error of logL - logL0 with 3 numbers:  quadratic     linear  noise std
+        m1     1      0.75 |   5.4e-02   2.7e-03   4.4e-04                                      |                                          -6.2e-07   -2.1e-06    3.8e-04
+        m2     1      0.66 |   6.3e-02   3.5e-03   5.7e-04                                      |                                          -1.8e-06    2.2e-06    4.6e-04
+         a     1      0.62 |   6.2e-02   3.7e-03   9.7e-04                                      |                                           1.2e-04    4.9e-05    7.6e-04
+        p0     1      0.73 |   5.5e-02   2.9e-03   5.6e-04                                      |                                           1.7e-05    6.0e-06    4.8e-04
+        e0     1      0.88 |   3.8e-02   1.5e-03   2.7e-04                                      |                                           8.7e-08   -1.4e-06    2.5e-04
+      dist     1      0.92 |   1.5e-02   5.1e-04   7.7e-05                                      |                                           9.1e-07   -3.3e-06    7.4e-05
+        qK     1      0.95 |   1.5e-02   5.1e-04   7.7e-05                                      |                                           9.4e-07   -4.9e-07    7.5e-05
+      phiK     1      0.92 |   1.7e-02   5.7e-04   8.3e-05                                      |                                           1.0e-06   -2.4e-06    8.0e-05
+  Phi_phi0     1      0.95 |   2.3e-02   7.6e-04   1.2e-04                                      |                                           8.0e-07    8.3e-07    1.2e-04
+    Phi_r0     1      0.99 |   2.0e-02   6.8e-04   1.2e-04                                      |                                           6.7e-08    1.3e-07    1.2e-04
+        ra     1      0.74 |   6.0e-02   3.0e-03   4.7e-04                                      |                                          -5.7e-07   -1.4e-06    4.1e-04
+       dec     1      0.86 |   4.2e-02   1.9e-03   3.1e-04                                      |                                           2.7e-07    1.6e-06    2.8e-04
+  random 0     1      0.24 |   9.6e-03   1.8e-03   1.6e-03                                      |                                          -2.2e-05    6.5e-05    7.8e-04
+  random 1     1      0.46 |   2.8e-02   2.3e-03   1.5e-03                                      |                                          -2.8e-07    1.5e-04    1.0e-03
+  random 2     1      0.19 |   3.0e-02   4.1e-03   2.3e-03                                      |                                           2.4e-05    7.3e-05    9.8e-04
+        m1    10     74.19 |   5.3e-02   2.6e-03   4.2e-04                                      |                                          -5.7e-05   -2.8e-05    3.6e-03
+        m2    10     65.05 |   6.1e-02   3.4e-03   5.3e-04                                      |                                          -1.5e-04    9.7e-06    4.2e-03
+         a    10     60.90 |   6.1e-02   3.6e-03   5.9e-04                                      |                                          -2.3e-04   -3.3e-05    4.6e-03
+        p0    10     72.20 |   5.4e-02   2.8e-03   4.9e-04                                      |                                           2.4e-03    7.0e-05    4.2e-03
+        e0    10     87.88 |   3.8e-02   1.6e-03   3.0e-04                                      |                                           2.3e-03    9.0e-05    2.8e-03
+      dist    10     66.40 |   1.5e-02   5.1e-04   7.7e-05                                      |                                           6.5e-05   -2.8e-05    6.3e-04
+        qK    10    101.56 |   1.5e-02   5.0e-04   7.6e-05                                      |                                           1.0e-04   -8.9e-06    7.7e-04
+      phiK    10     66.65 |   1.6e-02   5.6e-04   8.0e-05                                      |                                           7.5e-05   -2.4e-05    6.6e-04
+  Phi_phi0    10     94.28 |   2.3e-02   7.6e-04   1.2e-04                                      |                                           8.0e-05    4.5e-06    1.2e-03
+    Phi_r0    10     97.03 |   2.0e-02   6.8e-04   1.2e-04                                      |                                           7.2e-06    2.0e-07    1.1e-03
+        ra    10     66.01 |   5.7e-02   2.8e-03   4.4e-04                                      |                                          -5.1e-05   -1.9e-05    3.6e-03
+       dec    10     90.95 |   4.0e-02   1.8e-03   2.9e-04                                      |                                           3.8e-05    9.2e-06    2.7e-03
+  random 0    10     30.45 |   4.7e-02   2.4e-03   4.4e-04                                      |                                          -1.3e-03    1.4e-04    2.4e-03
+  random 1    10     22.53 |   1.3e-02   6.4e-04   2.2e-04                                      |                                           7.3e-04    1.2e-04    1.1e-03
+  random 2    10     53.71 |   4.2e-02   1.9e-03   3.0e-04                                      |                                          -2.4e-05    2.6e-05    2.2e-03
+  worst at scale 1: rel dh 2.3e-03; logL error: quadratic 1.2e-04, linear 1.5e-04, noise std 1.0e-03
+  worst at scale 10: rel dh 5.9e-04; logL error: quadratic 2.4e-03, linear 1.4e-04, noise std 4.6e-03
+
+share of <delta|delta> (3 numbers) in the last segments before the reference's tracks end, per scale:
+  scale 1: last 1 0.92, last 2 0.99, last 4 1.00, last 8 1.00
+  scale 10: last 1 0.98, last 2 1.00, last 4 1.00, last 8 1.00
