@@ -293,14 +293,25 @@ class CardSnapshot:
         """Copy every split's noise to its worker. Once per source block, before :meth:`load_residuals`."""
         # again: the layout can be switched after this object was made
         self._check_noise_layout(self.acs)
-        start = time.perf_counter()
         strategy = self.acs.cpp_split(0)
         settings = self.acs.settings
-        segments, args = [], []
+        num_workers = self.pool.num_workers
+        copied = in_workers = 0.0
+        # One split at a time through one reused segment: the noise of all cards at once would be a host
+        # transient of (cards x noise size). A worker copies the array out of the segment before it
+        # returns, so the next split can overwrite it.
+        segment = None
         try:
             for split in range(self.acs.num_splits):
+                start = time.perf_counter()
                 array = self.acs.linear_psd_arr[split]
-                segments.append(self._to_shared(array))
+                if segment is None or segment.size < array.nbytes:
+                    if segment is not None:
+                        segment.close()
+                        segment.unlink()
+                        segment = None
+                    segment = shared_memory.SharedMemory(create=True, size=max(1, array.nbytes))
+                self._write(array, segment)
                 layout = dict(
                     settings=(type(settings), tuple(settings.args), dict(settings.kwargs)),
                     nchannels=int(self.acs.nchannels),
@@ -313,18 +324,22 @@ class CardSnapshot:
                     backend_name=strategy.backend.name,
                     strategy_kwargs=dict(self.acs.domain_group_kwargs),
                 )
-                args.append((self.name, self._spec(segments[-1], array), layout))
-            copied = time.perf_counter() - start
-            in_workers = self.pool.run(_op_load_noise, args)
+                args = [()] * num_workers
+                args[split] = (self.name, self._spec(segment, array), layout)
+                only_this_split = [[0] if i == split else [] for i in range(num_workers)]
+                copied += time.perf_counter() - start
+                in_workers += self.pool.run(
+                    _op_load_noise, args, positions_per_split=only_this_split
+                )[split]
         finally:
-            # the noise is sent once per block: its segments are not worth keeping in host memory
-            for segment in segments:
+            # the noise is sent once per block: its segment is not worth keeping in host memory
+            if segment is not None:
                 segment.close()
                 segment.unlink()
         self._noise_loaded = True
         logger.debug(
-            f"snapshot {self.name!r}: noise to {len(args)} workers, {copied:.2f} s out of the main process, "
-            f"up to {max(in_workers):.2f} s into a worker"
+            f"snapshot {self.name!r}: noise to {num_workers} workers, one at a time, {copied:.2f} s out "
+            f"of the main process and {in_workers:.2f} s into the workers"
         )
 
     def load_residuals(self, d_d=None) -> None:
@@ -399,13 +414,3 @@ class CardSnapshot:
         else:
             view[...] = array
         del view
-
-    def _to_shared(self, array):
-        segment = shared_memory.SharedMemory(create=True, size=max(1, array.nbytes))
-        try:
-            self._write(array, segment)
-        except BaseException:
-            segment.close()
-            segment.unlink()
-            raise
-        return segment
