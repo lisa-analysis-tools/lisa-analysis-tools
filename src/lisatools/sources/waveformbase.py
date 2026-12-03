@@ -1723,20 +1723,31 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         """
         Run the on-the-fly response of each mode on its nodes, without the dense evaluation.
 
-        Steps 1 to 4 of :meth:`compute_tdi_channels`, which takes the same arguments. The nodes
-        are :meth:`get_evaluation_times` in the detector frame, with zero anchors at both ends for
-        an STFT target.
+        Steps 1 to 4 and 5.5 of :meth:`compute_tdi_channels`, which takes the same arguments. The
+        nodes are :meth:`get_evaluation_times` in the detector frame, with zero anchors at both
+        ends for an STFT target (step 5.5).
 
         Args:
-            evaluation_times: Detector-frame times (K,) to use as nodes instead, for every
-                sub-source. Each is clipped to the sub-source's span (``inside`` marks those that
-                were not, a clipped node repeats the edge time); no anchors are added.
+            evaluation_times: Strictly increasing detector-frame times (K,), K >= 2, to use as
+                nodes instead, for every sub-source; no anchors are added. A node outside a
+                sub-source's span is clipped to its edge (``inside`` marks the others), which
+                needs ``fill_splines=False``: the clipped nodes repeat the edge time.
             fill_splines: Build the output splines :meth:`evaluate_tdi_tracks` needs. Without
                 them only the values at the nodes are kept.
 
         Returns:
             :class:`OnFlyTracks` with ``num_sub = Nbatch * num_modes`` rows.
         """
+        if evaluation_times is not None:  # checked before the waveform is generated
+            evaluation_times = self.xp.asarray(evaluation_times)
+            shape = evaluation_times.shape
+            if len(shape) != 1:
+                raise ValueError(f"evaluation_times must be 1-D, got shape {shape}.")
+            if shape[0] < 2:
+                raise ValueError(f"evaluation_times needs at least 2 nodes, got {shape[0]}.")
+            if not bool(self.xp.all(self.xp.diff(evaluation_times) > 0)):
+                raise ValueError("evaluation_times must be strictly increasing.")
+
         if inclination is None:
             *args, inclination, psi, ra, dec, merger_time = args
 
@@ -1784,8 +1795,14 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         else:
             # The caller's nodes are detector-frame times already. A node outside a sub-source's
             # span is clipped to it: the kernel must not read beyond the padded input.
-            nodes = self.xp.tile(self.xp.asarray(evaluation_times), (num_sub, 1))
+            nodes = self.xp.tile(evaluation_times, (num_sub, 1))
             inside = (nodes >= mode_times[:, :1]) & (nodes <= mode_times[:, -1:])
+            if fill_splines and not bool(inside.all()):
+                raise ValueError(
+                    "evaluation_times reach outside the signal span: the nodes there are clipped to "
+                    "the edge and repeat its time, so no output spline can be built on them. Use "
+                    "fill_splines=False."
+                )
             evaluation_times = self.xp.clip(nodes, mode_times[:, :1], mode_times[:, -1:])
 
         # Pad the input on both sides. A node t (shifted by D = k.x_1(t_merger)/c) reads the
@@ -1880,6 +1897,11 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             Tuple of (dense_times, tdi_channels), shapes (Nbatch, num_times) and
             (Nbatch, num_TDI_channels, num_times).
         """
+        if not tracks.output.fill_splines:
+            raise ValueError(
+                "evaluate_tdi_tracks needs the output splines: build the tracks with "
+                "fill_splines=True."
+            )
         num_binaries, num_modes = tracks.num_binaries, tracks.num_modes
         tdi_spline = tracks.output
 
