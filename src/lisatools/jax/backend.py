@@ -94,6 +94,11 @@ def _jax_methods_loader() -> LISAToolsBackendMethods:
         # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
         TDSplineTDIWaveformWrap=TDSplineTDIWaveformWrapJAX,
         FDSplineTDIWaveformWrap=FDSplineTDIWaveformWrapJAX,
+        # Compiled-only kernels of the EMRI sparse line: no JAX versions.
+        TDDenseTDIWaveformWrap=None,                   # template-batched dense TDI on the fly
+        wdm_lookup_sum=None,                           # WDM lookup scatter-add
+        emri_mode_sum=None,                            # EMRI exact-fill mode sum
+        emri_mode_sum_max_index=None,
         LISAResponseWrap=LISAResponseWrapJAX,
         LISAResponse=LISAResponseWrapJAX,              # JAX side: same class
         TDIConfigWrap=TDIConfigWrapJAX,
