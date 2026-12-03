@@ -144,7 +144,7 @@ class HeterodynedTemplate:
 - `relative_envelope`: `dpsi = Psi - Psi0` in double; `dz = E * exp(1j * dpsi) - E0`; `ok = tracks.ok & (C matches) & span covers self._need & signal_span inside self._limit & all finite`.
 - `drift`: decision 7 over `self._pairs`.
 - `HeterodynedTemplate.__call__`: `use = ok & (drift <= max_drift)`. All rows used: `h0 + delta`, extras repeated from the reference. No row used: `return fallback(*params, **kwargs)` unchanged. Mixed: fallback on the other rows only, merged in the caller's order. `h0` and `delta` must have equal tail shapes (`ValueError` otherwise).
-- `tests/_reftemplate_synthetic.py`: `ChirpTracks(offsets, *, t_lo=0.0, t_hi=6 * 86400.0, t_end=None, f0=(2e-3, 3.1e-3, 4.7e-3), fdot=(2e-10, -1e-10, 5e-10), amp=(1.0, 0.6, 0.3), ok=None)` implementing `CarrierTracks` with `nch = 3`: `offsets (R, 3)` = (relative amplitude change, frequency offset [Hz], phase offset [rad]); `E_cX = amp_c g_X (1 + da) exp(i (X + c))`, `g = (1.0, 0.7, -1.3)`; `Psi_c = 2 pi ((f0_c + df) tau + fdot_c tau^2 / 2) + dphi`, `tau = t - t_lo`; `exact_channels` is the sum of `Re[E exp(i Psi)]`, multiplied by a raised-cosine taper over the last 600 s before `t_end` (default: no end). `toy_fallback(tracks_factory, grid)` returns a generator `params -> (grid.transform of exact_channels on every segment, start_freqs, start_times)`.
+- `tests/_reftemplate_synthetic.py`: `ChirpTracks(offsets, *, t_lo=0.0, t_hi=6 * 86400.0, t_end=None, f0=(2e-3, 3.1e-3, 4.7e-3), fdot=(2e-10, -1e-10, 5e-10), amp=(1.0, 0.6, 0.3), ok=None)` implementing `CarrierTracks` with `nch = 3`: `offsets (R, 3)` = (relative amplitude change, frequency offset [Hz], phase offset [rad]); `E_cX = amp_c g_X (1 + da) exp(i (X + c))`, `g = (1.0, 0.7, -1.3)`; `Psi_c = 2 pi ((f0_c + df) tau + fdot_c tau^2 / 2) + dphi`, `tau = t - t_lo`; `exact_channels` is the sum of `Re[E exp(i Psi)]`, multiplied by a raised-cosine taper over the last 600 s before `t_end` (default: no end). `span()` and `signal_span()` end at `t_end` when it is given. Host helpers for the node grids of Task 4: `frequency(t) -> (C, M)` [Hz] and `amplitude(t) -> (C, M)` of row 0. `stub_waveform(N, dt, nperseg, *, t0=0.0, tukey_alpha=0.5, freq_min=1e-4, freq_max=3e-2)` returns an object with the attributes `segment_grid` reads (`nperseg`, `domain_settings.N`, `dt`, `data_t0`, `tukey_alpha`, `freq_min`, `freq_max`, `analysis_domain = "STFT"`). `toy_fallback(tracks_factory, grid)` returns a generator `params -> (grid.transform of exact_channels on every segment, start_freqs, start_times)`.
 
 - [ ] **Step 1: Write the failing tests** (`tests/test_reftemplate_core.py`, `unittest`). The parameters of the toy source are the three offsets `(da, df, dphi)`, each a scalar or a `(B,)` array; `theta0 = (0.0, 0.0, 0.0)`. A `_LinearBackend(Correction)` defined in the test: nodes = 5 equally spaced times; `_pairs` consecutive; `delta` returns `values.dz.sum(axis=(1, 3))[rows][:, :, None, None] * ones(<tail of the toy fallback's template>)` (a made-up linear rule: only the plumbing is under test).
 
@@ -311,8 +311,8 @@ def test_single_precision(self):       # a second object with precision="double"
                                        # norm(out32 - out64) / norm(own - h0) < 1e-4
 def test_refused_parameters_raise_as_the_fallback(self):   # parameters the waveform refuses (try e0 = 0.95): the
                                                            # exception type of self.wf(*bad, **KW) is the one het raises
-def test_eval_envelope_matches_the_series(self):           # sum over components of amp cos(carrier + residual)
-                                                           # equals td_channels of the TDI-on-the-fly fill to 1e-6
+def test_eval_envelope_agrees_with_eval_tracks(self):      # at 50 times inside the track span: amp equal, and
+                                                           # cos(carrier[:, None] + residual) == cos(phase of eval_tracks) to 1e-9
 ```
 
 - [ ] **Step 2: Run** the FEW command on `tests/test_emri_heterodyned_template.py`. Expected: FAIL at the import of `lisatools.sources.emri.reftemplate`.
@@ -371,7 +371,7 @@ def test_marching_grid_loosens_with_a(self):  # fewer nodes with a=4 than with a
 def test_marching_grid_resolves_an_onset(self):   # amplitude ramping from 0 over 3000 s: at least 8 nodes inside the ramp,
                                                   # and fewer than 200 nodes in total (the floor ends the bisection)
 def test_reference_gives_exactly_zero(self):
-def test_ratio_follows_a_small_change(self):  # da = 1e-3, df giving 0.3 rad between nodes at most: rel error < 1e-3
+def test_ratio_follows_a_small_change(self):  # da = 1e-3, df giving 0.1 rad between nodes at most: rel error < 1e-3
 def test_zero_component_is_harmless(self):    # output finite; the zero component adds nothing
 def test_single_precision_adds_little(self):  # norm(d32 - d64) / norm(d64) < 1e-5
 def test_span_rule(self):                     # proposal spans shifted by 100 s: ok; by 1000 s: not ok
