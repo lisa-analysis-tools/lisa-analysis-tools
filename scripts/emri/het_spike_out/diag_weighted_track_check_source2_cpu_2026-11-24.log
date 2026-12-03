@@ -1,0 +1,9 @@
+
+=== source 2
+  exact-fill reference: 97 s on the CPU
+  today   : 2012 tracks, 99 exact in 13 runs (36-37, 85-89, 111-112, 343-347, 640-649, 717-721, 829-836, 1156-1160, 1177-1181, 1324-1327, 1737-1745, 2007-2014, 2080-2110); mismatch to the exact fill 3.204e-06; worst track segments (relative error) 2079: 6.9e-03, 2077: 6.8e-03, 2075: 6.7e-03; CPU 35 s
+  weighted: 2090 tracks, 21 exact in 1 runs (2090-2110); mismatch to the exact fill 6.298e-06; worst track segments (relative error) 2089: 8.2e-03, 2088: 8.0e-03, 2085: 7.8e-03; CPU 62 s
+  segments moved from exact to tracks by the weighted rule: 78, carrying 1.12e-01 of the template's power; their relative error: median 2.6e-03, max 8.2e-03 (mismatch about half its square)
+
+=== source 1
+  exact-fill reference: 100 s on the CPU

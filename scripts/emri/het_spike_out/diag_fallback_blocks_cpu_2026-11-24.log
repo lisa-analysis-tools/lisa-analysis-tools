@@ -1,0 +1,7 @@
+eps 0.0001: 182 harmonics (-m partners included), largest |m|, |k|, |n| = [7, 0, 9]; 69 trajectory knots over 34.4 d, knot spacing median 0.04 d, min 0.00 h
+  early window, 20280 samples, chunk   4096:   6 blocks,   228 ufunc calls (38 per block), CPU 155 ms
+  early window, 20280 samples, chunk  65536:   2 blocks,    76 ufunc calls (38 per block), CPU 196 ms
+  mid window, 20280 samples, chunk   4096:   5 blocks,   190 ufunc calls (38 per block), CPU 59 ms
+  mid window, 20280 samples, chunk  65536:   1 blocks,    38 ufunc calls (38 per block), CPU 236 ms
+  late window (near the plunge), 20280 samples, chunk   4096:  32 blocks,  1216 ufunc calls (38 per block), CPU 89 ms
+  late window (near the plunge), 20280 samples, chunk  65536:  32 blocks,  1216 ufunc calls (38 per block), CPU 47 ms

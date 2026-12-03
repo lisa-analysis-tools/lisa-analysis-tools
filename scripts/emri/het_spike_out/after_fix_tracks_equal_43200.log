@@ -1,0 +1,29 @@
+orbits: EqualArmlengthOrbits
+preset plunging, sparse_dt 43200
+
+reference: steps of tdi_phase between knots: 44 multiples of pi removed; distance of a step from a multiple of pi: median 2.1e-02, 99% 0.21, max 1.32 rad (limit pi/2 = 1.57); above 0.5 rad: 42 of 28080 (13 on components above 1e-3 of the largest amplitude)
+  for comparison, largest step of the splined residual (carrier without delay): 2.79 rad, 99% 2.16
+reference: 118 knots, 133 segments covered, 0 pi steps moved by the median-slope unwrap (18 by the spike's sequential one)   [65 s]
+  relative error of the track signal vs exact       median       95%       max  worst segments
+  package splines                                  5.9e-07   4.0e-05   6.5e-05  126:6.5e-05, 132:4.6e-05, 131:4.6e-05, 127:4.6e-05, 130:4.4e-05 | segments above 1e-4: 0, above 1e-5: 13
+  median-slope unwrap                              5.9e-07   4.0e-05   6.5e-05  126:6.5e-05, 132:4.6e-05, 131:4.6e-05, 127:4.6e-05, 130:4.4e-05 | segments above 1e-4: 0, above 1e-5: 13
+  unwrap decided on tdi_phase                      8.1e-07   4.7e-04   1.8e-03  99:1.8e-03, 132:1.4e-03, 98:1.3e-03, 130:9.4e-04, 100:9.2e-04 | segments above 1e-4: 15, above 1e-5: 24
+  spike's sequential unwrap                        5.9e-07   4.0e-05   6.5e-05  126:6.5e-05, 132:4.6e-05, 131:4.6e-05, 127:4.6e-05, 130:4.4e-05 | segments above 1e-4: 0, above 1e-5: 13
+
+a + 2.81e-07: steps of tdi_phase between knots: 48 multiples of pi removed; distance of a step from a multiple of pi: median 2.1e-02, 99% 0.21, max 1.37 rad (limit pi/2 = 1.57); above 0.5 rad: 42 of 28080 (13 on components above 1e-3 of the largest amplitude)
+  for comparison, largest step of the splined residual (carrier without delay): 2.80 rad, 99% 2.16
+a + 2.81e-07: 118 knots, 133 segments covered, 0 pi steps moved by the median-slope unwrap (18 by the spike's sequential one)   [66 s]
+  relative error of the track signal vs exact       median       95%       max  worst segments
+  package splines                                  6.2e-07   4.1e-05   6.9e-05  126:6.9e-05, 131:4.7e-05, 129:4.7e-05, 125:4.5e-05, 132:4.4e-05 | segments above 1e-4: 0, above 1e-5: 12
+  median-slope unwrap                              6.2e-07   4.1e-05   6.9e-05  126:6.9e-05, 131:4.7e-05, 129:4.7e-05, 125:4.5e-05, 132:4.4e-05 | segments above 1e-4: 0, above 1e-5: 12
+  unwrap decided on tdi_phase                      8.2e-07   5.0e-04   1.8e-03  99:1.8e-03, 132:1.4e-03, 98:1.3e-03, 130:9.3e-04, 100:8.1e-04 | segments above 1e-4: 15, above 1e-5: 26
+  spike's sequential unwrap                        6.2e-07   4.1e-05   6.9e-05  126:6.9e-05, 131:4.7e-05, 129:4.7e-05, 125:4.5e-05, 132:4.4e-05 | segments above 1e-4: 0, above 1e-5: 12
+
+p0 + 4.72e-07: steps of tdi_phase between knots: 51 multiples of pi removed; distance of a step from a multiple of pi: median 2.0e-02, 99% 0.21, max 1.34 rad (limit pi/2 = 1.57); above 0.5 rad: 42 of 28080 (13 on components above 1e-3 of the largest amplitude)
+  for comparison, largest step of the splined residual (carrier without delay): 2.79 rad, 99% 2.16
+p0 + 4.72e-07: 118 knots, 133 segments covered, 0 pi steps moved by the median-slope unwrap (0 by the spike's sequential one)   [61 s]
+  relative error of the track signal vs exact       median       95%       max  worst segments
+  package splines                                  5.6e-07   3.8e-05   5.9e-05  126:5.9e-05, 127:5.4e-05, 132:5.3e-05, 131:4.6e-05, 130:4.5e-05 | segments above 1e-4: 0, above 1e-5: 16
+  median-slope unwrap                              5.6e-07   3.8e-05   5.9e-05  126:5.9e-05, 127:5.4e-05, 132:5.3e-05, 131:4.6e-05, 130:4.5e-05 | segments above 1e-4: 0, above 1e-5: 16
+  unwrap decided on tdi_phase                      2.4e-06   4.6e-04   1.8e-03  99:1.8e-03, 132:1.4e-03, 98:1.3e-03, 100:1.1e-03, 130:9.6e-04 | segments above 1e-4: 22, above 1e-5: 46
+  spike's sequential unwrap                        5.6e-07   3.8e-05   5.9e-05  126:5.9e-05, 127:5.4e-05, 132:5.3e-05, 131:4.6e-05, 130:4.5e-05 | segments above 1e-4: 0, above 1e-5: 16

@@ -1,0 +1,105 @@
+61 files
+tests/test_aca_cpp_likelihood_backend.py: exit 0, 0 failing, 5 s :: 22 passed in 3.39s
+tests/test_aca_vectorized_dispatch.py: exit 0, 0 failing, 3 s :: 5 passed in 2.49s
+tests/test_addremove_expose_invariant.py: exit 1, 17 failing, 5 s :: 17 failed, 1 warning in 3.84s
+    fix switched off: exit 1, 17 failing :: 17 failed, 1 warning in 1.13s
+    SAME failing set: True
+tests/test_addremove_inner_acceptance.py: exit 1, 6 failing, 5 s :: 6 failed, 1 passed, 1 warning in 3.73s
+    fix switched off: exit 1, 6 failing :: 6 failed, 1 passed, 1 warning in 1.02s
+    SAME failing set: True
+tests/test_band_view.py: exit 0, 0 failing, 4 s :: 15 passed in 2.70s
+tests/test_band_view_multi_shard.py: exit 0, 0 failing, 4 s :: 11 passed in 2.76s
+tests/test_batched_response.py: exit 0, 0 failing, 25 s :: 5 passed in 23.60s
+tests/test_buffer_preload_limits.py: exit 1, 1 failing, 6 s :: 1 failed, 3 passed, 1 warning in 5.26s
+    fix switched off: exit 1, 1 failing :: 1 failed, 3 passed, 1 warning in 2.35s
+    SAME failing set: True
+tests/test_detector.py: exit 0, 0 failing, 9 s :: 7 passed, 1 warning, 10 subtests passed in 7.54s
+tests/test_diagnostic_info_matrix.py: exit 0, 0 failing, 4 s :: 35 passed, 1 skipped, 2 warnings in 3.28s
+tests/test_domain_backend_threading.py: exit 0, 0 failing, 4 s :: 4 passed, 1 skipped in 2.60s
+tests/test_domain_freq_snap.py: exit 0, 0 failing, 3 s :: 4 passed in 2.35s
+tests/test_gb_prior_box.py: exit 0, 0 failing, 4 s :: 3 passed, 1 warning in 3.15s
+tests/test_gb_search_interface.py: exit 0, 0 failing, 3 s :: 10 passed, 1 warning in 2.60s
+tests/test_gb_setup.py: exit 1, 11 failing, 5 s :: 5 passed, 1 warning, 11 errors in 4.35s
+    fix switched off: exit 1, 11 failing :: 5 passed, 1 warning, 11 errors in 1.44s
+    SAME failing set: True
+tests/test_gb_shard_router.py: exit 0, 0 failing, 18 s :: 32 passed, 1 warning in 16.61s
+tests/test_gbspecial_flow.py: exit 1, 1 failing, 20 s :: 1 failed, 2 passed, 25 warnings in 18.03s
+    fix switched off: exit 1, 1 failing :: 1 failed, 2 passed, 25 warnings in 13.08s
+    SAME failing set: True
+tests/test_gbspecial_flow_stft.py: exit 1, 1 failing, 21 s :: 1 failed, 3 passed, 25 warnings in 19.52s
+    fix switched off: exit 1, 1 failing :: 1 failed, 3 passed, 25 warnings in 22.85s
+    SAME failing set: True
+tests/test_global_fit_signal_gen_mojito.py: exit 0, 0 failing, 4 s :: 3 skipped in 0.06s
+tests/test_globalfit_infomatrix.py: exit 1, 1 failing, 13 s :: 1 failed, 64 passed, 65 warnings in 11.41s
+    fix switched off: exit 1, 1 failing :: 1 failed, 64 passed, 65 warnings in 15.55s
+    SAME failing set: True
+tests/test_gmm_periodic.py: exit 0, 0 failing, 9 s :: 7 passed, 2 skipped, 1 warning in 7.56s
+tests/test_jaxbase_device.py: exit 0, 0 failing, 4 s :: 7 skipped in 3.25s
+tests/test_l2d_blocks.py: exit 0, 0 failing, 6 s :: 49 passed, 1 warning, 13 subtests passed in 5.02s
+tests/test_l2d_galfor.py: exit 0, 0 failing, 15 s :: 14 passed, 1 warning, 14 subtests passed in 13.34s
+tests/test_l2d_gb.py: exit 0, 0 failing, 13 s :: 18 passed, 1 warning, 38 subtests passed in 11.50s
+tests/test_l2d_info_matrix.py: exit 1, 16 failing, 6 s :: 20 failed, 19 passed, 2 warnings, 14 subtests passed in 4.76s
+    fix switched off: exit 1, 16 failing :: 20 failed, 19 passed, 2 warnings, 14 subtests passed in 1.66s
+    SAME failing set: True
+tests/test_l2d_io.py: exit 0, 0 failing, 5 s :: 75 passed, 2 skipped, 1 warning, 19 subtests passed in 3.65s
+tests/test_l2d_load_settings.py: exit 0, 0 failing, 4 s :: 17 passed, 1 warning, 34 subtests passed in 2.86s
+tests/test_l2d_ports.py: exit 1, 6 failing, 11 s :: 6 failed, 1 warning in 9.79s
+    fix switched off: exit 1, 6 failing :: 6 failed, 1 warning in 1.46s
+    SAME failing set: True
+tests/test_l2d_recipe.py: exit 1, 14 failing, 6 s :: 18 failed, 41 passed, 1 warning, 34 subtests passed in 4.56s
+    fix switched off: exit 1, 14 failing :: 18 failed, 41 passed, 1 warning, 34 subtests passed in 2.15s
+    SAME failing set: True
+tests/test_l2d_run.py: exit 0, 0 failing, 11 s :: 17 passed, 1 warning, 6 subtests passed in 9.50s
+tests/test_l2d_sobbh.py: exit 0, 0 failing, 5 s :: 12 skipped, 1 warning in 3.87s
+tests/test_l2d_sources.py: exit 1, 39 failing, 9 s :: 42 failed, 18 passed, 5 warnings in 7.57s
+    fix switched off: exit 1, 39 failing :: 42 failed, 18 passed, 5 warnings in 4.16s
+    SAME failing set: True
+tests/test_l2d_stages.py: exit 1, 9 failing, 7 s :: 13 failed, 53 passed, 1 warning, 50 subtests passed in 5.62s
+    fix switched off: exit 1, 9 failing :: 13 failed, 53 passed, 1 warning, 50 subtests passed in 2.88s
+    SAME failing set: True
+tests/test_l2d_td.py: exit 2, 1 failing, 4 s :: 1 error in 2.88s
+    fix switched off: exit 2, 1 failing :: 1 error in 0.13s
+    SAME failing set: True
+tests/test_l2d_time_reference.py: exit 1, 4 failing, 4 s :: 4 failed, 2 passed, 1 warning in 3.36s
+    fix switched off: exit 1, 4 failing :: 4 failed, 2 passed, 1 warning in 0.86s
+    SAME failing set: True
+tests/test_load_info_seeding.py: exit 2, 1 failing, 3 s :: 1 error in 2.33s
+    fix switched off: exit 2, 1 failing :: 1 error in 0.11s
+    SAME failing set: True
+tests/test_ltt_averaging.py: exit 5, 0 failing, 3 s :: 1 skipped in 2.36s
+    fix switched off: exit 5, 0 failing :: 1 skipped in 0.02s
+    SAME failing set: True
+tests/test_multi_gpu_placement.py: exit 0, 0 failing, 3 s :: 21 passed in 2.57s
+tests/test_multi_gpu_shard_router_gpu.py: exit 0, 0 failing, 3 s :: 14 skipped in 2.36s
+tests/test_noise_covariance_batched.py: exit 1, 2 failing, 20 s :: 2 failed, 11 passed in 18.65s
+    fix switched off: exit 1, 2 failing :: 2 failed, 11 passed in 17.28s
+    SAME failing set: True
+tests/test_orbit_kinematics.py: exit 0, 0 failing, 9 s :: 7 passed, 6 skipped in 7.38s
+tests/test_orbits.py: exit 0, 0 failing, 9 s :: 3 passed in 7.46s
+tests/test_quintic_response.py: exit 0, 0 failing, 11 s :: 11 passed, 11 skipped, 1 warning in 9.96s
+tests/test_response_alignment.py: exit 0, 0 failing, 6 s :: 4 passed, 1 warning in 5.16s
+tests/test_response_lagrange_prefactor.py: exit 0, 0 failing, 15 s :: 1 passed in 13.45s
+tests/test_search_info_matrix.py: exit 0, 0 failing, 5 s :: 37 passed, 1 skipped, 19 warnings in 3.68s
+tests/test_sensitivity.py: exit 1, 1 failing, 4 s :: 1 failed, 24 passed, 1 skipped, 4 subtests passed in 3.45s
+    fix switched off: exit 1, 1 failing :: 1 failed, 24 passed, 1 skipped, 4 subtests passed in 0.79s
+    SAME failing set: True
+tests/test_sighet_trust_region.py: exit 1, 1 failing, 18 s :: 1 failed, 24 passed, 25 warnings in 16.01s
+    fix switched off: exit 1, 1 failing :: 1 failed, 24 passed, 25 warnings in 10.94s
+    SAME failing set: True
+tests/test_sky.py: exit 0, 0 failing, 4 s :: 5 passed in 3.08s
+tests/test_sobbh_evolve_f0.py: exit 0, 0 failing, 1 s :: 5 skipped in 0.02s
+tests/test_sobbh_phase_convention.py: exit 2, 1 failing, 4 s :: 1 error in 2.81s
+    fix switched off: exit 2, 1 failing :: 1 error in 0.11s
+    SAME failing set: True
+tests/test_sobbh_tf_setup.py: exit 0, 0 failing, 1 s :: 15 skipped in 0.02s
+tests/test_stft_cross_terms.py: exit 0, 0 failing, 25 s :: 4 passed, 4 skipped, 18 subtests passed in 23.43s
+tests/test_stft_index_width.py: exit 0, 0 failing, 5 s :: 1 skipped in 3.37s
+tests/test_stft_multi_gpu.py: exit 0, 0 failing, 4 s :: 9 skipped in 2.85s
+tests/test_stft_noise_layout.py: exit 0, 0 failing, 282 s :: 8 passed, 7 skipped, 16 warnings, 17 subtests passed in 280.76s (0:04:40)
+tests/test_stft_store_windows.py: exit 0, 0 failing, 38 s :: 9 passed, 7 skipped, 5 warnings in 35.95s
+tests/test_submission_writer.py: exit 1, 1 failing, 9 s :: 1 failed, 11 passed, 1 warning, 3 subtests passed in 7.53s
+    fix switched off: exit 1, 1 failing :: 1 failed, 11 passed, 1 warning, 3 subtests passed in 4.55s
+    SAME failing set: True
+tests/test_td_signal_gens.py: exit 0, 0 failing, 4 s :: 14 passed, 6 subtests passed in 2.71s
+tests/test_wdm_domain_cpp.py: exit 0, 0 failing, 3 s :: 6 passed in 2.53s
+done

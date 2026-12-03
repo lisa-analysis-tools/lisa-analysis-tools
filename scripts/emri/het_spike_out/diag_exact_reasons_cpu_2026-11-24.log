@@ -1,0 +1,9 @@
+exact segments: 66 of 101 with signal, in 2 runs; 182 harmonics; cubic_tol 0.01; segment 28800 s
+  runs (first-last segment): 25-31, 42-100
+  reason: only the cubic check 65, a track not covering the segment 1, non-finite track values 0
+  failing harmonics per exact segment: median 145, max 182
+  strongest failing harmonic, relative to the segment's strongest harmonic: median 1.00e+00, 90% 1.00e+00, max 1.00e+00
+  share of sum |amp|^2 carried by the failing harmonics: median 7.71e-01, 90% 1.00e+00, max 1.00e+00
+  if failing harmonics below 0.01 of the strongest did not count: 59 exact segments in 1 runs
+  if failing harmonics below 0.03 of the strongest did not count: 59 exact segments in 1 runs
+  if failing harmonics below 0.1 of the strongest did not count: 59 exact segments in 1 runs

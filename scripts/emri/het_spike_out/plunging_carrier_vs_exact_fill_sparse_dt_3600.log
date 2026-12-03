@@ -1,0 +1,45 @@
+preset plunging: 144 segments of 21600 s, 646 bins, eps 0.001, n_side 30, cubic_tol 0.03
+exact fill: every het segment of the reference and of the 'exact' templates is filled from the exact time series
+reference: 41 FEW modes, 80 components, SNR 50.0 (dist 19.63); zero segments 10
+  tracks segments:  103, share of <h|h> 0.5542  (heterodyned, Fresnel basis)
+  dense  segments:   30, share of <h|h> 0.4337  (heterodyned, exact per-harmonic basis)
+  exact  segments:    1, share of <h|h> 0.0120  (not heterodyned (tracks do not cover the segment))
+timing of one exact template: front end (FEW + sparse response + tracks) 163 ms, fill 878 ms
+today's template, Fresnel fill vs exact fill of its track segments: mismatch 8.39e-06 over the het segments (0 segments swapped)
+carrier basis (4, 80, 3, 144, 646) (1429 MB) in 4.31 s (reference phase only, no kernel); components with a negative carrier rate: 40; self-checks:
+  unwrapped splines: 84 pi steps of the residual phase moved into the amplitude sign
+  relative error of the track signal against the exact per-harmonic series (all components):
+    segment  33 (mode 2): package splines 7.6e-08, unwrapped 7.6e-08; envelope model vs template 8.6e-07
+    segment  66 (mode 1): package splines 4.6e-10, unwrapped 4.6e-10; envelope model vs template 1.3e-06
+    segment 125 (mode 2): package splines 1.9e-07, unwrapped 1.6e-08; envelope model vs template 4.7e-07
+    segment 130 (mode 2): package splines 4.5e-06, unwrapped 3.6e-06; envelope model vs template 2.5e-06
+    segment 132 (mode 2): package splines 5.8e-04, unwrapped 1.0e-05; envelope model vs template 9.7e-06
+step with <dh|dh> = 1: m1 1.18e-01, m2 3.65e-05, a 2.81e-07, p0 4.72e-07, e0 3.84e-07, dist 3.97e-01, qK 8.53e-03, phiK 3.07e-02, Phi_phi0 9.06e-03, Phi_r0 1.53e-02, ra 4.55e-03, dec 2.43e-03
+data: injection with <h_inj - h0|h_inj - h0> = 0.29, <d - h0|d - h0> / pixels = 0.997
+sums: data sums 0.38 s, pair sums 3.45 s (2123 MB, all pairs)
+  partners per component and segment (itself included): same: 1.0, gap<=0: 2.7, gap<=2: 3.4, gap<=5: 3.8, gap<=10: 5.3, all: 80
+
+err: heterodyned minus exact logL - logL0 (all pairs), by order; 'top dense': the part of the highest order's error from the dense segments;
+q gap: error of <dh|dh> at the highest order with the pair list restricted (-1: same component only); dfT: largest |f - f0| T [bins];
+drop: het segments the proposal's tracks do not cover (left out here, exact in production)
+ direction  scale   <dh|dh>      dlogL |    err o0    err o1    err o2    err o3 | top dense |   q gap-1    q gap0    q gap2    q gap5   q gap10 |      dfT  dphi drop flip     jump
+        m1      1         1     -0.675 |   2.3e-01   3.5e-02  -1.4e-03  -1.1e-03 |  -1.1e-03 |   1.1e-02   4.6e-05   5.5e-05   4.5e-05   5.5e-05 |  2.6e-03  0.12    0  103  1.3e-01
+        m1     10      98.8    -53.125 |   2.4e+00   3.0e-01  -6.1e-02  -2.3e-02 |  -2.3e-02 |   1.1e+00   3.9e-03   4.7e-03   3.7e-03   4.7e-03 |  2.6e-02  1.20    0  103  1.1e-01
+        m1    100  4.14e+03  -2092.103 |  -5.3e-01  -7.4e-01   2.7e-01   1.2e-02 |   1.3e-02 |   5.2e+01   8.4e-02   5.5e-03  -3.1e-02   2.0e-02 |  2.6e-01  3.14    0  103 -9.9e-02
+         a      1         1     -0.777 |   2.7e-01   3.6e-02  -1.8e-02  -4.0e-02 |  -4.0e-02 |   2.1e-02   8.7e-03   8.7e-03   8.7e-03   8.7e-03 |  4.4e-02  3.02    0  101  1.1e-01
+         a     10      98.1    -54.349 |   2.7e+00   3.1e-01  -1.0e-01  -4.9e-03 |  -4.8e-03 |   1.2e+00   4.7e-03   3.1e-03   3.7e-03   3.9e-03 |  5.0e-02  3.14    0  102  1.1e-01
+         a    100  2.91e+03  -1521.215 |   1.3e+01   3.6e+00  -2.4e+00  -3.1e-02 |  -3.0e-02 |   4.4e+01   2.8e-01  -3.4e-02   7.7e-03   2.5e-02 |  5.0e-01  3.14    0  106 -7.9e-02
+        p0      1         1     -0.702 |   2.4e-01   2.8e-02  -1.5e-02  -3.9e-02 |  -3.9e-02 |   2.0e-02   9.1e-03   9.1e-03   9.1e-03   9.1e-03 |  4.2e-02  3.14    0   98  1.2e-01
+        p0     10      98.7    -53.480 |   2.5e+00   2.9e-01  -9.5e-02  -5.6e-02 |  -5.6e-02 |   1.1e+00   9.9e-03   1.0e-02   9.5e-03   1.0e-02 |  6.9e-02  1.95    0  103  7.5e-02
+        p0    100  3.95e+03  -2005.209 |   7.4e-01  -3.9e-01  -1.1e-01   1.3e-01 |   1.3e-01 |   5.1e+01   1.3e-01  -6.7e-03  -3.0e-02   1.6e-02 |  2.9e-01  3.14    0  103 -1.2e-01
+      dist      1     0.972      0.197 |   1.6e-01   5.8e-03   9.3e-05  -6.2e-04 |  -6.0e-04 |   8.5e-03   1.3e-04   3.1e-06   2.0e-06   6.4e-06 |  3.0e-13  0.00    0  103  1.3e-01
+      dist     10        70    -29.208 |   1.2e+00   3.1e-02   7.2e-04  -5.4e-03 |  -5.1e-03 |   6.1e-01   9.5e-03   2.2e-04   1.5e-04   4.6e-04 |  3.0e-13  0.00    0  103  1.2e-01
+      dist    100  1.11e+03   -530.248 |   3.1e+00  -1.2e-01   2.0e-03  -2.2e-02 |  -2.1e-02 |   9.6e+00   1.5e-01   3.5e-03   2.3e-03   7.2e-03 |  3.0e-13  0.00    0  103  5.0e-02
+        ra      1     0.991     -0.786 |   2.8e-01   3.8e-02  -1.7e-03  -1.4e-03 |  -1.4e-03 |   1.3e-02   9.6e-05   7.7e-05   6.6e-05   7.1e-05 |  2.6e-03  0.14    0  103  1.3e-01
+        ra     10      87.6    -48.130 |   2.7e+00   3.3e-01  -6.0e-02  -2.5e-02 |  -2.5e-02 |   9.9e-01   9.0e-03   6.0e-03   5.2e-03   5.4e-03 |  2.4e-02  1.26    0  103  8.9e-02
+        ra    100  4.32e+03  -2063.251 |   3.5e+00   2.1e-01   4.6e-02  -7.4e-02 |  -7.2e-02 |  -1.7e+01   7.3e-01   8.8e-02   3.1e-02   5.7e-02 |  8.7e-02  3.14    0  103  7.4e-02
+   random0      1     0.343     -0.669 |   7.3e-02   2.8e-02   1.8e-02   3.8e-02 |   3.8e-02 |   5.5e-03   2.6e-03   2.5e-03   2.5e-03   2.5e-03 |  6.1e-02  3.14    0  106  1.2e-01
+   random0     10       106    -51.950 |   1.3e+00   1.5e-01  -1.1e-02  -7.5e-03 |  -7.2e-03 |   6.5e-01   6.1e-03   3.7e-03   1.7e-03   2.8e-03 |  1.5e-02  2.52    0  103  1.3e-01
+   random0    100  1.55e+03   -772.625 |   2.8e+00  -9.0e-01  -1.0e-01  -1.6e-02 |  -1.6e-02 |  -2.1e+01   3.1e-01  -2.4e-02   1.6e-02   6.8e-03 |  6.0e-02  3.05    0  103  1.3e-01
+
+numpy cost of one heterodyned logL on top of the front end: coefficients 179.3 ms, sums (all pairs, all orders) 503.7 ms; exact: front end 163 ms + fill 878 ms

@@ -1,0 +1,8 @@
+segments: 0 tracks, 34 exact, 2 empty
+sparse template (CPU): 4.228 s in total
+       0.047 s     1 calls  sparse response + splines (EMRITrackSource)
+       0.006 s     1 calls  tracks at the segment midpoints (eval_tracks)
+       0.000 s     1 calls  track fill (STFTTrackAccumulator)
+       0.837 s     1 calls  mode sum (polarizations_from_item)
+       3.034 s     1 calls  response on windows (response_on_window)
+       3.889 s     1 calls  exact time series, total (td_channels)

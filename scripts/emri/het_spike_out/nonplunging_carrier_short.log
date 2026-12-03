@@ -1,0 +1,30 @@
+preset nonplunging: 32 segments of 21600 s, 646 bins, eps 0.001, n_side 30, cubic_tol 0.03
+reference: 25 FEW modes, 48 components, SNR 50.0 (dist 0.2641); zero segments 0
+  tracks segments:   32, share of <h|h> 1.0000  (heterodyned, Fresnel basis)
+  dense  segments:    0, share of <h|h> 0.0000  (heterodyned, exact per-harmonic basis)
+  exact  segments:    0, share of <h|h> 0.0000  (not heterodyned (tracks do not cover the segment))
+timing of one exact template: front end (FEW + sparse response + tracks) 7 ms, fill 88 ms
+today's template, Fresnel fill vs exact fill of its track segments: mismatch 5.29e-08 over the het segments (32 segments swapped)
+carrier basis (4, 48, 3, 32, 646) (191 MB) in 0.51 s (reference phase only, no kernel); components with a negative carrier rate: 24; self-checks:
+  unwrapped splines: 0 pi steps of the residual phase moved into the amplitude sign
+  relative error of the track signal against the exact per-harmonic series (all components):
+    segment   8 (mode 1): package splines 1.8e-09, unwrapped 1.8e-09; envelope model vs template 2.0e-04
+    segment  16 (mode 1): package splines 1.8e-09, unwrapped 1.8e-09; envelope model vs template 2.0e-04
+    segment  24 (mode 1): package splines 2.2e-09, unwrapped 2.2e-09; envelope model vs template 2.0e-04
+    segment  29 (mode 1): package splines 2.6e-09, unwrapped 2.6e-09; envelope model vs template 1.7e-04
+    segment  31 (mode 1): package splines 9.7e-09, unwrapped 9.7e-09; envelope model vs template 1.7e-04
+step with <dh|dh> = 1: m1 1.97e+00, m2 1.42e-02, a 5.91e-05, p0 1.35e-05, e0 2.44e-06, dist 5.31e-03, qK 8.48e-03, phiK 3.20e-02, Phi_phi0 8.75e-03, Phi_r0 1.10e-02, ra 6.19e-03, dec 5.55e-03
+data: injection with <h_inj - h0|h_inj - h0> = 0.45, <d - h0|d - h0> / pixels = 0.996
+sums: data sums 0.01 s, pair sums 0.29 s (170 MB, all pairs)
+  partners per component and segment (itself included): same: 1.0, gap<=0: 1.9, gap<=2: 2.0, gap<=5: 4.5, gap<=10: 6.5, all: 48
+
+err: heterodyned minus exact logL - logL0 (all pairs), by order; 'top dense': the part of the highest order's error from the dense segments;
+q gap: error of <dh|dh> at the highest order with the pair list restricted (-1: same component only); dfT: largest |f - f0| T [bins];
+drop: het segments the proposal's tracks do not cover (left out here, exact in production)
+ direction  scale   <dh|dh>      dlogL |    err o0    err o1    err o2    err o3 | top dense |   q gap-1    q gap0    q gap2    q gap5   q gap10 |      dfT  dphi drop flip     jump
+        m1      1         1      0.688 |   6.7e-03  -1.4e-04  -1.3e-04  -1.3e-04 |   0.0e+00 |  -2.3e-03  -2.3e-03  -2.3e-03  -6.6e-05  -6.1e-05 |  2.9e-04  0.06    0    0  0.0e+00
+        m1    100  5.12e+03  -2492.838 |   1.9e+00   4.4e-01  -4.5e-02  -4.5e-02 |   0.0e+00 |  -4.7e+00  -4.6e+00  -4.6e+00  -2.9e-01  -3.2e-01 |  2.9e-02  3.14    0    0  0.0e+00
+      dist      1     0.973      1.206 |  -2.0e-04  -4.4e-04  -4.4e-04  -4.4e-04 |   0.0e+00 |  -2.2e-04  -1.9e-04  -1.9e-04   3.8e-06   7.0e-07 |  3.4e-13  0.00    0    0  0.0e+00
+      dist    100  1.12e+03   -500.473 |  -6.4e-03  -1.4e-02  -1.5e-02  -1.5e-02 |   0.0e+00 |  -2.5e-01  -2.2e-01  -2.2e-01   4.3e-03   8.0e-04 |  3.0e-13  0.00    0    0  0.0e+00
+
+numpy cost of one heterodyned logL on top of the front end: coefficients 2.0 ms, sums (all pairs, all orders) 29.2 ms; exact: front end 7 ms + fill 88 ms

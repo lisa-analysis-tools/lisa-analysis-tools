@@ -1,0 +1,31 @@
+source: m1=1e+06, m2=100, a=0.9, p0=7, e0=0.4, x0=1, dist=1, qK=0.5, phiK=2, Phi_phi0=0.3, Phi_theta0=0, Phi_r0=1.2, ra=1.1, dec=0.4
+data: 36 d at 10 s from t0 = 2e+07 s; waveform starts 1 d earlier; segments 21600 s, Tukey 0.5; TDI 2nd generation, equal orbits; eps 0.001
+
+timing (cpu): dense first 16.65 s, best 2.331 s; sparse first 12.20 s, best 7.840 s
+grid: 144 segments x 646 bins from 1.3889e-04 Hz; dense template covers segments 0..143, bins 0..645
+sparse fill: zero 10, tracks 109, dense 25
+
+== white noise, XYZ
+  mismatch          5.059e-05
+  |h_sparse|/|h_dense| 0.99990242   phase of <sparse|dense> -7.82e-05 rad
+  channel X: mismatch 4.570e-05, share of <h|h> 0.362
+  channel Y: mismatch 5.250e-05, share of <h|h> 0.33
+  channel Z: mismatch 5.431e-05, share of <h|h> 0.307
+  per segment (segments with signal): median 3.79e-06, max 5.20e-04 at segment 133
+  tracks segments:  109, share of <h|h> 0.165, mismatch over them 1.245e-05
+  dense  segments:   25, share of <h|h> 0.835, mismatch over them 5.813e-05
+  zero segments: 10, dense power there 0.00e+00 of <h|h>
+
+== noise-weighted, AET (TDI2 analytic PSD)
+  mismatch          4.491e-05
+  |h_sparse|/|h_dense| 1.00001960   phase of <sparse|dense> +4.53e-05 rad
+  channel A: mismatch 1.592e-05, share of <h|h> 0.529
+  channel E: mismatch 1.800e-05, share of <h|h> 0.471
+  channel T: mismatch 6.336e-01, share of <h|h> 8.65e-06
+  per segment (segments with signal): median 6.25e-06, max 2.97e-03 at segment 133
+  tracks segments:  109, share of <h|h> 0.593, mismatch over them 1.530e-05
+  dense  segments:   25, share of <h|h> 0.407, mismatch over them 8.806e-05
+  zero segments: 10, dense power there 0.00e+00 of <h|h>
+  SNR of the dense template (estimate) 981.7;  SNR^2 x mismatch 4.33e+01 (order of the log-likelihood error at the true parameters)
+
+figures in /Users/alessandrosantini/.claude/jobs/c75107a3/tmp/cmp_p_tdi

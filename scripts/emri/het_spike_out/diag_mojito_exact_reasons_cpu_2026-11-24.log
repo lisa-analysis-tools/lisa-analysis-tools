@@ -1,0 +1,36 @@
+
+=== source 0: m1 5.347e+05, m2 9.508, a 0.988, p0 13.57, e0 0.0156, x0 -1; coalescence 347 d after the reference time
+  segments: 1005 tracks, 11 exact, 1125 empty (CPU 37 s)
+exact segments: 11 of 1016 with signal, in 1 runs; 22 harmonics; cubic_tol 0.01; segment 28800 s
+  runs (first-last segment): 1005-1015
+  reason: only the cubic check 10, a track not covering the segment 1, non-finite track values 0
+  failing harmonics per exact segment: median 16, max 22
+  strongest failing harmonic, relative to the segment's strongest harmonic: median 1.00e+00, 90% 1.00e+00, max 1.00e+00
+  share of sum |amp|^2 carried by the failing harmonics: median 9.80e-01, 90% 9.85e-01, max 1.00e+00
+  if failing harmonics below 0.01 of the strongest did not count: 11 exact segments in 1 runs
+  if failing harmonics below 0.03 of the strongest did not count: 11 exact segments in 1 runs
+  if failing harmonics below 0.1 of the strongest did not count: 11 exact segments in 1 runs
+
+=== source 2: m1 3.543e+06, m2 80.07, a 0.95, p0 7.389, e0 0.316, x0 +1; coalescence 712 d after the reference time
+  segments: 2012 tracks, 99 exact, 30 empty (CPU 63 s)
+exact segments: 99 of 2111 with signal, in 13 runs; 198 harmonics; cubic_tol 0.01; segment 28800 s
+  runs (first-last segment): 36-37, 85-89, 111-112, 343-347, 640-649, 717-721, 829-836, 1156-1160, 1177-1181, 1324-1327, 1737-1745, 2007-2014, 2080-2110
+  reason: only the cubic check 98, a track not covering the segment 1, non-finite track values 0
+  failing harmonics per exact segment: median 2, max 198
+  strongest failing harmonic, relative to the segment's strongest harmonic: median 2.86e-01, 90% 1.00e+00, max 1.00e+00
+  share of sum |amp|^2 carried by the failing harmonics: median 9.22e-03, 90% 9.94e-01, max 1.00e+00
+  if failing harmonics below 0.01 of the strongest did not count: 50 exact segments in 3 runs
+  if failing harmonics below 0.03 of the strongest did not count: 50 exact segments in 3 runs
+  if failing harmonics below 0.1 of the strongest did not count: 50 exact segments in 3 runs
+
+=== source 1: m1 2.799e+06, m2 15.39, a 0.9725, p0 4.862, e0 0.14, x0 +1; coalescence 518 d after the reference time
+  segments: 1499 tracks, 31 exact, 611 empty (CPU 24 s)
+exact segments: 31 of 1530 with signal, in 2 runs; 124 harmonics; cubic_tol 0.01; segment 28800 s
+  runs (first-last segment): 444-449, 1505-1529
+  reason: only the cubic check 30, a track not covering the segment 1, non-finite track values 0
+  failing harmonics per exact segment: median 46, max 124
+  strongest failing harmonic, relative to the segment's strongest harmonic: median 7.88e-01, 90% 1.00e+00, max 1.00e+00
+  share of sum |amp|^2 carried by the failing harmonics: median 3.62e-01, 90% 9.97e-01, max 1.00e+00
+  if failing harmonics below 0.01 of the strongest did not count: 25 exact segments in 1 runs
+  if failing harmonics below 0.03 of the strongest did not count: 25 exact segments in 1 runs
+  if failing harmonics below 0.1 of the strongest did not count: 24 exact segments in 1 runs
