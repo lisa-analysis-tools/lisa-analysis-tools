@@ -1,0 +1,15 @@
+HEADLINE, system mbh_3e5_1.5e5_tm20 (Tukey alpha 0.1); see the per-grid files for the full tables
+  the wrapper's own full-cadence series against the scipy splines of its nodes (the dense reference here): relative L2 difference 7.7e-17
+  grid                   sqrt<h|h> | method             knob | relL2 all  inspiral worst seg sqrt<d|d> |   evals  unique    FFT
+  tukey0.1_1d_contig         279.1 | 1 cell, margin    K=128 |   4.9e-03   7.7e-05   1.0e+00   5.7e-01 |  0.0466  0.0466  0.218
+  tukey0.1_1d_contig         279.1 | 1 cell + refine   1e-04 |   4.3e-06   1.2e-04   1.4e-04   1.8e-03 |  0.0625  0.0625  0.187
+  tukey0.1_1d_contig         279.1 | split + refine    1e-04 |   1.6e-05   1.2e-04   1.4e-04   5.7e-03 |  0.0164  0.0162  0.229
+  tukey0.1_1d_contig         279.1 | split + refine    1e-05 |   4.5e-06   1.3e-05   1.4e-05   1.4e-03 |  0.0348  0.0346  0.371
+  tukey0.1_7d_contig         669.5 | 1 cell, margin    K=128 |   1.5e-02   5.6e-05   1.5e-02   3.2e+01 |  0.1922  0.1922  0.704
+  tukey0.1_7d_contig         669.5 | 1 cell + refine   1e-04 |   3.6e-08   8.9e-05   1.0e-04   2.4e-04 |  0.3020  0.3020  0.346
+  tukey0.1_7d_contig         669.5 | split + refine    1e-04 |   5.5e-07   8.9e-05   1.0e-04   3.8e-03 |  0.0120  0.0118  0.479
+  tukey0.1_7d_contig         669.5 | split + refine    1e-05 |   2.5e-08   9.2e-06   1.3e-05   1.6e-04 |  0.0159  0.0156  0.504
+  hann_1d_hop4               655.4 | 1 cell, margin    K=128 |   1.5e-02   1.1e-06   1.0e+00   3.0e+01 |  0.1401  0.0618  0.223
+  hann_1d_hop4               655.4 | 1 cell + refine   1e-04 |   2.7e-07   7.7e-05   1.6e-04   2.1e-03 |  0.1364  0.0547  0.081
+  hann_1d_hop4               655.4 | split + refine    1e-04 |   8.6e-07   7.7e-05   1.6e-04   5.3e-03 |  0.0288  0.0105  0.115
+  hann_1d_hop4               655.4 | split + refine    1e-05 |   6.6e-08   1.3e-05   1.7e-05   4.4e-04 |  0.0414  0.0159  0.143

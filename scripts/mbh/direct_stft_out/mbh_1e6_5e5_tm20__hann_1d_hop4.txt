@@ -1,0 +1,129 @@
+grid hann_1d_hop4: 117 segments of 17280 samples (1 d), 56 with signal; band [5e-05, 0.05] Hz = 4316 bins; hop 4320 samples
+system mbh_1e6_5e5_tm20: 8 sub-sources in 4 families x 3 channels, 4976 nodes each; signal from day 7.217 to 20.038, largest envelope at day 19.9962
+dense reference: sqrt(<h|h>) = 1758.86; 1772360 evaluations (sub-source x in-span sample); FFT 2903040 real points (56 segments x 3 channels x 17280); 0.12 s in this numpy prototype
+segments by kind: onset 4, inspiral 47, merger 4, tail 1
+
+ACCURACY AGAINST COST
+  1 cell, margin : the plain suggestion, one heterodyned + decimated FFT per (family, segment); band = the carrier's
+                   range over the segment +- K bins
+  1 cell, tol    : the same with K = the window's leakage half-width at tol (column K_win) + the envelope term
+  1 cell + refine: + a cell whose outer bins still hold energy is redone with twice the band (down to full cadence)
+  split          : + time partition of the segment (crossfaded cells, full-cadence buffer where D would be 1)
+  split + refine : both
+  rel L2 = |direct - dense| / |dense| over channels and bins: all segments | the 'inspiral' ones | the worst segment
+  evals = direct / dense evaluations; unique = if a sample needed by several (overlapping) segments were evaluated once
+  FFT   = (2 x complex points + real points) / dense real points; fullseg = segments with a full-cadence buffer
+  cand  = cell costs worked out by the planner; t = wall time of this numpy prototype [s] (for scale only: Python loops)
+
+  method               knob  K_win | relL2 all  inspiral worst seg sqrt<d|d> |   evals  unique |  FFT cplx  FFT real    FFT | cells redone fullseg   cand     t
+  1 cell, margin        K=8      8 |   4.2e-01   7.4e-04   1.1e+00   3.3e+03 |  0.0233  0.0111 |     87480         0  0.060 |   224      0       0    224  0.03
+  1 cell, margin       K=32     32 |   4.2e-01   3.0e-05   1.0e+00   3.3e+03 |  0.0357  0.0132 |    123921         0  0.085 |   224      0       0    224  0.03
+  1 cell, margin      K=128    128 |   9.6e-02   1.2e-06   5.6e-01   8.3e+02 |  0.0816  0.0385 |    258444         0  0.178 |   224      0       0    224  0.04
+  1 cell, margin      K=512    512 |   2.7e-03   4.6e-08   8.6e-02   9.1e+00 |  0.2681  0.0720 |    799128         0  0.551 |   224      0       0    224  0.07
+  1 cell, margin     K=2048   2048 |   3.2e-05   1.4e-09   2.2e-02   1.7e-02 |  1.0255  0.2678 |   3006720         0  2.071 |   224      0       0    224  0.20
+  1 cell, tol         1e-02      3 |   9.1e-03   2.3e-03   1.2e-01   4.8e+01 |  0.0407  0.0166 |    184644         0  0.127 |   224      0       0    224  0.03
+  1 cell, tol         1e-03      7 |   2.9e-04   5.0e-04   1.6e-01   5.2e-01 |  0.0569  0.0239 |    264801         0  0.182 |   224      0       0    224  0.03
+  1 cell, tol         1e-04     17 |   3.0e-04   8.3e-05   8.9e-02   4.9e-01 |  0.0736  0.0310 |    335196         0  0.231 |   224      0       0    224  0.04
+  1 cell, tol         1e-05     43 |   1.4e-04   1.2e-05   6.9e-02   3.8e-01 |  0.0957  0.0404 |    422238         0  0.291 |   224      0       0    224  0.04
+  1 cell, tol         1e-06    107 |   7.9e-05   1.6e-06   6.0e-02   7.8e-02 |  0.1370  0.0491 |    570198         0  0.393 |   224      0       0    224  0.05
+  1 cell + refine     1e-02      3 |   9.1e-03   2.3e-03   6.9e-02   4.8e+01 |  0.0412  0.0169 |    209604         0  0.144 |   224     11       0    224  0.03
+  1 cell + refine     1e-03      7 |   2.9e-04   5.0e-04   5.1e-03   5.2e-01 |  0.1058  0.0440 |    436701    155520  0.354 |   224     38       3    224  0.05
+  1 cell + refine     1e-04     17 |   5.0e-05   8.3e-05   1.3e-04   7.3e-02 |  0.2956  0.1007 |    712116    466560  0.651 |   224     66       9    224  0.07
+  1 cell + refine     1e-05     43 |   5.2e-06   1.2e-05   1.8e-05   7.2e-03 |  0.3878  0.1340 |    670206    466560  0.622 |   224     62       9    224  0.08
+  1 cell + refine     1e-06    107 |   1.8e-09   1.6e-06   1.9e-06   1.9e-05 |  0.5061  0.1535 |    849918    466560  0.746 |   224     62       9    224  0.10
+  split               1e-02      3 |   7.9e-03   2.3e-03   1.0e-02   4.4e+01 |  0.0260  0.0094 |    225174    207360  0.227 |   367      0       4   1885  0.09
+  split               1e-03      7 |   2.8e-04   5.0e-04   2.7e-03   5.2e-01 |  0.0337  0.0127 |    301671    207360  0.279 |   353      0       4   1820  0.10
+  split               1e-04     17 |   2.9e-04   8.4e-05   1.7e-03   5.2e-01 |  0.0596  0.0237 |    200997    414720  0.281 |   365      0       8   2163  0.12
+  split               1e-05     43 |   1.3e-04   1.2e-05   9.4e-04   3.6e-01 |  0.0817  0.0317 |    234696    414720  0.305 |   363      0       8   2097  0.23
+  split               1e-06    107 |   2.6e-09   1.6e-06   4.2e-04   2.8e-05 |  0.1226  0.0410 |    334179    414720  0.373 |   358      0       8   2110  0.12
+  split + refine      1e-02      3 |   3.4e-03   2.3e-03   1.0e-02   1.8e+01 |  0.0280  0.0104 |    251094    207360  0.244 |   367      2       4   1885  0.14
+  split + refine      1e-03      7 |   2.8e-04   5.0e-04   2.7e-03   5.2e-01 |  0.0355  0.0129 |    311199    207360  0.286 |   353     20       4   1820  0.10
+  split + refine      1e-04     17 |   2.8e-05   8.3e-05   1.3e-04   1.4e-02 |  0.0760  0.0261 |    267933    466560  0.345 |   365     31       9   2163  0.12
+  split + refine      1e-05     43 |   1.6e-08   1.2e-05   1.8e-05   1.6e-04 |  0.1051  0.0359 |    279456    466560  0.353 |   363     46       9   2097  0.12
+  split + refine      1e-06    107 |   2.3e-09   1.6e-06   1.9e-06   2.7e-05 |  0.1453  0.0444 |    399855    466560  0.436 |   358     57       9   2110  0.13
+
+PLANNER KNOBS: split + refine at tol = 1e-04, cost of a cell = evaluations + fft_weight x complex FFT points;
+  planner 'greedy' (top-down, the default) or 'exhaustive' (best partition of every half)
+  fft_weight    planner | relL2 all worst seg sqrt<d|d> |   evals  unique |    FFT | cells   cand     t
+        0.05     greedy |   4.9e-05   1.3e-04   7.2e-02 |  0.0486  0.0172 |  0.587 |   450   2822  0.15
+         0.2     greedy |   4.9e-05   1.3e-04   7.1e-02 |  0.0623  0.0224 |  0.435 |   400   2427  0.13
+         0.5     greedy |   2.8e-05   1.3e-04   1.4e-02 |  0.0760  0.0261 |  0.345 |   365   2163  0.12
+           2     greedy |   1.4e-07   1.3e-04   1.3e-03 |  0.1129  0.0415 |  0.238 |   302   1684  0.13
+         0.5 exhaustive |   3.7e-07   1.3e-04   3.6e-03 |  0.0629  0.0205 |  0.314 |   406 111099  2.92
+
+PLAN JITTER: split + refine at tol = 1e-04; the tracks are shifted in time and both the dense and the
+  direct template are rebuilt. d = direct - dense. A plan that changes makes d jump although the template moved smoothly.
+   shift [s] | sqrt<d|d>  sqrt<d - d0|d - d0> | same cells and D as unshifted
+           0 |   1.4e-02              0.0e+00 | -
+       0.001 |   1.4e-02              5.0e-06 | yes
+         0.1 |   1.5e-02              4.9e-04 | yes
+         2.5 |   1.4e-02              9.4e-03 | no
+          60 |   1.4e-02              1.9e-02 | no
+
+WHERE THE COST GOES: split + refine at tol = 1e-04, by kind of segment
+  (dense evaluations are per segment here: a sample is counted in every segment that holds it)
+  kind      segs |  dense ev direct ev   ratio at full cadence | dense FFT  FFT cplx  FFT real  ratio |   rel L2 share of |h|^2
+  onset        4 |    225728     34034  0.1508           29804 |    207360     64704    207360  1.624 |  6.7e-05       3.29e-10
+  inspiral    47 |   6497280     17952  0.0028               0 |   2436480     31836         0  0.026 |  8.3e-05       1.06e-06
+  merger       4 |    361224     76390  0.2115           57792 |    207360    129921    207360  2.253 |  2.8e-05       1.00e+00
+  tail         1 |      5208      6256  1.2012            5208 |     51840     41472     51840  2.600 |  1.9e-16       4.88e-14
+  all         56 |   7089440    134632  0.0190           92804 |   2903040    267933    466560  0.345 |  2.8e-05       1.00e+00
+
+PER SEGMENT: rel L2 of the segment for 1 cell, margin K=128 | 1 cell + refine 1e-04 | split + refine 1e-04; cost columns for split + refine 1e-04
+  seg          days kind      share |h|^2 |     1 cell K=128  1 cell +  1e-04  split + r 1e-04 | dense ev direct ev full cad. cells FFT cplx FFT real
+   25   6.25-  7.25 onset        3.85e-16 |          2.6e-01          2.2e-16          2.2e-16 |     4592      4592      4592     4        0    51840
+   26   6.50-  7.50 onset        1.98e-11 |          3.8e-02          2.2e-16          7.1e-05 |    39152     10170      8856    23    25020    51840
+   27   6.75-  7.75 onset        1.31e-10 |          4.2e-02          2.4e-16          4.9e-05 |    73712      9882      8334    21    21996    51840
+   28   7.00-  8.00 onset        1.78e-10 |          8.5e-03          7.8e-05          7.6e-05 |   108272      9390      8022    29    17688    51840
+   29   7.25-  8.25 inspiral     1.84e-10 |          5.6e-06          8.9e-07          5.9e-05 |   138240      1784         0    12     7584        0
+   30   7.50-  8.50 inspiral     1.95e-10 |          9.8e-07          1.0e-04          1.0e-04 |   138240       320         0     4      480        0
+   31   7.75-  8.75 inspiral     2.08e-10 |          4.2e-07          4.9e-05          4.9e-05 |   138240       320         0     4      480        0
+   32   8.00-  9.00 inspiral     2.21e-10 |          8.1e-08          8.9e-06          8.9e-06 |   138240       320         0     4      480        0
+   33   8.25-  9.25 inspiral     2.36e-10 |          4.7e-07          4.6e-05          4.6e-05 |   138240       320         0     4      480        0
+   34   8.50-  9.50 inspiral     2.52e-10 |          9.6e-07          9.6e-05          9.6e-05 |   138240       320         0     4      480        0
+   35   8.75-  9.75 inspiral     2.69e-10 |          8.5e-07          9.3e-05          9.3e-05 |   138240       320         0     4      480        0
+   36   9.00- 10.00 inspiral     2.88e-10 |          1.0e-06          9.7e-05          9.7e-05 |   138240       320         0     4      480        0
+   37   9.25- 10.25 inspiral     3.09e-10 |          5.7e-07          6.1e-05          6.1e-05 |   138240       320         0     4      480        0
+   38   9.50- 10.50 inspiral     3.32e-10 |          3.0e-07          3.2e-05          3.2e-05 |   138240       312         0     4      468        0
+   39   9.75- 10.75 inspiral     3.57e-10 |          5.5e-07          4.8e-05          4.8e-05 |   138240       312         0     4      468        0
+   40  10.00- 11.00 inspiral     3.84e-10 |          8.7e-07          8.6e-05          8.6e-05 |   138240       320         0     4      480        0
+   41  10.25- 11.25 inspiral     4.15e-10 |          1.1e-06          1.1e-04          1.1e-04 |   138240       320         0     4      480        0
+   42  10.50- 11.50 inspiral     4.49e-10 |          7.5e-07          7.1e-05          7.1e-05 |   138240       320         0     4      480        0
+   43  10.75- 11.75 inspiral     4.86e-10 |          4.5e-07          3.9e-05          3.9e-05 |   138240       320         0     4      480        0
+   44  11.00- 12.00 inspiral     5.28e-10 |          3.9e-07          3.5e-05          3.5e-05 |   138240       320         0     4      480        0
+   45  11.25- 12.25 inspiral     5.75e-10 |          1.2e-06          1.1e-04          1.1e-04 |   138240       320         0     4      480        0
+   46  11.50- 12.50 inspiral     6.27e-10 |          9.0e-07          9.8e-05          9.8e-05 |   138240       320         0     4      480        0
+   47  11.75- 12.75 inspiral     6.86e-10 |          5.7e-07          5.2e-05          5.2e-05 |   138240       320         0     4      480        0
+   48  12.00- 13.00 inspiral     7.53e-10 |          4.9e-07          4.4e-05          4.4e-05 |   138240       320         0     4      480        0
+   49  12.25- 13.25 inspiral     8.29e-10 |          9.5e-07          9.2e-05          9.2e-05 |   138240       320         0     4      480        0
+   50  12.50- 13.50 inspiral     9.15e-10 |          8.2e-07          9.1e-05          9.1e-05 |   138240       320         0     4      480        0
+   51  12.75- 13.75 inspiral     1.01e-09 |          2.6e-07          2.5e-05          2.5e-05 |   138240       320         0     4      480        0
+   52  13.00- 14.00 inspiral     1.13e-09 |          7.9e-07          8.1e-05          8.1e-05 |   138240       320         0     4      480        0
+   53  13.25- 14.25 inspiral     1.26e-09 |          1.1e-06          1.1e-04          1.1e-04 |   138240       320         0     4      480        0
+   54  13.50- 14.50 inspiral     1.41e-09 |          4.3e-07          4.5e-05          4.5e-05 |   138240       320         0     4      480        0
+   55  13.75- 14.75 inspiral     1.59e-09 |          9.0e-07          8.6e-05          8.6e-05 |   138240       320         0     4      480        0
+   56  14.00- 15.00 inspiral     1.80e-09 |          1.0e-06          1.1e-04          1.1e-04 |   138240       320         0     4      480        0
+   57  14.25- 15.25 inspiral     2.05e-09 |          3.8e-07          3.7e-05          3.7e-05 |   138240       320         0     4      480        0
+   58  14.50- 15.50 inspiral     2.35e-09 |          1.1e-06          1.2e-04          1.2e-04 |   138240       330         0     4      495        0
+   59  14.75- 15.75 inspiral     2.71e-09 |          2.0e-07          2.5e-05          2.5e-05 |   138240       330         0     4      495        0
+   60  15.00- 16.00 inspiral     3.15e-09 |          1.1e-06          1.3e-04          1.3e-04 |   138240       330         0     4      495        0
+   61  15.25- 16.25 inspiral     3.69e-09 |          3.3e-07          3.6e-05          3.6e-05 |   138240       340         0     4      510        0
+   62  15.50- 16.50 inspiral     4.36e-09 |          9.4e-07          1.1e-04          1.1e-04 |   138240       340         0     4      510        0
+   63  15.75- 16.75 inspiral     5.21e-09 |          9.5e-07          1.0e-04          1.0e-04 |   138240       340         0     4      510        0
+   64  16.00- 17.00 inspiral     6.31e-09 |          2.9e-07          2.7e-05          2.7e-05 |   138240       350         0     4      525        0
+   65  16.25- 17.25 inspiral     7.74e-09 |          7.2e-07          6.4e-05          6.4e-05 |   138240       350         0     4      525        0
+   66  16.50- 17.50 inspiral     9.66e-09 |          8.7e-07          7.3e-05          7.3e-05 |   138240       356         0     4      534        0
+   67  16.75- 17.75 inspiral     1.23e-08 |          1.0e-06          9.0e-05          9.0e-05 |   138240       356         0     4      534        0
+   68  17.00- 18.00 inspiral     1.60e-08 |          7.5e-07          7.3e-05          7.3e-05 |   138240       366         0     4      549        0
+   69  17.25- 18.25 inspiral     2.14e-08 |          6.6e-07          6.0e-05          6.0e-05 |   138240       384         0     4      576        0
+   70  17.50- 18.50 inspiral     2.96e-08 |          1.0e-06          1.1e-04          1.1e-04 |   138240       384         0     4      576        0
+   71  17.75- 18.75 inspiral     4.28e-08 |          9.1e-07          8.6e-05          8.6e-05 |   138240       414         0     4      621        0
+   72  18.00- 19.00 inspiral     6.57e-08 |          1.4e-06          8.4e-05          8.4e-05 |   138240       438         0     4      657        0
+   73  18.25- 19.25 inspiral     1.10e-07 |          9.6e-07          1.1e-04          1.1e-04 |   138240       476         0     4      714        0
+   74  18.50- 19.50 inspiral     2.08e-07 |          1.1e-06          9.2e-05          9.2e-05 |   138240       560         0     4      840        0
+   75  18.75- 19.75 inspiral     4.93e-07 |          1.3e-06          7.3e-05          7.3e-05 |   138240       780         0     4     1170        0
+   76  19.00- 20.00 merger       2.21e-06 |          9.0e-03          4.0e-05          1.6e-05 |   138240      8280      6480    26    18354    51840
+   77  19.25- 20.25 merger       1.75e-01 |          1.0e-01          5.0e-05          2.8e-05 |   108888     19064     12762    30    38157    51840
+   78  19.50- 20.50 merger       6.66e-01 |          9.6e-02          5.0e-05          2.8e-05 |    74328     21120     17424    24    34362    51840
+   79  19.75- 20.75 merger       1.58e-01 |          8.9e-02          4.9e-05          2.8e-05 |    39768     27926     21126     8    39048    51840
+   80  20.00- 21.00 tail         4.88e-14 |          5.6e-01          1.9e-16          1.9e-16 |     5208      6256      5208     4    41472    51840
