@@ -1,0 +1,177 @@
+"""Core of ``lisatools.reftemplate`` on a synthetic source (NumPy only).
+
+The toy source is three linear chirps (``tests/_reftemplate_synthetic.py``) with parameters
+``(da, df, dphi)``. The correction is a made-up linear rule: only the plumbing of
+:class:`HeterodynedTemplate` and :class:`Correction` is under test, plus the segment grid.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+import numpy as np
+
+from lisatools.reftemplate import (
+    CarrierTracks,
+    Correction,
+    HeterodynedTemplate,
+    NodeTracks,
+    segment_grid,
+)
+from lisatools.utils.utility import tukey
+
+try:
+    from tests._reftemplate_synthetic import ChirpTracks, stub_waveform, toy_fallback
+except ImportError:  # direct invocation from inside tests/
+    from _reftemplate_synthetic import ChirpTracks, stub_waveform, toy_fallback
+
+#: The toy tracks span 6 days; the test backend puts 5 nodes on it, 1.5 days apart.
+NODE_SPACING = 6 * 86400.0 / 4
+
+
+def _chirps(params):
+    """Tracks of the toy source; ``params = (da, df, dphi)``, each a scalar or a ``(B,)`` array."""
+    return ChirpTracks(np.stack(np.broadcast_arrays(*map(np.atleast_1d, params)), axis=-1))
+
+
+def _tracks_of(params, nodes, **kwargs):
+    return _chirps(params)
+
+
+class _LinearBackend(Correction):
+    """Five equally spaced nodes, consecutive pairs and a made-up linear ``delta``."""
+
+    def __init__(self, tail):
+        super().__init__(precision="double")
+        self.tail = tail
+
+    def _prepare(self, tracks0):
+        t_lo, t_hi = tracks0.span()
+        nodes = np.linspace(t_lo[0], t_hi[0], 5)
+        self._pairs = np.stack([np.arange(4), np.arange(1, 5)], axis=1)
+        self._need = (nodes[0], nodes[-1])
+        self._limit = (-np.inf, np.inf)
+        return nodes
+
+    def delta(self, values, tracks, rows):
+        return values.dz.sum(axis=(1, 3))[rows][:, :, None, None] * np.ones(self.tail)
+
+
+class HeterodynedTemplateTest(unittest.TestCase):
+    def setUp(self):
+        self.stub = stub_waveform(640, 5.0, 64)
+        self.grid = segment_grid(self.stub)
+        self.fallback = toy_fallback(_chirps, self.grid)
+        self.theta0 = (0.0, 0.0, 0.0)
+        self.tail = self.fallback(*self.theta0)[0].shape[1:]
+        self.backend = _LinearBackend(self.tail)
+        self.het = HeterodynedTemplate(self.fallback, _tracks_of, self.backend, max_drift=0.6)
+        self.near = (0.01, 2e-8, 0.05)  # drift 2 pi * 2e-8 Hz * NODE_SPACING = 0.016 rad per pair
+        self.far = (0.0, 3.0 / (2 * np.pi * NODE_SPACING), 0.0)  # drift 3 rad per pair
+        self.batch = tuple(np.array([n, f, n]) for n, f in zip(self.near, self.far))
+        self.one_cycle = ChirpTracks([[0.0, 1.0 / NODE_SPACING, 0.0]])
+
+    def test_call_before_reference_raises(self):
+        with self.assertRaisesRegex(RuntimeError, "set_reference"):
+            self.het(*self.theta0)
+
+    def test_reference_returns_the_fallback_bit_for_bit(self):
+        self.het.set_reference(*self.theta0)
+        out = self.het(*self.theta0)
+        np.testing.assert_array_equal(out[0], self.fallback(*self.theta0)[0])
+        self.assertTrue(self.het.last_heterodyned.all())
+
+    def test_far_row_is_the_fallback_bit_for_bit(self):
+        self.het.set_reference(*self.theta0)
+        out = self.het(*self.far)
+        np.testing.assert_array_equal(out[0], self.fallback(*self.far)[0])
+        self.assertFalse(self.het.last_heterodyned.any())
+
+    def test_mixed_batch_keeps_the_order(self):  # rows: near, far, near
+        self.het.set_reference(*self.theta0)
+        out = self.het(*self.batch)
+        np.testing.assert_array_equal(self.het.last_heterodyned, [True, False, True])
+        # checked before the last line calls the object again
+        self.assertEqual(self.het.last_drift.shape, (3,))
+        self.assertEqual((self.het.num_heterodyned, self.het.num_fallback), (2, 1))
+        np.testing.assert_array_equal(out[0][1], self.fallback(*self.far)[0][0])
+        np.testing.assert_array_equal(out[0][2], self.het(*self.near)[0][0])
+
+    def test_row_not_ok_or_not_finite_falls_back(self):
+        def corrupted(params, nodes, **kwargs):
+            """Proposal rows: 1 has lost a component, 2 has a NaN at a node. Reference: clean."""
+            tracks = _chirps(params)
+            if tracks.num_rows == 1:
+                return tracks
+            envelope = tracks.envelope(nodes)
+            envelope[2, 0, 0, 2] = np.nan
+            spans = tracks.span(), tracks.signal_span()
+            return NodeTracks(nodes, envelope, tracks.carrier(nodes), *spans, ok=[1, 0, 1])
+
+        het = HeterodynedTemplate(self.fallback, corrupted, _LinearBackend(self.tail))
+        het.set_reference(*self.theta0)
+        out = het(*(np.full(3, p) for p in self.near))
+        np.testing.assert_array_equal(het.last_heterodyned, [True, False, False])
+        np.testing.assert_array_equal(het.last_drift[1:], np.inf)
+        self.assertTrue(np.isfinite(out[0]).all())
+        fallback = self.fallback(*self.near)[0][0]
+        np.testing.assert_array_equal(out[0][1], fallback)
+        np.testing.assert_array_equal(out[0][2], fallback)
+        self.het.set_reference(*self.theta0)
+        np.testing.assert_array_equal(out[0][0], self.het(*self.near)[0][0])  # row 0 untouched
+
+    def test_drift_is_not_aliased(self):  # one cycle per node spacing
+        self.het.set_reference(*self.theta0)
+        self.assertGreater(
+            self.backend.drift(self.backend.relative_envelope(self.one_cycle))[0], 6.0
+        )
+
+    def test_delta_of_another_shape_raises(self):  # (..., 1) would broadcast silently
+        het = HeterodynedTemplate(self.fallback, _tracks_of, _LinearBackend(self.tail[:-1] + (1,)))
+        het.set_reference(*self.theta0)
+        with self.assertRaisesRegex(ValueError, "shape"):
+            het(*self.near)
+
+    def test_node_tracks_answer_only_at_their_nodes(self):
+        nodes = np.linspace(0.0, 1.0, 5)
+        envelope, carrier = np.ones((1, 2, 3, 5), complex), np.zeros((1, 2, 1, 5))
+        tracks = NodeTracks(nodes, envelope, carrier, (0.0, 1.0), (0.0, 1.0))
+        self.assertIsInstance(tracks, CarrierTracks)
+        self.assertIsInstance(self.one_cycle, CarrierTracks)
+        self.assertTrue(tracks.ok.all())
+        np.testing.assert_array_equal(tracks.span()[1], [1.0])
+        with self.assertRaises(ValueError):
+            tracks.envelope(nodes[:3])
+
+    def test_segment_grid_contiguous_and_overlapping(self):
+        stub = self.stub  # nperseg=64, N=640, dt=5, tukey_alpha=0.5
+        g = segment_grid(stub)
+        np.testing.assert_array_equal(g.start, np.arange(10) * 64)
+        g4 = segment_grid(stub, overlap=4)
+        np.testing.assert_array_equal(g4.start, np.arange(37) * 16)
+        self.assertEqual(g4.times([1])[0, 0], stub.data_t0 + 16 * 5.0)
+        # the band of TDWaveformBase.fft: bins 1..9 of 1/320 Hz lie in [1e-4, 3e-2] Hz
+        self.assertEqual((g.bin_lo, g.num_freqs), (1, 9))
+        np.testing.assert_array_equal(g.window, tukey(64, 0.5))
+        x = np.random.default_rng(1).standard_normal((2, 64))
+        np.testing.assert_array_equal(g.transform(x), 5.0 * np.fft.rfft(g.window * x)[:, 1:10])
+        with self.assertRaises(ValueError):
+            segment_grid(stub, overlap=3)
+        stub.analysis_domain = "FD"
+        with self.assertRaises(ValueError):
+            segment_grid(stub)
+
+    def test_place_puts_a_local_template_on_the_grid(self):
+        g = self.grid
+        local = (np.arange(3 * 2 * g.num_freqs) + 1.0).reshape(1, 3, 2, g.num_freqs) * (1 + 1j)
+        out = g.place(local, np.array([g.t0 + 3 * g.duration]))
+        self.assertEqual(out.shape, (1, 3, g.start.size, g.num_freqs))
+        np.testing.assert_array_equal(out[:, :, 3:5], local)
+        self.assertFalse(np.delete(out, [3, 4], axis=2).any())
+        cropped = g.place(local, np.array([g.t0 + 9 * g.duration]))  # only its first segment fits
+        np.testing.assert_array_equal(cropped[:, :, 9], local[:, :, 0])
+        self.assertFalse(cropped[:, :, :9].any())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,231 @@
+"""Templates rebuilt as "reference template + correction", with the fallback always at hand.
+
+A proposal's tracks enter only through ``zeta = E exp(i (Psi - Psi0))``, its envelope relative to
+the reference's carrier, at nodes the correction backend chooses once per reference. A row is
+heterodyned when its tracks are complete, finite and cover what the backend needs, and when
+``zeta / zeta0`` turns slowly between nodes (the drift); every other row comes from the fallback.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+
+from ..utils.utility import asnumpy, get_array_module
+
+__all__ = ["NodeValues", "Correction", "HeterodynedTemplate"]
+
+
+@dataclass
+class NodeValues:
+    """A proposal's tracks relative to the reference, at the nodes (double precision).
+
+    Rows that are not ``ok`` hold zeros, so nothing that is not finite reaches a backend.
+    """
+
+    #: ``(R, C, nch, K)`` complex128: ``zeta - zeta0``.
+    dz: Any
+    #: ``(R, C, nch or 1, K)`` float64: ``Psi - Psi0``.
+    dpsi: Any
+    #: ``(R,)`` host bool: the row can be heterodyned (before the drift test).
+    ok: np.ndarray
+
+
+class Correction(ABC):
+    """Shared base of the correction backends: reference values at the nodes, and the validity
+    rule of a proposal (:meth:`relative_envelope`, :meth:`drift`).
+
+    A backend implements :meth:`_prepare` and :meth:`delta`, and may implement :meth:`_anchor`.
+    ``_prepare`` returns the host nodes ``(K,)`` and sets ``self._pairs`` ``(P, 2)`` int (node
+    pairs over which the drift is measured), ``self._need`` (an interval the proposal's tracks
+    must cover) and ``self._limit`` (an interval the proposal's signal must stay in), each
+    ``(t_lo, t_hi)``.
+
+    Args:
+        precision: ``"single"`` or ``"double"``, for what the backend builds from the reference
+            (tables, coefficients) and for the correction it returns.
+        signal_floor: An entry counts in the drift where ``|E0|`` exceeds this fraction of the
+            largest ``|E0|`` at the two nodes of a pair.
+        xp: Array module (``numpy`` or ``cupy``).
+    """
+
+    def __init__(self, precision: str = "single", signal_floor: float = 1e-2, xp=np):
+        if precision not in ("single", "double"):
+            raise ValueError(f"precision must be 'single' or 'double', got {precision!r}.")
+        self.precision = precision
+        self.signal_floor = float(signal_floor)
+        self.xp = xp
+        self.nodes = None  # (K,) host float64, set by set_reference
+        self.E0 = None  # (C, nch, K) complex128: the reference's envelope at the nodes
+        self.Psi0 = None  # (C, nch or 1, K) float64: the reference's carrier at the nodes
+        self._pairs = self._need = self._limit = None  # set by _prepare
+
+    def set_reference(self, tracks0, at_nodes) -> None:
+        """Prepare the backend for the reference ``tracks0`` (answers at any time).
+
+        ``at_nodes(nodes)`` returns the reference's tracks as a proposal's are made, so that
+        ``zeta - zeta0`` is exactly zero at the reference.
+        """
+        xp = self.xp
+        nodes = np.asarray(self._prepare(tracks0), dtype=np.float64)
+        ref = at_nodes(nodes)
+        self.nodes = nodes
+        self.E0 = xp.asarray(ref.envelope(nodes)[0], dtype=xp.complex128)
+        self.Psi0 = xp.asarray(ref.carrier(nodes)[0], dtype=xp.float64)
+        self._anchor()
+
+    def relative_envelope(self, tracks) -> NodeValues:
+        """``zeta - zeta0`` and ``Psi - Psi0`` of every row at the nodes, and which rows are ok."""
+        xp = self.xp
+        t_lo, t_hi = tracks.span()
+        s_lo, s_hi = tracks.signal_span()
+        same_components = tracks.num_components == self.E0.shape[0]
+        ok = (
+            np.asarray(tracks.ok, dtype=bool)
+            & same_components
+            & (t_lo <= self._need[0])
+            & (t_hi >= self._need[1])
+            & (s_lo >= self._limit[0])
+            & (s_hi <= self._limit[1])
+        )
+        if not same_components:  # cannot be compared with the reference at all
+            return NodeValues(
+                dz=xp.zeros((tracks.num_rows, *self.E0.shape), dtype=xp.complex128),
+                dpsi=xp.zeros((tracks.num_rows, *self.Psi0.shape), dtype=xp.float64),
+                ok=ok,
+            )
+        envelope = xp.asarray(tracks.envelope(self.nodes), dtype=xp.complex128)
+        carrier = xp.asarray(tracks.carrier(self.nodes), dtype=xp.float64)
+        finite = xp.isfinite(envelope).all(axis=(1, 2, 3))
+        finite &= xp.isfinite(carrier).all(axis=(1, 2, 3))
+        ok = ok & asnumpy(finite)
+        dpsi = carrier - self.Psi0
+        dz = envelope * xp.exp(1j * dpsi) - self.E0
+        keep = xp.asarray(ok)[:, None, None, None]
+        return NodeValues(dz=xp.where(keep, dz, 0.0), dpsi=xp.where(keep, dpsi, 0.0), ok=ok)
+
+    def drift(self, values: NodeValues) -> np.ndarray:
+        """Largest change of ``arg(zeta / zeta0)`` over the node pairs, ``(R,)`` host [rad].
+
+        The phase is the unwrapped carrier difference plus the wrapped phase of ``E conj(E0)``,
+        so a whole number of cycles between two nodes is not mistaken for none. Only the
+        (component, channel, pair) entries that carry signal count; rows not ok get ``inf``.
+        """
+        xp = self.xp
+        first, second = (xp.asarray(self._pairs[:, k]) for k in (0, 1))
+        envelope = (values.dz + self.E0) * xp.exp(-1j * values.dpsi)  # E
+        phase = values.dpsi + xp.angle(envelope * xp.conj(self.E0))
+        step = xp.abs(phase[..., second] - phase[..., first])  # (R, C, nch, P)
+        level = xp.abs(self.E0)
+        peak = xp.maximum(level[..., first], level[..., second]).max(axis=(0, 1))  # (P,)
+        carries = xp.minimum(level[..., first], level[..., second]) > self.signal_floor * peak
+        largest = asnumpy(xp.where(carries, step, 0.0).max(axis=(1, 2, 3)))
+        return np.where(values.ok, largest, np.inf)
+
+    @abstractmethod
+    def delta(self, values: NodeValues, tracks, rows):
+        """``dh = h - h0`` of the rows ``rows`` (host int), ``(len(rows), nch, ...)``."""
+
+    @abstractmethod
+    def _prepare(self, tracks0) -> np.ndarray:
+        """Build what the backend needs from the reference; return the host nodes ``(K,)`` and
+        set ``self._pairs``, ``self._need`` and ``self._limit``."""
+
+    def _anchor(self) -> None:
+        """Called by :meth:`set_reference` once ``E0`` and ``Psi0`` are stored."""
+
+
+class HeterodynedTemplate:
+    """A template generator that answers as ``fallback`` does, heterodyning where it can.
+
+    A row is heterodyned when its tracks are ok and its drift is at most ``max_drift``: its
+    template is ``h0 + delta`` and its other outputs are the reference's. Every other row comes
+    from ``fallback``, called on those rows only; rows keep the caller's order.
+
+    Args:
+        fallback: ``fallback(*params, **kwargs) -> (template (B, nch, ...), *extras)``, each
+            parameter a scalar or ``(B,)`` and each extra ``(B,)`` (start frequencies, times).
+        tracks_of: ``tracks_of(params, nodes, **kwargs) -> CarrierTracks`` of the rows of
+            ``params`` (a tuple); ``nodes=None`` asks for tracks that answer at any time.
+        correction: A :class:`Correction` backend.
+        max_drift: Largest drift of a heterodyned row [rad].
+    """
+
+    def __init__(self, fallback, tracks_of, correction: Correction, max_drift: float = 0.6):
+        self._generator = fallback
+        self.tracks_of = tracks_of
+        self.correction = correction
+        self.max_drift = float(max_drift)
+        self._reference = None  # fallback output of the reference: (h0, *extras), one row
+        self.last_heterodyned = np.zeros(0, dtype=bool)
+        self.last_drift = np.zeros(0)
+        self.num_heterodyned = 0
+        self.num_fallback = 0
+
+    def set_reference(self, *params, **kwargs) -> None:
+        """Make ``params`` (one row) the reference of every later call."""
+        self._reference = None
+        reference = tuple(self._generator(*params, **kwargs))
+        if reference[0].shape[0] != 1:
+            raise ValueError(f"The reference is one template, got {reference[0].shape[0]} rows.")
+        self.correction.set_reference(
+            self.tracks_of(params, None, **kwargs),
+            lambda nodes: self.tracks_of(params, nodes, **kwargs),
+        )
+        self._reference = reference
+
+    def __call__(self, *params, **kwargs):
+        """The templates of ``params``: the same tuple as ``fallback(*params, **kwargs)``."""
+        if self._reference is None:
+            raise RuntimeError("HeterodynedTemplate: call set_reference before asking templates.")
+        num = max(int(np.size(p)) for p in params)
+        tracks = self.tracks_of(params, self.correction.nodes, **kwargs)
+        values = self.correction.relative_envelope(tracks)
+        drift = self.correction.drift(values)
+        if drift.size != num:
+            raise ValueError(f"tracks_of returned {drift.size} rows for a batch of {num}.")
+        use = values.ok & (drift <= self.max_drift)
+        self.last_heterodyned, self.last_drift = use, drift
+        rows, others = np.flatnonzero(use), np.flatnonzero(~use)
+        self.num_heterodyned += rows.size
+        self.num_fallback += others.size
+        if rows.size == 0:
+            return self._generator(*params, **kwargs)
+        heterodyned = self._heterodyned(values, tracks, rows)
+        if others.size == 0:
+            return heterodyned
+        fallback = self._generator(*(_take(p, others, num) for p in params), **kwargs)
+        return tuple(_merge(a, b, rows, others) for a, b in zip(heterodyned, fallback))
+
+    def fallback(self, *params, **kwargs):
+        """The fallback's templates of ``params``, always available."""
+        return self._generator(*params, **kwargs)
+
+    def _heterodyned(self, values: NodeValues, tracks, rows: np.ndarray) -> tuple:
+        """``(h0 + delta, *extras of the reference)`` of the rows ``rows``."""
+        h0, *extras = self._reference
+        delta = self.correction.delta(values, tracks, rows)
+        if delta.shape[1:] != h0.shape[1:]:
+            raise ValueError(f"delta has shape {delta.shape[1:]} per row, h0 {h0.shape[1:]}.")
+        repeated = (get_array_module(e).repeat(e, rows.size) for e in extras)
+        return (h0 + delta, *repeated)
+
+
+def _take(p, rows: np.ndarray, num: int):
+    """Parameter ``p`` (a scalar or ``(num,)``) on the batch rows ``rows``."""
+    if np.ndim(p) == 0:  # the same for every row
+        return p
+    xp = get_array_module(p)
+    return xp.broadcast_to(p, (num,))[xp.asarray(rows)]
+
+
+def _merge(a, b, rows: np.ndarray, others: np.ndarray):
+    """One output of the batch: ``a`` on the rows ``rows`` and ``b`` on the rows ``others``."""
+    xp = get_array_module(b)
+    out = xp.empty((rows.size + others.size, *b.shape[1:]), dtype=xp.result_type(a, b))
+    out[xp.asarray(rows)] = a
+    out[xp.asarray(others)] = b
+    return out
