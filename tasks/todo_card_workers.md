@@ -335,6 +335,44 @@ multi-card run with both blocks and measure.
   MBH worker is back to its generator (1.3-3.9 GiB) in every sequence tried. The same mechanism exists
   in the main process of any run, pinning whatever frames first resolved the alias; not examined.
 
+### Single-card and CPU tests after the commits of 2026-12-02
+
+Done:
+- **Pool endurance (CPU, `pool_endurance.py`):** 200,000 round trips to two workers at 52 microseconds
+  each, then 3,000 with 1 MB each way at 1 ms; host memory flat (main 431 -> 438 MiB, workers 431 -> 435).
+- **A worker killed from outside mid-operation:** was reported only when the other workers had answered
+  (5.0 s in the test). The pool now waits on every pipe and every worker process at once: 0.56 s.
+- **The main process killed hard (SIGKILL) while its workers are busy:** the workers stayed until their
+  operation ended, holding their card's memory. Each worker is now tied to the main process (the kernel
+  kills it with its parent, and a watch thread leaves when the parent changes): gone after 0.1 s, and
+  the shared-memory segments it owned are removed by the resource tracker. Both are unit tests now.
+- **Workers never let JAX reserve their card:** a worker sets `XLA_PYTHON_CLIENT_PREALLOCATE=false`
+  for itself (a memory report that touched JAX before lisatools' JAX modules had reserved 31.6 GiB).
+- **Snapshots check the container's noise layout at every noise load**, not only when they are made.
+  (External noise rows belong to the GB band buffers, which read rows of the shared container's noise;
+  the shared container itself keeps one row per walker.)
+- **One worker with both generators (`worker_both_generators.py`):** host 8.1 GiB (EMRI 5.6, +2.5 for
+  MBH); card: cupy 11.2 GiB in use + JAX arena 3.6 GiB, i.e. about 15 GiB per worker for the whole run,
+  plus the snapshot of the proposing block. Seven workers: 57 GiB of host memory.
+- **Does a plan drop block another thread's driver allocations (`cufft_plan_drop_blocks.py`)?**
+  Inconclusive: on this card the transforms finish as fast as they are launched, so no long drop wait
+  could be produced in isolation.
+
+Still possible on one card (each needs a large share of card 7, which other jobs use):
+- The full recipe (GB, SOBBH, PSD, flows, with EMRI and MBH in workers mode) on one card, with the
+  resume check: integration with the other moves and the shared container. About 55-60 GiB of the card.
+- A soak run: both blocks in workers mode, the production ladder (12 temperatures, so real chunks of
+  36), five to ten iterations, worker memory logged per iteration, resume check at the end. ~40 GiB.
+- Seven MBH workers on the one card: concurrent start-up and JAX compilation with the shared caches.
+- Kill tests inside a real run (a worker mid-propose; the main process): clear error, no orphans.
+
+Only on two or more cards: the speed-up, templates read onto a card where the main process has no
+generator, and the plan-cache experiment in threads mode.
+
+Incident: the first version of `cufft_plan_drop_blocks.py` kept 300 results (62 GiB) on card 7 and hung
+for ten minutes; another session's job on that card (`gmm-mode-seeding`, `step_reuse.py`) died with an
+out-of-memory error at 14:45:46 and was restarted by that session. See `tasks/lessons.md`.
+
 ## Gates
 
 - After step 0: if the one-card workspace cannot be built cleanly from snapshot arrays, stop and
@@ -369,4 +407,57 @@ Not tested: two cards at once (speed-up), the MBH generator, a real container's 
 
 ## Review
 
-(to be filled in)
+### Deep review of the branch (2026-12-02) and what was done about it
+
+Ten findings. State after the fixes (all uncommitted on top of 6d2b0d9a):
+
+| # | Finding | State |
+|---|---------|-------|
+| 1 | The main card carries the main process's generators and a worker's (card 0 at 34.5 GiB between moves already) | open: measure with the full recipe on one card first |
+| 2 | `load_noise` put every card's noise in host memory at once (7 x 4.95 GiB) | fixed |
+| 3 | Clearing FEW's stored integrator error could silently stop working | fixed |
+| 4 | The mode was held in three fields (`_parallel`, `_run_threaded`, class default) | fixed |
+| 5 | Two ways to make per-source templates (EMRI override for threads, hook for workers) | deferred, see below |
+| 6 | Settings sent as hand-made (class, args, kwargs) triples in four places | fixed |
+| 7 | The `propose` wrapper's load/release was untested; one test set a private flag | fixed |
+| 8 | `noise_index` always equals `data_index` in the worker call | open (small) |
+| 9 | The `/proc` read at worker start-up fails on macOS | open (small) |
+| 10 | 1,151 lines of one-off scripts in `gf_dev/card_workers/` | open (prune before merging) |
+
+What the fixes are:
+- **2:** the noise goes one split at a time through one segment that is reused (`pool.run` with
+  `positions_per_split` so only that split's worker is asked). Host peak is one card's noise instead of
+  all of them. The workers now read one after the other instead of at the same time. Time: writing
+  into a new segment costs 1.0 s per GiB on this host and 0.05 s per GiB into one already written
+  (measured with a 0.83 GiB array, host only). From that I expect seven cards to load no slower than
+  with seven new segments, but this is an inference: it has not been timed on several cards.
+  If a worker fails, the later workers no longer get their noise in that call; the caller sees the same
+  error either way.
+- **3:** `EMRITDIWaveform` looks up FEW's integrator once in `__init__` and raises a `TypeError` if it is
+  not an `Integrate`; `wave_gen` clears `last_error` in a `finally`. A FEW layout change now fails at
+  construction instead of bringing the 11 GiB retention back unnoticed.
+- **4:** `MultiGPUMoveBase` stores `_parallel` only; `parallel` and `run_threaded` are read-only
+  properties. Tests that built moves without `__init__` now call `MultiGPUMoveBase.__init__`.
+- **6:** every settings object crosses a process boundary as `as_recipe(settings)` and is rebuilt with
+  `.build()` (snapshot layout and bookkeeping templates). Pickling the settings objects themselves was
+  rejected: some hold device arrays.
+- **7:** `test_propose_serves_the_leaves_and_releases_the_workers` drives the real wrapper with a
+  one-leaf stub of the parent `propose`, for a normal return and for an exception; it fails without the
+  noise load and without the release. The missing-noise test now uses `pool.drop`.
+
+**5 is deferred on purpose.** The EMRI `_compute_like_chunk` override is not only a second way to make
+templates: it also skips the base class's emptying of the memory pool after each chunk. Folding it into
+the base path changes the threaded path that the multi-card comparison uses as its baseline, and needs a
+decision on that emptying. After the baseline is measured.
+
+Checked after the fixes: 14 test modules on CPU (340 tests; the same two errors in `test_l2d_ports`
+that the unchanged main checkout gave on 2026-12-01), and `move_path_gpu_check.py emri 7` and `mbh 7`
+(likelihoods and bookkeeping templates identical to the main process's, worker back to 7.4 GiB / 1.4 GiB
+after release). That script uses a stand-in for the container (`MainSide`) and its reply format had to
+follow finding 6 (`recipe.build()`).
+A whole `propose` against the real container, after the fixes: the cut-down EMRI + PSD runs
+(`make_run_check.py`, card 7) in threads and in workers mode. Both ended without error, stale-snapshot
+refusal, non-finite likelihood or expose-invariant warning, and each resume rebuilt likelihoods equal to
+the stored ones to the last digit for all 6 walkers (difference 0). No segment left in `/dev/shm`.
+EMRI move 60 s threaded and 90 s with workers, on a card another job kept at 100 % (51 s and 75 s on
+2026-12-01), so no timing conclusion. Not re-run after the fixes: the MBH cut-down pair.

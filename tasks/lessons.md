@@ -143,3 +143,15 @@ allowed, in the script itself and before cupy or JAX are imported, and addresses
 argument alone is never enough. Comparisons between a process that sees every card and one that sees a single
 card are not valid either.
 
+## 2026-12-02 - a test on a shared card needs a memory bound and a time limit
+
+A scratch script of mine kept 300 FFT results alive (62 GiB) on card 7 while another user's job and another
+session's job of the same user were running there, then hung for ten minutes on the resulting error because a
+helper thread was never stopped. The other session's job died with an out-of-memory error at that time and had to
+be restarted. Earlier the same day two scripts let JAX start before `XLA_PYTHON_CLIENT_PREALLOCATE=false` was set,
+which reserved most of the card's free memory for a few seconds.
+Rules for anything I run on a card that is not mine alone: work out the peak allocation before running and keep it
+well under the free memory I read first; never accumulate results in a loop; helper threads are daemons and are
+stopped in a `finally`; every run has a hard `timeout`; any process that may import JAX sets the preallocation flag
+itself. Check who else is on the card before each run, not once per session.
+
