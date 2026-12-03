@@ -1,0 +1,45 @@
+reference: 8 modes x 3 channels, 4976 phentax nodes per mode, signal from day 7.22 to 20.04, merger at day 20; SNR 1737
+marching grids built in 1.7 s. Nodes, and their smallest / median / largest spacing [s]:
+    phentax / 1:  4976 nodes,     1.57 /    245.4 /       784; 876 of them from one hour before the merger on
+    phentax / 4:  1244 nodes,    17.04 /    982.0 /      2043; 219 of them from one hour before the merger on
+    phentax / 8:   622 nodes,    38.51 /   1965.4 /      3720; 109 of them from one hour before the merger on
+   phentax / 16:   311 nodes,    77.03 /   3936.2 /      7071; 54 of them from one hour before the merger on
+   phentax / 32:   156 nodes,   154.06 /   7872.5 /     13763; 27 of them from one hour before the merger on
+   phentax / 64:    78 nodes,   308.11 /  15832.1 /     27100; 13 of them from one hour before the merger on
+    march x 0.5:   425 nodes,     3.72 /   2908.8 /      5000; 146 of them from one hour before the merger on
+      march x 1:   236 nodes,     7.54 /   2142.7 /     10000; 84 of them from one hour before the merger on
+      march x 2:   141 nodes,    15.53 /   1398.5 /     20000; 50 of them from one hour before the merger on
+      march x 4:    92 nodes,    33.29 /   1237.7 /     40000; 32 of them from one hour before the merger on
+      march x 8:    49 nodes,    48.23 /   6885.2 /     80000; 20 of them from one hour before the merger on
+     march x 16:    37 nodes,   270.90 /  11846.0 /    139667; 12 of them from one hour before the merger on
+26 proposals in 152 s
+
+=== 1 step(s) from the reference: sqrt(<delta|delta>), worst over 11 parameters and 2 random directions
+         grid  nodes |     ratio    hybrid      diff     alone
+  phentax / 1   4976 |   9.8e-05   9.8e-05   1.0e-04   1.0e-04
+  phentax / 4   1244 |   4.2e-04   4.2e-04   3.3e-03   3.0e+00
+  phentax / 8    622 |   4.9e-03   4.9e-03   1.1e-02   8.2e+00
+ phentax / 16    311 |   2.8e-02   2.8e-02   3.9e-01   3.4e+02
+ phentax / 32    156 |   1.3e-01   1.3e-01   6.4e+00   7.8e+03
+ phentax / 64     78 |   2.7e-01   2.7e-01   2.8e+01   3.5e+04
+  march x 0.5    425 |   1.1e-04   1.1e-04   5.1e-04   4.0e-01
+    march x 1    236 |   5.2e-04   5.2e-04   6.9e-04   3.8e-01
+    march x 2    141 |   3.2e-04   3.2e-04   3.4e-03   2.8e+00
+    march x 4     92 |   2.1e-03   2.1e-03   5.8e-03   6.7e+00
+    march x 8     49 |   2.7e-02   2.7e-02   1.5e+01   1.4e+04
+   march x 16     37 |   2.6e-01   2.6e-01   3.7e+02   4.2e+05
+
+=== 10 step(s) from the reference: sqrt(<delta|delta>), worst over 11 parameters and 2 random directions
+         grid  nodes |     ratio    hybrid      diff     alone
+  phentax / 1   4976 |   9.8e-04   9.8e-04   1.0e-03   1.0e-03
+  phentax / 4   1244 |   4.2e-03   4.2e-03   9.3e-02   3.0e+00
+  phentax / 8    622 |   4.9e-02   4.9e-02   2.3e-01   8.2e+00
+ phentax / 16    311 |   2.8e-01   2.8e-01   9.0e+00   3.4e+02
+ phentax / 32    156 |   1.3e+00   1.3e+00   1.6e+02   7.9e+03
+ phentax / 64     78 |   2.7e+00   2.7e+00   7.1e+02   3.5e+04
+  march x 0.5    425 |   1.0e-03   1.0e-03   1.0e-02   4.0e-01
+    march x 1    236 |   5.3e-03   5.3e-03   1.5e-02   3.9e-01
+    march x 2    141 |   3.1e-03   3.1e-03   9.0e-02   2.8e+00
+    march x 4     92 |   2.1e-02   2.1e-02   1.4e-01   6.8e+00
+    march x 8     49 |   2.7e-01   2.7e-01   4.0e+02   1.4e+04
+   march x 16     37 |   2.6e+00   2.6e+00   9.1e+03   4.2e+05
