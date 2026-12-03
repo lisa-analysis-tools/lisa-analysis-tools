@@ -162,20 +162,19 @@ editable_install() {
 # ----------------------------------------------------------------------
 
 clone_or_reuse_sibling "$ORG" GPUBackendTools
-editable_install "$DEV_ROOT/GPUBackendTools" spline "${LAPACKE_FLAGS[@]}"
+editable_install "$DEV_ROOT/GPUBackendTools" feat-quintic-spline "${LAPACKE_FLAGS[@]}"
 
 clone_or_reuse_sibling "$ORG" Eryn
-editable_install "$DEV_ROOT/Eryn" dev "${LAPACKE_FLAGS[@]}"
+editable_install "$DEV_ROOT/Eryn" l2d-dev "${LAPACKE_FLAGS[@]}"
 
 echo ""
 echo "===> installing LAT (this repo: $LAT_DIR)"
-editable_install "$LAT_DIR" dev "${LAPACKE_FLAGS[@]}"
+editable_install "$LAT_DIR" l2d-dev "${LAPACKE_FLAGS[@]}"
 
-clone_or_reuse_sibling "$ORG" BBHx
-editable_install "$DEV_ROOT/BBHx" dev "${LAPACKE_FLAGS[@]}"
+pip install bbhx
 
 clone_or_reuse_sibling "$ORG" GBGPU
-editable_install "$DEV_ROOT/GBGPU" dev "${LAPACKE_FLAGS[@]}"
+editable_install "$DEV_ROOT/GBGPU" l2d-dev "${LAPACKE_FLAGS[@]}"
 
 clone_or_reuse_sibling "$ORG" LATW || \
     echo "WARN: LATW clone failed (skipping — tutorials repo is optional)"
@@ -195,14 +194,15 @@ if [ "$SKIP_FEW" != "1" ]; then
     clone_or_reuse_sibling BlackHolePerturbationToolkit FastEMRIWaveforms
     # FEW's gpu_backend branch reads the shared GBT_LAPACKE_* option names
     # (commit f5f51416), so it takes the same flag set as everything else.
-    editable_install "$DEV_ROOT/FastEMRIWaveforms" gpu_backend "${LAPACKE_FLAGS[@]}"
+    # editable_install "$DEV_ROOT/FastEMRIWaveforms" gpu_backend "${LAPACKE_FLAGS[@]}"
+    pip install fastemriwaveforms-cuda13x
 fi
 
 # lisa-on-gpu is being retired — opt-in only.
-if [ "$SKIP_LISA_ON_GPU" != "1" ]; then
-    clone_or_reuse_sibling mikekatz04 lisa-on-gpu
-    editable_install "$DEV_ROOT/lisa-on-gpu" tdi_on_fly "${LAPACKE_FLAGS[@]}"
-fi
+# if [ "$SKIP_LISA_ON_GPU" != "1" ]; then
+#     clone_or_reuse_sibling mikekatz04 lisa-on-gpu
+#     editable_install "$DEV_ROOT/lisa-on-gpu" tdi_on_fly "${LAPACKE_FLAGS[@]}"
+# fi
 
 echo ""
 echo "==> done. Verify with:"
