@@ -12,9 +12,10 @@ This module defines the base wrappers for waveform generation, including the app
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 import logging
 import os
-from typing import TYPE_CHECKING, Tuple
+from typing import TYPE_CHECKING, Any, Tuple
 
 import numpy as np
 
@@ -22,7 +23,7 @@ import numpy as np
 # lisatools.response since Phase 3B/3E.
 from ..response import pyResponseTDI
 from ..response.tdiconfig import TDIConfig
-from ..response.tdionfly import TDTDIonTheFly
+from ..response.tdionfly import TDTDIonTheFly, TDTDIOutput
 
 from ..domains import (
     DomainSettingsBase,
@@ -1372,6 +1373,26 @@ class TDPyResponseWaveformBase(TDWaveformBase):
 
 
 
+@dataclass
+class OnFlyTracks:
+    """Per-mode TDI tracks of :meth:`TDTDIOnFlyWaveformBase.build_tdi_tracks`, before the dense
+    evaluation.
+
+    One row per sub-source, row ``b * num_modes + m`` for mode ``m`` of binary ``b``; ``N``
+    response nodes, ``n`` mode samples. Times are absolute, in the detector frame.
+    """
+
+    # x (num_sub, N'); tdi_amp, tdi_phase (num_sub, nch, N'); phase_ref (num_sub, N');
+    # N' = N + 2 with the STFT zero anchors, else N
+    output: TDTDIOutput
+    num_binaries: int
+    num_modes: int
+    eval_times: Any  # (num_sub, N) response nodes, before the STFT zero anchors
+    mode_times: Any  # (num_sub, n) times of the mode samples (input times + delay)
+    mode_amplitudes: Any  # (num_sub, n) processed mode amplitudes at mode_times
+    inside: Any = None  # (num_sub, N) bool, only with caller nodes: the node was not clipped
+
+
 class TDTDIOnFlyWaveformBase(TDWaveformBase):
     """
     Base class for a time domain waveform that computes the LISA response with the "tdi on the fly" method.
@@ -1676,6 +1697,46 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         Returns:
             Tuple of (dense_times, tdi_channels) where `dense_times` has shape (Nbatch, num_times) and `tdi_channels` has shape (Nbatch, num_TDI_channels, num_times).
         """
+        tracks = self.build_tdi_tracks(
+            *args,
+            inclination=inclination,
+            psi=psi,
+            ra=ra,
+            dec=dec,
+            merger_time=merger_time,
+            **kwargs,
+        )
+        return self.evaluate_tdi_tracks(tracks)
+
+    def build_tdi_tracks(
+        self,
+        *args,
+        inclination: NDArrayLike = None,
+        psi: NDArrayLike = None,
+        ra: NDArrayLike = None,
+        dec: NDArrayLike = None,
+        merger_time: NDArrayLike = None,
+        evaluation_times: NDArrayLike = None,
+        fill_splines: bool = True,
+        **kwargs,
+    ) -> OnFlyTracks:
+        """
+        Run the on-the-fly response of each mode on its nodes, without the dense evaluation.
+
+        Steps 1 to 4 of :meth:`compute_tdi_channels`, which takes the same arguments. The nodes
+        are :meth:`get_evaluation_times` in the detector frame, with zero anchors at both ends for
+        an STFT target.
+
+        Args:
+            evaluation_times: Detector-frame times (K,) to use as nodes instead, for every
+                sub-source. Each is clipped to the sub-source's span (``inside`` marks those that
+                were not, a clipped node repeats the edge time); no anchors are added.
+            fill_splines: Build the output splines :meth:`evaluate_tdi_tracks` needs. Without
+                them only the values at the nodes are kept.
+
+        Returns:
+            :class:`OnFlyTracks` with ``num_sub = Nbatch * num_modes`` rows.
+        """
         if inclination is None:
             *args, inclination, psi, ra, dec, merger_time = args
 
@@ -1710,12 +1771,22 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         input_times = input_times.reshape(num_sub, -1)
 
         # step 2: Define the time array on which we are gonna evaluate the respone. it will be taken from the non padded one.
-        evaluation_times = self.get_evaluation_times(input_times)
+        own_nodes = evaluation_times is None
         # The input nodes are SSB-frame times, dense around the SSB merger. The TDI is evaluated
         # at detector-frame times, where the merger arrives k.x/c (up to ~500 s) earlier or
         # later. Shift the nodes by that delay so the dense part lands on the detector-frame merger.
         delay = self.detector_frame_delay(ra, dec, merger_time)
-        evaluation_times = evaluation_times + self.xp.repeat(delay, num_modes)[:, None]
+        mode_times = input_times + self.xp.repeat(delay, num_modes)[:, None]
+        inside = None
+        if own_nodes:
+            evaluation_times = self.get_evaluation_times(input_times)
+            evaluation_times = evaluation_times + self.xp.repeat(delay, num_modes)[:, None]
+        else:
+            # The caller's nodes are detector-frame times already. A node outside a sub-source's
+            # span is clipped to it: the kernel must not read beyond the padded input.
+            nodes = self.xp.tile(self.xp.asarray(evaluation_times), (num_sub, 1))
+            inside = (nodes >= mode_times[:, :1]) & (nodes <= mode_times[:, -1:])
+            evaluation_times = self.xp.clip(nodes, mode_times[:, :1], mode_times[:, -1:])
 
         # Pad the input on both sides. A node t (shifted by D = k.x_1(t_merger)/c) reads the
         # waveform at t - k.x(t)/c minus the TDI delays, i.e. up to |D| + tdi_buffer_time from
@@ -1749,19 +1820,16 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         dec_in = self.stack_parameter(dec, num_modes)
 
         # step 4: generate the TDI on-the-fly response for each source and mode
-        tdi_spline = tdi_generator(inclination_in, psi_in, ra_in, dec_in, return_spline=True)
-
-        # step 5: get the desired dense time array on which to evaluate the response
-        dense_times = self.get_dense_times(
-            evaluation_times
-        )  # shape nbinaries * num_modes, num_times
+        tdi_spline = tdi_generator(
+            inclination_in, psi_in, ra_in, dec_in, return_spline=fill_splines
+        )
 
         # step 5.5: extend TDI spline domain to safely taper the signal to zero.
         # STFT boundary snapping in `get_dense_times` can expand the domain by thousands of
         # seconds. Anchoring the spline's immediate edges at zero ensures that out-of-bounds
         # evaluation flawlessly returns 0.0 without causing massive polynomial extrapolation ringing.
         # todo check this. I've stopped looking at TOF for the moment
-        if self.analysis_domain == "STFT":
+        if self.analysis_domain == "STFT" and own_nodes:
             anchor_time_end = tdi_spline.x[:, -1:] + self.dt  # (num_sub, 1)
             anchor_time_start = tdi_spline.x[:, 0:1] - self.dt
 
@@ -1792,6 +1860,33 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
                 ],
                 axis=-1,
             )
+
+        return OnFlyTracks(
+            output=tdi_spline,
+            num_binaries=num_binaries,
+            num_modes=num_modes,
+            eval_times=evaluation_times,
+            mode_times=mode_times,
+            mode_amplitudes=input_amplitudes,
+            inside=inside,
+        )
+
+    def evaluate_tdi_tracks(self, tracks: OnFlyTracks) -> Tuple[NDArrayLike, NDArrayLike]:
+        """
+        Evaluate the tracks of :meth:`build_tdi_tracks` (built with ``fill_splines=True``) on the
+        dense data grid and sum the modes: steps 5 and 6 of :meth:`compute_tdi_channels`.
+
+        Returns:
+            Tuple of (dense_times, tdi_channels), shapes (Nbatch, num_times) and
+            (Nbatch, num_TDI_channels, num_times).
+        """
+        num_binaries, num_modes = tracks.num_binaries, tracks.num_modes
+        tdi_spline = tracks.output
+
+        # step 5: get the desired dense time array on which to evaluate the response
+        dense_times = self.get_dense_times(
+            tracks.eval_times
+        )  # shape nbinaries * num_modes, num_times
 
         # step 6: evaluate the TDI response on the dense time array
         tdi_out_raw = tdi_spline.eval_tdi(dense_times, error_out_of_bounds=False)
