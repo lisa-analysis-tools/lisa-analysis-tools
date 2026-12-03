@@ -121,9 +121,15 @@ def main():
     s3 = np.repeat(sgn, 3, axis=1)[:, None, :]
     q_ref = quad_fit((0.5 * a0).reshape(C, 3, NT, 3), half)                                          # (3, C, nch, NT)
 
-    def coeffs(src):
+    def coeffs(src, single_phase=False):
+        """Coefficients of ``zeta - zeta0``. ``single_phase``: the carriers are rounded to single
+        precision BEFORE their difference is taken (the wrong place to drop to single)."""
         a, r, car = envelope(src, t3)
-        zeta = 0.5 * a * np.exp(1j * s3 * ((r - r0) + (car - car0)[:, None, :]))
+        if single_phase:
+            dcar = (car.astype(np.float32) - car0.astype(np.float32)).astype(float)
+        else:
+            dcar = car - car0
+        zeta = 0.5 * a * np.exp(1j * s3 * ((r - r0) + dcar[:, None, :]))
         return quad_fit(zeta.reshape(C, 3, NT, 3), half) - q_ref
 
     def proposal(theta):
@@ -183,7 +189,9 @@ def main():
         if src is None:
             print(f"{label:>10s} {s:5g}  -- {why}")
             continue
-        rows.append(dict(label=label, scale=s, dh=dh, q=coeffs(src), model=[np.zeros_like(dh) for _ in range(3)]))
+        rows.append(dict(label=label, scale=s, dh=dh, q=coeffs(src), model=[np.zeros_like(dh) for _ in range(3)],
+                         q_bad=coeffs(src, single_phase=True), m32=np.zeros(dh.shape, dtype=np.complex64),
+                         m_bad=np.zeros_like(dh)))
     print(f"{len(rows)} proposals: exact templates and envelopes in {time.perf_counter() - tic:.0f} s")
 
     # ---- tables of the reference, one segment at a time, applied to every proposal
@@ -197,11 +205,17 @@ def main():
         M = [su.dt * np.fft.fft(su.window * tau ** p * E, axis=-1)[..., su.bin_lo:su.bin_lo + nf] for p in range(3)]
         own = sum(np.einsum("cx,cxk->xk", q_ref[p][:, :, jj], M[p]) for p in range(3))             # the reference from its own tables
         floor[jj] = np.linalg.norm(own - h0[:, jj]) / max(np.linalg.norm(h0[:, jj]), 1e-300)
+        M32 = [m.astype(np.complex64) for m in M]
         for row in rows:
             acc = np.zeros((3, nf), dtype=complex)
             for p in range(3):
                 acc = acc + np.einsum("cx,cxk->xk", row["q"][p][:, :, jj], M[p])
                 row["model"][p][:, jj] = acc
+            # the same with the tables and the coefficients in single precision (complex64 throughout)
+            row["m32"][:, jj] = sum(np.einsum("cx,cxk->xk", row["q"][p][:, :, jj].astype(np.complex64), M32[p])
+                                    for p in range(3))
+            # double arithmetic, but the carrier difference taken between single-precision carriers
+            row["m_bad"][:, jj] = sum(np.einsum("cx,cxk->xk", row["q_bad"][p][:, :, jj], M[p]) for p in range(3))
     print(f"tables + rebuilt templates: {time.perf_counter() - tic:.0f} s. The reference rebuilt from its own tables against "
           f"its exact fill, per segment: median {np.median(floor):.1e}, largest {floor.max():.1e} (segment {int(np.argmax(floor))} "
           f"of {NT}); the proposals below use h0 exact + tables for the DIFFERENCE only")
@@ -231,6 +245,20 @@ def main():
                 w[i] = max(w[i], v)
         for s, w in worst.items():
             print(f"  worst at scale {s:g}: rel dh {w[0]:.1e}; logL error: quadratic {w[1]:.1e}, linear {w[2]:.1e}, noise std {w[3]:.1e}")
+
+    # single precision: what it adds to the template, on the segments kept from tables
+    msk = keep["tail exact"]
+    print("\nsingle precision (tail exact). sqrt(<x|x>) of: the tables' own error in double | what complex64 tables and "
+          "coefficients add | what taking the carrier difference between single-precision carriers adds; worst per scale:")
+    for s in args.scales:
+        w = [0.0, 0.0, 0.0]
+        for r in rows:
+            if r["scale"] != s:
+                continue
+            base = r["model"][2][:, msk]
+            for i, d in enumerate((base - r["dh"][:, msk], r["m32"][:, msk].astype(complex) - base, r["m_bad"][:, msk] - base)):
+                w[i] = max(w[i], float(np.sqrt(su.inner_seg(d, d).sum())))
+        print(f"  scale {s:g}: {w[0]:.1e} | {w[1]:.1e} | {w[2]:.1e}")
 
     # where the error sits: per segment, summed over the proposals of each scale
     print("\nshare of <delta|delta> (3 numbers) in the last segments before the reference's tracks end, per scale:")

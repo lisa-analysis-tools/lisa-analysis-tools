@@ -67,7 +67,25 @@ def parse_args():
     p.add_argument("--lo", type=float, default=0.03)
     p.add_argument("--hi", type=float, default=0.1)
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--precision", action="store_true",
+                   help="single-precision check on the grids 'phentax / 1' and 'march x 2': the columns become "
+                        "ratio (double) | dev32: ratio - 1 at the nodes, its spline evaluation and the reference "
+                        "tracks it multiplies in single, h0 in double | all32: the ratio, its evaluation and the "
+                        "reference tracks in single, no h0 | phase32: double arithmetic, but phi - phi0 taken "
+                        "between single-precision carriers. dev32, all32 and phase32 are reported as what they "
+                        "ADD to the double ratio result.")
     return p.parse_args()
+
+
+def spline32(xn, yn, t):
+    """Cubic spline through ``(xn, yn)`` (1-D complex ``yn``): coefficients from scipy in double,
+    then the coefficients and the offsets from the interval starts cast to single for the evaluation."""
+    from scipy.interpolate import CubicSpline
+
+    c = CubicSpline(xn, yn).c.astype(np.complex64)                                            # (4, n - 1)
+    i = np.clip(np.searchsorted(xn, t, side="right") - 1, 0, xn.size - 2)
+    dx = (np.clip(t, xn[0], xn[-1]) - xn[i]).astype(np.float32)
+    return ((c[0, i] * dx + c[1, i]) * dx + c[2, i]) * dx + c[3, i]
 
 
 def main():
@@ -172,9 +190,10 @@ def main():
             nodes.append(q0 + dq)
         return np.array(nodes)
 
-    grids = [(f"phentax / {q}", ref.x[0][::q]) for q in THIN]
+    forms = ("ratio", "dev32", "all32", "phase32") if args.precision else FORMS
+    grids = [(f"phentax / {q}", ref.x[0][::q]) for q in ((1,) if args.precision else THIN)]
     tic = time.perf_counter()
-    for a in MARCH:
+    for a in ((2,) if args.precision else MARCH):
         g = march(float(a))
         grids.append((f"march x {a}", g))
     print(f"marching grids built in {time.perf_counter() - tic:.1f} s. Nodes, and their smallest / median / largest spacing [s]:")
@@ -252,18 +271,36 @@ def main():
                         continue
                     ratio[ch] = CubicSpline(xn[ok], zeta[ch, ok] / c0n[ch, ok])(np.clip(t, xn[ok][0], xn[ok][-1])) * c0t[ch]
                 out[gi, 0, :, i0:i1] += (ratio * E0).real
+                if args.precision:
+                    zeta_bad = cn * np.exp(-1j * (pn.astype(np.float32) - ref.phi_spl[m](xn).astype(np.float32)).astype(float))
+                    for ch in range(3):
+                        ok = rel_n[ch] > args.lo
+                        if ok.sum() < 4:
+                            for fi in (1, 2, 3):
+                                out[gi, fi, ch, i0:i1] += (ratio[ch] * E0).real
+                            continue
+                        track32 = (c0t[ch] * E0).astype(np.complex64)                        # dense reference track, single
+                        rho_n = zeta[ch, ok] / c0n[ch, ok]
+                        out[gi, 1, ch, i0:i1] += (c0t[ch] * E0).real + (spline32(xn[ok], rho_n - 1.0, t) * track32).real
+                        out[gi, 2, ch, i0:i1] += (spline32(xn[ok], rho_n, t) * track32).real
+                        bad = CubicSpline(xn[ok], zeta_bad[ch, ok] / c0n[ch, ok])(np.clip(t, xn[ok][0], xn[ok][-1])) * c0t[ch]
+                        out[gi, 3, ch, i0:i1] += (bad * E0).real
+                    continue
                 out[gi, 1, :, i0:i1] += ((w * ratio + (1 - w) * diff) * E0).real
                 out[gi, 2, :, i0:i1] += (diff * E0).real
                 out[gi, 3, :, i0:i1] += (CubicSpline(xn, cn, axis=-1)(t) * np.exp(-1j * CubicSpline(xn, pn)(t))).real
-        err = np.array([[np.sqrt(max(inner(out[gi, fi] - own, out[gi, fi] - own), 0.0)) for fi in range(len(FORMS))]
-                        for gi in range(len(grids))])
+        # with --precision the last three columns are measured against the double ratio result
+        base = [(own if (fi == 0 or not args.precision) else None) for fi in range(len(forms))]
+        err = np.array([[np.sqrt(max(inner(out[gi, fi] - (own if base[fi] is not None else out[gi, 0]),
+                                           out[gi, fi] - (own if base[fi] is not None else out[gi, 0])), 0.0))
+                         for fi in range(len(forms))] for gi in range(len(grids))])
         worst[s] = np.maximum(worst[s], err)
     print(f"{len(trials)} proposals in {time.perf_counter() - tic:.0f} s")
 
     for s in args.scales:
         print(f"\n=== {s:g} step(s) from the reference: sqrt(<delta|delta>), worst over {len(NAMES)} parameters and "
               f"{args.num_random} random directions"
-              f"\n{'grid':>13s} {'nodes':>6s} | " + " ".join(f"{name:>9s}" for name in FORMS))
+              f"\n{'grid':>13s} {'nodes':>6s} | " + " ".join(f"{name:>9s}" for name in forms))
         for gi, (label, g) in enumerate(grids):
             print(f"{label:>13s} {g.size:6d} | " + " ".join(f"{e:9.1e}" for e in worst[s][gi]))
 

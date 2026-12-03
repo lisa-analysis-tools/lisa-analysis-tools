@@ -1,0 +1,20 @@
+reference: 8 modes x 3 channels, 4976 phentax nodes per mode, signal from day 7.22 to 20.04, merger at day 20; SNR 1737
+marching grids built in 0.2 s. Nodes, and their smallest / median / largest spacing [s]:
+    phentax / 1:  4976 nodes,     1.57 /    245.4 /       784; 876 of them from one hour before the merger on
+      march x 2:   141 nodes,    15.53 /   1398.5 /     20000; 50 of them from one hour before the merger on
+39 proposals in 115 s
+
+=== 1 step(s) from the reference: sqrt(<delta|delta>), worst over 11 parameters and 2 random directions
+         grid  nodes |     ratio     dev32     all32   phase32
+  phentax / 1   4976 |   9.8e-05   2.7e-06   2.3e-03   5.2e+00
+    march x 2    141 |   3.2e-04   2.6e-06   2.5e-03   6.1e-01
+
+=== 10 step(s) from the reference: sqrt(<delta|delta>), worst over 11 parameters and 2 random directions
+         grid  nodes |     ratio     dev32     all32   phase32
+  phentax / 1   4976 |   9.8e-04   3.2e-05   2.5e-03   4.2e+00
+    march x 2    141 |   3.1e-03   5.7e-05   2.2e-03   5.6e-01
+
+=== 100 step(s) from the reference: sqrt(<delta|delta>), worst over 11 parameters and 2 random directions
+         grid  nodes |     ratio     dev32     all32   phase32
+  phentax / 1   4976 |   8.4e-03   2.6e-04   2.2e-03   4.3e+00
+    march x 2    141 |   3.2e-02   3.1e-04   2.2e-03   4.8e-01

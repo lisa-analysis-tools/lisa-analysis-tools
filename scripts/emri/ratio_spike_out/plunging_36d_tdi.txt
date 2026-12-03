@@ -1,8 +1,8 @@
-preset plunging: 144 segments of 6 h, 646 bins; 41 FEW modes, 80 harmonics x 3 channels; SNR 50.0; segments covered by the reference's tracks: 133 (today: 109 tracks, 24 exact fill); setup 25 s
-exact fill of those segments: 1.15 s; they hold SNR^2 2469.8, the last 2: 127.0
+preset plunging: 144 segments of 6 h, 646 bins; 41 FEW modes, 80 harmonics x 3 channels; SNR 50.0; segments covered by the reference's tracks: 133 (today: 109 tracks, 24 exact fill); setup 29 s
+exact fill of those segments: 1.17 s; they hold SNR^2 2469.8, the last 2: 127.0
 step with <dh|dh> = 1: m1 1.18e-01, m2 3.65e-05, a 2.81e-07, p0 4.72e-07, e0 3.84e-07, dist 3.97e-01, qK 8.53e-03, phiK 3.07e-02, Phi_phi0 9.06e-03, Phi_r0 1.53e-02, ra 4.55e-03, dec 2.43e-03
 30 proposals: exact templates and envelopes in 36 s
-tables + rebuilt templates: 8 s. The reference rebuilt from its own tables against its exact fill, per segment: median 1.8e-06, largest 5.5e-03 (segment 132 of 133); the proposals below use h0 exact + tables for the DIFFERENCE only
+tables + rebuilt templates: 19 s. The reference rebuilt from its own tables against its exact fill, per segment: median 1.8e-06, largest 5.5e-03 (segment 132 of 133); the proposals below use h0 exact + tables for the DIFFERENCE only
 
 === all: 133 segments from tables
  direction scale   <dh|dh> | rel dh with 1, 2, 3 numbers per (harmonic, channel, segment) | error of logL - logL0 with 3 numbers:  quadratic     linear  noise std
@@ -73,6 +73,10 @@ tables + rebuilt templates: 8 s. The reference rebuilt from its own tables again
   random 2    10     53.71 |   4.2e-02   1.9e-03   3.0e-04                                      |                                          -2.4e-05    2.6e-05    2.2e-03
   worst at scale 1: rel dh 2.3e-03; logL error: quadratic 1.2e-04, linear 1.5e-04, noise std 1.0e-03
   worst at scale 10: rel dh 5.9e-04; logL error: quadratic 2.4e-03, linear 1.4e-04, noise std 4.6e-03
+
+single precision (tail exact). sqrt(<x|x>) of: the tables' own error in double | what complex64 tables and coefficients add | what taking the carrier difference between single-precision carriers adds; worst per scale:
+  scale 1: 1.0e-03 | 7.1e-07 | 1.1e-01
+  scale 10: 4.6e-03 | 7.6e-06 | 1.1e-01
 
 share of <delta|delta> (3 numbers) in the last segments before the reference's tracks end, per scale:
   scale 1: last 1 0.92, last 2 0.99, last 4 1.00, last 8 1.00
