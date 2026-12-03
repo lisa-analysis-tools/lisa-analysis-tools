@@ -494,13 +494,13 @@ run one after the other. I read every diff, run the tests and commit.
   is untouched. `infomatrix.py`, `tests/test_globalfit_infomatrix.py`. Agent B, in parallel with A.
 - [x] **Fix 3 (should).** One path in `draw_from_point_value`: one point per source is lifted to one mode per
   source and `with_modes` goes. Agent C, after A (same file).
-- [ ] **Fix 4: not applied as proposed.** A hard check "every mode inside the prior" before the matrices would
+- [x] **Fix 4: closed without a change (user, 2026-12-03: the resampling makes sense).** A hard check "every mode inside the prior" before the matrices would
   refuse a point just outside the prior, which a numeric or fallback spread seeds today by redrawing. With
   fix 2 a mode outside the prior no longer reaches the waveform and stops at once when there is no fallback.
   Measured on the toy: a point 1e-4 below the amp edge is seeded with a numeric spread of 1e-3 (as one point and
   as a mode) and with `info_matrix` plus a fallback of 1e-3, in 3 to 4 resample passes. What stays: with a
   fallback, a mode far outside the prior stops the seeding only after every matrix (5 of 5 calls on the toy).
-  The strict check is about 6 lines if wanted; it is the user's choice.
+  No strict check is added: a point just outside the prior keeps being seeded by redrawing.
 - [x] Verify: the five test files, the toy reproductions of the review, the diff.
 
 **Result.** Commits `84cf56ad` (fixes 1 and 5), `ff44de59` (fix 2), `dc8ea19f` (fix 3). Each diff was read and
@@ -521,4 +521,4 @@ the tests re-run outside the agents.
   a one-point input is now a `ValueError` at once (before: a `RuntimeError` after all the resample passes).
 - Real candidates (CPU): seeds from the stored covariances of `candidate_0_18`, 42 and 4000 walkers: all inside
   the prior, no redraw, 5-6 and 500 walkers per mode, as before the fixes.
-- Still open: fix 4 (see its item above), and the points listed as not run in the review section. The fixes were not run on a GPU.
+- Still open: the points listed as not run in the review section. Fix 4 is closed (see its item above). The fixes were not run on a GPU.
