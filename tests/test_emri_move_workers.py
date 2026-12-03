@@ -22,6 +22,11 @@ from tests import test_aca_cpp_likelihood_backend as aca_tests
 NCH, NT, NF = 3, 4, 8
 
 
+def op_has(ctx, name):
+    """Whether a worker holds ``ctx.objects[name]``."""
+    return name in ctx.objects
+
+
 class FakeGenerator:
     """One source per call from scalar floats, like the EMRI generator's single-source path."""
 
@@ -219,6 +224,49 @@ class EMRIMoveWorkersTest(unittest.TestCase):
             make_move("serial", self.host)._compute_like_chunk(self.coords, self.data_index),
         )
         self.assertEqual(move._snapshot.release(), [0, 0])
+
+    def test_propose_serves_the_leaves_and_releases_the_workers(self):
+        """``propose`` around the parent's: the leaves score current residuals, the workers end empty."""
+        from unittest import mock
+
+        from lisatools.globalfit.moves.addremovemove import ResidualAddOneRemoveOneMove
+
+        reference = make_move("serial", self.host).compute_like(self.coords, self.data_index)
+        move = make_move("workers", self.host)
+        coords, data_index = self.coords, self.data_index
+        test = self
+
+        class LeafFailed(Exception):
+            pass
+
+        def held_by_workers():
+            return move.worker_pool.run(op_has, [(move.branch_name,)] * self.NUM_SPLITS)
+
+        def one_leaf(fail):
+            """The parent's ``propose`` reduced to what one leaf does with the likelihood."""
+
+            def propose(self, model, state):
+                self.setup_likelihood_here(None)
+                test.assertEqual(held_by_workers(), [True] * test.NUM_SPLITS)
+                np.testing.assert_array_equal(self.compute_like(coords, data_index), reference)
+                if fail:
+                    raise LeafFailed()
+                return "proposed"
+
+            return propose
+
+        for fail in (False, True):
+            with self.subTest(fail=fail):
+                with mock.patch.object(ResidualAddOneRemoveOneMove, "propose", one_leaf(fail)):
+                    if fail:
+                        with self.assertRaises(LeafFailed):
+                            move.propose(None, None)
+                    else:
+                        self.assertEqual(move.propose(None, None), "proposed")
+                self.assertEqual(held_by_workers(), [False] * self.NUM_SPLITS)
+                with self.assertRaises(RuntimeError) as raised:
+                    move.compute_like(coords, data_index)
+                self.assertIn("out of date", str(raised.exception))
 
     def test_bookkeeping_templates_come_from_the_workers(self):
         coords = np.random.default_rng(3).uniform(

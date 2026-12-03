@@ -148,7 +148,9 @@ class CardSnapshotTest(unittest.TestCase):
         self.assertEqual(self.pool.run(op_has, [("likelihood",)] * 2), [True, True])
 
     def test_worker_error_names_the_missing_noise(self):
-        self.snapshot._noise_loaded = True  # the main side believes it; the workers have nothing
+        self.snapshot.load_noise()
+        # the main side still believes it; the workers have nothing
+        self.pool.drop(self.snapshot.name)
         with self.assertRaises(CardWorkerError) as raised:
             self.snapshot.load_residuals()
         self.assertIn("call load_noise first", str(raised.exception))
