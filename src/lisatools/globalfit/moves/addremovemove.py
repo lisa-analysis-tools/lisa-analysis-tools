@@ -1486,7 +1486,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         return np.where(np.isfinite(likelihoods), likelihoods, -1e300)
 
     def propose(self, model, state):
-        if self._snapshot is None:
+        if self.parallel != "workers":
             return super().propose(model, state)
         # the noise does not change while this branch proposes; the residuals are sent before each leaf
         self._snapshot.load_noise()
@@ -1623,7 +1623,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         if on_gpu:
             self.acs.free_gpu_memory()
 
-        if self._snapshot is not None:
+        if self.parallel == "workers":
             self._snapshot.mark_stale()  # the workers' copy no longer matches: reloaded in setup_likelihood_here
 
         data_index = np.arange(coords.shape[0])
@@ -1729,7 +1729,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         """
 
         self.acs.compute_d_d_terms()
-        if self._snapshot is not None:
+        if self.parallel == "workers":
             self._snapshot.load_residuals()
 
     def compute_like(self, coords_in: np.ndarray, data_index: np.ndarray) -> np.ndarray:

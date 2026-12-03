@@ -47,7 +47,6 @@ class MultiGPUMoveBase:
         self.acs = acs
         self._run_async = run_async
         self._parallel = resolve_parallel(parallel, run_threaded)
-        self._run_threaded = self._parallel != "serial"
         # Cap on the number of waveform+likelihood evaluations a single device
         # runs at once. ``None`` keeps the all-at-once behaviour (every walker
         # on a split evaluated in one call); see :meth:`run_in_gpu_batches`.
@@ -57,13 +56,10 @@ class MultiGPUMoveBase:
     def run_async(self) -> bool:
         return self._run_async
 
-    #: the mode given at construction; ``None`` on an object set up without it, where ``_run_threaded`` decides
-    _parallel = None
-
     @property
     def parallel(self) -> str:
         """One of :data:`PARALLEL_MODES`."""
-        return self._parallel or ("threads" if self._run_threaded else "serial")
+        return self._parallel
 
     @property
     def run_threaded(self) -> bool:
@@ -72,7 +68,7 @@ class MultiGPUMoveBase:
         Also with ``parallel="workers"``: there the proposals' likelihoods go to the workers, and what
         stays in the main process (adding and removing the accepted sources) is threaded as before.
         """
-        return self._run_threaded
+        return self._parallel != "serial"
 
     @property
     def xp(self):
