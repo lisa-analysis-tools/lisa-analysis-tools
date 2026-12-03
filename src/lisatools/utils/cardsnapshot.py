@@ -27,7 +27,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-from .cardworkers import CardWorkerPool, WorkerContext
+from .cardworkers import CardWorkerPool, WorkerContext, as_recipe
 
 __all__ = ["CardSnapshot", "CardWorkspace", "WorkerSegment", "attached_segment", "read_entry"]
 
@@ -198,9 +198,8 @@ def _op_load_residuals(ctx: WorkerContext, name: str, spec: tuple, d_d: np.ndarr
     workspace.group = None  # the old group points into the arrays: gone before they are touched
     workspace.data = _read_shared(xp, spec, into=workspace.data)
     _free_upload_buffers(ctx)
-    settings_class, settings_args, settings_kwargs = layout["settings"]
     host = _WorkspaceHost(
-        settings_class(*settings_args, **settings_kwargs),
+        layout["settings"].build(),
         layout["nchannels"],
         layout["num_data"],
         workspace.data,
@@ -294,7 +293,8 @@ class CardSnapshot:
         # again: the layout can be switched after this object was made
         self._check_noise_layout(self.acs)
         strategy = self.acs.cpp_split(0)
-        settings = self.acs.settings
+        # rebuilt in the worker: the settings object can hold device arrays
+        settings = as_recipe(self.acs.settings)
         num_workers = self.pool.num_workers
         copied = in_workers = 0.0
         # One split at a time through one reused segment: the noise of all cards at once would be a host
@@ -313,7 +313,7 @@ class CardSnapshot:
                     segment = shared_memory.SharedMemory(create=True, size=max(1, array.nbytes))
                 self._write(array, segment)
                 layout = dict(
-                    settings=(type(settings), tuple(settings.args), dict(settings.kwargs)),
+                    settings=settings,
                     nchannels=int(self.acs.nchannels),
                     num_data=len(self.acs.gpu_splits[split]),
                     strategy_class=type(strategy),

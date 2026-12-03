@@ -152,8 +152,8 @@ def main():
             name, entries, settings = reply
             same, sizes = [], []
             with attached_segment(name) as buffer:
-                for row, entry, (cls, a, k) in zip(book, entries, settings):
-                    own = cls(*a, **k)
+                for row, entry, recipe in zip(book, entries, settings):
+                    own = recipe.build()
                     theirs = own.associated_class(read_entry(buffer, entry, cp), own)
                     ours = gen.get_signals_for_residuals(*row, **spec.residual_kwargs)
                     same.append(type(theirs) is type(ours) and theirs.arr.shape == ours.arr.shape

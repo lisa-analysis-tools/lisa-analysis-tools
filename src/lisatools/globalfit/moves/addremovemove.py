@@ -1271,16 +1271,18 @@ def _worker_residual_templates(ctx, generator_name, segment_name, method, method
     For ``parallel="workers"``: the main process holds no generator on this card, so the templates of the
     sources it adds to or takes out of its residuals come from the worker. Each template is the generator's
     domain signal for one source; its array goes through the worker's :class:`WorkerSegment` and its
-    settings travel as their class and recorded arguments.
+    settings travel as a :class:`~lisatools.utils.cardworkers.Rebuild` (class and recorded arguments),
+    because some settings classes hold device arrays.
 
     Memory: the worker holds all of the split's templates on its card until they are written (the threaded
     path holds one at a time), next to its snapshot, and the segment keeps them in host memory until the
     branch's snapshot is released.
 
     Returns:
-        ``(segment name, entries, settings)`` with one entry and one ``(class, args, kwargs)`` per row.
+        ``(segment name, entries, settings)`` with one entry and one settings recipe per row.
     """
     from ...utils.cardsnapshot import WorkerSegment
+    from ...utils.cardworkers import as_recipe
 
     generator = ctx.objects[generator_name]
     wave_gen = getattr(generator, method)
@@ -1292,9 +1294,8 @@ def _worker_residual_templates(ctx, generator_name, segment_name, method, method
                 f"{type(generator).__name__}.{method} returned a {type(signal).__name__}; the workers "
                 "can only hand a single domain signal per source to the main process."
             )
-        own = signal.settings
         arrays.append(signal.arr)
-        settings.append((type(own), tuple(own.args), dict(own.kwargs)))
+        settings.append(as_recipe(signal.settings))
         del signal
     segment = ctx.objects.get(segment_name)
     if segment is None:
@@ -1687,8 +1688,8 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         def _apply(positions: np.ndarray, split_idx: int):
             name, entries, settings = replies[split_idx]
             with attached_segment(name) as buffer:
-                for pos, entry, (settings_class, args, kwargs) in zip(positions, entries, settings):
-                    own = settings_class(*args, **kwargs)
+                for pos, entry, recipe in zip(positions, entries, settings):
+                    own = recipe.build()
                     sig = own.associated_class(read_entry(buffer, entry, self.acs.xp), own)
                     self.acs.signal_operation(sign, [sig], data_index=np.array([int(pos)]))
                     del sig
