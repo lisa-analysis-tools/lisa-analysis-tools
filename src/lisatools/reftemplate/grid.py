@@ -16,7 +16,7 @@ from ..utils.utility import tukey
 __all__ = ["SegmentGrid", "segment_grid"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)  # array fields: equality is identity
 class SegmentGrid:
     """Segments of a sampled series and the band of their transforms.
 

@@ -25,8 +25,9 @@ try:
 except ImportError:  # direct invocation from inside tests/
     from _reftemplate_synthetic import ChirpTracks, stub_waveform, toy_fallback
 
+DAY = 86400.0
 #: The toy tracks span 6 days; the test backend puts 5 nodes on it, 1.5 days apart.
-NODE_SPACING = 6 * 86400.0 / 4
+NODE_SPACING = 6 * DAY / 4
 
 
 def _chirps(params):
@@ -38,8 +39,19 @@ def _tracks_of(params, nodes, **kwargs):
     return _chirps(params)
 
 
+def _broken_at_nodes(broken):
+    """A ``tracks_of`` whose tracks at the nodes are ``broken(tracks, nodes)``."""
+
+    def tracks_of(params, nodes, **kwargs):
+        tracks = _chirps(params)
+        return tracks if nodes is None else broken(tracks, nodes)
+
+    return tracks_of
+
+
 class _LinearBackend(Correction):
-    """Five equally spaced nodes, consecutive pairs and a made-up linear ``delta``."""
+    """Five equally spaced nodes, consecutive pairs and a made-up linear ``delta``. The signal
+    must stay within a day of the nodes."""
 
     def __init__(self, tail):
         super().__init__(precision="double")
@@ -50,7 +62,7 @@ class _LinearBackend(Correction):
         nodes = np.linspace(t_lo[0], t_hi[0], 5)
         self._pairs = np.stack([np.arange(4), np.arange(1, 5)], axis=1)
         self._need = (nodes[0], nodes[-1])
-        self._limit = (-np.inf, np.inf)
+        self._limit = (nodes[0] - DAY, nodes[-1] + DAY)
         return nodes
 
     def delta(self, values, tracks, rows):
@@ -65,7 +77,13 @@ class HeterodynedTemplateTest(unittest.TestCase):
         self.theta0 = (0.0, 0.0, 0.0)
         self.tail = self.fallback(*self.theta0)[0].shape[1:]
         self.backend = _LinearBackend(self.tail)
-        self.het = HeterodynedTemplate(self.fallback, _tracks_of, self.backend, max_drift=0.6)
+        self.calls = []  # parameters of every call self.het makes to its fallback
+
+        def recorded(*params, **kwargs):
+            self.calls.append(params)
+            return self.fallback(*params, **kwargs)
+
+        self.het = HeterodynedTemplate(recorded, _tracks_of, self.backend, max_drift=0.6)
         self.near = (0.01, 2e-8, 0.05)  # drift 2 pi * 2e-8 Hz * NODE_SPACING = 0.016 rad per pair
         self.far = (0.0, 3.0 / (2 * np.pi * NODE_SPACING), 0.0)  # drift 3 rad per pair
         self.batch = tuple(np.array([n, f, n]) for n, f in zip(self.near, self.far))
@@ -94,8 +112,14 @@ class HeterodynedTemplateTest(unittest.TestCase):
         # checked before the last line calls the object again
         self.assertEqual(self.het.last_drift.shape, (3,))
         self.assertEqual((self.het.num_heterodyned, self.het.num_fallback), (2, 1))
+        self.assertEqual(len(self.calls), 2)  # the reference, then the fallback on row 1 only
+        np.testing.assert_array_equal(_chirps(self.calls[1]).offsets, [self.far])
+        for extra, expected in zip(out[1:], self.fallback(*self.batch)[1:]):
+            np.testing.assert_array_equal(extra, expected)
         np.testing.assert_array_equal(out[0][1], self.fallback(*self.far)[0][0])
-        np.testing.assert_array_equal(out[0][2], self.het(*self.near)[0][0])
+        near = self.het(*self.near)[0][0]
+        np.testing.assert_array_equal(out[0][0], near)
+        np.testing.assert_array_equal(out[0][2], near)
 
     def test_row_not_ok_or_not_finite_falls_back(self):
         def corrupted(params, nodes, **kwargs):
@@ -126,6 +150,78 @@ class HeterodynedTemplateTest(unittest.TestCase):
             self.backend.drift(self.backend.relative_envelope(self.one_cycle))[0], 6.0
         )
 
+    def test_span_rules_and_component_count(self):
+        self.het.set_reference(*self.theta0)
+        refused = {
+            "ends before the last node": ChirpTracks([0, 0, 0], t_end=5 * DAY),
+            "signal starts before the limit": ChirpTracks([0, 0, 0], t_lo=-2 * DAY),
+            "four components": ChirpTracks([0, 0, 0], f0=(2e-3,) * 4, fdot=(0,) * 4, amp=(1,) * 4),
+        }
+        for name, tracks in refused.items():
+            with self.subTest(name):
+                values = self.backend.relative_envelope(tracks)
+                self.assertFalse(values.ok[0])
+                self.assertEqual(self.backend.drift(values)[0], np.inf)
+        inside = ChirpTracks([0, 0, 0], t_lo=-0.5 * DAY)  # starts early, within the limit
+        self.assertTrue(self.backend.relative_envelope(inside).ok[0])
+
+    def test_reference_that_fails_its_own_rule_is_refused(self):
+        def nan_at_a_node(tracks, nodes):
+            envelope = tracks.envelope(nodes)
+            envelope[0, 0, 0, 2] = np.nan
+            spans = tracks.span(), tracks.signal_span()
+            return NodeTracks(nodes, envelope, tracks.carrier(nodes), *spans)
+
+        breaks = {
+            "not finite at a node": nan_at_a_node,
+            "not ok": lambda tracks, nodes: ChirpTracks(tracks.offsets, ok=[False]),
+            "span short of the nodes": lambda tracks, nodes: ChirpTracks(
+                tracks.offsets, t_end=5 * DAY
+            ),
+        }
+        for name, broken in breaks.items():
+            with self.subTest(name):
+                het = HeterodynedTemplate(self.fallback, _tracks_of, _LinearBackend(self.tail))
+                het.set_reference(*self.theta0)  # a valid reference first: it must be dropped
+                het.tracks_of = _broken_at_nodes(broken)
+                with self.assertRaises(ValueError):
+                    het.set_reference(*self.theta0)
+                self.assertIsNone(het.correction.E0)
+                with self.assertRaisesRegex(RuntimeError, "set_reference"):
+                    het(*self.near)
+
+    def test_forgotten_hook_is_named(self):
+        class Forgetful(_LinearBackend):
+            def _prepare(self, tracks0):
+                nodes = super()._prepare(tracks0)
+                self._limit = None
+                return nodes
+
+        het = HeterodynedTemplate(self.fallback, _tracks_of, Forgetful(self.tail))
+        with self.assertRaisesRegex(NotImplementedError, "_limit"):
+            het.set_reference(*self.theta0)
+
+    def test_fallback_on_another_grid_raises(self):  # would broadcast silently into the batch
+        def lopsided(*params, **kwargs):
+            """The reference's template keeps one bin, every other call all of them."""
+            template, *extras = self.fallback(*params)
+            return (template if np.ndim(params[1]) else template[..., :1], *extras)
+
+        het = HeterodynedTemplate(lopsided, _tracks_of, _LinearBackend(self.tail[:-1] + (1,)))
+        het.set_reference(*self.theta0)
+        with self.assertRaisesRegex(ValueError, "same grid"):
+            het(*self.batch)
+
+    def test_extras_keep_their_shape(self):  # per-row extras need not be 1-D
+        def paired(*params, **kwargs):
+            template, start_freqs, start_times = self.fallback(*params)
+            return template, np.stack([start_freqs, start_times], axis=-1)
+
+        het = HeterodynedTemplate(paired, _tracks_of, _LinearBackend(self.tail))
+        het.set_reference(*self.theta0)
+        near2 = tuple(np.full(2, p) for p in self.near)
+        np.testing.assert_array_equal(het(*near2)[1], paired(*near2)[1])
+
     def test_delta_of_another_shape_raises(self):  # (..., 1) would broadcast silently
         het = HeterodynedTemplate(self.fallback, _tracks_of, _LinearBackend(self.tail[:-1] + (1,)))
         het.set_reference(*self.theta0)
@@ -155,6 +251,8 @@ class HeterodynedTemplateTest(unittest.TestCase):
         np.testing.assert_array_equal(g.window, tukey(64, 0.5))
         x = np.random.default_rng(1).standard_normal((2, 64))
         np.testing.assert_array_equal(g.transform(x), 5.0 * np.fft.rfft(g.window * x)[:, 1:10])
+        self.assertNotEqual(g, segment_grid(stub))  # equality is identity, no array comparison
+        self.assertIn(g, {g})
         with self.assertRaises(ValueError):
             segment_grid(stub, overlap=3)
         stub.analysis_domain = "FD"

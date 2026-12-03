@@ -68,13 +68,27 @@ class Correction(ABC):
 
         ``at_nodes(nodes)`` returns the reference's tracks as a proposal's are made, so that
         ``zeta - zeta0`` is exactly zero at the reference.
+
+        Raises:
+            NotImplementedError: if ``_prepare`` did not set one of its hooks.
+            ValueError: if the reference fails its own validity rule (not ok, not finite at the
+                nodes, or outside the spans); the backend is then left without a reference.
         """
         xp = self.xp
         nodes = np.asarray(self._prepare(tracks0), dtype=np.float64)
+        missing = [name for name in ("_pairs", "_need", "_limit") if getattr(self, name) is None]
+        if missing:
+            raise NotImplementedError(f"{type(self).__name__}._prepare did not set {missing}.")
         ref = at_nodes(nodes)
         self.nodes = nodes
         self.E0 = xp.asarray(ref.envelope(nodes)[0], dtype=xp.complex128)
         self.Psi0 = xp.asarray(ref.carrier(nodes)[0], dtype=xp.float64)
+        if not self.relative_envelope(ref).ok[0]:  # its dz is exactly zero: one evaluation
+            self.nodes = self.E0 = self.Psi0 = None
+            raise ValueError(
+                "The reference fails its own validity rule: its tracks are not ok, not finite "
+                "at the nodes, short of the span the backend needs or outside its limit."
+            )
         self._anchor()
 
     def relative_envelope(self, tracks) -> NodeValues:
@@ -127,7 +141,12 @@ class Correction(ABC):
 
     @abstractmethod
     def delta(self, values: NodeValues, tracks, rows):
-        """``dh = h - h0`` of the rows ``rows`` (host int), ``(len(rows), nch, ...)``."""
+        """``dh = h - h0`` of the rows ``rows``, ``(len(rows), nch, ...)`` with the tail of ``h0``.
+
+        ``values`` and ``tracks`` hold all ``R`` rows of the call; ``rows`` (host int) selects
+        the heterodyned ones. A row whose ``values.dz`` is zero must get an exact zero, so that
+        the reference returns ``h0`` bit for bit.
+        """
 
     @abstractmethod
     def _prepare(self, tracks0) -> np.ndarray:
@@ -147,7 +166,11 @@ class HeterodynedTemplate:
 
     Args:
         fallback: ``fallback(*params, **kwargs) -> (template (B, nch, ...), *extras)``, each
-            parameter a scalar or ``(B,)`` and each extra ``(B,)`` (start frequencies, times).
+            parameter a scalar or ``(B,)`` and each extra ``(B, ...)`` (start frequencies,
+            times). It must put every batch on one fixed grid: the same template tail whatever
+            the rows, and extras that do not depend on the row (heterodyned rows take the
+            reference's). In a mixed batch it is called on the other rows only, with ``**kwargs``
+            unchanged.
         tracks_of: ``tracks_of(params, nodes, **kwargs) -> CarrierTracks`` of the rows of
             ``params`` (a tuple); ``nodes=None`` asks for tracks that answer at any time.
         correction: A :class:`Correction` backend.
@@ -210,7 +233,7 @@ class HeterodynedTemplate:
         delta = self.correction.delta(values, tracks, rows)
         if delta.shape[1:] != h0.shape[1:]:
             raise ValueError(f"delta has shape {delta.shape[1:]} per row, h0 {h0.shape[1:]}.")
-        repeated = (get_array_module(e).repeat(e, rows.size) for e in extras)
+        repeated = (get_array_module(e).repeat(e, rows.size, axis=0) for e in extras)
         return (h0 + delta, *repeated)
 
 
@@ -224,6 +247,11 @@ def _take(p, rows: np.ndarray, num: int):
 
 def _merge(a, b, rows: np.ndarray, others: np.ndarray):
     """One output of the batch: ``a`` on the rows ``rows`` and ``b`` on the rows ``others``."""
+    if a.shape[1:] != b.shape[1:]:  # assigning one into the other could broadcast silently
+        raise ValueError(
+            f"The fallback's rows have shape {b.shape[1:]}, the heterodyned rows {a.shape[1:]}: "
+            "the fallback must put every batch on the same grid."
+        )
     xp = get_array_module(b)
     out = xp.empty((rows.size + others.size, *b.shape[1:]), dtype=xp.result_type(a, b))
     out[xp.asarray(rows)] = a
