@@ -14,7 +14,7 @@ import warnings
 import numpy as np
 
 from lisatools.reftemplate.dense_tracks import DenseTracks
-from lisatools.reftemplate.marching import marching_grid
+from lisatools.reftemplate.marching import ARM_DELAY, marching_grid
 
 try:
     from tests._reftemplate_synthetic import ChirpTracks
@@ -27,6 +27,10 @@ TIMES = np.arange(0.0, T, 5.0)
 F0 = (2e-3, 3.1e-3, 4.7e-3, 2.5e-3)
 FDOT = (2e-10, -1e-10, 5e-10, 1e-10)
 AMP = (1.0, 0.6, 0.3, 0.0)
+#: Length of the amplitude onset of the marching tests [s].
+RAMP = 3000.0
+#: Native nodes for the fading reference: 600 s apart, so +-16 of them span +-9600 s.
+NATIVE = np.arange(0.0, T + 1.0, 600.0)
 
 
 class _FadingChirps(ChirpTracks):
@@ -47,6 +51,12 @@ class _FadingChirps(ChirpTracks):
         return (self.envelope(t)[row] * np.exp(1j * self.carrier(t)[row])).real.sum(axis=0)
 
 
+def _onset(t):
+    """``(1, M)``: a raised cosine from 0 to 1 over the first ``RAMP`` seconds, then flat."""
+    t = np.asarray(t, dtype=np.float64)
+    return np.where(t < RAMP, np.sin(0.5 * np.pi * t / RAMP) ** 2, 1.0)[None]
+
+
 def _chirps(offsets, components=4, cls=ChirpTracks, **kwargs):
     """The fixture's chirps (the first ``components`` of them) at ``offsets = (da, df, dphi)``."""
     kwargs = {"t_hi": T, **kwargs}
@@ -59,8 +69,9 @@ def _node_grid(tracks0):
     return marching_grid(tracks0.frequency, tracks0.amplitude, t_lo, t_hi)
 
 
-def _dense(precision="single", node_grid=_node_grid):
-    return DenseTracks(lambda tracks0: TIMES, node_grid, lambda t, dh: dh, precision=precision)
+def _dense(precision="single", node_grid=_node_grid, **kwargs):
+    identity = lambda t, dh: dh  # noqa: E731
+    return DenseTracks(lambda _: TIMES, node_grid, identity, precision=precision, **kwargs)
 
 
 def _with_reference(dense, reference):
@@ -100,15 +111,54 @@ class MarchingGridTest(unittest.TestCase):
         self.assertLess(loose.size, marching_grid(self.freq, self.amp, 0.0, T).size)
 
     def test_marching_grid_resolves_an_onset(self):
-        ramp = 3000.0
+        g = marching_grid(self.freq, _onset, 0.0, T)
+        self.assertGreaterEqual(np.count_nonzero(g <= RAMP), 8)
+        self.assertLess(g.size, 200)
+        # the amplitude floor ends the refinement at the zero; without it, steps of dq_min
+        self.assertGreater(np.diff(g).min(), 10.0)
+        no_floor = marching_grid(self.freq, _onset, 0.0, T, amp_floor=0.0)
+        self.assertEqual(np.diff(no_floor).min(), 0.25)
 
-        def onset(t):  # raised cosine from 0 to 1 over the first 3000 s, then flat
+    def test_marching_grid_tests_the_magnitude(self):  # a signed amplitude must not stall it
+        span = 2.0e4
+        np.testing.assert_array_equal(
+            marching_grid(self.freq, lambda t: -_onset(t), 0.0, span),
+            marching_grid(self.freq, _onset, 0.0, span),
+        )
+
+    def test_marching_grid_checks_the_delays(self):
+        """A 10 s frequency step at 1000 s: the delayed frequencies still step after it ends."""
+
+        def freq(t):
             t = np.asarray(t, dtype=np.float64)
-            return np.where(t < ramp, np.sin(0.5 * np.pi * t / ramp) ** 2, 1.0)[None]
+            return (1e-3 * (1.0 + 0.5 * np.clip((t - 1000.0) / 10.0, 0.0, 1.0)))[None]
 
-        g = marching_grid(self.freq, onset, 0.0, T)
-        self.assertGreaterEqual(np.count_nonzero(g <= ramp), 8)
-        self.assertLess(g.size, 200)  # the floor ends the bisection at the zero
+        def after_the_step(g):
+            return np.count_nonzero((g > 1010.0) & (g < 1010.0 + 4 * ARM_DELAY))
+
+        g = marching_grid(freq, self.amp, 0.0, 5000.0)
+        undelayed = marching_grid(freq, self.amp, 0.0, 5000.0, delays=(0.0,))
+        self.assertGreater(after_the_step(g), after_the_step(undelayed))
+        self.assertGreater(g.size, undelayed.size)
+
+    def test_marching_grid_has_no_sliver_at_the_end(self):  # 0.1 s left after the last full step
+        def flat(t):
+            return np.full((1, np.size(t)), 1e-3)
+
+        g = marching_grid(flat, self.amp, 0.0, 3.0e4 + 0.1)
+        np.testing.assert_array_equal(g, [0.0, 1.0e4, 2.0e4, 3.0e4 + 0.1])
+
+    def test_marching_grid_refuses_degenerate_inputs(self):  # each would never end, or quit
+        degenerate = {
+            "t_hi <= t_lo": {"t_hi": 0.0},
+            "a <= 0": {"a": 0.0},
+            "dq_min <= 0": {"dq_min": 0.0},
+            "cap <= 0": {"cap": 0.0},
+            "grow < 1": {"grow": 0.5},
+        }
+        for name, kwargs in degenerate.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "marching_grid needs"):
+                marching_grid(self.freq, self.amp, **{"t_lo": 0.0, "t_hi": T, **kwargs})
 
 
 class DenseTracksTest(unittest.TestCase):
@@ -148,11 +198,38 @@ class DenseTracksTest(unittest.TestCase):
         self.assertEqual((d32.dtype, d64.dtype), (np.float32, np.float64))
         self.assertLess(_relative_error(d32, d64), 1e-5)
 
-    def test_span_rule(self):
-        for shift, ok in ((100.0, True), (-100.0, True), (1000.0, False), (-1000.0, False)):
-            with self.subTest(shift=shift):
-                shifted = _chirps([0.0, 0.0, 0.0], t_lo=shift, t_hi=T + shift)
-                self.assertEqual(self.dense.relative_envelope(shifted).ok[0], ok)
+    def test_span_rule(self):  # need (300 s, T - 300 s), limit (-300 s, T + 300 s)
+        cases = {
+            "shifted by +100 s": (100.0, T + 100.0, True),
+            "shifted by -100 s": (-100.0, T - 100.0, True),
+            "shifted by +1000 s": (1000.0, T + 1000.0, False),
+            "shifted by -1000 s": (-1000.0, T - 1000.0, False),
+            "200 s longer at both ends": (-200.0, T + 200.0, True),
+            "starts 400 s early (limit only)": (-400.0, T, False),
+            "ends 400 s late (limit only)": (0.0, T + 400.0, False),
+        }
+        for name, (t_lo, t_hi, ok) in cases.items():
+            with self.subTest(name):
+                tracks = _chirps([0.0, 0.0, 0.0], t_lo=t_lo, t_hi=t_hi)
+                self.assertEqual(self.dense.relative_envelope(tracks).ok[0], ok)
+
+    def test_reference_not_finite_at_a_sample_is_refused(self):  # 0 x NaN would poison every row
+        ref = _chirps([0.0, 0.0, 0.0])
+        envelope = ref.envelope
+        ref.envelope = lambda t: np.where(np.asarray(t) == 5.0, np.nan, envelope(t))  # no node
+        with self.assertRaisesRegex(ValueError, "finite"):
+            _with_reference(_dense(), ref)
+
+    def test_degenerate_node_grids_are_refused(self):
+        grids = {"one node": [0.0], "not increasing": [0.0, 2e4, 1e4, T], "2-D": [[0.0, T]]}
+        for name, nodes in grids.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "node grid"):
+                _with_reference(_dense(node_grid=lambda _: np.array(nodes)), self.ref)
+        natives = {"not increasing": NATIVE[::-1], "one per component": np.stack([NATIVE] * 4)}
+        for name, native in natives.items():
+            ref = _chirps([0.0, 0.0, 0.0], cls=_FadingChirps, native_nodes=native)
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "native_nodes"):
+                _with_reference(_dense(), ref)
 
     def test_rows_are_independent(self):
         dense = _with_reference(_dense("double"), self.ref)
@@ -163,13 +240,28 @@ class DenseTracksTest(unittest.TestCase):
             np.testing.assert_allclose(batch[k], alone, rtol=0, atol=1e-12 * np.abs(alone).max())
 
     def test_nodes_where_the_reference_vanishes_are_left_out(self):  # else 0 / 0 at node 0
-        native = np.arange(0.0, T + 1.0, 600.0)
-        for name, native_nodes in (("node grid", None), ("native nodes", native)):
+        for name, native_nodes in (("node grid", None), ("native nodes", NATIVE)):
             with self.subTest(name), np.errstate(divide="raise", invalid="raise"):
                 ref = _chirps([0.0, 0.0, 0.0], cls=_FadingChirps, native_nodes=native_nodes)
                 near = _chirps(self.near.offsets, cls=_FadingChirps)
-                dh = _delta(_with_reference(_dense(), ref), near)[0]
+                dense = _with_reference(_dense(), ref)
+                # of the components that carry signal, only node 0 of component 0 is left out
+                left_out = np.argwhere(~dense.usable[:3]).tolist()
+                self.assertEqual(left_out, [[0, 0, 0], [0, 1, 0], [0, 2, 0]])
+                dh = _delta(dense, near)[0]
                 self.assertLess(_relative_error(dh, _truth(near, ref)), 1e-3)
+
+    def test_local_maximum_is_taken_over_native_nodes(self):
+        """``lo = 0.3`` on the fading component: +-16 grid nodes see the whole fade (peak 1),
+        +-16 native nodes only +-9600 s of it, so nodes 1 and 2 count only with the latter."""
+        left_out = {}
+        for name, native_nodes in (("node grid", None), ("native nodes", NATIVE)):
+            ref = _chirps([0.0, 0.0, 0.0], cls=_FadingChirps, native_nodes=native_nodes)
+            left_out[name] = np.flatnonzero(~_with_reference(_dense(lo=0.3), ref).usable[0, 0])
+        self.assertEqual(
+            {k: v.tolist() for k, v in left_out.items()},
+            {"node grid": [0, 1, 2], "native nodes": [0]},
+        )
 
 
 if __name__ == "__main__":

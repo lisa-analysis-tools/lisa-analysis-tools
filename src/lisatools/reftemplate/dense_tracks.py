@@ -31,17 +31,23 @@ class DenseTracks(Correction):
 
     Args:
         sample_times: ``sample_times(tracks0) -> (M,)`` host times at which ``dh`` is built.
-        node_grid: ``node_grid(tracks0) -> (K,)`` host nodes (for instance a marching grid).
+        node_grid: ``node_grid(tracks0) -> (K,)`` increasing host nodes, at least 2 (for
+            instance a marching grid).
         to_domain: ``to_domain(times (M,), dh (R, nch, M)) -> (R, nch, ...)`` on the grid of
             ``h0``; ``times`` are the host sample times.
         lo: A node enters the ratio spline of a (component, channel) where ``|E0|`` exceeds
             ``lo`` times its local maximum.
         half_width: The local maximum is taken over ``+- half_width`` of the reference's
-            ``native_nodes`` (of the node grid when it has none).
+            ``native_nodes`` (of the node grid when it has none): one increasing ``(N,)`` host
+            array shared by all components.
         edge_margin: [s] See above.
         precision, signal_floor, xp: As :class:`Correction`. ``"single"`` keeps the dense
             reference tracks, the spline coefficients and the sample offsets in single precision
             and accumulates ``dh`` in ``float32``.
+
+    Attributes:
+        usable: ``(C, nch, K)`` host bool, set with the reference: the nodes where the ratio is
+            defined. A (component, channel) with fewer than 4 takes the difference form.
     """
 
     def __init__(
@@ -66,6 +72,7 @@ class DenseTracks(Correction):
         self.edge_margin = float(edge_margin)
         self._real = np.float32 if precision == "single" else np.float64
         self._complex = np.complex64 if precision == "single" else np.complex128
+        self.usable = None
 
     def delta(self, values, tracks, rows):
         """``dh`` of the rows ``rows``: the sum of the (component, channel) terms, through
@@ -74,23 +81,30 @@ class DenseTracks(Correction):
         dz = values.dz[xp.asarray(rows)]
         dh = xp.zeros((dz.shape[0], dz.shape[2], self.times.size), dtype=self._real)
         for term in self._terms:
-            y = dz[:, term.component, term.channel, term.spline.nodes]
+            y = dz[:, term.component, term.channel, term.spline.index]
             if term.divisor is not None:
                 y = y / term.divisor  # rho - 1 at the usable nodes, in double
             dh[:, term.channel] += (term.spline(y) * term.dense).real
         return self.to_domain(self.times, dh)
 
     def _prepare(self, tracks0):
+        """Everything is checked before anything is stored: a refused reference leaves the
+        backend as it was."""
         xp = self.xp
-        self.times = np.asarray(asnumpy(self.sample_times(tracks0)), dtype=np.float64)
+        times = np.asarray(asnumpy(self.sample_times(tracks0)), dtype=np.float64)
         nodes = np.asarray(asnumpy(self.node_grid(tracks0)), dtype=np.float64)
+        if nodes.ndim != 1 or nodes.size < 2 or not (np.diff(nodes) > 0).all():
+            raise ValueError(f"The node grid must hold at least 2 increasing times, got {nodes}.")
         t_lo, t_hi = (float(v[0]) for v in tracks0.span())
-        inside = (self.times >= t_lo) & (self.times <= t_hi)
-        envelope = xp.asarray(tracks0.envelope(self.times[inside])[0], dtype=xp.complex128)
-        phase = xp.exp(1j * xp.asarray(tracks0.carrier(self.times[inside])[0], dtype=xp.float64))
-        self._track0 = self._at_samples(envelope * phase, inside)  # (C, nch, M)
-        self._phase0 = self._at_samples(phase, inside)  # (C, nch or 1, M)
-        self._native = _native_level(tracks0, t_lo, t_hi)
+        native = _native_level(tracks0, t_lo, t_hi)
+        inside = (times >= t_lo) & (times <= t_hi)
+        envelope = xp.asarray(tracks0.envelope(times[inside])[0], dtype=xp.complex128)
+        phase = xp.exp(1j * xp.asarray(tracks0.carrier(times[inside])[0], dtype=xp.float64))
+        track0 = self._at_samples(envelope * phase, inside)  # (C, nch, M)
+        phase0 = self._at_samples(phase, inside)  # (C, nch or 1, M)
+        if not (xp.isfinite(track0).all() and xp.isfinite(phase0).all()):  # 0 x NaN is NaN
+            raise ValueError("The reference's tracks are not finite at every sample of its span.")
+        self.times, self._track0, self._phase0, self._native = times, track0, phase0, native
         self._pairs = np.stack([np.arange(nodes.size - 1), np.arange(1, nodes.size)], axis=1)
         self._need = (t_lo + self.edge_margin, t_hi - self.edge_margin)
         self._limit = (t_lo - self.edge_margin, t_hi + self.edge_margin)
@@ -100,17 +114,17 @@ class DenseTracks(Correction):
         """One term per (component, channel): the ratio through its usable nodes, or the
         difference through all of them; one spline operator per distinct set of nodes."""
         level = np.abs(asnumpy(self.E0))  # (C, nch, K)
-        usable = level > self.lo * self._local_peak(level)
+        self.usable = usable = level > self.lo * self._local_peak(level)
         splines, self._terms = {}, []
         for c, ch in np.ndindex(level.shape[:2]):
-            ratio = np.count_nonzero(usable[c, ch]) >= 4
-            mask = usable[c, ch] if ratio else np.ones(self.nodes.size, dtype=bool)
+            use_ratio = np.count_nonzero(usable[c, ch]) >= 4
+            mask = usable[c, ch] if use_ratio else np.ones(self.nodes.size, dtype=bool)
             key = mask.tobytes()
             if key not in splines:
                 splines[key] = _NodeSpline(self.nodes, mask, self.times, self._real, self.xp)
             spline = splines[key]
-            if ratio:
-                term = _Term(c, ch, spline, self.E0[c, ch, spline.nodes], self._track0[c, ch])
+            if use_ratio:
+                term = _Term(c, ch, spline, self.E0[c, ch, spline.index], self._track0[c, ch])
             else:
                 carrier_channel = ch if self._phase0.shape[1] > 1 else 0
                 term = _Term(c, ch, spline, None, self._phase0[c, carrier_channel])
@@ -148,8 +162,9 @@ class _Term(NamedTuple):
 class _NodeSpline:
     """Not-a-knot cubic spline through the nodes ``nodes[mask]``, at ``times`` clipped to them.
 
-    The map "node values -> coefficients" is linear: built once on the host by SciPy, applied per
-    proposal as one matrix product (in double), then evaluated at the samples by Horner's rule.
+    The map "node values -> coefficients" is linear and real: built once on the host by SciPy,
+    applied per proposal to the real and imaginary parts (in double), then evaluated at the
+    samples by Horner's rule. ``index`` holds the indices of the spline's nodes in the grid.
     """
 
     def __init__(self, nodes, mask, times, real_dtype, xp):
@@ -158,15 +173,16 @@ class _NodeSpline:
         coefficients = CubicSpline(x, np.eye(n), axis=0).c  # (4, n - 1, n)
         t = np.clip(times, x[0], x[-1])
         interval = np.clip(np.searchsorted(x, t, side="right") - 1, 0, n - 2)
-        self.nodes = xp.asarray(np.flatnonzero(mask))
-        self._operator = xp.asarray(coefficients.reshape(4 * (n - 1), n).T.astype(np.complex128))
+        self.index = xp.asarray(np.flatnonzero(mask))
+        self._operator = xp.asarray(np.ascontiguousarray(coefficients.reshape(4 * (n - 1), n).T))
         self._interval = xp.asarray(interval)
         self._offset = xp.asarray((t - x[interval]).astype(real_dtype))
         self._complex = np.result_type(real_dtype, np.complex64)
 
     def __call__(self, y):
         """``(R, M)`` values at the samples of the splines through the rows of ``y`` ``(R, n)``."""
-        c = (y @ self._operator).reshape(y.shape[0], 4, -1).astype(self._complex, copy=False)
+        c = y.real @ self._operator + 1j * (y.imag @ self._operator)  # (R, 4 (n - 1))
+        c = c.reshape(y.shape[0], 4, -1).astype(self._complex, copy=False)
         value = c[:, 0, self._interval]
         for k in (1, 2, 3):
             value = value * self._offset + c[:, k, self._interval]
@@ -179,6 +195,8 @@ def _native_level(tracks0, t_lo, t_hi):
     if native is None:
         return None
     native = np.asarray(asnumpy(native), dtype=np.float64)
+    if native.ndim != 1 or not (np.diff(native) > 0).all():
+        raise ValueError("native_nodes must be one increasing (N,) array shared by all components.")
     native = native[(native >= t_lo) & (native <= t_hi)]
     if native.size == 0:
         return None

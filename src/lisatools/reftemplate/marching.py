@@ -36,23 +36,29 @@ def marching_grid(
     With 0, m, 1 the start, middle and end of an interval ``[q0, q0 + dq]``, it passes when, for
     every carrier and every delay ``d`` (frequencies at ``q - d``, clipped to the span),
     ``|f1 - f0| / fs <= 0.05 a``, ``dfm / fs <= 0.02 a`` and ``(pi / 2) dfm dq <= 0.25 a``, with
-    ``fs = max(|f0|, |fm|, |f1|, f_floor)`` and ``dfm = |fm - (f0 + f1) / 2|``; and when
-    ``|A_m - (A_0 + A_1) / 2| <= amp_tol a max(A_0, A_m, A_1, amp_floor max_t A)``, the floor
-    keeping an amplitude that starts or ends at zero from asking ever smaller steps. A passing
-    step may grow by ``grow``, a failing one is bisected down to ``dq_min``; steps are capped at
-    ``cap a``.
+    ``fs = max(|f0|, |fm|, |f1|, f_floor)`` and ``dfm = |fm - (f0 + f1) / 2|``; and when the
+    magnitude ``A = |amp|`` gives ``|A_m - (A_0 + A_1) / 2| <= amp_tol a max(A_0, A_m, A_1,
+    amp_floor max_t A)``, the floor keeping an amplitude that starts or ends at zero from asking
+    ever smaller steps. A passing step may grow by ``grow``, a failing one is bisected down to
+    ``dq_min``; steps are capped at ``cap a``. The last node is ``t_hi``: a remainder shorter than
+    ``dq_min`` joins the interval before it.
 
     Args:
         freq: ``freq(t) -> (S, len(t))`` frequencies [Hz] of the ``S`` carriers.
-        amp: ``amp(t) -> (S, len(t))`` their amplitudes; ``max_t A`` is taken over
-            ``linspace(t_lo, t_hi, 2049)``.
+        amp: ``amp(t) -> (S, len(t))`` their amplitudes (signed or not); ``max_t A`` is taken
+            over ``linspace(t_lo, t_hi, 2049)``.
         t_lo, t_hi: First and last node [s].
         a: Scale of every tolerance; ``a = 1`` is the paper's setting for a track on its own.
         delays: [s] Delays at which the frequency tests are repeated (0, L, 2L, 4L).
     """
     t_lo, t_hi = float(t_lo), float(t_hi)
+    if not (t_hi > t_lo and a > 0 and cap > 0 and grow >= 1 and dq_min > 0):  # else no end
+        raise ValueError(
+            "marching_grid needs t_hi > t_lo, a > 0, cap > 0, grow >= 1 and dq_min > 0; got "
+            f"t_lo={t_lo}, t_hi={t_hi}, a={a}, cap={cap}, grow={grow}, dq_min={dq_min}."
+        )
     delays = np.asarray(delays, dtype=np.float64)[:, None]  # (D, 1)
-    level = amp_floor * np.asarray(amp(np.linspace(t_lo, t_hi, 2049))).max(axis=1)  # (S,)
+    level = amp_floor * np.abs(np.asarray(amp(np.linspace(t_lo, t_hi, 2049)))).max(axis=1)
 
     def passes(q0, dq):
         q = np.array([q0, q0 + 0.5 * dq, q0 + dq])
@@ -66,7 +72,7 @@ def marching_grid(
             or (0.5 * np.pi * dfm * dq > 0.25 * a).any()
         ):
             return False
-        A = np.asarray(amp(np.clip(q, t_lo, t_hi)))  # (S, 3)
+        A = np.abs(np.asarray(amp(np.clip(q, t_lo, t_hi))))  # (S, 3)
         scale = np.maximum(A.max(axis=1), level)
         return not (np.abs(A[:, 1] - 0.5 * (A[:, 0] + A[:, 2])) > amp_tol * a * scale).any()
 
@@ -75,7 +81,7 @@ def marching_grid(
         q0 = nodes[-1]
         remaining = t_hi - q0
         dq = _largest_step(passes, q0, min(dq * grow, cap * a, remaining), dq_min)
-        nodes.append(t_hi if dq >= remaining else q0 + dq)
+        nodes.append(t_hi if remaining - dq < dq_min else q0 + dq)
     return np.array(nodes)
 
 
