@@ -1,5 +1,9 @@
 # EMRI heterodyned likelihood on summed tracks (envelope model): design
 
+> **Superseded (2026-12-03)** by `2026-12-03-reference-heterodyned-templates-design.md`: the user
+> chose to rebuild the template and keep the standard likelihood, for EMRIs and MBHBs. This
+> draft (a likelihood from data sums and pair sums, no template) is kept for its measurements.
+
 **Status:** DRAFT, design only, ON HOLD (user, 2026-11-24): no heterodyne code until parameter
 estimation with the sparse waveform has run on a GPU and its timings are back (section 12). The
 sparse-waveform branch stays free of the heterodyne.
