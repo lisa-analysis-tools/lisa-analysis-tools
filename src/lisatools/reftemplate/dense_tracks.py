@@ -1,0 +1,185 @@
+"""Backend 2: a proposal's ``dh`` from the ratio of its envelope to the reference's, splined.
+
+For signals with few components over short data and time-localised structure (MBHBs). The
+reference's tracks are kept at every sample; a proposal gives ``rho = zeta / E0`` at sparse nodes,
+a cubic spline of ``rho - 1`` carries it to the samples, and ``dh = Re[(rho - 1) E0 exp(i Psi0)]``.
+The ratio is undefined where the reference vanishes: nodes where ``|E0|`` is small next to its
+neighbourhood are left out, and a (component, channel) left with fewer than 4 nodes splines the
+difference ``zeta - E0`` instead.
+"""
+
+from __future__ import annotations
+
+from typing import Any, NamedTuple
+
+import numpy as np
+from scipy.interpolate import CubicSpline
+from scipy.ndimage import maximum_filter1d
+
+from ..utils.utility import asnumpy
+from .core import Correction
+
+__all__ = ["DenseTracks"]
+
+
+class DenseTracks(Correction):
+    """Reference tracks at every sample, a proposal's ratio to them splined from the nodes.
+
+    A proposal's tracks must cover the reference's span less ``edge_margin`` at each end, and its
+    signal stay within that span plus ``edge_margin``. The drift is measured between consecutive
+    nodes.
+
+    Args:
+        sample_times: ``sample_times(tracks0) -> (M,)`` host times at which ``dh`` is built.
+        node_grid: ``node_grid(tracks0) -> (K,)`` host nodes (for instance a marching grid).
+        to_domain: ``to_domain(times (M,), dh (R, nch, M)) -> (R, nch, ...)`` on the grid of
+            ``h0``; ``times`` are the host sample times.
+        lo: A node enters the ratio spline of a (component, channel) where ``|E0|`` exceeds
+            ``lo`` times its local maximum.
+        half_width: The local maximum is taken over ``+- half_width`` of the reference's
+            ``native_nodes`` (of the node grid when it has none).
+        edge_margin: [s] See above.
+        precision, signal_floor, xp: As :class:`Correction`. ``"single"`` keeps the dense
+            reference tracks, the spline coefficients and the sample offsets in single precision
+            and accumulates ``dh`` in ``float32``.
+    """
+
+    def __init__(
+        self,
+        sample_times,
+        node_grid,
+        to_domain,
+        *,
+        lo=0.03,
+        half_width=16,
+        edge_margin=300.0,
+        precision="single",
+        signal_floor=1e-2,
+        xp=np,
+    ):
+        super().__init__(precision=precision, signal_floor=signal_floor, xp=xp)
+        self.sample_times = sample_times
+        self.node_grid = node_grid
+        self.to_domain = to_domain
+        self.lo = float(lo)
+        self.half_width = int(half_width)
+        self.edge_margin = float(edge_margin)
+        self._real = np.float32 if precision == "single" else np.float64
+        self._complex = np.complex64 if precision == "single" else np.complex128
+
+    def delta(self, values, tracks, rows):
+        """``dh`` of the rows ``rows``: the sum of the (component, channel) terms, through
+        ``to_domain``."""
+        xp = self.xp
+        dz = values.dz[xp.asarray(rows)]
+        dh = xp.zeros((dz.shape[0], dz.shape[2], self.times.size), dtype=self._real)
+        for term in self._terms:
+            y = dz[:, term.component, term.channel, term.spline.nodes]
+            if term.divisor is not None:
+                y = y / term.divisor  # rho - 1 at the usable nodes, in double
+            dh[:, term.channel] += (term.spline(y) * term.dense).real
+        return self.to_domain(self.times, dh)
+
+    def _prepare(self, tracks0):
+        xp = self.xp
+        self.times = np.asarray(asnumpy(self.sample_times(tracks0)), dtype=np.float64)
+        nodes = np.asarray(asnumpy(self.node_grid(tracks0)), dtype=np.float64)
+        t_lo, t_hi = (float(v[0]) for v in tracks0.span())
+        inside = (self.times >= t_lo) & (self.times <= t_hi)
+        envelope = xp.asarray(tracks0.envelope(self.times[inside])[0], dtype=xp.complex128)
+        phase = xp.exp(1j * xp.asarray(tracks0.carrier(self.times[inside])[0], dtype=xp.float64))
+        self._track0 = self._at_samples(envelope * phase, inside)  # (C, nch, M)
+        self._phase0 = self._at_samples(phase, inside)  # (C, nch or 1, M)
+        self._native = _native_level(tracks0, t_lo, t_hi)
+        self._pairs = np.stack([np.arange(nodes.size - 1), np.arange(1, nodes.size)], axis=1)
+        self._need = (t_lo + self.edge_margin, t_hi - self.edge_margin)
+        self._limit = (t_lo - self.edge_margin, t_hi + self.edge_margin)
+        return nodes
+
+    def _anchor(self):
+        """One term per (component, channel): the ratio through its usable nodes, or the
+        difference through all of them; one spline operator per distinct set of nodes."""
+        level = np.abs(asnumpy(self.E0))  # (C, nch, K)
+        usable = level > self.lo * self._local_peak(level)
+        splines, self._terms = {}, []
+        for c, ch in np.ndindex(level.shape[:2]):
+            ratio = np.count_nonzero(usable[c, ch]) >= 4
+            mask = usable[c, ch] if ratio else np.ones(self.nodes.size, dtype=bool)
+            key = mask.tobytes()
+            if key not in splines:
+                splines[key] = _NodeSpline(self.nodes, mask, self.times, self._real, self.xp)
+            spline = splines[key]
+            if ratio:
+                term = _Term(c, ch, spline, self.E0[c, ch, spline.nodes], self._track0[c, ch])
+            else:
+                carrier_channel = ch if self._phase0.shape[1] > 1 else 0
+                term = _Term(c, ch, spline, None, self._phase0[c, carrier_channel])
+            self._terms.append(term)
+
+    def _at_samples(self, values, inside):
+        """``values`` on the samples inside the reference's span, zero on the others."""
+        out = self.xp.zeros((*values.shape[:-1], inside.size), dtype=self._complex)
+        out[..., self.xp.asarray(inside)] = values
+        return out
+
+    def _local_peak(self, level):
+        """``(C, nch, K)``: the largest ``|E0|`` within ``+- half_width`` native nodes (of the
+        node grid without them), at the nodes."""
+        size = 2 * self.half_width + 1
+        if self._native is None:
+            return maximum_filter1d(level, size, axis=-1, mode="nearest")
+        native, native_level = self._native
+        peak = maximum_filter1d(native_level, size, axis=-1, mode="nearest")
+        at_nodes = [np.interp(self.nodes, native, p) for p in peak.reshape(-1, native.size)]
+        return np.reshape(at_nodes, level.shape)
+
+
+class _Term(NamedTuple):
+    """One (component, channel) of ``dh``: ``Re[spline(y) dense]``, with ``y = dz / divisor``
+    (the ratio form) or ``y = dz`` (the difference form, ``divisor = None``)."""
+
+    component: int
+    channel: int
+    spline: "_NodeSpline"
+    divisor: Any  # (n,) complex128 E0 at the spline's nodes, or None
+    dense: Any  # (M,) E0 exp(i Psi0), or exp(i Psi0) for the difference form
+
+
+class _NodeSpline:
+    """Not-a-knot cubic spline through the nodes ``nodes[mask]``, at ``times`` clipped to them.
+
+    The map "node values -> coefficients" is linear: built once on the host by SciPy, applied per
+    proposal as one matrix product (in double), then evaluated at the samples by Horner's rule.
+    """
+
+    def __init__(self, nodes, mask, times, real_dtype, xp):
+        x = nodes[mask]
+        n = x.size
+        coefficients = CubicSpline(x, np.eye(n), axis=0).c  # (4, n - 1, n)
+        t = np.clip(times, x[0], x[-1])
+        interval = np.clip(np.searchsorted(x, t, side="right") - 1, 0, n - 2)
+        self.nodes = xp.asarray(np.flatnonzero(mask))
+        self._operator = xp.asarray(coefficients.reshape(4 * (n - 1), n).T.astype(np.complex128))
+        self._interval = xp.asarray(interval)
+        self._offset = xp.asarray((t - x[interval]).astype(real_dtype))
+        self._complex = np.result_type(real_dtype, np.complex64)
+
+    def __call__(self, y):
+        """``(R, M)`` values at the samples of the splines through the rows of ``y`` ``(R, n)``."""
+        c = (y @ self._operator).reshape(y.shape[0], 4, -1).astype(self._complex, copy=False)
+        value = c[:, 0, self._interval]
+        for k in (1, 2, 3):
+            value = value * self._offset + c[:, k, self._interval]
+        return value
+
+
+def _native_level(tracks0, t_lo, t_hi):
+    """``(native nodes, |E0| there (C, nch, N))`` within the reference's span, host; or None."""
+    native = getattr(tracks0, "native_nodes", None)
+    if native is None:
+        return None
+    native = np.asarray(asnumpy(native), dtype=np.float64)
+    native = native[(native >= t_lo) & (native <= t_hi)]
+    if native.size == 0:
+        return None
+    return native, np.abs(asnumpy(tracks0.envelope(native)[0]))

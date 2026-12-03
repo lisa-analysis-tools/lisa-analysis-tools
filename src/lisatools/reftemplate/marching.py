@@ -1,0 +1,92 @@
+"""Forward-marching node grid (Cornish, arXiv:2609.28316, Sec. II.3).
+
+Nodes are placed along a set of carriers so that, between two nodes, every carrier's frequency
+moves little and bends little and its amplitude stays nearly linear. The frequency tests are
+repeated at the delays of the TDI response, so the grid also suits what the response sees. One
+factor ``a`` scales every tolerance.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+__all__ = ["ARM_DELAY", "marching_grid"]
+
+#: Light travel time along one LISA arm [s].
+ARM_DELAY = 2.5e9 / 299792458.0
+
+
+def marching_grid(
+    freq,
+    amp,
+    t_lo,
+    t_hi,
+    *,
+    a=1.0,
+    delays=(0.0, ARM_DELAY, 2 * ARM_DELAY, 4 * ARM_DELAY),
+    cap=1.0e4,
+    grow=1.2,
+    f_floor=1e-5,
+    amp_tol=0.02,
+    amp_floor=1e-3,
+    dq_min=0.25,
+) -> np.ndarray:
+    """Increasing nodes from ``t_lo`` to ``t_hi`` [s], marched forward one interval at a time.
+
+    With 0, m, 1 the start, middle and end of an interval ``[q0, q0 + dq]``, it passes when, for
+    every carrier and every delay ``d`` (frequencies at ``q - d``, clipped to the span),
+    ``|f1 - f0| / fs <= 0.05 a``, ``dfm / fs <= 0.02 a`` and ``(pi / 2) dfm dq <= 0.25 a``, with
+    ``fs = max(|f0|, |fm|, |f1|, f_floor)`` and ``dfm = |fm - (f0 + f1) / 2|``; and when
+    ``|A_m - (A_0 + A_1) / 2| <= amp_tol a max(A_0, A_m, A_1, amp_floor max_t A)``, the floor
+    keeping an amplitude that starts or ends at zero from asking ever smaller steps. A passing
+    step may grow by ``grow``, a failing one is bisected down to ``dq_min``; steps are capped at
+    ``cap a``.
+
+    Args:
+        freq: ``freq(t) -> (S, len(t))`` frequencies [Hz] of the ``S`` carriers.
+        amp: ``amp(t) -> (S, len(t))`` their amplitudes; ``max_t A`` is taken over
+            ``linspace(t_lo, t_hi, 2049)``.
+        t_lo, t_hi: First and last node [s].
+        a: Scale of every tolerance; ``a = 1`` is the paper's setting for a track on its own.
+        delays: [s] Delays at which the frequency tests are repeated (0, L, 2L, 4L).
+    """
+    t_lo, t_hi = float(t_lo), float(t_hi)
+    delays = np.asarray(delays, dtype=np.float64)[:, None]  # (D, 1)
+    level = amp_floor * np.asarray(amp(np.linspace(t_lo, t_hi, 2049))).max(axis=1)  # (S,)
+
+    def passes(q0, dq):
+        q = np.array([q0, q0 + 0.5 * dq, q0 + dq])
+        f = np.abs(np.asarray(freq(np.clip(q - delays, t_lo, t_hi).ravel())))
+        f = f.reshape(-1, delays.size, 3)  # (S, D, 3)
+        fs = np.maximum(f.max(axis=-1), f_floor)
+        dfm = np.abs(f[..., 1] - 0.5 * (f[..., 0] + f[..., 2]))
+        if (
+            (np.abs(f[..., 2] - f[..., 0]) / fs > 0.05 * a).any()
+            or (dfm / fs > 0.02 * a).any()
+            or (0.5 * np.pi * dfm * dq > 0.25 * a).any()
+        ):
+            return False
+        A = np.asarray(amp(np.clip(q, t_lo, t_hi)))  # (S, 3)
+        scale = np.maximum(A.max(axis=1), level)
+        return not (np.abs(A[:, 1] - 0.5 * (A[:, 0] + A[:, 2])) > amp_tol * a * scale).any()
+
+    nodes, dq = [t_lo], cap * a
+    while nodes[-1] < t_hi:
+        q0 = nodes[-1]
+        remaining = t_hi - q0
+        dq = _largest_step(passes, q0, min(dq * grow, cap * a, remaining), dq_min)
+        nodes.append(t_hi if dq >= remaining else q0 + dq)
+    return np.array(nodes)
+
+
+def _largest_step(passes, q0, trial, dq_min):
+    """``trial`` if it passes; else the largest passing step that 40 halvings find between
+    ``dq_min`` and ``trial``, or ``dq_min`` itself when even that fails (the floor)."""
+    if passes(q0, trial):
+        return trial
+    lo, hi = dq_min, trial
+    if lo < hi and passes(q0, lo):
+        for _ in range(40):
+            mid = 0.5 * (lo + hi)
+            lo, hi = (mid, hi) if passes(q0, mid) else (lo, mid)
+    return min(lo, trial)
