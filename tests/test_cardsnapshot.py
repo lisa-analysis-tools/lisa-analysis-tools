@@ -122,6 +122,9 @@ class CardSnapshotTest(unittest.TestCase):
         self.host.external_noise_rows = True
         with self.assertRaises(NotImplementedError):
             CardSnapshot(self.pool, self.host)
+        with self.assertRaises(NotImplementedError):
+            self.snapshot.load_noise()  # also when the container is switched after the snapshot was made
+        self.host.external_noise_rows = False
 
     def test_two_snapshots_share_the_pool(self):
         other_host = self.maker._make_host(num_acs=self.NUM_ACS, num_splits=self.NUM_SPLITS, seed=5)

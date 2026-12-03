@@ -251,10 +251,7 @@ class CardSnapshot:
         acs_gpus = None if acs.gpus is None else [int(g) for g in acs.gpus]
         if pool.gpus != acs_gpus:
             raise ValueError(f"The pool's cards {pool.gpus} are not the container's {acs_gpus}.")
-        if getattr(acs, "external_noise_rows", False):
-            raise NotImplementedError(
-                "Snapshots of containers that share external noise rows are not supported."
-            )
+        self._check_noise_layout(acs)
         self.pool, self.acs, self.name = pool, acs, name
         # split -> the shared-memory segment of its residuals, kept between leaves
         self._segments: dict = {}
@@ -278,10 +275,24 @@ class CardSnapshot:
                 "load_residuals must follow every change of the residuals and precede the likelihoods."
             )
 
+    @staticmethod
+    def _check_noise_layout(acs) -> None:
+        """Raise for a container whose noise is not one row per container, in container order.
+
+        The workers index the noise by the containers' intra-split index. A container that reads rows of an
+        external noise array (the GB band buffers do) needs the row of each container as well.
+        """
+        if getattr(acs, "external_noise_rows", False):
+            raise NotImplementedError(
+                "Snapshots of containers that share external noise rows are not supported."
+            )
+
     # ---- the three calls of a source block ----
 
     def load_noise(self) -> None:
         """Copy every split's noise to its worker. Once per source block, before :meth:`load_residuals`."""
+        # again: the layout can be switched after this object was made
+        self._check_noise_layout(self.acs)
         start = time.perf_counter()
         strategy = self.acs.cpp_split(0)
         settings = self.acs.settings
