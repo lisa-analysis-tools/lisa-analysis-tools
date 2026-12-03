@@ -8,6 +8,7 @@ from typing import Any, Optional, Tuple
 from lisatools.utils.typing import NDArrayLike
 import numpy as np
 from few.waveform.waveform import GenerateEMRIWaveform
+from few.trajectory.integrate import Integrate
 
 from ..waveformbase import AETTDIWaveform, TDPyResponseWaveformBase
 from ..utils import icrs_to_ecliptic
@@ -144,6 +145,19 @@ class EMRITDIWaveform(TDPyResponseWaveformBase):
             **self.waveform_kwargs,
         )
 
+        # few's trajectory integrator keeps the exception of its last failed step in ``last_error``.
+        # Its traceback holds every calling frame, so our callers' arrays (templates, likelihood
+        # buffers) stay alive until another step fails; ``wave_gen`` clears it after each call.
+        # Found here with plain attribute access so a changed few layout fails now, not silently later.
+        integrator = self.waveform.waveform_generator.inspiral_generator.inspiral_generator
+        if not isinstance(integrator, Integrate):
+            raise TypeError(
+                f"Expected few's trajectory integrator (few.trajectory.integrate.Integrate) at "
+                f"waveform_generator.inspiral_generator.inspiral_generator for waveform class "
+                f"{self.waveform_class!r}, found {type(integrator).__name__}."
+            )
+        self._few_integrator = integrator
+
     @property
     def kwargs(self):
         wrapper_kwargs = self.wrapper_kwargs # get the TD TDI wrapper-specific kwargs
@@ -229,27 +243,14 @@ class EMRITDIWaveform(TDPyResponseWaveformBase):
         try:
             wave_out = self.waveform(m1, m2, a, p0, e0, x0, distance, qS, phiS, qK, phiK, Phi_phi0, Phi_theta0, Phi_r0, **kwargs)
         finally:
-            self._forget_integrator_error()
+            # see __init__: the kept exception would pin our callers' arrays
+            self._few_integrator.last_error = None
 
         times = self.xp.arange(0, wave_out.shape[0]) * self.dt
         hplus = wave_out.real
         hcross = -1 * wave_out.imag
 
         return times, hplus, hcross
-
-    def _forget_integrator_error(self) -> None:
-        """Drop the exception few's integrator keeps from its last failed step (``Integrate.last_error``).
-
-        Its traceback holds every frame of the call that raised it, this generator's callers included, so
-        their local arrays (templates, likelihood buffers) would stay alive until another step fails.
-        """
-        obj = getattr(self.waveform, "waveform_generator", None)
-        for _ in range(3):  # waveform -> trajectory module -> its integrator
-            obj = getattr(obj, "inspiral_generator", None)
-            if obj is None:
-                return
-            if getattr(obj, "last_error", None) is not None:
-                obj.last_error = None
 
     def wave_gen_batch(
             self, 
