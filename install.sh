@@ -81,7 +81,7 @@ echo ""
 # ----------------------------------------------------------------------
 pip install --upgrade pip
 pip install \
-    scikit_build_core uv uv_build setuptools_scm nanobind \
+    scikit_build_core uv uv_build setuptools_scm nanobind cmake ninja \
     numpy scipy ipython jupyter astropy lisaconstants Cython
 
 # Optional: macOS + brew lapack
