@@ -1,6 +1,11 @@
 # Templates heterodyned with a reference (EMRIs and MBHBs): design
 
-**Status:** DRAFT for the user's approval (2026-12-03). No package code before approval.
+**Status:** APPROVED by the user (2026-12-03). Implementation plan:
+`docs/superpowers/plans/2026-12-03-reference-heterodyned-templates.md`. Its section "Decisions taken
+while planning" refines 5.2, 5.3 and 5.5 of this document (a row axis on the tracks; the EMRI
+envelope is `a`, the factor 1/2 sits in backend 1; exact segments use `X(proposal) - X(reference)`;
+the reference's node values come from a proposal-style call; every template is placed on the data
+grid; MBHB span tolerance).
 **Branch / worktree:** `feat-emri-device-frontend-l2d`, `erebor_org_setup/wt-emri-l2d-integration`.
 **Replaces:** `2026-11-24-emri-envelope-heterodyne-design.md` (the variant that never builds a
 template; kept for its measurements).
