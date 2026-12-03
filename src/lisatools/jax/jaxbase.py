@@ -75,7 +75,13 @@ class JaxBase:
                 x: float | np.ndarray | cp.ndarray, 
                 device_id: Optional[int] = None, 
                 do_synchronize: bool = False) -> jnp.ndarray:
-        """Convert input to a JAX array, optionally synchronizing if it's a CuPy array."""
+        """Convert input to a JAX array, optionally synchronizing if it's a CuPy array.
+
+        A JAX array, or a value traced by ``jax.grad`` / ``jax.jit``, is returned as it is.
+        """
+        if isinstance(x, (jax.Array, jax.core.Tracer)):
+            return x
+
         if isinstance(x, cp.ndarray) and cupy_available:
             if do_synchronize:
                 x.device.synchronize()
@@ -117,7 +123,15 @@ class JaxBase:
         return dev if dev < len(jax.devices("gpu")) else None
 
     def _from_jax(self, x: jnp.ndarray, do_synchronize: bool = False, to_host: bool = False) -> np.ndarray | cp.ndarray:
-        """Convert a JAX array back to either a NumPy or CuPy array, depending on the backend."""
+        """Convert a JAX array back to either a NumPy or CuPy array, depending on the backend.
+
+        When the owner computes on the JAX backend (its ``xp`` is ``jax.numpy``) the array stays in
+        JAX: there is nothing to hand over, and a traced value passes through. ``to_host`` still
+        gives a NumPy array.
+        """
+        if getattr(self, "xp", None) is jnp:
+            return np.asarray(x) if to_host else x
+
         if do_synchronize:
             x.block_until_ready()
 

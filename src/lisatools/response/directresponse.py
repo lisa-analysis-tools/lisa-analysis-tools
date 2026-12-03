@@ -315,6 +315,15 @@ class pyResponseTDI(FastLISAResponseParallelModule):
         self._cpp_response = cpp_response
 
     @property
+    def is_jax(self) -> bool:
+        """``True`` when this class runs on the JAX backend."""
+        return self.backend.name.split("_")[-1] == "jax"
+
+    def _contiguous(self, arr):
+        """C-contiguous copy for the native kernels; JAX arrays are returned as they are."""
+        return arr if self.is_jax else self.xp.ascontiguousarray(arr)
+
+    @property
     def response_gen(self) -> callable:
         """CPU/GPU function for generating the projections."""
         return self.cpp_response.get_response_wrap
@@ -362,7 +371,10 @@ class pyResponseTDI(FastLISAResponseParallelModule):
             orbits = EqualArmlengthOrbits()
 
         assert isinstance(orbits, Orbits)
-        assert orbits.backend.name.split("_")[-1] == self.backend.name.split("_")[-1]
+        # The JAX response copies the orbit tables to JAX once, whatever backend holds them.
+        assert self.is_jax or (
+            orbits.backend.name.split("_")[-1] == self.backend.name.split("_")[-1]
+        )
 
         self._tdi_orbits = copy_orbits(orbits)  # configures lazily on first use
 
@@ -379,7 +391,7 @@ class pyResponseTDI(FastLISAResponseParallelModule):
         # Phase 3L.7l holdout (fixed 2026-06-05): switch from the stale
         # `fastlisaresponse_<flavor>` prefix to the canonical
         # `_BACKEND_PREFIX` ("lisatools" via FastLISAResponseParallelModule).
-        return [cls._BACKEND_PREFIX + "_" + _tmp for _tmp in cls.GPU_RECOMMENDED()]
+        return [cls._BACKEND_PREFIX + "_" + _tmp for _tmp in cls.GPU_RECOMMENDED_WITH_JAX()]
 
     def _fill_A_E(self):
         """Set up A and E terms inside the Lagrangian interpolant"""
@@ -408,8 +420,8 @@ class pyResponseTDI(FastLISAResponseParallelModule):
 
         self.A_in = self.xp.asarray(A_in)
 
-        # prepare E
-        E_in = self.xp.zeros((self.half_order,))
+        # prepare E (filled on the host: backend arrays may be immutable, e.g. JAX)
+        E_in = np.zeros((self.half_order,))
 
         for j in range(1, self.half_order):
             first_term = factorials[h - 1] / factorials[h - 1 - j]
@@ -550,26 +562,33 @@ class pyResponseTDI(FastLISAResponseParallelModule):
             "use_spline must be None or a bool."
         )
         use_spline = self.use_spline if use_spline is None else use_spline
+        if use_spline and self.is_jax:
+            raise NotImplementedError(
+                "The quintic-spline projection (use_spline=True) has no JAX version yet; "
+                "use the Lagrangian projection (use_spline=False) on the JAX backend."
+            )
 
         # --- batch detection (scalar lam/beta -> batch_size 1) ---
-        lam = self.xp.ascontiguousarray(
+        lam = self._contiguous(
             self.xp.atleast_1d(self.xp.asarray(lam, dtype=self.xp.float64))
         )
-        beta = self.xp.ascontiguousarray(
+        beta = self._contiguous(
             self.xp.atleast_1d(self.xp.asarray(beta, dtype=self.xp.float64))
         )
         batch_size = len(lam)
 
-        assert np.all(np.abs(t0_shift_to_data) < self.dt), (
-            "t0_shift_to_data should be less than the data time step (dt)."
-        )
+        if self.is_jax:  # jax.numpy ops, so a value traced by jax.grad passes through
+            shift_ok = self.xp.all(self.xp.abs(self.xp.asarray(t0_shift_to_data)) < self.dt)
+        else:
+            shift_ok = np.all(np.abs(t0_shift_to_data) < self.dt)
+        assert shift_ok, "t0_shift_to_data should be less than the data time step (dt)."
         # t0_arr is the waveform/parameter reference time = the EXACT start of the input
         # waveform. t0_shift_to_data (the sub-sample data-grid alignment) must NOT be baked
         # in here; it belongs only on the evaluation grid (t_arr, below). The kernels index
         # the waveform array via ``delay - t0_arr``, so a shift baked into t0_arr cancels
         # against the same shift in the eval time and the waveform ends up sampled off the
         # data grid by t0_shift_to_data.
-        t0_arr = self.xp.ascontiguousarray(
+        t0_arr = self._contiguous(
                 self.xp.atleast_1d(self.xp.asarray(t0, dtype=np.float64))
         )
         if t0_arr.ndim == 1 and t0_arr.shape[0] == 1:
@@ -616,7 +635,7 @@ class pyResponseTDI(FastLISAResponseParallelModule):
         # the single-source path. (Pre-2026-06 the shift was baked into t_arr here,
         # which a per-source batch cannot represent -> broadcast crash for B>=2.)
         t_arr = self.xp.arange(num_inputs_per_source, dtype=self.xp.float64) * self.dt
-        t0_shift_arr = self.xp.ascontiguousarray(
+        t0_shift_arr = self._contiguous(
             self.xp.atleast_1d(
                 self.xp.asarray(t0_shift_to_data, dtype=self.xp.float64)
             )
@@ -630,6 +649,21 @@ class pyResponseTDI(FastLISAResponseParallelModule):
         num_inputs_per_source = input_in.shape[1]
 
         assert num_inputs_per_source >= self.num_pts
+
+        if self.is_jax:
+            # JAX kernels (lisatools.jax.response.direct): new arrays instead of filled
+            # buffers. Both stages work on num_pts samples; a longer waveform is cut (the
+            # kernels only read earlier samples).
+            self.nlinks = 6
+            t_arr = t_arr[: self.num_pts]
+            y_gw = self.cpp_response.get_response(
+                input_in[:, : self.num_pts], lam, beta, t0_arr, t0_shift_arr, t_arr,
+                sampling_frequency=self.sampling_frequency,
+                order=self.order,
+                projections_start_ind=self.projections_start_ind,
+            ).reshape(-1)
+            self._store_projections(t_arr, t0_arr, t0_shift_arr, y_gw)
+            return
 
         # --- batched sky vectors (flat: batch_size * 3) ---
         k_in = self.xp.zeros(batch_size * 3, dtype=self.xp.float64)
@@ -749,6 +783,10 @@ class pyResponseTDI(FastLISAResponseParallelModule):
                 run_async,
             )
 
+        self._store_projections(t_arr, t0_arr, t0_shift_arr, y_gw)
+
+    def _store_projections(self, t_arr, t0_arr, t0_shift_arr, y_gw) -> None:
+        """Keep the projections and their time grid for :meth:`get_tdi_delays`."""
         self.t_arr_proj = t_arr
         self.t0_arr = t0_arr
         self.t0_shift_arr = t0_shift_arr
@@ -806,9 +844,10 @@ class pyResponseTDI(FastLISAResponseParallelModule):
             assert self.t_arr_proj is not None
             t_arr = self.t_arr_proj
 
-        self.delayed_links_flat = self.xp.zeros(
-            self.batch_size * 3 * self.num_pts, dtype=self.xp.float64
-        )
+        if not self.is_jax:
+            self.delayed_links_flat = self.xp.zeros(
+                self.batch_size * 3 * self.num_pts, dtype=self.xp.float64
+            )
 
         # NOTE: unit_starts / unit_lengths now live on the TDIConfig object
         # (passed to LISAResponse at construction), so they are no longer
@@ -829,24 +868,34 @@ class pyResponseTDI(FastLISAResponseParallelModule):
         t_arr_tdi = t_arr - t_arr_start
         t0_arr_tdi = self.t0_arr + t_arr_start + self.t0_shift_arr
 
-        self.tdi_gen(
-            self.delayed_links_flat,
-            self.y_gw_flat,
-            self.y_gw_length,
-            self.num_pts,
-            t_arr_tdi,
-            self.order,
-            self.sampling_frequency,
-            self.buffer_integer,
-            self.A_in,
-            self.deps,
-            len(self.A_in),
-            self.E_in,
-            self.tdi_start_ind,
-            t0_arr_tdi,
-            self.batch_size,
-            run_async,
-        )
+        if self.is_jax:
+            self.delayed_links_flat = self.cpp_response.get_tdi_delays(
+                self.y_gw_flat.reshape(self.batch_size, self.nlinks, self.num_pts),
+                t0_arr_tdi,
+                t_arr_tdi,
+                sampling_frequency=self.sampling_frequency,
+                order=self.order,
+                tdi_start_ind=self.tdi_start_ind,
+            ).reshape(-1)
+        else:
+            self.tdi_gen(
+                self.delayed_links_flat,
+                self.y_gw_flat,
+                self.y_gw_length,
+                self.num_pts,
+                t_arr_tdi,
+                self.order,
+                self.sampling_frequency,
+                self.buffer_integer,
+                self.A_in,
+                self.deps,
+                len(self.A_in),
+                self.E_in,
+                self.tdi_start_ind,
+                t0_arr_tdi,
+                self.batch_size,
+                run_async,
+            )
 
         xyz = self.XYZ  # (3, num_pts) if batch_size == 1, else (batch_size, 3, num_pts)
         if self.batch_size == 1:
@@ -1008,7 +1057,7 @@ class ResponseWrapper(FastLISAResponseParallelModule):
         # Phase 3L.7l holdout (fixed 2026-06-05): switch from the stale
         # `fastlisaresponse_<flavor>` prefix to the canonical
         # `_BACKEND_PREFIX` ("lisatools" via FastLISAResponseParallelModule).
-        return [cls._BACKEND_PREFIX + "_" + _tmp for _tmp in cls.GPU_RECOMMENDED()]
+        return [cls._BACKEND_PREFIX + "_" + _tmp for _tmp in cls.GPU_RECOMMENDED_WITH_JAX()]
 
     def __call__(self, *args, convert_to_ra_dec: Optional[bool] = None, **kwargs):
         """Run the waveform and response generation
@@ -1076,8 +1125,12 @@ class ResponseWrapper(FastLISAResponseParallelModule):
         elif isinstance(self.remove_garbage, str):  # bool
             if self.remove_garbage != "zero":
                 raise ValueError("remove_garbage must be True, False, or 'zero'.")
+            start = self.response_model.tdi_start_ind
             for i in range(len(out)):
-                out[i][: self.response_model.tdi_start_ind] = 0.0
-                out[i][-self.response_model.tdi_start_ind :] = 0.0
+                if self.response_model.is_jax:  # immutable arrays
+                    out[i] = out[i].at[:start].set(0.0).at[-start:].set(0.0)
+                else:
+                    out[i][:start] = 0.0
+                    out[i][-start:] = 0.0
 
         return out

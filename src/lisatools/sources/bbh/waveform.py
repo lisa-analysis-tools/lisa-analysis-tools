@@ -315,6 +315,11 @@ class PhenomTHMTDIWaveform(TDPyResponseWaveformBase, PhenomTHMWaveformBase):
         ref_freq: Reference frequency in Hz for the waveform generation. If `None` and `start_freq` is provided, it will default to `start_freq`. Otherwise, it has to be explicitly provided in the waveform generation calls.
         *args: Additional positional arguments forwarded to :class:`TDPyResponseWaveformBase`.
         **kwargs: Additional keyword arguments forwarded to :class:`TDPyResponseWaveformBase`.
+
+    With ``force_backend="jax"`` the polarizations, the response and the FFT / STFT are all computed
+    with JAX (no DLPack hand-over in between) and the results are JAX arrays, so ``jax.grad`` passes
+    through the class. ``output_backend`` (see :class:`TDWaveformBase`) hands the finished signal to
+    another backend, e.g. ``force_backend="jax", output_backend="cuda12x"`` for a cupy result.
     """
 
     def __init__(
@@ -472,7 +477,8 @@ class PhenomTHMTDIWaveform(TDPyResponseWaveformBase, PhenomTHMWaveformBase):
 
         Returns:
             Tuple of (times_batch, h_plus_batch, h_cross_batch, num_pad): the first three
-            of shape (Nbatch, N_valid_times) as plain NumPy or Cupy arrays, left-padded to
+            of shape (Nbatch, N_valid_times) as plain NumPy or Cupy arrays (JAX arrays with
+            ``force_backend="jax"``: nothing leaves JAX before the response), left-padded to
             the longest source; ``num_pad`` (Nbatch,) is each source's number of leading
             padding samples.
         """

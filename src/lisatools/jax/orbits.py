@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from typing import Tuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -50,22 +51,35 @@ def _to_jnp(arr) -> jnp.ndarray:
     return jnp.asarray(np.asarray(arr))
 
 
+@jax.tree_util.register_pytree_node_class
 class OrbitsWrapJAX:
     """Pure-JAX analog of the C++ ``OrbitsWrap`` class.
 
-    Accepts the same 13-element tuple as ``OrbitsWrap(*pycppdetector_args)``:
-        (ltt_t0, ltt_dt, ltt_N, sc_t0, sc_dt, sc_N,
+    Accepts the same 13-element tuple as the C++ ``OrbitsWrap`` and
+    :attr:`lisatools.detector.Orbits.pycppdetector_args`, in the same order
+    (spacecraft grid first, then the light-travel-time grid):
+        (sc_t0, sc_dt, sc_N, ltt_t0, ltt_dt, ltt_N,
          n_flat, ltt_flat, x_flat, links, sc_r, sc_e, armlength)
+
+    The positions and the arm normals live on the spacecraft grid, the
+    light travel times on their own grid (as in ``Detector.cu``). The
+    tables may be numpy or cupy arrays; they are copied to JAX once.
+
+    The object is a JAX pytree whose leaves are the three tables. **Pass it
+    as an argument to a jitted function** rather than closing over it: a
+    closed-over table is compiled into the function as a constant (the
+    stock tables have 3 million rows). Every lookup gathers only the rows
+    it needs.
     """
 
     def __init__(
         self,
-        ltt_t0: float,
-        ltt_dt: float,
-        ltt_N: int,
         sc_t0: float,
         sc_dt: float,
         sc_N: int,
+        ltt_t0: float,
+        ltt_dt: float,
+        ltt_N: int,
         n_flat,
         ltt_flat,
         x_flat,
@@ -86,22 +100,41 @@ class OrbitsWrapJAX:
         #   n_flat   : (N, NLINKS, 3)
         #   ltt_flat : (N, NLINKS)
         #   x_flat   : (N, NSC, 3)
-        n_arr = np.asarray(n_flat).reshape(self.sc_N, NLINKS, 3)
-        ltt_arr = np.asarray(ltt_flat).reshape(self.ltt_N, NLINKS)
-        x_arr = np.asarray(x_flat).reshape(self.sc_N, NSC, 3)
-
-        self.n = _to_jnp(n_arr)
-        self.ltt = _to_jnp(ltt_arr)
-        self.x = _to_jnp(x_arr)
+        self.n = _to_jnp(n_flat).reshape(self.sc_N, NLINKS, 3)
+        self.ltt = _to_jnp(ltt_flat).reshape(self.ltt_N, NLINKS)
+        self.x = _to_jnp(x_flat).reshape(self.sc_N, NSC, 3)
 
         # Ints stay as numpy (small fixed-size, used at trace time).
-        self.links = np.asarray(links, dtype=np.int32).copy()
-        self.sc_r = np.asarray(sc_r, dtype=np.int32).copy()
-        self.sc_e = np.asarray(sc_e, dtype=np.int32).copy()
+        self.links = np.asarray(_to_jnp(links), dtype=np.int32).copy()
+        self.sc_r = np.asarray(_to_jnp(sc_r), dtype=np.int32).copy()
+        self.sc_e = np.asarray(_to_jnp(sc_e), dtype=np.int32).copy()
 
         # Reverse map: link-code -> index in ``links``. Same as
         # ``Orbits::get_link_ind`` in C++.
         self._link_to_ind = {int(c): i for i, c in enumerate(self.links)}
+
+    # ---- pytree protocol: the tables are the leaves, everything else is static ----
+    def tree_flatten(self):
+        static = (
+            self.sc_t0, self.sc_dt, self.sc_N, self.ltt_t0, self.ltt_dt, self.ltt_N,
+            self.armlength,
+            tuple(int(v) for v in self.links),
+            tuple(int(v) for v in self.sc_r),
+            tuple(int(v) for v in self.sc_e),
+        )
+        return (self.n, self.ltt, self.x), static
+
+    @classmethod
+    def tree_unflatten(cls, static, tables):
+        obj = object.__new__(cls)
+        (obj.sc_t0, obj.sc_dt, obj.sc_N, obj.ltt_t0, obj.ltt_dt, obj.ltt_N,
+         obj.armlength, links, sc_r, sc_e) = static
+        obj.n, obj.ltt, obj.x = tables
+        obj.links = np.asarray(links, dtype=np.int32)
+        obj.sc_r = np.asarray(sc_r, dtype=np.int32)
+        obj.sc_e = np.asarray(sc_e, dtype=np.int32)
+        obj._link_to_ind = {int(c): i for i, c in enumerate(obj.links)}
+        return obj
 
     # ---- index helpers ----
     def get_link_ind(self, link_code: int) -> int:
@@ -109,53 +142,92 @@ class OrbitsWrapJAX:
 
     # ---- interpolation primitives ----
     @staticmethod
-    def _linear_interp_scalar(t: jnp.ndarray, t0: float, dt: float, N: int,
+    def _window(t: jnp.ndarray, t0: float, dt: float, N: int) -> jnp.ndarray:
+        """Index of the table interval holding ``t`` (``Orbits::get_window``), clipped."""
+        return jnp.clip(((t - t0) / dt).astype(jnp.int32), 0, N - 2)
+
+    @staticmethod
+    def _interpolate(t, t0: float, dt: float, window, down, up) -> jnp.ndarray:
+        """``(up - down) / dt * (t - (t0 + dt * window)) + down`` (``Orbits::interpolate``).
+
+        The distance to the left node is taken from ``t`` directly; forming
+        it as the fractional part of ``(t - t0) / dt`` loses the last bits
+        of a large window index and moved positions by up to a millimetre
+        against the C++.
+        """
+        dx = t - (t0 + dt * window)
+        while dx.ndim < down.ndim:
+            dx = dx[..., None]
+        return ((up - down) / dt) * dx + down
+
+    @classmethod
+    def _linear_interp_scalar(cls, t: jnp.ndarray, t0: float, dt: float, N: int,
                               values: jnp.ndarray) -> jnp.ndarray:
         """Linear interpolation along axis 0 of ``values``.
 
-        Matches the C++ ``Orbits::interpolate`` (linear in a uniform grid)
-        rather than the cubic-spline base path. The C++ wrapper uses the
-        same linear path when ``linear_interp_setup=True`` was passed to
-        ``configure()`` -- which is the only mode we accept.
-
         ``t`` is any shape ``S``; ``values`` is shape ``(N, ...)``. Returns
-        shape ``S + values.shape[1:]``.
+        shape ``S + values.shape[1:]``. Only the rows around ``t`` are read.
+
+        Outside the table the window is clipped, so the first / last
+        interval is extrapolated. The C++ returns zero there instead (and
+        its callers zero the output); callers that can leave the table
+        must mask (:meth:`in_sc_table`, :meth:`in_ltt_table`).
         """
-        x = (t - t0) / dt
-        # Clip indices to valid range; out-of-bounds is the caller's
-        # problem (the C++ kernels return zero via the ``is_okay``
-        # flag in ``get_tdi_Xf_single``; we just clip so the math
-        # doesn't NaN).
-        i0 = jnp.clip(jnp.floor(x).astype(jnp.int32), 0, N - 2)
-        i1 = i0 + 1
-        frac = x - i0.astype(x.dtype)
-        # Broadcast frac to value shape.
-        while frac.ndim < values[i0].ndim:
-            frac = frac[..., None]
-        return (1.0 - frac) * values[i0] + frac * values[i1]
+        window = cls._window(t, t0, dt, N)
+        return cls._interpolate(t, t0, dt, window, values[window], values[window + 1])
+
+    def interp_pos(self, t: jnp.ndarray, sc_index) -> jnp.ndarray:
+        """Position of the spacecraft with 0-based index ``sc_index`` at ``t``; ``t.shape + (3,)``.
+
+        ``sc_index`` may be a traced integer (for ``vmap`` / ``scan`` over links or units).
+        """
+        window = self._window(t, self.sc_t0, self.sc_dt, self.sc_N)
+        return self._interpolate(
+            t, self.sc_t0, self.sc_dt, window, self.x[window, sc_index], self.x[window + 1, sc_index]
+        )
+
+    def interp_ltt(self, t: jnp.ndarray, link_index) -> jnp.ndarray:
+        """Light travel time of the link with 0-based index ``link_index`` at ``t``; ``t.shape``.
+
+        ``link_index`` may be a traced integer.
+        """
+        window = self._window(t, self.ltt_t0, self.ltt_dt, self.ltt_N)
+        return self._interpolate(
+            t, self.ltt_t0, self.ltt_dt, window,
+            self.ltt[window, link_index], self.ltt[window + 1, link_index],
+        )
+
+    @staticmethod
+    def _in_table(t: jnp.ndarray, t0: float, dt: float, N: int) -> jnp.ndarray:
+        """``True`` where the C++ ``Orbits::get_window`` finds a window (it returns -1 elsewhere)."""
+        window = jnp.trunc((t - t0) / dt)
+        return (window >= 0) & (window < N)
+
+    def in_sc_table(self, t: jnp.ndarray) -> jnp.ndarray:
+        """``True`` where ``t`` is inside the spacecraft-position table (same shape as ``t``)."""
+        return self._in_table(t, self.sc_t0, self.sc_dt, self.sc_N)
+
+    def in_ltt_table(self, t: jnp.ndarray) -> jnp.ndarray:
+        """``True`` where ``t`` is inside the light-travel-time table (same shape as ``t``)."""
+        return self._in_table(t, self.ltt_t0, self.ltt_dt, self.ltt_N)
 
     def get_pos(self, t: jnp.ndarray, sc: int) -> jnp.ndarray:
         """Spacecraft position at time(s) ``t``. ``sc`` is 1-indexed.
 
         Returns array of shape ``t.shape + (3,)``.
         """
-        sc_idx = int(sc) - 1
-        return self._linear_interp_scalar(
-            t, self.sc_t0, self.sc_dt, self.sc_N, self.x[:, sc_idx, :]
-        )
+        return self.interp_pos(t, int(sc) - 1)
 
     def get_light_travel_time(self, t: jnp.ndarray, link_code: int) -> jnp.ndarray:
         """Light travel time along ``link_code`` at time(s) ``t``."""
-        li = self.get_link_ind(link_code)
-        return self._linear_interp_scalar(
-            t, self.ltt_t0, self.ltt_dt, self.ltt_N, self.ltt[:, li]
-        )
+        return self.interp_ltt(t, self.get_link_ind(link_code))
 
     def get_n(self, t: jnp.ndarray, link_code: int) -> jnp.ndarray:
         """Arm normal vector (3,) at time(s) ``t`` for ``link_code``."""
         li = self.get_link_ind(link_code)
-        return self._linear_interp_scalar(
-            t, self.ltt_t0, self.ltt_dt, self.ltt_N, self.n[:, li, :]
+        window = self._window(t, self.sc_t0, self.sc_dt, self.sc_N)
+        return self._interpolate(
+            t, self.sc_t0, self.sc_dt, window, self.n[window, li], self.n[window + 1, li]
         )
 
     # ---- bulk variants for jit/vmap convenience ----

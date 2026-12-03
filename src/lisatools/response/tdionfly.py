@@ -110,6 +110,11 @@ from ..utils.stagetimer import TIMING, TIMERS, TIMER_COUNTS
 from ..utils.stagetimer import stage as _stage
 from .tdiconfig import TDIConfig
 
+try:  # the JAX spline (differentiable fit) used on the JAX backend
+    from lisatools.jax.response.spline import CubicSplineJAX
+except (ImportError, ModuleNotFoundError):  # jax is optional
+    CubicSplineJAX = None
+
 def get_factorial(n):
     fact = 1
 
@@ -204,7 +209,12 @@ class TDIonTheFly(FastLISAResponseParallelModule):
     @property
     def xp(self) -> object:
         return self.backend.xp
-    
+
+    @property
+    def is_jax(self) -> bool:
+        """``True`` when this class runs on the JAX backend."""
+        return self.backend.name.split("_")[-1] == "jax"
+
     @property
     def orbits(self) -> object:
         return self._orbits
@@ -251,6 +261,17 @@ class TDIonTheFly(FastLISAResponseParallelModule):
         params = self.xp.asarray([inc, psi, lam, beta]).T.flatten().copy()
 
         assert len(params) == 4 * self.num_sub
+
+        if self.is_jax:
+            # JAX kernels (lisatools.jax.response.tdi_on_the_fly) return new arrays instead of
+            # filling buffers, so this call can sit inside jax.grad.
+            _, tdi_amp, tdi_phase, phase_ref = self.wave_gen.run_wave_tdi(
+                params.reshape(self.num_sub, self.n_params), self.t_arr
+            )
+            return self.from_tdi_output(TDIOutput(
+                self.t_arr, tdi_amp, tdi_phase, phase_ref,
+                fill_splines=False, force_backend="jax",
+            ), fill_splines=return_spline)
 
         tdi_channels_arr = self.xp.zeros((self.N * self.tdi_config.nchannels * self.num_sub), dtype=complex)
         tdi_amp = self.xp.zeros((self.N * self.tdi_config.nchannels * self.num_sub), dtype=float)
@@ -309,7 +330,19 @@ class TDTDIonTheFly(TDIonTheFly):
         self.phase_input = phase
         self.amp_input = amp
 
-        if isinstance(amp, np.ndarray) or isinstance(amp, cp.ndarray):
+        if self.is_jax:
+            # Fit the splines in JAX (derivatives pass through the fit); numpy or JAX inputs.
+            assert t_input is not None, "t_input (the times of the amp / phase samples) is required."
+            amp = self.xp.atleast_2d(self.xp.asarray(amp))
+            phase = self.xp.atleast_2d(self.xp.asarray(phase))
+            t_input = self.xp.atleast_2d(self.xp.asarray(t_input))
+            if t_input.shape[0] == 1:
+                t_input = self.xp.repeat(t_input, amp.shape[0], axis=0)
+            self.spline_length = amp.shape[-1]
+            amp = CubicSplineJAX(t_input, amp)
+            phase = CubicSplineJAX(t_input, phase)
+
+        elif isinstance(amp, np.ndarray) or isinstance(amp, cp.ndarray):
             if isinstance(amp, np.ndarray):
                 assert isinstance(phase, np.ndarray) and isinstance(t, np.ndarray)
                 assert t_input is not None and isinstance(t_input, np.ndarray)
@@ -395,8 +428,11 @@ class TDTDIonTheFly(TDIonTheFly):
     
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> FDTDIOutput:
         assert self.xp.allclose(tdi_output.x, self.t_arr)
+        # (the output keeps the default backend on cpu / cuda, as before; JAX arrays need JAX)
+        backend_kwargs = {"force_backend": "jax"} if self.is_jax else {}
         return TDTDIOutput(
-            tdi_output.x, tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref, fill_splines=fill_splines
+            tdi_output.x, tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref,
+            fill_splines=fill_splines, **backend_kwargs
         )
 
 
@@ -458,6 +494,8 @@ class TDIOutput(FastLISAResponseParallelModule):
         else:
             x_in = x.copy()
 
+        if self.backend.name.split("_")[-1] == "jax":
+            return CubicSplineJAX(x_in, y)
         return CubicSplineInterpolant(x_in, y, force_backend=self.backend.name.split("_")[-1], **kwargs)
     
     @property
@@ -661,8 +699,20 @@ class FDTDIonTheFly(TDIonTheFly):
         self.freq_input = freq
         self.amp_input = amp
         self.phase_ref = phase_ref
-        
-        if isinstance(amp, np.ndarray) or isinstance(amp, cp.ndarray):
+
+        if self.is_jax:
+            # Fit the splines in JAX (derivatives pass through the fit); numpy or JAX inputs.
+            assert t_input is not None, "t_input (the times of the amp / freq samples) is required."
+            amp = self.xp.atleast_2d(self.xp.asarray(amp))
+            freq = self.xp.atleast_2d(self.xp.asarray(freq))
+            t_input = self.xp.atleast_2d(self.xp.asarray(t_input))
+            if t_input.shape[0] == 1:
+                t_input = self.xp.repeat(t_input, amp.shape[0], axis=0)
+            self.spline_length = amp.shape[-1]
+            amp = CubicSplineJAX(t_input, amp)
+            freq = CubicSplineJAX(t_input, freq)
+
+        elif isinstance(amp, np.ndarray) or isinstance(amp, cp.ndarray):
             if isinstance(amp, np.ndarray):
                 assert isinstance(freq, np.ndarray) and isinstance(t, np.ndarray)
                 assert t_input is not None and isinstance(t_input, np.ndarray)

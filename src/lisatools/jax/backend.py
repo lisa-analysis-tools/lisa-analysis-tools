@@ -69,11 +69,17 @@ def _jax_methods_loader() -> LISAToolsBackendMethods:
     jnp = _check_jax()
     from .orbits import OrbitsWrapJAX
     from .response.tdi_config import TDIConfigWrapJAX
+    from .response.wrappers import (
+        FDSplineTDIWaveformWrapJAX,
+        LISAResponseWrapJAX,
+        TDSplineTDIWaveformWrapJAX,
+    )
     from gpubackendtools.jax.cubic_spline import CubicSplineWrapJAX
 
     return LISAToolsBackendMethods(
         OrbitsWrap=OrbitsWrapJAX,
         Orbits=OrbitsWrapJAX,                          # JAX side: same class
+        KinematicsTableWrap=None,                      # STFT midpoint kinematics: no JAX version
         check_orbits=_check_orbits_jax,
         # SensitivityMatrixWrap=_unimplemented("SensitivityMatrixWrap"),  # XYZBackend disabled
         SensitivityMatrixWrap=None,
@@ -86,10 +92,10 @@ def _jax_methods_loader() -> LISAToolsBackendMethods:
         psd_likelihood=None,
         compute_logpdf=None,
         # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
-        TDSplineTDIWaveformWrap=None,
-        FDSplineTDIWaveformWrap=None,
-        LISAResponseWrap=None,
-        LISAResponse=None,
+        TDSplineTDIWaveformWrap=TDSplineTDIWaveformWrapJAX,
+        FDSplineTDIWaveformWrap=FDSplineTDIWaveformWrapJAX,
+        LISAResponseWrap=LISAResponseWrapJAX,
+        LISAResponse=LISAResponseWrapJAX,              # JAX side: same class
         TDIConfigWrap=TDIConfigWrapJAX,
         TDIConfig=TDIConfigWrapJAX,
         # GBT is the single registrant for CubicSplineWrap.

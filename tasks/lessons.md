@@ -132,3 +132,12 @@ untested thing"; they reverted the waveform code to the remote version. Rule: an
 however well it tests on one card, goes in a worktree first, also when the user's own related edit sits uncommitted
 in the main checkout (copy their diff into the worktree instead). The main checkout is what the next submission
 runs. An offer I made ("in a worktree") stays binding when the user says "yes".
+
+## 2026-11-25 — no whole-suite or parallel test runs on the laptop
+Correction: during the JAX response work I ran `python -m unittest discover` in the background, then a second run
+of fourteen heavy modules (l2d ports, STFT, GB) against the base sources, while also running my own JAX tests.
+User: "I had to kill the terminal jobs since they took up too much ram". I already had the note that one FEW
+waveform holds ~5.5 GB and that only one FEW-heavy process may run at a time, and did not apply it to the suite.
+Rule: on this machine run only the test modules the change touches, one process at a time, in the foreground,
+and report the peak memory (`/usr/bin/time -l`). A whole-suite run or a base-vs-branch re-run of unrelated
+modules is something to ask for first, with the expected memory, or to hand over as a command.

@@ -174,8 +174,8 @@ def tukey(N, alpha, xp=None):
         alpha: Fraction of the window taper, in ``(0, 1)``. ``alpha`` near 0
             approaches a rectangular window; ``alpha = 1`` approaches a Hann
             window.
-        xp: Array module to allocate the window with (``numpy`` or ``cupy``).
-            Defaults to ``numpy`` when ``None``.
+        xp: Array module to allocate the window with (``numpy``, ``cupy`` or
+            ``jax.numpy``). Defaults to ``numpy`` when ``None``.
 
     Returns:
         Window values as a 1D array of length ``N``.
@@ -191,6 +191,11 @@ def tukey(N, alpha, xp=None):
     tmp = (in_window_edge) * 1.0 / 2.0 * (1.0 - xp.cos(2.0 * np.pi * n / (alpha * (N-1)))) + (
         ~in_window_edge
     ) * 1.0
+    if is_jax_module(xp):
+        # JAX arrays are immutable: the same layout by concatenation (for an odd N the two halves
+        # below share the middle sample, which the second assignment writes last)
+        return xp.concatenate([tmp[: N - tmp.shape[0]], tmp[::-1]])
+
     tukey_out = xp.zeros(N, dtype=float)
     # TODO: check this works for odd functions
     tukey_out[: tmp.shape[0]] = tmp
@@ -217,6 +222,11 @@ def detrend(t, y):
     ytmp = y - (m * t + b)
     ydetrend = ytmp - np.mean(ytmp)
     return ydetrend
+
+
+def is_jax_module(xp: object) -> bool:
+    """Whether an array module is ``jax.numpy`` (without importing jax)."""
+    return getattr(xp, "__name__", "") == "jax.numpy"
 
 
 def get_array_module(arr: np.ndarray | cp.ndarray) -> object:
