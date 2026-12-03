@@ -29,10 +29,12 @@ import multiprocessing
 import os
 import pickle
 import signal
+import sys
 import threading
 import time
 import traceback
 from dataclasses import dataclass, field
+from multiprocessing.connection import wait as _wait_ready
 from typing import Any, Callable, Optional, Sequence
 
 __all__ = [
@@ -191,10 +193,52 @@ def _describe(exc: BaseException) -> tuple:
     return text, trace, payload
 
 
-def _worker_main(conn, index: int, gpu: Optional[int], initializer: Optional[Callable]) -> None:
-    signal.signal(
-        signal.SIGINT, signal.SIG_IGN
-    )  # the main process decides; an interrupt must not land mid-kernel
+def _tie_to_parent(parent_pid: int, kill_with_parent: bool) -> None:
+    """Make sure this worker does not outlive the main process, however that dies.
+
+    A worker notices a closed pipe only when it next reads or writes it, so one that is busy (or stuck) when
+    the main process is killed would stay, holding its card's memory. Two measures:
+
+    * with ``kill_with_parent`` (Linux): the kernel kills the worker when the thread that started it ends
+      (``PR_SET_PDEATHSIG``). That thread must live as long as the main process, which is why the pool asks
+      for this only when it is created from the main thread;
+    * always: a watch thread that leaves as soon as the worker has a new parent. It needs Python's lock, so
+      it acts within about a second unless the worker is stuck inside a call that holds the lock.
+
+    Either way the worker is gone without its exit handlers; the shared-memory segments it owned are removed
+    by multiprocessing's resource tracker once every process of the run has exited.
+    """
+    if kill_with_parent and sys.platform.startswith("linux"):
+        import ctypes
+
+        ctypes.CDLL(None, use_errno=True).prctl(
+            1, int(signal.SIGKILL), 0, 0, 0
+        )  # 1: PR_SET_PDEATHSIG
+
+    def watch():
+        while True:
+            if os.getppid() != parent_pid:
+                os._exit(1)
+            time.sleep(1.0)
+
+    threading.Thread(target=watch, name="card-worker-parent-watch", daemon=True).start()
+
+
+def _worker_main(
+    conn,
+    index: int,
+    gpu: Optional[int],
+    initializer: Optional[Callable],
+    parent_pid: int,
+    kill_with_parent: bool,
+) -> None:
+    # the main process decides; an interrupt must not land mid-kernel
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    _tie_to_parent(parent_pid, kill_with_parent)
+    # A worker shares its card with the main process: JAX must never reserve most of the card when it
+    # starts there. lisatools sets this when its JAX modules are imported, but anything that touches JAX
+    # before that (a memory report, say) would start it without.
+    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     ctx = WorkerContext(index=index, gpu=gpu)
     try:
         info = {"pid": os.getpid(), "visible": os.environ.get(_ENV), "pci_bus_id": None}
@@ -224,11 +268,16 @@ def _worker_main(conn, index: int, gpu: Optional[int], initializer: Optional[Cal
         except BaseException as exc:  # noqa: BLE001 -- raised again in the caller
             reply = (seq, False, _describe(exc))
         try:
-            conn.send(reply)
-        except (
-            Exception
-        ) as exc:  # noqa: BLE001 -- a result that cannot be pickled is the operation's error
-            conn.send((seq, False, _describe(exc)))
+            try:
+                conn.send(reply)
+            except (BrokenPipeError, ConnectionError):
+                raise
+            except (
+                Exception
+            ) as exc:  # noqa: BLE001 -- a result that cannot be pickled is the operation's error
+                conn.send((seq, False, _describe(exc)))
+        except (BrokenPipeError, ConnectionError):  # the main process is gone: nobody to tell
+            return
         # an idle worker must not keep the last call's arguments or result alive
         del message, operation, args, kwargs, reply
 
@@ -288,6 +337,8 @@ class CardWorkerPool:
         self.worker_info: list[dict] = []
 
         ctx = multiprocessing.get_context("spawn")
+        # the kernel ties a worker's life to the thread that starts it (see _tie_to_parent)
+        from_main_thread = threading.current_thread() is threading.main_thread()
         parent_value = os.environ.get(_ENV)
         visible = [visible_device_for(device, parent_value) for device in devices]
         try:
@@ -295,7 +346,7 @@ class CardWorkerPool:
                 parent_conn, child_conn = ctx.Pipe()
                 process = ctx.Process(
                     target=_worker_main,
-                    args=(child_conn, index, device, initializer),
+                    args=(child_conn, index, device, initializer, os.getpid(), from_main_thread),
                     name=f"card-worker-{index}",
                     daemon=True,
                 )
@@ -314,8 +365,9 @@ class CardWorkerPool:
                 self._processes.append(process)
                 self._conns.append(parent_conn)
             deadline = time.monotonic() + float(start_timeout)
+            started = self._receive_all(range(len(devices)), deadline, what="start-up")
             for index in range(len(devices)):
-                ok, info = self._receive(index, deadline, what="start-up")
+                ok, info = started[index]
                 if not ok:
                     text, trace, _ = info
                     raise CardWorkerError(f"{self._label(index)} failed to start: {text}", trace)
@@ -394,8 +446,9 @@ class CardWorkerPool:
                 for i in active:
                     self._conns[i].send((seq, operations[i], tuple(args[i]), dict(kwargs[i])))
                 deadline = None if timeout is None else time.monotonic() + float(timeout)
+                replies = self._receive_all(active, deadline, what="reply")
                 for i in active:
-                    reply_seq, ok, value = self._receive(i, deadline, what="reply")
+                    reply_seq, ok, value = replies[i]
                     if reply_seq != seq:
                         raise CardWorkerError(
                             f"{self._label(i)} answered request {reply_seq}, not {seq}."
@@ -480,24 +533,44 @@ class CardWorkerPool:
                 f"The worker pool is broken by an earlier failure ({self._broken})."
             )
 
-    def _receive(self, index: int, deadline: Optional[float], what: str):
-        """The next message of worker ``index``; raises if it died or ``deadline`` passed."""
-        conn, process = self._conns[index], self._processes[index]
-        while True:
-            try:
-                if conn.poll(0.2):
-                    return conn.recv()
-            except (EOFError, OSError):
-                process.join(1.0)
-                raise CardWorkerError(
-                    f"{self._label(index)} died (exit code {process.exitcode}) before its {what}."
-                ) from None
-            if not process.is_alive() and not conn.poll(0):
-                raise CardWorkerError(
-                    f"{self._label(index)} died (exit code {process.exitcode}) before its {what}."
-                )
-            if deadline is not None and time.monotonic() > deadline:
-                raise CardWorkerError(f"{self._label(index)} gave no {what} in time.")
+    def _receive_all(self, indices, deadline: Optional[float], what: str) -> dict:
+        """The next message of each worker in ``indices``, as ``{index: message}``.
+
+        Every pipe and every worker process is watched at once, so a worker that dies is reported
+        immediately, also while the others are still computing. Raises if one died or ``deadline`` passed.
+        """
+        pending = set(indices)
+        messages: dict = {}
+
+        def died(index: int) -> CardWorkerError:
+            process = self._processes[index]
+            process.join(1.0)
+            return CardWorkerError(
+                f"{self._label(index)} died (exit code {process.exitcode}) before its {what}."
+            )
+
+        while pending:
+            pipes = {self._conns[i]: i for i in pending}
+            exits = {self._processes[i].sentinel: i for i in pending}
+            timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+            ready = _wait_ready(list(pipes) + list(exits), timeout)
+            if not ready:
+                late = ", ".join(self._label(i) for i in sorted(pending))
+                raise CardWorkerError(f"{late} gave no {what} in time.")
+            for pipe in (r for r in ready if r in pipes):
+                index = pipes[pipe]
+                try:
+                    messages[index] = pipe.recv()
+                except (EOFError, OSError):
+                    raise died(index) from None
+                pending.discard(index)
+            for sentinel in (r for r in ready if r in exits):
+                index = exits[sentinel]
+                if index not in pending:
+                    continue
+                if not self._conns[index].poll(0):  # gone without an answer in its pipe
+                    raise died(index)
+        return messages
 
     def _verify_devices(self) -> None:
         import cupy

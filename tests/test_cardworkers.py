@@ -6,6 +6,11 @@ The CPU tests hide every card from their workers. The one GPU test runs only wit
 
 import os
 import pickle
+import signal
+import subprocess
+import sys
+import tempfile
+import textwrap
 import time
 import unittest
 
@@ -178,14 +183,58 @@ class CardWorkerPoolFailureTest(unittest.TestCase):
     def test_dead_worker_breaks_the_pool(self):
         pool = CardWorkerPool(num_workers=2, initializer=None)
         try:
+            start = time.perf_counter()
             with self.assertRaises(CardWorkerError) as raised:
-                pool.run([op_sleep, op_die], [(0.1,), ()])
+                pool.run([op_sleep, op_die], [(5.0,), ()])
+            # reported at once, not when the worker that is still computing answers
+            self.assertLess(time.perf_counter() - start, 2.5)
             self.assertIn("died (exit code 3)", str(raised.exception))
             self.assertTrue(pool.broken)
             with self.assertRaises(CardWorkerError):
                 pool.run(op_identity)
         finally:
-            pool.close()
+            pool.close(timeout=0.5)
+
+    def test_workers_do_not_outlive_a_killed_main_process(self):
+        """A main process killed hard (no clean-up runs) while its workers are in the middle of an operation."""
+        script = textwrap.dedent("""
+            import os, time
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
+            from lisatools.utils.cardworkers import CardWorkerPool
+
+            def op_pid(ctx):
+                return os.getpid()
+
+            def op_sleep(ctx, seconds):
+                time.sleep(seconds)
+
+            if __name__ == "__main__":
+                pool = CardWorkerPool(num_workers=2, initializer=None)
+                print("READY", os.getpid(), *pool.run(op_pid), flush=True)
+                pool.run(op_sleep, [(120.0,), (120.0,)])
+            """)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "main_with_workers.py")
+            with open(path, "w") as f:
+                f.write(script)
+            child = subprocess.Popen([sys.executable, path], stdout=subprocess.PIPE, text=True)
+            try:
+                line = child.stdout.readline().split()
+                self.assertEqual(line[:1], ["READY"])
+                main_pid, workers = int(line[1]), [int(x) for x in line[2:]]
+                self.assertEqual(len(workers), 2)
+                os.kill(main_pid, signal.SIGKILL)
+                child.wait()
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and any(
+                    os.path.exists(f"/proc/{p}") for p in workers
+                ):
+                    time.sleep(0.05)
+                self.assertFalse([p for p in workers if os.path.exists(f"/proc/{p}")])
+            finally:
+                child.stdout.close()
+                if child.poll() is None:
+                    child.kill()
 
     def test_timeout_breaks_the_pool(self):
         pool = CardWorkerPool(num_workers=2, initializer=None)
