@@ -7,13 +7,14 @@ Design: `docs/specs/2026-12-04-mbh-direct-stft-design.md`. Prototype: `scripts/m
 never `pytest tests`; no process that builds a phentax / JAX / FEW waveform; scratch files in
 `/Users/alessandrosantini/.claude/jobs/c75107a3/tmp/direct_stft/`; no native code; no GB code. Implementers and
 reviewers do not run state-changing git: the lead commits after the review. Each task: tests first, then code,
-then a fresh reviewer (spec compliance and quality). Hot modules (`direct_tracks`, `direct_plan`,
-`direct_stft`) use `xp` only: no `np.` on array data, no Python loop over rows, families, segments or cells.
+then a fresh reviewer (spec compliance and quality). Hot modules (`lisatools.direct_stft.tracks`, `.plan`,
+`.stft`) use `xp` only: no `np.` on array data, no Python loop over rows, families, segments or cells.
 Tests are `unittest.TestCase` classes, as in `tests/test_reftemplate_*.py`.
 
 ## Task 1: tracks container, flat evaluation, dense reference
 
-Files: `src/lisatools/reftemplate/direct_tracks.py`, `tests/_direct_stft_synthetic.py`,
+Files: `src/lisatools/direct_stft/__init__.py` (package docstring; the public names are re-exported as the
+tasks add them), `src/lisatools/direct_stft/tracks.py`, `tests/_direct_stft_synthetic.py`,
 `tests/test_direct_stft_tracks.py`.
 
 - `CubicTracks` (frozen dataclass): `knots (K, n)`, `envelope` = 4 arrays `(K, nch, n)` complex128 (value and
@@ -40,7 +41,7 @@ Files: `src/lisatools/reftemplate/direct_tracks.py`, `tests/_direct_stft_synthet
 
 ## Task 2: margins and decimation ladder
 
-Files: `src/lisatools/reftemplate/direct_plan.py` (first part), `tests/test_direct_stft_plan.py`.
+Files: `src/lisatools/direct_stft/plan.py` (first part), `tests/test_direct_stft_plan.py`.
 
 - `window_margin(window, tol)` and `design_crossfade(tol) -> (g, table)` as in the prototype (host NumPy /
   SciPy, cached per `(window bytes hash, tol)`), `crossfade(table, u, xp)`.
@@ -53,7 +54,7 @@ Files: `src/lisatools/reftemplate/direct_plan.py` (first part), `tests/test_dire
 
 ## Task 3: executor on a given cell table
 
-Files: `src/lisatools/reftemplate/direct_stft.py`, `tests/test_direct_stft_executor.py`.
+Files: `src/lisatools/direct_stft/stft.py`, `tests/test_direct_stft_executor.py`.
 
 - `CellTable` (dataclass of flat `xp` arrays): `row, family, segment, a, e, h_l, h_r, D, j_c`.
 - `_transform_decimated(tracks, summary, grid, cells, ...)`: for each distinct `M` (host loop): the valid
@@ -72,7 +73,7 @@ Files: `src/lisatools/reftemplate/direct_stft.py`, `tests/test_direct_stft_execu
 
 ## Task 4: planner at depth 0, check and escalation = approach C end to end
 
-Files: `direct_plan.py` (`plan`), `direct_stft.py` (`direct_stft`), `tests/test_direct_stft_core.py`.
+Files: `direct_stft/plan.py` (`plan`), `direct_stft/stft.py` (`direct_stft`), `tests/test_direct_stft_core.py`.
 
 - `plan(summary, grid, tol, max_depth=0, min_cell=64, fft_weight=0.5) -> CellTable`: live (row, family,
   segment) triples from the active spans and the band; per cell the band `[floor((nu_lo - dnu) T - K),
@@ -95,7 +96,7 @@ Files: `direct_plan.py` (`plan`), `direct_stft.py` (`direct_stft`), `tests/test_
 
 ## Task 5: the partition (dyadic tree, bottom-up cost pass, 2:1 balance)
 
-Files: `direct_plan.py`, `tests/test_direct_stft_plan.py`, `tests/test_direct_stft_core.py`,
+Files: `direct_stft/plan.py`, `tests/test_direct_stft_plan.py`, `tests/test_direct_stft_core.py`,
 `tests/test_direct_stft_cached.py`.
 
 - Levels `0 .. max_depth` (default: `floor(log2(nperseg / min_cell))`), node `i` of level `l` = samples
@@ -115,7 +116,7 @@ Files: `direct_plan.py`, `tests/test_direct_stft_plan.py`, `tests/test_direct_st
 
 ## Task 6: batches
 
-Files: `direct_stft.py`, `tests/test_direct_stft_batch.py`.
+Files: `direct_stft/stft.py`, `tests/test_direct_stft_batch.py`.
 
 - `batch_size` rows per pass; nothing computed over the batch enters a row's result.
 - Tests: three rows of different duration and merger time; each row alone, the batch in both orders, and
@@ -153,7 +154,9 @@ Files: `scripts/mbh/direct_stft_benchmark.py`, `scripts/mbh/direct_stft_validati
   tables written to `scripts/mbh/direct_stft_out/package_*.txt`.
 - Benchmark: `--backend cpu|cuda`, `--source cache|waveform`, `--systems`, `--grids`, `--tol`, `--batch`,
   `--repeat`: per stage (tracks, plan, evaluation, FFT, accumulation; dense: evaluation, FFT as shipped and
-  with one batched FFT), synchronised on the device before each timestamp, accuracy next to time.
+  with one batched FFT, two clearly labelled rows), synchronised on the device before each timestamp, the
+  measured error next to `tol` and to the time, and one line with the host steps taken (number of FFT lengths,
+  tree levels, check rounds).
 - GPU gate (`skipUnless` cupy and a device): the core on CuPy equals the core on NumPy to 1e-12 on the
   synthetic fixtures; batch independence to 1e-13.
 

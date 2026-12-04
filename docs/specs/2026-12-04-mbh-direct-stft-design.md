@@ -1,6 +1,13 @@
 # Direct STFT templates from sparse tracks (MBHBs first): design
 
-- **Status:** design, awaiting "GO". No package code exists yet.
+- **Status:** accepted by the controller on 2026-12-04 ("GO"), with these rulings: default `tol = 1e-4`
+  (per-segment relative L2 against dense over the kept bins; a constructor argument everywhere, the user's to
+  change, the measured error printed next to it in every table); the generic core is its own package
+  `src/lisatools/direct_stft/` (`tracks.py`, `plan.py`, `stft.py`), a sibling of `lisatools.reftemplate`, of
+  which it only imports `SegmentGrid` / `segment_grid` (nothing under `reftemplate/` is edited); the dense
+  baseline is timed both as shipped and with one batched FFT; "no Python loop over rows, families, segments or
+  cells" is a requirement checked by every reviewer of a hot-path task, and the benchmark prints the count of
+  host steps it took (FFT lengths, tree levels, check rounds).
 - **Branch / worktree:** `feat-mbh-direct-stft`, `.claude/worktrees/mbh-direct-stft` (from the trunk at `3bd72e9c`).
 - **Evidence:** `scripts/mbh/direct_stft_spike.py` and the tables in `scripts/mbh/direct_stft_out/` (CPU, NumPy,
   three systems, three grids); Cornish, arXiv:2609.28316, Sec. II.5 and II.6.
@@ -96,7 +103,7 @@ D = 1 adds `q * Re zt_F` to one real buffer per (row, segment), transformed once
 
 ### 5.2 Pieces and interfaces (names are proposals)
 
-`src/lisatools/reftemplate/direct_tracks.py`
+`src/lisatools/direct_stft/tracks.py`
 - `CubicTracks`: K components as piecewise cubics: `knots (K, n)`, envelope coefficients `(K, nch, n)` complex
   x4, phase coefficients `(K, n)` x4, `row (K,)`, `family (K,)`, `num_rows`. Arrays live on `xp`.
   `cubic_tracks(knots, envelope, phase, row, family)` fits not-a-knot splines to node values (tests, other
@@ -106,7 +113,7 @@ D = 1 adds `q * Re zt_F` to one real buffer per (row, segment), transformed once
 - `knot_summary(tracks)`: per family, at the knots: frequency range (carrier derivative + envelope rotation),
   `|c|`, `|dc/dt|`, the span where the envelope is non-zero; and range-min/max tables over knots.
 
-`src/lisatools/reftemplate/direct_plan.py`
+`src/lisatools/direct_stft/plan.py`
 - `window_margin(window, tol)`, `crossfade(tol)`: leakage half-widths, computed once per (grid, tol), cached.
 - `decimation_ladder(nperseg)`: the usable divisors (thinned to a geometric set to limit the number of FFT
   lengths). **Every `nperseg` is accepted**; the gain needs divisors (17280 has 64, a power of two has all the
@@ -117,7 +124,7 @@ D = 1 adds `q * Re zt_F` to one real buffer per (row, segment), transformed once
   margin; a cell that holds an end of the track where the envelope is not below `tol` of its size, or whose
   band needs D = 1, or that is cheaper so, is full cadence; cells wholly outside the band are dropped.
 
-`src/lisatools/reftemplate/direct_stft.py`
+`src/lisatools/direct_stft/stft.py`
 - `direct_stft(tracks, grid, tol=1e-4, *, max_depth=None, batch_size=None, stats=None) -> (R, nch, NT, NF)`:
   plan; transform the decimated cells **grouped by FFT length** (one batched evaluation, one batched FFT, one
   accumulation per length); check; redo the failed cells with twice the band or at full cadence (at most
