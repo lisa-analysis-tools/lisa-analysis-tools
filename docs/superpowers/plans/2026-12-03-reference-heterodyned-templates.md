@@ -498,6 +498,76 @@ git commit -m "(feat) mbh: templates heterodyned with a reference (adapter over 
 
 ---
 
+### Task 7b: A source's on-the-fly template does not depend on its batch companions
+
+Added on 2026-12-04, after Task 6 found the dependence. Requirement, in the user's words: "the result for an
+individual system should be identical either run alone or inside a batch". This task comes BEFORE Task 7.
+
+**Files:**
+- Modify: `src/lisatools/sources/waveformbase.py` (`TDTDIOnFlyWaveformBase`: `pad`, `get_tdi_buffers`,
+  `build_tdi_tracks`, `evaluate_tdi_tracks`), and, only if the cause is there,
+  `src/lisatools/sources/bbh/waveform.py` (`PhenomTHMWaveformBase.trim_and_shift_times`, the onset ramp,
+  `_extend_phase_into_padding`, `PhenomTHMTDIOnFlyWaveform.get_amp_phase`)
+- Test: `tests/test_mbh_onfly_tracks.py` (new class `BatchIndependenceTest`)
+
+**What was observed (Task 6, fixture below):** in the batch `(NEAR, FAR)` the TDI envelope of row NEAR changes
+by order one over the first ~1800 s of its signal compared with NEAR computed alone (its heterodyne drift goes
+from 0.003 to 0.89 rad). Suspected, not proven: `get_tdi_buffers` takes the batch-minimum first interval for the
+padding, and the shorter row of a batch is left-padded with nodes 5 s apart, which changes the splines of its
+amplitude and phase at the onset. phentax's own batched output differs from a single call only at rounding level
+(amplitudes 8e-17 relative, phases 9e-13 rad).
+
+**Fixture:** `PhenomTHMTDIOnFlyWaveform` as in `tests/test_mbh_heterodyned_template.py` (30 d at 5 s,
+`start_freq=2e-4`, coarse-grained phentax, `T0 = 97729089.327664`), once without `stft_dt` and once with
+`stft_dt=86400.0`. Sources: `NEAR` (`THETA` with `m1 * (1 + 1e-6)`), `FAR` (`m1 * 1.01`: its signal starts
+2.4 h later), `LATE` (`t_merge + 2000 s`), `LIGHT` (`m1 = 3e5, m2 = 1.5e5`: a much longer signal).
+
+- [ ] **Step 1: Measure and locate.** A scratch script (outside the worktree) that, for the batches
+  `(NEAR, FAR)`, `(FAR, NEAR)`, `(NEAR, LATE)`, `(NEAR, LIGHT)`, compares every row with its single call at each
+  stage: phentax's output per row (times, mask, amplitude, phase), `get_amp_phase` (after trimming, ramp, phase
+  extension), the padded input, the evaluation times, the kernel's node values (complex envelope and carrier),
+  the dense channels on the common samples, the STFT template. Report per stage the largest relative difference
+  and where along the signal it sits, and the template-level numbers `norm(row - single) / norm(single)` and,
+  with the noise shape of `scripts/mbh/mbh_onfly_vs_pyresponse_repro.py` (`lisa_psd_x`), `sqrt(<d|d>)`.
+- [ ] **Step 2: Write the failing test** `BatchIndependenceTest`:
+
+```python
+def test_a_row_equals_its_single_call(self):      # subTest over the four batches and both waveforms (FD, STFT)
+    # tracks: complex envelope c = tdi_amp * exp(-1j * tdi_phase) and phase_ref at the row's own nodes
+    # channels: compute_tdi_channels of the batch row against the single call, on the samples they share
+    #           (the single call's samples must all be present in the batch row, and the batch row must be
+    #           zero on its other samples)
+    # bound: 1e-9 of the row's peak for the channels and the envelope, 1e-9 rad for phase_ref
+    #        (phentax's batch rounding is 8e-17 / 9e-13; do not loosen: report instead)
+
+def test_the_template_of_a_row_equals_its_single_call(self):   # STFT waveform, the waveform's __call__
+    # the batch row placed on the data grid (start_times) equals the single call placed on the data grid,
+    # to 1e-9 of the largest pixel
+```
+
+- [ ] **Step 3: Run** the phentax command on `tests/test_mbh_onfly_tracks.py`. Expected: the new class fails on
+  the batches with rows of different length.
+- [ ] **Step 4: Fix it.** Rule: every quantity that shapes a row's result is computed from that row alone
+  (its own first / last interval, its own valid samples), never from a minimum, maximum or length taken over
+  the batch; batch padding entries of a row must not enter that row's splines or evaluation nodes in a way that
+  changes its result. The single-source result must stay what it is today: `compute_tdi_channels` of a single
+  source bit-identical to `/Users/alessandrosantini/.claude/jobs/c75107a3/tmp/onfly_before.npz` (FD and STFT,
+  the script `onfly_before.py check` in that folder) and to a snapshot of the Task 6 fixture you take before
+  editing. If no fix can keep the single-source result unchanged, implement the per-row rule anyway, measure
+  how much the single-source result moves (`norm(new - old) / norm(old)` and `sqrt(<d|d>)`), and report
+  DONE_WITH_CONCERNS with those numbers.
+- [ ] **Step 5: Run** `tests/test_mbh_onfly_tracks.py`, `tests/test_tdionfly_wrapper_conditioning.py`,
+  `tests/test_tdionfly_td_envelope.py`, `tests/test_mbh_heterodyned_template.py` (one process each), and the
+  bit-identity checks of Step 4. Expected: all pass.
+- [ ] **Step 6: Report** the Step 1 table before and after the fix, and list the files for the commit:
+
+```bash
+git add src/lisatools/sources/waveformbase.py src/lisatools/sources/bbh/waveform.py tests/test_mbh_onfly_tracks.py
+git commit -m "(fix) tdi on the fly: a source's template does not depend on its batch companions"
+```
+
+---
+
 ### Task 7: Node grid of the on-the-fly MBH template (hardening of the fallback)
 
 **Files:**
