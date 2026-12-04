@@ -1,8 +1,10 @@
 """The STFT segment grid of a waveform, in one place.
 
-It is the only code that knows whether segments are contiguous or overlapping: everything else
-loops over whatever segments :attr:`SegmentGrid.start` lists. A pixel is ``dt * rfft(w * x)`` of a
-segment, on the band :meth:`TDWaveformBase.fft` keeps, Fourier origin at the segment start.
+:func:`segment_grid` is the only code that decides whether segments are contiguous or overlap.
+Everything else takes any :attr:`SegmentGrid.start` and loops over the segments it lists, except
+:meth:`SegmentGrid.place`, which is for contiguous grids and refuses others. A pixel is
+``dt * rfft(w * x)`` of a segment, on the band :meth:`TDWaveformBase.fft` keeps, Fourier origin
+at the segment start.
 """
 
 from __future__ import annotations
@@ -77,8 +79,8 @@ def segment_grid(waveform, overlap: int = 1, window=None) -> SegmentGrid:
     waveform's Tukey window and the band is the one ``TDWaveformBase.fft`` keeps.
 
     Raises:
-        ValueError: if the waveform does not analyse in the STFT domain, or ``overlap`` does not
-            divide ``nperseg``.
+        ValueError: if the waveform does not analyse in the STFT domain, ``overlap`` does not
+            divide ``nperseg``, or (default window) ``tukey_alpha`` is not in ``(0, 1)``.
     """
     if waveform.analysis_domain != "STFT":
         raise ValueError(f"segment_grid needs an STFT waveform, got {waveform.analysis_domain}.")
@@ -89,8 +91,11 @@ def segment_grid(waveform, overlap: int = 1, window=None) -> SegmentGrid:
     num_samples = int(waveform.domain_settings.N)
     dt = float(waveform.dt)
     if window is None:
+        # TDWaveformBase.fft always windows with tukey, which refuses alpha outside (0, 1)
         alpha = waveform.tukey_alpha
-        window = tukey(nperseg, alpha, xp=np) if alpha > 0 else np.ones(nperseg)
+        if not 0.0 < alpha < 1.0:
+            raise ValueError(f"tukey_alpha={alpha}: the waveform's Tukey window needs (0, 1).")
+        window = tukey(nperseg, alpha, xp=np)
     # same arithmetic as TDWaveformBase.fft, so the band holds the same bins
     freqs = np.arange(0, nperseg // 2 + 1, dtype=np.float64) / (nperseg * dt)
     bin_lo = int(np.searchsorted(freqs, waveform.freq_min))

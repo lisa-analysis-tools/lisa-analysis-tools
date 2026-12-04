@@ -32,6 +32,9 @@ class NodeValues:
     dpsi: Any
     #: ``(R,)`` host bool: the row can be heterodyned (before the drift test).
     ok: np.ndarray
+    #: ``(R,)`` host str: the first rule the row fails (``"tracks"``, ``"components"``,
+    #: ``"span"``, ``"limit"``, ``"not finite"``), ``""`` where ``ok``.
+    reason: Any = None
 
 
 class Correction(ABC):
@@ -72,54 +75,73 @@ class Correction(ABC):
         Raises:
             NotImplementedError: if ``_prepare`` did not set one of its hooks.
             ValueError: if the reference fails its own validity rule (not ok, not finite at the
-                nodes, or outside the spans); the backend is then left without a reference.
+                nodes, or outside the spans).
+
+        On any error the base is left without a reference (nodes, ``E0``, ``Psi0`` and hooks).
         """
         xp = self.xp
-        nodes = np.asarray(self._prepare(tracks0), dtype=np.float64)
-        missing = [name for name in ("_pairs", "_need", "_limit") if getattr(self, name) is None]
-        if missing:
-            raise NotImplementedError(f"{type(self).__name__}._prepare did not set {missing}.")
-        ref = at_nodes(nodes)
-        self.nodes = nodes
-        self.E0 = xp.asarray(ref.envelope(nodes)[0], dtype=xp.complex128)
-        self.Psi0 = xp.asarray(ref.carrier(nodes)[0], dtype=xp.float64)
-        if not self.relative_envelope(ref).ok[0]:  # its dz is exactly zero: one evaluation
-            self.nodes = self.E0 = self.Psi0 = None
-            raise ValueError(
-                "The reference fails its own validity rule: its tracks are not ok, not finite "
-                "at the nodes, short of the span the backend needs or outside its limit."
-            )
-        self._anchor()
+        self._forget_reference()  # a stale hook must not pass the check below
+        try:
+            nodes = np.asarray(self._prepare(tracks0), dtype=np.float64)
+            hooks = ("_pairs", "_need", "_limit")
+            missing = [name for name in hooks if getattr(self, name) is None]
+            if missing:
+                raise NotImplementedError(f"{type(self).__name__}._prepare did not set {missing}.")
+            ref = at_nodes(nodes)
+            self.nodes = nodes
+            self.E0 = xp.asarray(ref.envelope(nodes)[0], dtype=xp.complex128)
+            self.Psi0 = xp.asarray(ref.carrier(nodes)[0], dtype=xp.float64)
+            reason = self.relative_envelope(ref).reason[0]  # its dz is exactly zero
+            if reason:
+                raise ValueError(
+                    f"The reference fails its own validity rule ({reason}): its tracks are not "
+                    "ok, not finite at the nodes, short of the span the backend needs or outside "
+                    "its limit."
+                )
+            self._anchor()
+        except Exception:
+            self._forget_reference()
+            raise
+
+    def _forget_reference(self) -> None:
+        """Drop what the base holds of a reference."""
+        self.nodes = self.E0 = self.Psi0 = None
+        self._pairs = self._need = self._limit = None
 
     def relative_envelope(self, tracks) -> NodeValues:
         """``zeta - zeta0`` and ``Psi - Psi0`` of every row at the nodes, and which rows are ok."""
         xp = self.xp
+        num = tracks.num_rows
         t_lo, t_hi = tracks.span()
         s_lo, s_hi = tracks.signal_span()
         same_components = tracks.num_components == self.E0.shape[0]
-        ok = (
-            np.asarray(tracks.ok, dtype=bool)
-            & same_components
-            & (t_lo <= self._need[0])
-            & (t_hi >= self._need[1])
-            & (s_lo >= self._limit[0])
-            & (s_hi <= self._limit[1])
-        )
+        rules = [  # in this order: a row's reason is the first rule it fails
+            ("tracks", tracks.ok),
+            ("components", np.full(num, same_components)),
+            ("span", (t_lo <= self._need[0]) & (t_hi >= self._need[1])),
+            ("limit", (s_lo >= self._limit[0]) & (s_hi <= self._limit[1])),
+        ]
         if not same_components:  # cannot be compared with the reference at all
+            reason = _first_failure(rules, num)
             return NodeValues(
-                dz=xp.zeros((tracks.num_rows, *self.E0.shape), dtype=xp.complex128),
-                dpsi=xp.zeros((tracks.num_rows, *self.Psi0.shape), dtype=xp.float64),
-                ok=ok,
+                dz=xp.zeros((num, *self.E0.shape), dtype=xp.complex128),
+                dpsi=xp.zeros((num, *self.Psi0.shape), dtype=xp.float64),
+                ok=reason == "",
+                reason=reason,
             )
         envelope = xp.asarray(tracks.envelope(self.nodes), dtype=xp.complex128)
         carrier = xp.asarray(tracks.carrier(self.nodes), dtype=xp.float64)
         finite = xp.isfinite(envelope).all(axis=(1, 2, 3))
         finite &= xp.isfinite(carrier).all(axis=(1, 2, 3))
-        ok = ok & asnumpy(finite)
+        rules.append(("not finite", asnumpy(finite)))
+        reason = _first_failure(rules, num)
+        ok = reason == ""
         dpsi = carrier - self.Psi0
         dz = envelope * xp.exp(1j * dpsi) - self.E0
         keep = xp.asarray(ok)[:, None, None, None]
-        return NodeValues(dz=xp.where(keep, dz, 0.0), dpsi=xp.where(keep, dpsi, 0.0), ok=ok)
+        return NodeValues(
+            dz=xp.where(keep, dz, 0.0), dpsi=xp.where(keep, dpsi, 0.0), ok=ok, reason=reason
+        )
 
     def drift(self, values: NodeValues) -> np.ndarray:
         """Largest change of ``arg(zeta / zeta0)`` over the node pairs, ``(R,)`` host [rad].
@@ -190,6 +212,9 @@ class HeterodynedTemplate:
         self._reference = None  # fallback output of the reference: (h0, *extras), one row
         self.last_heterodyned = np.zeros(0, dtype=bool)
         self.last_drift = np.zeros(0)
+        #: (B,) host str of the last call: "heterodyned", or why the row fell back ("tracks",
+        #: "components", "span", "limit", "not finite" -- see NodeValues.reason -- or "drift")
+        self.last_reason = np.zeros(0, dtype=object)
         self.num_heterodyned = 0
         self.num_fallback = 0
 
@@ -217,6 +242,7 @@ class HeterodynedTemplate:
             raise ValueError(f"tracks_of returned {drift.size} rows for a batch of {num}.")
         use = values.ok & (drift <= self.max_drift)
         self.last_heterodyned, self.last_drift = use, drift
+        self.last_reason = np.where(use, "heterodyned", np.where(values.ok, "drift", values.reason))
         rows, others = np.flatnonzero(use), np.flatnonzero(~use)
         self.num_heterodyned += rows.size
         self.num_fallback += others.size
@@ -242,8 +268,21 @@ class HeterodynedTemplate:
         return (h0 + delta, *repeated)
 
 
+def _first_failure(rules, num: int) -> np.ndarray:
+    """``(num,)`` host str: the name of the first rule each row fails, ``""`` where none.
+
+    ``rules`` is a sequence of ``(name, passed)``, ``passed`` ``(num,)`` host bool.
+    """
+    reason = np.full(num, "", dtype=object)
+    for name, passed in reversed(rules):  # the first rule is written last, so it wins
+        reason[~np.asarray(passed, dtype=bool)] = name
+    return reason
+
+
 def _take(p, rows: np.ndarray, num: int):
-    """Parameter ``p`` (a scalar or ``(num,)``) on the batch rows ``rows``."""
+    """Parameter ``p`` (a scalar, a list or ``(num,)``) on the batch rows ``rows``."""
+    if isinstance(p, (list, tuple)):
+        p = np.asarray(p)
     if np.ndim(p) == 0:  # the same for every row
         return p
     xp = get_array_module(p)

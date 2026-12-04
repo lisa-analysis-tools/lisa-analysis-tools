@@ -12,6 +12,8 @@ from typing import Protocol, Tuple, runtime_checkable
 
 import numpy as np
 
+from ..utils.utility import asnumpy
+
 __all__ = ["CarrierTracks", "NodeTracks"]
 
 
@@ -104,5 +106,7 @@ class NodeTracks:
 
 
 def _host_rows(interval, num_rows: int):
-    """``(t_lo, t_hi)`` as two ``(num_rows,)`` host float64 arrays."""
-    return tuple(np.broadcast_to(np.asarray(v, dtype=np.float64), (num_rows,)) for v in interval)
+    """``(t_lo, t_hi)`` as two ``(num_rows,)`` host float64 arrays (device values are copied)."""
+    return tuple(
+        np.broadcast_to(asnumpy(v).astype(np.float64, copy=False), (num_rows,)) for v in interval
+    )

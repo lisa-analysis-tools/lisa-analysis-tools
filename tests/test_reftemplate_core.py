@@ -201,7 +201,7 @@ class HeterodynedTemplateTest(unittest.TestCase):
                 het = HeterodynedTemplate(self.fallback, _tracks_of, _LinearBackend(self.tail))
                 het.set_reference(*self.theta0)  # a valid reference first: it must be dropped
                 het.tracks_of = _broken_at_nodes(broken)
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "validity rule"):
                     het.set_reference(*self.theta0)
                 self.assertIsNone(het.correction.E0)
                 with self.assertRaisesRegex(RuntimeError, "set_reference"):
@@ -217,6 +217,13 @@ class HeterodynedTemplateTest(unittest.TestCase):
         het = HeterodynedTemplate(self.fallback, _tracks_of, Forgetful(self.tail))
         with self.assertRaisesRegex(NotImplementedError, "_limit"):
             het.set_reference(*self.theta0)
+        # hooks left by a previous reference do not count
+        backend = _LinearBackend(self.tail)
+        HeterodynedTemplate(self.fallback, _tracks_of, backend).set_reference(*self.theta0)
+        backend._prepare = lambda tracks0: np.linspace(0.0, 6 * DAY, 5)  # sets no hook
+        with self.assertRaisesRegex(NotImplementedError, "_pairs"):
+            backend.set_reference(_chirps(self.theta0), lambda nodes: _chirps(self.theta0))
+        self.assertIsNone(backend._need)
 
     def test_fallback_on_another_grid_raises(self):  # would broadcast silently into the batch
         def lopsided(*params, **kwargs):
@@ -228,6 +235,35 @@ class HeterodynedTemplateTest(unittest.TestCase):
         het.set_reference(*self.theta0)
         with self.assertRaisesRegex(ValueError, "same grid"):
             het(*self.batch)
+
+    def test_last_reason_names_the_rule_a_row_fails(self):
+        def per_row_faults(tracks, nodes):
+            """Rows: 0 clean, 1 not ok, 2 short of the last node, 3 signal before the limit,
+            4 NaN at a node, 5 clean (its parameters drift)."""
+            envelope = tracks.envelope(nodes)
+            envelope[4, 0, 0, 2] = np.nan
+            t_lo, t_hi = (v.copy() for v in tracks.span())
+            t_hi[2], t_lo[3] = 5 * DAY, -2 * DAY
+            ok = [1, 0, 1, 1, 1, 1]
+            return NodeTracks(
+                nodes, envelope, tracks.carrier(nodes), (t_lo, t_hi), (t_lo, t_hi), ok
+            )
+
+        self.het.set_reference(*self.theta0)
+        self.het.tracks_of = _broken_at_nodes(per_row_faults)
+        self.het(*(np.array([n] * 5 + [f]) for n, f in zip(self.near, self.far)))
+        expected = ["heterodyned", "tracks", "span", "limit", "not finite", "drift"]
+        np.testing.assert_array_equal(self.het.last_reason, expected)
+        four = ChirpTracks([0, 0, 0], f0=(2e-3,) * 4, fdot=(0,) * 4, amp=(1,) * 4)
+        self.het.tracks_of = lambda params, nodes, **kwargs: four
+        self.het(*self.theta0)
+        np.testing.assert_array_equal(self.het.last_reason, ["components"])
+
+    def test_list_parameters(self):  # a mixed batch given as lists
+        self.het.set_reference(*self.theta0)
+        expected = self.het(*self.batch)
+        for got, want in zip(self.het(*(list(p) for p in self.batch)), expected):
+            np.testing.assert_array_equal(got, want)
 
     def test_extras_keep_their_shape(self):  # per-row extras need not be 1-D
         def paired(*params, **kwargs):
@@ -272,6 +308,10 @@ class HeterodynedTemplateTest(unittest.TestCase):
         self.assertIn(g, {g})
         with self.assertRaises(ValueError):
             segment_grid(stub, overlap=3)
+        with self.assertRaisesRegex(ValueError, "tukey_alpha"):
+            segment_grid(stub_waveform(640, 5.0, 64, tukey_alpha=0.0))
+        ones = segment_grid(stub_waveform(640, 5.0, 64, tukey_alpha=0.0), window=np.ones(64))
+        np.testing.assert_array_equal(ones.window, 1.0)
         stub.analysis_domain = "FD"
         with self.assertRaises(ValueError):
             segment_grid(stub)
