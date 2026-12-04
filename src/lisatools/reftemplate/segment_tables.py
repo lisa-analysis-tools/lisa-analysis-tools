@@ -47,9 +47,9 @@ class SegmentTables(Correction):
         n_side: Bins kept on each side of a component's frequency range over a segment.
         max_width: Widest band kept in the tables [bins] (``None``: no limit).
         max_elements: Complex numbers in one temporary of ``segments x C x nch x nperseg``; the
-            segments per pass over the reference follow from it (at least one), and the peak of
-            :meth:`set_reference` is about six such temporaries. Exact segments are transformed
-            in blocks of ``segments x nch x nperseg`` within the same budget.
+            segments per block follow from it (at least one), for the passes over the reference
+            and for the exact segments (in case ``exact_channels`` builds such a temporary). The
+            peak of :meth:`set_reference` is about six such temporaries.
         precision, signal_floor, xp: As for :class:`Correction`; ``"single"`` keeps the tables
             and the coefficients in ``complex64``, exact segments and ``dh`` stay double.
     """
@@ -76,41 +76,45 @@ class SegmentTables(Correction):
         self._end = self._begin + grid.duration  # its end node, one sample past its last sample
         self.segment_mode = self.tables = self.band_lo = self.X_ref = None
         self._tabled = self._exact = None  # host int: the segments of modes 1 and 2
-        # on xp: (NT_tab, 3) node of each u = -1, 0, 1; (C, NT_tab, W) template column of each
-        # table column, NF (a scratch column) for those outside the template band
-        self._node_index = self._columns = None
+        self._step = None  # segments per block, for the reference and the proposals alike
+        # on xp: (NT_tab, 3) node of each u = -1, 0, 1; (NT_tab, 1) grid segment of each table;
+        # (C, NT_tab, W) int32 template column of each table column, NF (a scratch column) for
+        # those outside the template band
+        self._node_index = self._table_segment = self._columns = None
 
     def delta(self, values: NodeValues, tracks, rows):
-        """``(len(rows), nch, NT, NF)`` complex128: tables on mode-1 segments, the exact
-        difference ``X(proposal) - X_ref`` on mode-2 segments, zero elsewhere."""
+        """``(len(rows), nch, NT, NF)`` complex128, a non-contiguous view of an ``NF + 1``
+        column buffer: tables on mode-1 segments, the exact difference ``X(proposal) - X_ref``
+        on mode-2 segments, zero elsewhere."""
         xp, grid = self.xp, self.grid
+        if self._exact.size and not _has_exact_channels(tracks):
+            raise ValueError(
+                f"{self._exact.size} segments are exact; the proposal's tracks lack exact_channels."
+            )
         rows = np.asarray(rows, dtype=np.int64)
         nch = values.dz.shape[2]
         out = xp.zeros((rows.size, nch, grid.start.size, grid.num_freqs + 1), dtype=xp.complex128)
         self._add_tables(out, values.dz[xp.asarray(rows)])
         if self._exact.size:
-            if not _has_exact_channels(tracks):
-                raise ValueError(
-                    f"{self._exact.size} segments are exact; the proposal's tracks lack "
-                    "exact_channels."
-                )
             exact = xp.asarray(self._exact)
             for i, row in enumerate(rows):  # out[i, :, exact] would put the segments first
-                x = self._exact_transform(tracks, int(row), self._exact, nch)
+                x = self._exact_transform(tracks, int(row), self._exact, self._step)
                 out[i][:, exact, : grid.num_freqs] = x - self.X_ref
         return out[..., : grid.num_freqs]  # without the scratch column
 
     def _prepare(self, tracks0) -> np.ndarray:
         """Classify the segments, build the tables and ``X_ref``; return the nodes."""
         grid, xp = self.grid, self.xp
-        num_comp, nch = tracks0.envelope(self._begin[:1]).shape[1:3]  # one time: C and nch
-        per_segment = num_comp * nch * grid.nperseg  # elements of a segment's temporaries
-        mode, band_lo, width = self._classify(tracks0, per_segment)
+        t_lo = _row0(tracks0.span())[0]
+        num_comp, nch = tracks0.envelope(np.array([t_lo])).shape[1:3]  # one time: C and nch
+        # segments per block: within max_elements for a (segments, C, nch, nperseg) temporary
+        step = max(1, self.max_elements // (num_comp * nch * grid.nperseg))
+        mode, band_lo, width = self._classify(tracks0, step)
         tabled, exact = np.flatnonzero(mode == _TABLES), np.flatnonzero(mode == _EXACT)
-        tables = self._tables(tracks0, tabled, band_lo, width, per_segment)
+        tables = self._tables(tracks0, tabled, band_lo, width, step)
         x_ref = None
         if exact.size:
-            x_ref = self._exact_transform(tracks0, 0, exact, nch)
+            x_ref = self._exact_transform(tracks0, 0, exact, step)
             if not bool(xp.isfinite(x_ref).all()):
                 raise ValueError("The reference's exact_channels are not finite on exact segments.")
 
@@ -121,6 +125,7 @@ class SegmentTables(Correction):
         pairs = np.concatenate([node_index[:, :2], node_index[:, 1:]])
         columns = band_lo.T[:, :, None] - grid.bin_lo + np.arange(width)  # (C, NT_tab, W)
         columns[(columns < 0) | (columns >= grid.num_freqs)] = grid.num_freqs
+        columns = columns.astype(np.int32)  # at most NF
         # _limit: a signal must not reach a zero segment (on a contiguous grid, the extent of the
         # other segments); every zero segment lies wholly before or after the reference's signal
         s_lo, s_hi = _row0(tracks0.signal_span())
@@ -128,8 +133,9 @@ class SegmentTables(Correction):
         before, after = zero & (self._end <= s_lo), zero & (self._begin >= s_hi)
 
         self.segment_mode, self.tables, self.band_lo, self.X_ref = mode, tables, band_lo, x_ref
-        self._tabled, self._exact = tabled, exact
+        self._tabled, self._exact, self._step = tabled, exact, step
         self._node_index, self._columns = xp.asarray(node_index), xp.asarray(columns)
+        self._table_segment = xp.asarray(tabled)[:, None]
         self._pairs = np.unique(pairs, axis=0)  # overlapping segments share pairs
         self._need = (float(self._begin[tabled[0]]), float(self._end[tabled[-1]]))
         self._limit = (
@@ -138,7 +144,7 @@ class SegmentTables(Correction):
         )
         return grid.t0 + unique * (grid.dt / 2)
 
-    def _classify(self, tracks0, per_segment: int):
+    def _classify(self, tracks0, step: int):
         """``(segment_mode, band_lo, W)``: modes from the reference's spans, segments whose band
         is wider than ``max_width`` made exact, ``band_lo`` of the mode-1 segments and their
         widest band ``W``. Raises ``ValueError`` if no segment is left for the tables or the
@@ -150,7 +156,7 @@ class SegmentTables(Correction):
         mode = np.where(inside, _TABLES, np.where(near_signal, _EXACT, _ZERO)).astype(np.int8)
 
         tabled = np.flatnonzero(mode == _TABLES)
-        band_lo, width = self._bands(tracks0, tabled, per_segment)
+        band_lo, width = self._bands(tracks0, tabled, step)
         if self.max_width is not None:
             narrow = width.max(axis=1) <= self.max_width
             mode[tabled[~narrow]] = _EXACT
@@ -175,18 +181,17 @@ class SegmentTables(Correction):
         q = 0.5 * xp.stack([mid, (hi - lo) / 2, (hi + lo - 2 * mid) / 2], axis=2)
         q = q.astype(self.tables.dtype)[..., None]  # (R, C, 3, nch, NT_tab, 1)
         tables = self.tables.transpose(1, 3, 2, 0, 4)  # (C, 3, nch or 1, NT_tab, W)
-        segment = xp.asarray(self._tabled)[:, None]
         for c in range(tables.shape[0]):  # within a component only the scratch column repeats
             qc, mc = q[:, c], tables[c]
             term = qc[:, 0] * mc[0] + qc[:, 1] * mc[1] + qc[:, 2] * mc[2]
-            out[:, :, segment, self._columns[c]] += term
+            out[:, :, self._table_segment, self._columns[c]] += term
 
-    def _bands(self, tracks0, segments, per_segment: int):
+    def _bands(self, tracks0, segments, step: int):
         """``(band_lo, width)``, ``(len(segments), C)`` host int each: the reference's frequency
         range over each segment and every channel, in rfft bins, plus ``n_side`` on each side."""
         grid, xp = self.grid, self.xp
         freq = np.empty((2, segments.size, tracks0.num_components))
-        for part in self._blocks(segments.size, per_segment):
+        for part in self._blocks(segments.size, step):
             rate = xp.diff(self._carrier(tracks0, segments[part]), axis=-1) / (2 * np.pi * grid.dt)
             freq[0, part] = asnumpy(rate.min(axis=(1, 3))).T
             freq[1, part] = asnumpy(rate.max(axis=(1, 3))).T
@@ -196,7 +201,7 @@ class SegmentTables(Correction):
         band_hi = np.ceil(freq[1] * grid.duration).astype(np.int64) + self.n_side
         return band_lo, band_hi - band_lo + 1
 
-    def _tables(self, tracks0, segments, band_lo, width: int, per_segment: int):
+    def _tables(self, tracks0, segments, band_lo, width: int, step: int):
         """``(len(segments), C, nch or 1, 3, width)``: ``M_p = dt fft(w u^p exp(i Psi0))`` on the
         ``width`` bins from ``band_lo``, zero outside the template band."""
         grid, xp = self.grid, self.xp
@@ -205,7 +210,7 @@ class SegmentTables(Correction):
         weights = xp.asarray(grid.window * u ** np.arange(3)[:, None])  # (3, n): w u^p
         dtype = xp.complex64 if self.precision == "single" else xp.complex128
         tables = None
-        for part in self._blocks(segments.size, per_segment):
+        for part in self._blocks(segments.size, step):
             phase = xp.exp(1j * self._carrier(tracks0, segments[part]))  # (C, nch or 1, nb, n)
             if tables is None:
                 tables = xp.zeros((segments.size, *phase.shape[:2], 3, width), dtype=dtype)
@@ -219,13 +224,13 @@ class SegmentTables(Correction):
                 tables[part, :, :, p] = xp.where(in_band, picked, 0.0)
         return tables
 
-    def _exact_transform(self, tracks, row: int, segments, nch: int):
+    def _exact_transform(self, tracks, row: int, segments, step: int):
         """``(nch, len(segments), NF)`` complex128: ``grid.transform`` of the row's exact series.
         The reference and the proposals go through this same code and the same blocks, so that
         ``X - X_ref`` is exactly zero at the reference."""
         grid, xp = self.grid, self.xp
         parts = []
-        for part in self._blocks(segments.size, nch * grid.nperseg):
+        for part in self._blocks(segments.size, step):
             times = grid.times(segments[part])
             series = xp.asarray(tracks.exact_channels(row, times.ravel()), dtype=xp.float64)
             parts.append(grid.transform(series.reshape(-1, *times.shape), xp=xp))
@@ -238,10 +243,9 @@ class SegmentTables(Correction):
         carrier = self.xp.asarray(tracks0.carrier(times.ravel())[0], dtype=self.xp.float64)
         return carrier.reshape(*carrier.shape[:2], *times.shape)
 
-    def _blocks(self, num: int, per_segment: int):
-        """Slices of consecutive entries of ``range(num)``, as many per slice as fit
-        ``max_elements`` at ``per_segment`` elements each (at least one)."""
-        step = max(1, self.max_elements // per_segment)
+    @staticmethod
+    def _blocks(num: int, step: int):
+        """Slices of ``step`` consecutive entries of ``range(num)`` (the last may be shorter)."""
         return (slice(i, i + step) for i in range(0, num, step))
 
 
