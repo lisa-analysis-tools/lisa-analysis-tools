@@ -47,9 +47,9 @@ class SegmentTables(Correction):
             ``sqrt(<delta|delta>)`` of 3.7e-3 / 2.1e-2 at one / ten proposal steps, almost all in
             the last tabled segment; 18 h gives 9.9e-4 / 2.9e-3. Calibrated on that one source.
         n_side: Frequency bins kept on each side of a component's track over a segment, in the
-            tables. Default 60: within a factor 1.5 of the full band on an 8 d EMRI with the
-            waveform's Tukey window (30 was 3.5x the full band's error). Calibrated on that one
-            source.
+            tables. Default 60: within a factor 1.5 of the full band on an 8 d EMRI with a Tukey
+            window of alpha = 0.5 (30 was 3.5x the full band's error). Calibrated on that one
+            source; other windows (the boxcar included) are not calibrated.
         max_width: Widest band kept in the tables [bins] (``None``: no limit).
         max_elements: Complex numbers in one temporary of ``segments x C x nch x nperseg``; the
             segments per block follow from it (at least one), for the passes over the reference

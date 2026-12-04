@@ -255,13 +255,19 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         with mock.patch.object(EMRISparseSTFTWaveform, "__call__", autospec=True, side_effect=call):
             het.set_reference(*PAR, **KW)
             out = het(*FAR, **KW)[0]
-            made_reference, made_far = EMRISparseSTFTWaveform.__call__.call_args_list
+            self.assertFalse(het.last_heterodyned[0])
+            batch = het(*_batch(NEAR, FAR), **KW)[0]  # a mixed batch: FAR is rejected
+            np.testing.assert_array_equal(het.last_heterodyned, [True, False])
+            made_reference, made_far, made_batch = EMRISparseSTFTWaveform.__call__.call_args_list
         modes = het.tracks_of.modes
         self.assertNotIn("mode_selection", made_reference.kwargs)
         self.assertEqual(made_far.kwargs["mode_selection"], modes)
-        self.assertFalse(het.last_heterodyned[0])
+        self.assertEqual(made_batch.kwargs["mode_selection"], modes)
         np.testing.assert_array_equal(out, self.wf(*FAR, **KW, mode_selection=modes)[0])
         np.testing.assert_array_equal(het.fallback(*FAR, **KW)[0], out)
+        # in the batch, the rejected row is its pinned single call and the other its own
+        np.testing.assert_array_equal(batch[1], het.fallback(*FAR, **KW)[0][0])
+        np.testing.assert_array_equal(batch[0], het(*NEAR, **KW)[0][0])
 
         # SHIFTED's free selection drops a harmonic of PAR's: pinned to PAR's list it would differ
         with mock.patch.object(EMRISparseSTFTWaveform, "__call__", autospec=True, side_effect=call):

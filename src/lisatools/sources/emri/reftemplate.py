@@ -131,8 +131,8 @@ def emri_heterodyned_template(
             on that one source.
         n_side: Frequency bins kept on each side of a harmonic's track in the tables (not the
             waveform's own fill band ``waveform.n_side``). 60 is within a factor 1.5 of the
-            full band on an 8 d source with the waveform's Tukey window; calibrated on that one
-            source.
+            full band on an 8 d source with a Tukey window of alpha = 0.5; calibrated on that one
+            source, not for other windows (the boxcar of ``tukey_alpha = 0`` included).
         precision: As :class:`SegmentTables`.
         overlap: Of :func:`segment_grid`. The waveform makes the contiguous grid only: with
             ``overlap > 1`` a ``fallback`` must produce the overlapping grid (used as given).
@@ -171,17 +171,30 @@ def emri_heterodyned_template(
 
 class _ModePinnedTemplate(HeterodynedTemplate):
     """:class:`HeterodynedTemplate` whose fallback takes the reference's FEW modes while a
-    reference is set (``pin_fallback_modes``). ``set_reference`` clears the reference before it
-    calls the fallback, so a new reference's template takes its own free selection."""
+    reference is set (``pin_fallback_modes``): a new reference's template keeps its own free
+    selection, and a failed ``set_reference`` leaves nothing pinned."""
 
-    def __init__(self, fallback, tracks_of, correction, max_drift):
-        self._free_fallback = fallback
-        super().__init__(self._pinned_fallback, tracks_of, correction, max_drift=max_drift)
+    def __init__(self, fallback, tracks_of, correction, **kwargs):
+        self._pin = _PinnedFallback(fallback, tracks_of)
+        super().__init__(self._pin, tracks_of, correction, **kwargs)
 
-    def _pinned_fallback(self, *params, **kwargs):
-        if self._reference is not None:
+    def set_reference(self, *params, **kwargs):
+        self._pin.pinned = False
+        super().set_reference(*params, **kwargs)
+        self._pin.pinned = True
+
+
+class _PinnedFallback:
+    """``fallback``, called with ``mode_selection=tracks_of.modes`` while ``pinned``."""
+
+    def __init__(self, fallback, tracks_of):
+        self.fallback, self.tracks_of = fallback, tracks_of
+        self.pinned = False
+
+    def __call__(self, *params, **kwargs):
+        if self.pinned:
             kwargs = {**kwargs, "mode_selection": self.tracks_of.modes}
-        return self._free_fallback(*params, **kwargs)
+        return self.fallback(*params, **kwargs)
 
 
 class _ReferenceModeTracks:
