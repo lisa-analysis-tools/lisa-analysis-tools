@@ -126,16 +126,21 @@ class Correction(ABC):
 
         The phase is the unwrapped carrier difference plus the wrapped phase of ``E conj(E0)``,
         so a whole number of cycles between two nodes is not mistaken for none. Only the
-        (component, channel, pair) entries that carry signal count; rows not ok get ``inf``.
+        (component, channel, pair) entries where both the reference and the proposal carry
+        signal at both nodes count; rows not ok get ``inf``.
         """
         xp = self.xp
         first, second = (xp.asarray(self._pairs[:, k]) for k in (0, 1))
         envelope = (values.dz + self.E0) * xp.exp(-1j * values.dpsi)  # E
         phase = values.dpsi + xp.angle(envelope * xp.conj(self.E0))
         step = xp.abs(phase[..., second] - phase[..., first])  # (R, C, nch, P)
-        level = xp.abs(self.E0)
-        peak = xp.maximum(level[..., first], level[..., second]).max(axis=(0, 1))  # (P,)
-        carries = xp.minimum(level[..., first], level[..., second]) > self.signal_floor * peak
+        level0, level = xp.abs(self.E0), xp.abs(envelope)
+        peak = xp.maximum(level0[..., first], level0[..., second]).max(axis=(0, 1))  # (P,)
+        floor = self.signal_floor * peak
+        # a (near-)zero envelope has no phase; an amplitude going to zero is carried by dz
+        carries = (xp.minimum(level0[..., first], level0[..., second]) > floor) & (
+            xp.minimum(level[..., first], level[..., second]) > floor
+        )  # (R, C, nch, P)
         largest = asnumpy(xp.where(carries, step, 0.0).max(axis=(1, 2, 3)))
         return np.where(values.ok, largest, np.inf)
 

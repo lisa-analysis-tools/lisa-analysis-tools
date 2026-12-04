@@ -150,6 +150,23 @@ class HeterodynedTemplateTest(unittest.TestCase):
             self.backend.drift(self.backend.relative_envelope(self.one_cycle))[0], 6.0
         )
 
+    def test_envelope_zero_at_nodes_does_not_drift(self):  # a signal that starts later
+        def silent_at_first_two_nodes(tracks, nodes):
+            envelope = tracks.envelope(nodes)
+            envelope[..., 0] = 0.0 * envelope[..., 0]  # signed zeros of both signs
+            envelope[..., 1] = -0.0 * envelope[..., 1]
+            spans = tracks.span(), tracks.signal_span()
+            return NodeTracks(nodes, envelope, tracks.carrier(nodes), *spans)
+
+        self.het.set_reference(*self.theta0)
+        self.het.tracks_of = _broken_at_nodes(silent_at_first_two_nodes)
+        self.het(*self.theta0)
+        self.assertEqual(self.het.last_drift[0], 0.0)
+        self.assertTrue(self.het.last_heterodyned[0])
+        self.het(0.0, 0.0, 2.0)  # a constant phase offset: no drift either (pi before the fix)
+        self.assertLess(self.het.last_drift[0], 1e-9)
+        self.assertTrue(self.het.last_heterodyned[0])
+
     def test_span_rules_and_component_count(self):
         self.het.set_reference(*self.theta0)
         refused = {

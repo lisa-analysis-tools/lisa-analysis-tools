@@ -33,8 +33,12 @@ class CarrierTracks(Protocol):
     ok: np.ndarray
 
     def envelope(self, t):
-        """``(R, C, nch, M)`` complex128 at the times ``t`` ``(M,)``; values outside
-        :meth:`span` are ignored."""
+        """``(R, C, nch, M)`` complex128 at the times ``t`` ``(M,)``.
+
+        A reference's values outside :meth:`span` are ignored. A proposal is asked at the
+        reference's nodes, also those outside its own span, and must return its signal there:
+        a zero envelope (and a finite carrier) where it has none.
+        """
         ...
 
     def carrier(self, t):
