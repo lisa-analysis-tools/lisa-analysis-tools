@@ -6,9 +6,8 @@ is the waveform's own template. One waveform for the module, with every segment 
 time series (``cubic_tol=-1``), so that the truth has no chirp-model error. A FEW waveform holds
 about 5.5 GB while alive: it is released in ``tearDownClass``. Skips without FEW or its data files.
 
-FEW's DOPR853 keeps its step-size controller from one trajectory to the next, which FEW documents
-can change a trajectory at the integrator's tolerance: the adapter starts every FEW call from a
-fresh stepper, and the reference values here are made the same way (:func:`_fresh`).
+The sparse response starts every FEW call from a fresh stepper, so a template does not depend on
+the calls before it: plain calls of the waveform are the reference values.
 """
 
 import gc
@@ -32,6 +31,7 @@ def _changed(**values):
 
 
 NEAR = _changed(p0=PAR[3] + 1e-6, Pp=PAR[9] + 1e-3, dist=PAR[6] * 1.001)
+NEAR2 = _changed(p0=PAR[3] - 1e-6, Pr=PAR[11] + 1e-3, dist=PAR[6] * 0.999)
 FAR = _changed(m1=PAR[0] * 1.01)
 REFUSED = _changed(e0=0.95)
 
@@ -39,14 +39,6 @@ REFUSED = _changed(e0=0.95)
 def _batch(*rows):
     """One ``(len(rows),)`` array per parameter."""
     return [np.array(column) for column in zip(*rows)]
-
-
-def _fresh(wf, params, **kwargs):
-    """The waveform's templates of ``params`` from a fresh FEW stepper, as the adapter calls it."""
-    from few.trajectory.pool import reset_stepper
-
-    reset_stepper(wf.waveform.waveform_generator.inspiral_generator)
-    return wf(*params, **kwargs)
 
 
 def _release(obj, *names):
@@ -88,7 +80,7 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
                 fallback_via_polarizations=True,
                 force_backend="cpu",
             )
-            cls.h0 = _fresh(cls.wf, PAR, **KW)[0]
+            cls.h0 = cls.wf(*PAR, **KW)[0]
         except Exception as exc:  # pragma: no cover
             raise unittest.SkipTest(f"FEW unavailable: {exc}")
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
@@ -98,7 +90,7 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         modes = cls.het.tracks_of.modes
         # the waveform's own template of NEAR with the reference's modes, and two templates'
         # track source with them
-        cls.own = _fresh(cls.wf, NEAR, **KW, mode_selection=modes)[0]
+        cls.own = cls.wf(*NEAR, **KW, mode_selection=modes)[0]
         cls.pair = cls.wf._track_source(*_batch(PAR, FAR), **KW, mode_selection=modes)[0]
 
     @classmethod
@@ -119,19 +111,24 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
     def test_far_proposal_is_the_fallback(self):
         out = self.het(*FAR, **KW)[0]
         self.assertFalse(self.het.last_heterodyned[0])
-        np.testing.assert_array_equal(out, _fresh(self.wf, FAR, **KW)[0])
+        np.testing.assert_array_equal(out, self.wf(*FAR, **KW)[0])
 
     def test_batch(self):
-        """Rows (near, far) in one call, each equal to its single call."""
-        # near first: inside _track_source (not ours to edit) a row's trajectory starts from the
-        # previous row's FEW stepper, so only the first row's tracks are bit for bit those of its
-        # single call; the far row falls back, and the fallback is called on it alone
-        out, start_freqs, start_times = self.het(*_batch(NEAR, FAR), **KW)
-        np.testing.assert_array_equal(self.het.last_heterodyned, [True, False])
-        np.testing.assert_array_equal(start_times, [self.wf.data_t0] * 2)
-        self.assertEqual(start_freqs.shape, (2,))
-        np.testing.assert_array_equal(out[0], self.het(*NEAR, **KW)[0][0])
-        np.testing.assert_array_equal(out[1], self.het(*FAR, **KW)[0][0])
+        """Every row of a batch is its single call bit for bit, in any order, heterodyned or not."""
+        rows = dict(near=NEAR, near2=NEAR2, far=FAR)
+        single = {name: self.het(*params, **KW)[0][0] for name, params in rows.items()}
+        for names, heterodyned in (
+            (("near", "far"), [True, False]),
+            (("far", "near"), [False, True]),
+            (("near", "near2"), [True, True]),
+        ):
+            with self.subTest(rows=names):
+                out, start_freqs, start_times = self.het(*_batch(*map(rows.get, names)), **KW)
+                np.testing.assert_array_equal(self.het.last_heterodyned, heterodyned)
+                np.testing.assert_array_equal(start_times, [self.wf.data_t0] * 2)
+                self.assertEqual(start_freqs.shape, (2,))
+                for row, name in enumerate(names):
+                    np.testing.assert_array_equal(out[row], single[name], err_msg=name)
 
     def test_single_precision(self):
         """Complex64 tables and coefficients add far less than the tables' own error."""
@@ -195,6 +192,9 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         amp = source.eval_envelope(t)[0]
         np.testing.assert_array_equal(tracks.envelope(t), amp.reshape(2, len(mkn), *amp.shape[1:]))
         self.assertTrue((np.diff(tracks.carrier(t), axis=-1) > 0).all())
+        before = np.array([lo.min() - DAY])  # outside both rows' spans: no signal there
+        self.assertFalse(tracks.envelope(before).any())
+        self.assertTrue(np.isfinite(tracks.carrier(before)).all())
 
         other = EMRICarrierTracks(source, mkn[::-1])
         np.testing.assert_array_equal(other.ok, [False, False])
@@ -228,6 +228,107 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overlap"):
             emri_heterodyned_template(self.wf, overlap=2)
         self.assertEqual(self.het.correction.n_side, self.wf.n_side)
+        with self.assertRaisesRegex(ValueError, r"positionally.*\['dec', 'ra'\]"):
+            self.het(*PAR[:12], ra=PAR[12], dec=PAR[13], **KW)
+
+
+HARMONICS = [(2, 0, 0), (-2, 0, 0), (2, 0, 1)]
+REORDERED = [(-2, 0, 0), (2, 0, 0), (2, 0, 1)]
+MORE = HARMONICS + [(3, 0, 0)]
+
+
+def _fake_source(rows_mkn, spans, nch=3):
+    """A track source whose row ``r`` has the harmonics ``rows_mkn[r]`` on ``spans[r]``:
+    ``amp = (c + 1) cos t``, ``r = 0.01 sin t`` and carrier ``rate t`` in the direction of ``m``
+    (of ``n`` for ``m = 0``), with times clipped to the span as the real source clips them.
+    ``calls`` records the times of every ``eval_envelope``."""
+    rows = np.array([r for r, mkn in enumerate(rows_mkn) for _ in mkn], dtype=np.int64)
+    mkn = np.array([h for mkn in rows_mkn for h in mkn], dtype=np.int64).reshape(-1, 3)
+    lo, hi = (np.array([spans[r][k] for r in rows], dtype=float) for k in (0, 1))
+    direction = np.where(mkn[:, 0] != 0, np.sign(mkn[:, 0]), np.sign(mkn[:, 2]))
+    rate = direction * (1.0 + np.arange(rows.size))
+    calls = []
+
+    def eval_envelope(t):
+        calls.append(t)
+        tc = np.clip(np.asarray(t, dtype=float)[None, :], lo[:, None], hi[:, None])
+        level = np.ones((1, nch, 1))
+        amp = (1.0 + np.arange(rows.size))[:, None, None] * np.cos(tc)[:, None, :] * level
+        return amp, 0.01 * np.sin(tc)[:, None, :] * level, rate[:, None] * tc
+
+    return types.SimpleNamespace(
+        xp=np,
+        num_rows=len(rows_mkn),
+        component_row=rows,
+        component_mkn=mkn,
+        track_span=lambda: (lo, hi),
+        signal_span=lambda: (lo, hi),
+        eval_envelope=eval_envelope,
+        td_channels=lambda row, t: np.zeros((nch, len(t))),
+        calls=calls,
+    )
+
+
+class EMRICarrierTracksTest(unittest.TestCase):
+    """EMRICarrierTracks over a fake track source, without a FEW waveform: rows of different
+    harmonic counts, an untracked row, a reordered list, and the zero envelope outside a row's
+    span."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:  # the package imports few (no waveform is built here)
+            from lisatools.sources.emri.reftemplate import EMRICarrierTracks
+        except ImportError as exc:  # pragma: no cover
+            raise unittest.SkipTest(f"lisatools.sources.emri unavailable: {exc}")
+
+        cls.Tracks = EMRICarrierTracks
+        # row 1 is untracked (no harmonics), row 2 has one harmonic more, row 3 another order
+        cls.source = _fake_source(
+            [HARMONICS, [], MORE, REORDERED], [(0.0, 100.0), (0.0, 0.0), (10.0, 90.0), (5.0, 80.0)]
+        )
+
+    def test_rows_with_the_expected_harmonics_are_ok(self):
+        t = np.linspace(20.0, 70.0, 7)  # inside every span
+        amp = self.source.eval_envelope(t)[0]
+        for expected, row, first in ((None, 0, 0), (MORE, 2, 3), (REORDERED, 3, 7)):
+            tracks = self.Tracks(self.source, expected)
+            size = len(tracks.mkn)
+            np.testing.assert_array_equal(tracks.ok, np.arange(4) == row)
+            self.assertEqual(tracks.num_components, size)
+            envelope, carrier = tracks.envelope(t), tracks.carrier(t)
+            self.assertEqual(envelope.shape, (4, size, 3, t.size))
+            np.testing.assert_array_equal(envelope[row], amp[first : first + size])
+            self.assertFalse(np.delete(envelope, row, axis=0).any())
+            self.assertTrue(np.isfinite(carrier).all())
+            self.assertTrue((np.diff(carrier[row], axis=-1) > 0).all())  # the -m partner too
+        lo, hi = self.Tracks(self.source).span()
+        np.testing.assert_array_equal(lo, [0.0, np.inf, 10.0, 5.0])  # empty for the untracked row
+        np.testing.assert_array_equal(hi, [100.0, -np.inf, 90.0, 80.0])
+
+    def test_envelope_is_zero_outside_the_span(self):
+        tracks = self.Tracks(self.source, REORDERED)  # row 3, span [5, 80]
+        t = np.array([0.0, 5.0, 40.0, 80.0, 95.0])
+        envelope, amp = tracks.envelope(t)[3], self.source.eval_envelope(t)[0][7:]
+        self.assertFalse(envelope[..., [0, 4]].any())
+        np.testing.assert_array_equal(envelope[..., 1:4], amp[..., 1:4])
+        self.assertTrue(np.isfinite(tracks.carrier(t)).all())
+
+    def test_envelope_and_carrier_share_one_evaluation(self):
+        tracks = self.Tracks(self.source)
+        t = np.linspace(20.0, 70.0, 7)
+        before = len(self.source.calls)
+        tracks.envelope(t)
+        tracks.carrier(t)
+        self.assertEqual(len(self.source.calls) - before, 1)
+        tracks.carrier(t.copy())  # other times: evaluated again
+        self.assertEqual(len(self.source.calls) - before, 2)
+
+    def test_source_without_harmonics(self):
+        tracks = self.Tracks(_fake_source([[], []], [(0.0, 1.0), (0.0, 1.0)]))
+        t = np.linspace(0.0, 1.0, 5)
+        np.testing.assert_array_equal(tracks.ok, [False, False])
+        self.assertEqual(tracks.envelope(t).shape, (2, 0, 3, 5))
+        self.assertEqual(tracks.carrier(t).shape, (2, 0, 3, 5))
 
 
 if __name__ == "__main__":

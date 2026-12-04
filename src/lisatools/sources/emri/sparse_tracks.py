@@ -1012,6 +1012,23 @@ def holder_view(H):
     )
 
 
+def _fresh_stepper(inspiral):
+    """Start FEW's next trajectory as a fresh module would. DOPR853 keeps its step-size
+    controller from one trajectory to the next, which FEW documents can change a trajectory at
+    the integrator's tolerance. A no-op on a FEW without ``few.trajectory.pool.reset_stepper``
+    and on a generator without a DOPR853 stepper (nothing to reset).
+
+    Args:
+        inspiral: The generator's ``inspiral_generator`` (or FEW's ``TrajectoryCache`` over it).
+    """
+    try:
+        from few.trajectory.pool import reset_stepper
+    except ImportError:
+        return
+    if getattr(getattr(inspiral, "inspiral_generator", None), "dopr", None) is not None:
+        reset_stepper(inspiral)
+
+
 class EMRISparseResponse:
     """FEW sparse holder -> sparse dense-kernel TDI response, for any output domain.
 
@@ -1085,6 +1102,8 @@ class EMRISparseResponse:
             kw["mode_selection"] = [tuple(int(v) for v in md) for md in mode_selection]
         T = (self.t_hi - self.t_start + self.traj_pad) / YRSID_SI
         saved = dict(self.few_gen.inspiral_kwargs)
+        # a template must not depend on the FEW calls made before it, alone or inside a batch
+        _fresh_stepper(self.few_gen.inspiral_generator)
         try:
             with few_domain_guard():
                 H = self.few_gen(m1, m2, a, p0, e0, x0, th, ph, dist=dist, Phi_phi0=Pp,

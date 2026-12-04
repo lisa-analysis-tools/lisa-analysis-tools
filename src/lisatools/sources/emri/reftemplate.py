@@ -15,7 +15,6 @@ import numpy as np
 from ...reftemplate import HeterodynedTemplate, segment_grid
 from ...reftemplate.segment_tables import SegmentTables
 from ...utils.utility import asnumpy
-from .waveform import EMRISparseSTFTWaveform
 
 __all__ = ["EMRICarrierTracks", "emri_heterodyned_template"]
 
@@ -25,7 +24,9 @@ class EMRICarrierTracks:
 
     The source's harmonics are flat over its rows; here they are ``(R, C, ...)``. A row is ok
     when it has harmonics and their ``(m, k, n)`` list is ``expected_mkn``; the other rows hold
-    a zero envelope and a zero carrier.
+    a zero envelope and a zero carrier. Outside a row's span its envelope is zero and its carrier
+    is held at the span's ends. ``s`` is taken between those ends: a harmonic whose rate changes
+    sign inside the span does not get an increasing ``Psi``.
 
     Args:
         source: The track source of the ``R`` templates.
@@ -47,6 +48,7 @@ class EMRICarrierTracks:
             mine = rows == r
             self.ok[r] = np.array_equal(mkn[mine], self.mkn)
             self._span[0][r], self._span[1][r] = lo[mine].max(), hi[mine].min()
+        self._lo, self._hi = (xp.asarray(v)[:, None] for v in self._span)  # (R, 1)
         # the source's harmonic of every (ok row, component): harmonics are in row order
         self._ok_rows = xp.asarray(np.flatnonzero(self.ok))
         index = np.flatnonzero(self.ok[rows]).reshape(self._ok_rows.size, self.num_components)
@@ -54,14 +56,19 @@ class EMRICarrierTracks:
         # s: the direction of each carrier between the ends of its track span
         carrier = source.eval_envelope(np.array([-np.inf, np.inf]))[2]
         self._sign = xp.where(carrier[:, 1] < carrier[:, 0], -1.0, 1.0)[:, None, None]
+        self._last = (None, None)  # (t, source.eval_envelope(t)) of the last call
 
     def envelope(self, t):
-        """``(R, C, nch, M)`` complex ``E``: the signed amplitude."""
-        return self._rows(self.source.eval_envelope(t)[0], complex)
+        """``(R, C, nch, M)`` complex ``E``: the signed amplitude, zero outside the row's span."""
+        xp = self.source.xp
+        times = xp.asarray(t, dtype=float)
+        inside = (times >= self._lo) & (times <= self._hi)  # (R, M)
+        amp = self._rows(self._evaluate(t)[0], complex)
+        return xp.where(inside[:, None, None, :], amp, 0.0)
 
     def carrier(self, t):
         """``(R, C, nch, M)`` ``Psi = s (Phi + r)`` [rad]."""
-        _, residual, carrier = self.source.eval_envelope(t)
+        _, residual, carrier = self._evaluate(t)
         return self._rows(self._sign * (carrier[:, None, :] + residual), float)
 
     def span(self):
@@ -73,6 +80,13 @@ class EMRICarrierTracks:
     def exact_channels(self, row, t):
         """Exact ``(nch, len(t))`` channels of row ``row`` (the source's ``td_channels``)."""
         return self.source.td_channels(row, t)
+
+    def _evaluate(self, t):
+        """The source's ``eval_envelope(t)``, kept for a next call with the same object ``t``:
+        the core asks the envelope and the carrier at the same nodes in turn."""
+        if self._last[0] is not t:
+            self._last = (t, self.source.eval_envelope(t))
+        return self._last[1]
 
     def _rows(self, values, dtype):
         """``(R, C, ...)`` of the source's ``(C_all, ...)`` values, zero on the rows not ok."""
@@ -95,9 +109,10 @@ def emri_heterodyned_template(
     """:class:`HeterodynedTemplate` of a sparse EMRI ``waveform``, corrected by segment tables.
 
     The reference's FEW modes are read at the reference, under the call's selection keywords,
-    and every later source is built with them (``tracks_of.modes``). Every FEW call of the
-    object starts from a fresh stepper (:func:`_fresh_stepper`), so that equal parameters give
-    equal templates. Parameters are the waveform's 14 positional ones.
+    and every later source is built with them (``tracks_of.modes``). The sparse response starts
+    every FEW call from a fresh stepper (``EMRISparseResponse.few_holder``), so a template does
+    not depend on the calls before it, alone or inside a batch. Parameters are the waveform's
+    14, positionally.
 
     Args:
         waveform: An :class:`EMRISparseSTFTWaveform`: the tracks and the default fallback.
@@ -113,6 +128,8 @@ def emri_heterodyned_template(
         ValueError: if ``waveform`` is not an :class:`EMRISparseSTFTWaveform`, or ``overlap > 1``
             comes without a ``fallback``.
     """
+    from .waveform import EMRISparseSTFTWaveform  # imports FEW: not at this module's import
+
     if not isinstance(waveform, EMRISparseSTFTWaveform):
         raise ValueError(
             f"emri_heterodyned_template needs an EMRISparseSTFTWaveform, got {type(waveform)}."
@@ -124,7 +141,7 @@ def emri_heterodyned_template(
         )
     xp, grid = waveform.xp, segment_grid(waveform, overlap=overlap)
     if fallback is None:
-        fallback = _from_fresh_stepper(waveform)
+        fallback = waveform  # already on the data grid
     elif overlap == 1:
         fallback = _on_data_grid(fallback, grid, xp)
     n_side = waveform.n_side if n_side is None else n_side
@@ -144,10 +161,16 @@ class _ReferenceModeTracks:
         self.modes = self.mkn = None
 
     def __call__(self, params, nodes, **kwargs):
+        sky_keywords = sorted({"ra", "dec"} & kwargs.keys())
+        if len(params) != 14 or sky_keywords:
+            raise ValueError(
+                "The heterodyned template takes the waveform's 14 parameters positionally "
+                f"(..., ra, dec), as it splits a batch by position: got {len(params)} and the "
+                f"keywords {sky_keywords}."
+            )
         kwargs.pop("merger_time", None)  # ignored, as by the waveform
-        if nodes is None:
+        if nodes is None:  # only HeterodynedTemplate.set_reference asks so: the reference
             self.modes, self.mkn = self._modes_of(params, kwargs), None
-        _fresh_stepper(self.waveform)
         source = self.waveform._track_source(*params, **{**kwargs, "mode_selection": self.modes})[0]
         tracks = EMRICarrierTracks(source, self.mkn)
         if self.mkn is None:
@@ -161,33 +184,11 @@ class _ReferenceModeTracks:
             float(asnumpy(p).ravel()[0]) for p in params
         )
         qS, phiS = wf.convert_sky_coords(ra, dec)
-        _fresh_stepper(wf)
         holder = wf._sparse_setup()[0].few_holder(
             (m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Pp, Pt, Pr), **kwargs
         )
         modes = zip(holder.ls, holder.ms, holder.ks, holder.ns)
         return [tuple(int(v) for v in mode) for mode in modes]
-
-
-def _fresh_stepper(waveform):
-    """Start the next FEW trajectory as a fresh module would. DOPR853 keeps its step-size
-    controller from one trajectory to the next (``few.trajectory.pool.reset_stepper``), which FEW
-    documents can change a trajectory at the integrator's tolerance: starting fresh makes the
-    templates a function of the parameters alone, so ``zeta - zeta0`` is exactly zero at the
-    reference whatever came before."""
-    from few.trajectory.pool import reset_stepper
-
-    reset_stepper(waveform.waveform.waveform_generator.inspiral_generator)
-
-
-def _from_fresh_stepper(waveform):
-    """``waveform`` as a generator whose every call starts from a fresh stepper."""
-
-    def generator(*params, **kwargs):
-        _fresh_stepper(waveform)
-        return waveform(*params, **kwargs)
-
-    return generator
 
 
 def _on_data_grid(generator, grid, xp):
