@@ -14,7 +14,11 @@ import warnings
 import numpy as np
 
 from lisatools.reftemplate.dense_tracks import DenseTracks
-from lisatools.reftemplate.marching import ARM_DELAY, marching_grid
+import pickle
+
+from scipy.interpolate import CubicSpline
+
+from lisatools.reftemplate.marching import ARM_DELAY, marching_grid, marching_node_grid
 
 try:
     from tests._reftemplate_synthetic import ChirpTracks
@@ -91,6 +95,27 @@ def _truth(proposal, reference):
 
 def _relative_error(estimate, truth):
     return np.linalg.norm(estimate - truth) / np.linalg.norm(truth)
+
+
+class MarchingNodeGridTest(unittest.TestCase):
+    """The marching grid as a ``node_grid`` of the on-the-fly response."""
+
+    t = np.linspace(0.0, 2000.0, 21)  # a short, slowly varying track
+    modes = (np.full((2, 21), 1e-3), np.ones((2, 21)))
+
+    def test_at_least_four_nodes(self):
+        spline = (CubicSpline(self.t, m, axis=-1) for m in self.modes)
+        self.assertLess(marching_grid(*spline, 0.0, 2000.0).size, 4)  # 2 without the cap
+        nodes = marching_node_grid(a=1.0)(self.t, *self.modes)
+        self.assertEqual(nodes.size, 4)
+        self.assertEqual((nodes[0], nodes[-1]), (0.0, 2000.0))
+
+    def test_pickles_and_shows_its_settings(self):
+        grid = marching_node_grid(a=0.5, amp_tol=0.01)
+        copy = pickle.loads(pickle.dumps(grid))
+        np.testing.assert_array_equal(copy(self.t, *self.modes), grid(self.t, *self.modes))
+        self.assertIn("a=0.5", repr(grid))
+        self.assertIn("amp_tol=0.01", repr(grid))
 
 
 class MarchingGridTest(unittest.TestCase):

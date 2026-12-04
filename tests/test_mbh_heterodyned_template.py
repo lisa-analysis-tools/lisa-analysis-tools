@@ -92,7 +92,13 @@ class FactoryInputTest(unittest.TestCase):
             mbh_heterodyned_template(types.SimpleNamespace(analysis_domain="FD"))
 
     def test_fallback_on_another_grid(self):
-        for changes in (dict(nperseg=int(DAY / DT) // 2), dict(freq_max=0.05), dict(dt=2 * DT)):
+        fewer_segments = types.SimpleNamespace(N=int(29 * DAY / DT))
+        for changes in (
+            dict(nperseg=int(DAY / DT) // 2),  # another stft_dt
+            dict(domain_settings=fewer_segments),
+            dict(freq_max=0.05),
+            dict(dt=2 * DT),
+        ):
             with self.subTest(**changes):
                 with self.assertRaisesRegex(ValueError, "grid"):
                     mbh_heterodyned_template(_settings(), fallback=_settings(**changes))

@@ -167,23 +167,41 @@ def _node_tracks(tracks, nodes) -> NodeTracks:
     envelope = xp.where(tracks.inside[:, None, :], _oriented(c, sign), 0.0)
     envelope = envelope.reshape(rows, modes, *c.shape[1:])
     carrier = (sign * out.phase_ref).reshape(rows, modes, 1, -1)
+    # a row's first and last mode times are its own: a shorter row of a batch repeats its first
+    # time at its start (TDTDIOnFlyWaveformBase.get_amp_phase) and is never padded at its end
     span = _row_span(tracks.mode_times, rows)
     return NodeTracks(nodes, envelope, carrier, span, span)
 
 
+#: The settings :func:`segment_grid` reads from a waveform; a fallback without them is a plain
+#: generator, whose grid cannot be checked.
+_GRID_SETTINGS = (
+    "analysis_domain",
+    "nperseg",
+    "domain_settings",
+    "dt",
+    "data_t0",
+    "tukey_alpha",
+    "freq_min",
+    "freq_max",
+)
+
+
 def _check_same_grid(fallback, grid) -> None:
-    """Raise if ``fallback`` has a waveform's settings and its STFT grid is not ``grid``; a plain
-    callable cannot be checked."""
-    try:
-        theirs = segment_grid(fallback)
-    except AttributeError:
+    """Raise if ``fallback`` has a waveform's grid settings and its STFT grid (segments, window,
+    band) is not ``grid``; a generator without those settings cannot be checked."""
+    if not all(hasattr(fallback, name) for name in _GRID_SETTINGS):
         return
+    theirs = segment_grid(fallback)
     keys = ("t0", "dt", "nperseg", "bin_lo", "num_freqs")
     mine, other = (tuple(getattr(g, k) for k in keys) for g in (grid, theirs))
-    if mine != other or not np.array_equal(grid.window, theirs.window):
+    same_arrays = all(
+        np.array_equal(getattr(grid, k), getattr(theirs, k)) for k in ("start", "window")
+    )
+    if mine != other or not same_arrays:
         raise ValueError(
-            f"The fallback's STFT grid {keys} = {other} (or its window) is not the waveform's "
-            f"{mine}."
+            f"The fallback's STFT grid {keys} = {other} (or its segments or window) is not the "
+            f"waveform's {mine}."
         )
 
 

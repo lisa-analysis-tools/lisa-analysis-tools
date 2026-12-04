@@ -15,7 +15,11 @@ import numpy as np
 
 from lisatools.detector import EqualArmlengthOrbits
 from lisatools.domains import TDSettings
-from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform, PhenomTHMWaveformBase, phentax_available
+from lisatools.sources.bbh.waveform import (
+    PhenomTHMTDIOnFlyWaveform,
+    PhenomTHMWaveformBase,
+    phentax_available,
+)
 from lisatools.sources.waveformbase import TDTDIOnFlyWaveformBase
 
 T0 = 97729089.327664
@@ -31,8 +35,13 @@ class _Stub(TDTDIOnFlyWaveformBase):
 
 def _stub(dt=5.0, **kwargs):
     td = TDSettings(1000, dt, t0=T0, force_backend="cpu")
-    return _Stub(waveform_t0=T0, data_td_settings=td, orbits=EqualArmlengthOrbits(force_backend="cpu"),
-                 force_backend="cpu", **kwargs)
+    return _Stub(
+        waveform_t0=T0,
+        data_td_settings=td,
+        orbits=EqualArmlengthOrbits(force_backend="cpu"),
+        force_backend="cpu",
+        **kwargs,
+    )
 
 
 class OnTheFlyWrapperTest(unittest.TestCase):
@@ -52,10 +61,16 @@ class OnTheFlyWrapperTest(unittest.TestCase):
         modes = (np.ones_like(t), 1e-3 * (t - T0))
         good = _stub(node_grid=lambda times, f, a: times[::10])
         np.testing.assert_array_equal(good.get_evaluation_times(t, *modes), t[:, ::10])
-        for bad in (lambda times, f, a: times[:3], lambda times, f, a: times[::-10],
-                    lambda times, f, a: np.r_[times[0] - 1.0, times[1:]]):
+        for bad in (
+            lambda times, f, a: times[:3],
+            lambda times, f, a: times[::-10],
+            lambda times, f, a: np.r_[times[0] - 1.0, times[1:]],
+        ):
             with self.assertRaisesRegex(ValueError, "node_grid"):
                 _stub(node_grid=bad).get_evaluation_times(t, *modes)
+        short = _stub(node_grid=lambda times, f, a: times[:-1])  # stops before the last sample
+        with self.assertRaisesRegex(ValueError, "times\\[-1\\]"):
+            short.get_evaluation_times(t, *modes)
 
     def test_pad_covers_the_buffer_with_zero_amplitude_and_linear_phase(self):
         wave = _stub()
@@ -87,19 +102,36 @@ class OnTheFlyWrapperTest(unittest.TestCase):
     def test_phentax_adapter_needs_zero_inclination(self):
         td = TDSettings(1000, 5.0, t0=T0, force_backend="cpu")
         with self.assertRaises(ValueError):
-            PhenomTHMTDIOnFlyWaveform(waveform_kwargs={}, Tobs=1e6, waveform_t0=T0, data_td_settings=td,
-                                      zero_inclination=False, force_backend="cpu")
+            PhenomTHMTDIOnFlyWaveform(
+                waveform_kwargs={},
+                Tobs=1e6,
+                waveform_t0=T0,
+                data_td_settings=td,
+                zero_inclination=False,
+                force_backend="cpu",
+            )
 
 
 def _phentax_onfly(dt=5.0):
     """The harness's on-the-fly MBH wrapper (30 days of data, coarse-grained phentax)."""
     td = TDSettings(int(30 * 86400 / dt), dt, t0=T0, force_backend="cpu")
     return PhenomTHMTDIOnFlyWaveform(
-        waveform_kwargs=dict(higher_modes=[21, 33, 44], include_negative_modes=True, t_low_fit=True,
-                             coarse_grain=True),
-        Tobs=30 * 86400.0, waveform_t0=T0, data_td_settings=td, tdi_generation="2nd generation",
-        tdi_channels="XYZ", sampling_frequency=1.0 / dt, orbits=EqualArmlengthOrbits(force_backend="cpu"),
-        start_freq=1e-3, use_reference_time=True, force_backend="cpu",
+        waveform_kwargs=dict(
+            higher_modes=[21, 33, 44],
+            include_negative_modes=True,
+            t_low_fit=True,
+            coarse_grain=True,
+        ),
+        Tobs=30 * 86400.0,
+        waveform_t0=T0,
+        data_td_settings=td,
+        tdi_generation="2nd generation",
+        tdi_channels="XYZ",
+        sampling_frequency=1.0 / dt,
+        orbits=EqualArmlengthOrbits(force_backend="cpu"),
+        start_freq=1e-3,
+        use_reference_time=True,
+        force_backend="cpu",
     )
 
 
@@ -127,8 +159,12 @@ class BatchRowTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         td = TDSettings(1000, 5.0, t0=T0, force_backend="cpu")
-        cls.wave = _Modes(waveform_t0=T0, data_td_settings=td,
-                          orbits=EqualArmlengthOrbits(force_backend="cpu"), force_backend="cpu")
+        cls.wave = _Modes(
+            waveform_t0=T0,
+            data_td_settings=td,
+            orbits=EqualArmlengthOrbits(force_backend="cpu"),
+            force_backend="cpu",
+        )
 
     def _params(self, start):
         return np.atleast_1d(start), *(np.full(np.size(start), v) for v in self.sky)
@@ -244,7 +280,9 @@ class ModeZeroTest(unittest.TestCase):
 
     def test_batch_padding_stays_zero(self):
         m = np.array([2.0, 1.0])
-        phase = (m[None, :, None] / 2 * self.phi22 + 0.1).repeat(2, 0)  # linear, also in the padding
+        phase = (m[None, :, None] / 2 * self.phi22 + 0.1).repeat(
+            2, 0
+        )  # linear, also in the padding
         amp = np.ones_like(phase)
         amp[1, :, :4] = 0.0  # the second source's batch padding
         a, p = PhenomTHMTDIOnFlyWaveform._sign_through_amplitude_zeros(amp, phase, m, np)

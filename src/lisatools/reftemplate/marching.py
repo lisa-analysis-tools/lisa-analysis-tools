@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-__all__ = ["ARM_DELAY", "marching_grid", "marching_node_grid"]
+__all__ = ["ARM_DELAY", "MarchingNodeGrid", "marching_grid", "marching_node_grid"]
 
 #: Light travel time along one LISA arm [s].
 ARM_DELAY = 2.5e9 / 299792458.0
@@ -86,25 +86,41 @@ def marching_grid(
     return np.array(nodes)
 
 
-def marching_node_grid(a=1.0, **marching_kwargs):
+class MarchingNodeGrid:
     """A ``node_grid`` for the on-the-fly response (``TDTDIOnFlyWaveformBase``): the marching grid
-    of one source's modes from their sampled frequencies and amplitudes.
+    of one source's modes, on cubic splines of their sampled frequencies and amplitudes (host
+    arrays), from ``times[0]`` to ``times[-1]``.
+
+    The response's output splines need 4 nodes: the steps are capped at a third of the span
+    (``cap a <= span / 3``, ``dq_min <= span / 12``), which leaves a long span's grid unchanged.
 
     Args:
         a: Tolerance factor of :func:`marching_grid`.
         **marching_kwargs: Other keyword arguments of :func:`marching_grid`.
-
-    Returns:
-        ``node_grid(times (n,), frequencies (S, n), amplitudes (S, n)) -> (K,)``: the marching grid
-        from ``times[0]`` to ``times[-1]`` on cubic splines of the samples (host arrays).
     """
 
-    def node_grid(times, frequencies, amplitudes):
+    def __init__(self, a=1.0, **marching_kwargs):
+        self.a, self.marching_kwargs = a, marching_kwargs
+
+    def __call__(self, times, frequencies, amplitudes) -> np.ndarray:
+        """``(K,)`` nodes of the modes sampled at ``times (n,)``: ``frequencies``, ``amplitudes``
+        ``(S, n)``."""
+        span, kwargs = float(times[-1] - times[0]), dict(self.marching_kwargs)
+        kwargs["cap"] = min(kwargs.get("cap", 1.0e4), span / (3 * self.a))
+        kwargs["dq_min"] = min(kwargs.get("dq_min", 0.25), span / 12)
         freq = CubicSpline(times, frequencies, axis=-1)
         amp = CubicSpline(times, amplitudes, axis=-1)
-        return marching_grid(freq, amp, times[0], times[-1], a=a, **marching_kwargs)
+        return marching_grid(freq, amp, times[0], times[-1], a=self.a, **kwargs)
 
-    return node_grid
+    def __repr__(self) -> str:
+        settings = ", ".join(f"{k}={v!r}" for k, v in {"a": self.a, **self.marching_kwargs}.items())
+        return f"{type(self).__name__}({settings})"
+
+
+def marching_node_grid(a=1.0, **marching_kwargs) -> MarchingNodeGrid:
+    """A :class:`MarchingNodeGrid` with tolerance factor ``a`` and the other keyword arguments of
+    :func:`marching_grid`."""
+    return MarchingNodeGrid(a, **marching_kwargs)
 
 
 def _largest_step(passes, q0, trial, dq_min):

@@ -307,7 +307,21 @@ class NodeGridTest(unittest.TestCase):
             for b, name in enumerate(names):
                 with self.subTest(batch=names, row=name):
                     self.assertIsNotNone(out[names][0].parts)
+                    # the row's own nodes (a shorter row repeats its first one): its single call's
+                    num_nodes = np.unique(out[names][0].eval_times[8 * b]).size
+                    self.assertEqual(num_nodes, out[(name,)][0].eval_times.shape[-1])
                     _check_row(self, out[names], b, out[(name,)])
+
+    def test_marching_grid_stft_template(self):
+        templates = []
+        for node_grid in (None, marching_node_grid(a=1.0)):
+            wf = _waveform(node_grid=node_grid)
+            template, _, start_times = wf(*THETA)
+            templates.append(segment_grid(wf).place(template, start_times)[0])
+            del wf
+        h0, h1 = templates
+        mismatch = 1 - np.vdot(h0, h1).real / (np.linalg.norm(h0) * np.linalg.norm(h1))
+        self.assertLess(mismatch, 1e-8)  # white noise over the STFT pixels (5.8e-10 measured)
 
 
 if __name__ == "__main__":

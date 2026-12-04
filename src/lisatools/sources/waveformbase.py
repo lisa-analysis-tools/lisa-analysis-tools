@@ -1414,7 +1414,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             ``node_grid(times (n,), frequencies (S, n), amplitudes (S, n)) -> (K,)`` returning a
             binary's response nodes, increasing, from ``times[0]`` to ``times[-1]``, K >= 4, from
             the host times of its samples and the frequencies and amplitude magnitudes of its S
-            modes (e.g. :func:`lisatools.reftemplate.marching.marching_node_grid`).
+            modes (e.g. :func:`lisatools.reftemplate.marching.marching_node_grid`). It runs on the
+            host, once per binary and per call (marching ``a = 1`` on a 12.8-day MBHB: 0.09 s of a
+            0.88 s template), so it is a per-proposal host step until it is ported.
     """
 
     def __init__(
@@ -1664,8 +1666,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             evaluation times of shape (num_rows, num_eval_times).
 
         Raises:
-            ValueError: if the ``node_grid``'s nodes are not increasing inside the span, or fewer
-                than 4 (the output splines need 4 knots).
+            ValueError: if the ``node_grid``'s nodes are fewer than 4 (the output splines need 4
+                knots), not increasing, or do not start and end at the first and last sample.
         """
         if self.node_grid is None:
             return input_times
@@ -1673,16 +1675,12 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         frequencies = np.abs(np.gradient(asnumpy(input_phases), times, axis=-1)) / (2 * np.pi)
         amplitudes = np.abs(asnumpy(input_amplitudes))
         nodes = np.asarray(self.node_grid(times, frequencies, amplitudes), dtype=float)
-        if not (
-            nodes.ndim == 1
-            and nodes.size >= 4
-            and np.all(np.diff(nodes) > 0)
-            and nodes[0] >= times[0]
-            and nodes[-1] <= times[-1]
-        ):
+        if nodes.ndim != 1 or nodes.size < 4 or not np.all(np.diff(nodes) > 0):
+            raise ValueError(f"node_grid must return K >= 4 increasing nodes, got {nodes.shape}.")
+        if nodes[0] != times[0] or nodes[-1] != times[-1]:
             raise ValueError(
-                f"node_grid must return K >= 4 increasing nodes inside [{times[0]}, {times[-1]}]; "
-                f"got shape {nodes.shape}."
+                f"node_grid must run from times[0] = {times[0]!r} to times[-1] = {times[-1]!r}; "
+                f"its nodes run from {nodes[0]!r} to {nodes[-1]!r}."
             )
         return self.xp.asarray(np.repeat(nodes[None], input_times.shape[0], axis=0))
 
@@ -1883,9 +1881,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         grids = None
         if evaluation_times is None and self.node_grid is not None:
             # each binary's grid on its own samples; its number of nodes joins its layout
-            grids = []
+            grids, host = [], [asnumpy(a) for a in samples]  # one read-back per call
             for b, num_samples in enumerate(layout[:, 0]):
-                own = (a[b * num_modes : (b + 1) * num_modes, -num_samples:] for a in samples)
+                own = (a[b * num_modes : (b + 1) * num_modes, -num_samples:] for a in host)
                 grids.append(self.get_evaluation_times(*own))
             layout = np.column_stack([layout, [g.shape[-1] for g in grids]])
         keys, part_of = np.unique(layout, axis=0, return_inverse=True)
