@@ -15,7 +15,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 import logging
 import os
-from typing import TYPE_CHECKING, Any, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Tuple
 
 import numpy as np
 
@@ -1410,6 +1410,11 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         data_t0: float = None,
         tukey_alpha: float = 0.01,
         force_backend: str = "cpu",
+        node_grid: ``None`` (default) runs the response at the input times. Else a callable
+            ``node_grid(times (n,), frequencies (S, n), amplitudes (S, n)) -> (K,)`` returning a
+            binary's response nodes, increasing, from ``times[0]`` to ``times[-1]``, K >= 4, from
+            the host times of its samples and the frequencies and amplitude magnitudes of its S
+            modes (e.g. :func:`lisatools.reftemplate.marching.marching_node_grid`).
     """
 
     def __init__(
@@ -1429,6 +1434,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         output_domain_settings: DomainSettingsBase = None,
         output_backend: str = None,
         force_backend: str = "cpu",
+        node_grid: Callable | None = None,
     ) -> None:
 
         if tdi_channels != "XYZ":
@@ -1466,6 +1472,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         )
 
         self.zero_inclination = zero_inclination
+        self.node_grid = node_grid
 
     @property
     def wrapper_kwargs(self):
@@ -1474,6 +1481,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         base_kwargs.update(
             {
                 "zero_inclination": self.zero_inclination,
+                "node_grid": self.node_grid,
             }
         )
         return base_kwargs
@@ -1535,8 +1543,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         return self.xp.repeat(param, num_modes)
 
     def get_tdi_buffers(
-        self, delta_t: np.ndarray, buffer_time: float | None = None
-    ) -> Tuple[int, int, float, float]:
+        self, delta_t: NDArrayLike, buffer_time: float | NDArrayLike | None = None
+    ) -> Tuple[np.ndarray, np.ndarray, NDArrayLike, NDArrayLike]:
         """
         Get the number of buffer points to add at the beginning and end of each row of a time
         array, from the TDI buffer time and the row's own first and last time steps.
@@ -1631,9 +1639,15 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         return padded_times, padded_amplitudes, padded_phases
 
-    def get_evaluation_times(self, input_times: NDArrayLike) -> NDArrayLike:
+    def get_evaluation_times(
+        self,
+        input_times: NDArrayLike,
+        input_amplitudes: NDArrayLike = None,
+        input_phases: NDArrayLike = None,
+    ) -> NDArrayLike:
         """
-        Get the time array on which to evaluate the TDI on-the-fly response. By default, this uses the same as the input time array from the amplitude and phase generation, but subclasses can override this method to define a different evaluation grid if needed (e.g. a regular grid).
+        Get the time array on which to evaluate the TDI on-the-fly response: the input times
+        themselves, or with a ``node_grid`` its grid on one binary's modes.
 
         The grid covers the whole generated span (SSB frame); :meth:`compute_tdi_channels` then
         shifts it into the detector frame (:meth:`detector_frame_delay`) and pads the input so
@@ -1641,12 +1655,36 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         the kernel's tiered scratch takes any number of evaluation times.
 
         Args:
-            input_times (Array): times used for amp/phase generation, shape (num_binaries  * num_modes, num_times)
+            input_times (Array): times used for amp/phase generation, shape (num_rows, num_times);
+                with a ``node_grid`` the rows of one binary (its modes, which share their times).
+            input_amplitudes, input_phases (Array): the modes at ``input_times``, same shape;
+                needed by a ``node_grid`` only.
 
         Returns:
-            evaluation times of shape (num_binaries * num_modes, num_eval_times).
+            evaluation times of shape (num_rows, num_eval_times).
+
+        Raises:
+            ValueError: if the ``node_grid``'s nodes are not increasing inside the span, or fewer
+                than 4 (the output splines need 4 knots).
         """
-        return input_times
+        if self.node_grid is None:
+            return input_times
+        times = asnumpy(input_times[0])
+        frequencies = np.abs(np.gradient(asnumpy(input_phases), times, axis=-1)) / (2 * np.pi)
+        amplitudes = np.abs(asnumpy(input_amplitudes))
+        nodes = np.asarray(self.node_grid(times, frequencies, amplitudes), dtype=float)
+        if not (
+            nodes.ndim == 1
+            and nodes.size >= 4
+            and np.all(np.diff(nodes) > 0)
+            and nodes[0] >= times[0]
+            and nodes[-1] <= times[-1]
+        ):
+            raise ValueError(
+                f"node_grid must return K >= 4 increasing nodes inside [{times[0]}, {times[-1]}]; "
+                f"got shape {nodes.shape}."
+            )
+        return self.xp.asarray(np.repeat(nodes[None], input_times.shape[0], axis=0))
 
     def detector_frame_delay(
         self, ra: NDArrayLike, dec: NDArrayLike, merger_time: NDArrayLike
@@ -1754,19 +1792,25 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         ends for an STFT target (step 5.5).
 
         A binary's tracks come from its own samples alone, whatever its batch companions: the
-        binaries of a batch that differ in their numbers of samples or pad points run as separate
-        batches, the parts of :class:`OnFlyTracks`.
+        binaries of a batch that differ in their numbers of samples, pad points or nodes (their
+        layout) run as separate batches, the parts of :class:`OnFlyTracks`. Each part costs its own
+        input splines, kernel launch, output splines and dense evaluation; the pad points depend on
+        the sky (``|delay|``), so a typical MCMC batch has one part per binary. A kernel taking one
+        spline length per row would run it in one launch.
 
         Args:
-            evaluation_times: Strictly increasing detector-frame times (K,), K >= 2, to use as
-                nodes instead, for every sub-source; no anchors are added. A node outside a
+            evaluation_times: Strictly increasing detector-frame times (K,), K >= 4 (K >= 2
+                with ``fill_splines=False``), to use as nodes for every sub-source instead of
+                :meth:`get_evaluation_times`; no anchors are added. A node outside a
                 sub-source's span is clipped to its edge (``inside`` marks the others), which
                 needs ``fill_splines=False``: the clipped nodes repeat the edge time.
             fill_splines: Build the output splines :meth:`evaluate_tdi_tracks` needs. Without
-                them only the values at the nodes are kept.
+                them only the values at the nodes are kept. For a batch built in parts the splines
+                are those of the parts: the joined ``output`` holds the node values only.
 
         Returns:
-            :class:`OnFlyTracks` with ``num_sub = Nbatch * num_modes`` rows.
+            :class:`OnFlyTracks` with ``num_sub = Nbatch * num_modes`` rows; for a batch built in
+            parts, its ``output`` has no splines (see :class:`OnFlyTracks`).
         """
         if evaluation_times is not None:  # checked before the waveform is generated
             evaluation_times = self.xp.asarray(evaluation_times)
@@ -1775,6 +1819,11 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
                 raise ValueError(f"evaluation_times must be 1-D, got shape {shape}.")
             if shape[0] < 2:
                 raise ValueError(f"evaluation_times needs at least 2 nodes, got {shape[0]}.")
+            if fill_splines and shape[0] < 4:  # a cubic spline is wrong at 3 knots, NaN at 2
+                raise ValueError(
+                    f"evaluation_times needs at least 4 nodes for the output splines, got "
+                    f"{shape[0]} (or use fill_splines=False)."
+                )
             if not bool(self.xp.all(self.xp.diff(evaluation_times) > 0)):
                 raise ValueError("evaluation_times must be strictly increasing.")
 
@@ -1820,7 +1869,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         # drifts away from D over a long signal): each row's input is padded by that much.
         buffer_time = self.tdi_buffer_time + self.xp.abs(delay)
 
-        # step 3: locate and repeat the sky parameters, polarization and inclination
+        # the sky parameters, polarization and inclination of each sub-source (step 3)
         if self.zero_inclination:
             inclination_in = self.xp.zeros(num_sub)
         else:
@@ -1831,10 +1880,19 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         # of samples or pad points (their layout) run as separate batches.
         samples = (input_times, input_amplitudes, input_phases)
         layout = self._row_layout(input_times[::num_modes], buffer_time[::num_modes])
+        grids = None
+        if evaluation_times is None and self.node_grid is not None:
+            # each binary's grid on its own samples; its number of nodes joins its layout
+            grids = []
+            for b, num_samples in enumerate(layout[:, 0]):
+                own = (a[b * num_modes : (b + 1) * num_modes, -num_samples:] for a in samples)
+                grids.append(self.get_evaluation_times(*own))
+            layout = np.column_stack([layout, [g.shape[-1] for g in grids]])
         keys, part_of = np.unique(layout, axis=0, return_inverse=True)
         settings = (num_modes, evaluation_times, fill_splines)
         if keys.shape[0] == 1:
-            return self._build_rows(samples, delay, buffer_time, sky, *settings)
+            nodes = None if grids is None else self.xp.concatenate(grids)
+            return self._build_rows(samples, delay, buffer_time, sky, *settings, nodes)
 
         parts = []
         for k, num_samples in enumerate(keys[:, 0]):
@@ -1843,7 +1901,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             index = self.xp.asarray(rows)
             own = tuple(a[index, -num_samples:] for a in samples)  # without a shorter row's repeats
             sky_rows = tuple(p[index] for p in sky)
-            part = self._build_rows(own, delay[index], buffer_time[index], sky_rows, *settings)
+            nodes = None if grids is None else self.xp.concatenate([grids[b] for b in binaries])
+            per_row = (delay[index], buffer_time[index], sky_rows)
+            part = self._build_rows(own, *per_row, *settings, nodes)
             parts.append((rows, part))
         return _join_tracks(parts, self.xp)
 
@@ -1852,6 +1912,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         its first time, see :meth:`get_amp_phase`) and the numbers of points :meth:`pad` adds to
         them before and after, for one buffer time per row."""
         num_repeats = self.xp.sum(times == times[:, :1], axis=-1) - 1
+        if bool(self.xp.any(num_repeats >= times.shape[-1] - 1)):
+            raise ValueError("A source has fewer than 2 samples: no response can be built on it.")
         first = self.xp.take_along_axis(times, num_repeats[:, None], axis=-1)
         second = self.xp.take_along_axis(times, num_repeats[:, None] + 1, axis=-1)
         edge_steps = self.xp.concatenate([second - first, times[:, -1:] - times[:, -2:-1]], axis=-1)
@@ -1867,19 +1929,21 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         num_modes: int,
         evaluation_times: NDArrayLike,
         fill_splines: bool,
+        nodes: NDArrayLike = None,
     ) -> OnFlyTracks:
         """Steps 2 to 5.5 of :meth:`build_tdi_tracks` for sub-sources whose ``samples`` (times,
-        amplitudes, phases) and pads have the same lengths; ``delay``, ``buffer_time`` and ``sky``
-        (inclination, psi, ra, dec) hold one value per sub-source."""
+        amplitudes, phases), pads and nodes have the same lengths; ``delay``, ``buffer_time`` and
+        ``sky`` (inclination, psi, ra, dec) hold one value per sub-source. ``nodes``: their
+        ``node_grid`` nodes (SSB frame), else the input times."""
         input_times, input_amplitudes, input_phases = samples
         num_sub = input_times.shape[0]
 
-        # step 2: Define the time array on which we are gonna evaluate the respone. it will be taken from the non padded one.
+        # step 2: the times at which the response is evaluated, taken from the unpadded input
         own_nodes = evaluation_times is None
         mode_times = input_times + delay[:, None]
         inside = None
         if own_nodes:
-            evaluation_times = self.get_evaluation_times(input_times)
+            evaluation_times = self.get_evaluation_times(input_times) if nodes is None else nodes
             evaluation_times = evaluation_times + delay[:, None]
         else:
             # The caller's nodes are detector-frame times already. A node outside a sub-source's

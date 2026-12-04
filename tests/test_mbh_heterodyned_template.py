@@ -34,13 +34,12 @@ m1, dist, phi, t_merge = THETA[0], THETA[4], THETA[5], THETA[10]
 NEAR = _changed(m1=m1 * (1 + 1e-6), phi=phi + 1e-3, dist=dist * 1.001)
 FAR = _changed(m1=m1 * 1.01)
 LATE = _changed(t_merge=t_merge + 2000.0)
-# NEAR moved by 2000 s (the same masses)
-NEAR_LATE = (*NEAR[:-1], NEAR[-1] + 2000.0)
 
 
-def _waveform(stft_dt=DAY):
+def _waveform(stft_dt=DAY, **kwargs):
     """30 days at 5 s, one-day STFT segments (``stft_dt=None``: an FD target); with
-    start_freq = 2e-4 the signal lasts 12.8 days (days 7.2 to 20)."""
+    start_freq = 2e-4 the signal lasts 12.8 days (days 7.2 to 20). ``kwargs`` go to the
+    waveform."""
     return PhenomTHMTDIOnFlyWaveform(
         waveform_kwargs=dict(
             higher_modes=[21, 33, 44],
@@ -63,6 +62,7 @@ def _waveform(stft_dt=DAY):
         freq_min=1e-5,
         freq_max=0.1,
         force_backend="cpu",
+        **kwargs,
     )
 
 
@@ -151,14 +151,17 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
         self.assertLess(np.size(nodes), 400)
 
     def test_batch_mixes_heterodyned_and_fallback_rows(self):
-        batch = tuple(np.array(row) for row in zip(NEAR, NEAR_LATE))
-        out = self.het(*batch)
-        np.testing.assert_array_equal(self.het.last_heterodyned, [True, False])
-        np.testing.assert_array_equal(out[2], [self.wf.data_t0] * 2)
-        # phentax's batched modes differ from a single row's in the last bits (2e-11 of |h0| here);
-        # mixing rows or modes would be of order one
-        self.assertLess(_relative(out[0][0], self.het(*NEAR)[0][0], self.h0[0]), 1e-8)
-        np.testing.assert_array_equal(out[0][1], self.het.fallback(*NEAR_LATE)[0][0])
+        near, far = self.het(*NEAR)[0][0], self.het.fallback(*FAR)[0][0]
+        for first in ("NEAR", "FAR"):
+            with self.subTest(first=first):
+                order, rows = ((NEAR, FAR), (0, 1)) if first == "NEAR" else ((FAR, NEAR), (1, 0))
+                out = self.het(*(np.array(column) for column in zip(*order)))
+                np.testing.assert_array_equal(self.het.last_heterodyned, np.array(rows) == 0)
+                np.testing.assert_array_equal(out[2], [self.wf.data_t0] * 2)
+                # NEAR's row: phentax's batched modes differ from a single call's in the last bits
+                # (mixing rows or modes would be of order one); FAR's row: the fallback on it alone
+                self.assertLess(_relative(out[0][rows[0]], near, self.h0[0]), 1e-8)
+                np.testing.assert_array_equal(out[0][rows[1]], far)
 
     def test_single_precision(self):
         double = mbh_heterodyned_template(self.wf, precision="double")

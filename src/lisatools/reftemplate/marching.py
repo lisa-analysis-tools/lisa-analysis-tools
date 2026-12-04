@@ -9,8 +9,9 @@ factor ``a`` scales every tolerance.
 from __future__ import annotations
 
 import numpy as np
+from scipy.interpolate import CubicSpline
 
-__all__ = ["ARM_DELAY", "marching_grid"]
+__all__ = ["ARM_DELAY", "marching_grid", "marching_node_grid"]
 
 #: Light travel time along one LISA arm [s].
 ARM_DELAY = 2.5e9 / 299792458.0
@@ -83,6 +84,27 @@ def marching_grid(
         dq = _largest_step(passes, q0, min(dq * grow, cap * a, remaining), dq_min)
         nodes.append(t_hi if remaining - dq < dq_min else q0 + dq)
     return np.array(nodes)
+
+
+def marching_node_grid(a=1.0, **marching_kwargs):
+    """A ``node_grid`` for the on-the-fly response (``TDTDIOnFlyWaveformBase``): the marching grid
+    of one source's modes from their sampled frequencies and amplitudes.
+
+    Args:
+        a: Tolerance factor of :func:`marching_grid`.
+        **marching_kwargs: Other keyword arguments of :func:`marching_grid`.
+
+    Returns:
+        ``node_grid(times (n,), frequencies (S, n), amplitudes (S, n)) -> (K,)``: the marching grid
+        from ``times[0]`` to ``times[-1]`` on cubic splines of the samples (host arrays).
+    """
+
+    def node_grid(times, frequencies, amplitudes):
+        freq = CubicSpline(times, frequencies, axis=-1)
+        amp = CubicSpline(times, amplitudes, axis=-1)
+        return marching_grid(freq, amp, times[0], times[-1], a=a, **marching_kwargs)
+
+    return node_grid
 
 
 def _largest_step(passes, q0, trial, dq_min):

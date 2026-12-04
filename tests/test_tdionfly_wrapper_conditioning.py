@@ -47,6 +47,16 @@ class OnTheFlyWrapperTest(unittest.TestCase):
         t = T0 + np.cumsum(np.r_[0.0, np.full(50, 250.0), np.full(400, 2.0)])[None]
         np.testing.assert_array_equal(wave.get_evaluation_times(t), t)
 
+    def test_node_grid_is_checked(self):
+        t = T0 + np.cumsum(np.r_[0.0, np.full(50, 250.0)])[None].repeat(2, 0)
+        modes = (np.ones_like(t), 1e-3 * (t - T0))
+        good = _stub(node_grid=lambda times, f, a: times[::10])
+        np.testing.assert_array_equal(good.get_evaluation_times(t, *modes), t[:, ::10])
+        for bad in (lambda times, f, a: times[:3], lambda times, f, a: times[::-10],
+                    lambda times, f, a: np.r_[times[0] - 1.0, times[1:]]):
+            with self.assertRaisesRegex(ValueError, "node_grid"):
+                _stub(node_grid=bad).get_evaluation_times(t, *modes)
+
     def test_pad_covers_the_buffer_with_zero_amplitude_and_linear_phase(self):
         wave = _stub()
         # coarse start (250 s: int(600/250) * 250 = 500 s < the ~585 s maximum delay), fine end
@@ -111,18 +121,46 @@ class _Modes(_Stub):
 class BatchRowTest(unittest.TestCase):
     """A row of a batch is computed from its own samples: bit for bit its single result."""
 
-    def test_a_shorter_row_gives_its_single_result(self):
+    sky = (0.3, 0.4, 1.3, -0.35, 0.0)  # inclination, psi, ra, dec, merger time
+    start = np.array([0, 7, 40])
+
+    @classmethod
+    def setUpClass(cls):
         td = TDSettings(1000, 5.0, t0=T0, force_backend="cpu")
-        wave = _Modes(waveform_t0=T0, data_td_settings=td,
-                      orbits=EqualArmlengthOrbits(force_backend="cpu"), force_backend="cpu")
-        sky = (0.3, 0.4, 1.3, -0.35, 0.0)  # inclination, psi, ra, dec, merger time
-        start = np.array([0, 7, 40])
-        batch = wave.build_tdi_tracks(start, *(np.full(3, v) for v in sky))
+        cls.wave = _Modes(waveform_t0=T0, data_td_settings=td,
+                          orbits=EqualArmlengthOrbits(force_backend="cpu"), force_backend="cpu")
+
+    def _params(self, start):
+        return np.atleast_1d(start), *(np.full(np.size(start), v) for v in self.sky)
+
+    def test_caller_nodes_give_each_row_its_single_result(self):
+        # nodes reaching outside every row: clipped to each row's own span
+        nodes = T0 + np.linspace(_Modes.grid[0] - 500.0, _Modes.grid[-1] + 500.0, 60)
+        kwargs = dict(evaluation_times=nodes, fill_splines=False)
+        batch = self.wave.build_tdi_tracks(*self._params(self.start), **kwargs)
+        self.assertEqual(len(batch.parts), 3)
+        for b, s in enumerate(self.start):
+            with self.subTest(start=s):
+                single = self.wave.build_tdi_tracks(*self._params(s), **kwargs)
+                rows = slice(2 * b, 2 * b + 2)
+                self.assertFalse(single.inside.all())
+                np.testing.assert_array_equal(batch.inside[rows], single.inside)
+                np.testing.assert_array_equal(batch.eval_times[rows], single.eval_times)
+                for field in ("x", "tdi_amp", "tdi_phase", "phase_ref"):
+                    own = getattr(batch.output, field)[rows]
+                    np.testing.assert_array_equal(own, getattr(single.output, field))
+                for edge in (0, -1):  # the row's span
+                    own = batch.mode_times[rows, edge]
+                    np.testing.assert_array_equal(own, single.mode_times[:, edge])
+
+    def test_a_shorter_row_gives_its_single_result(self):
+        wave, start = self.wave, self.start
+        batch = wave.build_tdi_tracks(*self._params(start))
         self.assertEqual(len(batch.parts), 3)
         times, channels = wave.evaluate_tdi_tracks(batch)
         for b, s in enumerate(start):
             with self.subTest(start=s):
-                single = wave.build_tdi_tracks(np.array([s]), *(np.array([v]) for v in sky))
+                single = wave.build_tdi_tracks(*self._params(s))
                 (t1,), (x1,) = wave.evaluate_tdi_tracks(single)
                 n = single.eval_times.shape[-1]
                 rows = slice(2 * b, 2 * b + 2)
@@ -144,6 +182,14 @@ class OnsetConditioningTest(unittest.TestCase):
         # the raised-cosine onset ramp spans 5 * tdi_buffer_time (600 s), on the data dt
         self.assertEqual(_phentax_onfly(dt=5.0).onset_taper_time, 3000.0)
         self.assertEqual(_phentax_onfly(dt=7.0).onset_taper_time, 2996.0)
+
+    def test_padding_holds_the_first_phase(self):
+        phase = np.arange(20.0).reshape(2, 1, 10).repeat(3, axis=1)
+        phase[1, :, :4] = np.pi  # phentax's values in the second source's padding
+        out = PhenomTHMTDIOnFlyWaveform._hold_first_phase(phase, np.array([0, 4]), np)
+        np.testing.assert_array_equal(out[0], phase[0])
+        np.testing.assert_array_equal(out[1, :, :4], np.broadcast_to(phase[1, :, 4:5], (3, 4)))
+        np.testing.assert_array_equal(out[1, :, 4:], phase[1, :, 4:])
 
     def test_time_ramp_equals_sample_ramp_on_a_uniform_grid(self):
         dt, n = 5.0, 3000

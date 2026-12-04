@@ -730,18 +730,29 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         # The onset ramp tapers the strain, i.e. each mode's amplitude (the reference applies it
         # to h+/hx); multiplying it into the phase would bend the frequency over the ramp.
         amplitude = amplitude[..., -num_keep:] * ramp[:, None, :]
-        phase = phase[..., -num_keep:]
-        # the padding holds the first phase (phentax leaves 0 or pi there): no step of pi for
-        # the zero detection below, which counts the steps from the start of the row
-        pad_index = self.xp.asarray(num_pad)[:, None, None]
-        first_phase = self.xp.take_along_axis(phase, pad_index, axis=-1)
-        is_pad = self.xp.arange(num_keep)[None, None, :] < pad_index
-        phase = self.xp.where(is_pad, first_phase, phase)
+        phase = self._hold_first_phase(phase[..., -num_keep:], num_pad, xp=self.xp)
 
         # a zero of a mode amplitude reaches the splines as a sign change, not as a step of pi
         amplitude, phase = self._sign_through_amplitude_zeros(amplitude, phase, self.mode_m, xp=self.xp)
 
         return times_out, amplitude, phase
+
+    @staticmethod
+    def _hold_first_phase(phase: NDArrayLike, num_pad: NDArrayLike, xp: ArrayModule) -> NDArrayLike:
+        """Each source's mode phases with its leading batch padding set to its first valid phase.
+
+        Phentax leaves 0 or pi in the padding (which the response ignores); holding the first phase
+        there keeps :meth:`_sign_through_amplitude_zeros`, which counts the steps of pi from the
+        start of the row, from seeing a step.
+
+        Args:
+            phase: Mode phases, shape (Nbatch, num_modes, num_points).
+            num_pad: Number of leading padding points per source, shape (Nbatch,).
+            xp: Array module (numpy or cupy).
+        """
+        pad_index = xp.asarray(num_pad)[:, None, None]
+        first_phase = xp.take_along_axis(phase, pad_index, axis=-1)
+        return xp.where(xp.arange(phase.shape[-1])[None, None, :] < pad_index, first_phase, phase)
 
     def process_amp_phase(
         self, amp: NDArrayLike, phase: NDArrayLike
