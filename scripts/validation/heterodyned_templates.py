@@ -1,0 +1,728 @@
+"""Validation harness: STFT templates heterodyned with a reference against the fallback and the
+dense template of today, for one synthetic source (EMRI or MBHB); one text table per run.
+
+(a) at the reference: mismatch of the fallback and of the heterodyned template against the dense
+    template (and the mojito signal with --mojito); the two must be equal bit for bit there;
+(b) proposals at --scales steps along every sampled parameter and --num-random random
+    directions: <dh|dh>, the path and why, the drift, sqrt(<delta|delta>); per scale the worst and
+    the median, and the share of each path;
+(c) with --precision both: what single precision adds;
+(d) wall times (CPU, this machine);
+MBHB only: a start-shift sweep at fixed merger time, and where along the signal the error sits.
+
+Settings, step search and inner products are those of the spikes the numbers are compared with
+(scripts/emri/ratio_spectrum_tdi_spike.py, scripts/mbh/mbh_ratio_grid_spike.py); the definitions
+are printed at the top of every table. Fallbacks: EMRI sparse (default), exact (cubic_tol=-1:
+every segment from the exact series) or dense (EMRITDIWaveform: two FEW waveforms alive, ~11 GB);
+MBHB onfly (default) or dense (PhenomTHMTDIWaveform with the on-the-fly onset ramp).
+
+--mojito PATH --index I is UNTESTED (written while the data disk was not mounted): the reference
+is catalogue source I, the data grid is mojito's.
+
+    FEW_FILE_ALLOW_DOWNLOAD=0 FEW_FILE_EXTRA_PATHS=<FEW data> python \\
+        scripts/validation/heterodyned_templates.py --source emri --preset plunging --fallback exact
+    PYTHONPATH=<bbhx overlay>:<Phentax/src> python \\
+        scripts/validation/heterodyned_templates.py --source mbh --precision both
+"""
+
+import argparse
+import copy
+import gc
+import os
+import sys
+import time
+from collections import Counter
+from functools import partial
+from types import SimpleNamespace
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path += [os.path.join(REPO, "scripts", "emri"), os.path.join(REPO, "scripts", "mbh")]
+DAY = 86400.0
+EMRI_SCAN = ("m1", "m2", "a", "p0", "e0", "dist", "qK", "phiK", "Phi_phi0", "Phi_r0", "ra", "dec")
+MBH_NAMES = ("m1", "m2", "s1z", "s2z", "dist", "phi", "inc", "psi", "ra", "dec", "t_merge")
+MBH_THETA = (1e6, 5e5, 0.3, -0.2, 3e4, 0.7, 1.0, 0.4, 1.3, -0.35, 20 * DAY)
+#: step search of each spike: first offset (relative), tries, accepted <dh|dh> in (low, 1), floor
+STEP_SEARCH = {"emri": (1e-7, 4, 0.03, 1e-12), "mbh": (1e-8, 5, 0.05, 1e-30)}
+SHIFTS = (-300, -100, -30, -5, 5, 30, 100, 300)
+PRESETS, PRECISIONS = ("nonplunging", "plunging"), ("single", "double", "both")
+FALLBACKS = ("sparse", "exact", "dense", "onfly")
+DEFINITIONS = """\
+<a|b> = 2 Re sum over the STFT pixels of the data grid of conj(a) W b, W the inverse noise matrix
+  of a pixel of variance 0.5 S(f) T_seg mean(w^2). EMRI: analytic A, E, T TDI-2 sensitivities
+  applied to XYZ (het_inner_products_spike.Setup.Winv); MBHB: lisa_psd_x of the repro script on
+  each of X, Y, Z. <h|h> = SNR^2.
+mismatch(a, b) = 1 - <a|b> / sqrt(<a|a> <b|b>).
+step of a parameter: the offset with <dh|dh> = 1, dh = fallback(reference + offset) -
+  fallback(reference) (EMRI: both with the reference's FEW modes, as the spike), found as the
+  spikes do (a trial offset rescaled by 0.3 / sqrt(<dh|dh>) until in (low, 1), then linearly).
+delta = heterodyned(proposal) - fallback(proposal); err = sqrt(<delta|delta>), the standard
+  deviation of the logL error over noise. EMRI: 'err' against the fallback with the reference's
+  FEW modes (the harmonics of the heterodyned template), 'err free' against the fallback with its
+  own (mode_selection_threshold): the difference is the harmonic-list jump.
+path: heterodyned, or fallback by the drift (> max_drift), the span (tracks short of the
+  reference's, or signal outside its limit), the harmonics (another list) or non-finite tracks.
+  err in brackets: a row the drift rule refused, heterodyned anyway (h0 + correction), for
+  comparison with the spikes (they had no drift rule).
+single+ = sqrt(<x|x>), x = template with the single-precision correction - with the double one."""
+SETTINGS = {
+    "emri": """\
+EMRI: FastKerrEccentricEquatorialFlux, mode_selection_threshold 1e-3; data at 10 s from t0 = 2e7 s
+  (the preset's length), the waveform from one day before; XYZ TDI-2, equal-arm orbits; STFT 6 h
+  segments, Tukey 0.5, 1e-4 to 3e-2 Hz; sparse response every 43200 s, n_side 30, exact segments
+  via the polarizations; cubic_tol 0.03 (sparse) or -1 (exact); distance rescaled to --snr.""",
+    "mbh": """\
+MBHB: PhenomTHMTDIOnFlyWaveform, phentax coarse-grained (modes 21, 33, 44 and negatives, atol =
+  rtol = 1e-12), start_freq 2e-4 Hz, use_reference_time, merger at day 20; 30 d at 5 s from
+  T0 = 97729089.327664 s; XYZ TDI-2, equal-arm orbits; STFT 1 d segments, 1e-5 to 0.1 Hz; dense:
+  RampedOnsetReference of the repro script (order 30, buffer 15000 s, from 1e-5 Hz, onset ramp).
+  The spike weighted a full FFT of the series, this harness STFT pixels: SNR and steps differ
+  slightly from the spike's (both SNRs are printed).""",
+}
+
+
+class _Formatter(argparse.ArgumentDefaultsHelpFormatter, argparse.RawDescriptionHelpFormatter):
+    pass
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=_Formatter)
+    p.add_argument("--source", choices=("emri", "mbh"), required=True)
+    p.add_argument("--preset", choices=PRESETS, default=PRESETS[0], help="EMRI (8 d; 36 d)")
+    p.add_argument("--fallback", choices=FALLBACKS, help="None: sparse (EMRI), onfly (MBHB)")
+    p.add_argument("--scales", type=float, nargs="+", default=[1, 10, 100], help="in steps")
+    p.add_argument("--num-random", type=int, default=3, help="random directions per scale")
+    p.add_argument("--seed", type=int, default=1, help="of the random directions")
+    p.add_argument("--precision", choices=PRECISIONS, default="single", help="see (c)")
+    p.add_argument("--snr", type=float, default=50.0, help="EMRI: distance rescaled to this SNR")
+    p.add_argument("--max-drift", type=float, default=0.6, help="[rad]")
+    p.add_argument("--tail", type=float, default=43200.0, help="EMRI: kept exact [s]")
+    p.add_argument("--n-side", type=int, help="EMRI; None: the waveform's (30)")
+    p.add_argument("--a", type=float, default=2.0, help="MBHB: marching tolerance factor")
+    p.add_argument("--edge-margin", type=float, default=300.0, help="MBHB [s]")
+    grids = ("default", "marching")
+    p.add_argument("--onfly-node-grid", choices=grids, default="default", help="MBHB fallback")
+    p.add_argument("--onfly-a", type=float, default=1.0, help="MBHB: a of the marching node grid")
+    p.add_argument("--mojito", metavar="PATH", help="UNTESTED: mojito L1 folder (see above)")
+    p.add_argument("--index", type=int, default=0, help="catalogue source, with --mojito")
+    p.add_argument("--out", default=os.path.join(HERE, "heterodyned_out"), help="table folder")
+    args = p.parse_args()
+    allowed = {"emri": ("sparse", "exact", "dense"), "mbh": ("onfly", "dense")}[args.source]
+    args.fallback = args.fallback or allowed[0]
+    if args.fallback not in allowed:
+        p.error(f"--fallback for {args.source}: one of {allowed}")
+    if args.mojito and not os.path.isdir(args.mojito):
+        p.error(f"--mojito {args.mojito}: no such directory (is the data disk mounted?)")
+    return args
+
+
+class Table:
+    """Lines printed and appended to the table file as they come: a crash keeps what was done."""
+
+    def __init__(self, path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.path, self._file = path, open(path, "w")
+
+    def __call__(self, line=""):
+        print(line, flush=True)
+        self._file.write(line + "\n")
+        self._file.flush()
+
+
+def host(x):
+    return x.get() if hasattr(x, "get") else np.asarray(x)
+
+
+def progress(message, since):
+    """A line for the log of a long run (not in the table)."""
+    print(
+        f"[{time.strftime('%H:%M:%S')}, {time.perf_counter() - since:.0f} s] {message}", flush=True
+    )
+
+
+# ---- metrics ------------------------------------------------------------------------------------
+
+
+def pixel_weights(source, grid):
+    """``(X, Y, NF)`` inverse noise matrix of an STFT pixel (see the definitions)."""
+    freqs = (grid.bin_lo + np.arange(grid.num_freqs)) / grid.duration
+    if source == "emri":
+        import compare_sparse_stft_vs_dense as cmp
+        from lisatools.utils.utility import AET
+
+        ns = argparse.Namespace(tdi_generation="2nd", stft_dt=grid.duration)
+        w_aet = cmp.noise_weights(ns, freqs, grid.window)[:, 0, :]  # (A, NF)
+        to_aet = np.stack(AET(*np.eye(3)))  # (A, X)
+        return np.einsum("ax,ay,ak->xyk", to_aet, to_aet, w_aet)
+    import mbh_onfly_vs_pyresponse_repro as rep
+
+    var = 0.5 * rep.lisa_psd_x(freqs) * grid.duration * np.mean(grid.window**2)
+    return np.eye(3)[:, :, None] / var
+
+
+def make_inner(weights):
+    def inner(a, b):
+        """Re <a|b> of two ``(3, NT, NF)`` templates."""
+        return 2.0 * float(np.real(np.einsum("xtk,xyk,ytk->", np.conj(a), weights, b)))
+
+    return inner
+
+
+def norm(inner, x):
+    return np.sqrt(max(inner(x, x), 0.0))
+
+
+def mismatch(inner, a, b):
+    return 1.0 - inner(a, b) / np.sqrt(inner(a, a) * inner(b, b))
+
+
+def stft(grid, x):
+    """``(nch, N)`` samples of the data grid -> ``(nch, NT, NF)`` pixels of the grid."""
+    return grid.transform(np.asarray(x)[:, grid.start[:, None] + np.arange(grid.nperseg)])
+
+
+def td_series(ctx, theta):
+    """MBHB: the on-the-fly waveform's time series of ``theta`` on the data samples, ``(3, N)``."""
+    import mbh_onfly_vs_pyresponse_repro as rep
+
+    return rep.first_signal(ctx.wf.get_td_signals(*theta, td_settings=ctx.td)).astype(float)
+
+
+def fft_snr(x, dt):
+    """SNR of ``(3, N)`` samples with the MBHB spike's weighting: a full FFT of the series,
+    ``4 dt / N / lisa_psd_x(f)`` from 1e-5 to 0.1 Hz, summed over the channels."""
+    import mbh_onfly_vs_pyresponse_repro as rep
+
+    f = np.fft.rfftfreq(x.shape[-1], dt)
+    weight = np.where((f >= 1e-5) & (f <= 0.1), 1.0 / rep.lisa_psd_x(np.maximum(f, 1e-6)), 0.0)
+    return np.sqrt(np.sum(np.abs(np.fft.rfft(x, axis=-1)) ** 2 * weight) * 4.0 * dt / x.shape[-1])
+
+
+def on_grid(out, grid):
+    """One row of a generator's ``(template, start_freqs, start_times)`` on the data grid."""
+    template, start_freqs, start_times = (host(v) for v in out)
+    first_bin = start_freqs[0] * grid.duration
+    if template.shape[-1] != grid.num_freqs or abs(first_bin - grid.bin_lo) > 0.5:
+        raise RuntimeError("The dense template is not on the band of the data grid.")
+    return grid.place(template, start_times)[0]
+
+
+def median_time(fn, repeat=3):
+    times = []
+    for _ in range(repeat):
+        tic = time.perf_counter()
+        fn()
+        times.append(time.perf_counter() - tic)
+    return float(np.median(times))
+
+
+def describe(corr):
+    """Node / segment counts of the correction backend and the arrays it holds (its attributes
+    and its node splines: private attributes are read)."""
+    holders = [corr] + list({id(t.spline): t.spline for t in getattr(corr, "_terms", [])}.values())
+    sizes = {id(v): v.nbytes for h in holders for v in vars(h).values() if _is_array(v)}
+    held = f"arrays held {sum(sizes.values()) / 1e6:.1f} MB"
+    if hasattr(corr, "segment_mode"):  # SegmentTables
+        zero, tabled, exact = np.bincount(np.asarray(corr.segment_mode), minlength=3)[:3]
+        tables = f"tables {tuple(corr.tables.shape)} {corr.tables.dtype}"
+        segments = f"segments {tabled} from tables, {exact} exact, {zero} zero"
+        return f"{corr.nodes.size} nodes; {segments}; {tables}; {held}"
+    ratio, terms = int((np.asarray(corr.usable).sum(-1) >= 4).sum()), corr.usable[..., 0].size
+    nodes = f"{corr.nodes.size} marching nodes, {corr.times.size} samples"
+    return f"{nodes}, {ratio} of {terms} (mode, channel) terms in ratio form; {held}"
+
+
+def _is_array(v):
+    return isinstance(getattr(v, "nbytes", None), (int, np.integer))  # not a dtype or a class
+
+
+# ---- sources ------------------------------------------------------------------------------------
+
+
+def emri_waveform(kind, t0, dt, num):
+    """``EMRISparseSTFTWaveform`` (sparse: cubic_tol 0.03; exact: -1) or ``EMRITDIWaveform``
+    (dense), with the settings of het_inner_products_spike.Setup."""
+    from lisatools.detector import EqualArmlengthOrbits
+    from lisatools.domains import TDSettings
+    from lisatools.sources.emri.response import EMRI_INSPIRAL_KWARGS, EMRI_SUM_KWARGS
+    from lisatools.sources.emri.waveform import EMRISparseSTFTWaveform, EMRITDIWaveform
+
+    few = dict(inspiral_kwargs=dict(EMRI_INSPIRAL_KWARGS), sum_kwargs=dict(EMRI_SUM_KWARGS))
+    kw = dict(orbits=EqualArmlengthOrbits(force_backend="cpu"), force_backend="cpu")
+    kw.update(waveform_class="FastKerrEccentricEquatorialFlux", waveform_kwargs=few)
+    kw.update(waveform_t0=t0 - DAY, data_td_settings=TDSettings(N=num, dt=dt, t0=t0))
+    kw.update(sampling_frequency=1.0 / dt, tdi_generation="2nd generation", tdi_channels="XYZ")
+    kw.update(tukey_alpha=0.5, stft_dt=21600.0, freq_min=1e-4, freq_max=3e-2)
+    if kind == "dense":
+        return EMRITDIWaveform(**kw)
+    kw.update(n_side=30, sparse_dt=43200.0, fallback_via_polarizations=True)
+    return EMRISparseSTFTWaveform(cubic_tol=0.03 if kind == "sparse" else -1.0, **kw)
+
+
+def mbh_waveforms(t0, dt, num, waveform_t0, node_a=None):
+    """The on-the-fly waveform of mbh_ratio_grid_spike.py on one-day STFT segments (its response
+    on phentax's nodes, or with ``node_a`` on the marching node grid of that factor), its data
+    settings, and the dense generator of the repro script's ``--ref-onset ramp`` (started at
+    1e-5 Hz, the on-the-fly onset ramp from its first node: the same truncated signal)."""
+    import mbh_onfly_vs_pyresponse_repro as rep  # first: it hides scienceplots
+    from lisatools.detector import EqualArmlengthOrbits
+    from lisatools.domains import TDSettings
+    from lisatools.reftemplate.marching import marching_node_grid
+    from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
+
+    td = TDSettings(num, dt, t0=t0, force_backend="cpu")
+    kw = dict(Tobs=num * dt, waveform_t0=waveform_t0, data_td_settings=td, force_backend="cpu")
+    kw.update(tdi_generation="2nd generation", tdi_channels="XYZ", sampling_frequency=1.0 / dt)
+    kw.update(orbits=EqualArmlengthOrbits(force_backend="cpu"), use_reference_time=True)
+    kw.update(stft_dt=DAY, freq_min=1e-5, freq_max=0.1)
+    phentax = {**rep.BASE_PHENTAX, "coarse_grain": True}
+    node_grid = None if node_a is None else marching_node_grid(a=node_a)
+    onfly = PhenomTHMTDIOnFlyWaveform(
+        waveform_kwargs=phentax, start_freq=2e-4, node_grid=node_grid, **kw
+    )
+    kw.update(order=30, buffer_time=15_000, start_freq=1e-5)
+    dense = rep.RampedOnsetReference(waveform_kwargs=dict(rep.BASE_PHENTAX), **kw)
+    dense.taper = onfly.onset_taper_time
+
+    def generator(*params, **kwargs):  # one row per call
+        arrays = [np.atleast_1d(np.asarray(p, dtype=float)) for p in params]
+        dense.t_on = float(host(onfly.get_amp_phase(*arrays)[0])[0, 0])
+        return dense(*arrays, **kwargs)
+
+    generator.waveform = dense
+    return onfly, generator, td
+
+
+def load_mojito(path, index, source):
+    """UNTESTED (the data disk was not mounted). Catalogue parameters, data samples and grid of
+    source ``index``, loaded as scripts/validation/gf_signal_gen_vs_mojito.py does (through
+    tests/test_global_fit_signal_gen_mojito.py: the global-fit settings file, one source selected).
+    Assumes the settings' transform returns the waveform's parameters in the waveform's order."""
+    import importlib.util
+
+    os.environ["MOJITO_DATA_PATH"] = path  # read when the loader module is imported
+    test = os.path.join(REPO, "tests", "test_global_fit_signal_gen_mojito.py")
+    spec = importlib.util.spec_from_file_location("_gf_sig_test", test)
+    loader = importlib.util.module_from_spec(spec)
+    sys.modules["_gf_sig_test"] = loader
+    spec.loader.exec_module(loader)
+    if not loader._DEPS_OK:
+        raise SystemExit(f"--mojito: {loader._SKIP_REASON}")
+    key = "MBHB_IDS" if source == "mbh" else "EMRI_IDS"
+    loader._SOURCE_ENV[source] = {"MBHB_IDS": "", "EMRI_IDS": "", "SOBHB_IDS": "", key: str(index)}
+    settings, curr = loader._load_settings(source)
+    info, setup = curr.general_info, curr.source_info[source]
+    row = np.asarray(loader._attr(setup, "injection"), dtype=float)[0]
+    params = np.asarray(loader._attr(setup, "transform").both_transforms(row), dtype=float)
+    td = info.data_td_settings
+    grid = (float(td.t0), float(td.dt), int(td.N))
+    return [float(v) for v in params.reshape(-1)], loader._data_td(info), grid, settings
+
+
+def setup_emri(ctx, args):
+    """The EMRI of the spike: the dense reference template first, alone (one FEW waveform at a
+    time; its distance does not matter for a mismatch), then the waveform of the tracks."""
+    import compare_sparse_stft_vs_dense as cmp
+    from lisatools.reftemplate import segment_grid
+    from lisatools.sources.emri.reftemplate import emri_heterodyned_template
+
+    preset = cmp.PRESETS[args.preset]
+    values = {**cmp.PARAM_DEFAULTS, **{k: v for k, v in preset.items() if k != "days"}}
+    theta0 = [float(values[n]) for n in cmp.PARAM_NAMES]
+    (t0, dt, num), ctx.data = (2.0e7, 10.0, int(round(preset["days"] * DAY / 10.0))), None
+    if args.mojito:
+        theta0, ctx.data, (t0, dt, num), _ = load_mojito(args.mojito, args.index, "emri")
+    ctx.names, ctx.scan, ctx.theta0 = list(cmp.PARAM_NAMES), EMRI_SCAN, theta0
+    ctx.kw, dense, ctx.h_dense = dict(mode_selection_threshold=1e-3), None, None
+    if args.fallback == "dense":
+        dense = emri_waveform("dense", t0, dt, num)  # alive with the tracks' waveform
+    else:
+        wf = emri_waveform("dense", t0, dt, num)
+        ctx.h_dense = on_grid(wf(*theta0, **ctx.kw), segment_grid(wf))
+        del wf
+        gc.collect()
+    ctx.wf = emri_waveform("sparse" if args.fallback == "dense" else args.fallback, t0, dt, num)
+    ctx.grid = segment_grid(ctx.wf)
+    options = dict(fallback=dense, max_drift=args.max_drift, tail=args.tail, n_side=args.n_side)
+    ctx.make = partial(emri_heterodyned_template, ctx.wf, **options)  # make(precision=...)
+
+
+def setup_mbh(ctx, args):
+    """The MBHB of the spike, and the dense reference template."""
+    import mbh_onfly_vs_pyresponse_repro as rep
+    from lisatools.reftemplate import segment_grid
+    from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
+
+    ctx.theta0, ctx.data, ctx.kw = list(MBH_THETA), None, {}
+    (t0, dt, num), wf_t0 = (rep.T0, rep.DT, int(round(30 * DAY / rep.DT))), rep.T0
+    if args.mojito:
+        ctx.theta0, ctx.data, (t0, dt, num), settings = load_mojito(args.mojito, args.index, "mbh")
+        wf_t0 = float(settings.MBH_WAVEFORM_T0)
+    ctx.names, ctx.scan, ctx.t0, ctx.dt, ctx.wf_t0 = list(MBH_NAMES), MBH_NAMES, t0, dt, wf_t0
+    node_a = args.onfly_a if args.onfly_node_grid == "marching" else None
+    ctx.wf, dense, ctx.td = mbh_waveforms(t0, dt, num, wf_t0, node_a)
+    ctx.grid, dense_grid = segment_grid(ctx.wf), segment_grid(dense.waveform)
+    keys = ("t0", "dt", "nperseg", "bin_lo", "num_freqs", "window", "start")
+    if not all(np.array_equal(getattr(ctx.grid, k), getattr(dense_grid, k)) for k in keys):
+        raise SystemExit("The dense MBHB waveform is not on the on-the-fly waveform's STFT grid.")
+    ctx.h_dense, fallback = on_grid(dense(*ctx.theta0), dense_grid), None
+    if args.fallback == "dense":
+        ctx.h_dense, fallback = None, dense
+    del dense, dense_grid
+    gc.collect()
+    options = dict(fallback=fallback, a=args.a, max_drift=args.max_drift)
+    ctx.make = partial(mbh_heterodyned_template, ctx.wf, edge_margin=args.edge_margin, **options)
+
+
+# ---- proposals ----------------------------------------------------------------------------------
+
+
+def find_step(fallback, theta0, i, h0, inner, search):
+    """Offset of parameter ``i`` with <dh|dh> = 1, as the spikes find it; a trial the generator
+    refuses counts as <dh|dh> = 1e12 (the EMRI spike's rule)."""
+    first, tries, low, floor = search
+    step = first * max(abs(theta0[i]), 1.0)
+    for _ in range(tries):
+        theta = list(theta0)
+        theta[i] += step
+        try:
+            dh = fallback(theta) - h0
+            n2 = inner(dh, dh)
+        except Exception:  # noqa: BLE001 - see the docstring
+            n2 = 1e12
+        if low < n2 < 1.0:
+            break
+        step *= 0.3 / np.sqrt(max(n2, floor))
+    return step / np.sqrt(n2)
+
+
+def make_trials(ctx, sigma, scales, num_random, rng):
+    """The spikes' proposals: per scale, each parameter alone, then random directions."""
+    trials, names, scan = [], ctx.names, ctx.scan
+    for s in scales:
+        for n in scan:
+            theta = list(ctx.theta0)
+            theta[names.index(n)] += s * sigma[n]
+            trials.append((n, s, theta))
+        for k in range(num_random):
+            theta = list(ctx.theta0)
+            for n in scan:
+                theta[names.index(n)] += s * sigma[n] * rng.normal() / np.sqrt(len(scan))
+            trials.append((f"random {k}", s, theta))
+    return trials
+
+
+def not_ok_reason(corr, tracks):
+    """Why the validity rule refused a row (the core records only that it did).
+
+    Replace by the public reason when it exists: it reads private attributes of the backend."""
+    lo, hi = (float(v[0]) for v in tracks.span())
+    s_lo, s_hi = (float(v[0]) for v in tracks.signal_span())
+    if not tracks.ok[0] or tracks.num_components != corr.E0.shape[0]:
+        return "harmonics"
+    if lo > corr._need[0] or hi < corr._need[1] or s_lo < corr._limit[0] or s_hi > corr._limit[1]:
+        return "span"
+    return "not finite"
+
+
+def evaluate(ctx, label, scale, theta):
+    """One proposal: path, drift, <dh|dh>, err, err free, single+ (see the definitions)."""
+    het, inner, theta = ctx.het, ctx.inner, tuple(theta)
+    row = dict(label=label, scale=scale, theta=theta, path="", forced=False)
+    row.update(dict.fromkeys(("drift", "dh2", "err", "err_free", "single"), np.nan))
+    try:
+        out = host(het(*theta, **ctx.kw)[0])[0]
+        used, row["drift"] = bool(het.last_heterodyned[0]), float(het.last_drift[0])
+        own = host(het.fallback(*theta, **ctx.pinned)[0])[0]
+        free = host(het.fallback(*theta, **ctx.kw)[0])[0] if ctx.pinned else own
+    except Exception as exc:  # noqa: BLE001 - e.g. FEW's WaveformDomainError: reported in the row
+        row["path"] = f"raised {type(exc).__name__}"
+        return row
+    row["dh2"] = inner(own - ctx.h0_pin, own - ctx.h0_pin)
+    if ctx.pinned:
+        row["err_free"] = norm(inner, out - free)
+    if used:
+        row.update(path="heterodyned", err=norm(inner, out - own))
+        if ctx.het64 is not None:
+            row["single"] = norm(inner, out - host(ctx.het64(*theta, **ctx.kw)[0])[0])
+        return row
+    row["equal"] = bool(np.array_equal(out, free))  # the fallback's own template, bit for bit
+    corr = het.correction
+    tracks = het.tracks_of(theta, corr.nodes, **ctx.kw)
+    values = corr.relative_envelope(tracks)
+    if not values.ok[0]:
+        row["path"] = "fallback: " + not_ok_reason(corr, tracks)
+        return row
+    forced = ctx.h0 + host(corr.delta(values, tracks, np.array([0])))[0]
+    row.update(path="fallback: drift", err=norm(inner, forced - own), forced=True)
+    return row
+
+
+def fmt(v, spec=".1e"):
+    return "-" if np.isnan(v) else format(v, spec)
+
+
+ROW_HEAD = (
+    f"{'direction':>14s} {'scale':>5s} {'<dh|dh>':>9s} {'path':>21s} {'drift':>9s} "
+    f"{'err':>9s} {'err free':>9s} {'single+':>9s}"
+)
+
+
+def row_line(r):
+    err = f"({fmt(r['err'])})" if r["forced"] else fmt(r["err"])
+    head = f"{r['label']:>14s} {r['scale']:5g} {fmt(r['dh2'], '.3g'):>9s} {r['path']:>21s}"
+    tail = f"{err:>9s} {fmt(r['err_free']):>9s} {fmt(r['single']):>9s}"
+    return f"{head} {fmt(r['drift'], '.2e'):>9s} {tail}"
+
+
+def stats(rows, key):
+    values = [r[key] for r in rows if np.isfinite(r[key])]
+    if not values:
+        return "-"
+    return f"worst {max(values):.1e}, median {np.median(values):.1e} ({len(values)} rows)"
+
+
+def summarize(ctx, rows, scales):
+    table = ctx.table
+    for s in scales:
+        mine = [r for r in rows if r["scale"] == s]
+        het = [r for r in mine if r["path"] == "heterodyned"]
+        forced = [r for r in mine if r["forced"]]
+        paths = Counter(r["path"] for r in mine)
+        table(f"scale {s:g}: " + ", ".join(f"{p} {k}/{len(mine)}" for p, k in paths.items()))
+        table(f"  err over the heterodyned rows: {stats(het, 'err')}")
+        if ctx.pinned:
+            table(f"  err free over the heterodyned rows: {stats(het, 'err_free')}")
+        if ctx.het64 is not None:
+            table(f"  single+ over the heterodyned rows: {stats(het, 'single')}")
+        if forced:
+            table(f"  err of the drift-refused rows, forced: {stats(forced, 'err')}")
+            table(f"  err of the heterodyned and forced rows: {stats(het + forced, 'err')}")
+        fallback = [r for r in mine if "equal" in r]
+        if fallback:
+            equal = f"{sum(r['equal'] for r in fallback)}/{len(fallback)}"
+            table(f"  fallback rows equal to the fallback's template bit for bit: {equal}")
+
+
+def timings(ctx, theta, t_setup):
+    """(d): median of 3 calls at ``theta``, a heterodyned proposal when there is one."""
+    het, corr, kw = ctx.het, ctx.het.correction, ctx.kw
+    tracks = het.tracks_of(theta, corr.nodes, **kw)
+    values = corr.relative_envelope(tracks)
+    t_het = median_time(lambda: het(*theta, **kw))
+    path = "heterodyned" if het.last_heterodyned[0] else "NOT heterodyned"
+    t_fallback = median_time(lambda: het.fallback(*theta, **kw))
+    t_tracks = median_time(lambda: het.tracks_of(theta, corr.nodes, **kw))
+    t_delta = median_time(lambda: corr.delta(values, tracks, np.array([0])))
+    ctx.table(f"(d) wall times, CPU, this machine (median of 3; the proposal is {path}):")
+    ctx.table(f"  reference set-up {t_setup:.2f} s; fallback call {t_fallback:.3f} s")
+    ctx.table(f"  heterodyned call {t_het:.3f} s, of which tracks at the {corr.nodes.size} nodes")
+    ctx.table(f"  {t_tracks:.3f} s and the backend's delta alone {t_delta:.3f} s")
+
+
+def batch_check(ctx, rows):
+    """A system's result must not depend on its batch: two near proposals (the first two
+    heterodyned rows) and a far one (m1 + 1 %, as in the tests) through the heterodyned object
+    as one batch, in two orders, each row against its single call."""
+    het, kw, table, inner = ctx.het, ctx.kw, ctx.table, ctx.inner
+    near = [r["theta"] for r in rows if r["path"] == "heterodyned"][:2]
+    near += [r["theta"] for r in rows][: 2 - len(near)]
+    far = (ctx.theta0[0] * 1.01, *ctx.theta0[1:])
+    proposals = {"near A": near[0], "near B": near[1], "far": far}
+    single, path = {}, {}
+    for name, theta in proposals.items():
+        single[name] = host(het(*theta, **kw)[0])[0]
+        path[name] = "het" if het.last_heterodyned[0] else "fallback"
+    table("batch vs single calls (row: path single/batch, then equal bit for bit, or the largest")
+    table("  |batch - single| / max |single| and sqrt(<x|x>) of x = batch - single):")
+    for order in (("near A", "near B", "far"), ("far", "near B", "near A")):
+        batch = [np.array(column) for column in zip(*(proposals[name] for name in order))]
+        try:
+            out = host(het(*batch, **kw)[0])
+        except Exception as exc:  # noqa: BLE001 - reported in the table
+            table(f"  {', '.join(order)}: raised {type(exc).__name__}: {exc}")
+            continue
+        parts = []
+        for i, name in enumerate(order):
+            x = out[i] - single[name]
+            used = "het" if het.last_heterodyned[i] else "fallback"
+            same = np.array_equal(out[i], single[name])
+            relative = np.abs(x).max() / np.abs(single[name]).max()
+            result = "equal" if same else f"{relative:.1e}, {norm(inner, x):.1e}"
+            parts.append(f"{name} {path[name]}/{used} {result}")
+        table(f"  {', '.join(order)}: " + "; ".join(parts))
+
+
+# ---- MBHB extras --------------------------------------------------------------------------------
+
+
+def start_shift_sweep(ctx):
+    """Proposals starting SHIFTS seconds later than the reference, at fixed merger time: m1 from
+    Newton steps on the start of the tracks at the nodes (the span the validity rule reads)."""
+    het, theta0, nodes = ctx.het, ctx.theta0, ctx.het.correction.nodes
+
+    def start(m1):
+        return float(het.tracks_of((m1, *theta0[1:]), nodes).span()[0][0])
+
+    m1, t_ref = theta0[0], start(theta0[0])
+    slope = (start(m1 * (1 + 1e-4)) - t_ref) / (1e-4 * m1)
+    ctx.table(f"start-shift sweep at fixed merger time: m1 changed ({slope:.4g} s/Msun at the")
+    ctx.table("reference), the other parameters the reference's; shift = start - reference's [s]")
+    ctx.table(f"{'m1 - m1_ref':>12s} {'shift':>7s} " + ROW_HEAD)
+    for shift in SHIFTS:
+        m = m1 + shift / slope
+        for _ in range(2):
+            m += (shift - (start(m) - t_ref)) / slope
+        row = evaluate(ctx, f"start {shift:+d} s", np.nan, (m, *theta0[1:]))
+        ctx.table(f"{m - m1:+12.4e} {start(m) - t_ref:+7.1f} " + row_line(row))
+
+
+def error_location(ctx, rows):
+    """Share of <delta|delta> by time for the worst heterodyned direction of each scale: delta in
+    the time domain (h0 + dh on the samples, minus the fallback's samples), zero outside an
+    interval, on the STFT grid; over <delta|delta> of the whole series."""
+    het, corr, table, grid = ctx.het, ctx.het.correction, ctx.table, ctx.grid
+    if ctx.args.fallback != "onfly":
+        table("where the error sits: skipped (needs the on-the-fly fallback's time series)")
+        return
+
+    def share(x):
+        return norm(ctx.inner, stft(grid, x)) ** 2
+
+    on_samples = copy.copy(corr)
+    on_samples.to_domain = lambda times, dh: dh  # the backend's dh on the samples, untransformed
+    h0 = ctx.h0_td
+    t = ctx.t0 + np.arange(h0.shape[-1]) * ctx.dt
+    k0 = int(round((corr.times[0] - ctx.t0) / ctx.dt))
+    lo, hi = max(k0, 0), min(k0 + corr.times.size, t.size)
+    table("where the error sits (share of <delta|delta>; the intervals do not partition):")
+    for s in sorted({r["scale"] for r in rows}):
+        candidates = [r for r in rows if r["scale"] == s and r["path"] == "heterodyned"]
+        if not candidates:
+            continue
+        r = max(candidates, key=lambda row: row["err"])
+        tracks = het.tracks_of(r["theta"], corr.nodes)
+        dh = host(on_samples.delta(corr.relative_envelope(tracks), tracks, np.array([0])))[0]
+        own = td_series(ctx, r["theta"])
+        delta = h0 - own
+        delta[:, lo:hi] += dh[:, lo - k0 : hi - k0]
+        total = share(delta)
+        t_on, t_merge = t[np.flatnonzero(np.any(own != 0, axis=0))[0]], ctx.wf_t0 + r["theta"][-1]
+        parts = {
+            "first day of the signal": (t >= t_on) & (t < t_on + DAY),
+            "last hour before the merger": (t >= t_merge - 3600.0) & (t < t_merge),
+            "after the merger": t >= t_merge,
+        }
+        shares = ", ".join(f"{k} {share(delta * m) / total:.2f}" for k, m in parts.items())
+        table(f"  scale {s:g}, worst direction {r['label']}: <delta|delta> {r['err'] ** 2:.2e}")
+        table(f"    (templates), {total:.2e} (time series); {shares}")
+
+
+# ---- main ---------------------------------------------------------------------------------------
+
+
+def reference(ctx, args):
+    """Set the reference (EMRI: the distance rescaled first) and print its numbers and (a)."""
+    het, kw, inner, table, theta0 = ctx.het, ctx.kw, ctx.inner, ctx.table, ctx.theta0
+    emri, grid = args.source == "emri", ctx.grid
+    if emri and not args.mojito:  # the distance rescaled to the SNR asked for
+        h = host(het.fallback(*theta0, **kw)[0])[0]
+        theta0[ctx.names.index("dist")] *= np.sqrt(inner(h, h)) / args.snr
+    tic = time.perf_counter()
+    het.set_reference(*theta0, **kw)
+    ctx.t_setup = time.perf_counter() - tic
+    if ctx.het64 is not None:
+        ctx.het64.set_reference(*theta0, **kw)
+    ctx.pinned = {"mode_selection": het.tracks_of.modes} if emri else {}
+    ctx.h0 = h0 = host(het(*theta0, **kw)[0])[0]
+    at_reference = "heterodyned" if het.last_heterodyned[0] else "NOT heterodyned"
+    fallback0 = host(het.fallback(*theta0, **kw)[0])[0]
+    ctx.h0_pin = host(het.fallback(*theta0, **ctx.pinned)[0])[0] if emri else fallback0
+    corr = het.correction
+    f_lo, alpha = grid.bin_lo / grid.duration, ctx.wf.tukey_alpha
+    table(f"grid: data at {grid.dt:g} s from {grid.t0:.10g} s; {grid.start.size} segments of")
+    table(f"  {grid.duration:g} s, {grid.num_freqs} bins from {f_lo:.4e} Hz, Tukey {alpha:g}")
+    table("reference: " + ", ".join(f"{n} {v:.10g}" for n, v in zip(ctx.names, theta0)))
+    modes = f"{len(het.tracks_of.modes)} FEW modes, " if emri else ""
+    components = f"{corr.E0.shape[0]} components x {corr.E0.shape[1]} channels"
+    table(f"SNR {np.sqrt(inner(h0, h0)):.1f} (STFT pixels); {modes}{components}")
+    if not emri:  # the reference's time series: the spike's SNR, and the error location below
+        ctx.h0_td = td_series(ctx, theta0)
+        table(f"  SNR {fft_snr(ctx.h0_td, ctx.dt):.1f} with the spike's full-FFT weighting")
+        grid_name = f"marching, a = {args.onfly_a:g}" if args.onfly_node_grid == "marching" else ""
+        nodes = ctx.wf.build_tdi_tracks(*theta0).eval_times.shape[-1]
+        table(f"  on-the-fly response nodes: {grid_name or 'default (phentax)'}, {nodes} per mode")
+    table(f"correction ({type(corr).__name__}): {describe(corr)}; h0 {h0.nbytes / 1e6:.1f} MB")
+    table("(a) at the reference: mismatch against the dense template:")
+    h_dense = fallback0 if ctx.h_dense is None else ctx.h_dense
+    same = " (the fallback is the dense template)" if ctx.h_dense is None else ""
+    table(f"  fallback {mismatch(inner, fallback0, h_dense):.2e}{same}")
+    table(f"  heterodyned {mismatch(inner, h0, h_dense):.2e} (path: {at_reference})")
+    equal, largest = np.array_equal(h0, fallback0), np.abs(h0 - fallback0).max()
+    table(f"  heterodyned == fallback bit for bit: {equal} (largest |difference| {largest:.1e})")
+    if ctx.data is not None:
+        d = stft(grid, ctx.data)
+        table("  against the mojito signal (UNTESTED branch):")
+        for label, h in (("dense", h_dense), ("fallback", fallback0), ("heterodyned", h0)):
+            table(f"    {label} {mismatch(inner, h, d):.2e}")
+
+
+def main():
+    args = parse_args()
+    emri = args.source == "emri"
+    name = f"{args.preset}_{args.fallback}" if emri else f"{args.fallback}_a{args.a:g}"
+    if not emri and args.onfly_node_grid == "marching":
+        name += f"_onfly-marching{args.onfly_a:g}"
+    name += f"_{args.precision}" + (f"_mojito{args.index}" if args.mojito else "")
+    table = Table(os.path.join(args.out, f"{args.source}_{name}.txt"))
+    table(f"# heterodyned templates, {time.strftime('%Y-%m-%d %H:%M')}: " + " ".join(sys.argv[1:]))
+    if args.mojito:
+        table(f"# MOJITO BRANCH UNTESTED: {args.mojito}, source {args.index}; the parameters are")
+        table("# taken in the waveform's order, the orbits and the frame are not adapted")
+    table("# options: " + ", ".join(f"{k} {v}" for k, v in vars(args).items() if k != "out"))
+    for line in (SETTINGS[args.source] + "\n" + DEFINITIONS).splitlines():
+        table("# " + line)
+    tic = time.perf_counter()
+    ctx = SimpleNamespace(args=args, table=table)
+    (setup_emri if emri else setup_mbh)(ctx, args)
+    ctx.inner = inner = make_inner(pixel_weights(args.source, ctx.grid))
+    ctx.het = het = ctx.make(precision="double" if args.precision == "double" else "single")
+    ctx.het64 = ctx.make(precision="double") if args.precision == "both" else None
+    table(
+        f"waveforms (and the dense reference template) built in {time.perf_counter() - tic:.0f} s"
+    )
+    reference(ctx, args)
+
+    def pinned(theta):  # the fallback with the reference's FEW modes (EMRI), the fallback (MBHB)
+        return host(het.fallback(*theta, **ctx.pinned)[0])[0]
+
+    search, sigma, tic = STEP_SEARCH[args.source], {}, time.perf_counter()
+    for n in ctx.scan:
+        sigma[n] = find_step(pinned, ctx.theta0, ctx.names.index(n), ctx.h0_pin, inner, search)
+        progress(f"step of {n}: {sigma[n]:.3e}", tic)
+    table("(b) step (<dh|dh> = 1): " + ", ".join(f"{n} {sigma[n]:.3e}" for n in ctx.scan))
+    rng = np.random.default_rng(args.seed)
+    if emri:  # the EMRI spike drew its injection first: its random directions come after
+        for _ in ctx.scan:
+            rng.normal()
+    trials = make_trials(ctx, sigma, args.scales, args.num_random, rng)
+    table(ROW_HEAD)
+    rows, tic = [], time.perf_counter()
+    for k, (label, s, theta) in enumerate(trials):
+        rows.append(evaluate(ctx, label, s, theta))
+        table(row_line(rows[-1]))
+        progress(f"proposal {k + 1}/{len(trials)} done", tic)
+    summarize(ctx, rows, args.scales)
+    near = next((r["theta"] for r in rows if r["path"] == "heterodyned"), tuple(ctx.theta0))
+    timings(ctx, near, ctx.t_setup)
+    batch_check(ctx, rows)
+    if not emri:
+        start_shift_sweep(ctx)
+        error_location(ctx, rows)
+    table(f"done; table in {table.path}")
+
+
+if __name__ == "__main__":
+    main()
