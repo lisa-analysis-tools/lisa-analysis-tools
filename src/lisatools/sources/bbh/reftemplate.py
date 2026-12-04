@@ -30,21 +30,25 @@ class MBHCarrierTracks:
     amplitudes, for the marching node grid.
 
     Args:
-        tracks: ``build_tdi_tracks(...)`` with ``fill_splines=True``.
-        xp: Array module of the correction.
+        tracks: ``build_tdi_tracks(...)`` with ``fill_splines=True``; its array module is the
+            one of the correction.
     """
 
-    def __init__(self, tracks, xp=np):
-        self.tracks, self.xp = tracks, xp
+    def __init__(self, tracks):
+        out = tracks.output
+        self.tracks, self.xp = tracks, get_array_module(out.tdi_amp)
         self.num_rows, self.num_components = tracks.num_binaries, tracks.num_modes
         self.ok = np.ones(self.num_rows, dtype=bool)
-        self.native_nodes = _shared(tracks.eval_times)
+        self.native_nodes = nodes = _shared(tracks.eval_times)
         self._span = _row_span(tracks.eval_times, self.num_rows)
-        out, n = tracks.output, self.native_nodes.size
         self._sign = _carrier_sign(out.phase_ref)
-        first = (out.x.shape[-1] - n) // 2  # past the STFT anchors, if any
-        carrier = asnumpy(self._sign * out.phase_ref[:, first : first + n])
-        self._frequency = CubicSpline(self.native_nodes, carrier, axis=-1).derivative()
+        # the spline knots are the nodes, with zero anchors at both ends for an STFT target
+        knots = asnumpy(out.x[0])
+        first = int(np.searchsorted(knots, nodes[0]))
+        if not np.array_equal(knots[first : first + nodes.size], nodes):
+            raise ValueError("The output splines of the tracks are not on their nodes.")
+        carrier = asnumpy(self._sign * out.phase_ref[:, first : first + nodes.size])
+        self._frequency = CubicSpline(nodes, carrier, axis=-1).derivative()
         amplitude = np.abs(asnumpy(tracks.mode_amplitudes))
         self._amplitude = CubicSpline(_shared(tracks.mode_times), amplitude, axis=-1)
 
@@ -97,14 +101,17 @@ def mbh_heterodyned_template(
 
     Args:
         waveform: A ``TDTDIOnFlyWaveformBase`` (``PhenomTHMTDIOnFlyWaveform``): the tracks.
-        fallback: Generator with the waveform's signature and STFT settings (default
-            ``waveform``; the dense ``PhenomTHMTDIWaveform`` is the other option).
+        fallback: Generator called as the waveform is, returning as ``TDWaveformBase.__call__``
+            does ``(templates (B, nch, NT_loc, NF), start_freqs (B,), start_times (B,))`` on the
+            waveform's STFT grid (default ``waveform``; the dense ``PhenomTHMTDIWaveform`` is the
+            other option).
         max_drift: As :class:`HeterodynedTemplate`.
         a: Tolerance factor of :func:`marching_grid`.
         lo, edge_margin, precision: As :class:`DenseTracks`.
 
     Raises:
-        ValueError: if the waveform's analysis domain is not STFT.
+        ValueError: if the waveform's analysis domain is not STFT, or if ``fallback`` has the
+            settings of a waveform and its STFT grid is not the waveform's.
     """
     if waveform.analysis_domain != "STFT":
         raise ValueError(
@@ -112,6 +119,8 @@ def mbh_heterodyned_template(
         )
     xp, grid = waveform.xp, segment_grid(waveform)
     generator = waveform if fallback is None else fallback
+    if fallback is not None:
+        _check_same_grid(fallback, grid)
 
     def on_grid(*params, **kwargs):
         template, start_freqs, start_times = generator(*params, **kwargs)
@@ -127,7 +136,7 @@ def mbh_heterodyned_template(
 
     def tracks_of(params, nodes, **kwargs):
         if nodes is None:
-            return MBHCarrierTracks(waveform.build_tdi_tracks(*params, **kwargs), xp)
+            return MBHCarrierTracks(waveform.build_tdi_tracks(*params, **kwargs))
         tracks = waveform.build_tdi_tracks(
             *params, evaluation_times=nodes, fill_splines=False, **kwargs
         )
@@ -149,17 +158,33 @@ def mbh_heterodyned_template(
 
 def _node_tracks(tracks, nodes) -> NodeTracks:
     """A proposal's tracks at the caller's ``nodes`` (built without splines); its span is that of
-    its mode samples. A node outside the span was clipped to the edge (``inside`` false) and keeps
-    the edge's values, not a zero envelope: the drift takes the phase of ``E conj(E0)``, which a
-    zero does not have (0 or pi from the signs of zero)."""
+    its mode samples. At a node outside it (``inside`` false) the proposal has no signal: its
+    envelope is zero there, and its carrier the finite value of the span's edge."""
     out = tracks.output
     xp = get_array_module(out.tdi_amp)
     c = out.tdi_amp * xp.exp(-1j * out.tdi_phase)
     sign, (rows, modes) = _carrier_sign(out.phase_ref), (tracks.num_binaries, tracks.num_modes)
-    envelope = _oriented(c, sign).reshape(rows, modes, *c.shape[1:])
+    envelope = xp.where(tracks.inside[:, None, :], _oriented(c, sign), 0.0)
+    envelope = envelope.reshape(rows, modes, *c.shape[1:])
     carrier = (sign * out.phase_ref).reshape(rows, modes, 1, -1)
     span = _row_span(tracks.mode_times, rows)
     return NodeTracks(nodes, envelope, carrier, span, span)
+
+
+def _check_same_grid(fallback, grid) -> None:
+    """Raise if ``fallback`` has a waveform's settings and its STFT grid is not ``grid``; a plain
+    callable cannot be checked."""
+    try:
+        theirs = segment_grid(fallback)
+    except AttributeError:
+        return
+    keys = ("t0", "dt", "nperseg", "bin_lo", "num_freqs")
+    mine, other = (tuple(getattr(g, k) for k in keys) for g in (grid, theirs))
+    if mine != other or not np.array_equal(grid.window, theirs.window):
+        raise ValueError(
+            f"The fallback's STFT grid {keys} = {other} (or its window) is not the waveform's "
+            f"{mine}."
+        )
 
 
 def _carrier_sign(phase_ref):

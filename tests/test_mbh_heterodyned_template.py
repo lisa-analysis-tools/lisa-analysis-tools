@@ -34,10 +34,14 @@ m1, dist, phi, t_merge = THETA[0], THETA[4], THETA[5], THETA[10]
 NEAR = _changed(m1=m1 * (1 + 1e-6), phi=phi + 1e-3, dist=dist * 1.001)
 FAR = _changed(m1=m1 * 1.01)
 LATE = _changed(t_merge=t_merge + 2000.0)
+# NEAR moved by 2000 s: the same masses, so in a batch with NEAR neither row is padded (padding a
+# shorter row changes the onset of the others: a property of the waveform's batches)
+NEAR_LATE = (*NEAR[:-1], NEAR[-1] + 2000.0)
 
 
 def _waveform():
-    """30 days at 5 s, one-day STFT segments; with start_freq = 2e-4 the signal lasts ~20 days."""
+    """30 days at 5 s, one-day STFT segments; with start_freq = 2e-4 the signal lasts 12.8 days
+    (days 7.2 to 20)."""
     return PhenomTHMTDIOnFlyWaveform(
         waveform_kwargs=dict(
             higher_modes=[21, 33, 44],
@@ -67,10 +71,36 @@ def _relative(a, b, scale):
     return np.linalg.norm(a - b) / np.linalg.norm(scale)
 
 
+def _settings(**changes):
+    """A stand-in with the settings ``segment_grid`` reads (no phentax)."""
+    settings = dict(
+        analysis_domain="STFT",
+        domain_settings=types.SimpleNamespace(N=int(30 * DAY / DT)),
+        dt=DT,
+        data_t0=T0,
+        nperseg=int(DAY / DT),
+        tukey_alpha=0.01,
+        freq_min=1e-5,
+        freq_max=0.1,
+        xp=np,
+    )
+    return types.SimpleNamespace(**{**settings, **changes})
+
+
 class FactoryInputTest(unittest.TestCase):
     def test_needs_an_stft_waveform(self):
         with self.assertRaisesRegex(ValueError, "STFT"):
             mbh_heterodyned_template(types.SimpleNamespace(analysis_domain="FD"))
+
+    def test_fallback_on_another_grid(self):
+        for changes in (dict(nperseg=int(DAY / DT) // 2), dict(freq_max=0.05), dict(dt=2 * DT)):
+            with self.subTest(**changes):
+                with self.assertRaisesRegex(ValueError, "grid"):
+                    mbh_heterodyned_template(_settings(), fallback=_settings(**changes))
+        with self.assertRaisesRegex(ValueError, "window"):
+            mbh_heterodyned_template(_settings(), fallback=_settings(tukey_alpha=0.1))
+        for fallback in (_settings(), lambda *params: None):  # same grid; a plain callable
+            mbh_heterodyned_template(_settings(), fallback=fallback)
 
 
 @unittest.skipUnless(phentax_available, "phentax not available")
@@ -116,9 +146,20 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
             self.het(*NEAR)
         self.assertTrue(self.het.last_heterodyned.all())
         (call,) = spy.call_args_list  # one call: no fallback
+        self.assertIs(call.kwargs["fill_splines"], False)
         nodes = call.kwargs["evaluation_times"]
-        self.assertEqual(np.size(nodes), self.het.correction.nodes.size)
+        np.testing.assert_array_equal(nodes, self.het.correction.nodes)
         self.assertLess(np.size(nodes), 400)
+
+    def test_batch_mixes_heterodyned_and_fallback_rows(self):
+        batch = tuple(np.array(row) for row in zip(NEAR, NEAR_LATE))
+        out = self.het(*batch)
+        np.testing.assert_array_equal(self.het.last_heterodyned, [True, False])
+        np.testing.assert_array_equal(out[2], [self.wf.data_t0] * 2)
+        # phentax's batched modes differ from a single row's in the last bits (2e-11 of |h0| here);
+        # mixing rows or modes would be of order one
+        self.assertLess(_relative(out[0][0], self.het(*NEAR)[0][0], self.h0[0]), 1e-8)
+        np.testing.assert_array_equal(out[0][1], self.het.fallback(*NEAR_LATE)[0][0])
 
     def test_single_precision(self):
         double = mbh_heterodyned_template(self.wf, precision="double")
