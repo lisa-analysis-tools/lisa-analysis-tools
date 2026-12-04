@@ -27,23 +27,34 @@ T_END = 5.3 * DAY  # where the reference's signal stops
 TAIL = 12 * HOUR
 
 
-def _grid(overlap=1):
-    """Hann-windowed 6 h segments over 6 days, band 1e-4 to 3e-2 Hz."""
-    stub = stub_waveform(int(6 * DAY / DT), DT, NPERSEG, freq_min=1e-4, freq_max=3e-2)
-    return segment_grid(stub, overlap=overlap, window=np.hanning(NPERSEG))
+def _grid(overlap=1, nperseg=NPERSEG):
+    """Hann-windowed segments (6 h by default) over 6 days, band 1e-4 to 3e-2 Hz."""
+    stub = stub_waveform(int(6 * DAY / DT), DT, nperseg, freq_min=1e-4, freq_max=3e-2)
+    return segment_grid(stub, overlap=overlap, window=np.hanning(nperseg))
 
 
-def _chirps(offsets, t_end=T_END):
+def _chirps(offsets, t_end=T_END, **kwargs):
     """Chirps with rows ``offsets`` ``(da, df, dphi)``, ``(3,)`` or ``(R, 3)``."""
-    return ChirpTracks(np.atleast_2d(offsets), t_end=t_end)
+    return ChirpTracks(np.atleast_2d(offsets), t_end=t_end, **kwargs)
 
 
-def _referenced(grid, t_end=T_END, reference=None, n_side=60, **kwargs):
-    """A :class:`SegmentTables` on ``grid`` whose reference is the unperturbed chirps (tracks
+class _PerChannelChirps(ChirpTracks):
+    """The chirps with their carrier repeated over the three channels."""
+
+    def carrier(self, t):
+        return np.repeat(super().carrier(t), 3, axis=2)
+
+
+def _per_channel(offsets, t_end=T_END):
+    return _PerChannelChirps(np.atleast_2d(offsets), t_end=t_end)
+
+
+def _referenced(grid, t_end=T_END, reference=None, n_side=60, chirps=_chirps, **kwargs):
+    """A :class:`SegmentTables` on ``grid`` whose reference is the unperturbed ``chirps`` (tracks
     ``reference`` at any time, when given)."""
     backend = SegmentTables(grid, tail=TAIL, n_side=n_side, **kwargs)
-    tracks0 = _chirps((0.0, 0.0, 0.0), t_end) if reference is None else reference
-    backend.set_reference(tracks0, lambda nodes: _chirps((0.0, 0.0, 0.0), t_end))
+    tracks0 = chirps((0.0, 0.0, 0.0), t_end) if reference is None else reference
+    backend.set_reference(tracks0, lambda nodes: chirps((0.0, 0.0, 0.0), t_end))
     return backend
 
 
@@ -64,10 +75,10 @@ class SegmentTablesTest(unittest.TestCase):
         cls.near = (1e-3, 0.15 / (np.pi * SEGMENT), 0.0)  # pi df T = 0.15 rad per half segment
         cls.nearer = (1e-3, 0.015 / (np.pi * SEGMENT), 0.0)
 
-    def delta(self, offsets, backend=None):
+    def delta(self, offsets, backend=None, chirps=_chirps):
         """``delta`` of every row of ``offsets``, ``(R, 3, NT, NF)``."""
         backend = self.backend if backend is None else backend
-        tracks = _chirps(offsets)
+        tracks = chirps(offsets)
         values = backend.relative_envelope(tracks)
         return backend.delta(values, tracks, np.arange(tracks.num_rows))
 
@@ -120,8 +131,9 @@ class SegmentTablesTest(unittest.TestCase):
         )
         self.assertGreater(near / nearer, 50)  # measured 213
 
-    def test_exact_segments_are_exact(self):
-        self.assertLess(self.rel(self.near, self.exact), 1e-12)
+    def test_exact_segments_are_exact(self):  # grid.transform of the same samples on both sides
+        exact = (self.delta(self.near) - self.truth(self.near, self.grid))[:, :, self.exact]
+        self.assertEqual(np.abs(exact).max(), 0.0)
 
     def test_modes(self):  # segments past the taper + tail are 0; the 12 h before t_hi are 2
         with self.subTest("signal to 5.3 d: the tail and the segments after it are exact"):
@@ -133,9 +145,25 @@ class SegmentTablesTest(unittest.TestCase):
             np.testing.assert_array_equal(backend.segment_mode, np.repeat([1, 2, 0], [15, 5, 4]))
             self.assertEqual(backend._need, (0.0, 15 * SEGMENT))
             self.assertEqual(backend._limit, (-np.inf, 20 * SEGMENT))
+        with self.subTest("signal from 2 d: segments ending 12 h before it are zero"):
+            backend = _referenced(self.grid, chirps=lambda o, t: _chirps(o, t, t_lo=2 * DAY))
+            np.testing.assert_array_equal(
+                backend.segment_mode, np.repeat([0, 2, 1, 2], [6, 2, 11, 5])
+            )
+            self.assertEqual(backend._limit, (6 * SEGMENT, np.inf))
+            for t_lo, ok in ((1.4 * DAY, False), (1.6 * DAY, True)):  # signal from 33.6 h, 38.4 h
+                values = backend.relative_envelope(_chirps(self.ref_offsets, t_lo=t_lo))
+                self.assertEqual(values.ok[0], ok)
         with self.subTest("exact segments need exact_channels"):
             with self.assertRaisesRegex(ValueError, "exact_channels"):
                 _referenced(self.grid, reference=_without_exact_channels(_chirps(self.ref_offsets)))
+            proposal = _without_exact_channels(_chirps(self.near))
+            values = self.backend.relative_envelope(proposal)
+            with self.assertRaisesRegex(ValueError, "exact_channels"):
+                self.backend.delta(values, proposal, np.arange(1))
+        with self.subTest("no segment can use tables"):  # the tracks end 14.4 h into the data
+            with self.assertRaisesRegex(ValueError, "No segment can use tables"):
+                _referenced(self.grid, t_end=0.6 * DAY)
         with self.subTest("a band wider than max_width makes the segment exact"):
             widest = self.backend.tables.shape[-1]
             narrow = _referenced(self.grid, max_width=widest - 1)
@@ -158,7 +186,24 @@ class SegmentTablesTest(unittest.TestCase):
         delta32, delta64 = self.delta(self.near), self.delta(self.near, double)
         self.assertEqual((delta32.dtype, double.tables.dtype), (np.complex128, np.complex128))
         self.assertEqual(self.backend.tables.dtype, np.complex64)
-        self.assertLess(np.linalg.norm(delta32 - delta64) / np.linalg.norm(delta64), 1e-5)
+        self.assertLess(np.linalg.norm(delta32 - delta64) / np.linalg.norm(delta64), 1e-6)
+
+    def test_odd_segment_length(self):  # the centre nodes fall half-way between two samples
+        backend = _referenced(_grid(nperseg=NPERSEG - 1))
+        tab = np.flatnonzero(backend.segment_mode == 1)
+        self.assertEqual(np.count_nonzero(backend.nodes % DT), tab.size)
+        self.assertLess(self.rel(self.near, tab, backend), 3e-4)
+
+    def test_carrier_per_channel(self):  # tables per channel: the same delta, bit for bit
+        backend = _referenced(self.grid, chirps=_per_channel)
+        self.assertEqual(backend.tables.shape[2], 3)
+        np.testing.assert_array_equal(
+            self.delta(self.near, backend, _per_channel), self.delta(self.near)
+        )
+
+    def test_memory_budget_only_sets_the_blocks(self):  # one segment per block: the same delta
+        backend = _referenced(self.grid, max_elements=1)
+        np.testing.assert_array_equal(self.delta(self.near, backend), self.delta(self.near))
 
     def test_row_that_stops_early_is_not_ok(self):  # its tracks end inside the tables
         values = self.backend.relative_envelope(_chirps(self.near, t_end=4 * DAY))
