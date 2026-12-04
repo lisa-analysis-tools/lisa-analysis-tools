@@ -11,6 +11,13 @@ then a fresh reviewer (spec compliance and quality). Hot modules (`lisatools.dir
 `.stft`) use `xp` only: no `np.` on array data, no Python loop over rows, families, segments or cells.
 Tests are `unittest.TestCase` classes, as in `tests/test_reftemplate_*.py`.
 
+**Porting inventory (user, 2026-12-04).** `docs/direct_stft/porting.md` lists every piece of array-library
+code this work adds: file and function, when it runs, what it does, what keeps it slow or host-bound, the
+native target (CUDA kernel with CPU mirror; JAX counterpart), the existing kernel it resembles, a priority.
+Every task that adds or changes such code adds or updates its rows (and the "host steps" section) in the same
+commit; the reviewer checks the rows against the code. Task 9 verifies the "resembles" column against the
+named native sources and repeats the table in the final report.
+
 ## Task 1: tracks container, flat evaluation, dense reference
 
 Files: `src/lisatools/direct_stft/__init__.py` (package docstring; the public names are re-exported as the
@@ -49,7 +56,7 @@ Files: `src/lisatools/direct_stft/plan.py` (first part), `tests/test_direct_stft
   largest usable divisor to 1, thinned so that consecutive `M` differ by at least `ratio`; `pick(ladder,
   need)`: the largest D with `M >= need` (xp array in, xp array out); one `warnings.warn` when no D > 1 exists.
 - Tests: the prototype's numbers (`K_win` 102 / 624 / 17 for Tukey 0.1 / Tukey 0.01 / Hann at 1e-4 on 17280
-  samples, `g` 2.66); complementary crossfades add to one to 1e-15; ladders of 17280, 4096, 17281 (prime: only
+  samples, `g` 2.66); complementary crossfades add to one to 1e-15; ladders of 17280, 4096, 17291 (prime: only
   D = 1, warning), `pick` on arrays.
 
 ## Task 3: executor on a given cell table
