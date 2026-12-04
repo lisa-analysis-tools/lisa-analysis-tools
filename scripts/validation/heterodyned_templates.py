@@ -579,6 +579,29 @@ def start_shift_sweep(ctx):
         ctx.table(f"{m - m1:+12.4e} {start(m) - t_ref:+7.1f} " + row_line(row))
 
 
+def segment_location(ctx, rows):
+    """EMRI: share of <delta|delta> per kind of segment for the worst heterodyned direction of
+    each scale: the last 1, 2, 4 tabled segments before the reference's tracks end (just before
+    the exact ones), the other tabled segments, and the exact segments."""
+    het, table, mode = ctx.het, ctx.table, np.asarray(ctx.het.correction.segment_mode)
+    tabled, exact = np.flatnonzero(mode == 1), np.flatnonzero(mode == 2)
+    groups = {f"last {k} tabled": tabled[-k:] for k in (1, 2, 4)}
+    groups.update({"other tabled": tabled[:-4], "exact": exact})
+    table("where the error sits by segment (share of <delta|delta>; 'last k' overlap):")
+    for s in sorted({r["scale"] for r in rows}):
+        candidates = [r for r in rows if r["scale"] == s and r["path"] == "heterodyned"]
+        if not candidates:
+            continue
+        r = max(candidates, key=lambda row: row["err"])
+        delta = host(het(*r["theta"], **ctx.kw)[0])[0]
+        delta = delta - host(het.fallback(*r["theta"], **ctx.pinned)[0])[0]
+        per_segment = 2.0 * np.real(np.einsum("xtk,xyk,ytk->t", delta.conj(), ctx.weights, delta))
+        shares = ", ".join(
+            f"{k} {per_segment[v].sum() / per_segment.sum():.2f}" for k, v in groups.items()
+        )
+        table(f"  scale {s:g}, worst direction {r['label']} (err {r['err']:.1e}): {shares}")
+
+
 def error_location(ctx, rows):
     """Share of <delta|delta> by time for the worst heterodyned direction of each scale: delta in
     the time domain (h0 + dh on the samples, minus the fallback's samples), zero outside an
@@ -675,6 +698,8 @@ def main():
     name = f"{args.preset}_{args.fallback}" if emri else f"{args.fallback}_a{args.a:g}"
     if not emri and args.onfly_node_grid == "marching":
         name += f"_onfly-marching{args.onfly_a:g}"
+    if emri and args.n_side is not None:
+        name += f"_nside{args.n_side}"
     name += f"_{args.precision}" + (f"_mojito{args.index}" if args.mojito else "")
     table = Table(os.path.join(args.out, f"{args.source}_{name}.txt"))
     table(f"# heterodyned templates, {time.strftime('%Y-%m-%d %H:%M')}: " + " ".join(sys.argv[1:]))
@@ -687,7 +712,8 @@ def main():
     tic = time.perf_counter()
     ctx = SimpleNamespace(args=args, table=table)
     (setup_emri if emri else setup_mbh)(ctx, args)
-    ctx.inner = inner = make_inner(pixel_weights(args.source, ctx.grid))
+    ctx.weights = pixel_weights(args.source, ctx.grid)
+    ctx.inner = inner = make_inner(ctx.weights)
     ctx.het = het = ctx.make(precision="double" if args.precision == "double" else "single")
     ctx.het64 = ctx.make(precision="double") if args.precision == "both" else None
     table(
@@ -721,6 +747,8 @@ def main():
     if not emri:
         start_shift_sweep(ctx)
         error_location(ctx, rows)
+    else:
+        segment_location(ctx, rows)
     table(f"done; table in {table.path}")
 
 

@@ -462,7 +462,7 @@ git commit -m "(refactor) tdi on the fly: tracks reachable without the dense eva
 
 ```python
 class MBHCarrierTracks:       # CarrierTracks over an OnFlyTracks with splines (the reference; any time)
-    def __init__(self, tracks: OnFlyTracks, xp): ...
+    def __init__(self, tracks: OnFlyTracks): ...       # the array module is read from the tracks
     native_nodes: np.ndarray                      # (N,) host: eval_times of mode 0
     def frequency(self, t) -> np.ndarray          # (C, len(t)) [Hz], host, from scipy splines of phase_ref
     def amplitude(self, t) -> np.ndarray          # (C, len(t)), host, from scipy splines of |mode_amplitudes|
