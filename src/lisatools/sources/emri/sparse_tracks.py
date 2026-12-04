@@ -1014,19 +1014,24 @@ def holder_view(H):
 
 def _fresh_stepper(inspiral):
     """Start FEW's next trajectory as a fresh module would. DOPR853 keeps its step-size
-    controller from one trajectory to the next, which FEW documents can change a trajectory at
-    the integrator's tolerance. A no-op on a FEW without ``few.trajectory.pool.reset_stepper``
-    and on a generator without a DOPR853 stepper (nothing to reset).
+    controller memory (``errOldTemp``, ``previousRejectTemp``) from one trajectory to the next,
+    which FEW documents can change a trajectory at the integrator's tolerance: it is cleared by
+    ``few.trajectory.pool.reset_stepper``, or directly on a FEW without that module. Nothing to
+    do for a generator without a DOPR853 stepper.
 
     Args:
         inspiral: The generator's ``inspiral_generator`` (or FEW's ``TrajectoryCache`` over it).
     """
+    dopr = getattr(getattr(inspiral, "inspiral_generator", None), "dopr", None)
+    if dopr is None:
+        return
     try:
         from few.trajectory.pool import reset_stepper
-    except ImportError:
+    except ImportError:  # FEW before its pool module: the same memory, cleared here
+        for name in ("errOldTemp", "previousRejectTemp"):
+            vars(dopr).pop(name, None)
         return
-    if getattr(getattr(inspiral, "inspiral_generator", None), "dopr", None) is not None:
-        reset_stepper(inspiral)
+    reset_stepper(inspiral)
 
 
 class EMRISparseResponse:

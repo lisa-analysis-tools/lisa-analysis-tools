@@ -6,9 +6,11 @@ host). These tests pin that to scipy's not-a-knot ``CubicSpline``, which the fro
 before, and check that building a template's kernel inputs never reads the holder's amplitudes
 back to the host. No FEW generator is needed: the holder and the integrator are synthetic.
 """
+import sys
 import unittest
 import warnings
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 from scipy.interpolate import CubicSpline
@@ -277,6 +279,46 @@ class HolderStaysOnDeviceTest(unittest.TestCase):
         np.testing.assert_array_equal(t_out, t_k)
         np.testing.assert_array_equal(mkn, mkn_ref)
         _assert_cubics_close(t_k, (are, aim), (are_ref, aim_ref))
+
+
+class FreshStepperTest(unittest.TestCase):
+    """``few_holder`` calls FEW with DOPR853's step-size controller memory cleared, so that a
+    template does not depend on the trajectories integrated before it (alone or inside a batch);
+    through ``few.trajectory.pool`` and on a FEW without it."""
+
+    def test_few_finds_no_controller_memory(self):
+        try:
+            import few  # noqa: F401  (few_holder reads FEW's viewing-angle helpers)
+        except Exception as exc:  # pragma: no cover
+            self.skipTest(f"FEW unavailable: {exc}")
+        from lisatools.sources.emri.sparse_tracks import EMRISparseResponse
+
+        rng = np.random.default_rng(7)
+        t_k = _knots(20, rng)
+        H = _holder(t_k, 3, rng)
+        dopr, found = SimpleNamespace(), []
+
+        def remember():  # what a trajectory leaves on the stepper
+            dopr.errOldTemp, dopr.previousRejectTemp = np.array([0.7]), np.array([True])
+
+        def few_gen(*args, **kwargs):
+            found.append(sorted(vars(dopr)))
+            remember()
+            return H
+
+        few_gen.inspiral_kwargs = {}
+        few_gen.inspiral_generator = SimpleNamespace(inspiral_generator=SimpleNamespace(dopr=dopr))
+        response = EMRISparseResponse(few_gen, orbits=None, tdi_config=None, t_start=0.0,
+                                      t_window=(0.0, float(t_k[-1])), data_dt=5.0)
+        few_args = (1e6, 10.0, 0.9, 10.0, 0.3, 1.0, 1.0, 0.4, 1.1, 0.7, 2.0, 0.1, 0.2, 0.3)
+        for pool in ("importable", "missing"):
+            missing = {"few.trajectory.pool": None} if pool == "missing" else {}
+            with self.subTest(few_trajectory_pool=pool), mock.patch.dict(sys.modules, missing):
+                found.clear()
+                remember()
+                response.few_holder(few_args)
+                response.few_holder(few_args)
+                self.assertEqual(found, [[], []])
 
 
 class TrackSpanTest(unittest.TestCase):

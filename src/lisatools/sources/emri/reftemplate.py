@@ -59,7 +59,9 @@ class EMRICarrierTracks:
         self._last = (None, None)  # (t, source.eval_envelope(t)) of the last call
 
     def envelope(self, t):
-        """``(R, C, nch, M)`` complex ``E``: the signed amplitude, zero outside the row's span."""
+        """``(R, C, nch, M)`` complex ``E``: the signed amplitude, zero outside the row's span.
+        The evaluation is kept for :meth:`carrier` at the same object ``t``, which must not be
+        modified in place in between."""
         xp = self.source.xp
         times = xp.asarray(t, dtype=float)
         inside = (times >= self._lo) & (times <= self._hi)  # (R, M)
@@ -67,7 +69,9 @@ class EMRICarrierTracks:
         return xp.where(inside[:, None, None, :], amp, 0.0)
 
     def carrier(self, t):
-        """``(R, C, nch, M)`` ``Psi = s (Phi + r)`` [rad]."""
+        """``(R, C, nch, M)`` ``Psi = s (Phi + r)`` [rad]; shares the evaluation of
+        :meth:`envelope` at the same object ``t``, which must not be modified in place in
+        between."""
         _, residual, carrier = self._evaluate(t)
         return self._rows(self._sign * (carrier[:, None, :] + residual), float)
 
@@ -110,9 +114,10 @@ def emri_heterodyned_template(
 
     The reference's FEW modes are read at the reference, under the call's selection keywords,
     and every later source is built with them (``tracks_of.modes``). The sparse response starts
-    every FEW call from a fresh stepper (``EMRISparseResponse.few_holder``), so a template does
-    not depend on the calls before it, alone or inside a batch. Parameters are the waveform's
-    14, positionally.
+    every FEW call from a fresh stepper (``EMRISparseResponse.few_holder``), so the tracks and
+    the default fallback do not depend on the calls before them, alone or inside a batch; a
+    custom ``fallback`` (the dense class) is not reset here. Parameters are the waveform's 14,
+    positionally.
 
     Args:
         waveform: An :class:`EMRISparseSTFTWaveform`: the tracks and the default fallback.
