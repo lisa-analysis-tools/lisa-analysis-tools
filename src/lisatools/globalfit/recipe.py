@@ -1771,33 +1771,19 @@ def make_fstat_search_memory(curr: CurrentInfoGlobalFit):
     return FStatSearchMemory(path, resume=resume)
 
 
-def prepare_gb_moves(
-    engine_info: Setup,
+def setup_gb_waveform(
     curr: CurrentInfoGlobalFit,
     acs: AnalysisContainerArray,
-    priors: dict,
-    state: GFState,
-    *,
-    Tmax: typing.Optional[float] = None,
     waveform_class: typing.Optional[type] = None,
-) -> GBMoveParts:
-    """Set up what every GB move runs on, and return the moves' engine-owned constructor arguments.
+):
+    """The GB waveform (``waveform_class``, default ``GBGPU``) on the run's backend and cards.
 
-    It builds the GB waveform (``waveform_class``, default ``GBGPU``) and the domain computations, sizes the
-    STFT store windows, subtracts the start sources from the residuals and sets the band temperatures.
-    ``Tmax`` tops the moves' ``TemperatureControl``; ``None`` takes ``gb_info.moves.Tmax``.
-    ``build_gb_moves`` and the l2d GB block add each move's own knobs.
+    For an STFT domain it also builds the STFT computations and keeps them on the setup
+    (``gb_info.gb_stft_comp``): the store windows, the subtraction of the state's sources and the moves read them.
     """
     gb_info: GBSetup = curr.source_info["gb"]
-    if Tmax is None:
-        Tmax = gb_info.moves.Tmax
     general_info: GeneralSetup = curr.general_info
-    nwalkers: int = general_info.nwalkers
-    ntemps: int = general_info.ntemps
-    
-    gb_betas = gb_info.betas
     gpus: list[int] = general_info.gpus
-
     domain_settings = general_info.domain_settings
 
     #* Setting up gbgpu on the correct backend and (if any) gpu(s).
@@ -1852,107 +1838,71 @@ def prepare_gb_moves(
             **stft_settings.computation_kwargs,
         )
 
-    #* STFT store windows are sized here, where the comp's stencil, its t_ref and data_t0 are all known.
-    gb_info.stft_store_windows = None
-    band_structure = getattr(gb_info, "band_structure", None)
-    if isinstance(acs.settings, STFTSettings) and band_structure is not None:
-        # ? The bands start at the grid's lowest frequency, or above it when the GB prior does.
-        first_edge_hz, grid_min_hz = float(asnumpy(band_structure.edges_hz)[0]), float(acs.settings.min_freq)
-        if (float(band_structure.grid_df_hz) != float(acs.settings.df)
-                or (first_edge_hz < grid_min_hz and not np.isclose(first_edge_hz, grid_min_hz))):
-            raise ValueError(
-                "the GB band structure was built on a different STFT grid than the analysis container; "
-                "its store windows would index the wrong bins."
-            )
-        gb_info.stft_store_windows = stft_store_window_layout(
-            band_structure,
-            acs.settings,
-            n_side_bins=gb_info.gb_stft_comp.n_side_bins,
-            epoch_offset_s=gb_info.gb_stft_comp.t_ref - curr.general_info.data_t0,
-        )
-        logger.info(
-            "STFT store windows: tier widths %s bins, buffer width %d of NF_active=%d",
-            gb_info.stft_store_windows.tier_width,
-            gb_info.stft_store_windows.buffer_width,
-            int(acs.settings.NF_active),
-        )
-        # * The band layout the moves run on, with the sources of walker 0's cold chain per band.
-        gb_branch = state.branches["gb"]
-        walker_coords = gb_branch.coords[0, 0][gb_branch.inds[0, 0]]
-        source_f0_hz = (
-            gb_info.transform.both_transforms(walker_coords)[:, 1] if len(walker_coords) else np.zeros(0)
-        )
-        plot_band_layout(
-            band_structure, gb_info.stft_store_windows, source_f0_hz,
-            os.path.join(curr.general_info.artifacts_file_dir, "gb_band_layout.png"),
-        )
+    return gb
 
-    #* Make sure that priors are evaluated on gpus (when available).
-    use_gpu_priors = gpus is not None
-    gpu_priors = {}
-    for key, prior_container in priors.items():
-        if "gb" in key:
-            gpu_priors_in = deepcopy(prior_container.priors_in)
-            
-            # Update cupy status for each prior object
-            for item in gpu_priors_in.values():
-                item.use_cupy = use_gpu_priors
-            
-            gpu_prior = ProbDistContainer(gpu_priors_in, use_cupy=use_gpu_priors)
-            
-            # Safely preserve CPU key order if defined and different
-            cpu_key_order = list(getattr(prior_container, "key_order", []))
-            if cpu_key_order and list(gpu_prior.key_order) != cpu_key_order:
-                gpu_prior.reset_key_order(cpu_key_order)
-                
-            gpu_priors[key] = gpu_prior
-            
-    
+
+def subtract_gb_state_sources(
+    curr: CurrentInfoGlobalFit,
+    acs: AnalysisContainerArray,
+    state: GFState,
+    gb,
+    gb_prior=None,
+) -> None:
+    """Subtract the GB sources of the state's cold chain from the residuals of the walkers ``acs`` holds.
+
+    GBGPU registers no ``Settings.signal_gen``, so ``build_acs(rebuild_residuals=True)`` leaves the GBs in the
+    residuals: a run subtracts them here at its start (``prepare_gb_moves``), the offline post-processing after
+    its own rebuild. Nothing is done when the state holds no GB.
+
+    ``gb`` is the waveform of ``setup_gb_waveform``, which is called first. ``gb_prior`` is the GB prior, to check
+    that the sources lie inside it (the start of a run); ``None`` skips the check. The walkers are those ``acs``
+    holds: all of the state's, or its first ones (``build_acs(nwalkers=...)``).
+    """
+    gb_info: GBSetup = curr.source_info["gb"]
+    gpus: list[int] = curr.general_info.gpus
+    domain_settings = curr.general_info.domain_settings
+    nwalkers = len(acs)
     nleaves_max_gb = state.branches["gb"].shape[-2]
-    
-    #* Get band information
-    band_edges = gb_info.band_edges
-    band_N_vals = gb_info.band_N_vals
+    inds = state.branches["gb"].inds[0][:nwalkers]
+    coords = state.branches["gb"].coords[0][:nwalkers]
 
-    #* This checks if the initialization has any gbs in it (when injecting gbs) and adjusts acs accordingly.
     #* Skipped when a GB ``signal_gen`` is registered — the engine's
     #* setup_acs(rebuild_residuals=True) already subtracted the state's GB
     #* templates. No GB signal_gen exists today, so this stays active.
-    if getattr(gb_info, "signal_gen", None) is None and state.branches["gb"].inds[0].sum() > 0:
+    if getattr(gb_info, "signal_gen", None) is None and inds.sum() > 0:
 
-        coords_out_gb = state.branches["gb"].coords[0,
-            state.branches["gb"].inds[0]
-        ]
+        coords_out_gb = coords[inds]
         # * Wrap the periodic columns into their prior range, with the GB prior's own periods.
         input_basis = list(gb_info.transform.input_basis)
         for name, period in gb_info.periodic["gb"].items():
             column = input_basis.index(name)
             coords_out_gb[:, column] = coords_out_gb[:, column] % period
 
-        check = priors["gb"].logpdf(coords_out_gb)
-        if np.any(np.isinf(check)):
-            inf_indices = np.where(np.isinf(check))[0]
-            logger.error(
-                f"Found {len(inf_indices)} GB start coordinates outside the GB prior. "
-                f"Examples: {coords_out_gb[inf_indices][:5]}"
-            )
-            logger.info("Prior bounds for GB parameters:")
-            for param_name, prior in priors["gb"].priors_in.items():
-                # ? A one-column prior has minimum and maximum; the joint (f0, fdot) prior has the
-                # ? f0 range, and fdot's bounds follow from f0.
-                lower = getattr(prior, "minimum", getattr(prior, "f0_min", None))
-                upper = getattr(prior, "maximum", getattr(prior, "f0_max", None))
-                logger.info(f"  {param_name}: [{lower}, {upper}]")
-            raise ValueError(
-                f"{len(inf_indices)} GB start coordinates lie outside the GB prior (bounds in the "
-                "log). If injecting, try reducing the spread."
-            )
+        if gb_prior is not None:
+            check = gb_prior.logpdf(coords_out_gb)
+            if np.any(np.isinf(check)):
+                inf_indices = np.where(np.isinf(check))[0]
+                logger.error(
+                    f"Found {len(inf_indices)} GB start coordinates outside the GB prior. "
+                    f"Examples: {coords_out_gb[inf_indices][:5]}"
+                )
+                logger.info("Prior bounds for GB parameters:")
+                for param_name, prior in gb_prior.priors_in.items():
+                    # ? A one-column prior has minimum and maximum; the joint (f0, fdot) prior has the
+                    # ? f0 range, and fdot's bounds follow from f0.
+                    lower = getattr(prior, "minimum", getattr(prior, "f0_min", None))
+                    upper = getattr(prior, "maximum", getattr(prior, "f0_max", None))
+                    logger.info(f"  {param_name}: [{lower}, {upper}]")
+                raise ValueError(
+                    f"{len(inf_indices)} GB start coordinates lie outside the GB prior (bounds in the "
+                    "log). If injecting, try reducing the spread."
+                )
 
         coords_in_in = gb_info.transform.both_transforms(coords_out_gb)
 
         walker_vals = np.tile(
             np.arange(nwalkers), (nleaves_max_gb, 1)
-        ).transpose((1, 0))[state.branches["gb"].inds[0]]
+        ).transpose((1, 0))[inds]
 
         data_index_1 = walker_vals  # ((band_inds % 2) + 0) * nwalkers + walker_vals
 
@@ -1969,8 +1919,8 @@ def prepare_gb_moves(
         template_in = deepcopy(acs.linear_data_arr)
         if isinstance(domain_settings, FDSettings):
             #* TODO: add test to make sure the generator matches the general information.
-            band_inds = np.searchsorted(band_edges, coords_in_in[:, 1], side="right") - 1
-            N_vals = band_N_vals[band_inds]
+            band_inds = np.searchsorted(gb_info.band_edges, coords_in_in[:, 1], side="right") - 1
+            N_vals = gb_info.band_N_vals[band_inds]
             
             num_per_gpu_walker = (
                 len(acs.gpu_splits[0]) if (acs.gpus is not None and len(acs.gpus) > 1) else None
@@ -2050,6 +2000,103 @@ def prepare_gb_moves(
                 "The initial GB subtraction left the residual unchanged on every shard. "
                 "The template was written somewhere other than acs.linear_data_arr."
             )
+
+
+def prepare_gb_moves(
+    engine_info: Setup,
+    curr: CurrentInfoGlobalFit,
+    acs: AnalysisContainerArray,
+    priors: dict,
+    state: GFState,
+    *,
+    Tmax: typing.Optional[float] = None,
+    waveform_class: typing.Optional[type] = None,
+) -> GBMoveParts:
+    """Set up what every GB move runs on, and return the moves' engine-owned constructor arguments.
+
+    It builds the GB waveform (``waveform_class``, default ``GBGPU``) and the domain computations, sizes the
+    STFT store windows, subtracts the start sources from the residuals and sets the band temperatures.
+    ``Tmax`` tops the moves' ``TemperatureControl``; ``None`` takes ``gb_info.moves.Tmax``.
+    ``build_gb_moves`` and the l2d GB block add each move's own knobs.
+    """
+    gb_info: GBSetup = curr.source_info["gb"]
+    if Tmax is None:
+        Tmax = gb_info.moves.Tmax
+    general_info: GeneralSetup = curr.general_info
+    nwalkers: int = general_info.nwalkers
+    ntemps: int = general_info.ntemps
+    
+    gb_betas = gb_info.betas
+    gpus: list[int] = general_info.gpus
+
+    domain_settings = general_info.domain_settings
+
+    gb = setup_gb_waveform(curr, acs, waveform_class)
+
+    #* STFT store windows are sized here, where the comp's stencil, its t_ref and data_t0 are all known.
+    gb_info.stft_store_windows = None
+    band_structure = getattr(gb_info, "band_structure", None)
+    if isinstance(acs.settings, STFTSettings) and band_structure is not None:
+        # ? The bands start at the grid's lowest frequency, or above it when the GB prior does.
+        first_edge_hz, grid_min_hz = float(asnumpy(band_structure.edges_hz)[0]), float(acs.settings.min_freq)
+        if (float(band_structure.grid_df_hz) != float(acs.settings.df)
+                or (first_edge_hz < grid_min_hz and not np.isclose(first_edge_hz, grid_min_hz))):
+            raise ValueError(
+                "the GB band structure was built on a different STFT grid than the analysis container; "
+                "its store windows would index the wrong bins."
+            )
+        gb_info.stft_store_windows = stft_store_window_layout(
+            band_structure,
+            acs.settings,
+            n_side_bins=gb_info.gb_stft_comp.n_side_bins,
+            epoch_offset_s=gb_info.gb_stft_comp.t_ref - curr.general_info.data_t0,
+        )
+        logger.info(
+            "STFT store windows: tier widths %s bins, buffer width %d of NF_active=%d",
+            gb_info.stft_store_windows.tier_width,
+            gb_info.stft_store_windows.buffer_width,
+            int(acs.settings.NF_active),
+        )
+        # * The band layout the moves run on, with the sources of walker 0's cold chain per band.
+        gb_branch = state.branches["gb"]
+        walker_coords = gb_branch.coords[0, 0][gb_branch.inds[0, 0]]
+        source_f0_hz = (
+            gb_info.transform.both_transforms(walker_coords)[:, 1] if len(walker_coords) else np.zeros(0)
+        )
+        plot_band_layout(
+            band_structure, gb_info.stft_store_windows, source_f0_hz,
+            os.path.join(curr.general_info.artifacts_file_dir, "gb_band_layout.png"),
+        )
+
+    #* Make sure that priors are evaluated on gpus (when available).
+    use_gpu_priors = gpus is not None
+    gpu_priors = {}
+    for key, prior_container in priors.items():
+        if "gb" in key:
+            gpu_priors_in = deepcopy(prior_container.priors_in)
+            
+            # Update cupy status for each prior object
+            for item in gpu_priors_in.values():
+                item.use_cupy = use_gpu_priors
+            
+            gpu_prior = ProbDistContainer(gpu_priors_in, use_cupy=use_gpu_priors)
+            
+            # Safely preserve CPU key order if defined and different
+            cpu_key_order = list(getattr(prior_container, "key_order", []))
+            if cpu_key_order and list(gpu_prior.key_order) != cpu_key_order:
+                gpu_prior.reset_key_order(cpu_key_order)
+                
+            gpu_priors[key] = gpu_prior
+            
+    
+    nleaves_max_gb = state.branches["gb"].shape[-2]
+    
+    #* Get band information
+    band_edges = gb_info.band_edges
+    band_N_vals = gb_info.band_N_vals
+
+    #* This checks if the initialization has any gbs in it (when injecting gbs) and adjusts acs accordingly.
+    subtract_gb_state_sources(curr, acs, state, gb, gb_prior=priors["gb"])
 
     _post_sub = acs[0].data_res_arr.data_res_arr
     if hasattr(_post_sub, "plot"):

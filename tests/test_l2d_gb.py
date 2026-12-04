@@ -312,6 +312,38 @@ class GBSchemaTest(_GBConfig):
         )
 
 
+class SubtractGBBranchesTest(_GBConfig):
+    """``build_recipe.subtract_gb_branches``: the subtraction of the state's GB sources outside a run."""
+
+    def calls(self, cfg):
+        from lisatools.globalfit import recipe
+        from lisatools.globalfit.stock.l2d import build_recipe
+
+        made = []
+
+        def setup(curr, acs, waveform_class=None):
+            made.append(("waveform", curr, acs, waveform_class.__name__))
+            return "the waveform"
+
+        def subtract(curr, acs, state, gb, gb_prior=None):
+            made.append(("subtract", curr, acs, state, gb, gb_prior))
+
+        with mock.patch.object(recipe, "setup_gb_waveform", setup), mock.patch.object(
+            recipe, "subtract_gb_state_sources", subtract
+        ):
+            build_recipe.subtract_gb_branches(cfg, "curr", "acs", "state")
+        return made
+
+    def test_a_seeded_block_is_subtracted_with_its_own_waveform_and_no_prior_check(self):
+        self.assertEqual(
+            self.calls(self.config({"search": gb_search()})),
+            [("waveform", "curr", "acs", "GBGPU"), ("subtract", "curr", "acs", "state", "the waveform", None)],
+        )
+
+    def test_an_unseeded_block_has_no_source_to_subtract(self):
+        self.assertEqual(self.calls(self.config()), [])
+
+
 class GBBuildTest(_GBConfig):
     """A real CPU GeneralSetup on the STFT grid (only the mojito file I/O is faked) and the gb block's build."""
 

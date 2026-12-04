@@ -220,15 +220,18 @@ def subtract_state_templates(acs: AnalysisContainerArray, state: GFState, signal
     One leaf at a time, with the domain-aware ``DomainBase.add_signal`` (a template may cover only part of
     the data), as ``subtract_initial_signal`` does; a generator with ``supports_batch`` is called once per
     leaf with 1-D params over the walkers (one template per walker), any other once per walker.
+
+    The walkers are those ``acs`` holds: all of the state's, or its first ones (``build_acs(nwalkers=...)``).
     """
     acs_flat = acs.flatten()
+    nwalkers = len(acs_flat)
     for name, gen in signal_gen_map.items():
         logger.info(f"subtracting {name} templates from acs residuals (signal_gen path).")
         # log the memory usage before and after the subtraction to help diagnose memory issues
         current_memory = gpu_memory_report(acs.xp, acs.gpus)
         logger.info(f"Memory usage before subtraction: {current_memory}")
-        inds0 = state.branches_inds[name][0]  # (nwalkers, nleaves)
-        coords0 = state.branches_coords[name][0]
+        inds0 = state.branches_inds[name][0][:nwalkers]  # (nwalkers, nleaves)
+        coords0 = state.branches_coords[name][0][:nwalkers]
         for leaf in range(inds0.shape[-1]):
             walkers = np.flatnonzero(inds0[:, leaf])
             if walkers.size == 0:
@@ -251,7 +254,7 @@ def subtract_state_templates(acs: AnalysisContainerArray, state: GFState, signal
 
 
 def build_acs(
-    curr: CurrentInfoGlobalFit, state: GFState, rebuild_residuals: bool = False
+    curr: CurrentInfoGlobalFit, state: GFState, rebuild_residuals: bool = False, nwalkers: int | None = None
 ) -> AnalysisContainerArray:
     """
     Set up AnalysisContainerArray for likelihood computations.
@@ -270,12 +273,17 @@ def build_acs(
             stored arrays are residuals rather than raw data (stft_tof
             restart/handover path; it was disabled there while the EMRI
             branch was being debugged, so it stays opt-in here).
+        nwalkers: Build the first ``nwalkers`` walkers of the state only
+            (default: all of them). For the offline post-processing, whose
+            memory then scales with the walkers it saves.
 
     Returns:
         AnalysisContainerArray containing data, residuals, and
         sensitivity for all walkers.
     """
     general_info = curr.general_info
+    if nwalkers is None:
+        nwalkers = general_info.nwalkers
     if _xp_is_cupy and general_info.gpus is not None:
         xp.cuda.runtime.setDevice(general_info.gpus[0])
 
@@ -298,15 +306,15 @@ def build_acs(
     # to their shard as they are built, so gpus[0] never holds every walker at once.
     walker_gpu = None
     if _xp_is_cupy and general_info.gpus is not None and len(general_info.gpus) > 1:
-        walker_gpu = np.empty(curr.general_info.nwalkers, dtype=int)
+        walker_gpu = np.empty(nwalkers, dtype=int)
         for gpu, split in zip(
             general_info.gpus,
-            AnalysisContainerArray.contiguous_splits(curr.general_info.nwalkers, len(general_info.gpus)),
+            AnalysisContainerArray.contiguous_splits(nwalkers, len(general_info.gpus)),
         ):
             walker_gpu[split] = gpu
 
     acs_tmp = []
-    for w in range(curr.general_info.nwalkers):
+    for w in range(nwalkers):
         data_res_arr = deepcopy(general_info.input_data_residual_array)
         if "psd" in state.branches_coords.keys():
             psd_params = state.branches_coords["psd"][0, w, 0]
@@ -387,6 +395,11 @@ def build_acs(
                     "signal_gen entry nor a get_templates hook; skipped."
                 )
                 continue
+            if nwalkers != general_info.nwalkers:
+                raise ValueError(
+                    f"branch {name!r} is rebuilt through its get_templates hook, which covers every "
+                    f"walker: it cannot be rebuilt on the first {nwalkers} walkers only."
+                )
 
             templates_tmp = xp.asarray(
                 get_templates(state, source_info, curr.general_info)

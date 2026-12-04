@@ -493,6 +493,21 @@ def prepare_gb_branches(
     return gb_parts
 
 
+def subtract_gb_branches(cfg: RunConfig, curr, acs, state) -> None:
+    """Subtract the state's GB sources from residuals rebuilt outside a run (the offline post-processing).
+
+    ``build_acs(rebuild_residuals=True)`` leaves them in, as GBGPU has no ``Settings.signal_gen``; in a run
+    ``prepare_gb_moves`` subtracts them. The waveform and the computations are those of the run, without its moves,
+    and without its check of the sources against the prior.
+    """
+    from lisatools.globalfit.recipe import setup_gb_waveform, subtract_gb_state_sources
+
+    for block in enabled_blocks(cfg).values():
+        if isinstance(block, GBBlock) and block.search is not None:  # unseeded: no source in the state
+            gb = setup_gb_waveform(curr, acs, find_class(block.waveform.class_name, block.WAVEFORM_MODULES))
+            subtract_gb_state_sources(curr, acs, state, gb)
+
+
 def attach_flow_trainers(cfg: RunConfig, curr) -> None:
     """Start the trainer of each seeded branch's flow move (``blocks.base.make_flow_move`` keeps its arguments).
 
