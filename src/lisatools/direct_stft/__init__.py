@@ -5,6 +5,7 @@ template is built on an STFT grid (:class:`lisatools.reftemplate.SegmentGrid`) t
 against the dense construction (every sample, every segment). NumPy or CuPy, taken from the arrays.
 """
 
+from .stft import CellTable, dense_stft, transform_cells
 from .tracks import (
     CubicTracks,
     KnotSummary,
@@ -16,11 +17,14 @@ from .tracks import (
 )
 
 __all__ = [
+    "CellTable",
     "CubicTracks",
     "KnotSummary",
     "cubic_tracks",
+    "dense_stft",
     "evaluate",
     "knot_summary",
     "range_max",
     "range_min",
+    "transform_cells",
 ]
