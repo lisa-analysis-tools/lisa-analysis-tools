@@ -107,6 +107,8 @@ class SegmentTables(Correction):
         grid, xp = self.grid, self.xp
         t_lo = _row0(tracks0.span())[0]
         num_comp, nch = tracks0.envelope(np.array([t_lo])).shape[1:3]  # one time: C and nch
+        if num_comp == 0 or nch == 0:
+            raise ValueError(f"The reference has no signal: {num_comp} components, {nch} channels.")
         # segments per block: within max_elements for a (segments, C, nch, nperseg) temporary
         step = max(1, self.max_elements // (num_comp * nch * grid.nperseg))
         mode, band_lo, width = self._classify(tracks0, step)

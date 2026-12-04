@@ -164,6 +164,10 @@ class SegmentTablesTest(unittest.TestCase):
         with self.subTest("no segment can use tables"):  # the tracks end 14.4 h into the data
             with self.assertRaisesRegex(ValueError, "No segment can use tables"):
                 _referenced(self.grid, t_end=0.6 * DAY)
+        with self.subTest("a reference without components"):  # envelope (1, 0, 3, M)
+            none = lambda offsets, t_end: _chirps(offsets, t_end, f0=(), fdot=(), amp=())
+            with self.assertRaisesRegex(ValueError, "0 components"):
+                _referenced(self.grid, chirps=none)
         with self.subTest("a band wider than max_width makes the segment exact"):
             widest = self.backend.tables.shape[-1]
             narrow = _referenced(self.grid, max_width=widest - 1)
