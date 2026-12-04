@@ -638,9 +638,17 @@ git commit -m "(validation) heterodyned templates against the fallback and the d
 
 **Files:**
 - Modify: `src/lisatools/reftemplate/__init__.py` (export `SegmentTables`, `DenseTracks`, `marching_grid`, `marching_node_grid`)
-- Create: `docs/reftemplate/guide.md`
+- Create: `docs/reftemplate/guide.md`, `docs/reftemplate/porting.md`
 
 - [ ] **Step 1: Write the guide** (at most 120 lines): what the object does in three sentences; a ten-line example for an EMRI and one for an MBHB (`het = emri_heterodyned_template(wf)`, `het.set_reference(*theta, **kw)`, `het(*proposal, **kw)`, `het.last_heterodyned`); choosing the fallback; the validity rule and its two knobs (`max_drift`, tail or `edge_margin`); precision; what is not measured (GPU, share of proposals inside the rule); how to add a source (the protocol and one factory).
+- [ ] **Step 1b: Write the porting inventory** `docs/reftemplate/porting.md` (user, 2026-12-04: "fold in the final
+  output which pieces of code would have to be moved from array library to c++/cuda/jax for production runs, so
+  that we don't lose track of them"). One table row per piece of array-library (NumPy / CuPy / SciPy) code added
+  in this work: file and function; when it runs (per reference, per proposal, per batch row); what it does and
+  what makes it slow or host-bound today (Python loops, host round trips, SciPy, ragged batches); the native
+  target under the repository's backend hierarchy (CUDA kernel with its CPU mirror; the JAX counterpart) and the
+  existing kernel it resembles; a priority. Include the existing native pieces the new code relies on, and the
+  code paths that exist but were never run on a GPU or with JAX. Seed list: the ledger entry "PORTING INVENTORY".
 - [ ] **Step 2: Run every test file of this plan**, one process each, with its command. Expected: all pass.
 - [ ] **Step 3: Whole-branch review** of `d5211612..HEAD` against the spec and this plan (a fresh reviewer): correctness, the Review Focus list, source-agnostic core, no contiguity assumption, docstrings.
 - [ ] **Step 4: Apply the review's fixes, rerun the affected test files, commit**
