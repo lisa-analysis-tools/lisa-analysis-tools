@@ -1728,6 +1728,37 @@ class EMRITrackSource:
                 o[xp.asarray(comps)] = v
         return tuple(outs)
 
+    def eval_envelope(self, t):
+        """``(amp, residual, carrier)``: ``(C, nch, M)``, ``(C, nch, M)`` and ``(C, M)`` at the
+        times ``t``. Channel ``X`` of component ``c`` is ``amp cos(carrier + residual)``: the
+        signed amplitude and residual phase of the response splines, the exact carrier.
+
+        Times are clipped to each template's track span, as in :meth:`eval_tracks` (the
+        output classes raise outside their grid); each template from the output of its group.
+        """
+        xp = self.xp
+        t = xp.asarray(t, dtype=float)
+        nch = self.response.tdi_config.nchannels
+        num = self._temp.size
+        outs = (xp.zeros((num, nch, t.size)), xp.zeros((num, nch, t.size)), xp.zeros((num, t.size)))
+        lo, hi = self._track_span
+        for b in np.unique(self._temp):
+            comps = np.flatnonzero(self._temp == b)
+            out = self._outs[int(self._group[comps[0]])]
+            t_b = xp.clip(t, float(lo[comps[0]]), float(hi[comps[0]]))
+            for o, v in zip(outs, out.eval_spline_vals(t_b, self._sub[comps])):
+                o[xp.asarray(comps)] = v
+        return outs
+
+    @property
+    def component_mkn(self):
+        """``(C, 3)`` host int64: the ``(m, k, n)`` of every component, in component order."""
+        mkn = np.zeros((self._group.size, 3), dtype=np.int64)
+        for g, out in enumerate(self._outs):
+            mine = self._group == g
+            mkn[mine] = np.rint(out._mkn_host[self._sub[mine]])
+        return mkn
+
     def td_channels(self, row, t):
         """Exact summed channels ``(nch, len(t))`` of template ``row``: from ``channels_fn`` when
         given, else from the dense kernel, tapered at the trajectory's end."""
