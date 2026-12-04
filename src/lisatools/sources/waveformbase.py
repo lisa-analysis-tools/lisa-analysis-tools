@@ -41,7 +41,7 @@ from ..domains import (
 from ..utils.constants import C_SI
 from ..utils.parallelbase import LISAToolsParallelModule
 from ..utils.typing import NDArrayLike, ArrayModule
-from ..utils.utility import is_jax_module, tukey
+from ..utils.utility import asnumpy, is_jax_module, tukey
 
 if TYPE_CHECKING:
     try:
@@ -1380,6 +1380,11 @@ class OnFlyTracks:
 
     One row per sub-source, row ``b * num_modes + m`` for mode ``m`` of binary ``b``; ``N``
     response nodes, ``n`` mode samples. Times are absolute, in the detector frame.
+
+    A batch whose binaries differ in their numbers of samples or buffer lengths is built in
+    ``parts``, each a batch of binaries that share them. The joined arrays then fill a shorter row
+    at its start by repeating its first entry, and ``output`` holds the node values only: its
+    splines are those of the parts.
     """
 
     # x (num_sub, N'); tdi_amp, tdi_phase (num_sub, nch, N'); phase_ref (num_sub, N');
@@ -1391,6 +1396,7 @@ class OnFlyTracks:
     mode_times: Any  # (num_sub, n) times of the mode samples (input times + delay)
     mode_amplitudes: Any  # (num_sub, n) processed mode amplitudes at mode_times
     inside: Any = None  # (num_sub, N) bool, only with caller nodes: the node was not clipped
+    parts: Any = None  # [(rows, OnFlyTracks)] of a batch built in parts (host int rows), else None
 
 
 class TDTDIOnFlyWaveformBase(TDWaveformBase):
@@ -1493,6 +1499,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         Generate amplitude and phase arrays for each mode of a batch of sources.
         Returns also the time array.
 
+        The rows of a batch end together: a source with fewer samples than the longest starts by
+        repeating its first time. Those entries are not samples, and the response ignores them.
+
         Returns:
             Tuple of (t_arr, amp, phase).
 
@@ -1529,24 +1538,27 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         self, delta_t: np.ndarray, buffer_time: float | None = None
     ) -> Tuple[int, int, float, float]:
         """
-        Get the number of buffer points to add at the beginning and end of the time array based on the TDI buffer time and the time steps at the edges of the input time array.
+        Get the number of buffer points to add at the beginning and end of each row of a time
+        array, from the TDI buffer time and the row's own first and last time steps.
 
         The point counts are rounded up, so the buffers span at least ``buffer_time`` on each side.
 
         Args:
             delta_t (Array): Array of time steps between consecutive time points, shape (num_binaries * num_modes, num_times - 1).
-            buffer_time: Time each buffer must span, in seconds. Defaults to ``tdi_buffer_time``.
+            buffer_time: Time each buffer must span, in seconds: a scalar or one per row.
+                Defaults to ``tdi_buffer_time``.
         Returns:
-            Tuple of (start_buffer, end_buffer, left_dt, right_dt) in number of points and time steps.
+            Tuple of (start_buffer, end_buffer, left_dt, right_dt), one entry per row: point
+            counts (host ints) and time steps.
         """
         if buffer_time is None:
             buffer_time = self.tdi_buffer_time
 
-        left_dt = self.xp.min(delta_t[:, 0])
-        right_dt = self.xp.min(delta_t[:, -1])
+        left_dt = delta_t[:, 0]
+        right_dt = delta_t[:, -1]
 
-        start_buffer = max(int(np.ceil(float(buffer_time / left_dt))), 1)
-        end_buffer = max(int(np.ceil(float(buffer_time / right_dt))), 1)
+        start_buffer = np.maximum(np.ceil(asnumpy(buffer_time / left_dt)).astype(int), 1)
+        end_buffer = np.maximum(np.ceil(asnumpy(buffer_time / right_dt)).astype(int), 1)
 
         return start_buffer, end_buffer, left_dt, right_dt
 
@@ -1566,24 +1578,38 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         reference pads h+/hx) and the phase continues linearly with the edge slope, so the phase
         spline has no kink at the edges.
 
+        Each row is padded with its own edge steps and ``buffer_time`` (:meth:`get_tdi_buffers`),
+        so its pad does not depend on the other rows; rows padded together must therefore need
+        the same numbers of pad points.
+
         Args:
             input_times (Array): input time array, shape (num_binaries * num_modes, num_times)
             input_amplitudes (Array): input amplitude array, shape (num_binaries * num_modes, num_times)
             input_phases (Array): input phase array, shape (num_binaries * num_modes, num_times)
-            buffer_time: Time each pad must span, in seconds. Defaults to ``tdi_buffer_time``.
+            buffer_time: Time each pad must span, in seconds: a scalar or one per row. Defaults
+                to ``tdi_buffer_time``.
 
         Returns:
             Padded time, amplitude and phase arrays with shape (num_binaries * num_modes, num_times + 2 * buffer_length).
+
+        Raises:
+            ValueError: if the rows need different numbers of pad points.
         """
         delta_t = self.xp.diff(input_times, axis=-1)
 
-        pad_length_left, pad_length_right, left_dt, right_dt = self.get_tdi_buffers(delta_t, buffer_time)
+        pad_left, pad_right, left_dt, right_dt = self.get_tdi_buffers(delta_t, buffer_time)
+        if np.ptp(pad_left) or np.ptp(pad_right):
+            raise ValueError(
+                "The rows need different numbers of pad points (their edge steps or buffer times "
+                "differ): pad them separately."
+            )
+        pad_length_left, pad_length_right = int(pad_left[0]), int(pad_right[0])
 
         padded_times = self.xp.concatenate(
             [
-                input_times[:, 0:1] - self.xp.arange(pad_length_left, 0, -1) * left_dt,
+                input_times[:, 0:1] - self.xp.arange(pad_length_left, 0, -1) * left_dt[:, None],
                 input_times,
-                input_times[:, -1:] + self.xp.arange(1, pad_length_right + 1) * right_dt,
+                input_times[:, -1:] + self.xp.arange(1, pad_length_right + 1) * right_dt[:, None],
             ],
             axis=-1,
         )
@@ -1727,6 +1753,10 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         nodes are :meth:`get_evaluation_times` in the detector frame, with zero anchors at both
         ends for an STFT target (step 5.5).
 
+        A binary's tracks come from its own samples alone, whatever its batch companions: the
+        binaries of a batch that differ in their numbers of samples or pad points run as separate
+        batches, the parts of :class:`OnFlyTracks`.
+
         Args:
             evaluation_times: Strictly increasing detector-frame times (K,), K >= 2, to use as
                 nodes instead, for every sub-source; no anchors are added. A node outside a
@@ -1781,17 +1811,76 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         input_phases = input_phases.reshape(num_sub, -1)
         input_times = input_times.reshape(num_sub, -1)
 
-        # step 2: Define the time array on which we are gonna evaluate the respone. it will be taken from the non padded one.
-        own_nodes = evaluation_times is None
         # The input nodes are SSB-frame times, dense around the SSB merger. The TDI is evaluated
         # at detector-frame times, where the merger arrives k.x/c (up to ~500 s) earlier or
         # later. Shift the nodes by that delay so the dense part lands on the detector-frame merger.
-        delay = self.detector_frame_delay(ra, dec, merger_time)
-        mode_times = input_times + self.xp.repeat(delay, num_modes)[:, None]
+        delay = self.xp.repeat(self.detector_frame_delay(ra, dec, merger_time), num_modes)
+        # A node t (shifted by D = k.x_1(t_merger)/c) reads the waveform at t - k.x(t)/c minus the
+        # TDI delays, i.e. up to |D| + tdi_buffer_time from the SSB node it came from (k.x(t)/c
+        # drifts away from D over a long signal): each row's input is padded by that much.
+        buffer_time = self.tdi_buffer_time + self.xp.abs(delay)
+
+        # step 3: locate and repeat the sky parameters, polarization and inclination
+        if self.zero_inclination:
+            inclination_in = self.xp.zeros(num_sub)
+        else:
+            inclination_in = self.stack_parameter(inclination, num_modes)
+        sky = (inclination_in, *(self.stack_parameter(p, num_modes) for p in (psi, ra, dec)))
+
+        # A binary's tracks depend on its own samples alone: binaries that differ in their numbers
+        # of samples or pad points (their layout) run as separate batches.
+        samples = (input_times, input_amplitudes, input_phases)
+        layout = self._row_layout(input_times[::num_modes], buffer_time[::num_modes])
+        keys, part_of = np.unique(layout, axis=0, return_inverse=True)
+        settings = (num_modes, evaluation_times, fill_splines)
+        if keys.shape[0] == 1:
+            return self._build_rows(samples, delay, buffer_time, sky, *settings)
+
+        parts = []
+        for k, num_samples in enumerate(keys[:, 0]):
+            binaries = np.flatnonzero(part_of.ravel() == k)
+            rows = (binaries[:, None] * num_modes + np.arange(num_modes)).ravel()
+            index = self.xp.asarray(rows)
+            own = tuple(a[index, -num_samples:] for a in samples)  # without a shorter row's repeats
+            sky_rows = tuple(p[index] for p in sky)
+            part = self._build_rows(own, delay[index], buffer_time[index], sky_rows, *settings)
+            parts.append((rows, part))
+        return _join_tracks(parts, self.xp)
+
+    def _row_layout(self, times: NDArrayLike, buffer_time: NDArrayLike) -> np.ndarray:
+        """``(num_rows, 3)`` host ints: each row's number of samples (without the leading repeats of
+        its first time, see :meth:`get_amp_phase`) and the numbers of points :meth:`pad` adds to
+        them before and after, for one buffer time per row."""
+        num_repeats = self.xp.sum(times == times[:, :1], axis=-1) - 1
+        first = self.xp.take_along_axis(times, num_repeats[:, None], axis=-1)
+        second = self.xp.take_along_axis(times, num_repeats[:, None] + 1, axis=-1)
+        edge_steps = self.xp.concatenate([second - first, times[:, -1:] - times[:, -2:-1]], axis=-1)
+        pad_left, pad_right, _, _ = self.get_tdi_buffers(edge_steps, buffer_time)
+        return np.stack([times.shape[-1] - asnumpy(num_repeats), pad_left, pad_right], axis=-1)
+
+    def _build_rows(
+        self,
+        samples: Tuple[NDArrayLike, NDArrayLike, NDArrayLike],
+        delay: NDArrayLike,
+        buffer_time: NDArrayLike,
+        sky: Tuple[NDArrayLike, ...],
+        num_modes: int,
+        evaluation_times: NDArrayLike,
+        fill_splines: bool,
+    ) -> OnFlyTracks:
+        """Steps 2 to 5.5 of :meth:`build_tdi_tracks` for sub-sources whose ``samples`` (times,
+        amplitudes, phases) and pads have the same lengths; ``delay``, ``buffer_time`` and ``sky``
+        (inclination, psi, ra, dec) hold one value per sub-source."""
+        input_times, input_amplitudes, input_phases = samples
+        num_sub = input_times.shape[0]
+
+        # step 2: Define the time array on which we are gonna evaluate the respone. it will be taken from the non padded one.
+        own_nodes = evaluation_times is None
+        mode_times = input_times + delay[:, None]
         inside = None
         if own_nodes:
             evaluation_times = self.get_evaluation_times(input_times)
-            evaluation_times = evaluation_times + self.xp.repeat(delay, num_modes)[:, None]
+            evaluation_times = evaluation_times + delay[:, None]
         else:
             # The caller's nodes are detector-frame times already. A node outside a sub-source's
             # span is clipped to it: the kernel must not read beyond the padded input.
@@ -1805,14 +1894,12 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
                 )
             evaluation_times = self.xp.clip(nodes, mode_times[:, :1], mode_times[:, -1:])
 
-        # Pad the input on both sides. A node t (shifted by D = k.x_1(t_merger)/c) reads the
-        # waveform at t - k.x(t)/c minus the TDI delays, i.e. up to |D| + tdi_buffer_time from
-        # the SSB node it came from (k.x(t)/c drifts away from D over a long signal).
+        # Pad the input on both sides, by buffer_time (see build_tdi_tracks).
         padded_times, padded_amplitudes, padded_phases = self.pad(
             input_times,
             input_amplitudes,
             input_phases,
-            buffer_time=self.tdi_buffer_time + float(self.xp.max(self.xp.abs(delay))),
+            buffer_time=buffer_time,
         )
 
         tdi_generator = TDTDIonTheFly(
@@ -1827,19 +1914,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             force_backend=self.force_backend,
         )
 
-        # step 3: locate and repeat the sky parameters, polarization and inclination
-        if self.zero_inclination:
-            inclination_in = self.xp.zeros(num_sub)
-        else:
-            inclination_in = self.stack_parameter(inclination, num_modes)
-        psi_in = self.stack_parameter(psi, num_modes)
-        ra_in = self.stack_parameter(ra, num_modes)
-        dec_in = self.stack_parameter(dec, num_modes)
-
         # step 4: generate the TDI on-the-fly response for each source and mode
-        tdi_spline = tdi_generator(
-            inclination_in, psi_in, ra_in, dec_in, return_spline=fill_splines
-        )
+        tdi_spline = tdi_generator(*sky, return_spline=fill_splines)
 
         # step 5.5: extend TDI spline domain to safely taper the signal to zero.
         # STFT boundary snapping in `get_dense_times` can expand the domain by thousands of
@@ -1880,7 +1956,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         return OnFlyTracks(
             output=tdi_spline,
-            num_binaries=num_binaries,
+            num_binaries=num_sub // num_modes,
             num_modes=num_modes,
             eval_times=evaluation_times,
             mode_times=mode_times,
@@ -1893,17 +1969,20 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         Evaluate the tracks of :meth:`build_tdi_tracks` (built with ``fill_splines=True``) on the
         dense data grid and sum the modes: steps 5 and 6 of :meth:`compute_tdi_channels`.
 
+        A batch built in parts is evaluated part by part, each row on its own splines: a row
+        equals its source's single call on the samples they share, and is zero on the others.
+
         Returns:
             Tuple of (dense_times, tdi_channels), shapes (Nbatch, num_times) and
             (Nbatch, num_TDI_channels, num_times).
         """
-        if not tracks.output.fill_splines:
+        parts = tracks.parts or [(None, tracks)]
+        if not all(part.output.fill_splines for _, part in parts):
             raise ValueError(
                 "evaluate_tdi_tracks needs the output splines: build the tracks with "
                 "fill_splines=True."
             )
         num_binaries, num_modes = tracks.num_binaries, tracks.num_modes
-        tdi_spline = tracks.output
 
         # step 5: get the desired dense time array on which to evaluate the response
         dense_times = self.get_dense_times(
@@ -1911,7 +1990,14 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         )  # shape nbinaries * num_modes, num_times
 
         # step 6: evaluate the TDI response on the dense time array
-        tdi_out_raw = tdi_spline.eval_tdi(dense_times, error_out_of_bounds=False)
+        if tracks.parts is None:
+            tdi_out_raw = tracks.output.eval_tdi(dense_times, error_out_of_bounds=False)
+        else:
+            rows_out = [
+                part.output.eval_tdi(dense_times[self.xp.asarray(rows)], error_out_of_bounds=False)
+                for rows, part in parts
+            ]
+            tdi_out_raw = _in_batch_order(rows_out, parts, self.xp)
 
         tdi_out = tdi_out_raw.reshape(num_binaries, num_modes, self.tdi_config.nchannels, -1)
 
@@ -1923,3 +2009,40 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         ]  # reshape and take the time array from the first mode (all modes share the same time array)
 
         return dense_times, tdi_channels
+
+
+def _in_batch_order(arrays, parts, xp):
+    """The per-part ``arrays`` (rows first) joined along their rows, in the batch's row order."""
+    order = np.argsort(np.concatenate([rows for rows, _ in parts]))
+    return xp.concatenate(arrays, axis=0)[xp.asarray(order)]
+
+
+def _join_tracks(parts, xp) -> OnFlyTracks:
+    """The :class:`OnFlyTracks` of a batch built in ``parts`` [(rows, OnFlyTracks)]: a shorter row
+    is filled at its start by repeating its first entry, and the output keeps the node values only
+    (the parts keep their splines)."""
+
+    def join(arrays):
+        n = max(a.shape[-1] for a in arrays)
+        widths = [[(0, 0)] * (a.ndim - 1) + [(n - a.shape[-1], 0)] for a in arrays]
+        filled = [xp.pad(a, w, mode="edge") for a, w in zip(arrays, widths)]
+        return _in_batch_order(filled, parts, xp)
+
+    tracks = [part for _, part in parts]
+    first = tracks[0]
+    fields = ("x", "tdi_amp", "tdi_phase", "phase_ref")
+    output = TDTDIOutput(
+        *(join([getattr(t.output, k) for t in tracks]) for k in fields),
+        fill_splines=False,
+        force_backend=first.output.backend.name.split("_")[-1],
+    )
+    return OnFlyTracks(
+        output=output,
+        num_binaries=sum(t.num_binaries for t in tracks),
+        num_modes=first.num_modes,
+        eval_times=join([t.eval_times for t in tracks]),
+        mode_times=join([t.mode_times for t in tracks]),
+        mode_amplitudes=join([t.mode_amplitudes for t in tracks]),
+        inside=None if first.inside is None else join([t.inside for t in tracks]),
+        parts=parts,
+    )

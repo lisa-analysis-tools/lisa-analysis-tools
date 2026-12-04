@@ -15,7 +15,9 @@ import numpy as np
 
 from lisatools.detector import EqualArmlengthOrbits
 from lisatools.domains import TDSettings
+from lisatools.reftemplate import segment_grid
 from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform, phentax_available
+from tests.test_mbh_heterodyned_template import DAY, DT, FAR, LATE, NEAR, _changed, _waveform
 from tests.test_tdionfly_wrapper_conditioning import T0, _phentax_onfly
 
 THETA = (1e6, 5e5, 0.3, -0.2, 3e4, 0.7, 1.0, 0.4, 1.3, -0.35, 20 * 86400.0)
@@ -176,6 +178,79 @@ class MBHOnFlyTracksSTFTTest(unittest.TestCase):
         self.assertEqual(sub.output.tdi_amp.shape, (8, 3, nodes.size))
         self.assertEqual(sub.output.phase_ref.shape, (8, nodes.size))
         np.testing.assert_array_equal(sub.output.x, sub.eval_times)
+
+
+# FAR starts 2.4 h after NEAR, LATE merges 2000 s later, LIGHT lasts the whole 30 days
+LIGHT = _changed(m1=3e5, m2=1.5e5)
+SOURCES = dict(NEAR=NEAR, FAR=FAR, LATE=LATE, LIGHT=LIGHT)
+BATCHES = (("NEAR", "FAR"), ("FAR", "NEAR"), ("NEAR", "LATE"), ("NEAR", "LIGHT"))
+
+
+def _batch(*names):
+    return tuple(np.array(column) for column in zip(*(SOURCES[name] for name in names)))
+
+
+@unittest.skipUnless(phentax_available, "phentax not available")
+class BatchIndependenceTest(unittest.TestCase):
+    """A source's tracks, channels and template do not depend on its batch companions. phentax's
+    batched modes differ from a single call's in the last bits (8e-17 of the amplitudes, 1e-12
+    rad), hence the 1e-9 bounds."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.out, cls.templates = {}, {}
+        for domain, stft_dt in (("FD", None), ("STFT", DAY)):
+            wf = _waveform(stft_dt=stft_dt)
+            for names in [(name,) for name in SOURCES] + list(BATCHES):
+                tracks = wf.build_tdi_tracks(*_batch(*names))
+                cls.out[domain, names] = (tracks, *wf.evaluate_tdi_tracks(tracks))
+                if domain == "STFT":
+                    template, _, start_times = wf(*_batch(*names))
+                    cls.templates[names] = segment_grid(wf).place(template, start_times)
+            del wf
+
+    @classmethod
+    def tearDownClass(cls):
+        del cls.out, cls.templates
+
+    def _rows(self):
+        for domain in ("FD", "STFT"):
+            for names in BATCHES:
+                for b, name in enumerate(names):
+                    yield domain, names, b, name
+
+    def test_a_row_equals_its_single_call(self):
+        num_modes = 8
+        for domain, names, b, name in self._rows():
+            with self.subTest(domain=domain, batch=names, row=name):
+                batch, times, channels = self.out[domain, names]
+                single, (t1,), (x1,) = self.out[domain, (name,)]
+                rows = slice(b * num_modes, (b + 1) * num_modes)
+                # the tracks at the single call's nodes
+                k = np.searchsorted(batch.output.x[b * num_modes], single.output.x[0])
+                nodes = batch.output.x[rows][:, k]
+                np.testing.assert_allclose(nodes, single.output.x, rtol=0, atol=1e-6)
+                c, c1 = _envelope(batch.output)[rows][..., k], _envelope(single.output)
+                self.assertLessEqual(np.abs(c - c1).max(), 1e-9 * np.abs(c1).max())
+                phase_ref = batch.output.phase_ref[rows][:, k]
+                self.assertLessEqual(np.abs(phase_ref - single.output.phase_ref).max(), 1e-9)
+                # the channels: every sample of the single call is in the row, the others are zero
+                t, x = times[b], channels[b]
+                k0 = int(np.rint((t1[0] - t[0]) / DT))
+                self.assertTrue(0 <= k0 <= t.size - t1.size, (k0, t.size, t1.size))
+                shared = np.s_[k0 : k0 + t1.size]
+                np.testing.assert_array_equal(t[shared], t1)
+                self.assertLessEqual(np.abs(x[:, shared] - x1).max(), 1e-9 * np.abs(x1).max())
+                np.testing.assert_array_equal(np.delete(x, shared, axis=-1), 0.0)
+
+    def test_the_template_of_a_row_equals_its_single_call(self):
+        # STFT waveform: the batch row and the single call, both placed on the data grid
+        for names in BATCHES:
+            for b, name in enumerate(names):
+                with self.subTest(batch=names, row=name):
+                    single = self.templates[(name,)][0]
+                    difference = np.abs(self.templates[names][b] - single).max()
+                    self.assertLessEqual(difference, 1e-9 * np.abs(single).max())
 
 
 if __name__ == "__main__":

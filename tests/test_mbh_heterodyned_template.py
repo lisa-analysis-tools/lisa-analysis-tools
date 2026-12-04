@@ -34,14 +34,13 @@ m1, dist, phi, t_merge = THETA[0], THETA[4], THETA[5], THETA[10]
 NEAR = _changed(m1=m1 * (1 + 1e-6), phi=phi + 1e-3, dist=dist * 1.001)
 FAR = _changed(m1=m1 * 1.01)
 LATE = _changed(t_merge=t_merge + 2000.0)
-# NEAR moved by 2000 s: the same masses, so in a batch with NEAR neither row is padded (padding a
-# shorter row changes the onset of the others: a property of the waveform's batches)
+# NEAR moved by 2000 s (the same masses)
 NEAR_LATE = (*NEAR[:-1], NEAR[-1] + 2000.0)
 
 
-def _waveform():
-    """30 days at 5 s, one-day STFT segments; with start_freq = 2e-4 the signal lasts 12.8 days
-    (days 7.2 to 20)."""
+def _waveform(stft_dt=DAY):
+    """30 days at 5 s, one-day STFT segments (``stft_dt=None``: an FD target); with
+    start_freq = 2e-4 the signal lasts 12.8 days (days 7.2 to 20)."""
     return PhenomTHMTDIOnFlyWaveform(
         waveform_kwargs=dict(
             higher_modes=[21, 33, 44],
@@ -60,7 +59,7 @@ def _waveform():
         orbits=EqualArmlengthOrbits(force_backend="cpu"),
         start_freq=2e-4,
         use_reference_time=True,
-        stft_dt=DAY,
+        stft_dt=stft_dt,
         freq_min=1e-5,
         freq_max=0.1,
         force_backend="cpu",
