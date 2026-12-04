@@ -13,6 +13,7 @@ the calls before it: plain calls of the waveform are the reference values.
 import gc
 import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -33,6 +34,7 @@ def _changed(**values):
 NEAR = _changed(p0=PAR[3] + 1e-6, Pp=PAR[9] + 1e-3, dist=PAR[6] * 1.001)
 NEAR2 = _changed(p0=PAR[3] - 1e-6, Pr=PAR[11] + 1e-3, dist=PAR[6] * 0.999)
 FAR = _changed(m1=PAR[0] * 1.01)
+SHIFTED = _changed(qK=PAR[7] + 0.03)  # near, but FEW's free selection drops the (2, 2, 0, 4) mode
 REFUSED = _changed(e0=0.95)
 
 
@@ -51,6 +53,15 @@ def _release(obj, *names):
 
 def _relative(a, b, scale):
     return np.linalg.norm(a - b) / np.linalg.norm(scale)
+
+
+def _few_unavailable():
+    """The errors that mean FEW (gpu_backend) or its data files are not available here."""
+    try:
+        from few.utils.exceptions import FileManagerException, MissingDependency
+    except ImportError:
+        return (ImportError,)
+    return (ImportError, FileManagerException, MissingDependency)
 
 
 class EMRIHeterodynedTemplateTest(unittest.TestCase):
@@ -81,7 +92,7 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
                 force_backend="cpu",
             )
             cls.h0 = cls.wf(*PAR, **KW)[0]
-        except Exception as exc:  # pragma: no cover
+        except _few_unavailable() as exc:  # pragma: no cover
             raise unittest.SkipTest(f"FEW unavailable: {exc}")
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
 
@@ -227,9 +238,70 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
             emri_heterodyned_template(types.SimpleNamespace(analysis_domain="STFT"))
         with self.assertRaisesRegex(ValueError, "overlap"):
             emri_heterodyned_template(self.wf, overlap=2)
-        self.assertEqual(self.het.correction.n_side, self.wf.n_side)
+        # the tables' own band and tail, not the waveform's fill band (n_side 30)
+        self.assertEqual((self.het.correction.n_side, self.het.correction.tail), (60, 64800.0))
         with self.assertRaisesRegex(ValueError, r"positionally.*\['dec', 'ra'\]"):
             self.het(*PAR[:12], ra=PAR[12], dec=PAR[13], **KW)
+
+    def test_pinned_fallback_takes_the_reference_modes(self):
+        """pin_fallback_modes: while a reference is set, the fallback is called with its modes; a
+        new reference's own template keeps its free selection. (Off: the plain waveform call, as
+        test_far_proposal_is_the_fallback checks.)"""
+        from lisatools.sources.emri.reftemplate import emri_heterodyned_template
+        from lisatools.sources.emri.waveform import EMRISparseSTFTWaveform
+
+        call = EMRISparseSTFTWaveform.__call__
+        het = emri_heterodyned_template(self.wf, pin_fallback_modes=True)
+        with mock.patch.object(EMRISparseSTFTWaveform, "__call__", autospec=True, side_effect=call):
+            het.set_reference(*PAR, **KW)
+            out = het(*FAR, **KW)[0]
+            made_reference, made_far = EMRISparseSTFTWaveform.__call__.call_args_list
+        modes = het.tracks_of.modes
+        self.assertNotIn("mode_selection", made_reference.kwargs)
+        self.assertEqual(made_far.kwargs["mode_selection"], modes)
+        self.assertFalse(het.last_heterodyned[0])
+        np.testing.assert_array_equal(out, self.wf(*FAR, **KW, mode_selection=modes)[0])
+        np.testing.assert_array_equal(het.fallback(*FAR, **KW)[0], out)
+
+        # SHIFTED's free selection drops a harmonic of PAR's: pinned to PAR's list it would differ
+        with mock.patch.object(EMRISparseSTFTWaveform, "__call__", autospec=True, side_effect=call):
+            het.set_reference(*SHIFTED, **KW)
+            (made_reference,) = EMRISparseSTFTWaveform.__call__.call_args_list
+        self.assertNotIn("mode_selection", made_reference.kwargs)
+        np.testing.assert_array_equal(het(*SHIFTED, **KW)[0], self.wf(*SHIFTED, **KW)[0])
+        self.assertTrue(het.last_heterodyned[0])
+
+    def test_pinned_fallback_does_not_jump(self):
+        """A proposal whose free selection differs from the reference's (SHIFTED drops one): with
+        the option, its heterodyned and fallback templates differ by the small near-proposal
+        error; the free fallback differs by O(1), the jump the option removes."""
+        from lisatools.sources.emri.reftemplate import emri_heterodyned_template
+
+        het = emri_heterodyned_template(self.wf, pin_fallback_modes=True)
+        het.set_reference(*PAR, **KW)
+        out = het(*SHIFTED, **KW)[0]
+        self.assertTrue(het.last_heterodyned[0])
+        pinned, free = het.fallback(*SHIFTED, **KW)[0], self.wf(*SHIFTED, **KW)[0]
+        self.assertLess(_relative(out, pinned, pinned - self.h0), 1e-2)
+        self.assertGreater(_relative(out, free, pinned - self.h0), 1.0)
+
+    def test_boxcar_window(self):
+        """tukey_alpha = 0 (a boxcar window, as the waveform makes its templates): the factory
+        passes that window to the grid and the reference returns the fallback's template. The
+        fixture's tukey_alpha is set to 0 for the test, rather than building a second waveform
+        (5.5 GB): with cubic_tol=-1 every segment is windowed with stft_window."""
+        from lisatools.sources.emri.reftemplate import emri_heterodyned_template
+
+        alpha, self.wf.tukey_alpha = self.wf.tukey_alpha, 0.0
+        try:
+            het = emri_heterodyned_template(self.wf)
+            np.testing.assert_array_equal(het.correction.grid.window, np.ones(self.wf.nperseg))
+            het.set_reference(*PAR, **KW)
+            out = het(*PAR, **KW)[0]
+            self.assertTrue(het.last_heterodyned[0])
+            np.testing.assert_array_equal(out, self.wf(*PAR, **KW)[0])
+        finally:
+            self.wf.tukey_alpha = alpha
 
 
 HARMONICS = [(2, 0, 0), (-2, 0, 0), (2, 0, 1)]

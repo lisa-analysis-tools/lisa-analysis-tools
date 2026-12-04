@@ -24,6 +24,16 @@ PAR = (1e6, 10.0, 0.9, 9.5, 0.3, 1.0, 1.0, 0.5, 2.0, 0.3, 0.0, 1.2, 1.1, 0.4)
 KW = dict(mode_selection_threshold=1e-2)
 
 
+def _few_unavailable():
+    """The errors that mean FEW (gpu_backend) or its data files are not available here: any other
+    failure while building a waveform is a failure, not a skip."""
+    try:
+        from few.utils.exceptions import FileManagerException, MissingDependency
+    except ImportError:
+        return (ImportError,)
+    return (ImportError, FileManagerException, MissingDependency)
+
+
 def _release(obj, *names):
     """Drop the waveforms held in ``obj.<names>`` and collect (FEW's amplitude data is large)."""
     for name in names:
@@ -70,7 +80,7 @@ class SparseSTFTWaveformTest(unittest.TestCase):
             cls.dense = EMRITDIWaveform(orbits=EqualArmlengthOrbits(force_backend="cpu"), **cls.common)
             cls.sparse = EMRISparseSTFTWaveform(orbits=EqualArmlengthOrbits(force_backend="cpu"), **cls.common)
             cls.sparse(*PAR, **KW)
-        except Exception as exc:  # pragma: no cover
+        except _few_unavailable() as exc:  # pragma: no cover
             raise unittest.SkipTest(f"FEW unavailable: {exc}")
 
     @classmethod
@@ -106,7 +116,6 @@ class SparseSTFTWaveformTest(unittest.TestCase):
     def test_move_scores_rows_in_one_call(self):
         """The move's one call for a split equals the single-row calls and its per-row loop, bit for
         bit, for two rows on response grids of different lengths (one kernel call each)."""
-        from few.trajectory.pool import reset_stepper
         from lisatools.globalfit.moves.emrispecialmove import EMRISpecialMove
 
         other = list(PAR)
@@ -117,25 +126,19 @@ class SparseSTFTWaveformTest(unittest.TestCase):
         move.waveform_like_method = "__call__"
         move.waveform_like_kwargs = KW
         response, _ = self.sparse._sparse_setup()
-        inspiral = response.few_gen.inspiral_generator
 
-        def fresh(fn):
-            # FEW's DOPR853 keeps its step-size controller state from one trajectory to the next:
-            # every sequence of FEW calls starts from a fresh stepper, so the comparisons see the
-            # rows and not the previous trajectory
-            reset_stepper(inspiral)
-            return fn()
-
+        # every FEW call of the sparse response starts from a fresh stepper (few_holder), so the
+        # comparisons see the rows and not the previous trajectory
         record = mock.patch.object(response, "tracks_by_grid_length", wraps=response.tracks_by_grid_length)
         with record as by_length:
-            single = [fresh(lambda: self.sparse(*rows[0], **KW))]
+            single = [self.sparse(*rows[0], **KW)]
             single.append(self.sparse(*rows[1], **KW))
-            batched = fresh(lambda: move._emri_signal_op(rows, 0))
+            batched = move._emri_signal_op(rows, 0)
         self.assertEqual(by_length.call_count, 3)
         sizes = [np.size(g) for g in by_length.call_args_list[2].args[1]]
         self.assertNotEqual(sizes[0], sizes[1])
         with mock.patch.object(self.sparse, "accepts_batch", False):
-            per_row = fresh(lambda: move._emri_signal_op(rows, 0))
+            per_row = move._emri_signal_op(rows, 0)
 
         self.assertEqual(batched[0].shape, (2,) + single[0][0].shape[1:])
         for k in range(3):
@@ -319,7 +322,7 @@ class PolarizationFallbackTest(unittest.TestCase):
             cls.dense, cls.sparse = _build(EMRI_SUM_KWARGS, int(5 * DAY / DT), T0 - DAY, cubic_tol=0.3)
             cls.ref = _production_on_data_grid(cls.dense, PLUNGE_PAR, KW)
             cls.item = _item(cls.sparse, PLUNGE_PAR, KW)
-        except Exception as exc:  # pragma: no cover
+        except _few_unavailable() as exc:  # pragma: no cover
             raise unittest.SkipTest(f"FEW unavailable: {exc}")
 
     @classmethod
@@ -498,7 +501,7 @@ class ProductionEdgeCasesTest(unittest.TestCase):
     def setUp(self):
         try:
             from few.waveform import FastKerrEccentricEquatorialFlux  # noqa: F401
-        except Exception as exc:  # pragma: no cover
+        except _few_unavailable() as exc:  # pragma: no cover
             raise unittest.SkipTest(f"FEW unavailable: {exc}")
 
     def tearDown(self):

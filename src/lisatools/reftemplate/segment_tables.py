@@ -43,8 +43,13 @@ class SegmentTables(Correction):
     Args:
         grid: STFT segment grid of the templates.
         tail: Duration kept exact before the end of the reference's tracks and around its
-            signal [s].
-        n_side: Bins kept on each side of a component's frequency range over a segment.
+            signal [s]. Default 18 h: on a plunging EMRI (36 d) 12 h left a worst error
+            ``sqrt(<delta|delta>)`` of 3.7e-3 / 2.1e-2 at one / ten proposal steps, almost all in
+            the last tabled segment; 18 h gives 9.9e-4 / 2.9e-3. Calibrated on that one source.
+        n_side: Frequency bins kept on each side of a component's track over a segment, in the
+            tables. Default 60: within a factor 1.5 of the full band on an 8 d EMRI with the
+            waveform's Tukey window (30 was 3.5x the full band's error). Calibrated on that one
+            source.
         max_width: Widest band kept in the tables [bins] (``None``: no limit).
         max_elements: Complex numbers in one temporary of ``segments x C x nch x nperseg``; the
             segments per block follow from it (at least one), for the passes over the reference
@@ -58,8 +63,8 @@ class SegmentTables(Correction):
         self,
         grid: SegmentGrid,
         *,
-        tail: float = 43200.0,
-        n_side: int = 30,
+        tail: float = 64800.0,
+        n_side: int = 60,
         max_width: int | None = None,
         max_elements: int = 2**24,
         precision="single",

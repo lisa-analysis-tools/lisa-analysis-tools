@@ -105,10 +105,11 @@ def emri_heterodyned_template(
     *,
     fallback=None,
     max_drift=0.6,
-    tail=43200.0,
-    n_side=None,
+    tail=64800.0,
+    n_side=60,
     precision="single",
     overlap=1,
+    pin_fallback_modes=False,
 ) -> HeterodynedTemplate:
     """:class:`HeterodynedTemplate` of a sparse EMRI ``waveform``, corrected by segment tables.
 
@@ -124,10 +125,23 @@ def emri_heterodyned_template(
         fallback: Another generator with the waveform's signature (the dense
             :class:`EMRITDIWaveform`); its templates are placed on the data grid.
         max_drift: As :class:`HeterodynedTemplate`.
-        tail, n_side, precision: As :class:`SegmentTables` (``n_side`` default:
-            ``waveform.n_side``).
+        tail: Duration kept exact before the end of the reference's tracks [s] (see
+            :class:`SegmentTables`). 12 h left a plunging 36 d source at 3.7e-3 / 2.1e-2 (worst
+            ``sqrt(<delta|delta>)`` at one / ten steps), 18 h gives 9.9e-4 / 2.9e-3; calibrated
+            on that one source.
+        n_side: Frequency bins kept on each side of a harmonic's track in the tables (not the
+            waveform's own fill band ``waveform.n_side``). 60 is within a factor 1.5 of the
+            full band on an 8 d source with the waveform's Tukey window; calibrated on that one
+            source.
+        precision: As :class:`SegmentTables`.
         overlap: Of :func:`segment_grid`. The waveform makes the contiguous grid only: with
             ``overlap > 1`` a ``fallback`` must produce the overlapping grid (used as given).
+        pin_fallback_modes: While a reference is set, call the fallback with the reference's
+            FEW modes (``mode_selection=tracks_of.modes``), as the tracks are built, so that a
+            row that falls back does not jump with a change of the selected harmonics (O(1) in
+            ``sqrt(<d|d>)`` measured). The reference's own template keeps its free selection. A
+            caller's ``mode_selection`` chooses the reference's list and is replaced by it
+            afterwards, as for the tracks; a custom ``fallback`` must accept that keyword.
 
     Raises:
         ValueError: if ``waveform`` is not an :class:`EMRISparseSTFTWaveform`, or ``overlap > 1``
@@ -144,16 +158,30 @@ def emri_heterodyned_template(
             f"overlap={overlap}: the waveform's templates are on the contiguous grid; pass a "
             "fallback that produces the overlapping grid."
         )
-    xp, grid = waveform.xp, segment_grid(waveform, overlap=overlap)
+    xp = waveform.xp
+    grid = segment_grid(waveform, overlap=overlap, window=asnumpy(waveform.stft_window))
     if fallback is None:
         fallback = waveform  # already on the data grid
     elif overlap == 1:
         fallback = _on_data_grid(fallback, grid, xp)
-    n_side = waveform.n_side if n_side is None else n_side
     correction = SegmentTables(grid, tail=tail, n_side=n_side, precision=precision, xp=xp)
-    return HeterodynedTemplate(
-        fallback, _ReferenceModeTracks(waveform), correction, max_drift=max_drift
-    )
+    template = _ModePinnedTemplate if pin_fallback_modes else HeterodynedTemplate
+    return template(fallback, _ReferenceModeTracks(waveform), correction, max_drift=max_drift)
+
+
+class _ModePinnedTemplate(HeterodynedTemplate):
+    """:class:`HeterodynedTemplate` whose fallback takes the reference's FEW modes while a
+    reference is set (``pin_fallback_modes``). ``set_reference`` clears the reference before it
+    calls the fallback, so a new reference's template takes its own free selection."""
+
+    def __init__(self, fallback, tracks_of, correction, max_drift):
+        self._free_fallback = fallback
+        super().__init__(self._pinned_fallback, tracks_of, correction, max_drift=max_drift)
+
+    def _pinned_fallback(self, *params, **kwargs):
+        if self._reference is not None:
+            kwargs = {**kwargs, "mode_selection": self.tracks_of.modes}
+        return self._free_fallback(*params, **kwargs)
 
 
 class _ReferenceModeTracks:

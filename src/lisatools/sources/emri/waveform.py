@@ -449,6 +449,16 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
                    fallback_via_polarizations=self.fallback_via_polarizations)
         return out
 
+    @property
+    def stft_window(self):
+        """The ``(nperseg,)`` window of every STFT segment of the templates, on this waveform's
+        array module: Tukey of ``tukey_alpha``, a boxcar for ``tukey_alpha = 0``."""
+        from ...utils.utility import tukey
+
+        if self.tukey_alpha:
+            return tukey(self.nperseg, alpha=self.tukey_alpha, xp=self.xp)
+        return self.xp.ones(self.nperseg)
+
     def _sparse_setup(self):
         """The sparse response and the track accumulator of this waveform's STFT grid."""
         if self._sparse_response is None:
@@ -643,17 +653,15 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         start for every source. ``merger_time`` is ignored, as in :class:`EMRITDIWaveform`.
         """
         from ...stft_tracks import stft_templates_from_tracks
-        from ...utils.utility import tukey
 
         xp = self.xp
         source, num, _ = self._track_source(*args, ra=ra, dec=dec, **kwargs)
         accumulator = self._accumulator
-        window = tukey(self.nperseg, alpha=self.tukey_alpha, xp=xp) if self.tukey_alpha else xp.ones(self.nperseg)
         num_seg = self.domain_settings.N // self.nperseg
         segment_start = self._sample_times(np.arange(num_seg) * self.nperseg)
         template, info = stft_templates_from_tracks(
             source, accumulator, segment_start, self.dt, n_side=self.n_side, cubic_tol=self.cubic_tol,
-            max_half_width=self.max_half_width, window=window, return_info=True)
+            max_half_width=self.max_half_width, window=self.stft_window, return_info=True)
         self.last_segment_mode = info["mode"]
         start_freqs = xp.full(num, accumulator.f_min)
         start_times = xp.full(num, float(self.data_t0))
