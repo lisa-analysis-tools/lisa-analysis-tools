@@ -29,7 +29,7 @@ from tqdm import tqdm
 
 from ..analysiscontainer import AnalysisContainerArray
 from ..datacontainer import DataResidualArray
-from ..domains import FDSettings, STFTSettings, TDSettings
+from ..domains import DomainBase, FDSettings, STFTSettings, TDSettings
 from ..utils.utility import windowfun
 from .gathergalaxy import gather_gb_samples
 
@@ -449,7 +449,7 @@ class BackendConsumer:
             else:
                 self.backend = backend
         elif curr is not None:
-            self.backend = GFHDFBackend(curr.main_file_path, read_only=True)
+            self.backend = GFHDFBackend(curr.general_info.main_file_path, read_only=True)
         else:
             raise ValueError("Must provide either curr or backend.")
 
@@ -1443,15 +1443,19 @@ class SubmissionWriter(BackendConsumer):
         ess: int = 10000,
         detection_criteria: DetectionCriteria = None,
         run_metadata: RunMetadata = None,
+        residual_walkers: int | None = None,
     ):
         """
         Args:
             run_metadata: RunMetadata of an existing submission (e.g. `RunMetadata.from_submission`), to
                 write the posteriors into that submission folder at a later time. If None, a new
                 submission is created from `curr`.
+            residual_walkers: how many walkers the residuals file holds, the first ones of the cold chain
+                (None: all of them).
         """
 
         super().__init__(curr=curr, backend=backend)
+        self.residual_walkers = residual_walkers
 
         # samples are loaded lazily (see `load_samples`), so that the metadata can be written
         # even if the sample post-processing fails
@@ -2065,7 +2069,7 @@ class SubmissionWriter(BackendConsumer):
         logger.info(f"Saved input data to {data_filepath}")
 
         residuals_filepath = os.path.join(self.submission_folder, "residuals.h5")
-        save_residuals(acs, residuals_filepath)
+        save_residuals(acs, residuals_filepath, walkers=self.residual_walkers)
         logger.info(f"Saved residuals to {residuals_filepath}")
 
     def _write_run_metadata(self):
@@ -2082,7 +2086,14 @@ class SubmissionWriter(BackendConsumer):
         # filled by `write_posteriors` as the posteriors of each source type are written
         self.run_metadata.found_source_types_list = []
         self._write_run_metadata()
-        self.save_data_and_residuals(acs)
+        # the residuals of the walkers are a large file: failing to save it must not cost the posteriors
+        # (`write_submission` raises for it once they are written)
+        self._residuals_failure = None
+        try:
+            self.save_data_and_residuals(acs)
+        except Exception as exc:
+            logger.exception("Could not save the input data and the residuals")
+            self._residuals_failure = f"input data and residuals: {type(exc).__name__}: {exc}"
 
         # a broken branch must not prevent the metadata of the others from being written
         for branch in self.resolvable_branches:
@@ -2184,31 +2195,49 @@ class SubmissionWriter(BackendConsumer):
                 scripts/postprocess_submission.py.
         """
         self.write_metadata(acs)
-        if defer:
-            # the stochastic branches are written together, so deferring one defers all of them
-            if any(b in defer for b in self.stochastic_branches):
-                defer = list(defer) + [b for b in self.stochastic_branches if b not in defer]
-            logger.info(f"Posteriors deferred for branches {defer}")
-            self.write_posteriors(acs, branches=[b for b in self.branches if b not in defer])
-        else:
-            self.write_posteriors(acs)
+        try:
+            if defer:
+                # the stochastic branches are written together, so deferring one defers all of them
+                if any(b in defer for b in self.stochastic_branches):
+                    defer = list(defer) + [b for b in self.stochastic_branches if b not in defer]
+                logger.info(f"Posteriors deferred for branches {defer}")
+                self.write_posteriors(acs, branches=[b for b in self.branches if b not in defer])
+            else:
+                self.write_posteriors(acs)
+        except RuntimeError as exc:
+            if self._residuals_failure is None:
+                raise
+            raise RuntimeError(f"{exc}; {self._residuals_failure}") from exc
+        if self._residuals_failure is not None:
+            raise RuntimeError(f"Submission writing failed for the {self._residuals_failure}")
 
 
 # === Save residuals ====
 
-def save_residuals(data: AnalysisContainerArray | DataResidualArray, filepath: str):
+def save_residuals(
+    data: AnalysisContainerArray | DomainBase | DataResidualArray, filepath: str, walkers: int | None = None
+):
     """
     Save residuals from the analysis container array to a file.
-    
+
     Args:
-        data: AnalysisContainerArray or DataResidualArray containing the residuals to save.
+        data: AnalysisContainerArray (one ``residual_<walker>`` dataset per walker), or a single array (a
+            ``data`` dataset).
         filepath: Path to the file where the residuals should be saved.
+        walkers: of an AnalysisContainerArray, how many walkers to save, the first ones (None: all of them).
     """
     with h5py.File(filepath, "w") as f:
-        _save_residuals_to_handle(data, f)
+        _save_residuals_to_handle(data, f, walkers=walkers)
 
-def _save_residuals_to_handle(data, h5obj, label=None):
-    if isinstance(data, DataResidualArray):
+def _save_residuals_to_handle(data, h5obj, label=None, walkers=None):
+    if isinstance(data, AnalysisContainerArray):
+        if label is None:
+            label = "residual"
+        for i, ac in enumerate(data.acs[:walkers]):
+            _save_residuals_to_handle(ac.data_res_arr, h5obj, label=f"{label}_{i}")
+
+    # the run holds its data and residuals as DomainBase arrays; DataResidualArray is their legacy wrapper
+    elif isinstance(data, (DomainBase, DataResidualArray)):
         residual_array = data.data_res_arr.arr
         if hasattr(residual_array, "get"):
             residual_array = residual_array.get()
@@ -2216,11 +2245,9 @@ def _save_residuals_to_handle(data, h5obj, label=None):
             label = "data"
         h5obj.create_dataset(label, data=residual_array)
 
-    elif isinstance(data, AnalysisContainerArray):
-        if label is None:
-            label = "residual"
-        for i, ac in enumerate(data.acs):
-            _save_residuals_to_handle(ac.data_res_arr, h5obj, label=f"{label}_{i}")
+    else:
+        # an unknown type used to be skipped, which left an empty file behind
+        raise TypeError(f"cannot save the residuals of a {type(data).__name__}")
 
 
 # ─── DetectionCriteria ────────────────────────────────────────────────────────

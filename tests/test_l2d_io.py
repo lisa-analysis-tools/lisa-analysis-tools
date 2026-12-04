@@ -156,6 +156,20 @@ class LoadRunTest(_RunFolder):
         self.assertEqual(cfg.compute.backend, "cpu")
         self.assertIsNone(cfg.compute.gpus)
 
+    def test_overrides_replace_values_before_validation(self):
+        run = self.make_run(global_yaml(compute="{gpus: [0, 1, 2], backend: cuda12x}"))
+        pinned = []
+        with mock.patch.object(l2d_io, "_jax_gpus", lambda gpus: pinned.append(list(gpus)) or list(gpus)):
+            cfg = load_run(run, overrides={"compute": {"gpus": [0]}})
+        self.assertEqual(cfg.compute.gpus, [0])
+        self.assertEqual(cfg.compute.backend, "cuda12x")  # what is not overridden is kept
+        self.assertEqual(pinned, [[0]])  # the pin is first-come: it must never see the file's cards
+
+    def test_an_unknown_key_in_an_override_is_an_error(self):
+        with self.assertRaises(ValidationError) as ctx:
+            load_run(self.make_run(), overrides={"sampler": {"nwalker": 8}})
+        self.assertIn(("extra_forbidden", "sampler.nwalker"), error_keys(ctx.exception))
+
     def test_wrong_schema_version(self):
         self.assertLoadError("value_error", "schema_version", schema_version="2")
 

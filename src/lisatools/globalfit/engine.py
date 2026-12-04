@@ -215,6 +215,8 @@ class GeneralSettings(Settings):
     # branches whose posteriors are not written at the end of the run; produce them later with
     # scripts/postprocess_submission.py (psd/galfor defer the whole stochastic component)
     defer_posteriors: list[str] = dataclasses.field(default_factory=list)
+    # walkers the submission's residuals file holds, the first ones of the cold chain (None: all of them)
+    residual_walkers: Optional[int] = None
     input_data_link: Optional[str] = None
     input_reference: Optional[str] = None
     noise_model: Optional[str] = None

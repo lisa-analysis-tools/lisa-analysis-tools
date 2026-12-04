@@ -46,6 +46,7 @@ MAPPED = {
         "num_iterations": "num_iterations",
         "backup_iter": "backup_iter",
         "defer_posteriors": "defer_posteriors",
+        "residual_walkers": "residual_walkers",
     },
     "sampler": {"nwalkers": "nwalkers", "ntemps": "ntemps"},
     "compute": {"gpus": "gpus", "backend": "gpu_backend"},
@@ -183,6 +184,12 @@ class ConversionTest(_Config):
         self.assertEqual(settings.submission_parent_folder, str(self.run_dir / "results"))
         _, settings = self.settings(run=dict(name="r", output_dir="out"))
         self.assertIsNone(settings.submission_parent_folder)
+
+    def test_residual_walkers(self):
+        _, settings = self.settings()
+        self.assertIsNone(settings.residual_walkers)  # every walker
+        _, settings = self.settings(run=dict(name="r", output_dir="out", residual_walkers=6))
+        self.assertEqual(settings.residual_walkers, 6)
 
     def test_auto_taper_is_one_over_min_freq(self):
         _, settings = self.settings()

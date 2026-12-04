@@ -72,6 +72,7 @@ class RunSection(_Section):
     backup_iter: PositiveInt = 5
     submission_dir: RunPath | None = None
     defer_posteriors: list[str] = []  # branches post-processed later by scripts/postprocess_submission.py
+    residual_walkers: PositiveInt | None = None  # walkers the submission's residuals file holds, the first ones; null: all
 
 
 class SamplerSection(_Section):
@@ -574,10 +575,14 @@ class RunConfig(_Section):
         return self
 
 
-def load_run(path: str | Path) -> RunConfig:
+def load_run(path: str | Path, overrides: dict[str, dict] | None = None) -> RunConfig:
     """Load a run folder (``global.yaml`` + ``blocks/*.yaml``) or a single resolved config file.
 
     Relative paths inside are relative to that folder (for a file: the folder it sits in).
+
+    ``overrides`` replaces values of the file before it is validated, as ``{section: {key: value}}``: what a
+    script changes for its own run of the config (the post-processing cards, which the JAX pin of
+    ``compute.gpus`` must be the first to see).
     """
     path = Path(path).absolute()
     if path.is_dir():
@@ -589,6 +594,8 @@ def load_run(path: str | Path) -> RunConfig:
     else:
         raw = read_yaml(path)
         run_dir = path.parent
+    for section, values in (overrides or {}).items():
+        raw[section] = {**(raw.get(section) or {}), **values}
     return RunConfig.model_validate(raw, context={"run_dir": run_dir})
 
 

@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from lisatools.analysiscontainer import AnalysisContainerArray
+from lisatools.domains import FDSettings, FDSignal
 from lisatools.globalfit.postprocessing import (
     PARAMETER_INFO_REGISTRY,
     OccupancyDetectionCriteria,
@@ -16,6 +18,7 @@ from lisatools.globalfit.postprocessing import (
     SourceMetadata,
     StochasticMetadata,
     SubmissionWriter,
+    save_residuals,
 )
 
 NSAMP = 50
@@ -56,6 +59,7 @@ def _make_writer(parent, run_metadata=None):
         general_info=SimpleNamespace(sensitivity_backend=None),
     )
     writer._ess_submission = NSAMP
+    writer.residual_walkers = None
     writer.detection_criteria = OccupancyDetectionCriteria()
     writer.run_metadata = run_metadata or RunMetadata(
         global_fit_version="test_v1",
@@ -67,6 +71,25 @@ def _make_writer(parent, run_metadata=None):
     writer.save_data_and_residuals = lambda acs: None
     writer.process_samples = lambda ess, return_inds: _fake_samples()
     return writer
+
+
+def _fd_signal(value):
+    """A 3-channel frequency-domain array (a ``DomainBase``, what the run holds) filled with ``value``."""
+    return FDSignal(np.full((3, 8), value, dtype=complex), FDSettings(N=8, df=1e-4, force_backend="cpu"))
+
+
+def _walker_array(nwalkers):
+    """An AnalysisContainerArray of ``nwalkers`` walkers; walker ``w``'s residual is filled with ``w``."""
+    acs = object.__new__(AnalysisContainerArray)
+    acs.acs = np.array([SimpleNamespace(data_res_arr=_fd_signal(w)) for w in range(nwalkers)], dtype=object)
+    return acs
+
+
+def _datasets(path):
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        return {name: f[name][()] for name in f}
 
 
 def _ar1(nsteps, nwalkers, tau, ncols, seed=0):
@@ -175,6 +198,61 @@ class KeptStageTest(unittest.TestCase):
             act = consumer.compute_auto_correlation_time()["mbh"]
         self.assertIn("NaN values found in ACT", "\n".join(logs.output))
         self.assertEqual(act[1], 1.0)
+
+
+class ResidualFilesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "out.h5")
+        self.parent = tmp.name
+
+    def test_a_domain_array_is_written(self):
+        save_residuals(_fd_signal(2.0), self.path)
+        saved = _datasets(self.path)
+        self.assertEqual(list(saved), ["data"])
+        np.testing.assert_array_equal(saved["data"], np.full((3, 8), 2.0, dtype=complex))
+
+    def test_every_walker_is_written_by_default(self):
+        save_residuals(_walker_array(4), self.path)
+        saved = _datasets(self.path)
+        self.assertEqual(sorted(saved), ["residual_0", "residual_1", "residual_2", "residual_3"])
+        np.testing.assert_array_equal(saved["residual_3"], np.full((3, 8), 3.0, dtype=complex))
+
+    def test_only_the_first_walkers_asked_for(self):
+        save_residuals(_walker_array(4), self.path, walkers=2)
+        self.assertEqual(sorted(_datasets(self.path)), ["residual_0", "residual_1"])
+
+    def test_more_walkers_than_held_keeps_them_all(self):
+        save_residuals(_walker_array(4), self.path, walkers=10)
+        self.assertEqual(len(_datasets(self.path)), 4)
+
+    def test_an_unknown_type_is_an_error(self):
+        with self.assertRaisesRegex(TypeError, "cannot save"):
+            save_residuals(np.zeros(3), self.path)
+
+    def test_the_writer_saves_its_residual_walkers(self):
+        writer = _make_writer(self.parent)
+        del writer.save_data_and_residuals  # the real method
+        writer._curr.general_info.input_data_residual_array = _fd_signal(1.0)
+        writer.residual_walkers = 2
+        writer.save_data_and_residuals(_walker_array(4))
+        folder = writer.submission_folder
+        self.assertEqual(list(_datasets(os.path.join(folder, "input_data.h5"))), ["data"])
+        self.assertEqual(sorted(_datasets(os.path.join(folder, "residuals.h5"))), ["residual_0", "residual_1"])
+
+
+class WriterFromCurrTest(unittest.TestCase):
+    """The writer built through ``__init__`` from ``curr`` alone, as scripts/postprocess_submission.py does."""
+
+    def test_the_backend_is_the_run_file_opened_read_only(self):
+        curr = SimpleNamespace(general_info=SimpleNamespace(main_file_path="/somewhere/run_main.h5"))
+        writer = SubmissionWriter(
+            curr=curr, run_metadata=RunMetadata(global_fit_version="test_v1"), residual_walkers=3
+        )
+        self.assertEqual(writer.backend.filename, "/somewhere/run_main.h5")
+        self.assertTrue(writer.backend.read_only)
+        self.assertEqual(writer.residual_walkers, 3)
 
 
 class SubmissionWriterDecouplingTest(unittest.TestCase):
@@ -342,15 +420,31 @@ class SubmissionWriterDecouplingTest(unittest.TestCase):
             self.assertIn("ACT is NaN", self._metadata_json(writer, name)["comment"])
         self.assertEqual(glob.glob(os.path.join(folder, "*", "*_posteriors_*.h5")), [])
 
-    def test_unregistered_branch_does_not_block_the_others(self):
-        # 'sobh' has a source-type name but no parameter registry / source metadata entry
+    def test_a_failure_to_save_the_residuals_does_not_cost_the_posteriors(self):
+        # the residuals of every walker are a large file: a full disk must not lose the posteriors of the run
         writer = _make_writer(self.parent)
-        writer.backend.branch_names = ["mbh", "gb", "psd", "sobh"]
+        writer._prepare_gb_samples = lambda acs, orig, samples, inds: (samples, inds)
+
+        def no_space(acs):
+            raise OSError("No space left on device")
+
+        writer.save_data_and_residuals = no_space
+        with self.assertRaisesRegex(RuntimeError, "input data and residuals: .*No space left on device"):
+            writer.write_submission(acs=None)
+
+        for name in ["MBHB", "GB", "noise"]:
+            self.assertEqual(len(self._posterior_files(writer, name)), 1)
+        self.assertEqual(self._found(writer), ["GB", "MBHB", "NOISE"])
+
+    def test_unregistered_branch_does_not_block_the_others(self):
+        # 'sobbh' has a source-type name but no source metadata entry in this writer
+        writer = _make_writer(self.parent)
+        writer.backend.branch_names = ["mbh", "gb", "psd", "sobbh"]
         writer._prepare_gb_samples = lambda acs, orig, samples, inds: (samples, inds)
         saved = []
         writer.save_data_and_residuals = lambda acs: saved.append(True)
 
-        with self.assertRaisesRegex(RuntimeError, "sobh: postprocessing failed"):
+        with self.assertRaisesRegex(RuntimeError, "sobbh: postprocessing failed"):
             writer.write_submission(acs=None)
 
         self.assertEqual(saved, [True])
