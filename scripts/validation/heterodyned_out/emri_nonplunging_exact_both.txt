@@ -1,8 +1,8 @@
-# heterodyned templates, 2026-12-04 13:16: --source emri --preset nonplunging --fallback exact --precision both --scales 1 10
-# options: source emri, preset nonplunging, fallback exact, scales [1.0, 10.0], num_random 3, seed 1, precision both, snr 50.0, max_drift 0.6, tail 43200.0, n_side None, a 2.0, edge_margin 300.0, onfly_node_grid default, onfly_a 1.0, mojito None, index 0
+# heterodyned templates, 2026-12-04 14:35: --source emri --preset nonplunging --fallback exact --precision both --scales 1 10
+# options: source emri, preset nonplunging, fallback exact, scales [1.0, 10.0], num_random 3, seed 1, precision both, snr 50.0, max_drift 0.6, tail None, n_side None, pin_fallback_modes False, a 2.0, edge_margin 300.0, onfly_node_grid default, onfly_a 1.0, mojito None, index 0
 # EMRI: FastKerrEccentricEquatorialFlux, mode_selection_threshold 1e-3; data at 10 s from t0 = 2e7 s
 #   (the preset's length), the waveform from one day before; XYZ TDI-2, equal-arm orbits; STFT 6 h
-#   segments, Tukey 0.5, 1e-4 to 3e-2 Hz; sparse response every 43200 s, n_side 30, exact segments
+#   segments, Tukey 0.5, 1e-4 to 3e-2 Hz; sparse response every 43200 s, fill n_side 30, exact segs
 #   via the polarizations; cubic_tol 0.03 (sparse) or -1 (exact); distance rescaled to --snr.
 # <a|b> = 2 Re sum over the STFT pixels of the data grid of conj(a) W b, W the inverse noise matrix
 #   of a pixel of variance 0.5 S(f) T_seg mean(w^2). EMRI: analytic A, E, T TDI-2 sensitivities
@@ -15,68 +15,78 @@
 # delta = heterodyned(proposal) - fallback(proposal); err = sqrt(<delta|delta>), the standard
 #   deviation of the logL error over noise. EMRI: 'err' against the fallback with the reference's
 #   FEW modes (the harmonics of the heterodyned template), 'err free' against the fallback with its
-#   own (mode_selection_threshold): the difference is the harmonic-list jump.
-# path: heterodyned, or fallback by the drift (> max_drift), the span (tracks short of the
-#   reference's, or signal outside its limit), the harmonics (another list) or non-finite tracks.
+#   own (mode_selection_threshold): the difference is the harmonic-list jump. With
+#   --pin-fallback-modes, 'err' is against the object's own (pinned) fallback and 'err free'
+#   against the waveform called directly. list: the free FEW mode list is the reference's (same)
+#   or not (diff).
+# path: heterodyned, or 'fallback: <het.last_reason>' (tracks, components, span, limit, not
+#   finite, drift).
 #   err in brackets: a row the drift rule refused, heterodyned anyway (h0 + correction), for
 #   comparison with the spikes (they had no drift rule).
 # single+ = sqrt(<x|x>), x = template with the single-precision correction - with the double one.
-waveforms (and the dense reference template) built in 31 s
+waveforms (and the dense reference template) built in 28 s
 grid: data at 10 s from 20000000 s; 32 segments of
   21600 s, 646 bins from 1.3889e-04 Hz, Tukey 0.5
 reference: m1 1000000, m2 10, a 0.9, p0 9.5, e0 0.3, x0 1, dist 0.2640803699, qK 0.5, phiK 2, Phi_phi0 0.3, Phi_theta0 0, Phi_r0 1.2, ra 1.1, dec 0.4
 SNR 50.0 (STFT pixels); 25 FEW modes, 48 components x 3 channels
-correction (SegmentTables): 61 nodes; segments 30 from tables, 2 exact, 0 zero; tables (30, 48, 3, 3, 63) complex64; arrays held 7.2 MB; h0 1.0 MB
+correction (SegmentTables): 59 nodes; segments 29 from tables, 3 exact, 0 zero; tables (29, 48, 3, 3, 123) complex64; arrays held 13.3 MB; h0 1.0 MB
+  used: n_side 60, tail 64800 s; fallback modes pinned False
 (a) at the reference: mismatch against the dense template:
   fallback -8.68e-14
   heterodyned -8.68e-14 (path: heterodyned)
   heterodyned == fallback bit for bit: True (largest |difference| 0.0e+00)
 (b) step (<dh|dh> = 1): m1 1.974e+00, m2 1.425e-02, a 5.915e-05, p0 1.353e-05, e0 2.439e-06, dist 5.313e-03, qK 8.484e-03, phiK 3.199e-02, Phi_phi0 8.754e-03, Phi_r0 1.098e-02, ra 6.189e-03, dec 5.547e-03
-     direction scale   <dh|dh>                  path     drift       err  err free   single+
-            m1     1         1           heterodyned  9.12e-04   1.5e-04   1.5e-04   6.3e-07
-            m2     1         1           heterodyned  2.17e-03   1.4e-04   1.4e-04   6.0e-07
-             a     1         1           heterodyned  1.63e-03   1.7e-04   1.7e-04   8.3e-07
-            p0     1         1           heterodyned  9.01e-04   1.5e-04   1.5e-04   6.2e-07
-            e0     1         1           heterodyned  9.07e-04   1.5e-04   1.5e-04   6.5e-07
-          dist     1     0.973           heterodyned  3.64e-12   1.7e-04   1.7e-04   8.5e-07
-            qK     1      1.01           heterodyned  3.64e-12   1.8e-04   1.8e-04   9.3e-07
-          phiK     1     0.966           heterodyned  3.64e-12   1.7e-04   1.7e-04   9.2e-07
-      Phi_phi0     1         1           heterodyned  1.53e-09   1.8e-04   1.8e-04   8.8e-07
-        Phi_r0     1         1           heterodyned  7.15e-10   1.6e-04   1.6e-04   4.7e-07
-            ra     1      1.01           heterodyned  2.58e-04   1.8e-04   1.8e-04   7.9e-07
-           dec     1      1.01           heterodyned  3.87e-05   1.7e-04   1.7e-04   6.8e-07
-      random 0     1     0.674           heterodyned  3.57e-04   1.5e-04   1.5e-04   7.8e-07
-      random 1     1     0.782           heterodyned  5.33e-04   1.5e-04   1.5e-04   4.9e-07
-      random 2     1     0.126           heterodyned  5.73e-04   6.3e-05   6.3e-05   3.3e-07
-            m1    10      99.3           heterodyned  9.12e-03   1.5e-03   1.5e-03   6.7e-06
-            m2    10       100           heterodyned  2.17e-02   1.4e-03   1.4e-03   6.5e-06
-             a    10        98           heterodyned  1.63e-02   1.6e-03   1.6e-03   7.2e-06
-            p0    10      99.3           heterodyned  9.01e-03   1.5e-03   1.5e-03   6.9e-06
-            e0    10      99.3           heterodyned  9.07e-03   1.5e-03   1.5e-03   6.3e-06
-          dist    10      70.1           heterodyned  3.64e-12   1.5e-03   1.5e-03   7.0e-06
-            qK    10       107           heterodyned  3.64e-12   1.8e-03   2.3e-02   9.8e-06
-          phiK    10      67.9           heterodyned  3.64e-12   1.4e-03   2.7e+00   7.8e-06
-      Phi_phi0    10      99.6           heterodyned  1.02e-09   1.7e-03   1.7e-03   8.8e-06
-        Phi_r0    10      99.2           heterodyned  1.12e-09   1.6e-03   1.6e-03   4.8e-06
-            ra    10       121           heterodyned  2.57e-03   1.9e-03   2.3e-02   9.1e-06
-           dec    10       114           heterodyned  4.03e-04   1.8e-03   2.4e-02   7.1e-06
-      random 0    10      15.3           heterodyned  6.17e-03   6.7e-04   2.4e-02   3.3e-06
-      random 1    10      6.43           heterodyned  4.91e-03   4.4e-04   4.4e-04   1.9e-06
-      random 2    10      26.7           heterodyned  7.43e-03   8.9e-04   8.9e-04   4.0e-06
+     direction scale   <dh|dh>                  path     drift       err  err free   single+ list
+            m1     1         1           heterodyned  9.11e-04   5.8e-05   5.8e-05   6.1e-07 same
+            m2     1         1           heterodyned  2.11e-03   5.2e-05   5.2e-05   5.7e-07 same
+             a     1         1           heterodyned  1.63e-03   7.3e-05   7.3e-05   8.0e-07 same
+            p0     1         1           heterodyned  9.00e-04   5.9e-05   5.9e-05   5.9e-07 same
+            e0     1         1           heterodyned  9.07e-04   5.9e-05   5.9e-05   6.3e-07 same
+          dist     1     0.973           heterodyned  3.64e-12   6.6e-05   6.6e-05   8.2e-07 same
+            qK     1      1.01           heterodyned  3.64e-12   6.7e-05   6.7e-05   9.2e-07 same
+          phiK     1     0.966           heterodyned  3.64e-12   6.6e-05   6.6e-05   9.0e-07 same
+      Phi_phi0     1         1           heterodyned  9.04e-10   6.9e-05   6.9e-05   8.7e-07 same
+        Phi_r0     1         1           heterodyned  3.70e-10   7.0e-05   7.0e-05   4.6e-07 same
+            ra     1      1.01           heterodyned  2.58e-04   7.0e-05   7.0e-05   7.8e-07 same
+           dec     1      1.01           heterodyned  3.87e-05   6.9e-05   6.9e-05   6.7e-07 same
+      random 0     1     0.674           heterodyned  3.54e-04   5.9e-05   5.9e-05   7.7e-07 same
+      random 1     1     0.782           heterodyned  5.33e-04   6.4e-05   6.4e-05   4.8e-07 same
+      random 2     1     0.126           heterodyned  5.42e-04   2.5e-05   2.5e-05   3.2e-07 same
+            m1    10      99.3           heterodyned  9.11e-03   5.8e-04   5.8e-04   6.4e-06 same
+            m2    10       100           heterodyned  2.11e-02   5.2e-04   5.2e-04   6.0e-06 same
+             a    10        98           heterodyned  1.63e-02   7.2e-04   7.2e-04   7.0e-06 same
+            p0    10      99.3           heterodyned  9.00e-03   5.8e-04   5.8e-04   6.8e-06 same
+            e0    10      99.3           heterodyned  9.07e-03   5.8e-04   5.8e-04   6.0e-06 same
+          dist    10      70.1           heterodyned  3.64e-12   5.6e-04   5.6e-04   6.9e-06 same
+            qK    10       107           heterodyned  3.64e-12   7.0e-04   2.3e-02   9.6e-06 diff
+          phiK    10      67.9           heterodyned  3.64e-12   5.6e-04   2.7e+00   7.7e-06 diff
+      Phi_phi0    10      99.6           heterodyned  6.61e-10   6.9e-04   6.9e-04   8.7e-06 same
+        Phi_r0    10      99.2           heterodyned  6.41e-10   7.1e-04   7.1e-04   4.7e-06 same
+            ra    10       121           heterodyned  2.56e-03   7.7e-04   2.3e-02   9.0e-06 diff
+           dec    10       114           heterodyned  4.03e-04   7.3e-04   2.4e-02   7.0e-06 diff
+      random 0    10      15.3           heterodyned  6.01e-03   2.6e-04   2.4e-02   3.2e-06 diff
+      random 1    10      6.43           heterodyned  4.88e-03   1.9e-04   1.9e-04   1.8e-06 same
+      random 2    10      26.7           heterodyned  7.30e-03   3.5e-04   3.5e-04   4.0e-06 same
 scale 1: heterodyned 15/15
-  err over the heterodyned rows: worst 1.8e-04, median 1.6e-04 (15 rows)
-  err free over the heterodyned rows: worst 1.8e-04, median 1.6e-04 (15 rows)
-  single+ over the heterodyned rows: worst 9.3e-07, median 6.8e-07 (15 rows)
+  err over the heterodyned rows: worst 7.3e-05, median 6.6e-05 (15 rows)
+  err free over the heterodyned rows: worst 7.3e-05, median 6.6e-05 (15 rows)
+  free FEW mode list differs from the reference's: 0/15
+  single+ over the heterodyned rows: worst 9.2e-07, median 6.7e-07 (15 rows)
 scale 10: heterodyned 15/15
-  err over the heterodyned rows: worst 1.9e-03, median 1.5e-03 (15 rows)
-  err free over the heterodyned rows: worst 2.7e+00, median 1.6e-03 (15 rows)
-  single+ over the heterodyned rows: worst 9.8e-06, median 6.9e-06 (15 rows)
+  err over the heterodyned rows: worst 7.7e-04, median 5.8e-04 (15 rows)
+  err free over the heterodyned rows: worst 2.7e+00, median 6.9e-04 (15 rows)
+  free FEW mode list differs from the reference's: 5/15
+    (qK, phiK, ra, dec, random 0)
+  single+ over the heterodyned rows: worst 9.6e-06, median 6.8e-06 (15 rows)
 (d) wall times, CPU, this machine (median of 3; the proposal is heterodyned):
-  reference set-up 1.03 s; fallback call 0.347 s
-  heterodyned call 0.036 s, of which tracks at the 61 nodes
-  0.005 s and the backend's delta alone 0.029 s
+  reference set-up 1.04 s; fallback call 0.298 s
+  heterodyned call 0.042 s, of which tracks at the 59 nodes
+  0.005 s and the backend's delta alone 0.036 s
 batch vs single calls (row: path single/batch, then equal bit for bit, or the largest
   |batch - single| / max |single| and sqrt(<x|x>) of x = batch - single):
   near A, near B, far: near A het/het equal; near B het/het equal; far fallback/fallback equal
   far, near B, near A: far fallback/fallback equal; near B het/het equal; near A het/het equal
+where the error sits by segment (share of <delta|delta>; 'last k' overlap):
+  scale 1, worst direction a (err 7.3e-05): last 1 tabled 0.06, last 2 tabled 0.10, last 4 tabled 0.32, other tabled 0.68, exact 0.00
+  scale 10, worst direction ra (err 7.7e-04): last 1 tabled 0.01, last 2 tabled 0.02, last 4 tabled 0.10, other tabled 0.90, exact 0.00
 done; table in /Users/alessandrosantini/reps/globalift/erebor_org_setup/wt-emri-l2d-integration/scripts/validation/heterodyned_out/emri_nonplunging_exact_both.txt

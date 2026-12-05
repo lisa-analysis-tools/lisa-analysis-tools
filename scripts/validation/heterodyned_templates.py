@@ -61,9 +61,12 @@ step of a parameter: the offset with <dh|dh> = 1, dh = fallback(reference + offs
 delta = heterodyned(proposal) - fallback(proposal); err = sqrt(<delta|delta>), the standard
   deviation of the logL error over noise. EMRI: 'err' against the fallback with the reference's
   FEW modes (the harmonics of the heterodyned template), 'err free' against the fallback with its
-  own (mode_selection_threshold): the difference is the harmonic-list jump.
-path: heterodyned, or fallback by the drift (> max_drift), the span (tracks short of the
-  reference's, or signal outside its limit), the harmonics (another list) or non-finite tracks.
+  own (mode_selection_threshold): the difference is the harmonic-list jump. With
+  --pin-fallback-modes, 'err' is against the object's own (pinned) fallback and 'err free'
+  against the waveform called directly. list: the free FEW mode list is the reference's (same)
+  or not (diff).
+path: heterodyned, or 'fallback: <het.last_reason>' (tracks, components, span, limit, not
+  finite, drift).
   err in brackets: a row the drift rule refused, heterodyned anyway (h0 + correction), for
   comparison with the spikes (they had no drift rule).
 single+ = sqrt(<x|x>), x = template with the single-precision correction - with the double one."""
@@ -71,7 +74,7 @@ SETTINGS = {
     "emri": """\
 EMRI: FastKerrEccentricEquatorialFlux, mode_selection_threshold 1e-3; data at 10 s from t0 = 2e7 s
   (the preset's length), the waveform from one day before; XYZ TDI-2, equal-arm orbits; STFT 6 h
-  segments, Tukey 0.5, 1e-4 to 3e-2 Hz; sparse response every 43200 s, n_side 30, exact segments
+  segments, Tukey 0.5, 1e-4 to 3e-2 Hz; sparse response every 43200 s, fill n_side 30, exact segs
   via the polarizations; cubic_tol 0.03 (sparse) or -1 (exact); distance rescaled to --snr.""",
     "mbh": """\
 MBHB: PhenomTHMTDIOnFlyWaveform, phentax coarse-grained (modes 21, 33, 44 and negatives, atol =
@@ -98,13 +101,16 @@ def parse_args():
     p.add_argument("--precision", choices=PRECISIONS, default="single", help="see (c)")
     p.add_argument("--snr", type=float, default=50.0, help="EMRI: distance rescaled to this SNR")
     p.add_argument("--max-drift", type=float, default=0.6, help="[rad]")
-    p.add_argument("--tail", type=float, default=43200.0, help="EMRI: kept exact [s]")
-    p.add_argument("--n-side", type=int, help="EMRI; None: the waveform's (30)")
+    p.add_argument("--tail", type=float, help="EMRI: kept exact [s]; None: the factory's")
+    p.add_argument("--n-side", type=int, help="EMRI: bins per side of the tables; None: factory's")
+    p.add_argument("--pin-fallback-modes", action="store_true", help="EMRI: the factory's option")
     p.add_argument("--a", type=float, default=2.0, help="MBHB: marching tolerance factor")
     p.add_argument("--edge-margin", type=float, default=300.0, help="MBHB [s]")
     grids = ("default", "marching")
     p.add_argument("--onfly-node-grid", choices=grids, default="default", help="MBHB fallback")
     p.add_argument("--onfly-a", type=float, default=1.0, help="MBHB: a of the marching node grid")
+    p.add_argument("--start-freq", type=float, default=2e-4, help="MBHB: on-the-fly start [Hz]")
+    p.add_argument("--tobs-days", type=float, help="MBHB: phentax's T [d]; None: the data's")
     p.add_argument("--mojito", metavar="PATH", help="UNTESTED: mojito L1 folder (see above)")
     p.add_argument("--index", type=int, default=0, help="catalogue source, with --mojito")
     p.add_argument("--out", default=os.path.join(HERE, "heterodyned_out"), help="table folder")
@@ -115,6 +121,8 @@ def parse_args():
         p.error(f"--fallback for {args.source}: one of {allowed}")
     if args.mojito and not os.path.isdir(args.mojito):
         p.error(f"--mojito {args.mojito}: no such directory (is the data disk mounted?)")
+    if args.pin_fallback_modes and (args.source != "emri" or args.fallback == "dense"):
+        p.error("--pin-fallback-modes: EMRI with the sparse or exact fallback only")
     return args
 
 
@@ -261,7 +269,7 @@ def emri_waveform(kind, t0, dt, num):
     return EMRISparseSTFTWaveform(cubic_tol=0.03 if kind == "sparse" else -1.0, **kw)
 
 
-def mbh_waveforms(t0, dt, num, waveform_t0, node_a=None):
+def mbh_waveforms(t0, dt, num, waveform_t0, node_a=None, start_freq=2e-4, tobs=None):
     """The on-the-fly waveform of mbh_ratio_grid_spike.py on one-day STFT segments (its response
     on phentax's nodes, or with ``node_a`` on the marching node grid of that factor), its data
     settings, and the dense generator of the repro script's ``--ref-onset ramp`` (started at
@@ -273,14 +281,15 @@ def mbh_waveforms(t0, dt, num, waveform_t0, node_a=None):
     from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
 
     td = TDSettings(num, dt, t0=t0, force_backend="cpu")
-    kw = dict(Tobs=num * dt, waveform_t0=waveform_t0, data_td_settings=td, force_backend="cpu")
+    tobs = num * dt if tobs is None else tobs  # phentax's length cap, not the data window
+    kw = dict(Tobs=tobs, waveform_t0=waveform_t0, data_td_settings=td, force_backend="cpu")
     kw.update(tdi_generation="2nd generation", tdi_channels="XYZ", sampling_frequency=1.0 / dt)
     kw.update(orbits=EqualArmlengthOrbits(force_backend="cpu"), use_reference_time=True)
     kw.update(stft_dt=DAY, freq_min=1e-5, freq_max=0.1)
     phentax = {**rep.BASE_PHENTAX, "coarse_grain": True}
     node_grid = None if node_a is None else marching_node_grid(a=node_a)
     onfly = PhenomTHMTDIOnFlyWaveform(
-        waveform_kwargs=phentax, start_freq=2e-4, node_grid=node_grid, **kw
+        waveform_kwargs=phentax, start_freq=start_freq, node_grid=node_grid, **kw
     )
     kw.update(order=30, buffer_time=15_000, start_freq=1e-5)
     dense = rep.RampedOnsetReference(waveform_kwargs=dict(rep.BASE_PHENTAX), **kw)
@@ -345,7 +354,12 @@ def setup_emri(ctx, args):
         gc.collect()
     ctx.wf = emri_waveform("sparse" if args.fallback == "dense" else args.fallback, t0, dt, num)
     ctx.grid = segment_grid(ctx.wf)
-    options = dict(fallback=dense, max_drift=args.max_drift, tail=args.tail, n_side=args.n_side)
+    # only the options given: a run without flags measures the factory's defaults
+    options = dict(fallback=dense, max_drift=args.max_drift)
+    given = {"tail": args.tail, "n_side": args.n_side}
+    options.update({key: value for key, value in given.items() if value is not None})
+    if args.pin_fallback_modes:
+        options["pin_fallback_modes"] = True
     ctx.make = partial(emri_heterodyned_template, ctx.wf, **options)  # make(precision=...)
 
 
@@ -362,7 +376,8 @@ def setup_mbh(ctx, args):
         wf_t0 = float(settings.MBH_WAVEFORM_T0)
     ctx.names, ctx.scan, ctx.t0, ctx.dt, ctx.wf_t0 = list(MBH_NAMES), MBH_NAMES, t0, dt, wf_t0
     node_a = args.onfly_a if args.onfly_node_grid == "marching" else None
-    ctx.wf, dense, ctx.td = mbh_waveforms(t0, dt, num, wf_t0, node_a)
+    tobs = None if args.tobs_days is None else args.tobs_days * DAY
+    ctx.wf, dense, ctx.td = mbh_waveforms(t0, dt, num, wf_t0, node_a, args.start_freq, tobs)
     ctx.grid, dense_grid = segment_grid(ctx.wf), segment_grid(dense.waveform)
     keys = ("t0", "dt", "nperseg", "bin_lo", "num_freqs", "window", "start")
     if not all(np.array_equal(getattr(ctx.grid, k), getattr(dense_grid, k)) for k in keys):
@@ -414,49 +429,40 @@ def make_trials(ctx, sigma, scales, num_random, rng):
     return trials
 
 
-def not_ok_reason(corr, tracks):
-    """Why the validity rule refused a row (the core records only that it did).
-
-    Replace by the public reason when it exists: it reads private attributes of the backend."""
-    lo, hi = (float(v[0]) for v in tracks.span())
-    s_lo, s_hi = (float(v[0]) for v in tracks.signal_span())
-    if not tracks.ok[0] or tracks.num_components != corr.E0.shape[0]:
-        return "harmonics"
-    if lo > corr._need[0] or hi < corr._need[1] or s_lo < corr._limit[0] or s_hi > corr._limit[1]:
-        return "span"
-    return "not finite"
-
-
 def evaluate(ctx, label, scale, theta):
-    """One proposal: path, drift, <dh|dh>, err, err free, single+ (see the definitions)."""
-    het, inner, theta = ctx.het, ctx.inner, tuple(theta)
-    row = dict(label=label, scale=scale, theta=theta, path="", forced=False)
+    """One proposal: path (``het.last_reason``), drift, <dh|dh>, err, err free, single+, and for
+    the EMRI whether the waveform's free FEW mode list differs from the reference's."""
+    het, inner, theta, emri = ctx.het, ctx.inner, tuple(theta), ctx.args.source == "emri"
+    row = dict(label=label, scale=scale, theta=theta, path="", forced=False, list="-")
     row.update(dict.fromkeys(("drift", "dh2", "err", "err_free", "single"), np.nan))
     try:
         out = host(het(*theta, **ctx.kw)[0])[0]
-        used, row["drift"] = bool(het.last_heterodyned[0]), float(het.last_drift[0])
-        own = host(het.fallback(*theta, **ctx.pinned)[0])[0]
-        free = host(het.fallback(*theta, **ctx.kw)[0])[0] if ctx.pinned else own
+        reason, row["drift"] = str(het.last_reason[0]), float(het.last_drift[0])
+        own = host(het.fallback(*theta, **ctx.pinned)[0])[0]  # the reference's FEW modes
+        free = host(ctx.free(*theta, **ctx.kw)[0])[0] if emri else own  # the free selection
+        if emri:  # private: the adapter's own FEW call for a mode list
+            modes = het.tracks_of._modes_of(theta, dict(ctx.kw))
+            row["list"] = "same" if sorted(modes) == sorted(het.tracks_of.modes) else "diff"
     except Exception as exc:  # noqa: BLE001 - e.g. FEW's WaveformDomainError: reported in the row
         row["path"] = f"raised {type(exc).__name__}"
         return row
     row["dh2"] = inner(own - ctx.h0_pin, own - ctx.h0_pin)
-    if ctx.pinned:
+    if emri:
         row["err_free"] = norm(inner, out - free)
-    if used:
+    if reason == "heterodyned":
         row.update(path="heterodyned", err=norm(inner, out - own))
         if ctx.het64 is not None:
             row["single"] = norm(inner, out - host(ctx.het64(*theta, **ctx.kw)[0])[0])
         return row
-    row["equal"] = bool(np.array_equal(out, free))  # the fallback's own template, bit for bit
-    corr = het.correction
-    tracks = het.tracks_of(theta, corr.nodes, **ctx.kw)
-    values = corr.relative_envelope(tracks)
-    if not values.ok[0]:
-        row["path"] = "fallback: " + not_ok_reason(corr, tracks)
-        return row
-    forced = ctx.h0 + host(corr.delta(values, tracks, np.array([0])))[0]
-    row.update(path="fallback: drift", err=norm(inner, forced - own), forced=True)
+    # the object's fallback of this row, bit for bit (pinned: with the reference's modes)
+    row["equal"] = bool(np.array_equal(out, own if ctx.args.pin_fallback_modes else free))
+    row["path"] = f"fallback: {reason}"
+    if reason == "drift":  # heterodyned anyway, for comparison with the spikes
+        corr = het.correction
+        tracks = het.tracks_of(theta, corr.nodes, **ctx.kw)
+        values = corr.relative_envelope(tracks)
+        forced = ctx.h0 + host(corr.delta(values, tracks, np.array([0])))[0]
+        row.update(err=norm(inner, forced - own), forced=True)
     return row
 
 
@@ -466,14 +472,14 @@ def fmt(v, spec=".1e"):
 
 ROW_HEAD = (
     f"{'direction':>14s} {'scale':>5s} {'<dh|dh>':>9s} {'path':>21s} {'drift':>9s} "
-    f"{'err':>9s} {'err free':>9s} {'single+':>9s}"
+    f"{'err':>9s} {'err free':>9s} {'single+':>9s} {'list':>4s}"
 )
 
 
 def row_line(r):
     err = f"({fmt(r['err'])})" if r["forced"] else fmt(r["err"])
     head = f"{r['label']:>14s} {r['scale']:5g} {fmt(r['dh2'], '.3g'):>9s} {r['path']:>21s}"
-    tail = f"{err:>9s} {fmt(r['err_free']):>9s} {fmt(r['single']):>9s}"
+    tail = f"{err:>9s} {fmt(r['err_free']):>9s} {fmt(r['single']):>9s} {r['list']:>4s}"
     return f"{head} {fmt(r['drift'], '.2e'):>9s} {tail}"
 
 
@@ -493,8 +499,12 @@ def summarize(ctx, rows, scales):
         paths = Counter(r["path"] for r in mine)
         table(f"scale {s:g}: " + ", ".join(f"{p} {k}/{len(mine)}" for p, k in paths.items()))
         table(f"  err over the heterodyned rows: {stats(het, 'err')}")
-        if ctx.pinned:
+        if ctx.args.source == "emri":
             table(f"  err free over the heterodyned rows: {stats(het, 'err_free')}")
+            differ = [r["label"] for r in mine if r["list"] == "diff"]
+            table(f"  free FEW mode list differs from the reference's: {len(differ)}/{len(mine)}")
+            if differ:
+                table(f"    ({', '.join(differ)})")
         if ctx.het64 is not None:
             table(f"  single+ over the heterodyned rows: {stats(het, 'single')}")
         if forced:
@@ -658,7 +668,11 @@ def reference(ctx, args):
     ctx.t_setup = time.perf_counter() - tic
     if ctx.het64 is not None:
         ctx.het64.set_reference(*theta0, **kw)
-    ctx.pinned = {"mode_selection": het.tracks_of.modes} if emri else {}
+    # err compares with the fallback on the reference's FEW modes: the object's own fallback when
+    # it pins them, else the fallback called with them; err free with the free selection
+    pin = emri and args.pin_fallback_modes
+    ctx.pinned = dict(kw) if pin else ({"mode_selection": het.tracks_of.modes} if emri else {})
+    ctx.free = ctx.wf if pin else het.fallback
     ctx.h0 = h0 = host(het(*theta0, **kw)[0])[0]
     at_reference = "heterodyned" if het.last_heterodyned[0] else "NOT heterodyned"
     fallback0 = host(het.fallback(*theta0, **kw)[0])[0]
@@ -678,6 +692,9 @@ def reference(ctx, args):
         nodes = ctx.wf.build_tdi_tracks(*theta0).eval_times.shape[-1]
         table(f"  on-the-fly response nodes: {grid_name or 'default (phentax)'}, {nodes} per mode")
     table(f"correction ({type(corr).__name__}): {describe(corr)}; h0 {h0.nbytes / 1e6:.1f} MB")
+    if emri:  # the values used, read back from the object (the factory's defaults unless given)
+        pinned = type(het).__name__ != "HeterodynedTemplate"
+        table(f"  used: n_side {corr.n_side}, tail {corr.tail:g} s; fallback modes pinned {pinned}")
     table("(a) at the reference: mismatch against the dense template:")
     h_dense = fallback0 if ctx.h_dense is None else ctx.h_dense
     same = " (the fallback is the dense template)" if ctx.h_dense is None else ""
@@ -698,8 +715,14 @@ def main():
     name = f"{args.preset}_{args.fallback}" if emri else f"{args.fallback}_a{args.a:g}"
     if not emri and args.onfly_node_grid == "marching":
         name += f"_onfly-marching{args.onfly_a:g}"
+    if not emri and (args.start_freq != 2e-4 or args.tobs_days is not None):
+        name += f"_start{args.start_freq:g}_tobs{args.tobs_days or 30:g}"
     if emri and args.n_side is not None:
         name += f"_nside{args.n_side}"
+    if emri and args.tail is not None:
+        name += f"_tail{args.tail:g}"
+    if args.pin_fallback_modes:
+        name += "_pinned"
     name += f"_{args.precision}" + (f"_mojito{args.index}" if args.mojito else "")
     table = Table(os.path.join(args.out, f"{args.source}_{name}.txt"))
     table(f"# heterodyned templates, {time.strftime('%Y-%m-%d %H:%M')}: " + " ".join(sys.argv[1:]))
