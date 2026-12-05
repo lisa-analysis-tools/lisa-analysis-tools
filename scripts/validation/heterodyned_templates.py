@@ -693,7 +693,7 @@ def reference(ctx, args):
         table(f"  on-the-fly response nodes: {grid_name or 'default (phentax)'}, {nodes} per mode")
     table(f"correction ({type(corr).__name__}): {describe(corr)}; h0 {h0.nbytes / 1e6:.1f} MB")
     if emri:  # the values used, read back from the object (the factory's defaults unless given)
-        pinned = type(het).__name__ != "HeterodynedTemplate"
+        pinned = bool(getattr(het, "pin_fallback_modes", False))
         table(f"  used: n_side {corr.n_side}, tail {corr.tail:g} s; fallback modes pinned {pinned}")
     table("(a) at the reference: mismatch against the dense template:")
     h_dense = fallback0 if ctx.h_dense is None else ctx.h_dense

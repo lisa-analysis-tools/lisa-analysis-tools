@@ -244,6 +244,11 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
             emri_heterodyned_template(self.wf, overlap=2)
         with self.assertRaisesRegex(ValueError, "window of the fallback"):
             emri_heterodyned_template(self.wf, fallback=lambda *p, **k: None, overlap=2)
+        # the default fallback makes h0 with the waveform's window: the tables must use it too
+        with self.assertRaisesRegex(ValueError, "needs the fallback that uses it"):
+            emri_heterodyned_template(self.wf, window=np.hanning(self.wf.nperseg))
+        own = emri_heterodyned_template(self.wf, window=self.wf.stft_window)
+        np.testing.assert_array_equal(own.correction.grid.window, self.wf.stft_window)
         # the tables' own band and tail, not the waveform's fill band (n_side 30)
         self.assertEqual((self.het.correction.n_side, self.het.correction.tail), (60, 64800.0))
         with self.assertRaisesRegex(ValueError, r"positionally.*\['dec', 'ra'\]"):
@@ -451,6 +456,22 @@ class EMRIReferenceStepTest(unittest.TestCase):
         self.assertIsNone(self.het.tracks_of.mkn)
         self.het.fallback(*self.params(0))
         self.assertNotIn("mode_selection", self.calls[-1])  # nothing pinned
+
+    def test_reference_refused_before_the_base_leaves_none(self):
+        """A failure while reading the modes, before the base's set_reference: the previous
+        reference is dropped too, so the object cannot go on with it unpinned."""
+        self.het.set_reference(*self.params(0))
+        with self.assertRaisesRegex(ValueError, "positionally"):  # 13 parameters
+            self.het.set_reference(*self.params(0)[:13])
+        with self.assertRaisesRegex(RuntimeError, "set_reference"):
+            self.het(*self.params(0))
+        self.assertIsNone(self.het.tracks_of.modes)
+        self.assertIsNone(self.het.tracks_of.mkn)
+        self.het.fallback(*self.params(0))
+        self.assertNotIn("mode_selection", self.calls[-1])  # nothing pinned
+        self.het.set_reference(*self.params(0))  # a valid reference works again
+        self.assertEqual(self.het.tracks_of.modes, self.modes)
+        self.assertEqual(self.calls[-1]["mode_selection"], self.modes)
 
 
 class EMRICarrierTracksTest(unittest.TestCase):

@@ -142,8 +142,9 @@ def emri_heterodyned_template(
             ``overlap > 1`` a ``fallback`` must produce the overlapping grid (used as given), and
             ``window`` is required.
         window: ``(nperseg,)`` window of the grid's segments, with which the tables are built
-            (default: the waveform's ``stft_window``). With ``overlap > 1``, the window of the
-            fallback that makes the overlapping grid, as ``h0`` is that fallback's.
+            (default: the waveform's ``stft_window``): the window of whatever makes ``h0``. With
+            ``overlap > 1``, the window of the fallback that makes the overlapping grid; another
+            window than the waveform's needs a ``fallback`` that uses it.
         pin_fallback_modes: Call the fallback with the reference's FEW modes
             (``mode_selection=tracks_of.modes``), as the tracks are built, from the reference's
             own template on: a row that falls back does not jump with a change of the selected
@@ -153,8 +154,9 @@ def emri_heterodyned_template(
             ``fallback`` must accept that keyword.
 
     Raises:
-        ValueError: if ``waveform`` is not an :class:`EMRISparseSTFTWaveform`, or ``overlap > 1``
-            comes without a ``fallback`` or a ``window``.
+        ValueError: if ``waveform`` is not an :class:`EMRISparseSTFTWaveform`, if ``overlap > 1``
+            comes without a ``fallback`` or a ``window``, or if a ``window`` other than the
+            waveform's comes without a ``fallback``.
     """
     from .waveform import EMRISparseSTFTWaveform  # imports FEW: not at this module's import
 
@@ -173,7 +175,13 @@ def emri_heterodyned_template(
             "the tables must use it, as h0 is that fallback's."
         )
     xp = waveform.xp
-    window = asnumpy(waveform.stft_window) if window is None else window
+    own_window = asnumpy(waveform.stft_window)
+    window = own_window if window is None else asnumpy(window)
+    if fallback is None and not np.array_equal(window, own_window):
+        raise ValueError(
+            "A window other than the waveform's stft_window needs the fallback that uses it: "
+            "with the default fallback, h0 is made with the waveform's window."
+        )
     grid = segment_grid(waveform, overlap=overlap, window=window)
     if fallback is None:
         fallback = waveform  # already on the data grid
@@ -202,7 +210,8 @@ class _EMRIHeterodynedTemplate(HeterodynedTemplate):
 
     def set_reference(self, *params, **kwargs):
         """As :meth:`HeterodynedTemplate.set_reference`, the reference's FEW modes fixed first; on
-        any error no modes, no harmonics and nothing pinned are left."""
+        any error no reference, no modes, no harmonics and nothing pinned are left."""
+        self._reference = None  # first, as the base does: _modes_of may already raise
         self._forget_modes()
         try:
             self.tracks_of.modes = self.tracks_of._modes_of(params, kwargs)
