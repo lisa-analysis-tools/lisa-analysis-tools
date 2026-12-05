@@ -112,6 +112,7 @@ def mbh_heterodyned_template(
     Raises:
         ValueError: if the waveform's analysis domain is not STFT, or if ``fallback`` has the
             settings of a waveform and its STFT grid is not the waveform's.
+        AttributeError: if ``fallback`` has some of those settings but not all.
     """
     if waveform.analysis_domain != "STFT":
         raise ValueError(
@@ -173,8 +174,8 @@ def _node_tracks(tracks, nodes) -> NodeTracks:
     return NodeTracks(nodes, envelope, carrier, span, span)
 
 
-#: The settings :func:`segment_grid` reads from a waveform; a fallback without them is a plain
-#: generator, whose grid cannot be checked.
+#: The settings :func:`segment_grid` reads from a waveform; a fallback with none of them is a
+#: plain generator, whose grid cannot be checked.
 _GRID_SETTINGS = (
     "analysis_domain",
     "nperseg",
@@ -188,9 +189,10 @@ _GRID_SETTINGS = (
 
 
 def _check_same_grid(fallback, grid) -> None:
-    """Raise if ``fallback`` has a waveform's grid settings and its STFT grid (segments, window,
-    band) is not ``grid``; a generator without those settings cannot be checked."""
-    if not all(hasattr(fallback, name) for name in _GRID_SETTINGS):
+    """Raise if the STFT grid (segments, window, band) of ``fallback`` is not ``grid``. Only a
+    generator with none of a waveform's grid settings is not checked: one with some of them is
+    read as a waveform, and a missing or failing setting raises."""
+    if not any(hasattr(fallback, name) for name in _GRID_SETTINGS):
         return
     theirs = segment_grid(fallback)
     keys = ("t0", "dt", "nperseg", "bin_lo", "num_freqs")

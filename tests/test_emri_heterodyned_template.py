@@ -69,6 +69,7 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
     def setUpClass(cls):
         try:
             from few.waveform import FastKerrEccentricEquatorialFlux  # noqa: F401
+
             from lisatools.detector import EqualArmlengthOrbits
             from lisatools.domains import TDSettings
             from lisatools.sources.emri.response import EMRI_INSPIRAL_KWARGS, EMRI_SUM_KWARGS
@@ -214,7 +215,8 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
 
     def test_custom_fallback_is_placed_on_the_data_grid(self):
         """A fallback on its own grid (the dense waveform's) lands on the data grid; with
-        overlapping segments it must make that grid itself and is used as given."""
+        overlapping segments it must make that grid itself, with the window it gives the
+        tables, and is used as given."""
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
 
         local = self.h0[:, :, 2:5]
@@ -228,8 +230,10 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         expected[:, :, 2:5] = local
         np.testing.assert_array_equal(template, expected)
         np.testing.assert_array_equal(start_times, [self.wf.data_t0])
-        overlapping = emri_heterodyned_template(self.wf, fallback=dense, overlap=2)
+        hann = np.hanning(self.wf.nperseg)
+        overlapping = emri_heterodyned_template(self.wf, fallback=dense, overlap=2, window=hann)
         self.assertIs(overlapping.fallback(*PAR), output)
+        np.testing.assert_array_equal(overlapping.correction.grid.window, hann)
 
     def test_factory_checks_its_inputs(self):
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
@@ -238,15 +242,17 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
             emri_heterodyned_template(types.SimpleNamespace(analysis_domain="STFT"))
         with self.assertRaisesRegex(ValueError, "overlap"):
             emri_heterodyned_template(self.wf, overlap=2)
+        with self.assertRaisesRegex(ValueError, "window of the fallback"):
+            emri_heterodyned_template(self.wf, fallback=lambda *p, **k: None, overlap=2)
         # the tables' own band and tail, not the waveform's fill band (n_side 30)
         self.assertEqual((self.het.correction.n_side, self.het.correction.tail), (60, 64800.0))
         with self.assertRaisesRegex(ValueError, r"positionally.*\['dec', 'ra'\]"):
             self.het(*PAR[:12], ra=PAR[12], dec=PAR[13], **KW)
 
     def test_pinned_fallback_takes_the_reference_modes(self):
-        """pin_fallback_modes: while a reference is set, the fallback is called with its modes; a
-        new reference's own template keeps its free selection. (Off: the plain waveform call, as
-        test_far_proposal_is_the_fallback checks.)"""
+        """pin_fallback_modes: from the reference's own template on, the fallback is called with
+        the reference's modes; a new reference's template takes the new list, never the old one.
+        (Off: the plain waveform call, as test_far_proposal_is_the_fallback checks.)"""
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
         from lisatools.sources.emri.waveform import EMRISparseSTFTWaveform
 
@@ -260,7 +266,7 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
             np.testing.assert_array_equal(het.last_heterodyned, [True, False])
             made_reference, made_far, made_batch = EMRISparseSTFTWaveform.__call__.call_args_list
         modes = het.tracks_of.modes
-        self.assertNotIn("mode_selection", made_reference.kwargs)
+        self.assertEqual(made_reference.kwargs["mode_selection"], modes)
         self.assertEqual(made_far.kwargs["mode_selection"], modes)
         self.assertEqual(made_batch.kwargs["mode_selection"], modes)
         np.testing.assert_array_equal(out, self.wf(*FAR, **KW, mode_selection=modes)[0])
@@ -269,13 +275,27 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         np.testing.assert_array_equal(batch[1], het.fallback(*FAR, **KW)[0][0])
         np.testing.assert_array_equal(batch[0], het(*NEAR, **KW)[0][0])
 
-        # SHIFTED's free selection drops a harmonic of PAR's: pinned to PAR's list it would differ
+        # SHIFTED's free selection drops a harmonic of PAR's: its reference takes its own list
         with mock.patch.object(EMRISparseSTFTWaveform, "__call__", autospec=True, side_effect=call):
             het.set_reference(*SHIFTED, **KW)
             (made_reference,) = EMRISparseSTFTWaveform.__call__.call_args_list
-        self.assertNotIn("mode_selection", made_reference.kwargs)
-        np.testing.assert_array_equal(het(*SHIFTED, **KW)[0], self.wf(*SHIFTED, **KW)[0])
+        shifted = het.tracks_of.modes
+        self.assertNotEqual(shifted, modes)
+        self.assertEqual(made_reference.kwargs["mode_selection"], shifted)
+        own = self.wf(*SHIFTED, **KW, mode_selection=shifted)[0]
+        np.testing.assert_array_equal(het(*SHIFTED, **KW)[0], own)
         self.assertTrue(het.last_heterodyned[0])
+
+    def test_pinned_reference_is_the_pinned_fallback(self):
+        """With pin_fallback_modes, the reference returns the pinned fallback's template, bit for
+        bit."""
+        from lisatools.sources.emri.reftemplate import emri_heterodyned_template
+
+        het = emri_heterodyned_template(self.wf, pin_fallback_modes=True)
+        het.set_reference(*PAR, **KW)
+        out = het(*PAR, **KW)[0]
+        self.assertTrue(het.last_heterodyned[0])
+        np.testing.assert_array_equal(out, het.fallback(*PAR, **KW)[0])
 
     def test_pinned_fallback_does_not_jump(self):
         """A proposal whose free selection differs from the reference's (SHIFTED drops one): with
@@ -345,6 +365,92 @@ def _fake_source(rows_mkn, spans, nch=3):
         td_channels=lambda row, t: np.zeros((nch, len(t))),
         calls=calls,
     )
+
+
+def _fake_waveform(harmonics, spans):
+    """A stand-in of the sparse waveform for the reference step: row ``r`` of a call has the
+    harmonics ``harmonics[int(m1_r)]`` on ``spans[int(m1_r)]``, and FEW's modes of a template are
+    ``(2, m, k, n)`` of its harmonics."""
+
+    def few_holder(few_args, **kwargs):
+        m, k, n = np.array(harmonics[int(few_args[0])]).T
+        return types.SimpleNamespace(ls=np.full(m.size, 2), ms=m, ks=k, ns=n)
+
+    def track_source(*params, mode_selection=None, **kwargs):
+        rows = np.atleast_1d(params[0]).astype(int)
+        return (_fake_source([harmonics[r] for r in rows], [spans[r] for r in rows]),)
+
+    return types.SimpleNamespace(
+        convert_sky_coords=lambda ra, dec: (ra, dec),
+        _sparse_setup=lambda: (types.SimpleNamespace(few_holder=few_holder),),
+        _track_source=track_source,
+    )
+
+
+class _StubCorrection:
+    """A correction that asks the reference's tracks at one node and refuses it when told to."""
+
+    nodes = np.array([50.0])
+
+    def __init__(self):
+        self.refuse = False
+
+    def set_reference(self, tracks0, at_nodes):
+        at_nodes(self.nodes)
+        if self.refuse:
+            raise ValueError("refused")
+
+
+class EMRIReferenceStepTest(unittest.TestCase):
+    """The factory's template over a fake waveform, without FEW: the reference step fixes the
+    reference's modes and harmonics, tracks_of changes neither, and a failed reference leaves
+    none (nor a pinned fallback)."""
+
+    def setUp(self):
+        try:  # the package imports few (no waveform is built here)
+            from lisatools.sources.emri.reftemplate import (
+                _EMRIHeterodynedTemplate,
+                _ReferenceModeTracks,
+            )
+        except ImportError as exc:  # pragma: no cover
+            raise unittest.SkipTest(f"lisatools.sources.emri unavailable: {exc}")
+        waveform = _fake_waveform([HARMONICS, MORE], [(0.0, 100.0), (10.0, 90.0)])
+        self.calls = []  # keywords of every fallback call
+
+        def fallback(*params, **kwargs):
+            self.calls.append(kwargs)
+            return (np.zeros((1, 3, 2, 2)),)
+
+        self.het = _EMRIHeterodynedTemplate(
+            fallback, _ReferenceModeTracks(waveform), _StubCorrection(), pin_fallback_modes=True
+        )
+        self.modes = [(2, *h) for h in HARMONICS]
+
+    @staticmethod
+    def params(m1):
+        """14 parameters, the first selecting the fake's harmonics."""
+        return (float(m1),) + (0.0,) * 13
+
+    def test_tracks_of_leaves_the_reference_alone(self):
+        self.het.set_reference(*self.params(0))
+        tracks_of = self.het.tracks_of
+        self.assertEqual(tracks_of.modes, self.modes)
+        np.testing.assert_array_equal(tracks_of.mkn, HARMONICS)
+        self.assertEqual(self.calls[-1]["mode_selection"], self.modes)  # the pinned reference
+        other = tracks_of(self.params(1), None)  # another harmonic list, asked at any time
+        self.assertEqual(tracks_of.modes, self.modes)
+        np.testing.assert_array_equal(tracks_of.mkn, HARMONICS)
+        np.testing.assert_array_equal(other.ok, [False])
+
+    def test_failed_reference_leaves_nothing(self):
+        self.het.set_reference(*self.params(0))
+        self.het.correction.refuse = True
+        with self.assertRaisesRegex(ValueError, "refused"):
+            self.het.set_reference(*self.params(1))
+        self.assertIsNone(self.het.tracks_of.modes)
+        self.assertIsNone(self.het.tracks_of.mkn)
+        self.het.fallback(*self.params(0))
+        self.assertNotIn("mode_selection", self.calls[-1])  # nothing pinned
 
 
 class EMRICarrierTracksTest(unittest.TestCase):

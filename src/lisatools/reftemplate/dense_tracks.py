@@ -5,7 +5,9 @@ reference's tracks are kept at every sample; a proposal gives ``rho = zeta / E0`
 a cubic spline of ``rho - 1`` carries it to the samples, and ``dh = Re[(rho - 1) E0 exp(i Psi0)]``.
 The ratio is undefined where the reference vanishes: nodes where ``|E0|`` is small next to its
 neighbourhood are left out, and a (component, channel) left with fewer than 4 nodes splines the
-difference ``zeta - E0`` instead.
+difference ``zeta - E0`` instead, on the reference's carrier. Where that carrier does not increase
+(a component that is zero in the reference, say), the difference cannot be carried: a proposal
+with signal there falls back.
 """
 
 from __future__ import annotations
@@ -16,8 +18,8 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.ndimage import maximum_filter1d
 
-from ..utils.utility import asnumpy
-from .core import Correction
+from ..utils.utility import asnumpy, get_array_module
+from .core import Correction, NodeValues
 
 __all__ = ["DenseTracks"]
 
@@ -27,7 +29,9 @@ class DenseTracks(Correction):
 
     A proposal's tracks must cover the reference's span less ``edge_margin`` at each end, and its
     signal stay within that span plus ``edge_margin``. The drift is measured between consecutive
-    nodes.
+    nodes. A proposal whose ``zeta - E0`` is not exactly zero on a difference-form
+    (component, channel) without a carrier (see :attr:`frozen`) is not ok, with reason
+    ``"limit"``: its signal reaches where the backend cannot follow it.
 
     Args:
         sample_times: ``sample_times(tracks0) -> (M,)`` host times at which ``dh`` is built.
@@ -48,6 +52,8 @@ class DenseTracks(Correction):
     Attributes:
         usable: ``(C, nch, K)`` host bool, set with the reference: the nodes where the ratio is
             defined. A (component, channel) with fewer than 4 takes the difference form.
+        frozen: ``(C, nch)`` host bool, set with the reference: the difference-form entries whose
+            reference carrier does not increase strictly over the nodes.
     """
 
     def __init__(
@@ -72,7 +78,31 @@ class DenseTracks(Correction):
         self.edge_margin = float(edge_margin)
         self._real = np.float32 if precision == "single" else np.float64
         self._complex = np.complex64 if precision == "single" else np.complex128
-        self.usable = None
+        self.times = self.usable = self.frozen = None  # host: sample times, (C, nch, K), (C, nch)
+        # (C, nch, M) and (C, nch or 1, M) dense reference tracks, its native nodes and levels
+        self._track0 = self._phase0 = self._native = None
+        self._terms = None  # one _Term per (component, channel)
+
+    def relative_envelope(self, tracks):
+        """As :meth:`Correction.relative_envelope`, with the rows whose ``zeta - E0`` is not exactly
+        zero on a :attr:`frozen` entry made not ok (reason ``"limit"``)."""
+        values = super().relative_envelope(tracks)
+        if self.frozen is None or not self.frozen.any() or not values.ok.any():
+            return values
+        xp = self.xp
+        moved = asnumpy((values.dz[:, xp.asarray(self.frozen)] != 0).any(axis=(1, 2)))
+        moved &= values.ok
+        if not moved.any():
+            return values
+        reason = values.reason.copy()
+        reason[moved] = "limit"
+        keep = xp.asarray(~moved)[:, None, None, None]
+        return NodeValues(
+            dz=xp.where(keep, values.dz, 0.0),
+            dpsi=xp.where(keep, values.dpsi, 0.0),
+            ok=values.ok & ~moved,
+            reason=reason,
+        )
 
     def delta(self, values, tracks, rows):
         """``dh`` of the rows ``rows``: the sum of the (component, channel) terms, through
@@ -87,9 +117,15 @@ class DenseTracks(Correction):
             dh[:, term.channel] += (term.spline(y) * term.dense).real
         return self.to_domain(self.times, dh)
 
+    def _forget_reference(self) -> None:
+        super()._forget_reference()
+        self.times = self.usable = self.frozen = None
+        self._track0 = self._phase0 = self._native = self._terms = None
+
     def _prepare(self, tracks0):
-        """Everything is checked before anything is stored: a refused reference leaves the
-        backend as it was."""
+        """The reference's dense tracks at the samples, and the hooks; return the nodes. A
+        refused reference, here or later in :meth:`set_reference`, leaves the backend without
+        one (:meth:`_forget_reference`)."""
         xp = self.xp
         times = np.asarray(asnumpy(self.sample_times(tracks0)), dtype=np.float64)
         nodes = np.asarray(asnumpy(self.node_grid(tracks0)), dtype=np.float64)
@@ -110,11 +146,13 @@ class DenseTracks(Correction):
         self._limit = (t_lo - self.edge_margin, t_hi + self.edge_margin)
         return nodes
 
-    def _anchor(self):
+    def _anchor(self, ref):
         """One term per (component, channel): the ratio through its usable nodes, or the
         difference through all of them; one spline operator per distinct set of nodes."""
         level = np.abs(asnumpy(self.E0))  # (C, nch, K)
         self.usable = usable = level > self.lo * self._local_peak(level)
+        increasing = (np.diff(asnumpy(self.Psi0), axis=-1) > 0).all(axis=-1)  # (C, nch or 1)
+        self.frozen = np.zeros(level.shape[:2], dtype=bool)
         splines, self._terms = {}, []
         for c, ch in np.ndindex(level.shape[:2]):
             use_ratio = np.count_nonzero(usable[c, ch]) >= 4
@@ -128,6 +166,7 @@ class DenseTracks(Correction):
             else:
                 carrier_channel = ch if self._phase0.shape[1] > 1 else 0
                 term = _Term(c, ch, spline, None, self._phase0[c, carrier_channel])
+                self.frozen[c, ch] = not increasing[c, carrier_channel]
             self._terms.append(term)
 
     def _at_samples(self, values, inside):
@@ -181,7 +220,10 @@ class _NodeSpline:
 
     def __call__(self, y):
         """``(R, M)`` values at the samples of the splines through the rows of ``y`` ``(R, n)``."""
-        c = y.real @ self._operator + 1j * (y.imag @ self._operator)  # (R, 4 (n - 1))
+        xp, op = get_array_module(y), self._operator
+        # one (1, n) x (n, 4 (n - 1)) product per row, so that a row's coefficients do not depend
+        # on the batch (a 2-D product of several rows takes another BLAS path than one row's)
+        c = xp.matmul(y.real[:, None, :], op)[:, 0] + 1j * xp.matmul(y.imag[:, None, :], op)[:, 0]
         c = c.reshape(y.shape[0], 4, -1).astype(self._complex, copy=False)
         value = c[:, 0, self._interval]
         for k in (1, 2, 3):

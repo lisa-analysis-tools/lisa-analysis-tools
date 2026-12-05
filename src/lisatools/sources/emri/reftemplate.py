@@ -26,7 +26,8 @@ class EMRICarrierTracks:
     when it has harmonics and their ``(m, k, n)`` list is ``expected_mkn``; the other rows hold
     a zero envelope and a zero carrier. Outside a row's span its envelope is zero and its carrier
     is held at the span's ends. ``s`` is taken between those ends: a harmonic whose rate changes
-    sign inside the span does not get an increasing ``Psi``.
+    sign inside the span does not get an increasing ``Psi`` (``SegmentTables`` keeps the
+    segments where it runs backwards exact).
 
     Args:
         source: The track source of the ``R`` templates.
@@ -109,16 +110,19 @@ def emri_heterodyned_template(
     n_side=60,
     precision="single",
     overlap=1,
+    window=None,
     pin_fallback_modes=False,
 ) -> HeterodynedTemplate:
     """:class:`HeterodynedTemplate` of a sparse EMRI ``waveform``, corrected by segment tables.
 
-    The reference's FEW modes are read at the reference, under the call's selection keywords,
-    and every later source is built with them (``tracks_of.modes``). The sparse response starts
-    every FEW call from a fresh stepper (``EMRISparseResponse.few_holder``), so the tracks and
-    the default fallback do not depend on the calls before them, alone or inside a batch; a
-    custom ``fallback`` (the dense class) is not reset here. Parameters are the waveform's 14,
-    positionally.
+    :meth:`~HeterodynedTemplate.set_reference` first reads the reference's FEW modes under the
+    call's selection keywords (``tracks_of.modes``, one FEW call), then its harmonics from its
+    tracks (``tracks_of.mkn``); every later source is built with those modes and its rows are
+    checked against those harmonics. A failed ``set_reference`` leaves neither (nor a pinned
+    fallback). The sparse response starts every FEW call from a fresh stepper
+    (``EMRISparseResponse.few_holder``), so the tracks and the default fallback do not depend on
+    the calls before them, alone or inside a batch; a custom ``fallback`` (the dense class) is
+    not reset here. Parameters are the waveform's 14, positionally.
 
     Args:
         waveform: An :class:`EMRISparseSTFTWaveform`: the tracks and the default fallback.
@@ -135,17 +139,22 @@ def emri_heterodyned_template(
             source, not for other windows (the boxcar of ``tukey_alpha = 0`` included).
         precision: As :class:`SegmentTables`.
         overlap: Of :func:`segment_grid`. The waveform makes the contiguous grid only: with
-            ``overlap > 1`` a ``fallback`` must produce the overlapping grid (used as given).
-        pin_fallback_modes: While a reference is set, call the fallback with the reference's
-            FEW modes (``mode_selection=tracks_of.modes``), as the tracks are built, so that a
-            row that falls back does not jump with a change of the selected harmonics (O(1) in
-            ``sqrt(<d|d>)`` measured). The reference's own template keeps its free selection. A
-            caller's ``mode_selection`` chooses the reference's list and is replaced by it
-            afterwards, as for the tracks; a custom ``fallback`` must accept that keyword.
+            ``overlap > 1`` a ``fallback`` must produce the overlapping grid (used as given), and
+            ``window`` is required.
+        window: ``(nperseg,)`` window of the grid's segments, with which the tables are built
+            (default: the waveform's ``stft_window``). With ``overlap > 1``, the window of the
+            fallback that makes the overlapping grid, as ``h0`` is that fallback's.
+        pin_fallback_modes: Call the fallback with the reference's FEW modes
+            (``mode_selection=tracks_of.modes``), as the tracks are built, from the reference's
+            own template on: a row that falls back does not jump with a change of the selected
+            harmonics (O(1) in ``sqrt(<d|d>)`` measured), and ``het(*theta0)`` is
+            ``het.fallback(*theta0)`` bit for bit. A caller's ``mode_selection`` chooses the
+            reference's list and is replaced by it afterwards, as for the tracks; a custom
+            ``fallback`` must accept that keyword.
 
     Raises:
         ValueError: if ``waveform`` is not an :class:`EMRISparseSTFTWaveform`, or ``overlap > 1``
-            comes without a ``fallback``.
+            comes without a ``fallback`` or a ``window``.
     """
     from .waveform import EMRISparseSTFTWaveform  # imports FEW: not at this module's import
 
@@ -158,30 +167,59 @@ def emri_heterodyned_template(
             f"overlap={overlap}: the waveform's templates are on the contiguous grid; pass a "
             "fallback that produces the overlapping grid."
         )
+    if overlap != 1 and window is None:
+        raise ValueError(
+            f"overlap={overlap}: pass the window of the fallback that makes the overlapping grid; "
+            "the tables must use it, as h0 is that fallback's."
+        )
     xp = waveform.xp
-    grid = segment_grid(waveform, overlap=overlap, window=asnumpy(waveform.stft_window))
+    window = asnumpy(waveform.stft_window) if window is None else window
+    grid = segment_grid(waveform, overlap=overlap, window=window)
     if fallback is None:
         fallback = waveform  # already on the data grid
     elif overlap == 1:
         fallback = _on_data_grid(fallback, grid, xp)
     correction = SegmentTables(grid, tail=tail, n_side=n_side, precision=precision, xp=xp)
-    template = _ModePinnedTemplate if pin_fallback_modes else HeterodynedTemplate
-    return template(fallback, _ReferenceModeTracks(waveform), correction, max_drift=max_drift)
+    return _EMRIHeterodynedTemplate(
+        fallback,
+        _ReferenceModeTracks(waveform),
+        correction,
+        max_drift=max_drift,
+        pin_fallback_modes=pin_fallback_modes,
+    )
 
 
-class _ModePinnedTemplate(HeterodynedTemplate):
-    """:class:`HeterodynedTemplate` whose fallback takes the reference's FEW modes while a
-    reference is set (``pin_fallback_modes``): a new reference's template keeps its own free
-    selection, and a failed ``set_reference`` leaves nothing pinned."""
+class _EMRIHeterodynedTemplate(HeterodynedTemplate):
+    """:class:`HeterodynedTemplate` of :func:`emri_heterodyned_template`, with an explicit
+    reference step: :meth:`set_reference` fixes the reference's FEW modes, then sets the reference
+    (its harmonics come with its tracks). With ``pin_fallback_modes`` the fallback takes those
+    modes from the reference's own template on."""
 
-    def __init__(self, fallback, tracks_of, correction, **kwargs):
+    def __init__(self, fallback, tracks_of, correction, *, pin_fallback_modes=False, **kwargs):
         self._pin = _PinnedFallback(fallback, tracks_of)
+        self.pin_fallback_modes = bool(pin_fallback_modes)
         super().__init__(self._pin, tracks_of, correction, **kwargs)
 
     def set_reference(self, *params, **kwargs):
+        """As :meth:`HeterodynedTemplate.set_reference`, the reference's FEW modes fixed first; on
+        any error no modes, no harmonics and nothing pinned are left."""
+        self._forget_modes()
+        try:
+            self.tracks_of.modes = self.tracks_of._modes_of(params, kwargs)
+            self._pin.pinned = self.pin_fallback_modes
+            super().set_reference(*params, **kwargs)
+        except Exception:
+            self._forget_modes()
+            raise
+
+    def _reference_tracks(self, params, kwargs):
+        tracks0 = super()._reference_tracks(params, kwargs)  # mkn is None: its own harmonics
+        self.tracks_of.mkn = tracks0.mkn
+        return tracks0
+
+    def _forget_modes(self):
+        self.tracks_of.modes = self.tracks_of.mkn = None
         self._pin.pinned = False
-        super().set_reference(*params, **kwargs)
-        self._pin.pinned = True
 
 
 class _PinnedFallback:
@@ -200,31 +238,21 @@ class _PinnedFallback:
 class _ReferenceModeTracks:
     """``tracks_of`` of :func:`emri_heterodyned_template`: :class:`EMRICarrierTracks` of sources
     built with the reference's FEW ``modes`` (``(l, m, k, n)``), each row checked against the
-    reference's harmonics ``mkn``. Both are read by the reference's call (``nodes=None``)."""
+    reference's harmonics ``mkn`` (against its own while ``mkn`` is None). A call changes
+    neither: the template's reference step sets both."""
 
     def __init__(self, waveform):
         self.waveform = waveform
         self.modes = self.mkn = None
 
     def __call__(self, params, nodes, **kwargs):
-        sky_keywords = sorted({"ra", "dec"} & kwargs.keys())
-        if len(params) != 14 or sky_keywords:
-            raise ValueError(
-                "The heterodyned template takes the waveform's 14 parameters positionally "
-                f"(..., ra, dec), as it splits a batch by position: got {len(params)} and the "
-                f"keywords {sky_keywords}."
-            )
-        kwargs.pop("merger_time", None)  # ignored, as by the waveform
-        if nodes is None:  # only HeterodynedTemplate.set_reference asks so: the reference
-            self.modes, self.mkn = self._modes_of(params, kwargs), None
+        kwargs = _few_keywords(params, kwargs)
         source = self.waveform._track_source(*params, **{**kwargs, "mode_selection": self.modes})[0]
-        tracks = EMRICarrierTracks(source, self.mkn)
-        if self.mkn is None:
-            self.mkn = tracks.mkn
-        return tracks
+        return EMRICarrierTracks(source, self.mkn)
 
     def _modes_of(self, params, kwargs):
         """FEW's modes of row 0 of ``params``: one ``few_holder`` call, as the source makes it."""
+        kwargs = _few_keywords(params, kwargs)
         wf = self.waveform
         m1, m2, a, p0, e0, x0, dist, qK, phiK, Pp, Pt, Pr, ra, dec = (
             float(asnumpy(p).ravel()[0]) for p in params
@@ -235,6 +263,19 @@ class _ReferenceModeTracks:
         )
         modes = zip(holder.ls, holder.ms, holder.ks, holder.ns)
         return [tuple(int(v) for v in mode) for mode in modes]
+
+
+def _few_keywords(params, kwargs) -> dict:
+    """``kwargs`` without ``merger_time`` (ignored, as by the waveform); ``params`` must be the
+    waveform's 14 parameters, given positionally."""
+    sky_keywords = sorted({"ra", "dec"} & kwargs.keys())
+    if len(params) != 14 or sky_keywords:
+        raise ValueError(
+            "The heterodyned template takes the waveform's 14 parameters positionally "
+            f"(..., ra, dec), as it splits a batch by position: got {len(params)} and the "
+            f"keywords {sky_keywords}."
+        )
+    return {key: value for key, value in kwargs.items() if key != "merger_time"}
 
 
 def _on_data_grid(generator, grid, xp):

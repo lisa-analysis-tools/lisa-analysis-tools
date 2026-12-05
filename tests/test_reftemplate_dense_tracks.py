@@ -8,16 +8,15 @@ is the exact series of the proposal minus the reference's.
 
 from __future__ import annotations
 
+import pickle
 import unittest
 import warnings
 
 import numpy as np
-
-from lisatools.reftemplate.dense_tracks import DenseTracks
-import pickle
-
 from scipy.interpolate import CubicSpline
 
+from lisatools.reftemplate import HeterodynedTemplate
+from lisatools.reftemplate.dense_tracks import DenseTracks
 from lisatools.reftemplate.marching import ARM_DELAY, marching_grid, marching_node_grid
 
 try:
@@ -68,6 +67,14 @@ def _chirps(offsets, components=4, cls=ChirpTracks, **kwargs):
     return cls(offsets, f0=F0[c], fdot=FDOT[c], amp=AMP[c], **kwargs)
 
 
+def _with_mode(params):
+    """The chirps at ``params = (da, df, dphi, amp3)``: component 3 of amplitude ``amp3``, with
+    no carrier (constant phase, as a mode that vanishes) where ``amp3 = 0``."""
+    *offsets, amp3 = (float(np.ravel(p)[0]) for p in params)
+    f0, fdot = (F0, FDOT) if amp3 else (F0[:3] + (0.0,), FDOT[:3] + (0.0,))
+    return ChirpTracks(offsets, t_hi=T, f0=f0, fdot=fdot, amp=AMP[:3] + (amp3,))
+
+
 def _node_grid(tracks0):
     t_lo, t_hi = (v[0] for v in tracks0.span())
     return marching_grid(tracks0.frequency, tracks0.amplitude, t_lo, t_hi)
@@ -109,6 +116,22 @@ class MarchingNodeGridTest(unittest.TestCase):
         nodes = marching_node_grid(a=1.0)(self.t, *self.modes)
         self.assertEqual(nodes.size, 4)
         self.assertEqual((nodes[0], nodes[-1]), (0.0, 2000.0))
+
+    def test_short_span_keeps_four_nodes(self):  # dq_min <= span / 12
+        for span in (0.6, 0.65, 0.7, 0.74):
+            with self.subTest(span=span):
+                t = np.linspace(0.0, span, 21)
+                self.assertEqual(marching_node_grid(a=1.0)(t, *self.modes).size, 4)
+                # the cap alone: the default dq_min (0.25 s) merges the last two steps
+                spline = (CubicSpline(t, m, axis=-1) for m in self.modes)
+                self.assertEqual(marching_grid(*spline, 0.0, span, cap=span / 3).size, 3)
+
+    def test_settings_are_checked_when_built(self):  # not on a sampler's first call
+        for settings in ({"a": 0.0}, {"dq_min": -1.0}, {"grow": 0.5}, {"cap": 0.0}):
+            with self.subTest(**settings), self.assertRaisesRegex(ValueError, "marching_grid"):
+                marching_node_grid(**settings)
+        with self.assertRaisesRegex(TypeError, "amp_tolerance"):
+            marching_node_grid(amp_tolerance=0.01)
 
     def test_pickles_and_shows_its_settings(self):
         grid = marching_node_grid(a=0.5, amp_tol=0.01)
@@ -256,13 +279,52 @@ class DenseTracksTest(unittest.TestCase):
             with self.subTest(name), self.assertRaisesRegex(ValueError, "native_nodes"):
                 _with_reference(_dense(), ref)
 
-    def test_rows_are_independent(self):
-        dense = _with_reference(_dense("double"), self.ref)
+    def test_rows_are_independent(self):  # bit for bit, as a row alone
         offsets = [[1e-3, self.df, 0.0], [-2e-3, 0.0, 0.3], [5e-4, -self.df, -0.2]]
-        batch = _delta(dense, _chirps(offsets), rows=[2, 0])
-        for k, row in enumerate([2, 0]):
-            alone = _delta(dense, _chirps(offsets[row]))[0]
-            np.testing.assert_allclose(batch[k], alone, rtol=0, atol=1e-12 * np.abs(alone).max())
+        for precision in ("single", "double"):
+            dense = _with_reference(_dense(precision), self.ref)
+            batch = _delta(dense, _chirps(offsets), rows=[2, 0])
+            for k, row in enumerate([2, 0]):
+                with self.subTest(precision=precision, row=row):
+                    np.testing.assert_array_equal(batch[k], _delta(dense, _chirps(offsets[row]))[0])
+
+    def test_refused_reference_leaves_no_state(self):  # nor the previous reference's
+        state = ("nodes", "E0", "times", "usable", "frozen", "_track0", "_phase0", "_terms")
+        dense = _with_reference(_dense(), self.ref)
+        not_ok = _chirps([0.0, 0.0, 0.0], ok=[False])
+        refusals = {
+            "by the backend": (lambda _: np.array([0.0]), lambda nodes: self.ref, "node grid"),
+            "by the base, tracks stored": (_node_grid, lambda nodes: not_ok, "validity rule"),
+        }
+        for name, (node_grid, at_nodes, message) in refusals.items():
+            with self.subTest(name):
+                dense.node_grid = node_grid
+                with self.assertRaisesRegex(ValueError, message):
+                    dense.set_reference(self.ref, at_nodes)
+                for attribute in state:
+                    self.assertIsNone(getattr(dense, attribute), attribute)
+        np.testing.assert_array_equal(
+            _delta(_with_reference(dense, self.ref), self.near), _delta(self.dense, self.near)
+        )
+
+    def test_component_without_a_carrier_falls_back(self):
+        """A reference component of zero amplitude and constant phase (a mode that vanishes) has
+        no carrier for its difference: a proposal that carries it would be heterodyned with an
+        error of about its own size, so it falls back ("limit"); one that keeps it zero does not."""
+
+        def fallback(*params, **kwargs):
+            return (_with_mode(params).exact_channels(0, TIMES)[None],)
+
+        het = HeterodynedTemplate(fallback, lambda params, nodes: _with_mode(params), _dense())
+        het.set_reference(0.0, 0.0, 0.0, 0.0)
+        np.testing.assert_array_equal(het.correction.frozen.all(axis=1), [0, 0, 0, 1])
+        carried = (1e-3, self.df, 0.0, 1e-3)
+        np.testing.assert_array_equal(het(*carried)[0], fallback(*carried)[0])
+        np.testing.assert_array_equal(het.last_reason, ["limit"])
+        kept, h0 = (1e-3, self.df, 0.0, 0.0), fallback(0.0, 0.0, 0.0, 0.0)[0]
+        dh = het(*kept)[0] - h0
+        self.assertTrue(het.last_heterodyned[0])
+        self.assertLess(_relative_error(dh, fallback(*kept)[0] - h0), 1e-5)  # 5.8e-7
 
     def test_nodes_where_the_reference_vanishes_are_left_out(self):  # else 0 / 0 at node 0
         for name, native_nodes in (("node grid", None), ("native nodes", NATIVE)):

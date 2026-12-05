@@ -5,8 +5,9 @@ On a segment, a proposal's ``dz = zeta - zeta0`` is replaced by the quadratic th
 at the segment's start, centre and end, ``q0 + q1 u + q2 u^2`` with ``u`` from -1 to 1. Since
 ``h - h0 = Re[dz exp(i Psi0)]``, the positive-frequency half of the segment's transform is then
 ``0.5 sum_p q_p M_p``, with ``M_p = dt FT[w u^p exp(i Psi0)]`` spectra of the reference alone,
-built once. Segments near the end of the reference's tracks or outside them are transformed
-exactly from the source's ``exact_channels``.
+built once. Segments near the end of the reference's tracks or outside them, and those where a
+component's negative-frequency image reaches the band, are transformed exactly from the source's
+``exact_channels``.
 """
 
 from __future__ import annotations
@@ -31,14 +32,17 @@ class SegmentTables(Correction):
 
     - 1, tables: inside the reference's track span and ending at least ``tail`` before it does.
       The nodes are the start, centre and end of these segments.
-    - 2, exact: the other segments within ``tail`` of the reference's signal, and those whose
-      band is wider than ``max_width``. Both the reference and the proposals must then provide
-      ``exact_channels``.
+    - 2, exact: the other segments within ``tail`` of the reference's signal; those whose band
+      is wider than ``max_width``; and those where a component's carrier runs backwards and its
+      image at ``-rate``, which the tables leave out, comes within ``n_side`` bins of the
+      template band. Both the reference and the proposals must then provide ``exact_channels``.
     - 0, zero: the rest; a proposal whose signal reaches one of them is not ok.
 
     It also sets :attr:`tables` ``(NT_tab, C, nch or 1, 3, W)`` (the channel axis is the
     carrier's), :attr:`band_lo` ``(NT_tab, C)`` host int, the rfft bin of the first of the ``W``
-    columns, and :attr:`X_ref` ``(nch, NE, NF)``, the reference's exact segments.
+    columns, and :attr:`X_ref` ``(nch, NE, NF)``, the reference's exact segments, transformed from
+    its tracks at the nodes (as a proposal's are made, so that ``X - X_ref`` is exactly zero at
+    the reference).
 
     Args:
         grid: STFT segment grid of the templates.
@@ -107,8 +111,14 @@ class SegmentTables(Correction):
                 out[i][:, exact, : grid.num_freqs] = x - self.X_ref
         return out[..., : grid.num_freqs]  # without the scratch column
 
+    def _forget_reference(self) -> None:
+        super()._forget_reference()
+        self.segment_mode = self.tables = self.band_lo = self.X_ref = None
+        self._tabled = self._exact = self._step = None
+        self._node_index = self._table_segment = self._columns = None
+
     def _prepare(self, tracks0) -> np.ndarray:
-        """Classify the segments, build the tables and ``X_ref``; return the nodes."""
+        """Classify the segments and build the tables; return the nodes."""
         grid, xp = self.grid, self.xp
         t_lo = _row0(tracks0.span())[0]
         num_comp, nch = tracks0.envelope(np.array([t_lo])).shape[1:3]  # one time: C and nch
@@ -119,11 +129,6 @@ class SegmentTables(Correction):
         mode, band_lo, width = self._classify(tracks0, step)
         tabled, exact = np.flatnonzero(mode == _TABLES), np.flatnonzero(mode == _EXACT)
         tables = self._tables(tracks0, tabled, band_lo, width, step)
-        x_ref = None
-        if exact.size:
-            x_ref = self._exact_transform(tracks0, 0, exact, step)
-            if not bool(xp.isfinite(x_ref).all()):
-                raise ValueError("The reference's exact_channels are not finite on exact segments.")
 
         # nodes in half samples, so that the end of a segment and the start of the next are one
         halves = 2 * grid.start[tabled, None] + np.arange(3) * grid.nperseg  # start, centre, end
@@ -139,7 +144,7 @@ class SegmentTables(Correction):
         zero = mode == _ZERO
         before, after = zero & (self._end <= s_lo), zero & (self._begin >= s_hi)
 
-        self.segment_mode, self.tables, self.band_lo, self.X_ref = mode, tables, band_lo, x_ref
+        self.segment_mode, self.tables, self.band_lo = mode, tables, band_lo
         self._tabled, self._exact, self._step = tabled, exact, step
         self._node_index, self._columns = xp.asarray(node_index), xp.asarray(columns)
         self._table_segment = xp.asarray(tabled)[:, None]
@@ -151,11 +156,25 @@ class SegmentTables(Correction):
         )
         return grid.t0 + unique * (grid.dt / 2)
 
+    def _anchor(self, ref) -> None:
+        """``X_ref`` from the reference's tracks at the nodes, through the code a proposal takes."""
+        if not self._exact.size:
+            return
+        if not _has_exact_channels(ref):
+            raise ValueError(
+                f"{self._exact.size} segments are exact; the reference's tracks at the nodes lack "
+                "exact_channels."
+            )
+        x_ref = self._exact_transform(ref, 0, self._exact, self._step)
+        if not bool(self.xp.isfinite(x_ref).all()):
+            raise ValueError("The reference's exact_channels are not finite on exact segments.")
+        self.X_ref = x_ref
+
     def _classify(self, tracks0, step: int):
-        """``(segment_mode, band_lo, W)``: modes from the reference's spans, segments whose band
-        is wider than ``max_width`` made exact, ``band_lo`` of the mode-1 segments and their
-        widest band ``W``. Raises ``ValueError`` if no segment is left for the tables or the
-        exact ones cannot be made."""
+        """``(segment_mode, band_lo, W)``: modes from the reference's spans; segments made exact
+        where a band is wider than ``max_width`` or a component's image reaches the template
+        band; ``band_lo`` of the mode-1 segments and their widest band ``W``. Raises
+        ``ValueError`` if no segment is left for the tables or the exact ones cannot be made."""
         t_lo, t_hi = _row0(tracks0.span())
         s_lo, s_hi = _row0(tracks0.signal_span())
         inside = (self._begin >= t_lo) & (self._end <= t_hi - self.tail)
@@ -164,15 +183,22 @@ class SegmentTables(Correction):
 
         tabled = np.flatnonzero(mode == _TABLES)
         band_lo, width = self._bands(tracks0, tabled, step)
+        # The tables hold 0.5 FT[dz exp(i Psi0)] and leave out its image at -rate. Where a carrier
+        # runs backwards (its lowest bin floor(rate_min T) = band_lo + n_side is negative), the
+        # image lies nearer the band than the kept half: the segment is made exact when the
+        # image's band, up to n_side - floor(rate_min T), reaches the template band.
+        low = band_lo + self.n_side
+        mirrored = ((low < 0) & (self.n_side - low >= self.grid.bin_lo)).any(axis=1)
+        keep = ~mirrored
         if self.max_width is not None:
-            narrow = width.max(axis=1) <= self.max_width
-            mode[tabled[~narrow]] = _EXACT
-            band_lo, width = band_lo[narrow], width[narrow]
+            keep &= width.max(axis=1) <= self.max_width
+        mode[tabled[~keep]] = _EXACT
+        band_lo, width = band_lo[keep], width[keep]
         num_exact = int(np.count_nonzero(mode == _EXACT))
         if width.size == 0:
             raise ValueError(
                 "No segment can use tables (inside the reference's tracks, ending tail before "
-                "them, with a band within max_width)."
+                "them, with a band within max_width and no image in the template band)."
             )
         if num_exact and not _has_exact_channels(tracks0):
             raise ValueError(f"{num_exact} segments must be exact; the tracks lack exact_channels.")
@@ -233,8 +259,8 @@ class SegmentTables(Correction):
 
     def _exact_transform(self, tracks, row: int, segments, step: int):
         """``(nch, len(segments), NF)`` complex128: ``grid.transform`` of the row's exact series.
-        The reference and the proposals go through this same code and the same blocks, so that
-        ``X - X_ref`` is exactly zero at the reference."""
+        The reference's tracks at the nodes and the proposals' go through this same code and the
+        same blocks, so that ``X - X_ref`` is exactly zero at the reference."""
         grid, xp = self.grid, self.xp
         parts = []
         for part in self._blocks(segments.size, step):

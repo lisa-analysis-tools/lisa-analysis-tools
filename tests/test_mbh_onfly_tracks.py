@@ -280,12 +280,14 @@ class NodeGridTest(unittest.TestCase):
         del cls.default, cls.march
 
     def test_default_grid_is_unchanged(self):
-        explicit = _waveform(stft_dt=None, node_grid=None)
-        channels = explicit.compute_tdi_channels(*THETA)
-        for a, b in zip(channels, self.default.compute_tdi_channels(*THETA)):
-            np.testing.assert_array_equal(a, b)
+        """Without a node grid the response runs at phentax's own samples (the input times).
+        That a single source's template is the one from before node grids rests on a snapshot
+        outside the repository (onfly_before.npz)."""
+        self.assertIsNone(self.default.node_grid)
         t = T0 + np.arange(10.0)[None]
-        self.assertIs(explicit.get_evaluation_times(t), t)
+        self.assertIs(self.default.get_evaluation_times(t), t)
+        tracks = self.default.build_tdi_tracks(*THETA)
+        np.testing.assert_array_equal(tracks.eval_times, tracks.mode_times)
 
     def test_marching_grid_template(self):
         tracks = self.march.build_tdi_tracks(*THETA)
@@ -313,12 +315,15 @@ class NodeGridTest(unittest.TestCase):
                     _check_row(self, out[names], b, out[(name,)])
 
     def test_marching_grid_stft_template(self):
-        templates = []
+        templates, num_nodes = [], []
         for node_grid in (None, marching_node_grid(a=1.0)):
             wf = _waveform(node_grid=node_grid)
             template, _, start_times = wf(*THETA)
             templates.append(segment_grid(wf).place(template, start_times)[0])
+            num_nodes.append(wf.build_tdi_tracks(*THETA).eval_times.shape[-1])
             del wf
+        self.assertLess(num_nodes[1], 600)  # the marching grid was used, not phentax's
+        self.assertGreater(num_nodes[0], 4 * num_nodes[1])
         h0, h1 = templates
         mismatch = 1 - np.vdot(h0, h1).real / (np.linalg.norm(h0) * np.linalg.norm(h1))
         self.assertLess(mismatch, 1e-8)  # white noise over the STFT pixels (5.8e-10 measured)

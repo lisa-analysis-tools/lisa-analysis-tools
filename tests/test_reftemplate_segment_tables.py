@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from lisatools.reftemplate import segment_grid
+from lisatools.reftemplate import HeterodynedTemplate, segment_grid
 from lisatools.reftemplate.segment_tables import SegmentTables
 
 try:
@@ -47,6 +47,31 @@ class _PerChannelChirps(ChirpTracks):
 
 def _per_channel(offsets, t_end=T_END):
     return _PerChannelChirps(np.atleast_2d(offsets), t_end=t_end)
+
+
+class _NaNSampleChirps(ChirpTracks):
+    """The chirps; a row with ``da < 0`` has one NaN sample in its exact series (its tracks are
+    finite at every node)."""
+
+    def exact_channels(self, row, t):
+        x = super().exact_channels(row, t)
+        if self.offsets[row, 0] < 0:
+            x[1, x.shape[1] // 2] = np.nan
+        return x
+
+
+class _OneUlpAbove(ChirpTracks):
+    """The chirps with an exact series one ulp above theirs: tracks at any time whose series is
+    computed otherwise than at the nodes."""
+
+    def exact_channels(self, row, t):
+        return np.nextafter(super().exact_channels(row, t), np.inf)
+
+
+def _backwards(offsets, t_end=T_END):
+    """One chirp from 1e-3 Hz whose frequency goes through zero at 3 days: from there its carrier
+    runs backwards."""
+    return _chirps(offsets, t_end, f0=(1e-3,), fdot=(-1e-3 / (3 * DAY),), amp=(1.0,))
 
 
 def _referenced(grid, t_end=T_END, reference=None, n_side=60, chirps=_chirps, **kwargs):
@@ -213,6 +238,59 @@ class SegmentTablesTest(unittest.TestCase):
         values = self.backend.relative_envelope(_chirps(self.near, t_end=4 * DAY))
         self.assertFalse(values.ok[0])
         self.assertEqual(self.backend.drift(values)[0], np.inf)
+
+    def test_refused_reference_leaves_no_state(self):  # nor the previous reference's
+        state = ("nodes", "segment_mode", "tables", "band_lo", "X_ref", "_exact", "_columns")
+        backend = _referenced(self.grid)
+        refusals = {
+            "by the backend": (0.6 * DAY, {}, "No segment can use tables"),
+            "by the base, tables built": (T_END, {"ok": [False]}, "validity rule"),
+        }
+        for name, (t_end, broken, message) in refusals.items():
+            with self.subTest(name):
+                reference = _chirps(self.ref_offsets, t_end)
+                with self.assertRaisesRegex(ValueError, message):
+                    backend.set_reference(reference, lambda n: _chirps(self.ref_offsets, **broken))
+                for attribute in state:
+                    self.assertIsNone(getattr(backend, attribute), attribute)
+        backend.set_reference(_chirps(self.ref_offsets), lambda nodes: _chirps(self.ref_offsets))
+        np.testing.assert_array_equal(self.delta(self.near, backend), self.delta(self.near))
+
+    def test_x_ref_comes_from_the_tracks_at_the_nodes(self):  # as a proposal's X does
+        backend = _referenced(self.grid, reference=_OneUlpAbove(np.zeros((1, 3)), t_end=T_END))
+        self.assertEqual(np.abs(self.delta(self.ref_offsets, backend)).max(), 0.0)
+
+    def test_carrier_running_backwards_is_exact(self):
+        """From 3 days the carrier runs backwards: the tables would lose the chirp (relative error
+        1 on those segments, 0.56 overall), so its segments are exact."""
+        backend = _referenced(self.grid, chirps=_backwards)
+        np.testing.assert_array_equal(backend.segment_mode, np.repeat([1, 2], [12, 12]))
+        fallback = toy_fallback(lambda params: _backwards(np.stack(params, axis=-1)), self.grid)
+        truth = fallback(*self.near)[0] - fallback(*self.ref_offsets)[0]
+        delta = self.delta(self.near, backend, _backwards)
+        np.testing.assert_array_equal(delta[:, :, 12:], truth[:, :, 12:])
+        # left: the image of the segment before the zero, whose rate falls from 1.8 bins to 0
+        self.assertLess(np.linalg.norm(delta - truth) / np.linalg.norm(truth), 1e-2)  # 1.7e-3
+
+    def test_row_not_finite_off_the_nodes_falls_back(self):
+        """A NaN in a proposal's exact series, finite at every node: its template is not finite,
+        so the fallback makes it; the clean row of the batch is untouched."""
+        fallback = toy_fallback(lambda params: _chirps(np.stack(params, axis=-1)), self.grid)
+
+        def tracks_of(params, nodes, **kwargs):
+            offsets = np.stack(np.broadcast_arrays(*map(np.atleast_1d, params)), axis=-1)
+            return _NaNSampleChirps(offsets, t_end=T_END)
+
+        het = HeterodynedTemplate(fallback, tracks_of, SegmentTables(self.grid, tail=TAIL))
+        het.set_reference(*self.ref_offsets)
+        bad = (-1e-3, *self.near[1:])
+        out = het(*(np.array(column) for column in zip(self.near, bad)))[0]
+        np.testing.assert_array_equal(het.last_reason, ["heterodyned", "not finite"])
+        np.testing.assert_array_equal(het.last_heterodyned, [True, False])
+        self.assertEqual((het.num_heterodyned, het.num_fallback), (1, 1))
+        self.assertTrue(np.isfinite(out).all())
+        np.testing.assert_array_equal(out[1], fallback(*bad)[0][0])
+        np.testing.assert_array_equal(out[0], het(*self.near)[0][0])
 
     def test_rows_are_independent(self):
         batch = np.array([self.near, self.ref_offsets, self.nearer])

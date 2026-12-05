@@ -2,8 +2,9 @@
 
 A proposal's tracks enter only through ``zeta = E exp(i (Psi - Psi0))``, its envelope relative to
 the reference's carrier, at nodes the correction backend chooses once per reference. A row is
-heterodyned when its tracks are complete, finite and cover what the backend needs, and when
-``zeta / zeta0`` turns slowly between nodes (the drift); every other row comes from the fallback.
+heterodyned when its tracks are complete, finite and cover what the backend needs, when
+``zeta / zeta0`` turns slowly between nodes (the drift) and when its template comes out finite;
+every other row comes from the fallback.
 """
 
 from __future__ import annotations
@@ -45,11 +46,13 @@ class Correction(ABC):
     ``_prepare`` returns the host nodes ``(K,)`` and sets ``self._pairs`` ``(P, 2)`` int (node
     pairs over which the drift is measured), ``self._need`` (an interval the proposal's tracks
     must cover) and ``self._limit`` (an interval the proposal's signal must stay in), each
-    ``(t_lo, t_hi)``.
+    ``(t_lo, t_hi)``. A backend that holds reference state of its own extends
+    :meth:`_forget_reference`.
 
     Args:
         precision: ``"single"`` or ``"double"``, for what the backend builds from the reference
-            (tables, coefficients) and for the correction it returns.
+            (tables, coefficients); the correction it returns may stay double
+            (:class:`SegmentTables`).
         signal_floor: An entry counts in the drift where ``|E0|`` exceeds this fraction of the
             largest ``|E0|`` at the two nodes of a pair.
         xp: Array module (``numpy`` or ``cupy``).
@@ -77,7 +80,7 @@ class Correction(ABC):
             ValueError: if the reference fails its own validity rule (not ok, not finite at the
                 nodes, or outside the spans).
 
-        On any error the base is left without a reference (nodes, ``E0``, ``Psi0`` and hooks).
+        On any error the backend is left without a reference (:meth:`_forget_reference`).
         """
         xp = self.xp
         self._forget_reference()  # a stale hook must not pass the check below
@@ -98,13 +101,14 @@ class Correction(ABC):
                     "ok, not finite at the nodes, short of the span the backend needs or outside "
                     "its limit."
                 )
-            self._anchor()
+            self._anchor(ref)
         except Exception:
             self._forget_reference()
             raise
 
     def _forget_reference(self) -> None:
-        """Drop what the base holds of a reference."""
+        """Drop the reference: nodes, ``E0``, ``Psi0`` and the hooks. A backend that holds
+        reference state extends it (calling ``super()``)."""
         self.nodes = self.E0 = self.Psi0 = None
         self._pairs = self._need = self._limit = None
 
@@ -180,16 +184,18 @@ class Correction(ABC):
         """Build what the backend needs from the reference; return the host nodes ``(K,)`` and
         set ``self._pairs``, ``self._need`` and ``self._limit``."""
 
-    def _anchor(self) -> None:
-        """Called by :meth:`set_reference` once ``E0`` and ``Psi0`` are stored."""
+    def _anchor(self, ref) -> None:
+        """Called by :meth:`set_reference` once ``E0`` and ``Psi0`` are stored and the reference
+        passed its rule; ``ref = at_nodes(nodes)``, the reference's tracks as a proposal's are
+        made."""
 
 
 class HeterodynedTemplate:
     """A template generator that answers as ``fallback`` does, heterodyning where it can.
 
-    A row is heterodyned when its tracks are ok and its drift is at most ``max_drift``: its
-    template is ``h0 + delta`` and its other outputs are the reference's. Every other row comes
-    from ``fallback``, called on those rows only; rows keep the caller's order.
+    A row is heterodyned when its tracks are ok, its drift is at most ``max_drift`` and its
+    template ``h0 + delta`` is finite: its other outputs are then the reference's. Every other row
+    comes from ``fallback``, called once on those rows only; rows keep the caller's order.
 
     Args:
         fallback: ``fallback(*params, **kwargs) -> (template (B, nch, ...), *extras)``, each
@@ -213,7 +219,8 @@ class HeterodynedTemplate:
         self.last_heterodyned = np.zeros(0, dtype=bool)
         self.last_drift = np.zeros(0)
         #: (B,) host str of the last call: "heterodyned", or why the row fell back ("tracks",
-        #: "components", "span", "limit", "not finite" -- see NodeValues.reason -- or "drift")
+        #: "components", "span", "limit", "not finite" -- see NodeValues.reason -- or "drift";
+        #: "not finite" also for a template h0 + delta that is not finite)
         self.last_reason = np.zeros(0, dtype=object)
         self.num_heterodyned = 0
         self.num_fallback = 0
@@ -225,10 +232,16 @@ class HeterodynedTemplate:
         if reference[0].shape[0] != 1:
             raise ValueError(f"The reference is one template, got {reference[0].shape[0]} rows.")
         self.correction.set_reference(
-            self.tracks_of(params, None, **kwargs),
+            self._reference_tracks(params, kwargs),
             lambda nodes: self.tracks_of(params, nodes, **kwargs),
         )
         self._reference = reference
+
+    def _reference_tracks(self, params: tuple, kwargs: dict):
+        """The reference's tracks at any time, ``tracks_of(params, None, **kwargs)``, asked once
+        per :meth:`set_reference` before its tracks at the nodes. A subclass that reads what it
+        needs of the reference from them extends it."""
+        return self.tracks_of(params, None, **kwargs)
 
     def __call__(self, *params, **kwargs):
         """The templates of ``params``: the same tuple as ``fallback(*params, **kwargs)``."""
@@ -241,14 +254,21 @@ class HeterodynedTemplate:
         if drift.size != num:
             raise ValueError(f"tracks_of returned {drift.size} rows for a batch of {num}.")
         use = values.ok & (drift <= self.max_drift)
-        self.last_heterodyned, self.last_drift = use, drift
-        self.last_reason = np.where(use, "heterodyned", np.where(values.ok, "drift", values.reason))
-        rows, others = np.flatnonzero(use), np.flatnonzero(~use)
+        reason = np.where(use, "heterodyned", np.where(values.ok, "drift", values.reason))
+        rows = np.flatnonzero(use)
+        if rows.size:
+            heterodyned = self._heterodyned(values, tracks, rows)
+            finite = _finite_rows(heterodyned[0])  # off the nodes, e.g. an exact segment
+            if not finite.all():
+                use[rows[~finite]], reason[rows[~finite]] = False, "not finite"
+                rows, keep = rows[finite], np.flatnonzero(finite)
+                heterodyned = tuple(a[get_array_module(a).asarray(keep)] for a in heterodyned)
+        others = np.flatnonzero(~use)
+        self.last_heterodyned, self.last_drift, self.last_reason = use, drift, reason
         self.num_heterodyned += rows.size
         self.num_fallback += others.size
         if rows.size == 0:
             return self._generator(*params, **kwargs)
-        heterodyned = self._heterodyned(values, tracks, rows)
         if others.size == 0:
             return heterodyned
         fallback = self._generator(*(_take(p, others, num) for p in params), **kwargs)
@@ -266,6 +286,12 @@ class HeterodynedTemplate:
             raise ValueError(f"delta has shape {delta.shape[1:]} per row, h0 {h0.shape[1:]}.")
         repeated = (get_array_module(e).repeat(e, rows.size, axis=0) for e in extras)
         return (h0 + delta, *repeated)
+
+
+def _finite_rows(x) -> np.ndarray:
+    """``(R,)`` host bool: every value of row ``r`` of ``x`` ``(R, ...)`` is finite."""
+    xp = get_array_module(x)
+    return asnumpy(xp.isfinite(x).reshape(x.shape[0], -1).all(axis=1))
 
 
 def _first_failure(rules, num: int) -> np.ndarray:

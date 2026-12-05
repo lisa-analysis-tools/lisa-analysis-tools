@@ -280,9 +280,8 @@ class ModeZeroTest(unittest.TestCase):
 
     def test_batch_padding_stays_zero(self):
         m = np.array([2.0, 1.0])
-        phase = (m[None, :, None] / 2 * self.phi22 + 0.1).repeat(
-            2, 0
-        )  # linear, also in the padding
+        # linear, also in the padding
+        phase = (m[None, :, None] / 2 * self.phi22 + 0.1).repeat(2, 0)
         amp = np.ones_like(phase)
         amp[1, :, :4] = 0.0  # the second source's batch padding
         a, p = PhenomTHMTDIOnFlyWaveform._sign_through_amplitude_zeros(amp, phase, m, np)

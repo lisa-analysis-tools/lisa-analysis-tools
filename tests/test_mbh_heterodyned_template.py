@@ -107,6 +107,12 @@ class FactoryInputTest(unittest.TestCase):
         for fallback in (_settings(), lambda *params: None):  # same grid; a plain callable
             mbh_heterodyned_template(_settings(), fallback=fallback)
 
+    def test_fallback_with_some_grid_settings_is_checked(self):  # not taken for a plain callable
+        seven = _settings()
+        del seven.freq_max
+        with self.assertRaisesRegex(AttributeError, "freq_max"):
+            mbh_heterodyned_template(_settings(), fallback=seven)
+
 
 @unittest.skipUnless(phentax_available, "phentax not available")
 class MBHHeterodynedTemplateTest(unittest.TestCase):
@@ -168,6 +174,27 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
                 # (mixing rows or modes would be of order one); FAR's row: the fallback on it alone
                 self.assertLess(_relative(out[0][rows[0]], near, self.h0[0]), 1e-8)
                 np.testing.assert_array_equal(out[0][rows[1]], far)
+
+    def test_face_on_reference(self):
+        """inc = 0: 7 of the 8 modes vanish (amplitude 0, phase 0 or pi in phentax), so 21 of
+        the 24 terms have no carrier. A tilted proposal gives them signal: it must fall back or
+        be right (heterodyned, its error was 0.89); one that stays face-on is heterodyned."""
+        het = mbh_heterodyned_template(self.wf)
+        face = _changed(inc=0.0)
+        het.set_reference(*face)
+        h0 = het.fallback(*face)[0]
+        tilted = _changed(inc=1e-2)
+        out, own = het(*tilted)[0], het.fallback(*tilted)[0]
+        if het.last_heterodyned[0]:
+            self.assertLess(_relative(out, own, own - h0), 1e-2)
+        else:  # by the rule on the modes without a carrier
+            self.assertEqual(het.last_reason[0], "limit")
+            np.testing.assert_array_equal(out, own)
+        for params in (_changed(inc=0.0, dist=dist * 1.001), _changed(inc=0.0, phi=phi + 1e-3)):
+            out = het(*params)[0]
+            self.assertTrue(het.last_heterodyned[0])
+            own = het.fallback(*params)[0]
+            self.assertLess(_relative(out, own, own - h0), 1e-2)  # 7e-8 measured
 
     def test_single_precision(self):
         double = mbh_heterodyned_template(self.wf, precision="double")

@@ -8,6 +8,8 @@ factor ``a`` scales every tolerance.
 
 from __future__ import annotations
 
+import inspect
+
 import numpy as np
 from scipy.interpolate import CubicSpline
 
@@ -53,11 +55,9 @@ def marching_grid(
         delays: [s] Delays at which the frequency tests are repeated (0, L, 2L, 4L).
     """
     t_lo, t_hi = float(t_lo), float(t_hi)
-    if not (t_hi > t_lo and a > 0 and cap > 0 and grow >= 1 and dq_min > 0):  # else no end
-        raise ValueError(
-            "marching_grid needs t_hi > t_lo, a > 0, cap > 0, grow >= 1 and dq_min > 0; got "
-            f"t_lo={t_lo}, t_hi={t_hi}, a={a}, cap={cap}, grow={grow}, dq_min={dq_min}."
-        )
+    if not t_hi > t_lo:
+        raise ValueError(f"marching_grid needs t_hi > t_lo; got t_lo={t_lo}, t_hi={t_hi}.")
+    _check_steps(a, cap, grow, dq_min)
     delays = np.asarray(delays, dtype=np.float64)[:, None]  # (D, 1)
     level = amp_floor * np.abs(np.asarray(amp(np.linspace(t_lo, t_hi, 2049)))).max(axis=1)
 
@@ -86,28 +86,47 @@ def marching_grid(
     return np.array(nodes)
 
 
+#: The keyword settings of :func:`marching_grid` other than ``a``, with their defaults.
+_SETTINGS = {
+    name: p.default
+    for name, p in inspect.signature(marching_grid).parameters.items()
+    if p.kind is p.KEYWORD_ONLY and name != "a"
+}
+
+
 class MarchingNodeGrid:
     """A ``node_grid`` for the on-the-fly response (``TDTDIOnFlyWaveformBase``): the marching grid
     of one source's modes, on cubic splines of their sampled frequencies and amplitudes (host
     arrays), from ``times[0]`` to ``times[-1]``.
 
     The response's output splines need 4 nodes: the steps are capped at a third of the span
-    (``cap a <= span / 3``, ``dq_min <= span / 12``), which leaves a long span's grid unchanged.
+    (``cap a <= span / 3``, ``dq_min <= span / 12``). These caps act on spans shorter than
+    ``3 cap a`` only (30000 s at ``a = 1`` with the default ``cap``); a longer span's grid is
+    :func:`marching_grid`'s.
 
     Args:
         a: Tolerance factor of :func:`marching_grid`.
         **marching_kwargs: Other keyword arguments of :func:`marching_grid`.
+
+    Raises:
+        TypeError: for a keyword that :func:`marching_grid` does not take.
+        ValueError: for settings with which the marching would not end (as :func:`marching_grid`).
     """
 
     def __init__(self, a=1.0, **marching_kwargs):
+        unknown = sorted(set(marching_kwargs) - set(_SETTINGS))
+        if unknown:
+            raise TypeError(f"MarchingNodeGrid: marching_grid takes no keyword {unknown}.")
+        settings = {**_SETTINGS, **marching_kwargs}
+        _check_steps(a, settings["cap"], settings["grow"], settings["dq_min"])
         self.a, self.marching_kwargs = a, marching_kwargs
 
     def __call__(self, times, frequencies, amplitudes) -> np.ndarray:
         """``(K,)`` nodes of the modes sampled at ``times (n,)``: ``frequencies``, ``amplitudes``
         ``(S, n)``."""
-        span, kwargs = float(times[-1] - times[0]), dict(self.marching_kwargs)
-        kwargs["cap"] = min(kwargs.get("cap", 1.0e4), span / (3 * self.a))
-        kwargs["dq_min"] = min(kwargs.get("dq_min", 0.25), span / 12)
+        span, kwargs = float(times[-1] - times[0]), {**_SETTINGS, **self.marching_kwargs}
+        kwargs["cap"] = min(kwargs["cap"], span / (3 * self.a))
+        kwargs["dq_min"] = min(kwargs["dq_min"], span / 12)
         freq = CubicSpline(times, frequencies, axis=-1)
         amp = CubicSpline(times, amplitudes, axis=-1)
         return marching_grid(freq, amp, times[0], times[-1], a=self.a, **kwargs)
@@ -121,6 +140,16 @@ def marching_node_grid(a=1.0, **marching_kwargs) -> MarchingNodeGrid:
     """A :class:`MarchingNodeGrid` with tolerance factor ``a`` and the other keyword arguments of
     :func:`marching_grid`."""
     return MarchingNodeGrid(a, **marching_kwargs)
+
+
+def _check_steps(a, cap, grow, dq_min) -> None:
+    """Raise ``ValueError`` unless the marching ends: ``a > 0``, ``cap > 0``, ``grow >= 1`` and
+    ``dq_min > 0``."""
+    if not (a > 0 and cap > 0 and grow >= 1 and dq_min > 0):
+        raise ValueError(
+            "marching_grid needs a > 0, cap > 0, grow >= 1 and dq_min > 0; got "
+            f"a={a}, cap={cap}, grow={grow}, dq_min={dq_min}."
+        )
 
 
 def _largest_step(passes, q0, trial, dq_min):
