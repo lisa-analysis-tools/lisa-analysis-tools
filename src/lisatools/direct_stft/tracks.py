@@ -91,12 +91,8 @@ class CubicTracks:
 
     @cached_property
     def _search_keys(self):
-        """``(width, keys (K n,))`` of :func:`evaluate`, built once: component ``k``'s knots
-        relative to its first one, plus ``k * width``."""
-        knots = self.knots
-        width = (knots[:, -1] - knots[:, 0]).max() + 1.0
-        offset = self.xp.arange(knots.shape[0]) * width
-        return width, ((knots - knots[:, :1]) + offset[:, None]).ravel()
+        """The keys of :func:`_locate` for the components' knots, built once."""
+        return _offset_keys(self.knots)
 
 
 def cubic_tracks(knots, envelope, phase, row, family, num_rows=None, xp=None) -> CubicTracks:
@@ -164,21 +160,42 @@ def evaluate(tracks: CubicTracks, component, t):
     """
     xp = tracks.xp
     knots = tracks.knots
-    n = knots.shape[1]
     component = xp.asarray(component, dtype=xp.int64)
     first, last = knots[component, 0], knots[component, -1]
     t = xp.asarray(t, dtype=xp.float64)
     inside = (t >= first) & (t <= last)
     t = xp.clip(t, first, last)
-    width, keys = tracks._search_keys
-    i = xp.searchsorted(keys, component * width + (t - first), side="right") - 1
-    i = xp.clip(i - component * n, 0, n - 2)
-    i = i - (t < knots[component, i])
-    i = i + ((t >= knots[component, i + 1]) & (i < n - 2))
+    i = _locate(knots, tracks._search_keys, component, t)
     dx = t - knots[component, i]
     c = _horner(tracks.envelope, (component, slice(None), i), dx[:, None])
     phi = _horner(tracks.phase, (component, i), dx)
     return xp.where(inside[:, None], c, 0.0), phi
+
+
+def _offset_keys(knots):
+    """``(width, keys (K n,))`` for :func:`_locate`: row ``k`` of the (K, n) ``knots`` relative to
+    its first knot, plus ``k * width``, so that the concatenation increases."""
+    xp = get_array_module(knots)
+    width = (knots[:, -1] - knots[:, 0]).max() + 1.0
+    offset = xp.arange(knots.shape[0]) * width
+    return width, ((knots - knots[:, :1]) + offset[:, None]).ravel()
+
+
+def _locate(knots, search_keys, which, t):
+    """The interval ``i`` in ``[0, n - 2]`` with ``knots[which, i] <= t < knots[which, i + 1]``
+    (the last one also holds its end knot), for times ``t`` inside their row's knots.
+
+    One ``searchsorted`` over :func:`_offset_keys`, then one correcting comparison on each side
+    with the knots themselves (see :func:`evaluate`): exact, and independent of the other rows.
+    ``which`` and ``t``: arrays of one shape (any).
+    """
+    xp = get_array_module(knots)
+    n = knots.shape[1]
+    width, keys = search_keys
+    i = xp.searchsorted(keys, which * width + (t - knots[which, 0]), side="right") - 1
+    i = xp.clip(i - which * n, 0, n - 2)
+    i = i - (t < knots[which, i])
+    return i + ((t >= knots[which, i + 1]) & (i < n - 2))
 
 
 def _horner(coefficients, index, dx):
@@ -217,6 +234,7 @@ class KnotSummary:
         nu_lo_min, nu_hi_max, amp_max, damp_max: (L, F, n) sparse tables of the four arrays above
             for :func:`range_min` / :func:`range_max`: level ``j`` holds the minimum (maximum) over
             the knots ``[i, i + 2^j)``.
+        num_rows, num_channels: Those of the tracks (the planner's costs need the channels).
     """
 
     conj: Any
@@ -237,6 +255,30 @@ class KnotSummary:
     nu_hi_max: Any
     amp_max: Any
     damp_max: Any
+    num_rows: int
+    num_channels: int
+
+    @property
+    def num_members(self):
+        """(F,) int64, the members of each family."""
+        return get_array_module(self.members).sum(self.members >= 0, axis=1)
+
+    @cached_property
+    def _search_keys(self):
+        """The keys of :func:`_locate` for the families' knots, built once."""
+        return _offset_keys(self.knots)
+
+    def interval(self, family, t):
+        """The knot interval ``i`` of each family that holds each time: ``knots[family, i] <= t
+        < knots[family, i + 1]``, in ``[0, n - 2]``; a time outside the family's knots gets the
+        first or the last interval. Exact, and independent of the other families.
+
+        Args:
+            family, t: int and float64 arrays of one shape (any).
+        """
+        knots = self.knots
+        t = get_array_module(knots).clip(t, knots[family, 0], knots[family, -1])
+        return _locate(knots, self._search_keys, family, t)
 
     @property
     def live(self):
@@ -268,7 +310,9 @@ def knot_summary(tracks: CubicTracks) -> KnotSummary:
         raise ValueError("The components of a family must share their knots.")
 
     step = xp.diff(tracks.knots, axis=-1)
-    carrier = -_slopes(tracks.phase, step) / (2 * np.pi)  # (K, n) frequency of exp(-1j phi)
+    # a padding with constant phase rings down to subnormal slopes: their underflow is harmless
+    with np.errstate(under="ignore"):  # NumPy's flag only; device arithmetic raises nothing
+        carrier = -_slopes(tracks.phase, step) / (2 * np.pi)  # (K, n) frequency of exp(-1j phi)
     c, dc = tracks.envelope[0], _slopes(tracks.envelope, step[:, None])  # (K, nch, n)
     size = xp.abs(c)
     # the sign is read where there is signal: padding and anchors may hold any phase
@@ -313,6 +357,8 @@ def knot_summary(tracks: CubicTracks) -> KnotSummary:
         nu_hi_max=_sparse_table(nu_hi, xp.maximum),
         amp_max=_sparse_table(amp, xp.maximum),
         damp_max=_sparse_table(damp, xp.maximum),
+        num_rows=tracks.num_rows,
+        num_channels=tracks.num_channels,
     )
 
 

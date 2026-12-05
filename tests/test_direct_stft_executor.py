@@ -17,17 +17,18 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 from scipy.signal.windows import kaiser
 
-from lisatools.direct_stft import (
+from lisatools.direct_stft import (  # margins, stft: the modules
     CellTable,
     CubicTracks,
     cubic_tracks,
     dense_stft,
     knot_summary,
+    margins,
     range_max,
     range_min,
+    stft,
     transform_cells,
 )
-from lisatools.direct_stft import plan, stft  # the modules
 from lisatools.reftemplate.grid import SegmentGrid
 
 try:
@@ -125,8 +126,8 @@ def _cuts_cells(summary, grid, cuts, decimate):
     length = np.diff(bounds)
     half = np.minimum(length[:-1], length[1:]) // 2
     h_l, h_r = np.concatenate([[0], half]), np.concatenate([half, [0]])
-    ladder = plan.decimation_ladder(N)
-    g = plan.design_crossfade(TOL)[0]
+    ladder = margins.decimation_ladder(N)
+    g = margins.design_crossfade(TOL)[0]
     rows = []
     for family, segment in zip(*_live_pairs(summary, grid)):
         shortest = 0
@@ -135,7 +136,7 @@ def _cuts_cells(summary, grid, cuts, decimate):
             band = _band(summary, grid, family, segment, a - h_l[i], e + h_r[i])
             if decimate and 0 < i < length.size - 1 and band is not None:
                 sides = np.array([h_l[i], h_r[i]])  # the shorter crossfade leaks further
-                margin = int(plan.crossfade_margin(g, N, sides, np).max() + EXTRA_HZ * T)
+                margin = int(margins.crossfade_margin(g, N, sides, np).max() + EXTRA_HZ * T)
                 b_lo, b_hi = band[0] - margin, band[1] + margin
                 fits = ladder[1][(ladder[1] >= b_hi - b_lo + 1) & (ladder[1] > shortest)]
                 if fits.size and fits[0] < N:
@@ -162,9 +163,9 @@ def _prototype(nodes, grid, cells, table):
         n = np.arange(-(-(a - h_l) // D) * D, e + h_r, D)
         q = grid.window[n].astype(float)
         if h_l:
-            q = q * plan.crossfade(table, (n - (a - h_l) + 0.5) / (2 * h_l), np)
+            q = q * margins.crossfade(table, (n - (a - h_l) + 0.5) / (2 * h_l), np)
         if h_r:
-            q = q * (1.0 - plan.crossfade(table, (n - (e - h_r) + 0.5) / (2 * h_r), np))
+            q = q * (1.0 - margins.crossfade(table, (n - (e - h_r) + 0.5) / (2 * h_r), np))
         t = grid.t0 + (grid.start[segment] + n) * grid.dt
         zt = 0.0
         label = family - 2 * row
@@ -228,7 +229,7 @@ class CellTableTest(unittest.TestCase):
             "h_l, h_r >= 0": dict(h_r=-1),
             "D >= 1 divides nperseg": dict(D=7),
         }
-        table = plan.design_crossfade(1e-4)[1]
+        table = margins.design_crossfade(1e-4)[1]
         one = CellTable(**{k: np.array([v]) for k, v in good.items()})
         transform_cells(tracks, summary, grid, one, table)
         for rule, change in bad.items():
@@ -307,7 +308,7 @@ class FullCadenceTest(unittest.TestCase):
         cells is the dense template."""
         tracks = _fit(merger_tracks(T_MERGE, T_START))
         summary = knot_summary(tracks)
-        table = plan.design_crossfade(TOL)[1]
+        table = margins.design_crossfade(TOL)[1]
         for key, grid in GRIDS.items():
             dense = dense_stft(tracks, grid, summary)
             for cuts in (CUTS, (0.3, 0.30625, 0.9)):
@@ -325,7 +326,7 @@ class DecimatedTest(unittest.TestCase):
         cls.nodes = merger_tracks(T_MERGE, T_START)
         cls.tracks = _fit(cls.nodes)
         cls.summary = knot_summary(cls.tracks)
-        cls.table = plan.design_crossfade(TOL)[1]
+        cls.table = margins.design_crossfade(TOL)[1]
 
     def _mixed(self, grid):
         cells = _cuts_cells(self.summary, grid, CUTS, decimate=True)
