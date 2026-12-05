@@ -202,6 +202,38 @@ only with the slot). The GPU: a box-gate test and the benchmark script, neither 
    below any tolerance of interest, but it means "D = 1 equals dense" holds to about 1e-8, not 1e-15, against
    the production path (it holds to rounding against `dense_stft`).
 
+## 7b. What changed while building (Tasks 1 to 4, 2026-12-05)
+
+- **Modules.** The core has four files: `tracks.py`, `margins.py` (the per-(grid, tol) constants: window
+  margin, crossfade, decimation ladder), `plan.py` (`CellTable`, `plan_cells`, `escalate`), `stft.py`
+  (`transform_cells`, `dense_stft`, `direct_stft`).
+- **The span of a track is where its interpolant is non-zero**, not where its knot values are: a not-a-knot
+  spline rings around a jump (about 0.27 per knot) into the zero padding, and the dense template contains
+  that ringing. Cells in the ringing, and cells near a *hard edge* (an end of the track whose envelope is
+  above `tol` of the cell's largest: in production every track end, because of the zero anchors), are at
+  full cadence. How far inside the track that zone reaches is a heuristic scaled from the measured reach
+  outside.
+- **A cell that needs more than half the segment's bins is at full cadence** (no D = 2 cells): the merger.
+- **The accuracy is over the kept bins**: the check compares a cell's outer eighth with a share of `tol^2`
+  times the pair's energy on the kept bins after the conjugate fold. The one exemption: a track wholly
+  outside the grid's band by more than its leakage margin is not computed (its tail into the band is below
+  `tol` of its own norm on that segment).
+- **`KAPPA = 0.02` is calibrated, not a bound.** It was lowered three times (10, 0.15, 0.1, 0.03, 0.02), each
+  time after a reviewer found a case above `tol`. The reason is understood: what aliases is everything outside
+  a cell's M bins, and for a spectrum that is flat beyond the edge that is `8 (D - 1)` times the outer eighth,
+  so a cell with a flat floor just under the threshold can be off by up to `sqrt(8 KAPPA (D - 1))` times its
+  share of `tol` (1.1 at D = 8, 3.6 at D = 80). Steep tails (window leakage, the usual case) are far below
+  that. Measured at 0.03 on shifted runs of the three cached systems on three grids: worst segment 0.29 `tol`
+  at 1e-4, 0.43 at 1e-5. **Open:** a check that estimates the tail's decay from two bands, instead of one
+  band and a constant, would rest on a stated assumption rather than on calibration; not built.
+- **`TOL_FLOOR = 1e-6`**: below it `direct_stft` is the dense construction (the heuristics are calibrated for
+  1e-6 to 1e-2; the spline tracks' own spectral tail sits near 1e-7).
+- **A systematic waste to remove in the partition task**: the plan's margin holds leakage at `tol`, the check
+  asks the outer eighth for much less, so on Tukey grids every inspiral cell is transformed twice (inspiral
+  cost 5 % of dense at 1e-4, 12 % at 1e-5). The margin should be matched to `KAPPA`.
+- **Memory**: about 365 B per member-sample pair at full cadence; one row of 50 one-day segments at full
+  cadence is 2.5 GB. The batch knob must bound member-sample pairs and buffers, not rows.
+
 ## 8. Left to the builder
 
 Constants of the check and of the ladder thinning; the layout of the range tables; how `stats` is printed.
