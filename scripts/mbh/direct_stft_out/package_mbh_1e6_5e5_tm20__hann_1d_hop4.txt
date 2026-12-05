@@ -1,0 +1,77 @@
+grid hann_1d_hop4: 117 segments of 17280 samples (1 d), hop 4320, window Hann (periodic), bins [5, 4321) = 4316 bins; 56 with signal
+system mbh_1e6_5e5_tm20: cached knots (TD domain: no zero anchors); 8 components in 4 families x 3 channels, 4976 knots; row 0 from day 7.217 to 20.038, largest envelope at day 19.9962
+segments by kind: onset 4, inspiral 47, merger 4, tail 1
+dense_stft (the reference): sqrt(<h|h>) = 1759; 7741440 evaluations (member-sample pairs); FFT 2903040 real points; 4.84 s
+times: CPU, NumPy, local machine, after one untimed call of each; the segments with signal in chunks of at most 1e+06 member-sample pairs: 8 calls (errors and counters are those of one call; the times add the set-up of a call once per chunk)
+peak resident memory of this process so far: 965 MB
+
+ACCURACY AND COST: direct_stft against dense_stft (same splines)
+  rel L2 = |direct - dense| / |dense| over channels and kept bins: all segments | the worst (row, segment) | worst / tol; the worst is taken over the (row, segment) pairs whose dense norm is at least FLOOR = 1e-13 of their row's largest
+  sqrt<d|d>, sqrt<h|h>: noise-weighted norms of direct - dense and of dense (lisa_psd_x on every channel, overlap-aware; the synthetic tracks are O(1), not strains: only their ratio means something)
+  evals = member-sample pairs evaluated / dense; full = those at full cadence / dense (dense_stft evaluates every sample of a segment that overlaps a family's span; the prototype counted the samples inside the span only)
+  FFT = (2 x complex + real points) / dense real points (the prototype's measure)
+  cells planned; redone over all rounds; rounds = check rounds; pairs = (row, segment) pairs with a full-cadence buffer; dropped = pairs with a cell dropped by the band rule
+  t = wall time [s] (CPU, NumPy, local machine); t plan = the direct's knot summary + plan, once per call
+
+    tol depth |  rel all worst seg w / tol | sqrt<d|d> sqrt<h|h> |   evals    full    FFT | cells redone rounds pairs dropped | t dense t direct t plan calls
+  1e-04     0 |  7.8e-09   1.6e-05    0.16 |   7.3e-05      1759 |  0.0808  0.0675  0.322 |   224     65      2     9       0 |    4.84     0.49   0.09     8
+  1e-05     0 |  1.5e-09   2.5e-06    0.25 |   1.3e-05      1759 |  0.0917  0.0720  0.390 |   224     63      2     9       0 |    4.84     0.57   0.08     8
+
+PER SEGMENT (row 0): relative L2 of each segment with signal against its own dense norm
+   seg          days kind      share|h|^2 |   1e-04/0   1e-05/0
+    25   6.25-  7.25 onset       3.85e-16 |   0.0e+00   0.0e+00
+    26   6.50-  7.50 onset       1.98e-11 |   0.0e+00   0.0e+00
+    27   6.75-  7.75 onset       1.31e-10 |   0.0e+00   0.0e+00
+    28   7.00-  8.00 onset       1.78e-10 |   0.0e+00   0.0e+00
+    29   7.25-  8.25 inspiral    1.84e-10 |   6.3e-07   1.3e-07
+    30   7.50-  8.50 inspiral    1.95e-10 |   1.5e-05   2.1e-06
+    31   7.75-  8.75 inspiral    2.08e-10 |   5.7e-06   9.2e-07
+    32   8.00-  9.00 inspiral    2.21e-10 |   4.9e-06   1.0e-06
+    33   8.25-  9.25 inspiral    2.36e-10 |   7.5e-06   1.1e-06
+    34   8.50-  9.50 inspiral    2.52e-10 |   1.5e-05   2.1e-06
+    35   8.75-  9.75 inspiral    2.69e-10 |   8.3e-06   1.2e-06
+    36   9.00- 10.00 inspiral    2.88e-10 |   9.2e-06   1.2e-06
+    37   9.25- 10.25 inspiral    3.09e-10 |   6.7e-06   1.1e-06
+    38   9.50- 10.50 inspiral    3.32e-10 |   1.6e-05   2.5e-06
+    39   9.75- 10.75 inspiral    3.57e-10 |   9.6e-06   1.4e-06
+    40  10.00- 11.00 inspiral    3.84e-10 |   8.0e-06   1.0e-06
+    41  10.25- 11.25 inspiral    4.15e-10 |   1.2e-05   1.6e-06
+    42  10.50- 11.50 inspiral    4.49e-10 |   7.3e-06   1.0e-06
+    43  10.75- 11.75 inspiral    4.86e-10 |   7.5e-06   1.1e-06
+    44  11.00- 12.00 inspiral    5.28e-10 |   4.0e-06   5.1e-07
+    45  11.25- 12.25 inspiral    5.75e-10 |   1.6e-05   2.3e-06
+    46  11.50- 12.50 inspiral    6.27e-10 |   8.2e-06   1.2e-06
+    47  11.75- 12.75 inspiral    6.86e-10 |   8.9e-06   1.3e-06
+    48  12.00- 13.00 inspiral    7.53e-10 |   9.9e-06   1.5e-06
+    49  12.25- 13.25 inspiral    8.29e-10 |   6.8e-06   8.9e-07
+    50  12.50- 13.50 inspiral    9.15e-10 |   9.3e-06   1.3e-06
+    51  12.75- 13.75 inspiral    1.01e-09 |   3.6e-06   4.3e-07
+    52  13.00- 14.00 inspiral    1.13e-09 |   1.3e-05   2.0e-06
+    53  13.25- 14.25 inspiral    1.26e-09 |   1.0e-05   1.4e-06
+    54  13.50- 14.50 inspiral    1.41e-09 |   1.2e-05   1.6e-06
+    55  13.75- 14.75 inspiral    1.59e-09 |   1.1e-05   1.4e-06
+    56  14.00- 15.00 inspiral    1.80e-09 |   1.6e-05   2.3e-06
+    57  14.25- 15.25 inspiral    2.05e-09 |   6.6e-06   9.1e-07
+    58  14.50- 15.50 inspiral    2.35e-09 |   1.1e-05   1.5e-06
+    59  14.75- 15.75 inspiral    2.71e-09 |   1.1e-05   8.2e-07
+    60  15.00- 16.00 inspiral    3.15e-09 |   1.3e-05   1.7e-06
+    61  15.25- 16.25 inspiral    3.69e-09 |   5.1e-06   6.6e-07
+    62  15.50- 16.50 inspiral    4.36e-09 |   7.3e-06   9.6e-07
+    63  15.75- 16.75 inspiral    5.21e-09 |   1.2e-05   1.4e-06
+    64  16.00- 17.00 inspiral    6.31e-09 |   4.8e-06   5.1e-07
+    65  16.25- 17.25 inspiral    7.74e-09 |   9.3e-06   1.0e-06
+    66  16.50- 17.50 inspiral    9.66e-09 |   1.2e-05   1.2e-06
+    67  16.75- 17.75 inspiral    1.23e-08 |   1.0e-05   1.1e-06
+    68  17.00- 18.00 inspiral    1.60e-08 |   1.4e-05   1.6e-06
+    69  17.25- 18.25 inspiral    2.14e-08 |   7.3e-06   2.1e-06
+    70  17.50- 18.50 inspiral    2.96e-08 |   7.8e-06   1.6e-06
+    71  17.75- 18.75 inspiral    4.28e-08 |   7.7e-06   1.4e-06
+    72  18.00- 19.00 inspiral    6.57e-08 |   1.3e-05   1.4e-06
+    73  18.25- 19.25 inspiral    1.10e-07 |   1.0e-05   1.0e-06
+    74  18.50- 19.50 inspiral    2.08e-07 |   4.2e-06   1.3e-06
+    75  18.75- 19.75 inspiral    4.93e-07 |   2.1e-06   8.0e-07
+    76  19.00- 20.00 merger      2.21e-06 |   2.7e-06   6.5e-07
+    77  19.25- 20.25 merger      1.75e-01 |   1.7e-16   1.7e-16
+    78  19.50- 20.50 merger      6.66e-01 |   1.8e-16   1.8e-16
+    79  19.75- 20.75 merger      1.58e-01 |   1.7e-16   1.7e-16
+    80  20.00- 21.00 tail        4.88e-14 |   4.6e-15   4.6e-15

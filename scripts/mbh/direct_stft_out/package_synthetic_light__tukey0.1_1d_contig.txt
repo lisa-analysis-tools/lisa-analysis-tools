@@ -1,0 +1,27 @@
+grid tukey0.1_1d_contig: 8 segments of 17280 samples (1 d), hop 17280, window Tukey 0.1, bins [5, 4321) = 4316 bins; 6 with signal
+system synthetic_light: synthetic, merger_tracks(f_ringdown=0.03, tau_ringdown=45); 4 components in 2 families x 3 channels, 654 knots; row 0 from day 0.400 to 5.304, largest envelope at day 5.2994
+segments by kind: onset 1, inspiral 4, merger 1, tail 0
+dense_stft (the reference): sqrt(<h|h>) = 6.456e+24; 414720 evaluations (member-sample pairs); FFT 311040 real points; 0.24 s
+times: CPU, NumPy, local machine, after one untimed call of each; the segments with signal in chunks of at most 1e+06 member-sample pairs: 1 calls (errors and counters are those of one call; the times add the set-up of a call once per chunk)
+peak resident memory of this process so far: 1000 MB
+
+ACCURACY AND COST: direct_stft against dense_stft (same splines)
+  rel L2 = |direct - dense| / |dense| over channels and kept bins: all segments | the worst (row, segment) | worst / tol; the worst is taken over the (row, segment) pairs whose dense norm is at least FLOOR = 1e-13 of their row's largest
+  sqrt<d|d>, sqrt<h|h>: noise-weighted norms of direct - dense and of dense (lisa_psd_x on every channel, overlap-aware; the synthetic tracks are O(1), not strains: only their ratio means something)
+  evals = member-sample pairs evaluated / dense; full = those at full cadence / dense (dense_stft evaluates every sample of a segment that overlaps a family's span; the prototype counted the samples inside the span only)
+  FFT = (2 x complex + real points) / dense real points (the prototype's measure)
+  cells planned; redone over all rounds; rounds = check rounds; pairs = (row, segment) pairs with a full-cadence buffer; dropped = pairs with a cell dropped by the band rule
+  t = wall time [s] (CPU, NumPy, local machine); t plan = the direct's knot summary + plan, once per call
+
+    tol depth |  rel all worst seg w / tol | sqrt<d|d> sqrt<h|h> |   evals    full    FFT | cells redone rounds pairs dropped | t dense t direct t plan calls
+  1e-04     0 |  2.7e-07   1.5e-05    0.15 |   1.3e+18 6.456e+24 |  0.1862  0.1508  0.475 |    12      8      2     2       0 |    0.24     0.07   0.00     1
+  1e-05     0 |  3.1e-08   1.9e-06    0.19 |   1.0e+17 6.456e+24 |  0.2416  0.1508  0.697 |    12      6      2     2       0 |    0.24     0.08   0.00     1
+
+PER SEGMENT (row 0): relative L2 of each segment with signal against its own dense norm
+   seg          days kind      share|h|^2 |   1e-04/0   1e-05/0
+     0   0.00-  1.00 onset       9.98e-01 |   0.0e+00   0.0e+00
+     1   1.00-  2.00 inspiral    1.21e-04 |   1.5e-05   1.9e-06
+     2   2.00-  3.00 inspiral    1.26e-04 |   1.2e-05   1.9e-06
+     3   3.00-  4.00 inspiral    1.77e-04 |   1.1e-05   2.4e-07
+     4   4.00-  5.00 inspiral    5.59e-04 |   3.5e-06   3.1e-07
+     5   5.00-  6.00 merger      5.38e-04 |   0.0e+00   0.0e+00

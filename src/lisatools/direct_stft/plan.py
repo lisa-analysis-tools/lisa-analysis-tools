@@ -145,7 +145,8 @@ def plan_cells(
         min_cell: Shortest cell [samples] of the partition (not used at depth 0).
         fft_weight: Cost of one complex FFT point in evaluations.
         info: When a dict, it receives ``dropped``: ``(row, segment)`` int ``xp`` arrays, the
-            distinct pairs that had a cell dropped by the band rule (one more read-back).
+            distinct pairs that had a cell dropped by the band rule (one more read-back); and
+            ``tree_levels``, the levels of the partition visited (1 at depth 0).
 
     Returns:
         The cells, family-major (so row-major), segments ascending within a family. Each row's
@@ -169,6 +170,7 @@ def plan_cells(
     if info is not None:
         pair = xp.unique((cells.row * NT + cells.segment)[dropped])
         info["dropped"] = (pair // NT, pair % NT)
+        info["tree_levels"] = 1  # depth 0: the whole segment only
     keep = xp.nonzero(~dropped)[0]  # read-back: the kept cells
     cells = cells.take(keep)
     lo, hi, D, M, decimable = (x[keep] for x in (lo, hi, D, M, decimable))

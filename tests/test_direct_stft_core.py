@@ -31,6 +31,7 @@ from lisatools.direct_stft import (
     transform_cells,
 )
 from lisatools.direct_stft.margins import decimation_ladder
+from lisatools.direct_stft.stft import TOL_FLOOR
 from lisatools.reftemplate.grid import SegmentGrid
 
 try:
@@ -371,19 +372,26 @@ class CostTest(unittest.TestCase):
             fft_points={54: 4 * 3 * 54},
             full_buffers=1,
             rfft_points=3 * N,
-            host_steps=dict(fft_lengths=1, check_rounds=1),
+            host_steps=dict(fft_lengths=1, check_rounds=1, tree_levels=1),
         )
         self.assertEqual({key: stats[key] for key in expect}, expect)
         self.assertEqual([a.size for a in stats["dropped_pairs"]], [0, 0])
 
     def test_stats_keys_at_every_tol(self):
-        """``stats`` has the same keys whatever the path (dense below ``TOL_FLOOR``)."""
+        """``stats`` has the same keys whatever the path (dense below ``TOL_FLOOR``), its
+        ``seconds`` and ``host_steps`` too; ``decimated`` and ``full_cadence`` are the sums of
+        their two parts; the dense path visits no tree level."""
         tracks = _fit(merger_tracks())
         keys = []
         for tol in (0.0, 3e-7, 1e-4):
             stats = {}
             direct_stft(tracks, GRIDS["tukey"], tol, stats=stats)
-            keys.append(set(stats))
+            keys.append((set(stats), set(stats["seconds"]), set(stats["host_steps"])))
+            seconds = stats["seconds"]
+            for stage, parts in (("decimated", "evaluate fft"), ("full_cadence", "evaluate rfft")):
+                total = sum(seconds[f"{stage}_{part}"] for part in parts.split())
+                self.assertEqual(seconds[stage], total)
+            self.assertEqual(stats["host_steps"]["tree_levels"], 0 if tol < TOL_FLOOR else 1)
         self.assertEqual(keys[0], keys[2])
         self.assertEqual(keys[1], keys[2])
 
@@ -403,8 +411,11 @@ class CostTest(unittest.TestCase):
         self.assertGreaterEqual(stats["check_rounds"], 2)
         self.assertGreaterEqual(stats["host_steps"]["fft_lengths"], len(stats["fft_points"]))
         self.assertEqual(
-            set(stats["seconds"]), {"plan", "decimated", "check", "accumulate", "full_cadence"}
+            set(stats["seconds"]),
+            {"plan", "decimated", "decimated_evaluate", "decimated_fft", "check", "accumulate"}
+            | {"full_cadence", "full_cadence_evaluate", "full_cadence_rfft"},
         )
+        self.assertGreater(stats["seconds"]["decimated_fft"], 0.0)
         self.assertGreater(stats["evaluations"], int(planned["evaluations"]))
         self.assertGreaterEqual(stats["evaluations_full"], int(planned["evaluations_full"]))
         self.assertGreaterEqual(stats["full_buffers"], planned["full_buffers"])
