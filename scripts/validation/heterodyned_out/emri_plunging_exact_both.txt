@@ -90,4 +90,4 @@ batch vs single calls (row: path single/batch, then equal bit for bit, or the la
 where the error sits by segment (share of <delta|delta>; 'last k' overlap):
   scale 1, worst direction p0 (err 9.9e-04): last 1 tabled 0.07, last 2 tabled 0.16, last 4 tabled 0.45, other tabled 0.55, exact 0.00
   scale 10, worst direction p0 (err 2.9e-03): last 1 tabled 0.76, last 2 tabled 0.82, last 4 tabled 0.88, other tabled 0.12, exact 0.00
-done; table in /Users/alessandrosantini/reps/globalift/erebor_org_setup/wt-emri-l2d-integration/scripts/validation/heterodyned_out/emri_plunging_exact_both.txt
+done; table in scripts/validation/heterodyned_out/emri_plunging_exact_both.txt

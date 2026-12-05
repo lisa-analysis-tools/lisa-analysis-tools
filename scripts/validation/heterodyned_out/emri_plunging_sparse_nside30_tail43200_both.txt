@@ -79,4 +79,4 @@ batch vs single calls (row: path single/batch, then equal bit for bit, or the la
   |batch - single| / max |single| and sqrt(<x|x>) of x = batch - single):
   near A, near B, far: near A het/het equal; near B het/het equal; far fallback/fallback equal
   far, near B, near A: far fallback/fallback equal; near B het/het equal; near A het/het equal
-done; table in /Users/alessandrosantini/reps/globalift/erebor_org_setup/wt-emri-l2d-integration/scripts/validation/heterodyned_out/emri_plunging_sparse_both.txt
+done; table in scripts/validation/heterodyned_out/emri_plunging_sparse_both.txt

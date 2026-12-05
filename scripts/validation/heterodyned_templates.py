@@ -772,7 +772,7 @@ def main():
         error_location(ctx, rows)
     else:
         segment_location(ctx, rows)
-    table(f"done; table in {table.path}")
+    table(f"done; table in {os.path.relpath(table.path, os.path.dirname(os.path.dirname(HERE)))}")
 
 
 if __name__ == "__main__":

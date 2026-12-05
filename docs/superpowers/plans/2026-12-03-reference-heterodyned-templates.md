@@ -18,7 +18,7 @@
 - Run commands (from the worktree root):
   - synthetic tests: `.venv/bin/python -m pytest tests/<file> -q`
   - FEW tests: `FEW_FILE_ALLOW_DOWNLOAD=0 FEW_FILE_EXTRA_PATHS="$HOME/Library/Application Support/few/v2.1.0/download" .venv/bin/python -m pytest tests/<file> -q`
-  - phentax tests: `PYTHONPATH=/Users/alessandrosantini/.claude/jobs/c75107a3/tmp/bbhx_overlay:/Users/alessandrosantini/reps/packages/Phentax/src .venv/bin/python -m pytest tests/<file> -q`
+  - phentax tests: `PYTHONPATH=$HOME/.claude/jobs/c75107a3/tmp/bbhx_overlay:$HOME/reps/packages/Phentax/src .venv/bin/python -m pytest tests/<file> -q`
 - Convention (fixed by the adapters, the core never sees a sign rule): channel `X` of component `c` is `Re[E_cX(t) exp(i Psi_cX(t))]`, `Psi` increasing in time, `E` complex and slow.
 - Precision (spec 5.7): everything at the nodes is formed in double, including `Psi - Psi0` and `zeta - zeta0`; only the tables, the dense reference tracks, the spline coefficients and the large multiply-adds may be single. `h0` and inner-product sums stay double.
 - Nothing in `lisatools.reftemplate` may import from `lisatools.sources`. No change to GB code.
@@ -417,7 +417,7 @@ def evaluate_tdi_tracks(self, tracks: OnFlyTracks) -> Tuple[NDArrayLike, NDArray
 - `build_tdi_tracks` is steps 1 to 4 and 5.5 of today's `compute_tdi_channels`, moved without change; `evaluate_tdi_tracks` is steps 5 and 6; `compute_tdi_channels` becomes `return self.evaluate_tdi_tracks(self.build_tdi_tracks(...))` and returns bit-identical arrays.
 - `evaluation_times` `(K,)`: the response runs at these detector-frame times for every sub-source, clipped to `[mode_times[:, 0], mode_times[:, -1]]`; `inside` marks the unclipped ones; `get_evaluation_times` is not called and no zero anchors are added. `fill_splines=False` skips the output's splines.
 
-- [ ] **Step 1: Capture the current output.** Before any edit, run a script (`/Users/alessandrosantini/.claude/jobs/c75107a3/tmp/onfly_before.py`) that builds the fixture below and saves `compute_tdi_channels(*THETA)` to `onfly_before.npz` in that folder.
+- [ ] **Step 1: Capture the current output.** Before any edit, run a script (`$HOME/.claude/jobs/c75107a3/tmp/onfly_before.py`) that builds the fixture below and saves `compute_tdi_channels(*THETA)` to `onfly_before.npz` in that folder.
 - [ ] **Step 2: Write the failing tests.** Fixture: `_phentax_onfly()` of `tests/test_tdionfly_wrapper_conditioning.py` (30 d at 5 s, coarse grained), one source `THETA = (1e6, 5e5, 0.3, -0.2, 3e4, 0.7, 1.0, 0.4, 1.3, -0.35, 20 * 86400.0)`; skip without phentax.
 
 ```python
@@ -551,7 +551,7 @@ def test_the_template_of_a_row_equals_its_single_call(self):   # STFT waveform, 
   (its own first / last interval, its own valid samples), never from a minimum, maximum or length taken over
   the batch; batch padding entries of a row must not enter that row's splines or evaluation nodes in a way that
   changes its result. The single-source result must stay what it is today: `compute_tdi_channels` of a single
-  source bit-identical to `/Users/alessandrosantini/.claude/jobs/c75107a3/tmp/onfly_before.npz` (FD and STFT,
+  source bit-identical to `$HOME/.claude/jobs/c75107a3/tmp/onfly_before.npz` (FD and STFT,
   the script `onfly_before.py check` in that folder) and to a snapshot of the Task 6 fixture you take before
   editing. If no fix can keep the single-source result unchanged, implement the per-row rule anyway, measure
   how much the single-source result moves (`norm(new - old) / norm(old)` and `sqrt(<d|d>)`), and report

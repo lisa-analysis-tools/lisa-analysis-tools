@@ -96,4 +96,4 @@ where the error sits (share of <delta|delta>; the intervals do not partition):
     (templates), 5.30e-05 (time series); first day of the signal 0.09, last hour before the merger 0.90, after the merger 0.00
   scale 10, worst direction m2: <delta|delta> 6.77e-03
     (templates), 6.77e-03 (time series); first day of the signal 0.00, last hour before the merger 1.00, after the merger 0.00
-done; table in /Users/alessandrosantini/reps/globalift/erebor_org_setup/wt-emri-l2d-integration/scripts/validation/heterodyned_out/mbh_onfly_a2_onfly-marching1_single.txt
+done; table in scripts/validation/heterodyned_out/mbh_onfly_a2_onfly-marching1_single.txt

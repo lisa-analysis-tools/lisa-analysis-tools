@@ -1,0 +1,130 @@
+# Templates heterodyned with a reference
+
+`lisatools.reftemplate` builds the template of a proposal as `h = h0 + dh`: `h0` is the template of
+one reference point, computed once, and `dh` is a correction computed from the proposal's slow
+quantities at a few times (the nodes). A row whose correction cannot be trusted is computed by the
+fallback, a full template generator (by default the waveform itself). The object is called like
+the waveform and returns what it returns, `(template, start_freqs, start_times)` on the full STFT
+grid of the data.
+
+Each template is a sum of components (EMRI harmonics, MBHB modes); in each TDI channel a component
+is `Re[E exp(i Psi)]`, with the carrier `Psi` increasing in time and the envelope `E` complex and
+slow (its tracks). A proposal enters `dh` through `zeta = E exp(i (Psi - Psi0))` at the nodes
+(`E0`, `Psi0`: the reference's). `SegmentTables` (EMRIs) works per STFT segment from stored spectra
+of the reference's phase factor, and uses the proposal's exact time series on the few segments near
+the end of the reference's tracks. `DenseTracks` (MBHBs) splines `zeta / E0` from the nodes to every
+sample, multiplies it into the reference's tracks and applies the waveform's STFT.
+
+```python
+# An EMRI (FEW)
+from lisatools.detector import EqualArmlengthOrbits
+from lisatools.domains import TDSettings
+from lisatools.sources.emri.response import EMRI_INSPIRAL_KWARGS, EMRI_SUM_KWARGS
+from lisatools.sources.emri.waveform import EMRISparseSTFTWaveform
+from lisatools.sources.emri.reftemplate import emri_heterodyned_template
+few = dict(inspiral_kwargs=dict(EMRI_INSPIRAL_KWARGS), sum_kwargs=dict(EMRI_SUM_KWARGS))
+wf = EMRISparseSTFTWaveform(
+    orbits=EqualArmlengthOrbits(force_backend="cpu"), force_backend="cpu", waveform_kwargs=few,
+    waveform_class="FastKerrEccentricEquatorialFlux", waveform_t0=2e7 - 86400.0,
+    data_td_settings=TDSettings(N=51840, dt=10.0, t0=2e7), sampling_frequency=0.1,
+    tukey_alpha=0.5, stft_dt=21600.0, freq_min=1e-4, freq_max=3e-2, cubic_tol=-1.0,
+    fallback_via_polarizations=True)
+het = emri_heterodyned_template(wf, pin_fallback_modes=True)
+# m1, m2, a, p0, e0, x0, dist, qK, phiK, Phi_phi0, Phi_theta0, Phi_r0, ra, dec: all positional
+theta0 = (1e6, 10.0, 0.9, 9.5, 0.3, 1.0, 1.0, 0.5, 2.0, 0.3, 0.0, 1.2, 1.1, 0.4)
+het.set_reference(*theta0, mode_selection_threshold=1e-3)
+batch = [[v, v] for v in theta0]  # B = 2 rows: one (B,) sequence per parameter
+template, start_freqs, start_times = het(*batch, mode_selection_threshold=1e-3)
+het.last_heterodyned, het.last_reason, het.last_drift  # per row of the last call
+
+# An MBHB (phentax), with the first two imports above
+from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
+from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
+DAY, DT, T0 = 86400.0, 5.0, 97729089.327664
+wf = PhenomTHMTDIOnFlyWaveform(
+    waveform_kwargs=dict(higher_modes=[21, 33, 44], include_negative_modes=True, t_low_fit=True,
+                         coarse_grain=True, atol=1e-12, rtol=1e-12),
+    Tobs=30 * DAY, waveform_t0=T0, orbits=EqualArmlengthOrbits(force_backend="cpu"),
+    data_td_settings=TDSettings(int(30 * DAY / DT), DT, t0=T0, force_backend="cpu"),
+    tdi_generation="2nd generation", tdi_channels="XYZ", sampling_frequency=1.0 / DT,
+    start_freq=2e-4, use_reference_time=True, stft_dt=DAY, freq_min=1e-5, freq_max=0.1,
+    force_backend="cpu")
+het = mbh_heterodyned_template(wf)
+# m1, m2, s1z, s2z, dist, phi, inc, psi, ra, dec, t_merge: all positional
+theta0 = (1e6, 5e5, 0.3, -0.2, 3e4, 0.7, 1.0, 0.4, 1.3, -0.35, 20 * DAY)
+het.set_reference(*theta0)
+template, start_freqs, start_times = het(*[[v, v] for v in theta0])
+```
+
+## Choosing the fallback
+
+`h0` is the fallback's template at the reference and `dh` is exactly zero there: `het(*theta0)` is
+`het.fallback(*theta0)` bit for bit. `set_reference` raises if the reference fails its own rule.
+
+- EMRI: the default is the waveform. With `cubic_tol=-1` every segment comes from the exact time
+  series; with the sparse fill (`cubic_tol > 0`) the fallback's own fill error is frozen at the
+  reference inside the validity rule. `fallback=` takes the dense `EMRITDIWaveform`.
+- EMRI, `pin_fallback_modes=True` (recommended for sampling): while a reference is set the fallback
+  takes the reference's harmonic list, as the heterodyned rows do. Otherwise it selects its own, and
+  where it differs (4 of 15 proposals at one step, 36 d source) its template is `err` 0.6-2.7 away.
+- MBHB: the default is the on-the-fly waveform; `fallback=` takes the dense `PhenomTHMTDIWaveform`
+  on the same STFT grid. With `node_grid=marching_node_grid(a=1)` the on-the-fly waveform is twice
+  as fast, but each proposal marches its own nodes (`err` 8.2e-2 at ten steps, near the merger).
+
+## When a row is heterodyned
+
+`het.last_reason` gives per row `"heterodyned"` or the first rule failed: `"tracks"` (e.g. another
+harmonic list), `"components"`, `"span"` (tracks short of what the backend needs), `"limit"` (signal
+where the backend cannot place it, such as a mode that is exactly zero in the reference: a face-on
+or equal-mass MBHB reference), `"not finite"` (at a node or in the template), `"drift"`: the largest
+change of the phase of `zeta / E0` between neighbouring nodes, counted where both envelopes exceed
+1% of that pair's peak.
+
+- `max_drift` [rad], default 0.6, uncalibrated: the largest drift met at ten steps was 0.087.
+- EMRI `tail` [s], default 64800 (18 h): segments within `tail` of the end of the reference's
+  tracks are computed from each proposal's exact time series. `n_side`, default 60: bins kept on
+  each side of a harmonic's track in the tables (not the waveform's own `n_side`), calibrated for a
+  Tukey window with alpha 0.5. With `overlap > 1` pass the overlapping fallback and its `window`.
+- MBHB `edge_margin` [s], default 300: a proposal's tracks must cover the reference's span less
+  `edge_margin` at each end, and its signal stay within that span plus `edge_margin`. `a`, default
+  2: the nodes are marched along the reference's modes (Cornish, arXiv:2609.28316, Sec. II.3), every
+  tolerance scaled by `a`; `a = 2` gives 141 nodes, where phentax's grid has 4976.
+- `precision="single"` (default) keeps the tables, the dense reference tracks, the spline
+  coefficients and the sample offsets in single precision; `h0`, the carriers and the node values
+  stay double.
+
+## Limits measured so far
+
+`err = sqrt(<delta|delta>)`, `delta` the heterodyned minus the fallback template, is the standard
+deviation of the `logL` error over noise; a step is the offset of one parameter with `<dh|dh> = 1`.
+Worst `err` at one / ten steps, one source each, on a CPU (`scripts/validation/heterodyned_out/`):
+
+- EMRI, 8 d, no plunge, SNR 50: 7.3e-5 / 7.7e-4 (`n_side` 30: 1.8e-4 / 1.9e-3; full band: 5.2e-5 /
+  5.4e-4). The tail also applies at the end of the data, where this source needs none: `tail=0`
+  gives 8.7e-5 / 8.5e-4 and a call 2.5 times faster.
+- EMRI, 36 d, plunging: 9.9e-4 / 2.9e-3 (12 h tail: 3.7e-3 / 2.1e-2, in the last tabled segment);
+  with the sparse fallback 4.3e-3 / 5.3e-2. Both EMRI defaults are calibrated on these two sources.
+- MBHB (`a = 2`, SNR 1652), signal starting inside the data: 7.5e-3 / 7.6e-3. Parameters that move
+  the start (masses, merger time, sky) leave about 7e-3 in the first day, as the correction keeps
+  the reference's onset; a start moved by +300 s is still heterodyned, with `err` 0.13 (2.5e-4 of
+  `sqrt(<dh|dh>)`). Spins: 2.2e-4 / 2.3e-3. Signal starting before the data: 1.4e-4 / 1.4e-3.
+- Single precision moves the template by at most 9.6e-6.
+- Batch rows equal their single calls bit for bit for EMRIs. MBHB rows agree to 1e-10 of the peak
+  (phentax's batched modes are not bit-identical to single calls); with a marching `node_grid` a
+  row's nodes then move by 1e-7 s, and its node count could change by one on another source.
+- CPU time per call, heterodyned / fallback: EMRI 8 d 0.042 / 0.298 s, EMRI 36 d 0.201 / 1.287 s,
+  MBHB 0.121 / 1.770 s. A reference takes 1.0 s, 8.5 s, 5.0 s and holds 13 MB, 119 MB, 68 MB.
+- Not measured: anything on a GPU or with JAX; the mojito sources; the share of proposals a real
+  chain keeps inside the rule (all validation proposals at one and ten steps were heterodyned).
+
+## Adding a source
+
+Outside `lisatools.reftemplate`, which never imports from `lisatools.sources`, write:
+1. A `CarrierTracks` class: `num_rows`, `num_components`, `ok` `(R,)`; `envelope(t)` `(R, C, nch,
+   M)` complex; `carrier(t)` `(R, C, nch or 1, M)` float64, increasing (conjugate `E` and negate
+   `Psi` where it decreases); `span()`, `signal_span()`; `exact_channels(row, t)` (exact segments).
+2. `tracks_of(params, nodes, **kw)`: for `nodes=None` (the reference), tracks that answer at any
+   time; else tracks that answer at those nodes, with a zero envelope outside the row's span.
+3. A factory returning `HeterodynedTemplate(fallback, tracks_of, correction, max_drift)` with
+   `SegmentTables(segment_grid(wf))` or `DenseTracks(sample_times, node_grid, to_domain)`, and a
+   fallback that puts every batch on one fixed grid (`SegmentGrid.place`), as the two factories do.
