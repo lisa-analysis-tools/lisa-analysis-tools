@@ -47,7 +47,11 @@ class CubicTracks:
     share ``n``: a shorter row is left-padded with knots of zero envelope.
 
     Attributes:
-        knots: (K, n) float64 [s], strictly increasing per component.
+        knots: (K, n) float64 [s], increasing per component, except that a component may begin
+            with repeats of its first knot (the left padding of a shorter part) with zero
+            envelope coefficients and finite phase coefficients there; nothing reads them, and
+            results are bitwise those of the unpadded component (the sign ``conj`` up to the
+            grouping of a sum, which cannot flip for a carrier that keeps its direction).
         envelope: ``(y, c1, c2, c3)``, each (K, nch, n) complex128: the envelope ``c``.
         phase: ``(y, c1, c2, c3)``, each (K, n) float64: the carrier ``phi`` [rad].
         row: (K,) int64, the row of each component, in ``[0, num_rows)``.
@@ -187,7 +191,8 @@ def _locate(knots, search_keys, which, t):
 
     One ``searchsorted`` over :func:`_offset_keys`, then one correcting comparison on each side
     with the knots themselves (see :func:`evaluate`): exact, and independent of the other rows.
-    ``which`` and ``t``: arrays of one shape (any).
+    Leading repeats of a row's first knot are exact: their keys equal the row offset, and the
+    search takes the last equal key. ``which`` and ``t``: arrays of one shape (any).
     """
     xp = get_array_module(knots)
     n = knots.shape[1]

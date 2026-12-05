@@ -1,0 +1,184 @@
+"""MBHB STFT templates built directly from the on-the-fly tracks (:mod:`lisatools.direct_stft`).
+
+The on-the-fly response gives, per mode (sub-source ``b * num_modes + m``) and TDI channel,
+``Re[c exp(-1j phase_ref)]``, the complex envelope ``c`` and the carrier ``phase_ref`` splined on
+the mode's nodes (``TDTDIOutput.tdi_envelope_spl`` and ``phase_ref_spl``; an STFT target adds a
+zero anchor one sample beyond each end). :class:`MBHDirectSTFT` hands the coefficients of those
+very splines to :func:`~lisatools.direct_stft.direct_stft`, so that the direct template and the
+waveform's dense one share one interpolant. Rows are binaries, components their modes, and a mode
+and its negative-m partner (one frequency track, up to its sign) form a family.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ...direct_stft import CubicTracks, direct_stft
+from ...reftemplate import segment_grid
+from ...utils.utility import get_array_module
+
+__all__ = ["MBHDirectSTFT"]
+
+
+class MBHDirectSTFT:
+    """STFT templates of an on-the-fly MBH waveform, built from its tracks to a tolerance.
+
+    Called as the waveform is, it returns what an STFT waveform returns, ``(template (B, nch, NT,
+    NF), start_freqs (B,), start_times (B,))``, on the whole grid :attr:`grid` (``start_times`` is
+    its ``t0``): ``template`` is :func:`~lisatools.direct_stft.direct_stft` of :meth:`tracks`,
+    within ``tol`` per segment of the dense template on the same splines.
+
+    It carries the settings ``segment_grid`` reads, taken from the waveform, so that as the
+    ``fallback=`` of :func:`~lisatools.sources.bbh.reftemplate.mbh_heterodyned_template` its grid
+    is checked. It can be that fallback on the waveform's own grid only: on another one
+    (``overlap > 1`` or another window), which those settings cannot describe, its
+    ``analysis_domain`` is not ``"STFT"`` but says why, so ``segment_grid`` and the fallback check
+    refuse it with a ``ValueError``.
+
+    Args:
+        waveform: A ``TDTDIOnFlyWaveformBase`` with an STFT target and phentax's mode lists
+            (``PhenomTHMTDIOnFlyWaveform``). Read: ``build_tdi_tracks``, the settings
+            ``segment_grid`` reads, and ``waveform.waveform``'s ``ells, mms, negative_ls,
+            negative_mms``.
+        tol: Tolerance of :func:`~lisatools.direct_stft.direct_stft`: per segment, the relative L2
+            difference from the dense template over channels and kept bins.
+        overlap, window: Of the grid (:func:`~lisatools.reftemplate.segment_grid`); the defaults
+            give the waveform's own STFT grid.
+        max_depth: Of :func:`~lisatools.direct_stft.direct_stft`.
+        stats: Keep the ``stats`` of each call in :attr:`last_stats` (on a GPU this synchronises
+            the device around every stage and reads the counters back).
+
+    Attributes:
+        grid: The :class:`~lisatools.reftemplate.SegmentGrid` of the templates.
+        mode_family: ``(num_modes,)`` host int64, the family label of each mode.
+        last_stats: With ``stats=True``, the ``stats`` of
+            :func:`~lisatools.direct_stft.direct_stft` in the last call; else None.
+        analysis_domain: ``"STFT"`` on the waveform's own grid, else why the adapter is not.
+        nperseg, domain_settings, dt, data_t0, tukey_alpha, freq_min, freq_max: The waveform's,
+            read at construction.
+    """
+
+    def __init__(self, waveform, tol=1e-4, *, overlap=1, window=None, max_depth=None, stats=False):
+        self.waveform, self.tol, self.max_depth, self.stats = waveform, tol, max_depth, stats
+        self.grid = segment_grid(waveform, overlap, window)
+        own = segment_grid(waveform)
+        causes = []
+        if not np.array_equal(self.grid.start, own.start):
+            causes.append(f"overlap={overlap}")
+        if not np.array_equal(self.grid.window, own.window):
+            causes.append("another window")
+        # what segment_grid reads: segment_grid(self) is self.grid, or refuses a grid that these
+        # settings cannot describe (analysis_domain is then not "STFT" but says why)
+        self.analysis_domain = "STFT"
+        if causes:
+            self.analysis_domain = f"STFT on its own grid ({', '.join(causes)}): not a fallback"
+        self.nperseg = waveform.nperseg
+        self.domain_settings = waveform.domain_settings
+        self.dt = waveform.dt
+        self.data_t0 = waveform.data_t0
+        self.tukey_alpha = waveform.tukey_alpha
+        self.freq_min, self.freq_max = waveform.freq_min, waveform.freq_max
+        self.mode_family = _mode_families(waveform.waveform)
+        self.last_stats = None
+
+    def tracks(self, *params, **kwargs) -> CubicTracks:
+        """The :class:`~lisatools.direct_stft.CubicTracks` of ``waveform.build_tdi_tracks(*params,
+        **kwargs)``: component ``k`` is sub-source ``k`` (mode ``k % num_modes`` of binary
+        ``k // num_modes``), on the knots and with the coefficients of its output splines (zero
+        anchors included); rows are binaries, families :attr:`mode_family`.
+
+        A batch built in parts (binaries of different layouts) is joined from the parts' splines,
+        by a host loop over the parts: a shorter part's components are padded at their start to
+        the common number of knots (:func:`_pad_start`), which changes no result of theirs.
+        """
+        on_fly = self.waveform.build_tdi_tracks(*params, **kwargs)
+        num_modes = on_fly.num_modes
+        if num_modes != self.mode_family.size:
+            raise ValueError(
+                f"The tracks have {num_modes} modes, the waveform's mode lists (ells + "
+                f"negative_ls) give {self.mode_family.size}."
+            )
+        parts = on_fly.parts or [(np.arange(on_fly.num_binaries * num_modes), on_fly)]
+        pieces = [_coefficients(part.output) for _, part in parts]  # host loop over the parts
+        n = max(piece[0].shape[-1] for piece in pieces)
+        xp = get_array_module(pieces[0][0])
+        order = xp.asarray(np.argsort(np.concatenate([rows for rows, _ in parts])))  # batch order
+        columns = zip(*(_pad_start(piece, n) for piece in pieces))
+        knots, *coefficients = (xp.concatenate(column)[order] for column in columns)
+        sub = np.arange(knots.shape[0])
+        return CubicTracks(
+            knots=knots,
+            envelope=tuple(coefficients[:4]),
+            phase=tuple(coefficients[4:]),
+            row=xp.asarray(sub // num_modes),
+            family=xp.asarray(self.mode_family[sub % num_modes]),
+            num_rows=on_fly.num_binaries,
+        )
+
+    def __call__(self, *params, **kwargs):
+        """``(template (B, nch, NT, NF) complex128 on grid, start_freqs (B,), start_times (B,))``
+        of the binaries ``params`` (the waveform's arguments), on the waveform's array module.
+        ``start_freqs`` is the frequency of the grid's first kept bin, as the waveform gives it."""
+        tracks = self.tracks(*params, **kwargs)
+        stats = {} if self.stats else None
+        template = direct_stft(tracks, self.grid, self.tol, max_depth=self.max_depth, stats=stats)
+        self.last_stats = stats
+        xp, num = tracks.xp, tracks.num_rows
+        start_freqs = xp.full(num, self.grid.bin_lo / self.grid.duration)
+        return template, start_freqs, xp.full(num, self.grid.t0)
+
+
+def _mode_families(modes) -> np.ndarray:
+    """``(num_modes,)`` host int64: a family label per output mode, in phentax's order (the
+    ``m >= 0`` modes ``(ells, mms)``, then their partners ``(negative_ls, negative_mms)``). A mode
+    ``(l, m)`` and its partner ``(l, -m)`` share a label; without negative modes every mode has its
+    own.
+
+    Args:
+        modes: phentax's ``IMRPhenomTHM`` (the waveform's ``waveform``), or anything with its four
+            lists.
+    """
+    ell = np.concatenate([np.asarray(modes.ells), np.asarray(modes.negative_ls)])
+    m = np.concatenate([np.asarray(modes.mms), np.asarray(modes.negative_mms)])
+    _, label = np.unique(np.stack([ell, np.abs(m)], axis=-1), axis=0, return_inverse=True)
+    return label.reshape(-1).astype(np.int64)
+
+
+def _coefficients(output) -> tuple:
+    """An output's splines as they are: ``(knots (S, n), y, c1, c2, c3 of the envelope (S, nch, n)
+    complex, y, c1, c2, c3 of the carrier (S, n))``; the envelope spline's ``[Re c; Im c]``
+    curves joined into ``c``."""
+    if not output.fill_splines:
+        raise ValueError(
+            "MBHDirectSTFT needs the output splines: build the tracks with fill_splines=True."
+        )
+    envelope, carrier = output.tdi_envelope_spl, output.phase_ref_spl
+    nch = envelope.y.shape[-2] // 2
+    curves = (envelope.y, envelope.c1, envelope.c2, envelope.c3)
+    return (
+        output.x,
+        *(a[:, :nch] + 1j * a[:, nch:] for a in curves),
+        carrier.y,
+        carrier.c1,
+        carrier.c2,
+        carrier.c3,
+    )
+
+
+def _pad_start(piece, n) -> tuple:
+    """The components of :func:`_coefficients` padded at their start to ``n`` knots: the first
+    knot and the carrier's coefficients repeated (as the waveform's joined output repeats a
+    shorter row's first entries), the envelope zero: the leading repeats that
+    :class:`~lisatools.direct_stft.CubicTracks` accepts, which change no result of the components.
+    """
+    xp = get_array_module(piece[0])
+
+    def pad(a, mode):
+        return xp.pad(a, [(0, 0)] * (a.ndim - 1) + [(n - a.shape[-1], 0)], mode=mode)
+
+    knots, envelope, carrier = piece[0], piece[1:5], piece[5:]
+    return (
+        pad(knots, "edge"),
+        *(pad(a, "constant") for a in envelope),
+        *(pad(a, "edge") for a in carrier),
+    )
