@@ -301,6 +301,7 @@ class TDIonTheFly(FastLISAResponseParallelModule):
             tdi_amp.reshape(reshape_shape),
             tdi_phase.reshape(reshape_shape),
             phase_ref.reshape(self.t_arr.shape),
+            fill_splines=False,  # only the output returned by from_tdi_output fits its splines
             force_backend=self.backend.name.split("_")[-1],
         ), fill_splines=return_spline)
     
@@ -309,6 +310,11 @@ class TDIonTheFly(FastLISAResponseParallelModule):
             return self.from_tdi_output(tdi_output, fill_splines=fill_splines)
 
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> FDTDIOutput:
+        if fill_splines and not tdi_output.fill_splines:  # the same output, with its splines
+            return TDIOutput(
+                tdi_output.x, tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref,
+                force_backend=tdi_output.backend.name.split("_")[-1],
+            )
         return tdi_output
 
 

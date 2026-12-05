@@ -10,6 +10,7 @@ import sys as _sys
 _sys.modules["scienceplots"] = None
 
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -20,6 +21,7 @@ from lisatools.sources.bbh.waveform import (
     PhenomTHMWaveformBase,
     phentax_available,
 )
+from lisatools.response.tdionfly import TDIonTheFly, TDIOutput, TDTDIonTheFly
 from lisatools.sources.waveformbase import TDTDIOnFlyWaveformBase
 
 T0 = 97729089.327664
@@ -210,6 +212,61 @@ class BatchRowTest(unittest.TestCase):
                 np.testing.assert_array_equal(times[b, : t1.size], t1)
                 np.testing.assert_array_equal(channels[b, :, : t1.size], x1)
                 np.testing.assert_array_equal(channels[b, :, t1.size :], 0.0)
+
+
+class _BaseOutput(TDTDIonTheFly):
+    """The base class's ``from_tdi_output`` on a runnable generator."""
+
+    from_tdi_output = TDIonTheFly.from_tdi_output
+
+
+class SplineFitTest(unittest.TestCase):
+    """One response call fits only the splines its caller receives (none without
+    ``fill_splines``), for the time-domain generator and for the base class."""
+
+    sky = (0.3, 0.4, 1.3, -0.35, 0.0)
+
+    @classmethod
+    def setUpClass(cls):
+        td = TDSettings(1000, 5.0, t0=T0, force_backend="cpu")
+        orbits = EqualArmlengthOrbits(force_backend="cpu")
+        cls.wave = _Modes(waveform_t0=T0, data_td_settings=td, orbits=orbits, force_backend="cpu")
+
+    def _fits(self, generator, **kwargs):
+        """The tracks of one binary and the number of spline fits their response call made."""
+        fits, fit = [], TDIOutput.build_spline
+
+        def counting(output, x, y, **spline_kwargs):
+            fits.append(type(output).__name__)
+            return fit(output, x, y, **spline_kwargs)
+
+        params = (np.array([0]), *(np.array([v]) for v in self.sky))
+        with (
+            mock.patch.object(TDIOutput, "build_spline", counting),
+            mock.patch("lisatools.sources.waveformbase.TDTDIonTheFly", generator),
+        ):
+            tracks = self.wave.build_tdi_tracks(*params, **kwargs)
+        return tracks, fits
+
+    def test_only_the_returned_splines_are_fitted(self):
+        for generator in (TDTDIonTheFly, _BaseOutput):
+            with self.subTest(generator=generator.__name__):
+                tracks, fits = self._fits(generator, fill_splines=False)
+                self.assertEqual(fits, [])
+                self.assertFalse(tracks.output.fill_splines)
+                tracks, fits = self._fits(generator)
+                # tdi_amp, tdi_phase, phase_ref of the returned output, once
+                self.assertEqual(fits, [type(tracks.output).__name__] * 3)
+                self.assertTrue(tracks.output.fill_splines)
+                self.assertTrue(np.all(np.isfinite(tracks.output.phase_ref_spl(tracks.output.x))))
+
+    def test_two_caller_nodes_fit_nothing(self):
+        # the fewest nodes build_tdi_tracks takes (fill_splines=False): no fit is attempted
+        nodes = T0 + _Modes.grid[[100, 300]]
+        tracks, fits = self._fits(TDTDIonTheFly, evaluation_times=nodes, fill_splines=False)
+        self.assertEqual(fits, [])
+        self.assertEqual(tracks.output.tdi_amp.shape, (2, 3, 2))
+        self.assertTrue(np.all(np.isfinite(tracks.output.tdi_amp)))
 
 
 class OnsetConditioningTest(unittest.TestCase):
