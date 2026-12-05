@@ -16,8 +16,9 @@ are printed at the top of every table. Fallbacks: EMRI sparse (default), exact (
 every segment from the exact series) or dense (EMRITDIWaveform: two FEW waveforms alive, ~11 GB);
 MBHB onfly (default) or dense (PhenomTHMTDIWaveform with the on-the-fly onset ramp).
 
---mojito PATH --index I is UNTESTED (written while the data disk was not mounted): the reference
-is catalogue source I, the data grid is mojito's.
+--mojito PATH --index I: the reference is catalogue source I of the mojito data set, through
+scripts/validation/mojito_sources.py (parameters, window, ICRS orbits, waveform objects); no dense
+template then, and (a) compares the fallback with the mojito signal at the data's own spacing.
 
     FEW_FILE_ALLOW_DOWNLOAD=0 FEW_FILE_EXTRA_PATHS=<FEW data> python \\
         scripts/validation/heterodyned_templates.py --source emri --preset plunging --fallback exact
@@ -109,10 +110,25 @@ def parse_args():
     grids = ("default", "marching")
     p.add_argument("--onfly-node-grid", choices=grids, default="default", help="MBHB fallback")
     p.add_argument("--onfly-a", type=float, default=1.0, help="MBHB: a of the marching node grid")
-    p.add_argument("--start-freq", type=float, default=2e-4, help="MBHB: on-the-fly start [Hz]")
+    p.add_argument(
+        "--start-freq",
+        type=float,
+        help="MBHB: on-the-fly start [Hz]; None: 2e-4 (synthetic), the loader's start "
+        "before the window (--mojito)",
+    )
     p.add_argument("--tobs-days", type=float, help="MBHB: phentax's T [d]; None: the data's")
-    p.add_argument("--mojito", metavar="PATH", help="UNTESTED: mojito L1 folder (see above)")
+    p.add_argument("--mojito", metavar="PATH", help="mojito data folder (see above)")
     p.add_argument("--index", type=int, default=0, help="catalogue source, with --mojito")
+    p.add_argument(
+        "--window",
+        type=float,
+        nargs=2,
+        metavar=("START", "LENGTH"),
+        help="--mojito: window [s from the file start]; None: the loader's",
+    )
+    p.add_argument("--sampling-dt", type=float, help="--mojito: template spacing; None: 2.5 s")
+    p.add_argument("--scale", type=float, help="--mojito MBHB: phentax coarse_graining_scale")
+    p.add_argument("--tag", help="table name (without .txt); None: from the options")
     p.add_argument("--out", default=os.path.join(HERE, "heterodyned_out"), help="table folder")
     args = p.parse_args()
     allowed = {"emri": ("sparse", "exact", "dense"), "mbh": ("onfly", "dense")}[args.source]
@@ -121,6 +137,8 @@ def parse_args():
         p.error(f"--fallback for {args.source}: one of {allowed}")
     if args.mojito and not os.path.isdir(args.mojito):
         p.error(f"--mojito {args.mojito}: no such directory (is the data disk mounted?)")
+    if args.mojito and (args.fallback == "dense" or args.onfly_node_grid != "default"):
+        p.error("--mojito: the default fallback grid and no dense fallback")
     if args.pin_fallback_modes and (args.source != "emri" or args.fallback == "dense"):
         p.error("--pin-fallback-modes: EMRI with the sparse or exact fallback only")
     return args
@@ -304,30 +322,61 @@ def mbh_waveforms(t0, dt, num, waveform_t0, node_a=None, start_freq=2e-4, tobs=N
     return onfly, generator, td
 
 
-def load_mojito(path, index, source):
-    """UNTESTED (the data disk was not mounted). Catalogue parameters, data samples and grid of
-    source ``index``, loaded as scripts/validation/gf_signal_gen_vs_mojito.py does (through
-    tests/test_global_fit_signal_gen_mojito.py: the global-fit settings file, one source selected).
-    Assumes the settings' transform returns the waveform's parameters in the waveform's order."""
-    import importlib.util
+def mojito_source(ctx, args, kind):
+    """``--mojito``: catalogue source ``--index`` with its window, ICRS orbits and the scan's
+    waveform, from scripts/validation/mojito_sources.py. First, with its own waveform at the data's
+    spacing (released before the scan's is built), the lines of (a) against the mojito signal.
 
-    os.environ["MOJITO_DATA_PATH"] = path  # read when the loader module is imported
-    test = os.path.join(REPO, "tests", "test_global_fit_signal_gen_mojito.py")
-    spec = importlib.util.spec_from_file_location("_gf_sig_test", test)
-    loader = importlib.util.module_from_spec(spec)
-    sys.modules["_gf_sig_test"] = loader
-    spec.loader.exec_module(loader)
-    if not loader._DEPS_OK:
-        raise SystemExit(f"--mojito: {loader._SKIP_REASON}")
-    key = "MBHB_IDS" if source == "mbh" else "EMRI_IDS"
-    loader._SOURCE_ENV[source] = {"MBHB_IDS": "", "EMRI_IDS": "", "SOBHB_IDS": "", key: str(index)}
-    settings, curr = loader._load_settings(source)
-    info, setup = curr.general_info, curr.source_info[source]
-    row = np.asarray(loader._attr(setup, "injection"), dtype=float)[0]
-    params = np.asarray(loader._attr(setup, "transform").both_transforms(row), dtype=float)
-    td = info.data_td_settings
-    grid = (float(td.t0), float(td.dt), int(td.N))
-    return [float(v) for v in params.reshape(-1)], loader._data_td(info), grid, settings
+    Returns ``(source, waveform of the scan, its TDSettings)``."""
+    import mojito_sources as ms  # next to this script
+
+    window = None if args.window is None else tuple(args.window)
+    src = ms.load_source(args.mojito, kind, args.index, window=window)
+    over = {}
+    if kind == "mbh" and args.scale is not None:
+        over["waveform_kwargs"] = {**ms.MBH_PHENTAX, "coarse_graining_scale_factor": args.scale}
+    if kind == "emri" and args.fallback == "sparse":
+        over["cubic_tol"] = 0.03
+    span = src.orbit_span(args.start_freq) if kind == "mbh" else src.orbit_span()
+    orbit = ms.orbits(args.mojito, span)
+
+    def build(sampling_dt):
+        if kind == "mbh":
+            return ms.mbh_waveform(
+                src, orbit, start_freq=args.start_freq, sampling_dt=sampling_dt, **over
+            )
+        return ms.emri_waveform(src, orbit, sampling_dt=sampling_dt, **over)
+
+    ctx.mojito_lines = against_mojito(src, build(None), kind)
+    gc.collect()
+    ctx.mojito_lines.append(f"  source: {'; '.join(src.notes)}")
+    return src, build(args.sampling_dt), ms._template_grid(src, args.sampling_dt)  # private
+
+
+def against_mojito(src, wf, kind):
+    """(a) with ``--mojito``: the fallback at the catalogue parameters against the mojito signal on
+    the data's own spacing, with a flat and with the noise weight, and the two norms (EMRI: at the
+    mode thresholds 1e-3 and 1e-5)."""
+    from lisatools.reftemplate import segment_grid
+
+    grid = segment_grid(wf)
+    d = stft(grid, src.data)
+    params = [np.atleast_1d(np.asarray(v, dtype=float)) for v in src.theta]
+    flat = np.eye(3)[:, :, None] * np.ones(grid.num_freqs)
+    weights = {"flat": make_inner(flat), "noise": make_inner(pixel_weights(kind, grid))}
+    lines = []
+    for eps in (1e-3, 1e-5) if kind == "emri" else (None,):
+        tic = time.perf_counter()
+        h = on_grid(wf(*params, **({} if eps is None else {"mode_selection_threshold": eps})), grid)
+        took = time.perf_counter() - tic
+        parts = [
+            f"{name} mismatch {mismatch(inner, h, d):.2e}, |h| {norm(inner, h):.5g}, "
+            f"|d| {norm(inner, d):.5g}"
+            for name, inner in weights.items()
+        ]
+        label = "" if eps is None else f", threshold {eps:g}"
+        lines.append(f"  mojito at {grid.dt:g} s{label}: " + "; ".join(parts) + f" ({took:.1f} s)")
+    return lines
 
 
 def setup_emri(ctx, args):
@@ -337,22 +386,25 @@ def setup_emri(ctx, args):
     from lisatools.reftemplate import segment_grid
     from lisatools.sources.emri.reftemplate import emri_heterodyned_template
 
-    preset = cmp.PRESETS[args.preset]
-    values = {**cmp.PARAM_DEFAULTS, **{k: v for k, v in preset.items() if k != "days"}}
-    theta0 = [float(values[n]) for n in cmp.PARAM_NAMES]
-    (t0, dt, num), ctx.data = (2.0e7, 10.0, int(round(preset["days"] * DAY / 10.0))), None
-    if args.mojito:
-        theta0, ctx.data, (t0, dt, num), _ = load_mojito(args.mojito, args.index, "emri")
-    ctx.names, ctx.scan, ctx.theta0 = list(cmp.PARAM_NAMES), EMRI_SCAN, theta0
     ctx.kw, dense, ctx.h_dense = dict(mode_selection_threshold=1e-3), None, None
-    if args.fallback == "dense":
-        dense = emri_waveform("dense", t0, dt, num)  # alive with the tracks' waveform
+    if args.mojito:  # the factories' order is the loader's (EMRI_NAMES = PARAM_NAMES)
+        src, ctx.wf, _ = mojito_source(ctx, args, "emri")
+        theta0 = [float(v) for v in src.theta]
     else:
-        wf = emri_waveform("dense", t0, dt, num)
-        ctx.h_dense = on_grid(wf(*theta0, **ctx.kw), segment_grid(wf))
-        del wf
-        gc.collect()
-    ctx.wf = emri_waveform("sparse" if args.fallback == "dense" else args.fallback, t0, dt, num)
+        preset = cmp.PRESETS[args.preset]
+        values = {**cmp.PARAM_DEFAULTS, **{k: v for k, v in preset.items() if k != "days"}}
+        theta0 = [float(values[n]) for n in cmp.PARAM_NAMES]
+        t0, dt, num = 2.0e7, 10.0, int(round(preset["days"] * DAY / 10.0))
+        if args.fallback == "dense":
+            dense = emri_waveform("dense", t0, dt, num)  # alive with the tracks' waveform
+        else:
+            wf = emri_waveform("dense", t0, dt, num)
+            ctx.h_dense = on_grid(wf(*theta0, **ctx.kw), segment_grid(wf))
+            del wf
+            gc.collect()
+        kind = "sparse" if args.fallback == "dense" else args.fallback
+        ctx.wf = emri_waveform(kind, t0, dt, num)
+    ctx.names, ctx.scan, ctx.theta0 = list(cmp.PARAM_NAMES), EMRI_SCAN, theta0
     ctx.grid = segment_grid(ctx.wf)
     # only the options given: a run without flags measures the factory's defaults
     options = dict(fallback=dense, max_drift=args.max_drift)
@@ -369,15 +421,24 @@ def setup_mbh(ctx, args):
     from lisatools.reftemplate import segment_grid
     from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
 
-    ctx.theta0, ctx.data, ctx.kw = list(MBH_THETA), None, {}
-    (t0, dt, num), wf_t0 = (rep.T0, rep.DT, int(round(30 * DAY / rep.DT))), rep.T0
-    if args.mojito:
-        ctx.theta0, ctx.data, (t0, dt, num), settings = load_mojito(args.mojito, args.index, "mbh")
-        wf_t0 = float(settings.MBH_WAVEFORM_T0)
-    ctx.names, ctx.scan, ctx.t0, ctx.dt, ctx.wf_t0 = list(MBH_NAMES), MBH_NAMES, t0, dt, wf_t0
+    ctx.kw, ctx.names, ctx.scan = {}, list(MBH_NAMES), MBH_NAMES
+    if args.mojito:  # no dense template: (a) is against the mojito signal
+        src, ctx.wf, ctx.td = mojito_source(ctx, args, "mbh")
+        ctx.theta0 = [float(v) for v in src.theta]
+        ctx.t0, ctx.dt, ctx.wf_t0 = float(ctx.td.t0), float(ctx.td.dt), float(src.ref_epoch)
+        ctx.grid, ctx.h_dense = segment_grid(ctx.wf), None
+        options = dict(fallback=None, a=args.a, max_drift=args.max_drift)
+        ctx.make = partial(
+            mbh_heterodyned_template, ctx.wf, edge_margin=args.edge_margin, **options
+        )
+        return
+    ctx.theta0 = list(MBH_THETA)
+    t0, dt, num, wf_t0 = rep.T0, rep.DT, int(round(30 * DAY / rep.DT)), rep.T0
+    ctx.t0, ctx.dt, ctx.wf_t0 = t0, dt, wf_t0
     node_a = args.onfly_a if args.onfly_node_grid == "marching" else None
     tobs = None if args.tobs_days is None else args.tobs_days * DAY
-    ctx.wf, dense, ctx.td = mbh_waveforms(t0, dt, num, wf_t0, node_a, args.start_freq, tobs)
+    start_freq = 2e-4 if args.start_freq is None else args.start_freq
+    ctx.wf, dense, ctx.td = mbh_waveforms(t0, dt, num, wf_t0, node_a, start_freq, tobs)
     ctx.grid, dense_grid = segment_grid(ctx.wf), segment_grid(dense.waveform)
     keys = ("t0", "dt", "nperseg", "bin_lo", "num_freqs", "window", "start")
     if not all(np.array_equal(getattr(ctx.grid, k), getattr(dense_grid, k)) for k in keys):
@@ -691,22 +752,29 @@ def reference(ctx, args):
         grid_name = f"marching, a = {args.onfly_a:g}" if args.onfly_node_grid == "marching" else ""
         nodes = ctx.wf.build_tdi_tracks(*theta0).eval_times.shape[-1]
         table(f"  on-the-fly response nodes: {grid_name or 'default (phentax)'}, {nodes} per mode")
+        arrays = [np.atleast_1d(np.asarray(v, dtype=float)) for v in theta0]
+        onset = -float(host(ctx.wf.get_amp_phase(*arrays)[0])[0, 0]) / DAY  # phentax: from merger
+        window = (ctx.wf_t0 + theta0[-1] - ctx.t0) / DAY
+        table(
+            f"  template starts {onset:.3f} d before the merger, {onset - window:.3f} d before "
+            "the data"
+        )
     table(f"correction ({type(corr).__name__}): {describe(corr)}; h0 {h0.nbytes / 1e6:.1f} MB")
     if emri:  # the values used, read back from the object (the factory's defaults unless given)
         pinned = bool(getattr(het, "pin_fallback_modes", False))
         table(f"  used: n_side {corr.n_side}, tail {corr.tail:g} s; fallback modes pinned {pinned}")
-    table("(a) at the reference: mismatch against the dense template:")
-    h_dense = fallback0 if ctx.h_dense is None else ctx.h_dense
-    same = " (the fallback is the dense template)" if ctx.h_dense is None else ""
-    table(f"  fallback {mismatch(inner, fallback0, h_dense):.2e}{same}")
-    table(f"  heterodyned {mismatch(inner, h0, h_dense):.2e} (path: {at_reference})")
+    if args.mojito:  # no dense template; the fallback against the data, once, at 2.5 s
+        table("(a) at the reference: the fallback at the catalogue parameters against mojito:")
+        for line in ctx.mojito_lines:
+            table(line)
+    else:
+        table("(a) at the reference: mismatch against the dense template:")
+        h_dense = fallback0 if ctx.h_dense is None else ctx.h_dense
+        same = " (the fallback is the dense template)" if ctx.h_dense is None else ""
+        table(f"  fallback {mismatch(inner, fallback0, h_dense):.2e}{same}")
+        table(f"  heterodyned {mismatch(inner, h0, h_dense):.2e} (path: {at_reference})")
     equal, largest = np.array_equal(h0, fallback0), np.abs(h0 - fallback0).max()
     table(f"  heterodyned == fallback bit for bit: {equal} (largest |difference| {largest:.1e})")
-    if ctx.data is not None:
-        d = stft(grid, ctx.data)
-        table("  against the mojito signal (UNTESTED branch):")
-        for label, h in (("dense", h_dense), ("fallback", fallback0), ("heterodyned", h0)):
-            table(f"    {label} {mismatch(inner, h, d):.2e}")
 
 
 def main():
@@ -715,8 +783,8 @@ def main():
     name = f"{args.preset}_{args.fallback}" if emri else f"{args.fallback}_a{args.a:g}"
     if not emri and args.onfly_node_grid == "marching":
         name += f"_onfly-marching{args.onfly_a:g}"
-    if not emri and (args.start_freq != 2e-4 or args.tobs_days is not None):
-        name += f"_start{args.start_freq:g}_tobs{args.tobs_days or 30:g}"
+    if not emri and not args.mojito and (args.start_freq or args.tobs_days) is not None:
+        name += f"_start{args.start_freq or 2e-4:g}_tobs{args.tobs_days or 30:g}"
     if emri and args.n_side is not None:
         name += f"_nside{args.n_side}"
     if emri and args.tail is not None:
@@ -724,13 +792,18 @@ def main():
     if args.pin_fallback_modes:
         name += "_pinned"
     name += f"_{args.precision}" + (f"_mojito{args.index}" if args.mojito else "")
-    table = Table(os.path.join(args.out, f"{args.source}_{name}.txt"))
-    table(f"# heterodyned templates, {time.strftime('%Y-%m-%d %H:%M')}: " + " ".join(sys.argv[1:]))
-    if args.mojito:
-        table(f"# MOJITO BRANCH UNTESTED: {args.mojito}, source {args.index}; the parameters are")
-        table("# taken in the waveform's order, the orbits and the frame are not adapted")
-    table("# options: " + ", ".join(f"{k} {v}" for k, v in vars(args).items() if k != "out"))
-    for line in (SETTINGS[args.source] + "\n" + DEFINITIONS).splitlines():
+    table = Table(os.path.join(args.out, f"{args.tag or args.source + '_' + name}.txt"))
+
+    def shown(text):  # no absolute path of this machine in a table
+        for path, label in ((args.mojito, "<mojito>"), (args.out, "<out>")):
+            text = text.replace(path, label) if path else text
+        return text
+
+    stamp = time.strftime("%Y-%m-%d %H:%M")
+    table(shown(f"# heterodyned templates, {stamp}: " + " ".join(sys.argv[1:])))
+    table(shown("# options: " + ", ".join(f"{k} {v}" for k, v in vars(args).items())))
+    settings = "" if args.mojito else SETTINGS[args.source] + "\n"  # mojito: the loader's
+    for line in (settings + DEFINITIONS).splitlines():
         table("# " + line)
     tic = time.perf_counter()
     ctx = SimpleNamespace(args=args, table=table)
