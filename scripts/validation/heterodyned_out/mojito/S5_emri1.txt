@@ -1,0 +1,88 @@
+# heterodyned templates, 2026-12-06 02:05: --source emri --mojito <mojito> --index 1 --scales 1 10 --precision single --fallback exact --pin-fallback-modes --tag S5_emri1 --out <out>
+# options: source emri, preset nonplunging, fallback exact, scales [1.0, 10.0], num_random 3, seed 1, precision single, snr 50.0, max_drift 0.6, tail None, n_side None, pin_fallback_modes True, a 2.0, edge_margin 300.0, onfly_node_grid default, onfly_a 1.0, start_freq None, tobs_days None, mojito <mojito>, index 1, window None, sampling_dt None, scale None, tag S5_emri1, out <out>
+# <a|b> = 2 Re sum over the STFT pixels of the data grid of conj(a) W b, W the inverse noise matrix
+#   of a pixel of variance 0.5 S(f) T_seg mean(w^2). EMRI: analytic A, E, T TDI-2 sensitivities
+#   applied to XYZ (het_inner_products_spike.Setup.Winv); MBHB: lisa_psd_x of the repro script on
+#   each of X, Y, Z. <h|h> = SNR^2.
+# mismatch(a, b) = 1 - <a|b> / sqrt(<a|a> <b|b>).
+# step of a parameter: the offset with <dh|dh> = 1, dh = fallback(reference + offset) -
+#   fallback(reference) (EMRI: both with the reference's FEW modes, as the spike), found as the
+#   spikes do (a trial offset rescaled by 0.3 / sqrt(<dh|dh>) until in (low, 1), then linearly).
+# delta = heterodyned(proposal) - fallback(proposal); err = sqrt(<delta|delta>), the standard
+#   deviation of the logL error over noise. EMRI: 'err' against the fallback with the reference's
+#   FEW modes (the harmonics of the heterodyned template), 'err free' against the fallback with its
+#   own (mode_selection_threshold): the difference is the harmonic-list jump. With
+#   --pin-fallback-modes, 'err' is against the object's own (pinned) fallback and 'err free'
+#   against the waveform called directly. list: the free FEW mode list is the reference's (same)
+#   or not (diff).
+# path: heterodyned, or 'fallback: <het.last_reason>' (tracks, components, span, limit, not
+#   finite, drift).
+#   err in brackets: a row the drift rule refused, heterodyned anyway (h0 + correction), for
+#   comparison with the spikes (they had no drift rule).
+# single+ = sqrt(<x|x>), x = template with the single-precision correction - with the double one.
+waveforms (and the dense reference template) built in 37 s
+grid: data at 2.5 s from 97740739.83 s; 144 segments of
+  21600 s, 646 bins from 1.3889e-04 Hz, Tukey 0.5
+reference: m1 2798983.971, m2 15.39441184, a 0.9725, p0 4.862069, e0 0.1402728993, x0 1, dist 1.868505447, qK 2.830154648, phiK 5.713587723, Phi_phi0 3.935918959, Phi_theta0 0.3677158544, Phi_r0 4.873804098, ra 5.239055416, dec -0.1944253959
+SNR 18.9 (STFT pixels); 38 FEW modes, 74 components x 3 channels
+correction (SegmentTables): 283 nodes; segments 141 from tables, 3 exact, 0 zero; tables (141, 74, 3, 3, 123) complex64; arrays held 99.2 MB; h0 4.5 MB
+  used: n_side 60, tail 64800 s; fallback modes pinned True
+(a) at the reference: the fallback at the catalogue parameters against mojito:
+  mojito at 2.5 s, threshold 0.001: flat mismatch 1.01e-01, |h| 1.208e-18, |d| 1.2596e-18; noise mismatch 4.90e-03, |h| 18.9, |d| 18.636 (12.5 s)
+  mojito at 2.5 s, threshold 1e-05: flat mismatch 3.27e-03, |h| 1.2718e-18, |d| 1.2596e-18; noise mismatch 6.33e-05, |h| 18.634, |d| 18.636 (5.9 s)
+  source: brick EMRI_731d_2.5s_L1_source1_0_20251203T225452097594Z.h5; file t0 97729939.827664 s = REF + 850.5 s; window: 36.0000 d from 0.1250 d after the file start; data: X2, Y2, Z2 / laser_frequency 2.816e+14 Hz (Doppler), 1244160 samples; theta: emri_catalogue_to_waveform_basis reordered for EMRISparseSTFTWaveform; (ra, dec) ICRS (the class converts them to the global fit's qS, phiS); qK, phiK raw; x0 +1 (InclinationAngle 0.0000); dist Gpc
+  heterodyned == fallback bit for bit: True (largest |difference| 0.0e+00)
+(b) step (<dh|dh> = 1): m1 3.958e+00, m2 2.062e-03, a 1.517e-05, p0 5.123e-06, e0 5.459e-06, dist 1.004e-01, qK 2.555e-02, phiK 8.626e-02, Phi_phi0 1.738e-02, Phi_r0 5.890e-02, ra 1.603e-02, dec 2.390e-02
+     direction scale   <dh|dh>                  path     drift       err  err free   single+ list
+            m1     1     0.999           heterodyned  8.28e-04   3.9e-04   3.9e-04         - same
+            m2     1     0.999           heterodyned  2.06e-03   4.1e-04   4.1e-04         - same
+             a     1     0.999           heterodyned  1.31e-03   4.3e-04   4.3e-04         - same
+            p0     1     0.999           heterodyned  8.21e-04   3.9e-04   3.9e-04         - same
+            e0     1     0.999           heterodyned  8.03e-04   3.9e-04   7.6e-01         - diff
+          dist     1     0.929           heterodyned  1.46e-11   3.7e-04   3.7e-04         - same
+            qK     1         1           heterodyned  2.91e-11   1.4e-04   1.4e-04         - same
+          phiK     1     0.995           heterodyned  2.91e-11   1.6e-04   1.6e-04         - same
+      Phi_phi0     1         1           heterodyned  1.41e-09   3.7e-04   3.7e-04         - same
+        Phi_r0     1     0.999           heterodyned  1.07e-09   3.6e-04   3.6e-04         - same
+            ra     1      0.98           heterodyned  8.43e-04   3.9e-04   5.8e-01         - diff
+           dec     1      1.05           heterodyned  3.90e-04   2.9e-04   2.9e-04         - same
+      random 0     1     0.146           heterodyned  4.21e-04   1.4e-04   7.7e-01         - diff
+      random 1     1     0.921           heterodyned  6.17e-04   2.9e-04   2.9e-04         - same
+      random 2     1     0.223           heterodyned  5.94e-04   1.2e-04   5.9e-01         - diff
+            m1    10      93.4           heterodyned  8.28e-03   3.4e-03   3.4e-03         - same
+            m2    10      90.3           heterodyned  2.06e-02   4.1e-03   4.1e-03         - same
+             a    10      87.1           heterodyned  1.31e-02   3.8e-03   7.6e-01         - diff
+            p0    10      93.6           heterodyned  8.21e-03   3.5e-03   3.5e-03         - same
+            e0    10      93.6           heterodyned  8.03e-03   3.4e-03   7.6e-01         - diff
+          dist    10      43.7           heterodyned  1.46e-11   2.6e-03   2.6e-03         - same
+            qK    10      98.5           heterodyned  2.91e-11   1.9e-03   1.9e-03         - same
+          phiK    10      93.4           heterodyned  2.91e-11   8.9e-04   8.9e-04         - same
+      Phi_phi0    10      96.5           heterodyned  1.16e-09   3.8e-03   3.8e-03         - same
+        Phi_r0    10      91.6           heterodyned  1.00e-09   3.6e-03   3.6e-03         - same
+            ra    10      71.2           heterodyned  8.40e-03   3.0e-03   9.1e-01         - diff
+           dec    10       189           heterodyned  4.51e-03   5.1e-03   5.1e-03         - same
+      random 0    10      35.2           heterodyned  6.86e-03   2.4e-03   2.4e-03         - same
+      random 1    10      15.6           heterodyned  4.80e-03   1.5e-03   1.5e-03         - same
+      random 2    10       141           heterodyned  9.41e-03   4.2e-03   1.1e+00         - diff
+scale 1: heterodyned 15/15
+  err over the heterodyned rows: worst 4.3e-04, median 3.7e-04 (15 rows)
+  err free over the heterodyned rows: worst 7.7e-01, median 3.9e-04 (15 rows)
+  free FEW mode list differs from the reference's: 4/15
+    (e0, ra, random 0, random 2)
+scale 10: heterodyned 15/15
+  err over the heterodyned rows: worst 5.1e-03, median 3.4e-03 (15 rows)
+  err free over the heterodyned rows: worst 1.1e+00, median 3.6e-03 (15 rows)
+  free FEW mode list differs from the reference's: 4/15
+    (a, e0, ra, random 2)
+(d) wall times, CPU, this machine (median of 3; the proposal is heterodyned):
+  reference set-up 20.31 s; fallback call 5.294 s
+  heterodyned call 0.215 s, of which tracks at the 283 nodes
+  0.013 s and the backend's delta alone 0.194 s
+batch vs single calls (row: path single/batch, then equal bit for bit, or the largest
+  |batch - single| / max |single| and sqrt(<x|x>) of x = batch - single):
+  near A, near B, far: near A het/het equal; near B het/het equal; far fallback/fallback equal
+  far, near B, near A: far fallback/fallback equal; near B het/het equal; near A het/het equal
+where the error sits by segment (share of <delta|delta>; 'last k' overlap):
+  scale 1, worst direction a (err 4.3e-04): last 1 tabled 0.04, last 2 tabled 0.05, last 4 tabled 0.10, other tabled 0.90, exact 0.00
+  scale 10, worst direction dec (err 5.1e-03): last 1 tabled 0.00, last 2 tabled 0.00, last 4 tabled 0.01, other tabled 0.99, exact 0.00
+done; table in scripts/validation/heterodyned_out/mojito/S5_emri1.txt
