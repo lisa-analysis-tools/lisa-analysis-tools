@@ -9,8 +9,8 @@ Per configuration (a batch, a grid, ``tol``, ``max_depth``):
   split into evaluation and FFT; check; accumulation; full cadence split into evaluation and
   rfft; what no stage covers (allocation, bookkeeping) is printed as the remainder. With
   ``--source waveform`` also the tracks hand-over (``MBHDirectSTFT.tracks``: the response on the
-  sparse nodes, then the spline coefficients) and the whole adapter call (which passes ``stats``:
-  its stages synchronised);
+  sparse nodes, then the spline coefficients) and the whole adapter call (hand-over and
+  ``direct_stft``, without ``stats``, as in production);
 * DENSE: the core's ``dense_stft`` on the same splines ("core dense"), and with ``--source
   waveform`` the production dense path (``waveform(*params)`` placed on the data grid) as shipped
   (its FFT loops over rows, ``fft_batch_size=1``) and with one batched FFT (``fft_batch_size`` =
@@ -30,7 +30,7 @@ Sources:
   systems in one batch (distinct systems; shorter rows left-padded with zero-envelope knots, as
   the on-the-fly response pads them). ``--segments a:b`` keeps those segments of every grid. Needs
   CuPy only: without a lisatools CUDA backend, ``--backend cuda`` runs on plain CuPy.
-* ``waveform`` (HEAVY: phentax and JAX; needs a lisatools CUDA backend on a GPU): the
+* ``waveform`` (HEAVY: phentax and JAX; on a GPU it needs a lisatools CUDA backend): the
   prototype's parameter sets through ``MBHDirectSTFT`` with the waveform in the STFT domain;
   ``--batch R`` shifts ``t_merge`` by ``r * SHIFT``, ``--batch NAME ...`` stacks the named
   systems. The Hann grid has no production path (the waveform's own STFT is the contiguous Tukey
@@ -335,7 +335,7 @@ def bench(tracks, grid, tol, depth, xp, repeat, waveform=None):
         hand_over, _ = time_calls(lambda: adapter.tracks(*waveform.params), xp, repeat)
         print(row("  tracks hand-over (sparse response + coefficients)", hand_over))
         whole, _ = time_calls(lambda: adapter(*waveform.params), xp, repeat)
-        print(row("DIRECT whole adapter call (hand-over + direct_stft, stats)", whole))
+        print(row("DIRECT whole adapter call (hand-over + direct_stft, no stats)", whole))
     print(row("DENSE core dense_stft (same splines)", dense_seconds))
     print(f"  direct (no stats) is {speedup(dense_seconds, total):.2f} x faster than core dense")
     if waveform is not None:

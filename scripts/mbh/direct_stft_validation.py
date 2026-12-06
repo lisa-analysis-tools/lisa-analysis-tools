@@ -14,7 +14,8 @@ Sources:
   (``direct_stft_out/cache``; made in the TD domain, so without zero anchors) on its three grids;
 * ``--synthetic``: also a lighter synthetic binary and the envelope-null fixture of
   ``tests/_direct_stft_synthetic.py`` (8 days) on that module's three grids;
-* ``--from-waveform`` (HEAVY: phentax and a JAX compile, about 5 GB; not run by the team): the
+* ``--from-waveform`` (HEAVY: phentax and a JAX compile per segment length; measured on a laptop
+  CPU: 5.4 GB for one system on one grid, 7.3 GB and 3 min for all systems and grids): the
   same three systems through ``MBHDirectSTFT.tracks`` with the waveform in the STFT domain (zero
   anchors), also compared with the PRODUCTION dense path, ``waveform(*params)`` placed on the data
   grid as ``lisatools.sources.bbh.reftemplate`` does (contiguous grids with the waveform's own
@@ -565,7 +566,7 @@ def _production_table(case, dense, runs, label):
         "AGAINST THE PRODUCTION DENSE PATH: waveform(*params) placed on the data grid "
         f"({case.production_seconds:.2f} s, response included; {label})",
         f"  dense_stft (same splines) vs production: all {overall:.1e}, worst seg {worst:.1e} "
-        "(its sample times t0 + (start + n) dt against the production's: about 1e-8 expected)",
+        "(its sample times t0 + (start + n) dt against the production's: rounding, a few 1e-13)",
         f"    tol depth | {'rel all':>8s} {'worst seg':>9s} {'w / tol':>7s}   direct vs production",
     ]
     for (tol, depth), run in runs.items():

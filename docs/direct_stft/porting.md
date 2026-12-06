@@ -131,7 +131,7 @@ python scripts/mbh/direct_stft_benchmark.py --backend cpu --source waveform --ba
     --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig --host-label "$BOX" \
     2>&1 | tee bench_waveform_cpu.txt        # the same on the box's CPU (host memory)
 python scripts/mbh/direct_stft_validation.py --from-waveform --out direct_stft_box \
-    --host-label "$BOX" 2>&1 | tee validation_waveform.txt  # CPU, ~5 GB host; first 7-day waveform
+    --host-label "$BOX" 2>&1 | tee validation_waveform.txt  # CPU; laptop: 7.3 GB host, 3 min
 nvidia-smi -L 2>&1 | tee gpu.txt
 ```
 
