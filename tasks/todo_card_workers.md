@@ -300,6 +300,14 @@ init kwargs. The main process keeps its replicas for the bookkeeping waveforms.
       Not verified: more than one card, hence the speed-up. For MBH this is the open question, since
       the serial wait of the threaded run is not identified (see below).
 
+- [x] **8. Docs and housekeeping before the merge (2026-12-07).** The `parallel` argument's docstring
+      (the block reference reads it for `pe_move.kwargs`) says what workers mode covers, which moves take
+      it and what it costs. `gf_dev/card_workers/` pruned to the reusable checks, with a README.
+- [ ] **9. Full recipe in workers mode, from `l2d-dev` after the merge (the user's run).** Never run so
+      far: the flow moves on (their trainer process next to the card workers), adaptive repeats, stage
+      changes after the workers started, EMRI and MBH both in workers mode next to the GB, SOBBH and
+      PSD blocks, seven cards (card 0 memory, finding 1; host memory for `request_memory`).
+
 ### What SOBBH would need (not done)
 
 `SOBBHSpecialMove` does not use the shared kernel: its generator computes the inner products itself
@@ -466,7 +474,7 @@ Ten findings. State after the fixes (all uncommitted on top of 6d2b0d9a):
 | 7 | The `propose` wrapper's load/release was untested; one test set a private flag | fixed |
 | 8 | `noise_index` always equals `data_index` in the worker call | open (small) |
 | 9 | The `/proc` read at worker start-up fails on macOS | open (small) |
-| 10 | 1,151 lines of one-off scripts in `gf_dev/card_workers/` | open (prune before merging) |
+| 10 | 1,151 lines of one-off scripts in `gf_dev/card_workers/` | done 2026-12-07: reusable checks kept, README added, 15 scripts removed |
 
 What the fixes are:
 - **2:** the noise goes one split at a time through one segment that is reused (`pool.run` with
