@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import spike_common as sc
+import emri_common as sc
 from lisatools.utils.cardsnapshot import CardSnapshot
 from lisatools.utils.cardworkers import CardWorkerPool
 

@@ -1,6 +1,6 @@
 """The run's MBH generator and stored MBH coordinates, for the single-card worker checks.
 
-Built from plain values, like ``spike_common.py`` for the EMRI generator, so a spawned process can build its
+Built from plain values, like ``emri_common.py`` for the EMRI generator, so a spawned process can build its
 own copy. The coordinates are read from the backend of a cut-down check run (``make_run_check.py ... mbh``):
 real seeded walkers in the sampling basis, turned into waveform arguments by the prior's own transform.
 """
@@ -9,7 +9,7 @@ import os
 
 import numpy as np
 
-import spike_common as sc
+import emri_common as sc
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OBSERVATION_TIME = 62324050.5  # the run's upper limit of the coalescence-time prior (does not enter the transform)

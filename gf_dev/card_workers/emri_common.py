@@ -1,4 +1,6 @@
-"""Step 0 spike of tasks/todo_card_workers.md: pieces shared by the main process and the worker.
+"""The run's EMRI generator, data layout and stored EMRI coordinates, for the single-card worker checks.
+
+Started as the step 0 spike of tasks/todo_card_workers.md: pieces shared by the main process and the worker.
 
 Everything here is built from plain values, so a spawned process can build its own copy on its card.
 """

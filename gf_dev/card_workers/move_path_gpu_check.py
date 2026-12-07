@@ -24,7 +24,7 @@ from types import SimpleNamespace
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import spike_common as sc
+import emri_common as sc
 from lisatools.globalfit.moves.addremovemove import (
     _worker_likelihood,
     _worker_residual_templates,
