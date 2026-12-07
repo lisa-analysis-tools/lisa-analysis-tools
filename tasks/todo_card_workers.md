@@ -174,9 +174,53 @@ init kwargs. The main process keeps its replicas for the bookkeeping waveforms.
       | template segments, until the block is released | +12 | measured per card |
       | total | ~103 | 135 if the saving does not materialise |
       So the request should go up for the first multi-card run, until the saving is measured.
-- [ ] **5. Verification (needs two free cards):** likelihoods identical to the threaded path on
+- [x] **5. Verification (needs two free cards):** likelihoods identical to the threaded path on
       stored run coordinates; measured templates per second against threads; memory per card
       before, during and after a block; a short end-to-end run of the EMRI block.
+      **Done on three cards (0, 1, 2; free) on 2026-12-07, at the production load per card.**
+      Runs: `make_run_check.py <run> <scratch> emri|mbh --cards 3 --ntemps 12 --sources 3 --repeats 20|40`
+      (18 walkers x 12 temperatures = 216 proposals per repeat, 72 per card as in the 7-card run),
+      one run per setting, each followed by a resume check; `run_monitor.py` sampled the cards and host
+      memory every second; `summarize_runs.py` reads logs and samples. Time per repeat is taken from
+      the progress bars without the first repeat (compilation); "fixed" is leaf time minus its repeats.
+      | block, setting | s per repeat | proposals/s | later leaves | card-equivalents* |
+      |---|---|---|---|---|
+      | EMRI threads | 3.63 | 59 | 87.6 s | 1.28 of 3 |
+      | EMRI workers | 1.84 | 117 | 51.7 s | 2.29 of 3 |
+      | MBH threads, `fft_batch_size: 8` | 2.66 | 81 | 109.2 s | 1.83 of 3 |
+      | MBH threads, `fft_batch_size: 12` | 1.73 | 125 | 74.3 s | 2.76 of 3 |
+      | MBH workers, `fft_batch_size: 8` | 1.44 | 150 | 63.1 s | 2.35 of 3 |
+      | MBH workers, `fft_batch_size: 12` | 1.42 | 152 | 63.1 s | 2.35 of 3 |
+      *mean summed utilisation of the three cards over the later leaves (any kernel running; not throughput).
+      - EMRI: workers 2.0x faster per repeat (per leaf id 1.9-2.3x; the EMRI sources differ in cost),
+        1.7x per leaf with the fixed cost. MBH: workers 1.85x per repeat against the run's setting.
+      - **The plan-cache finding is confirmed:** in threads mode `fft_batch_size: 12` alone makes MBH
+        1.54x faster (card utilisation 90-95 % against ~60 %). Workers are still 1.2x faster than that,
+        and in workers mode the batch size makes no difference (1.42 against 1.44 s): each card has its
+        own process there, so a call that waits for its card holds up no other card.
+      - Leaf-to-leaf scatter within a run: EMRI threads 2.95-4.32 s (by source), workers 1.53-1.89;
+        MBH 2.54-2.79 / 1.44 / 1.69-1.77. All differences above are larger than it.
+      - Fixed cost per leaf: the same in both modes after the first leaf (EMRI ~15 s, MBH ~6 s). First
+        leaf in workers mode: + noise load (5.4 s main, 23.8 s in the workers, one card after the other,
+        ~8 s per card) and the first residual load (~9.5 s). At seven cards the serial noise load would be
+        ~55 s per block and iteration (inferred), against leaves of 250-750 s in production.
+      - Correctness: every run ended without error, non-finite likelihood, expose-invariant warning or
+        leaked segment, and every resume rebuilt likelihoods equal to the stored ones (difference 0) for
+        all 18 walkers, all 3 sources of every walker having moved, on all three cards. In workers mode
+        cards 1 and 2 hold no generator of the main process, so this is the first check of templates
+        generated in a worker and applied on a card without a main replica.
+      - Card memory, peak over the run (GiB), card 0 / cards 1-2:
+        EMRI threads 34.5 / 27.9; EMRI workers 47.6 / 36.0 (main process 26.4 / 15.1 during the move,
+        each worker 20.7 while proposing, 8.1-8.6 after release). MBH threads 30.5 / 29.6; MBH workers
+        40.7 / 39.7 (main 16.0 / 15.1, each worker 24.5 while proposing, ~6 after release).
+        So workers mode adds ~8-10 GiB per card for one block, and for EMRI another ~5 GiB on card 0:
+        the main process's EMRI replica there (~11 GiB) is finding 1. Measured for one block at a time;
+        a run with both blocks in workers mode (each worker holding both generators) is not measured.
+      - Host memory: main process 18-20 GiB in both modes. Workers ~5-7 GiB each while proposing, with
+        transients of ~10 GiB each while building the EMRI generator and while loading snapshots (the
+        monitor counts mapped shared-memory pages in each process); /dev/shm up to 9.9 GiB.
+      Not measured: seven cards (threads mode used 1.4 of 7 card-equivalents for EMRI in production, so
+      the gain there should be larger than on three cards; inferred), both blocks in one run.
 - [x] **5b. Bookkeeping templates from the workers (agreed 2026-12-02; done before step 5 because the
       other cards were busy; verified on one card only).**
       In workers mode `_apply_cold_chain_sources` asks the workers for the templates
