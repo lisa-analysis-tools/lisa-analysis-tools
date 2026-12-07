@@ -1061,7 +1061,7 @@ class GlobalFit:
                 if self.curr.general_info.submission_parent_folder is not None:
                     self.logger.debug(f"saving submission to {self.curr.general_info.submission_parent_folder}")
                     submission_writer = SubmissionWriter(
-                        backend=backend, curr=self.curr, ess=20_000,
+                        backend=backend, curr=self.curr, ess=20_000, thin=True,
                         residual_walkers=self.curr.general_info.residual_walkers,
                     )
                     defer = list(getattr(self.curr.general_info, "defer_posteriors", None) or [])

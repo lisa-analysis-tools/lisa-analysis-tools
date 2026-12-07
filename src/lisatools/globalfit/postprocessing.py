@@ -628,18 +628,24 @@ class BackendConsumer:
             act[name] = tau
         return act if branch is None else act[branch]
 
-    def store_independent_samples(self, discard: int | float = 0.0, ess: int = 10000, **act_kwargs):
+    def store_independent_samples(self, discard: int | float = 0.0, ess: int = 10000, thin: bool = False, **act_kwargs):
         """
         Thin the cold chains by the ACT and keep the last `ess`.
 
         Args:
             discard: int or float (optional). If int, the number of initial samples to discard. Else, fraction of initial steps to discard
             ess: int (optional). Effective sample size
+            thin: bool (optional). Whether to thin the chains by the ACT. Default is False.
+            act_kwargs: additional keyword arguments to pass to the ACT computation function.
         """
-        all_act = self.compute_auto_correlation_time(**act_kwargs)
-        max_act = int(np.round(max(np.max(act) for act in all_act.values())))
-        max_act = max(1, max_act)  # ensure at least 1
-        logger.debug(f"Thinning factor: {max_act}")
+        if thin:
+            all_act = self.compute_auto_correlation_time(**act_kwargs)
+            max_act = int(np.round(max(np.max(act) for act in all_act.values())))
+            max_act = max(1, max_act)  # ensure at least 1
+            logger.debug(f"Thinning factor: {max_act}")
+        else:
+            max_act = 1
+            logger.debug("Thinning disabled, using max_act=1")
 
         self._thinned_chains = {}
         self._thinned_inds = {}
@@ -701,6 +707,7 @@ class BackendConsumer:
         self,
         discard: int | float = 0.0,
         ess: int = 10000,
+        thin: bool = True,
         branch: str | None = None,
         return_inds: bool = False,
     ) -> dict | np.ndarray | Tuple[dict | np.ndarray, dict | np.ndarray]:
@@ -709,7 +716,7 @@ class BackendConsumer:
         """
 
         if not hasattr(self, "_thinned_chains") or (hasattr(self, "ess") and self.ess != ess):
-            self.store_independent_samples(discard=discard, ess=ess)
+            self.store_independent_samples(discard=discard, ess=ess, thin=thin)
 
         if branch is not None:
             if branch not in self.branches:
@@ -760,7 +767,7 @@ class BackendConsumer:
         return transformed
 
     def process_samples(
-        self, discard: int | float = 0.0, ess: int = 10000, return_inds: bool = False
+        self, discard: int | float = 0.0, ess: int = 10000, thin: bool = True, return_inds: bool = False
     ) -> Tuple[dict, dict, Optional[dict], np.ndarray, np.ndarray]:
         """
         Convenience method to run the end-to-end processing pipeline, starting from the raw samples.
@@ -768,6 +775,7 @@ class BackendConsumer:
         Args:
             discard: int or float (optional). If int, the number of initial samples to discard. Else, fraction of initial steps to discard
             ess: int (optional). Effective sample size
+            thin: bool (optional). Whether to thin the chains by the ACT. Default is True.
             return_inds: bool (optional). Whether to return the corresponding inds arrays.
 
         Returns:
@@ -777,7 +785,7 @@ class BackendConsumer:
             self.store_cold_chains()
 
         original_samples, inds, log_prior, log_likelihood = self.get_independent_samples(
-            discard=discard, ess=ess, return_inds=True
+            discard=discard, ess=ess, thin=thin, return_inds=True
         )
 
         transformed_samples = self.transform(original_samples)
@@ -1441,6 +1449,7 @@ class SubmissionWriter(BackendConsumer):
         curr: CurrentInfoGlobalFit = None,
         backend: HDFBackend | str = None,
         ess: int = 10000,
+        thin: bool = True,
         detection_criteria: DetectionCriteria = None,
         run_metadata: RunMetadata = None,
         residual_walkers: int | None = None,
@@ -1450,6 +1459,7 @@ class SubmissionWriter(BackendConsumer):
             run_metadata: RunMetadata of an existing submission (e.g. `RunMetadata.from_submission`), to
                 write the posteriors into that submission folder at a later time. If None, a new
                 submission is created from `curr`.
+            thin: bool (optional). Whether to thin the chains by the ACT. Default is True.
             residual_walkers: how many walkers the residuals file holds, the first ones of the cold chain
                 (None: all of them).
         """
@@ -1460,6 +1470,9 @@ class SubmissionWriter(BackendConsumer):
         # samples are loaded lazily (see `load_samples`), so that the metadata can be written
         # even if the sample post-processing fails
         self._ess_submission = ess
+        self._thin = thin
+
+        logger.info(f"Initializing SubmissionWriter with ESS={ess}, thin={thin}")
 
         self.detection_criteria = detection_criteria or OccupancyDetectionCriteria()
         self.run_metadata = run_metadata or RunMetadata.from_curr(self.curr)
@@ -1472,7 +1485,7 @@ class SubmissionWriter(BackendConsumer):
             self._inds,
             self._log_prior,
             self._log_likelihood,
-        ) = self.process_samples(ess=self._ess_submission, return_inds=True)
+        ) = self.process_samples(ess=self._ess_submission, thin=self._thin, return_inds=True)
 
     @property
     def samples_loaded(self) -> bool:

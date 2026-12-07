@@ -175,7 +175,7 @@ def main(argv=None):
         print("WARNING: the rebuilt residuals do not reproduce the run's likelihood: a source may be missing from them.")
 
     if new:
-        writer = postprocessing.SubmissionWriter(curr=curr, ess=args.ess, residual_walkers=residual_walkers)
+        writer = postprocessing.SubmissionWriter(curr=curr, ess=args.ess, thin=False, residual_walkers=residual_walkers)
         writer.write_submission(acs, defer=deferred)
         pending = f" (posteriors of {deferred} pending: re-run with --submission {writer.submission_folder})" if deferred else ""
         print(f"Submission written to {writer.submission_folder}{pending}")
