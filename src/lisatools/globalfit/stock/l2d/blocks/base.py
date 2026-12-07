@@ -1012,7 +1012,7 @@ def make_priors(block: BlockBase, general, reference_time: float | None=None) ->
         # the source observation time is defined wrt the reference time, so 
         # in the prior we have to account for the time shift between the reference time and the data start
         shift = 0.0 if reference_time is None else general.data_t0 - reference_time
-        engine = {"observation_time": general.Tobs + shift}
+        engine = {"observation_time": general.Tobs + shift, "orbits": general.orbits, "reference_time": reference_time}
         accepted = accepted_kwargs(factory)
 
         kwargs = deepcopy(block.priors.kwargs)
