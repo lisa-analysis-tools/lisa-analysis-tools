@@ -1041,6 +1041,28 @@ def make_proposal_priors(block: SourceBlock, cfg, branch_prior) -> list:
             raise ValueError(
                 f"proposal_priors: the prior of source {i} samples {prior.get_input_basis()}, the branch prior {basis}."
             )
+
+    # save the proposal priors to a file as the shared one
+    if block.priors.output_file is not None:
+        files = []
+        for i, prior in zip(ids, leaf_priors):
+            single_file = f"{block.proposal_priors.output_file}_{i}.yaml"
+            out = Path(cfg.general.artifacts_file_dir, single_file)
+            tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+            prior.to_yaml(str(tmp))
+            os.replace(tmp, out)
+
+            files.append(single_file)
+        
+        if hasattr(block, "links") and isinstance(block.links, Links):
+            existing = block.links.prior_model_config_file
+            if existing is None:
+                block.links.prior_model_config_file = files
+            elif isinstance(existing, list):
+                block.links.prior_model_config_file = existing + files
+            else:
+                block.links.prior_model_config_file = [existing] + files
+                
     return leaf_priors
 
 
