@@ -1843,10 +1843,10 @@ class SubmissionWriter(BackendConsumer):
 
         with h5py.File(metadata_h5_filepath, "w") as f:
             source_group = f.create_group(name="sources")
-            posterior_group = source_group.create_group(name="posterior_files")
+            # posterior_group = source_group.create_group(name="posterior_files")
 
-            for j, (source_idx, posterior_file_path) in enumerate(posterior_files_map.items()):
-                posterior_group.create_dataset(source_idx, data=str(posterior_file_path))
+            # for j, (source_idx, posterior_file_path) in enumerate(posterior_files_map.items()):
+            #     posterior_group.create_dataset(source_idx, data=str(posterior_file_path))
 
             source_group.create_dataset(
                 "detection", data=detections_to_structured_array(detections)
