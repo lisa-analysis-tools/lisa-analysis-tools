@@ -273,7 +273,7 @@ def detections_to_structured_array(detections: list[dict]) -> np.ndarray:
     str_dtype = h5py.string_dtype(encoding="utf-8")
     fields = [
         ("source_id", str_dtype),
-        ("posterior_id", str_dtype),
+        ("posterior_file", str_dtype),
         ("comment", str_dtype),
         ("quality_flag", "i8"),
         ("known_injection", str_dtype),
@@ -1943,7 +1943,7 @@ class SubmissionWriter(BackendConsumer):
         for j, source_idx in enumerate(posterior_files_map.keys()):
             detections.append({
                 "source_id": str(source_idx),
-                "posterior_id": posterior_files_map[source_idx],
+                "posterior_file": posterior_files_map[source_idx],
                 "comment": "",
                 "quality_flag": int(metadata.quality_flags[j]) if j < len(metadata.quality_flags) else 0,
                 "known_injection": known_injections_here[j] if j < len(known_injections_here) else "",
