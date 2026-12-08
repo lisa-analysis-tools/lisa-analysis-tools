@@ -3786,6 +3786,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # * Nothing reads the incoming state after the propose; kept, it pins a whole sampler state
         # * on the host.
         self.current_state = None
+        
+        # ! ensuring the memory used by the band buffers gets freed on all devices.
+        model.analysis_container_arr.free_gpu_memory()
 
         return new_state, accepted
 
@@ -6572,8 +6575,8 @@ class GBSplitMergeCellsMixin:
     """Production helpers of the GB moves that split one source of a cell into two and merge two
     into one; it comes before :class:`GBSpecialBase` among a move's bases.
 
-    Carved out of ``GBStretchedJumpRJMove`` of the clone stack ``env/stretched_jump``, line for
-    line, with five generalisations: :meth:`_run_rj_step` builds the per-half tables through the
+    It holds what such moves share, whatever their proposal, and leaves five places to the
+    class: :meth:`_run_rj_step` builds the per-half tables through the
     hook :meth:`_half_tables`; :meth:`_run_half` hands the buffer and the band temperatures to the
     class's ``_propose``; the first part of a proposal, from the cells' rows to the direction draw,
     is :meth:`_cell_state`, whose partner kernel takes its width and cutoff per cell;
@@ -6655,8 +6658,8 @@ class GBSplitMergeCellsMixin:
                      ll_change_log, prop_counts, acc_counts, round_i, scheduler):
         """Split or merge at the picked rows, once per walker parity: the even walkers' cells first, then the odd ones'.
 
-        Before each half the class's tables come from :meth:`_half_tables` (the stretched jump's
-        friend tables, built from the live rows of the other parity as they are then; None for a
+        Before each half the class's tables come from :meth:`_half_tables` (for instance friend
+        tables, built from the live rows of the other parity as they are then; None for a
         class that reads none), and the second half reads the outcome of the first. ``round_i``
         and ``scheduler`` serve production's checks of births and deaths.
         """
@@ -6682,8 +6685,8 @@ class GBSplitMergeCellsMixin:
     def _half_tables(self, band_sorter, half):
         """The tables that ``_propose`` reads in the cells of walker parity ``half``: None here.
 
-        The stretched jump returns its friend tables of the other parity, built from the live rows
-        as they are before the half.
+        A class whose proposal reads friend tables returns those of the other parity, built from
+        the live rows as they are before the half.
         """
         return None
 
@@ -7057,7 +7060,7 @@ class GBSplitMergeCellsMixin:
 @dataclass
 class GBFStatSplitMergeSettings:
     """Settings of :class:`GBFStatSplitMergeRJMove`, the options of a production run only: every
-    value of the proposal is a class constant (``move_recipe.md``, section 7)."""
+    value of the proposal is a class constant of the move (``docs/gb/fstat_split_merge``)."""
 
     # The search records whose band mixtures form the companion's search part: paths or glob
     # patterns, several files per band merged with equal weight per file. None runs the move
@@ -7067,7 +7070,8 @@ class GBFStatSplitMergeSettings:
 
 class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
     """Reversible-jump GB move that splits one source of a cell into two and merges two into one,
-    with the amplitudes from the F-statistic on the pair-free residual (``move_recipe.md``).
+    with the amplitudes from the F-statistic on the pair-free residual; the method and its tests
+    are described in ``docs/gb/fstat_split_merge``.
 
     It keeps production's pass (band sorter, cells, scan, in-model repeats, tempering, write-back)
     and replaces the birth and death of :class:`GBSpecialRJPriorMove` by a split and a merge, with
@@ -7081,8 +7085,8 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
     residual. Every density is a function of the lower state and that residual only.
 
     STFT buffers with the DFFR response only, whose kernels give the F-statistic and swap rows. The
-    math sits in static and class methods in one section, ported from the prototype
-    ``split_merge_math.py`` with the array module as an argument. Points are in the GB sampling
+    math sits in static and class methods in one section, with the array module as an
+    argument, so that it runs on numpy arrays as well. Points are in the GB sampling
     basis with the columns ``COL_*``; 6 and 7 hold ICRS right ascension and sine declination.
 
     Given a search memory that is not fixed, the move also makes the searches that fill it, at
@@ -7107,7 +7111,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
             from which the band sorter draws the dead rows.
     """
 
-    # * Sampling columns of the GB branch, named by what they hold (the committed F-statistic move
+    # * Sampling columns of the GB branch, named by what they hold (the F-statistic RJ move
     # * names 6 and 7 COL_LAM and COL_SIN_BETA, after an older frame)
     COL_LN_AMP, COL_F0, COL_FDOT, COL_PHI0, COL_COS_IOTA, COL_PSI, COL_RA, COL_SIN_DEC = range(8)
     NDIM = 8
@@ -7140,10 +7144,10 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
     # Upper-triangle order of the F-statistic overlaps (numpy.triu_indices(4))
     TRIU = np.triu_indices(4)
     # The sampling rows of the two templates: A = 2, cos iota = 0, phi0 = 0, psi = 0 (T+) or pi / 4
-    # (Tx), as the DFFR checks form them
+    # (Tx)
     FILTER_LOG_AMPLITUDE = float(np.log(2.0))
     FILTER_CROSS_PSI = 0.25 * np.pi
-    # * The companion mixture's weights of the search, local and prior parts (plan decision 44);
+    # * The companion mixture's weights of the search, local and prior parts, set by hand;
     # * with no search component active around f1, w_s goes to the other two in proportion
     COMPANION_WEIGHTS = (0.50, 0.35, 0.15)
     PART_SEARCH, PART_LOCAL, PART_PRIOR = range(3)
@@ -7155,9 +7159,9 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
     OTHER_FITS_WEIGHT = 1.0 / 3.0
     # The tempered SNR whose width the local part takes when the parent's own tempered SNR is larger
     RHO_REF = 4.5
-    # * The sky metric's antenna floor c_ant in 1 per rad^2: the user's value of 2026-11-09 from
-    # * check 11, whose synthetic points on the ecliptic plane allow 0.5 to 5 per rad^2 and where 1
-    # * lies closest to production's Fisher widths everywhere
+    # * The sky metric's antenna floor c_ant in 1 per rad^2: against production's Fisher widths,
+    # * synthetic points on the ecliptic plane allow 0.5 to 5 per rad^2, and 1 lies closest to
+    # * those widths everywhere
     ANTENNA_FLOOR = 1.0
     # The ridge of the amplitude Gaussians, epsilon = RIDGE_FRACTION tr(beta M) / d, keeps them
     # regular when two templates nearly coincide; the move evaluates its own densities, so the
@@ -7168,6 +7172,11 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
     # * below exp(-48) of the kept terms
     RA_STD_CAP = 0.5 * np.pi
     NUM_IMAGES_PER_SIDE = 2
+    # * Pairs of row and component of the search record that one call of the companion's mixture
+    # * holds on the device. A call takes about 0.4 kB per pair (measured with numpy), so the
+    # * mixture's working memory stays near 0.1 GiB for any number of cells in a pick and of
+    # * components in the record.
+    COMPANION_PAIRS_PER_CALL = 2 ** 18
     # The window rule: W is half the own-source width at the band's centre, with the chirp drift of
     # a system of this chirp mass over the span in place of the band layout's worst case
     FIDUCIAL_CHIRP_MASS_MSUN = 0.3
@@ -7846,28 +7855,27 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         return rows[(frequency >= edges[first]) & (frequency < edges[last])]
 
     # ==============================================================================================
-    # The proposal, in the steps of the recipe
+    # The proposal, in the order of its steps
     # ==============================================================================================
 
     def _propose(self, band_sorter, buffer_obj, band_temps, picked, tables):
         """Draw each cell's split or merge and work out its acceptance terms but the likelihood and
-        the count prior, in the order of ``move_recipe.md``. The recipe numbers a split's steps 1 to
-        6 (the anchor, the primary's row, the companion's intrinsic point, the amplitudes, the
-        likelihood change, the acceptance) and a merge's steps 1 to 5 (the merged point and its
-        row, the merged amplitudes, the reverse split's densities at the current pair, the
-        likelihood change, the acceptance); the steps below name them by what they do:
+        the count prior. A split has six parts (the anchor, the primary's row, the companion's
+        intrinsic point, the amplitudes, the likelihood change, the acceptance) and a merge five
+        (the merged point and its row, the merged amplitudes, the reverse split's densities at the
+        current pair, the likelihood change, the acceptance); both run through these steps:
 
         1. the cells' state and the direction (:meth:`_cell_state`), with the partner kernel of
            width W / 2 and cutoff W of the cell's band;
         2. every proposing cell's primary, and a merge's partner drawn first, out of the residual,
            which is then r_B: the parent-free residual of a split, the pair-free one of a merge;
         3. one F-statistic row per primary on r_B and its tempered four-amplitude Gaussian (the
-           primary's row, split step 2 and merge step 1 of the recipe);
+           primary's row of a split and of a merge);
         4. each split's dead row and companion, and the window rule (the companion's intrinsic
-           point, split step 3);
+           point);
         5. one F-statistic row per companion or partner and four swap rows per cell on r_B, and the
-           pair's tempered eight-amplitude Gaussian (the amplitudes of split step 4; the reverse
-           split's densities at the current pair, merge step 3);
+           pair's tempered eight-amplitude Gaussian (the amplitudes of a split; for a merge, the
+           reverse split's densities at the current pair);
         6. the draws, the densities and the bookkeeping terms of each direction
            (:meth:`_split_proposal`, :meth:`_merge_proposal`);
         7. the residual restored, so that the mixin's likelihood sequence and its restoration of
@@ -7914,13 +7922,13 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
             self._fill_cells(buffer_obj, False, partner_points, slots[merges],
                              None if N_vals is None else N_vals[merges])
 
-        # 3. The primaries' rows on r_B and their amplitude Gaussians (the primary's row: the
-        # recipe's split step 2 and merge step 1)
+        # 3. The primaries' rows on r_B and their amplitude Gaussians (the primary's row of a
+        # split and of a merge)
         with _tspan(timer, "fstat_split_merge_rows"):
             primaries = self._primary_systems(buffer_obj, picked, state, beta, moving)
         proposal["rho_star_squared"] = primaries["rho_star_squared"]
         # 4. The splits' dead rows and companions, and the window rule (the companion's intrinsic
-        # point, the recipe's split step 3)
+        # point)
         companions = self._split_companions(picked, state, beta, primaries, splits)
         proposal["companion_part"][splits] = companions["part"]
         kept_splits = splits[companions["kept"]]
@@ -7933,13 +7941,13 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
                 xp.concatenate([companions["rows"][companions["kept"]], partner_points]))
         # 6. The draws, the densities and the terms of each direction
         num_kept = len(kept_splits)
-        self._split_proposal(proposal, picked, state, primaries, companions,
+        self._split_proposal(proposal, picked, state, beta, primaries, companions,
                              [values[:num_kept] for values in pairs])
         self._merge_proposal(proposal, picked, state, beta, primaries, merges, partner,
                              partner_points, [values[num_kept:] for values in pairs])
 
         # * 7. The residual back as it was, whatever the draws gave. This costs two template fills
-        # * per split attempt and four per merge beyond the recipe's count, since the mixin's
+        # * per split attempt and four per merge beyond the minimum, since the mixin's
         # * likelihood sequence takes the same templates out again.
         # TODO keep r_B for that sequence instead (no restoration and no second removal), a later
         # TODO optimisation once the move is verified
@@ -7961,7 +7969,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
 
     def _draw_partners(self, state, merges):
         """The position of each merge's partner on the member axis, drawn with its kernel
-        probability by the Gumbel-max trick, as the stretched jump's merge draws it."""
+        probability by the Gumbel-max trick."""
         xp = self.xp
         if len(merges) == 0:
             return xp.zeros(0, dtype=xp.int64)
@@ -7970,7 +7978,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         return xp.argmax(state["partner_log_lower"][merges] + gumbel, axis=1)
 
     def _primary_systems(self, buffer_obj, picked, state, beta, moving):
-        """The primary's row (the recipe's split step 2 and merge step 1): the F-statistic row of
+        """The primary's row of a split and of a merge: the F-statistic row of
         every proposing cell's primary on r_B, its tempered four-amplitude Gaussian and the prior
         box's widths of the intrinsic columns there.
 
@@ -8005,7 +8013,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         return systems
 
     def _split_companions(self, picked, state, beta, primaries, splits):
-        """The companion's intrinsic point, the recipe's split step 3: the dead row child b takes,
+        """The companion's intrinsic point of a split: the dead row child b takes,
         its point from the three-part mixture around the anchor, and the rules that end an attempt
         as no proposal.
 
@@ -8013,8 +8021,8 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         |f2 - f1| > W, f2 outside the band, the band at its cap, the companion outside the prior's
         box (its prior part density zero, and so its run prior). Returns over ``splits``: the
         companions' sampling rows (the parent's row with the intrinsic columns drawn), the part
-        each came from (PART_*), the dead rows' positions, the mixture's pieces, the prior part's
-        log density at the companions, the masks of the rules and ``kept``.
+        each came from (PART_*), the dead rows' positions, the prior part's log density at the
+        companions, the masks of the rules and ``kept``.
         """
         xp = self.xp
         num_splits = len(splits)
@@ -8025,24 +8033,16 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         bands = picked["band_inds"][splits]
         anchors = state["old_primary"][splits]
         windows = self._window_mhz[bands]
-        # Child b's dead row, drawn uniformly among the cell's, as the stretched jump draws it
+        # Child b's dead row, drawn uniformly among the cell's
         num_dead = state["num_dead"][splits]
         choice = xp.minimum((xp.random.rand(num_splits) * num_dead).astype(xp.int64), num_dead - 1)
         dead_rank = xp.cumsum(state["is_dead"][splits], axis=1) - 1
         slot = xp.argmax(state["is_dead"][splits] & (dead_rank == choice[:, None]), axis=1)
         # * The companion. The prior part reads the run's prior box at f2, which only f2 sets on its
         # * three columns, so any valid row fills the others.
-        mixture = self._companion_mixture(
+        draws, part, rejected = self._companion_draws(
             bands, anchors, primaries["rho_star_squared"][splits], beta[splits],
-            primaries["widths"][splits])
-        filler = anchors[:1]
-        draws, part, _, rejected = self.companion_draw(
-            mixture["anchor"], mixture["local_factor"], mixture["means"], mixture["factors"],
-            mixture["log_weights"], mixture["has_active"], self.COMPANION_WEIGHTS, windows,
-            (self.band_edges[bands] * 1e3, self.band_edges[bands + 1] * 1e3),
-            lambda frequencies, uniforms: self._prior_rest_draw(frequencies, uniforms, filler),
-            xp.random.rand(num_splits), xp.random.rand(num_splits), xp.random.randn(num_splits, 4),
-            xp.random.rand(num_splits, 4), xp=xp)
+            primaries["widths"][splits], windows)
         rows = anchors.copy()
         rows[:, list(self.INTRINSIC_ORDER)] = draws
         log_prior_part = self._prior_part_log_density(rows, anchors, windows)
@@ -8063,7 +8063,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         open_cells = open_cells & ~at_cap
         outside_prior = open_cells & ~xp.isfinite(log_prior_part)
         return dict(
-            rows=rows, part=part, slot=slot, mixture=mixture, log_prior_part=log_prior_part,
+            rows=rows, part=part, slot=slot, log_prior_part=log_prior_part,
             not_finite=not_finite, beyond_window=beyond_window, outside_band=outside_band,
             at_cap=at_cap, outside_prior=outside_prior, kept=open_cells & ~outside_prior,
         )
@@ -8089,6 +8089,76 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
             means=self._record_means[bands], factors=self._record_factors[bands],
             log_weights=log_weights, has_active=has_active,
         )
+
+    def _companion_row_chunks(self, num_rows):
+        """Row slices that hold at most COMPANION_PAIRS_PER_CALL pairs of row and component of the
+        search record, and at least one row."""
+        num_components = max(int(self._record_means.shape[1]), 1)
+        rows_per_call = max(self.COMPANION_PAIRS_PER_CALL // num_components, 1)
+        return [slice(start, start + rows_per_call) for start in range(0, num_rows, rows_per_call)]
+
+    def _companion_draws(self, bands, anchors, rho_star_squared, beta, widths, windows):
+        """The companions' intrinsic points (n, 4), the part each came from and ``rejected`` of
+        :meth:`companion_draw`, at anchors in their bands, in two stages. First the mixture is
+        formed for a chunk of rows at a time (:meth:`_companion_row_chunks`), so its arrays over
+        the pairs of row and component never exceed one chunk, and each row keeps the one
+        component it draws. Then one call of :meth:`companion_draw` draws the points of all rows,
+        each row with its own component alone."""
+        xp = self.xp
+        num_rows, dimension = len(bands), len(self.INTRINSIC_ORDER)
+        num_components = int(self._record_means.shape[1])
+        filler = anchors[:1]
+        uniform_part, uniform_component = xp.random.rand(num_rows), xp.random.rand(num_rows)
+        standard_normals, uniforms_prior = xp.random.randn(num_rows, 4), xp.random.rand(num_rows, 4)
+        anchor = xp.zeros((num_rows, dimension))
+        local_factor = xp.zeros((num_rows, dimension, dimension))
+        has_active = xp.zeros(num_rows, dtype=bool)
+        # A record without components leaves the search part empty, as companion_draw expects it
+        own = min(num_components, 1)
+        own_means = xp.zeros((num_rows, own, dimension))
+        own_factors = xp.zeros((num_rows, own, dimension, dimension))
+        for rows in self._companion_row_chunks(num_rows):
+            mixture = self._companion_mixture(
+                bands[rows], anchors[rows], rho_star_squared[rows], beta[rows], widths[rows])
+            anchor[rows], local_factor[rows] = mixture["anchor"], mixture["local_factor"]
+            has_active[rows] = mixture["has_active"]
+            if num_components:
+                drawn = self.drawn_components(
+                    mixture["log_weights"], uniform_component[rows], xp=xp)
+                line = xp.arange(len(drawn))
+                own_means[rows, 0] = mixture["means"][line, drawn]
+                own_factors[rows, 0] = mixture["factors"][line, drawn]
+            # ! Released before the next chunk is formed, or two chunks would be held at once
+            del mixture
+        # ! The points are drawn in one call over all rows: on cupy the last bits of einsum depend
+        # ! on the number of rows in a call, so a draw chunk by chunk would not repeat this one's
+        draws, part, _, rejected = self.companion_draw(
+            anchor, local_factor, own_means, own_factors, xp.zeros((num_rows, own)), has_active,
+            self.COMPANION_WEIGHTS, windows,
+            (self.band_edges[bands] * 1e3, self.band_edges[bands + 1] * 1e3),
+            lambda frequencies, uniforms: self._prior_rest_draw(frequencies, uniforms, filler),
+            uniform_part, uniform_component, standard_normals, uniforms_prior, xp=xp)
+        return draws, part, rejected
+
+    def _companion_log_densities(self, bands, anchors, rho_star_squared, beta, widths, companions,
+                                 log_prior_part):
+        """ln q_c (n,) of the companions' sampling rows (n, ndim) under the mixture around anchors
+        in their bands (:meth:`companion_log_density`), a chunk of rows at a time as in
+        :meth:`_companion_draws`. The mixture is a function of the anchor, rho*^2, beta and the
+        record only, so it is formed again here and not kept from the draw."""
+        xp = self.xp
+        intrinsic = list(self.INTRINSIC_ORDER)
+        log_density = xp.zeros(len(bands))
+        for rows in self._companion_row_chunks(len(bands)):
+            mixture = self._companion_mixture(
+                bands[rows], anchors[rows], rho_star_squared[rows], beta[rows], widths[rows])
+            log_density[rows] = self.companion_log_density(
+                companions[rows][:, intrinsic], mixture["anchor"], mixture["local_factor"],
+                mixture["means"], mixture["factors"], mixture["log_weights"], log_prior_part[rows],
+                mixture["has_active"], self.COMPANION_WEIGHTS, xp=xp)
+            # ! Released before the next chunk is formed, or two chunks would be held at once
+            del mixture
+        return log_density
 
     def _prior_rest_box(self, rows):
         """Lower and upper bounds (n, 3) of the run's prior box on COMPANION_ORDER at sampling rows
@@ -8127,7 +8197,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
 
     def _pair_systems(self, buffer_obj, picked, beta, primaries, cells, first_points,
                       second_points):
-        """The pair's amplitude system (the recipe's split step 4, merge step 3): the F-statistic
+        """The pair's amplitude system of a split and of a merge's reverse split: the F-statistic
         row of each second source (a split's companion, a merge's partner) and the four swap rows of
         the pair on r_B, and the pair's tempered eight-amplitude Gaussian. Returns its mean and
         factor in u and whether the cell is usable: both rows and the swap rows kept and every part
@@ -8192,11 +8262,11 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         )
         return mean, factor, usable
 
-    def _split_proposal(self, proposal, picked, state, primaries, companions, pairs):
-        """The amplitudes, the densities and the acceptance terms of the splits (the recipe's split
-        steps 4 to 6): the outcome masks of every split and, for each kept companion, the eight
-        amplitudes drawn from the pair's Gaussian, each child at a copy drawn uniformly, the
-        densities and the bookkeeping terms as the stretched jump's split forms them. Writes the
+    def _split_proposal(self, proposal, picked, state, beta, primaries, companions, pairs):
+        """The amplitudes, the densities and the acceptance terms of the splits: the outcome masks
+        of every split and, for each kept companion, the eight amplitudes drawn from the pair's
+        Gaussian, each child at a copy drawn uniformly, the densities and the inputs of the
+        bookkeeping terms (:meth:`rj_bookkeeping_log_terms`). Writes the
         cells' entries of ``proposal``."""
         xp = self.xp
         splits = xp.flatnonzero(state["split"])
@@ -8212,7 +8282,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         bands, position = picked["band_inds"][cells], state["position"][cells]
         slot, windows = companions["slot"][kept], self._window_mhz[bands]
         parents, periods = state["old_primary"][cells], state["periods"]
-        amplitude, intrinsic = list(self.AMPLITUDE_COLUMNS), list(self.INTRINSIC_ORDER)
+        amplitude = list(self.AMPLITUDE_COLUMNS)
 
         # * The draw U = (u_a, u_b) from the pair's Gaussian: child a keeps the parent's intrinsic
         # * point (the anchor), child b takes the companion's, each at one of its four copies
@@ -8228,11 +8298,9 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         # * The densities from the stored points, the functions the reverse merge evaluates:
         # * ln q_split = ln q_c + ln N(U) + V(e_a) + V(e_b) + 2 ln(1/4), and the reverse merge's
         # * ln q_merge = ln N(u*) + V(e*) + ln(1/4) from the parent's Gaussian of the primary's row
-        mixture = {name: values[kept] for name, values in companions["mixture"].items()}
-        log_companion = self.companion_log_density(
-            child_b[:, intrinsic], mixture["anchor"], mixture["local_factor"], mixture["means"],
-            mixture["factors"], mixture["log_weights"], companions["log_prior_part"][kept],
-            mixture["has_active"], self.COMPANION_WEIGHTS, xp=xp)
+        log_companion = self._companion_log_densities(
+            bands, parents, primaries["rho_star_squared"][cells], beta[cells],
+            primaries["widths"][cells], child_b, companions["log_prior_part"][kept])
         stored = xp.concatenate([self.amplitude_vectors(child_a, xp=xp),
                                  self.amplitude_vectors(child_b, xp=xp)], axis=1)
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -8290,10 +8358,10 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
     def _merge_proposal(self, proposal, picked, state, beta, primaries, merges, partner,
                         partner_points, pairs):
         """The merged amplitudes, the reverse split's densities and the acceptance terms of the
-        merges (the recipe's merge steps 2, 3 and 5): the merged source at the primary's intrinsic
-        point with its four amplitudes drawn from the primary's Gaussian of merge step 1 (the
-        primary's row on the pair-free residual), the densities, and the bookkeeping terms of the
-        reverse split as the stretched jump's merge forms them. Writes the cells' entries of
+        merges: the merged source at the primary's intrinsic point with its four amplitudes drawn
+        from the primary's Gaussian (the primary's row on the pair-free residual), the densities,
+        and the inputs of the bookkeeping terms of the reverse split
+        (:meth:`rj_bookkeeping_log_terms`). Writes the cells' entries of
         ``proposal``."""
         xp = self.xp
         cells = merges
@@ -8305,9 +8373,9 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         bands, position = picked["band_inds"][cells], state["position"][cells]
         windows = self._window_mhz[bands]
         primary_points, periods = state["old_primary"][cells], state["periods"]
-        amplitude, intrinsic = list(self.AMPLITUDE_COLUMNS), list(self.INTRINSIC_ORDER)
+        amplitude = list(self.AMPLITUDE_COLUMNS)
 
-        # * The merged amplitudes (the recipe's merge step 2): the merged source keeps the primary's
+        # * The merged amplitudes: the merged source keeps the primary's
         # * intrinsic point; its amplitudes come from the primary's Gaussian on the pair-free
         # * residual, at one of the four copies
         circular = self.amplitude_draw(star_mean, star_factor, xp.random.randn(num, 4), xp=xp)
@@ -8318,17 +8386,13 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         merged = self.wrap_periodic(merged, periods, xp=xp)
 
         # * The densities from the stored points: this draw's ln q_merge, and the reverse split's
-        # * ln q_split at the current pair (the recipe's merge step 3), its companion density at the
+        # * ln q_split at the current pair, its companion density at the
         # * partner with the active set around f1 and the local width from rho*^2 of the primary's
-        # * row (merge step 1)
-        mixture = self._companion_mixture(
+        # * row
+        log_companion = self._companion_log_densities(
             bands, primary_points, primaries["rho_star_squared"][cells], beta[cells],
-            primaries["widths"][cells])
-        log_companion = self.companion_log_density(
-            partner_points[:, intrinsic], mixture["anchor"], mixture["local_factor"],
-            mixture["means"], mixture["factors"], mixture["log_weights"],
-            self._prior_part_log_density(partner_points, primary_points, windows),
-            mixture["has_active"], self.COMPANION_WEIGHTS, xp=xp)
+            primaries["widths"][cells], partner_points,
+            self._prior_part_log_density(partner_points, primary_points, windows))
         stored = xp.concatenate(
             [self.amplitude_vectors(primary_points, xp=xp),
              self.amplitude_vectors(partner_points, xp=xp)], axis=1)
@@ -8395,12 +8459,12 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
              for part in (self.PART_SEARCH, self.PART_LOCAL, self.PART_PRIOR)]
 
     # ==============================================================================================
-    # Math of the split and the merge: the prototype split_merge_math.py with the array module as an
-    # argument, its formulas unchanged; the components of the companion may also come one set per
-    # row, as the move holds them per band
+    # Math of the split and the merge, with the array module as an argument, so that it runs on
+    # numpy arrays as well; the components of the companion may come one set per row, as the move
+    # holds them per band
     # ==============================================================================================
 
-    # The circular amplitudes u of each point by the prototype's name: the mixin's amplitude_vectors
+    # The circular amplitudes u of each point: the mixin's amplitude_vectors under the name of u
     circular_amplitudes = staticmethod(GBSplitMergeCellsMixin.amplitude_vectors)
 
     @staticmethod
@@ -8611,7 +8675,8 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         (ecliptic_pole_tangent), and the antenna floor adds on both directions; the map to
         (sin dec, ra) scales the declination direction by 1 / cos dec and the right ascension
         direction by cos dec, which leaves the cross term as it is. With obliquity 0 (the default,
-        the stand-in's convention) the pole is the coordinates' pole and the block is diagonal;
+        an orbit in the coordinates' equator) the pole is the coordinates' pole and the block is
+        diagonal;
         right_ascension is then not needed. The move's ICRS frame takes OBLIQUITY_ICRS_RAD.
         """
         doppler = 0.5 * (cls.TWO_PI * frequency_hz * light_time_seconds) ** 2
@@ -8653,7 +8718,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         """(rho_eff^2 g + P)^-1 (n, 4, 4) of the local part at intrinsic points (n, 4), P from
         ``prior_widths`` (n, 4), both in INTRINSIC_ORDER; through regularised_covariance at beta 1,
         so that production's inverse is reused."""
-        # ! the default obliquity 0 is the prototype's stand-in convention; the move passes
+        # ! the default obliquity 0 is an orbit in the coordinates' equator; the move passes
         # ! OBLIQUITY_ICRS_RAD for production's ICRS frame
         information = rho_eff_squared[:, None, None] * cls.intrinsic_metric(
             intrinsic, observation_seconds, midpoint_fraction, light_time_seconds, antenna_floor,
@@ -8729,6 +8794,17 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         return xp.where(xp.asarray(has_active)[:, None], xp.asarray(active_row)[None, :],
                         xp.asarray(inactive_row)[None, :])
 
+    @staticmethod
+    def drawn_components(component_log_weights, uniform_component, xp=np):
+        """The component (n,) that each row draws from its log weights (n, c), c at least 1, with
+        its uniform number (n,): the first whose cumulative weight exceeds the uniform number
+        times the row's total weight."""
+        component_cumulative = xp.cumsum(xp.exp(component_log_weights), axis=1)
+        drawn = xp.sum(
+            component_cumulative <= uniform_component[:, None] * component_cumulative[:, -1:],
+            axis=1)
+        return xp.minimum(drawn, component_log_weights.shape[1] - 1)
+
     @classmethod
     def companion_draw(cls, anchor, local_factor, component_means, component_factors,
                        component_log_weights, has_active, weights, window, band_limits,
@@ -8756,11 +8832,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         if num_components:
             means = xp.broadcast_to(component_means, (num_rows,) + component_means.shape[-2:])
             factors = xp.broadcast_to(component_factors, (num_rows,) + component_factors.shape[-3:])
-            component_cumulative = xp.cumsum(xp.exp(component_log_weights), axis=1)
-            drawn = xp.sum(
-                component_cumulative <= uniform_component[:, None] * component_cumulative[:, -1:],
-                axis=1)
-            drawn = xp.minimum(drawn, num_components - 1)
+            drawn = cls.drawn_components(component_log_weights, uniform_component, xp=xp)
             from_search = part == cls.PART_SEARCH
             rows = xp.flatnonzero(from_search)
             values[rows] = cls.wrapped_draw(
@@ -8826,7 +8898,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
     @staticmethod
     def split_log_acceptance(*, beta, delta_log_likelihood, log_prior_ratio, bookkeeping,
                              log_merge_density, log_split_density):
-        """ln alpha of a split, as the prototype assembles it for the checks: beta Delta ln L
+        """ln alpha of a split, assembled in one place for unit tests: beta Delta ln L
         + ln pi(a) + ln pi(b) - ln pi(parent) + the bookkeeping (without the prior ratio)
         + ln q_merge(parent | children) - ln q_split(children | parent). A merge takes minus the
         terms of its reverse split."""
@@ -8838,8 +8910,8 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
                                    log_band_share, num_dead_lower, log_partner_upper,
                                    log_merge_upper, log_split_lower, log_merge_density,
                                    log_split_density, xp=np):
-        """ln alpha of a split without the beta Delta ln L term (the acceptance, the recipe's split
-        step 6): the mixin's prior ratio and bookkeeping, plus ln q_merge - ln q_split. A merge
+        """ln alpha of a split without the beta Delta ln L term: the mixin's prior ratio and
+        bookkeeping, plus ln q_merge - ln q_split. A merge
         takes minus the terms of its reverse split, with the counts of its lower state."""
         bookkeeping = cls.rj_bookkeeping_log_terms(
             log_prior_ratio=log_prior_ratio, num_alive_walker=num_alive_walker, num_slots=num_slots,

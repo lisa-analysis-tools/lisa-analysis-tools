@@ -9,6 +9,7 @@ selected the device by then). The PE move, ``RecipeContext.signal_gens`` and the
 from __future__ import annotations
 
 from typing import Any
+import warnings
 
 import numpy as np
 
@@ -30,6 +31,11 @@ class WaveformHandle:
             self._waveform = self.waveform_class(**self.init_kwargs)
         return self._waveform
 
+    def replace(self, waveform) -> None:
+        """Hold ``waveform`` from now on (e.g. the PE move's replica on the main device, so the one built here
+        can be freed)."""
+        self._waveform = waveform
+
     def __deepcopy__(self, memo):
         # copying a built waveform would copy its device arrays: copy only an unbuilt handle
         if self.built:
@@ -47,12 +53,13 @@ class SignalGen:
     ``waveform`` is a waveform object or a :class:`WaveformHandle` (resolved on the first call). Scalar params
     (one leaf) give one signal, the ``Settings.signal_gen`` contract; 1-D params (a batch, e.g. over walkers)
     give a ``DomainBaseArray``. ``kwargs`` are added to ``runtime_kwargs`` (e.g. ``td_settings``).
+
+    ``supports_batch`` tells ``run.subtract_state_templates`` whether to call it once per leaf with 1-D params
+    over the walkers (as ``subtract_initial_signal``) or once per walker.
     """
 
-    # run.py build_acs: one call per leaf with 1-D params over the walkers (as subtract_initial_signal)
-    supports_batch = True
-
-    def __init__(self, waveform, method: str, transform, runtime_kwargs: dict[str, Any]):
+    def __init__(self, waveform, method: str, transform, runtime_kwargs: dict[str, Any], supports_batch: bool = True):
+        self.supports_batch = supports_batch
         self.source = waveform
         self.method = method
         self.transform = transform
@@ -71,5 +78,11 @@ class SignalGen:
             coords = self.transform.both_transforms(coords)
         # contiguous columns, as subtract_initial_signal passes them
         columns = [xp.ascontiguousarray(col) for col in xp.asarray(coords).T]
-        out = getattr(waveform, self.method)(*columns, **{**self.runtime_kwargs, **kwargs})
+        columns_host = [np.ascontiguousarray(col) for col in coords.T]
+        try:
+            out = getattr(waveform, self.method)(*columns, **{**self.runtime_kwargs, **kwargs})
+        except TypeError as e:
+            out = getattr(waveform, self.method)(*columns_host, **{**self.runtime_kwargs, **kwargs})
+            warnings.warn(f"waveform.{self.method} failed on device arrays, ran on host instead: {e}")
+        
         return out[0] if single else out

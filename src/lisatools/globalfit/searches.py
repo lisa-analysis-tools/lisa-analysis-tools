@@ -55,17 +55,34 @@ def seed_from_search_interfaces(curr: CurrentInfoGlobalFit, state: GFState, inte
 class BaseSearchInterface(ABC):
     """
     Base class for search interfaces.
+
+    The ``point_estimate`` and ``catalog`` searches scatter the walkers around one point per source with a
+    covariance given by ``spread``: numbers (a covariance for all sources or one per source, divided by beta per
+    temperature), or the string ``"info_matrix"``. With the string, the covariance of a source is the inverse of its information
+    matrix at the starting point plus the prior precision, one matrix per temperature from ``beta`` times the
+    information matrix (:meth:`info_matrix_covariances`), so that no temperature is wider than the prior. This needs,
+    on the branch's settings (``curr.source_info[branch_name]``), a ``signal_gen`` (the waveform of the sampling
+    parameters) and an ``info_matrix_gen`` (:class:`~lisatools.globalfit.infomatrix.InfoMatrixGenerator`), and a
+    search over every parameter of the sampling basis. The noise is the fixed one of the run
+    (``general_info.fixed_psd_kwargs``, which must be set, also in a run that samples the noise). The cost is the estimation of the
+    derivative steps, once per source: of order 44 waveforms per parameter.
     """
 
-    def __init__(self, 
-                 search_type: str, 
+    # The value of ``spread`` that asks for the information-matrix covariance, and the search types that take it
+    INFO_MATRIX_SPREAD = "info_matrix"
+    INFO_MATRIX_SEARCH_TYPES = ("point_estimate", "catalog")
+
+    def __init__(self,
+                 search_type: str,
                  transform: typing.Optional[TransformContainer] = None,
                  parameters_searched: typing.Optional[list[str]] = None,
                  search_path: typing.Optional[str] = None,
-                 spread: typing.Optional[float | np.ndarray] = None,
+                 spread: typing.Optional[float | np.ndarray | str] = None,
                  is_eryn_backend: bool = False,
                  periodic: typing.Optional[dict[str, dict[str, float]]] = None,
-                 max_resample_tries: int = 50):
+                 max_resample_tries: int = 50,
+                 fallback_spread: typing.Optional[float | np.ndarray] = None,
+                 leaf_priors: typing.Optional[list] = None):
         """
         Parameters
         ----------
@@ -78,8 +95,14 @@ class BaseSearchInterface(ABC):
         search_path : str, optional
             Path to the file or directory containing the search results. Required for ``search_type`` in ``["distribution", "samples", "point_estimate"]``.
             For ``catalog``, an optional HDF5 file whose root holds one dataset per catalogue column, read in place of the loaded catalogue.
-        spread : float or np.ndarray, optional
+        spread : float or np.ndarray or str, optional
             Spread to use for scattering walkers around the starting points. Can be a scalar, 1-D array (diagonal covariance), 2-D array (full covariance), or 3-D array (one covariance per leaf). Required for ``search_type`` in ``["point_estimate", "catalog"]``.
+            The string ``"info_matrix"`` (those two search types only) takes the information-matrix covariance at each
+            source's starting point, regularised by the prior, one matrix per temperature. It needs ``signal_gen``
+            and ``info_matrix_gen`` on the branch's settings and every sampling parameter searched
+            (``parameters_searched`` left out, or the whole sampling basis in its order); the noise is
+            ``general_info.fixed_psd_kwargs``. Cost: the derivative steps are estimated once per source, of order
+            44 waveforms per parameter. No other string is accepted.
         is_eryn_backend : bool, optional
             Whether the search results are from an Eryn backend. If True, the search results are assumed to be in the sampling basis and no inverse transform is applied.
         periodic : dict, optional
@@ -88,9 +111,21 @@ class BaseSearchInterface(ABC):
             after the transform to the sampling basis.
         max_resample_tries : int, optional
             Resample passes for walkers drawn outside the prior around a point value. Default 50.
+        fallback_spread : float or np.ndarray, optional
+            With ``spread="info_matrix"``: the numeric spread (same forms as ``spread``) of a source whose
+            information matrix cannot be computed, e.g. a starting point on the edge of the prior. Such a source
+            is seeded with it, with a warning; the others keep their matrix. Without it that source raises.
+        leaf_priors : list, optional
+            One prior per leaf (the per-source priors the PE move scores the leaves with). If given, the walkers
+            scattered around the point of leaf ``k`` are redrawn until they are inside ``leaf_priors[k]``; the
+            branch prior otherwise.
         """
 
         self.search_type = search_type
+        self.fallback_spread = fallback_spread
+        self.leaf_priors = leaf_priors
+        self.fallback_leaves = []  # leaves seeded with fallback_spread at the last info_matrix_covariances
+        self.resample_passes = None  # (num_temps, num_leaves) resample passes of the last draw_from_point_value
         self.max_resample_tries = int(max_resample_tries)
         self.search_path = search_path
         self.spread = spread
@@ -197,6 +232,24 @@ class BaseSearchInterface(ABC):
 
         if self.search_type in ["catalog", "point_estimate"] and self.spread is None:
             raise ValueError(f"Spread must be provided for search type {self.search_type}")
+
+        if isinstance(self.spread, str):
+            if self.spread != self.INFO_MATRIX_SPREAD:
+                raise ValueError(
+                    f"spread must be numbers or the string '{self.INFO_MATRIX_SPREAD}'; got the string {self.spread!r}"
+                )
+            if self.search_type not in self.INFO_MATRIX_SEARCH_TYPES:
+                raise ValueError(
+                    f"spread '{self.INFO_MATRIX_SPREAD}' scatters walkers around one point per source: it is only "
+                    f"allowed for search types {list(self.INFO_MATRIX_SEARCH_TYPES)}, not {self.search_type}"
+                )
+            # the waveform takes the whole sampling basis in its order, and so does the information matrix
+            if not np.array_equal(self.parameters_searched, np.arange(len(self.sampling_basis))):
+                raise ValueError(
+                    f"spread '{self.INFO_MATRIX_SPREAD}' needs every parameter of the {self.branch_name} sampling "
+                    f"basis {list(self.sampling_basis)} searched, in that order; parameters_searched selects "
+                    f"{[self.sampling_basis[index] for index in self.parameters_searched]}"
+                )
 
         # catalog values are in the physical basis: without a transform they would be used as sampling-basis values
         if self.search_type == "catalog" and self.transform is None:
@@ -378,16 +431,22 @@ class BaseSearchInterface(ABC):
         """The entries of the catalogue table at ``filepath`` and their shape.
 
         The file's root holds one dataset per catalogue column (groups, such as a search's own columns, are
-        skipped). The columns share one shape: ``(num_rows,)``, or ``(num_sources, num_samples)`` for samples of
+        skipped). A file with no dataset at its root is read from its ``Binaries`` group, the layout of the mojito
+        catalogue. The columns share one shape: ``(num_rows,)``, or ``(num_sources, num_samples)`` for samples of
         each source. Returns one ``{column: value}`` dict per entry, in C order over that shape, and the shape.
         """
         import h5py
 
         with h5py.File(filepath, "r") as catalog_file:
-            columns = {name: np.atleast_1d(item[()]) for name, item in catalog_file.items()
-                       if isinstance(item, h5py.Dataset)}
+            def datasets(group):
+                return {name: np.atleast_1d(item[()]) for name, item in group.items()
+                        if isinstance(item, h5py.Dataset)}
+
+            columns = datasets(catalog_file)
+            if not columns and isinstance(catalog_file.get("Binaries"), h5py.Group):
+                columns = datasets(catalog_file["Binaries"])
         if not columns:
-            raise ValueError(f"{filepath} holds no catalogue columns at its root")
+            raise ValueError(f"{filepath} holds no catalogue columns at its root or in a Binaries group")
 
         shapes = {name: values.shape for name, values in columns.items()}
         shape = next(iter(shapes.values()))
@@ -396,12 +455,19 @@ class BaseSearchInterface(ABC):
         entries = [{name: values[index] for name, values in columns.items()} for index in np.ndindex(shape)]
         return entries, shape
 
-    def get_covariance_matrices_from_spread(self, num_leaves: int, num_dim: int) -> np.ndarray:
+    def get_covariance_matrices_from_spread(self, num_leaves: int, num_dim: int, spread=None) -> np.ndarray:
         """
         Returns the covariance matrix computed from the spread for the given number of leaves.
-        """
 
-        spread = np.asarray(self.spread, dtype=float)
+        ``spread`` defaults to ``self.spread``; pass another numeric spread (e.g. ``fallback_spread``) to convert it.
+        """
+        spread = self.spread if spread is None else spread
+        if isinstance(spread, str):
+            raise ValueError(
+                f"spread {spread!r} is not a numeric spread: its covariances come from info_matrix_covariances"
+            )
+
+        spread = np.asarray(spread, dtype=float)
         if spread.ndim == 0:
             cov = spread.item() ** 2 * np.eye(num_dim)
             covs = np.tile(cov, (num_leaves, 1, 1))
@@ -417,6 +483,135 @@ class BaseSearchInterface(ABC):
             raise ValueError(f"spread must be scalar, 1-D, 2-D, or 3-D; got shape {spread.shape}")
 
         return covs
+
+    def info_matrix_covariances(self,
+                                curr: CurrentInfoGlobalFit,
+                                starting_points: np.ndarray,
+                                betas: typing.Optional[typing.Union[np.ndarray, list[float]]] = None,
+                                ) -> np.ndarray:
+        """
+        The information-matrix covariance of every source at its starting point, one per temperature.
+
+        Each matrix is the inverse of ``beta`` times the information matrix plus the prior precision (see
+        :class:`~lisatools.globalfit.infomatrix.InfoMatrixGenerator`), so the temperature is already inside and no
+        temperature is wider than the prior (``beta = 0`` gives the prior's own variances).
+
+        These covariances are for the starting scatter, so each call asks the generator for its waveform-distance
+        cap (``cap=True``); the cap runs only if the generator has a ``distance_cap``, and is otherwise a no-op.
+
+        Read from ``curr``: ``source_info[branch_name].signal_gen`` (called with the sampling-basis parameters as
+        positional scalars, returning a ``DomainBase``), ``source_info[branch_name].info_matrix_gen``, and from
+        ``general_info`` the grid ``input_data_residual_array.settings``, the noise
+        ``sensitivity_backend("info_matrix", **fixed_psd_kwargs)`` (built once per call of this method) and ``gpus``.
+
+        Parameters
+        ----------
+        curr : CurrentInfoGlobalFit
+            The current information holder for the global fit.
+        starting_points : np.ndarray
+            Array of shape (num_leaves, num_dim), in the sampling basis.
+        betas : np.ndarray, optional
+            Inverse temperatures, shape (num_temps,). ``None``: one temperature at beta 1.
+
+        Returns
+        -------
+        np.ndarray
+            Array of shape (num_temps, num_leaves, num_dim, num_dim).
+
+        Raises
+        ------
+        ValueError
+            If the branch has no ``signal_gen`` or no ``info_matrix_gen``, or the run has no ``fixed_psd_kwargs``.
+        ValueError or RuntimeError
+            If the covariance of a source fails (a ``ValueError`` of the generator stays a ``ValueError``); the
+            message names the branch, the source and its starting point.
+        """
+        info = curr.source_info[self.branch_name]
+        for attribute, what in (("signal_gen", "the waveform of the sampling parameters"),
+                                ("info_matrix_gen", "an InfoMatrixGenerator")):
+            if getattr(info, attribute, None) is None:
+                raise ValueError(
+                    f"spread '{self.INFO_MATRIX_SPREAD}' needs {attribute} ({what}) on the settings of branch "
+                    f"{self.branch_name}, which has none"
+                )
+        signal_gen, info_matrix_gen = info.signal_gen, info.info_matrix_gen
+
+        general_info = curr.general_info
+        if getattr(general_info, "fixed_psd_kwargs", None) is None:
+            raise ValueError(
+                f"spread '{self.INFO_MATRIX_SPREAD}' of branch {self.branch_name} takes its noise from "
+                "general_info.fixed_psd_kwargs, which is not set"
+            )
+
+        # * Seeding runs before build_acs: select the first device as it does, before the noise and the waveform
+        # * (built on its first call) allocate anything.
+        if general_info.gpus is not None:
+            try:
+                import cupy
+            except (ImportError, ModuleNotFoundError):
+                cupy = None
+            if cupy is not None:
+                cupy.cuda.runtime.setDevice(general_info.gpus[0])
+
+        grid = general_info.input_data_residual_array.settings
+        # * Used as returned, without a deep copy: the backend hands out a matrix of its own arrays per call
+        # * (a new object, or a shallow copy whose sens_mat / invC / detC are rebound), the inner products only
+        # * read it, and it is dropped at the end of this method.
+        psd = general_info.sensitivity_backend("info_matrix", **general_info.fixed_psd_kwargs)
+
+        starting_points = np.asarray(starting_points, dtype=float)
+        num_leaves, num_dim = starting_points.shape
+        betas = np.ones(1) if betas is None else np.asarray(betas, dtype=float)
+
+        covs = np.empty((len(betas), num_leaves, num_dim, num_dim), dtype=float)
+        fallback = None
+        if self.fallback_spread is not None:
+            fallback = self.get_covariance_matrices_from_spread(num_leaves, num_dim, spread=self.fallback_spread)
+        self.fallback_leaves = []
+        for leaf in range(num_leaves):
+            try:
+                # * cap=True: the starting scatter only (the generator caps if it has a distance_cap)
+                covs[:, leaf] = info_matrix_gen(
+                    starting_points[leaf], signal_gen, psd, grid, leaf=leaf, betas=betas, cap=True
+                )
+            except Exception as error:
+                message = (
+                    f"The information-matrix covariance of branch {self.branch_name}, source {leaf} failed at the "
+                    f"starting point {starting_points[leaf].tolist()} (sampling basis {list(self.sampling_basis)}): "
+                    f"{error}"
+                )
+                if fallback is None:
+                    error_class = ValueError if isinstance(error, ValueError) else RuntimeError
+                    raise error_class(message) from error
+                # * The source is seeded with the numeric fallback, widened by 1 / beta as a numeric spread is.
+                logger.warning(f"{message} Seeding this source with fallback_spread instead.")
+                covs[:, leaf] = fallback[leaf][None] / np.maximum(betas, 1e-10)[:, None, None]
+                self.fallback_leaves.append(leaf)
+                continue
+            last = getattr(info_matrix_gen, "last", None) or {}
+            # * Only what the generator reports about its cap: nothing is added when it did not run.
+            cap_report = ""
+            if last.get("capped") is not None:
+                cap_report += f", {int(last['capped'])} directions capped"
+            extents = last.get("extents")
+            if extents is not None and np.size(extents) > 0:
+                cap_report += f", smallest extent {float(np.min(np.asarray(extents, dtype=float))):.3g}"
+            logger.info(
+                f"Information-matrix covariance of {self.branch_name} source {leaf}: "
+                f"{last.get('time', float('nan')):.2f} s, steps {np.asarray(last.get('eps', [])).tolist()}, "
+                f"condition number {last.get('condition', float('nan')):.3e}{cap_report}"
+            )
+
+        return covs
+
+    def covariances_from_spread(self, curr: CurrentInfoGlobalFit, starting_points: np.ndarray,
+                                betas: typing.Optional[typing.Union[np.ndarray, list[float]]]) -> np.ndarray:
+        """The covariances of ``spread`` around the starting points: per leaf for numbers, and per temperature and
+        leaf (:meth:`info_matrix_covariances`) for the string ``"info_matrix"``."""
+        # isinstance, not ==: comparing an array spread with a string is not a single truth value
+        if isinstance(self.spread, str):
+            return self.info_matrix_covariances(curr, starting_points, betas)
+        return self.get_covariance_matrices_from_spread(*starting_points.shape)
 
     def get_covariance_matrices_from_samples(self, samples: np.ndarray) -> np.ndarray:
         """
@@ -443,10 +638,15 @@ class BaseSearchInterface(ABC):
         ----------
         starting_points : np.ndarray
             Array of shape (num_leaves, num_dim) representing the starting points for each leaf. These must already be in the sampling basis.
+        covariances : np.ndarray
+            Either one covariance per leaf, shape (num_leaves, num_dim, num_dim), divided by beta for each temperature
+            (``cov / max(beta, 1e-10)``); or one per temperature and leaf, shape (num_temps, num_leaves, num_dim,
+            num_dim), used as it is: the temperature is already inside (see :meth:`info_matrix_covariances`) and
+            nothing is divided by beta. ``num_temps`` is ``len(betas)``, or 1 without ``betas``.
         num_walkers : int
             Number of walkers to scatter around each starting point.
         betas : np.ndarray, optional
-            Array of shape (num_temps,) representing the inverse temperatures for each temperature. If provided, the covariance will be scaled by 1/beta for each temperature.
+            Array of shape (num_temps,) representing the inverse temperatures for each temperature. If provided, per-leaf covariances (3-D) will be scaled by 1/beta for each temperature; covariances with a temperature axis (4-D) are not scaled.
         priors : ProbDistContainer, optional
             A container of prior distributions for each branch. If provided, walkers will be resampled until they fall within the support of the prior.
         max_resample_tries : int, optional
@@ -459,22 +659,46 @@ class BaseSearchInterface(ABC):
         """
         num_leaves, num_dim = starting_points.shape
 
-        if betas is not None:
-            logger.info(f"Scaling initial covariance by betas: {betas}")
-            num_temps = len(betas)
-        else:
-            num_temps = 1
-    
-        leaf_prior = priors[self.branch_name]
+        num_temps = len(betas) if betas is not None else 1
 
-        coords = leaf_prior.rvs(size=(num_temps, num_walkers, num_leaves)) # np.empty((num_temps, num_walkers, num_leaves, num_dim), dtype=float)
+        covariances = np.asarray(covariances)
+        per_temperature = covariances.ndim == 4
+        if covariances.shape[-3:] != (num_leaves, num_dim, num_dim) or covariances.ndim not in (3, 4):
+            raise ValueError(
+                f"covariances must have shape (num_leaves, num_dim, num_dim) = {(num_leaves, num_dim, num_dim)}, "
+                f"with an optional leading temperature axis; got {covariances.shape}"
+            )
+        if per_temperature and covariances.shape[0] != num_temps:
+            raise ValueError(
+                f"covariances hold {covariances.shape[0]} temperatures (shape {covariances.shape}), but the walkers "
+                f"are drawn at {num_temps}"
+            )
+
+        if per_temperature:
+            logger.info(f"Initial covariances given per temperature (betas: {betas}): not scaled by beta")
+        elif betas is not None:
+            logger.info(f"Scaling initial covariance by betas: {betas}")
+
+        branch_prior = priors[self.branch_name]
+        if self.leaf_priors is not None and len(self.leaf_priors) != num_leaves:
+            raise ValueError(
+                f"leaf_priors holds {len(self.leaf_priors)} priors for the {num_leaves} leaves of {self.branch_name}"
+            )
+
+        # * resample passes each (temperature, leaf) needed: a diagnostic of how much of the scatter the prior cuts
+        self.resample_passes = np.zeros((num_temps, num_leaves), dtype=int)
+        coords = branch_prior.rvs(size=(num_temps, num_walkers, num_leaves)) # np.empty((num_temps, num_walkers, num_leaves, num_dim), dtype=float)
         parameters_searched = self.parameters_searched if self.parameters_searched is not None else np.arange(num_dim)
     
         for leaf in range(num_leaves):
             center = starting_points[leaf]
-            leaf_cov = covariances[leaf]
+            # * the prior the walkers of this leaf must be inside: its own, if the leaves have their own
+            leaf_prior = branch_prior if self.leaf_priors is None else self.leaf_priors[leaf]
+            leaf_cov = None if per_temperature else covariances[leaf]
             for t in range(num_temps):
-                if betas is not None:
+                if per_temperature:
+                    scaled_cov = covariances[t, leaf]  # the temperature is already inside
+                elif betas is not None:
                     scaled_cov = leaf_cov / max(betas[t], 1e-10)
                 else:
                     scaled_cov = leaf_cov
@@ -504,6 +728,7 @@ class BaseSearchInterface(ABC):
                     draws_tmp[np.ix_(bad, parameters_searched)] = redraws
                     bad = ~np.isfinite(leaf_prior.logpdf(draws_tmp))
                     tries += 1
+                self.resample_passes[t, leaf] = tries
 
                 coords[t, :, leaf] = draws_tmp
         return coords
@@ -623,11 +848,11 @@ class BaseSearchInterface(ABC):
                         raise ValueError(f"point_estimate expects one point per source; got shape {starting_points.shape}")
                     starting_points = starting_points[:, 0, :]  # shape: (num_leaves, num_dim)
                 starting_points = self.wrap_periodic(starting_points)
-                covariances = self.get_covariance_matrices_from_spread(*starting_points.shape)
+                covariances = self.covariances_from_spread(curr, starting_points, betas)
 
             else:
                 starting_points = self.get_catalog_values(curr)
-                covariances = self.get_covariance_matrices_from_spread(*starting_points.shape)
+                covariances = self.covariances_from_spread(curr, starting_points, betas)
 
             return self.search_methods_map[self.search_type](
                 starting_points=starting_points,

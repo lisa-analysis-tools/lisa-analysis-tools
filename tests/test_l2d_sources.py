@@ -40,7 +40,9 @@ from lisatools.utils.constants import YRSID_SI
 from tests.test_l2d_blocks import cpu_raw, error_keys
 from tests.test_l2d_load_settings import FakeL1
 
-REFERENCE_TIME = 97729089.327664  # MOJITO_REFERENCE_TIME
+# The start of the fake data (FakeL1 starts at t = 0): the builder gives the priors an observation time of
+# Tobs + (data start - reference time), which must stay positive for the t_c prior.
+REFERENCE_TIME = 0.0
 EMRI_WAVEFORM_MODULE = "lisatools.sources.emri.waveform"
 
 MBH_BLOCK = {
@@ -173,6 +175,17 @@ def mbh_block(**changes):
 def with_waveform_kwargs(block, **extra):
     waveform = {**block["waveform"], "kwargs": {**block["waveform"]["kwargs"], **extra}}
     return {**block, "waveform": waveform}
+
+
+class WaveformMetadataTest(unittest.TestCase):
+    def test_config_is_a_copy_of_its_own(self):
+        # the waveform is built from init_kwargs after the metadata is made, and may write into its nested dicts
+        init_kwargs = {"waveform_kwargs": {"inspiral_kwargs": {"err": 1e-8}}, "order": 25, "orbits": object(),
+                       "settings": object(), "data_td_settings": object()}
+        config = blocks_base.waveform_metadata_config(init_kwargs, "mojito")
+        init_kwargs["waveform_kwargs"]["inspiral_kwargs"]["func"] = dict  # as few does with its trajectory class
+        self.assertEqual(config["waveform_kwargs"], {"inspiral_kwargs": {"err": 1e-8}})
+        self.assertEqual(sorted(config), ["force_backend", "order", "time_reference", "waveform_kwargs"])
 
 
 class SourceSchemaTest(_Sources):
@@ -510,6 +523,14 @@ class SourceSearchBuildTest(_Built):
         self.assertIs(gen.source.init_kwargs, built["mbh"].setup.initialize_kwargs)  # copied together by the engine
         self.assertFalse(gen.source.built)  # built on the first call, after the engine's deep copy
         self.assertIsNone(built["emri"].setup.signal_gen)  # no search: the branch starts empty
+        self.assertFalse(gen.supports_batch)  # not batched: one call per walker (SourceBlock.BATCHED_SIGNAL_GEN)
+
+    def test_emri_signal_gen_is_called_per_walker(self):
+        point = self.run_dir / "emri_point.npy"
+        np.save(point, np.zeros(1))  # read only when the run seeds
+        search = {"search_type": "point_estimate", "search_path": str(point), "spread": 1e-3}
+        _, built = self.build({"emri": {**EMRI_BLOCK, "search": search}})
+        self.assertFalse(built["emri"].setup.signal_gen.supports_batch)
 
     def test_mbh_interface(self):
         from lisatools.globalfit.searches import MBHBSearchInterface

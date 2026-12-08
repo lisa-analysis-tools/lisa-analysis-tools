@@ -74,6 +74,8 @@ if typing.TYPE_CHECKING:
     from .stock.erebor import GBSetup, GeneralSetup
     from ..analysiscontainer import AnalysisContainerArray
 
+from lisatools.utils.utility import set_attribute
+
 logger = logging.getLogger(__name__)
 
 MOJITO_REFERENCE_TIME = 97729089.327664
@@ -166,6 +168,8 @@ class Recipe:
         if self.backend_added and hasattr(self.backend, "recipe_step_start"):
             start = self.backend.recipe_step_start(step["name"], start)
         step["adjust"].start_iteration = start
+        step["adjust"].name = step["name"]
+        step["adjust"].backend = self.backend if self.backend_added else None
         logger.info(f"Starting recipe step {step['name']!r} (from iteration {start}).")
         step["adjust"].setup_run(iteration, last_sample, sampler)
 
@@ -185,6 +189,9 @@ class Recipe:
         Returns:
             ``True`` if the entire recipe has finished, ``False`` otherwise.
         """
+        after_iteration = getattr(self._current_recipe_step["adjust"], "after_iteration", None)
+        if after_iteration is not None:
+            after_iteration(iteration, last_sample, sampler)
         stop_here = self._current_recipe_step["adjust"].stopping_function(
             iteration, last_sample, sampler
         )
@@ -264,9 +271,125 @@ class BaseRecipeStep(RecipeStep):
             restart). The moves may sit inside a ``CombineMove``.
     """
 
-    def __init__(self, moves=None, weights=None, move_settings: dict[str, dict] | None = None):
+    # defaults for subclasses that do not call this __init__
+    repeat_controllers: dict = {}
+    kept_repeats: tuple = ()
+    move_attributes: dict = {}
+    attribute_targets: dict = {}
+    name: str | None = None
+    backend = None
+
+    def __init__(
+        self,
+        moves=None,
+        weights=None,
+        move_settings: dict[str, dict] | None = None,
+        repeat_controllers: dict[str, "RepeatController"] | None = None,
+        kept_repeats: typing.Iterable[str] = (),
+        move_attributes: dict[str, dict] | None = None,
+        attribute_targets: dict[str, list] | None = None,
+    ):
         super().__init__(moves=moves, weights=weights)
         self.move_settings = move_settings or {}
+        # branch -> RepeatController: the branch's proposal repeats follow its inner ACT during this step
+        self.repeat_controllers = repeat_controllers or {}
+        # branches whose repeats earlier steps tuned: this step runs with the kept value, fixed
+        self.kept_repeats = tuple(kept_repeats)
+        # branch -> {attribute path: value} set on the branch's moves when the step starts (set_attribute)
+        self.move_attributes = move_attributes or {}
+        # target name -> its moves, for move_attributes (a block's moves, one of its moves); see apply_move_attributes
+        self.attribute_targets = attribute_targets or {}
+        self.name: str | None = None  # the step's name in the Recipe (set by Recipe._start_current_step)
+        self.backend = None  # the Recipe's backend (same)
+
+    def _step_moves(self) -> list:
+        """The moves of this step (those inside the combined moves too), each once."""
+        from eryn.moves import CombineMove
+
+        out: list = []
+        for move in self.moves:
+            move = move[0] if isinstance(move, tuple) else move
+            for sub in move.sub_moves if isinstance(move, CombineMove) else [move]:
+                if not any(sub is other for other in out):
+                    out.append(sub)
+        return out
+
+    def _branch_moves(self) -> dict[str, list]:
+        """The moves of each branch in this step, by the moves' ``branch_name`` (None for a move without one)."""
+        out: dict[str, list] = {}
+        for move in self._step_moves():
+            out.setdefault(getattr(move, "branch_name", None), []).append(move)
+        return out
+
+    def apply_move_attributes(self, dry_run: bool = False) -> None:
+        """Set :attr:`move_attributes`, ``{target: {path: value}}``, on the targets' moves (:func:`set_attribute`).
+
+        A target's moves are those :attr:`attribute_targets` lists for it (a block, or one move of a block:
+        the move builders know which moves are whose); a target not listed there is a branch name, looked up on
+        the moves' ``branch_name``. Only the moves in this step are set. The targets are taken in order, so a
+        later one (one move) goes over an earlier one (its block).
+
+        A path is set on every move of the target that has it, and must be there on one at least. An unknown
+        target, or a path that no move of the target has, is an error; a target none of whose moves is in this
+        step (a move that takes no turn in this stage) is left. ``dry_run`` only checks.
+        """
+        in_step, by_branch = self._step_moves(), self._branch_moves()
+        for target, attributes in self.move_attributes.items():
+            if target in self.attribute_targets:
+                moves = [m for m in self.attribute_targets[target] if any(m is other for other in in_step)]
+                if not moves:
+                    continue
+            elif target in by_branch:
+                moves = by_branch[target]
+            else:
+                raise ValueError(
+                    f"move attributes for {target!r}: no move of that name or branch (known: "
+                    f"{sorted(self.attribute_targets) or sorted(str(b) for b in by_branch)})."
+                )
+            for path, value in attributes.items():
+                done, errors = [], []
+                for move in moves:
+                    try:
+                        done.append(set_attribute(move, path, value, dry_run=dry_run))
+                    except (AttributeError, IndexError) as err:
+                        errors.append(f"{type(move).__name__}: {err}")
+                if not done:
+                    raise ValueError(f"{target} move attribute {path!r} fits no move of {target}: {errors}.")
+                if not dry_run:
+                    logger.info(f"{target} move attribute ({len(done)} of {len(moves)} moves): {done[0]}")
+
+    def _stored_repeats(self, branch: str) -> dict:
+        if self.backend is None or not hasattr(self.backend, "recipe_repeats"):
+            return {}
+        return self.backend.recipe_repeats(branch)
+
+    def apply_repeat_control(self):
+        """After :meth:`apply_move_settings`: start this step's controllers, or fix the repeats a step tuned."""
+        moves = self._branch_moves()
+        for branch, controller in self.repeat_controllers.items():
+            (move,) = moves[branch]
+            controller.attach(move, self._stored_repeats(branch))
+        for branch, move_list in moves.items():
+            if branch in self.repeat_controllers:
+                continue
+            for move in move_list:  # a move shared with a tuning step: stop recording
+                if getattr(move, "record_inner_chain", False):
+                    move.record_inner_chain = False
+            if branch in self.kept_repeats:
+                kept = self._stored_repeats(branch).get("kept")
+                if kept is None:
+                    logger.warning(f"{branch}: no tuned repeats stored; step {self.name!r} keeps the configured value.")
+                    continue
+                for move in move_list:
+                    move.apply_settings(num_repeats=int(kept))
+                logger.info(f"{branch}: {int(kept)} proposal repeats in step {self.name!r}, as tuned.")
+
+    def after_iteration(self, iteration, last_sample, sampler):
+        """Called by the Recipe after every stored iteration, before :meth:`stopping_function`."""
+        for branch, controller in self.repeat_controllers.items():
+            values = controller.update()
+            if values is not None and self.backend is not None and hasattr(self.backend, "recipe_repeats"):
+                self.backend.recipe_repeats(branch, values)
 
     def apply_move_settings(self):
         """Hand each branch's ``move_settings`` to its moves' ``apply_settings``."""
@@ -293,6 +416,8 @@ class BaseRecipeStep(RecipeStep):
         sampler's periodicity.
         """
         self.apply_move_settings()
+        self.apply_move_attributes()
+        self.apply_repeat_control()
         for move in self.moves:
             if sampler.periodic is not None and move.periodic is None:
                 logger.debug(f"Setting periodicity of move {move} to {sampler.periodic}")
@@ -337,8 +462,9 @@ class IterationCountRecipeStep(BaseRecipeStep):
         weights: typing.Optional[list] = None,
         num_iters: int = 100,
         move_settings: dict[str, dict] | None = None,
+        **kwargs,
     ):
-        super().__init__(moves, weights, move_settings=move_settings)
+        super().__init__(moves, weights, move_settings=move_settings, **kwargs)
         self.num_iters = num_iters
 
     def setup_run(self, iteration, last_sample, sampler):
@@ -352,6 +478,243 @@ class IterationCountRecipeStep(BaseRecipeStep):
         if stop:
             logger.info(f"IterationCountRecipeStep stopping after {self.num_iters} iterations.")
 
+        return stop
+
+
+class RepeatController:
+    """Keeps a single-source move's proposal repeats at a multiple of its inner autocorrelation time.
+
+    The inner ACT is the move's own (``move.inner_act()``): that of the cold chain in units of proposal repeats,
+    over the move's last ``window`` calls put end to end. It is what more repeats per iteration buy; the ACT of
+    the stored chain, in iterations, is the same thing seen once per call.
+
+    Every ``every`` calls the repeats go to ``per_act`` inner ACTs, by at most a factor ``max_step``, within
+    ``[min, max]``. While the ACT is not resolved (the window is shorter than about five ACTs, or the chain is
+    still burning in) they grow by ``max_step``, which also lengthens the window. The repeats change between
+    iterations only, from past calls. :attr:`kept` is the value for the stage that keeps its samples.
+
+    Args:
+        branch: the branch of the move.
+        min, max: bounds of the repeats.
+        per_act: inner ACTs per call.
+        every: calls of the move between updates.
+        window: calls of the move the ACT is measured over (at least ``every``).
+        max_step: largest factor the repeats change by in one update.
+    """
+
+    def __init__(self, branch, min, max, per_act=2.0, every=10, window=20, max_step=2.0):
+        self.branch, self.min, self.max = branch, int(min), int(max)
+        self.per_act, self.every, self.window, self.max_step = float(per_act), int(every), int(window), float(max_step)
+        self.move = None
+        self.tau = np.nan  # the last resolved inner ACT
+        self._tuning = None  # the repeats this controller last set (carried from one tuning step to the next)
+
+    def _clip(self, value) -> int:
+        return int(np.clip(int(np.ceil(value)), self.min, self.max))
+
+    @property
+    def kept(self) -> int:
+        """The repeats for the stage that keeps its samples; ``max`` while the ACT is not resolved."""
+        return self.max if np.isnan(self.tau) else self._clip(self.per_act * self.tau)
+
+    def values(self) -> dict:
+        return {"tuning": int(self.move.num_repeats), "kept": self.kept, "tau": float(self.tau)}
+
+    def attach(self, move, stored: dict | None = None) -> None:
+        """Take over ``move`` at the start of a step; ``stored`` are the values tuned so far (an earlier step, or
+        this one before a restart)."""
+        self.move = move
+        stored = stored or {}
+        if stored.get("tuning") is not None:
+            move.apply_settings(num_repeats=self._clip(stored["tuning"]))
+            self.tau = float(stored.get("tau", np.nan))
+        else:  # nothing stored: carry on from an earlier step of this run, or start from the block's value
+            move.apply_settings(num_repeats=self._clip(self._tuning or move.num_repeats))
+        self._tuning = int(move.num_repeats)
+        move.record_inner_chain, move.inner_window = True, self.window
+        move.reset_inner_act()
+        logger.info(f"{self.branch}: adaptive proposal repeats, starting from {move.num_repeats}.")
+
+    def update(self) -> dict | None:
+        """Set the repeats from the last ``window`` calls; the new values, or None if it is not time yet."""
+        tau, ncalls = self.move.inner_act()
+        if ncalls < self.every:
+            return None
+        current = int(self.move.num_repeats)
+        if np.isnan(tau):  # not resolved: the ACT is above about a fifth of the window, or the chain is drifting
+            target = self.max_step * current
+            if current >= self.max:
+                logger.warning(
+                    f"{self.branch}: inner ACT not resolved over the last {self.window} calls at {current} repeats "
+                    f"(the maximum); the kept stage will run with {self.max}."
+                )
+            self.tau = np.nan
+        else:
+            target, self.tau = self.per_act * tau, tau
+        new = self._clip(np.clip(target, current / self.max_step, current * self.max_step))
+        if new != current:
+            self.move.apply_settings(num_repeats=new)
+        self._tuning = new
+        self.move.reset_inner_act(keep_chain=True)
+        logger.info(
+            f"{self.branch}: inner ACT {'not resolved' if np.isnan(tau) else f'{tau:.1f} repeats'}; "
+            f"repeats {current} -> {new} (kept stage: {self.kept})."
+        )
+        return self.values()
+
+
+def gating_series(chain, inds, periods_branch: dict | None = None) -> tuple[np.ndarray | None, dict | None, str]:
+    """``(x[nsteps, nwalkers, nseries], periods, note)``: the series of a cold chain ``[nsteps, nwalkers, nleaves,
+    ndim]`` whose ACT counts, for the convergence stop and for the thinning in postprocessing alike. ``x`` is None
+    if there is none.
+
+    Left out: leaf slots not active through the whole stretch (``inds``), and parameters with no variance at all
+    (the same value in every walker and iteration: fixed by construction). A parameter where each walker sits at
+    its own value stays in, and its ACT is not defined. ``periods_branch``: ``{parameter index: period}``;
+    ``periods`` are those of the columns of ``x``.
+    """
+    chain, inds = np.asarray(chain), np.asarray(inds)
+    active = inds.all(axis=(0, 1))
+    ndim = chain.shape[-1]
+    x = chain[:, :, active].reshape(chain.shape[0], chain.shape[1], -1)
+    varies = np.ptp(x, axis=(0, 1)) > 0.0 if x.size else np.zeros(x.shape[-1], dtype=bool)
+    columns = np.flatnonzero(varies)
+    periods = {}
+    for new, old in enumerate(columns):
+        period = (periods_branch or {}).get(int(old % ndim))
+        if period is not None:
+            periods[new] = period
+    note = ""
+    if not active.all():
+        note += f" {int((~active).sum())} inactive leaves left out;"
+    if not varies.all():
+        note += f" {int((~varies).sum())} fixed parameters left out;"
+    if columns.size == 0:
+        return None, None, note + " nothing to monitor;"
+    return x[:, :, columns], periods, note
+
+
+class ChainMonitor:
+    """The cold-chain series of one block that gate a :class:`ConvergenceRecipeStep`: its sampled parameters."""
+
+    def __init__(self, branch: str):
+        self.branch = branch
+
+    def series(self, backend, start: int, stop: int, periodic) -> tuple[np.ndarray | None, dict | None, str]:
+        """:func:`gating_series` of the block's cold chain since iteration ``start``."""
+        from lisatools.sampling.utility import branch_periods
+
+        kwargs = dict(slice_vals=slice(start, stop), temp_index=0, branch_names=[self.branch])
+        chain = backend.get_chain(**kwargs)[self.branch]  # (nsteps, nwalkers, nleaves, ndim)
+        inds = backend.get_inds(**kwargs)[self.branch]
+        return gating_series(chain, inds, branch_periods(periodic, self.branch))
+
+
+class GBCountMonitor:
+    """The gb block's gating series: the cold-chain number of sources, from the per-band counts the gb
+    sub-backend stores every iteration (``band_num_binaries``). The per-band counts are reported, not gating."""
+
+    def __init__(self, branch: str = "gb"):
+        self.branch = branch
+
+    def band_counts(self, backend, start: int, stop: int) -> np.ndarray:
+        info = backend.sub_backend[self.branch].get_band_info(slice_vals=slice(start, stop))
+        return np.asarray(info["band_num_binaries"])[:, 0].astype(float)  # (nsteps, nwalkers, nbands)
+
+    def series(self, backend, start: int, stop: int, periodic) -> tuple[np.ndarray | None, dict | None, str]:
+        from lisatools.sampling.utility import cold_chain_act
+
+        bands = self.band_counts(backend, start, stop)
+        total = bands.sum(axis=-1, keepdims=True)
+        moving = np.ptp(bands, axis=(0, 1)) > 0.0
+        note = ""
+        if moving.any():
+            tau, reliable = cold_chain_act(bands[:, :, moving])
+            with np.errstate(invalid="ignore"):
+                slowest = "not defined" if np.isnan(tau).all() else f"{np.nanmax(tau):.1f}"
+            note = (
+                f" per-band counts: {int(moving.sum())} of {moving.size} bands change, slowest ACT {slowest}, "
+                f"{int(reliable.sum())} reliable;"
+            )
+        if np.ptp(total) == 0.0:
+            return None, None, note + " the number of sources never changes: not gating;"
+        return total, None, note
+
+
+class ConvergenceRecipeStep(BaseRecipeStep):
+    """Recipe step that stops once every monitored block has ``target_ess`` independent cold-chain samples.
+
+    Every ``check_every`` iterations the cold chain since the step started is read from the backend, and for each
+    monitor ``tau`` is the largest integrated ACT over its series (:func:`lisatools.sampling.utility.cold_chain_act`)
+    and ``ESS = nwalkers * nsteps / tau``, the count postprocessing gets by thinning by the ACT. The step stops
+    when the smallest ESS reaches ``target_ess`` and every ``tau`` is reliable (``nsteps > 50 tau``); an ACT that
+    is not defined (a walker that never moved) is not reliable. Without ``target_ess`` nothing stops the step
+    (a :class:`PERecipeStep` that reports its ACTs). The run's iteration count remains the hard limit.
+
+    Args:
+        monitors: objects with ``branch`` and ``series(backend, start, stop, periodic)`` (:class:`ChainMonitor`,
+            :class:`GBCountMonitor`).
+        target_ess: independent samples wanted of the slowest block.
+        check_every: iterations between checks.
+    """
+
+    def __init__(self, moves=None, weights=None, monitors=(), target_ess=None, check_every=50, **kwargs):
+        super().__init__(moves, weights, **kwargs)
+        self.monitors, self.target_ess, self.check_every = list(monitors), target_ess, int(check_every)
+        self.last_report: dict[str, dict] = {}
+
+    def setup_run(self, iteration, last_sample, sampler):
+        super().setup_run(iteration, last_sample, sampler)
+        if self.start_iteration is None:  # outside a Recipe, which sets it (restart-aware)
+            self.start_iteration = int(sampler.iteration)
+
+    def report(self, sampler) -> dict[str, dict]:
+        """``{branch: {tau, ess, reliable, note}}`` from the cold chain since the step started."""
+        from lisatools.sampling.utility import cold_chain_act
+
+        backend, stop = sampler.backend, int(sampler.backend.iteration)
+        out = {}
+        for monitor in self.monitors:
+            x, periods, note = monitor.series(backend, self.start_iteration, stop, getattr(sampler, "periodic", None))
+            if x is None:
+                out[monitor.branch] = {"gating": False, "note": note}
+                continue
+            tau, reliable = cold_chain_act(x, periods)
+            defined = not np.isnan(tau).any()
+            slowest = float(tau.max()) if defined else np.nan
+            out[monitor.branch] = {
+                "gating": True,
+                "tau": slowest,
+                "ess": x.shape[0] * x.shape[1] / slowest if defined else 0.0,
+                "reliable": bool(reliable.all()),
+                "note": note,
+            }
+        return out
+
+    def stopping_function(self, iteration, last_sample, sampler):
+        done = int(sampler.backend.iteration) - self.start_iteration
+        if done <= 0 or done % self.check_every != 0:
+            return False
+        self.last_report = report = self.report(sampler)
+        repeats = {branch: [m.num_repeats for m in moves if hasattr(m, "num_repeats")]
+                   for branch, moves in self._branch_moves().items()}
+        lines = [f"Convergence after {done} iterations of step {self.name!r} (target ESS: {self.target_ess}):"]
+        for branch, row in report.items():
+            if not row["gating"]:
+                lines.append(f"  {branch}: not gating;{row['note']}")
+                continue
+            lines.append(
+                f"  {branch}: ACT {row['tau']:.1f}, "
+                f"ESS {row['ess']:.0f}, {'reliable' if row['reliable'] else 'not reliable yet'}"
+                + (f", repeats {repeats[branch]}" if repeats.get(branch) else "") + f";{row['note']}"
+            )
+        logger.info("\n".join(lines))
+        gating = [row for row in report.values() if row["gating"]]
+        if self.target_ess is None or not gating:
+            return False
+        stop = all(row["reliable"] and row["ess"] >= self.target_ess for row in gating)
+        if stop:
+            logger.info(f"Step {self.name!r} reached {self.target_ess} independent samples in every block.")
         return stop
 
 
@@ -1408,33 +1771,19 @@ def make_fstat_search_memory(curr: CurrentInfoGlobalFit):
     return FStatSearchMemory(path, resume=resume)
 
 
-def prepare_gb_moves(
-    engine_info: Setup,
+def setup_gb_waveform(
     curr: CurrentInfoGlobalFit,
     acs: AnalysisContainerArray,
-    priors: dict,
-    state: GFState,
-    *,
-    Tmax: typing.Optional[float] = None,
     waveform_class: typing.Optional[type] = None,
-) -> GBMoveParts:
-    """Set up what every GB move runs on, and return the moves' engine-owned constructor arguments.
+):
+    """The GB waveform (``waveform_class``, default ``GBGPU``) on the run's backend and cards.
 
-    It builds the GB waveform (``waveform_class``, default ``GBGPU``) and the domain computations, sizes the
-    STFT store windows, subtracts the start sources from the residuals and sets the band temperatures.
-    ``Tmax`` tops the moves' ``TemperatureControl``; ``None`` takes ``gb_info.moves.Tmax``.
-    ``build_gb_moves`` and the l2d GB block add each move's own knobs.
+    For an STFT domain it also builds the STFT computations and keeps them on the setup
+    (``gb_info.gb_stft_comp``): the store windows, the subtraction of the state's sources and the moves read them.
     """
     gb_info: GBSetup = curr.source_info["gb"]
-    if Tmax is None:
-        Tmax = gb_info.moves.Tmax
     general_info: GeneralSetup = curr.general_info
-    nwalkers: int = general_info.nwalkers
-    ntemps: int = general_info.ntemps
-    
-    gb_betas = gb_info.betas
     gpus: list[int] = general_info.gpus
-
     domain_settings = general_info.domain_settings
 
     #* Setting up gbgpu on the correct backend and (if any) gpu(s).
@@ -1489,107 +1838,71 @@ def prepare_gb_moves(
             **stft_settings.computation_kwargs,
         )
 
-    #* STFT store windows are sized here, where the comp's stencil, its t_ref and data_t0 are all known.
-    gb_info.stft_store_windows = None
-    band_structure = getattr(gb_info, "band_structure", None)
-    if isinstance(acs.settings, STFTSettings) and band_structure is not None:
-        # ? The bands start at the grid's lowest frequency, or above it when the GB prior does.
-        first_edge_hz, grid_min_hz = float(asnumpy(band_structure.edges_hz)[0]), float(acs.settings.min_freq)
-        if (float(band_structure.grid_df_hz) != float(acs.settings.df)
-                or (first_edge_hz < grid_min_hz and not np.isclose(first_edge_hz, grid_min_hz))):
-            raise ValueError(
-                "the GB band structure was built on a different STFT grid than the analysis container; "
-                "its store windows would index the wrong bins."
-            )
-        gb_info.stft_store_windows = stft_store_window_layout(
-            band_structure,
-            acs.settings,
-            n_side_bins=gb_info.gb_stft_comp.n_side_bins,
-            epoch_offset_s=gb_info.gb_stft_comp.t_ref - curr.general_info.data_t0,
-        )
-        logger.info(
-            "STFT store windows: tier widths %s bins, buffer width %d of NF_active=%d",
-            gb_info.stft_store_windows.tier_width,
-            gb_info.stft_store_windows.buffer_width,
-            int(acs.settings.NF_active),
-        )
-        # * The band layout the moves run on, with the sources of walker 0's cold chain per band.
-        gb_branch = state.branches["gb"]
-        walker_coords = gb_branch.coords[0, 0][gb_branch.inds[0, 0]]
-        source_f0_hz = (
-            gb_info.transform.both_transforms(walker_coords)[:, 1] if len(walker_coords) else np.zeros(0)
-        )
-        plot_band_layout(
-            band_structure, gb_info.stft_store_windows, source_f0_hz,
-            os.path.join(curr.general_info.artifacts_file_dir, "gb_band_layout.png"),
-        )
+    return gb
 
-    #* Make sure that priors are evaluated on gpus (when available).
-    use_gpu_priors = gpus is not None
-    gpu_priors = {}
-    for key, prior_container in priors.items():
-        if "gb" in key:
-            gpu_priors_in = deepcopy(prior_container.priors_in)
-            
-            # Update cupy status for each prior object
-            for item in gpu_priors_in.values():
-                item.use_cupy = use_gpu_priors
-            
-            gpu_prior = ProbDistContainer(gpu_priors_in, use_cupy=use_gpu_priors)
-            
-            # Safely preserve CPU key order if defined and different
-            cpu_key_order = list(getattr(prior_container, "key_order", []))
-            if cpu_key_order and list(gpu_prior.key_order) != cpu_key_order:
-                gpu_prior.reset_key_order(cpu_key_order)
-                
-            gpu_priors[key] = gpu_prior
-            
-    
+
+def subtract_gb_state_sources(
+    curr: CurrentInfoGlobalFit,
+    acs: AnalysisContainerArray,
+    state: GFState,
+    gb,
+    gb_prior=None,
+) -> None:
+    """Subtract the GB sources of the state's cold chain from the residuals of the walkers ``acs`` holds.
+
+    GBGPU registers no ``Settings.signal_gen``, so ``build_acs(rebuild_residuals=True)`` leaves the GBs in the
+    residuals: a run subtracts them here at its start (``prepare_gb_moves``), the offline post-processing after
+    its own rebuild. Nothing is done when the state holds no GB.
+
+    ``gb`` is the waveform of ``setup_gb_waveform``, which is called first. ``gb_prior`` is the GB prior, to check
+    that the sources lie inside it (the start of a run); ``None`` skips the check. The walkers are those ``acs``
+    holds: all of the state's, or its first ones (``build_acs(nwalkers=...)``).
+    """
+    gb_info: GBSetup = curr.source_info["gb"]
+    gpus: list[int] = curr.general_info.gpus
+    domain_settings = curr.general_info.domain_settings
+    nwalkers = len(acs)
     nleaves_max_gb = state.branches["gb"].shape[-2]
-    
-    #* Get band information
-    band_edges = gb_info.band_edges
-    band_N_vals = gb_info.band_N_vals
+    inds = state.branches["gb"].inds[0][:nwalkers]
+    coords = state.branches["gb"].coords[0][:nwalkers]
 
-    #* This checks if the initialization has any gbs in it (when injecting gbs) and adjusts acs accordingly.
     #* Skipped when a GB ``signal_gen`` is registered — the engine's
     #* setup_acs(rebuild_residuals=True) already subtracted the state's GB
     #* templates. No GB signal_gen exists today, so this stays active.
-    if getattr(gb_info, "signal_gen", None) is None and state.branches["gb"].inds[0].sum() > 0:
+    if getattr(gb_info, "signal_gen", None) is None and inds.sum() > 0:
 
-        coords_out_gb = state.branches["gb"].coords[0,
-            state.branches["gb"].inds[0]
-        ]
+        coords_out_gb = coords[inds]
         # * Wrap the periodic columns into their prior range, with the GB prior's own periods.
         input_basis = list(gb_info.transform.input_basis)
         for name, period in gb_info.periodic["gb"].items():
             column = input_basis.index(name)
             coords_out_gb[:, column] = coords_out_gb[:, column] % period
 
-        check = priors["gb"].logpdf(coords_out_gb)
-        if np.any(np.isinf(check)):
-            inf_indices = np.where(np.isinf(check))[0]
-            logger.error(
-                f"Found {len(inf_indices)} GB start coordinates outside the GB prior. "
-                f"Examples: {coords_out_gb[inf_indices][:5]}"
-            )
-            logger.info("Prior bounds for GB parameters:")
-            for param_name, prior in priors["gb"].priors_in.items():
-                # ? A one-column prior has minimum and maximum; the joint (f0, fdot) prior has the
-                # ? f0 range, and fdot's bounds follow from f0.
-                lower = getattr(prior, "minimum", getattr(prior, "f0_min", None))
-                upper = getattr(prior, "maximum", getattr(prior, "f0_max", None))
-                logger.info(f"  {param_name}: [{lower}, {upper}]")
-            raise ValueError(
-                f"{len(inf_indices)} GB start coordinates lie outside the GB prior (bounds in the "
-                "log). If injecting, try reducing the spread."
-            )
+        if gb_prior is not None:
+            check = gb_prior.logpdf(coords_out_gb)
+            if np.any(np.isinf(check)):
+                inf_indices = np.where(np.isinf(check))[0]
+                logger.error(
+                    f"Found {len(inf_indices)} GB start coordinates outside the GB prior. "
+                    f"Examples: {coords_out_gb[inf_indices][:5]}"
+                )
+                logger.info("Prior bounds for GB parameters:")
+                for param_name, prior in gb_prior.priors_in.items():
+                    # ? A one-column prior has minimum and maximum; the joint (f0, fdot) prior has the
+                    # ? f0 range, and fdot's bounds follow from f0.
+                    lower = getattr(prior, "minimum", getattr(prior, "f0_min", None))
+                    upper = getattr(prior, "maximum", getattr(prior, "f0_max", None))
+                    logger.info(f"  {param_name}: [{lower}, {upper}]")
+                raise ValueError(
+                    f"{len(inf_indices)} GB start coordinates lie outside the GB prior (bounds in the "
+                    "log). If injecting, try reducing the spread."
+                )
 
         coords_in_in = gb_info.transform.both_transforms(coords_out_gb)
 
         walker_vals = np.tile(
             np.arange(nwalkers), (nleaves_max_gb, 1)
-        ).transpose((1, 0))[state.branches["gb"].inds[0]]
+        ).transpose((1, 0))[inds]
 
         data_index_1 = walker_vals  # ((band_inds % 2) + 0) * nwalkers + walker_vals
 
@@ -1606,8 +1919,8 @@ def prepare_gb_moves(
         template_in = deepcopy(acs.linear_data_arr)
         if isinstance(domain_settings, FDSettings):
             #* TODO: add test to make sure the generator matches the general information.
-            band_inds = np.searchsorted(band_edges, coords_in_in[:, 1], side="right") - 1
-            N_vals = band_N_vals[band_inds]
+            band_inds = np.searchsorted(gb_info.band_edges, coords_in_in[:, 1], side="right") - 1
+            N_vals = gb_info.band_N_vals[band_inds]
             
             num_per_gpu_walker = (
                 len(acs.gpu_splits[0]) if (acs.gpus is not None and len(acs.gpus) > 1) else None
@@ -1687,6 +2000,103 @@ def prepare_gb_moves(
                 "The initial GB subtraction left the residual unchanged on every shard. "
                 "The template was written somewhere other than acs.linear_data_arr."
             )
+
+
+def prepare_gb_moves(
+    engine_info: Setup,
+    curr: CurrentInfoGlobalFit,
+    acs: AnalysisContainerArray,
+    priors: dict,
+    state: GFState,
+    *,
+    Tmax: typing.Optional[float] = None,
+    waveform_class: typing.Optional[type] = None,
+) -> GBMoveParts:
+    """Set up what every GB move runs on, and return the moves' engine-owned constructor arguments.
+
+    It builds the GB waveform (``waveform_class``, default ``GBGPU``) and the domain computations, sizes the
+    STFT store windows, subtracts the start sources from the residuals and sets the band temperatures.
+    ``Tmax`` tops the moves' ``TemperatureControl``; ``None`` takes ``gb_info.moves.Tmax``.
+    ``build_gb_moves`` and the l2d GB block add each move's own knobs.
+    """
+    gb_info: GBSetup = curr.source_info["gb"]
+    if Tmax is None:
+        Tmax = gb_info.moves.Tmax
+    general_info: GeneralSetup = curr.general_info
+    nwalkers: int = general_info.nwalkers
+    ntemps: int = general_info.ntemps
+    
+    gb_betas = gb_info.betas
+    gpus: list[int] = general_info.gpus
+
+    domain_settings = general_info.domain_settings
+
+    gb = setup_gb_waveform(curr, acs, waveform_class)
+
+    #* STFT store windows are sized here, where the comp's stencil, its t_ref and data_t0 are all known.
+    gb_info.stft_store_windows = None
+    band_structure = getattr(gb_info, "band_structure", None)
+    if isinstance(acs.settings, STFTSettings) and band_structure is not None:
+        # ? The bands start at the grid's lowest frequency, or above it when the GB prior does.
+        first_edge_hz, grid_min_hz = float(asnumpy(band_structure.edges_hz)[0]), float(acs.settings.min_freq)
+        if (float(band_structure.grid_df_hz) != float(acs.settings.df)
+                or (first_edge_hz < grid_min_hz and not np.isclose(first_edge_hz, grid_min_hz))):
+            raise ValueError(
+                "the GB band structure was built on a different STFT grid than the analysis container; "
+                "its store windows would index the wrong bins."
+            )
+        gb_info.stft_store_windows = stft_store_window_layout(
+            band_structure,
+            acs.settings,
+            n_side_bins=gb_info.gb_stft_comp.n_side_bins,
+            epoch_offset_s=gb_info.gb_stft_comp.t_ref - curr.general_info.data_t0,
+        )
+        logger.info(
+            "STFT store windows: tier widths %s bins, buffer width %d of NF_active=%d",
+            gb_info.stft_store_windows.tier_width,
+            gb_info.stft_store_windows.buffer_width,
+            int(acs.settings.NF_active),
+        )
+        # * The band layout the moves run on, with the sources of walker 0's cold chain per band.
+        gb_branch = state.branches["gb"]
+        walker_coords = gb_branch.coords[0, 0][gb_branch.inds[0, 0]]
+        source_f0_hz = (
+            gb_info.transform.both_transforms(walker_coords)[:, 1] if len(walker_coords) else np.zeros(0)
+        )
+        plot_band_layout(
+            band_structure, gb_info.stft_store_windows, source_f0_hz,
+            os.path.join(curr.general_info.artifacts_file_dir, "gb_band_layout.png"),
+        )
+
+    #* Make sure that priors are evaluated on gpus (when available).
+    use_gpu_priors = gpus is not None
+    gpu_priors = {}
+    for key, prior_container in priors.items():
+        if "gb" in key:
+            gpu_priors_in = deepcopy(prior_container.priors_in)
+            
+            # Update cupy status for each prior object
+            for item in gpu_priors_in.values():
+                item.use_cupy = use_gpu_priors
+            
+            gpu_prior = ProbDistContainer(gpu_priors_in, use_cupy=use_gpu_priors)
+            
+            # Safely preserve CPU key order if defined and different
+            cpu_key_order = list(getattr(prior_container, "key_order", []))
+            if cpu_key_order and list(gpu_prior.key_order) != cpu_key_order:
+                gpu_prior.reset_key_order(cpu_key_order)
+                
+            gpu_priors[key] = gpu_prior
+            
+    
+    nleaves_max_gb = state.branches["gb"].shape[-2]
+    
+    #* Get band information
+    band_edges = gb_info.band_edges
+    band_N_vals = gb_info.band_N_vals
+
+    #* This checks if the initialization has any gbs in it (when injecting gbs) and adjusts acs accordingly.
+    subtract_gb_state_sources(curr, acs, state, gb, gb_prior=priors["gb"])
 
     _post_sub = acs[0].data_res_arr.data_res_arr
     if hasattr(_post_sub, "plot"):

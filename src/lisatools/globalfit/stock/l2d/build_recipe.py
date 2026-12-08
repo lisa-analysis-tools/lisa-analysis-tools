@@ -24,7 +24,7 @@ import numpy as np
 from .blocks.base import GENERIC_MOVES, MoveBlock, SourceBlock, make_proposal_priors
 from .blocks.gb import GBBlock, gb_move_kwargs
 from .blocks.utility import check_kwargs, find_class
-from .generators import SignalGen
+from .generators import SignalGen, WaveformHandle
 
 from ...loginfo import init_logger
 
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 SETUP_ARGS = ("recipe", "engine_info", "curr", "acs", "priors", "state")
 
-logger = init_logger(__name__, level="DEBUG", name="RecipeBuilder")
+logger = init_logger(level="DEBUG", name="RecipeBuilder")
 
 class Alternative(NamedTuple):
     """A move that takes (random) turns with its branch's ``pe`` moves, in a share of each stage's iterations."""
@@ -42,6 +42,7 @@ class Alternative(NamedTuple):
     move: Any
     weight: float  # the share of the iterations of every stage not in stage_weights
     stage_weights: dict[str, float] = {}  # stage name -> the share of that stage's iterations
+    key: str | None = None  # its name in the block (the gb ``extra_moves`` key): the move is "<block>.<key>"
 
     def share(self, stage: str) -> float:
         return self.stage_weights.get(stage, self.weight)
@@ -67,8 +68,18 @@ class RecipeContext:
     td_ac: Any = None  # the shared CPU time-domain AnalysisContainer (data.keep_td), walker 0's residual
     # stage name -> {branch: apply_settings kwargs} from the blocks' ``stages`` (a recipe step's move_settings)
     move_settings: Callable[[str], dict[str, dict]] | None = None
+    # stage name -> {branch: {attribute path: value}} from the blocks' ``stages`` (a recipe step's move_attributes)
+    move_attributes: Callable[[str], dict[str, dict]] | None = None
     # the moves block_moves built, for the check that the recipe's steps use them (check_recipe_uses_the_blocks)
     built: dict[str, BranchMoves] | None = None
+
+    def adaptive_repeats(self) -> dict[str, tuple[dict, set[str]]]:
+        """``{branch: (RepeatController kwargs, stages with their own num_prop_repeats)}`` (``adaptive_repeats``)."""
+        return adaptive_repeats(self.cfg)
+
+    def attribute_targets(self) -> dict[str, list]:
+        """``{target: its moves}`` of the built moves, for a step's ``attribute_targets`` (after ``block_moves``)."""
+        return attribute_targets(self.built or {})
 
     def block_moves(self, engine_info, curr, acs, priors, state) -> dict[str, BranchMoves]:
         self.built = build_block_moves(self, engine_info, curr, acs, priors, state)
@@ -121,7 +132,8 @@ class StockRecipe:
     """psd max-likelihood search (when there is a psd block), then the joint PE in ``stages``.
 
     ``stages`` is a list of ``{name, iterations}``: each stage runs ``iterations`` iterations, the last one has
-    none and runs until ``run.num_iterations``. All stages run the joint PE moves (``JointPEMoves``); what changes
+    none and runs until ``run.num_iterations``, or, with ``target_ess``, until every block has that many
+    independent samples (``recipe.ConvergenceRecipeStep``, checked every ``check_every`` iterations). All stages run the joint PE moves (``JointPEMoves``); what changes
     between them are the blocks' ``stages`` settings (proposal repeats, inner-move weights) and the shares of the
     moves that take turns with a branch's PE move (the gb ``extra_moves``). Default: one stage, ``pe``.
     ``burn_in_iterations: N`` is short for ``[{name: burn-in, iterations: N}, {name: pe}]``.
@@ -144,17 +156,28 @@ class StockRecipe:
             raise ValueError(f"stages must be a non-empty list of {{name, iterations}}, not {stages!r}.")
         out = []
         for i, stage in enumerate(stages):
-            if not isinstance(stage, dict) or set(stage) - {"name", "iterations"} or "name" not in stage:
-                raise ValueError(f"stage {stage!r} must be {{name, iterations}} (iterations left out on the last).")
+            last = i == len(stages) - 1
+            keys = {"name", "iterations"} | ({"target_ess", "check_every"} if last else set())
+            if not isinstance(stage, dict) or set(stage) - keys or "name" not in stage:
+                raise ValueError(
+                    f"stage {stage!r} must be {{name, iterations}} (iterations left out on the last, which may "
+                    "set target_ess and check_every)."
+                )
             name, iterations = stage["name"], stage.get("iterations")
+            for key in ("target_ess", "check_every"):
+                if stage.get(key) is not None and not _positive_int(stage[key]):
+                    raise ValueError(f"stage {name!r}: {key} must be a positive integer, not {stage[key]!r}.")
+            if stage.get("check_every") is not None and stage.get("target_ess") is None:
+                raise ValueError(f"stage {name!r}: check_every needs target_ess.")
             if not isinstance(name, str) or not name or name in cls.RESERVED:
                 raise ValueError(f"stage name {name!r} must be a non-empty string other than {list(cls.RESERVED)}.")
-            last = i == len(stages) - 1
             if last and iterations is not None:
                 raise ValueError(f"the last stage ({name!r}) runs until run.num_iterations; leave out its iterations.")
             if not last and not _positive_int(iterations):
                 raise ValueError(f"stage {name!r} needs iterations (a positive integer), not {iterations!r}.")
             out.append({"name": name, "iterations": iterations})
+            if last and stage.get("target_ess") is not None:
+                out[-1].update(target_ess=stage["target_ess"], check_every=stage.get("check_every", 50))
         names = [stage["name"] for stage in out]
         if len(set(names)) != len(names):
             raise ValueError(f"stage names must be unique: {names}.")
@@ -164,9 +187,27 @@ class StockRecipe:
     def stage_names(self) -> list[str]:
         return [stage["name"] for stage in self.stages]
 
-    def add_steps(self, recipe, moves: dict[str, BranchMoves], move_settings=None) -> None:
-        """Add the steps; ``move_settings(stage name) -> {branch: settings}`` gives each stage's move settings."""
-        from lisatools.globalfit.recipe import IterationCountRecipeStep, PERecipeStep, SearchRecipeStep
+    def add_steps(
+        self, recipe, moves: dict[str, BranchMoves], move_settings=None, adaptive=None, monitors=(),
+        move_attributes=None,
+    ) -> None:
+        """Add the steps; ``move_settings(stage name) -> {branch: settings}`` gives each stage's move settings.
+
+        ``move_attributes(stage name) -> {target: {attribute path: value}}``: what else is set on the moves when
+        the stage starts (``stage_move_attributes``; a target is a block or ``<block>.<extra move>``, see
+        ``attribute_targets``); every stage's paths are checked on the moves here.
+
+        ``adaptive``: ``{branch: (RepeatController kwargs, stages with their own num_prop_repeats)}`` for the
+        branches whose repeats follow their inner ACT (``adaptive_repeats``): tuned in every stage but the last,
+        the last running with the kept value; a stage with its own ``num_prop_repeats`` runs with that.
+        ``monitors``: what a last stage with ``target_ess`` watches (``stage_monitors``).
+        """
+        from lisatools.globalfit.recipe import (
+            ConvergenceRecipeStep, IterationCountRecipeStep, PERecipeStep, RepeatController, SearchRecipeStep,
+        )
+
+        adaptive = adaptive or {}
+        controllers = {branch: RepeatController(branch, **kwargs) for branch, (kwargs, _fixed) in adaptive.items()}
 
         search = [m for branch in moves.values() for m in branch.search]
         pe = [m for branch in moves.values() for m in branch.pe]
@@ -183,20 +224,59 @@ class StockRecipe:
             name, iterations = stage["name"], stage["iterations"]
             combined, weights = joint.moves(name)
             settings = move_settings(name) if move_settings is not None else None
-            if iterations is None:
-                step = PERecipeStep(moves=combined, weights=weights, move_settings=settings)
-            else:
+            free = [branch for branch, (_kwargs, fixed) in adaptive.items() if name not in fixed]
+            common = dict(moves=combined, weights=weights, move_settings=settings)
+            if move_attributes is not None:
+                common.update(move_attributes=move_attributes(name), attribute_targets=attribute_targets(moves))
+            if iterations is not None:
                 step = IterationCountRecipeStep(
-                    moves=combined, weights=weights, num_iters=iterations, move_settings=settings
+                    num_iters=iterations, repeat_controllers={b: controllers[b] for b in free}, **common
                 )
+            elif stage.get("target_ess") is not None:
+                step = ConvergenceRecipeStep(
+                    monitors=monitors, target_ess=stage["target_ess"], check_every=stage["check_every"],
+                    kept_repeats=free, **common,
+                )
+            else:
+                step = PERecipeStep(kept_repeats=free, **common)
             logger.info(
                 f"Adding joint PE stage {name!r}" + ("" if iterations is None else f" ({iterations} iterations)")
                 + ("" if len(combined) == 1 else f", {len(combined)} combined moves taking turns with weights {weights}")
             )
+            step.apply_move_attributes(dry_run=True)  # a path that fits no move fails now, not hours into the run
             recipe.add_recipe_component(step, name=name)
 
 
 STOCK_RECIPES: dict[str, type] = {"StockRecipe": StockRecipe}
+
+
+def adaptive_repeats(cfg: RunConfig) -> dict[str, tuple[dict, set[str]]]:
+    """``{branch: (RepeatController kwargs, stages with their own num_prop_repeats)}`` of the blocks with
+    ``adaptive_repeats`` and a PE move (``StockRecipe.add_steps``)."""
+    out = {}
+    for name, block in enabled_blocks(cfg).items():
+        spec = getattr(block, "adaptive_repeats", None)
+        if spec is None or block.search is None:  # not set, or no moves (unseeded)
+            continue
+        fixed = {stage for stage, stage_spec in block.stages.items() if stage_spec.num_prop_repeats is not None}
+        out[name] = (spec.model_dump(), fixed)
+    return out
+
+
+def stage_monitors(cfg: RunConfig, moves: dict[str, BranchMoves]) -> list:
+    """What a stage with ``target_ess`` watches: the sampled parameters of every block with a PE move (and of
+    galfor, which the psd move samples); for gb, the number of sources."""
+    from lisatools.globalfit.recipe import ChainMonitor, GBCountMonitor
+
+    blocks = enabled_blocks(cfg)
+    monitors = []
+    for name, block in blocks.items():
+        sampled = (name in moves and moves[name].pe) or (block.type == "galfor" and any(
+            other.type == "psd" and other_name in moves for other_name, other in blocks.items()
+        ))
+        if sampled:
+            monitors.append(GBCountMonitor(name) if isinstance(block, GBBlock) else ChainMonitor(name))
+    return monitors
 
 
 def stage_move_settings(cfg: RunConfig, curr, stage: str) -> dict[str, dict]:
@@ -208,6 +288,8 @@ def stage_move_settings(cfg: RunConfig, curr, stage: str) -> dict[str, dict]:
     out = {}
     for name, block in enabled_blocks(cfg).items():
         if not getattr(block, "stages", None) or block.search is None:  # no stages, or no moves (unseeded)
+            continue
+        if not any(getattr(spec, "needs_apply_settings", False) for spec in block.stages.values()):  # attributes only
             continue
         stage_spec = block.stages.get(stage)
         info = curr.source_info[name]
@@ -221,6 +303,66 @@ def stage_move_settings(cfg: RunConfig, curr, stage: str) -> dict[str, dict]:
             repeats = stage_spec.num_prop_repeats or repeats
         out[name] = {"num_repeats": repeats, "weights": weights}
     return out
+
+
+def attribute_targets(moves: dict[str, BranchMoves]) -> dict[str, list]:
+    """``{target: its moves}`` for a recipe step's ``move_attributes``: ``<block>`` is every PE move of the block
+    (its ``pe`` moves and the moves that take turns with them), ``<block>.<key>`` the one move of that name (a gb
+    ``extra_moves`` key). By the builders' record of which moves are whose, not by an attribute of the move."""
+    out: dict[str, list] = {}
+    for name, branch in moves.items():
+        out[name] = [*branch.pe, *(alternative.move for alternative in branch.alternatives)]
+        for alternative in branch.alternatives:
+            if alternative.key is not None:
+                out[f"{name}.{alternative.key}"] = [alternative.move]
+    return out
+
+
+def _attributes_up_to(stages: dict, stage: str, order: list[str] | None) -> dict:
+    """The ``attributes`` of ``stages`` (stage name -> spec) in force in ``stage``: those of the stages up to and
+    including it, in ``order`` (None: as ``stages`` lists them), a later stage's value going over an earlier one's."""
+    names = list(order) if order is not None else list(stages)
+    merged: dict = {}
+    if stage in names:
+        for earlier in names[: names.index(stage) + 1]:
+            if earlier in stages:
+                merged.update(deepcopy(stages[earlier].attributes))
+    return merged
+
+
+def stage_move_attributes(cfg: RunConfig, stage: str, order: list[str] | None = None) -> dict[str, dict]:
+    """``{target: {attribute path: value}}`` in force in ``stage``, for a recipe step's ``move_attributes``:
+    under ``<block>`` the ``attributes`` of the block's ``stages`` (every move of the block), then under
+    ``<block>.<key>`` those of each ``extra_moves`` entry's ``stages`` (that move alone, going over the block's).
+
+    Each holds the stages up to and including ``stage``, a later stage's value going over an earlier one's, so
+    that a restart into a later stage leaves the moves as a run through the earlier stages does. ``order``: the
+    stages' order (the stock recipe's stages); without it, the order in which the block lists them.
+    """
+    out = {}
+    for name, block in enabled_blocks(cfg).items():
+        if not has_moves(block):
+            continue
+        merged = _attributes_up_to(getattr(block, "stages", None) or {}, stage, order)
+        if merged:
+            out[name] = merged
+        for key, spec in (getattr(block, "extra_moves", None) or {}).items():
+            merged = _attributes_up_to(getattr(spec, "stages", None) or {}, stage, order)
+            if merged:
+                out[f"{name}.{key}"] = merged
+    return out
+
+
+def fixes_search_part(cfg: RunConfig, name: str, stage: str, order: list[str]) -> bool:
+    """Whether the block's stage attributes in force in ``stage`` call ``apply_settings(fix_search_part=True)`` on
+    its moves (the block's ``stages``, or those of an ``extra_moves`` entry)."""
+    for target, attributes in stage_move_attributes(cfg, stage, order).items():
+        if target != name and not target.startswith(name + "."):
+            continue
+        value = attributes.get("apply_settings")
+        if isinstance(value, dict) and value.get("fix_search_part") is True:
+            return True
+    return False
 
 
 def make_stock_recipe(name: str, kwargs: dict[str, Any]):
@@ -254,6 +396,11 @@ def load_recipe_function(path: Path, name: str):
 
 
 # --- branches and generators (the state is seeded by load_info, the residuals built by setup_acs) --- #
+
+def has_moves(block) -> bool:
+    """Whether the block gets PE moves: a source block only with a search (unseeded, it has none)."""
+    return isinstance(block, MoveBlock) and (not isinstance(block, SourceBlock) or block.search is not None)
+
 
 def enabled_blocks(cfg: RunConfig) -> dict[str, Any]:
     return {name: block for name, block in cfg.blocks.items() if block.enabled}
@@ -346,6 +493,21 @@ def prepare_gb_branches(
     return gb_parts
 
 
+def subtract_gb_branches(cfg: RunConfig, curr, acs, state) -> None:
+    """Subtract the state's GB sources from residuals rebuilt outside a run (the offline post-processing).
+
+    ``build_acs(rebuild_residuals=True)`` leaves them in, as GBGPU has no ``Settings.signal_gen``; in a run
+    ``prepare_gb_moves`` subtracts them. The waveform and the computations are those of the run, without its moves,
+    and without its check of the sources against the prior.
+    """
+    from lisatools.globalfit.recipe import setup_gb_waveform, subtract_gb_state_sources
+
+    for block in enabled_blocks(cfg).values():
+        if isinstance(block, GBBlock) and block.search is not None:  # unseeded: no source in the state
+            gb = setup_gb_waveform(curr, acs, find_class(block.waveform.class_name, block.WAVEFORM_MODULES))
+            subtract_gb_state_sources(curr, acs, state, gb)
+
+
 def attach_flow_trainers(cfg: RunConfig, curr) -> None:
     """Start the trainer of each seeded branch's flow move (``blocks.base.make_flow_move`` keeps its arguments).
 
@@ -432,7 +594,44 @@ def source_moves(block, cls, ctx: RecipeContext, engine_info, curr, acs, priors,
     logger.debug(f"{name} PE move kwargs: {move.__dict__}")
     logger.info(f"Built {name} PE move {move} with {len(move.moves)} inner moves")
     move.accepted = np.zeros((g.ntemps, g.nwalkers))
+    release_original_waveform(ctx, info, name, move)
+    del wave_gen
+    free_main_device_memory(acs)
     return BranchMoves([], [move])
+
+
+def release_original_waveform(ctx: RecipeContext, info, name: str, move) -> None:
+    """Point every holder of the branch's first waveform at the move's replica on the main device.
+
+    The move makes one replica of the waveform per device, the main device included, and proposes with those. The
+    waveform they were made from (built for the residual rebuild, on the main device) would stay there as a
+    second generator: for EMRIs that is a second set of amplitude tables. Its holders are the context, the
+    branch's ``Settings.signal_gen``, a TD generator that reuses it, and the move.
+    """
+    original = ctx.wave_gens[name]
+    replica = move.release_original_waveform_gen()
+    ctx.wave_gens[name] = replica
+    for gen in (info.signal_gen, ctx.signal_gens.get(name), ctx.td_signal_gens.get(name)):
+        if gen is None:
+            continue
+        if isinstance(gen.source, WaveformHandle):
+            if gen.source.built and gen.source.get() is original:
+                gen.source.replace(replica)
+        elif gen.source is original:
+            gen.source = replica
+
+
+def free_main_device_memory(acs) -> None:
+    """Collect what is no longer referenced and give the main device's pool blocks back (GPU runs)."""
+    import gc
+
+    gc.collect()
+    gpus = getattr(acs, "gpus", None)
+    xp = getattr(acs, "xp", None)
+    if gpus is None or not hasattr(xp, "cuda"):
+        return
+    with xp.cuda.Device(int(gpus[0])):
+        xp.get_default_memory_pool().free_all_blocks()
 
 
 def gb_moves(block, cls, ctx: RecipeContext, engine_info, curr, acs, priors, state) -> BranchMoves:
@@ -460,12 +659,17 @@ def gb_moves(block, cls, ctx: RecipeContext, engine_info, curr, acs, priors, sta
     ]
     if any(reads_search_memory(class_name, move_kwargs) for class_name, move_kwargs in moves_kwargs):
         if not hasattr(ctx.cfg.recipe, "file"):
-            raise ValueError(
-                f"the {block.type} block holds the F-statistic split and merge without record files, whose search "
-                "part must be fixed when the kept iterations start, and the stock recipe "
-                f"{ctx.cfg.recipe.class_name} does not fix it: use a recipe file whose step of the kept iterations "
-                "calls apply_settings(fix_search_part=True) on every GB move that has the method."
-            )
+            # * the stock recipe fixes it only if a stage says so; the last stage is the kept iterations
+            order = make_stock_recipe(ctx.cfg.recipe.class_name, ctx.cfg.recipe.kwargs).stage_names
+            if not fixes_search_part(ctx.cfg, block.type, order[-1], order):
+                raise ValueError(
+                    f"the {block.type} block holds the F-statistic split and merge without record files, whose "
+                    "search part must be fixed when the kept iterations start. Set it in the block's stages, by the "
+                    f"last stage ({order[-1]!r}): stages: {{{order[-1]}: {{attributes: {{apply_settings: "
+                    "{fix_search_part: true}}}}} (on the block, or on the extra move), or use a recipe file whose "
+                    "step of the kept iterations calls apply_settings(fix_search_part=True) on the GB moves that "
+                    "have the method."
+                )
         memory = make_fstat_search_memory(curr)
         for class_name, move_kwargs in moves_kwargs:
             if class_name == "GBFStatRJMove" or reads_search_memory(class_name, move_kwargs):
@@ -508,7 +712,7 @@ def gb_moves(block, cls, ctx: RecipeContext, engine_info, curr, acs, priors, sta
             **extra_kwargs,
         )
         extra.accepted = np.zeros((parts.ntemps, parts.nwalkers))
-        extras.append(Alternative(extra, spec.weight, dict(spec.stage_weights)))
+        extras.append(Alternative(extra, spec.weight, dict(spec.stage_weights), key))
         logger.info(
             f"Built {block.type} extra move {key} ({spec.class_name}), run in a share {spec.weight} of the "
             f"iterations" + (f" (by stage: {spec.stage_weights})" if spec.stage_weights else "")
@@ -578,7 +782,11 @@ def make_setup_function(cfg: RunConfig, builds: dict[str, BlockBuild]):
     def setup_recipe(recipe, engine_info, curr, acs, priors, state):
         # the state was seeded by load_info and the residuals built from it by setup_acs
         select_device(curr.general_info)
-        ctx = RecipeContext(cfg, prepare_branches(cfg, curr, state), move_settings=partial(stage_move_settings, cfg, curr))
+        order = make_stock_recipe(cfg.recipe.class_name, cfg.recipe.kwargs).stage_names if not hasattr(cfg.recipe, "file") else None
+        ctx = RecipeContext(
+            cfg, prepare_branches(cfg, curr, state), move_settings=partial(stage_move_settings, cfg, curr),
+            move_attributes=lambda stage: stage_move_attributes(cfg, stage, order),
+        )
         attach_signal_gens(ctx, td_generators, curr, state)
         # * After attach_signal_gens: a GB entry holds the band machinery, not a waveform with a signal_gen.
         ctx.wave_gens.update(prepare_gb_branches(cfg, waveform_classes, engine_info, curr, acs, priors, state))
@@ -590,8 +798,10 @@ def make_setup_function(cfg: RunConfig, builds: dict[str, BlockBuild]):
             extra = {"l2d": ctx} if "l2d" in inspect.signature(fn).parameters else {}
             out = fn(recipe, engine_info, curr, acs, priors, state, **extra)
         else:
+            moves = ctx.block_moves(engine_info, curr, acs, priors, state)
             make_stock_recipe(spec.class_name, spec.kwargs).add_steps(
-                recipe, ctx.block_moves(engine_info, curr, acs, priors, state), ctx.move_settings
+                recipe, moves, ctx.move_settings, adaptive=adaptive_repeats(cfg), monitors=stage_monitors(cfg, moves),
+                move_attributes=ctx.move_attributes,
             )
         # * before the first iteration: what the blocks set must be used by the steps the recipe added
         check_recipe_uses_the_blocks(recipe, cfg, ctx.built)
@@ -614,10 +824,41 @@ def check_recipe_uses_the_blocks(recipe, cfg: RunConfig, built: dict[str, Branch
         named = {"stages": set(getattr(block, "stages", None) or ())}
         for key, spec in (getattr(block, "extra_moves", None) or {}).items():
             named[f"extra_moves {key} stage_weights"] = set(spec.stage_weights)
+            named[f"extra_moves {key} stages"] = set(getattr(spec, "stages", None) or ())
         for where, stages in named.items():
             unknown = sorted(stages - set(steps))
             if unknown:
                 raise ValueError(f"block {name!r}: {where} {unknown} name no recipe step {steps}.")
+
+    def sets_attributes(block) -> bool:
+        specs = list((getattr(block, "stages", None) or {}).values())
+        for spec in (getattr(block, "extra_moves", None) or {}).values():
+            specs += list((getattr(spec, "stages", None) or {}).values())
+        return any(getattr(spec, "attributes", None) for spec in specs)
+
+    with_attributes = sorted(
+        name for name, block in enabled_blocks(cfg).items()
+        if has_moves(block) and sets_attributes(block)
+    )
+    # a step's targets are "<block>" and "<block>.<extra move>"
+    set_somewhere = {
+        target.split(".")[0] for step in recipe.recipe for target in getattr(step["adjust"], "move_attributes", {})
+    }
+    unset = sorted(set(with_attributes) - set_somewhere)
+    if unset:
+        raise ValueError(
+            f"blocks {unset} set stage attributes, but no recipe step has move_attributes for them "
+            "(recipe.BaseRecipeStep(move_attributes=l2d.move_attributes(stage), "
+            "attribute_targets=l2d.attribute_targets()))."
+        )
+
+    controlled = {branch for step in recipe.recipe for branch in getattr(step["adjust"], "repeat_controllers", {})}
+    idle = sorted(set(adaptive_repeats(cfg)) - controlled)
+    if idle:
+        raise ValueError(
+            f"blocks {idle} set adaptive_repeats, but no recipe step has a RepeatController for them "
+            "(recipe.BaseRecipeStep(repeat_controllers=...), from l2d.adaptive_repeats())."
+        )
 
     alternatives = {name: branch.alternatives for name, branch in (built or {}).items() if branch.alternatives}
     wanted = [name for name, block in enabled_blocks(cfg).items() if getattr(block, "extra_moves", None)]

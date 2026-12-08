@@ -143,6 +143,10 @@ class Settings:
     # loops or ``subtract_initial_signal`` calls needed in the settings
     # file's recipe.
     signal_gen: Optional[Callable] = None
+    # Per-branch information-matrix covariance generator
+    # (``lisatools.globalfit.infomatrix.InfoMatrixGenerator``), read by the
+    # branch's search interface for the starting scatter. ``None``: not used.
+    info_matrix_gen: Optional[Any] = None
 
 
 # Type alias: a user-supplied domain spec is either a fully constructed
@@ -211,6 +215,8 @@ class GeneralSettings(Settings):
     # branches whose posteriors are not written at the end of the run; produce them later with
     # scripts/postprocess_submission.py (psd/galfor defer the whole stochastic component)
     defer_posteriors: list[str] = dataclasses.field(default_factory=list)
+    # walkers the submission's residuals file holds, the first ones of the cold chain (None: all of them)
+    residual_walkers: Optional[int] = None
     input_data_link: Optional[str] = None
     input_reference: Optional[str] = None
     noise_model: Optional[str] = None

@@ -23,7 +23,7 @@ from typing import Annotated, Any, ClassVar, Literal, NamedTuple
 from pydantic import Field, PositiveInt, model_validator
 
 from .base import (
-    SPECIAL_MOVES, BlockBuild, BuildContext, ClassSpec, PEMove, SourceBlock, TemperingSpec, WaveformSpec,
+    SPECIAL_MOVES, BlockBuild, BuildContext, ClassSpec, MoveStageSpec, PEMove, SourceBlock, TemperingSpec, WaveformSpec,
     make_betas, make_search_interface,
 )
 from .utility import check_kwargs, find_class
@@ -73,6 +73,8 @@ class ExtraMoveSpec(ClassSpec):
     weight: float = Field(ge=0.0, lt=1.0)
     # recipe stage name (recipe.kwargs.stages) -> the share in that stage; left-out stages take weight
     stage_weights: dict[str, Annotated[float, Field(ge=0.0, lt=1.0)]] = Field(default_factory=dict)
+    # recipe stage name -> what the stage sets on this move alone (the block's `stages` set every move of the block)
+    stages: dict[str, MoveStageSpec] = Field(default_factory=dict)
 
     def share(self, stage: str | None) -> float:
         return self.stage_weights.get(stage, self.weight)
@@ -96,6 +98,8 @@ class GBBlock(SourceBlock):
     STAGES_HINT: ClassVar[str] = " Set the moves' shares per stage in extra_moves.<name>.stage_weights."
     # ? The STFT computations take the parameters at the mojito catalogue epoch, not at data.reference_time.
     NEEDS_REFERENCE_TIME: ClassVar[bool] = False
+    # * GBGPU registers no Settings.signal_gen, and the GB move makes its own in-model proposals.
+    SUPPORTS_INFO_MATRIX: ClassVar[bool] = False
     PE_MOVES: ClassVar[dict[str, PEMove]] = {
         "GBSpecialRJPriorMove": PEMove(SPECIAL_MOVES, GB_SPECIAL_MOVE_FILLED),
     }
@@ -232,6 +236,7 @@ class GBBlock(SourceBlock):
             waveform_model_code_link=self.links.waveform_model_code_link,
             prior_model_code_link=self.links.prior_model_code_link,
             prior_model_config_file=self.links.prior_model_config_file,
+            data_t0=general_setup.data_t0,
         )
         return BlockBuild(setup, metadata, find_class(self.waveform.class_name, self.WAVEFORM_MODULES))
 
