@@ -916,7 +916,7 @@ def waveform_metadata_config(init_kwargs: dict, time_reference: str) -> dict:
     # * (few puts the trajectory class into inspiral_kwargs["func"]), which must not reach the metadata.
     config = deepcopy({k: v for k, v in init_kwargs.items() if k not in ("data_td_settings", "settings", "orbits")})
     config["force_backend"] = "cpu"
-    config["time_reference"] = TIME_REFERENCE_NAMES[time_reference]
+    # config["time_reference"] = TIME_REFERENCE_NAMES[time_reference] # not needed for the metadata
     return config
 
 
@@ -1062,7 +1062,7 @@ def make_proposal_priors(block: SourceBlock, cfg, branch_prior) -> list:
                 block.links.prior_model_config_file = existing + files
             else:
                 block.links.prior_model_config_file = [existing] + files
-                
+
     return leaf_priors
 
 
