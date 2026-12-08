@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Tuple, TYPE_CHECKING
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -22,6 +22,11 @@ from .datacontainer import DataResidualArray
 from .sensitivity import SensitivityMatrix, SensitivityMatrixBase, get_sensitivity
 from .utils.utility import get_array_module
 
+if TYPE_CHECKING:
+    try:
+        from eryn.utils import TransformContainer
+    except (ImportError, ModuleNotFoundError):
+        TransformContainer = Any # type: ignore
 
 def inner_product(
     sig1: np.ndarray | list | DataResidualArray,

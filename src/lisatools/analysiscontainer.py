@@ -14,8 +14,6 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union, T
 
 import matplotlib.pyplot as plt
 import numpy as np
-from eryn.utils import TransformContainer
-
 from .domains import DomainBase, DomainBaseArray, DomainSettingsBase
 
 from . import domains
@@ -40,6 +38,10 @@ from .utils.device import limit_fft_plan_cache
 
 if TYPE_CHECKING:
     from .domaincomputation import DomainComputationGroupArray
+    try:
+        from eryn.utils import TransformContainer
+    except (ImportError, ModuleNotFoundError):
+        TransformContainer = Any # type: ignore
 
 SignalGenSpec = Union[Callable, Mapping[str, Callable]]
 
