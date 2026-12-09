@@ -1985,20 +1985,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             buffer_time=buffer_time,
         )
 
-        tdi_generator = TDTDIonTheFly(
-            evaluation_times,
-            padded_amplitudes,
-            padded_phases,
-            sampling_frequency=self.sampling_frequency,
-            num_sub=num_sub,
-            t_input=padded_times,
-            tdi_config=self.tdi_config,
-            orbits=self.orbits,
-            force_backend=self.force_backend,
+        tdi_spline = self._response_at_nodes(
+            evaluation_times, padded_times, padded_amplitudes, padded_phases, sky, fill_splines
         )
-
-        # step 4: generate the TDI on-the-fly response for each source and mode
-        tdi_spline = tdi_generator(*sky, return_spline=fill_splines)
 
         # step 5.5: extend TDI spline domain to safely taper the signal to zero.
         # STFT boundary snapping in `get_dense_times` can expand the domain by thousands of
@@ -2046,6 +2035,24 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             mode_amplitudes=input_amplitudes,
             inside=inside,
         )
+
+    def _response_at_nodes(self, evaluation_times, padded_times, padded_amplitudes,
+                           padded_phases, sky, fill_splines):
+        """Delayed TDI response of one compatible mode layout on its detector-time nodes."""
+        tdi_generator = TDTDIonTheFly(
+            evaluation_times,
+            padded_amplitudes,
+            padded_phases,
+            sampling_frequency=self.sampling_frequency,
+            num_sub=evaluation_times.shape[0],
+            t_input=padded_times,
+            tdi_config=self.tdi_config,
+            orbits=self.orbits,
+            force_backend=self.force_backend,
+        )
+
+        # step 4: generate the TDI on-the-fly response for each source and mode
+        return tdi_generator(*sky, return_spline=fill_splines)
 
     def evaluate_tdi_tracks(self, tracks: OnFlyTracks) -> Tuple[NDArrayLike, NDArrayLike]:
         """
