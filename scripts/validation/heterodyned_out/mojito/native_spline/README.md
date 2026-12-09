@@ -1,6 +1,6 @@
-# MBHB native-spline corrections on Mojito Run 2
+# MBHB native-spline corrections on Mojito
 
-Four Hermite subdivisions per native-knot interval met the weighted error budget on all 24 nonzero proposals. On the 22 proposals also run through the local patch, the patch passed 18. Its four misses were all on verified-start MBHB 19, where even copying the exact fallback into the selected segment left too much error elsewhere.
+The historical probes below use the validation grid (Tukey alpha 0.01, FFT bins 1–8640). They convolve the XYZ covariance with that window and omit preprocessing filter and alias terms. Run 2 configures a different taper and frequency band. On the validation grid four Hermite subdivisions per native-knot interval met the weighted error budget on all 24 nonzero proposals. The local patch passed 18 of 22. Its four misses were all on verified-start MBHB 19, where even copying the exact fallback into the selected segment left too much error elsewhere.
 
 ## Matched proposals
 
@@ -73,3 +73,10 @@ On S2 MBHB 19, retaining every native envelope sample but only half the carrier 
 The package used its compiled binary64 CPU projector. On S4 MBHB 19, a batch of four included merger-time and mixed proposals at both scales. The full fallback took 1.126 s, the marching-grid method 0.456 s, guarded stride four 0.487 s, and full knots 1.045 s. Their largest weighted errors were 0, 1.340, 0.08548, and 0.0009154 respectively. Every row matched its singleton and its reversed-batch counterpart byte for byte, including frequency and time labels.
 
 On S2 MBHB 19 the seven-of-eight grid passed both mixed proposals with errors of 0.0640 and 0.0763. Its singleton calls took 0.97 and 0.78 s. The full-knot calls took 0.84 and 0.81 s with errors of 1.4e-10 and 1.9e-8. Each time is the median of two CPU calls after one warmup, with reference setup measured separately. The table includes normalized mismatch as well as absolute error. Inference throughput on CUDA remains to be measured with the same offsets and routing. [Package measurements](package_cpu.tsv) · [Timing runner](../../../mbh_knot_timing.py)
+
+For comparison with the earlier experiments, the historical grid was also run on one
+seeded mixed proposal at each scale for all 20 sources and 15 fixed-onset controls.
+The ungated full-knot numerical oracle passed 35/35 at each scale. Guarded stride
+four passed 34/35 and 32/35. The marching-grid method passed 30/35 accepted rows
+at 1× and 23/33 accepted rows at 10×, with two additional fallbacks. Each of the
+35 controls at the exact reference had zero error. [Historical sweep](historical_grid_sweep.tsv)
