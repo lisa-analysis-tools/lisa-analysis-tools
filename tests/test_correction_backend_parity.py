@@ -1,5 +1,6 @@
 """Verify that the real-data parity report detects edges and bit-level changes."""
 
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,19 @@ def test_native_sample_counts_include_distinct_clocks():
     assert parity.support(ref, prop) == dict(
         reference_only=1, proposal_only=2, common_clock=2, unequal_clock=1
     )
+
+
+def test_missing_extension_leaves_failure_record(tmp_path, monkeypatch):
+    log = tmp_path / "parity.jsonl"
+    monkeypatch.setattr(parity, "find_spec", lambda _: None)
+    monkeypatch.setattr(
+        sys, "argv", ["parity", "--mojito", ".", "--source", "mbhb", "--out", str(log)]
+    )
+    with pytest.raises(RuntimeError, match="Missing native extension"):
+        parity.main()
+    failure = json.loads(log.read_text())
+    assert failure["kind"] == "failure"
+    assert "lisatools_backend_cpu.pycppdetector" in failure["error"]
 
 
 def test_signed_zero_and_misplaced_labels():

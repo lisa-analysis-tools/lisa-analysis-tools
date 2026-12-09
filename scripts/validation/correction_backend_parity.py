@@ -11,9 +11,12 @@ These are implementation tolerances for the two fixtures.
 import argparse
 from functools import partial
 import gc
+from hashlib import sha256
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
+import subprocess
 from unittest.mock import patch
 
 import numpy as np
@@ -317,6 +320,21 @@ def main():
             last.update({k: row[k] for k in ("kind", "implementation", "proposal") if k in row})
 
         try:
+            module = f"lisatools_backend_{args.backend}.pycppdetector"
+            spec = find_spec(module)
+            if spec is None or spec.origin is None:
+                raise RuntimeError(f"Missing native extension {module}")
+            head = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, text=True
+            ).strip()
+            emit(
+                dict(
+                    kind="build",
+                    git_head=head,
+                    module=module,
+                    binary_sha256=sha256(Path(spec.origin).read_bytes()).hexdigest(),
+                )
+            )
             run(args, emit)
         except (Exception, SystemExit) as exc:
             if last.get("kind") != "complete":
