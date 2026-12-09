@@ -1,0 +1,2 @@
+{"kind": "build", "git_head": "5f366468f4c3e5e2a152e41202a4c7b369e2561e", "module": "lisatools_backend_cpu.pycppdetector", "binary_sha256": "558a2a3d23537acd9d9020fc59cb642d075f53b097a8d11cd5d307818a2e2996"}
+{"kind": "failure", "after": {"kind": "build"}, "error": "ModuleNotFoundError: No module named 'bbhx'"}

@@ -33,8 +33,12 @@ Latent batch bugs beyond the crash (correct only coincidentally at N=1):
 - [x] Check the mixed step moves toward its own independent fallback proposal.
 - [x] Demonstrate acceptance of small perturbations and rejection of zero and reversed corrections.
 - [x] Flush comparison and failure records before exiting.
-- [ ] Run the real fixtures in the assigned slot.
+- [x] Run the real fixtures in the assigned slot and retain failed attempts.
+- [ ] Repeat EMRI source 0 after the JAX reference identity fix.
 
-Seven synthetic checks passed, including independent weighted and maximum-pixel failures.
+Eight synthetic checks passed, including independent weighted and maximum-pixel failures.
 Each injected zero or sign reversal failed both parity gates even though its absolute
 error was below the physical approximation budget of 0.1.
+The initial EMRI run passed all numerical gates and failed JAX reference identity.
+The S4 source 18 run passed both gates and all repeat and reference identity checks.
+Its deliberately shifted mixed proposal differed from full fallback by 0.364 in the Run 2 norm.
