@@ -20,7 +20,7 @@ __all__ = ["ARM_DELAY", "MarchingNodeGrid", "NativeKnotGrid", "marching_grid", "
 
 @dataclass(frozen=True)
 class NativeKnotGrid:
-    """Evaluate TDI at every `stride`-th intrinsic knot of each source.
+    """Keep the first `keep` of each `stride` intrinsic knots for TDI evaluation.
 
     Both end pairs are always kept for the anchored cubic fits. Positive
     `edge_seconds` keeps every original knot within that duration of either
@@ -29,21 +29,25 @@ class NativeKnotGrid:
 
     stride: int
     edge_seconds: float = 0.0
+    keep: int = 1
 
     def __post_init__(self):
         if isinstance(self.stride, bool) or not isinstance(self.stride, Integral) or self.stride < 1:
             raise ValueError("stride must be a positive integer")
         if not np.isfinite(self.edge_seconds) or self.edge_seconds < 0:
             raise ValueError("edge_seconds must be finite and nonnegative")
+        if (isinstance(self.keep, bool) or not isinstance(self.keep, Integral)
+                or not 1 <= self.keep <= self.stride):
+            raise ValueError("keep must be an integer between one and stride")
 
     def __call__(self, times, frequencies, amplitudes) -> np.ndarray:
         times = np.asarray(times)
         if times.ndim != 1 or times.size < 4:
             raise ValueError("The native grid must have at least four knots")
-        if self.stride == 1:
+        if self.keep == self.stride:
             return times
         keep = (times - times[0] <= self.edge_seconds) | (times[-1] - times <= self.edge_seconds)
-        keep[::self.stride] = True
+        keep |= np.arange(times.size) % self.stride < self.keep
         keep[:2] = keep[-2:] = True
         return times[keep]
 

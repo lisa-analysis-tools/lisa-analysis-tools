@@ -17,9 +17,10 @@ sys.path.pop(0)
 def test_dispatch_counts_whole_native_only_once():
     from lisatools.reftemplate import NativeKnotGrid
 
-    args = SimpleNamespace(strides=[1, 4, 1, 4], edge_seconds=[0, 3600], marching_a=[0.5])
+    args = SimpleNamespace(strides=[1, 4, 1, 4], edge_seconds=[0, 3600], drop_every=[8], marching_a=[0.5])
     methods = {name: (cls, policy, meta) for name, cls, policy, meta in sweep.policies(args)}
-    assert len(list(sweep.policies(args))) == len(methods) == 5
+    assert len(list(sweep.policies(args))) == len(methods) == 7
+    assert methods["drop_1_in_8_edge_3600"][1] == NativeKnotGrid(8, 3600, keep=7)
     assert methods["hermite4_native"] == (sweep.Paired, None, {"stride": 1, "edge_seconds": 0})
     assert methods["sparse"][0] is sweep.Sparse
     assert methods["stride_4_edge_3600"][1] == NativeKnotGrid(4, 3600)

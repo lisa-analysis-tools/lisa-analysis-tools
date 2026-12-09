@@ -15,6 +15,14 @@ def test_native_subset_and_edge_duration():
     np.testing.assert_array_equal(NativeKnotGrid(32)(times, None, None), times[[0, 1, -2, -1]])
 
 
+def test_near_native_density_skips_only_one_in_eight_interior_knots():
+    times = np.arange(32.)
+    grid = NativeKnotGrid(8, edge_seconds=7, keep=7)
+    np.testing.assert_array_equal(grid(times, None, None), np.delete(times, [15, 23]))
+    with pytest.raises(ValueError):
+        NativeKnotGrid(4, keep=5)
+
+
 @pytest.mark.parametrize("stride,edge", [(0, 0), (1.5, 0), (True, 0), (2, -1), (2, np.inf)])
 def test_invalid_density(stride, edge):
     with pytest.raises(ValueError):

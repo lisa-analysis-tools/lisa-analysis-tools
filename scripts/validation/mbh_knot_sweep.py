@@ -200,6 +200,14 @@ def policies(args):
                 NativeKnotGrid(stride, edge),
                 dict(stride=stride, edge_seconds=edge),
             )
+    for period in dict.fromkeys(args.drop_every):
+        for edge in dict.fromkeys(args.edge_seconds):
+            yield (
+                f"drop_1_in_{period}_edge_{edge:g}",
+                Paired,
+                NativeKnotGrid(period, edge, keep=period - 1),
+                dict(stride=period, keep=period - 1, edge_seconds=edge),
+            )
     for a in dict.fromkeys(args.marching_a):
         yield f"marching_a{a:g}", Paired, marching_node_grid(a), dict(marching_a=a)
 
@@ -231,6 +239,7 @@ def run(args, emit):
             directions=args.directions,
             scales=args.scales,
             strides=args.strides,
+            drop_every=args.drop_every,
             edge_seconds=args.edge_seconds,
             marching_a=args.marching_a,
             subdivisions=4,
@@ -354,6 +363,8 @@ def main():
     )
     p.add_argument("--scales", nargs="+", type=int, choices=H.SCALES, default=H.SCALES)
     p.add_argument("--strides", nargs="+", type=int, default=[8, 4, 2, 1])
+    p.add_argument("--drop-every", nargs="+", type=int, default=[], metavar="N",
+                   help="near-native grids that omit every N-th interior knot (N >= 3)")
     p.add_argument("--edge-seconds", nargs="+", type=float, default=[0, 3600])
     p.add_argument(
         "--marching-a", nargs="*", type=float, default=[1.0], help="empty disables marching"
@@ -363,6 +374,8 @@ def main():
     args = p.parse_args()
     if not args.mojito or min(args.strides) < 1:
         p.error("Supply a Mojito directory and positive strides")
+    if any(n < 3 for n in args.drop_every):
+        p.error("--drop-every needs periods of at least three; --strides 2 covers half density")
     if any(not np.isfinite(e) or e < 0 for e in args.edge_seconds):
         p.error("Edge windows must be finite and nonnegative")
     if any(not np.isfinite(a) or a <= 0 for a in args.marching_a):
