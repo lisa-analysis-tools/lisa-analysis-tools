@@ -160,7 +160,27 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
         self.assertIs(call.kwargs["fill_splines"], False)
         nodes = call.kwargs["evaluation_times"]
         np.testing.assert_array_equal(nodes, self.het.correction.nodes)
-        self.assertLess(np.size(nodes), 400)
+        self.assertLess(np.size(nodes), 500)  # 343 (141 marching), of 15316 phentax nodes
+
+    def test_grid_is_refined_where_the_envelope_varies_fast(self):
+        """The default grid is the marching grid plus sample times where the reference's TDI
+        envelope varies fast relative to itself. This fixture has no near-null (no envelope dips
+        below 30 % near the merger): the extra nodes go to the last hours before the merger, and
+        a later arrival is followed more closely than on the marching grid alone."""
+        marching = mbh_heterodyned_template(self.wf, refine=None)
+        marching.set_reference(*THETA)
+        refined, given = self.het.correction.nodes, marching.correction.nodes
+        extra = np.setdiff1d(refined, given)
+        self.assertTrue(np.isin(given, refined).all())
+        self.assertTrue(np.isin(extra, self.het.correction.times).all())
+        self.assertGreater(extra.size, 50)  # 202
+        merger = T0 + t_merge
+        self.assertTrue((np.abs(extra - merger) < 6 * 3600.0).all())  # -5.3 h to +17 min
+        late = _changed(t_merge=t_merge + 1.0)
+        own = self.het.fallback(*late)[0]
+        errors = [_relative(het(*late)[0], own, own - self.h0) for het in (self.het, marching)]
+        self.assertTrue(self.het.last_heterodyned.all() and marching.last_heterodyned.all())
+        self.assertLess(errors[0], min(1e-4, errors[1] / 3))  # 2.4e-5 against 1.5e-4
 
     def test_batch_mixes_heterodyned_and_fallback_rows(self):
         near, far = self.het(*NEAR)[0][0], self.het.fallback(*FAR)[0][0]

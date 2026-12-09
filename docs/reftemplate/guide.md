@@ -88,7 +88,10 @@ change of the phase of `zeta / E0` between neighbouring nodes, counted where bot
 - MBHB `edge_margin` [s], default 300: a proposal's tracks must cover the reference's span less
   `edge_margin` at each end, and its signal stay within that span plus `edge_margin`. `a`, default
   2: the nodes are marched along the reference's modes (Cornish, arXiv:2609.28316, Sec. II.3), every
-  tolerance scaled by `a`; `a = 2` gives 141 nodes, where phentax's grid has 4976.
+  tolerance scaled by `a`. `refine`, default 0.1, adds sample times to the reference's grid where
+  its TDI envelope varies quickly, including near response nulls. `lo`, default 0.005, sets the
+  minimum usable envelope relative to its local peak. Use `refine=None, lo=0.03` for the original
+  marching grid.
 - `precision="single"` (default) keeps the tables, the dense reference tracks, the spline
   coefficients and the sample offsets in single precision; `h0`, the carriers and the node values
   stay double.
@@ -97,7 +100,8 @@ change of the phase of `zeta / E0` between neighbouring nodes, counted where bot
 
 `err = sqrt(<delta|delta>)`, `delta` the heterodyned minus the fallback template, is the standard
 deviation of the `logL` error over noise; a step is the offset of one parameter with `<dh|dh> = 1`.
-Worst `err` at one / ten steps, one source each, on a CPU (`scripts/validation/heterodyned_out/`):
+Initial synthetic CPU baselines in `scripts/validation/heterodyned_out/`, worst `err` at one and ten
+steps. The MBHB figures below use the original marching grid and analytic noise weights.
 
 - EMRI, 8 d, no plunge, SNR 50: 7.3e-5 / 7.7e-4 (`n_side` 30: 1.8e-4 / 1.9e-3; full band: 5.2e-5 /
   5.4e-4). The tail also applies at the end of the data, where this source needs none: `tail=0`
@@ -114,8 +118,10 @@ Worst `err` at one / ten steps, one source each, on a CPU (`scripts/validation/h
   row's nodes then move by 1e-7 s, and its node count could change by one on another source.
 - CPU time per call, heterodyned / fallback: EMRI 8 d 0.042 / 0.298 s, EMRI 36 d 0.201 / 1.287 s,
   MBHB 0.121 / 1.770 s. A reference takes 1.0 s, 8.5 s, 5.0 s and holds 13 MB, 119 MB, 68 MB.
-- Not measured: anything on a GPU or with JAX; the mojito sources; the share of proposals a real
-  chain keeps inside the rule (all validation proposals at one and ten steps were heterodyned).
+- The Mojito catalogue results are in `scripts/validation/heterodyned_out/mojito/SUMMARY.md`.
+  The new MBHB tables use the refined grid and the Run 2 XYZ covariance convolved with the
+  validation STFT window. Each noise model defines its own proposal step sizes.
+- GPU and JAX timings and the fraction of proposals accepted by the rule in a real chain are open.
 
 ## Adding a source
 

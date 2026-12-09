@@ -89,14 +89,17 @@ def mbh_heterodyned_template(
     fallback=None,
     max_drift=0.6,
     a=2.0,
-    lo=0.03,
+    refine=0.1,
+    lo=0.005,
     edge_margin=300.0,
     precision="single",
 ) -> HeterodynedTemplate:
     """:class:`HeterodynedTemplate` of an on-the-fly MBH ``waveform`` with an STFT target.
 
     The correction is :class:`DenseTracks` on the reference's samples, with nodes marched along
-    its mode carriers; a proposal's response runs on those nodes only. Every template, from the
+    its mode carriers and refined where the reference's TDI envelope dips (``refine``: the
+    (3,3) and (4,4) modes of light binaries cross the TDI-2 near-null at ``f ~ 1 / (4L)`` before
+    the merger); a proposal's response runs on those nodes only. Every template, from the
     correction or the fallback, is put on the full data STFT grid (``start_times = data_t0``).
 
     Args:
@@ -107,7 +110,10 @@ def mbh_heterodyned_template(
             other option).
         max_drift: As :class:`HeterodynedTemplate`.
         a: Tolerance factor of :func:`marching_grid`.
-        lo, edge_margin, precision: As :class:`DenseTracks`.
+        refine, lo: As :class:`DenseTracks`. The refined grid uses the nodes down to 0.5 % of
+            the local maximum of ``|E0|`` (``lo = 0.005``): its nodes resolve the dips that
+            ``lo = 0.03`` was there to step over. ``refine=None, lo=0.03`` is the earlier grid.
+        edge_margin, precision: As :class:`DenseTracks`.
 
     Raises:
         ValueError: if the waveform's analysis domain is not STFT, or if ``fallback`` has the
@@ -151,6 +157,7 @@ def mbh_heterodyned_template(
         to_domain=to_domain,
         lo=lo,
         edge_margin=edge_margin,
+        refine=refine,
         precision=precision,
         xp=xp,
     )
