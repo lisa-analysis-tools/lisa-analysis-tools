@@ -233,6 +233,8 @@ def escalate(
     """New ``D`` for decimated cells that failed the executor's check: the shortest ladder FFT
     with at least twice their bins (same ``j_c``), or full cadence when that ``D`` would be 2 or
     less, when ``forced``, or when full cadence is then the cheaper (:func:`_full_cadence_rule`).
+    A failed cell containing the track onset goes straight to full cadence. On a
+    partial ramp the folded low-frequency leakage can survive a second outer-bin check.
     Their extent and crossfades are kept: their neighbours are not touched.
 
     Args:
@@ -248,6 +250,11 @@ def escalate(
     xp = cells.xp
     ladder = plan_constants(grid, tol, xp).ladder
     D, M, wide = _ladder_fit(ladder, 2 * (grid.nperseg // cells.D), xp)
+    first = _first_time(grid, cells.segment, xp)
+    onset = summary.knots[cells.family, summary.edge_lo[cells.family]]
+    left = first + (cells.a - cells.h_l) * grid.dt
+    right = first + (cells.e + cells.h_r) * grid.dt
+    wide |= (left <= onset) & (onset < right)
     wide = wide if forced is None else wide | forced
     full, buffered = _full_cadence_rule(cells, D, M, wide, summary, grid, fft_weight, buffered)
     return replace(cells, D=xp.where(full, 1, D), j_c=xp.where(full, 0, cells.j_c)), buffered

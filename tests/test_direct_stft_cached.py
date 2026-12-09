@@ -2,10 +2,11 @@
 
 The three systems of ``scripts/mbh/direct_stft_spike.py`` (track knots cached in
 ``scripts/mbh/direct_stft_out/cache/``; skipped when the cache is absent) on its three grids, at
-``tol`` 1e-4 and 1e-5: every segment within ``tol``, at depth 0 and at full depth; and the gate of
-Task 5 at full depth: evaluations at most ``GATE`` times the prototype's "split + refine" row of
-the same case. Each file holds the knots ``x (8, n)``, the complex envelopes ``c (8, 3, n)`` and
-the carrier phases ``phi (8, n)`` of 8 sub-sources; sub-sources ``s`` and ``s + 4`` are a mode and
+``tol`` 1e-4 and 1e-5, check every segment at depths 0, 1 and full. Check absolute costs against
+the accurate 9a5b2bf7 baseline. At full depth keep the original prototype cost gate, and for its
+nine misses also compare against replay at matching accuracy. Each file holds the knots
+``x (8, n)``, the complex envelopes ``c (8, 3, n)`` and the carrier phases ``phi (8, n)`` of
+8 sub-sources. Sub-sources ``s`` and ``s + 4`` are a mode and
 its negative-m partner (the prototype's ``Tracks.families``). The cached tracks have no zero
 anchors (made in the TD domain): their start is a jump.
 
@@ -43,8 +44,8 @@ DAY, DT, T0 = 86400.0, 5.0, 97729089.327664  # the prototype's
 N_DATA = int(round(30 * DAY / DT))
 F_MIN, F_MAX = 5e-5, 5e-2
 TOLS = (1e-4, 1e-5)
-#: Depth 0 (one cell per span) and the full depth.
-DEPTHS = (0, FULL)
+#: The unsplit plan, the shipped default depth, and the full partition.
+DEPTHS = (0, 1, FULL)
 #: Member-sample pairs of the dense reference per call (memory: about 365 B each), at least one
 #: segment: one 7-day segment of the 8 members is 0.97 million.
 DENSE_PAIRS = 1_000_000
@@ -67,6 +68,38 @@ PROTOTYPE = {
     ("tracks_mbh_3e5_1.5e5_tm20_30d.npz", "tukey0.1_1d_contig"): (45262, 0.0348 * _DENSE_3E5),
     ("tracks_mbh_3e5_1.5e5_tm20_30d.npz", "tukey0.1_7d_contig"): (33148, 0.0159 * _DENSE_3E5),
     ("tracks_mbh_3e5_1.5e5_tm20_30d.npz", "hann_1d_hop4"): (79552, 0.0414 * _DENSE_3E5),
+}
+
+
+# Frozen before the onset fix. Each tolerance entry holds (evaluations at depth 0/1,
+# evaluations at full depth, worst prototype segment / tol). Depth 1 independently
+# reproduced the depth-0 counts in all 18 cases. The weekly 1e-4 prototype errors
+# printed as 1.0 in the tables were rescored on the original knots without rounding.
+BASELINE = {
+    (SYSTEMS[0], "tukey0.1_1d_contig"): ((326668, 89160, 1.5), (385100, 151710, 1.8)),
+    (SYSTEMS[0], "tukey0.1_7d_contig"): ((1925350, 76918, 1.048068), (1953172, 74622, 1.3)),
+    (SYSTEMS[0], "hann_1d_hop4"): ((625466, 207564, 1.3), (710208, 249492, 1.8)),
+    (SYSTEMS[1], "tukey0.1_1d_contig"): ((182530, 102934, 1.8), (255514, 174366, 1.6)),
+    (SYSTEMS[1], "tukey0.1_7d_contig"): ((956350, 75508, 0.85), (986110, 74540, 1.3)),
+    (SYSTEMS[1], "hann_1d_hop4"): ((676812, 201916, 1.4), (726460, 258880, 1.8)),
+    (SYSTEMS[2], "tukey0.1_1d_contig"): ((222480, 103186, 1.4), (291672, 174072, 1.4)),
+    (SYSTEMS[2], "tukey0.1_7d_contig"): ((844912, 59220, 1.049675), (849224, 57928, 1.3)),
+    (SYSTEMS[2], "hann_1d_hop4"): ((405556, 128372, 1.6), (468780, 193514, 1.7)),
+}
+
+
+# First prototype run reaching the nominal worst-segment accuracy when tightened in
+# steps of 0.9. Counts include every retry. Regenerate with direct_stft_cost_replay.py.
+MATCHED_COST = {
+    (SYSTEMS[0], "tukey0.1_1d_contig", 1e-4): 53502,
+    (SYSTEMS[0], "tukey0.1_1d_contig", 1e-5): 139350,
+    (SYSTEMS[0], "hann_1d_hop4", 1e-4): 139292,
+    (SYSTEMS[1], "tukey0.1_1d_contig", 1e-4): 74870,
+    (SYSTEMS[2], "tukey0.1_1d_contig", 1e-4): 53212,
+    (SYSTEMS[2], "tukey0.1_1d_contig", 1e-5): 111308,
+    (SYSTEMS[2], "tukey0.1_7d_contig", 1e-4): 33524,
+    (SYSTEMS[2], "hann_1d_hop4", 1e-4): 83040,
+    (SYSTEMS[2], "hann_1d_hop4", 1e-5): 130752,
 }
 
 
@@ -106,7 +139,7 @@ def dense_by_parts(tracks, grid):
             grid.bin_lo, grid.num_freqs,
         )  # fmt: skip
         stats = {}
-        parts.append(dense_stft(tracks, sub, stats=stats))
+        parts.append(dense_stft(tracks, sub, max_pairs=32768, stats=stats))
         evaluations += stats["evaluations"]
     return np.concatenate(parts, axis=2), evaluations
 
@@ -123,16 +156,18 @@ def segment_errors(got, want):
 )
 class CachedSystemsTest(unittest.TestCase):
     def test_worst_segment_within_tol_and_the_gate(self):
-        """Per case: every segment within ``tol`` (depth 0 and full depth); at full depth the
-        evaluations at most ``GATE`` times the prototype's (subtests ``check="gate"``)."""
+        """Accuracy and counted work on exactly the same tracks and active bins."""
         grids = prototype_grids()
         for name in SYSTEMS:
             tracks = load(name)
             for key, grid in grids.items():
                 dense, _ = dense_by_parts(tracks, grid)
+                costs = {}
                 for tol, depth in itertools.product(TOLS, DEPTHS):
                     stats = {}
-                    got = direct_stft(tracks, grid, tol, max_depth=depth, stats=stats)
+                    got = direct_stft(
+                        tracks, grid, tol, max_depth=depth, max_pairs=32768, stats=stats
+                    )
                     case = dict(system=name, grid=key, tol=tol, depth=depth)
                     with self.subTest(check="accuracy", **case):
                         err = segment_errors(got, dense)
@@ -140,11 +175,29 @@ class CachedSystemsTest(unittest.TestCase):
                         self.assertLessEqual(np.nanmax(err), tol)
                         # dead segments stay exactly zero
                         np.testing.assert_array_equal(got[:, :, np.isnan(err)], 0.0)
+                    i = TOLS.index(tol)
+                    unsplit, full, prototype_error = BASELINE[name, key][i]
+                    costs[tol, depth] = count = stats["evaluations"]
+                    expected = full if depth == FULL else unsplit
+                    with self.subTest(check="accurate-cost-regression", **case):
+                        self.assertLessEqual(count, 1.15 * expected)
                     if depth == FULL:
-                        prototype = PROTOTYPE[(name, key)][TOLS.index(tol)]
-                        ratio = round(stats["evaluations"] / prototype, 2)
-                        with self.subTest(check="gate", ratio=ratio, **case):
-                            self.assertLessEqual(stats["evaluations"], GATE * prototype)
+                        with self.subTest(check="partition-cost", **case):
+                            self.assertLessEqual(count, costs[tol, 0])
+                        prototype = PROTOTYPE[name, key][i]
+                        ratio = count / prototype
+                        print(
+                            f"{name} {key} {tol:g}: depth 0/1/full evaluations "
+                            f"{costs[tol, 0]}/{costs[tol, 1]}/{count}, full/prototype "
+                            f"{ratio:.3f}, prototype worst/tol {prototype_error:.6g}, "
+                            f"legacy 1.5x gate {'PASS' if ratio <= GATE else 'FAIL'}"
+                        )
+                        with self.subTest(check="prototype-cost-original", ratio=ratio, **case):
+                            self.assertLessEqual(count, GATE * prototype)
+                        matched = MATCHED_COST.get((name, key, tol))
+                        if matched is not None:
+                            with self.subTest(check="prototype-cost-matched", **case):
+                                self.assertLessEqual(count, GATE * matched)
 
 
 if __name__ == "__main__":
