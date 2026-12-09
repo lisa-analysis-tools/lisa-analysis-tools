@@ -149,3 +149,12 @@ def test_evaluate_fences_the_actual_output_before_host_snapshot():
     out, _ = sweep.evaluate(lambda: fields, (), grid, fence)
     assert len(calls) == 2 and calls[0] is None and calls[1] is fields
     assert np.all(out[0] == 4)
+
+
+def test_scratch_direct_reference_preserves_saved_pixels_and_existing_file(tmp_path):
+    pixels = np.arange(18, dtype=np.complex128).reshape(3, 2, 3) * (1 + 1j)
+    path = tmp_path / "direct3-reference.npy"
+    sweep.save_direct_reference(path, pixels)
+    np.testing.assert_array_equal(np.load(path, allow_pickle=False), pixels)
+    with pytest.raises(FileExistsError):
+        sweep.save_direct_reference(path, np.zeros_like(pixels))

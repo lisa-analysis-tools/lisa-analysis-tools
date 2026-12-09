@@ -169,6 +169,12 @@ def dense_phase(args, wf, grid, rows, kw, sync, meta, emit):
         np.savez(f, setup=json.dumps(meta, sort_keys=True), **pixels)
 
 
+def save_direct_reference(path, pixels):
+    """Archive the host snapshot of the existing positive-cubic-tolerance reference call."""
+    with path.open("xb") as stream:
+        np.save(stream, pixels, allow_pickle=False)
+
+
 def equal_fields(batch, i, singleton):
     return all(
         a[i : i + 1].shape == b.shape
@@ -301,6 +307,8 @@ def compare_phase(args, src, wf, grid, rows, kw, sync, meta, emit):
                     a, b, c = pinned[0][0], free[0][0], candidate[0][0]
                     if i == 0:
                         ref = a, b, dense
+                        if args.direct_reference_output is not None:
+                            save_direct_reference(args.direct_reference_output, c)
                     emit(
                         dict(
                             kind="baseline",
@@ -430,10 +438,18 @@ def main():
     parser.add_argument("--cache", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument(
+        "--direct-reference-output",
+        type=Path,
+        help="optional .npy scratch output of the free direct sparse reference (compare phase)",
+    )
+    parser.add_argument(
         "--max-elements", type=int, default=2**20, help="reference table block target"
     )
     parser.add_argument("--coverage", choices=("pilot", "remaining"), default="pilot")
     args = parser.parse_args()
+    if args.direct_reference_output is not None:
+        if args.phase != "compare" or args.direct_reference_output.exists():
+            parser.error("--direct-reference-output requires --phase compare and a new path")
     if not args.mojito:
         parser.error("Pass --mojito or set MOJITO_DATA_PATH")
     with args.out.open("x") as stream:
