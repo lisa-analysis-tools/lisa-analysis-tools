@@ -97,7 +97,7 @@ def test_opt_in_and_matching_fallback():
     with pytest.raises(RuntimeError, match="set_reference"):
         het(0.0)
     wf.xp = object()
-    with pytest.raises(ValueError, match="CPU"):
+    with pytest.raises(ValueError, match="NumPy or CUDA CuPy"):
         mbh_heterodyned_template(wf, method="native_hermite")
 
 

@@ -110,10 +110,11 @@ def mbh_heterodyned_template(
     Args:
         waveform: A ``TDTDIOnFlyWaveformBase`` (``PhenomTHMTDIOnFlyWaveform``): the tracks.
         method: ``"sparse"`` (default) or ``"native_hermite"``. The latter uses PhenomTHM's
-            own anchored TDI output splines on the NumPy CPU backend, four Hermite subdivisions
-            per union interval and double precision. This experimental method evaluates moving
-            support edges exactly. In each occupied subcell it bounds the total variation of the
-            relative phase by its width times a Bernstein bound on the absolute phase rate.
+            own anchored TDI output splines on NumPy or CuPy, four Hermite subdivisions
+            per union interval and double precision. On unmatched samples this experimental
+            method subtracts the full reference or adds the proposal from its configured
+            correction grid, each on its own clock. In each occupied subcell it bounds total
+            relative phase variation by the width times a Bernstein bound on the absolute phase rate.
             A bound above 0.6 rad selects direct native samples for that mode and subcell.
             See :class:`NativeHermiteTemplate` for the per-row diagnostics.
             Incompatible ordered modes, unusable tracks, disjoint sampled support and nonfinite
@@ -174,7 +175,13 @@ def mbh_heterodyned_template(
         if response_grid is not None:
             tracks_waveform = copy(waveform)
             tracks_waveform.node_grid = response_grid
-        return NativeHermiteTemplate(tracks_waveform, grid, on_grid, row_keywords)
+        return NativeHermiteTemplate(
+            tracks_waveform,
+            grid,
+            on_grid,
+            row_keywords,
+            full_reference_waveform=waveform if response_grid is not None else None,
+        )
 
     def to_domain(times, dh):
         times = xp.broadcast_to(xp.asarray(times), (dh.shape[0], times.size))
