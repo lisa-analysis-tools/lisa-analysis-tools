@@ -47,13 +47,16 @@ Examples::
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
 import statistics
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -281,8 +284,24 @@ def waveform_configurations(rows, names, alpha, backend, max_pairs=DEFAULT_MAX_P
         wf = waves[days]
         hann_window = None if window is None else hann(wf.nperseg, sym=False)
 
-        def adapter(tol=1e-4, depth=None, wf=wf, overlap=overlap, window=hann_window):
-            return MBHDirectSTFT(wf, tol, overlap=overlap, window=window, max_depth=depth, max_pairs=max_pairs)
+        def adapter(
+            tol=1e-4,
+            depth=None,
+            *,
+            family_backend="array",
+            wf=wf,
+            overlap=overlap,
+            window=hann_window,
+        ):
+            return MBHDirectSTFT(
+                wf,
+                tol,
+                overlap=overlap,
+                window=window,
+                max_depth=depth,
+                max_pairs=max_pairs,
+                family_backend=family_backend,
+            )
 
         own = overlap == 1 and window is None
         yield name, adapter().grid, Waveform(wf, adapter, params, own)
@@ -291,17 +310,32 @@ def waveform_configurations(rows, names, alpha, backend, max_pairs=DEFAULT_MAX_P
 # ------------------------------------------------------------------------------------------------
 # one configuration
 # ------------------------------------------------------------------------------------------------
-def bench(tracks, grid, tol, depth, xp, repeat, waveform=None, max_pairs=DEFAULT_MAX_PAIRS):
+def bench(
+    tracks,
+    grid,
+    tol,
+    depth,
+    xp,
+    repeat,
+    waveform=None,
+    max_pairs=DEFAULT_MAX_PAIRS,
+    *,
+    family_backend="array",
+):
     """Time one configuration and print its block."""
 
     def direct(stats=None):
-        return direct_stft(tracks, grid, tol, max_depth=depth, stats=stats, max_pairs=max_pairs)
+        return direct_stft(
+            tracks,
+            grid,
+            tol,
+            max_depth=depth,
+            stats=stats,
+            max_pairs=max_pairs,
+            family_backend=family_backend,
+        )
 
-    try:
-        total, out = time_calls(direct, xp, repeat)
-    except NotImplementedError as exc:  # a depth the core does not have yet
-        print(f"  not run: {exc}")
-        return
+    total, out = time_calls(direct, xp, repeat)
     runs = []
 
     def direct_with_stats():
@@ -313,7 +347,13 @@ def bench(tracks, grid, tol, depth, xp, repeat, waveform=None, max_pairs=DEFAULT
     counters = {}
 
     def dense():  # the warm-up call fills the counters, the timed ones run without stats
-        return dense_stft(tracks, grid, stats=None if counters else counters, max_pairs=max_pairs)
+        return dense_stft(
+            tracks,
+            grid,
+            stats=None if counters else counters,
+            max_pairs=max_pairs,
+            family_backend="array",
+        )
 
     dense_seconds, reference = time_calls(dense, xp, repeat)
 
@@ -334,10 +374,14 @@ def bench(tracks, grid, tol, depth, xp, repeat, waveform=None, max_pairs=DEFAULT
     if waveform is None:
         print(f"  {'  tracks hand-over':60s} {'n/a':>10s}  (cache: fitted and moved before timing)")
     else:
-        adapter = waveform.adapter(tol, depth)
+        adapter = waveform.adapter(tol, depth, family_backend=family_backend)
         hand_over, _ = time_calls(lambda: adapter.tracks(*waveform.params), xp, repeat)
         print(row("  tracks hand-over (sparse response + coefficients)", hand_over))
-        whole, _ = time_calls(lambda: adapter(*waveform.params), xp, repeat)
+        whole, placed = time_calls(lambda: adapter(*waveform.params), xp, repeat)
+        adapter_worst, _, _ = errors(
+            asnumpy(power(placed[0] - reference, xp)), asnumpy(power(reference, xp))
+        )
+        print(f"  measured error, placed adapter vs array core dense: worst {adapter_worst:.3g}")
         print(row("DIRECT whole adapter call (hand-over + direct_stft, no stats)", whole))
     print(row("DENSE core dense_stft (same splines)", dense_seconds))
     print(f"  direct (no stats) is {speedup(dense_seconds, total):.2f} x faster than core dense")
@@ -359,6 +403,23 @@ def bench(tracks, grid, tol, depth, xp, repeat, waveform=None, max_pairs=DEFAULT
         f"{(2 * complex_points + stats['rfft_points']) / max(counters['rfft_points'], 1):.3f} of "
         f"dense (2 x complex + real points); cells {stats['cells']}, redone {stats['redone']}, "
         f"full-cadence (row, segment) pairs {stats['full_buffers']}"
+    )
+
+    elapsed = dict(direct=total, instrumented=staged, same_tracks_dense=dense_seconds)
+    if waveform is not None:
+        elapsed.update(tracks=hand_over, adapter=whole)
+    return dict(
+        status="measured",
+        seconds=elapsed,
+        within_tol=bool(worst <= tol and (waveform is None or adapter_worst <= tol)),
+        adapter_worst_segment_l2=(
+            adapter_worst if waveform is not None and np.isfinite(adapter_worst) else None
+        ),
+        worst_segment_l2=worst if np.isfinite(worst) else None,
+        overall_l2=overall if np.isfinite(overall) else None,
+        evaluations=stats["evaluations"],
+        dense_evaluations=counters["evaluations"],
+        host_steps=steps,
     )
 
 
@@ -491,6 +552,13 @@ def main():
     )
     p.add_argument("--core-max-pairs", type=int, default=DEFAULT_MAX_PAIRS,
                    help="member-sample workspace cap inside the executor, 0 for unbounded")
+    p.add_argument(
+        "--family-backend",
+        choices=("array", "native", "jax"),
+        default="array",
+        help="Direct family sampler for both the frozen transform and waveform adapter",
+    )
+    p.add_argument("--out", type=Path, help="optional fresh JSONL results file")
     args = p.parse_args()
     if args.core_max_pairs < 0:
         p.error("--core-max-pairs must be nonnegative")
@@ -501,9 +569,28 @@ def main():
     if args.segments and args.source == "waveform":
         p.error("--segments: the production path always builds the whole grid")
     backend = resolve_backend(args.backend, args.source)
-    xp = backend.xp
-    header(args, backend)
+    if args.family_backend == "native":
+        from lisatools.direct_stft._family import native_kernel
 
+        native_kernel(backend.xp)
+    elif args.family_backend == "jax":
+        import jax
+
+        dev = jax.device_put(np.float64(0)).device
+        if backend.xp is np and dev.platform != "cpu":
+            p.error("Set JAX_PLATFORMS=cpu for the NumPy benchmark")
+        if backend.xp is not np and (
+            dev.platform != "gpu" or dev != jax.local_devices()[backend.xp.cuda.Device().id]
+        ):
+            p.error("JAX and CuPy must use the same GPU")
+    header(args, backend)
+    print(f"direct family sampler: {args.family_backend}; dense family sampler: array")
+    with args.out.open("x") if args.out else nullcontext() as output:
+        run_cases(args, backend, core_max_pairs, output)
+
+
+def run_cases(args, backend, core_max_pairs, output):
+    xp = backend.xp
     alpha = args.tukey_alpha
     for rows in batches(args.batch, args.systems):
         if args.source == "cache":
@@ -517,7 +604,9 @@ def main():
                 bounds = [int(v) if v else None for v in args.segments.split(":")]
                 grid = sub_grid(grid, np.arange(grid.start.size)[slice(*bounds)])
             if waveform is not None:  # built before timing; the hand-over is timed apart
-                tracks = waveform.adapter().tracks(*waveform.params)
+                tracks = waveform.adapter(family_backend=args.family_backend).tracks(
+                    *waveform.params
+                )
             for tol in args.tol:
                 for depth in args.max_depth:
                     print(
@@ -526,9 +615,34 @@ def main():
                         f"max_depth {depth_label(depth)}"
                     )
                     try:
-                        bench(tracks, grid, tol, depth, xp, args.repeat, waveform, core_max_pairs)
+                        record = bench(
+                            tracks,
+                            grid,
+                            tol,
+                            depth,
+                            xp,
+                            args.repeat,
+                            waveform,
+                            core_max_pairs,
+                            family_backend=args.family_backend,
+                        )
                     except MemoryError as exc:  # CuPy's OutOfMemoryError is one: go on
                         print(f"  out of memory, configuration skipped: {exc}")
+                        record = dict(status="out_of_memory")
+                    if output is not None:
+                        record.update(
+                            family_backend=args.family_backend,
+                            dense_family_backend="array",
+                            backend=backend.name,
+                            max_pairs=core_max_pairs,
+                            source=args.source,
+                            batch=rows,
+                            grid=name,
+                            segments=args.segments,
+                            tol=tol,
+                            depth=depth,
+                        )
+                        print(json.dumps(record, allow_nan=False), file=output, flush=True)
                     held = release(xp)
                     memory = f"  peak resident memory of this process: {peak_memory_mb():.0f} MB"
                     if held is not None:

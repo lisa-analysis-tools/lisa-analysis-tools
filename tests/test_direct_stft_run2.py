@@ -25,7 +25,8 @@ def test_metrics_obey_xyz_norm_and_report_dead_segment_leakage():
     assert run.compare(0 * ref, ref, w)["mismatch"] is None
 
 
-def test_control_runner_compares_both_oracles_and_keeps_complete_timings(monkeypatch):
+@pytest.mark.parametrize("bad_jax", [False, True])
+def test_control_runner_compares_both_oracles_and_keeps_complete_timings(monkeypatch, bad_jax):
     import lisatools.sources.bbh.direct_stft as adapter_module
 
     grid = SegmentGrid(1e8, 5, np.array([0]), 8, np.ones(8), 1, 4)
@@ -41,19 +42,29 @@ def test_control_runner_compares_both_oracles_and_keeps_complete_timings(monkeyp
             return self.scale * h, np.array([1 / 40]), np.array([grid.t0])
 
     class Adapter(Wave):
-        def __init__(self, wf, tol=1e-4, max_depth=None, max_pairs=None):
-            super().__init__(wf.scale)
+
+        def __init__(self, wf, tol=1e-4, max_depth=None, max_pairs=None, family_backend="array"):
+            # Offset two candidates in opposite directions within tol of dense.
+            # When bad_jax=True only their direct-to-direct comparison fails.
+            shift = 0.75 * tol if family_backend == "array" else 0
+            if family_backend == "jax" and bad_jax:
+                shift = -0.75 * tol
+            super().__init__(wf.scale + shift)
             self.grid = grid
 
         def tracks(self, *args, **kwargs):
             return SimpleNamespace(xp=np)
 
-    def dense(tracks, grid, stats=None, **kwargs):
+    def dense(tracks, grid, *, family_backend, stats=None, **kwargs):
+        assert family_backend == "array"
         if stats is not None:
             stats.update(evaluations=100, rfft_points=24)
         return h
 
-    def direct(tracks, grid, tol, max_depth, stats=None, **kwargs):
+    seen = []
+
+    def direct(tracks, grid, tol, max_depth, *, family_backend, stats=None, **kwargs):
+        seen.append((max_depth, tol, family_backend, stats is not None))
         if stats is not None:
             stats.update(
                 evaluations=20,
@@ -96,14 +107,28 @@ def test_control_runner_compares_both_oracles_and_keeps_complete_timings(monkeyp
         backend="cpu",
         mojito_root=None,
         max_pairs=512,
+        family_backend=["array", "native", "jax"],
     )
     records = []
-    assert run.run_row(15, args, np, lambda _: None, records.append)
+    assert run.run_row(15, args, np, lambda _: None, records.append) == (not bad_jax)
     json.dumps(records, allow_nan=False)
-    assert len(records) == 8
+    assert len(records) == 20
+    assert records[1]["dense_family_backend"] == "array"
     for row in records[2:]:
         assert row["direct_vs"]["pyresponse"]["err_vs_ref"] > 0
-        assert row["core_vs_dense"]["err_vs_ref"] == 0 and row["within_tol"]
+        backend = row["family_backend"]
+        assert row["dense_family_backend"] == "array"
+        assert all((row["depth"], row["tol"], backend, stats) in seen for stats in (True, False))
+        assert row["core_vs_dense"]["err_vs_ref"] == 0
+        assert row["within_tol"] == (backend != "jax" or not bad_jax)
+        if backend == "array":
+            assert row["vs_array_direct"] is None
+        else:
+            assert row["vs_array_direct"]["core"]["err_vs_ref"] == 0
+            expected = (1.5 if backend == "jax" and bad_jax else 0.75) * row["tol"]
+            assert row["vs_array_direct"]["adapter"]["worst_segment_l2"] == pytest.approx(
+                expected / (1 + 0.75 * row["tol"])
+            )
         assert row["evaluation_fraction"] == 0.2 and row["fft_fraction"] == 1
         assert len(row["seconds"]["repeats"]) == len(row["core_seconds"]["repeats"]) == 2
 

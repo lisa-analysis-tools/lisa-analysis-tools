@@ -9,6 +9,17 @@ Run from the direct worktree. Use a fresh JSONL output outside the archive. One 
 
 Set `MOJITO_DATA_PATH` to the local catalogue and bricks. On the box, use the Python environment that imports this checkout. `--backend cuda12x` requests LAT, CuPy and x64 JAX on the same GPU. The three observations use the source-local epochs. The comparison fixes the instrument amplitudes at the Run 2 injection and uses zero Galactic foreground. Historical walker replay would require that walker's noise state and segment epochs.
 
+## Family sampler selection
+
+`--family-backend` selects ordered family sampling in both the adapter and the frozen-track direct transform. The default is `array`. The full-cadence oracle always uses `array` on the same tracks. In the Run 2 driver a list of samplers shares the source window, weights, dense oracle and frozen tracks. When the list includes `array`, it runs first at each depth and tolerance. Each port's `vs_array_direct` field then gives the placed adapter and frozen-core discrepancies against that array direct result. The exit gate includes worst-segment L2 and exact empty segments for both comparisons.
+
+```sh
+python scripts/mbh/direct_stft_run2.py --rows 15 --tols 1e-4 --depths 1 --family-backend array native jax --repeat 1 --out /tmp/mbh-family-row15.jsonl
+python scripts/mbh/direct_stft_benchmark.py --backend cpu --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig --segments 18:19 --max-depth 1 --tol 1e-4 --family-backend native --repeat 2 --out /tmp/mbh-family-cache.jsonl
+```
+
+The cache/adapter benchmark takes one sampler per invocation. Its optional `--out` writes a fresh JSONL with selector, oracle, repeats, accuracy and cost per case. The native sampler requires the LAT backend's `mbh_direct_family_track` binding. The JAX sampler uses x64 on the array owner's device. On a CUDA box select its installed LAT backend with `--backend cuda12x` (or its CUDA version).
+
 ## Reference and normalization
 
 - `pyresponse` is the Run 2 MBHB waveform specified in `blocks/mbh.yaml`. `onfly` uses the same physical parameters and start, with on-the-fly TDI and configurable Phenom coarse-graining (scale 12 by default). `same_tracks_dense` uses the exact dense evaluation of the same on-the-fly splines as the direct transform. The runner compares the public adapter against all three, and compares the transform in isolation against the frozen splines.
@@ -70,6 +81,7 @@ The direct worst-segment errors in these cases were 0.069–0.254 times nominal.
 ```sh
 .claude/pyoverlay/py -m pytest -q tests/test_direct_stft_onset.py
 .claude/pyoverlay/py -m pytest -q tests/test_direct_stft_run2.py
+.claude/pyoverlay/py -m pytest -q tests/test_direct_stft_benchmark.py
 .claude/pyoverlay/py -m pytest -q tests/test_mojito_run2_noise.py
 .claude/pyoverlay/py scripts/mbh/direct_stft_cost_replay.py > /tmp/mbh-prototype-replay.jsonl
 .claude/pyoverlay/py -m pytest -qs tests/test_direct_stft_cached.py

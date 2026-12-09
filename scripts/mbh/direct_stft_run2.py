@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from itertools import product
 import os
 import resource
 import subprocess
@@ -186,19 +187,21 @@ def run_row(index, args, xp, sync, emit):
     if tracks.xp is not xp:
         raise ValueError("On-the-fly track arrays are on a different backend")
     workspace = dict(max_pairs=args.max_pairs or None)
+    oracle = dict(**workspace, family_backend="array")
     reference, timings["same_tracks_dense"] = measure(
-        lambda: dense_stft(tracks, grid, **workspace), sync, args.repeat
+        lambda: dense_stft(tracks, grid, **oracle), sync, args.repeat
     )
     refs["same_tracks_dense"] = np.array(asnumpy(reference[0]), copy=True)
     del reference
     counts = {}
-    dense_stft(tracks, grid, stats=counts, **workspace)
+    dense_stft(tracks, grid, stats=counts, **oracle)
     if counts["evaluations"] <= 0 or counts["rfft_points"] <= 0:
         raise ValueError(f"Row {index} has no live dense transform on this grid")
     emit(
         dict(
             kind="baseline",
             row=index,
+            dense_family_backend="array",
             seconds=timings,
             dense_evaluations=counts["evaluations"],
             dense_rfft_points=counts["rfft_points"],
@@ -207,27 +210,37 @@ def run_row(index, args, xp, sync, emit):
         )
     )
     passed = True
-    for tol in args.tols:
-        for depth in args.depths:
-            adapter = MBHDirectSTFT(onfly, tol, max_depth=depth, **workspace)
+    for tol, depth in product(args.tols, args.depths):
+        array_adapter = array_core = None
+        for sampler in args.family_backend:
+            selected = dict(**workspace, max_depth=depth, family_backend=sampler)
+            adapter = MBHDirectSTFT(onfly, tol, **selected)
             result, elapsed = measure(lambda: adapter(*theta, **runtime), sync, args.repeat)
             candidate = place(result, grid, xp, whole_grid=True)
             del result
             core, core_time = measure(
-                lambda: direct_stft(tracks, grid, tol, max_depth=depth, **workspace),
+                lambda: direct_stft(tracks, grid, tol, **selected),
                 sync,
                 args.repeat,
             )
             from_tracks = asnumpy(core[0])
             del core
             stats = {}
-            direct_stft(tracks, grid, tol, max_depth=depth, stats=stats, **workspace)
+            direct_stft(tracks, grid, tol, stats=stats, **selected)
             metrics = {name: compare(candidate, ref, weights) for name, ref in refs.items()}
             transform = compare(from_tracks, refs["same_tracks_dense"], weights)
-            ok = all(
-                m["empty_segments_exact"] and m["worst_segment_l2"] <= tol
-                for m in (transform, metrics["same_tracks_dense"], metrics["onfly"])
-            )
+            checked = [transform, metrics["same_tracks_dense"], metrics["onfly"]]
+            vs_array = None
+            if sampler == "array" and len(args.family_backend) > 1:
+                array_adapter = candidate
+                array_core = np.array(from_tracks, copy=True)
+            elif array_adapter is not None:
+                vs_array = dict(
+                    adapter=compare(candidate, array_adapter, weights),
+                    core=compare(from_tracks, array_core, weights),
+                )
+                checked.extend(vs_array.values())
+            ok = all(m["empty_segments_exact"] and m["worst_segment_l2"] <= tol for m in checked)
             passed &= ok
             dropped = [asnumpy(v).tolist() for v in stats.pop("dropped_pairs")]
             emit(
@@ -245,6 +258,9 @@ def run_row(index, args, xp, sync, emit):
                     / counts["rfft_points"],
                     direct_vs=metrics,
                     core_vs_dense=transform,
+                    family_backend=sampler,
+                    dense_family_backend="array",
+                    vs_array_direct=vs_array,
                     within_tol=ok,
                     host_peak_rss_bytes=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
                     * (1 if sys.platform == "darwin" else 1024),
@@ -270,10 +286,20 @@ def main():
     parser.add_argument(
         "--backend", choices=["cpu", "cuda11x", "cuda12x", "cuda13x"], default="cpu"
     )
+    parser.add_argument(
+        "--family-backend",
+        nargs="+",
+        choices=("array", "native", "jax"),
+        default=["array"],
+        help="Direct samplers to compare on shared tracks. Including array also scores each port against array direct.",
+    )
     parser.add_argument("--scale", type=float, default=12)
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--out", type=Path, required=True, help="fresh JSONL path")
     args = parser.parse_args()
+    if len(set(args.family_backend)) != len(args.family_backend):
+        parser.error("--family-backend must name each sampler only once")
+    args.family_backend.sort(key=lambda name: name != "array")
     args.depths = [x if x == "full" else int(x) for x in args.depths]
     if (
         args.repeat < 1
@@ -311,6 +337,15 @@ def main():
             "and the installed JAX, CuPy and LAT backends."
         )
 
+    if "native" in args.family_backend:
+        from lisatools.direct_stft._family import native_kernel
+
+        native_kernel(xp)
+    if "jax" in args.family_backend:
+        from lisatools.direct_stft import (
+            _jax,
+        )  # verify optional implementation before waveform setup
+
     def sync(result):
         jax.block_until_ready(result)
         jax.effects_barrier()
@@ -331,6 +366,8 @@ def main():
                     ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
                 ).strip(),
                 requested_backend=args.backend,
+                family_backends=args.family_backend,
+                dense_family_backend="array",
                 backend=backend.name,
                 jax_backend=device.platform,
                 jax_x64=jax.config.x64_enabled,
