@@ -62,6 +62,7 @@ from scipy.signal.windows import hann
 
 import lisatools
 from lisatools.direct_stft import CubicTracks, dense_stft, direct_stft
+from lisatools.direct_stft.stft import DEFAULT_MAX_PAIRS
 from lisatools.utils.utility import asnumpy
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -267,7 +268,7 @@ def waveform_params(rows):
     return [np.ascontiguousarray(column) for column in table.T]
 
 
-def waveform_configurations(rows, names, alpha, backend):
+def waveform_configurations(rows, names, alpha, backend, max_pairs=DEFAULT_MAX_PAIRS):
     """HEAVY. ``(grid name, grid, Waveform)`` per grid; one waveform per segment length."""
     from lisatools.sources.bbh.direct_stft import MBHDirectSTFT
 
@@ -281,7 +282,7 @@ def waveform_configurations(rows, names, alpha, backend):
         hann_window = None if window is None else hann(wf.nperseg, sym=False)
 
         def adapter(tol=1e-4, depth=None, wf=wf, overlap=overlap, window=hann_window):
-            return MBHDirectSTFT(wf, tol, overlap=overlap, window=window, max_depth=depth)
+            return MBHDirectSTFT(wf, tol, overlap=overlap, window=window, max_depth=depth, max_pairs=max_pairs)
 
         own = overlap == 1 and window is None
         yield name, adapter().grid, Waveform(wf, adapter, params, own)
@@ -290,11 +291,11 @@ def waveform_configurations(rows, names, alpha, backend):
 # ------------------------------------------------------------------------------------------------
 # one configuration
 # ------------------------------------------------------------------------------------------------
-def bench(tracks, grid, tol, depth, xp, repeat, waveform=None):
+def bench(tracks, grid, tol, depth, xp, repeat, waveform=None, max_pairs=DEFAULT_MAX_PAIRS):
     """Time one configuration and print its block."""
 
     def direct(stats=None):
-        return direct_stft(tracks, grid, tol, max_depth=depth, stats=stats)
+        return direct_stft(tracks, grid, tol, max_depth=depth, stats=stats, max_pairs=max_pairs)
 
     try:
         total, out = time_calls(direct, xp, repeat)
@@ -312,7 +313,7 @@ def bench(tracks, grid, tol, depth, xp, repeat, waveform=None):
     counters = {}
 
     def dense():  # the warm-up call fills the counters, the timed ones run without stats
-        return dense_stft(tracks, grid, stats=None if counters else counters)
+        return dense_stft(tracks, grid, stats=None if counters else counters, max_pairs=max_pairs)
 
     dense_seconds, reference = time_calls(dense, xp, repeat)
 
@@ -345,7 +346,8 @@ def bench(tracks, grid, tol, depth, xp, repeat, waveform=None):
     steps = stats["host_steps"]
     print(
         f"  host steps of one direct call: FFT lengths {sorted(stats['fft_points'])} "
-        f"({steps['fft_lengths']} iterations of the loops over them, all rounds), "
+        f"({steps['fft_lengths']} distinct-length groups summed over rounds), "
+        f"{steps['chunks']} spline evaluation tiles, "
         f"{steps['check_rounds']} check rounds, {steps['tree_levels']} iterations over tree "
         "levels (the planner's); "
         "read-backs: not counted (listed in docs/direct_stft/porting.md)"
@@ -475,8 +477,8 @@ def main():
         "--max-depth",
         type=depth_value,
         nargs="+",
-        default=[0, "full"],
-        help="partition depths: integers, or full for the full depth (default: 0 full)",
+        default=[0, 1, "full"],
+        help="partition depths: integers, or full for the full depth (default: 0 1 full)",
     )
     p.add_argument("--batch", nargs="+", default=["1"], help="R, or the systems of one batch")
     p.add_argument("--repeat", type=int, default=3, help="timed calls after one warm-up (>= 1)")
@@ -487,7 +489,13 @@ def main():
         default=HOST_LABEL,
         help="label of the machine printed in headers and tables; the host name is never read",
     )
+    p.add_argument("--core-max-pairs", type=int, default=DEFAULT_MAX_PAIRS,
+                   help="member-sample workspace cap inside the executor, 0 for unbounded")
     args = p.parse_args()
+    if args.core_max_pairs < 0:
+        p.error("--core-max-pairs must be nonnegative")
+    core_max_pairs = args.core_max_pairs or None
+    print(f"executor max_pairs: {core_max_pairs}")
     if args.repeat < 1:
         p.error("--repeat must be at least 1")
     if args.segments and args.source == "waveform":
@@ -503,7 +511,7 @@ def main():
             grids = pick_grids(prototype_grids(alpha), args.grids)
             configurations = ((name, grid, None) for name, grid in grids.items())
         else:
-            configurations = waveform_configurations(rows, args.grids, alpha, backend)
+            configurations = waveform_configurations(rows, args.grids, alpha, backend, core_max_pairs)
         for name, grid, waveform in configurations:
             if args.segments:
                 bounds = [int(v) if v else None for v in args.segments.split(":")]
@@ -518,7 +526,7 @@ def main():
                         f"max_depth {depth_label(depth)}"
                     )
                     try:
-                        bench(tracks, grid, tol, depth, xp, args.repeat, waveform)
+                        bench(tracks, grid, tol, depth, xp, args.repeat, waveform, core_max_pairs)
                     except MemoryError as exc:  # CuPy's OutOfMemoryError is one: go on
                         print(f"  out of memory, configuration skipped: {exc}")
                     held = release(xp)

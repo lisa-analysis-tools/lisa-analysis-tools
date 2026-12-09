@@ -1,0 +1,148 @@
+"""Small runner controls. Injected generators never load source data or start Phenom/JAX."""
+
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from scripts.mbh import direct_stft_run2 as run
+from lisatools.reftemplate.grid import SegmentGrid
+
+
+def test_metrics_obey_xyz_norm_and_report_dead_segment_leakage():
+    ref = np.zeros((3, 2, 4), dtype=complex)
+    ref[0, 0, 0] = 2j
+    w = np.broadcast_to(np.eye(3)[:, :, None, None], (3, 3, 2, 4))
+    got = run.compare(2 * ref, ref, w)
+    assert got["err_vs_ref"] == np.sqrt(8)
+    assert got["mismatch"] == 0
+    assert got["segment_l2"] == [1, None]
+    assert got["empty_segments_exact"]
+    h = ref.copy()
+    h[2, 1, 0] = 1e-10
+    assert not run.compare(h, ref, w)["empty_segments_exact"]
+    assert run.compare(0 * ref, ref, w)["mismatch"] is None
+
+
+def test_control_runner_compares_both_oracles_and_keeps_complete_timings(monkeypatch):
+    import lisatools.sources.bbh.direct_stft as adapter_module
+
+    grid = SegmentGrid(1e8, 5, np.array([0]), 8, np.ones(8), 1, 4)
+    h = np.ones((1, 3, 1, 4), dtype=complex)
+
+    class Wave:
+        xp = np
+
+        def __init__(self, scale):
+            self.scale = scale
+
+        def __call__(self, *params, **kwargs):
+            return self.scale * h, np.array([1 / 40]), np.array([grid.t0])
+
+    class Adapter(Wave):
+        def __init__(self, wf, tol=1e-4, max_depth=None, max_pairs=None):
+            super().__init__(wf.scale)
+            self.grid = grid
+
+        def tracks(self, *args, **kwargs):
+            return SimpleNamespace(xp=np)
+
+    def dense(tracks, grid, stats=None, **kwargs):
+        if stats is not None:
+            stats.update(evaluations=100, rfft_points=24)
+        return h
+
+    def direct(tracks, grid, tol, max_depth, stats=None, **kwargs):
+        if stats is not None:
+            stats.update(
+                evaluations=20,
+                rfft_points=0,
+                fft_points={4: 12},
+                dropped_pairs=(np.array([], int), np.array([], int)),
+            )
+        return h
+
+    monkeypatch.setattr(
+        run,
+        "load_stft_preset",
+        lambda _: SimpleNamespace(checked_grid=lambda wf: grid, metadata=lambda g: {"t0": g.t0}),
+    )
+    src = SimpleNamespace(
+        ref_epoch=97729089.327664,
+        t0=grid.t0,
+        t_event=grid.t0 + 100,
+        t_end=grid.t0 + 40,
+        dt=2.5,
+        theta=(5.0,),
+        names=("m1",),
+    )
+    monkeypatch.setattr(run, "load_source", lambda *_: src)
+    monkeypatch.setattr(run, "orbits", lambda *a, **k: object())
+    monkeypatch.setattr(run, "generators", lambda *_: (Wave(2), Wave(1)))
+    monkeypatch.setattr(
+        run,
+        "run2_noise_weights",
+        lambda *a, **k: (np.broadcast_to(np.eye(3)[:, :, None, None], (3, 3, 1, 4)), {}),
+    )
+    monkeypatch.setattr(run, "dense_stft", dense)
+    monkeypatch.setattr(run, "direct_stft", direct)
+    monkeypatch.setattr(adapter_module, "MBHDirectSTFT", Adapter)
+    args = SimpleNamespace(
+        depths=[0, 1, "full"],
+        tols=[1e-4, 1e-5],
+        scale=12,
+        repeat=2,
+        backend="cpu",
+        mojito_root=None,
+        max_pairs=512,
+    )
+    records = []
+    assert run.run_row(15, args, np, lambda _: None, records.append)
+    json.dumps(records, allow_nan=False)
+    assert len(records) == 8
+    for row in records[2:]:
+        assert row["direct_vs"]["pyresponse"]["err_vs_ref"] > 0
+        assert row["core_vs_dense"]["err_vs_ref"] == 0 and row["within_tol"]
+        assert row["evaluation_fraction"] == 0.2 and row["fft_fraction"] == 1
+        assert len(row["seconds"]["repeats"]) == len(row["core_seconds"]["repeats"]) == 2
+
+
+def test_rejects_bad_direct_labels():
+    grid = SegmentGrid(1e8, 5, np.array([0]), 8, np.ones(8), 1, 4)
+    with pytest.raises(ValueError, match="segment label"):
+        run.place(
+            (np.zeros((1, 3, 1, 4), dtype=complex), np.array([1 / 40]), np.array([grid.t0 + 40])),
+            grid,
+            np,
+            whole_grid=True,
+        )
+
+
+def test_run2_block_builds_real_td_settings_and_preserves_physical_parameters(monkeypatch):
+    from lisatools.sources.bbh import waveform
+
+    block = run.read_yaml(run.RUN2_YAML.parent / "blocks" / "mbh.yaml")
+    src = SimpleNamespace(t0=1e8, dt=2.5, num=34560, ref_epoch=97729089.327664)
+    orbit = object()
+    monkeypatch.setattr(waveform, "PhenomTHMTDIWaveform", lambda **kw: kw)
+    monkeypatch.setattr(waveform, "PhenomTHMTDIOnFlyWaveform", lambda **kw: kw)
+    full, onfly = run.generators(src, orbit, run.load_stft_preset(), block, "cpu", 12)
+    for model in (full, onfly):
+        assert model["orbits"] is orbit and model["force_backend"] == "cpu"
+        assert model["data_td_settings"].N == 17280 and model["sampling_frequency"] == 0.2
+        assert model["waveform_t0"] == src.ref_epoch
+        assert model["tukey_alpha"] == 10000 / 86400
+        assert model["start_freq"] == 5e-5 and model["Tobs"] == 5259692
+    assert full["waveform_kwargs"]["coarse_grain"] is False
+    assert onfly["waveform_kwargs"]["coarse_graining_scale_factor"] == 12
+    assert full["order"] == 20 and "order" not in onfly
+
+
+def test_refuses_real_pixels_and_missing_array_labels():
+    grid = SegmentGrid(1e8, 5, np.array([0]), 8, np.ones(8), 1, 4)
+    h = np.zeros((1, 3, 1, 4))
+    with pytest.raises(ValueError, match="complex XYZ"):
+        run.place((h, np.array([1 / 40]), np.array([grid.t0])), grid, np)
+    with pytest.raises(ValueError, match="array backend"):
+        run.place((h.astype(complex), [1 / 40], np.array([grid.t0])), grid, np)

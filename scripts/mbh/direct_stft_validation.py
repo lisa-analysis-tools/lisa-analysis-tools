@@ -52,6 +52,7 @@ import numpy as np
 from scipy.signal.windows import hann, tukey
 
 from lisatools.direct_stft import CubicTracks, cubic_tracks, dense_stft, direct_stft, knot_summary
+from lisatools.direct_stft.stft import DEFAULT_MAX_PAIRS
 from lisatools.direct_stft.plan import FULL, live_pairs
 from lisatools.reftemplate.grid import SegmentGrid
 from lisatools.utils.utility import asnumpy
@@ -401,7 +402,7 @@ def chunks(tracks, grid, max_pairs):
     return [live[i : i + size] for i in range(0, live.size, size)]
 
 
-def validate(case, tols, depths, max_pairs):
+def validate(case, tols, depths, max_pairs, core_max_pairs=DEFAULT_MAX_PAIRS):
     """Dense and direct templates chunk by chunk (memory of one chunk), summed into a
     :class:`Dense` and a :class:`Run` per ``(tol, max_depth)``."""
     tracks, grid = case.tracks, case.grid
@@ -421,17 +422,17 @@ def validate(case, tols, depths, max_pairs):
     parts = chunks(tracks, grid, max_pairs)
     if parts:  # one untimed call of each first: the constants per tol, the FFT plans, the pools
         warm = sub_grid(grid, parts[0])
-        dense_stft(tracks, warm)
+        dense_stft(tracks, warm, max_pairs=core_max_pairs)
         for (tol, depth), run in runs.items():
             try:
-                direct_stft(tracks, warm, tol, max_depth=depth)
+                direct_stft(tracks, warm, tol, max_depth=depth, max_pairs=core_max_pairs)
             except NotImplementedError as exc:  # a depth the core does not have yet
                 run.missing = str(exc)
     for part in parts:  # script: a loop over chunks of segments
         sub = sub_grid(grid, part)
         stats = {}
         tic = time.perf_counter()
-        ref = dense_stft(tracks, sub, stats=stats)
+        ref = dense_stft(tracks, sub, stats=stats, max_pairs=core_max_pairs)
         dense.seconds += time.perf_counter() - tic
         dense.calls += 1
         dense.norm2[:, part] = power(ref)
@@ -446,7 +447,7 @@ def validate(case, tols, depths, max_pairs):
                 continue
             stats = {}
             tic = time.perf_counter()
-            got = direct_stft(tracks, sub, tol, max_depth=depth, stats=stats)
+            got = direct_stft(tracks, sub, tol, max_depth=depth, stats=stats, max_pairs=core_max_pairs)
             run.seconds += time.perf_counter() - tic
             run.plan_seconds += stats["seconds"]["plan"]
             d = got - ref
@@ -654,8 +655,8 @@ def main():
         "--max-depth",
         type=depth_value,
         nargs="+",
-        default=[0, FULL],
-        help="partition depths: integers, or full for the full depth (default: 0 full)",
+        default=[0, 1, FULL],
+        help="partition depths: integers, or full for the full depth (default: 0 1 full)",
     )
     p.add_argument("--tukey-alpha", type=float, default=0.1, help="taper of the Tukey windows")
     p.add_argument("--max-pairs", type=float, default=1e6, help="member-sample pairs per call")
@@ -667,7 +668,13 @@ def main():
         default=HOST_LABEL,
         help="label of the machine printed in headers and tables; the host name is never read",
     )
+    p.add_argument("--core-max-pairs", type=int, default=DEFAULT_MAX_PAIRS,
+                   help="member-sample workspace cap inside the executor, 0 for unbounded")
     args = p.parse_args()
+    if args.core_max_pairs < 0:
+        p.error("--core-max-pairs must be nonnegative")
+    core_max_pairs = args.core_max_pairs or None
+    print(f"executor max_pairs: {core_max_pairs}")
     alpha, max_pairs = args.tukey_alpha, int(args.max_pairs)
     known = set(waveform_grid_specs(alpha)) | (
         set(synthetic_grids(alpha)) if args.synthetic else set()
@@ -687,7 +694,7 @@ def main():
     headline = []
     for source, cases in groups:
         for case in cases:  # one system on one grid at a time: memory of one case
-            dense, runs = validate(case, args.tols, args.max_depth, max_pairs)
+            dense, runs = validate(case, args.tols, args.max_depth, max_pairs, core_max_pairs)
             lines, rows = grid_tables(case, dense, runs, max_pairs, args.host_label)
             write(os.path.join(args.out, f"package_{case.system}__{case.grid_name}.txt"), lines)
             headline += rows
