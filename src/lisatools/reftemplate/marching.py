@@ -9,11 +9,43 @@ factor ``a`` scales every tolerance.
 from __future__ import annotations
 
 import inspect
+from dataclasses import dataclass
+from numbers import Integral
 
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-__all__ = ["ARM_DELAY", "MarchingNodeGrid", "marching_grid", "marching_node_grid"]
+__all__ = ["ARM_DELAY", "MarchingNodeGrid", "NativeKnotGrid", "marching_grid", "marching_node_grid"]
+
+
+@dataclass(frozen=True)
+class NativeKnotGrid:
+    """Evaluate TDI at every `stride`-th intrinsic knot of each source.
+
+    Both end pairs are always kept for the anchored cubic fits. Positive
+    `edge_seconds` keeps every original knot within that duration of either
+    end. Times are the binary's own SSB input times before the detector delay.
+    """
+
+    stride: int
+    edge_seconds: float = 0.0
+
+    def __post_init__(self):
+        if isinstance(self.stride, bool) or not isinstance(self.stride, Integral) or self.stride < 1:
+            raise ValueError("stride must be a positive integer")
+        if not np.isfinite(self.edge_seconds) or self.edge_seconds < 0:
+            raise ValueError("edge_seconds must be finite and nonnegative")
+
+    def __call__(self, times, frequencies, amplitudes) -> np.ndarray:
+        times = np.asarray(times)
+        if times.ndim != 1 or times.size < 4:
+            raise ValueError("The native grid must have at least four knots")
+        if self.stride == 1:
+            return times
+        keep = (times - times[0] <= self.edge_seconds) | (times[-1] - times <= self.edge_seconds)
+        keep[::self.stride] = True
+        keep[:2] = keep[-2:] = True
+        return times[keep]
 
 #: Light travel time along one LISA arm [s].
 ARM_DELAY = 2.5e9 / 299792458.0

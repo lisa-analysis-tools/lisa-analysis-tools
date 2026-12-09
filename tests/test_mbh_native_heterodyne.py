@@ -42,6 +42,8 @@ class Waveform:
     ):
         assert evaluation_times is None and fill_splines
         base = np.array([-4.0, 1.2, 4.1 + float(intrinsic), 13.0, 19.9, 22.75])
+        if getattr(self, "node_grid", None) is not None:
+            base = self.node_grid(base, None, None)
         knots = (
             self.data_t0 + float(merger_time) + np.r_[base[0] - self.dt, base, base[-1] + self.dt]
         )
@@ -97,6 +99,21 @@ def test_opt_in_and_matching_fallback():
     wf.xp = object()
     with pytest.raises(ValueError, match="CPU"):
         mbh_heterodyned_template(wf, method="native_hermite")
+
+
+def test_response_grid_only_changes_correction_tracks():
+    from lisatools.reftemplate import NativeKnotGrid
+
+    wf = Waveform()
+    policy = NativeKnotGrid(4)
+    with pytest.raises(ValueError, match="native_hermite"):
+        mbh_heterodyned_template(wf, response_grid=policy)
+    het = mbh_heterodyned_template(wf, method="native_hermite", response_grid=policy)
+    het.set_reference(0.0)
+    assert het._reference[0].x.size == 6  # four TDI evaluations and two zero anchors
+    assert_fields(het(0.0), exact(wf, 0.0))
+    assert_fields(het.fallback(0.07), exact(wf, 0.07))
+    assert getattr(wf, "node_grid", None) is None
 
 
 def test_reference_mixed_moves_and_shifted_support():

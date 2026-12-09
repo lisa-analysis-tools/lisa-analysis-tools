@@ -9,6 +9,8 @@ components their modes.
 
 from __future__ import annotations
 
+from copy import copy
+
 import numpy as np
 from scipy.interpolate import CubicSpline
 
@@ -88,6 +90,7 @@ def mbh_heterodyned_template(
     waveform,
     *,
     method="sparse",
+    response_grid=None,
     fallback=None,
     max_drift=0.6,
     a=2.0,
@@ -117,6 +120,11 @@ def mbh_heterodyned_template(
             corrections send the row to the waveform. Noise-weighted waveform error is measured
             separately. ``max_drift, a, refine, lo, edge_margin, precision``
             configure the sparse method only.
+        response_grid: Optional node selector for ``method="native_hermite"``. For example,
+            ``NativeKnotGrid(4, edge_seconds=3600)`` retains every fourth intrinsic knot
+            and the full first and last hour. The reference correction and each proposal
+            use this policy on their own intrinsic times. The reference template and
+            fallback still use the original waveform's configured response grid.
         fallback: Generator called as the waveform is, returning as ``TDWaveformBase.__call__``
             does ``(templates (B, nch, NT_loc, NF), start_freqs (B,), start_times (B,))`` on the
             waveform's STFT grid (default ``waveform``; the dense ``PhenomTHMTDIWaveform`` is the
@@ -146,6 +154,8 @@ def mbh_heterodyned_template(
         )
     if method not in ("sparse", "native_hermite"):
         raise ValueError(f"Unknown MBHB heterodyne method {method!r}")
+    if response_grid is not None and (method != "native_hermite" or not callable(response_grid)):
+        raise ValueError("response_grid must be a callable for method='native_hermite'")
     if method == "native_hermite" and fallback is not None and fallback is not waveform:
         raise ValueError("native_hermite requires the same waveform as its reference and fallback")
     xp, grid = waveform.xp, segment_grid(waveform)
@@ -160,7 +170,11 @@ def mbh_heterodyned_template(
 
     row_keywords = ("inclination", "psi", "ra", "dec", "merger_time", "start_freq", "ref_freq")
     if method == "native_hermite":
-        return NativeHermiteTemplate(waveform, grid, on_grid, row_keywords)
+        tracks_waveform = waveform
+        if response_grid is not None:
+            tracks_waveform = copy(waveform)
+            tracks_waveform.node_grid = response_grid
+        return NativeHermiteTemplate(tracks_waveform, grid, on_grid, row_keywords)
 
     def to_domain(times, dh):
         times = xp.broadcast_to(xp.asarray(times), (dh.shape[0], times.size))
