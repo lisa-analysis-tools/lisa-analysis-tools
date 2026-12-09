@@ -1,5 +1,9 @@
 # Heterodyned templates on the mojito sources: summary
 
+The [packaged MBHB knot-density comparison](native_spline/README.md) uses the configured
+Run 2 band, taper, filter responses and signed noise aliases. The December 9 tables below
+use the historical validation grid.
+
 Written 2026-12-09 18:49 from 52 tables (an unfinished table shows what it has). Worst / median `err` = sqrt(<delta|delta>).
 
 The December 9 MBHB rerun covers all 20 catalogue cases (S2) and 15 onset controls (S4). It uses the

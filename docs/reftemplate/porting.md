@@ -1,9 +1,9 @@
 # Heterodyned templates: what must move to C++ / CUDA / JAX
 
-The heterodyned templates (`lisatools.reftemplate`, the adapters `sources/emri/reftemplate.py` and
-`sources/bbh/reftemplate.py`, and the track and node-grid changes to `TDTDIOnFlyWaveformBase` in
-`sources/waveformbase.py`) are array-library code: NumPy and SciPy, written so that CuPy can run
-it, and validated on a CPU only. This file lists each piece that a production run would need in
+The heterodyned templates use NumPy/CuPy for most per-proposal work in `lisatools.reftemplate`,
+the source adapters and `TDTDIOnFlyWaveformBase`. The MBHB full-knot and intermediate methods
+already share a compiled binary64 Hermite and carrier projector. Its CPU mirror ran on the
+Mojito catalogue. CUDA validation and timing are open. This inventory lists the remaining work in
 native code, following the backend hierarchy of `CLAUDE.md`: a CUDA kernel first, its CPU mirror
 from the same `.cu` source (equal to this NumPy code to machine precision), then a JAX version
 written in JAX idioms that matches the C++ on inner products.

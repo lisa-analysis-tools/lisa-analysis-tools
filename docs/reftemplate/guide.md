@@ -113,9 +113,9 @@ steps. The MBHB figures below use the original marching grid and analytic noise 
   the reference's onset; a start moved by +300 s is still heterodyned, with `err` 0.13 (2.5e-4 of
   `sqrt(<dh|dh>)`). Spins: 2.2e-4 / 2.3e-3. Signal starting before the data: 1.4e-4 / 1.4e-3.
 - Single precision moves the template by at most 9.6e-6.
-- Batch rows equal their single calls bit for bit for EMRIs. MBHB rows agree to 1e-10 of the peak
-  (phentax's batched modes are not bit-identical to single calls); with a marching `node_grid` a
-  row's nodes then move by 1e-7 s, and its node count could change by one on another source.
+- Batch rows must equal their single calls bit for bit, including frequency and time labels.
+  The MBHB generator computes each binary's intrinsic modes with the singleton layout before
+  grouping compatible TDI responses. The package timing check exercises singles and reordered batches.
 - CPU time per call, heterodyned / fallback: EMRI 8 d 0.042 / 0.298 s, EMRI 36 d 0.201 / 1.287 s,
   MBHB 0.121 / 1.770 s. A reference takes 1.0 s, 8.5 s, 5.0 s and holds 13 MB, 119 MB, 68 MB.
 - The Mojito catalogue results are in `scripts/validation/heterodyned_out/mojito/SUMMARY.md`.
@@ -160,7 +160,8 @@ The retained knot fraction needed to meet it varies across the catalogue.
 [Mojito results and sweep](../../scripts/validation/heterodyned_out/mojito/native_spline/README.md)
 
 For GPU throughput, build the matching LAT CUDA backend and run the paired benchmark
-on the GPU with the Mojito dataset available via `MOJITO_DATA_PATH`. Each timing
+on the GPU with the Mojito dataset available via `MOJITO_DATA_PATH`. The default validation
+preset reads the Run 2 frequency band, window and noise-processing settings. Each timing
 includes the proposal waveform, routing and STFT. The runner also compares each
 batch row with its singleton and a reversed batch, and measures both absolute error
 and normalized mismatch against the full on-the-fly waveform. Add `--require-budget`
@@ -169,7 +170,7 @@ the compiled projector or array implementation used.
 
 ```sh
 python scripts/validation/mbh_knot_timing.py --backend cuda12x --stage S4 --index 19 \
-    --directions mixed --stride 4 --edge-seconds 3600 --batches 1 4 8 16 \
+    --stft-preset run2 --directions mixed --stride 4 --edge-seconds 3600 --batches 1 4 8 16 \
     --repeat 3 --out mbhb19-gpu.jsonl
 ```
 
