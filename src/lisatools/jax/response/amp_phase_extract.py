@@ -24,13 +24,15 @@ cumulative count is a ``cumsum``.
 """
 from __future__ import annotations
 
+import jax
+jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 
 
 # --------------------------------------------------------------------
 # Extract amplitude / phase from complex M with sign-flip handling.
 # --------------------------------------------------------------------
-def extract_amplitude_and_phase(M: jnp.ndarray, phiR: jnp.ndarray
+def extract_amplitude_and_phase(M: jnp.ndarray, phiR: jnp.ndarray, *, length=None
                                 ) -> "tuple[jnp.ndarray, jnp.ndarray]":
     """Mirror of ``LISATDIonTheFly::new_extract_amplitude_and_phase``.
 
@@ -38,6 +40,7 @@ def extract_amplitude_and_phase(M: jnp.ndarray, phiR: jnp.ndarray
         M: Complex array of shape ``(N,)`` -- single channel of the TDI
             output from ``get_tdi_Xf_single``.
         phiR: Real array of shape ``(N,)`` -- reference phase (``get_phase_ref``).
+        length: Number of valid leading samples on a padded grid.
 
     Returns:
         ``(As, Dphi)``, both real arrays of shape ``(N,)``. ``As`` is the
@@ -76,7 +79,8 @@ def extract_amplitude_and_phase(M: jnp.ndarray, phiR: jnp.ndarray
     count = jnp.cumsum(count_increments)
     # The C++ gives the last sample the sign and jump of the one before it
     # (``flip[Ns-1] = flip[Ns-2]``), also when a flip is detected on the last sample.
-    count = count.at[-1].set(count[-2])
+    last = N - 1 if length is None else length - 1
+    count = count.at[last].set(count[jnp.maximum(0, last - 1)])
 
     flip = jnp.where(count % 2 == 0, 1.0, -1.0)
     pjump = count.astype(As_raw.dtype) * jnp.pi
@@ -97,33 +101,24 @@ def _ieee_remainder(x: jnp.ndarray, period: float) -> jnp.ndarray:
     """
     r = jnp.fmod(x, period)
     half = 0.5 * period
-    r = jnp.where(r > half, r - period, r)
-    return jnp.where(r < -half, r + period, r)
+    # At a tie IEEE chooses the even quotient. Modulo two periods also
+    # gives its parity when the quotient cannot be represented as an int.
+    odd = jnp.abs(jnp.fmod(x, 2 * period)) > period
+    adjust = (jnp.abs(r) > half) | ((jnp.abs(r) == half) & odd)
+    return jnp.where(adjust, r - jnp.copysign(period, r), r)
 
 
 # --------------------------------------------------------------------
 # Phase-unwrap (TDIonTheFly.cu:4197-4258, the ``new_unwrap_phase``).
 # --------------------------------------------------------------------
 def unwrap_phase(phase: jnp.ndarray) -> jnp.ndarray:
-    """Mirror of ``LISATDIonTheFly::new_unwrap_phase``.
-
-    Computes the per-sample correction
-        d[i] = round((phase[i] - phase[i-1]) / (2 pi))
-    and applies ``-2 pi * cumsum(d)`` so that adjacent samples differ by
-    at most ``pi``. Equivalent to ``numpy.unwrap`` but starts at index 0
-    (no rotation of the initial sample) -- which is what the C++ does
-    so we don't drift relative to it.
-    """
+    """Unwrap signed TDI phase, retaining the sign of a half-period jump."""
     diff = jnp.diff(phase)
-    # round-to-nearest, ties-to-even -- matches C99 ``rint``/``round``
-    # closely enough that the integer winding numbers agree on the
-    # interior. The C++ uses an unconditional ``int(round(x))`` so we
-    # mimic that with ``jnp.round`` + cast.
-    correction = jnp.round(diff / (2.0 * jnp.pi)).astype(jnp.int32)
-    cumulative = jnp.concatenate(
-        [jnp.zeros(1, dtype=jnp.int32), jnp.cumsum(correction)]
-    )
-    return phase - 2.0 * jnp.pi * cumulative.astype(phase.dtype)
+    period = 2.0 * jnp.pi
+    reduced = jnp.mod(diff + jnp.pi, period) - jnp.pi
+    reduced = jnp.where((reduced == -jnp.pi) & (diff > 0), jnp.pi, reduced)
+    correction = jnp.where(jnp.abs(diff) < jnp.pi, 0.0, reduced - diff)
+    return phase + jnp.concatenate([jnp.zeros_like(phase[:1]), jnp.cumsum(correction)])
 
 
 def extract_and_unwrap(M_channels: jnp.ndarray, phiR: jnp.ndarray

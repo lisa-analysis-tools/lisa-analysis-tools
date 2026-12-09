@@ -29,6 +29,7 @@ from __future__ import annotations
 from typing import Tuple
 
 import jax
+jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
@@ -37,18 +38,12 @@ NSC = 3
 
 
 def _to_jnp(arr) -> jnp.ndarray:
-    """Convert numpy/cupy arrays to jnp.
+    """Import an orbit table, sharing CuPy buffers on their owning GPU."""
+    if hasattr(arr, "__cuda_array_interface__") and not isinstance(arr, jax.Array):
+        import cupy
+        return jax.dlpack.from_dlpack(cupy.ascontiguousarray(arr))
+    return jnp.asarray(arr)
 
-    ``cupy`` arrays go through ``cp.asnumpy`` first so we don't
-    force a JAX dependency on cupy.
-    """
-    try:
-        import cupy as cp
-        if isinstance(arr, cp.ndarray):
-            arr = cp.asnumpy(arr)
-    except (ImportError, ModuleNotFoundError):
-        pass
-    return jnp.asarray(np.asarray(arr))
 
 
 @jax.tree_util.register_pytree_node_class

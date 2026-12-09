@@ -529,7 +529,7 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             n_pad += 1
         return n_signal, n_signal + n_pad
 
-    def _fallback_channels(self, item, t, n_signal, n_prod):
+    def _fallback_channels(self, item, t, n_signal, n_prod, *, mode_sum=None):
         """Production channels ``(nch, len(t))`` of one template at the data samples ``t``.
 
         The holder's modes are summed into h+, hx (:func:`.sparse_tracks.polarizations_from_item`:
@@ -552,6 +552,9 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         """
         from ..windowed_response import response_margins, response_on_window, window_input_range
         from .sparse_tracks import kernel_item, polarizations_from_item
+
+        if mode_sum is None:
+            mode_sum = polarizations_from_item
 
         xp = self.xp
         dt, t0 = float(self.dt), float(self.data_t0)
@@ -581,7 +584,7 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             hc = xp.zeros(n_in, dtype=xp.float64)
             # production's FEW clock: input sample k at k dt
             t_few = xp.arange(k0 + n_zero, k0 + n_sum, dtype=xp.float64) * dt
-            hp[n_zero:n_sum], hc[n_zero:n_sum] = polarizations_from_item(
+            hp[n_zero:n_sum], hc[n_zero:n_sum] = mode_sum(
                 item, t_few, t_end=t_end, xp=xp, backend=self.backend)
             run = response_on_window(self, span, k0, hp, hc, lam, beta, t_out)
             # every sample takes the value at its own index (equal indices: the same value)
