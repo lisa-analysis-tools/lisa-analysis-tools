@@ -1,0 +1,54 @@
+# MBHB native-spline corrections on Mojito Run 2
+
+Four Hermite subdivisions per native-knot interval met the weighted error budget on all 24 nonzero proposals. On the 22 proposals also run through the local patch, the patch passed 18. Its four misses were all on verified-start MBHB 19, where even copying the exact fallback into the selected segment left too much error elsewhere.
+
+## Matched proposals
+
+The probes used eight PhenomTHM modes, 5 s samples and 47 one-day XYZ STFT segments. S2 used the checked automatic start, S4 a fixed 0.2 mHz start inside the data. The inner product uses the full per-pixel Run 2 inverse XYZ covariance convolved with the template's Tukey window, with the foreground disabled. The budget is an **absolute weighted L2 error** $E=\|h-h_{\rm fb}\|\leq 0.1$. Normalized mismatch $M=1-\langle h,h_{\rm fb}\rangle/(\|h\|\|h_{\rm fb}\|)$ measures overlap. The relation $E^2=(\|h\|-\|h_{\rm fb}\|)^2+2\|h\|\|h_{\rm fb}\|M$ also depends on amplitude. The probes did not record per-proposal mismatches.
+
+| Method | Pass at 1× | Pass at 10× | Median E, matched | Worst E, matched |
+|---|---:|---:|---:|---:|
+| Refined sparse | 2/11 | 0/11 | 0.214 | 1.340 |
+| Local native patch | 9/11 | 9/11 | 0.000627 | 0.1845 |
+| Fallback pixels on patched segments (oracle) | 9/11 | 9/11 | 0.000627 | 0.1845 |
+| Full native, 1 Hermite subdivision | 11/11 | 10/11 | 8.67e-6 | 0.2197 |
+| Full native, 4 Hermite subdivisions | 11/11 | 11/11 | 2.61e-8 | 0.0009154 |
+
+The two additional S2 MBHB 19 declination trials had only Hermite results. Across all 24, one subdivision passed 23 (median E 4.69e-6) and four passed 24 (median E 1.46e-8). The worst errors were the same as in the matched set. These are selected directions from six cases.
+
+| Case and physical offset (rounded) | Fallback step norm | Sparse E | Patch E | Hermite E, 1 / 4 |
+|---|---:|---:|---:|---:|
+| S2 MBHB 5, merger time +1.078 s | 9.996 | 0.808 | 0.000502 | 2.68e-5 / 8.13e-8 |
+| S2 MBHB 13, random 2 at 1× | 2.474 | 0.242 | 0.0647 | 7.26e-8 / 9.51e-10 |
+| S2 MBHB 17, declination +0.0003520215 rad | 0.995 | 1.143 | 0.0397 | 6.69e-8 / 7.16e-10 |
+| S2 MBHB 19, primary mass +3.64 solar masses | 0.940 | 0.1075 | 0.1009 | 2.77e-9 / 1.64e-10 |
+| S4 MBHB 18, declination +0.01212 rad | 9.864 | 0.230 | 7.39e-12 | 0.0181 / 7.42e-5 |
+| S4 MBHB 19, merger time +0.7917 s | 9.903 | 1.340 | 4.79e-11 | 0.2197 / 0.0009154 |
+
+The row table gives every nonzero physical parameter difference at binary64 round-trip precision and the actual step norm $\|h_{\rm fb}-h_0\|$. Both probes used identical references and proposals on every matched row. Step sizes came from the archived calibrations, including the verified-start S2 MBHB 19 and full-precision declination step for S2 MBHB 17. Seed 1 draws fresh mixed directions at each nominal scale. Mass differences are in solar masses, distance in Mpc, angles in radians and merger time in seconds. Spin components are dimensionless. Omitted coordinates have zero offset. `NA` denotes an unmeasured method. [Per-proposal errors, offsets and times](proposals.tsv)
+
+## Reconstruction and controls
+
+The local patch starts from the refined sparse template. It replaces whole segments intersecting the two rows' onset span through one hour after the latest onset sample, or their merger/ringdown span from one hour before the earlier detector merger through the later end anchor. All 22 proposals took the sparse path and selected just segment 34 (zero-based). The patch added the STFT of the local native proposal minus reference to the reference pixels there. Its largest distance from the fallback-pixel oracle was 5.01e-11. The oracle had zero error on both S4 controls and exceeded budget on all four matched S2 MBHB 19 proposals. [Local patch probe](../../../mbh_native_patch.py)
+
+Full-knot Hermite uses both rows' own anchored complex-envelope and carrier fits. On their shared detector clock it interpolates the demodulated difference using endpoint values and analytic derivatives, remodulates with the cached reference carrier, sums modes and transforms each segment. Subdividing intervals reuses the fitted response. All 24 proposals moved a support anchor, yet every in-window active sample was shared with equal detector times. The exact branch for one-sided samples or unequal clocks still needs a trial that exercises it. [Hermite probe](../../../mbh_native_hermite.py)
+
+| Reference | Knots incl. anchors | Carrier cache (MB) | Reference norm | Reconstruction E |
+|---|---:|---:|---:|---:|
+| S2 MBHB 5 | 13,755 | 75.74 | 220.29 | 3.63e-11 |
+| S2 MBHB 13 | 5,655 | 76.09 | 579.65 | 8.41e-12 |
+| S2 MBHB 17 | 4,491 | 76.42 | 1366.22 | 1.08e-11 |
+| S2 MBHB 19 | 2,863 | 77.27 | 3344.26 | 2.79e-11 |
+| S4 MBHB 18 | 834 | 1.40 | 773.59 | 4.21e-12 |
+| S4 MBHB 19 | 1,035 | 1.66 | 3352.58 | 2.06e-11 |
+
+Reconstruction compares the native reference synthesized from spline coefficients and placed on the data grid with the independent waveform fallback. A second control rebuilt each reference as a proposal. All 12 zero-offset checks (six references at both subdivisions) produced exactly zero correction pixels and zero weighted error. The aggregates exclude those controls.
+
+## CPU wall times
+
+| Matched rows | Sparse (s) | Patch total (s) | Fallback in patch run (s) | Hermite build (s) | 4-subdivision evaluation + STFT (s) | Hermite build + evaluation (s) | Fallback in Hermite run (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| S2 (14) | 0.320 | 1.415 | 3.460 | 1.076 | 0.513 | 1.563 | 3.344 |
+| S4 (8) | 0.119 | 0.380 | 0.272 | 0.210 | 0.035 | 0.246 | 0.264 |
+
+Each cell is a median across proposals, with totals formed per row first. The patch pays for the sparse call, a separate full native proposal build and the splice, including the first local reference evaluation per segment. Hermite charges one native build for either subdivision count. Its timer ends after the correction STFT, before adding the reference pixels. Reference setup and validation are excluded. Single CPU wall times mix cold and warm work, use separate fallback timings and have no repeat-based uncertainty. Intermediate response grids and synchronized, batched GPU throughput remain unmeasured. [Port targets and acceptance checks](../../../../../docs/reftemplate/porting.md)
