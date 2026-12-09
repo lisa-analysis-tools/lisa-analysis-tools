@@ -220,14 +220,14 @@ class STFTTrackAccumulator:
         args = (out.reshape(-1), num_rows, nch, num_seg, self.num_freqs, self.f_min, float(scale),
                 num_comp, component_row, half_width.reshape(-1), amp.reshape(-1), phase.reshape(-1),
                 f.reshape(-1), fdot.reshape(-1), slope.reshape(-1))
-        if xp is np:
-            self._fresnel.sum_tracks(*args)
-        else:
+        if hasattr(self.backend.xp, "cuda"):
             # The existing Fresnel binding launches on the legacy CUDA stream. Its output and
             # bandwidth arrays can just have been initialized on a nonblocking caller stream.
             from .response.tdionfly import waveform_stream
-            with waveform_stream(xp):
+            with waveform_stream(self.backend.xp):
                 self._fresnel.sum_tracks(*args)
+        else:
+            self._fresnel.sum_tracks(*args)
         return out
 
 
