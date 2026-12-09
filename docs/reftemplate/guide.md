@@ -7,6 +7,13 @@ fallback, a full template generator (by default the waveform itself). The object
 the waveform and returns what it returns, `(template, start_freqs, start_times)` on the full STFT
 grid of the data.
 
+Both source factories accept `correction_backend`. Use `"array"` for the NumPy/CuPy control,
+`"native"` for the compiled CPU or CUDA implementation, and `"jax"` to run the correction and
+supported response operations in JAX from the external generator's tracks. The default,
+`"auto"`, uses the registered native correction kernels when available. Choose the MBHB
+algorithm separately with `method="sparse"` or `method="native_hermite"`; a `NativeKnotGrid`
+can thin the response grid of the latter. [Port coverage](porting.md) · [JAX examples](jax.md)
+
 Each template is a sum of components (EMRI harmonics, MBHB modes); in each TDI channel a component
 is `Re[E exp(i Psi)]`, with the carrier `Psi` increasing in time and the envelope `E` complex and
 slow (its tracks). A proposal enters `dh` through `zeta = E exp(i (Psi - Psi0))` at the nodes
