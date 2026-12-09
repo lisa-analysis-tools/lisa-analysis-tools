@@ -51,6 +51,7 @@ __all__ = [
     "load_source",
     "mbh_waveform",
     "orbits",
+    "verified_mbh_lead",
 ]
 
 DAY = 86400.0
@@ -365,11 +366,35 @@ def orbits(path=None, span=None, *, force_backend="cpu"):
 
 
 def _mbh_start(source, lead):
-    """Start frequency [Hz] whose chirp time puts the onset ``lead`` before the window, and a
-    phentax length cap 25 % longer (it does not bind)."""
+    """2PN estimate of the start frequency and a phentax length cap, both for the given lead."""
     m1, m2 = source.theta[0], source.theta[1]
     tau = source.t_event - source.t0 + lead
     return _frequency_of_chirp_time(tau, m1, m2), 1.25 * tau + DAY
+
+
+def verified_mbh_lead(source, sampling_dt, **overrides):
+    """Choose one pre-window start for the catalogue and scan cadences using actual mode times.
+
+    Only the intrinsic modes are needed here. Load the orbit table for the accepted lead after
+    this check. Explicit start frequencies (the onset controls) bypass it.
+    """
+    lead = 3 * DAY
+    params = [np.atleast_1d(float(v)) for v in source.theta]
+    cadences = dict.fromkeys((source.dt, source.dt if sampling_dt is None else sampling_dt))
+    for _ in range(4):
+        latest = -np.inf
+        for dt in cadences:
+            wf = mbh_waveform(source, None, sampling_dt=dt, lead=lead, **overrides)
+            times = wf.get_amp_phase(*params)[0]
+            onset = source.t_event - source.t0 + float(times[0, 0])
+            if not np.isfinite(onset):
+                raise ValueError(f"Nonfinite MBHB onset at dt={dt:g} s")
+            # Allow the ramp and margins for detector arrival and delayed response.
+            latest = max(latest, onset + wf.onset_taper_time + 2 * wf.tdi_buffer_time)
+        if latest <= 0:
+            return lead
+        lead += latest + 3 * DAY
+    raise ValueError(f"Cannot place MBHB onset before the data (short by {latest:g} s)")
 
 
 def _template_grid(source, sampling_dt):
@@ -388,9 +413,9 @@ def mbh_waveform(
 ):
     """``PhenomTHMTDIOnFlyWaveform`` on the window of ``source`` (an MBHB).
 
-    ``start_freq=None``: the frequency whose 2PN chirp time starts the template ``lead`` before
-    the window (the global fit's template starts before its window), with the phentax cap
-    ``Tobs`` 25 % + 1 d longer (measured onsets: 2.4-4.6 d before the window for ``lead`` 3 d).
+    ``start_freq=None``: estimate the frequency from a 2PN chirp time with the given lead
+    and a phentax cap ``Tobs`` 25 % + 1 d longer. The validation harness supplies the lead
+    measured with :func:`verified_mbh_lead`.
     Else ``Tobs`` defaults to the window length (the harness's ``--tobs-days`` default). STFT
     segments of ``stft_dt``, band 1e-5 to 0.1 Hz, XYZ TDI-2, mojito orbits, ``waveform_t0 = REF``,
     phentax options :data:`MBH_PHENTAX`; ``sampling_dt`` as in :func:`emri_waveform` (template

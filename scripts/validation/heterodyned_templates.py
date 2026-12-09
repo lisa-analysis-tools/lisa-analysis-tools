@@ -477,7 +477,13 @@ def mojito_source(ctx, args, kind):
         over["waveform_kwargs"] = {**ms.MBH_PHENTAX, "coarse_graining_scale_factor": args.scale}
     if kind == "emri" and args.fallback == "sparse":
         over["cubic_tol"] = 0.03
-    span = src.orbit_span(args.start_freq) if kind == "mbh" else src.orbit_span()
+    if kind == "mbh" and args.start_freq is None:
+        lead = ms.verified_mbh_lead(src, args.sampling_dt, **over)
+        over["lead"] = lead
+        src.notes.append(f"validated automatic start (2PN input lead {lead / DAY:.3f} d)")
+        span = src.orbit_span(lead=lead)
+    else:
+        span = src.orbit_span(args.start_freq)
     orbit = ms.orbits(args.mojito, span)
 
     def build(sampling_dt):
