@@ -217,10 +217,17 @@ class STFTTrackAccumulator:
             raise ValueError(f"out must be a C-contiguous complex128 array of shape {shape}.")
         if num_comp == 0 or num_seg == 0:
             return out
-        self._fresnel.sum_tracks(out.reshape(-1), num_rows, nch, num_seg, self.num_freqs, self.f_min,
-                                 float(scale), num_comp, component_row, half_width.reshape(-1),
-                                 amp.reshape(-1), phase.reshape(-1), f.reshape(-1), fdot.reshape(-1),
-                                 slope.reshape(-1))
+        args = (out.reshape(-1), num_rows, nch, num_seg, self.num_freqs, self.f_min, float(scale),
+                num_comp, component_row, half_width.reshape(-1), amp.reshape(-1), phase.reshape(-1),
+                f.reshape(-1), fdot.reshape(-1), slope.reshape(-1))
+        if xp is np:
+            self._fresnel.sum_tracks(*args)
+        else:
+            # The existing Fresnel binding launches on the legacy CUDA stream. Its output and
+            # bandwidth arrays can just have been initialized on a nonblocking caller stream.
+            from .response.tdionfly import waveform_stream
+            with waveform_stream(xp):
+                self._fresnel.sum_tracks(*args)
         return out
 
 

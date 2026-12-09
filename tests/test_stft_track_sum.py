@@ -401,6 +401,20 @@ def _gpu_backend():
 class TrackSumGPUTest(TrackSumTest):
     backend = _gpu_backend()
 
+    def test_accumulation_on_nonblocking_stream(self):
+        acc = self.acc(0.1, num_freqs=203)
+        xp = acc.xp
+        rng = np.random.default_rng(42)
+        shape = (33, 2, 4)
+        args = (rng.normal(size=shape), rng.normal(size=shape),
+                DF * rng.uniform(97, 103, shape), rng.uniform(-1e-10, 1e-10, shape))
+        expected = acc(*args, n_side=33, out=xp.full((1, 2, 4, 203), 1.0j)).get()
+        with xp.cuda.Stream(non_blocking=True):
+            out = xp.zeros((1, 2, 4, 203), dtype=xp.complex128)
+            out += 1.0j
+            got = acc(*(xp.asarray(a) for a in args), out=out, n_side=33)
+            np.testing.assert_array_equal(got.get().view(np.uint64), expected.view(np.uint64))
+
     def test_matches_cpu(self):
         rng = np.random.default_rng(11)
         C, nch, NT = 40, 3, 16
