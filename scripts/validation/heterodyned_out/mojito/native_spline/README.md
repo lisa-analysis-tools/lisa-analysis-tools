@@ -4,7 +4,7 @@ Four Hermite subdivisions per native-knot interval met the weighted error budget
 
 ## Matched proposals
 
-The probes used eight PhenomTHM modes, 5 s samples and 47 one-day XYZ STFT segments. S2 used the checked automatic start, S4 a fixed 0.2 mHz start inside the data. The inner product uses the full per-pixel Run 2 inverse XYZ covariance convolved with the template's Tukey window, with the foreground disabled. The budget is an **absolute weighted L2 error** $E=\|h-h_{\rm fb}\|\leq 0.1$. Normalized mismatch $M=1-\langle h,h_{\rm fb}\rangle/(\|h\|\|h_{\rm fb}\|)$ measures overlap. The relation $E^2=(\|h\|-\|h_{\rm fb}\|)^2+2\|h\|\|h_{\rm fb}\|M$ also depends on amplitude. The probes did not record per-proposal mismatches.
+The probes used eight PhenomTHM modes, 5 s samples and 47 one-day XYZ STFT segments. S2 used the checked automatic start, S4 a fixed 0.2 mHz start inside the data. The inner product uses the inverse of the full per-pixel Run 2 XYZ covariance after convolution with the template's Tukey window, with the foreground disabled. The budget is an **absolute weighted L2 error** $E=\|h-h_{\rm fb}\|\leq 0.1$. Normalized mismatch $M=1-\langle h,h_{\rm fb}\rangle/(\|h\|\|h_{\rm fb}\|)$ measures overlap. The relation $E^2=(\|h\|-\|h_{\rm fb}\|)^2+2\|h\|\|h_{\rm fb}\|M$ also depends on amplitude. The probes did not record per-proposal mismatches.
 
 | Method | Pass at 1× | Pass at 10× | Median E, matched | Worst E, matched |
 |---|---:|---:|---:|---:|
@@ -51,4 +51,19 @@ Reconstruction compares the native reference synthesized from spline coefficient
 | S2 (14) | 0.320 | 1.415 | 3.460 | 1.076 | 0.513 | 1.563 | 3.344 |
 | S4 (8) | 0.119 | 0.380 | 0.272 | 0.210 | 0.035 | 0.246 | 0.264 |
 
-Each cell is a median across proposals, with totals formed per row first. The patch pays for the sparse call, a separate full native proposal build and the splice, including the first local reference evaluation per segment. Hermite charges one native build for either subdivision count. Its timer ends after the correction STFT, before adding the reference pixels. Reference setup and validation are excluded. Single CPU wall times mix cold and warm work, use separate fallback timings and have no repeat-based uncertainty. Intermediate response grids and synchronized, batched GPU throughput remain unmeasured. [Port targets and acceptance checks](../../../../../docs/reftemplate/porting.md)
+Each cell is a median across proposals, with totals formed per row first. The patch pays for the sparse call, a separate full native proposal build and the splice, including the first local reference evaluation per segment. Hermite charges one native build for either subdivision count. Its timer ends after the correction STFT, before adding the reference pixels. Reference setup and validation are excluded. Single CPU wall times mix cold and warm work, use separate fallback timings and have no repeat-based uncertainty. The response-grid measurements below use the same noise model. Synchronized GPU throughput remains unmeasured. [Port targets and acceptance checks](../../../../../docs/reftemplate/porting.md)
+
+## Intermediate response grids
+
+Every retained knot costs one delayed XYZ response evaluation per mode. The two artificial zero anchors and four Hermite subdivisions add no response evaluations. For the stride policies both ends keep their first two native samples. A one-hour edge window additionally keeps every knot within 3,600 s of either end of the waveform. Both the proposed and reference tracks use the same policy for their difference, which is added to the independently computed full reference.
+
+| Source and proposal, 10× | Full native knots | Intermediate knots | Weighted error against fallback |
+|---|---:|---:|---:|
+| S4 MBHB 19, merger time | 1,033 | 519, every second knot | 0.3044 |
+| S4 MBHB 19, merger time | 1,033 | 320, every fourth with one-hour edges | 0.06572 |
+| S4 MBHB 19, merger time | 1,033 | all | 0.0009154 |
+| S2 MBHB 17, mixed 0 | 4,489 | 682, every eighth with one-hour edges | 0.05771 |
+| S2 MBHB 19, mixed 0 | 2,861 | 1,462, every second with one-hour edges | 0.1276 |
+| S2 MBHB 19, mixed 0 | 2,861 | 2,511, seven out of eight with one-hour edges | 0.07628 |
+
+On S2 MBHB 19, retaining every native envelope sample but only half the carrier knots brought the ten-step error down to 1.05e-6. Retaining every carrier sample with the half-density envelope left the error at 0.1276. Both comparisons use the same fine Hermite intervals. This locates the dominant error on this proposal in the complex XYZ envelope. Full fields in this diagnostic require a full response build. [Density measurements](density_pilots.tsv) · [Carrier and envelope controls](carrier_ablation.tsv) · [Paired sweep runner](../../../mbh_knot_sweep.py)
