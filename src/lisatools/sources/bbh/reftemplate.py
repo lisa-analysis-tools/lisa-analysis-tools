@@ -16,6 +16,7 @@ from ...reftemplate import HeterodynedTemplate, NodeTracks, segment_grid
 from ...reftemplate.dense_tracks import DenseTracks
 from ...reftemplate.marching import marching_grid
 from ...utils.utility import asnumpy, get_array_module
+from .native_heterodyne import NativeHermiteTemplate
 
 __all__ = ["MBHCarrierTracks", "mbh_heterodyned_template"]
 
@@ -86,6 +87,7 @@ class MBHCarrierTracks:
 def mbh_heterodyned_template(
     waveform,
     *,
+    method="sparse",
     fallback=None,
     max_drift=0.6,
     a=2.0,
@@ -93,10 +95,10 @@ def mbh_heterodyned_template(
     lo=0.005,
     edge_margin=300.0,
     precision="single",
-) -> HeterodynedTemplate:
+) -> HeterodynedTemplate | NativeHermiteTemplate:
     """:class:`HeterodynedTemplate` of an on-the-fly MBH ``waveform`` with an STFT target.
 
-    The correction is :class:`DenseTracks` on the reference's samples, with nodes marched along
+    The default correction is :class:`DenseTracks` on the reference's samples, with nodes marched along
     its mode carriers and refined where the reference's TDI envelope dips (``refine``: the
     (3,3) and (4,4) modes of light binaries cross the TDI-2 near-null at ``f ~ 1 / (4L)`` before
     the merger); a proposal's response runs on those nodes only. Every template, from the
@@ -104,6 +106,17 @@ def mbh_heterodyned_template(
 
     Args:
         waveform: A ``TDTDIOnFlyWaveformBase`` (``PhenomTHMTDIOnFlyWaveform``): the tracks.
+        method: ``"sparse"`` (default) or ``"native_hermite"``. The latter uses PhenomTHM's
+            own anchored TDI output splines on the NumPy CPU backend, four Hermite subdivisions
+            per union interval and double precision. This experimental method evaluates moving
+            support edges exactly. In each occupied subcell it bounds the total variation of the
+            relative phase by its width times a Bernstein bound on the absolute phase rate.
+            A bound above 0.6 rad selects direct native samples for that mode and subcell.
+            See :class:`NativeHermiteTemplate` for the per-row diagnostics.
+            Incompatible ordered modes, unusable tracks, disjoint sampled support and nonfinite
+            corrections send the row to the waveform. Noise-weighted waveform error is measured
+            separately. ``max_drift, a, refine, lo, edge_margin, precision``
+            configure the sparse method only.
         fallback: Generator called as the waveform is, returning as ``TDWaveformBase.__call__``
             does ``(templates (B, nch, NT_loc, NF), start_freqs (B,), start_times (B,))`` on the
             waveform's STFT grid (default ``waveform``; the dense ``PhenomTHMTDIWaveform`` is the
@@ -113,7 +126,8 @@ def mbh_heterodyned_template(
             or by keyword. Use positional parameter arrays for a batch with the dense fallback,
             which selects its batched path from the shape of ``ra``. These five keywords
             and ``start_freq`` and ``ref_freq`` follow the selected rows of a mixed batch.
-            Custom fallback options are shared.
+            Custom fallback options are shared. Native Hermite requires ``fallback=None``
+            or the very same ``waveform`` object, so its reference and correction are matched.
         max_drift: As :class:`HeterodynedTemplate`.
         a: Tolerance factor of :func:`marching_grid`.
         refine, lo: As :class:`DenseTracks`. The refined grid uses the nodes down to 0.5 % of
@@ -130,6 +144,10 @@ def mbh_heterodyned_template(
         raise ValueError(
             f"mbh_heterodyned_template needs an STFT waveform, got {waveform.analysis_domain}."
         )
+    if method not in ("sparse", "native_hermite"):
+        raise ValueError(f"Unknown MBHB heterodyne method {method!r}")
+    if method == "native_hermite" and fallback is not None and fallback is not waveform:
+        raise ValueError("native_hermite requires the same waveform as its reference and fallback")
     xp, grid = waveform.xp, segment_grid(waveform)
     generator = waveform if fallback is None else fallback
     if fallback is not None:
@@ -139,6 +157,10 @@ def mbh_heterodyned_template(
         template, start_freqs, start_times = generator(*params, **kwargs)
         data_start = xp.full(template.shape[0], grid.t0)
         return grid.place(template, start_times, xp=xp), start_freqs, data_start
+
+    row_keywords = ("inclination", "psi", "ra", "dec", "merger_time", "start_freq", "ref_freq")
+    if method == "native_hermite":
+        return NativeHermiteTemplate(waveform, grid, on_grid, row_keywords)
 
     def to_domain(times, dh):
         times = xp.broadcast_to(xp.asarray(times), (dh.shape[0], times.size))
@@ -169,7 +191,7 @@ def mbh_heterodyned_template(
     )
     return HeterodynedTemplate(
         on_grid, tracks_of, correction, max_drift=max_drift,
-        row_keywords=("inclination", "psi", "ra", "dec", "merger_time", "start_freq", "ref_freq"),
+        row_keywords=row_keywords,
     )
 
 
