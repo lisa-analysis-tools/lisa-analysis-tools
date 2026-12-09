@@ -120,7 +120,9 @@ steps. The MBHB figures below use the original marching grid and analytic noise 
   MBHB 0.121 / 1.770 s. A reference takes 1.0 s, 8.5 s, 5.0 s and holds 13 MB, 119 MB, 68 MB.
 - The Mojito catalogue results are in `scripts/validation/heterodyned_out/mojito/SUMMARY.md`.
   The new MBHB tables use the refined grid and the Run 2 XYZ covariance convolved with the
-  validation STFT window. Each noise model defines its own proposal step sizes.
+  validation STFT window. Each noise model defines its own proposal step sizes. Matched probes
+  show opposite accuracy effects from refinement on MBHBs 5 and 17. An in-band onset is a separate
+  source of large errors, so verify the waveform's actual onset when configuring a pre-data lead.
 - GPU and JAX timings and the fraction of proposals accepted by the rule in a real chain are open.
 
 ## Adding a source
