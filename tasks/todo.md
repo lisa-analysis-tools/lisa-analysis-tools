@@ -35,6 +35,8 @@ Latent batch bugs beyond the crash (correct only coincidentally at N=1):
 - [x] Flush comparison and failure records before exiting.
 - [x] Run the real fixtures in the assigned slot and retain failed attempts.
 - [ ] Repeat EMRI source 0 after the JAX reference identity fix.
+- [ ] Measure full native knots at the identical shifted S4 source 18 proposal.
+- [ ] Complete direct reference sensitivity for the two worst catalogue sources.
 
 Eight synthetic checks passed, including independent weighted and maximum-pixel failures.
 Each injected zero or sign reversal failed both parity gates even though its absolute

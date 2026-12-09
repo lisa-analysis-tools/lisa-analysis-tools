@@ -6,6 +6,8 @@ Each cross-backend residual must be below 1e-5 of the array proposal step plus
 64 binary64 epsilons of the reference, both in the Run 2 norm and in maximum
 absolute pixel amplitude. The same pixel test applies to EMRI exact segments.
 These are implementation tolerances for the two fixtures.
+For MBHB, --mbhb-grid full takes all intrinsic response knots. The default
+intermediate grid keeps three knots out of four on the same physical proposal.
 """
 
 import argparse
@@ -78,11 +80,12 @@ def mbhb_fixture(args, xp):
     [(_, _, mixed)] = mbh.H.selected_trials(src.theta, sigma, ["random 0"], [1])
     mixed = list(mixed)
     mixed[-1] += 30.0  # Move both sampled edges while retaining common native support.
+    policy = NativeKnotGrid(4, keep=3) if args.mbhb_grid == "intermediate" else None
     factory = partial(
         mbh_heterodyned_template,
         wf,
         method="native_hermite",
-        response_grid=NativeKnotGrid(4, keep=3),
+        response_grid=policy,
     )
     return (
         factory,
@@ -94,8 +97,9 @@ def mbhb_fixture(args, xp):
             stage="S4",
             step_table=table,
             extra_merger_shift_s=30.0,
-            stride=4,
-            keep=3,
+            mbhb_grid=args.mbhb_grid,
+            stride=policy.stride if policy else 1,
+            keep=policy.keep if policy else 1,
             window_from_file_s=window,
             **meta,
         ),
@@ -222,10 +226,15 @@ def run(args, emit):
         else:
             ref = model._reference[0]
             grid = model.grid
+            thinned = ref.full_reference is not None
             details.update(
-                mode_ids=ref.mode_ids, knots=len(ref.x), full_knots=len(ref.full_reference[0].x)
+                mode_ids=ref.mode_ids,
+                knots=len(ref.x),
+                full_knots=len(ref.full_reference[0].x) if thinned else len(ref.x),
             )
-            ok &= details["knots"] < details["full_knots"]
+            ok &= thinned == (args.mbhb_grid == "intermediate")
+            if thinned:
+                ok &= details["knots"] < details["full_knots"]
             del ref
         emit(dict(kind="method", implementation=impl, **details))
         for i, label in enumerate(("reference", "mixed")):
@@ -241,6 +250,7 @@ def run(args, emit):
             full = compare(inner, out, fallback)
             projection = direction_ok = None
             if i == 0:
+                reference_fields = fallback
                 reference, full_reference = out[0][0], fallback[0][0]
                 ok &= all(full["equal_fields"])
                 identical_references += all(full["equal_fields"])
@@ -281,12 +291,30 @@ def run(args, emit):
                     support=edges,
                     repeat=same,
                     fallback=full,
+                    within_physical_budget=full["err"] <= 0.1,
                     versus_array=across,
                     step_inner_with_fallback=projection,
                     step_direction_ok=direction_ok,
                     parity_check=check,
                 )
             )
+        if is_emri and impl == "jax":
+            # The exact-segment reference discrepancy occurred intermittently.
+            # Revisit the reference after the mixed row with the original FEW holder.
+            for attempt in range(1, 6):
+                result, _ = emri.evaluate(model, theta[0], grid, sync, **kw)
+                check = compare(inner, result, reference_fields)
+                reason = mbh.routes(model, 1)[0]
+                ok &= all(check["equal_fields"]) and reason == "heterodyned"
+                emit(
+                    dict(
+                        kind="reference_recheck",
+                        implementation=impl,
+                        attempt=attempt,
+                        reason=reason,
+                        fallback=check,
+                    )
+                )
         del correction, model
         gc.collect()
     emit(
@@ -305,10 +333,13 @@ def run(args, emit):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, choices=("emri", "mbhb"))
+    parser.add_argument("--mbhb-grid", choices=("intermediate", "full"), default="intermediate")
     parser.add_argument("--backend", default="cpu", choices=("cpu", "cuda12x", "cuda13x"))
     parser.add_argument("--mojito", default=os.environ.get("MOJITO_DATA_PATH"))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.source != "mbhb" and args.mbhb_grid == "full":
+        parser.error("--mbhb-grid full needs --source mbhb")
     if not args.mojito:
         parser.error("Supply --mojito or MOJITO_DATA_PATH")
     with args.out.open("x") as f:

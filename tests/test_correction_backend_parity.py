@@ -22,6 +22,36 @@ def test_native_sample_counts_include_distinct_clocks():
     )
 
 
+def test_full_knots_only_change_grid_selection(monkeypatch):
+    knots = lambda stride, keep: SimpleNamespace(stride=stride, keep=keep)
+    monkeypatch.setitem(sys.modules, "lisatools.reftemplate", SimpleNamespace(NativeKnotGrid=knots))
+    monkeypatch.setitem(
+        sys.modules,
+        "lisatools.sources.bbh.reftemplate",
+        SimpleNamespace(mbh_heterodyned_template=lambda *a, **k: k),
+    )
+    theta = [1.0, 700_000.0]
+    ms = SimpleNamespace(
+        DAY=86400,
+        catalogue=lambda *_: {18: {"t_merge": theta[-1]}},
+        load_source=lambda *a, **k: SimpleNamespace(theta=theta),
+    )
+    monkeypatch.setattr(parity.mbh.H, "ms", ms)
+    monkeypatch.setattr(parity.mbh.H, "archived_steps", lambda _: ("table", {}))
+    monkeypatch.setattr(
+        parity.mbh.H, "selected_trials", lambda *_: [("random 0", 1, [1.01, theta[-1] + 0.3])]
+    )
+    monkeypatch.setattr(parity.mbh, "prepare", lambda *_: (None, None, {}))
+    args = SimpleNamespace(mojito=".", mbhb_grid="intermediate")
+    intermediate = parity.mbhb_fixture(args, np)
+    args.mbhb_grid = "full"
+    full = parity.mbhb_fixture(args, np)
+    assert full[0]()["response_grid"] is None
+    assert intermediate[0]()["response_grid"] == knots(4, 3)
+    assert full[2] == intermediate[2] == (theta, [1.01, theta[-1] + 30.3])
+    assert full[4]["window_from_file_s"] == intermediate[4]["window_from_file_s"]
+
+
 def test_missing_extension_leaves_failure_record(tmp_path, monkeypatch):
     log = tmp_path / "parity.jsonl"
     monkeypatch.setattr(parity, "find_spec", lambda _: None)
