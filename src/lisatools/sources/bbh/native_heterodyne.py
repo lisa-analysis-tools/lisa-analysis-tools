@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import cached_property
 
 import numpy as np
 
@@ -93,7 +94,7 @@ class _Row:
         )
         if not valid:
             raise _Unusable("tracks")
-        self.x = knots[0]
+        self.x = xp.ascontiguousarray(knots[0])
         self.modes = tracks.num_modes
         model = waveform.waveform
         ell = np.concatenate((asnumpy(model.ells), asnumpy(model.negative_ls)))
@@ -145,6 +146,13 @@ class _Row:
 
     def inside(self, indices):
         return (indices >= self.first) & (indices < self.stop)
+
+    @cached_property
+    def packed_cubics(self):
+        """One contiguous coefficient block per mode for the occupied-cell CPU/CUDA kernel."""
+        fields = [self.xp.concatenate((e, p[:, None, :]), axis=1)
+                  for e, p in zip(self.env, self.phase, strict=True)]
+        return self.xp.ascontiguousarray(self.xp.stack(fields, axis=1))
 
 
 def _interval(x, t, xp):
@@ -246,8 +254,14 @@ def _project(xp, project, a, b, d0, z0, cell, u, phasor):
     return result
 
 
-def _shared_signal(ref, prop, mode, left, right, ir, ip, gather, u, indices, cache, project):
+def _hermite_cells(ref, prop, mode, left, right, ir, ip):
     xp = ref.xp
+    if prop.prepare_cells is not None:
+        out = xp.empty((4, ref.nch, len(left)), dtype=xp.complex128)
+        bound = xp.empty(left.shape, dtype=xp.float64)
+        prop.prepare_cells(out, bound, ref.x, ref.packed_cubics[mode], ir,
+                           prop.x, prop.packed_cubics[mode], ip, left, right)
+        return out, bound
 
     def residual(t):
         cr, dr, pr, vr = _endpoint(ref, mode, ir, t)
@@ -262,6 +276,14 @@ def _shared_signal(ref, prop, mode, left, right, ir, ip, gather, u, indices, cac
     width = right - left
     cubic = prop.phase[3][mode, ip] - ref.phase[3][mode, ir]
     bound = _phase_bound(width, rate0, rate1, cubic, xp)
+    d0, d1 = d0 * width, d1 * width
+    change = z1 - z0
+    return (d0 + d1 - 2 * change, 3 * change - 2 * d0 - d1, d0, z0), bound
+
+
+def _shared_signal(ref, prop, mode, left, right, ir, ip, gather, u, indices, cache, project):
+    xp = ref.xp
+    (a, b, d0, z0), bound = _hermite_cells(ref, prop, mode, left, right, ir, ip)
     exact = (bound > _CELL_PHASE_LIMIT)[gather]
     # This blocking read on the launch stream also retires any preceding projection.
     peak, count = asnumpy(xp.stack((bound.max(), exact.sum())))
@@ -277,9 +299,6 @@ def _shared_signal(ref, prop, mode, left, right, ir, ip, gather, u, indices, cac
         signal = xp.empty((ref.nch, len(indices)))
         signal[:, guarded] = direct
     use = xp.flatnonzero(~exact) if count else slice(None)
-    d0, d1 = d0 * width, d1 * width
-    change = z1 - z0
-    a, b = d0 + d1 - 2 * change, 3 * change - 2 * d0 - d1
     interp = _project(
         xp, project, a, b, d0, z0, gather[use], u[use], cache[mode, indices[use] - ref.first]
     )
@@ -329,7 +348,8 @@ def _delta(ref, prop, cache, grid, project):
         if overlap.size:
             shared = indices[overlap]
             left, right, gather, u = _cells(breaks, ref.times[shared - ref.first], xp)
-            ir, ip = _interval(ref.x, left, xp), _interval(prop.x, left, xp)
+            ir, ip = (xp.ascontiguousarray(_interval(row.x, left, xp), dtype=xp.int64)
+                      for row in (ref, prop))
         only_ref, only_prop = xp.flatnonzero(use_ref), xp.flatnonzero(use_prop)
         ref_indices, prop_indices = indices[only_ref], indices[only_prop]
         xyz = xp.zeros((ref.nch, grid.nperseg))
@@ -378,6 +398,7 @@ class NativeHermiteTemplate:
         self.grid = grid
         self._fallback = fallback
         self._project = resolve_kernel(waveform, correction_backend, "mbh_hermite_project")
+        self._prepare_cells = resolve_kernel(waveform, correction_backend, "mbh_hermite_cells")
         self._row_keywords = row_keywords
         self._reference = None
         self.last_reason = np.empty(0, dtype=object)
@@ -402,7 +423,9 @@ class NativeHermiteTemplate:
 
     def _row(self, params, kwargs):
         with _waveform_stream(self.xp):
-            return _Row(self.waveform, self.grid, params, kwargs)
+            row = _Row(self.waveform, self.grid, params, kwargs)
+        row.prepare_cells = self._prepare_cells
+        return row
 
     def _rows(self, params, kwargs):
         # Broadcast physical row parameters only. Waveform configuration stays shared.

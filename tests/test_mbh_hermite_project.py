@@ -104,6 +104,41 @@ def test_output_storage(cpu):
         cpu(*args)
 
 
+def check_native_cells(binding, xp):
+    from lisatools.sources.bbh.native_heterodyne import _Row, _hermite_cells
+
+    rng = np.random.default_rng(174)
+    def row(x):
+        fit = object.__new__(_Row)
+        fit.xp, fit.nch = xp, 3
+        fit.x = xp.array(x, dtype=xp.float64)
+        fit.env = tuple(xp.asarray(rng.normal(size=(2, 6, len(x)))) for _ in range(4))
+        fit.phase = tuple(xp.asarray(rng.normal(size=(2, len(x)))) for _ in range(4))
+        fit.phase[0][:] += 3500
+        fit.prepare_cells = None
+        return fit
+
+    ref, prop = row([0, 0.6, 1, 1.5, 2]), row([-0.5, 0.2, 1.2, 2])
+    left = xp.array([0.2, 0.5, 0.6, 1.0, 1.45, 1.5])
+    right = xp.array([0.3, 0.6, 0.75, 1.2, 1.5, 1.8])
+    ir, ip = [xp.searchsorted(fit.x, left, side="right").astype(xp.int64)-1 for fit in (ref, prop)]
+    expected, bound = _hermite_cells(ref, prop, 1, left, right, ir, ip)
+    prop.prepare_cells = binding
+    actual, actual_bound = _hermite_cells(ref, prop, 1, left, right, ir, ip)
+    xp.testing.assert_allclose(actual, xp.stack(expected), rtol=2e-12, atol=4e-12)
+    xp.testing.assert_allclose(actual_bound, bound, rtol=1e-14, atol=2e-15)
+    assert bool((bound > 0.6).any()) and bool((bound < 0.6).any())
+    ir[1] = -1
+    bad, bounds = _hermite_cells(ref, prop, 1, left, right, ir, ip)
+    assert bool(xp.isnan(bounds[1])) and bool(xp.isnan(bad[:, :, 1]).all())
+
+
+def test_cpu_occupied_cells():
+    from lisatools import get_backend
+
+    check_native_cells(get_backend("cpu").mbh_hermite_cells, np)
+
+
 def test_cuda_current_stream():
     cp = pytest.importorskip("cupy")
     from lisatools import get_backend, has_backend
@@ -121,6 +156,7 @@ def test_cuda_current_stream():
     assert callable(project), "Rebuild the CUDA backend to run this kernel test"
     stream = cp.cuda.Stream(non_blocking=True)
     with stream:
+        check_native_cells(get_backend(name).mbh_hermite_cells, cp)
         ref = expected(inputs(np))
         args = inputs(cp)
         project(*args)

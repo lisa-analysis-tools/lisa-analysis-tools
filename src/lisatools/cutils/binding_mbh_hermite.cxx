@@ -4,6 +4,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include "lat_mbh_hermite.hh"
+#include "binding_native_arrays.hpp"
 
 namespace nb = nanobind;
 
@@ -112,9 +113,41 @@ void binding(Output out, Coeff a, Coeff b, Coeff d0, Coeff z0, Cells cell, Sampl
     project(out, a, b, d0, z0, cell, u, phasor, 0);
 }
 #endif
+void prepare(nb::handle coefficients, nb::handle bounds, nb::handle ref_x, nb::handle ref_poly,
+             nb::handle ref_i, nb::handle prop_x, nb::handle prop_poly, nb::handle prop_i,
+             nb::handle t_left, nb::handle t_right) {
+    lisatools_native::Arguments args;
+    auto out = args.view<std::complex<double>,3>(coefficients);
+    auto bound = args.view<double,1>(bounds);
+    auto left = args.view<const double,1>(t_left);
+    auto right = args.view<const double,1>(t_right);
+    const auto nch = out.shape(1), ncell = left.shape(0);
+    if (!nch || !lisatools_native::shape(out,{4,nch,ncell}) ||
+        bound.shape(0) != ncell || right.shape(0) != ncell)
+        throw nb::value_error("inconsistent Hermite cell output or time shapes");
+    auto fit = [&](nb::handle x, nb::handle poly, nb::handle index) {
+        auto knots = args.view<const double,1>(x);
+        auto cubics = args.view<const double,3>(poly);
+        auto ids = args.view<const std::int64_t,1>(index);
+        const auto nk = knots.shape(0);
+        if (nk < 2 || !lisatools_native::shape(cubics,{4,2*nch+1,nk}) || ids.shape(0) != ncell)
+            throw nb::value_error("inconsistent Hermite cubic or interval shapes");
+        return MBHHermiteFit{knots.data(),cubics.data(),ids.data(),nk};
+    };
+    auto ref = fit(ref_x, ref_poly, ref_i);
+    auto prop = fit(prop_x, prop_poly, prop_i);
+    nb::gil_scoped_release release;
+    mbh_hermite_cells_wrap({ref, prop, left.data(), right.data(),
+                            reinterpret_cast<double *>(out.data()), bound.data(), nch, ncell},
+                           args.stream);
+}
 } // namespace
 
 void mbh_hermite_part(nb::module_ &m) {
+    m.def("mbh_hermite_cells", &prepare,
+          "Build normalized complex Hermite coefficients and phase bounds on occupied "
+          "shared cells, using the supplied one-sided native intervals. "
+          "CUDA enqueues on the current CuPy stream.");
     m.def("mbh_hermite_project", &binding,
           nb::arg("output").noconvert(), nb::arg("a").noconvert(), nb::arg("b").noconvert(),
           nb::arg("d0").noconvert(), nb::arg("z0").noconvert(), nb::arg("cell").noconvert(),

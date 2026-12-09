@@ -14,3 +14,20 @@ struct MBHHermiteProjection {
 };
 
 void mbh_hermite_project_wrap(MBHHermiteProjection args, std::uintptr_t stream);
+
+struct MBHHermiteFit {
+    const double *knots;
+    const double *poly;             // (4, 2*nch+1, nk): real/imag envelope, then carrier
+    const std::int64_t *interval;   // one-sided interval for both ends of each cell
+    std::size_t nk;
+};
+
+struct MBHHermiteCells {
+    MBHHermiteFit reference, proposal;
+    const double *left, *right;
+    double *coefficients;           // complex128 (4, nch, cells): a, b, d0, z0
+    double *bound;                  // maximum relative phase advance in each cell
+    std::size_t nch, cells;
+};
+
+void mbh_hermite_cells_wrap(MBHHermiteCells args, std::uintptr_t stream);

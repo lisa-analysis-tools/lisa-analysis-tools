@@ -168,6 +168,7 @@ def test_registered_project_if_built(module):
     if project is None:
         pytest.skip(f"installed {name} backend lacks mbh_hermite_project")
     backend = RecordingBackend(xp, project)
+    backend.mbh_hermite_cells = get_backend(name).mbh_hermite_cells
     reference = _template(ArrayWaveform(np), None)
     candidate = _template(ArrayWaveform(xp, backend), None)
     reference.set_reference(0.0)
