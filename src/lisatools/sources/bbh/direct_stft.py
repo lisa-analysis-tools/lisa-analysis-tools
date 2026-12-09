@@ -44,7 +44,7 @@ class MBHDirectSTFT:
             difference from the dense template over channels and kept bins.
         overlap, window: Of the grid (:func:`~lisatools.reftemplate.segment_grid`); the defaults
             give the waveform's own STFT grid.
-        max_depth: Of :func:`~lisatools.direct_stft.direct_stft`.
+        max_depth: Maximum partition depth. The default allows one split per active span.
         stats: Keep the ``stats`` of each call in :attr:`last_stats` (on a GPU this synchronises
             the device around every stage and reads the counters back).
 

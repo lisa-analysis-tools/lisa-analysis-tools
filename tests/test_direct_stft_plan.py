@@ -1,4 +1,6 @@
-"""Leakage margins, crossfades and the decimation ladder of ``lisatools.direct_stft.margins``.
+"""Leakage margins, crossfades and the decimation ladder of ``lisatools.direct_stft.margins``; the
+partition of ``lisatools.direct_stft.plan`` (the leaves of the dyadic tree of each span) and the
+capped range tables it reads.
 
 The reference numbers are those of the prototype, ``scripts/mbh/direct_stft_spike.py``, on one day
 at 5 s (17280 samples). NumPy / SciPy only.
@@ -8,12 +10,21 @@ from __future__ import annotations
 
 import unittest
 import warnings
+from dataclasses import replace
 from unittest import mock
 
 import numpy as np
 from scipy.signal.windows import hann, tukey
 
-from lisatools.direct_stft import margins
+from lisatools.direct_stft import cubic_tracks, knot_summary, margins, plan_cells
+from lisatools.direct_stft.plan import FULL, full_depth
+from lisatools.direct_stft.stft import _fade, _samples
+from lisatools.direct_stft.tracks import range_max, range_min
+
+try:
+    from tests._direct_stft_synthetic import DAY, grids, merger_tracks
+except ImportError:  # direct invocation from inside tests/
+    from _direct_stft_synthetic import DAY, grids, merger_tracks
 
 N = 17280  # = 2^7 3^3 5: 64 divisors
 PRIME = 17291
@@ -173,6 +184,153 @@ class PickTest(unittest.TestCase):
         D, M = margins.pick(ladder, np.array([1, 100, PRIME, 2 * PRIME]), np)
         np.testing.assert_array_equal(D, 1)
         np.testing.assert_array_equal(M, PRIME)
+
+
+def _fixture_tracks():
+    """Two rows of the synthetic merger tracks: hard starts at 1.5 d and 0.4 d (inside a
+    segment), mergers at 5.3 d and 6.1 d, a null of one channel at 3 d."""
+    nodes = merger_tracks((5.3 * DAY, 6.1 * DAY), (1.5 * DAY, 0.4 * DAY), null=3 * DAY)
+    return cubic_tracks(nodes.knots, nodes.envelope, nodes.phase, nodes.row, nodes.family)
+
+
+class PartitionTest(unittest.TestCase):
+    """The cells of a span at full depth: the leaves of its dyadic tree."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.summary = knot_summary(_fixture_tracks())
+        cls.grids = grids()
+
+    def plans(self):
+        """``(name, grid, tol, spans, cells)``: the depth-0 cells (one per span) and the
+        full-depth ones, on the three grids at 1e-4 and 1e-5; no cell is dropped there."""
+        for key, grid in self.grids.items():
+            for tol in (1e-4, 1e-5):
+                info = {}
+                cells = plan_cells(self.summary, grid, tol, max_depth=FULL, info=info)
+                spans = plan_cells(self.summary, grid, tol, max_depth=0)
+                self.assertEqual(info["dropped"][0].size, 0)
+                yield key, grid, tol, spans, cells
+
+    def test_full_depth(self):
+        """floor(log2(nperseg / min_cell)), the default ``min_cell`` 64."""
+        for nperseg, depth in ((17280, 8), (69120, 10), (120960, 10), (128, 1), (127, 0), (5, 0)):
+            self.assertEqual(full_depth(nperseg), depth)
+        self.assertEqual(full_depth(17280, 1000), 4)
+
+    def test_cells_tile_each_span(self):
+        """The cells of a (family, segment) follow each other without gap or overlap from the
+        first sample of its span (its depth-0 cell) to the last; no crossfade at the span's
+        ends; between two cells, half the shorter of the two."""
+        for key, _, tol, spans, cells in self.plans():
+            with self.subTest(grid=key, tol=tol):
+                pair = cells.family * 10**6 + cells.segment
+                np.testing.assert_array_equal(np.unique(pair), spans.family * 10**6 + spans.segment)
+                self.assertTrue(np.all(np.diff(pair * 10**6 + cells.a) > 0))  # table order
+                first = np.r_[True, pair[1:] != pair[:-1]]
+                last = np.r_[pair[1:] != pair[:-1], True]
+                np.testing.assert_array_equal(cells.a[first], spans.a)
+                np.testing.assert_array_equal(cells.e[last], spans.e)
+                np.testing.assert_array_equal(cells.e[~last], cells.a[~first])
+                np.testing.assert_array_equal(cells.h_l[first], 0)
+                np.testing.assert_array_equal(cells.h_r[last], 0)
+                length = cells.e - cells.a
+                shorter = np.minimum(length[~last], length[~first]) // 2
+                np.testing.assert_array_equal(cells.h_r[~last], shorter)
+                np.testing.assert_array_equal(cells.h_l[~first], shorter)
+                self.assertGreater(cells.size, spans.size)  # the partition does cut
+
+    def test_neighbours_within_a_factor_two(self):
+        """Up to the rounding of the node bounds: a node of level ``l`` has ``floor`` or
+        ``ceil`` of ``size / 2^l`` samples, so a neighbour one level coarser has at most twice as
+        many plus two."""
+        for key, _, tol, _, cells in self.plans():
+            with self.subTest(grid=key, tol=tol):
+                pair = cells.family * 10**6 + cells.segment
+                same = pair[1:] == pair[:-1]
+                length = cells.e - cells.a
+                longer = np.maximum(length[1:], length[:-1])[same]
+                shorter = np.minimum(length[1:], length[:-1])[same]
+                self.assertTrue(np.all(longer <= 2 * shorter + 2))
+                self.assertGreater(np.sum(longer > shorter + 2), 0)  # levels do differ
+
+    def test_crossfades_add_to_one(self):
+        """The executor's weights (``window`` aside) of the cells of a span sum to one at every
+        sample of it, and to zero outside."""
+        for key, grid, tol, spans, cells in self.plans():
+            with self.subTest(grid=key, tol=tol):
+                table = margins.plan_constants(grid, tol, np).table
+                every = replace(cells, D=np.ones_like(cells.D))  # every sample of every cell
+                cell, n = _samples(every)
+                key_of = np.searchsorted(
+                    spans.family * 10**6 + spans.segment, cells.family * 10**6 + cells.segment
+                )
+                total = np.zeros((spans.size, grid.nperseg))
+                np.add.at(total, (key_of[cell], n), _fade(every, cell, n, table))
+                inside = (np.arange(grid.nperseg) >= spans.a[:, None]) & (
+                    np.arange(grid.nperseg) < spans.e[:, None]
+                )
+                np.testing.assert_allclose(total[inside], 1.0, rtol=0, atol=1e-15)
+                np.testing.assert_array_equal(total[~inside], 0.0)
+
+    def test_depths(self):
+        """Depth 0 keeps each span whole. Depth 1 is the default. Larger depths are clamped to
+        the full depth. A negative depth or an unknown string is refused. The planner
+        reports its host iterations over tree levels, ``7 depth + 5`` (1 at depth 0)."""
+        grid = self.grids["tukey"]
+        info = {}
+        spans = plan_cells(self.summary, grid, 1e-4, max_depth=0, info=info)
+        self.assertEqual(info["tree_levels"], 1)
+        np.testing.assert_array_equal(spans.h_l, 0)
+        np.testing.assert_array_equal(spans.h_r, 0)
+        self.assertEqual(np.unique(spans.family * 10**6 + spans.segment).size, spans.size)
+        default = plan_cells(self.summary, grid, 1e-4, info=info)
+        one = plan_cells(self.summary, grid, 1e-4, max_depth=1)
+        self.assertEqual(info["tree_levels"], 7 * 1 + 5)
+        for name in ("family", "segment", "a", "e", "h_l", "h_r", "D", "j_c"):
+            np.testing.assert_array_equal(getattr(default, name), getattr(one, name))
+        full = plan_cells(self.summary, grid, 1e-4, max_depth=FULL, info=info)
+        self.assertEqual(info["tree_levels"], 7 * full_depth(grid.nperseg) + 5)
+        deeper = plan_cells(self.summary, grid, 1e-4, max_depth=99)
+        for name in ("a", "e", "h_l", "h_r", "D", "j_c"):
+            np.testing.assert_array_equal(getattr(deeper, name), getattr(full, name))
+        shallow = plan_cells(self.summary, grid, 1e-4, max_depth=2)
+        self.assertTrue(spans.size < shallow.size < full.size)
+        for wrong in (-1, "deep"):
+            with self.assertRaises(ValueError):
+                plan_cells(self.summary, grid, 1e-4, max_depth=wrong)
+
+
+class CappedTablesTest(unittest.TestCase):
+    """``knot_summary(tracks, max_span)``: range tables with only the levels a query over at most
+    ``max_span`` seconds needs give the same minima and maxima (bitwise) for such queries. The
+    knots crowd towards the merger, so a day may already need every level (as for the cached
+    MBHB tracks); two hours do not."""
+
+    def test_same_answers_fewer_levels(self):
+        tracks = _fixture_tracks()
+        whole = knot_summary(tracks)
+        rng = np.random.default_rng(3)
+        for span in (2 * 3600.0, DAY, 4 * DAY):
+            capped = knot_summary(tracks, max_span=span)
+            with self.subTest(span=span):
+                self.assertLessEqual(capped.amp_max.shape[0], whole.amp_max.shape[0])
+                if span < DAY:
+                    self.assertLess(capped.amp_max.shape[0], whole.amp_max.shape[0])
+                family = rng.integers(0, whole.row.size, 4000)
+                lo, hi = whole.knots[family, 0], whole.knots[family, -1]
+                ta = rng.uniform(lo - DAY, hi)
+                tb = ta + rng.uniform(0.0, 1.0, ta.size) * span
+                i0, i1 = whole.interval(family, ta), whole.interval(family, tb) + 2
+                for name, query in (
+                    ("nu_lo_min", range_min),
+                    ("nu_hi_max", range_max),
+                    ("amp_max", range_max),
+                    ("damp_max", range_max),
+                ):
+                    want = query(getattr(whole, name), family, i0, i1)
+                    got = query(getattr(capped, name), family, i0, i1)
+                    np.testing.assert_array_equal(got, want, err_msg=name)
 
 
 if __name__ == "__main__":

@@ -69,6 +69,8 @@ from direct_stft_validation import (  # noqa: E402  (the validation script's hel
     DT,
     HOST_LABEL,
     SYSTEMS,
+    depth_label,
+    depth_value,
     errors,
     load_cached,
     peak_memory_mb,
@@ -344,7 +346,8 @@ def bench(tracks, grid, tol, depth, xp, repeat, waveform=None):
     print(
         f"  host steps of one direct call: FFT lengths {sorted(stats['fft_points'])} "
         f"({steps['fft_lengths']} iterations of the loops over them, all rounds), "
-        f"{steps['check_rounds']} check rounds, {steps['tree_levels']} tree level(s); "
+        f"{steps['check_rounds']} check rounds, {steps['tree_levels']} iterations over tree "
+        "levels (the planner's); "
         "read-backs: not counted (listed in docs/direct_stft/porting.md)"
     )
     complex_points = sum(stats["fft_points"].values())
@@ -438,7 +441,8 @@ def header(args, backend):
     print(
         f"direct STFT benchmark | backend {backend.name} on {device} | host {args.host_label}\n"
         f"source {args.source} | batch {' '.join(args.batch)} | tol {args.tol} | max_depth "
-        f"{args.max_depth} | repeat {args.repeat} after 1 warm-up\n"
+        f"{' '.join(depth_label(d) for d in args.max_depth)} | repeat {args.repeat} after 1 "
+        "warm-up\n"
         f"python {platform.python_version()}, numpy {np.__version__}, scipy {scipy.__version__}, "
         f"cupy {cupy}, lisatools {lisatools.__version__} (commit {commit})"
     )
@@ -467,7 +471,13 @@ def main():
     )
     p.add_argument("--grids", nargs="+", default=None, help="grid names (default: all three)")
     p.add_argument("--tol", type=float, nargs="+", default=[1e-4], help="tolerances")
-    p.add_argument("--max-depth", type=int, nargs="+", default=[0], help="partition depths")
+    p.add_argument(
+        "--max-depth",
+        type=depth_value,
+        nargs="+",
+        default=[0, "full"],
+        help="partition depths: integers, or full for the full depth (default: 0 full)",
+    )
     p.add_argument("--batch", nargs="+", default=["1"], help="R, or the systems of one batch")
     p.add_argument("--repeat", type=int, default=3, help="timed calls after one warm-up (>= 1)")
     p.add_argument("--segments", default=None, help="a:b, those segments of each grid (cache)")
@@ -505,7 +515,7 @@ def main():
                     print(
                         f"\n== {batch_label(rows)} | grid {name}: {grid.start.size} segments of "
                         f"{grid.nperseg} samples, {grid.num_freqs} bins | tol {tol:.0e} | "
-                        f"max_depth {depth}"
+                        f"max_depth {depth_label(depth)}"
                     )
                     try:
                         bench(tracks, grid, tol, depth, xp, args.repeat, waveform)

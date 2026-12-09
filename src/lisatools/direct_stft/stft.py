@@ -15,8 +15,9 @@ of neighbouring cells add to one), transformed in one of two ways:
   (row, segment), transformed once as :meth:`SegmentGrid.transform` does, as the dense template is.
 
 Batched array code (NumPy or CuPy, from the tracks): host loops only over the distinct FFT
-lengths and over check rounds, and array sizes read back to allocate. The grid's window and
-segment starts are copied to the device once per grid (``margins._grid_arrays``). A row's result
+lengths, over check rounds and (in the planner) over tree levels, and array sizes read back to
+allocate. The grid's window and segment starts are copied to the device once per grid
+(``margins._grid_arrays``). A row's result
 does not depend on the other rows of the batch: bitwise on NumPy, where complex products are
 written in real arithmetic (every step one correctly rounded operation, whatever loop NumPy picks
 for an element) and repeated indexed adds run in the order of the table; on a GPU the order of
@@ -33,7 +34,7 @@ import numpy as np
 from ..reftemplate.grid import SegmentGrid
 from ..utils.utility import get_array_module
 from .margins import _grid_arrays, crossfade, plan_constants
-from .plan import DEFAULT_DEPTH, CellTable, escalate, full_cadence_pairs, live_pairs, plan_cells
+from .plan import CellTable, escalate, full_cadence_pairs, live_pairs, plan_cells
 from .tracks import CubicTracks, KnotSummary, evaluate, knot_summary
 
 __all__ = ["CellTable", "KAPPA", "TOL_FLOOR", "direct_stft", "transform_cells", "dense_stft"]
@@ -109,7 +110,10 @@ def direct_stft(
         grid: The STFT grid.
         tol: That tolerance. The heuristics are calibrated for ``TOL_FLOOR <= tol <= 1e-2``;
             ``tol < TOL_FLOOR`` (zero included) returns :func:`dense_stft`.
-        max_depth: Levels of the partition of a segment; None: ``plan.DEFAULT_DEPTH``.
+        max_depth: Levels of the partition of a (row, family, segment)'s span into cells
+            (:func:`~lisatools.direct_stft.plan.plan_cells`): ``"full"`` for the full depth
+            (``plan.full_depth``); an integer, clamped to it; 0, one cell per span; None,
+            ``plan.DEFAULT_DEPTH``.
         stats: When a dict, it receives (the same keys at every ``tol``): ``cells`` (planned),
             ``redone`` (cells redone, over all rounds), ``check_rounds``, ``evaluations`` and
             ``evaluations_full`` (member-sample pairs, redone ones included), ``fft_points``
@@ -118,9 +122,10 @@ def direct_stft(
             ``decimated``, ``check``, ``accumulate``, ``full_cadence``, and the two parts of
             ``decimated`` and of ``full_cadence``, see ``_STAGES``; the device synchronised
             around each), ``host_steps`` (``fft_lengths``: iterations of the loops over FFT
-            lengths, over all rounds; ``check_rounds``; ``tree_levels``: the levels the planner
-            visited, 0 on the dense path) and ``dropped_pairs`` (``(row, segment)`` ``xp`` arrays:
-            the pairs with a cell dropped by the band rule).
+            lengths, over all rounds; ``check_rounds``; ``tree_levels``: the planner's host
+            iterations over tree levels, 1 at depth 0, 0 on the dense path) and
+            ``dropped_pairs`` (``(row, segment)`` ``xp`` arrays: the pairs with a cell dropped by
+            the band rule).
 
     Returns:
         ``(R, nch, NT, NF)`` complex128 template.
@@ -130,10 +135,10 @@ def direct_stft(
     if tol < TOL_FLOOR:
         return _dense(tracks, grid, seconds, stats)
     with _stage(seconds, "plan", xp):
-        summary = knot_summary(tracks)
-        depth = DEFAULT_DEPTH if max_depth is None else max_depth
+        # the planner reads ranges of knots within one segment: tables capped there
+        summary = knot_summary(tracks, max_span=grid.duration)
         planned = None if stats is None else {}
-        cells = plan_cells(summary, grid, tol, max_depth=depth, info=planned)
+        cells = plan_cells(summary, grid, tol, max_depth=max_depth, info=planned)
         table = plan_constants(grid, tol, xp).table
     R, NT = tracks.num_rows, grid.start.size
     out = xp.zeros((R, tracks.num_channels, NT, grid.num_freqs), dtype=xp.complex128)

@@ -52,7 +52,7 @@ import numpy as np
 from scipy.signal.windows import hann, tukey
 
 from lisatools.direct_stft import CubicTracks, cubic_tracks, dense_stft, direct_stft, knot_summary
-from lisatools.direct_stft.plan import live_pairs
+from lisatools.direct_stft.plan import FULL, live_pairs
 from lisatools.reftemplate.grid import SegmentGrid
 from lisatools.utils.utility import asnumpy
 
@@ -101,6 +101,22 @@ HOST_LABEL = "local machine"
 def timing_label(host):
     """How the wall times are labelled."""
     return f"CPU, NumPy, {host}"
+
+
+def depth_value(text):
+    """``--max-depth`` item: ``full`` (``plan.FULL``, the full depth of ``plan.full_depth``) or
+    an integer >= 0 (clamped to the full depth by the core)."""
+    if text == FULL:
+        return FULL
+    value = int(text)
+    if value < 0:
+        raise ValueError(text)
+    return value
+
+
+def depth_label(depth):
+    """How a depth is printed: ``full`` or the integer."""
+    return str(depth)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -530,7 +546,7 @@ def grid_tables(case, dense, runs, max_pairs, host=HOST_LABEL):
     headline, measured = [], {}
     for (tol, depth), run in runs.items():
         if run.missing:
-            lines.append(f"  {tol:5.0e} {depth:5d} | not run: {run.missing}")
+            lines.append(f"  {tol:5.0e} {depth_label(depth):>5s} | not run: {run.missing}")
             continue
         worst, overall, rel = errors(run.err2, dense.norm2)
         measured[(tol, depth)] = rel
@@ -538,7 +554,8 @@ def grid_tables(case, dense, runs, max_pairs, host=HOST_LABEL):
         evals = run.evaluations / max(dense.evaluations, 1)
         flag = " !" if worst > tol else ""
         row = (
-            f"{tol:5.0e} {depth:5d} | {overall:8.1e} {worst:9.1e} {worst / tol:7.2f} | "
+            f"{tol:5.0e} {depth_label(depth):>5s} | {overall:8.1e} {worst:9.1e} "
+            f"{worst / tol:7.2f} | "
             f"{np.sqrt(max(run.dd, 0.0)):9.1e} {np.sqrt(dense.hh):9.4g} | {evals:7.4f} "
             f"{run.evaluations_full / max(dense.evaluations, 1):7.4f} {fft:6.3f} | "
             f"{run.cells:5d} {run.redone:6d} {run.rounds:6d} {run.pairs:5d} {run.dropped:7d} | "
@@ -547,7 +564,7 @@ def grid_tables(case, dense, runs, max_pairs, host=HOST_LABEL):
         lines.append("  " + row + flag)
         headline.append(
             f"  {case.system:20s} {case.grid_name:20s} {np.sqrt(dense.hh):9.4g} | {tol:5.0e} "
-            f"{depth:5d} | {overall:8.1e} {worst:9.1e} {worst / tol:7.2f} "
+            f"{depth_label(depth):>5s} | {overall:8.1e} {worst:9.1e} {worst / tol:7.2f} "
             f"{np.sqrt(max(run.dd, 0.0)):9.1e} | {evals:7.4f} {fft:6.3f} {run.rounds:6d} | "
             f"{dense.seconds:7.2f} {run.seconds:8.2f} {dense.calls:5d}{flag}"
         )
@@ -573,7 +590,8 @@ def _production_table(case, dense, runs, label):
         if run.missing is None:
             worst, overall, _ = errors(run.prod2, norm2)
             lines.append(
-                f"  {tol:5.0e} {depth:5d} | {overall:8.1e} {worst:9.1e} {worst / tol:7.2f}"
+                f"  {tol:5.0e} {depth_label(depth):>5s} | {overall:8.1e} {worst:9.1e} "
+                f"{worst / tol:7.2f}"
             )
     return lines
 
@@ -589,13 +607,13 @@ def _per_segment(grid, kinds, dense, measured):
         "",
         "PER SEGMENT (row 0): relative L2 of each segment with signal against its own dense norm",
         f"  {'seg':>4s} {'days':>13s} {'kind':9s} {'share|h|^2':>10s} | "
-        + " ".join(f"{f'{tol:.0e}/{depth}':>9s}" for tol, depth in keys),
+        + " ".join(f"{f'{tol:.0e}/{depth_label(depth)}':>10s}" for tol, depth in keys),
     ]
     for k in np.flatnonzero(norm2 > 0):
         first = grid.start[k] * grid.dt / DAY
         lines.append(
             f"  {k:4d} {first:6.2f}-{first + grid.duration / DAY:6.2f} {kinds[k]:9s} "
-            f"{share[k]:10.2e} | " + " ".join(f"{measured[key][0, k]:9.1e}" for key in keys)
+            f"{share[k]:10.2e} | " + " ".join(f"{measured[key][0, k]:10.1e}" for key in keys)
         )
     return lines
 
@@ -632,7 +650,13 @@ def main():
     )
     p.add_argument("--grids", nargs="+", default=None, help="grid names (default: all)")
     p.add_argument("--tols", type=float, nargs="+", default=[1e-4, 1e-5], help="tolerances")
-    p.add_argument("--max-depth", type=int, nargs="+", default=[0], help="partition depths")
+    p.add_argument(
+        "--max-depth",
+        type=depth_value,
+        nargs="+",
+        default=[0, FULL],
+        help="partition depths: integers, or full for the full depth (default: 0 full)",
+    )
     p.add_argument("--tukey-alpha", type=float, default=0.1, help="taper of the Tukey windows")
     p.add_argument("--max-pairs", type=float, default=1e6, help="member-sample pairs per call")
     p.add_argument("--synthetic", action="store_true", help="also the synthetic fixtures")

@@ -238,7 +238,9 @@ class KnotSummary:
             the track starts and stops, possibly with a jump (``n - 1`` and 0 without signal).
         nu_lo_min, nu_hi_max, amp_max, damp_max: (L, F, n) sparse tables of the four arrays above
             for :func:`range_min` / :func:`range_max`: level ``j`` holds the minimum (maximum) over
-            the knots ``[i, i + 2^j)``.
+            the knots ``[i, i + 2^j)``. ``L = floor(log2 n) + 1``, or fewer when
+            :func:`knot_summary` was given ``max_span``: then only queries over at most that time
+            range are allowed.
         num_rows, num_channels: Those of the tracks (the planner's costs need the channels).
     """
 
@@ -301,8 +303,16 @@ class KnotSummary:
         return self.knots[get_array_module(self.knots).arange(self.knots.shape[0]), self.knot_hi]
 
 
-def knot_summary(tracks: CubicTracks) -> KnotSummary:
+def knot_summary(tracks: CubicTracks, max_span=None) -> KnotSummary:
     """Signs, families, frequency ranges, sizes, active spans and range tables of the tracks.
+
+    Args:
+        tracks: The components.
+        max_span: The longest time range [s] the range tables will be queried over (the
+            planner's: one segment), or None for any. The tables then stop at the level such a
+            range needs (:func:`_knots_within`, one read-back), which bounds their memory, ``4 L F
+            n`` float64, by the knots of one segment rather than of the whole track. A row's
+            query results do not depend on it (minima and maxima are exact).
 
     Raises:
         ValueError: if the members of a family do not share their knots.
@@ -343,6 +353,7 @@ def knot_summary(tracks: CubicTracks) -> KnotSummary:
     counts = terms > SPAN_FLOOR * size.max(axis=(1, 2))[:, None]  # (K, n - 1)
     alive, first, last = _first_last(counts[pick].any(axis=1))
     has_edge, edge_lo, edge_hi = _first_last(amp > 0)
+    longest = None if max_span is None else _knots_within(knots, max_span)
     return KnotSummary(
         conj=conj,
         component_family=component_family,
@@ -358,10 +369,10 @@ def knot_summary(tracks: CubicTracks) -> KnotSummary:
         knot_hi=xp.where(alive, last + 1, 0),
         edge_lo=xp.where(has_edge, edge_lo, n - 1),
         edge_hi=xp.where(has_edge, edge_hi, 0),
-        nu_lo_min=_sparse_table(nu_lo, xp.minimum),
-        nu_hi_max=_sparse_table(nu_hi, xp.maximum),
-        amp_max=_sparse_table(amp, xp.maximum),
-        damp_max=_sparse_table(damp, xp.maximum),
+        nu_lo_min=_sparse_table(nu_lo, xp.minimum, longest),
+        nu_hi_max=_sparse_table(nu_hi, xp.maximum, longest),
+        amp_max=_sparse_table(amp, xp.maximum, longest),
+        damp_max=_sparse_table(damp, xp.maximum, longest),
         num_rows=tracks.num_rows,
         num_channels=tracks.num_channels,
     )
@@ -402,16 +413,36 @@ def _slopes(coefficients, step):
     return get_array_module(c1).concatenate([c1[..., :-1], end[..., None]], axis=-1)
 
 
-def _sparse_table(values, op):
+def _knots_within(knots, span):
+    """The longest knot range ``[i0, i1)`` a query over at most ``span`` seconds can bracket.
+
+    A query ``[ta, tb]`` reads ``i0 = interval(ta)``, ``i1 = interval(tb) + 2``; with ``ta <
+    knots[i0 + 1]`` and ``tb <= ta + span``, ``i1 - i0 <= c(i0 + 1) + 3``, ``c(i) =
+    interval(knots[i] + span) - i``. One ``searchsorted`` over all families, one read-back.
+
+    Args:
+        knots: (F, n) [s] the families' knots.
+        span: [s], >= 0.
+    """
+    xp = get_array_module(knots)
+    family = xp.broadcast_to(xp.arange(knots.shape[0])[:, None], knots.shape)
+    t = xp.minimum(knots + span, knots[:, -1:])
+    within = _locate(knots, _offset_keys(knots), family, t) - xp.arange(knots.shape[1])
+    return int(within.max()) + 3 if within.size else 1
+
+
+def _sparse_table(values, op, longest=None):
     """(L, F, n) table of ``op`` over the knots ``[i, i + 2^j)`` of (F, n) ``values``.
 
-    ``L = floor(log2 n) + 1`` levels, built by a host loop over them.
+    ``L = floor(log2 min(n, longest)) + 1`` levels (``longest``: the longest range queried, in
+    knots; None: ``n``), built by a host loop over them.
 
     Windows that run past the last knot hold ``op`` over what is left; queries never use them.
     """
     n = values.shape[-1]
+    reach = n if longest is None else min(n, longest)
     levels, width = [values], 1
-    while 2 * width <= n:  # host loop over the levels
+    while 2 * width <= reach:  # host loop over the levels
         prev = levels[-1]
         level = prev.copy()
         level[:, : n - width] = op(prev[:, : n - width], prev[:, width:])

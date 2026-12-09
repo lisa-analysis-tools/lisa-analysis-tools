@@ -9,9 +9,18 @@ holds its band, it is done at full cadence (``D = 1``).
 This module holds the table of cells (:class:`CellTable`), the planner (:func:`plan_cells`: the
 cells of every live (row, family, segment), with their band, crossfades, ``D`` and ``j_c``) and
 :func:`escalate`, the new ``D`` of a cell that failed the executor's check. The constants of a
-(grid, tol) they use (margins, crossfades, ladder) are in :mod:`.margins`. The planner is array
-code with no loop over rows, families, segments or cells; a cell's plan depends on its own row
-only.
+(grid, tol) they use (margins, crossfades, ladder) are in :mod:`.margins`.
+
+**The partition.** The cells of a live (row, family, segment) are the leaves of a dyadic tree over
+its *span* (the segment's samples inside the family's active span): level 0 is the span, every node
+of level ``l`` is halved into two nodes of level ``l + 1``, down to ``max_depth``. Every node of
+every span is costed at once, level by level (:func:`_node_costs`); the cheapest set of leaves is
+found bottom-up and read off top-down (:func:`_select`); leaves are then halved until neighbours
+are within one level, so within a factor two in length (:func:`_balance`). Depth 0 is one cell
+per span.
+
+Array code with no loop over rows, families, segments, nodes or cells (host loops over the tree
+levels only). A cell's plan depends on its own row only.
 """
 
 from __future__ import annotations
@@ -29,20 +38,32 @@ __all__ = [
     "CellTable",
     "DEFAULT_DEPTH",
     "FFT_WEIGHT",
+    "FULL",
+    "MIN_CELL",
     "plan_cells",
     "escalate",
     "full_cadence_pairs",
+    "full_depth",
     "live_pairs",
 ]
 
-#: ``max_depth`` of :func:`plan_cells` when none is given: one cell per live (row, family,
-#: segment) (the partition of a segment into finer cells is not implemented yet).
-DEFAULT_DEPTH = 0
+#: ``max_depth`` asking for the full depth of :func:`full_depth`.
+FULL = "full"
+#: By default the planner can keep a span whole or split it into two cells.
+DEFAULT_DEPTH = 1
 #: The cost of one complex FFT point in evaluations, for the planner: the prototype's guess, not a
 #: measurement.
 FFT_WEIGHT = 0.5
 #: A cell's band is given at least this many bins (the ladder's shortest FFT).
 MIN_BINS = 16
+#: The shortest node of the partition of a whole segment [samples] (the prototype's smallest
+#: block); it sets the full depth.
+MIN_CELL = 64
+
+#: The four range quantities of a node (``nu_lo``, ``nu_hi``, ``amp``, ``damp``): the ``xp``
+#: function that combines two, and the value of an empty node (combines into nothing).
+_COMBINE = ("minimum", "maximum", "maximum", "maximum")
+_EMPTY = (np.inf, -np.inf, 0.0, 0.0)
 
 
 @dataclass(frozen=True, eq=False)  # array fields: equality is identity
@@ -114,63 +135,88 @@ def live_pairs(summary: KnotSummary, grid, xp):
     return xp.nonzero(summary.live[:, None] & overlap)
 
 
+def full_depth(nperseg, min_cell=MIN_CELL) -> int:
+    """``floor(log2(nperseg / min_cell))``, at least 0: the depth whose nodes of a whole segment
+    are ``min_cell`` to ``2 min_cell`` samples long (8 for 17280 samples, 10 for 120960)."""
+    return max(int(nperseg) // int(min_cell), 1).bit_length() - 1
+
+
+def _depth(max_depth, nperseg, min_cell) -> int:
+    """The depth ``max_depth`` asks for: None for :data:`DEFAULT_DEPTH`, :data:`FULL` for
+    :func:`full_depth`, an integer >= 0 clamped to it."""
+    depth = DEFAULT_DEPTH if max_depth is None else max_depth
+    top = full_depth(nperseg, min_cell)
+    if isinstance(depth, str) and depth == FULL:
+        return top
+    if isinstance(depth, str) or depth < 0:
+        raise ValueError(f"max_depth must be None, {FULL!r} or an integer >= 0, got {depth!r}.")
+    return min(int(depth), top)
+
+
 def plan_cells(
     summary: KnotSummary,
     grid,
     tol,
     *,
-    max_depth=0,
-    min_cell=64,
+    max_depth=None,
+    min_cell=MIN_CELL,
     fft_weight=FFT_WEIGHT,
     info: dict | None = None,
 ) -> CellTable:
     """The cells of every live (row, family, segment) and how each is transformed.
 
-    Depth 0 (the only depth implemented): one cell per (row, family, segment) whose segment
-    overlaps the family's active span: the segment's samples inside the span, no crossfade. Each
-    cell then gets its band (:func:`_cell_band`), ``(D, M)`` from the ladder, ``j_c`` the band's
-    centre. It is done at full cadence (``D = 1``) when it has no usable band: only ``D <= 2``
-    holds it (:func:`_ladder_fit`), it overlaps a hard edge of the track, or its envelope is zero
-    at all its knots (the spline's ringing between zero knots, inside the span); or when full
-    cadence is the cheaper (:func:`_full_cadence_rule`). A cell that could be decimated is dropped
-    when its band with margins lies wholly outside the grid's band (both sides of the fold): what
-    it would add there is its leakage tail, below ``tol`` of its own norm by construction of the
-    margins (the one exemption from the tolerance on the kept bins).
+    The span of a (row, family, segment) whose segment overlaps the family's active span (the
+    segment's samples inside it, one more on each side) is partitioned into cells: one cell at
+    depth 0, the leaves of its dyadic tree otherwise (:func:`_partition`), with crossfades of half
+    the shorter of two neighbours. Then each cell gets its band with its own extent and crossfades
+    (:func:`_fit`), ``(D, M)`` from the ladder and ``j_c`` the band's centre. It is done at full
+    cadence (``D = 1``) when it has no usable band: only ``D <= 2`` holds it (:func:`_ladder_fit`),
+    it overlaps a hard edge of the track, or its envelope is zero at all its knots (the spline's
+    ringing between zero knots, inside the span); or when full cadence is the cheaper
+    (:func:`_full_cadence_rule`). A cell that could be decimated is dropped when its band with
+    margins lies wholly outside the grid's band (both sides of the fold): what it would add there
+    is its leakage tail, below ``tol`` of its own norm by construction of the margins (the one
+    exemption from the tolerance on the kept bins).
 
     Args:
-        summary: ``knot_summary(tracks)``.
+        summary: ``knot_summary(tracks)``, or with ``max_span`` at least the grid's segment
+            duration (no query reaches beyond a segment).
         grid: The STFT grid.
         tol: Tolerance (> 0) of the margins.
-        max_depth: Levels of the partition of a segment; only 0 so far.
-        min_cell: Shortest cell [samples] of the partition (not used at depth 0).
+        max_depth: Levels of the partition below the span: :data:`FULL` (``"full"``) for the
+            full depth, :func:`full_depth` of ``nperseg`` and ``min_cell``; an integer is clamped
+            to it; 0 is one cell per span; None is :data:`DEFAULT_DEPTH`.
+        min_cell: Shortest node of a whole segment's tree [samples]: sets the full depth.
         fft_weight: Cost of one complex FFT point in evaluations.
         info: When a dict, it receives ``dropped``: ``(row, segment)`` int ``xp`` arrays, the
             distinct pairs that had a cell dropped by the band rule (one more read-back); and
-            ``tree_levels``, the levels of the partition visited (1 at depth 0).
+            ``tree_levels``, the host iterations over tree levels (1 at depth 0).
 
     Returns:
-        The cells, family-major (so row-major), segments ascending within a family. Each row's
-        cells depend on that row only. Read-backs: the number of live pairs and of kept cells.
+        The cells, family-major (so row-major), segments ascending within a family, samples
+        ascending within a segment. Each row's cells depend on that row only. Read-backs: the
+        number of live pairs, of leaves (at depth > 0) and of kept cells.
     """
-    if max_depth != 0:
-        raise NotImplementedError("plan_cells: only max_depth = 0 is implemented so far.")
     xp = get_array_module(summary.knots)
-    N, NT = grid.nperseg, grid.start.size
+    depth = _depth(max_depth, grid.nperseg, min_cell)
     constants = plan_constants(grid, tol, xp)
-    cells = _spans(summary, grid, xp)
-    lo, hi, amp, hard = _cell_band(summary, grid, tol, constants, cells)
-    # the width as a float clamped before the int cast: a band may be infinite
-    need = xp.maximum(xp.minimum(hi - lo + 1, N + 1), MIN_BINS).astype(xp.int64)
-    D, M, wide = _ladder_fit(constants.ladder, need, xp)
-    decimable = ~wide & ~hard & (amp > 0)  # the band is believed and a decimated FFT holds it
-    top = grid.bin_lo + grid.num_freqs - 1
-    below = xp.maximum(xp.abs(lo), xp.abs(hi)) < grid.bin_lo  # j and -j below the band
-    above = (lo > top) & (hi < N - top)  # j above the band, -j = N - j too
-    dropped = decimable & (below | above)
+    spans = _spans(summary, grid, xp)
+    if depth == 0:
+        cells, levels = spans, 1
+    else:
+        cells, levels = _partition(summary, grid, tol, constants, spans, depth, fft_weight)
+    first = _first_time(grid, cells.segment, xp)
+    ta = first + (cells.a - cells.h_l) * grid.dt
+    tb = first + (cells.e + cells.h_r - 1) * grid.dt
+    ranges = _ranges(summary, cells.family, ta, tb)
+    lo, hi, D, M, decimable, dropped = _fit(
+        summary, grid, tol, constants, cells.family, ta, tb, ranges, cells
+    )
     if info is not None:
+        NT = grid.start.size
         pair = xp.unique((cells.row * NT + cells.segment)[dropped])
         info["dropped"] = (pair // NT, pair % NT)
-        info["tree_levels"] = 1  # depth 0: the whole segment only
+        info["tree_levels"] = levels
     keep = xp.nonzero(~dropped)[0]  # read-back: the kept cells
     cells = cells.take(keep)
     lo, hi, D, M, decimable = (x[keep] for x in (lo, hi, D, M, decimable))
@@ -187,6 +233,7 @@ def escalate(
     """New ``D`` for decimated cells that failed the executor's check: the shortest ladder FFT
     with at least twice their bins (same ``j_c``), or full cadence when that ``D`` would be 2 or
     less, when ``forced``, or when full cadence is then the cheaper (:func:`_full_cadence_rule`).
+    Their extent and crossfades are kept: their neighbours are not touched.
 
     Args:
         cells: The failed cells.
@@ -234,63 +281,92 @@ def full_cadence_pairs(cells: CellTable, num_rows, num_segments, full=None, buff
     return buffered
 
 
+def _first_time(grid, segment, xp):
+    """Time [s] of sample 0 of the segments ``segment`` (any shape)."""
+    _, start = _grid_arrays(grid, xp)
+    return grid.t0 + start[segment] * grid.dt
+
+
 def _spans(summary, grid, xp) -> CellTable:
     """Level 0: per live (family, segment), the samples ``[a, e)`` of the segment inside the
     family's active span, one more on each side (the executor's sample times ``t0 + (start + n)
     dt`` may round across a knot; a sample outside the knots evaluates to exactly zero)."""
     N, dt = grid.nperseg, grid.dt
-    _, start = _grid_arrays(grid, xp)
     family, segment = live_pairs(summary, grid, xp)
-    first = grid.t0 + start[segment] * dt
+    first = _first_time(grid, segment, xp)
     # indices clamped in floating point before the integer cast
     a = xp.clip(xp.ceil((summary.t_lo[family] - first) / dt) - 1, 0, N).astype(xp.int64)
     e = xp.clip(xp.floor((summary.t_hi[family] - first) / dt) + 2, 0, N).astype(xp.int64)
     return CellTable(summary.row[family], family, segment, a, e, 0, 0, 1, 0)
 
 
-def _cell_band(summary, grid, tol, constants, cells):
-    """The band of arbitrary cells (any ``[a, e)``, any crossfades), from the knots that bracket
-    the samples ``[a - h_l, e + h_r)``.
+def _ranges(summary, family, ta, tb):
+    """``(nu_lo, nu_hi, amp, damp)``: the family's lowest and highest frequency [Hz], largest
+    ``|c|`` and ``|dc/dt|`` over the knots that bracket the times ``[ta, tb]`` (two gathers of
+    the range tables each). ``family``, ``ta``, ``tb``: arrays of one shape."""
+    i0, i1 = summary.interval(family, ta), summary.interval(family, tb) + 2
+    return (
+        range_min(summary.nu_lo_min, family, i0, i1),
+        range_max(summary.nu_hi_max, family, i0, i1),
+        range_max(summary.amp_max, family, i0, i1),
+        range_max(summary.damp_max, family, i0, i1),
+    )
+
+
+def _fit(summary, grid, tol, constants, family, ta, tb, ranges, piece):
+    """The band of pieces of a segment (cells or tree nodes) and how they can be transformed.
 
     Band ``[floor((nu_lo - dnu) T - K), ceil((nu_hi + dnu) T + K)]`` [bins], ``T`` the segment's
-    duration: ``nu_lo, nu_hi`` the family's frequency range over those knots, ``dnu = ln(1 / tol)
-    max |dc/dt| / max |c| / 2 pi`` for the envelope, ``K`` the largest leakage margin of the cell's
-    edges: the window's where the cell touches the segment's edge, the crossfades' elsewhere.
+    duration: ``nu_lo, nu_hi`` the family's frequency range, ``dnu = ln(1 / tol) max |dc/dt| /
+    max |c| / 2 pi`` for the envelope, ``K`` the largest leakage margin of the piece's edges: the
+    window's where it touches the segment's edge, the crossfades' elsewhere. The FFT is the
+    shortest of the ladder with at least as many bins.
+
+    Args:
+        family, ta, tb: Arrays of one shape: the family, and the times [s] its range quantities
+            and hard edges are read over.
+        ranges: :func:`_ranges` over ``[ta, tb]`` (or a combination of such).
+        piece: Has ``a, e, h_l, h_r`` (arrays of the shape of ``ta``): the samples and the
+            crossfade half-widths whose margins apply.
 
     Returns:
-        ``(lo, hi, amp, hard)``, each (C,): ``lo, hi`` float64 band edges [bins] (unbounded where
-        the envelope varies too fast for any decimation), ``amp`` the largest ``|c|`` over the
-        knots (0: only the spline's ringing between zero knots), ``hard`` the cell overlaps a hard
-        edge (:func:`_hard_edge`).
+        ``(lo, hi, D, M, decimable, dropped)``: ``lo, hi`` float64 band edges [bins] (unbounded
+        where the envelope varies too fast for any decimation); ``D, M`` the ladder's FFT;
+        ``decimable`` the band is believed and a decimated FFT holds it (not only ``D <= 2``, no
+        hard edge, some envelope at the knots); ``dropped`` decimable and wholly outside the
+        grid's band.
     """
-    xp = cells.xp
-    N, dt = grid.nperseg, grid.dt
-    _, start = _grid_arrays(grid, xp)
-    family = cells.family
-    first = grid.t0 + start[cells.segment] * dt
-    ta = first + (cells.a - cells.h_l) * dt
-    tb = first + (cells.e + cells.h_r - 1) * dt
-    i0, i1 = summary.interval(family, ta), summary.interval(family, tb) + 2
-    amp = range_max(summary.amp_max, family, i0, i1)
-    rate = range_max(summary.damp_max, family, i0, i1) / xp.where(amp > 0, amp, 1.0)
+    xp = get_array_module(ta)
+    N = grid.nperseg
+    nu_lo, nu_hi, amp, damp = ranges
+    rate = damp / xp.where(amp > 0, amp, 1.0)
     dnu = np.log(1.0 / tol) / (2 * np.pi) * rate
     sides = xp.maximum(
-        crossfade_margin(constants.g, N, cells.h_l, xp),
-        crossfade_margin(constants.g, N, cells.h_r, xp),
+        crossfade_margin(constants.g, N, piece.h_l, xp),
+        crossfade_margin(constants.g, N, piece.h_r, xp),
     )
-    touches = (cells.a == 0) | (cells.e == N)
+    touches = (piece.a == 0) | (piece.e == N)
     K = xp.maximum(sides, xp.where(touches, constants.margin, 0))
     T = grid.duration
-    lo = xp.floor((range_min(summary.nu_lo_min, family, i0, i1) - dnu) * T - K)
-    hi = xp.ceil((range_max(summary.nu_hi_max, family, i0, i1) + dnu) * T + K)
-    return lo, hi, amp, _hard_edge(summary, family, ta, tb, amp, tol)
+    lo = xp.floor((nu_lo - dnu) * T - K)
+    hi = xp.ceil((nu_hi + dnu) * T + K)
+    # the width as a float clamped before the int cast: a band may be infinite
+    need = xp.maximum(xp.minimum(hi - lo + 1, N + 1), MIN_BINS).astype(xp.int64)
+    D, M, wide = _ladder_fit(constants.ladder, need, xp)
+    hard = _hard_edge(summary, family, ta, tb, amp, tol)
+    decimable = ~wide & ~hard & (amp > 0)
+    top = grid.bin_lo + grid.num_freqs - 1
+    below = xp.maximum(xp.abs(lo), xp.abs(hi)) < grid.bin_lo  # j and -j below the band
+    above = (lo > top) & (hi < N - top)  # j above the band, -j = N - j too
+    return lo, hi, D, M, decimable, decimable & (below | above)
 
 
 def _hard_edge(summary, family, ta, tb, amp, tol):
-    """(C,) bool: the cell ``[ta, tb]`` [s] overlaps a hard edge zone of its family.
+    """Bool, the piece ``[ta, tb]`` [s] overlaps a hard edge zone of its family (arrays that
+    broadcast together).
 
     An end of the track is hard when the envelope at its edge knot (``edge_lo`` / ``edge_hi``)
-    exceeds ``tol`` times the cell's largest envelope ``amp``. A not-a-knot spline rings around
+    exceeds ``tol`` times the piece's largest envelope ``amp``. A not-a-knot spline rings around
     such a jump (about 0.27 per knot), so the knot summaries are wrong near it. The zone runs from
     the span's end to ``n_in`` knots inside the track. Outside, the ringing reaches ``reach``
     knots (``edge_lo - knot_lo``; ``knot_hi - edge_hi`` at the other end) before it falls below
@@ -344,3 +420,221 @@ def _full_cadence_rule(cells, D, M, forced, summary, grid, fft_weight, buffered=
         full = forced | (ext * members + xp.where(buffered[pair], 0.0, fee) <= decimated)
         buffered = full_cadence_pairs(cells, summary.num_rows, NT, full, buffered)
     return full, buffered
+
+
+# ------------------------------------------------------------------------------------------------
+# the partition
+# ------------------------------------------------------------------------------------------------
+@dataclass(frozen=True, eq=False)  # array fields: equality is identity
+class _Tree:
+    """The spans being partitioned, as ``(P, 1)`` columns, and the bounds of their nodes.
+
+    Node ``i`` of level ``l`` of a span ``[a0, a0 + size)`` is the samples ``[bound(i, l),
+    bound(i + 1, l))``, ``bound(i, l) = a0 + round(i size / 2^l)``: the two nodes of level
+    ``l + 1`` under it tile it exactly.
+    """
+
+    family: Any
+    first: Any  # time of the segment's sample 0 [s]
+    a0: Any
+    size: Any
+    members: Any
+
+    def bound(self, index, level):
+        """``a0 + round(index size / 2^level)``, halves rounded up, in integers; ``index`` and
+        ``level`` broadcast against ``(P, 1)``."""
+        return self.a0 + (2 * index * self.size + 2**level) // 2 ** (level + 1)
+
+
+def _partition(summary, grid, tol, constants, spans, depth, fft_weight):
+    """The leaves of the tree of every span, down to ``depth`` levels below it.
+
+    Costs of every node (:func:`_node_costs`), the cheapest leaves (:func:`_select`) on two
+    passes: the real FFT of a (row, segment)'s full-cadence buffer is charged to each node at full
+    cadence on the first, and not charged on the second where the first gives that (row, segment)
+    a node at full cadence anyway; then the 2:1 balance (:func:`_balance`). Crossfade half-widths:
+    half the shorter of two neighbouring leaves.
+
+    Returns:
+        ``(cells, levels)``: the leaves as cells, pair-major and in sample order (``D = 1``,
+        ``j_c = 0`` until :func:`plan_cells` settles them), empty leaves left out; and the host
+        iterations over tree levels.
+    """
+    xp = spans.xp
+    N, NT, dt = grid.nperseg, grid.start.size, grid.dt
+
+    def column(x):
+        return x[:, None]
+
+    tree = _Tree(
+        family=column(spans.family),
+        first=column(_first_time(grid, spans.segment, xp)),
+        a0=column(spans.a),
+        size=column(spans.e - spans.a),
+        members=column(summary.num_members[spans.family]),
+    )
+    # the range quantities of the finest nodes from the tables, then level by level pairwise
+    index = xp.arange(2**depth)
+    a, e = tree.bound(index, depth), tree.bound(index + 1, depth)
+    family = xp.broadcast_to(tree.family, a.shape)
+    finest = _ranges(summary, family, tree.first + a * dt, tree.first + (e - 1) * dt)
+    ranges = [None] * depth + [[xp.where(e > a, x, v) for x, v in zip(finest, _EMPTY)]]
+    for level in range(depth - 1, -1, -1):  # host loop over tree levels
+        ranges[level] = [
+            getattr(xp, op)(x[:, 0::2], x[:, 1::2]) for op, x in zip(_COMBINE, ranges[level + 1])
+        ]
+    costs = []
+    for level in range(depth + 1):  # host loop over tree levels
+        costs.append(_node_costs(summary, grid, tol, constants, tree, level, ranges[level]))
+    weight = fft_weight * summary.num_channels
+    fee = weight * N / 2
+    leaf, full = _select(costs, xp.full((spans.size, 1), fee), weight)
+    size = summary.num_rows * NT + 1
+    pair = spans.row * NT + spans.segment
+    buffered = xp.zeros(size, dtype=bool)
+    buffered[xp.where(full.any(axis=1), pair, size - 1)] = True
+    leaf, _ = _select(costs, column(xp.where(buffered[pair], 0.0, fee)), weight)
+    leaf = _balance(leaf, depth)
+    levels = 2 * depth + 1 + 2 * 2 * (depth + 1) + depth  # the loops above, _select's, _balance's
+    return _leaves(spans, tree, leaf, depth), levels
+
+
+def _node_costs(summary, grid, tol, constants, tree, level, ranges):
+    """The cost terms of the nodes of one level, each ``(P, 2^level)``.
+
+    A node's band is that of :func:`_fit` over the node and both its neighbours (the range
+    quantities and the hard-edge test), with crossfades of half its length where it has a
+    neighbour (the most a leaf may get). Evaluations ``ext * members`` at full cadence and
+    ``ceil(ext / D) * members`` decimated, ``ext`` the node with its crossfades.
+
+    Returns:
+        ``(decimated, full, decimable, M, skip)``: the evaluations decimated and at full cadence;
+        :func:`_fit`'s ``decimable`` and FFT length ``M`` (its points are weighed by
+        :func:`_select`); ``skip``, empty or dropped (no cost).
+    """
+    xp = get_array_module(tree.a0)
+    dt = grid.dt
+    index = xp.arange(2**level + 1)
+    bounds = tree.bound(index, level)
+    a, e = bounds[:, :-1], bounds[:, 1:]
+    length = e - a
+    near = []
+    for x, name, empty in zip(ranges, _COMBINE, _EMPTY):
+        op, pad = getattr(xp, name), xp.full((x.shape[0], 1), empty)
+        side = op(xp.concatenate([pad, x[:, :-1]], axis=1), xp.concatenate([x[:, 1:], pad], 1))
+        near.append(xp.where(length > 0, op(x, side), 0.0))  # empty: a finite stand-in, skipped
+    # the times of the node and both neighbours
+    ta = tree.first + bounds[:, xp.maximum(index[:-1] - 1, 0)] * dt
+    tb = tree.first + (bounds[:, xp.minimum(index[1:] + 1, 2**level)] - 1) * dt
+    half = length // 2
+    h_l = xp.where(a > tree.a0, half, 0)
+    h_r = xp.where(e < tree.a0 + tree.size, half, 0)
+    piece = _Piece(a, e, h_l, h_r)
+    _, _, D, M, decimable, dropped = _fit(
+        summary, grid, tol, constants, tree.family, ta, tb, near, piece
+    )
+    ext = length + h_l + h_r
+    return -(-ext // D) * tree.members, ext * tree.members, decimable, M, (length == 0) | dropped
+
+
+@dataclass(frozen=True, eq=False)
+class _Piece:
+    """Samples ``[a, e)`` of a segment with crossfade half-widths ``h_l, h_r`` (arrays): what
+    :func:`_fit` reads of a tree node (a :class:`CellTable` has the same fields)."""
+
+    a: Any
+    e: Any
+    h_l: Any
+    h_r: Any
+
+
+def _select(costs, fee, weight):
+    """The cheapest leaves of every tree.
+
+    Bottom-up: a node's cost is ``0`` when skipped, else its evaluations decimated plus ``weight
+    * M`` (``weight = fft_weight * nch``: its complex FFT points) or at full cadence plus ``fee``,
+    the cheaper (full cadence alone when it is not decimable); ``best = min(cost, best of its two
+    halves)``, the node kept on a tie. Top-down, the leaf of a finest node is its first kept
+    ancestor.
+
+    Args:
+        costs: Per level, :func:`_node_costs`.
+        fee: ``(P, 1)``, the real FFT of each span's (row, segment) buffer.
+
+    Returns:
+        ``(leaf, full)``, each ``(P, 2^depth)`` per finest node: the level of its leaf, and
+        whether that leaf is at full cadence.
+    """
+    depth = len(costs) - 1
+    xp = get_array_module(fee)
+    keep, best, total = [None] * (depth + 1), None, []
+    for level in range(depth, -1, -1):  # host loop over tree levels (bottom-up)
+        decimated, full, decimable, M, skip = costs[level]
+        decimated, full = decimated + weight * M, full + fee
+        at_full = ~skip & (~decimable | (full <= decimated))
+        cost = xp.where(skip, 0.0, xp.where(at_full, full, decimated))
+        total.append(at_full)
+        if best is None:
+            keep[level], best = xp.ones(cost.shape, dtype=bool), cost
+        else:
+            halves = best[:, 0::2] + best[:, 1::2]
+            keep[level] = cost <= halves
+            best = xp.where(keep[level], cost, halves)
+    total = total[::-1]
+    index = xp.arange(2**depth)
+    leaf = xp.full(keep[depth].shape, depth, dtype=xp.int64)
+    full = xp.zeros(leaf.shape, dtype=bool)
+    done = xp.zeros(leaf.shape, dtype=bool)
+    for level in range(depth + 1):  # host loop over tree levels (top-down)
+        node = index >> (depth - level)
+        here = keep[level][:, node] & ~done
+        leaf = xp.where(here, level, leaf)
+        full = full | (here & total[level][:, node])
+        done = done | here
+    return leaf, full
+
+
+def _balance(leaf, depth):
+    """Halve leaves until neighbouring leaves are within one level (their lengths within a factor
+    two, up to rounding): a leaf more than one level coarser than a neighbour is replaced by its
+    two halves, ``depth`` passes (enough: each pass settles one more level of difference).
+
+    Args:
+        leaf: ``(P, 2^depth)``, the level of the leaf of each finest node.
+    """
+    xp = get_array_module(leaf)
+    P = leaf.shape[0]
+    index = xp.arange(2**depth)
+    heap = 2 ** (depth + 1)
+    owner = xp.arange(P)[:, None] * heap
+    for _ in range(depth):  # host loop over tree levels (at most depth passes)
+        width = 2 ** (depth - leaf)
+        before = xp.concatenate([leaf[:, :1], leaf[:, :-1]], axis=1)
+        after = xp.concatenate([leaf[:, 1:], leaf[:, -1:]], axis=1)
+        coarse = ((index % width == 0) & (before > leaf + 1)) | (
+            ((index + 1) % width == 0) & (after > leaf + 1)
+        )
+        # a leaf is halved when any of its finest nodes asks for it: one flag per tree node
+        key = owner + 2**leaf + (index >> (depth - leaf))
+        flag = xp.zeros(P * heap + 1, dtype=bool)
+        flag[xp.where(coarse, key, P * heap)] = True
+        leaf = leaf + flag[key]
+    return leaf
+
+
+def _leaves(spans, tree, leaf, depth) -> CellTable:
+    """The cells of the leaves: pair-major, in sample order, empty leaves left out (one
+    read-back: their number); crossfade half-widths half the shorter of two neighbours."""
+    xp = spans.xp
+    index = xp.arange(2**depth)
+    node = index >> (depth - leaf)
+    a, e = tree.bound(node, leaf), tree.bound(node + 1, leaf)
+    p, j = xp.nonzero((index % 2 ** (depth - leaf) == 0) & (e > a))  # read-back: the cells
+    a, e = a[p, j], e[p, j]
+    count = p.shape[0]
+    length = e - a
+    h = xp.where(p[1:] == p[:-1], xp.minimum(length[1:], length[:-1]) // 2, 0)
+    zero = xp.zeros(1, dtype=xp.int64)
+    h_l = xp.concatenate([zero, h])[:count]
+    h_r = xp.concatenate([h, zero])[:count]
+    return CellTable(spans.row[p], spans.family[p], spans.segment[p], a, e, h_l, h_r, 1, 0)

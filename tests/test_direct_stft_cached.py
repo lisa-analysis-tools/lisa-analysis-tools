@@ -2,16 +2,26 @@
 
 The three systems of ``scripts/mbh/direct_stft_spike.py`` (track knots cached in
 ``scripts/mbh/direct_stft_out/cache/``; skipped when the cache is absent) on its three grids, at
-``tol = 1e-4``: every segment within ``tol``. Each file holds the knots ``x (8, n)``, the complex
-envelopes ``c (8, 3, n)`` and the carrier phases ``phi (8, n)`` of 8 sub-sources; sub-sources
-``s`` and ``s + 4`` are a mode and its negative-m partner (the prototype's ``Tracks.families``).
-The cached tracks have no zero anchors (made in the TD domain): their start is a jump.
+``tol`` 1e-4 and 1e-5: every segment within ``tol``, at depth 0 and at full depth; and the gate of
+Task 5 at full depth: evaluations at most ``GATE`` times the prototype's "split + refine" row of
+the same case. Each file holds the knots ``x (8, n)``, the complex envelopes ``c (8, 3, n)`` and
+the carrier phases ``phi (8, n)`` of 8 sub-sources; sub-sources ``s`` and ``s + 4`` are a mode and
+its negative-m partner (the prototype's ``Tracks.families``). The cached tracks have no zero
+anchors (made in the TD domain): their start is a jump.
 
-About 30 s on an idle machine; the dense reference is built a few segments at a time.
+Evaluations are compared as ABSOLUTE counts of member-sample pairs (one member's track at one
+sample), which is what the prototype's ``evals`` counted too, over the samples of its cells
+(inside the span, crossfades included, redone cells included). Fractions are not compared: the
+prototype's are of its own dense count (each sample inside a span once), ours of ``dense_stft``'s
+(every sample of every segment that overlaps a span, overlapping segments counting a sample
+again).
+
+About 60 s on an idle machine; the dense reference is built a few segments at a time.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
 import unittest
 
@@ -19,6 +29,7 @@ import numpy as np
 from scipy.signal.windows import hann, tukey
 
 from lisatools.direct_stft import cubic_tracks, dense_stft, direct_stft
+from lisatools.direct_stft.plan import FULL
 from lisatools.reftemplate.grid import SegmentGrid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -31,10 +42,32 @@ SYSTEMS = (
 DAY, DT, T0 = 86400.0, 5.0, 97729089.327664  # the prototype's
 N_DATA = int(round(30 * DAY / DT))
 F_MIN, F_MAX = 5e-5, 5e-2
-TOL = 1e-4
+TOLS = (1e-4, 1e-5)
+#: Depth 0 (one cell per span) and the full depth.
+DEPTHS = (0, FULL)
 #: Member-sample pairs of the dense reference per call (memory: about 365 B each), at least one
 #: segment: one 7-day segment of the 8 members is 0.97 million.
 DENSE_PAIRS = 1_000_000
+#: The gate of Task 5: full-depth evaluations at most this many times the prototype's.
+GATE = 1.5
+#: The prototype's dense evaluations (each sample inside a span once, all members): the systems
+#: of 1e6 + 5e5 and of 3e5 + 1.5e5 solar masses.
+_DENSE_1E6, _DENSE_3E5 = 1772360, 2765872
+#: The prototype's "split + refine" evaluations [member-sample pairs] per (system, grid), at 1e-4
+#: and 1e-5, from ``scripts/mbh/direct_stft_out/<system>__<grid>.txt``: at 1e-4 the row "all" of
+#: its table "WHERE THE COST GOES" (exact); at 1e-5 its "evals" column (a fraction of its dense
+#: count, 4 digits) times that count.
+PROTOTYPE = {
+    ("tracks_mbh_1e6_5e5_tm20_30d.npz", "tukey0.1_1d_contig"): (44014, 0.0464 * _DENSE_1E6),
+    ("tracks_mbh_1e6_5e5_tm20_30d.npz", "tukey0.1_7d_contig"): (72196, 0.0415 * _DENSE_1E6),
+    ("tracks_mbh_1e6_5e5_tm20_30d.npz", "hann_1d_hop4"): (134632, 0.1051 * _DENSE_1E6),
+    ("tracks_mbh_1e6_5e5_tm19.6_30d.npz", "tukey0.1_1d_contig"): (63738, 0.0708 * _DENSE_1E6),
+    ("tracks_mbh_1e6_5e5_tm19.6_30d.npz", "tukey0.1_7d_contig"): (65400, 0.0397 * _DENSE_1E6),
+    ("tracks_mbh_1e6_5e5_tm19.6_30d.npz", "hann_1d_hop4"): (145434, 0.1108 * _DENSE_1E6),
+    ("tracks_mbh_3e5_1.5e5_tm20_30d.npz", "tukey0.1_1d_contig"): (45262, 0.0348 * _DENSE_3E5),
+    ("tracks_mbh_3e5_1.5e5_tm20_30d.npz", "tukey0.1_7d_contig"): (33148, 0.0159 * _DENSE_3E5),
+    ("tracks_mbh_3e5_1.5e5_tm20_30d.npz", "hann_1d_hop4"): (79552, 0.0414 * _DENSE_3E5),
+}
 
 
 def prototype_grids():
@@ -89,19 +122,29 @@ def segment_errors(got, want):
     os.path.isdir(CACHE) and os.listdir(CACHE), "no cached tracks in scripts/mbh/direct_stft_out"
 )
 class CachedSystemsTest(unittest.TestCase):
-    def test_worst_segment_within_tol(self):
+    def test_worst_segment_within_tol_and_the_gate(self):
+        """Per case: every segment within ``tol`` (depth 0 and full depth); at full depth the
+        evaluations at most ``GATE`` times the prototype's (subtests ``check="gate"``)."""
         grids = prototype_grids()
         for name in SYSTEMS:
             tracks = load(name)
             for key, grid in grids.items():
-                with self.subTest(system=name, grid=key):
-                    dense, _ = dense_by_parts(tracks, grid)
-                    got = direct_stft(tracks, grid, TOL)
-                    err = segment_errors(got, dense)
-                    self.assertGreater(np.sum(np.isfinite(err)), 0)
-                    self.assertLessEqual(np.nanmax(err), TOL)
-                    # dead segments stay exactly zero
-                    np.testing.assert_array_equal(got[:, :, np.isnan(err)], 0.0)
+                dense, _ = dense_by_parts(tracks, grid)
+                for tol, depth in itertools.product(TOLS, DEPTHS):
+                    stats = {}
+                    got = direct_stft(tracks, grid, tol, max_depth=depth, stats=stats)
+                    case = dict(system=name, grid=key, tol=tol, depth=depth)
+                    with self.subTest(check="accuracy", **case):
+                        err = segment_errors(got, dense)
+                        self.assertGreater(np.sum(np.isfinite(err)), 0)
+                        self.assertLessEqual(np.nanmax(err), tol)
+                        # dead segments stay exactly zero
+                        np.testing.assert_array_equal(got[:, :, np.isnan(err)], 0.0)
+                    if depth == FULL:
+                        prototype = PROTOTYPE[(name, key)][TOLS.index(tol)]
+                        ratio = round(stats["evaluations"] / prototype, 2)
+                        with self.subTest(check="gate", ratio=ratio, **case):
+                            self.assertLessEqual(stats["evaluations"], GATE * prototype)
 
 
 if __name__ == "__main__":
