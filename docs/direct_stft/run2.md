@@ -43,7 +43,9 @@ The replay starts at the nominal tolerance, multiplies it by 0.9 per trial, and 
 The direct worst-segment errors in these cases were 0.069–0.254 times nominal. At day 20 on one-day Tukey, the heavy system used 30,856 full-cadence evaluations and redid 57 cells at `1e-4`. Its matched prototype used 21,400 and redid 20. The lighter system's four remaining misses had 19–114 redone cells, while the matched prototype had zero. Its largest single-segment cost excess on seven-day Tukey was 16,350 evaluations in segment 2. These counts locate the overhead in cadence selection and refinement. They do not measure FFT time or prove a speedup.
 
 ```sh
-.claude/pyoverlay/py -m pytest -q tests/test_direct_stft_onset.py tests/test_direct_stft_run2.py tests/test_mojito_run2_noise.py
+.claude/pyoverlay/py -m pytest -q tests/test_direct_stft_onset.py
+.claude/pyoverlay/py -m pytest -q tests/test_direct_stft_run2.py
+.claude/pyoverlay/py -m pytest -q tests/test_mojito_run2_noise.py
 .claude/pyoverlay/py scripts/mbh/direct_stft_cost_replay.py > /tmp/mbh-prototype-replay.jsonl
 .claude/pyoverlay/py -m pytest -qs tests/test_direct_stft_cached.py
 ```
