@@ -98,6 +98,7 @@ def mbh_heterodyned_template(
     lo=0.005,
     edge_margin=300.0,
     precision="single",
+    correction_backend="auto",
 ) -> HeterodynedTemplate | NativeHermiteTemplate:
     """:class:`HeterodynedTemplate` of an on-the-fly MBH ``waveform`` with an STFT target.
 
@@ -143,6 +144,8 @@ def mbh_heterodyned_template(
             the local maximum of ``|E0|`` (``lo = 0.005``): its nodes resolve the dips that
             ``lo = 0.03`` was there to step over. ``refine=None, lo=0.03`` is the earlier grid.
         edge_margin, precision: As :class:`DenseTracks`.
+        correction_backend: `"auto"`, `"array"`, `"native"` or `"jax"`.
+            The waveform continues to own the external generator and fallback.
 
     Raises:
         ValueError: if the waveform's analysis domain is not STFT, or if ``fallback`` has the
@@ -170,35 +173,79 @@ def mbh_heterodyned_template(
         return grid.place(template, start_times, xp=xp), start_freqs, data_start
 
     row_keywords = ("inclination", "psi", "ra", "dec", "merger_time", "start_freq", "ref_freq")
+    tracks_waveform = waveform
+    if correction_backend == "jax":
+        from ...jax.reftemplate.mbh import response_waveform
+
+        tracks_waveform = response_waveform(waveform)
     if method == "native_hermite":
-        tracks_waveform = waveform
         if response_grid is not None:
-            tracks_waveform = copy(waveform)
+            tracks_waveform = copy(tracks_waveform)
             tracks_waveform.node_grid = response_grid
-        return NativeHermiteTemplate(
+        template_type = NativeHermiteTemplate
+        if correction_backend == "jax":
+            from ...jax.reftemplate.native import JaxNativeHermiteTemplate
+
+            template_type = JaxNativeHermiteTemplate
+        return template_type(
             tracks_waveform,
             grid,
             on_grid,
             row_keywords,
             full_reference_waveform=waveform if response_grid is not None else None,
+            correction_backend="array" if correction_backend == "jax" else correction_backend,
         )
 
+    aligned_transform = None
+
     def to_domain(times, dh):
+        if aligned_transform is not None:
+            pixels = aligned_transform(times, dh)
+            if pixels is not None:
+                return pixels
         times = xp.broadcast_to(xp.asarray(times), (dh.shape[0], times.size))
         template, _, start_times = waveform.transform_to_domain(
             *waveform.build_common_grid(times, dh)
         )
         return grid.place(template, start_times, xp=xp)
 
+    node_tracks = _node_tracks
+    correction_type = DenseTracks
+    if correction_backend == "jax":
+        from ...jax.reftemplate.corrections import JaxDenseTracks
+        from ...jax.reftemplate.tracks import mbh_node_tracks
+
+        correction_type, node_tracks = JaxDenseTracks, mbh_node_tracks
+        options = {}
+    else:
+        from ...reftemplate._native import resolve_kernel
+
+        kernel = resolve_kernel(waveform, correction_backend, "reftemplate_dense_reconstruct")
+        # A custom waveform can supply its own transform or sample placement.
+        # Only bypass the standard methods, and only on a complete segment lattice.
+        from ..waveformbase import TDWaveformBase
+
+        if kernel is not None and all(
+            getattr(getattr(waveform, name, None), "__func__", None) is method
+            for name, method in (("transform_to_domain", TDWaveformBase.stft),
+                                 ("fft", TDWaveformBase.fft),
+                                 ("build_common_grid", TDWaveformBase.build_common_grid),
+                                 ("find_bin_edges", TDWaveformBase.find_bin_edges))
+        ):
+            from ...reftemplate._fft import aligned_stft
+
+            aligned_transform = aligned_stft(grid, xp)
+        options = dict(native_kernel=kernel)
+
     def tracks_of(params, nodes, **kwargs):
         if nodes is None:
-            return MBHCarrierTracks(waveform.build_tdi_tracks(*params, **kwargs))
-        tracks = waveform.build_tdi_tracks(
+            return MBHCarrierTracks(tracks_waveform.build_tdi_tracks(*params, **kwargs))
+        tracks = tracks_waveform.build_tdi_tracks(
             *params, evaluation_times=nodes, fill_splines=False, **kwargs
         )
-        return _node_tracks(tracks, nodes)
+        return node_tracks(tracks, nodes)
 
-    correction = DenseTracks(
+    correction = correction_type(
         sample_times=lambda ref: waveform.get_dense_times(ref.tracks.eval_times)[0],
         node_grid=lambda ref: marching_grid(
             ref.frequency, ref.amplitude, *(v[0] for v in ref.span()), a=a
@@ -209,6 +256,7 @@ def mbh_heterodyned_template(
         refine=refine,
         precision=precision,
         xp=xp,
+        **options,
     )
     return HeterodynedTemplate(
         on_grid, tracks_of, correction, max_drift=max_drift,

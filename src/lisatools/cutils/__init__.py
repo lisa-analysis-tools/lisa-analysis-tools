@@ -95,6 +95,9 @@ class LISAToolsBackendMethods(BackendMethods):
     # ``None`` on a module built before the attribute was exported.
     emri_mode_sum_max_index: typing.Optional[int] = dataclasses.field(default=None, kw_only=True)
     mbh_hermite_project: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
+    reftemplate_segment_tables: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
+    reftemplate_dense_reconstruct: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
+    reftemplate_emri_nodes: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
 
 
 class LISAToolsBackend:
@@ -131,6 +134,9 @@ class LISAToolsBackend:
     emri_mode_sum: typing.Optional[typing.Callable[(...), None]]
     emri_mode_sum_max_index: typing.Optional[int]
     mbh_hermite_project: typing.Optional[typing.Callable[..., None]]
+    reftemplate_segment_tables: typing.Optional[typing.Callable[..., None]]
+    reftemplate_dense_reconstruct: typing.Optional[typing.Callable[..., None]]
+    reftemplate_emri_nodes: typing.Optional[typing.Callable[..., None]]
     # Phase 3L.7k LISA-response Wraps (see LISAToolsBackendMethods).
     TDSplineTDIWaveformWrap: object
     FDSplineTDIWaveformWrap: object
@@ -166,6 +172,9 @@ class LISAToolsBackend:
         self.TDDenseTDIWaveformWrap = lisatools_backend_methods.TDDenseTDIWaveformWrap
         self.wdm_lookup_sum = lisatools_backend_methods.wdm_lookup_sum
         self.mbh_hermite_project = lisatools_backend_methods.mbh_hermite_project
+        self.reftemplate_segment_tables = lisatools_backend_methods.reftemplate_segment_tables
+        self.reftemplate_dense_reconstruct = lisatools_backend_methods.reftemplate_dense_reconstruct
+        self.reftemplate_emri_nodes = lisatools_backend_methods.reftemplate_emri_nodes
         self.emri_mode_sum = lisatools_backend_methods.emri_mode_sum
         self.emri_mode_sum_max_index = lisatools_backend_methods.emri_mode_sum_max_index
         # Phase 3L.7k -- LISA-response wraps absorbed from
@@ -229,6 +238,9 @@ class LISAToolsCpuBackend(CpuBackend, LISAToolsBackend):
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapCPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
+            reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
+            reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
+            reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
@@ -304,6 +316,9 @@ class LISAToolsCuda11xBackend(Cuda11xBackend, LISAToolsBackend):
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
+            reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
+            reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
+            reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
@@ -376,6 +391,9 @@ class LISAToolsCuda12xBackend(Cuda12xBackend, LISAToolsBackend):
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
+            reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
+            reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
+            reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
@@ -449,6 +467,9 @@ class LISAToolsCuda13xBackend(Cuda13xBackend, LISAToolsBackend):
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
+            reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
+            reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
+            reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.

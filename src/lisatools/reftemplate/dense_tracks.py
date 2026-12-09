@@ -84,10 +84,13 @@ class DenseTracks(Correction):
         precision="single",
         signal_floor=1e-2,
         xp=np,
+        native_kernel=None,
     ):
         super().__init__(precision=precision, signal_floor=signal_floor, xp=xp)
         if refine is not None and not refine > 0:
             raise ValueError(f"refine must be None or > 0, got {refine}.")
+        self._native_kernel = native_kernel
+        self._native_plan = None
         self.sample_times = sample_times
         self.node_grid = node_grid
         self.to_domain = to_domain
@@ -129,18 +132,22 @@ class DenseTracks(Correction):
         ``to_domain``."""
         xp = self.xp
         dz = values.dz[xp.asarray(rows)]
-        dh = xp.zeros((dz.shape[0], dz.shape[2], self.times.size), dtype=self._real)
+        shape = (dz.shape[0], dz.shape[2], self.times.size)
+        if self._native_kernel is not None:
+            dh = xp.empty(shape, dtype=self._real)
+            coeff = xp.concatenate([term.spline.coefficients(term.node_values(dz))
+                                    for term in self._terms], axis=-1)
+            self._native_kernel(dh, xp.ascontiguousarray(coeff), *self._native_plan)
+            return self.to_domain(self.times, dh)
+        dh = xp.zeros(shape, dtype=self._real)
         for term in self._terms:
-            y = dz[:, term.component, term.channel, term.spline.index]
-            if term.divisor is not None:
-                y = y / term.divisor  # rho - 1 at the usable nodes, in double
-            dh[:, term.channel] += (term.spline(y) * term.dense).real
+            dh[:, term.channel] += (term.spline(term.node_values(dz)) * term.dense).real
         return self.to_domain(self.times, dh)
 
     def _forget_reference(self) -> None:
         super()._forget_reference()
         self.times = self.usable = self.frozen = None
-        self._track0 = self._phase0 = self._native = self._terms = None
+        self._track0 = self._phase0 = self._native = self._terms = self._native_plan = None
 
     def _prepare(self, tracks0):
         """The reference's dense tracks at the samples, and the hooks; return the nodes. A
@@ -192,6 +199,32 @@ class DenseTracks(Correction):
                 term = _Term(c, ch, spline, None, self._phase0[c, carrier_channel])
                 self.frozen[c, ch] = not increasing[c, carrier_channel]
             self._terms.append(term)
+        if self._native_kernel is not None:
+            self._pack_native_plan(list(splines.values()))
+
+    def _pack_native_plan(self, splines):
+        xp = self.xp
+        ids = {spline: i for i, spline in enumerate(splines)}
+        shape = self._track0.shape
+        grid_id = np.asarray([ids[t.spline] for t in self._terms], dtype=np.int64).reshape(shape[:2])
+        sizes = [t.spline.index.size - 1 for t in self._terms]
+        begin = xp.asarray(np.cumsum([0, *sizes], dtype=np.int64))
+        # The full reference is already resident. Reuse its allocation for the native
+        # multipliers. Only difference terms substitute a carrier, and only after the
+        # reference's refinement and anchor calculations have completed.
+        factor = self._track0
+        for term in self._terms:
+            if term.divisor is None:
+                factor[term.component, term.channel] = term.dense
+        def pack(field):
+            arrays = [getattr(s, field) for s in splines]
+            if len(arrays) == 1:
+                return arrays[0][None, :]
+            packed = xp.stack(arrays)
+            for i, spline in enumerate(splines):
+                setattr(spline, field, packed[i])  # retain views instead of duplicate sample arrays
+            return packed
+        self._native_plan = (factor, begin, xp.asarray(grid_id), pack("_interval"), pack("_offset"))
 
     def _at_samples(self, values, inside):
         """``values`` on the samples inside the reference's span, zero on the others."""
@@ -221,6 +254,10 @@ class _Term(NamedTuple):
     divisor: Any  # (n,) complex128 E0 at the spline's nodes, or None
     dense: Any  # (M,) E0 exp(i Psi0), or exp(i Psi0) for the difference form
 
+    def node_values(self, dz):
+        y = dz[:, self.component, self.channel, self.spline.index]
+        return y if self.divisor is None else y / self.divisor
+
 
 class _NodeSpline:
     """Not-a-knot cubic spline through the nodes ``nodes[mask]``, at ``times`` clipped to them.
@@ -242,13 +279,16 @@ class _NodeSpline:
         self._offset = xp.asarray((t - x[interval]).astype(real_dtype))
         self._complex = np.result_type(real_dtype, np.complex64)
 
-    def __call__(self, y):
-        """``(R, M)`` values at the samples of the splines through the rows of ``y`` ``(R, n)``."""
+    def coefficients(self, y):
+        """Map (R, n) node residuals to (R, 4, n-1) polynomial coefficients."""
         xp, op = get_array_module(y), self._operator
         # one (1, n) x (n, 4 (n - 1)) product per row, so that a row's coefficients do not depend
         # on the batch (a 2-D product of several rows takes another BLAS path than one row's)
         c = xp.matmul(y.real[:, None, :], op)[:, 0] + 1j * xp.matmul(y.imag[:, None, :], op)[:, 0]
-        c = c.reshape(y.shape[0], 4, -1).astype(self._complex, copy=False)
+        return c.reshape(y.shape[0], 4, self.index.size - 1).astype(self._complex, copy=False)
+
+    def __call__(self, y):
+        c = self.coefficients(y)
         value = c[:, 0, self._interval]
         for k in (1, 2, 3):
             value = value * self._offset + c[:, k, self._interval]

@@ -13,6 +13,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from ...reftemplate._native import resolve_kernel
 from ...utils.utility import asnumpy, cp, is_jax_module
 
 _CELL_PHASE_LIMIT = 0.6  # radians
@@ -381,7 +382,8 @@ class NativeHermiteTemplate:
     relative carrier of the fitted cubics. Waveform error still needs independent validation.
     """
 
-    def __init__(self, waveform, grid, fallback, row_keywords, *, full_reference_waveform=None):
+    def __init__(self, waveform, grid, fallback, row_keywords, *, full_reference_waveform=None,
+                 correction_backend="auto"):
         self.xp = xp = waveform.xp
         if is_jax_module(xp):
             raise ValueError("native_hermite does not support a JAX response or traced evaluation")
@@ -393,8 +395,7 @@ class NativeHermiteTemplate:
         self._full_reference_waveform = full_reference_waveform
         self.grid = grid
         self._fallback = fallback
-        project = getattr(getattr(waveform, "backend", None), "mbh_hermite_project", None)
-        self._project = project if callable(project) else None
+        self._project = resolve_kernel(waveform, correction_backend, "mbh_hermite_project")
         self._row_keywords = row_keywords
         self._reference = None
         self.last_reason = np.empty(0, dtype=object)

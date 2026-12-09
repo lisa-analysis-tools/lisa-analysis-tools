@@ -68,6 +68,7 @@ namespace nb = nanobind;
 // pycppdetector nanobind module alongside this file.
 void response_part(nb::module_ &m);
 void mbh_hermite_part(nb::module_ &m);
+void reftemplate_part(nb::module_ &m);
 
 // ============================================================================
 // OrbitsWrap method implementations
@@ -1127,6 +1128,7 @@ NB_MODULE(pycppdetector, m) {
     // moved to GBT's `interp` module 2026-06-10.)
     response_part(m);
     mbh_hermite_part(m);
+    reftemplate_part(m);
     // 2026-06 domains consolidation: STFT/FD domain wraps (STFTDomainWrap,
     // FDDomainForStftWrap, STFTFresnelWrap) from binding_domains.hpp.
     domains_part(m);

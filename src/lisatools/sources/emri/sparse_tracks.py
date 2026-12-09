@@ -836,6 +836,19 @@ class ExactPhaseTDIOutput(SplinedTDIOutput):
         self._mkn = xp.asarray(np.asarray(sub_mkn, dtype=float).reshape(-1, 3))
         super().__init__(out, sub_mkn, sub_temp)
 
+    def _node_kernel_inputs(self):
+        """Response cubics and packed true-length trajectories for the native node evaluator."""
+        xp = self.xp
+        shape = (self.num_sub, self.nch, self.x.shape[-1])
+        def cubic(spline):
+            return tuple(xp.ascontiguousarray(getattr(spline, name).reshape(shape))
+                         for name in ("y_flat", "c1_flat", "c2_flat", "c3_flat"))
+        def join(arrays):
+            return xp.ascontiguousarray(arrays[0]) if len(arrays) == 1 else xp.concatenate(arrays)
+        begin = np.cumsum([0, *(tk.size for tk in self._tk)], dtype=np.int64)
+        return (xp.ascontiguousarray(self.x), cubic(self._amp_spl), cubic(self._res_spl),
+                xp.asarray(self._temp), xp.asarray(begin), join(self._tk), join(self._C), self._mkn)
+
     def _residual(self, out, tdi_phase):
         """The slow residual ``tdi_phase + phase_ref - Phi_s`` on the response grid."""
         xp = self.xp
@@ -1773,6 +1786,39 @@ class EMRITrackSource:
             for o, v in zip(outs, out.eval_spline_vals(t_b, self._sub[comps])):
                 o[xp.asarray(comps)] = v
         return outs
+
+    def native_eval_envelope(self, t, *, kernel):
+        """Exact response amplitude, residual and carrier in component order, per grid length.
+
+        Clip each query to its own response grid first, then hold the fundamental
+        phases at their own trajectory ends. Mode identities and acceptance stay
+        with the caller. The plan is local to this proposal's immutable tracks.
+        """
+        if any(not isinstance(out, ExactPhaseTDIOutput) for out in self._outs):
+            return self.eval_envelope(t)
+        xp = self.xp
+        times = xp.ascontiguousarray(t, dtype=xp.float64)
+        if times.ndim != 1:
+            raise ValueError("EMRI node times must be one-dimensional")
+        if not hasattr(self, "_native_node_plan"):
+            plans = []
+            for g, out in enumerate(self._outs):
+                dest = np.flatnonzero(self._group == g)
+                src = self._sub[dest]
+                identity = np.array_equal(src, np.arange(out.num_sub))
+                plans.append((out._node_kernel_inputs(), out.num_sub,
+                              xp.asarray(dest), None if identity else xp.asarray(src)))
+            self._native_node_plan = plans
+        nch = self.response.tdi_config.nchannels
+        fields = 2*nch + 1
+        result = xp.empty((self._temp.size, fields, times.size), dtype=xp.float64)
+        for args, count, dest, src in self._native_node_plan:
+            direct = count == self._temp.size and src is None
+            part = result if direct else xp.empty((count, fields, times.size), dtype=xp.float64)
+            kernel(part, times, *args)
+            if not direct:
+                result[dest] = part if src is None else part[src]
+        return result[:, :nch], result[:, nch:2*nch], result[:, -1]
 
     @property
     def component_mkn(self):
