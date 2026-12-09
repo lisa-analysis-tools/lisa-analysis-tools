@@ -14,6 +14,7 @@ from __future__ import annotations
 import numpy as np
 
 from ...direct_stft import CubicTracks, direct_stft
+from ...direct_stft.stft import DEFAULT_MAX_PAIRS
 from ...reftemplate import segment_grid
 from ...utils.utility import get_array_module
 
@@ -45,6 +46,7 @@ class MBHDirectSTFT:
         overlap, window: Of the grid (:func:`~lisatools.reftemplate.segment_grid`); the defaults
             give the waveform's own STFT grid.
         max_depth: Maximum partition depth. The default allows one split per active span.
+        max_pairs: Executor workspace in member-sample pairs, or None for whole batches.
         stats: Keep the ``stats`` of each call in :attr:`last_stats` (on a GPU this synchronises
             the device around every stage and reads the counters back).
 
@@ -58,8 +60,19 @@ class MBHDirectSTFT:
             read at construction.
     """
 
-    def __init__(self, waveform, tol=1e-4, *, overlap=1, window=None, max_depth=None, stats=False):
+    def __init__(
+        self,
+        waveform,
+        tol=1e-4,
+        *,
+        overlap=1,
+        window=None,
+        max_depth=None,
+        max_pairs=DEFAULT_MAX_PAIRS,
+        stats=False,
+    ):
         self.waveform, self.tol, self.max_depth, self.stats = waveform, tol, max_depth, stats
+        self.max_pairs = max_pairs
         self.grid = segment_grid(waveform, overlap, window)
         own = segment_grid(waveform)
         causes = []
@@ -121,7 +134,14 @@ class MBHDirectSTFT:
         ``start_freqs`` is the frequency of the grid's first kept bin, as the waveform gives it."""
         tracks = self.tracks(*params, **kwargs)
         stats = {} if self.stats else None
-        template = direct_stft(tracks, self.grid, self.tol, max_depth=self.max_depth, stats=stats)
+        template = direct_stft(
+            tracks,
+            self.grid,
+            self.tol,
+            max_depth=self.max_depth,
+            max_pairs=self.max_pairs,
+            stats=stats,
+        )
         self.last_stats = stats
         xp, num = tracks.xp, tracks.num_rows
         start_freqs = xp.full(num, self.grid.bin_lo / self.grid.duration)

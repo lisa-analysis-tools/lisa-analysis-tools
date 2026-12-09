@@ -26,3 +26,17 @@ Latent batch bugs beyond the crash (correct only coincidentally at N=1):
 
 ## Review
 (to fill after verification)
+
+## Team 3 bounded STFT executor
+
+- [x] Tile spline evaluation inside full-cadence and decimated cells, including oversized
+      families. Tile FFT buffers and first-round reference storage. Forward the budget from MBH.
+- [x] Check singleton and reordered CPU batches, actual evaluation and FFT shapes, retries,
+      reference storage and the pre-change executor. Prepare strict CuPy checks for the box.
+
+### Review
+
+The bounded test file passed 13 CPU cases at 404 MB peak RSS. Two native CUDA cases require
+CuPy on the box. Six selected executor regressions and the hand-counted statistics test passed
+in separate processes. The measured allocation and the single-transform, reference, planner
+and output memory terms are in `docs/direct_stft/porting.md`.

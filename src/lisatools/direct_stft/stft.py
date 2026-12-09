@@ -15,13 +15,12 @@ of neighbouring cells add to one), transformed in one of two ways:
   (row, segment), transformed once as :meth:`SegmentGrid.transform` does, as the dense template is.
 
 Batched array code (NumPy or CuPy, from the tracks): host loops only over the distinct FFT
-lengths, over check rounds and (in the planner) over tree levels, and array sizes read back to
+lengths, workspace tiles, check rounds and (in the planner) tree levels, and array sizes read back to
 allocate. The grid's window and segment starts are copied to the device once per grid
 (``margins._grid_arrays``). A row's result
 does not depend on the other rows of the batch: bitwise on NumPy, where complex products are
 written in real arithmetic (every step one correctly rounded operation, whatever loop NumPy picks
-for an element) and repeated indexed adds run in the order of the table; on a GPU the order of
-repeated adds is not defined, so there a row equals itself alone to rounding only.
+for an element). Repeated indexed adds run in table order on both backends.
 """
 
 from __future__ import annotations
@@ -33,11 +32,20 @@ import numpy as np
 
 from ..reftemplate.grid import SegmentGrid
 from ..utils.utility import get_array_module
+from ._tiling import DEFAULT_MAX_PAIRS, Workspace
 from .margins import _grid_arrays, crossfade, plan_constants
 from .plan import CellTable, escalate, full_cadence_pairs, live_pairs, plan_cells
 from .tracks import CubicTracks, KnotSummary, evaluate, knot_summary
 
-__all__ = ["CellTable", "KAPPA", "TOL_FLOOR", "direct_stft", "transform_cells", "dense_stft"]
+__all__ = [
+    "CellTable",
+    "DEFAULT_MAX_PAIRS",
+    "KAPPA",
+    "TOL_FLOOR",
+    "direct_stft",
+    "transform_cells",
+    "dense_stft",
+]
 
 #: The a-posteriori check: a decimated cell fails when the energy in the outer eighth of its bins
 #: exceeds ``KAPPA * tol**2`` times its share of what its (row, segment)'s decimated cells put on
@@ -85,6 +93,7 @@ def direct_stft(
     tol=1e-4,
     *,
     max_depth=None,
+    max_pairs=DEFAULT_MAX_PAIRS,
     stats: dict | None = None,
 ):
     """The STFT template of the tracks on the grid, built from short decimated FFTs to ``tol``.
@@ -97,7 +106,7 @@ def direct_stft(
     fails and goes straight to full cadence. Failed cells are redone with at least twice the band,
     or at full cadence (:func:`~lisatools.direct_stft.plan.escalate`), until none fails: a host
     loop over check rounds, one scalar read-back each. The spectra that pass are added round by
-    round, in table order (failed ones zeroed); then all full-cadence cells in one batch. A row's
+    round, in table order (failed ones zeroed); then the full-cadence buffers are transformed. A row's
     result depends on that row only.
 
     The accuracy aimed at: per (row, segment), the relative L2 difference from :func:`dense_stft`
@@ -114,6 +123,12 @@ def direct_stft(
             (:func:`~lisatools.direct_stft.plan.plan_cells`): ``"full"`` for the full depth
             (``plan.full_depth``); an integer, clamped to it; 0, one cell per span; None,
             ``plan.DEFAULT_DEPTH``.
+        max_pairs: Positive limit on member slots per spline evaluation (including padding).
+            None uses whole batches. FFT batches hold at most this many time samples per
+            channel, or one complete transform if longer. The first check must retain the
+            folded spectra of at least one (row, segment) to avoid recomputing its FFTs.
+            Output, tracks, planner tables, per-cell metadata and FFT-library scratch are
+            additional. Scale the limit down for more channels or less free device memory.
         stats: When a dict, it receives (the same keys at every ``tol``): ``cells`` (planned),
             ``redone`` (cells redone, over all rounds), ``check_rounds``, ``evaluations`` and
             ``evaluations_full`` (member-sample pairs, redone ones included), ``fft_points``
@@ -121,8 +136,9 @@ def direct_stft(
             a full-cadence buffer), ``rfft_points``, ``seconds`` per stage (``plan``,
             ``decimated``, ``check``, ``accumulate``, ``full_cadence``, and the two parts of
             ``decimated`` and of ``full_cadence``, see ``_STAGES``; the device synchronised
-            around each), ``host_steps`` (``fft_lengths``: iterations of the loops over FFT
-            lengths, over all rounds; ``check_rounds``; ``tree_levels``: the planner's host
+            around each), ``host_steps`` (``fft_lengths``: distinct FFT lengths summed over rounds;
+            ``chunks``: actual spline-evaluation tiles;
+            ``check_rounds``; ``tree_levels``: the planner's host
             iterations over tree levels, 1 at depth 0, 0 on the dense path) and
             ``dropped_pairs`` (``(row, segment)`` ``xp`` arrays: the pairs with a cell dropped by
             the band rule).
@@ -131,9 +147,10 @@ def direct_stft(
         ``(R, nch, NT, NF)`` complex128 template.
     """
     xp = tracks.xp
+    work = Workspace(max_pairs)
     seconds = None if stats is None else dict.fromkeys(_STAGES, 0.0)
     if tol < TOL_FLOOR:
-        return _dense(tracks, grid, seconds, stats)
+        return _dense(tracks, grid, seconds, stats, work)
     with _stage(seconds, "plan", xp):
         # the planner reads ranges of knots within one segment: tables capped there
         summary = knot_summary(tracks, max_span=grid.duration)
@@ -144,38 +161,32 @@ def direct_stft(
     out = xp.zeros((R, tracks.num_channels, NT, grid.num_freqs), dtype=xp.complex128)
     buffered = full_cadence_pairs(cells, R, NT)
     full, todo = [cells.take(cells.D == 1)], cells.take(cells.D > 1)
-    fft_points, reference, redone, rounds, lengths = {}, None, 0, 0, 0
+    fft_points, redone, rounds, lengths = {}, 0, 0, 0
+    total, number = xp.zeros(R * NT), xp.zeros(R * NT)
     decimated = 0  # member-sample pairs of the decimated rounds (0-d on the device)
     while todo.size:  # host loop over the check rounds
         rounds += 1
-        spectra, _, outer, band = _transform_decimated(tracks, summary, grid, todo, table, seconds)
+        fail, points = _checked_round(
+            tracks, summary, grid, todo, table, out, work, rounds == 1, total, number, tol, seconds
+        )
         with _stage(seconds, "check", xp):
             pair = todo.row * NT + todo.segment
-            if reference is None:  # E / n per (row, segment), fixed after the first pass
-                total, number = xp.zeros(R * NT), xp.zeros(R * NT)
-                _add_at(total, pair, band)
-                _add_at(number, pair, 1.0)
-                reference = KAPPA * tol**2 * total / xp.maximum(number, 1.0)
-                nothing = total == 0  # nothing on the kept bins: no reference to check against
-            fail = outer > reference[pair]
             failed = int(xp.count_nonzero(fail))  # the round's read-back
-        with _stage(seconds, "accumulate", xp):
-            _accumulate(out, todo, _passed(spectra, fail) if failed else spectra)
         decimated = decimated + _evaluations(summary, todo)[0]
-        lengths += len(spectra)
-        for _, values, _ in spectra:
-            fft_points[values.shape[-1]] = fft_points.get(values.shape[-1], 0) + values.size
+        lengths += len(points)
+        for length, count in points.items():
+            fft_points[length] = fft_points.get(length, 0) + count
         if not failed:
             break
         redone += failed
         with _stage(seconds, "check", xp):
-            forced = nothing[pair][fail]
+            forced = total[pair[fail]] == 0
             again, buffered = escalate(todo.take(fail), summary, grid, tol, buffered, forced)
             full.append(again.take(again.D == 1))
             todo = again.take(again.D > 1)
     with _stage(seconds, "full_cadence_evaluate", xp):
         full = CellTable.concatenate(full)
-    buffers = _full_cadence(tracks, summary, grid, full, table, out, seconds)
+    buffers = _full_cadence(tracks, summary, grid, full, table, out, work, seconds)
     if stats is not None:
         evaluations, at_full = _evaluations(summary, full)
         stats.update(
@@ -187,11 +198,11 @@ def direct_stft(
             fft_points=fft_points,
             dropped_pairs=planned["dropped"],
         )
-        _finish(stats, tracks, grid, seconds, buffers, lengths, planned["tree_levels"])
+        _finish(stats, tracks, grid, seconds, buffers, lengths, planned["tree_levels"], work)
     return out
 
 
-def _dense(tracks, grid, seconds, stats):
+def _dense(tracks, grid, seconds, stats, work):
     """:func:`dense_stft` (the same operations), with ``stats`` filled with the keys
     :func:`direct_stft` fills: the knot summary and the table timed as ``plan``."""
     xp = tracks.xp
@@ -200,7 +211,7 @@ def _dense(tracks, grid, seconds, stats):
         cells = _dense_cells(summary, grid, xp)
     shape = (tracks.num_rows, tracks.num_channels, grid.start.size, grid.num_freqs)
     out = xp.zeros(shape, dtype=xp.complex128)
-    buffers = _full_cadence(tracks, summary, grid, cells, None, out, seconds)
+    buffers = _full_cadence(tracks, summary, grid, cells, None, out, work, seconds)
     if stats is not None:
         evaluations, at_full = _evaluations(summary, cells)
         none = xp.zeros(0, dtype=xp.int64)
@@ -213,11 +224,11 @@ def _dense(tracks, grid, seconds, stats):
             fft_points={},
             dropped_pairs=(none, none),
         )
-        _finish(stats, tracks, grid, seconds, buffers, 0, 0)
+        _finish(stats, tracks, grid, seconds, buffers, 0, 0, work)
     return out
 
 
-def _finish(stats, tracks, grid, seconds, buffers, lengths, levels):
+def _finish(stats, tracks, grid, seconds, buffers, lengths, levels, work):
     """The keys of ``stats`` that both paths of :func:`direct_stft` fill alike."""
     seconds["decimated"] = seconds["decimated_evaluate"] + seconds["decimated_fft"]
     seconds["full_cadence"] = seconds["full_cadence_evaluate"] + seconds["full_cadence_rfft"]
@@ -226,7 +237,10 @@ def _finish(stats, tracks, grid, seconds, buffers, lengths, levels):
         rfft_points=buffers * tracks.num_channels * grid.nperseg,
         seconds=seconds,
         host_steps=dict(
-            fft_lengths=lengths, check_rounds=stats["check_rounds"], tree_levels=levels
+            fft_lengths=lengths,
+            check_rounds=stats["check_rounds"],
+            tree_levels=levels,
+            chunks=work.chunks,
         ),
     )
 
@@ -240,6 +254,7 @@ def transform_cells(
     out=None,
     *,
     validate=True,
+    max_pairs=DEFAULT_MAX_PAIRS,
 ):
     """Transform the cells of a table and add them to a template.
 
@@ -257,6 +272,7 @@ def transform_cells(
         out: ``(R, nch, NT, NF)`` complex128 template to add to; default zeros.
         validate: Check the table (one read-back; ``ValueError`` naming the rules broken).
             False for tables that hold the rules by construction (the planner's).
+        max_pairs: Workspace limit as in :func:`direct_stft`.
 
     Returns:
         ``(out, info)``, ``info`` a dict:
@@ -273,6 +289,7 @@ def transform_cells(
           conjugate fold, in the units of ``energy`` (:func:`_fold`); 0 at ``D = 1``.
     """
     xp = tracks.xp
+    work = Workspace(max_pairs)
     if validate:
         _check(cells, summary, grid, crossfade_table is not None)
     shape = (tracks.num_rows, tracks.num_channels, grid.start.size, grid.num_freqs)
@@ -281,14 +298,22 @@ def transform_cells(
     elif out.shape != shape or out.dtype != xp.complex128:
         raise ValueError(f"out must be complex128 of shape {shape}, got {out.dtype} {out.shape}.")
     table = None if crossfade_table is None else xp.asarray(crossfade_table)
-    spectra, energy, outer, band = _transform_decimated(tracks, summary, grid, cells, table)
-    _accumulate(out, cells, spectra)
-    buffers = _full_cadence(tracks, summary, grid, cells, table, out)
+    energy, outer, band = (xp.zeros(cells.size) for _ in range(3))
+    points = {}
+    for index, values, bins in _transform_decimated(
+        tracks, summary, grid, cells, table, work, energy, outer, band
+    ):
+        _accumulate(out, cells, index, values, bins)
+        length = values.shape[-1]
+        points[length] = points.get(length, 0) + values.size
+        del values, bins
+    buffers = _full_cadence(tracks, summary, grid, cells, table, out, work)
     evaluations, full = _evaluations(summary, cells)
     info = dict(
         evaluations=evaluations,
         evaluations_full=full,
-        fft_points={values.shape[-1]: values.size for _, values, _ in spectra},
+        fft_points=points,
+        host_steps=dict(chunks=work.chunks),
         full_buffers=buffers,
         rfft_points=buffers * tracks.num_channels * grid.nperseg,
         energy=energy,
@@ -303,16 +328,16 @@ def dense_stft(
     grid: SegmentGrid,
     summary: KnotSummary | None = None,
     *,
+    max_pairs=DEFAULT_MAX_PAIRS,
     stats: dict | None = None,
 ):
     """The dense template, through the code of :func:`transform_cells`: one full-cadence cell per
     (row, family, segment) whose segment overlaps the family's active span, over the whole
     segment. The reference of the direct construction (what ``tol = 0`` gives).
 
-    No ``batch_size`` yet (Task 6): memory goes as the member-sample pairs (about 365 B each at
-    3 channels, 2.5 GB for one row of 50 one-day segments), so it will bound those, not rows.
-
     Args:
+        max_pairs: Workspace limit as in :func:`direct_stft`. A full-cadence FFT needs at
+            least one complete real segment per channel, regardless of the evaluation tile.
         stats: When a dict, it receives the ``info`` of :func:`transform_cells`, the counters
             read back to host ints, and ``cells``, the number of cells.
 
@@ -322,7 +347,9 @@ def dense_stft(
     xp = tracks.xp
     summary = knot_summary(tracks) if summary is None else summary
     cells = _dense_cells(summary, grid, xp)
-    out, info = transform_cells(tracks, summary, grid, cells, None, validate=False)
+    out, info = transform_cells(
+        tracks, summary, grid, cells, None, validate=False, max_pairs=max_pairs
+    )
     if stats is not None:
         counters = {key: int(info[key]) for key in ("evaluations", "evaluations_full")}
         stats.update(info, cells=cells.size, **counters)
@@ -374,54 +401,82 @@ def _check(cells, summary, grid, has_table):
         raise ValueError("Invalid cell table: " + "; ".join(broken) + ".")
 
 
-def _transform_decimated(tracks, summary, grid, cells, table, seconds=None):
-    """The spectra of the cells with ``D > 1``, one batch per FFT length.
+def _checked_round(
+    tracks, summary, grid, cells, table, out, work, first, total, number, tol, seconds
+):
+    """Check all cells against the first pass, without retaining a whole batch of spectra."""
+    xp = tracks.xp
+    with _stage(seconds, "check", xp):
+        fail = xp.empty(cells.size, dtype=bool)
+        tiles = list(work.check_tiles(cells, grid)) if first else (slice(None),)
+    points = {}
+    for tile in tiles:
+        with _stage(seconds, "check", xp):
+            part = cells.take(tile)
+            pair = part.row * grid.start.size + part.segment
+            outer = xp.empty(part.size)
+            band = xp.empty(part.size) if first else None
+        spectra = _transform_decimated(
+            tracks, summary, grid, part, table, work, None, outer, band, seconds
+        )
+        if first:
+            # One complete reference per key. A single oversized key sets the storage floor.
+            spectra = list(spectra)
+            with _stage(seconds, "check", xp):
+                _add_at(total, pair, band)
+                _add_at(number, pair, 1.0)
+        failed = xp.empty(part.size, dtype=bool)
+        for index, values, bins in spectra:
+            with _stage(seconds, "check", xp):
+                key = pair[index]
+                bad = outer[index] > KAPPA * tol**2 * total[key] / number[key]
+                failed[index] = bad
+            with _stage(seconds, "accumulate", xp):
+                _accumulate(out, part, index, xp.where(bad[:, None, None], 0, values), bins)
+            length = values.shape[-1]
+            points[length] = points.get(length, 0) + values.size
+            del values, bins
+        fail[tile] = failed
+        del spectra
+    return fail, points
 
-    Per length ``M``: the flat (cell, sample) pairs, ``q = window * crossfades`` and the
-    heterodyned family track at them, scattered into ``u (cells, nch, M)``, one batched FFT.
-    ``seconds``: when a dict, the time up to ``u`` is added to ``decimated_evaluate``, the rest
-    (FFT, energies, fold) to ``decimated_fft`` (:func:`_stage`).
 
-    Returns:
-        ``(spectra, energy, outer, band)``: ``spectra`` a list of ``(index, values, bins)`` per
-        length, ``index`` ``(C,)`` into the table (table order) and ``(values, bins)`` what the
-        cells add to their segment's kept bins (:func:`_fold` of ``Z (C, nch, M) = dt D fft(u)``,
-        whose output ``i`` is the bin ``j_c + m``, ``m = (i + M // 2) % M - M // 2``); ``energy``,
-        ``outer`` ``(cells,)``: ``sum |Z|^2`` over channels and all bins / the bins with
-        ``|m| >= 7 M // 16`` (the outer eighth); ``band``, the same on the kept bins after the
-        fold, ``4 sum |values|^2``. All 0 for full-cadence cells.
-    """
+def _transform_decimated(
+    tracks, summary, grid, cells, table, work, energy, outer, band, seconds=None
+):
+    """Yield folded FFT tiles in decimation and table order. Fill the requested cell energies."""
     xp = tracks.xp
     N, nch = grid.nperseg, tracks.num_channels
     with _stage(seconds, "decimated_evaluate", xp):
         window, start = _grid_arrays(grid, xp)
-        energy, outer, band = xp.zeros(cells.size), xp.zeros(cells.size), xp.zeros(cells.size)
         groups = _by_decimation(cells.D)
-    spectra = []
-    for D, index in groups:  # host loop over the distinct FFT lengths
+    for D, group in groups:
         if D == 1:
             continue
         M = N // D
-        with _stage(seconds, "decimated_evaluate", xp):
-            part = cells.take(index)
-            cell, n = _samples(part)
-            t = grid.t0 + (start[part.segment[cell]] + n) * grid.dt
-            # (j_c mod N) n < N^2 in int64: exact for N < 3e9, non-negative for any sign of j_c
-            het = (2 * np.pi / N) * ((part.j_c[cell] % N) * n % N)
-            re, im = _family_track(tracks, summary, part.family[cell], t, het)
-            q = (window[n] * _fade(part, cell, n, table))[:, None]
-            u = xp.zeros((part.size, nch, M), dtype=xp.complex128)
-            u[cell, :, n // D] = q * re + 1j * (q * im)
-        with _stage(seconds, "decimated_fft", xp):
-            Z = (grid.dt * D) * xp.fft.fft(u, axis=-1)
-            power = Z.real**2 + Z.imag**2
-            energy[index] = power.sum(axis=(1, 2))
-            edge = xp.abs(_offsets(M, xp)) >= (7 * M) // 16
-            outer[index] = xp.where(edge, power, 0.0).sum(axis=(1, 2))
-            values, bins = _fold(Z, part.j_c, grid)
-            band[index] = 4.0 * (values.real**2 + values.imag**2).sum(axis=(1, 2))
-        spectra.append((index, values, bins))
-    return spectra, energy, outer, band
+        for tile in work.slices(group.size, M):
+            index = group[tile]
+            with _stage(seconds, "decimated_evaluate", xp):
+                part = cells.take(index)
+                u = xp.zeros((part.size, nch, M), dtype=xp.complex128)
+                for cell, n in _sample_tiles(part, summary, work):
+                    t = grid.t0 + (start[part.segment[cell]] + n) * grid.dt
+                    het = (2 * np.pi / N) * ((part.j_c[cell] % N) * n % N)
+                    re, im = _family_track(tracks, summary, part.family[cell], t, het, work)
+                    q = (window[n] * _fade(part, cell, n, table))[:, None]
+                    u[cell, :, n // D] = q * re + 1j * (q * im)
+            with _stage(seconds, "decimated_fft", xp):
+                Z = (grid.dt * D) * xp.fft.fft(u, axis=-1)
+                power = Z.real**2 + Z.imag**2
+                if energy is not None:
+                    energy[index] = power.sum(axis=(1, 2))
+                edge = xp.abs(_offsets(M, xp)) >= (7 * M) // 16
+                outer[index] = xp.where(edge, power, 0.0).sum(axis=(1, 2))
+                values, bins = _fold(Z, part.j_c, grid)
+                if band is not None:
+                    band[index] = 4.0 * (values.real**2 + values.imag**2).sum(axis=(1, 2))
+                del u, Z, power
+            yield index, values, bins
 
 
 def _fold(Z, j_c, grid):
@@ -461,46 +516,47 @@ def _fold(Z, j_c, grid):
     return values, bins
 
 
-def _accumulate(out, cells, spectra):
-    """Add the folded spectra of :func:`_transform_decimated` to the template: ``values`` at
-    ``out[row, :, segment, bins]``. One indexed add per FFT length, in the order of the table;
-    no read-back (entries with nothing to add carry zeros)."""
+def _accumulate(out, cells, index, values, bins):
+    """Add one tile of folded spectra in table order."""
     xp = get_array_module(out)
+    cell = index[:, None, None]
     channel = xp.arange(out.shape[1])[None, :, None]
-    for index, values, bins in spectra:  # host loop over the distinct FFT lengths
-        cell = index[:, None, None]
-        target = (cells.row[cell], channel, cells.segment[cell], bins[:, None, :])
-        _add_at(out, target, values)
+    target = (cells.row[cell], channel, cells.segment[cell], bins[:, None, :])
+    _add_at(out, target, values)
 
 
-def _full_cadence(tracks, summary, grid, cells, table, out, seconds=None):
-    """Add the cells with ``D = 1``: ``crossfades * Re zt`` at every sample of ``[a - h_l,
-    e + h_r)`` into one real buffer per distinct (row, segment), then one batched transform
-    (:func:`_rfft_band`, which applies the window) added to ``out[row, :, segment]``.
-
-    ``seconds``: when a dict, the time up to the filled buffers is added to
-    ``full_cadence_evaluate``, the transform and its addition to ``full_cadence_rfft``.
-
-    Returns:
-        The number of buffers.
-    """
+def _full_cadence(tracks, summary, grid, cells, table, out, work, seconds=None):
+    """Accumulate each live (row, segment) once, in table order, with tiled real FFT buffers."""
     xp = tracks.xp
+    NT, nch = grid.start.size, tracks.num_channels
     with _stage(seconds, "full_cadence_evaluate", xp):
-        index = xp.nonzero(cells.D == 1)[0]  # read-back
+        index = xp.nonzero(cells.D == 1)[0]
         if index.size == 0:
             return 0
         window, start = _grid_arrays(grid, xp)
-        part = cells.take(index)
-        NT, nch = grid.start.size, tracks.num_channels
-        keys, pair = xp.unique(part.row * NT + part.segment, return_inverse=True)  # read-back
-        cell, n = _samples(part)
-        t = grid.t0 + (start[part.segment[cell]] + n) * grid.dt
-        (re,) = _family_track(tracks, summary, part.family[cell], t, None, real=True)
-        buffer = xp.zeros((keys.size, nch, grid.nperseg))
-        target = (pair.reshape(-1)[cell][:, None], xp.arange(nch), n[:, None])
-        _add_at(buffer, target, _fade(part, cell, n, table)[:, None] * re)
-    with _stage(seconds, "full_cadence_rfft", xp):
-        out[keys // NT, :, keys % NT, :] += _rfft_band(grid, window, buffer)
+        key = cells.row[index] * NT + cells.segment[index]
+        order = xp.lexsort(xp.stack((index, key)))
+        keys, counts = xp.unique(key, return_counts=True)
+        index = index[order]
+        # Only tile boundaries leave the device; no scan of all cells in each buffer tile.
+        tiles = list(work.slices(keys.size, grid.nperseg))
+        ends = xp.cumsum(counts)[xp.asarray([tile.stop - 1 for tile in tiles])].tolist()
+    begin = 0
+    for tile, end in zip(tiles, ends):
+        with _stage(seconds, "full_cadence_evaluate", xp):
+            part = cells.take(index[begin:end])
+            local_keys = keys[tile]
+            pair = xp.searchsorted(local_keys, part.row * NT + part.segment)
+            buffer = xp.zeros((local_keys.size, nch, grid.nperseg))
+            for cell, n in _sample_tiles(part, summary, work):
+                t = grid.t0 + (start[part.segment[cell]] + n) * grid.dt
+                (re,) = _family_track(tracks, summary, part.family[cell], t, None, work, real=True)
+                target = (pair[cell, None], xp.arange(nch), n[:, None])
+                _add_at(buffer, target, _fade(part, cell, n, table)[:, None] * re)
+        with _stage(seconds, "full_cadence_rfft", xp):
+            out[local_keys // NT, :, local_keys % NT, :] += _rfft_band(grid, window, buffer)
+            del buffer
+        begin = end
     return int(keys.size)
 
 
@@ -510,16 +566,6 @@ def _rfft_band(grid, window, x):
     the same bits on NumPy)."""
     spectrum = grid.dt * get_array_module(x).fft.rfft(window * x, axis=-1)
     return spectrum[..., grid.bin_lo : grid.bin_lo + grid.num_freqs]
-
-
-def _passed(spectra, fail):
-    """The spectra of :func:`_transform_decimated` with those of the failed cells zeroed (adding
-    zero changes no bit; no read-back)."""
-    xp = get_array_module(fail)
-    return [
-        (index, xp.where(fail[index][:, None, None], 0, values), bins)
-        for index, values, bins in spectra
-    ]
 
 
 @contextmanager
@@ -564,15 +610,28 @@ def _extent(cells):
     return first, -(-(cells.e + cells.h_r) // cells.D) - first
 
 
-def _samples(cells):
-    """The samples of every cell as flat pairs ``(cell (P,), n (P,))``: cells in table order,
-    ``n`` increasing within a cell. One read-back (``P``, to allocate)."""
+def _sample_tiles(cells, summary, work):
+    """Expand only the current tile of siblings' sample extents, even within a single cell."""
     xp = cells.xp
     first, count = _extent(cells)
     end = xp.cumsum(count)
-    pair = xp.arange(int(end[-1]) if cells.size else 0)
-    cell = xp.searchsorted(end, pair, side="right")
+    total = int(end[-1]) if cells.size else 0
+    for tile in work.slices(total, summary.members.shape[1]):
+        yield _sample_indices(cells, first, count, end, xp.arange(tile.start, tile.stop))
+
+
+def _sample_indices(cells, first, count, end, pair):
+    cell = cells.xp.searchsorted(end, pair, side="right")
     return cell, cells.D[cell] * (first[cell] + pair - (end[cell] - count[cell]))
+
+
+def _samples(cells):
+    """All (cell, sample) indices of a table, for inspecting a plan."""
+    first, count = _extent(cells)
+    end = cells.xp.cumsum(count)
+    return _sample_indices(
+        cells, first, count, end, cells.xp.arange(int(end[-1]) if cells.size else 0)
+    )
 
 
 def _fade(cells, cell, n, table):
@@ -587,41 +646,41 @@ def _fade(cells, cell, n, table):
     return xp.where(h_l > 0, left, 1.0) * xp.where(h_r > 0, right, 1.0)
 
 
-def _family_track(tracks, summary, family, t, het, real=False):
-    """The positive-frequency track ``zt`` of families at times, heterodyned by ``het``.
-
-    ``zt`` sums the members' ``z = c exp(-1j phi)``, or ``conj z`` for a member at negative
-    frequency, times ``exp(-1j het)``, folded into ONE angle per member and time: ``-(phi + het)``
-    for a plain member, ``phi - het`` for a conjugated one (with ``conj c``). One
-    :func:`evaluate` call for all member slots: the empty slots of a smaller family evaluate its
-    first member, dropped after.
-
-    Args:
-        family: (P,) int, index into the summary's families.
-        t: (P,) float64 times [s].
-        het: (P,) float64 heterodyne angle [rad], or None.
-        real: Return ``Re zt`` only.
-
-    Returns:
-        ``(Re zt, Im zt)``, each (P, nch) float64; ``(Re zt,)`` when ``real``.
-    """
+def _family_track(tracks, summary, family, t, het, work, real=False):
+    """Sum members in component order. A family wider than the budget spans evaluation tiles."""
     xp = tracks.xp
-    members = summary.members[family]  # (P, S), -1 after the last member
-    num, slots = members.shape
-    valid = members >= 0
-    component = xp.where(valid, members, members[:, :1]).reshape(-1)
-    c, phi = evaluate(tracks, component, xp.repeat(t, slots))
-    conj = summary.conj[component]
-    if het is not None:
-        het = xp.repeat(het, slots)
-        phi = xp.where(conj, phi - het, phi + het)
-    angle = xp.where(conj, phi, -phi)
-    cos, sin = xp.cos(angle)[:, None], xp.sin(angle)[:, None]
-    re_c, im_c = c.real, xp.where(conj[:, None], -c.imag, c.imag)
-    parts = [re_c * cos - im_c * sin] + ([] if real else [re_c * sin + im_c * cos])
-    keep = valid.reshape(-1, 1)
-    shape = (num, slots, tracks.num_channels)  # explicit: num may be 0
-    return tuple(xp.where(keep, p, 0.0).reshape(shape).sum(axis=1) for p in parts)
+    num, nch = family.size, tracks.num_channels
+    sums = [xp.zeros((num, nch)) for _ in range(1 if real else 2)]
+    for slots in work.slices(summary.members.shape[1], num):
+        members = summary.members[family, slots]
+        valid = members >= 0
+        component = xp.where(valid, members, summary.members[family, 0, None]).ravel()
+        width = members.shape[1]
+        c, phi = evaluate(tracks, component, xp.repeat(t, width))
+        work.chunks += 1
+        conj = summary.conj[component]
+        if het is not None:
+            angle = xp.repeat(het, width)
+            phi = xp.where(conj, phi - angle, phi + angle)
+        angle = xp.where(conj, phi, -phi)
+        cos, sin = xp.cos(angle)[:, None], xp.sin(angle)[:, None]
+        re_c, im_c = c.real, xp.where(conj[:, None], -c.imag, c.imag)
+        parts = [re_c * cos - im_c * sin]
+        if not real:
+            parts.append(re_c * sin + im_c * cos)
+        for i, part in enumerate(parts):
+            terms = xp.where(valid.reshape(-1, 1), part, 0.0).reshape(num, width, nch)
+            if width == 1:
+                sums[i] += terms[:, 0]
+            elif xp is np:
+                terms[:, 0] += sums[i]
+                np.add.accumulate(terms, axis=1, out=terms)
+                sums[i][...] = terms[:, -1]
+            else:
+                from ._cupy import sum_members
+
+                sum_members(terms, width, nch, sums[i], sums[i])
+    return sums
 
 
 def _offsets(M, xp):
@@ -637,16 +696,15 @@ def _evaluations(summary, cells):
 
 
 def _add_at(out, index, values):
-    """``out[index] += values``, repeated indices summed: ``np.add.at`` on NumPy,
-    ``cupyx.scatter_add`` on CuPy.
+    """Indexed addition in input order, including the previous value at each target.
 
-    NumPy adds in the order of the index arrays, so the result of a row does not depend on the
-    rest of the batch when the caller keeps its cells in table order. On a GPU the order of
-    repeated adds is not defined: equal to rounding only.
+    On CUDA each output has one writer. Sort contributions by target and original position,
+    then sum each run serially on device. Seeding with the previous output also preserves
+    order when a run crosses a tile boundary.
     """
     if get_array_module(out) is np:
         np.add.at(out, index, values)
     else:
-        import cupyx  # only present alongside cupy
+        from ._cupy import add_at
 
-        cupyx.scatter_add(out, index, values)
+        add_at(out, index, values)

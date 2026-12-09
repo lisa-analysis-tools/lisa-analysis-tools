@@ -424,7 +424,7 @@ class CostTest(unittest.TestCase):
             fft_points={54: 4 * 3 * 54},
             full_buffers=1,
             rfft_points=3 * N,
-            host_steps=dict(fft_lengths=1, check_rounds=1, tree_levels=1),
+            host_steps=dict(fft_lengths=1, check_rounds=1, tree_levels=1, chunks=2),
         )
         self.assertEqual({key: stats[key] for key in expect}, expect)
         self.assertEqual([a.size for a in stats["dropped_pairs"]], [0, 0])

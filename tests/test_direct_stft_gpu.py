@@ -1,18 +1,15 @@
 """Box gate: ``lisatools.direct_stft`` on CuPy equals it on NumPy (every test skipped without CuPy
 and a CUDA device).
 
-First, on its own, the call most likely to differ between the two libraries: ``cupyx.scatter_add``
-as ``stft._add_at`` makes it, with complex128 values and a tuple of broadcast index arrays
+First, on its own, ordered indexed addition in ``stft._add_at``, with complex128 values and a
+tuple of broadcast index arrays
 (``_accumulate``), with float64 values (``_full_cadence``) and with a scalar value
 (``direct_stft``'s count of cells per (row, segment)). Then on the synthetic fixtures and the
 three grids of ``tests/_direct_stft_synthetic.py``: ``dense_stft``, ``transform_cells`` on the
 hand-made table of ``test_direct_stft_executor`` that mixes full-cadence and decimated cells of two
 FFT lengths with crossfades, and ``direct_stft`` at 1e-4, each equal to the NumPy result to 1e-12
-(relative L2 per (row, segment)); a row alone and inside a batch, in both orders, equal on the
-device to 1e-13 (atomic adds have no fixed order on a GPU: equal to rounding, not bitwise).
-
-Never run on a GPU. Dry-run once with NumPy standing in for CuPy: all 7 pass in 45 s, 2.8 GB of
-host memory with both sides on the host (on the box the CuPy side is on the device).
+(relative L2 per (row, segment)); a row alone and inside a batch, in both orders, bitwise equal
+on the device.
 
     python -m pytest tests/test_direct_stft_gpu.py -q
 """
@@ -108,7 +105,7 @@ def _worst_relative(got, want):
 
 @needs_device
 class AddAtOnDeviceTest(unittest.TestCase):
-    """``stft._add_at`` (``cupyx.scatter_add``) against ``np.add.at``, repeated indices included,
+    """``stft._add_at`` against ``np.add.at``, repeated indices included,
     in the layouts of the executor. Run first: the core's other paths all rely on it."""
 
     def setUp(self):
@@ -226,9 +223,7 @@ class CoreOnDeviceTest(unittest.TestCase):
 
 @needs_device
 class BatchOnDeviceTest(unittest.TestCase):
-    """A row alone and inside a batch (both orders), on the device: equal to 1e-13."""
-
-    RTOL = 1e-13
+    """A row alone and inside a batch (both orders), bitwise equal on the device."""
 
     def test_rows_alone_and_in_both_orders(self):
         host = _fit(merger_tracks(T_MERGE, T_START), np)
@@ -250,8 +245,10 @@ class BatchOnDeviceTest(unittest.TestCase):
                 for path in ("dense", "direct"):
                     for i, r in enumerate(rows):
                         with self.subTest(grid=key, run=name, path=path, row=r):
-                            worst = _worst_relative(mine[path][i : i + 1], batch[path][r : r + 1])
-                            self.assertLessEqual(worst, self.RTOL, f"worst segment {worst:.1e}")
+                            same_bits = cp.array_equal(
+                                mine[path][i].view(cp.uint64), batch[path][r].view(cp.uint64)
+                            )
+                            self.assertTrue(same_bits)
 
 
 if __name__ == "__main__":
