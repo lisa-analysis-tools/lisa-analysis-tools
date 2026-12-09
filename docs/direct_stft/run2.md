@@ -20,6 +20,18 @@ python scripts/mbh/direct_stft_benchmark.py --backend cpu --systems mbh_1e6_5e5_
 
 The cache/adapter benchmark takes one sampler per invocation. Its optional `--out` writes a fresh JSONL with selector, oracle, repeats, accuracy and cost per case. The native sampler requires the LAT backend's `mbh_direct_family_track` binding. The JAX sampler uses x64 on the array owner's device. On a CUDA box select its installed LAT backend with `--backend cuda12x` (or its CUDA version).
 
+### Matched CPU smoke on row 15
+
+The three samplers used depth 1, `tol=1e-4`, `max_pairs=262144`, and the same placed 47-segment grid. All three passed against the independent array dense oracle with worst-segment relative L2 of `2.15528e-5` and 332,488 member-sample evaluations. Their weighted residual against production pyResponse was 7.79414. The on-the-fly versus pyResponse baseline was 7.79245. [Full matched row 15 records (JSONL)](run2-cpu-family-row15.jsonl)
+
+| Family sampler | Frozen direct (s) | Whole adapter warm-up (s) | Whole adapter after warm-up (s) | Worst segment L2 vs array direct |
+|---|---:|---:|---:|---:|
+| array | 0.1197 | 0.8693 | 0.7611 | reference |
+| native | 0.0599 | 0.7119 | 0.6924 | 2.48e-17 |
+| jax | 0.0656 | 3.1350 | 0.7274 | 1.68e-14 |
+
+Each timing has one synchronized repeat. The adapter and frozen core gave the same port-to-array errors. The process peaked at 5.20 GB RSS. The driver revision was `8dbcbaec` and the staged native CPU binding came from `e649de25`. The two branch-local JAX source files match commit `16ae4aad` byte for byte.
+
 ## Reference and normalization
 
 - `pyresponse` is the Run 2 MBHB waveform specified in `blocks/mbh.yaml`. `onfly` uses the same physical parameters and start, with on-the-fly TDI and configurable Phenom coarse-graining (scale 12 by default). `same_tracks_dense` uses the exact dense evaluation of the same on-the-fly splines as the direct transform. The runner compares the public adapter against all three, and compares the transform in isolation against the frozen splines.
@@ -102,6 +114,8 @@ In the CUDA environment, check the installed checkout and device before collecti
 ```sh
 python -m pytest -q -rs tests/test_direct_stft_batch.py -k cuda
 python -m pytest -q -rs tests/test_direct_stft_gpu.py
+python -m pytest -q -rs tests/test_direct_stft_native.py::test_cuda_family_track
+python -m pytest -q -rs tests/test_direct_stft_jax.py::test_cuda_family_samples
 python scripts/mbh/direct_stft_benchmark.py --backend cuda12x --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig --max-depth 0 1 full --tol 1e-4 1e-5 --core-max-pairs 262144 --repeat 5
 python scripts/mbh/direct_stft_run2.py --backend cuda12x --rows 0 15 18 --repeat 3 --out /tmp/mbh-direct-cuda.jsonl
 ```
