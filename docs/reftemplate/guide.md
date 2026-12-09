@@ -176,6 +176,10 @@ python scripts/validation/mbh_knot_timing.py --backend cuda12x --stage S4 --inde
 
 ## Adding a source
 
+The [STFT consolidation plan](consolidation.md) maps the direct and heterodyned
+waveforms for both sources and describes the shared grid, overlap and validation work.
+The [GPU validation commands](gpu-validation.md) cover numerical parity and end-to-end timings.
+
 Outside `lisatools.reftemplate`, which never imports from `lisatools.sources`, write:
 1. A `CarrierTracks` class: `num_rows`, `num_components`, `ok` `(R,)`; `envelope(t)` `(R, C, nch,
    M)` complex; `carrier(t)` `(R, C, nch or 1, M)` float64, increasing (conjugate `E` and negate

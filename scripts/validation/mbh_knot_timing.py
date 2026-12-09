@@ -348,6 +348,7 @@ def run(args, emit, xp, sync, backend):
             warmup=args.warmup,
             repeat=args.repeat,
             methods=args.methods,
+            correction_backend=args.correction_backend,
             stride=args.stride,
             keep=args.keep,
             edge_seconds=args.edge_seconds,
@@ -368,6 +369,7 @@ def run(args, emit, xp, sync, backend):
             call = mbh_heterodyned_template(wf).fallback
         else:
             options = {} if name == "sparse" else dict(method="native_hermite")
+            options["correction_backend"] = args.correction_backend
             if name == "stride":
                 options["response_grid"] = NativeKnotGrid(
                     args.stride, args.edge_seconds, keep=args.keep
@@ -385,11 +387,12 @@ def run(args, emit, xp, sync, backend):
         )
         if name in ("stride", "native"):
             project = getattr(wf.backend, "mbh_hermite_project", None)
-            setup["hermite_projection"] = (
-                f"{project.__module__}.{project.__name__}"
-                if callable(project)
-                else f"{xp.__name__} array"
-            )
+            if args.correction_backend == "jax":
+                setup["hermite_projection"] = "jax"
+            elif args.correction_backend == "array" or not callable(project):
+                setup["hermite_projection"] = f"{xp.__name__} array"
+            else:
+                setup["hermite_projection"] = f"{project.__module__}.{project.__name__}"
         emit(setup)
         method_parity, accepted, failures = benchmark_method(
             name, call, adapter, trials, xp, sync, args, inner, gold, fallback_times, emit
@@ -418,6 +421,8 @@ def main():
         "--backend", choices=("cpu", "cuda", "cuda11x", "cuda12x", "cuda13x"), default="cpu"
     )
     p.add_argument("--stage", choices=("S2", "S4"), default="S2")
+    p.add_argument("--correction-backend", choices=("auto", "array", "native", "jax"),
+                   default="auto", help="implementation of the proposal correction")
     p.add_argument("--index", type=int, required=True)
     p.add_argument(
         "--directions",

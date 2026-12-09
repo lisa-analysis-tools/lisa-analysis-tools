@@ -9,8 +9,11 @@ plunge, the plunge itself) are filled from an exact time series. It is a drop-in
 the production `EMRITDIWaveform` in the STFT domain: same constructor, same 14 parameters, same
 output.
 
-The work lives on the branch `feat-emri-sparse-stft` (worktree `wt-emri-sparse-stft`), on top of
-`l2d-dev`, from 2026-11-16 to 2026-11-23. Nothing is pushed.
+The measurements below describe the November 16–23 implementation on `feat-emri-sparse-stft`.
+The current integration branch is `feat-emri-device-frontend-l2d`. It includes the compiled
+exact-fill mode sum, batched track evaluation and the reference-heterodyned alternative.
+The [STFT consolidation plan](../../reftemplate/consolidation.md) describes the current entry
+points and the controls for comparing them with the production waveform.
 
 | Document | Content |
 | --- | --- |

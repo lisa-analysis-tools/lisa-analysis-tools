@@ -192,8 +192,11 @@ def test_template_td_and_waveform_backend(monkeypatch, backend):
     assert wf.force_backend == wf.data_td_settings.force_backend == expected
 
 
-@pytest.mark.parametrize("binding, label", [(None, "numpy array"), (abs, "builtins.abs")])
-def test_cli_near_native_grid_and_complete_jsonl(monkeypatch, tmp_path, binding, label):
+@pytest.mark.parametrize("binding, backend, label", [
+    (None, "auto", "numpy array"), (abs, "native", "builtins.abs"),
+    (abs, "array", "numpy array"), (abs, "jax", "jax"),
+])
+def test_cli_near_native_grid_and_complete_jsonl(monkeypatch, tmp_path, binding, backend, label):
     import json
 
     from lisatools.reftemplate import NativeKnotGrid
@@ -244,6 +247,8 @@ def test_cli_near_native_grid_and_complete_jsonl(monkeypatch, tmp_path, binding,
             "8",
             "--keep",
             "7",
+            "--correction-backend",
+            backend,
             "--out",
             str(path),
         ],
@@ -256,9 +261,10 @@ def test_cli_near_native_grid_and_complete_jsonl(monkeypatch, tmp_path, binding,
             timing.main()
     assert factories == [
         {},
-        {},
-        dict(method="native_hermite", response_grid=NativeKnotGrid(8, 3600, keep=7)),
-        dict(method="native_hermite"),
+        dict(correction_backend=backend),
+        dict(correction_backend=backend, method="native_hermite",
+             response_grid=NativeKnotGrid(8, 3600, keep=7)),
+        dict(correction_backend=backend, method="native_hermite"),
     ]
     records = [json.loads(line) for line in path.read_text().splitlines()]
     setup = records[0]

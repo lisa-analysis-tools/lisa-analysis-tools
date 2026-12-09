@@ -1,0 +1,64 @@
+"""Run waveform parity checks on the GPU box. Each test file gets its own process.
+
+Run from the checkout being tested with its installed Python interpreter.
+The direct STFT worktree can invoke this script by absolute path.
+"""
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+
+CASES = {
+    "native": [
+        ("tests/test_reftemplate_native.py::test_native_cuda_corrections",),
+        ("tests/test_reftemplate_fft.py::test_native_segment_delta_includes_exact_segments[cuda]",),
+        ("tests/test_emri_device_paths_gpu.py::DevicePathsGPUTest",),
+        ("tests/test_emri_mode_sum_kernel.py::ModeSumGPUTest",),
+        ("tests/test_mbh_hermite_project.py::test_cuda_current_stream",),
+        ("tests/test_native_knot_grid.py", "-k", "cupy"),
+        ("tests/test_mbh_native_device_dispatch.py", "-k", "cupy"),
+    ],
+    "direct": [("tests/test_direct_stft_gpu.py",)],
+}
+
+
+def verify_report(path):
+    cases = ET.parse(path).findall(".//testcase")
+    if not cases:
+        raise ValueError("pytest reported no test cases")
+    for case in cases:
+        for outcome in ("skipped", "failure", "error"):
+            result = case.find(outcome)
+            if result is not None:
+                raise ValueError(f"{case.get('name')}: {outcome}: {result.get('message')}")
+    return len(cases)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--suite", choices=CASES, required=True)
+    args = p.parse_args()
+    root = Path.cwd()
+    import lisatools
+
+    import cupy
+
+    if cupy.cuda.runtime.getDeviceCount() < 1:
+        p.error("No visible CUDA device")
+    print(f"Tests from {root}, package {lisatools.__file__}, "
+          f"device {cupy.cuda.Device().id}", flush=True)
+    test_count = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for index, selection in enumerate(CASES[args.suite]):
+            report = Path(tmp) / f"{index}.xml"
+            command = [sys.executable, "-m", "pytest", "-q", *selection, f"--junitxml={report}"]
+            subprocess.run(command, cwd=root, check=True)
+            test_count += verify_report(report)
+    print(f"{args.suite}: {test_count} GPU cases passed")
+
+
+if __name__ == "__main__":
+    main()
