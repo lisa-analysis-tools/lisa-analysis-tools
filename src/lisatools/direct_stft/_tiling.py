@@ -12,7 +12,11 @@ DEFAULT_MAX_PAIRS = 262_144
 class Workspace:
     """One executor call. Count actual spline-evaluation launches, including member subtiles."""
 
-    def __init__(self, max_pairs):
+    def __init__(self, max_pairs, family_backend="array"):
+        if family_backend not in ("array", "native", "jax"):
+            raise ValueError(f"Unknown family_backend {family_backend!r}")
+        self.family_backend = family_backend
+        self.family_evaluator = None
         if max_pairs is not None:
             try:
                 if isinstance(max_pairs, (bool, np.bool_)):

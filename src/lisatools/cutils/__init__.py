@@ -94,6 +94,8 @@ class LISAToolsBackendMethods(BackendMethods):
     # Its largest supported |harmonic index| (EMRI_MODE_SUM_MAX_INDEX of lat_emri_mode_sum.hh).
     # ``None`` on a module built before the attribute was exported.
     emri_mode_sum_max_index: typing.Optional[int] = dataclasses.field(default=None, kw_only=True)
+    # Ordered direct-STFT family samples on the owner backend.
+    mbh_direct_family_track: typing.Optional[typing.Callable[(...), None]] = dataclasses.field(default=None, kw_only=True)
 
 
 class LISAToolsBackend:
@@ -128,6 +130,7 @@ class LISAToolsBackend:
     TDDenseTDIWaveformWrap: typing.Optional[object]
     wdm_lookup_sum: typing.Optional[typing.Callable[(...), None]]
     emri_mode_sum: typing.Optional[typing.Callable[(...), None]]
+    mbh_direct_family_track: typing.Optional[typing.Callable[(...), None]]
     emri_mode_sum_max_index: typing.Optional[int]
     # Phase 3L.7k LISA-response Wraps (see LISAToolsBackendMethods).
     TDSplineTDIWaveformWrap: object
@@ -164,6 +167,7 @@ class LISAToolsBackend:
         self.TDDenseTDIWaveformWrap = lisatools_backend_methods.TDDenseTDIWaveformWrap
         self.wdm_lookup_sum = lisatools_backend_methods.wdm_lookup_sum
         self.emri_mode_sum = lisatools_backend_methods.emri_mode_sum
+        self.mbh_direct_family_track = lisatools_backend_methods.mbh_direct_family_track
         self.emri_mode_sum_max_index = lisatools_backend_methods.emri_mode_sum_max_index
         # Phase 3L.7k -- LISA-response wraps absorbed from
         # fastlisaresponse cutils backend (which is being retired).
@@ -226,6 +230,7 @@ class LISAToolsCpuBackend(CpuBackend, LISAToolsBackend):
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapCPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
+            mbh_direct_family_track=getattr(_lat_pd, "mbh_direct_family_track", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
             TDSplineTDIWaveformWrap=_lat_pd.TDSplineTDIWaveformWrapCPU,
@@ -300,6 +305,7 @@ class LISAToolsCuda11xBackend(Cuda11xBackend, LISAToolsBackend):
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
+            mbh_direct_family_track=getattr(_lat_pd, "mbh_direct_family_track", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
             TDSplineTDIWaveformWrap=_lat_pd.TDSplineTDIWaveformWrapGPU,
@@ -371,6 +377,7 @@ class LISAToolsCuda12xBackend(Cuda12xBackend, LISAToolsBackend):
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
+            mbh_direct_family_track=getattr(_lat_pd, "mbh_direct_family_track", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
             TDSplineTDIWaveformWrap=_lat_pd.TDSplineTDIWaveformWrapGPU,
@@ -443,6 +450,7 @@ class LISAToolsCuda13xBackend(Cuda13xBackend, LISAToolsBackend):
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
+            mbh_direct_family_track=getattr(_lat_pd, "mbh_direct_family_track", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
             TDSplineTDIWaveformWrap=_lat_pd.TDSplineTDIWaveformWrapGPU,

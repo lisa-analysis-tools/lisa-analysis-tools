@@ -67,6 +67,7 @@ namespace nb = nanobind;
 // implementation live in binding_flr.cxx, which is compiled into the
 // pycppdetector nanobind module alongside this file.
 void response_part(nb::module_ &m);
+void direct_family_part(nb::module_ &m);
 
 // ============================================================================
 // OrbitsWrap method implementations
@@ -1125,6 +1126,7 @@ NB_MODULE(pycppdetector, m) {
     // 2026-06-04 in favor of the canonical OrbitsWrap; CubicSplineWrap
     // moved to GBT's `interp` module 2026-06-10.)
     response_part(m);
+    direct_family_part(m);
     // 2026-06 domains consolidation: STFT/FD domain wraps (STFTDomainWrap,
     // FDDomainForStftWrap, STFTFresnelWrap) from binding_domains.hpp.
     domains_part(m);

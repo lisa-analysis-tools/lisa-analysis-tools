@@ -32,6 +32,7 @@ import numpy as np
 
 from ..reftemplate.grid import SegmentGrid
 from ..utils.utility import get_array_module
+from ._family import prepare_family_track
 from ._tiling import DEFAULT_MAX_PAIRS, Workspace
 from .margins import _grid_arrays, crossfade, plan_constants
 from .plan import CellTable, escalate, full_cadence_pairs, live_pairs, plan_cells
@@ -94,6 +95,7 @@ def direct_stft(
     *,
     max_depth=None,
     max_pairs=DEFAULT_MAX_PAIRS,
+    family_backend="array",
     stats: dict | None = None,
 ):
     """The STFT template of the tracks on the grid, built from short decimated FFTs to ``tol``.
@@ -123,6 +125,9 @@ def direct_stft(
             (:func:`~lisatools.direct_stft.plan.plan_cells`): ``"full"`` for the full depth
             (``plan.full_depth``); an integer, clamped to it; 0, one cell per span; None,
             ``plan.DEFAULT_DEPTH``.
+        family_backend: Ordered family sampler. ``"array"`` uses NumPy/CuPy, ``"native"``
+            requires the compiled CPU/CUDA kernel, and ``"jax"`` uses JAX. Compiled
+            samplers pack one copy of the cubics per execution, shared across tiles and retries.
         max_pairs: Positive limit on member slots per spline evaluation (including padding).
             None uses whole batches. FFT batches hold at most this many time samples per
             channel, or one complete transform if longer. The first check must retain the
@@ -147,7 +152,7 @@ def direct_stft(
         ``(R, nch, NT, NF)`` complex128 template.
     """
     xp = tracks.xp
-    work = Workspace(max_pairs)
+    work = Workspace(max_pairs, family_backend)
     seconds = None if stats is None else dict.fromkeys(_STAGES, 0.0)
     if tol < TOL_FLOOR:
         return _dense(tracks, grid, seconds, stats, work)
@@ -255,6 +260,7 @@ def transform_cells(
     *,
     validate=True,
     max_pairs=DEFAULT_MAX_PAIRS,
+    family_backend="array",
 ):
     """Transform the cells of a table and add them to a template.
 
@@ -272,6 +278,7 @@ def transform_cells(
         out: ``(R, nch, NT, NF)`` complex128 template to add to; default zeros.
         validate: Check the table (one read-back; ``ValueError`` naming the rules broken).
             False for tables that hold the rules by construction (the planner's).
+        family_backend: Family sampler as in :func:`direct_stft`.
         max_pairs: Workspace limit as in :func:`direct_stft`.
 
     Returns:
@@ -289,7 +296,7 @@ def transform_cells(
           conjugate fold, in the units of ``energy`` (:func:`_fold`); 0 at ``D = 1``.
     """
     xp = tracks.xp
-    work = Workspace(max_pairs)
+    work = Workspace(max_pairs, family_backend)
     if validate:
         _check(cells, summary, grid, crossfade_table is not None)
     shape = (tracks.num_rows, tracks.num_channels, grid.start.size, grid.num_freqs)
@@ -329,6 +336,7 @@ def dense_stft(
     summary: KnotSummary | None = None,
     *,
     max_pairs=DEFAULT_MAX_PAIRS,
+    family_backend="array",
     stats: dict | None = None,
 ):
     """The dense template, through the code of :func:`transform_cells`: one full-cadence cell per
@@ -336,6 +344,7 @@ def dense_stft(
     segment. The reference of the direct construction (what ``tol = 0`` gives).
 
     Args:
+        family_backend: Family sampler as in :func:`direct_stft`.
         max_pairs: Workspace limit as in :func:`direct_stft`. A full-cadence FFT needs at
             least one complete real segment per channel, regardless of the evaluation tile.
         stats: When a dict, it receives the ``info`` of :func:`transform_cells`, the counters
@@ -348,7 +357,8 @@ def dense_stft(
     summary = knot_summary(tracks) if summary is None else summary
     cells = _dense_cells(summary, grid, xp)
     out, info = transform_cells(
-        tracks, summary, grid, cells, None, validate=False, max_pairs=max_pairs
+        tracks, summary, grid, cells, None, validate=False, max_pairs=max_pairs,
+        family_backend=family_backend,
     )
     if stats is not None:
         counters = {key: int(info[key]) for key in ("evaluations", "evaluations_full")}
@@ -650,6 +660,20 @@ def _family_track(tracks, summary, family, t, het, work, real=False):
     """Sum members in component order. A family wider than the budget spans evaluation tiles."""
     xp = tracks.xp
     num, nch = family.size, tracks.num_channels
+    if work.family_backend != "array":
+        sums = xp.zeros((1 if real else 2, num, nch), dtype=xp.float64)
+        if num == 0:
+            return sums
+        if work.family_evaluator is None:
+            work.family_evaluator = prepare_family_track(tracks, summary, work.family_backend)
+        family = xp.ascontiguousarray(family, dtype=xp.int64)
+        t = xp.ascontiguousarray(t, dtype=xp.float64)
+        if het is not None:
+            het = xp.ascontiguousarray(het, dtype=xp.float64)
+        for slots in work.slices(summary.members.shape[1], num):
+            sums = work.family_evaluator(sums, family, t, het, slots.start, slots.stop)
+            work.chunks += 1
+        return sums
     sums = [xp.zeros((num, nch)) for _ in range(1 if real else 2)]
     for slots in work.slices(summary.members.shape[1], num):
         members = summary.members[family, slots]

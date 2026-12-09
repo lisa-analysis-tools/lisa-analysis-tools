@@ -47,6 +47,8 @@ class MBHDirectSTFT:
             give the waveform's own STFT grid.
         max_depth: Maximum partition depth. The default allows one split per active span.
         max_pairs: Executor workspace in member-sample pairs, or None for whole batches.
+        family_backend: Family sampler of :func:`~lisatools.direct_stft.direct_stft`
+            (``"array"``, ``"native"`` or ``"jax"``).
         stats: Keep the ``stats`` of each call in :attr:`last_stats` (on a GPU this synchronises
             the device around every stage and reads the counters back).
 
@@ -69,9 +71,11 @@ class MBHDirectSTFT:
         window=None,
         max_depth=None,
         max_pairs=DEFAULT_MAX_PAIRS,
+        family_backend="array",
         stats=False,
     ):
         self.waveform, self.tol, self.max_depth, self.stats = waveform, tol, max_depth, stats
+        self.family_backend = family_backend
         self.max_pairs = max_pairs
         self.grid = segment_grid(waveform, overlap, window)
         own = segment_grid(waveform)
@@ -140,6 +144,7 @@ class MBHDirectSTFT:
             self.tol,
             max_depth=self.max_depth,
             max_pairs=self.max_pairs,
+            family_backend=self.family_backend,
             stats=stats,
         )
         self.last_stats = stats
