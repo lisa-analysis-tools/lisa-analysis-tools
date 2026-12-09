@@ -8,6 +8,7 @@ Run the parity suite first. It runs each selected test file in a fresh process a
 
 ```sh
 python scripts/validation/waveform_gpu_checks.py --suite native
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/waveform_gpu_checks.py --suite jax
 ```
 
 Measure the MBHB sparse, intermediate and full-knot corrections on identical proposals. Choose `--correction-backend native` for the compiled kernels, `jax` for the JAX port or `array` for the numerical control. For a smaller reduction in knot count use `--stride 8 --keep 7`. Retain the output from both settings. The `S4` case includes an onset within the data. Use `--stage S2` for the catalogue window. The optional `--require-budget` makes an accepted error above 0.1 fail the run.
@@ -24,7 +25,33 @@ For EMRIs, run dense and compare as separate processes. The scratch archive hold
 python scripts/validation/emri_run2_sweep.py --backend cuda12x --index 0 --coverage pilot \
     --phase dense --cache emri0-pilot.npz --out emri0-pilot-dense.jsonl
 python scripts/validation/emri_run2_sweep.py --backend cuda12x --index 0 --coverage pilot \
-    --phase compare --cache emri0-pilot.npz --out emri0-pilot-compare.jsonl
+    --phase compare --correction-backend native --cache emri0-pilot.npz --out emri0-pilot-compare.jsonl
+```
+
+For the catalogue reference comparison, name the pilot archives `dense0.npz` through `dense7.npz` and pass `--direct-reference-output directN-reference.npy` once per source to a compare run. With both sets of files in the current directory, the following command compares the dense and direct waveforms to the independently filtered stored L1 signals. It repeats filtering with a longer right-hand context to check the crop.
+
+```sh
+python scripts/validation/emri_run2_brick.py --cache-dir . --direct-dir . --out emri-bricks.jsonl
+```
+
+Run one EMRI timing method per process. All three use the same six mixed proposals. The dense entry point processes each row individually. The other methods accept batches. The driver requires each result and its route to agree with its singleton and reversed-batch results. The correction backend applies to the heterodyned method.
+
+```sh
+python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method heterodyne \
+    --correction-backend native --batches 1 4 8 16 --repeat 3 --out emri0-native.jsonl
+python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method direct \
+    --batches 1 4 8 16 --repeat 3 --out emri0-direct.jsonl
+python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method dense \
+    --batches 1 4 8 16 --repeat 3 --out emri0-dense.jsonl
+```
+
+For a physical cross-backend comparison at fixed parameters, run each source in a fresh process. These cases exercise an EMRI with table and exact segments and an MBHB with moving support and an intermediate response grid. Inspect the reported weighted residuals against the array control along with the exact-reference and repeat checks.
+
+```sh
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/correction_backend_parity.py \
+    --backend cuda12x --source emri --out gpu-parity-emri.jsonl
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/correction_backend_parity.py \
+    --backend cuda12x --source mbhb --out gpu-parity-mbhb.jsonl
 ```
 
 For the historic synthetic plunge fixture, the dense and sparse timers synchronize the device at both ends of each call. Its optional analytic A/E/T statistic is specific to that fixture.

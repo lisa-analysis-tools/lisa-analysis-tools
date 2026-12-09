@@ -14,6 +14,8 @@ import xml.etree.ElementTree as ET
 CASES = {
     "native": [
         ("tests/test_reftemplate_native.py::test_native_cuda_corrections",),
+        ("tests/test_mbh_ragged_tdi.py::test_cuda_ragged_tdi",),
+        ("tests/test_stft_track_sum.py::TrackSumGPUTest",),
         ("tests/test_reftemplate_fft.py::test_native_segment_delta_includes_exact_segments[cuda]",),
         ("tests/test_emri_device_paths_gpu.py::DevicePathsGPUTest",),
         ("tests/test_emri_mode_sum_kernel.py::ModeSumGPUTest",),
@@ -21,7 +23,11 @@ CASES = {
         ("tests/test_native_knot_grid.py", "-k", "cupy"),
         ("tests/test_mbh_native_device_dispatch.py", "-k", "cupy"),
     ],
-    "direct": [("tests/test_direct_stft_gpu.py",)],
+    "jax": [("tests/test_jax_reftemplate.py::test_cuda_corrections",)],
+    "direct": [
+        ("tests/test_direct_stft_batch.py", "-k", "cuda"),
+        ("tests/test_direct_stft_gpu.py",),
+    ],
 }
 
 
