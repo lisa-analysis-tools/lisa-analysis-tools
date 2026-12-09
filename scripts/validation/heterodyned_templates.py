@@ -61,6 +61,7 @@ FALLBACKS = ("sparse", "exact", "dense", "onfly")
 #: of where it is made (87 to 99.7 % of err on mojito rows 1 and 4). Below the cap <h|h> and
 #: <dh|dh> move by 0.1 % or less. ``--noise psd-full``: no cap (the tables before 2026-12-06).
 MBH_NOISE_BAND_MAX = 0.05
+MBH_ERROR_BUDGET = 0.1  # absolute norm of an accepted proposal's error, using windowed XYZ
 #: The run configuration whose noise model ``--noise backend`` uses: its global.yaml
 #: (``sensitivity``: class and kwargs) and the injections of blocks/psd.yaml and blocks/galfor.yaml.
 NOISE_RUN = os.path.join(REPO, "mojito_input", "mojito_run_2")
@@ -711,6 +712,12 @@ def summarize(ctx, rows, scales):
         paths = Counter(r["path"] for r in mine)
         table(f"scale {s:g}: " + ", ".join(f"{p} {k}/{len(mine)}" for p, k in paths.items()))
         table(f"  err over the heterodyned rows: {stats(het, 'err')}")
+        if ctx.args.source == "mbh" and ctx.args.noise == "backend":
+            err = np.array([r["err"] for r in het])
+            misses = np.count_nonzero(~np.isfinite(err) | (err > MBH_ERROR_BUDGET))
+            table(
+                f"  accepted MBHB errors above {MBH_ERROR_BUDGET:g} or nonfinite: {misses}/{len(het)}"
+            )
         if ctx.args.source == "emri":
             table(f"  err free over the heterodyned rows: {stats(het, 'err_free')}")
             differ = [r["label"] for r in mine if r["list"] == "diff"]
@@ -984,7 +991,7 @@ def main():
     for n in ctx.scan:
         sigma[n] = find_step(pinned, ctx.theta0, ctx.names.index(n), ctx.h0_pin, inner, search)
         progress(f"step of {n}: {sigma[n]:.3e}", tic)
-    table("(b) step (<dh|dh> = 1): " + ", ".join(f"{n} {sigma[n]:.3e}" for n in ctx.scan))
+    table("(b) step (<dh|dh> = 1): " + ", ".join(f"{n} {sigma[n]:.17g}" for n in ctx.scan))
     rng = np.random.default_rng(args.seed)
     if emri:  # the EMRI spike drew its injection first: its random directions come after
         for _ in ctx.scan:
