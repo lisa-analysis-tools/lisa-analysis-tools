@@ -18,6 +18,8 @@ Set `MOJITO_DATA_PATH` to the local catalogue and bricks. On the box, use the Py
 
 ## Measured Run 2 CPU controls
 
+The archive preserves each source’s run settings, baseline comparisons, six depth/tolerance comparisons and completion record. To examine the production response discrepancy, read `onfly_vs_pyresponse` in the baseline record and compare it with `direct_vs.pyresponse` in each comparison record. [Full measured CPU records (JSONL)](run2-cpu-08f37f41.jsonl)
+
 Local commit `08f37f41`, x64 JAX 0.8.3, `lisatools_cpu`, 47 complete segments per source and `max_pairs=262144`. Each source ran in a fresh process. Times below are medians of two synchronized post-warmup calls. All 18 cases met the per-segment transform and adapter criteria. The smoke and the full matrix used the same configured grid, covariance and local drive.
 
 | Row | Tolerance | Worst core L2 / tol across depths | Evaluations at depth 0 / 1 / full | Whole adapter at depth 0 / 1 / full (s) | Largest weighted residual vs on-the-fly |
