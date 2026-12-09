@@ -125,6 +125,54 @@ steps. The MBHB figures below use the original marching grid and analytic noise 
   source of large errors, so verify the waveform's actual onset when configuring a pre-data lead.
 - GPU and JAX timings and the fraction of proposals accepted by the rule in a real chain are open.
 
+## Choosing the MBHB response knots
+
+The default sparse method evaluates the XYZ response at the reference's marching-grid
+nodes. The Hermite method evaluates the reference and the proposal on each binary's own
+response grid. It forms their demodulated difference in double precision and applies the
+same STFT as the fallback. Both methods return the same waveform fields.
+
+```python
+from lisatools.reftemplate import NativeKnotGrid
+from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
+
+sparse = mbh_heterodyned_template(wf, method="sparse")
+native = mbh_heterodyned_template(wf, method="native_hermite")
+intermediate = mbh_heterodyned_template(
+    wf, method="native_hermite", response_grid=NativeKnotGrid(4, edge_seconds=3600)
+)
+intermediate.set_reference(*theta0)
+h, start_freqs, start_times = intermediate(*theta)
+```
+
+Use an on-the-fly waveform with its original intrinsic grid for `wf`. The example keeps
+every fourth interior response knot and every knot within an hour of either end. To
+test a smaller reduction, `NativeKnotGrid(8, edge_seconds=3600, keep=7)` drops one in
+eight interior knots. Both settings retain the full reference template and fallback.
+The reduced-grid method also retains the full reference fit for samples exposed by a
+moving signal boundary. The four Hermite subdivisions inside a knot interval reuse
+its spline coefficients.
+
+Validate a grid against both the full-knot correction and the independent fallback
+at the same physical proposals. A `heterodyned` route records which template ran.
+The absolute weighted residual measures whether that template met the 0.1 budget.
+The retained knot fraction needed to meet it varies across the catalogue.
+[Mojito results and sweep](../../scripts/validation/heterodyned_out/mojito/native_spline/README.md)
+
+For GPU throughput, build the matching LAT CUDA backend and run the paired benchmark
+on the GPU with the Mojito dataset available via `MOJITO_DATA_PATH`. Each timing
+includes the proposal waveform, routing and STFT. The runner also compares each
+batch row with its singleton and a reversed batch, and measures both absolute error
+and normalized mismatch against the full on-the-fly waveform. Add `--require-budget`
+when a run should fail on any accepted row above 0.1. The setup record identifies
+the compiled projector or array implementation used.
+
+```sh
+python scripts/validation/mbh_knot_timing.py --backend cuda12x --stage S4 --index 19 \
+    --directions mixed --stride 4 --edge-seconds 3600 --batches 1 4 8 16 \
+    --repeat 3 --out mbhb19-gpu.jsonl
+```
+
 ## Adding a source
 
 Outside `lisatools.reftemplate`, which never imports from `lisatools.sources`, write:

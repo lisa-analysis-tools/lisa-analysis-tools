@@ -397,7 +397,7 @@ def verified_mbh_lead(source, sampling_dt, **overrides):
     raise ValueError(f"Cannot place MBHB onset before the data (short by {latest:g} s)")
 
 
-def _template_grid(source, sampling_dt):
+def _template_grid(source, sampling_dt, *, force_backend="cpu"):
     """``TDSettings`` of the window at ``sampling_dt`` (``None``: the data's spacing)."""
     from lisatools.domains import TDSettings
 
@@ -405,11 +405,12 @@ def _template_grid(source, sampling_dt):
     num = int(round(source.num * source.dt / dt))
     if not np.isclose(num * dt, source.num * source.dt):
         raise ValueError(f"sampling_dt {dt} does not divide the window")
-    return TDSettings(num, dt, t0=source.t0, force_backend="cpu")
+    return TDSettings(num, dt, t0=source.t0, force_backend=force_backend)
 
 
 def mbh_waveform(
-    source, orbit, *, start_freq=None, stft_dt=DAY, lead=3 * DAY, sampling_dt=None, **overrides
+    source, orbit, *, start_freq=None, stft_dt=DAY, lead=3 * DAY, sampling_dt=None,
+    force_backend="cpu", **overrides
 ):
     """``PhenomTHMTDIOnFlyWaveform`` on the window of ``source`` (an MBHB).
 
@@ -419,7 +420,8 @@ def mbh_waveform(
     Else ``Tobs`` defaults to the window length (the harness's ``--tobs-days`` default). STFT
     segments of ``stft_dt``, band 1e-5 to 0.1 Hz, XYZ TDI-2, mojito orbits, ``waveform_t0 = REF``,
     phentax options :data:`MBH_PHENTAX`; ``sampling_dt`` as in :func:`emri_waveform` (template
-    side only). ``overrides`` go to the constructor (e.g. ``Tobs``, ``waveform_kwargs``,
+    side only). Pass the same ``force_backend`` to :func:`orbits` for a CUDA waveform and
+    its TD grid. ``overrides`` go to the constructor (e.g. ``Tobs``, ``waveform_kwargs``,
     ``node_grid``). Call it with ``source.theta`` (one-element arrays for one row).
     """
     from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
@@ -430,7 +432,7 @@ def mbh_waveform(
         start_freq, tobs = _mbh_start(source, lead)
     else:
         tobs = source.num * source.dt
-    td = _template_grid(source, sampling_dt)
+    td = _template_grid(source, sampling_dt, force_backend=force_backend)
     kw = dict(
         waveform_kwargs=dict(MBH_PHENTAX),
         Tobs=tobs,
@@ -445,7 +447,7 @@ def mbh_waveform(
         stft_dt=stft_dt,
         freq_min=1e-5,
         freq_max=0.1,
-        force_backend="cpu",
+        force_backend=force_backend,
     )
     kw.update(overrides)
     return PhenomTHMTDIOnFlyWaveform(**kw)

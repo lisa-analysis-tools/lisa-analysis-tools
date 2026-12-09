@@ -67,3 +67,9 @@ Every retained knot costs one delayed XYZ response evaluation per mode. The two 
 | S2 MBHB 19, mixed 0 | 2,861 | 2,511, seven out of eight with one-hour edges | 0.07628 |
 
 On S2 MBHB 19, retaining every native envelope sample but only half the carrier knots brought the ten-step error down to 1.05e-6. Retaining every carrier sample with the half-density envelope left the error at 0.1276. Both comparisons use the same fine Hermite intervals. This locates the dominant error on this proposal in the complex XYZ envelope. Full fields in this diagnostic require a full response build. [Density measurements](density_pilots.tsv) · [Carrier and envelope controls](carrier_ablation.tsv) · [Paired sweep runner](../../../mbh_knot_sweep.py)
+
+## End-to-end package checks
+
+The package used its compiled binary64 CPU projector. On S4 MBHB 19, a batch of four included merger-time and mixed proposals at both scales. The full fallback took 1.126 s, the marching-grid method 0.456 s, guarded stride four 0.487 s, and full knots 1.045 s. Their largest weighted errors were 0, 1.340, 0.08548, and 0.0009154 respectively. Every row matched its singleton and its reversed-batch counterpart byte for byte, including frequency and time labels.
+
+On S2 MBHB 19 the seven-of-eight grid passed both mixed proposals with errors of 0.0640 and 0.0763. Its singleton calls took 0.97 and 0.78 s. The full-knot calls took 0.84 and 0.81 s with errors of 1.4e-10 and 1.9e-8. Each time is the median of two CPU calls after one warmup, with reference setup measured separately. The table includes normalized mismatch as well as absolute error. Inference throughput on CUDA remains to be measured with the same offsets and routing. [Package measurements](package_cpu.tsv) · [Timing runner](../../../mbh_knot_timing.py)
