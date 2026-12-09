@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "validation"))
 from emri_direct_control import direct_control
+import emri_direct_sensitivity as sensitivity
 
 sys.path.pop(0)
 
@@ -60,3 +61,48 @@ def test_invalid_fields_cannot_broadcast_or_produce_nan_records():
             direct_control(inner, a, b)
     with pytest.raises(FloatingPointError):
         direct_control(inner, a * np.nan, a)
+
+
+def test_sensitivity_ranks_only_catalogue_references(tmp_path):
+    for i, err in enumerate([0.261, 0.1, 0.5, 0.2, 0.4, 0.3, 0.01, 0.02]):
+        base = dict(
+            kind="baseline", direct_n_side=30, direct_cubic_tol=0.03, direct_vs_dense={"err": err}
+        )
+        rows = [
+            dict(kind="setup", stft_preset="run2", index=i),
+            dict(base, direction="reference", scale=0),
+            dict(base, direction="random 0", scale=1, direct_vs_dense={"err": 50 - i}),
+            dict(kind="complete"),
+        ]
+        (tmp_path / f"compare{i}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert sensitivity.ranked_references(tmp_path)[:2] == [(2, 0.5), (4, 0.4)]
+
+
+def test_sensitivity_changes_one_setting_and_partitions_weighted_error():
+    from types import SimpleNamespace
+
+    dense = np.ones((3, 2, 1), dtype=complex)
+    weights = np.eye(3)[:, :, None, None] * np.array([1.0, 4.0])[None, None, :, None]
+    wf = SimpleNamespace(n_side=77, cubic_tol=0.77)
+
+    def evaluate(wf, theta, grid, sync, **kw):
+        track = wf.cubic_tol >= 0
+        wf.last_segment_mode = np.array([[1 if track else 2] * 2])
+        delta = np.ones_like(dense) * (1j * wf.cubic_tol / wf.n_side if track else 0)
+        return ((dense + delta)[None], np.array([0.5]), np.array([42.0])), 0.01
+
+    rows = list(
+        sensitivity.measurements(
+            wf, (), SimpleNamespace(start=[0, 1]), None, {}, weights, dense, evaluate
+        )
+    )
+    assert [(r["n_side"], r["cubic_tol"]) for r in rows] == [
+        (30, 0.03),
+        (120, 0.03),
+        (30, 0.003),
+        (30, -1.0),
+    ]
+    for r in rows:
+        assert np.hypot(*r["segment_err"]) == pytest.approx(r["err"])
+    assert rows[-1]["counts"] == [0, 0, 2] and rows[-1]["err"] == 0.0
+    assert (wf.n_side, wf.cubic_tol) == (77, 0.77)
