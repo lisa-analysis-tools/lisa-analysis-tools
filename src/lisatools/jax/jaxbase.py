@@ -127,16 +127,19 @@ class JaxBase:
 
         When the owner computes on the JAX backend (its ``xp`` is ``jax.numpy``) the array stays in
         JAX: there is nothing to hand over, and a traced value passes through. ``to_host`` still
-        gives a NumPy array.
+        gives a NumPy array. A NumPy owner receives a host array even when CuPy is installed.
         """
-        if getattr(self, "xp", None) is jnp:
+        xp = getattr(self, "xp", None)
+        if xp is jnp:
             return np.asarray(x) if to_host else x
 
         if do_synchronize:
             x.block_until_ready()
 
+        if xp is np:
+            return np.asarray(x)
+
         x_cp = cp.from_dlpack(x)
         if to_host and hasattr(x_cp, 'get'):
             return x_cp.get()  # Convert to NumPy array
         return x_cp
-        

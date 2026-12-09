@@ -11,6 +11,7 @@ import sys
 import typing
 import unittest
 import warnings
+from unittest import mock
 
 # eryn-side import shims (see tests/test_quintic_response.py)
 sys.modules.setdefault("scienceplots", None)
@@ -349,6 +350,41 @@ class JaxBaseTest(unittest.TestCase):
         out = self.owner(np)._from_jax(jnp.arange(4.0))
         self.assertFalse(is_jax(out))
         np.testing.assert_array_equal(np.asarray(out), np.arange(4.0))
+
+    def test_cpu_modes_with_cupy_installed(self):
+        from lisatools.jax import jaxbase
+
+        owner = self.owner(np)
+        cpu = jax.devices("cpu")[0]
+        with mock.patch.object(jaxbase, "cp") as cupy, mock.patch.object(jaxbase, "cupy_available", True):
+            cupy.from_dlpack.side_effect = BufferError("CuPy cannot import a CPU buffer")
+            for expected in (np.array([[True, False]]), np.array([[[0.25, -1.5]]])):
+                modes = jax.device_put(expected, cpu)
+                out = owner._from_jax(modes, do_synchronize=True)
+                self.assertIsInstance(out, np.ndarray)
+                np.testing.assert_array_equal(out, expected, strict=True)
+            cupy.from_dlpack.assert_not_called()
+
+    def test_gpu_modes_follow_the_owner(self):
+        from lisatools.jax import jaxbase
+
+        if not jaxbase.cupy_available or jax.default_backend() != "gpu":
+            self.skipTest("requires CuPy and a JAX GPU")
+        cp = jaxbase.cp
+        device = cp.cuda.runtime.getDevice()
+        expected = np.arange(4.0)
+        modes = jax.device_put(expected, jax.local_devices(backend="gpu")[device])
+        cpu_owner = self.owner(np)
+        for source in (jax.device_put(expected, jax.devices("cpu")[0]), modes):
+            host = cpu_owner._from_jax(source)
+            self.assertIsInstance(host, np.ndarray)
+            np.testing.assert_array_equal(host, expected, strict=True)
+        for owner in (self.owner(cp), jaxbase.JaxBase()):
+            actual = owner._from_jax(modes)
+            self.assertIsInstance(actual, cp.ndarray)
+            self.assertEqual(actual.device.id, device)
+            self.assertEqual(actual.data.ptr, modes.unsafe_buffer_pointer())
+            np.testing.assert_array_equal(owner._from_jax(modes, to_host=True), expected, strict=True)
 
 
 @unittest.skipUnless(HAS_JAX, "jax is not installed")
