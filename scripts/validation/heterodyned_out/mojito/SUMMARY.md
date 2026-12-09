@@ -9,6 +9,13 @@ cadence controls are preserved in `a2_uncapped/`. The EMRI tables use the earlie
 
 ## MBHB review
 
+The [verified-start rerun of MBHB 19](verified_start/S2_mbh19.txt) measures the generated onset
+at both template cadences. An automatic 7.627-day input lead places the onset 2.760 days before
+the data. The windowed XYZ mismatch against the injection at 2.5 s falls to `5.45e-7`. All 28
+proposals took the heterodyne path. At the newly calibrated 1× and 10× offsets, the worst errors
+are 0.23 and 0.41. Both exceed the production budget of 0.1. The table below describes the earlier
+catalogue run.
+
 | Metric | Catalogue (S2) | Onset controls (S4) |
 |---|---:|---:|
 | References bit-equal to fallback | 20/20 | 15/15 |
