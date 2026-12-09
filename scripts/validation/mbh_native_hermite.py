@@ -233,18 +233,24 @@ def selected_trials(theta0, sigma, directions, scales):
     return [(label, s, theta) for label, s, theta in rows if label in labels and s in scales]
 
 
-def source_waveform(src, stage, mojito):
+def source_waveform(src, stage, mojito, *, stft_preset=None):
+    """Build on the source window. Three-argument callers use the historical probe grid."""
     options = dict(waveform_kwargs={**ms.MBH_PHENTAX, "coarse_graining_scale_factor": 12})
+    sampling_dt = 5.0
+    if stft_preset is not None:
+        sampling_dt = stft_preset.sampling_dt
+        options.update(stft_preset.waveform_kwargs())
     if stage == "S2":
-        lead = ms.verified_mbh_lead(src, 5.0, **options)
+        lead = ms.verified_mbh_lead(src, sampling_dt, **options)
         options["lead"] = lead
         span = src.orbit_span(lead=lead)
     else:
         lead = None
         options["start_freq"] = 2e-4
         span = src.orbit_span(options["start_freq"])
-    orbit = ms.orbits(mojito, span)
-    return ms.mbh_waveform(src, orbit, sampling_dt=5.0, **options), orbit, lead
+    orbit_kwargs = {} if stft_preset is None else stft_preset.orbit_kwargs()
+    orbit = ms.orbits(mojito, span, **orbit_kwargs)
+    return ms.mbh_waveform(src, orbit, sampling_dt=sampling_dt, **options), orbit, lead
 
 
 def run(args, table, sigma, emit):

@@ -14,14 +14,24 @@ import mbh_knot_sweep as sweep
 sys.path.pop(0)
 
 
-def test_dispatch_counts_whole_native_only_once():
+@pytest.mark.parametrize("implementation", ["package", "oracle"])
+def test_dispatch_counts_whole_native_only_once(implementation):
     from lisatools.reftemplate import NativeKnotGrid
 
-    args = SimpleNamespace(strides=[1, 4, 1, 4], edge_seconds=[0, 3600], drop_every=[8], marching_a=[0.5])
+    args = SimpleNamespace(
+        implementation=implementation,
+        strides=[1, 4, 1, 4],
+        edge_seconds=[0, 3600],
+        drop_every=[8],
+        marching_a=[0.5],
+    )
     methods = {name: (cls, policy, meta) for name, cls, policy, meta in sweep.policies(args)}
-    assert len(list(sweep.policies(args))) == len(methods) == 7
+    assert len(list(sweep.policies(args))) == len(methods) == 7 + (implementation == "oracle")
     assert methods["drop_1_in_8_edge_3600"][1] == NativeKnotGrid(8, 3600, keep=7)
-    assert methods["hermite4_native"] == (sweep.Paired, None, {"stride": 1, "edge_seconds": 0})
+    assert methods["hermite4_native"] == (sweep.Packaged, None, {"stride": 1, "edge_seconds": 0})
+    assert methods["stride_4_edge_0"][0] is (
+        sweep.Packaged if implementation == "package" else sweep.Paired
+    )
     assert methods["sparse"][0] is sweep.Sparse
     assert methods["stride_4_edge_3600"][1] == NativeKnotGrid(4, 3600)
     assert methods["stride_4_edge_0"][1] == NativeKnotGrid(4, 0)
@@ -79,8 +89,11 @@ def test_paired_native_builds_and_nonzero_error(monkeypatch):
         transform=lambda xyz: np.fft.rfft(np.hanning(16) * xyz, axis=-1),
     )
     wf = TinyWave()
-    full = sweep.Paired(sweep.CountedWaveform(wf), grid, [0.0])
-    thin = sweep.Paired(sweep.CountedWaveform(wf, NativeKnotGrid(4)), grid, [0.0])
+    full_meter, thin_meter = sweep.CountedWaveform(wf), sweep.CountedWaveform(wf)
+    with full_meter.measure():
+        full = sweep.Paired(full_meter, grid, [0.0])
+    with thin_meter.measure():
+        thin = sweep.Paired(thin_meter, grid, [0.0], NativeKnotGrid(4))
     assert wf.node_grid is None
     assert full.meter.counts()["tdi_evals_per_mode"] == 57
     assert thin.meter.counts()["tdi_evals_per_mode"] == 17
@@ -89,6 +102,8 @@ def test_paired_native_builds_and_nonzero_error(monkeypatch):
         native, _, _ = sweep.evaluate(full, theta, h0)
         approx, delta, stats = sweep.evaluate(thin, theta, h0)
         assert stats["tdi_evals_per_mode"] == 17
+        prior_delta, _ = sweep.H.spectrum(grid, thin.ref, thin.build(theta), thin.cache, 4)
+        np.testing.assert_allclose(delta, prior_delta, rtol=2e-13, atol=2e-13)
         # Independent dense evaluation of the model fits with SciPy on the original knots.
         obj = wf.build_tdi_tracks(*theta).output
         x = obj.x[0]
@@ -124,6 +139,95 @@ def test_hidden_delta_fallback_and_invalid_metric():
         sweep.norm(inner, np.array([np.nan]))
 
 
+@pytest.mark.parametrize("implementation", ["package", "oracle"])
+def test_sweep_actual_grids_routes_and_full_parity(monkeypatch, implementation):
+    """Run the catalogue loop with real adapters and a tiny synthetic anchored response."""
+    import json
+    from lisatools.reftemplate import segment_grid
+    from tests.test_mbh_native_support import LocalFeature
+
+    class Wave(LocalFeature):
+        waveform_t0 = LocalFeature.data_t0
+
+        def detector_frame_delay(self, *args):
+            return 0.0
+
+        def build_tdi_tracks(self, shift, **kwargs):
+            tracks = super().build_tdi_tracks(float(shift != 0), merger_time=shift, **kwargs)
+            if shift == 1:  # large relative phase variation inside occupied cells
+                out = tracks.output
+                out.phase_ref = 3.0 * (out.x - out.x[:, :1]) ** 2
+            return tracks
+
+    wf = Wave()
+    args = SimpleNamespace(
+        implementation=implementation, strides=[16], edge_seconds=[0], drop_every=[], marching_a=[]
+    )
+    trials = [
+        (label, 1, [value])
+        for label, value in (("guard", 1.0), ("shift", 12.0), ("disjoint", 40.0))
+    ]
+    policies = sweep.policies
+    monkeypatch.setattr(
+        sweep, "policies", lambda args: (m for m in policies(args) if m[0] != "sparse")
+    )
+    rows = []
+    inner = lambda x, y: np.vdot(x, y).real
+    assert sweep.sweep_trials(wf, segment_grid(wf), [0.0], trials, inner, "fake", args, rows.append)
+    json.dumps(rows, default=sweep.H.json_scalar, allow_nan=False)
+    assert getattr(wf, "node_grid", None) is None
+
+    def calls(row):
+        return [(c["response_grid"], c["knots_per_mode"]) for c in row["tdi_calls"]]
+
+    setup = next(
+        r for r in rows if r["kind"] == "method_setup" and r["method"] == "stride_16_edge_0"
+    )
+    got = {
+        r["direction"]: r
+        for r in rows
+        if r["kind"] == "comparison" and r["method"] == setup["method"]
+    }
+    original, thin = ("original", 33), ("policy", 5)
+    assert got["reference"]["zero_delta"] and got["reference"]["equals_h0"]
+    assert got["guard"]["fallback_step_norm"] > 0 and got["guard"]["step_norm"] > 0
+    assert all(r["implementation"] == implementation for r in got.values())
+    assert got["disjoint"]["full_knot_package_route"] == "fallback"
+    if implementation == "package":
+        assert calls(setup) == [thin, original, original]
+        assert calls(got["shift"]) == [thin]
+        assert got["shift"]["err_vs_full"] < 1e-12
+        assert (
+            got["guard"]["route"] == "heterodyned" and got["guard"]["exact_phase_mode_samples"] > 0
+        )
+        assert got["guard"]["max_phase_bound_rad"] > 0.6
+        assert calls(got["disjoint"]) == [thin, original]
+        assert got["disjoint"]["reason"] == "span" and got["disjoint"]["fallback_parity"]
+        assert (
+            got["disjoint"]["full_labels_equal"]
+            and got["disjoint"]["err_vs_full_knot_package"] == 0.0
+        )
+        assert got["disjoint"]["mismatch_vs_full_knot_package"] == 0.0
+        assert got["disjoint"]["start_times"] == [wf.data_t0]
+        assert got["disjoint"]["start_freqs"] == [wf.freq_min]
+    else:
+        assert calls(setup) == [thin] and calls(got["disjoint"]) == [thin]
+        assert got["disjoint"]["route"] == "oracle" and got["disjoint"]["full_labels_equal"] is None
+        assert got["shift"]["err_vs_full_knot_package"] > 0.1  # ungated oracle leaks at this edge
+
+
+def test_fallback_parity_checks_pixels_and_both_labels():
+    pixels = np.array([3.0])
+    labels = (np.array([0.125]), np.array([1000.5]))
+    for changed in ((labels[0] * 2, labels[1]), (labels[0], labels[1] + 8.0)):
+        row = sweep.parity(pixels, pixels, changed, labels, fallback=True)
+        assert (
+            row["full_pixels_equal"] and not row["full_labels_equal"] and not row["fallback_parity"]
+        )
+    row = sweep.parity(np.nextafter(pixels, np.inf), pixels, labels, labels, fallback=True)
+    assert row["full_labels_equal"] and not row["full_pixels_equal"] and not row["fallback_parity"]
+
+
 def test_counts_include_sparse_attempt_and_fallback_without_anchors():
     class Wave:
         def build_tdi_tracks(self, *, evaluation_times=None):
@@ -133,8 +237,9 @@ def test_counts_include_sparse_attempt_and_fallback_without_anchors():
             )
 
     meter = sweep.CountedWaveform(Wave())
-    meter.wf.build_tdi_tracks(evaluation_times=np.arange(4))
-    meter.wf.build_tdi_tracks()
+    with meter.measure():
+        meter.wf.build_tdi_tracks(evaluation_times=np.arange(4))
+        meter.wf.build_tdi_tracks()
     stats = meter.counts()
     assert stats["tdi_evals_per_mode"] == 21
     assert [(c["grid"], c["knots_per_mode"]) for c in stats["tdi_calls"]] == [

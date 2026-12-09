@@ -313,10 +313,11 @@ def load_source(path=None, kind="mbh", index=0, *, window=None, merger_catalogue
     )  # fmt: skip
 
 
-def orbits(path=None, span=None, *, force_backend="cpu"):
+def orbits(path=None, span=None, *, force_backend="cpu", armlength=None):
     """The mojito orbits in ICRS (``L1Orbits(frame="icrs")``), configured.
 
     Args:
+        armlength: Optional nominal L1 arm length in metres. Omit for the L1Orbits default.
         span: ``(t_lo, t_hi)`` absolute times the light-travel times must cover (the signal, not
             only the data window); ``None``: the whole file, 1.2 GB of LTTs read from the drive.
             Before the first LTT sample (REF + 850.5 s) the LTTs are extended on the same 2.5 s
@@ -360,7 +361,8 @@ def orbits(path=None, span=None, *, force_backend="cpu"):
             self.ltt_dt, self.sc_dt = dt, sc_dt
             self.ltt_t0, self.sc_t0 = float(self.ltt_t[0]), sc_t0
 
-    orbit = _SpanOrbits(brick, force_backend=force_backend, frame="icrs")
+    kwargs = {} if armlength is None else {"armlength": armlength}
+    orbit = _SpanOrbits(brick, force_backend=force_backend, frame="icrs", **kwargs)
     orbit._ensure_configured()  # copies made by the responses are then shallow
     return orbit
 

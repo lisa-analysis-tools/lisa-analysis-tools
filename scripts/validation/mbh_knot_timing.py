@@ -5,7 +5,9 @@ r"""Time complete MBHB proposals on the Mojito window in the MBHB validation env
 
 Set MOJITO_DATA_PATH or pass --mojito. Run one source and one device per process
 (use CUDA_VISIBLE_DEVICES to select a card). All methods see the same archived
-trials. Each batch size covers every selected trial, cycling from the beginning
+trials. The default STFT uses Run 2's cadence, segment, band and taper on the
+source window. Use --stft-preset historical for the earlier grid.
+Each batch size covers every selected trial, cycling from the beginning
 for the last partial batch. Row IDs in the JSONL index the setup record's trials.
 
 Wall times include the waveform, response, gating, fallback dispatch and final
@@ -26,13 +28,13 @@ import sys
 from contextlib import nullcontext
 from pathlib import Path
 from time import perf_counter
-from types import SimpleNamespace
 from typing import NamedTuple
 
 import numpy as np
 
 import mbh_native_hermite as H
 from mbh_knot_sweep import norm, normalized_mismatch, squared_norm
+from mbh_stft_preset import add_stft_preset_argument, load_stft_preset
 
 BATCHES = (1, 4, 8, 16)
 METHODS = ("sparse", "stride", "native")
@@ -115,28 +117,28 @@ def runtime(requested):
 
 def prepare(args, src, xp):
     """Use the S2 verified lead or S4 fixed start at both orbit backends."""
-    from lisatools.reftemplate import segment_grid
-
+    preset = load_stft_preset(args.stft_preset)
     options = dict(
         force_backend=args.backend,
         waveform_kwargs={**H.ms.MBH_PHENTAX, "coarse_graining_scale_factor": 12},
+        **preset.waveform_kwargs(),
     )
     if args.stage == "S2":
-        options["lead"] = H.ms.verified_mbh_lead(src, 5.0, **options)
+        options["lead"] = H.ms.verified_mbh_lead(src, preset.sampling_dt, **options)
         span = src.orbit_span(lead=options["lead"])
     else:
         options["start_freq"] = 2e-4
         span = src.orbit_span(start_freq=options["start_freq"])
-    orbit = H.ms.orbits(args.mojito, span, force_backend=args.backend)
-    wf = H.ms.mbh_waveform(src, orbit, sampling_dt=5.0, **options)
+    orbit_kwargs = preset.orbit_kwargs()
+    orbit = H.ms.orbits(args.mojito, span, force_backend=args.backend, **orbit_kwargs)
+    wf = H.ms.mbh_waveform(src, orbit, sampling_dt=preset.sampling_dt, **options)
     if any(obj.xp is not xp for obj in (wf, wf.domain_settings, wf.orbits)):
         raise RuntimeError(f"Waveform, TDSettings and orbit must all use {xp.__name__}")
-    grid = segment_grid(wf)
-    noise = SimpleNamespace(noise="backend", galfor=None)
-    if not H.h.noise_model(noise)[0].get("convolve_window"):
-        raise ValueError("Run 2 XYZSensitivityBackend must enable convolve_window")
-    noise_orbit = orbit if xp is np else H.ms.orbits(args.mojito, span, force_backend="cpu")
-    weights, _ = H.h.noise_weights(noise, "mbh", grid, noise_orbit)
+    grid = preset.checked_grid(wf)
+    noise_orbit = orbit
+    if xp is not np:
+        noise_orbit = H.ms.orbits(args.mojito, span, force_backend="cpu", **orbit_kwargs)
+    weights, noise_meta = preset.noise_weights(grid, noise_orbit, input_dt=src.dt)
     meta = dict(
         waveform_backend=wf.backend_name,
         td_backend=wf.domain_settings.backend_name,
@@ -144,15 +146,9 @@ def prepare(args, src, xp):
         orbit_span_s=span,
         lead_s=options.get("lead"),
         start_freq_hz=float(wf.start_freq),
-        noise=H.h.noise_description(noise),
+        noise=noise_meta,
         noise_orbit_backend=noise_orbit.backend_name,
-        t0=grid.t0,
-        dt=grid.dt,
-        nperseg=grid.nperseg,
-        segments=len(grid.start),
-        bin_lo=grid.bin_lo,
-        num_freqs=grid.num_freqs,
-        tukey_alpha=wf.tukey_alpha,
+        **preset.metadata(grid),
     )
     return wf, H.h.make_inner(weights), meta
 
@@ -453,6 +449,7 @@ def main():
         action="store_true",
         help="exit nonzero if any heterodyned row exceeds the 0.1 weighted error budget",
     )
+    add_stft_preset_argument(p)
     p.add_argument("--mojito", default=os.environ.get("MOJITO_DATA_PATH"))
     p.add_argument("--out", type=Path, help="write a new JSONL file (default stdout)")
     args = p.parse_args()
