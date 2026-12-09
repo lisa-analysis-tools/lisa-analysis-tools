@@ -1414,9 +1414,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             ``node_grid(times (n,), frequencies (S, n), amplitudes (S, n)) -> (K,)`` returning a
             binary's response nodes, increasing, from ``times[0]`` to ``times[-1]``, K >= 4, from
             the host times of its samples and the frequencies and amplitude magnitudes of its S
-            modes (e.g. :func:`lisatools.reftemplate.marching.marching_node_grid`). It runs on the
-            host, once per binary and per call (marching ``a = 1`` on a 12.8-day MBHB: 0.09 s of a
-            0.88 s template), so it is a per-proposal host step until it is ported.
+            modes (e.g. :func:`lisatools.reftemplate.marching.marching_node_grid`). A grid can
+            implement ``select_times(times, *, xp)`` to select nodes from the binary's times
+            directly on the waveform backend.
     """
 
     def __init__(
@@ -1660,7 +1660,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             input_times (Array): times used for amp/phase generation, shape (num_rows, num_times);
                 with a ``node_grid`` the rows of one binary (its modes, which share their times).
             input_amplitudes, input_phases (Array): the modes at ``input_times``, same shape;
-                needed by a ``node_grid`` only.
+                needed by grids that use mode frequencies and magnitudes.
 
         Returns:
             evaluation times of shape (num_rows, num_eval_times).
@@ -1671,17 +1671,27 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         """
         if self.node_grid is None:
             return input_times
-        times = asnumpy(input_times[0])
-        frequencies = np.abs(np.gradient(asnumpy(input_phases), times, axis=-1)) / (2 * np.pi)
-        amplitudes = np.abs(asnumpy(input_amplitudes))
-        nodes = np.asarray(self.node_grid(times, frequencies, amplitudes), dtype=float)
-        if nodes.ndim != 1 or nodes.size < 4 or not np.all(np.diff(nodes) > 0):
+        select_times = getattr(self.node_grid, "select_times", None)
+        if callable(select_times):
+            xp = self.xp
+            times = xp.asarray(input_times[0])
+            nodes = xp.asarray(select_times(times, xp=xp), dtype=float)
+        else:
+            xp = np
+            times = asnumpy(input_times[0])
+            frequencies = np.abs(np.gradient(asnumpy(input_phases), times, axis=-1)) / (2 * np.pi)
+            amplitudes = np.abs(asnumpy(input_amplitudes))
+            nodes = np.asarray(self.node_grid(times, frequencies, amplitudes), dtype=float)
+        if nodes.ndim != 1 or nodes.size < 4:
             raise ValueError(f"node_grid must return K >= 4 increasing nodes, got {nodes.shape}.")
-        if nodes[0] != times[0] or nodes[-1] != times[-1]:
+        covers_span = nodes is times or ((nodes[0] == times[0]) & (nodes[-1] == times[-1]))
+        if not (xp.all(nodes[1:] > nodes[:-1]) & covers_span):
             raise ValueError(
-                f"node_grid must run from times[0] = {times[0]!r} to times[-1] = {times[-1]!r}; "
-                f"its nodes run from {nodes[0]!r} to {nodes[-1]!r}."
+                f"node_grid must return increasing nodes from times[0] = {times[0]!r} to "
+                f"times[-1] = {times[-1]!r}, got endpoints {nodes[0]!r} and {nodes[-1]!r}."
             )
+        if callable(select_times):
+            return xp.broadcast_to(nodes, (input_times.shape[0], nodes.size))
         return self.xp.asarray(np.repeat(nodes[None], input_times.shape[0], axis=0))
 
     def detector_frame_delay(
@@ -1886,15 +1896,21 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         grids = None
         if evaluation_times is None and self.node_grid is not None:
             # each binary's grid on its own samples; its number of nodes joins its layout
-            grids, host = [], [asnumpy(a) for a in samples]  # one read-back per call
+            if callable(getattr(self.node_grid, "select_times", None)):
+                grid_inputs = (input_times,)
+            else:
+                grid_inputs = tuple(asnumpy(a) for a in samples)  # one bulk read per array
+            grids = []
             for b, num_samples in enumerate(layout[:, 0]):
-                own = (a[b * num_modes : (b + 1) * num_modes, -num_samples:] for a in host)
+                own = (a[b * num_modes : (b + 1) * num_modes, -num_samples:] for a in grid_inputs)
                 grids.append(self.get_evaluation_times(*own))
             layout = np.column_stack([layout, [g.shape[-1] for g in grids]])
         keys, part_of = np.unique(layout, axis=0, return_inverse=True)
         settings = (num_modes, evaluation_times, fill_splines)
         if keys.shape[0] == 1:
-            nodes = None if grids is None else self.xp.concatenate(grids)
+            nodes = None
+            if grids is not None:
+                nodes = grids[0] if len(grids) == 1 else self.xp.concatenate(grids)
             return self._build_rows(samples, delay, buffer_time, sky, *settings, nodes)
 
         parts = []

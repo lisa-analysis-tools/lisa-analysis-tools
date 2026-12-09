@@ -41,15 +41,18 @@ class NativeKnotGrid:
             raise ValueError("keep must be an integer between one and stride")
 
     def __call__(self, times, frequencies, amplitudes) -> np.ndarray:
-        times = np.asarray(times)
+        return self.select_times(np.asarray(times), xp=np)
+
+    def select_times(self, times, *, xp):
+        """Select knots on the array backend that owns the binary's times."""
         if times.ndim != 1 or times.size < 4:
             raise ValueError("The native grid must have at least four knots")
-        if self.keep == self.stride:
+        if self.keep == self.stride or times.size == 4:
             return times
-        keep = (times - times[0] <= self.edge_seconds) | (times[-1] - times <= self.edge_seconds)
-        keep |= np.arange(times.size) % self.stride < self.keep
-        keep[:2] = keep[-2:] = True
-        return times[keep]
+        index = xp.arange(times.size)
+        edges = (times - times[0] <= self.edge_seconds) | (times[-1] - times <= self.edge_seconds)
+        end_pairs = (index < 2) | (index >= times.size - 2)
+        return times[edges | end_pairs | (index % self.stride < self.keep)]
 
 #: Light travel time along one LISA arm [s].
 ARM_DELAY = 2.5e9 / 299792458.0
