@@ -31,6 +31,8 @@
 // * frequency, clipped to the output. The caller sets half_width, typically the side bins it
 // * wants beyond half the sweep |fdot| dt / (2 df).
 // ! The output is accumulated, never zeroed here.
+// Each bin sums components in input order on both backends. On CUDA a block owns a
+// row/channel/segment and assigns lanes by absolute output bin modulo block size.
 // ! df of the STFTFresnel is the bin spacing of the output; dt is the window length.
 
 #include "domains.hpp"

@@ -54,6 +54,31 @@ class TrackSumTest(unittest.TestCase):
         z = np.array([[[1.0]]])
         return self.get(self.acc(alpha)(amp * z, phase * z, f * z, fdot * z, **kw))[0, 0, 0]
 
+    def test_ordered_overlapping_bands(self):
+        rng = np.random.default_rng(128)
+        # Two rows with ragged, interleaved components. Different band starts exercise
+        # ownership at the 128-bin lane boundary as well as accumulation into nonzero pixels.
+        n = 97
+        rows = (np.arange(n) % 3 == 0).astype(np.int32)
+        shape = (n, 2, 3)
+        tracks = (rng.normal(size=shape), rng.uniform(-5, 5, shape),
+                  DF * rng.uniform(130, 170, shape), rng.uniform(-1e-10, 1e-10, shape))
+        widths = rng.integers(10, 145, (n, 3), dtype=np.int32)
+        widths[::7, 0] = -1
+        acc = self.acc(0.1, num_freqs=203)
+
+        def run(keep, row):
+            out = acc.xp.full((int(row.max()) + 1, 2, 3, 203), 0.25 - 0.5j)
+            result = acc(*(a[keep] for a in tracks), component_row=row,
+                         half_width=widths[keep], out=out)
+            return self.get(result).view(np.uint64)
+
+        singles = np.concatenate([run(rows == r, rows[rows == r] * 0) for r in (0, 1)])
+        self.assertTrue(np.all(np.any(singles[0] != singles[1], axis=-1)))
+        for _ in range(3):
+            np.testing.assert_array_equal(run(slice(None), rows), singles)
+            np.testing.assert_array_equal(run(slice(None), 1 - rows)[::-1], singles)
+
     def test_single_chirp(self):
         par = (1.3, 0.7, 3.0e-3 + 0.37 * DF, 4e-10)
         x = chirp(*par)
