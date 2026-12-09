@@ -1849,6 +1849,11 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         num_binaries, num_modes = input_amplitudes.shape[:2]
         num_sub = num_binaries * num_modes
+        # A shared sky coordinate or merger time still needs one entry per binary
+        # before computing detector delays and expanding the sky across modes.
+        inclination, psi, ra, dec, merger_time = (
+            self.xp.broadcast_to(p, (num_binaries,)) for p in (inclination, psi, ra, dec, merger_time)
+        )
 
         if len(input_times.shape) == 2 and (input_times.shape[0] == num_binaries):
             input_times = self.xp.repeat(input_times, num_modes, axis=0)

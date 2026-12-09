@@ -687,33 +687,44 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             ref_freq: Reference frequency in Hz. If `None`, it will default to `self.ref_freq` if that is not `None`, otherwise it has to be explicitly provided.
             start_freq: Starting frequency in Hz. If `None`, it will default to `self.start_freq` if that is not `None`, otherwise it has to be explicitly provided.
             synchronize: If `True`, it will call `block_until_ready()` on the waveform outputs. :meth:`self._from_jax` relies on `dlpack` to move data from JAX to Cupy, that should already handle CUDA streams correctly.
-            **kwargs: Additional keyword arguments forwarded to
-                ``compute_strain_components_amp_phase``.
+            **kwargs: Additional caller options are ignored.
 
         Returns:
             times, mode amplitudes and mode phases
         """
         
-        reference_kwargs = self.get_reference_quantities(merger_time=merger_time, start_freq=start_freq, ref_freq=ref_freq)
-
-        times, mask, amplitude, phase = self.waveform.compute_strain_components_amp_phase(
-            self._to_jax(m1),
-            self._to_jax(m2),
-            self._to_jax(s1z),
-            self._to_jax(s2z),
-            self._to_jax(distance),
-            self._to_jax(phi_ref),
-            self._to_jax(inclination),
-            self._to_jax(psi),
-            delta_t=self.phentax_delta_t,
-            **reference_kwargs
+        reference_kwargs = self.get_reference_quantities(
+            merger_time=merger_time, start_freq=start_freq, ref_freq=ref_freq
         )
-        #amplitude.block_until_ready()  # ensure all outputs are ready before moving to self.xp
+        params = (m1, m2, s1z, s2z, distance, phi_ref, inclination, psi)
 
-        times = self._from_jax(times, do_synchronize=synchronize)
-        mask = self._from_jax(mask, do_synchronize=synchronize)
-        amplitude = self._from_jax(amplitude, do_synchronize=synchronize)
-        phase = self._from_jax(phase, do_synchronize=synchronize)
+        def modes(args, reference):
+            raw = self.waveform.compute_strain_components_amp_phase(
+                *(self._to_jax(p) for p in args),
+                delta_t=self.phentax_delta_t,
+                **reference,
+            )
+            return tuple(self._from_jax(a, do_synchronize=synchronize) for a in raw)
+
+        # Phentax's vmap over binaries changes the last bits of the modes. Use the
+        # singleton kernel for each binary, then condition the fixed-width grids together.
+        inputs = (*params, ra, dec, merger_time, *reference_kwargs.values())
+        (num_binaries,) = np.broadcast_shapes((1,), *(np.shape(v) for v in inputs))
+        if num_binaries == 1:
+            times, mask, amplitude, phase = modes(params, reference_kwargs)
+        else:
+            def at_row(v, i):
+                return v[i : i + 1] if np.size(v) > 1 else v
+
+            rows = [
+                modes(
+                    tuple(at_row(p, i) for p in params),
+                    {k: at_row(v, i) for k, v in reference_kwargs.items()},
+                )
+                for i in range(num_binaries)
+            ]
+            times, mask, amplitude, phase = (self.xp.concatenate(field) for field in zip(*rows))
+            del rows
 
         # A source shorter than the longest of the batch starts by repeating its first time (dt=0):
         # those entries are not samples (see TDTDIOnFlyWaveformBase.get_amp_phase).
