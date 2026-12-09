@@ -13,6 +13,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from ...response.tdionfly import waveform_stream as _waveform_stream
 from ...reftemplate._native import resolve_kernel
 from ...utils.utility import asnumpy, cp, is_jax_module
 
@@ -21,25 +22,6 @@ _CELL_PHASE_LIMIT = 0.6  # radians
 
 class _Unusable(ValueError):
     """Reason a row needs the waveform's exact fallback."""
-
-
-@contextmanager
-def _waveform_stream(xp):
-    """Order the legacy-stream waveform/GBT calls with the caller's CuPy stream."""
-    caller = None if xp is np else xp.cuda.get_current_stream()
-    if caller is None or caller.ptr == xp.cuda.Stream.null.ptr:
-        yield
-    else:
-        legacy = xp.cuda.Stream.null
-        with legacy:
-            legacy.wait_event(caller.record())
-            try:
-                yield
-                caller.wait_event(legacy.record())
-            except BaseException:
-                # The handoff itself can also fail after a kernel has been queued.
-                legacy.synchronize()
-                raise
 
 
 @contextmanager

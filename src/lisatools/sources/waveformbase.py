@@ -1801,10 +1801,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         A binary's tracks come from its own samples alone, whatever its batch companions: the
         binaries of a batch that differ in their numbers of samples, pad points or nodes (their
-        layout) run as separate batches, the parts of :class:`OnFlyTracks`. Each part costs its own
-        input splines, kernel launch, output splines and dense evaluation; the pad points depend on
-        the sky (``|delay|``), so a typical MCMC batch has one part per binary. A kernel taking one
-        spline length per row would run it in one launch.
+        layout) keep separate fits, the parts of :class:`OnFlyTracks`. The standard route calls
+        the response per part. The optional native batch response evaluates several layouts
+        together with each part's own input and output lengths.
 
         Args:
             evaluation_times: Strictly increasing detector-frame times (K,), K >= 4 (K >= 2
@@ -1914,6 +1913,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             return self._build_rows(samples, delay, buffer_time, sky, *settings, nodes)
 
         parts = []
+        batched = getattr(self, "_batch_responses", None)
+        prepared = []
         for k, num_samples in enumerate(keys[:, 0]):
             binaries = np.flatnonzero(part_of.ravel() == k)
             rows = (binaries[:, None] * num_modes + np.arange(num_modes)).ravel()
@@ -1922,8 +1923,15 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             sky_rows = tuple(p[index] for p in sky)
             nodes = None if grids is None else self.xp.concatenate([grids[b] for b in binaries])
             per_row = (delay[index], buffer_time[index], sky_rows)
-            part = self._build_rows(own, *per_row, *settings, nodes)
-            parts.append((rows, part))
+            if batched is None:
+                parts.append((rows, self._build_rows(own, *per_row, *settings, nodes)))
+            else:
+                inputs, metadata = self._prepare_response_rows(own, *per_row, *settings, nodes)
+                prepared.append((rows, inputs, metadata))
+        if prepared:
+            outputs = batched(self, [inputs for _, inputs, _ in prepared], fill_splines)
+            for (rows, inputs, metadata), output in zip(prepared, outputs, strict=True):
+                parts.append((rows, self._finish_response_rows(output, inputs[0], *metadata)))
         return _join_tracks(parts, self.xp)
 
     def _row_layout(self, times: NDArrayLike, buffer_time: NDArrayLike) -> np.ndarray:
@@ -1954,6 +1962,17 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         amplitudes, phases), pads and nodes have the same lengths; ``delay``, ``buffer_time`` and
         ``sky`` (inclination, psi, ra, dec) hold one value per sub-source. ``nodes``: their
         ``node_grid`` nodes (SSB frame), else the input times."""
+        inputs, metadata = self._prepare_response_rows(
+            samples, delay, buffer_time, sky, num_modes, evaluation_times, fill_splines, nodes)
+        batched = getattr(self, "_batch_responses", None)
+        if batched is None:
+            output = self._response_at_nodes(*inputs, fill_splines)
+        else:
+            output, = batched(self, [inputs], fill_splines)
+        return self._finish_response_rows(output, inputs[0], *metadata)
+
+    def _prepare_response_rows(self, samples, delay, buffer_time, sky, num_modes,
+                               evaluation_times, fill_splines, nodes):
         input_times, input_amplitudes, input_phases = samples
         num_sub = input_times.shape[0]
 
@@ -1985,10 +2004,13 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             buffer_time=buffer_time,
         )
 
-        tdi_spline = self._response_at_nodes(
-            evaluation_times, padded_times, padded_amplitudes, padded_phases, sky, fill_splines
-        )
+        inputs = evaluation_times, padded_times, padded_amplitudes, padded_phases, sky
+        metadata = num_modes, mode_times, input_amplitudes, inside, own_nodes
+        return inputs, metadata
 
+    def _finish_response_rows(self, tdi_spline, evaluation_times, num_modes, mode_times,
+                              input_amplitudes, inside, own_nodes):
+        num_sub = input_amplitudes.shape[0]
         # step 5.5: extend TDI spline domain to safely taper the signal to zero.
         # STFT boundary snapping in `get_dense_times` can expand the domain by thousands of
         # seconds. Anchoring the spline's immediate edges at zero ensures that out-of-bounds

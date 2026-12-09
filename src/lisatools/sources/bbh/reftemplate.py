@@ -145,7 +145,9 @@ def mbh_heterodyned_template(
             ``lo = 0.03`` was there to step over. ``refine=None, lo=0.03`` is the earlier grid.
         edge_margin, precision: As :class:`DenseTracks`.
         correction_backend: `"auto"`, `"array"`, `"native"` or `"jax"`.
-            The waveform continues to own the external generator and fallback.
+            Explicit ``"native"`` also selects the grouped delayed TDI response for standard
+            on-the-fly tracks when the backend provides it. Each layout retains its original
+            fitted knots. The waveform continues to own the external generator and fallback.
 
     Raises:
         ValueError: if the waveform's analysis domain is not STFT, or if ``fallback`` has the
@@ -178,6 +180,10 @@ def mbh_heterodyned_template(
         from ...jax.reftemplate.mbh import response_waveform
 
         tracks_waveform = response_waveform(waveform)
+    elif correction_backend == "native":
+        from ...response.ragged_tdi import with_ragged_response
+
+        tracks_waveform = with_ragged_response(waveform)
     if method == "native_hermite":
         if response_grid is not None:
             tracks_waveform = copy(tracks_waveform)
