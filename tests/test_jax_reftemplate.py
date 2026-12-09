@@ -72,6 +72,28 @@ def test_track_corrections(kind, precision):
     _check_tracks(kind, precision, np)
 
 
+def test_sparse_rejects_moving_frozen_and_nonfinite_rows():
+    ref = _chirps([0, 0, 0])
+    args = (lambda _: np.arange(-3, 72.0), lambda _: np.linspace(0, 67, 8), lambda t, h: h)
+    tracks = _chirps(np.zeros((3, 3)))
+    values = tracks.envelope
+
+    def changed(t):
+        result = values(t)
+        result[1, -1, 0] = 1.0
+        result[2, 0, 0] = np.nan
+        return result
+
+    tracks.envelope = changed
+    for cls in (DenseTracks, JaxDenseTracks):
+        obj = cls(*args, precision="double", edge_margin=1.0)
+        obj.set_reference(ref, lambda _: ref)
+        got = obj.relative_envelope(tracks)
+        np.testing.assert_array_equal(got.reason, ["", "limit", "not finite"])
+        np.testing.assert_array_equal(got.dz[1:], 0.0)
+        np.testing.assert_array_equal(obj.drift(got)[1:], np.inf)
+
+
 def _check_native(xp, thin):
     from tests.test_mbh_native_device_dispatch import ArrayWaveform
 
@@ -125,36 +147,127 @@ def test_polarization_sum_and_stops():
 
     item = synthetic_item([(0, 0, 0), (-3, 2, 5), (3, -2, -5)], K=5)
     knots = item[0][0]
-    t = np.r_[knots, knots[:-1] + np.diff(knots) / 2, knots[-1] + 1, knots[0] - 1, np.nan][::-1]
+    fractions = np.array([0.1731, 0.4913, 0.7301, 0.9126])
+    interior = knots[:-1, None] + np.diff(knots)[:, None] * fractions
+    t = np.r_[knots, interior.ravel(), knots[-1] + 1, knots[0] - 1, np.nan][::-1]
     expected = reference(item, t, t_end=knots[-2], amp_factor=0.5)
     got = polarizations_from_item(item, t, t_end=knots[-2], amp_factor=0.5)
     np.testing.assert_allclose(got, expected, rtol=1e-12, atol=2e-12)
 
 
-def test_padded_mbh_response_at_detector_nodes():
-    from lisatools.jax.reftemplate._arrays import bucket, device
-    from lisatools.jax.reftemplate.mbh import response_rows
-    from tests.test_jax_tdi_on_the_fly import _cpu_reference, _jax_handles, _INC, _PSI, _LAM, _BETA
+def test_polarization_phase_derivative():
+    import jax.numpy as jnp
+    from lisatools.jax.reftemplate.emri import polarization_samples
 
-    orb, config = _jax_handles(generation="1st generation")
-    sky = device(np.stack((_INC, _PSI, _LAM, _BETA), axis=-1))
-    sizes = []
+    t = jnp.array([0.25, 0.875])
+    knots, modes = jnp.array([0.0, 1.0]), jnp.array([[2, 0, -1]])
+    coeff = jnp.zeros((3, 8, 1)).at[0, 1, 0].set(0.7)
+    amp = jnp.array([[[1.0 + 0.2j], [0.0], [0.0], [0.0]]])
+
+    def sample(phase):
+        fields = coeff.at[0, 0, 0].set(phase)
+        hp, _ = polarization_samples(t, knots, 2, fields, modes, amp, 1.0, -0.7 + 0.3j, 0.5j)
+        return hp.sum()
+
+    phase, eps = 0.43, 1.0e-5
+    numerical = (sample(phase + eps) - sample(phase - eps)) / (2 * eps)
+    gradient = jax.jit(jax.grad(sample))(phase)
+    assert abs(float(gradient)) > 0.1
+    np.testing.assert_allclose(gradient, numerical, rtol=2e-10)
+
+
+def _check_ragged_response(xp, backend):
+    from types import SimpleNamespace
+    from lisatools.jax.reftemplate.mbh import response_rows, response_waveform
+    from lisatools.response.tdiconfig import TDIConfig
+    from tests.test_jax_tdi_on_the_fly import _cpu_reference, _orbits, _INC, _PSI, _LAM, _BETA
+
+    sky = tuple(xp.asarray(v) for v in (_INC, _PSI, _LAM, _BETA))
+    wf = SimpleNamespace(
+        xp=xp,
+        orbits=_orbits(),
+        tdi_config=TDIConfig("1st generation", force_backend=backend),
+        force_backend=backend,
+        _response_at_nodes=None,
+    )
+    port = response_waveform(wf)
+    sizes, groups, singles = [], [], []
     for nx, nt in ((7, 10), (6, 9)):
         x = np.broadcast_to(np.linspace(2000.0, 5000.0, nx), (3, nx))
         amp = 1.2 + np.sin(x / 2000.0)
         phase = 0.01 * x + 0.000001 * x**2
         t = np.broadcast_to(np.linspace(3000, 3900, nt), (3, nt))
         _, ref = _cpu_reference(t, generation="1st generation", nodes=(x, amp, phase))
-        a, p, phi = jax.block_until_ready(
-            response_rows(
-                *(bucket(v, np) for v in (x, amp, phase)), nx, sky, bucket(t, np), nt, orb, config
+        group = (*(xp.asarray(v) for v in (t, x, amp, phase)), sky)
+        fields = port._response_at_nodes(*group, False)
+        for key in ("tdi_amp", "tdi_phase", "phase_ref"):
+            np.testing.assert_allclose(
+                asnumpy(getattr(fields, key)), getattr(ref, key), rtol=5e-14, atol=2e-12
             )
-        )
-        np.testing.assert_allclose(a[..., :nt], ref.tdi_amp, rtol=5e-14, atol=2e-12)
-        np.testing.assert_allclose(phi[..., :nt], ref.phase_ref, rtol=5e-14, atol=2e-12)
-        np.testing.assert_allclose(p[..., :nt], ref.tdi_phase, rtol=5e-14, atol=2e-12)
         sizes.append(response_rows._cache_size())
+        groups.append(group)
+        singles.append(fields)
     assert sizes[0] == sizes[1]
+    mixed = port._batch_responses(port, groups, False)
+    reverse = port._batch_responses(port, groups[::-1], False)
+    for single, together, reordered in zip(singles, mixed, reversed(reverse), strict=True):
+        for key in ("x", "tdi_amp", "tdi_phase", "phase_ref"):
+            xp.testing.assert_array_equal(getattr(single, key), getattr(together, key))
+            xp.testing.assert_array_equal(getattr(single, key), getattr(reordered, key))
+
+
+def test_padded_mbh_response_at_detector_nodes():
+    _check_ragged_response(np, "cpu")
+
+
+def test_emission_before_orbit_table():
+    from lisatools.jax.orbits import OrbitsWrapJAX
+    from lisatools.jax.response.projection import get_tdi_Xf_single, get_sky_vectors
+    from lisatools.jax.response.tdi_config import TDIConfigWrapJAX
+    from lisatools.jax.reftemplate.emri import _Carrier
+
+    links = np.array([12, 23, 31, 13, 32, 21])
+    positions = np.tile([[0.0, 2.0, 0.0], [0.0, 2.0, 2.0], [0.0, 1.0, 1.0]], (5, 1, 1))
+    orbit = OrbitsWrapJAX(
+        0.0,
+        5.0,
+        5,
+        0.0,
+        5.0,
+        5,
+        np.zeros((5, 6, 3)),
+        np.full((5, 6), 8.0),
+        positions,
+        links,
+        links // 10,
+        links % 10,
+        1.0,
+    )
+    config = TDIConfigWrapJAX([0], [1], [12], [-11], [1], [0], 1, 1)
+    sky = np.zeros(4)
+    signal = get_tdi_Xf_single(
+        np.array([0.0]),
+        sky,
+        _Carrier,
+        orbit,
+        config,
+        *get_sky_vectors(sky, _Carrier),
+        strain_difference=lambda em, rec: em - rec,
+    )
+    # Native Orbits::get_pos returns the zero vector at the emission time -8.
+    # The arm points along +y. Extrapolating the last emitter position flips the sign.
+    np.testing.assert_array_equal(signal, [[8.0]])
+    delayed = TDIConfigWrapJAX([0], [1], [12], [12], [1], [0], 1, 1)
+    outside = get_tdi_Xf_single(
+        np.array([26.0]),
+        sky,
+        _Carrier,
+        orbit,
+        delayed,
+        *get_sky_vectors(sky, _Carrier),
+        strain_difference=lambda em, rec: em - rec,
+    )
+    np.testing.assert_array_equal(outside, [[0.0]])
 
 
 def test_emri_delayed_response_and_carrier():
@@ -205,7 +318,7 @@ def test_exact_polarization_window():
     from tests.test_emri_mode_sum_kernel import reference, synthetic_item
     from tests.test_jax_direct_response import _frontend
 
-    n = 2048
+    n = 2043
     item = synthetic_item([(2, 0, 1), (-2, 0, -1)], K=5)
     times = item[0][0][0] + np.arange(n) * 10.0
     args = dict(
@@ -236,7 +349,7 @@ def test_cuda_corrections():
     cp = pytest.importorskip("cupy")
     if jax.default_backend() != "gpu" or cp.cuda.runtime.is_hip:
         pytest.skip("CUDA JAX required")
-    from lisatools.jax.reftemplate._arrays import device
+    from lisatools.jax.array_exchange import device
 
     assert device(cp.ones(1, dtype=cp.float64)).device.platform == "gpu"
     for precision in ("double", "single"):
@@ -245,7 +358,12 @@ def test_cuda_corrections():
     for thin in (False, True):
         _check_native(cp, thin)
     test_polarization_sum_and_stops()
+    test_emission_before_orbit_table()
     test_emri_delayed_response_and_carrier()
     test_exact_polarization_window()
-    test_padded_mbh_response_at_detector_nodes()
+    from tests.test_emri_mode_sum_kernel import _gpu_backend
+
+    backend = _gpu_backend()
+    assert backend, "the CUDA lisatools extension must match the JAX device"
+    _check_ragged_response(cp, backend)
     cp.cuda.runtime.deviceSynchronize()

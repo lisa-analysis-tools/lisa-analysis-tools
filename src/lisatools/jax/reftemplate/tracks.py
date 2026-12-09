@@ -11,7 +11,8 @@ from ...reftemplate import NodeTracks
 from ...sources.emri.reftemplate import EMRICarrierTracks
 from ...utils.utility import get_array_module
 from ._phase import fundamental_phases, locate
-from ._arrays import bucket, device, owner
+from ..array_exchange import device, owner
+from ._arrays import bucket
 
 
 @jax.jit

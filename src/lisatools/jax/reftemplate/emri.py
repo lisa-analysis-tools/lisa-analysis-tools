@@ -20,7 +20,8 @@ from ..response.amp_phase_extract import extract_amplitude_and_phase, unwrap_pha
 from ..response.projection import get_phase_ref, get_sky_vectors, get_tdi_Xf_single
 from ..response.tdi_config import TDIConfigWrapJAX
 from ._phase import fundamental_phases, locate
-from ._arrays import bucket, device, owner
+from ..array_exchange import device, owner
+from ._arrays import bucket
 
 
 def _item_arrays(item, epoch, xp):
@@ -216,6 +217,48 @@ class _SparseResponse:
         return out
 
 
+class _WindowKernels:
+    """Run the production Lagrange kernels on bucketed storage with their true right margins."""
+
+    def __init__(self, response):
+        self.response = response
+
+    @staticmethod
+    def _apply(kernel, data, args, times, margin, kwargs):
+        n = times.size
+        # The front end has already applied the orbital range check to the physical
+        # times. Extra storage repeats the last time and never becomes a valid sample.
+        width = (1 << (n - 1).bit_length()) - n
+        if width == 0:
+            return kernel(data, *args, times, **kwargs)
+        padded = jnp.pad(data, [(0, 0)] * (data.ndim - 1) + [(0, width)])
+        times = jnp.pad(times, (0, width), mode="edge")
+        result = kernel(padded, *args, times, **kwargs)
+        return jnp.where(jnp.arange(n) < n - margin, result[..., :n], 0.0)
+
+    def get_response(self, strain, lam, beta, t0, shift, times, **kwargs):
+        if times.size <= 2 * kwargs["projections_start_ind"]:
+            return jnp.zeros((strain.shape[0], 6, times.size), dtype=jnp.float64)
+        return self._apply(
+            self.response.get_response,
+            strain,
+            (lam, beta, t0, shift),
+            times,
+            kwargs["projections_start_ind"],
+            kwargs,
+        )
+
+    def get_tdi_delays(self, links, t0, times, **kwargs):
+        if times.size <= 2 * kwargs["tdi_start_ind"]:
+            return jnp.zeros(
+                (links.shape[0], self.response.tdi_config.num_channels, times.size),
+                dtype=jnp.float64,
+            )
+        return self._apply(
+            self.response.get_tdi_delays, links, (t0,), times, kwargs["tdi_start_ind"], kwargs
+        )
+
+
 class _WindowResponse(pyResponseTDI):
     """Use the production sampling/trim rules around the JAX links and TDI delays."""
 
@@ -232,6 +275,8 @@ class _WindowResponse(pyResponseTDI):
             use_spline=original.use_spline,
             force_backend="jax",
         )
+
+        self.cpp_response = _WindowKernels(self.cpp_response)
 
     def get_projections(self, strain, *, lam, beta, t0, t0_shift_to_data, **kwargs):
         return super().get_projections(
@@ -253,8 +298,7 @@ def response_waveform(waveform):
     response, wf._accumulator = waveform._sparse_setup()
     wf._sparse_response = _SparseResponse(response)
     if wf.fallback_via_polarizations:
-        # The waveform's quintic projection uses its native GPUBackendTools fit.
-        # Lagrangian projection and both generations of TDI delays are available in JAX.
+        # The owner's window geometry accepts Lagrangian projection only.
         if not waveform.response.use_spline:
             wf.response = _WindowResponse(waveform.response, waveform.xp)
         wf._fallback_channels = partial(wf._fallback_channels, mode_sum=polarizations_from_item)

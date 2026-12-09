@@ -16,7 +16,8 @@ from ...sources.bbh.native_heterodyne import (
     _Unusable,
     _phase_bound,
 )
-from ._arrays import bucket, device, owner
+from ..array_exchange import device, owner
+from ._arrays import bucket
 from .corrections import transform
 
 

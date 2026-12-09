@@ -9,7 +9,7 @@ jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 
-from ...response.tdionfly import TDTDIOutput, _get_configured_orbits
+from ...response.tdionfly import TDTDIOutput, _get_configured_orbits, waveform_stream
 from ...utils.utility import asnumpy
 from ..orbits import OrbitsWrapJAX
 from ..response.amp_phase_extract import extract_amplitude_and_phase, unwrap_phase
@@ -17,7 +17,8 @@ from ..response.projection import get_phase_ref, get_sky_vectors, get_tdi_Xf_sin
 from ..response.spline import fit_cubic_spline
 from ..response.tdi_config import TDIConfigWrapJAX
 from ..response.tdi_on_the_fly import TDSplineSource
-from ._arrays import bucket, device, owner
+from ..array_exchange import device, owner
+from ._arrays import bucket
 
 
 @partial(jax.jit, static_argnames=("config",))
@@ -25,7 +26,7 @@ def response_rows(x, a, p, n, sky, t, nt, orbits, config):
     """Fixed-capacity input/output axes. The boundary conditions use each row's true length."""
 
     def one(row):
-        knots, amp, phase, params, times = row
+        knots, amp, phase, n, params, times, nt = row
         # The final polynomial extends through the final knot. Trailing storage
         # cannot introduce an interval into the valid spline.
         search_grid = jnp.where(jnp.arange(knots.size) < n - 1, knots, jnp.inf)
@@ -46,7 +47,9 @@ def response_rows(x, a, p, n, sky, t, nt, orbits, config):
         amplitude, residual = jax.vmap(extract)(channels)
         return amplitude, residual, phi
 
-    return jax.lax.map(one, (x, a, p, sky, t))
+    counts = jnp.broadcast_to(n, (x.shape[0],))
+    queries = jnp.broadcast_to(nt, (t.shape[0],))
+    return jax.lax.map(one, (x, a, p, counts, sky, t, queries))
 
 
 def response_waveform(waveform):
@@ -58,21 +61,47 @@ def response_waveform(waveform):
     orb = OrbitsWrapJAX(*_get_configured_orbits(wf.orbits).pycppdetector_args)
     config = TDIConfigWrapJAX(*(asnumpy(a) for a in wf.tdi_config.pytdiconfig_args))
 
-    def at_nodes(t, x, amp, phase, sky, fill_splines):
+    def batch_responses(wf, inputs, fill_splines):
         xp = wf.xp
-        a, p, phi = response_rows(
-            bucket(x, xp),
-            bucket(amp, xp),
-            bucket(phase, xp),
-            x.shape[-1],
-            device(xp.stack(sky, axis=-1)),
-            bucket(t, xp),
-            t.shape[-1],
-            orb,
-            config,
-        )
-        fields = (owner(v[..., : t.shape[-1]], xp) for v in (a, p, phi))
-        return TDTDIOutput(t, *fields, fill_splines=fill_splines, force_backend=wf.force_backend)
+        # Each pair of capacities has one fit and projection shape, even when
+        # the physical input and detector clocks of its rows have different lengths.
+        groups = {}
+        for i, (t, x, amp, phase, sky) in enumerate(inputs):
+            key = ((x.shape[-1] - 1).bit_length(), (t.shape[-1] - 1).bit_length())
+            groups.setdefault(key, []).append(i)
+        outputs = [None] * len(inputs)
+        with waveform_stream(xp):
+            for members in groups.values():
+                packed = []
+                for i in members:
+                    t, x, amp, phase, sky = inputs[i]
+                    rows, n = x.shape
+                    packed.append(
+                        (
+                            bucket(x, xp),
+                            bucket(amp, xp),
+                            bucket(phase, xp),
+                            jnp.full((rows,), n),
+                            device(xp.stack(sky, axis=-1)),
+                            bucket(t, xp),
+                            jnp.full((rows,), t.shape[-1]),
+                        )
+                    )
+                fields = response_rows(*(jnp.concatenate(v) for v in zip(*packed)), orb, config)
+                start = 0
+                for i in members:
+                    t = inputs[i][0]
+                    stop = start + t.shape[0]
+                    values = (owner(v[start:stop, ..., : t.shape[-1]], xp) for v in fields)
+                    outputs[i] = TDTDIOutput(
+                        t, *values, fill_splines=fill_splines, force_backend=wf.force_backend
+                    )
+                    start = stop
+        return outputs
+
+    def at_nodes(t, x, amp, phase, sky, fill_splines):
+        return batch_responses(wf, [(t, x, amp, phase, sky)], fill_splines)[0]
 
     wf._response_at_nodes = at_nodes
+    wf._batch_responses = batch_responses
     return wf

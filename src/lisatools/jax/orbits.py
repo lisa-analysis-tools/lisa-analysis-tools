@@ -33,17 +33,10 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
+from .array_exchange import device as _to_jnp
+
 NLINKS = 6
 NSC = 3
-
-
-def _to_jnp(arr) -> jnp.ndarray:
-    """Import an orbit table, sharing CuPy buffers on their owning GPU."""
-    if hasattr(arr, "__cuda_array_interface__") and not isinstance(arr, jax.Array):
-        import cupy
-        return jax.dlpack.from_dlpack(cupy.ascontiguousarray(arr))
-    return jnp.asarray(arr)
-
 
 
 @jax.tree_util.register_pytree_node_class

@@ -160,7 +160,7 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         return rotated(0.0), rotated(jnp.pi / 2.0)
 
     # Light travel time of every link at t, (6,) + S.
-    ltt = jnp.moveaxis(orbits.get_ltt_all(t), -1, 0)
+    ltt = jnp.moveaxis(jnp.where(orbits.in_ltt_table(t)[..., None], orbits.get_ltt_all(t), 0.0), -1, 0)
 
     def add_unit(carry, unit):
         acc, ok = carry
@@ -175,7 +175,8 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         L = orbits.interp_ltt(time_rec, unit_base)
         time_em = time_rec - L
         x_rec = orbits.interp_pos(time_rec, rec_inds[unit_base])
-        x_em = orbits.interp_pos(time_em, em_inds[unit_base])
+        x_em = jnp.where(orbits.in_sc_table(time_em)[..., None],
+                         orbits.interp_pos(time_em, em_inds[unit_base]), 0.0)
         n = x_rec - x_em
         n = n / jnp.sqrt(_dot3(n, n))[..., None]
 

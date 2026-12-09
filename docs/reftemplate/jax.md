@@ -22,7 +22,7 @@ pixels, start_freqs, start_times = emri(*theta, **few_options)
 | --- | --- | --- |
 | EMRI track construction | Evaluate DOP853 phases and complex amplitude cubics from FEW knots, project each harmonic at delayed emission/reception times, extract signed amplitude and residual, evaluate response cubics and orient carriers at correction nodes | FEW generates trajectory, harmonics and amplitudes. The frontend converts the holder, chooses modes and grid, fits output splines with GPUBackendTools, and applies row/support masks. |
 | EMRI segment tables | Build window moments by FFT, apply quadratic envelope corrections per harmonic, accumulate retained bins. For exact segments, subtract the windowed real FFT of the reference from that of the proposal. | Reference geometry, band classification, row selection and fallback routing use the existing segment-table rules. |
-| EMRI exact channels | With direct channel sampling, sum tapered complex harmonic differences for each TDI unit. With production polarization windows, evaluate the FEW mode sum and Lagrangian projections/TDI on the production grid. | The original code selects windows, aligns, pads and trims them. A waveform configured for quintic projections uses its existing quintic response after the JAX polarization sum. The fallback and the reference pixels use the original generator. |
+| EMRI exact channels | With direct channel sampling, sum tapered complex harmonic differences for each TDI unit. With production polarization windows, evaluate the FEW mode sum and Lagrangian projections/TDI on the production grid. | The original code selects windows, aligns, pads and trims them. Production exact polarization windows require Lagrangian projection. The owner rejects quintic windows when computing their margins. The fallback and the reference pixels use the original generator. |
 | MBHB response | Fit the padded PhenomTHM amplitude and phase samples in JAX. Evaluate delayed links, TDI, phase at spacecraft one, and signed amplitude and residual at detector nodes. | PhenomTHM generates mode samples. The frontend groups compatible row layouts, shifts clocks, constructs padding, zero anchors and output spline objects. |
 | MBHB sparse correction | Orient proposal envelopes, calculate relative change and drift, apply the reference spline operators, evaluate ratio/difference terms and accumulate the dense channel correction. | Reference node placement, refinement, sparse masks, and SciPy interpolation operator setup use the original code. The waveform supplies the final domain transform for custom grids. |
 | MBHB native Hermite, full or thinned | Evaluate both native clocks, reconstruct Hermite differences on quarter-cells, switch to direct samples at the phase guard, handle unpaired clocks and the full-reference edge, then window, FFT and place each segment. | The owner validates modes, sampled support, zero anchors and spline fits, prepares the reference carrier cache and provides full reference pixels. On thinned grids the original full fit supplies the unpaired reference samples. |
@@ -39,8 +39,9 @@ and grid metadata still synchronize the device.
 The hot functions can be jitted independently. Knots and ragged response query
 axes use power-of-two storage buckets with true lengths for spline ends, delay
 evaluation and valid outputs. References fix segment lengths, bins and
-correction nodes. Mode count, TDI configuration, bucket, precision, and
-projection-window shape can each select a different compilation. Generator
+correction nodes. Exact Lagrangian projections and TDI also bucket their padded input, then apply the
+original right margin. Mode count, compatible row count, TDI configuration, bucket and
+precision can each select a different compilation. Generator
 calls, proposal selection, refits and fallback routing are Python entry points.
 
 ## Validation
@@ -52,6 +53,15 @@ CPU comparisons generate synthetic tracks and never call an inspiral generator.
 ```sh
 JAX_PLATFORMS=cpu uv run --no-sync python -m pytest -q tests/test_jax_reftemplate.py -k 'not cuda'
 ```
+
+On arm64 macOS, the CPU selection above plus
+`tests/test_jax_direct_response.py::TestJaxBackend::test_loader_names_every_slot`
+passed 15 checks in 27.51 s with JAX/jaxlib 0.8.3, binary64 enabled and the
+rebuilt native CPU extension. The GPU case was deselected. This includes a
+finite-difference phase derivative of the FEW mode sum and byte-identical
+singleton/reordered checks. Peak resident memory was unavailable from the
+sandboxed macOS timing wrapper. CUDA numerical results, peak device memory
+and timings require the box run below.
 
 On the CUDA box select one visible device for both JAX and CuPy. The runner
 requires a real CUDA JAX device and fails if a selected GPU test skips.
@@ -65,7 +75,7 @@ uv run --no-sync python scripts/validation/waveform_gpu_checks.py --suite jax
 With `MOJITO_DATA_PATH` set, run the real waveform controls sequentially.
 Select the LAT CUDA backend installed on that machine. The EMRI sweep uses
 a dense cache produced with the same backend, source and proposal coverage.
-The MBHB timing driver compares sparse, full and thinned native proposals.
+The MBHB timing driver compares sparse, full and thinned native proposals. The cross-backend driver writes reference and mixed-proposal controls for each class.
 
 ```sh
 uv run --no-sync python scripts/validation/emri_run2_sweep.py --backend cuda12x --index 0 \
@@ -75,6 +85,10 @@ uv run --no-sync python scripts/validation/emri_run2_sweep.py --backend cuda12x 
 uv run --no-sync python scripts/validation/mbh_knot_timing.py --backend cuda12x --stage S4 --index 19 \
     --stft-preset run2 --directions mixed --stride 4 --edge-seconds 3600 \
     --batches 1 4 8 16 --repeat 3 --correction-backend jax --out mbhb19-jax.jsonl
+uv run --no-sync python scripts/validation/correction_backend_parity.py --backend cuda12x \
+    --source emri --out correction-emri-cuda.jsonl
+uv run --no-sync python scripts/validation/correction_backend_parity.py --backend cuda12x \
+    --source mbhb --out correction-mbhb-cuda.jsonl
 ```
 
 Compare the same rows against `--correction-backend array`. Check the reference

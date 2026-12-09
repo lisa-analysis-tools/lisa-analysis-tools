@@ -12,7 +12,7 @@ import numpy as np
 from ...reftemplate.core import NodeValues, _first_failure
 from ...reftemplate.dense_tracks import DenseTracks
 from ...reftemplate.segment_tables import SegmentTables
-from ._arrays import device, owner
+from ..array_exchange import device, owner
 
 
 @jax.jit
@@ -40,9 +40,15 @@ def _drift(dz, dpsi, e0, pairs, signal_floor):
 class _NodeCorrection:
     """One compiled row shape per reference, including calls with mixed fallback rows."""
 
+    def _forget_reference(self):
+        super()._forget_reference()
+        self._reference_nodes = None
+
     def relative_envelope(self, tracks):
         num = tracks.num_rows
-        e0, psi0 = device(self.E0), device(self.Psi0)
+        if self._reference_nodes is None:
+            self._reference_nodes = device(self.E0), device(self.Psi0), device(self._pairs)
+        e0, psi0, _ = self._reference_nodes
         tlo, thi = tracks.span()
         slo, shi = tracks.signal_span()
         same = tracks.num_components == e0.shape[0]
@@ -67,7 +73,7 @@ class _NodeCorrection:
         return NodeValues(jnp.where(keep, dz, 0), jnp.where(keep, dpsi, 0), reason == "", reason)
 
     def drift(self, values):
-        e0, pairs = device(self.E0), device(self._pairs)
+        e0, _, pairs = self._reference_nodes
         drifts = [
             _drift(z, p, e0, pairs, self.signal_floor) for z, p in zip(values.dz, values.dpsi)
         ]
@@ -144,18 +150,19 @@ class JaxSegmentTables(_NodeCorrection, SegmentTables):
 
     def _exact_transform(self, tracks, row, segments, step):
         grid = self.grid
-        window = device(grid.window)
         target = jnp.empty((self.E0.shape[1], len(segments), grid.num_freqs), dtype=jnp.complex128)
         for part in self._blocks(len(segments), step):
             times = grid.times(segments[part])
             series = device(tracks.exact_channels(row, times.ravel())).astype(jnp.float64)
             block = transform(
-                series.reshape(-1, *times.shape), window, grid.dt, grid.bin_lo, grid.num_freqs
+                series.reshape(-1, *times.shape), self._window, grid.dt, grid.bin_lo, grid.num_freqs
             )
             target = _put_block(target, block, part.start, 1)
         return target
 
     def _anchor(self, ref):
+        self._window = device(self.grid.window)
+        self._table_segments = device(self._tabled)
         if self._exact.size:
             if getattr(ref, "exact_channels", None) is None:
                 raise ValueError("The reference tracks lack exact_channels")
@@ -175,7 +182,7 @@ class JaxSegmentTables(_NodeCorrection, SegmentTables):
                 values.dz[row],
                 self.tables,
                 self._node_index,
-                device(self._tabled),
+                self._table_segments,
                 self._columns,
                 grid.start.size,
                 grid.num_freqs,
