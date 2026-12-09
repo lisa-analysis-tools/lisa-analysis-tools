@@ -107,7 +107,13 @@ def mbh_heterodyned_template(
         fallback: Generator called as the waveform is, returning as ``TDWaveformBase.__call__``
             does ``(templates (B, nch, NT_loc, NF), start_freqs (B,), start_times (B,))`` on the
             waveform's STFT grid (default ``waveform``; the dense ``PhenomTHMTDIWaveform`` is the
-            other option).
+            other option). Both generators must accept the call form and batch shapes used.
+            The on-the-fly waveform takes its first six parameters positionally and the final five
+            (``inclination``, ``psi``, ``ra``, ``dec``, ``merger_time``) together positionally
+            or by keyword. Use positional parameter arrays for a batch with the dense fallback,
+            which selects its batched path from the shape of ``ra``. These five keywords
+            and ``start_freq`` and ``ref_freq`` follow the selected rows of a mixed batch.
+            Custom fallback options are shared.
         max_drift: As :class:`HeterodynedTemplate`.
         a: Tolerance factor of :func:`marching_grid`.
         refine, lo: As :class:`DenseTracks`. The refined grid uses the nodes down to 0.5 % of
@@ -161,7 +167,10 @@ def mbh_heterodyned_template(
         precision=precision,
         xp=xp,
     )
-    return HeterodynedTemplate(on_grid, tracks_of, correction, max_drift=max_drift)
+    return HeterodynedTemplate(
+        on_grid, tracks_of, correction, max_drift=max_drift,
+        row_keywords=("inclination", "psi", "ra", "dec", "merger_time", "start_freq", "ref_freq"),
+    )
 
 
 def _node_tracks(tracks, nodes) -> NodeTracks:
