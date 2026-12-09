@@ -99,6 +99,7 @@ def _jax_methods_loader() -> LISAToolsBackendMethods:
         wdm_lookup_sum=None,                           # WDM lookup scatter-add
         emri_mode_sum=None,                            # EMRI exact-fill mode sum
         emri_mode_sum_max_index=None,
+        mbh_hermite_project=None,                      # in-place CPU/CUDA projection
         LISAResponseWrap=LISAResponseWrapJAX,
         LISAResponse=LISAResponseWrapJAX,              # JAX side: same class
         TDIConfigWrap=TDIConfigWrapJAX,

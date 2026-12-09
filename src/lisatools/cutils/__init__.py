@@ -94,6 +94,7 @@ class LISAToolsBackendMethods(BackendMethods):
     # Its largest supported |harmonic index| (EMRI_MODE_SUM_MAX_INDEX of lat_emri_mode_sum.hh).
     # ``None`` on a module built before the attribute was exported.
     emri_mode_sum_max_index: typing.Optional[int] = dataclasses.field(default=None, kw_only=True)
+    mbh_hermite_project: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
 
 
 class LISAToolsBackend:
@@ -129,6 +130,7 @@ class LISAToolsBackend:
     wdm_lookup_sum: typing.Optional[typing.Callable[(...), None]]
     emri_mode_sum: typing.Optional[typing.Callable[(...), None]]
     emri_mode_sum_max_index: typing.Optional[int]
+    mbh_hermite_project: typing.Optional[typing.Callable[..., None]]
     # Phase 3L.7k LISA-response Wraps (see LISAToolsBackendMethods).
     TDSplineTDIWaveformWrap: object
     FDSplineTDIWaveformWrap: object
@@ -163,6 +165,7 @@ class LISAToolsBackend:
         self.compute_logpdf = lisatools_backend_methods.compute_logpdf
         self.TDDenseTDIWaveformWrap = lisatools_backend_methods.TDDenseTDIWaveformWrap
         self.wdm_lookup_sum = lisatools_backend_methods.wdm_lookup_sum
+        self.mbh_hermite_project = lisatools_backend_methods.mbh_hermite_project
         self.emri_mode_sum = lisatools_backend_methods.emri_mode_sum
         self.emri_mode_sum_max_index = lisatools_backend_methods.emri_mode_sum_max_index
         # Phase 3L.7k -- LISA-response wraps absorbed from
@@ -225,6 +228,7 @@ class LISAToolsCpuBackend(CpuBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapCPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
@@ -299,6 +303,7 @@ class LISAToolsCuda11xBackend(Cuda11xBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
@@ -370,6 +375,7 @@ class LISAToolsCuda12xBackend(Cuda12xBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
@@ -442,6 +448,7 @@ class LISAToolsCuda13xBackend(Cuda13xBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
             # Phase 3L.7k LISA-response wraps absorbed from fastlisaresponse.
