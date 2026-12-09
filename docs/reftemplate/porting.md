@@ -1,6 +1,24 @@
-# Heterodyned templates: what must move to C++ / CUDA / JAX
+# Native and JAX waveform paths
 
-The heterodyned templates use NumPy/CuPy for most per-proposal work in `lisatools.reftemplate`,
+Use `correction_backend="native"`, `"jax"` or `"array"` on the EMRI and MBHB factories to select the implementation explicitly. For MBHBs, `method` and `response_grid` independently select the approximation. A change in execution backend should reproduce the same physical proposal, reference and placement. A change in response grid can change the physical error.
+
+| Operation | Integration checkout | Still managed by the caller or array library |
+|---|---|---|
+| Delayed EMRI response and tracks | The native delayed-response kernel uses the FEW holder. The compiled node evaluator reads the amplitude, residual and carrier coefficients. JAX consumes FEW's returned knots, evaluates delayed tracks and reconstructs the exact channels. | FEW trajectory and amplitudes, mode selection, data geometry, output spline fitting and fallback routing. |
+| EMRI segment corrections | `lat_reftemplate.cu` accumulates table terms in component order. The exact branch batches windowed FFTs within a memory budget. JAX implements moment-table, correction and exact-transform operations. | Reference classification, table layout, calls to the exact source and full-grid placement. |
+| Direct EMRI STFT | `lat_stft_track_sum.cu` evaluates Fresnel bands and sums overlapping harmonics in input order. Exact fill uses the compiled mode sum and response. | Segment classification and exact-window scheduling. The reference-free Fresnel accumulator uses the LAT CPU/CUDA backend. |
+| Delayed MBHB response | The opt-in native factory can send unlike spline layouts through `lat_ragged_tdi.cu` in one batch. The JAX factory evaluates the delayed response on padded detector-time grids with true-length masks. | PhenomTHM generation, preparation of the original spline layouts, support, zero anchors and fallback. The full/intermediate Hermite adapter currently builds one proposal fit per row. |
+| MBHB sparse-ratio correction | Native reconstruction evaluates the reference spline operators' coefficients and projects the sum of terms onto the dense reference. The aligned STFT batches FFTs. JAX has its own ratio/difference reconstruction. | Reference-grid design, some fits and array operations, row selection and irregular-grid placement. |
+| MBHB intermediate/full-knot correction | `lat_mbh_hermite.cu` builds endpoint corrections, derivatives and phase bounds once per occupied subcell, then projects accepted subcells onto the cached carrier. JAX handles support changes, phase guards, Hermite projection and the windowed FFT in `native_delta`. | In C++/CUDA mode, the Python/CuPy caller constructs the occupied cells, handles unmatched support and exact phase samples, reads diagnostics, sums modes and schedules library FFTs. Each fit caches a contiguous copy of its cubic coefficients on first use. |
+| Reference-free MBHB STFT | The separate direct branch offers the bounded partition-and-short-FFT algorithm. It uses CuPy device kernels for ordered reductions and dispatches FFTs to NumPy or cuFFT. | Its cell planner, spline evaluator and executor have their own porting inventory in `docs/direct_stft/porting.md` on that branch. |
+
+The local acceptance runs use CPU builds. GPU numerical parity, stream ordering, working memory and end-to-end throughput require execution on the box. The two branches expose different algorithms and can be measured separately. [GPU commands](gpu-validation.md) · [JAX boundary](jax.md) · [Consolidation plan](consolidation.md)
+
+## Original array implementation and measured costs
+
+The following inventory records the array implementation used to select the port targets. References to work remaining and measurements in this section describe that earlier revision.
+
+The original heterodyned templates used NumPy/CuPy for most per-proposal work in `lisatools.reftemplate`,
 the source adapters and `TDTDIOnFlyWaveformBase`. The MBHB full-knot and intermediate methods
 already share a compiled binary64 Hermite and carrier projector. Its CPU mirror ran on the
 Mojito catalogue. CUDA validation and timing are open. This inventory lists the remaining work in
