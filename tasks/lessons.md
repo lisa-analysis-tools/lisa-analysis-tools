@@ -141,3 +141,9 @@ waveform holds ~5.5 GB and that only one FEW-heavy process may run at a time, an
 Rule: on this machine run only the test modules the change touches, one process at a time, in the foreground,
 and report the peak memory (`/usr/bin/time -l`). A whole-suite run or a base-vs-branch re-run of unrelated
 modules is something to ask for first, with the expected memory, or to hand over as a command.
+
+## 2026-12-10 — test the correction itself
+
+For cross-backend parity, choose pixel and noise-weighted tolerances against the measured
+proposal displacement before running the real cases. Verify that a missing or reversed
+correction fails even when every backend agrees at the reference.

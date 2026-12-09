@@ -26,3 +26,15 @@ Latent batch bugs beyond the crash (correct only coincidentally at N=1):
 
 ## Review
 (to fill after verification)
+
+## Mojito correction parity
+
+- [x] Gate backend residuals in individual pixels and in the Run 2 weighted norm.
+- [x] Check the mixed step moves toward its own independent fallback proposal.
+- [x] Demonstrate acceptance of small perturbations and rejection of zero and reversed corrections.
+- [x] Flush comparison and failure records before exiting.
+- [ ] Run the real fixtures in the assigned slot.
+
+Seven synthetic checks passed, including independent weighted and maximum-pixel failures.
+Each injected zero or sign reversal failed both parity gates even though its absolute
+error was below the physical approximation budget of 0.1.

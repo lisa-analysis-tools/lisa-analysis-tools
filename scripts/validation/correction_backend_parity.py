@@ -2,6 +2,10 @@
 
 Run once per source class and device, serially, against one build exposing all
 three correction backends. Output JSONL is flushed after each comparison.
+Each cross-backend residual must be below 1e-5 of the array proposal step plus
+64 binary64 epsilons of the reference, both in the Run 2 norm and in maximum
+absolute pixel amplitude. The same pixel test applies to EMRI exact segments.
+These are implementation tolerances for the two fixtures.
 """
 
 import argparse
@@ -17,6 +21,9 @@ import numpy as np
 import emri_run2_sweep as emri
 from emri_direct_control import direct_control
 import mbh_knot_timing as mbh
+
+STEP_RTOL = 1e-5
+REFERENCE_RTOL = 64 * np.finfo(np.float64).eps
 
 
 def emri_fixture(args, xp):
@@ -118,6 +125,37 @@ def compare(inner, fields, other):
     )
 
 
+def parity_check(inner, residual, pixels, oracle, h0, mixed, exact):
+    """Scale to the displacement on the tested grid, including a reference roundoff floor."""
+    step = oracle - h0
+    weighted_step = mbh.norm(inner, step)
+    weighted_floor = REFERENCE_RTOL * mbh.norm(inner, h0)
+    pixel_step = float(np.abs(step).max())
+    pixel_floor = REFERENCE_RTOL * float(np.abs(h0).max())
+    weighted_limit = weighted_floor + STEP_RTOL * weighted_step
+    pixel_limit = pixel_floor + STEP_RTOL * pixel_step
+    result = dict(
+        weighted_step=weighted_step,
+        max_pixel_step=pixel_step,
+        weighted_limit=weighted_limit,
+        pixel_limit=pixel_limit,
+        weighted_ok=residual["err"] <= weighted_limit,
+        pixel_ok=residual["max_abs"] <= pixel_limit,
+        resolved_step=not mixed or (weighted_step > weighted_floor and pixel_step > pixel_floor),
+    )
+    if exact is not None:
+        exact_limit = REFERENCE_RTOL * np.abs(h0[:, exact]).max(initial=0.0) + STEP_RTOL * np.abs(
+            step[:, exact]
+        ).max(initial=0.0)
+        exact_error = float(np.abs(pixels[:, exact] - oracle[:, exact]).max(initial=0.0))
+        result.update(
+            exact_max_abs=exact_error,
+            exact_pixel_limit=exact_limit,
+            exact_pixel_ok=exact_error <= exact_limit,
+        )
+    return result
+
+
 def measure(model, theta, grid, sync, kw, *, observe_edges):
     """Capture native support from the real fit before the generator releases it."""
     edges = {}
@@ -145,11 +183,18 @@ def run(args, emit):
     factory, inner, theta, kw, meta = fixture(args, xp)
     emit(
         dict(
-            kind="setup", source=args.source, reference=theta[0], mixed=theta[1], **meta, **runtime
+            kind="setup",
+            source=args.source,
+            reference=theta[0],
+            mixed=theta[1],
+            step_rtol=STEP_RTOL,
+            reference_rtol=REFERENCE_RTOL,
+            **meta,
+            **runtime,
         )
     )
     baseline = {}
-    ok = True
+    ok = numerical_ok = True
     identical_repeats = identical_references = 0
     for impl in ("array", "native", "jax"):
         model = factory(correction_backend=impl)
@@ -166,6 +211,10 @@ def run(args, emit):
             counts = emri.counts(segment_mode)
             details.update(segment_counts=counts, reference_modes=model.tracks_of.modes)
             ok &= min(counts[1:3]) > 0
+            if impl == "array":
+                array_mode = segment_mode.copy()
+            details["segment_mode_matches_array"] = np.array_equal(segment_mode, array_mode)
+            ok &= details["segment_mode_matches_array"]
             grid = correction.grid
         else:
             ref = model._reference[0]
@@ -187,17 +236,37 @@ def run(args, emit):
             identical_repeats += all(same["equal_fields"])
             fallback, _ = emri.evaluate(model.fallback, theta[i], grid, sync, **kw)
             full = compare(inner, out, fallback)
+            projection = direction_ok = None
             if i == 0:
+                reference, full_reference = out[0][0], fallback[0][0]
                 ok &= all(full["equal_fields"])
                 identical_references += all(full["equal_fields"])
-            elif not is_emri:
-                ok &= min(edges[k] for k in ("reference_only", "proposal_only", "common_clock")) > 0
+            else:
+                projection = float(inner(out[0][0] - reference, fallback[0][0] - full_reference))
+                direction_ok = projection > 0
+                ok &= direction_ok
+                if not is_emri:
+                    ok &= (
+                        min(
+                            edges.get(k, 0)
+                            for k in ("reference_only", "proposal_only", "common_clock")
+                        )
+                        > 0
+                    )
             if impl == "array":
                 baseline[label] = out
             across = compare(inner, out, baseline[label])
-            if segment_mode is not None:
-                diff = np.abs(out[0][0] - baseline[label][0][0])
-                across["exact_max_abs"] = float(diff[:, segment_mode == 2].max(initial=0.0))
+            check = parity_check(
+                inner,
+                across,
+                out[0][0],
+                baseline[label][0][0],
+                baseline["reference"][0][0],
+                bool(i),
+                array_mode == 2 if is_emri else None,
+            )
+            numerical_ok &= all(check[k] for k in ("resolved_step", "weighted_ok", "pixel_ok"))
+            numerical_ok &= check.get("exact_pixel_ok", True)
             emit(
                 dict(
                     kind="comparison",
@@ -210,6 +279,9 @@ def run(args, emit):
                     repeat=same,
                     fallback=full,
                     versus_array=across,
+                    step_inner_with_fallback=projection,
+                    step_direction_ok=direction_ok,
+                    parity_check=check,
                 )
             )
         del correction, model
@@ -218,12 +290,13 @@ def run(args, emit):
         dict(
             kind="complete",
             structural_parity=bool(ok),
+            numerical_parity=bool(numerical_ok),
             identical_repeats_of_six=identical_repeats,
             identical_reference_fallbacks_of_three=identical_references,
         )
     )
-    if not ok:
-        raise ValueError("Route, coverage or within-backend byte identity failed; see rows")
+    if not (ok and numerical_ok):
+        raise ValueError("Correction parity failed; see comparison and complete records")
 
 
 def main():
@@ -236,11 +309,19 @@ def main():
     if not args.mojito:
         parser.error("Supply --mojito or MOJITO_DATA_PATH")
     with args.out.open("x") as f:
+        last = {}
 
         def emit(row):
             print(json.dumps(row, allow_nan=False, default=lambda x: x.item()), file=f, flush=True)
+            last.clear()
+            last.update({k: row[k] for k in ("kind", "implementation", "proposal") if k in row})
 
-        run(args, emit)
+        try:
+            run(args, emit)
+        except (Exception, SystemExit) as exc:
+            if last.get("kind") != "complete":
+                emit(dict(kind="failure", after=last.copy(), error=f"{type(exc).__name__}: {exc}"))
+            raise
 
 
 if __name__ == "__main__":
