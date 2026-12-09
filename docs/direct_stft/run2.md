@@ -16,6 +16,29 @@ Set `MOJITO_DATA_PATH` to the local catalogue and bricks. On the box, use the Py
 - The CPU XYZ covariance includes the upstream AA, zero-phase Butterworth and decimator power responses, the signed alias at `f - 0.2 Hz`, and convolution with the actual sample window. The runner uses original windowed `dt * rfft` template pixels. The helper supplies `2 df invC` and the per-segment bilinear form supplies the other factor of two. A two-segment CPU test checks the full matrix against independent coefficients.
 - JSONL records include weighted residual norms and fixed-parameter normalized mismatch. The direct accuracy gate uses worst per-segment relative L2 over channels and kept bins above the existing relative norm floor of 1e-13, with exact zeros required for empty reference segments. A separate pyResponse residual measures the generator and response differences. Timings include one warm-up and all repeats. The runner brackets calls with JAX and device completion. Both original-call and placed-output times are available for the public dense waveforms. The adapter returns the placed output directly. CPU RSS is the process high-water mark. CuPy pool reservation is a sample after the case and excludes JAX allocations.
 
+## Measured Run 2 CPU controls
+
+Local commit `08f37f41`, x64 JAX 0.8.3, `lisatools_cpu`, 47 complete segments per source and `max_pairs=262144`. Each source ran in a fresh process. Times below are medians of two synchronized post-warmup calls. All 18 cases met the per-segment transform and adapter criteria. The smoke and the full matrix used the same configured grid, covariance and local drive.
+
+| Row | Tolerance | Worst core L2 / tol across depths | Evaluations at depth 0 / 1 / full | Whole adapter at depth 0 / 1 / full (s) | Largest weighted residual vs on-the-fly |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 1e-04 | 0.161 | 161,928 / 161,928 / 144,938 | 6.368 / 7.057 / 6.608 | 0.003491 |
+| 0 | 1e-05 | 0.152 | 376,428 / 376,428 / 366,594 | 6.631 / 6.407 / 6.389 | 0.001537 |
+| 15 | 1e-04 | 0.216 | 332,488 / 332,488 / 306,642 | 0.805 / 0.811 / 0.814 | 0.01528 |
+| 15 | 1e-05 | 0.192 | 711,028 / 711,028 / 655,368 | 1.121 / 1.001 / 0.944 | 0.0001628 |
+| 18 | 1e-04 | 0.172 | 167,090 / 167,090 / 169,086 | 0.427 / 0.420 / 0.434 | 0.0001233 |
+| 18 | 1e-05 | 0.699 | 295,900 / 295,900 / 301,088 | 0.462 / 0.465 / 0.478 | 0.0004225 |
+
+Depth 1 reproduced the depth-0 counts in all six real cases. Full depth on row 18 increased evaluations by 1.19% at `1e-4` and 1.75% at `1e-5`. The across-depth cost inequality seen on the 18 cached cases therefore has two real counterexamples.
+
+| Row | Peak RSS (GB) | Baseline on-the-fly vs pyResponse weighted residual | Normalized mismatch | Frozen dense vs on-the-fly worst L2 | PyResponse / on-the-fly / track extraction / core dense (s) |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 7.50 | 0.87022 | 2.7e-06 | 1.17e-12 | 2.973 / 10.130 / 6.453 / 1.365 |
+| 15 | 5.12 | 7.7925 | 4.55e-05 | 3.24e-13 | 1.438 / 2.246 / 0.674 / 1.107 |
+| 18 | 3.66 | 33.787 | 0.0008883 | 7.18e-14 | 0.623 / 0.929 / 0.365 / 0.379 |
+
+The largest direct-versus-on-the-fly weighted error was 0.01528. The production-model residual is already present between the two baseline waveforms, especially on row 18. The adapter was faster than the on-the-fly baseline on all three rows. On row 0 it was slower than pyResponse and track extraction took 6.45 s. The three JSONL files took 208, 61 and 40 seconds respectively from first to last record, excluding interpreter startup.
+
 ## Cached accuracy and cost
 
 The Hann hop-N/4 logistic onset at 0.04 day ramp width, padding fraction 0.5 and first amplitude fraction 1e-9 exceeded tolerance in segment 0. The ratios were 1.100878 at a shift of 11232 s (`tol=1e-5`) and 1.037458 at 12096 s (`tol=1e-4`) at all three depths. A failed cell that contains the first nonzero knot now escalates to full cadence. The initial plan and the check constant are retained.
@@ -52,11 +75,11 @@ The direct worst-segment errors in these cases were 0.069–0.254 times nominal.
 
 ## Native operations and port boundary
 
-The direct adapter reuses the installed native on-the-fly TDI response and spline fitting. Phenom generation uses the installed generator and JAX. The executor calls NumPy FFTs or cuFFT. On CUDA, its two package-local CuPy `ElementwiseKernel` functions accumulate members in a fixed order and assign one writer to each sorted destination. Device compilation and identity still require box verification.
+At the measured revision `08f37f41`, the direct adapter reuses the installed native on-the-fly TDI response and spline fitting. Phenom generation uses the installed generator and JAX. The executor calls NumPy FFTs or cuFFT. On CUDA, its two package-local CuPy `ElementwiseKernel` functions accumulate members in a fixed order and assign one writer to each sorted destination. Device compilation and identity still require box verification.
 
-The array library handles coefficient layout, knot summaries, range tables, live-span discovery, tree selection, cost decisions, spline evaluation, crossfades, FFT input construction, band-edge energy checks, refinement, folding and placement. The host schedules workspace tiles and FFT-length groups. The integration checkout's native and JAX heterodyned correction/projection code serves a different algorithm. This reference-free executor has no dependency on that checkout.
+The array library handles coefficient layout, knot summaries, range tables, live-span discovery, tree selection, cost decisions, spline evaluation, crossfades, FFT input construction, band-edge energy checks, refinement, folding and placement. The host schedules workspace tiles and FFT-length groups. The measurements above used the array family evaluator. The integration checkout's native and JAX heterodyned correction/projection code serves a different algorithm. This reference-free executor has no dependency on that checkout.
 
-A bounded next target is `tracks.evaluate` if box profiles show track evaluation dominates. Use one component-local interval search per query and Horner evaluation for the carrier and three complex envelopes. Keep `max_pairs` per tile, repeat-knot endpoint conventions, the array implementation as the oracle, and the same logical evaluation counts. Gate an opt-in implementation on edge queries, padded knots, three depths, two tolerances and strict on-device row/reorder identity. Compare stage times and full adapter times. Kernel fusion can reduce the time per evaluation. The five counted-work misses need separate planner/refinement changes.
+The bounded family-sampling port targets `tracks.evaluate` and ordered member accumulation. Profile that stage on the box before selecting it as the default. Use one component-local interval search per query and Horner evaluation for the carrier and three complex envelopes. Keep `max_pairs` per tile, repeat-knot endpoint conventions, the array implementation as the oracle, and the same logical evaluation counts. Gate an opt-in implementation on edge queries, padded knots, three depths, two tolerances and strict on-device row/reorder identity. Compare stage times and full adapter times. Kernel fusion can reduce the time per evaluation. The five counted-work misses need separate planner/refinement changes.
 
 ## CUDA acceptance
 
