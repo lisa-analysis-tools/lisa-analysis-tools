@@ -43,7 +43,7 @@ class MBHCarrierTracks:
         self.num_rows, self.num_components = tracks.num_binaries, tracks.num_modes
         self.ok = np.ones(self.num_rows, dtype=bool)
         self.native_nodes = nodes = _shared(tracks.eval_times)
-        self._span = _row_span(tracks.eval_times, self.num_rows)
+        self._span = _response_span(tracks, tracks.eval_times)
         self._sign = _carrier_sign(out.phase_ref)
         # the spline knots are the nodes, with zero anchors at both ends for an STFT target
         knots = asnumpy(out.x[0])
@@ -62,6 +62,8 @@ class MBHCarrierTracks:
         times = xp.tile(xp.asarray(t), (out.num_bin, 2 * nch, 1))
         env = out.tdi_envelope_spl(times, error_out_of_bounds=False)
         c = env[:, :nch] + 1j * env[:, nch:]
+        if getattr(out, "sample_support", None) is not None:
+            c = xp.where(out.in_sample_support(xp.asarray(t))[:, None], c, 0.0)
         return _oriented(c, self._sign).reshape(self.num_rows, self.num_components, nch, -1)
 
     def carrier(self, t):
@@ -143,7 +145,8 @@ def mbh_heterodyned_template(
         refine, lo: As :class:`DenseTracks`. The refined grid uses the nodes down to 0.5 % of
             the local maximum of ``|E0|`` (``lo = 0.005``): its nodes resolve the dips that
             ``lo = 0.03`` was there to step over. ``refine=None, lo=0.03`` is the earlier grid.
-        edge_margin, precision: As :class:`DenseTracks`.
+        edge_margin, precision: As :class:`DenseTracks`. A configured MBHB
+            response buffer requires an unchanged sparse signal span (zero margin).
         correction_backend: `"auto"`, `"array"`, `"native"` or `"jax"`.
             Explicit ``"native"`` also selects the grouped delayed TDI response for standard
             on-the-fly tracks when the backend provides it. Each layout retains its original
@@ -258,7 +261,10 @@ def mbh_heterodyned_template(
         ),
         to_domain=to_domain,
         lo=lo,
-        edge_margin=edge_margin,
+        # A moving hard output edge cannot be interpolated across sparse nodes.
+        # DenseTracks checks both span coverage and containment, so zero margin
+        # sends such a proposal through the configured fallback.
+        edge_margin=0.0 if getattr(waveform, "buffer_time", None) is not None else edge_margin,
         refine=refine,
         precision=precision,
         xp=xp,
@@ -283,7 +289,7 @@ def _node_tracks(tracks, nodes) -> NodeTracks:
     carrier = (sign * out.phase_ref).reshape(rows, modes, 1, -1)
     # a row's first and last mode times are its own: a shorter row of a batch repeats its first
     # time at its start (TDTDIOnFlyWaveformBase.get_amp_phase) and is never padded at its end
-    span = _row_span(tracks.mode_times, rows)
+    span = _response_span(tracks, tracks.mode_times)
     return NodeTracks(nodes, envelope, carrier, span, span)
 
 
@@ -332,10 +338,19 @@ def _oriented(c, sign):
     return get_array_module(c).where(sign[..., None] > 0, c.conj(), c)
 
 
+def _response_span(tracks, times):
+    lo, hi = _row_span(times, tracks.num_binaries)
+    support = getattr(tracks.output, "sample_support", None)
+    if support is not None:
+        lower, upper = asnumpy(support[::tracks.num_modes]).T
+        lo, hi = np.maximum(lo, lower), np.minimum(hi, upper)
+    return lo, hi
+
+
 def _row_span(times, num_rows):
     """``(t_lo, t_hi)``, each ``(R,)`` host, of times ``(R * C, n)`` shared by a row's modes."""
-    times = asnumpy(times).reshape(num_rows, -1, times.shape[-1])[:, 0]
-    return times[:, 0], times[:, -1]
+    times = times.reshape(num_rows, -1, times.shape[-1])[:, 0]
+    return tuple(asnumpy(times[:, [0, -1]]).T)
 
 
 def _shared(times) -> np.ndarray:

@@ -640,6 +640,14 @@ class TDIOutput(FastLISAResponseParallelModule):
         raise NotImplementedError
     
 class TDTDIOutput(TDIOutput):
+    # Optional inclusive detector labels (sub-source, 2). The underlying mode
+    # fits still include the complete history of the delayed links.
+    sample_support = None
+
+    def in_sample_support(self, times):
+        lo, hi = self.sample_support.T
+        return (times >= lo[:, None]) & (times <= hi[:, None])
+
 
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> TDTDIOutput:
         return TDTDIOutput(
@@ -687,7 +695,10 @@ class TDTDIOutput(TDIOutput):
 
         env = self.tdi_envelope_spl(t_env, **kwargs)
         phase_ref = self.phase_ref_spl(t_ref, **kwargs)[:, None, :]
-        return env[:, :nchannels] * self.xp.cos(phase_ref) + env[:, nchannels:] * self.xp.sin(phase_ref)
+        signal = env[:, :nchannels] * self.xp.cos(phase_ref) + env[:, nchannels:] * self.xp.sin(phase_ref)
+        if self.sample_support is not None:
+            signal = self.xp.where(self.in_sample_support(t_ref)[:, None], signal, 0.0)
+        return signal
 
     @property
     def t_arr(self) -> np.ndarray:

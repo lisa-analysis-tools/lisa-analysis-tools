@@ -88,7 +88,7 @@ def _mbh_values(amplitude, residual, phase, inside):
 
 
 def mbh_node_tracks(tracks, nodes):
-    from ...sources.bbh.reftemplate import _row_span
+    from ...sources.bbh.reftemplate import _response_span
 
     out = tracks.output
     xp = get_array_module(out.tdi_amp)
@@ -96,7 +96,7 @@ def mbh_node_tracks(tracks, nodes):
         *(device(a) for a in (out.tdi_amp, out.tdi_phase, out.phase_ref, tracks.inside))
     )
     rows, modes = tracks.num_binaries, tracks.num_modes
-    span = _row_span(tracks.mode_times, rows)
+    span = _response_span(tracks, tracks.mode_times)
     return NodeTracks(
         nodes,
         owner(env.reshape(rows, modes, *env.shape[1:]), xp),

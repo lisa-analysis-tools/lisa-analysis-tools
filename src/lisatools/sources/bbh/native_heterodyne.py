@@ -126,8 +126,14 @@ class _Row:
         lattice = _resident(waveform.get_dense_times(nodes[:1])[0], xp)
         first = td_grid_offset(lattice[0], grid.t0, grid.dt)
         end = int(grid.start[-1]) + grid.nperseg
-        lo = max(0, -first, int(xp.searchsorted(lattice, self.x[0])))
-        hi = min(end - first, int(xp.searchsorted(lattice, self.x[-1], side="right")))
+        lower, upper = self.x[0], self.x[-1]
+        support = getattr(out, "sample_support", None)
+        if support is not None:
+            # One uniform production clock per binary, shared by all its modes.
+            lower = xp.maximum(lower, support[0, 0])
+            upper = xp.minimum(upper, support[0, 1])
+        lo = max(0, -first, int(xp.searchsorted(lattice, lower)))
+        hi = min(end - first, int(xp.searchsorted(lattice, upper, side="right")))
         self.first = first + lo
         self.times = lattice[lo : max(lo, hi)].copy()
         self.stop = self.first + len(self.times)
