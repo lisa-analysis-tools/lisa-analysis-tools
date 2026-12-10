@@ -487,7 +487,7 @@ class TemplateDriverTest(unittest.TestCase):
 
 
 def _gpu_backend():
-    for name in ("cuda12x", "cuda11x"):
+    for name in ("cuda13x", "cuda12x", "cuda11x"):
         try:
             be = lisatools.get_backend(name)
             be.xp.zeros(1)

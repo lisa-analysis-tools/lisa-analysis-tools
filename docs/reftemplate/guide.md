@@ -78,7 +78,7 @@ template, start_freqs, start_times = het(*[[v, v] for v in theta0])
   on the same STFT grid. With `node_grid=marching_node_grid(a=1)` the on-the-fly waveform is twice
   as fast, but each proposal marches its own nodes (`err` 8.2e-2 at ten steps, near the merger).
 
-## When a row is heterodyned
+## Row validity for EMRI tables and the sparse MBHB method
 
 `het.last_reason` gives per row `"heterodyned"` or the first rule failed: `"tracks"` (e.g. another
 harmonic list), `"components"`, `"span"` (tracks short of what the backend needs), `"limit"` (signal
@@ -87,7 +87,7 @@ or equal-mass MBHB reference), `"not finite"` (at a node or in the template), `"
 change of the phase of `zeta / E0` between neighbouring nodes, counted where both envelopes exceed
 1% of that pair's peak.
 
-- `max_drift` [rad], default 0.6, uncalibrated: the largest drift met at ten steps was 0.087.
+- `max_drift` (default 0.6 rad) selects rows for fallback when their node-to-node drift exceeds the threshold. Measure weighted waveform error separately.
 - EMRI `tail` [s], default 64800 (18 h): segments within `tail` of the end of the reference's
   tracks are computed from each proposal's exact time series. `n_side`, default 60: bins kept on
   each side of a harmonic's track in the tables (not the waveform's own `n_side`), calibrated for a
@@ -99,9 +99,10 @@ change of the phase of `zeta / E0` between neighbouring nodes, counted where bot
   its TDI envelope varies quickly, including near response nulls. `lo`, default 0.005, sets the
   minimum usable envelope relative to its local peak. Use `refine=None, lo=0.03` for the original
   marching grid.
-- `precision="single"` (default) keeps the tables, the dense reference tracks, the spline
-  coefficients and the sample offsets in single precision; `h0`, the carriers and the node values
-  stay double.
+- `precision="single"` (default) stores EMRI moment tables in complex64 and accumulates their
+  corrections in complex128. For the sparse MBHB method it stores the dense reference tracks,
+  correction spline coefficients and sample offsets in single precision. The reference pixels,
+  carrier phases and node changes retain double precision.
 
 ## Limits measured so far
 
@@ -119,7 +120,7 @@ steps. The MBHB figures below use the original marching grid and analytic noise 
   the start (masses, merger time, sky) leave about 7e-3 in the first day, as the correction keeps
   the reference's onset; a start moved by +300 s is still heterodyned, with `err` 0.13 (2.5e-4 of
   `sqrt(<dh|dh>)`). Spins: 2.2e-4 / 2.3e-3. Signal starting before the data: 1.4e-4 / 1.4e-3.
-- Single precision moves the template by at most 9.6e-6.
+- On these historical fixtures the largest measured change from single-precision storage was 9.6e-6.
 - Batch rows must equal their single calls bit for bit, including frequency and time labels.
   The MBHB generator computes each binary's intrinsic modes with the singleton layout before
   grouping compatible TDI responses. The package timing check exercises singles and reordered batches.
@@ -138,6 +139,14 @@ The default sparse method evaluates the XYZ response at the reference's marching
 nodes. The Hermite method evaluates the reference and the proposal on each binary's own
 response grid. It forms their demodulated difference in double precision and applies the
 same STFT as the fallback. Both methods return the same waveform fields.
+
+Full and intermediate Hermite use binary64 regardless of the sparse-method `precision`
+setting. On a shared detector clock, a bound on relative carrier-phase variation strictly
+above 0.6 rad selects direct spline samples for that mode in that occupied subcell.
+The row can still be heterodyned. `last_exact_phase_samples` counts those mode-samples.
+At unmatched samples the correction subtracts the full reference and adds the proposal
+from its configured grid, each where supported and on its own clock. Check the returned
+template against full fallback to measure its absolute weighted error.
 
 ```python
 from lisatools.reftemplate import NativeKnotGrid
@@ -177,7 +186,7 @@ the compiled projector or array implementation used.
 
 ```sh
 python scripts/validation/mbh_knot_timing.py --backend cuda12x --stage S4 --index 19 \
-    --stft-preset run2 --directions mixed --stride 4 --edge-seconds 3600 --batches 1 4 8 16 \
+    --correction-backend native --stft-preset run2 --directions mixed --stride 4 --edge-seconds 3600 --batches 1 4 8 16 \
     --repeat 3 --out mbhb19-gpu.jsonl
 ```
 

@@ -51,3 +51,16 @@ All five additional JAX reference calls after the mixed proposal matched the pin
 All three final fixtures passed on the same rebuilt CPU binary. The complete setup of the two
 MBHB runs matched except for knot selection. Retaining all 834 knots lowered the error from
 0.364182 at 627 knots to 0.00216638 on array, native and JAX.
+
+## Direct EMRI acceptance on the exact-support CPU build
+
+- [x] Require the source 0 and 5 reference routes and compare both implementations' reordered rows to their own singletons.
+- [x] Verify the GPU commands, CUDA discovery, precision descriptions and guard readbacks against their entry points.
+- [x] Verify and archive both locked physical fixtures on the same binary.
+
+The source 0 reference used 36 track days. Source 5 used 32 track days and four
+exact days. The two mixed proposals on source 5 had three and zero exact days.
+For each source all six native and six JAX reordered rows matched their own
+singletons in pixels, labels and segment classifications. The largest cross-backend
+weighted differences were 6.85e-12 and 1.56e-11. The parent’s completed source 5 run
+matched the driver and binary hashes from source 0, so its record was reused.
