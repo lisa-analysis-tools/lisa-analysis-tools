@@ -17,6 +17,41 @@ scales. For EMRIs, 0.1 is a diagnostic level.
 | Direct or all-exact waveform versus polarizations through pyResponseTDI | Combined waveform and response discrepancy from the configured dense production calculation |
 | Calculated reference versus the individually filtered stored L1 source | Agreement with the catalogue injection, including generator, response and observation boundaries |
 
+## Heterodyned EMRI proposals
+
+The eight systems each contributed 15 physical directions at two nominal
+step sizes. All 240 proposals used the same parameters for the independent
+dense waveform, free and pinned all-exact controls, standalone sparse waveform
+and heterodyne. The catalogue sweep used the frozen pre-port array code so a
+change in backend could be checked separately. It used the Run 2 grid and
+covariance on 36 days per source, all before plunge.
+
+| Scale | Accepted / tried | Accepted above 0.1 against pinned harmonics | Accepted above 0.1 against free harmonics | Worst pinned / free |
+|---|---:|---:|---:|---:|
+| 1× | 115 / 120 | 0 | 12 | 0.0748 / 0.211 |
+| 10× | 114 / 120 | 32 | 54 | 0.292 / 0.774 |
+
+Pinning keeps the FEW harmonics of the reference. Free selection recomputes
+them for the proposal, as in the dense production waveform. All 12 excursions
+at 1× occurred when that list changed. At 10×, 14 accepted cases exceeded 0.1
+even with the same harmonic list. A production guard therefore needs to
+address both mode changes and interpolation error. All 11 refused proposals
+returned their pinned fallback exactly. The free all-exact control agreed with
+independent production dense to within 4.15e-6 across the 240 proposals.
+All eight references and 96 selected batch calls reproduced their singleton
+controls, including placement labels.
+
+![Accepted errors at both scales against the pinned and free controls](../../scripts/validation/emri_run2_results/accepted_errors.png)
+
+The 16-proposal mixed pilot also tested halving the table half-width from
+60 to 30 bins and removing the 18-hour exact tail, one change at a time.
+All three policies accepted 14 proposals, with worst free errors between
+0.4465 and 0.4466. The larger sweep used the 60-bin half-width and 18-hour
+tail. Median CPU singleton times were 3.09 s for production dense, 0.362 s for
+standalone sparse and 0.140 s for the 229 accepted corrections. The 11 calls
+that went to fallback took a median 3.98 s. These timings include the waveform
+calculation and exclude scoring. [Complete per-source results and gate audit](../../scripts/validation/emri_run2_results/SUMMARY.md)
+
 ## Reference-free EMRI waveform
 
 The Run 2 grid has 5 s samples, one-day segments, a 10,000 s Tukey taper and
@@ -63,6 +98,32 @@ with sparse frequency projection, the Fresnel accumulator must retain the
 signed amplitude derivative through a response null, including when its
 midpoint amplitude is zero. [Source 3 linear model](../../scripts/validation/emri_run2_results/linear_amp3.jsonl) ·
 [Source 6 linear model](../../scripts/validation/emri_run2_results/linear_amp6.jsonl)
+
+### Comparison with the stored injections
+
+The individually stored L1 XYZ signals went through the configured Run 2
+filter and decimation chain before scoring on the 36-day grid. Filtering
+from the original data origin preserves decimation phase. Doubling the
+input after the window from four days to eight changed the weighted signals
+by at most 5.22e-6.
+
+| EMRI | Dense vs stored injection | Direct sparse vs stored injection | Direct sparse vs dense |
+|---:|---:|---:|---:|
+| 0 | 0.595 | 0.567 | 0.261 |
+| 1 | 0.811 | 0.788 | 0.204 |
+| 2 | 0.368 | 0.383 | 0.141 |
+| 3 | 0.646 | 1.647 | 1.558 |
+| 4 | 0.519 | 0.346 | 0.328 |
+| 5 | 0.208 | 0.288 | 0.293 |
+| 6 | 0.266 | 0.431 | 0.390 |
+| 7 | 0.530 | 0.523 | 0.074 |
+
+These are fixed-parameter weighted errors. The largest normalized mismatches
+against the stored injections were 0.00249 for dense and 0.01662 for the
+direct sparse waveform. Where the sparse model happens to be closer to an
+injection, the two differences can partially cancel. The dense column
+measures the baseline discrepancy already present in these windows.
+[All eight records, including scores after day one](../../scripts/validation/emri_run2_results/brick_references.jsonl)
 
 ## Physical checks of the ports
 

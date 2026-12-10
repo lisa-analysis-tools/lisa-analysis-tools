@@ -56,6 +56,16 @@ division by the midpoint amplitude. Compare against a densely sampled linear
 track and an unapproximated track before rechecking the catalogue, including
 the first-day production-response boundary. [Measured controls](run2-validation.md)
 
+For EMRI heterodyning, keep the choice of FEW harmonics visible in both the
+reference and the fallback. In the 240-proposal catalogue comparison, all
+12 one-step excursions above 0.1 against the free-harmonic control coincided
+with changed mode lists. At ten steps, 14 accepted cases still exceeded 0.1
+with unchanged lists. Test a mode-change fallback or a correction for added
+and removed harmonics separately from an additional interpolation-error check.
+Choose between these on the worst accepted error *and* the fraction of proposals
+that keep the fast path. Calibrate on these offsets and verify on held-out
+directions and a plunging window before selecting a default. [Eight-source sweep](../../scripts/validation/emri_run2_results/SUMMARY.md)
+
 ## Evidence for the first integration
 
 The direct MBHB branch has now exercised 18 Run 2 cases, crossing three catalogue systems,
