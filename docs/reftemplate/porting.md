@@ -23,6 +23,27 @@ the number of delayed evaluations when comparing native, thinned and custom grid
 Any compiled version must retain the exact detector sample labels for each binary,
 including rows evaluated inside a heterogeneous batch. [Response measurements](response-parity.md)
 
+The optional MBHB `merger_response="production"` adds a CPU path in
+`sources/bbh/merger_response.py`. Its port has four parts.
+
+1. Select the local uniform strain labels on the proposal's own Phenom clock,
+   retaining the parity of the first physical sample when rounding half ticks.
+2. Evaluate the signed mode amplitudes and phases on those labels and sum the
+   incident polarizations. Keep the samples resident for the finite-cadence
+   receiver. Reuse its configured link interpolation, output discard and
+   delayed XYZ combination on the GPU. A JAX equivalent needs that same
+   discrete operator and interpolation order.
+3. Blend the bounded XYZ difference on integer detector indices. Apply the
+   correction once per time sample, including when two STFT windows share it.
+4. For full-knot Hermite proposals, form the difference of the corrected
+   proposal and reference on every touched segment and batch the windowed
+   transforms. Preserve different supports and merger times within a batch.
+
+Time these stages separately from intrinsic generation. Compare the output
+of each stage against the CPU option on the same labels, including cases with
+partial or absent merger coverage. Existing continuous delayed-response GPU
+timings do not measure this operation.
+
 ## Original array implementation and measured costs
 
 The following inventory records the array implementation used to select the port targets. References to work remaining and measurements in this section describe that earlier revision.
