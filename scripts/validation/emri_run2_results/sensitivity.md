@@ -20,7 +20,7 @@ To reproduce, use the pilot cache and independent dense phase documented in the 
 ```sh
 python scripts/validation/emri_direct_sensitivity.py --rank
 python scripts/validation/emri_direct_sensitivity.py --index 3 --backend cpu \
-  --cache "$DENSE_CACHE_DIR/dense3.npz" --out sensitivity3.jsonl
+  --cache "$DENSE_CACHE_DIR/pilot3.npz" --out sensitivity3.jsonl
 python scripts/validation/emri_direct_sensitivity.py --index 6 --backend cpu \
-  --cache "$DENSE_CACHE_DIR/dense6.npz" --out sensitivity6.jsonl
+  --cache "$DENSE_CACHE_DIR/pilot6.npz" --out sensitivity6.jsonl
 ```

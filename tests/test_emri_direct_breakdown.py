@@ -23,6 +23,8 @@ def test_real_midpoint_and_fitted_harmonics_include_folded_image_and_nyquist():
         transform=lambda x, xp: dt * xp.fft.rfft(x * win),
     )
     a = np.array([-0.8, 0.6])[:, None] * np.array([1.0, 0.5, -0.4])
+    a[0, 0] = 0.0
+    slope = np.array([0.03, -0.02])[:, None] * np.array([1.0, -0.7, 0.25])
     p = np.array([0.25, -0.6])[:, None] + np.array([0.1, 0.0, -0.1])
     f = np.broadcast_to(np.array([1.25, -0.3125])[:, None], a.shape)
     df = np.full(a.shape, 0.01)
@@ -32,7 +34,7 @@ def test_real_midpoint_and_fitted_harmonics_include_folded_image_and_nyquist():
         x = t - start - grid.duration / 2
         car = 2 * np.pi * f[:, 0, None] * x
         res = p[..., None] + np.pi * df[..., None] * x**2 + 0.005 * x**3
-        return a[..., None] * (1 + 0.02 * x), res, car
+        return a[..., None] + slope[..., None] * x, res, car
 
     source = SimpleNamespace(
         xp=np,
@@ -43,10 +45,11 @@ def test_real_midpoint_and_fitted_harmonics_include_folded_image_and_nyquist():
     assert info["above_nyquist_centres"] == 3
     z = p[..., None] + 2 * np.pi * f[..., None] * u + np.pi * df[..., None] * u * u
     q = a[..., None] * np.cos(z)
-    amp = a[..., None] * (1 + 0.02 * u)
+    amp = a[..., None] + slope[..., None] * u
     for name, series in [
         ("midpoint", q.sum(axis=0)),
         ("midpoint_without_super_nyquist_centres", q[1]),
+        ("linear_amp_midpoint_phase", (amp * np.cos(z)).sum(axis=0)),
         ("fitted_amp_midpoint_phase", (amp * np.cos(z)).sum(axis=0)),
         ("fitted", (amp * np.cos(z + 0.005 * u**3)).sum(axis=0)),
     ]:

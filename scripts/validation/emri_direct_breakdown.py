@@ -21,7 +21,16 @@ from mbh_knot_sweep import norm
 def sampled(source, grid, starts, chunk):
     """Transform real, signed mode sums before applying the production bin crop."""
     xp = source.xp
-    amp, phase, freq, fdot = source.eval_tracks(xp.asarray(starts + grid.duration / 2))
+    mid = xp.asarray(starts + grid.duration / 2)
+    amp, phase, freq, fdot = source.eval_tracks(mid)
+
+    def slope(h):
+        return (source.eval_envelope(mid + h)[0] - source.eval_envelope(mid - h)[0]) / (2 * h)
+
+    # Absolute signed slope per harmonic and channel, including midpoint amplitude zero.
+    adot = slope(grid.dt)
+    peak_slope = float(xp.abs(adot).max())
+    fd_difference = float(xp.abs(adot - slope(grid.dt / 2)).max())
     nyquist = 0.5 / grid.dt
     af = xp.abs(freq)
     span = xp.abs(fdot) * (grid.duration / 2)
@@ -34,8 +43,10 @@ def sampled(source, grid, starts, chunk):
         nyquist_hz=nyquist,
         above_nyquist_centres=int(above.sum()),
         chirp_intersects_nyquist=int(((af - span <= nyquist) & (af + span >= nyquist)).sum()),
+        amplitude_fd_half_width_s=grid.dt,
+        fd_change_over_peak_slope=fd_difference / peak_slope if peak_slope else None,
     )
-    names = ["midpoint", "fitted_amp_midpoint_phase", "fitted"]
+    names = ["midpoint", "linear_amp_midpoint_phase", "fitted_amp_midpoint_phase", "fitted"]
     if info["above_nyquist_centres"]:
         names.append("midpoint_without_super_nyquist_centres")
     spectra = {
@@ -51,6 +62,9 @@ def sampled(source, grid, starts, chunk):
             qcos = xp.cos(p + np.pi * u * (2 * f + df * u))
             terms = a * qcos
             day["midpoint"][:, part] = terms.sum(axis=0)
+            day["linear_amp_midpoint_phase"][:, part] = ((a + adot[..., j, None] * u) * qcos).sum(
+                axis=0
+            )
             if info["above_nyquist_centres"]:
                 day[names[-1]][:, part] = xp.where(above[..., j, None], 0.0, terms).sum(axis=0)
             fitted_amp, residual, carrier = source.eval_envelope(start + offsets[part])
@@ -117,12 +131,22 @@ def run(args, emit):
         ("midpoint", "dense"),
         ("midpoint", "fitted_amp_midpoint_phase"),
         ("fitted_amp_midpoint_phase", "fitted"),
+        ("fitted_amp_midpoint_phase", "dense"),
+        ("midpoint", "linear_amp_midpoint_phase"),
+        ("linear_amp_midpoint_phase", "fitted_amp_midpoint_phase"),
+        ("linear_amp_midpoint_phase", "fitted"),
+        ("linear_amp_midpoint_phase", "dense"),
     ]
     if info["above_nyquist_centres"]:
         pairs.append(("direct", "midpoint_without_super_nyquist_centres"))
     for left, right in pairs:
         a, b = spectra[left], spectra[right]
-        emit(dict(kind="score", left=left, right=right, **direct_control(inner, a, b)))
+        score = direct_control(inner, a, b)
+        if right == "dense":
+            # The first day includes the initial production response buffer.
+            w = weights[:, :, :1] if weights.ndim == 4 else weights
+            score["first_day_error"] = norm(sweep.h.make_inner(w), (a - b)[:, :1])
+        emit(dict(kind="score", left=left, right=right, **score))
     # Cross terms matter when the errors in consecutive approximations are correlated.
     deltas = [spectra[a] - spectra[b] for a, b in chain]
     gram = [[float(inner(a, b)) for b in deltas] for a in deltas]
