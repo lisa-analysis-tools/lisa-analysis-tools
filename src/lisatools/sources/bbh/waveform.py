@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from copy import copy, deepcopy
 from math import ceil
 from typing import Any, Optional, Tuple, TYPE_CHECKING
@@ -17,7 +18,7 @@ from ...domains import DomainSettingsBase
 from ...utils.constants import *
 from ...utils.typing import NDArrayLike
 from ...jax.jaxbase import JaxBase
-from ...response.tdionfly import signed_amplitude_through_nulls
+from ...response.tdionfly import signed_amplitude_through_nulls, waveform_stream
 from ..waveformbase import SNRWaveform, TDPyResponseWaveformBase, TDTDIOnFlyWaveformBase
 
 try:
@@ -550,9 +551,14 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             phase unwrap. ``None`` (default) gives 0.1 s with coarse graining (the post-merger step
             is then the mass-scaled ``C``) and the data ``dt`` without it.
         merger_response: With ``"production"``, replay the order-20 finite response on the
-            physical 5 s CPU strain clock near merger. Blend summed XYZ through a raised
+            physical 5 s strain clock near merger. Blend summed XYZ through a raised
             cosine from 256 to 512 total-mass times. Requires a configured buffer.
             The default ``"onfly"`` uses the ordinary output splines.
+
+        merger_backend: Bounded response implementation. "array" uses the waveform's
+            compiled CPU or CUDA receiver. "jax" fits the incident polarizations,
+            evaluates the discrete receiver and blends XYZ in x64 JAX on that device.
+            The on-fly tracks and public transform use the waveform's array backend.
 
         buffer_time: Pass the production pyResponse buffer in seconds to retain
             its output samples on the detector data clock. With ``None`` (the
@@ -572,6 +578,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         waveform_delta_t: Optional[float] = None,
         buffer_time: Optional[float] = None,
         merger_response: str = "onfly",
+        merger_backend: str = "array",
         **kwargs: Any,
     ) -> None:
 
@@ -586,6 +593,11 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             raise ValueError("merger_response must be 'onfly' or 'production'")
         if merger_response == "production" and not buffer_time:
             raise ValueError("merger_response='production' requires a positive production buffer_time")
+        if merger_backend not in ("array", "jax"):
+            raise ValueError("merger_backend must be 'array' or 'jax'")
+        if merger_backend == "jax" and merger_response != "production":
+            raise ValueError("merger_backend='jax' requires merger_response='production'")
+        self.merger_backend = merger_backend
         self.merger_response = merger_response
         self.buffer_time = buffer_time
         self._canonical_sample_clock = buffer_time is not None
@@ -598,23 +610,36 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             **kwargs,
         )
 
-        PhenomTHMWaveformBase.__init__(
-            self,
-            waveform_kwargs=waveform_kwargs,
-            Tobs=Tobs,
-            start_freq=start_freq,
-            ref_freq=ref_freq,
-            use_reference_time=use_reference_time,
-            use_coalescence_time=use_coalescence_time,
-        )
-
+        context = nullcontext()
         if merger_response == "production":
-            if self.xp is not np or self.dt != 5.0:
-                raise ValueError("merger_response='production' requires a NumPy CPU waveform at dt=5 s")
-            settings = self.wrapper_kwargs.copy()
-            settings.pop("node_grid")
-            settings.pop("zero_inclination")
-            self._merger_receiver = TDPyResponseWaveformBase(**settings, order=20, buffer_time=buffer_time)
+            import jax
+            from .merger_response import merger_device
+
+            if self.dt != 5.0:
+                raise ValueError("merger_response='production' requires dt=5 s")
+            self._merger_device = merger_device(self.xp)
+            context = jax.default_device(self._merger_device)
+
+        with context:
+            PhenomTHMWaveformBase.__init__(
+                self,
+                waveform_kwargs=waveform_kwargs,
+                Tobs=Tobs,
+                start_freq=start_freq,
+                ref_freq=ref_freq,
+                use_reference_time=use_reference_time,
+                use_coalescence_time=use_coalescence_time,
+            )
+
+            if merger_response == "production":
+                settings = self.wrapper_kwargs.copy()
+                settings.pop("node_grid")
+                settings.pop("zero_inclination")
+                if merger_backend == "jax":
+                    settings["force_backend"] = "jax"
+                self._merger_receiver = TDPyResponseWaveformBase(
+                    **settings, order=20, buffer_time=buffer_time
+                )
 
         if buffer_time is not None:
             # One uniform clock point suffices for Phentax to return the same
@@ -686,16 +711,18 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
 
     def _production_tracks(self, theta, runtime):
         """One source, sharing its fitted mode inputs across both response evaluations."""
+        import jax
         from .merger_response import project_merger
 
-        modes = self.get_amp_phase(*theta, **runtime)
-        tracks = super().build_tdi_tracks(*theta, _mode_samples=modes, **runtime)
-        support, clocks = self._production_support(
-            theta[:8], theta[-1], 1, **{k: runtime[k] for k in ("ref_freq", "start_freq", "t_min", "T")
-                                       if k in runtime}, with_clock=True)
-        tracks.set_sample_support(np.repeat(support, tracks.num_modes, axis=0))
-        patch = project_merger(self, theta, modes, tracks, support[0], *clocks[0])
-        return tracks, patch
+        with jax.default_device(self._merger_device), waveform_stream(self.xp):
+            modes = self.get_amp_phase(*theta, **runtime)
+            tracks = super().build_tdi_tracks(*theta, _mode_samples=modes, **runtime)
+            support, clocks = self._production_support(
+                theta[:8], theta[-1], 1, **{k: runtime[k] for k in ("ref_freq", "start_freq", "t_min", "T")
+                                           if k in runtime}, with_clock=True)
+            tracks.set_sample_support(self.xp.repeat(support, tracks.num_modes, axis=0))
+            patch = project_merger(self, theta, modes, tracks, support[0], *clocks[0])
+            return tracks, patch
 
     def evaluate_tdi_tracks(self, tracks):
         if getattr(self, "merger_response", "onfly") == "production":
@@ -711,7 +738,9 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         rows = []
         for theta, runtime in source_rows(self, args, kwargs):
             tracks, patch = self._production_tracks(theta, runtime)
-            times, xyz = super().evaluate_tdi_tracks(tracks)
+            # GBT evaluates the fitted envelope on its legacy CUDA stream.
+            with waveform_stream(self.xp):
+                times, xyz = super().evaluate_tdi_tracks(tracks)
             rows.append((times[0], xyz[0], patch))
         return assemble_rows(self, rows)
 
@@ -732,7 +761,8 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             **wrapper_kwargs,
             "waveform_delta_t": self.waveform_delta_t,
             "buffer_time": self.buffer_time,
-            **({"merger_response": merger} if merger == "production" else {}),
+            **({"merger_response": merger, "merger_backend": self.merger_backend}
+               if merger == "production" else {}),
         }
 
     @property
