@@ -104,3 +104,28 @@ on source 2 a hard replacement over ±60 total-mass times increased the residual
 to 76, while ±512 reduced it to 0.00563. The configured production and
 corrected model are also compared separately with the stored source injection.
 [Fixed-input, link and merger-window controls](../../scripts/validation/response_parity/light-projection.md)
+
+The tapered local response uses the full configured 5 s calculation within
+256 total-mass times of merger and blends it into the ordinary on-the-fly
+response by 512. The 47-day reference differences became 0.00573 on source 2
+and 0.00655 on source 3. At the two mixed proposals the worst absolute
+difference was 0.00659. The worst error in a predicted change was 0.00922.
+Each proposal used its own incident modes and physical clock. The local
+receiver processed fewer than 4,000 incident samples per source.
+
+Increasing the detector cadence tests a different physical question. With
+the production exterior held fixed, the filtered high-cadence merger on
+source 2 had a distance of 3.044 to its stored injection. Configured 5 s
+production had a distance of 4.948. On source 3 the corresponding distances
+were 0.433134 and 0.433144. Reproducing configured production and improving
+agreement with an injection can favor different merger treatments.
+[Mixed-proposal and injection measurements](../../scripts/validation/response_parity/bounded-proposals.md)
+· [Independent clock and aliasing controls](../../scripts/validation/response_parity/tdi-clock.md)
+
+On source 19 a separate test kept every physical knot and detector sample
+fixed and moved the response's internal time origin near merger. The
+fit-versus-direct difference fell from 0.5494 to 0.3392. This identifies
+absolute-clock precision as one contributor. The larger share of the
+original fit error was in the inspiral, on days 28–33. The public catalogue
+uses the original absolute clock.
+[Fixed-knot clock and output-density controls](../../scripts/validation/response_parity/row19-output-fit.md)
