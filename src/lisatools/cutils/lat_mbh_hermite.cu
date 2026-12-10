@@ -12,6 +12,17 @@
 namespace {
 struct ValueRate { double value, rate; };
 
+// NumPy rounds each product before the next addition. A fused multiply-add
+// can move a phase bound across the strict 0.6-radian routing threshold.
+static MBH_DEVICE double rounded_product(double a, double b) {
+#ifdef __CUDACC__
+    return __dmul_rn(a, b);
+#else
+    const volatile double product = a * b;
+    return product;
+#endif
+}
+
 // Keep the addition and power order of the fitted GPUBackendTools splines.
 static MBH_DEVICE ValueRate cubic(const MBHHermiteFit &fit, std::size_t fields,
                                    std::size_t field, std::size_t i, double t) {
@@ -19,7 +30,8 @@ static MBH_DEVICE ValueRate cubic(const MBHHermiteFit &fit, std::size_t fields,
     const std::size_t stride = fields * fit.nk;
     const double a = y[stride], b = y[2 * stride], c = y[3 * stride];
     const double x = t - fit.knots[i], xx = x*x;
-    return {y[0] + a*x + b*xx + c*(xx*x), a + (2*b)*x + (3*c)*xx};
+    return {y[0] + a*x + b*xx + c*(xx*x),
+            a + rounded_product(2*b, x) + rounded_product(3*c, xx)};
 }
 
 struct Endpoint { double re, im, dre, dim, rate; };
@@ -73,7 +85,7 @@ static MBH_DEVICE void prepare_cell(const MBHHermiteCells &p, std::size_t j) {
         const std::size_t cubic_phase = 3*(2*p.nch+1) + 2*p.nch;
         const double diff = p.proposal.poly[cubic_phase*p.proposal.nk + ip] -
                             p.reference.poly[cubic_phase*p.reference.nk + ir];
-        const double middle = (l.rate + r.rate - 3*diff*(width*width))/2;
+        const double middle = (l.rate + r.rate - rounded_product(3*diff, width*width))/2;
         p.bound[k] = width*fmax(fmax(fabs(l.rate), fabs(r.rate)), fabs(middle));
     }
 }
