@@ -1,4 +1,4 @@
-"""Small runner controls. Injected generators never load source data or start Phenom/JAX."""
+"""Runner controls with injected generators and no catalogue or waveform allocation."""
 
 import json
 from types import SimpleNamespace
@@ -177,3 +177,38 @@ def test_refuses_real_pixels_and_missing_array_labels():
         run.place((h, np.array([1 / 40]), np.array([grid.t0])), grid, np)
     with pytest.raises(ValueError, match="array backend"):
         run.place((h.astype(complex), [1 / 40], np.array([grid.t0])), grid, np)
+
+
+def test_numpy_scalar_start_override_reaches_both_phenom_solvers():
+    pytest.importorskip("bbhx.waveformbuild")
+    pytest.importorskip("jax")
+    from lisatools.jax.jaxbase import JaxBase
+    from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
+
+    class SolverCalled(Exception):
+        pass
+
+    durations = []
+
+    def observe(*params, t_min, T, **kwargs):
+        assert np.asarray(t_min) == np.float32(-1000)
+        durations.append(T)
+        raise SolverCalled
+
+    wf = SimpleNamespace(
+        xp=np,
+        buffer_time=15000.0,
+        dt=5.0,
+        phentax_delta_t=0.1,
+        waveform=SimpleNamespace(T=100.0, compute_strain_components_amp_phase=observe),
+        _uniform_clock=SimpleNamespace(initial_processing=observe),
+        get_reference_quantities=lambda *args, **kwargs: {},
+        _to_jax=JaxBase()._to_jax,
+    )
+    theta = (1.0,) * 8
+    runtime = dict(t_min=np.float32(-1000), T=80.0)
+    with pytest.raises(SolverCalled):
+        PhenomTHMTDIOnFlyWaveform._production_support(wf, theta, np.array([0.0]), 1, **runtime)
+    with pytest.raises(SolverCalled):
+        PhenomTHMTDIOnFlyWaveform.get_amp_phase(wf, *theta, merger_time=np.array([0.0]), **runtime)
+    assert durations == [5.0, 80.0]

@@ -125,7 +125,7 @@ def generators(src, orbit, preset, block, backend, scale, onfly_buffer="historic
     )
     full = PhenomTHMTDIWaveform(**kwargs)
     if onfly_buffer == "historical":
-        kwargs.pop("buffer_time")
+        kwargs.pop("buffer_time", None)
     for key in ("order", "run_async"):
         kwargs.pop(key, None)  # pyResponse options
     kwargs["waveform_kwargs"] = dict(
