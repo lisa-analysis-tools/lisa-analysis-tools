@@ -256,6 +256,26 @@ def _grid_arrays(grid, xp):
     return cache[key]
 
 
+def _power_integral(w, pad):
+    """Spectral power antiderivative, one column per fractional-bin offset."""
+    M = w.size
+    power = np.abs(np.fft.fft(w, pad * M).reshape(M, pad)) ** 2
+    energy = power.sum(axis=0)
+    if np.any(energy == 0):
+        return None
+    power /= energy
+    # Sum outward from Nyquist. Subtracting two cumulative sums that include
+    # the main lobe loses precision for small leakage tolerances.
+    mid = M // 2
+    return np.concatenate(
+        (
+            -np.cumsum(power[:mid][::-1], axis=0)[::-1],
+            np.zeros((1, pad)),
+            np.cumsum(power[mid:], axis=0),
+        )
+    )
+
+
 def _tone_guard(window, D, pad=8):
     """Worst outer-eighth energy fraction for tone offsets up to each radius.
 
@@ -267,21 +287,9 @@ def _tone_guard(window, D, pad=8):
     M = w.size
     edge = 7 * M // 16
     radius = np.arange(edge)
-    power = np.abs(np.fft.fft(w, pad * M).reshape(M, pad)) ** 2
-    energy = power.sum(axis=0)
-    if np.any(energy == 0):
+    integral = _power_integral(w, pad)
+    if integral is None:
         return np.full(edge, np.inf)
-    power /= energy
-    # Sum outward from Nyquist. Subtracting two cumulative sums that include
-    # the main lobe loses precision for small leakage tolerances.
-    mid = M // 2
-    integral = np.concatenate(
-        (
-            -np.cumsum(power[:mid][::-1], axis=0)[::-1],
-            np.zeros((1, pad)),
-            np.cumsum(power[mid:], axis=0),
-        )
-    )
 
     def fraction(shift):
         return (integral[M - edge - shift + 1] - integral[edge - shift]).max(axis=1)
@@ -293,7 +301,24 @@ def _tone_guard(window, D, pad=8):
 def _window_guards(window_bytes, strides):
     """Packed lookup for the decimated ladder, shared by grids with the same window."""
     window = np.frombuffer(window_bytes, dtype=np.float64)
-    tables = [_tone_guard(window, d) for d in strides if d > 2]
+    usable = [d for d in strides if d > 2]
+    tables = []
+    if usable:
+        N = window.size
+        integral = _power_integral(window, 8)
+        bins = np.arange(1, N // 2 + 1)
+        tail = (
+            np.full(bins.size, np.inf)
+            if integral is None
+            else (integral[N - bins + 1] - integral[bins]).max(axis=1)
+        )
+        for D in usable:
+            guard = _tone_guard(window, D)
+            # Decimation can fold a window sideband into the main lobe. Keep the
+            # full-rate leakage outside the candidate Nyquist interval within
+            # the estimated cell tolerance as well as checking its outer eighth.
+            edge = np.maximum(1, (N // D) // 2 - np.arange(guard.size) - 1)
+            tables.append(np.maximum(guard, KAPPA * tail[edge - 1]))
     sizes = np.asarray([t.size for t in tables], dtype=np.int64)
     return sizes.cumsum() - sizes, sizes - 1, np.concatenate(tables) if tables else np.empty(0)
 
