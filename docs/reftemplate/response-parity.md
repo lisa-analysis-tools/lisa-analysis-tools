@@ -27,8 +27,19 @@ The reference difference increased on sources 0, 1, 2, 4, 5 and 10. The
 largest remaining difference was 14.013 on source 3. For 16 sources the
 largest squared-error contribution still came from the merger day. The
 largest disagreement in a predicted change was 0.494 at 1× (source 19) and
-3.728 at 10× (source 3). The bounded 5 s merger calculation is a separate
-response option.
+3.728 at 10× (source 3).
+
+The optional CPU waveform with `merger_response="production"` computes the
+delayed links at production cadence near merger. Against configured production
+it reduced the absolute error for all 20 reference waveforms and all 40 mixed
+proposals. The reference median was 0.0187, with a range of 0.00248–0.531.
+The median disagreement in the predicted change was 0.0196 at 1× and 0.0227
+at 10×. Source 19 had the largest change errors, 0.472 and 0.493. Source 8
+was the one change comparison that increased, from 0.01304 to 0.01341 at 1×.
+The full-knot Hermite correction can use this same waveform for its reference,
+proposals and fallback. The direct STFT and reduced-knot implementations still
+use the ordinary on-the-fly response.
+[Bounded merger results, including the independent injection joins](../../scripts/validation/response_parity/production_merger/README.md)
 
 ## What this measures for a heterodyne
 

@@ -287,3 +287,18 @@ def test_cli_near_native_grid_and_complete_jsonl(monkeypatch, tmp_path, binding,
     assert records[-1]["kind"] == "complete" and records[-1]["bitwise_row_parity"]
     assert records[-1]["within_budget"] is False
     assert records[-1]["accepted_rows"] == records[-1]["accepted_over_budget"] > 0
+
+
+@pytest.mark.parametrize("options", [
+    ["--stage", "S2", "--methods", "native"],
+    ["--stage", "production", "--methods", "sparse"],
+    ["--stage", "production", "--methods", "native", "--backend", "cuda12x"],
+    ["--stage", "production", "--methods", "native", "--correction-backend", "jax"],
+])
+def test_unsupported_merger_timing_rejected_before_backend_setup(monkeypatch, options):
+    monkeypatch.setattr(sys, "argv", ["timing", "--index", "0", "--mojito", ".",
+                                     "--merger-response", "production", *options])
+    monkeypatch.setattr(timing, "runtime", lambda _: pytest.fail("backend setup attempted"))
+    with pytest.raises(SystemExit) as exc:
+        timing.main()
+    assert exc.value.code == 2

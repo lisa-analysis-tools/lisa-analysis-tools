@@ -37,6 +37,31 @@ In the singleton CPU check on source 19, this stage reproduced the independent
 1× full-knot correction error of 8.94e−11 with the 15,000 s production buffer.
 [Independent source 19 proposal](../../scripts/validation/response_parity/mbhb19-heterodyne-4d145794.jsonl)
 
+The bounded 5 s merger receiver is available on CPU with the full native-knot
+correction. This command measures its warm proposal cost and its independent
+fallback on the same physical parameters.
+
+```sh
+python scripts/validation/mbh_knot_timing.py --backend cpu --stage production --index 19 \
+    --merger-response production --methods native --correction-backend native --stft-preset run2 \
+    --directions 'random 0' --scales 1 --batches 1 --warmup 1 --repeat 3 --out mbhb19-bounded.jsonl
+```
+
+| MBHB | Merger response | Fallback, s | Full-knot correction, s | Fallback time / correction time |
+|---:|---|---:|---:|---:|
+| 3 | Ordinary on-the-fly | 15.88 | 5.74 | 2.76 |
+| 3 | Bounded production cadence | 10.84 | 3.87 | 2.80 |
+| 19 | Ordinary on-the-fly | 1.98 | 1.10 | 1.80 |
+| 19 | Bounded production cadence | 2.02 | 1.50 | 1.35 |
+
+These are medians of three timed singleton calls after one warm-up, one 1×
+mixed proposal per source. Each row used a separate process. The full-knot
+waveforms agreed with their own independent fallbacks to within 5.66e−10 in
+the Run 2 norm. The ratios compare methods within each run. Measuring the
+incremental cost of the merger operation itself would require a paired stage
+benchmark. GPU cost for this option remains open.
+[Raw timing samples and setup costs](../../scripts/validation/response_parity/production_merger/cpu-timings.jsonl)
+
 For EMRIs, run dense and compare as separate processes. The scratch archive holds dense pixels for exactly that source, backend and proposal list. Keep the two JSONL outputs. Repeat for indices 0 through 7. The `pilot` covers the reference and the same mixed direction at both scales across the band/tail choices. The `remaining` coverage adds the other proposal directions at the default policy and needs its own archive.
 
 ```sh

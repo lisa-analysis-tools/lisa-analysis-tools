@@ -153,6 +153,9 @@ def prepare(args, src, xp):
     else:
         options["start_freq"] = 2e-4
         span = src.orbit_span(start_freq=options["start_freq"])
+    merger_response = getattr(args, "merger_response", "onfly")
+    if merger_response == "production":
+        options["merger_response"] = merger_response
     orbit_kwargs = preset.orbit_kwargs()
     orbit = H.ms.orbits(args.mojito, span, force_backend=args.backend, **orbit_kwargs)
     wf = H.ms.mbh_waveform(src, orbit, sampling_dt=preset.sampling_dt, **options)
@@ -170,6 +173,7 @@ def prepare(args, src, xp):
         orbit_span_s=span,
         lead_s=options.get("lead"),
         buffer_time_s=options.get("buffer_time"),
+        merger_response=merger_response,
         start_freq_hz=float(wf.start_freq),
         noise=noise_meta,
         noise_orbit_backend=noise_orbit.backend_name,
@@ -390,9 +394,12 @@ def run(args, emit, xp, sync, backend):
         sync()
         start = perf_counter()
         if name == "full_fallback":
-            # The default adapter places the original, batched waveform on the analysis grid.
+            # Use the independent waveform on the same analysis grid as the correction.
             adapter = None
-            call = mbh_heterodyned_template(wf).fallback
+            options = {}
+            if args.merger_response == "production":
+                options = dict(method="native_hermite", correction_backend=args.correction_backend)
+            call = mbh_heterodyned_template(wf, **options).fallback
         else:
             options = {} if name == "sparse" else dict(method="native_hermite")
             options["correction_backend"] = args.correction_backend
@@ -448,6 +455,8 @@ def main():
     )
     p.add_argument("--stage", choices=("S2", "S4", "production"), default="S2",
                    help="waveform setup: archived lead (S2), fixed start (S4), or Run 2 MBHB block")
+    p.add_argument("--merger-response", choices=("onfly", "production"), default="onfly",
+                   help="production replays the finite-cadence merger on CPU; use --stage production --methods native")
     p.add_argument("--correction-backend", choices=("auto", "array", "native", "jax"),
                    default="auto", help="implementation of the proposal correction")
     p.add_argument("--index", type=int, required=True)
@@ -491,6 +500,12 @@ def main():
         p.error("Require 1 <= --keep <= --stride")
     if not np.isfinite(args.edge_seconds) or args.edge_seconds < 0:
         p.error("Supply a finite nonnegative edge window")
+    if args.merger_response == "production" and (
+        args.stage != "production" or args.backend != "cpu" or args.methods != ["native"]
+        or args.correction_backend == "jax"
+    ):
+        p.error("The production merger requires --stage production --backend cpu --methods native "
+                "and an array or native CPU correction")
     xp, sync, backend = runtime(args.backend)
     with args.out.open("x") if args.out else nullcontext(sys.stdout) as stream:
 
