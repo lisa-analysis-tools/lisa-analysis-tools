@@ -458,7 +458,20 @@ class CostTest(unittest.TestCase):
         tracks = _fit(merger_tracks(T_MERGE, T_START))
         grid = GRIDS["hann_hop4"]
         stats = {}
-        direct_stft(tracks, grid, 1e-5, max_depth=FULL, stats=stats)
+        from unittest.mock import patch
+        from lisatools.direct_stft import stft
+
+        observed = {True: 0, False: 0}
+        sampler = stft._family_track
+
+        def count_samples(tracks, summary, family, t, het, work, real=False):
+            observed[real] += int(summary.num_members[family].sum())
+            return sampler(tracks, summary, family, t, het, work, real)
+
+        with patch.object(stft, "_family_track", count_samples):
+            direct_stft(tracks, grid, 1e-5, max_depth=FULL, stats=stats)
+        self.assertEqual(stats["evaluations_full"], observed[True])
+        self.assertEqual(stats["evaluations"], sum(observed.values()))
         summary = knot_summary(tracks)
         cells = plan_cells(summary, grid, 1e-5, max_depth=FULL)
         table = plan_constants(grid, 1e-5, np).table
@@ -474,8 +487,20 @@ class CostTest(unittest.TestCase):
             | {"full_cadence", "full_cadence_evaluate", "full_cadence_rfft"},
         )
         self.assertGreater(stats["seconds"]["decimated_fft"], 0.0)
-        self.assertGreater(stats["evaluations"], int(planned["evaluations"]))
-        self.assertGreaterEqual(stats["evaluations_full"], int(planned["evaluations_full"]))
+        # Count the union of the planned full-rate intervals independently.
+        # Adjacent full-rate leaves share their taper samples in direct_stft.
+        seen = {}
+        for f, seg, a, e, hl, hr, d in zip(
+            cells.family, cells.segment, cells.a, cells.e, cells.h_l, cells.h_r, cells.D
+        ):
+            if d == 1:
+                if (f, seg) not in seen:
+                    seen[f, seg] = np.zeros(grid.nperseg, dtype=bool)
+                seen[f, seg][a - hl : e + hr] = True
+        full = sum(mask.sum() * summary.num_members[f] for (f, _), mask in seen.items())
+        planned_decimated = planned["evaluations"] - planned["evaluations_full"]
+        self.assertGreater(stats["evaluations"], full + planned_decimated)
+        self.assertGreaterEqual(stats["evaluations_full"], full)
         self.assertGreaterEqual(stats["full_buffers"], planned["full_buffers"])
         self.assertEqual(stats["rfft_points"], stats["full_buffers"] * 3 * grid.nperseg)
         for M, points in stats["fft_points"].items():
@@ -488,27 +513,41 @@ class BatchTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.tracks = _fit(merger_tracks(T_MERGE, T_START, onset=0.2 * DAY, null=3 * DAY))
+        # Include a single-mode row to exercise the retry loop alongside the
+        # multi-family first-FFT schedule. Keep the original three rows intact.
+        nodes = merger_tracks(
+            (*T_MERGE, T_MERGE[1]), (*T_START, T_START[1]), onset=0.2 * DAY, null=3 * DAY
+        )
+        keep = (nodes.row != 3) | (nodes.family == 0)
+        cls.tracks = cubic_tracks(
+            nodes.knots[keep], nodes.envelope[keep], nodes.phase[keep], nodes.row[keep],
+            nodes.family[keep],
+        )
 
     def test_template_alone_and_in_both_orders_is_bitwise_equal(self):
+        rows = self.tracks.num_rows
+        reverse_order = range(rows - 1, -1, -1)
         for key in ("tukey", "hann_hop4"):
             grid = GRIDS[key]
             for depth in DEPTHS:
                 stats = {}
                 batch = direct_stft(self.tracks, grid, 1e-4, max_depth=depth, stats=stats)
                 self.assertGreater(stats["redone"], 0)  # the check rounds are exercised
-                reverse = direct_stft(_select(self.tracks, [2, 1, 0]), grid, 1e-4, max_depth=depth)
-                for r in range(3):
+                reverse = direct_stft(_select(self.tracks, reverse_order), grid, 1e-4, max_depth=depth)
+                for r in range(rows):
                     alone = direct_stft(_select(self.tracks, [r]), grid, 1e-4, max_depth=depth)
                     where = f"{key} depth {depth} row {r}"
-                    np.testing.assert_array_equal(alone[0], batch[r], err_msg=where)
-                    np.testing.assert_array_equal(reverse[2 - r], batch[r], err_msg=where)
+                    expected = batch[r].view(np.uint64)
+                    np.testing.assert_array_equal(alone[0].view(np.uint64), expected, err_msg=where)
+                    np.testing.assert_array_equal(
+                        reverse[rows - 1 - r].view(np.uint64), expected, err_msg=where
+                    )
 
     def test_plan_alone_equals_plan_in_batch(self):
         summary = knot_summary(self.tracks)
         for (key, grid), depth in itertools.product(GRIDS.items(), DEPTHS):
             cells = plan_cells(summary, grid, 1e-4, max_depth=depth)
-            for r in range(3):
+            for r in range(self.tracks.num_rows):
                 mine = _select(self.tracks, [r])
                 alone = plan_cells(knot_summary(mine), grid, 1e-4, max_depth=depth)
                 part = cells.take(cells.row == r)
