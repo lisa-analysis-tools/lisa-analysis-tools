@@ -82,7 +82,7 @@ def versus_brick(template, truth, weights):
     )
 
 
-def compare_source(index, cache_dir, mojito, direct_dir=None):
+def compare_source(index, cache_dir, mojito, direct_dir=None, response_td=None):
     src = load_source(mojito, "emri", index)
     p = load_stft_preset("run2")
     with np.load(cache_dir / f"dense{index}.npz", allow_pickle=False) as archive:
@@ -136,6 +136,16 @@ def compare_source(index, cache_dir, mojito, direct_dir=None):
             raise ValueError("Direct template and source brick shapes differ")
         record["direct_vs_brick"] = versus_brick(direct, truth, weights)
         record["direct_vs_dense"] = direct_control(inner, direct, dense)
+    if response_td is not None:
+        # emri_response_parity saves both independently projected XYZ series
+        # on this source's detector samples, before the analysis window.
+        pair = np.load(response_td, mmap_mode="r", allow_pickle=False)
+        if pair.shape != (2, 3, len(grid.start), grid.nperseg):
+            raise ValueError(f"Unexpected response-pair shape {pair.shape}")
+        for channels, name in zip(pair, ("onfly", "windowed_pyresponse"), strict=True):
+            pixels = grid.transform(channels)
+            record[f"{name}_vs_brick"] = versus_brick(pixels, truth, weights)
+            record[f"{name}_vs_dense"] = direct_control(inner, pixels, dense)
     return record
 
 
@@ -149,13 +159,19 @@ def main():
     parser.add_argument(
         "--direct-dir", type=Path, help="optional zero-offset direct waveform pixels"
     )
+    parser.add_argument(
+        "--response-td", type=Path,
+        help="paired time series from emri_response_parity.py --td for one source",
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if not args.mojito:
         parser.error("Supply --mojito or set MOJITO_DATA_PATH")
+    if args.response_td is not None and len(args.indices) != 1:
+        parser.error("--response-td requires exactly one --indices entry")
     with args.out.open("x") as stream:
         for i in args.indices:
-            result = compare_source(i, args.cache_dir, args.mojito, args.direct_dir)
+            result = compare_source(i, args.cache_dir, args.mojito, args.direct_dir, args.response_td)
             print(json.dumps(result, allow_nan=False), file=stream, flush=True)
 
 
