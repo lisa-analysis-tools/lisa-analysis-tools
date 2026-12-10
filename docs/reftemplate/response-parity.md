@@ -147,3 +147,13 @@ pyResponse and on-the-fly changed the reported full-window error by less than
 amplitude within a day as the leading approximation on sources 3 and 6.
 [Source 3 reference](../../scripts/validation/emri_response_results/after3.jsonl)
 · [Signed-amplitude controls](run2-validation.md#reference-free-emri-waveform)
+
+The eight stored injections give an independent reference at the catalogue
+parameters. The dense-production distances to those injections span
+0.2080–0.8114. Substituting the corrected all-sample on-the-fly waveform
+changed any of the eight *distances* by at most 2.78e−6. This is the change
+in a norm against a third signal. The pairwise response differences are the
+separately measured 2.72e−5–3.39e−4 above. Regenerating the filtered injections
+reproduced every earlier dense-production score; doubling the filter context
+changed the weighted injection by at most 5.22e−6.
+[Three-way injection comparisons for all eight sources](../../scripts/validation/response_parity/emri-injections.jsonl)
