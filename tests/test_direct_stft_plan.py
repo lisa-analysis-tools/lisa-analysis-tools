@@ -221,7 +221,7 @@ class PartitionTest(unittest.TestCase):
     def test_cells_tile_each_span(self):
         """The cells of a (family, segment) follow each other without gap or overlap from the
         first sample of its span (its depth-0 cell) to the last; no crossfade at the span's
-        ends; between two cells, half the shorter of the two."""
+        ends; between two cells, a transition spanning half the shorter leaf."""
         for key, _, tol, spans, cells in self.plans():
             with self.subTest(grid=key, tol=tol):
                 pair = cells.family * 10**6 + cells.segment
@@ -235,7 +235,8 @@ class PartitionTest(unittest.TestCase):
                 np.testing.assert_array_equal(cells.h_l[first], 0)
                 np.testing.assert_array_equal(cells.h_r[last], 0)
                 length = cells.e - cells.a
-                shorter = np.minimum(length[~last], length[~first]) // 2
+                size = np.minimum(length[~last], length[~first])
+                shorter = np.maximum(size // 4, np.minimum(size // 2, 1))
                 np.testing.assert_array_equal(cells.h_r[~last], shorter)
                 np.testing.assert_array_equal(cells.h_l[~first], shorter)
                 self.assertGreater(cells.size, spans.size)  # the partition does cut
@@ -276,7 +277,7 @@ class PartitionTest(unittest.TestCase):
     def test_depths(self):
         """Depth 0 keeps each span whole. Depth 1 is the default. Larger depths are clamped to
         the full depth. A negative depth or an unknown string is refused. The planner
-        reports its host iterations over tree levels, ``7 depth + 5`` (1 at depth 0)."""
+        reports its host iterations over tree levels, ``6 depth + 5`` (1 at depth 0)."""
         grid = self.grids["tukey"]
         info = {}
         spans = plan_cells(self.summary, grid, 1e-4, max_depth=0, info=info)
@@ -286,11 +287,11 @@ class PartitionTest(unittest.TestCase):
         self.assertEqual(np.unique(spans.family * 10**6 + spans.segment).size, spans.size)
         default = plan_cells(self.summary, grid, 1e-4, info=info)
         one = plan_cells(self.summary, grid, 1e-4, max_depth=1)
-        self.assertEqual(info["tree_levels"], 7 * 1 + 5)
+        self.assertEqual(info["tree_levels"], 6 * 1 + 5)
         for name in ("family", "segment", "a", "e", "h_l", "h_r", "D", "j_c"):
             np.testing.assert_array_equal(getattr(default, name), getattr(one, name))
         full = plan_cells(self.summary, grid, 1e-4, max_depth=FULL, info=info)
-        self.assertEqual(info["tree_levels"], 7 * full_depth(grid.nperseg) + 5)
+        self.assertEqual(info["tree_levels"], 6 * full_depth(grid.nperseg) + 5)
         deeper = plan_cells(self.summary, grid, 1e-4, max_depth=99)
         for name in ("a", "e", "h_l", "h_r", "D", "j_c"):
             np.testing.assert_array_equal(getattr(deeper, name), getattr(full, name))

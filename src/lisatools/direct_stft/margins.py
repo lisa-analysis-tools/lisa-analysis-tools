@@ -36,6 +36,25 @@ __all__ = [
     "plan_constants",
 ]
 
+#: The a-posteriori check: a decimated cell fails when the energy in the outer eighth of its bins
+#: exceeds ``KAPPA * tol**2`` times its share of what its (row, segment)'s decimated cells put on
+#: the grid's kept bins (``band_energy`` summed over that pair's decimated cells, divided by their
+#: number, both after the first pass).
+#:
+#: Known limit: what aliases into a cell is everything outside its M bins, not its outer eighth.
+#: For a spectrum flat beyond the edge that is ``8 (D - 1)`` times the outer eighth, so a cell
+#: with such a floor just under the threshold can be wrong by up to ``sqrt(8 KAPPA (D - 1))``
+#: times its share of ``tol`` (about 1.1 at D = 8, 3.6 at D = 80); steeply falling tails (window
+#: leakage, the usual case) alias far less. ``KAPPA`` is calibrated on the cases below, not a bound.
+#:
+#: Calibration: lowered from the prototype's 10 (through 1, 0.3, 0.15, 0.1, 0.03) to 0.02, where
+#: two time-shifted smooth onsets on Hann hop 4 that 0.03 left at 1.05 and 1.51 tol come within
+#: tol. Verified on: the synthetic fixtures (4 x 3 grids x tol 1e-3 to 1e-5), smooth onsets, a
+#: narrow band, tones at f = 0 and Nyquist, tol 1e-6, the cached MBHB tracks (3 systems x the
+#: prototype's 3 grids x tol 1e-4 and 1e-5), and one cached system and one fixture shifted in
+#: time by 10 fractions of a segment.
+KAPPA = 0.02
+
 _MARGINS: dict = {}  # (window digest, window size, tol, pad) -> margin
 
 
@@ -205,12 +224,15 @@ class PlanConstants:
         g: The crossfades' leakage constant of :func:`design_crossfade`.
         table: Its crossfade table, on ``xp``.
         ladder: :func:`decimation_ladder` of ``nperseg``, ``(D, M)`` on ``xp``.
+        guard: Optional packed window response (table starts, last radii, powers),
+            one row per ladder stride greater than two.
     """
 
     margin: int
     g: float
     table: Any
     ladder: tuple
+    guard: tuple | None = None
 
 
 #: Per grid (a ``SegmentGrid`` hashes by identity), for as long as it lives: its device arrays and
@@ -234,6 +256,48 @@ def _grid_arrays(grid, xp):
     return cache[key]
 
 
+def _tone_guard(window, D, pad=8):
+    """Worst outer-eighth energy fraction for tone offsets up to each radius.
+
+    Sample the actual window at stride D. An 8x zero-padded FFT gives the
+    spectrum for eight fractional-bin tone offsets. Sliding the guard bins
+    over that power accounts for integer offsets in either direction.
+    """
+    w = window[::D]
+    M = w.size
+    edge = 7 * M // 16
+    radius = np.arange(edge)
+    power = np.abs(np.fft.fft(w, pad * M).reshape(M, pad)) ** 2
+    energy = power.sum(axis=0)
+    if np.any(energy == 0):
+        return np.full(edge, np.inf)
+    power /= energy
+    # Sum outward from Nyquist. Subtracting two cumulative sums that include
+    # the main lobe loses precision for small leakage tolerances.
+    mid = M // 2
+    integral = np.concatenate(
+        (
+            -np.cumsum(power[:mid][::-1], axis=0)[::-1],
+            np.zeros((1, pad)),
+            np.cumsum(power[mid:], axis=0),
+        )
+    )
+
+    def fraction(shift):
+        return (integral[M - edge - shift + 1] - integral[edge - shift]).max(axis=1)
+
+    return np.maximum.accumulate(np.maximum(fraction(radius), fraction(-radius)))
+
+
+@lru_cache(maxsize=8)
+def _window_guards(window_bytes, strides):
+    """Packed lookup for the decimated ladder, shared by grids with the same window."""
+    window = np.frombuffer(window_bytes, dtype=np.float64)
+    tables = [_tone_guard(window, d) for d in strides if d > 2]
+    sizes = np.asarray([t.size for t in tables], dtype=np.int64)
+    return sizes.cumsum() - sizes, sizes - 1, np.concatenate(tables) if tables else np.empty(0)
+
+
 def plan_constants(grid, tol, xp) -> PlanConstants:
     """The :class:`PlanConstants` of a (grid, tol), computed on the host and copied to ``xp`` once
     per grid, tolerance and device. A grid whose ``nperseg`` allows no decimation warns here,
@@ -244,5 +308,11 @@ def plan_constants(grid, tol, xp) -> PlanConstants:
         g, table = design_crossfade(float(tol))
         D, M = decimation_ladder(grid.nperseg)
         margin = window_margin(grid.window, float(tol))
-        cache[key] = PlanConstants(margin, g, xp.asarray(table), (xp.asarray(D), xp.asarray(M)))
+        guard_key = ("window_guards", _device(xp))
+        if guard_key not in cache:
+            host = _window_guards(np.asarray(grid.window, dtype=np.float64).tobytes(), tuple(D))
+            cache[guard_key] = tuple(xp.asarray(a) for a in host) if host[0].size else None
+        cache[key] = PlanConstants(
+            margin, g, xp.asarray(table), (xp.asarray(D), xp.asarray(M)), cache[guard_key]
+        )
     return cache[key]

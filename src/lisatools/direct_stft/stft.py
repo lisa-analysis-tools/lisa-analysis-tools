@@ -27,14 +27,15 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 
 import numpy as np
 
 from ..reftemplate.grid import SegmentGrid
 from ..utils.utility import get_array_module
 from ._family import prepare_family_track
-from ._tiling import DEFAULT_MAX_PAIRS, Workspace
-from .margins import _grid_arrays, crossfade, plan_constants
+from ._tiling import DEFAULT_MAX_PAIRS, Workspace, ordered_add_at as _add_at
+from .margins import KAPPA, _grid_arrays, crossfade, plan_constants
 from .plan import CellTable, escalate, full_cadence_pairs, live_pairs, plan_cells
 from .tracks import CubicTracks, KnotSummary, evaluate, knot_summary
 
@@ -48,24 +49,6 @@ __all__ = [
     "dense_stft",
 ]
 
-#: The a-posteriori check: a decimated cell fails when the energy in the outer eighth of its bins
-#: exceeds ``KAPPA * tol**2`` times its share of what its (row, segment)'s decimated cells put on
-#: the grid's kept bins (``band_energy`` summed over that pair's decimated cells, divided by their
-#: number, both after the first pass).
-#:
-#: Known limit: what aliases into a cell is everything outside its M bins, not its outer eighth.
-#: For a spectrum flat beyond the edge that is ``8 (D - 1)`` times the outer eighth, so a cell
-#: with such a floor just under the threshold can be wrong by up to ``sqrt(8 KAPPA (D - 1))``
-#: times its share of ``tol`` (about 1.1 at D = 8, 3.6 at D = 80); steeply falling tails (window
-#: leakage, the usual case) alias far less. ``KAPPA`` is calibrated on the cases below, not a bound.
-#:
-#: Calibration: lowered from the prototype's 10 (through 1, 0.3, 0.15, 0.1, 0.03) to 0.02, where
-#: two time-shifted smooth onsets on Hann hop 4 that 0.03 left at 1.05 and 1.51 tol come within
-#: tol. Verified on: the synthetic fixtures (4 x 3 grids x tol 1e-3 to 1e-5), smooth onsets, a
-#: narrow band, tones at f = 0 and Nyquist, tol 1e-6, the cached MBHB tracks (3 systems x the
-#: prototype's 3 grids x tol 1e-4 and 1e-5), and one cached system and one fixture shifted in
-#: time by 10 fractions of a segment.
-KAPPA = 0.02
 #: Below this tolerance :func:`direct_stft` returns :func:`dense_stft`: the band and check
 #: heuristics are calibrated for ``TOL_FLOOR <= tol <= 1e-2``, and the spline tracks' own spectral
 #: tail sits near 1e-7.
@@ -190,7 +173,7 @@ def direct_stft(
             full.append(again.take(again.D == 1))
             todo = again.take(again.D > 1)
     with _stage(seconds, "full_cadence_evaluate", xp):
-        full = CellTable.concatenate(full)
+        full = _join_full_cells(CellTable.concatenate(full))
     buffers = _full_cadence(tracks, summary, grid, full, table, out, work, seconds)
     if stats is not None:
         evaluations, at_full = _evaluations(summary, full)
@@ -535,6 +518,28 @@ def _accumulate(out, cells, index, values, bins):
     _add_at(out, target, values)
 
 
+def _join_full_cells(cells):
+    """Cancel complementary internal tapers before sampling adjacent full-cadence leaves.
+
+    The planner gives each boundary two identical half-widths. The left and right
+    weights sum to one throughout that overlap. Preserve both external tapers,
+    including any next to a decimated leaf. Families have globally unique indices.
+    """
+    if cells.size < 2:
+        return cells
+    xp = cells.xp
+    cells = cells.take(xp.lexsort(xp.stack((cells.a, cells.segment, cells.family))))
+    join = (
+        (cells.family[1:] == cells.family[:-1])
+        & (cells.segment[1:] == cells.segment[:-1])
+        & (cells.a[1:] == cells.e[:-1])
+        & (cells.h_l[1:] == cells.h_r[:-1])
+    )
+    starts = xp.flatnonzero(xp.concatenate((xp.ones(1, dtype=bool), ~join)))
+    ends = xp.concatenate((starts[1:] - 1, xp.asarray([cells.size - 1])))
+    return replace(cells.take(starts), e=cells.e[ends], h_r=cells.h_r[ends])
+
+
 def _full_cadence(tracks, summary, grid, cells, table, out, work, seconds=None):
     """Accumulate each live (row, segment) once, in table order, with tiled real FFT buffers."""
     xp = tracks.xp
@@ -717,18 +722,3 @@ def _evaluations(summary, cells):
     xp = cells.xp
     pairs = summary.num_members[cells.family] * _extent(cells)[1]
     return xp.sum(pairs), xp.sum(xp.where(cells.D == 1, pairs, 0))
-
-
-def _add_at(out, index, values):
-    """Indexed addition in input order, including the previous value at each target.
-
-    On CUDA each output has one writer. Sort contributions by target and original position,
-    then sum each run serially on device. Seeding with the previous output also preserves
-    order when a run crosses a tile boundary.
-    """
-    if get_array_module(out) is np:
-        np.add.at(out, index, values)
-    else:
-        from ._cupy import add_at
-
-        add_at(out, index, values)

@@ -4,7 +4,7 @@ import operator
 
 import numpy as np
 
-from ..utils.utility import asnumpy
+from ..utils.utility import asnumpy, get_array_module
 
 DEFAULT_MAX_PAIRS = 262_144
 
@@ -56,3 +56,18 @@ class Workspace:
             stop = max(first + 1, int(np.searchsorted(points, spent + self.limit, side="right")))
             yield order[begin : ends[stop - 1]]
             first = stop
+
+
+def ordered_add_at(out, index, values):
+    """Indexed addition in input order, including the previous value at each target.
+
+    On CUDA each output has one writer. Sort contributions by target and original position,
+    then sum each run serially on device. Seeding with the previous output also preserves
+    order when a run crosses a tile boundary.
+    """
+    if get_array_module(out) is np:
+        np.add.at(out, index, values)
+    else:
+        from ._cupy import add_at
+
+        add_at(out, index, values)

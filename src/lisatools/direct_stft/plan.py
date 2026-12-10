@@ -31,7 +31,8 @@ from typing import Any
 import numpy as np
 
 from ..utils.utility import get_array_module
-from .margins import _grid_arrays, crossfade_margin, pick, plan_constants
+from ._tiling import ordered_add_at
+from .margins import KAPPA, _grid_arrays, crossfade_margin, pick, plan_constants
 from .tracks import SPAN_FLOOR, KnotSummary, range_max, range_min
 
 __all__ = [
@@ -60,10 +61,10 @@ MIN_BINS = 16
 #: block); it sets the full depth.
 MIN_CELL = 64
 
-#: The four range quantities of a node (``nu_lo``, ``nu_hi``, ``amp``, ``damp``): the ``xp``
-#: function that combines two, and the value of an empty node (combines into nothing).
-_COMBINE = ("minimum", "maximum", "maximum", "maximum")
-_EMPTY = (np.inf, -np.inf, 0.0, 0.0)
+
+def _halfwidth(length, xp):
+    """A transition spans half the shorter leaf. Keep one sample per side when it fits."""
+    return xp.maximum(length // 4, xp.minimum(length // 2, 1))
 
 
 @dataclass(frozen=True, eq=False)  # array fields: equality is identity
@@ -167,8 +168,8 @@ def plan_cells(
 
     The span of a (row, family, segment) whose segment overlaps the family's active span (the
     segment's samples inside it, one more on each side) is partitioned into cells: one cell at
-    depth 0, the leaves of its dyadic tree otherwise (:func:`_partition`), with crossfades of half
-    the shorter of two neighbours. Then each cell gets its band with its own extent and crossfades
+    depth 0, the leaves of its dyadic tree otherwise (:func:`_partition`), with a crossfade spanning half
+    the shorter neighbouring leaf. Then each cell gets its band with its own extent and crossfades
     (:func:`_fit`), ``(D, M)`` from the ladder and ``j_c`` the band's centre. It is done at full
     cadence (``D = 1``) when it has no usable band: only ``D <= 2`` holds it (:func:`_ladder_fit`),
     it overlaps a hard edge of the track, or its envelope is zero at all its knots (the spline's
@@ -224,7 +225,67 @@ def plan_cells(
     # j_c from finite bands only (a full-cadence cell's band may be infinite); the offsets of an
     # FFT of M points are [-M/2, M/2), so the upper middle covers [lo, hi] when M = hi - lo + 1
     j_c = (xp.where(full, 0.0, lo) + xp.where(full, 0.0, hi) + 1) // 2
+    if cells.size and constants.guard is not None:
+        D = _window_fit(
+            grid,
+            cells,
+            summary,
+            tuple(x[keep] for x in ranges),
+            constants,
+            tol,
+            D,
+            j_c,
+            full,
+            ta[keep],
+            tb[keep],
+        )
     return replace(cells, D=xp.where(full, 1, D), j_c=j_c.astype(xp.int64))
+
+
+def _window_fit(grid, cells, summary, ranges, constants, tol, D, center, full, ta, tb):
+    """Choose the first FFT length for uninterrupted, in-band, multi-family segments.
+
+    Estimate the fraction of pair energy in each cell from its envelope and duration.
+    Search the measured window leakage over the family's intrinsic bandwidth. The
+    estimate schedules the first transform only. Dropping, hard edges, the measured
+    leakage check and the retry rule are independent of this estimate.
+    """
+    xp = cells.xp
+    N = grid.nperseg
+    low, high = _intrinsic_band(ranges, grid.duration, tol, xp)
+    amp = ranges[2]
+    radius = xp.maximum(center - low, high - center)
+    radius = xp.clip(xp.ceil(radius), 0, N).astype(xp.int64)
+    folded = xp.minimum(center % N, (-center) % N)
+    in_band = (folded - radius >= grid.bin_lo) & (folded + radius < grid.bin_lo + grid.num_freqs)
+
+    pair = cells.row * grid.start.size + cells.segment
+    power = amp**2 * ((cells.e - cells.a) / N)
+    totals = xp.zeros(summary.num_rows * grid.start.size)
+    ordered_add_at(totals, pair, xp.where(~full & in_band, power, 0.0))
+    counts = xp.bincount(pair[~full], minlength=totals.size)
+    denom = counts[pair] * power
+    budget = KAPPA * tol**2 * totals[pair] / xp.where(denom > 0, denom, 1.0)
+
+    starts, last, guard_power = constants.guard
+    offset = xp.minimum(radius[:, None], last)
+    leakage = guard_power[starts + offset]
+    fits = (radius[:, None] <= last) & (leakage <= budget[:, None])
+    # Require the full segment to be inside the unpadded track, away from its onset
+    # and termination. A clipped or tapered subcell needs its own window model.
+    knots = summary.knots
+    eligible = (
+        ~full
+        & in_band
+        & (counts[pair] > 1)
+        & (denom > 0)
+        & (cells.a == 0)
+        & (cells.e == N)
+        & (ta > knots[cells.family, summary.edge_lo[cells.family]])
+        & (tb < knots[cells.family, summary.edge_hi[cells.family]])
+        & fits.any(axis=1)
+    )
+    return xp.where(eligible, constants.ladder[0][xp.argmax(fits, axis=1)], D)
 
 
 def escalate(
@@ -320,6 +381,14 @@ def _ranges(summary, family, ta, tb):
     )
 
 
+def _intrinsic_band(ranges, duration, tol, xp):
+    """Carrier interval in bins, widened for the envelope's rate of change."""
+    nu_lo, nu_hi, amp, damp = ranges
+    rate = damp / xp.where(amp > 0, amp, 1.0)
+    dnu = np.log(1.0 / tol) / (2 * np.pi) * rate
+    return (nu_lo - dnu) * duration, (nu_hi + dnu) * duration
+
+
 def _fit(summary, grid, tol, constants, family, ta, tb, ranges, piece):
     """The band of pieces of a segment (cells or tree nodes) and how they can be transformed.
 
@@ -345,18 +414,16 @@ def _fit(summary, grid, tol, constants, family, ta, tb, ranges, piece):
     """
     xp = get_array_module(ta)
     N = grid.nperseg
-    nu_lo, nu_hi, amp, damp = ranges
-    rate = damp / xp.where(amp > 0, amp, 1.0)
-    dnu = np.log(1.0 / tol) / (2 * np.pi) * rate
+    amp = ranges[2]
+    low, high = _intrinsic_band(ranges, grid.duration, tol, xp)
     sides = xp.maximum(
         crossfade_margin(constants.g, N, piece.h_l, xp),
         crossfade_margin(constants.g, N, piece.h_r, xp),
     )
     touches = (piece.a == 0) | (piece.e == N)
     K = xp.maximum(sides, xp.where(touches, constants.margin, 0))
-    T = grid.duration
-    lo = xp.floor((nu_lo - dnu) * T - K)
-    hi = xp.ceil((nu_hi + dnu) * T + K)
+    lo = xp.floor(low - K)
+    hi = xp.ceil(high + K)
     # the width as a float clamped before the int cast: a band may be infinite
     need = xp.maximum(xp.minimum(hi - lo + 1, N + 1), MIN_BINS).astype(xp.int64)
     D, M, wide = _ladder_fit(constants.ladder, need, xp)
@@ -460,7 +527,7 @@ def _partition(summary, grid, tol, constants, spans, depth, fft_weight):
     passes: the real FFT of a (row, segment)'s full-cadence buffer is charged to each node at full
     cadence on the first, and not charged on the second where the first gives that (row, segment)
     a node at full cadence anyway; then the 2:1 balance (:func:`_balance`). Crossfade half-widths:
-    half the shorter of two neighbouring leaves.
+    a quarter of the shorter of two neighbouring leaves.
 
     Returns:
         ``(cells, levels)``: the leaves as cells, pair-major and in sample order (``D = 1``,
@@ -468,7 +535,7 @@ def _partition(summary, grid, tol, constants, spans, depth, fft_weight):
         iterations over tree levels.
     """
     xp = spans.xp
-    N, NT, dt = grid.nperseg, grid.start.size, grid.dt
+    N, NT = grid.nperseg, grid.start.size
 
     def column(x):
         return x[:, None]
@@ -480,19 +547,7 @@ def _partition(summary, grid, tol, constants, spans, depth, fft_weight):
         size=column(spans.e - spans.a),
         members=column(summary.num_members[spans.family]),
     )
-    # the range quantities of the finest nodes from the tables, then level by level pairwise
-    index = xp.arange(2**depth)
-    a, e = tree.bound(index, depth), tree.bound(index + 1, depth)
-    family = xp.broadcast_to(tree.family, a.shape)
-    finest = _ranges(summary, family, tree.first + a * dt, tree.first + (e - 1) * dt)
-    ranges = [None] * depth + [[xp.where(e > a, x, v) for x, v in zip(finest, _EMPTY)]]
-    for level in range(depth - 1, -1, -1):  # host loop over tree levels
-        ranges[level] = [
-            getattr(xp, op)(x[:, 0::2], x[:, 1::2]) for op, x in zip(_COMBINE, ranges[level + 1])
-        ]
-    costs = []
-    for level in range(depth + 1):  # host loop over tree levels
-        costs.append(_node_costs(summary, grid, tol, constants, tree, level, ranges[level]))
+    costs = [_node_costs(summary, grid, tol, constants, tree, level) for level in range(depth + 1)]
     weight = fft_weight * summary.num_channels
     fee = weight * N / 2
     leaf, full = _select(costs, xp.full((spans.size, 1), fee), weight)
@@ -502,17 +557,16 @@ def _partition(summary, grid, tol, constants, spans, depth, fft_weight):
     buffered[xp.where(full.any(axis=1), pair, size - 1)] = True
     leaf, _ = _select(costs, column(xp.where(buffered[pair], 0.0, fee)), weight)
     leaf = _balance(leaf, depth)
-    levels = 2 * depth + 1 + 2 * 2 * (depth + 1) + depth  # the loops above, _select's, _balance's
+    levels = (depth + 1) + 2 * 2 * (depth + 1) + depth  # the loops above, _select's, _balance's
     return _leaves(spans, tree, leaf, depth), levels
 
 
-def _node_costs(summary, grid, tol, constants, tree, level, ranges):
+def _node_costs(summary, grid, tol, constants, tree, level):
     """The cost terms of the nodes of one level, each ``(P, 2^level)``.
 
-    A node's band is that of :func:`_fit` over the node and both its neighbours (the range
-    quantities and the hard-edge test), with crossfades of half its length where it has a
-    neighbour (the most a leaf may get). Evaluations ``ext * members`` at full cadence and
-    ``ceil(ext / D) * members`` decimated, ``ext`` the node with its crossfades.
+    Query the knot and hard-edge ranges over the samples the node could evaluate,
+    including a crossfade on each internal boundary. A shorter selected neighbour
+    can narrow the final crossfade, so the final leaves are fitted again.
 
     Returns:
         ``(decimated, full, decimable, M, skip)``: the evaluations decimated and at full cadence;
@@ -525,20 +579,15 @@ def _node_costs(summary, grid, tol, constants, tree, level, ranges):
     bounds = tree.bound(index, level)
     a, e = bounds[:, :-1], bounds[:, 1:]
     length = e - a
-    near = []
-    for x, name, empty in zip(ranges, _COMBINE, _EMPTY):
-        op, pad = getattr(xp, name), xp.full((x.shape[0], 1), empty)
-        side = op(xp.concatenate([pad, x[:, :-1]], axis=1), xp.concatenate([x[:, 1:], pad], 1))
-        near.append(xp.where(length > 0, op(x, side), 0.0))  # empty: a finite stand-in, skipped
-    # the times of the node and both neighbours
-    ta = tree.first + bounds[:, xp.maximum(index[:-1] - 1, 0)] * dt
-    tb = tree.first + (bounds[:, xp.minimum(index[1:] + 1, 2**level)] - 1) * dt
-    half = length // 2
+    half = _halfwidth(length, xp)
     h_l = xp.where(a > tree.a0, half, 0)
     h_r = xp.where(e < tree.a0 + tree.size, half, 0)
+    ta = tree.first + (a - h_l) * dt
+    tb = tree.first + (e + h_r - 1) * dt
+    ranges = _ranges(summary, tree.family, ta, xp.maximum(ta, tb))
     piece = _Piece(a, e, h_l, h_r)
     _, _, D, M, decimable, dropped = _fit(
-        summary, grid, tol, constants, tree.family, ta, tb, near, piece
+        summary, grid, tol, constants, tree.family, ta, tb, ranges, piece
     )
     ext = length + h_l + h_r
     return -(-ext // D) * tree.members, ext * tree.members, decimable, M, (length == 0) | dropped
@@ -631,7 +680,7 @@ def _balance(leaf, depth):
 
 def _leaves(spans, tree, leaf, depth) -> CellTable:
     """The cells of the leaves: pair-major, in sample order, empty leaves left out (one
-    read-back: their number); crossfade half-widths half the shorter of two neighbours."""
+    read-back: their number); crossfade widths from the shorter neighbour."""
     xp = spans.xp
     index = xp.arange(2**depth)
     node = index >> (depth - leaf)
@@ -640,7 +689,7 @@ def _leaves(spans, tree, leaf, depth) -> CellTable:
     a, e = a[p, j], e[p, j]
     count = p.shape[0]
     length = e - a
-    h = xp.where(p[1:] == p[:-1], xp.minimum(length[1:], length[:-1]) // 2, 0)
+    h = xp.where(p[1:] == p[:-1], _halfwidth(xp.minimum(length[1:], length[:-1]), xp), 0)
     zero = xp.zeros(1, dtype=xp.int64)
     h_l = xp.concatenate([zero, h])[:count]
     h_r = xp.concatenate([h, zero])[:count]

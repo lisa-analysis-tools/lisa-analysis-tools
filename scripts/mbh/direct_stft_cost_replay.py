@@ -1,9 +1,10 @@
 """Replay the nine legacy evaluation-count failures against an accuracy-matched prototype.
 
-Reads cached knots only. Prints one JSON record per case. The exit status is nonzero
-if either transform fails accuracy or the matched full-depth cost exceeds 1.5x.
+Reads cached knots only. Use --all for all 18 cases. Prints a JSON record per case.
+The exit status covers accuracy and both the raw and matched 1.5x cost gates.
 """
 
+import argparse
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +40,7 @@ def replay(system, name, grid, core_grid, nominal, old, tracks, ref):
     # Measure per-segment counts to distinguish full-cadence work from retries.
     costs = []
     worst = 0.0
+    complex_points = rfft_points = 0
     for i in range(len(grid.starts)):
         stats = {}
         h = direct_stft(
@@ -50,6 +52,8 @@ def replay(system, name, grid, core_grid, nominal, old, tracks, ref):
             stats=stats,
         )
         worst = max(worst, score(h[0], ref[:, i : i + 1]))
+        complex_points += sum(stats["fft_points"].values())
+        rfft_points += stats["rfft_points"]
         costs.append([stats[k] for k in ("evaluations", "evaluations_full", "redone")])
     count, full, redone = (int(n) for n in np.sum(costs, axis=0))
     trials = []
@@ -75,12 +79,16 @@ def replay(system, name, grid, core_grid, nominal, old, tracks, ref):
         raise RuntimeError(f"No matching prototype for {system}/{name}/{nominal:g}")
     excess = np.array(costs)[:, 0] - info["evals"]
     peak = int(excess.argmax())
+    raw_pass = count <= 1.5 * trials[0]["evaluations"]
+    matched_pass = count <= 1.5 * trials[-1]["evaluations"]
     return dict(
         system=system,
         grid=name,
         nominal=nominal,
         worst=worst,
         evaluations=count,
+        complex_fft_points=complex_points,
+        rfft_points=rfft_points,
         evaluations_full=full,
         redone=redone,
         trials=trials,
@@ -89,7 +97,9 @@ def replay(system, name, grid, core_grid, nominal, old, tracks, ref):
         matched_ratio=count / trials[-1]["evaluations"],
         peak_excess_segment=peak,
         peak_excess_evaluations=int(excess[peak]),
-        passes=worst <= nominal and count <= 1.5 * trials[-1]["evaluations"],
+        raw_pass=raw_pass,
+        matched_pass=matched_pass,
+        passes=worst <= nominal and raw_pass and matched_pass,
     )
 
 
@@ -98,7 +108,12 @@ def main():
     grids = prototype.make_grids(args, validation.N_DATA)
     core_grids = validation.prototype_grids()
     passed = True
-    for system, grid_id, tols in CASES:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--all", action="store_true", help="replay all cached system/grid pairs")
+    cases = CASES
+    if parser.parse_args().all:
+        cases = [(s, i, (1e-4, 1e-5)) for s in validation.SYSTEMS for i in range(len(grids))]
+    for system, grid_id, tols in cases:
         grid = grids[grid_id]
         with np.load(Path(validation.CACHE) / f"tracks_{system}_30d.npz") as data:
             old = prototype.Tracks(data["x"], data["c"], data["phi"])
