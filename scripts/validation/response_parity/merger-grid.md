@@ -36,3 +36,14 @@ Specifying `response_grid` on the native Hermite factory uses the full waveform 
 Replay the raw prefix scan with `--public --scan-prefix` and the waveform revision before automatic prefix protection. The measured process peaked at 5,327,077,376 bytes of process RSS, including both waveform generators, covariance weights, full pixel arrays and checks of both consumers.
 
 The focused device check is `tests/test_mbh_onfly_tracks.py::MergerNodeGeometryTest::test_cupy_preserves_native_and_detector_clocks`. It compares NumPy and resident CuPy nodes for the full and thinned grids, including the configured discard. The existing `tests/test_mbh_onfly_gpu.py::MBHTemplatesOnGPUTest::test_onfly_heavy_coarse_grained` compares full public CPU and GPU waveforms.
+
+## Committed prefix verification
+
+The public run at integration revision `989c8e9a` exercised the four-knot prefix from `f1201e0c` with opposite detector arrival shifts of +495.445 s and −445.888 s. The standalone protected onset and total norms matched the four-knot trials above. Full and thinned native CPU samples agreed with the fitted mode samples at every tested merger label. All used cubic coefficients matched the direct-STFT consumer at `784f6a56`.
+
+| Row | Protected stride-four knots | 1% distance correction vs full, unprotected | 1% distance correction vs full, protected | Protected correction onset contribution |
+|---:|---:|---:|---:|---:|
+| 19 | 6,812 | 0.499344 | 0.009002 | 0.000456 |
+| 18 | 4,932 | 0.010667 | 0.002696 | 0.000119 |
+
+Both proposals used the native correction. For each row the public reference and fallback pixels remained bit-identical to the full on-the-fly waveform. Peak CPU process RSS was 4,246,880,256 bytes for these two rows. The complete receipts are in `merger-public-protected.jsonl`.
