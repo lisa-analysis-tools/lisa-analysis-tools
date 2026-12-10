@@ -4,6 +4,7 @@ from copy import copy
 
 from gpubackendtools.interpolate import CubicSplineInterpolant
 
+from .local_clock import at_epoch
 from .tdionfly import TDIonTheFly, TDTDIOutput, waveform_stream
 
 
@@ -39,21 +40,22 @@ def _batch_responses(waveform, inputs, fill_splines):
     # The GBT fits and existing orbit/config objects use the legacy CUDA stream.
     # Both directions of the handoff precede release of the original input owners.
     with waveform_stream(xp):
+        epoch = getattr(waveform, "response_epoch", None)
         response = TDIonTheFly(waveform.sampling_frequency, sum(v[0].shape[0] for v in inputs),
                                tdi_config=waveform.tdi_config, orbits=waveform.orbits,
-                               force_backend=backend)
+                               force_backend=backend, _orbit_epoch=epoch)
         groups = []
         for times, x, amplitude, phase, sky in inputs:
             # Fit on each original physical grid. Extra knots change the boundary conditions.
             rows, n = times.shape
             groups.append((xp.empty((rows, 7, n), dtype=xp.float64),
                            xp.empty((rows, 5, n), dtype=xp.complex128),
-                           xp.ascontiguousarray(times), xp.stack(sky, axis=1),
-                           *_fit_pair(x, amplitude, phase, xp, backend)))
+                           xp.ascontiguousarray(at_epoch(times, epoch)), xp.stack(sky, axis=1),
+                           *_fit_pair(at_epoch(x, epoch), amplitude, phase, xp, backend)))
         waveform.backend.mbh_ragged_tdi(response.cpp_orbits, response.cpp_tdi_config, tuple(groups))
         outputs = [
-            TDTDIOutput(times, out[:, :3], out[:, 3:6], out[:, 6],
+            TDTDIOutput(original[0], out[:, :3], out[:, 3:6], out[:, 6],
                         fill_splines=fill_splines, force_backend=backend)
-            for out, _, times, *_ in groups
+            for original, (out, *_) in zip(inputs, groups, strict=True)
         ]
     return outputs

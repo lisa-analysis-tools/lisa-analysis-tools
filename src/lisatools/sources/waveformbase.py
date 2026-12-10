@@ -22,6 +22,7 @@ import numpy as np
 # stft_tof merge: fastlisaresponse is retired -- these live in
 # lisatools.response since Phase 3B/3E.
 from ..response import pyResponseTDI
+from ..response.local_clock import fixed_epoch, response_at_epoch
 from ..response.tdiconfig import TDIConfig
 from ..response.tdionfly import TDTDIonTheFly, TDTDIOutput
 
@@ -1430,6 +1431,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         data_t0: float = None,
         tukey_alpha: float = 0.01,
         force_backend: str = "cpu",
+        response_epoch: Optional fixed absolute time in seconds near the observation.
+            Delayed mode and orbit evaluations subtract this origin for all parameter rows.
+            Detector output labels and support use the observation clock. The default is None.
         node_grid: ``None`` (default) runs the response at the input times. Else a callable
             ``node_grid(times (n,), frequencies (S, n), amplitudes (S, n)) -> (K,)`` returning a
             binary's response nodes, increasing, from ``times[0]`` to ``times[-1]``, K >= 4, from
@@ -1457,6 +1461,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         output_backend: str = None,
         force_backend: str = "cpu",
         node_grid: Callable | None = None,
+        response_epoch: float | None = None,
     ) -> None:
 
         if tdi_channels != "XYZ":
@@ -1495,6 +1500,12 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         self.zero_inclination = zero_inclination
         self.node_grid = node_grid
+        self._response_epoch = fixed_epoch(response_epoch)
+
+    @property
+    def response_epoch(self):
+        """Fixed origin in absolute seconds for delayed response arithmetic only."""
+        return getattr(self, "_response_epoch", None)
 
     @property
     def wrapper_kwargs(self):
@@ -2096,6 +2107,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
     def _response_at_nodes(self, evaluation_times, padded_times, padded_amplitudes,
                            padded_phases, sky, fill_splines):
         """Delayed TDI response of one compatible mode layout on its detector-time nodes."""
+        if getattr(self, "response_epoch", None) is not None:
+            return response_at_epoch(self, evaluation_times, padded_times, padded_amplitudes,
+                                     padded_phases, sky, fill_splines)
         tdi_generator = TDTDIonTheFly(
             evaluation_times,
             padded_amplitudes,

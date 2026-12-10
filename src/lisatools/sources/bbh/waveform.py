@@ -752,13 +752,14 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         wrapper_kwargs = self.wrapper_kwargs # get the TD TDI wrapper-specific kwargs
 
         merger = getattr(self, "merger_response", "onfly")
-        if merger == "production" and self.waveform.coarse_grain:
+        if (merger == "production" or self.response_epoch is not None) and self.waveform.coarse_grain:
             phenom_kwargs["waveform_kwargs"]["coarse_graining_scale_factor"] = (
                 self.waveform.coarse_graining_scale_factor
             )
         return {
             **phenom_kwargs,
             **wrapper_kwargs,
+            **({"response_epoch": self.response_epoch} if self.response_epoch is not None else {}),
             "waveform_delta_t": self.waveform_delta_t,
             "buffer_time": self.buffer_time,
             **({"merger_response": merger, "merger_backend": self.merger_backend}

@@ -9,6 +9,7 @@ jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 
+from ...response.local_clock import at_epoch, orbit_arguments
 from ...response.tdionfly import TDTDIOutput, _get_configured_orbits, waveform_stream
 from ...utils.utility import asnumpy
 from ..orbits import OrbitsWrapJAX
@@ -58,7 +59,9 @@ def response_waveform(waveform):
         # Track providers may already supply response data directly.
         return waveform
     wf = copy(waveform)
-    orb = OrbitsWrapJAX(*_get_configured_orbits(wf.orbits).pycppdetector_args)
+    epoch = getattr(wf, "response_epoch", None)
+    args = _get_configured_orbits(wf.orbits).pycppdetector_args
+    orb = OrbitsWrapJAX(*orbit_arguments(args, epoch))
     config = TDIConfigWrapJAX(*(asnumpy(a) for a in wf.tdi_config.pytdiconfig_args))
 
     def batch_responses(wf, inputs, fill_splines):
@@ -78,12 +81,12 @@ def response_waveform(waveform):
                     rows, n = x.shape
                     packed.append(
                         (
-                            bucket(x, xp),
+                            bucket(at_epoch(x, epoch), xp),
                             bucket(amp, xp),
                             bucket(phase, xp),
                             jnp.full((rows,), n),
                             device(xp.stack(sky, axis=-1)),
-                            bucket(t, xp),
+                            bucket(at_epoch(t, epoch), xp),
                             jnp.full((rows,), t.shape[-1]),
                         )
                     )
