@@ -92,3 +92,15 @@ returned sparse waveform had zero measured difference from its independently
 evaluated fallback. The production anchor is an offline diagnostic of the predicted
 change. [Source 3](../../scripts/validation/response_parity/mbhb03-heterodyne-dc5f9ccd.jsonl) ·
 [Source 18](../../scripts/validation/response_parity/mbhb18-heterodyne-6b06df6f.jsonl)
+
+For MBHBs 2 and 3, sending the on-the-fly model's *incident polarizations*
+through the configured production response reproduced the production template
+to 3.33e−5 and 6.52e−5, respectively. Using direct on-the-fly detector
+samples from those same modes left merger-day differences of 7.13 and 14.01.
+Replaying the six links independently localized most of the cadence dependence
+to their delayed combination into XYZ. A production response computed on a
+bounded merger window reproduced most of the missing signal. Its width matters:
+on source 2 a hard replacement over ±60 total-mass times increased the residual
+to 76, while ±512 reduced it to 0.00563. The configured production and
+corrected model are also compared separately with the stored source injection.
+[Fixed-input, link and merger-window controls](../../scripts/validation/response_parity/light-projection.md)
