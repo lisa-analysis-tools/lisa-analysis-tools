@@ -28,7 +28,7 @@ The historical 36-day plunge fixture reported a noise-weighted mismatch of about
 
 The first integration can share grid construction, controls and route reporting. Keep the EMRI band accumulator and the MBHB cell planner separately replaceable. Their failure modes (a changing harmonic list or a fast plunge, and a moving onset or merger) need different fixtures and different fallback decisions.
 
-A local three-way merge preview against the direct branch at `6b967e7e`
+A local three-way merge preview against the direct branch at `1ea7be46`
 identified eight conflicts. Four involve native/JAX registration (CMake, the
 backend slots, detector bindings and the JAX loader). Keep the kernels from both
 branches and exercise each public factory in the same build. Three involve Run 2
@@ -75,6 +75,20 @@ polarization responses ranged from 0.87 to 33.79. Keep both controls when connec
 direct MBHB waveform as a fallback. The branch includes an array, C++/CUDA and JAX family
 sampler behind the same executor and a common dense oracle. The measured cases and their
 settings are in `docs/direct_stft/run2.md` on `feat-mbh-direct-stft`.
+
+The 20-source depth-one census adds two integration checks. First, calibrate
+full-cadence merger or end-of-support segments on noise-weighted error. All
+20 met relative segment tolerance 1e-4, but sources 7, 10 and 13 exceeded
+0.1 against their own dense tracks, almost entirely on their final live day.
+A source-specific exact-segment decision can use the same grid and diagnostics
+as EMRI exact fill. Test it across overlap and when signal termination falls
+between samples. Second, align the on-the-fly and pyResponse onset semantics
+before changing a production fallback. On source 19 the direct transform
+agreed with its own tracks within 0.019 while the two reference waveforms
+differed by 833 on both branches. The first nonzero on-the-fly XYZ sample
+precedes the production sample by 14,505 s. Vary prehistory, response buffer
+and coarse sampling independently, then compare both paths to the stored
+injection. [Physical comparisons](run2-validation.md)
 
 For the heterodyned MBHB path, the same shifted-onset proposal on source 18 gave
 ‖h − h_fallback‖ = 0.364 with the intermediate grid and 0.00217 at full knot

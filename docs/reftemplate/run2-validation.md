@@ -184,6 +184,44 @@ coherent-cancellation check made 19 full-cadence rebuilds on sources 15 and
 evaluation counts rose 28.6% relative to the earlier implementation at
 `08f37f41`. On the 18 cached cases, full-depth counts fell 28.6% and all
 the matched-accuracy cost checks passed. The cost trade-off depends on the
-signal. A synchronized GPU benchmark is needed to choose among methods at
+signal.
+
+The default-policy census on the direct branch covers **all 20 catalogue
+binaries**, each on a 47-day source-local window. Both array and native family
+samplers passed on every source at depth one and tolerance 1e-4, with exact
+zeros on empty reference segments. The largest relative segment error against
+the on-the-fly waveform was 2.76e-5. Native and array direct differed by at
+most 3.57e-17 in relative segment L2. The median number of member samples was
+2.95% of dense (range 1.94–21.9%). This count excludes FFT and orchestration costs.
+
+The window-convolved XYZ norm identified three cases the relative L2 test
+allowed. At the default tolerance the weighted residual against dense on-the-fly
+was **4.391, 1.418 and 0.214** on sources **7, 10 and 13**, respectively.
+Each error was concentrated in the final live segment. Repeating just these
+three at 1e-5 brought the residuals to 9.21e-5, 1.06e-5 and 0.00606.
+Substituting the dense value of the last segment in the default results would
+also yield errors below 0.00054, measured from the per-segment records. This
+is a diagnostic substitution. A runtime policy would need to select the
+segment from its physical support and include the full-cadence cost in timing.
+
+The largest difference from production occurred on **source 19**. The direct
+waveform differed from its dense on-the-fly control by 0.01856. That control
+already differed from pyResponse by 833.326 (normalized mismatch 0.02772).
+The first live segment, index 27, contributed 832.986 to the weighted norm.
+A separate comparison using the integration checkout reproduced the same error,
+mismatch and all the segment residuals. Both waveforms started at 5e-5 Hz and
+their first intrinsic times differed by only 1.20 s, but the on-the-fly XYZ
+channels first became nonzero 14,505 s earlier. Segment 27 accounted for
+99.918% of squared error. The residual excluding it was 23.79. This localizes
+the largest discrepancy to the response onset. The comparison used the
+configured production response buffer and different Phenom coarse-graining
+settings. Isolating their individual effects requires separate controls.
+[Cross-branch measurement and clocks](../../scripts/validation/correction_backend_results/mbhb19_response_baseline_cpu.jsonl)
+
+The per-source records and repeat sweeps are in
+`docs/direct_stft/catalogue-fac6446c/` and `docs/direct_stft/weighted-fac6446c.md`
+on `feat-mbh-direct-stft`.
+
+A synchronized GPU benchmark is needed to choose among methods at
 comparable accuracy. [GPU runs](gpu-validation.md) ·
 [Implementation boundaries](porting.md) · [Consolidation sequence](consolidation.md)
