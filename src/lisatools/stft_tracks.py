@@ -191,7 +191,7 @@ class STFTTrackAccumulator:
             self.window_length / self.window_samples if self.window_samples else 0.0)
 
     def __call__(self, amp, phase, f, fdot, *, component_row=None, num_rows: Optional[int] = None,
-                 half_width=None, n_side: int = 30, slope=None, out=None, scale: float = 0.5):
+                 half_width=None, n_side: int = 30, slope=None, amp_derivative=None, out=None, scale: float = 0.5):
         """Add the tracks to ``out`` and return it.
 
         Args:
@@ -203,10 +203,17 @@ class STFTTrackAccumulator:
                 fit in a signed 32-bit count. Default: :func:`track_half_width` with ``n_side``.
             slope: ``(C, nch, NT)`` fractional amplitude slope ``amp' / amp`` [1/s]; needs
                 ``linear_envelope``.
+            amp_derivative: Signed ``d(amp)/dt`` at the anchor, with the same shape as
+                ``amp``. An alternative to ``slope`` that also represents crossings of zero.
             out: ``(num_rows, nch, NT, num_freqs)`` complex128, accumulated; allocated (zero)
                 when omitted.
             scale: Multiplies every value; 0.5 is the transform of ``amp * cos(phase)``.
         """
+        absolute_derivative = amp_derivative is not None
+        if absolute_derivative:
+            if slope is not None:
+                raise ValueError("Supply only one of slope and amp_derivative.")
+            slope = amp_derivative
         xp = self.xp
         if hasattr(xp, "cuda"):
             current = xp.cuda.runtime.getDevice()
@@ -268,10 +275,13 @@ class STFTTrackAccumulator:
             return out
         if self.implementation == "jax":
             from .jax.reftemplate.fresnel import add_tracks
-            return add_tracks(self, out, component_row, half_width, amp, phase, f, fdot, slope, scale)
+            return add_tracks(self, out, component_row, half_width, amp, phase, f, fdot, slope, scale,
+                              absolute_derivative=absolute_derivative)
         args = (out.reshape(-1), num_rows, nch, num_seg, self.num_freqs, self.f_min, float(scale),
                 num_comp, component_row, half_width.reshape(-1), amp.reshape(-1), phase.reshape(-1),
                 f.reshape(-1), fdot.reshape(-1), slope.reshape(-1))
+        if absolute_derivative:
+            args += (True,)
         if hasattr(self.backend.xp, "cuda"):
             # The existing Fresnel binding launches on the legacy CUDA stream. Its output and
             # bandwidth arrays can just have been initialized on a nonblocking caller stream.
@@ -287,7 +297,7 @@ def stft_templates_from_tracks(source: SparseTrackSource, accumulator: STFTTrack
                                segment_start, data_dt: float, *, n_side: int = 30,
                                cubic_tol: float = 0.03, max_half_width: Optional[int] = None,
                                window=None, fallback_block: int = 20_000_000,
-                               return_info: bool = False):
+                               return_info: bool = False, with_amp_derivative: bool = False):
     """STFT templates of a :class:`SparseTrackSource`, any kind of source.
 
     Every (row, segment) is filled in one of three ways:
@@ -315,6 +325,8 @@ def stft_templates_from_tracks(source: SparseTrackSource, accumulator: STFTTrack
         window: ``(samples per segment,)`` window of the dense segments; default the window of
             the accumulator (symmetric with ``window_samples``, periodic without).
         fallback_block: Largest number of (channel, sample) values of one dense evaluation.
+        with_amp_derivative: Request a fifth track field, the signed amplitude derivative,
+            from a source supporting ``eval_tracks(t_mid, with_amp_derivative=True)``.
         return_info: Also return a dict with ``mode`` ``(num_rows, NT)``, a host ``int8`` array
             (0 zero, 1 tracks, 2 dense), and ``cubic`` and ``half_width`` ``(C, NT)`` on the
             accumulator's array module (``half_width`` ``int32``, -1 where the component is not
@@ -347,7 +359,10 @@ def stft_templates_from_tracks(source: SparseTrackSource, accumulator: STFTTrack
     rows = xp.asarray(rows)
     seg_x = xp.asarray(seg)
     t_mid = seg_x + 0.5 * T
-    amp, phase, f, fdot = source.eval_tracks(t_mid)
+    if with_amp_derivative:
+        amp, phase, f, fdot, derivative = source.eval_tracks(t_mid, with_amp_derivative=True)
+    else:
+        amp, phase, f, fdot = source.eval_tracks(t_mid)
 
     # --- classification, on the array module: only the (num_rows, NT) mode comes to the host
     t_lo, t_hi = (xp.asarray(np.asarray(host(v), dtype=float).reshape(-1, 1)) for v in source.track_span())
@@ -358,6 +373,8 @@ def stft_templates_from_tracks(source: SparseTrackSource, accumulator: STFTTrack
     cubic = cubic_phase_error(fdot, t_mid, T, valid=in_track, xp=xp)
     finite = (xp.isfinite(amp).all(axis=1) & xp.isfinite(phase).all(axis=1)
               & xp.isfinite(f).all(axis=1) & xp.isfinite(fdot).all(axis=1))
+    if with_amp_derivative:
+        finite &= xp.isfinite(derivative).all(axis=1)
     bad = ~in_track | ~finite | ~(cubic <= cubic_tol)
     if max_half_width is not None:
         bad |= half_width > int(max_half_width)
@@ -372,7 +389,7 @@ def stft_templates_from_tracks(source: SparseTrackSource, accumulator: STFTTrack
     dense = mode == 2
 
     out = accumulator(amp, phase, f, fdot, component_row=rows, num_rows=num_rows,
-                      half_width=half_width)
+                      half_width=half_width, **({"amp_derivative": derivative} if with_amp_derivative else {}))
 
     # --- dense segments: window + FFT of the exact time series, per row
     if dense.any():

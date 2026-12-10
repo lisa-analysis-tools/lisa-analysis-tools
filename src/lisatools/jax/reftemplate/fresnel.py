@@ -165,11 +165,13 @@ def _interval(f, fdot, bin_f, midpoint, start, end, with_moment):
     return jax.lax.cond(jnp.any(slow), short_interval, lambda _: (value, moment), None)
 
 
-def _window(f, fdot, bin_f, duration, span, alpha, slope):
+def _window(f, fdot, bin_f, duration, span, alpha, slope, signed_amp=None):
     midpoint = duration / 2
 
     def integral(freq, start, end):
         value, moment = _interval(f, fdot, freq, midpoint, start, end, slope is not None)
+        if signed_amp is not None:
+            return signed_amp * value + slope * moment
         return value if slope is None else value + slope * moment
 
     whole = integral(bin_f, 0.0, span)
@@ -188,7 +190,7 @@ def _window(f, fdot, bin_f, duration, span, alpha, slope):
     return whole - 0.5 * dc - 0.25 * side
 
 
-@partial(jax.jit, static_argnames=("duration", "span", "alpha", "band"))
+@partial(jax.jit, static_argnames=("duration", "span", "alpha", "band", "absolute_derivative"))
 def _sum(
     out,
     rows,
@@ -207,6 +209,7 @@ def _sum(
     span,
     alpha,
     band,
+    absolute_derivative=False,
 ):
     _, nch, nt, nf = out.shape
     channels = jnp.arange(nch)[:, None, None]
@@ -214,8 +217,13 @@ def _sum(
 
     def add(i, result):
         a, p, f, d = (field[i, ..., None] for field in (amps, phases, freqs, fdots))
-        finite = jnp.isfinite(a) & jnp.isfinite(p) & jnp.isfinite(f) & jnp.isfinite(d) & (a != 0)
-        p = jnp.where(a < 0, p + pi, p)
+        slopes_i = None if slopes is None else slopes[i, ..., None]
+        finite = jnp.isfinite(a) & jnp.isfinite(p) & jnp.isfinite(f) & jnp.isfinite(d)
+        if absolute_derivative:
+            finite &= (a != 0) | (slopes_i != 0)
+        else:
+            finite &= a != 0
+            p = jnp.where(a < 0, p + pi, p)
         p, d = jnp.where(f < 0, -p, p), jnp.where(f < 0, -d, d)
         d = jnp.where(jnp.abs(d) < 1e-22, jnp.where(d < 0, -1e-22, 1e-22), d)
         f = jnp.abs(f)
@@ -228,11 +236,12 @@ def _sum(
         c = jnp.where(active, nearest, 0.0).astype(jnp.int64)
         bins = jnp.maximum(0, c - width) + jnp.arange(band)
         valid = active & (bins <= c + width) & (bins < nf)
-        slopes_i = None if slopes is None else slopes[i, ..., None]
         pixel = _window(
-            f, d, fmin + (bins + first_bin) * bin_spacing, duration, span, alpha, slopes_i
+            f, d, fmin + (bins + first_bin) * bin_spacing, duration, span, alpha, slopes_i,
+            signed_amp=a if absolute_derivative else None,
         )
-        value = scale * jnp.abs(a) * jnp.exp(1j * p) * pixel
+        weight = scale if absolute_derivative else scale * jnp.abs(a)
+        value = weight * jnp.exp(1j * p) * pixel
         return result.at[rows[i], channels, segments, jnp.where(valid, bins, nf)].add(
             jnp.where(valid, value, 0j), mode="drop"
         )
@@ -240,7 +249,7 @@ def _sum(
     return jax.lax.fori_loop(0, amps.shape[0], add, out)
 
 
-def add_tracks(acc, out, rows, widths, amp, phase, f, fdot, slopes, scale):
+def add_tracks(acc, out, rows, widths, amp, phase, f, fdot, slopes, scale, *, absolute_derivative=False):
     """Use one static band bucket, with a unique destination per live channel/segment/bin."""
     duration = acc.window_length
     span = duration
@@ -261,6 +270,7 @@ def add_tracks(acc, out, rows, widths, amp, phase, f, fdot, slopes, scale):
         span=span,
         alpha=acc.window_alpha,
         band=band,
+        absolute_derivative=absolute_derivative,
     )
     out[...] = owner(result, acc.xp)
     return out

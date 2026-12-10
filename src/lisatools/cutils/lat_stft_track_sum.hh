@@ -54,7 +54,8 @@ struct STFTTrackSumArgs {
   const double *phase;      // same shape [rad]
   const double *f;          // same shape [Hz]
   const double *fdot;       // same shape [Hz/s]
-  const double *slope;      // same shape, amp' / amp [1/s]; nullptr: constant envelope
+  const double *slope;      // same shape; nullptr: constant envelope
+  bool absolute_derivative; // slope is signed d(amp)/dt, otherwise fractional amp'/amp
   double first_bin = 0.0;   // integer offset on an aligned FFT grid, set by the launch wrapper
 };
 

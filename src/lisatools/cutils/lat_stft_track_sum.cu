@@ -17,11 +17,12 @@ static CUDA_DEVICE void stft_track_sum_point(STFTFresnel &fresnel, const STFTTra
   double f = args.f[index];
   double fdot = args.fdot[index];
   double slope = (args.slope != nullptr) ? args.slope[index] : 0.0;
-  if (!(amp != 0.0) || !std::isfinite(amp) || !std::isfinite(phase) || !std::isfinite(f) ||
+  const bool signed_moment = args.absolute_derivative && slope != 0.0;
+  if ((amp == 0.0 && !signed_moment) || !std::isfinite(amp) || !std::isfinite(phase) || !std::isfinite(f) ||
       !std::isfinite(fdot))
     return;
 
-  if (amp < 0.0) {
+  if (amp < 0.0 && !signed_moment) {
     amp = -amp;
     phase += M_PI;
   }
@@ -53,8 +54,21 @@ static CUDA_DEVICE void stft_track_sum_point(STFTFresnel &fresnel, const STFTTra
   const long long first = bin_lo + (lane + lanes - bin_lo % lanes) % lanes;
   for (long long bin = first; bin < bin_hi; bin += lanes) {
     // * Segment start at time zero: only times relative to the Fourier origin enter the value.
-    cmplx value = fresnel.get_fourier_value(amp, phase, f, fdot, 0.0,
-                                            args.f_min + (args.first_bin + bin) * fresnel.df, 1.0, slope);
+    const double bin_f = args.f_min + (args.first_bin + bin) * fresnel.df;
+    cmplx value;
+    if (signed_moment) {
+      // Both coefficients are signed in the original cosine convention. This
+      // includes A=0, A'!=0 and never requires a logarithmic derivative.
+      cmplx kernel, moment;
+      if (fresnel.window_alpha > 0.0)
+        fresnel.get_windowed_fourier_core(f, fdot, 0.0, bin_f, &kernel, &moment);
+      else
+        fresnel.get_phase_kernel_core(bin_f, fresnel.use_midpoint ? 0.5 * fresnel.dt : 0.0,
+                                      f, fdot, 0.0, fresnel.dt, 0.0, &kernel, &moment);
+      value = fresnel.get_fourier_prefactor(1.0, phase, fdot, 1.0) * (amp * kernel + slope * moment);
+    } else {
+      value = fresnel.get_fourier_value(amp, phase, f, fdot, 0.0, bin_f, 1.0, slope);
+    }
     out[2 * bin] += args.scale * value.real();
     out[2 * bin + 1] += args.scale * value.imag();
   }

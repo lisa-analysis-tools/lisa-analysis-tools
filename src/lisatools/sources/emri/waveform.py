@@ -405,6 +405,8 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
     Args:
         *args: As :class:`EMRITDIWaveform`; ``stft_dt`` is required.
         n_side: Bins kept beyond half a harmonic's sweep, each side.
+        linear_envelope: Include the signed response-amplitude spline derivative in each
+            track's midpoint expansion. Default False keeps the constant-amplitude transform.
         cubic_tol: Largest phase [rad] the linear chirp may leave out at a segment edge before
             the segment is filled from the exact time series.
         max_half_width: Largest band half-width [bins] of a track segment (``None``: no cap).
@@ -425,12 +427,13 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
 
     def __init__(self, *args: Any, n_side: int = 30, cubic_tol: float = 0.03,
                  max_half_width: Optional[int] = None, sparse_dt: float = 43200.0,
-                 stop_taper: float = 120.0, fallback_via_polarizations: bool = False,
+                 stop_taper: float = 120.0, fallback_via_polarizations: bool = False, linear_envelope: bool = False,
                  **kwargs: Any):
         super().__init__(*args, **kwargs)
         if self.analysis_domain != "STFT":
             raise ValueError("EMRISparseSTFTWaveform needs an STFT analysis domain (stft_dt).")
         self.n_side = int(n_side)
+        self.linear_envelope = bool(linear_envelope)
         self.cubic_tol = float(cubic_tol)
         self.max_half_width = max_half_width
         self.sparse_dt = float(sparse_dt)
@@ -445,7 +448,7 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
     def kwargs(self):
         out = super().kwargs
         out.update(n_side=self.n_side, cubic_tol=self.cubic_tol, max_half_width=self.max_half_width,
-                   sparse_dt=self.sparse_dt, stop_taper=self.stop_taper,
+                   sparse_dt=self.sparse_dt, stop_taper=self.stop_taper, linear_envelope=self.linear_envelope,
                    fallback_via_polarizations=self.fallback_via_polarizations)
         return out
 
@@ -473,7 +476,7 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             hi = int(np.searchsorted(freqs, self.freq_max, side="right"))
             self._accumulator = STFTTrackAccumulator(
                 stft_dt, float(freqs[lo]), hi - lo, self.tukey_alpha, window_samples=self.nperseg,
-                force_backend=self.force_backend)
+                force_backend=self.force_backend, linear_envelope=self.linear_envelope)
             t_lo = float(self.data_t0)
             self._sparse_response = EMRISparseResponse(
                 self.waveform.waveform_generator, orbits=self.orbits, tdi_config=self.tdi_config,
@@ -708,7 +711,8 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         segment_start = self._sample_times(np.arange(num_seg) * self.nperseg)
         template, info = stft_templates_from_tracks(
             source, accumulator, segment_start, self.dt, n_side=self.n_side, cubic_tol=self.cubic_tol,
-            max_half_width=self.max_half_width, window=self.stft_window, return_info=True)
+            max_half_width=self.max_half_width, window=self.stft_window, return_info=True,
+            with_amp_derivative=self.linear_envelope)
         self.last_segment_mode = info["mode"]
         start_freqs = xp.full(num, accumulator.f_min)
         start_times = xp.full(num, float(self.data_t0))
