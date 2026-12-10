@@ -81,7 +81,13 @@ def audit(row, results, survey, cache_dir, truth_dir):
         raise ValueError("Incomplete physical receipt")
     matches = independent_hashes(row, setup, comparisons, survey)
     joined = injection(row, setup, comparisons[0], cache_dir / f"row-{row:02d}.npz", truth_dir / f"response-{row}.npz")
-    return dict(row=row, independent_production_matches=matches, injection=joined)
+    after = matches.get("after", {})
+    issues = [f"after scale {scale} absent or unequal" for scale in (0, 1, 10) if not after.get(scale)]
+    if not all(all(v.values()) for v in matches.values()):
+        issues.append("production pixel or parameter digest differs")
+    if joined["status"] != "matched":
+        issues.append(joined["status"])
+    return dict(row=row, independent_production_matches=matches, injection=joined, issues=issues)
 
 
 if __name__ == "__main__":
@@ -95,8 +101,7 @@ if __name__ == "__main__":
         for row in args.rows:
             try:
                 record = audit(row, args.results, args.survey, args.cache_dir, args.truth_dir)
-                checks = record["independent_production_matches"]
-                if not any(match.get(0) for match in checks.values()) or not all(all(v.values()) for v in checks.values()):
+                if record["issues"]:
                     failed.append(row)
             except (OSError, KeyError, ValueError, AssertionError) as error:
                 record = dict(row=row, error=type(error).__name__, detail=str(error).replace(str(args.cache_dir), "cache")
