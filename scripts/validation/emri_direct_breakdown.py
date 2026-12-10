@@ -77,6 +77,26 @@ def sampled(source, grid, starts, chunk):
     return spectra, info
 
 
+def sampled_public_tracks(source, grid, starts, chunk, public, mode):
+    """Evaluate the alternatives on track days, preserving the public exact and zero pixels."""
+    zero_days, track_days, exact_days = (np.flatnonzero(mode == k) for k in range(3))
+    spectra, info = sampled(source, grid, starts[track_days], chunk)
+    shared = mode != 1
+    shared_bytes = public[:, shared].tobytes()
+    for name, track_pixels in spectra.items():
+        pixels = public.copy()
+        pixels[:, track_days] = track_pixels
+        if pixels[:, shared].tobytes() != shared_bytes:
+            raise ValueError(f"{name} changed a public exact or zero day")
+        spectra[name] = pixels
+    info.update(
+        sampled_track_days=track_days.tolist(),
+        shared_public_exact_days=exact_days.tolist(),
+        shared_public_zero_days=zero_days.tolist(),
+    )
+    return spectra, info
+
+
 def run(args, emit):
     wf, grid, theta, kw, sync, meta, dense, weights, noise = reference_case(args)
     if (grid.dt, grid.nperseg, len(grid.start)) != (5.0, 17280, 36):
@@ -109,10 +129,15 @@ def run(args, emit):
 
     with patch.object(wf, "_track_source", capture):
         (fields, freq_label, time_label), _ = sweep.evaluate(wf, theta, grid, sync, **kw)
-    counts = sweep.counts(wf.last_segment_mode)
-    if counts != [0, 36, 0] or len(captured) != 1 or captured[0].num_rows != 1:
-        raise ValueError(f"Expected a single, fully track-summed reference, got {counts}")
-    spectra, info = sampled(captured[0], grid, starts, args.chunk)
+    if len(captured) != 1 or captured[0].num_rows != 1:
+        raise ValueError("Expected tracks from one public singleton call")
+    mode = sweep.host(wf.last_segment_mode)
+    counts = sweep.counts(mode)
+    # The post-fix references for sources 3 and 6 both use exact day zero.
+    if mode.shape != (1, len(grid.start)) or counts != [0, 35, 1] or mode[0, 0] != 2:
+        raise ValueError(f"Unexpected public segment routes for source {args.index}: {mode}")
+    public = fields[0]
+    spectra, info = sampled_public_tracks(captured[0], grid, starts, args.chunk, public, mode[0])
     emit(
         dict(
             kind="tracks",
@@ -122,7 +147,7 @@ def run(args, emit):
             **info,
         )
     )
-    spectra.update(direct=fields[0], dense=dense)
+    spectra.update(direct=public, dense=dense)
     inner = sweep.h.make_inner(weights)
     chain = [("direct", "midpoint"), ("midpoint", "fitted"), ("fitted", "dense")]
     pairs = [
