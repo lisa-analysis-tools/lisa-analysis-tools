@@ -129,3 +129,21 @@ absolute-clock precision as one contributor. The larger share of the
 original fit error was in the inspiral, on days 28–33. The public catalogue
 uses the original absolute clock.
 [Fixed-knot clock and output-density controls](../../scripts/validation/response_parity/row19-output-fit.md)
+
+## What changed for the eight EMRI references
+
+The original all-sample on-the-fly responses differed from dense production
+by 0.0656–0.323 on the 36-day windows. Including production's detector-start
+discard reduced the range to 2.72e−5–3.39e−4, with a median of 9.03e−5.
+The largest residual was on source 4. Each comparison includes the opening
+day and uses all 622,080 detector samples. All eight windows precede plunge.
+
+The reference-free sparse waveform uses a Fresnel approximation within each
+track segment. Its post-fix errors were 0.0243–1.512 on the same references,
+with the largest on source 3. In the source 3 measurement 35 days used tracks
+and one used exact time samples. Switching the exact day between windowed
+pyResponse and on-the-fly changed the reported full-window error by less than
+1e−9. Existing fixed-track experiments identify variation of the signed
+amplitude within a day as the leading approximation on sources 3 and 6.
+[Source 3 reference](../../scripts/validation/emri_response_results/after3.jsonl)
+· [Signed-amplitude controls](run2-validation.md#reference-free-emri-waveform)
