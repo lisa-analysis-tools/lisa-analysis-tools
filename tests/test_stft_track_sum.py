@@ -218,6 +218,58 @@ class TrackSumTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "half_width"):
             self.acc(.3)(z, z, 12*DF*z, 0*z, half_width=[[2**31]])
 
+    def test_explicit_width_conversion(self):
+        z = np.ones((1, 1, 1))
+        acc = self.acc(0.0, num_freqs=5)
+
+        def project(width):
+            return self.get(acc(z, z, 2 * DF * z, 0 * z, half_width=width))
+
+        for dtype in (np.uint32, np.float32):
+            np.testing.assert_array_equal(project(np.array([[1]], dtype)), project([[1]]))
+            with self.assertRaisesRegex(ValueError, "half_width"):
+                project(np.array([[2**31]], dtype))
+        np.testing.assert_array_equal(project(np.array([[2**31 - 1]], np.uint32)), project([[5]]))
+        below_limit = np.nextafter(np.float32(2**31), np.float32(0))
+        np.testing.assert_array_equal(project([[below_limit]]), project([[5]]))
+        np.testing.assert_array_equal(project(np.array([[-(2**40)]], np.int64)), project([[-1]]))
+        np.testing.assert_array_equal(project([[-0.5]]), project([[-1]]))
+        for width in (np.nan, np.inf, -np.inf):
+            with self.assertRaisesRegex(ValueError, "half_width"):
+                project([[width]])
+
+    def test_generated_float32_width_saturates(self):
+        xp = self.acc(0.0).xp
+        fdot = xp.asarray([[[1.0, 0.5, 0.0]]], dtype=xp.float32)
+        with np.errstate(invalid="raise"):
+            widths = track_half_width(fdot, 65536.0, 0, xp=xp)
+        self.assertEqual(widths.dtype, np.int32)
+        np.testing.assert_array_equal(self.get(widths), [[2**31 - 1, 2**30, 0]])
+
+    def test_component_row_conversion(self):
+        z = np.ones((1, 1, 1))
+        acc = self.acc(0.0, num_freqs=5)
+        args = (z, z, 2 * DF * z, 0 * z)
+        gold = self.get(acc(*args, component_row=[1], num_rows=2))
+        for dtype in (np.uint32, np.float32):
+            np.testing.assert_array_equal(self.get(acc(*args, component_row=np.array([1], dtype))), gold)
+        for rows in (np.array([2**32], dtype=np.uint64), np.array([-(2**32)], dtype=np.int64),
+                     np.array([2**31], dtype=np.float32), [0.5], [np.nan]):
+            with self.assertRaisesRegex(ValueError, "component_row"):
+                acc(*args, component_row=rows, num_rows=2)
+        # A representable label can imply a row count beyond the native ABI.
+        with self.assertRaisesRegex(ValueError, "num_rows"):
+            acc(*(v[..., :0] for v in args), component_row=np.array([2**31-1], dtype=np.int32))
+
+    def test_off_grid_half_bin_uses_local_origin(self):
+        acc = STFTTrackAccumulator(8., 1/32, 4, force_backend=self.backend)
+        tie = acc.f_min + 1.5 * acc.df
+        f = np.array([np.nextafter(tie, 0.), tie, np.nextafter(tie, np.inf)])[None, None, :]
+        z = np.ones_like(f)
+        out = self.get(acc(z, 0*z, f, 0*z, half_width=[[0, 0, 0]]))
+        np.testing.assert_array_equal(np.abs(out[0, 0]).argmax(axis=-1), [1, 2, 2])
+        np.testing.assert_array_equal(np.count_nonzero(out[0, 0], axis=-1), [1, 1, 1])
+
     def test_half_bin_tie_uses_absolute_fft_grid(self):
         z = np.ones((1, 1, 1))
         outputs = []
@@ -425,6 +477,13 @@ class TemplateDriverTest(unittest.TestCase):
             stft_templates_from_tracks(src, acc, np.arange(3) * T_SEG, 7.0)
         with self.assertRaises(ValueError):
             stft_templates_from_tracks(src, acc, np.arange(3) * T_SEG, 4 * DT)   # band above Nyquist
+
+    def test_component_row_checked_before_classification(self):
+        src = ToySource(t_end=5 * T_SEG)
+        src.component_row[0] = 2**32
+        acc = STFTTrackAccumulator(T_SEG, 0.0, NF, self.ALPHA, force_backend=self.backend)
+        with self.assertRaisesRegex(ValueError, "component_row"):
+            stft_templates_from_tracks(src, acc, np.arange(3) * T_SEG, DT)
 
 
 def _gpu_backend():
