@@ -12,6 +12,7 @@ from pathlib import Path
 import resource
 import subprocess
 import sys
+from unittest.mock import patch
 
 import numpy as np
 
@@ -29,6 +30,22 @@ def compact(reference, candidate, weights):
     score = comparison(reference, candidate, weights, reference_name="reference", candidate_name="candidate")
     return {key: score[key] for key in ("weighted_error", "mismatch", "relative_error", "reference_norm",
                                          "candidate_norm", "segment_error")}
+
+
+def public_pixels(candidate, theta, runtime, grid):
+    spans = []
+    build = candidate._production_tracks
+
+    def observe(*args, **kwargs):
+        tracks, merger = build(*args, **kwargs)
+        spans.append([int(merger.first), int(merger.stop)] if merger is not None else None)
+        return tracks, merger
+
+    with patch.object(candidate, "_production_tracks", observe):
+        pixels, metadata = evaluate(candidate, theta, runtime, grid)
+    if len(spans) != 1:
+        raise ValueError(f"Expected one public merger evaluation, observed {len(spans)}")
+    return pixels, metadata, spans[0]
 
 
 def reusable(path, index, setup, table, waveform_hashes):
@@ -63,7 +80,9 @@ def reusable(path, index, setup, table, waveform_hashes):
                 raise ValueError("Existing physical errors differ between the public call and its replay")
             scores[key] = {k: score[k] for k in ("weighted_error", "mismatch", "relative_error", "reference_norm",
                                                   "candidate_norm", "segment_error")}
-        reused[scale] = (row["params"], scores)
+        geometry = next(r for r in replay if r["kind"] == "geometry" and r["scale"] == scale)
+        first, last = geometry["index_span"]
+        reused[scale] = (row["params"], scores, [first, last + 1])
     return reused
 
 
@@ -106,14 +125,15 @@ def measure(index, record, cache, revision, public_receipt, emit):
         if reused:
             absolute = reuse[scale][1]["absolute"]
             differential = reuse[scale][1]["change"]
+            span = reuse[scale][2]
             candidate_hash = None  # The original public comparison saved exact replay equality.
         else:
-            supplied, c = evaluate(candidate, theta, runtime, grid)
+            supplied, c, span = public_pixels(candidate, theta, runtime, grid)
             candidate_hash = c["pixel_sha256"]
             absolute = compact(oracle, supplied, weights)
             differential = compact(oracle - oracle0, supplied - candidate0, weights) if scale else None
         if scale == 0:
-            if 0 in reuse and absolute != reuse[0][1]["absolute"]:
+            if 0 in reuse and (absolute != reuse[0][1]["absolute"] or span != reuse[0][2]):
                 raise ValueError("Independent public reference metrics differ from the physical receipt")
             oracle0, candidate0 = oracle, supplied
             with cache.open("xb") as file:
@@ -122,7 +142,7 @@ def measure(index, record, cache, revision, public_receipt, emit):
                          nperseg=grid.nperseg, bin_lo=grid.bin_lo, revision=revision)
         emit(dict(kind="comparison", scale=scale, direction=label, absolute=absolute, change=differential,
                   theta_sha256=sha256(np.asarray(theta, dtype="<f8").tobytes()).hexdigest(),
-                  production_sha256=p["pixel_sha256"], candidate_sha256=candidate_hash, reused_public=reused))
+                  production_sha256=p["pixel_sha256"], candidate_sha256=candidate_hash, merger_sample_range=span, reused_public=reused))
     emit(dict(kind="complete", row=index, peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))
 
 
