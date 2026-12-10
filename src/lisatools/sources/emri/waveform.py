@@ -585,13 +585,28 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             order = xp.argsort(j, kind="stable")
             j = j[order]
             _, runs = _sample_runs(j, left + fwd + 1, xp)
-        span = (float(self.waveform_t0), int(n_prod))
+        w0 = float(self.waveform_t0)
+        input_at_data_start = int(np.rint((t0 - w0) / dt))
+        shift = t0 - w0 - input_at_data_start * dt
+        # A half-sample tie can round oppositely at a subwindow's origin.
+        # Its detector labels still lie on the same lattice but it can return
+        # one too few/many at the right boundary. Supply one of production's
+        # right-padding zeros and crop on the full-series detector indices.
+        max_time = max(abs(t0), abs(w0), abs(w0 + n_prod * dt))
+        half_tie = abs(abs(shift) - dt / 2) <= 2 * np.spacing(max_time)
+        discard = int(self.buffer_time / self.response.dt) if half_tie else left
+        span = (w0, int(n_prod) + int(half_tie))
         t_end = (int(n_signal) - 1) * dt         # FEW clock of production's last summed sample
         item = kernel_item(item, xp)             # once: every window reuses these arrays
         _psi, lam, beta = item[1]
         for a, b, j_lo, j_hi in runs:
             t_out = t0 + np.arange(j_lo, j_hi + 1) * dt
             k0, n_in, n_zero = window_input_range(self, span, t_out[0], t_out[-1])
+            if half_tie and n_in and discard > left:
+                # The reciprocal sampling frequency can round on the other
+                # side of a buffer-length integer from the data cadence.
+                extra = min(k0, discard - left)
+                k0, n_in, n_zero = k0 - extra, n_in + extra, n_zero + extra
             n_sum = min(n_in, int(n_signal) - k0)    # summed samples of the window (then padding)
             if n_in == 0 or n_sum <= n_zero:
                 continue                             # reads only zeros: production is 0 there
@@ -603,7 +618,11 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
                 item, t_few, t_end=t_end, xp=xp, backend=self.backend)
             run = response_on_window(self, span, k0, hp, hc, lam, beta, t_out)
             # every sample takes the value at its own index (equal indices: the same value)
-            out[:, slice(a, b) if order is None else order[a:b]] = run[:, j[a:b] - j_lo]
+            take = run[:, j[a:b] - j_lo]
+            if half_tie:
+                k = j[a:b] + input_at_data_start
+                take = xp.where((k >= discard) & (k < n_prod) & (j[a:b] >= 0), take, 0.0)
+            out[:, slice(a, b) if order is None else order[a:b]] = take
         return out
 
     def _track_source(self, *args, ra=None, dec=None, **kwargs):
@@ -654,14 +673,19 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             def channels_fn(row, t):
                 return self._fallback_channels(items[row], t, *samples[row])
 
-        # _apply_response zeros the first int(buffer_time / response.dt) output samples
-        # on its detector grid aligned to data_t0. The EMRI rows share waveform_t0.
+        source = EMRITrackSource(response, items, holders, stop_taper=self.stop_taper,
+                                 channels_fn=channels_fn, detector_start=self._detector_start())
+        return source, num, batched
+
+    def _detector_start(self):
+        """Earliest representation of production's first live sample on our two detector clocks."""
         dt = float(self.dt)
         origin_index = -int(np.rint((self.data_t0 - self.waveform_t0) / dt))
-        detector_start = float(self.data_t0) + (origin_index + int(self.buffer_time / self.response.dt)) * dt
-        source = EMRITrackSource(response, items, holders, stop_taper=self.stop_taper,
-                                 channels_fn=channels_fn, detector_start=detector_start)
-        return source, num, batched
+        first = origin_index + int(self.buffer_time / self.response.dt)
+        # Grid.times uses the global index; the direct STFT adds the offset
+        # within a segment to its start. Accept both labels of this exact sample
+        # while continuing to evaluate genuinely off-grid times continuously.
+        return min(float(self.data_t0) + first * dt, self._sample_times(first))
 
     def _sample_times(self, j):
         """Times [s] of the data samples ``j``, as the template's dense segments compute them

@@ -154,3 +154,8 @@ array that refuses implicit NumPy conversion.
 
 Scope the approved 0.1 physical approximation budget to accepted MBHB proposals against
 full fallback. Label any EMRI comparison to 0.1 as a diagnostic.
+
+Compare EMRI response support against the global detector lattice and the
+segment-local clock at fractional cadences. Exercise a genuine off-grid query,
+both half-sample rounding parities, and the first and last live sample of a
+local window against the full response. Use the response cadence for its buffer.
