@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from lisatools.sources.bbh import merger_response as mr
+from lisatools.reftemplate import NativeKnotGrid
 from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
 from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
 from tests.test_mbh_native_heterodyne import Waveform, exact
@@ -223,17 +224,71 @@ def test_empty_reference_can_route_a_later_in_window_proposal():
         np.testing.assert_array_equal(field, want)
 
 
+@pytest.mark.parametrize("backend", ["array", "jax"])
+def test_bounded_intermediate_changes_use_full_reference_and_fallback(backend):
+    wf = FakeMerger()
+    policy = NativeKnotGrid(3)
+    # This fixture supplies spline fits and patch samples directly.
+    with patch("lisatools.jax.reftemplate.mbh.response_waveform", lambda wf: wf):
+        tpl = mbh_heterodyned_template(wf, method="native_hermite", response_grid=policy,
+                                      correction_backend=backend)
+    thin = FakeMerger()
+    thin.node_grid = policy
+
+    def args(x):
+        return (np.asarray(x),) + (np.array(0.0),) * 10
+
+    tpl.set_reference(*args(0))
+    gold = exact(wf, *args(0))
+    np.testing.assert_array_equal(tpl(*args(0))[0], gold[0])
+    prop = args(0.5)
+    got = tpl(*prop)
+    assert tpl.last_heterodyned.tolist() == [True]
+    np.testing.assert_array_equal(tpl.fallback(*prop)[0], exact(wf, *prop)[0])
+    thin0, thin1 = exact(thin, *args(0))[0], exact(thin, *prop)[0]
+    assert np.max(abs(gold[0] - thin0)) > 1e-5
+    # Both patches touch day 1; independent thin waveforms include the blended XYZ.
+    np.testing.assert_allclose(got[0][:, :, 1], (gold[0] + (thin1 - thin0))[:, :, 1],
+                               atol=2e-12, rtol=2e-12)
+    batch = tpl(*args([0.5, 0, 0.5]))
+    for field in range(3):
+        np.testing.assert_array_equal(batch[field], np.concatenate((got[field], gold[field], got[field])))
+
+    # Move the first fitted proposal sample into a segment touched by the old
+    # merger. On vacated samples the correction must remove the full reference.
+    moved = (*prop[:-1], np.array(8.0))
+    clock = wf.data_t0 + wf.dt * np.arange(wf.nperseg)
+    def first_segment(model, params):
+        labels, xyz = model.compute_tdi_channels(*params)
+        loc = np.rint((clock - labels[0, 0]) / wf.dt).astype(int)
+        out = np.zeros((3, clock.size))
+        keep = (loc >= 0) & (loc < xyz.shape[-1])
+        out[:, keep] = xyz[0][:, loc[keep]]
+        return out
+
+    from lisatools.reftemplate import segment_grid
+
+    full0, small0 = (first_segment(m, args(0)) for m in (wf, thin))
+    shifted = first_segment(thin, moved)
+    tr, patch_samples = thin._production_tracks(tuple(np.atleast_1d(x) for x in moved), {})
+    assert patch_samples.first >= clock.size
+    vacant = clock < tr.output.x[0, 0]
+    assert vacant.any() and np.max(np.abs(full0[:, vacant] - small0[:, vacant])) > 1e-5
+    target = np.where(vacant, shifted, full0 + shifted - small0)
+    np.testing.assert_allclose(tpl(*moved)[0][0, :, 0], segment_grid(wf).transform(target),
+                               atol=2e-12, rtol=2e-12)
+
+
 def test_incompatible_track_consumers_fail_explicitly():
     wf = FakeMerger()
     for options in (
         {},
         dict(method="native_hermite", response_grid=lambda *a: None),
-        dict(method="native_hermite", correction_backend="jax"),
     ):
-        with pytest.raises(ValueError, match="full-knot native_hermite"):
+        with pytest.raises(ValueError, match="full-knot"):
             mbh_heterodyned_template(wf, **options)
     with pytest.raises(ValueError, match="summed XYZ"):
         PhenomTHMTDIOnFlyWaveform.build_tdi_tracks(wf)
     wf.node_grid = lambda times, *args: times[::4]
-    with pytest.raises(ValueError, match="full-knot native_hermite"):
+    with pytest.raises(ValueError, match="full-knot"):
         mbh_heterodyned_template(wf, method="native_hermite")

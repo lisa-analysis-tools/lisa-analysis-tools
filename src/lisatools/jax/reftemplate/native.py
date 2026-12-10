@@ -86,6 +86,34 @@ def _direct(fit, m, t):
     return (env * jnp.exp(-1j * phi)).real
 
 
+class _Patch(NamedTuple):
+    first: int
+    stop: int
+    xyz: jax.Array
+
+
+def _pack_patch(row):
+    if row.merger is None:
+        return _Patch(0, 0, jnp.zeros((row.nch, 1), dtype=jnp.float64))
+    patch = row.merger
+    return _Patch(patch.first, patch.stop, bucket(patch.xyz, row.xp))
+
+
+def _merger_series(fit, patch, indices, detector_time):
+    """Sample fitted modes, then overwrite the portion covered by the finite receiver."""
+    i = jnp.clip(indices - fit.first, 0, fit.stop - fit.first - 1)
+    live = (indices >= fit.first) & (indices < fit.stop)
+    times = fit.times[i]
+    signal = jax.lax.fori_loop(
+        0, fit.env[0].shape[0], lambda m, total: total + _direct(fit, m, times),
+        jnp.zeros((patch.xyz.shape[0], indices.size), dtype=jnp.float64),
+    )
+    inside = (indices >= patch.first) & (indices < patch.stop)
+    values = patch.xyz[:, jnp.clip(indices - patch.first, 0, patch.xyz.shape[-1] - 1)]
+    return (jnp.where(inside, values, jnp.where(live, signal, 0.0)),
+            jnp.where(inside, detector_time, jnp.where(live, times, jnp.nan)))
+
+
 def _cells(ref, prop, times):
     # A sample's interval in the knot union is the intersection of its two
     # native intervals. At the final common knot take the left interval of BOTH fits.
@@ -129,7 +157,8 @@ def _shared(ref, prop, mode, left, right, u, phasor):
 
 
 @partial(jax.jit, static_argnames=("bin_lo", "nf", "thinned"))
-def native_delta(ref, prop, edge, phase_cache, h0, starts, window, dt, bin_lo, nf, thinned):
+def native_delta(ref, prop, edge, phase_cache, h0, starts, window, dt, bin_lo, nf, thinned,
+                 patches=None, t0=0.0):
     """Pure fixed-bucket kernel. Mode and segment loops bound temporary storage."""
     offsets = jnp.arange(window.size)
     has_common_knots = jnp.maximum(ref.knots[0], prop.knots[0]) < jnp.minimum(
@@ -179,7 +208,30 @@ def native_delta(ref, prop, edge, phase_cache, h0, starts, window, dt, bin_lo, n
             return jnp.where(cancel, -reference_pixels, 0j), 0.0, jnp.int64(0), True
 
         active = jnp.any(use_prop) | (jnp.any(use_ref) & (not thinned))
-        return jax.lax.cond(active, compute, empty, None)
+        def ordinary(_):
+            return jax.lax.cond(active, compute, empty, None)
+
+        if patches is None:
+            return ordinary(None)
+
+        ref_patch, prop_patch, edge_patch = patches
+
+        def merger(_):
+            clock = t0 + indices * dt
+            rxyz, rclock = _merger_series(ref, ref_patch, indices, clock)
+            pxyz, pclock = _merger_series(prop, prop_patch, indices, clock)
+            if thinned:
+                full, _ = _merger_series(edge, edge_patch, indices, clock)
+                rxyz = jnp.where(jnp.isfinite(rclock) & (rclock != pclock), full, rxyz)
+            delta = transform(pxyz - rxyz, window, dt, bin_lo, nf)
+            if thinned:
+                delta = jnp.where(jnp.isfinite(pclock).any(), delta, -reference_pixels)
+            return delta, 0.0, jnp.int64(0), True
+
+        def touches(patch):
+            return (patch.stop > start) & (patch.first < start + window.size) & (patch.stop > patch.first)
+
+        return jax.lax.cond(touches(ref_patch) | touches(prop_patch), merger, ordinary, None)
 
     pixels, peak, count, valid = jax.lax.map(segment, (starts, h0.swapaxes(0, 1)))
     return pixels.swapaxes(0, 1), peak.max(), count.sum(), valid.all()
@@ -209,6 +261,11 @@ class JaxNativeHermiteTemplate(NativeHermiteTemplate):
             raise _Unusable("span")
         packed, edge, cache, pixels = self._packed
         grid = self.grid
+        patches = None
+        if ref.merger is not None or prop.merger is not None:
+            ref_patch = _pack_patch(ref)
+            edge_patch = ref_patch if ref.full_reference is None else _pack_patch(ref.full_reference[0])
+            patches = ref_patch, _pack_patch(prop), edge_patch
         delta, peak, count, valid = native_delta(
             packed,
             _pack(prop),
@@ -221,6 +278,7 @@ class JaxNativeHermiteTemplate(NativeHermiteTemplate):
             grid.bin_lo,
             grid.num_freqs,
             ref.full_reference is not None,
+            patches, grid.t0,
         )
         if not bool(valid):
             raise _Unusable("tracks")

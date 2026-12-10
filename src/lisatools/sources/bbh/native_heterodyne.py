@@ -325,6 +325,24 @@ def _shared_signal(ref, prop, mode, left, right, ir, ip, gather, u, indices, cac
     return signal, peak, count
 
 
+def _merger_segment(row, first, indices, grid):
+    """Sample summed XYZ and the contributing detector times on one touched segment."""
+    xp = row.xp
+    live = row.inside(indices)
+    xyz = xp.zeros((row.nch, grid.nperseg))
+    clock = xp.full(grid.nperseg, xp.nan)
+    if live.any():
+        active = indices[live]
+        xyz[:, live] = sum(_signal(row, m, active) for m in range(row.modes))
+        clock[live] = row.times[active - row.first]
+    patch = row.merger
+    if patch is not None and patch.overlaps(first, first + grid.nperseg):
+        patch.write(first, xyz)
+        sl = slice(max(0, patch.first - first), min(grid.nperseg, patch.stop - first))
+        clock[sl] = grid.t0 + indices[sl] * grid.dt
+    return xyz, clock
+
+
 def _delta(ref, prop, cache, grid, project):
     xp = ref.xp
     if ref.mode_ids != prop.mode_ids or ref.nch != prop.nch:
@@ -349,17 +367,19 @@ def _delta(ref, prop, cache, grid, project):
             # A local update belongs to summed XYZ and can extend beyond fitted
             # mode support. Each side supplies its own exact samples on this day.
             indices = first + offsets
-            signals = []
-            for row in (ref, prop):
-                live = row.inside(indices)
-                xyz = xp.zeros((row.nch, grid.nperseg))
-                if live.any():
-                    active = indices[live]
-                    xyz[:, live] = sum(_signal(row, m, active) for m in range(row.modes))
-                if row.merger is not None:
-                    row.merger.write(first, xyz)
-                signals.append(xyz)
-            pixels[:, seg] = grid.transform(signals[1] - signals[0], xp=xp)
+            rxyz, rt = _merger_segment(ref, first, indices, grid)
+            pxyz, pt = _merger_segment(prop, first, indices, grid)
+            if ref.full_reference is not None:
+                if not xp.isfinite(pt).any():
+                    pixels[:, seg] = -ref_pixels[:, seg]
+                    continue
+                # Only equal-time samples carry a change relative to the thin fit.
+                # Else subtract the reference that supplied h0, on its own clock.
+                unmatched = xp.isfinite(rt) & (rt != pt)
+                if unmatched.any():
+                    full, _ = _merger_segment(edge_ref, first, indices, grid)
+                    rxyz[:, unmatched] = full[:, unmatched]
+            pixels[:, seg] = grid.transform(pxyz - rxyz, xp=xp)
             continue
         if first >= max(ref.stop, prop.stop) or first + grid.nperseg <= min(ref.first, prop.first):
             continue
