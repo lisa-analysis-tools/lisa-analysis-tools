@@ -1,5 +1,31 @@
 # Direct EMRI sensitivity at the reference
 
+## Signed amplitude on the post-fix track days
+
+On the Run 2 CPU grid, replacing constant midpoint amplitude with a linear signed amplitude reduced the sampled residual against independent dense production by **47.1× on source 3** and **101.3× on source 6**. Both alternatives use the same quadratic phase, 5-second samples, window and frequency bins. The linear slope for each harmonic and channel is the central difference of its signed fitted amplitude at the midpoint ±5 seconds.
+
+| Weighted error vs dense production | Source 3 | Source 6 |
+|---|---:|---:|
+| Public direct waveform with Fresnel track summation | 1.51206021 | 0.36187732 |
+| Sampled constant amplitude, quadratic phase | 1.51134529 | 0.36157460 |
+| Sampled linear amplitude, quadratic phase | 0.03209601 | 0.00357096 |
+| Sampled fitted amplitude, quadratic phase | 0.00121011 | 0.00105627 |
+| Sampled fitted amplitude and fitted phase | 0.00004663 | 0.00016002 |
+
+Day 0 used the public waveform's exact pixels, copied byte for byte into every alternative. Days 1–35 used tracks. Neither source had a zero day. At fixed quadratic phase, the errors against fitted amplitude alone fell from 1.511241 to 0.032081 on source 3 and from 0.361567 to 0.003410 on source 6. The direct errors matched the post-fix references exactly. Including the cross terms between the direct-to-midpoint, midpoint-to-fitted and fitted-to-dense residuals reconstructed both total norms to within 1.6e−15. [Source 3 breakdown](track_days3.jsonl) · [Source 6 breakdown](track_days6.jsonl) · [Source 3 reference](../emri_response_results/after3.jsonl) · [Source 6 reference](../emri_response_results/after6.jsonl)
+
+The measured driver revision was `3c9b7a3e`. Set `WAVEFORM_LOCK_RUNNER` to the shared `serial_waveform.py` launcher. Run each source with its matching dense cache and a fresh output path.
+
+```sh
+for i in 3 6; do
+  python3 "$WAVEFORM_LOCK_RUNNER" python scripts/validation/emri_direct_breakdown.py \
+    --index "$i" --backend cpu --cache "$DENSE_CACHE_DIR/dense$i.npz" \
+    --out "$OUT_DIR/track_days$i.jsonl" || exit 1
+done
+```
+
+## Historical controls before detector-start masking
+
 The eight completed CPU pilots rank sources 3 and 6 highest by direct error at the reference. Each control uses the same 36 daily Run 2 XYZ windows, covariance and independently cached production waveform as its pilot. The error is the absolute noise-weighted norm of the pixel difference. Mismatch uses the supplied phase and time.
 
 | Source | Half-band extension (bins) | Cubic tolerance (rad) | Track / exact days | Error | Mismatch |
@@ -19,13 +45,13 @@ To reproduce, use the pilot cache and independent dense phase documented in the 
 
 ```sh
 python scripts/validation/emri_direct_sensitivity.py --rank
-python scripts/validation/emri_direct_sensitivity.py --index 3 --backend cpu \
+python3 "$WAVEFORM_LOCK_RUNNER" python scripts/validation/emri_direct_sensitivity.py --index 3 --backend cpu \
   --cache "$DENSE_CACHE_DIR/pilot3.npz" --out sensitivity3.jsonl
-python scripts/validation/emri_direct_sensitivity.py --index 6 --backend cpu \
+python3 "$WAVEFORM_LOCK_RUNNER" python scripts/validation/emri_direct_sensitivity.py --index 6 --backend cpu \
   --cache "$DENSE_CACHE_DIR/pilot6.npz" --out sensitivity6.jsonl
 ```
 
-## Sampled harmonics and the amplitude slope
+## Historical sampled harmonics and amplitude slope
 
 The midpoint model holds the signed amplitude of each harmonic and XYZ channel constant and advances its phase quadratically across the day. The fitted model evaluates both its signed amplitude and its carrier plus residual phase from the TDI tracks. Both sum real cosines on the original 5-second sample clock, apply the same daily Tukey window, and take the real FFT before selecting bins 9 through 8639. Both use the actual tracks captured from the direct waveform call.
 
@@ -53,11 +79,11 @@ The sampled linear model reduces the error against fitted harmonics by factors o
 
 The first moment is a promising integration target on these two references. The sampled result supplies a comparison for a compiled implementation. The existing accumulator takes the fractional slope `A′/A`, and the native track kernel skips a zero midpoint amplitude. Reproducing the sampled behavior at a null requires representing the absolute derivative contribution there. [Accumulator interface](../../../src/lisatools/stft_tracks.py) · [Native track kernel](../../../src/lisatools/cutils/lat_stft_track_sum.cu)
 
-Run the sampled controls with the same pilot caches and environment as above. The default processes 512 times at once and records both the comparison norms and normalized mismatches.
+To reproduce the historical all-track slope controls, use revision `51a3ef49` with the same pilot caches and environment as above. The default processes 512 times at once and records both the comparison norms and normalized mismatches.
 
 ```sh
 for i in 3 6; do
-  python scripts/validation/emri_direct_breakdown.py --index "$i" --backend cpu \
+  python3 "$WAVEFORM_LOCK_RUNNER" python scripts/validation/emri_direct_breakdown.py --index "$i" --backend cpu \
     --cache "$DENSE_CACHE_DIR/pilot$i.npz" --out "linear_amp$i.jsonl"
 done
 ```
