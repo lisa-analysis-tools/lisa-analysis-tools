@@ -16,6 +16,23 @@ from mbh_stft_preset import load_stft_preset
 sys.path.pop(0)
 
 
+def test_timing_production_stage_inherits_detector_support_and_start():
+    from mbh_knot_timing import production_options
+    from mbh_stft_preset import RUN2_YAML
+    from lisatools.globalfit.stock.l2d.io import read_yaml
+    from mojito_sources import DAY
+
+    block = read_yaml(RUN2_YAML.parent / "blocks/mbh.yaml")["waveform"]["kwargs"]
+    src = SimpleNamespace(t0=1e7, t_event=2e7, t_end=2.1e7)
+    options, span = production_options(src)
+    for key in ("buffer_time", "Tobs", "start_freq", "tdi_channels", "tdi_generation", "use_reference_time"):
+        assert options[key] == block[key]
+    assert span == [src.t0 - DAY, src.t_end + DAY]
+    intrinsic = options["waveform_kwargs"]
+    assert intrinsic == dict(block["waveform_kwargs"], coarse_grain=True, coarse_graining_scale_factor=12)
+    assert "order" not in options and "run_async" not in options
+
+
 @pytest.mark.parametrize(
     "name,low,high,min_hz,max_hz,taper",
     [("run2", 9, 8639, 0.0001, 0.09999, 10000.0), ("historical", 1, 8640, 1e-5, 0.1, 864.0)],

@@ -19,6 +19,24 @@ python scripts/validation/mbh_knot_timing.py --backend cuda12x --stage S4 --inde
     --batches 1 4 8 16 --repeat 3 --out mbhb19-onset-stride4.jsonl
 ```
 
+For comparison with the production-response catalogue, use `--stage production`.
+This reads the source start frequency, observation length, intrinsic tolerances and
+15,000 s detector buffer from the Run 2 MBHB block. It uses the same archived
+S2 parameter offsets as the CPU comparison. The following measures the sparse,
+thinned and full-knot corrections against the independently evaluated on-the-fly
+fallback. The production-versus-on-the-fly errors have their own catalogue.
+[Production-response comparisons](response-parity.md)
+
+```sh
+python scripts/validation/mbh_knot_timing.py --backend cuda12x --stage production --index 19 \
+    --correction-backend native --stft-preset run2 --directions 'random 0' --scales 1 10 \
+    --batches 1 4 8 16 --repeat 3 --out mbhb19-production-support.jsonl
+```
+
+In the singleton CPU check on source 19, this stage reproduced the independent
+1× full-knot correction error of 8.94e−11 with the 15,000 s production buffer.
+[Independent source 19 proposal](../../scripts/validation/response_parity/mbhb19-heterodyne-4d145794.jsonl)
+
 For EMRIs, run dense and compare as separate processes. The scratch archive holds dense pixels for exactly that source, backend and proposal list. Keep the two JSONL outputs. Repeat for indices 0 through 7. The `pilot` covers the reference and the same mixed direction at both scales across the band/tail choices. The `remaining` coverage adds the other proposal directions at the default policy and needs its own archive.
 
 ```sh
@@ -62,8 +80,10 @@ JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/emri_direct_bac
     --backend cuda12x --index 5 --out gpu-parity-direct-emri5.jsonl
 ```
 
-The standalone direct EMRI reference must have 36 track days for source 0 and
-32 track plus four exact days for source 5. The driver compares native and JAX
+With the production detector-start buffer, the standalone direct EMRI reference
+has 35 track days and one exact day for source 0, and 31 track days and five
+exact days for source 5. The opening day crosses the detector boundary.
+The driver compares native and JAX
 singletons, then checks each backend's pixels, labels and segment classifications
 against its own singletons in both batch orders.
 

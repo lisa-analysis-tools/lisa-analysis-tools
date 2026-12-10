@@ -115,15 +115,39 @@ def runtime(requested):
     return xp, sync, metadata
 
 
+def production_options(src):
+    """Use the same Phenom settings, detector support and orbit span as the Run 2 comparison."""
+    from mbh_stft_preset import RUN2_YAML
+    from lisatools.globalfit.stock.l2d.io import read_yaml
+
+    block = read_yaml(RUN2_YAML.parent / "blocks/mbh.yaml")
+    waveform = block["waveform"]
+    if block["time_reference"] != "mojito" or waveform["class"] != "PhenomTHMTDIWaveform":
+        raise ValueError("This timing stage expects the Mojito PhenomTHM production block")
+    if waveform.get("runtime_kwargs"):
+        raise ValueError("The benchmark expects the Run 2 waveform's empty runtime_kwargs")
+    options = dict(waveform["kwargs"])
+    for key in ("order", "run_async"):
+        options.pop(key, None)  # pyResponse-only constructor arguments
+    options["waveform_kwargs"] = dict(
+        options["waveform_kwargs"], coarse_grain=True, coarse_graining_scale_factor=12
+    )
+    day = H.ms.DAY
+    return options, [min(src.t0, src.t_event - options["Tobs"]) - day, max(src.t_end, src.t_event) + day]
+
+
 def prepare(args, src, xp):
-    """Use the S2 verified lead or S4 fixed start at both orbit backends."""
+    """Build the selected waveform and its matching CPU noise orbit."""
     preset = load_stft_preset(args.stft_preset)
     options = dict(
         force_backend=args.backend,
         waveform_kwargs={**H.ms.MBH_PHENTAX, "coarse_graining_scale_factor": 12},
         **preset.waveform_kwargs(),
     )
-    if args.stage == "S2":
+    if args.stage == "production":
+        waveform_options, span = production_options(src)
+        options.update(waveform_options)
+    elif args.stage == "S2":
         options["lead"] = H.ms.verified_mbh_lead(src, preset.sampling_dt, **options)
         span = src.orbit_span(lead=options["lead"])
     else:
@@ -145,6 +169,7 @@ def prepare(args, src, xp):
         orbit_backend=wf.orbits.backend_name,
         orbit_span_s=span,
         lead_s=options.get("lead"),
+        buffer_time_s=options.get("buffer_time"),
         start_freq_hz=float(wf.start_freq),
         noise=noise_meta,
         noise_orbit_backend=noise_orbit.backend_name,
@@ -325,7 +350,8 @@ def run(args, emit, xp, sync, backend):
     from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
 
     case = f"{args.stage}_mbh{args.index}"
-    table, sigma = H.archived_steps(case)
+    step_stage = "S2" if args.stage == "production" else args.stage
+    table, sigma = H.archived_steps(f"{step_stage}_mbh{args.index}")
     src = H.ms.load_source(args.mojito, "mbh", args.index)
     rows = H.selected_trials(src.theta, sigma, args.directions, args.scales)
     trials = np.asarray([theta for _, _, theta in rows])
@@ -420,7 +446,8 @@ def main():
     p.add_argument(
         "--backend", choices=("cpu", "cuda", "cuda11x", "cuda12x", "cuda13x"), default="cpu"
     )
-    p.add_argument("--stage", choices=("S2", "S4"), default="S2")
+    p.add_argument("--stage", choices=("S2", "S4", "production"), default="S2",
+                   help="waveform setup: archived lead (S2), fixed start (S4), or Run 2 MBHB block")
     p.add_argument("--correction-backend", choices=("auto", "array", "native", "jax"),
                    default="auto", help="implementation of the proposal correction")
     p.add_argument("--index", type=int, required=True)
