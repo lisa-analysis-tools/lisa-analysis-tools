@@ -60,7 +60,7 @@ class MergerNodeGeometryTest(unittest.TestCase):
 
         model = SimpleNamespace(xp=np, waveform=SimpleNamespace(coarse_grain=True),
                                 node_grid=NativeKnotGrid(4), waveform_t0=1.e8,
-                                dt=5., data_t0=1.e8 + .125, tdi_buffer_time=75.)
+                                dt=5., data_t0=1.e8 + .125, tdi_buffer_time=75., buffer_time=None)
         policy = PhenomTHMTDIOnFlyWaveform._response_node_refiner
         peaks = np.array([400., -180.])
         masses = np.array([1.e5, 1.5e5])
@@ -79,12 +79,29 @@ class MergerNodeGeometryTest(unittest.TestCase):
             np.testing.assert_array_equal(detector[np.searchsorted(detector, labels)], labels)
             np.testing.assert_array_equal(nodes[nodes < times[4]], selected[selected < times[4]])
 
+    def test_thinned_prefix_spans_the_discard_on_the_source_clock(self):
+        from types import SimpleNamespace
+
+        model = SimpleNamespace(xp=np, waveform=SimpleNamespace(coarse_grain=True),
+                                node_grid=NativeKnotGrid(4), waveform_t0=1e8, dt=5.,
+                                data_t0=1e8, buffer_time=15000., tdi_buffer_time=600.)
+        times = model.waveform_t0 + 500. * np.arange(120)
+        selected = model.node_grid.select_times(times, xp=np)
+        # Merger is outside these knots, isolating the start of the response.
+        refine = PhenomTHMTDIOnFlyWaveform._response_node_refiner(
+            model, [1.e5, 1.e5], {}, np.array([2.e5])
+        )
+        for delay in (-415., 410.):
+            end = np.searchsorted(times, times[0] + 15000. + model.dt - delay, side="right") + 4
+            np.testing.assert_array_equal(refine(0, times, selected, delay),
+                                          np.union1d(selected, times[:end]))
+
     def test_subdivision_cap_and_disjoint_support(self):
         from types import SimpleNamespace
 
         model = SimpleNamespace(xp=np, waveform=SimpleNamespace(coarse_grain=True),
                                 node_grid=NativeKnotGrid(4), waveform_t0=1e8, dt=1e-5,
-                                data_t0=1e8 + 0.125, tdi_buffer_time=600.)
+                                data_t0=1e8 + 0.125, tdi_buffer_time=600., buffer_time=None)
         refine = PhenomTHMTDIOnFlyWaveform._response_node_refiner(
             model, [1.e5], {"m2": 1.e5}, np.array([0., 1.e5])
         )

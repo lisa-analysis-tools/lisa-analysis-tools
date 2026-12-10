@@ -536,7 +536,9 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
     within 120 total-mass times of merger plus the TDI delay buffer. It retains the
     native knots there even when a NativeKnotGrid thins the rest of the response.
     Very fine cadences use a data sublattice capped at 32 extra knots per local
-    intrinsic interval on average. Explicit detector times and custom marching
+    intrinsic interval on average. A thinned native grid with a configured production
+    discard retains the source prefix through that discard and four further knots
+    to condition the spline at the first live samples. Explicit detector times and custom marching
     grids use their own requested nodes.
 
     Args:
@@ -697,7 +699,20 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         half_width = 120 * mass_seconds + self.tdi_buffer_time
         lower, upper = peak - half_width, peak + half_width
 
+        protect_onset = (
+            self.node_grid is not None and self.node_grid.keep < self.node_grid.stride
+            and self.buffer_time is not None and self.buffer_time >= self.dt
+        )
+
         def refine(binary, times, selected, delay):
+            if protect_onset:
+                # The pyResponse discard is measured from the unshifted incident
+                # clock. Undo the detector shift and allow one sample for snapping.
+                # Four further native knots condition the cubic across the first
+                # retained samples before the stride resumes.
+                edge = times[0] + self.buffer_time + self.dt - delay
+                end = min(times.size, int(xp.searchsorted(times, edge, side="right")) + 4)
+                selected = xp.concatenate((times[:end], selected[selected > times[end - 1]]))
             lo = xp.maximum(lower[binary], times[0])
             hi = xp.minimum(upper[binary], times[-1])
             intervals = xp.flatnonzero((times[1:] >= lo) & (times[:-1] <= hi))
