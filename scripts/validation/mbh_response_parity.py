@@ -5,6 +5,7 @@ Use the acceptance host's shared waveform lock and a fresh CPU process per binar
 Both generators use the observation window from the reference catalogue row at
 both parameter values. Each generator determines its physical signal support.
 """
+
 import argparse
 from hashlib import sha256
 import json
@@ -14,8 +15,9 @@ from time import perf_counter
 import numpy as np
 
 
-def comparison(oracle, onfly, weights):
+def comparison(oracle, onfly, weights, *, reference_name="pyresponse", candidate_name="onfly"):
     """Weighted residual and normalized mismatch without time or phase alignment."""
+
     def power(x):
         p = 2 * np.einsum("itf,ijtf,jtf->t", x.conj(), weights, x).real
         if not np.all(np.isfinite(p)) or np.any(p < 0):
@@ -29,10 +31,16 @@ def comparison(oracle, onfly, weights):
         mismatch = float(0.5 * power(onfly / norm_b - oracle / norm_a).sum())
     live = np.flatnonzero((a > 0) | (b > 0))
     interior = live[1:-1]
-    result = dict(weighted_error=error, mismatch=mismatch, pyresponse_norm=norm_a, onfly_norm=norm_b,
-                  relative_error=error / norm_a if norm_a else None,
-                  interior_error=float(np.sqrt(e[interior].sum())), segment_error=np.sqrt(e).tolist(),
-                  pyresponse_segment_norm=np.sqrt(a).tolist(), onfly_segment_norm=np.sqrt(b).tolist())
+    result = dict(
+        weighted_error=error,
+        mismatch=mismatch,
+        relative_error=error / norm_a if norm_a else None,
+        interior_error=float(np.sqrt(e[interior].sum())),
+        segment_error=np.sqrt(e).tolist(),
+    )
+    for name, norm, daily in ((reference_name, norm_a, a), (candidate_name, norm_b, b)):
+        result[f"{name}_norm"] = norm
+        result[f"{name}_segment_norm"] = np.sqrt(daily).tolist()
     for name, pos in (("first", 0), ("middle", len(live) // 2), ("last", -1)):
         k = int(live[pos]) if len(live) else None
         result[name] = dict(segment=k, error=float(np.sqrt(e[k]))) if k is not None else None
@@ -48,35 +56,70 @@ def evaluate(model, theta, runtime, grid):
     np.testing.assert_allclose(offset, np.rint(offset), atol=1e-8, rtol=0)
     np.testing.assert_allclose(freqs * grid.duration, grid.bin_lo, atol=1e-8, rtol=0)
     out = grid.place(pixels, starts)[0]
-    return out, dict(elapsed_s=perf_counter() - start_time, pixel_sha256=sha256(out.tobytes()).hexdigest(),
-                     local_start_segment=int(np.rint(offset).item()), local_segments=pixels.shape[2])
+    return out, dict(
+        elapsed_s=perf_counter() - start_time,
+        pixel_sha256=sha256(out.tobytes()).hexdigest(),
+        local_start_segment=int(np.rint(offset).item()),
+        local_segments=pixels.shape[2],
+    )
 
 
-def measure(index, record, emit):
+def measure(index, record, emit, *, production_buffer, reference_cache=None):
     from correction_backend_results.mbhb19_response_baseline import prepare
     from mbh_native_hermite import archived_steps, selected_trials
     from lisatools.sources import waveformbase
     from lisatools.sources.bbh import waveform
 
-    src, full, onfly, grid, weights, runtime, setup, historical = prepare(record, index)
+    src, full, onfly, grid, weights, runtime, setup, historical = prepare(
+        record, index, production_buffer=production_buffer
+    )
     table, sigma = archived_steps(f"S2_mbh{index}")
     [(_, _, mixed)] = selected_trials(src.theta, sigma, ["random 0"], [1])
-    setup.update(step_table=table, directions="S2 random 0, scale 1, seed 1",
-                 mixed=dict(zip(src.names, mixed, strict=True)), sigma=sigma,
-                 waveform_source_sha256=sha256(Path(waveform.__file__).read_bytes()).hexdigest(),
-                 waveformbase_source_sha256=sha256(Path(waveformbase.__file__).read_bytes()).hexdigest())
+    setup.update(
+        step_table=table,
+        directions="S2 random 0, scale 1, seed 1",
+        mixed=dict(zip(src.names, mixed, strict=True)),
+        sigma=sigma,
+        waveform_source_sha256=sha256(Path(waveform.__file__).read_bytes()).hexdigest(),
+        waveformbase_source_sha256=sha256(Path(waveformbase.__file__).read_bytes()).hexdigest(),
+    )
     emit(setup)
-    ref = []
+    ref = None
     for label, theta in (("reference", src.theta), ("mixed", mixed)):
         a, pa = evaluate(full, theta, runtime, grid)
         b, pb = evaluate(onfly, theta, runtime, grid)
         metrics = comparison(a, b, weights)
         if label == "reference":
-            metrics["direct_archive"] = dict(weighted_error=historical["err_vs_ref"],
-                mismatch=historical["mismatch"], weighted_error_difference=metrics["weighted_error"] - historical["err_vs_ref"],
+            metrics["direct_archive"] = dict(
+                weighted_error=historical["err_vs_ref"],
+                mismatch=historical["mismatch"],
+                weighted_error_difference=metrics["weighted_error"] - historical["err_vs_ref"],
                 mismatch_difference=metrics["mismatch"] - historical["mismatch"],
-                largest_segment_difference=float(np.max(np.abs(np.array(metrics["segment_error"]) - historical["segment_weighted_error"]))))
+                largest_segment_difference=float(
+                    np.max(
+                        np.abs(
+                            np.array(metrics["segment_error"])
+                            - historical["segment_weighted_error"]
+                        )
+                    )
+                ),
+            )
             ref = (a, b)
+            if reference_cache:
+                with reference_cache.open("xb") as f:
+                    np.savez(
+                        f,
+                        production=a,
+                        onfly=b,
+                        weights=weights,
+                        t0=grid.t0,
+                        dt=grid.dt,
+                        nperseg=grid.nperseg,
+                        bin_lo=grid.bin_lo,
+                        row=index,
+                        integration_head=setup["integration_head"],
+                        direct_record_sha256=setup["direct_record_sha256"],
+                    )
         emit(dict(kind=label, pyresponse=pa, onfly=pb, **metrics))
     emit(dict(kind="differential", **comparison(a - ref[0], b - ref[1], weights)))
 
@@ -86,6 +129,27 @@ if __name__ == "__main__":
     p.add_argument("--index", type=int, required=True, choices=range(20))
     p.add_argument("--direct-record", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument(
+        "--onfly-buffer",
+        required=True,
+        choices=["production", "historical"],
+        help="Forward the production buffer_time or reproduce the original omitted argument.",
+    )
+    p.add_argument(
+        "--reference-cache",
+        type=Path,
+        help="Save the two reference pixels and their weights for injection checks.",
+    )
     args = p.parse_args()
     with args.out.open("x") as stream:
-        measure(args.index, args.direct_record, lambda r: print(json.dumps(r, allow_nan=False), file=stream, flush=True))
+
+        def emit(record):
+            print(json.dumps(record, allow_nan=False), file=stream, flush=True)
+
+        measure(
+            args.index,
+            args.direct_record,
+            emit,
+            production_buffer=args.onfly_buffer == "production",
+            reference_cache=args.reference_cache,
+        )

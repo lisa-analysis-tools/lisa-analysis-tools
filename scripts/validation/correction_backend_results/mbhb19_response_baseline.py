@@ -65,7 +65,7 @@ def template(wf, theta, runtime, grid, intrinsic_method):
     return grid.place(pixels, start)[0], data
 
 
-def prepare(record, row):
+def prepare(record, row, *, production_buffer=False):
     """Build the public models and verify their configuration against one archived source."""
     if jax.default_backend() != "cpu" or not jax.config.x64_enabled:
         raise ValueError("This control requires CPU JAX with x64 enabled")
@@ -89,7 +89,9 @@ def prepare(record, row):
     kwargs = dict(production["kwargs"], waveform_t0=src.ref_epoch, data_td_settings=td,
                   sampling_frequency=1 / td.dt, orbits=orbit, force_backend="cpu", **preset.waveform_kwargs())
     full = bbh.PhenomTHMTDIWaveform(**kwargs)
-    for key in ("order", "buffer_time", "run_async"):
+    if not production_buffer:
+        kwargs.pop("buffer_time")
+    for key in ("order", "run_async"):
         kwargs.pop(key)
     kwargs["waveform_kwargs"] = dict(kwargs["waveform_kwargs"], coarse_grain=True, coarse_graining_scale_factor=12)
     onfly = bbh.PhenomTHMTDIOnFlyWaveform(**kwargs)
@@ -107,7 +109,8 @@ def prepare(record, row):
         binary_sha256=sha256(binary.read_bytes()).hexdigest(), direct_head=saved[0]["commit"],
         direct_record_sha256=sha256(record.read_bytes()).hexdigest(), jax_version=jax.__version__,
         numpy_version=np.__version__, row=row, reference_epoch_s=src.ref_epoch, params=params,
-        production=production, onfly_scale=12, orbit_span_s=span, grid=geometry, noise=noise)
+        production=production, onfly_scale=12, orbit_span_s=span, grid=geometry, noise=noise,
+        onfly_buffer_kwarg_s=kwargs.get("buffer_time"))
     return src, full, onfly, grid, weights, runtime, setup, baseline
 
 
