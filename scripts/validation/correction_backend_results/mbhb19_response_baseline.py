@@ -65,16 +65,17 @@ def template(wf, theta, runtime, grid, intrinsic_method):
     return grid.place(pixels, start)[0], data
 
 
-def measure(record, emit):
+def prepare(record, row):
+    """Build the public models and verify their configuration against one archived source."""
     if jax.default_backend() != "cpu" or not jax.config.x64_enabled:
         raise ValueError("This control requires CPU JAX with x64 enabled")
     if Path(bbh.__file__).resolve() != VALIDATION.parents[1] / "src/lisatools/sources/bbh/waveform.py":
         raise ValueError("Run with the integration checkout's waveform module")
     saved = [json.loads(line) for line in record.read_text().splitlines()]
-    source = next(r for r in saved if r["kind"] == "source" and r["row"] == 19)
-    baseline = next(r["onfly_vs_pyresponse"] for r in saved if r["kind"] == "baseline" and r["row"] == 19)
+    source = next(r for r in saved if r["kind"] == "source" and r["row"] == row)
+    baseline = next(r["onfly_vs_pyresponse"] for r in saved if r["kind"] == "baseline" and r["row"] == row)
     preset = load_stft_preset("run2")
-    src = load_source(os.environ["MOJITO_DATA_PATH"], "mbh", 19)
+    src = load_source(os.environ["MOJITO_DATA_PATH"], "mbh", row)
     block = read_yaml(RUN2_YAML.parent / "blocks/mbh.yaml")
     production = block["waveform"]
     params = dict(zip(src.names, map(float, src.theta), strict=True))
@@ -99,15 +100,21 @@ def measure(record, emit):
             and json.loads(json.dumps(noise)) == source["noise"]
             and onfly.waveform.coarse_graining_scale_factor == source["onfly_scale"] == 12):
         raise ValueError("Grid, instrument weights configuration or coarse scale differs")
-    theta = tuple(np.array([v], dtype=np.float64) for v in src.theta)
     runtime = production.get("runtime_kwargs") or {}
     binary = Path(find_spec("lisatools_backend_cpu.pycppdetector").origin)
-    emit(dict(kind="setup", integration_head=subprocess.check_output(
+    setup = dict(kind="setup", integration_head=subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=VALIDATION, text=True).strip(),
         binary_sha256=sha256(binary.read_bytes()).hexdigest(), direct_head=saved[0]["commit"],
         direct_record_sha256=sha256(record.read_bytes()).hexdigest(), jax_version=jax.__version__,
-        numpy_version=np.__version__, row=19, reference_epoch_s=src.ref_epoch, params=params,
-        production=production, onfly_scale=12, orbit_span_s=span, grid=geometry, noise=noise))
+        numpy_version=np.__version__, row=row, reference_epoch_s=src.ref_epoch, params=params,
+        production=production, onfly_scale=12, orbit_span_s=span, grid=geometry, noise=noise)
+    return src, full, onfly, grid, weights, runtime, setup, baseline
+
+
+def measure(record, emit):
+    src, full, onfly, grid, weights, runtime, setup, baseline = prepare(record, 19)
+    emit(setup)
+    theta = tuple(np.array([v], dtype=np.float64) for v in src.theta)
     a, af = template(full, theta, runtime, grid, "wave_gen_batch")
     b, bf = template(onfly, theta, runtime, grid, "get_amp_phase")
     emit(dict(kind="observed_clocks", pyresponse=af, onfly=bf))
