@@ -172,7 +172,10 @@ def mbh_heterodyned_template(
     if method == "native_hermite" and fallback is not None and fallback is not waveform:
         raise ValueError("native_hermite requires the same waveform as its reference and fallback")
     if getattr(waveform, "merger_response", "onfly") == "production" and (
-        method != "native_hermite" or response_grid is not None or correction_backend == "jax"
+        method != "native_hermite"
+        or response_grid is not None
+        or getattr(waveform, "node_grid", None) is not None
+        or correction_backend == "jax"
     ):
         raise ValueError("merger_response='production' requires full-knot native_hermite "
                          "with an array or native CPU correction backend")

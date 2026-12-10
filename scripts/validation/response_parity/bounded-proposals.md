@@ -46,3 +46,37 @@ for row in 03 02; do
         --out "row$row-bounded.jsonl" || exit 1
 done
 ```
+
+## Public waveform option
+
+Select the bounded receiver on a NumPy CPU waveform with a 5 s data cadence. Pass the configured production discard and the same source, observation and orbit settings as for the ordinary on-the-fly waveform.
+
+```python
+waveform = PhenomTHMTDIOnFlyWaveform(
+    **onfly_settings, buffer_time=15000, merger_response="production"
+)
+template = mbh_heterodyned_template(
+    waveform, method="native_hermite", correction_backend="native"
+)
+template.set_reference(*reference, **runtime)
+pixels, frequencies, starts = template(*proposal, **runtime)
+```
+
+Here `onfly_settings` excludes the two explicitly supplied keywords. The default `merger_response="onfly"` selects the original detector fit. The opt-in waveform shares each binary's own coarse mode samples between that fit and the local order-20 response. The source's configured production support bounds the fit and the local correction on the observed clock. A merger window can intersect only part of the observation or miss it entirely.
+
+The full-knot template accepts CPU array and native corrections. On a segment touched by either merger it samples each side's summed XYZ, applies that source's taper, subtracts the two signals and then windows and transforms the difference. Other segments use the usual native Hermite approximation. Both the reference and the full fallback use the selected public waveform. Per-mode track export, sparse corrections, custom or thinned node selectors and JAX corrections are outside this option.
+
+The two locked CPU runs at implementation `cf8d775f` covered 47-day references and archived 1× and 10× proposals. All six public spectra matched the independent tapered replay at every pixel. Native Hermite took the accepted route in all six singleton calls and every reordered row, with a largest weighted difference from the corrected public waveform of 8.163 × 10⁻¹⁰. Both references matched their stored full waveform, all six explicit fallbacks matched the public spectra, and the repeated/reordered batch matched singleton values for the public pixels and all three template fields. The measurements cover these two sources and grid only. See the [source 2 record](row02-public-merger.jsonl) and [source 3 record](row03-public-merger.jsonl).
+
+The receipts include the driver digest and SHA-256 for each of the five package modules. All six digests match `cf8d775f` for both runs. Source 3 started before that commit landed, so its recorded checkout HEAD is the parent revision. The factory subsequently added a rejection for a preconfigured custom node selector.
+
+Repeat the packaged checks from the integration root with the CPU environment, direct catalogue and lock launcher above. Each output must be a fresh path.
+
+```bash
+for row in 02 03; do
+    python3 "$WAVEFORM_LOCK_RUNNER" "$PYTHON" -Bu \
+        scripts/validation/response_parity/mbhb_public_merger.py \
+        --index "$row" --direct-record "$DIRECT_CATALOGUE/row-$row.jsonl" \
+        --out "row$row-public.jsonl" || exit 1
+done
+```

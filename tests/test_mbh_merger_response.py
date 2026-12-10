@@ -157,3 +157,6 @@ def test_incompatible_track_consumers_fail_explicitly():
             mbh_heterodyned_template(wf, **options)
     with pytest.raises(ValueError, match="summed XYZ"):
         PhenomTHMTDIOnFlyWaveform.build_tdi_tracks(wf)
+    wf.node_grid = lambda times, *args: times[::4]
+    with pytest.raises(ValueError, match="full-knot native_hermite"):
+        mbh_heterodyned_template(wf, method="native_hermite")
