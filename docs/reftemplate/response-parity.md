@@ -6,12 +6,29 @@ three XYZ channels. The catalogue windows span 36 days for EMRIs and about 47 da
 for MBHBs. The norm uses the full window-convolved Run 2 inverse noise covariance.
 It measures the waveform difference at fixed time, phase and amplitude. No response
 cutoff is applied.
+[Per-source reference, proposal, change and injection measurements](response-catalogue.md)
+
+The stored L1 XYZ data were filtered independently, with the decimator aligned
+to the source's physical 5 s grid. Across the 20 MBHBs the distance from
+configured production to the stored injection ranged from 0.0807 on source 14
+to 4.948 on source 2. Doubling the available filter context changed a filtered
+injection by at most 0.000883. Source 14 had enough surrounding data for a
+two-day versus four-day check. The other 19 used four versus eight days.
 
 The original 20-source MBHB catalogue separates two effects. The largest
 segment residual was at onset for sources 15, 16, 18 and 19. For each of the
 other 16 it was on the merger day. For example, on source 7 imposing the
 measured production support left the full residual at 4.7984. On source 18
 the same control reduced 33.787 to 2.446. Source indices here are zero-based.
+
+On all 20 sources, applying the production support and the ±120M output-knot
+refinement reduced the median reference difference from 3.717 to 0.449.
+The reference difference increased on sources 0, 1, 2, 4, 5 and 10. The
+largest remaining difference was 14.013 on source 3. For 16 sources the
+largest squared-error contribution still came from the merger day. The
+largest disagreement in a predicted change was 0.494 at 1× (source 19) and
+3.728 at 10× (source 3). The bounded 5 s merger calculation is a separate
+response option.
 
 ## What this measures for a heterodyne
 
@@ -145,8 +162,12 @@ and one used exact time samples. Switching the exact day between windowed
 pyResponse and on-the-fly changed the reported full-window error by less than
 1e−9. Existing fixed-track experiments identify variation of the signed
 amplitude within a day as the leading approximation on sources 3 and 6.
+Holding the opening day's exact pixels fixed and sampling a linearly varying
+signed amplitude on the other 35 days gave errors of 0.03210 and 0.00357
+against production, respectively. These are ordinary FFT controls for a
+future sparse first-moment implementation.
 [Source 3 reference](../../scripts/validation/emri_response_results/after3.jsonl)
-· [Signed-amplitude controls](run2-validation.md#reference-free-emri-waveform)
+· [Post-fix signed-amplitude controls](../../scripts/validation/emri_run2_results/sensitivity.md)
 
 The eight stored injections give an independent reference at the catalogue
 parameters. The dense-production distances to those injections span
