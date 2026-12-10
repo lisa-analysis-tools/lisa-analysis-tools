@@ -82,7 +82,16 @@ class _NodeCorrection:
 
 @partial(jax.jit, static_argnames=("bin_lo", "nf"))
 def transform(series, window, dt, bin_lo, nf):
-    return (dt * jnp.fft.rfft(window * series))[..., bin_lo : bin_lo + nf]
+    def cpu_rfft(x):
+        # A batched CPU RFFT can choose different arithmetic paths for identical
+        # inputs in different allocations. Give every channel and segment the
+        # same 1-D transform, including during reference construction.
+        n = x.shape[-1]
+        rows = jax.lax.map(jnp.fft.rfft, x.reshape(-1, n))
+        return rows.reshape(*x.shape[:-1], n // 2 + 1)
+
+    spectrum = jax.lax.platform_dependent(window * series, cpu=cpu_rfft, default=jnp.fft.rfft)
+    return dt * spectrum[..., bin_lo : bin_lo + nf]
 
 
 @partial(jax.jit, static_argnames=("single",))

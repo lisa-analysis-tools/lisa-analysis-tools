@@ -127,6 +127,84 @@ def test_native_adapter(thin):
     _check_native(np, thin)
 
 
+def test_exact_fft_row_identity():
+    from lisatools.jax.reftemplate.corrections import transform
+
+    # The source-0 failure used a 5 s cadence and a one-day segment.
+    n = 17280
+    data = np.random.default_rng(42).standard_normal((3, n))
+    window = np.hanning(n)
+    lo, nf = 9, n // 2 - 9
+
+    def spectrum(rows):
+        return np.asarray(transform(rows.copy(), window, 5.0, lo, nf))
+
+    single = np.stack([spectrum(x) for x in data])
+    oracle = 5.0 * np.fft.rfft(data * window)[..., lo : lo + nf]
+    np.testing.assert_allclose(single, oracle, atol=1e-12, rtol=2e-14)
+    for order in ([2, 0, 1], [1, 0, 1], [0, 1, 2]):
+        np.testing.assert_array_equal(spectrum(data[order, None])[:, 0], single[order])
+
+
+_GUARD_CASES = (
+    (0.4095766879425095, -1, False),
+    (0.40957668794250957, 0, False),
+    (0.4095766879425096, 1, True),
+    (None, 0, False),
+)
+
+
+@pytest.mark.parametrize("slope, bound_ulps, direct", _GUARD_CASES)
+def test_native_guard_at_rounded_threshold(slope, bound_ulps, direct):
+    import jax.numpy as jnp
+    from lisatools.jax.reftemplate.native import _Fit, native_delta
+    from lisatools.sources.bbh.native_heterodyne import _CELL_PHASE_LIMIT, _phase_bound
+
+    # A primary rate change of 0.48 rad/s across a 1.25 s cell places the
+    # computed binary64 bound one spacing from the strict 0.6 rad guard.
+    ref = np.array(
+        [241.23784046280684, -0.07042331205749038, 0.009740448000464893, 0.005362490579415683]
+    )
+    if slope is None:
+        # Only the middle Bézier control reaches 0.6 on this cubic.
+        ref = np.zeros(4)
+        prop = np.array([0.0, -0.5396680880934858, 0.48944068228487314, -0.08701167685064412])
+    else:
+        prop = ref.copy()
+        prop[1] = slope
+
+    def rate(c, dx):
+        return c[1] + 2 * c[2] * dx + 3 * c[3] * dx**2
+
+    rate0, rate1 = (rate(prop, x) - rate(ref, x) for x in (1.25, 2.5))
+    expected = _phase_bound(1.25, rate0, rate1, prop[3] - ref[3])
+    assert expected == _CELL_PHASE_LIMIT + bound_ulps * np.spacing(_CELL_PHASE_LIMIT)
+
+    def fit(c):
+        env = tuple(jnp.full((1, 1, 2), float(i == 0), dtype=jnp.complex128) for i in range(4))
+        phase = tuple(jnp.full((1, 2), v) for v in c)
+        return _Fit(jnp.array([0.0, 5.0]), 2, jnp.array([1.875]), 0, 1, env, phase)
+
+    r, p = fit(ref), fit(prop)
+    cache = jnp.exp(-1j * jnp.array([[np.polynomial.polynomial.polyval(1.875, ref)]]))
+    pixels, bound, count, valid = native_delta(
+        r, p, r, cache, jnp.zeros((1, 1, 1)), jnp.array([0]), jnp.ones(1), 1.0, 0, 1, False
+    )
+    assert bool(valid)
+    assert float(bound) == expected
+    assert int(count) == int(direct)
+    if direct:
+        sample = np.cos(np.polynomial.polynomial.polyval(1.875, prop)) - cache.real.item()
+    else:
+        # Unit envelope: interpolate the two relative rotations and their
+        # analytic derivatives at the exact midpoint of the quarter-cell.
+        rot = np.exp(-1j * np.polynomial.polynomial.polyval([1.25, 2.5], prop - ref))
+        deriv = -1j * np.array([rate0, rate1]) * rot
+        rel = (rot.mean() - 1) + 1.25 * (deriv[0] - deriv[1]) / 8
+        sample = (rel * cache.item()).real
+    np.testing.assert_allclose(pixels.item(), sample, atol=1e-13, rtol=1e-13)
+
+
 def test_phase_ties():
     import math
     from lisatools.jax.response.amp_phase_extract import _ieee_remainder, unwrap_phase
@@ -357,6 +435,9 @@ def test_cuda_corrections():
             _check_tracks(kind, precision, cp)
     for thin in (False, True):
         _check_native(cp, thin)
+    test_exact_fft_row_identity()
+    for args in _GUARD_CASES:
+        test_native_guard_at_rounded_threshold(*args)
     test_polarization_sum_and_stops()
     test_emission_before_orbit_table()
     test_emri_delayed_response_and_carrier()

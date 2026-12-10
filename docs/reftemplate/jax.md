@@ -24,7 +24,7 @@ pixels, start_freqs, start_times = emri(*theta, **few_options)
 | EMRI segment tables | Build window moments by FFT, apply quadratic envelope corrections per harmonic, accumulate retained bins. For exact segments, subtract the windowed real FFT of the reference from that of the proposal. | Reference geometry, band classification, row selection and fallback routing use the existing segment-table rules. |
 | EMRI exact channels | With direct channel sampling, sum tapered complex harmonic differences for each TDI unit. With production polarization windows, evaluate the FEW mode sum and Lagrangian projections/TDI on the production grid. | The original code selects windows, aligns, pads and trims them. Production exact polarization windows require Lagrangian projection. The owner rejects quintic windows when computing their margins. The fallback and the reference pixels use the original generator. |
 | MBHB response | Fit the padded PhenomTHM amplitude and phase samples in JAX. Evaluate delayed links, TDI, phase at spacecraft one, and signed amplitude and residual at detector nodes. | PhenomTHM generates mode samples. The frontend groups compatible row layouts, shifts clocks, constructs padding, zero anchors and output spline objects. |
-| MBHB sparse correction | Orient proposal envelopes, calculate relative change and drift, apply the reference spline operators, evaluate ratio/difference terms and accumulate the dense channel correction. | Reference node placement, refinement, sparse masks, and SciPy interpolation operator setup use the original code. The waveform supplies the final domain transform for custom grids. |
+| MBHB sparse correction | Orient proposal envelopes, calculate relative change and drift, apply the reference spline operators, evaluate ratio/difference terms and accumulate the dense channel correction. | Reference node placement, refinement, sparse masks, and SciPy interpolation operator setup use the original code. The waveform performs the final domain transform and placement for both standard and custom grids. |
 | MBHB native Hermite, full or thinned | Evaluate both native clocks, reconstruct Hermite differences on quarter-cells, switch to direct samples at the phase guard, handle unpaired clocks and the full-reference edge, then window, FFT and place each segment. | The owner validates modes, sampled support, zero anchors and spline fits, prepares the reference carrier cache and provides full reference pixels. On thinned grids the original full fit supplies the unpaired reference samples. |
 
 Phases, relative changes, native Hermite and exact-segment spectra use binary64
@@ -54,14 +54,38 @@ CPU comparisons generate synthetic tracks and never call an inspiral generator.
 JAX_PLATFORMS=cpu uv run --no-sync python -m pytest -q tests/test_jax_reftemplate.py -k 'not cuda'
 ```
 
-On arm64 macOS, the CPU selection above plus
-`tests/test_jax_direct_response.py::TestJaxBackend::test_loader_names_every_slot`
-passed 15 checks in 27.51 s with JAX/jaxlib 0.8.3, binary64 enabled and the
-rebuilt native CPU extension. The GPU case was deselected. This includes a
-finite-difference phase derivative of the FEW mode sum and byte-identical
-singleton/reordered checks. Peak resident memory was unavailable from the
-sandboxed macOS timing wrapper. CUDA numerical results, peak device memory
-and timings require the box run below.
+On arm64 macOS with JAX/jaxlib 0.8.3 and binary64 enabled, the CPU selection
+above passed 19 tests in 12.95 s, with the CUDA test deselected. The suite
+covers the FEW mode-sum phase derivative, exact FFT row identity, ragged
+inputs and singleton/reordered corrections. Four unit-envelope Hermite cases
+exercise the strict 0.6 rad guard at an endpoint and at the middle Bézier
+control. The bound equals the NumPy binary64 result in each case and the
+guarded counts are 0, 0, 1 and 0. The backend loader's slot check also passed
+in the earlier integration run. CUDA accuracy, timings and peak device memory
+require the box run below.
+
+On real Run 2 EMRI source 0, the original CPU check found a nonzero reference
+residual of `7.755878e-14` in the noise-weighted norm. Five repeated evaluations
+had identical FEW coefficients, node changes, links and exact time-domain
+samples. Two returned different exact spectra, with a maximum pixel difference
+of `1.063936e-35`. On synthetic three-channel inputs at the same 17,280-sample
+length, the batched CPU real FFT produced two bit patterns in 125 calls. The
+one-dimensional FFT produced one. The CPU correction now applies a
+one-dimensional FFT to each channel and segment. The accelerator path uses
+its batched FFT. The original comparison is in
+`scripts/validation/correction_backend_results/emri0_cpu.jsonl`.
+With the per-spectrum transform, the public EMRI factory returned the stored
+reference pixels and labels byte for byte. Using `0` for the pinned reference
+and `1` for the one-step `random 0` proposal, all 27 fields of batches
+`[0, 1]`, `[1, 0]`, `[1, 0, 1]` and `[0, 0]` matched the corresponding
+singleton bytes. Each of the nine rows was heterodyned.
+The independent rerun in `emri0_cpu_fft_fix.jsonl` passed the structural and
+numerical gates, including five reference repeats after the mixed call. On
+the mixed proposal, the JAX-to-array noise-weighted difference was
+`6.046176e-8`. The real S4 MBHB 18 full and thinned native Hermite checks
+also passed, with mixed JAX-to-array differences of `5.583406e-9` and
+`8.473430e-9`, respectively. Both MBHB controls covered six reference-only
+and six proposal-only samples. Their phase guards stayed inactive.
 
 On the CUDA box select one visible device for both JAX and CuPy. The runner
 requires a real CUDA JAX device and fails if a selected GPU test skips.

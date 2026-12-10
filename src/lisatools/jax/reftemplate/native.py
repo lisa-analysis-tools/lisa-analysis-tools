@@ -14,7 +14,6 @@ from ...sources.bbh.native_heterodyne import (
     NativeHermiteTemplate,
     _CELL_PHASE_LIMIT,
     _Unusable,
-    _phase_bound,
 )
 from ..array_exchange import device, owner
 from ._arrays import bucket
@@ -49,15 +48,35 @@ def _interval(fit, t, side="right"):
     return jnp.clip(jnp.searchsorted(fit.knots, t, side=side) - 1, 0, fit.n - 2)
 
 
-def _poly(coeff, m, index, dx):
+@jax.custom_jvp
+def _rounded(x):
+    """Materialize an IEEE binary64 intermediate before a subsequent add/subtract."""
+    # LLVM can contract across XLA's optimization_barrier during CPU lowering.
+    # An adjacent-float round trip needs the actual rounded operand and
+    # restores every finite value, including signed zeros and subnormals.
+    return jnp.nextafter(jnp.nextafter(x, 0.0), x)
+
+
+@_rounded.defjvp
+def _rounded_jvp(primals, tangents):
+    return _rounded(primals[0]), tangents[0]
+
+
+def _poly(coeff, m, index, dx, *, phase=False):
     y, a, b, c = (v[m][..., index] for v in coeff)
-    return y + a * dx + b * dx**2 + c * dx**3, a + 2 * b * dx + 3 * c * dx**2
+    if phase:
+        # NumPy rounds each array product before the next sum. Contracting
+        # a multiply-add can change the strict phase guard by one spacing.
+        slope = a + _rounded((2 * b) * dx) + _rounded((3 * c) * dx**2)
+    else:
+        slope = a + 2 * b * dx + 3 * c * dx**2
+    return y + a * dx + b * dx**2 + c * dx**3, slope
 
 
 def _endpoint(fit, m, index, t):
     dx = t - fit.knots[index]
     env, deriv = _poly(fit.env, m, index, dx)
-    phase, rate = _poly(fit.phase, m, index, dx)
+    phase, rate = _poly(fit.phase, m, index, dx, phase=True)
     return env, deriv, phase, rate
 
 
@@ -101,7 +120,8 @@ def _shared(ref, prop, mode, left, right, u, phasor):
     z1, d1, rate1 = residual(right)
     width = right - left
     cubic = prop.phase[3][mode, ip] - ref.phase[3][mode, ir]
-    bound = _phase_bound(width, rate0, rate1, cubic, jnp)
+    middle = (rate0 + rate1 - _rounded((3 * cubic) * width**2)) / 2
+    bound = width * jnp.maximum(jnp.maximum(abs(rate0), abs(rate1)), abs(middle))
     change = z1 - z0
     d0, d1 = width * d0, width * d1
     a, b = d0 + d1 - 2 * change, 3 * change - 2 * d0 - d1
