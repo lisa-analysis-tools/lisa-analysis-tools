@@ -1809,6 +1809,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         merger_time: NDArrayLike = None,
         evaluation_times: NDArrayLike = None,
         fill_splines: bool = True,
+        _mode_samples=None,
         **kwargs,
     ) -> OnFlyTracks:
         """
@@ -1865,9 +1866,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         merger_time = self.xp.atleast_1d(self.xp.asarray(merger_time))
 
         # step 1: generate the amplitude and phase arrays for each mode of each source:
-        input_times, input_amplitudes, input_phases = self.get_amp_phase(
-            *args, inclination, psi, ra, dec, merger_time, **kwargs
-        )
+        if _mode_samples is None:
+            _mode_samples = self.get_amp_phase(*args, inclination, psi, ra, dec, merger_time, **kwargs)
+        input_times, input_amplitudes, input_phases = _mode_samples
 
         input_amplitudes, input_phases = self.process_amp_phase(input_amplitudes, input_phases)
 

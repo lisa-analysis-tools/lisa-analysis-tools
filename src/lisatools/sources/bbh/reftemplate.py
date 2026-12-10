@@ -124,6 +124,10 @@ def mbh_heterodyned_template(
             corrections send the row to the waveform. Noise-weighted waveform error is measured
             separately. ``max_drift, a, refine, lo, edge_margin, precision``
             configure the sparse method only.
+        For a waveform with ``merger_response="production"``, full-knot native Hermite
+        evaluates the exact summed XYZ change on each segment touched by either merger
+        window. The reference and fallback use the same local waveform response.
+
         response_grid: Optional node selector for ``method="native_hermite"``. For example,
             ``NativeKnotGrid(4, edge_seconds=3600)`` retains every fourth intrinsic knot
             and the full first and last hour. The reference correction and each proposal
@@ -167,6 +171,11 @@ def mbh_heterodyned_template(
         raise ValueError("response_grid must be a callable for method='native_hermite'")
     if method == "native_hermite" and fallback is not None and fallback is not waveform:
         raise ValueError("native_hermite requires the same waveform as its reference and fallback")
+    if getattr(waveform, "merger_response", "onfly") == "production" and (
+        method != "native_hermite" or response_grid is not None or correction_backend == "jax"
+    ):
+        raise ValueError("merger_response='production' requires full-knot native_hermite "
+                         "with an array or native CPU correction backend")
     xp, grid = waveform.xp, segment_grid(waveform)
     generator = waveform if fallback is None else fallback
     if fallback is not None:

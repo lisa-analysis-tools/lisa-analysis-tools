@@ -68,9 +68,15 @@ class _Row:
         from ...domains import td_grid_offset
 
         self.xp = xp = waveform.xp
-        tracks = waveform.build_tdi_tracks(
-            *params, evaluation_times=None, fill_splines=True, **kwargs
-        )
+        self.merger = None
+        if getattr(waveform, "merger_response", "onfly") == "production":
+            from .merger_response import source_rows
+            theta, runtime = next(source_rows(params, kwargs))
+            tracks, self.merger = waveform._production_tracks(theta, runtime)
+        else:
+            tracks = waveform.build_tdi_tracks(
+                *params, evaluation_times=None, fill_splines=True, **kwargs
+            )
         out = tracks.output
         nodes = _resident(tracks.eval_times, xp)
         knots = _resident(out.x, xp)
@@ -338,7 +344,25 @@ def _delta(ref, prop, cache, grid, project):
     pixels = xp.zeros((ref.nch, len(grid.start), grid.num_freqs), np.complex128)
     offsets = xp.arange(grid.nperseg)
     max_drift, exact_samples = 0.0, 0
+    mergers = tuple(p for p in (getattr(ref, "merger", None), getattr(prop, "merger", None))
+                    if p is not None)
     for seg, first in enumerate(grid.start):
+        if mergers and any(p.overlaps(first, first + grid.nperseg) for p in mergers):
+            # A local update belongs to summed XYZ and can extend beyond fitted
+            # mode support. Each side supplies its own exact samples on this day.
+            indices = first + offsets
+            signals = []
+            for row in (ref, prop):
+                live = row.inside(indices)
+                xyz = xp.zeros((row.nch, grid.nperseg))
+                if live.any():
+                    active = indices[live]
+                    xyz[:, live] = sum(_signal(row, m, active) for m in range(row.modes))
+                if row.merger is not None:
+                    row.merger.write(first, xyz)
+                signals.append(xyz)
+            pixels[:, seg] = grid.transform(signals[1] - signals[0], xp=xp)
+            continue
         if first >= max(ref.stop, prop.stop) or first + grid.nperseg <= min(ref.first, prop.first):
             continue
         if ref.full_reference is not None and (
@@ -477,7 +501,7 @@ class NativeHermiteTemplate:
         if next(rows, None) is not None:
             raise ValueError("The reference must be one template")
         ref = self._row(p, kw)
-        if not ref.times.size:
+        if not ref.times.size and getattr(self.waveform, "merger_response", "onfly") != "production":
             raise ValueError("The reference has no sampled support on the data grid")
         with _finish_reads_on_error(self.xp):
             cache = _phase_cache(ref, self.grid.nperseg)

@@ -549,6 +549,11 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             data cadence, the 33/44 ringdown of a 3e5 Msun binary (~0.1 Hz) aliases in the per-mode
             phase unwrap. ``None`` (default) gives 0.1 s with coarse graining (the post-merger step
             is then the mass-scaled ``C``) and the data ``dt`` without it.
+        merger_response: With ``"production"``, replay the order-20 finite response on the
+            physical 5 s CPU strain clock near merger. Blend summed XYZ through a raised
+            cosine from 256 to 512 total-mass times. Requires a configured buffer.
+            The default ``"onfly"`` uses the ordinary output splines.
+
         buffer_time: Pass the production pyResponse buffer in seconds to retain
             its output samples on the detector data clock. With ``None`` (the
             default) the output spans the original detector-shifted mode fits.
@@ -566,6 +571,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         *args: Any,
         waveform_delta_t: Optional[float] = None,
         buffer_time: Optional[float] = None,
+        merger_response: str = "onfly",
         **kwargs: Any,
     ) -> None:
 
@@ -576,6 +582,11 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             )
         if buffer_time is not None and (not np.isfinite(buffer_time) or buffer_time < 0):
             raise ValueError("buffer_time must be finite and nonnegative")
+        if merger_response not in ("onfly", "production"):
+            raise ValueError("merger_response must be 'onfly' or 'production'")
+        if merger_response == "production" and not buffer_time:
+            raise ValueError("merger_response='production' requires a positive production buffer_time")
+        self.merger_response = merger_response
         self.buffer_time = buffer_time
         self._canonical_sample_clock = buffer_time is not None
         self.waveform_delta_t = waveform_delta_t
@@ -597,6 +608,14 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             use_coalescence_time=use_coalescence_time,
         )
 
+        if merger_response == "production":
+            if self.xp is not np or self.dt != 5.0:
+                raise ValueError("merger_response='production' requires a NumPy CPU waveform at dt=5 s")
+            settings = self.wrapper_kwargs.copy()
+            settings.pop("node_grid")
+            settings.pop("zero_inclination")
+            self._merger_receiver = TDPyResponseWaveformBase(**settings, order=20, buffer_time=buffer_time)
+
         if buffer_time is not None:
             # One uniform clock point suffices for Phentax to return the same
             # intrinsic bounds as production. No uniform polarizations are built.
@@ -604,7 +623,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             self._uniform_clock.coarse_grain = False
 
     def _production_support(self, intrinsic, merger_time, rows, ref_freq=None, start_freq=None,
-                            t_min=None, T=None):
+                            t_min=None, T=None, with_clock=False):
         """Inclusive detector sample labels retained by the configured pyResponse wrapper."""
         xp = self.xp
         merger_time = xp.atleast_1d(xp.asarray(merger_time))
@@ -615,6 +634,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         # Match the singleton parameter solve used by the on-fly mode generator.
         args = [xp.broadcast_to(xp.asarray(v), (rows,)) for v in intrinsic]
         clocks = []
+        limits = []
         for i in range(rows):
             ref = {k: v[i:i + 1] if np.size(v) > 1 else v for k, v in reference.items()}
             params, *_ = self._uniform_clock.initial_processing(
@@ -628,13 +648,16 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             last -= first < params.Mt_min
             first = params.Mt_end - last * params.Mdelta_t
             seconds = phentax.waveform.mass_to_second(first[:, None], params.total_mass)[:, 0]
+            if with_clock:
+                limits.append((params, last))
             clocks.append(jnp.stack((seconds, last), axis=-1))
         clock = self._from_jax(jnp.concatenate(clocks))
         ssb_first = clock[:, 0] + xp.asarray(merger_time) + self.waveform_t0
         start = -xp.rint((self.data_t0 - ssb_first) / self.dt).astype(xp.int64)
         discard = int(self.buffer_time / (1.0 / self.sampling_frequency))
         indices = xp.stack((xp.maximum(0, start + discard), start + clock[:, 1].astype(xp.int64)), axis=-1)
-        return self.data_t0 + indices * self.dt
+        support = self.data_t0 + indices * self.dt
+        return (support, limits) if with_clock else support
 
     def build_tdi_tracks(self, *args, inclination=None, psi=None, ra=None, dec=None,
                          merger_time=None, **kwargs):
@@ -645,6 +668,9 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         samples retain the prehistory needed by the delayed response. Raw-coefficient
         consumers must apply this support when evaluating the summed response.
         """
+        if getattr(self, "merger_response", "onfly") == "production":
+            raise ValueError("The production merger response is defined on summed XYZ. "
+                             "Use the waveform or its full native_hermite template for corrected output.")
         if inclination is None:
             *args, inclination, psi, ra, dec, merger_time = args
         tracks = super().build_tdi_tracks(*args, inclination=inclination, psi=psi, ra=ra,
@@ -658,6 +684,37 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             tracks.set_sample_support(self.xp.repeat(support, tracks.num_modes, axis=0))
         return tracks
 
+    def _production_tracks(self, theta, runtime):
+        """One source, sharing its fitted mode inputs across both response evaluations."""
+        from .merger_response import project_merger
+
+        modes = self.get_amp_phase(*theta, **runtime)
+        tracks = super().build_tdi_tracks(*theta, _mode_samples=modes, **runtime)
+        support, clocks = self._production_support(
+            theta[:8], theta[-1], 1, **{k: runtime[k] for k in ("ref_freq", "start_freq", "t_min", "T")
+                                       if k in runtime}, with_clock=True)
+        tracks.set_sample_support(np.repeat(support, tracks.num_modes, axis=0))
+        patch = project_merger(self, theta, modes, tracks, support[0], *clocks[0])
+        return tracks, patch
+
+    def evaluate_tdi_tracks(self, tracks):
+        if getattr(self, "merger_response", "onfly") == "production":
+            raise ValueError("Raw mode tracks omit the production merger response. Use compute_tdi_channels.")
+        return super().evaluate_tdi_tracks(tracks)
+
+    def compute_tdi_channels(self, *args, **kwargs):
+        if getattr(self, "merger_response", "onfly") != "production":
+            return super().compute_tdi_channels(*args, **kwargs)
+
+        from .merger_response import assemble_rows, source_rows
+
+        rows = []
+        for theta, runtime in source_rows(args, kwargs):
+            tracks, patch = self._production_tracks(theta, runtime)
+            times, xyz = super().evaluate_tdi_tracks(tracks)
+            rows.append((times[0], xyz[0], patch))
+        return assemble_rows(self, rows)
+
     @property
     def kwargs(self) -> dict:
         """Dictionary of waveform settings used to initialize the waveform, for reproducibility and debugging."""
@@ -665,11 +722,17 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         phenom_kwargs = self.phenom_kwargs  # get the PhenomTHM-specific kwargs
         wrapper_kwargs = self.wrapper_kwargs # get the TD TDI wrapper-specific kwargs
 
+        merger = getattr(self, "merger_response", "onfly")
+        if merger == "production" and self.waveform.coarse_grain:
+            phenom_kwargs["waveform_kwargs"]["coarse_graining_scale_factor"] = (
+                self.waveform.coarse_graining_scale_factor
+            )
         return {
             **phenom_kwargs,
             **wrapper_kwargs,
             "waveform_delta_t": self.waveform_delta_t,
             "buffer_time": self.buffer_time,
+            **({"merger_response": merger} if merger == "production" else {}),
         }
 
     @property
