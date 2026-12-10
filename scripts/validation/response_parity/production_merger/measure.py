@@ -125,7 +125,7 @@ def measure(index, record, cache, revision, public_receipt, emit):
         if reused:
             absolute = reuse[scale][1]["absolute"]
             differential = reuse[scale][1]["change"]
-            span = reuse[scale][2]
+            span = None  # The public receipt measured pixels without recording its clipped patch bounds.
             candidate_hash = None  # The original public comparison saved exact replay equality.
         else:
             supplied, c, span = public_pixels(candidate, theta, runtime, grid)
@@ -133,7 +133,7 @@ def measure(index, record, cache, revision, public_receipt, emit):
             absolute = compact(oracle, supplied, weights)
             differential = compact(oracle - oracle0, supplied - candidate0, weights) if scale else None
         if scale == 0:
-            if 0 in reuse and (absolute != reuse[0][1]["absolute"] or span != reuse[0][2]):
+            if 0 in reuse and absolute != reuse[0][1]["absolute"]:
                 raise ValueError("Independent public reference metrics differ from the physical receipt")
             oracle0, candidate0 = oracle, supplied
             with cache.open("xb") as file:
@@ -142,7 +142,8 @@ def measure(index, record, cache, revision, public_receipt, emit):
                          nperseg=grid.nperseg, bin_lo=grid.bin_lo, revision=revision)
         emit(dict(kind="comparison", scale=scale, direction=label, absolute=absolute, change=differential,
                   theta_sha256=sha256(np.asarray(theta, dtype="<f8").tobytes()).hexdigest(),
-                  production_sha256=p["pixel_sha256"], candidate_sha256=candidate_hash, merger_sample_range=span, reused_public=reused))
+                  production_sha256=p["pixel_sha256"], candidate_sha256=candidate_hash, merger_sample_range=span, reused_public=reused,
+                  replay_sample_range=reuse[scale][2] if scale in reuse else None))
     emit(dict(kind="complete", row=index, peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss))
 
 
