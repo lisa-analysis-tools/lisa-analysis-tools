@@ -1054,6 +1054,8 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         dec: float | NDArrayLike,
         merger_time: float | NDArrayLike,
         num_pad: NDArrayLike | None = None,
+        *,
+        first_sample_index: int | NDArrayLike | None = None,
     ) -> Tuple[NDArrayLike, NDArrayLike]:
         """Apply the TDI response to a batch of sources.
 
@@ -1075,6 +1077,9 @@ class TDPyResponseWaveformBase(TDWaveformBase):
                 :meth:`PhenomTHMWaveformBase.trim_and_shift_times`), source ``b``'s own
                 waveform starts at index ``num_pad[b]``. ``None`` means no padding (every
                 source starts at index 0).
+            first_sample_index: For a crop of an already aligned source, its first valid
+                sample's signed data-grid index. This preserves the full source's
+                nearest-even tie when reconstructing cropped labels introduces roundoff.
 
         Returns:
             Tuple of (times_batch, channels_batch) where times_batch is the time array after shifting and padding with shape (Nbatch, Ntimes), and channels_batch is the TDI response with shape (Nbatch, num_channels, num_times).
@@ -1204,10 +1209,13 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         # template is misaligned with the data — a O(1e-3) mismatch even when
         # all parameters are correct.  Compute t0_shift_to_data per source so
         # the response evaluates on the data grid (modulo integer offsets).
-        delta = self.data_t0 - shifted_t_arr[:, 0]
-        t0_shift_to_data = delta - self.xp.rint(delta / self.dt) * self.dt
-        # |t0_shift_to_data| is now in (-dt/2, dt/2], satisfying
-        # pyResponseTDI's assert(|t0_shift_to_data| < dt).
+        if first_sample_index is None:
+            delta = self.data_t0 - shifted_t_arr[:, 0]
+            t0_shift_to_data = delta - self.xp.rint(delta / self.dt) * self.dt
+        else:
+            first = (shifted_t_arr[:, 0] if num_pad is None else
+                     shifted_t_arr[self.xp.arange(shifted_t_arr.shape[0]), self.xp.asarray(num_pad, dtype=int)])
+            t0_shift_to_data = (self.data_t0 - first) + self.xp.asarray(first_sample_index) * self.dt
 
         first_label = shifted_t_arr[:, 0] + t0_shift_to_data
         start_inds = self.xp.maximum(
@@ -1803,6 +1811,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         merger_time: NDArrayLike = None,
         evaluation_times: NDArrayLike = None,
         fill_splines: bool = True,
+        _mode_samples=None,
         **kwargs,
     ) -> OnFlyTracks:
         """
@@ -1860,9 +1869,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         merger_time = self.xp.atleast_1d(self.xp.asarray(merger_time))
 
         # step 1: generate the amplitude and phase arrays for each mode of each source:
-        input_times, input_amplitudes, input_phases = self.get_amp_phase(
-            *args, inclination, psi, ra, dec, merger_time, **kwargs
-        )
+        if _mode_samples is None:
+            _mode_samples = self.get_amp_phase(*args, inclination, psi, ra, dec, merger_time, **kwargs)
+        input_times, input_amplitudes, input_phases = _mode_samples
 
         input_amplitudes, input_phases = self.process_amp_phase(input_amplitudes, input_phases)
 

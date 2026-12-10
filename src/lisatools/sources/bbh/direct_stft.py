@@ -15,6 +15,7 @@ import numpy as np
 
 from ...direct_stft import CubicTracks, direct_stft
 from ...direct_stft.stft import DEFAULT_MAX_PAIRS
+from ...direct_stft.tracks import SampleReplacements
 from ...reftemplate import segment_grid
 from ...utils.utility import get_array_module
 
@@ -30,6 +31,11 @@ class MBHDirectSTFT:
     per segment against dense evaluation of the same splines. The noise-weighted
     error used by a likelihood depends on the source and covariance. Set ``tol=0``
     for full-cadence evaluation.
+
+    With ``waveform.merger_response="production"``, the cached tracks also carry each
+    binary's local, tapered summed XYZ on its 5 s CPU detector clock. Every window
+    intersecting that block is transformed at full cadence; overlapping windows
+    share one corrected sample series. Other windows use the chosen tolerance.
 
     It carries the settings ``segment_grid`` reads, taken from the waveform, so that as the
     ``fallback=`` of :func:`~lisatools.sources.bbh.reftemplate.mbh_heterodyned_template` its grid
@@ -109,15 +115,33 @@ class MBHDirectSTFT:
         A batch built in parts (binaries of different layouts) is joined from the parts' splines,
         by a host loop over the parts: a shorter part's components are padded at their start to
         the common number of knots (:func:`_pad_start`), which changes no result of theirs.
+        For the production merger response each source supplies its own singleton fit
+        and corrected sample block, used by both ``direct_stft`` and ``dense_stft``.
         """
-        on_fly = self.waveform.build_tdi_tracks(*params, **kwargs)
-        num_modes = on_fly.num_modes
+        wf = self.waveform
+        if getattr(wf, "merger_response", "onfly") == "production":
+            from .merger_response import source_rows
+
+            parts, blocks = [], []
+            num_modes = self.mode_family.size
+            for i, (theta, runtime) in enumerate(source_rows(wf, params, kwargs)):
+                fit, patch = wf._production_tracks(theta, runtime)
+                if fit.num_modes != num_modes or fit.num_binaries != 1:
+                    raise ValueError("Expected one native mode fit per bounded binary")
+                parts.append((i * num_modes + np.arange(num_modes), fit))
+                blocks.append(None if patch is None else (patch.first, patch.xyz))
+            num_rows = len(parts)
+            replacements = SampleReplacements(wf.data_t0, wf.dt, wf.domain_settings.N, tuple(blocks))
+        else:
+            on_fly = wf.build_tdi_tracks(*params, **kwargs)
+            num_modes, num_rows = on_fly.num_modes, on_fly.num_binaries
+            parts = on_fly.parts or [(np.arange(num_rows * num_modes), on_fly)]
+            replacements = None
         if num_modes != self.mode_family.size:
             raise ValueError(
                 f"The tracks have {num_modes} modes, the waveform's mode lists (ells + "
                 f"negative_ls) give {self.mode_family.size}."
             )
-        parts = on_fly.parts or [(np.arange(on_fly.num_binaries * num_modes), on_fly)]
         pieces = [_coefficients(part.output) for _, part in parts]  # host loop over the parts
         n = max(piece[0].shape[-1] for piece in pieces)
         xp = get_array_module(pieces[0][0])
@@ -137,8 +161,9 @@ class MBHDirectSTFT:
             phase=tuple(coefficients[4:]),
             row=xp.asarray(sub // num_modes),
             family=xp.asarray(self.mode_family[sub % num_modes]),
-            num_rows=on_fly.num_binaries,
+            num_rows=num_rows,
             sample_support=bounds,
+            replacements=replacements,
         )
 
     def __call__(self, *params, **kwargs):

@@ -99,6 +99,8 @@ def direct_stft(
 
     The accuracy target is a relative L2 difference of at most ``tol`` from :func:`dense_stft`,
     per row and segment over channels and retained bins. The leakage checks are empirical.
+    Rows with summed sample replacements use an exact windowed transform for every
+    intersecting segment, including segments outside the fitted cubic span.
     Modulation of the track envelope can alias into the carrier under decimation. Cells whose
     estimated band and margins lie wholly outside the grid also omit their leakage tails
     (``dropped_pairs``). Use :func:`dense_stft` to validate new track or window families.
@@ -149,6 +151,14 @@ def direct_stft(
         summary = knot_summary(tracks, max_span=grid.duration)
         planned = None if stats is None else {}
         cells = plan_cells(summary, grid, tol, max_depth=max_depth, info=planned)
+        windows = tracks.replacements.segments(grid) if tracks.replacements is not None else None
+        if windows is not None:
+            mask = windows[1]
+            cells = cells.take(~mask[cells.row, cells.segment])
+            if planned is not None:
+                row, seg = planned["dropped"]
+                keep = ~mask[row, seg]
+                planned["dropped"] = row[keep], seg[keep]
         table = plan_constants(grid, tol, xp).table
     R, NT = tracks.num_rows, grid.start.size
     out = xp.zeros((R, tracks.num_channels, NT, grid.num_freqs), dtype=xp.complex128)
@@ -207,8 +217,12 @@ def direct_stft(
             row, seg = planned["dropped"]
             keep = ~repair[row * NT + seg]
             planned["dropped"] = (row[keep], seg[keep])
+    merged_buffers, merged_evals = _replace_windows(tracks, summary, grid, windows, out, work, seconds)
+    buffers += merged_buffers
     if stats is not None:
         evaluations, at_full = _evaluations(summary, full)
+        if windows is not None:
+            stats["replacement_segments"] = merged_buffers
         if extra is not None:
             dense_evals = _evaluations(summary, extra)[0]
             evaluations += dense_evals
@@ -217,8 +231,8 @@ def direct_stft(
             cells=cells.size,
             redone=redone,
             check_rounds=rounds,
-            evaluations=int(decimated + evaluations),
-            evaluations_full=int(at_full),
+            evaluations=int(decimated + evaluations) + merged_evals,
+            evaluations_full=int(at_full) + merged_evals,
             fft_points=fft_points,
             dropped_pairs=planned["dropped"],
         )
@@ -237,25 +251,32 @@ def direct_stft(
     return out
 
 
-def _dense(tracks, grid, seconds, stats, work):
+def _dense(tracks, grid, seconds, stats, work, summary=None):
     """:func:`dense_stft` (the same operations), with ``stats`` filled with the keys
     :func:`direct_stft` fills: the knot summary and the table timed as ``plan``."""
     xp = tracks.xp
     with _stage(seconds, "plan", xp):
-        summary = knot_summary(tracks)
+        summary = knot_summary(tracks) if summary is None else summary
         cells = _dense_cells(summary, grid, xp)
+        windows = tracks.replacements.segments(grid) if tracks.replacements is not None else None
+        if windows is not None:
+            cells = cells.take(~windows[1][cells.row, cells.segment])
     shape = (tracks.num_rows, tracks.num_channels, grid.start.size, grid.num_freqs)
     out = xp.zeros(shape, dtype=xp.complex128)
     buffers = _full_cadence(tracks, summary, grid, cells, None, out, work, seconds)
+    merged_buffers, merged_evals = _replace_windows(tracks, summary, grid, windows, out, work, seconds)
+    buffers += merged_buffers
     if stats is not None:
         evaluations, at_full = _evaluations(summary, cells)
+        if windows is not None:
+            stats["replacement_segments"] = merged_buffers
         none = xp.zeros(0, dtype=xp.int64)
         stats.update(
             cells=cells.size,
             redone=0,
             check_rounds=0,
-            evaluations=int(evaluations),
-            evaluations_full=int(at_full),
+            evaluations=int(evaluations) + merged_evals,
+            evaluations_full=int(at_full) + merged_evals,
             fft_points={},
             dropped_pairs=(none, none),
         )
@@ -333,6 +354,8 @@ def transform_cells(
     work = Workspace(max_pairs, family_backend)
     if validate:
         _check(cells, summary, grid, crossfade_table is not None)
+    if tracks.replacements is not None:
+        raise ValueError("Summed sample replacements require complete windows via direct_stft or dense_stft")
     shape = (tracks.num_rows, tracks.num_channels, grid.start.size, grid.num_freqs)
     if out is None:
         out = xp.zeros(shape, dtype=xp.complex128)
@@ -376,6 +399,8 @@ def dense_stft(
     """The dense template, through the code of :func:`transform_cells`: one full-cadence cell per
     (row, family, segment) whose segment overlaps the family's active span, over the whole
     segment. The reference of the direct construction (what ``tol = 0`` gives).
+    With sample replacements this uses the same full-cadence path and statistics as
+    ``direct_stft(tol=0)``, including the number of replacement segments.
 
     Args:
         family_backend: Family sampler as in :func:`direct_stft`.
@@ -388,6 +413,9 @@ def dense_stft(
         ``(R, nch, NT, NF)`` complex128 template.
     """
     xp = tracks.xp
+    if tracks.replacements is not None:
+        seconds = None if stats is None else dict.fromkeys(_STAGES, 0.0)
+        return _dense(tracks, grid, seconds, stats, Workspace(max_pairs, family_backend), summary)
     summary = knot_summary(tracks) if summary is None else summary
     cells = _dense_cells(summary, grid, xp)
     out, info = transform_cells(
@@ -647,6 +675,48 @@ def _full_cadence(tracks, summary, grid, cells, table, out, work, seconds=None):
             del buffer
         begin = end
     return int(keys.size)
+
+
+def _replace_windows(tracks, summary, grid, windows, out, work, seconds):
+    """Assemble disjoint stretches of corrected detector samples once, then window each view."""
+    if windows is None:
+        return 0, 0
+    starts, mask = windows
+    data = tracks.replacements
+    evaluations = 0
+    for row, block in enumerate(data.rows):
+        segments = np.flatnonzero(mask[row])
+        if not segments.size:
+            continue
+        patch_first, patch = block
+        patch_stop = patch_first + patch.shape[1]
+        families = np.flatnonzero(summary.row == row)
+        member_count = np.count_nonzero(tracks.row == row)
+        segments = segments[np.argsort(starts[segments])]
+        gaps = np.flatnonzero(np.diff(starts[segments]) > grid.nperseg) + 1
+        for group in np.split(segments, gaps):
+            first, stop = starts[group[0]], starts[group[-1]] + grid.nperseg
+            with _stage(seconds, "full_cadence_evaluate", np):
+                samples = np.zeros((tracks.num_channels, stop - first))
+                lo, hi = max(first, patch_first), min(stop, patch_stop)
+                samples[:, lo - first : hi - first] = patch[:, lo - patch_first : hi - patch_first]
+                # The replacement already contains the tapered sum of all the modes.
+                # Only its two exteriors require the original, support-gated families.
+                for a, b in ((first, lo), (hi, stop)):
+                    evaluations += (b - a) * member_count
+                    for sl in work.slices(b - a, summary.members.shape[1]):
+                        ticks = np.arange(a + sl.start, a + sl.stop)
+                        times = data.t0 + ticks * data.dt
+                        target = samples[:, ticks[0] - first : ticks[-1] + 1 - first]
+                        for family in families:
+                            (signal,) = _family_track(tracks, summary, np.full(ticks.size, family),
+                                                      times, None, work, real=True)
+                            target += signal.T
+            with _stage(seconds, "full_cadence_rfft", np):
+                for seg in group:
+                    pos = starts[seg] - first
+                    out[row, :, seg] = grid.transform(samples[:, pos:pos + grid.nperseg])
+    return int(mask.sum()), int(evaluations)
 
 
 def _rfft_band(grid, window, x):

@@ -38,6 +38,32 @@ SPAN_FLOOR = 1e-18
 
 
 @dataclass(frozen=True, eq=False)  # array fields: equality is identity
+class SampleReplacements:
+    """Absolute summed channel samples on the fitted observation clock, one block per row.
+
+    Each row is None or (first detector index, float64 channels by samples).
+    """
+
+    t0: float
+    dt: float
+    size: int
+    rows: tuple
+
+    def segments(self, grid):
+        offset = round((grid.t0 - self.t0) / self.dt)
+        starts = offset + grid.start
+        if (grid.dt != self.dt or self.t0 + offset * self.dt != grid.t0
+                or np.any(starts < 0) or np.any(starts + grid.nperseg > self.size)):
+            raise ValueError("Summed samples require windows on their original detector clock")
+        mask = np.zeros((len(self.rows), len(starts)), dtype=bool)
+        for i, block in enumerate(self.rows):
+            if block is not None:
+                first, xyz = block
+                mask[i] = (starts < first + xyz.shape[1]) & (starts + grid.nperseg > first)
+        return starts, mask
+
+
+@dataclass(frozen=True, eq=False)
 class CubicTracks:
     """``K`` components as piecewise cubics on their knots, grouped in rows and families.
 
@@ -59,6 +85,8 @@ class CubicTracks:
         num_rows: Number of rows ``R``.
         sample_support: Optional (K, 2) inclusive detector-time bounds on the output
             samples, shared by members of a family. The fitted cubics retain their history.
+        replacements: Optional absolute summed-channel samples that supersede the
+            cubics on a bounded part of each row's original detector clock.
     """
 
     knots: Any
@@ -68,6 +96,7 @@ class CubicTracks:
     family: Any
     num_rows: int
     sample_support: Any = None
+    replacements: SampleReplacements | None = None
 
     def __post_init__(self):
         if self.knots.ndim != 2 or self.knots.shape[1] < 2:
@@ -84,6 +113,15 @@ class CubicTracks:
             raise ValueError(f"phase arrays must be (K, n) = ({num}, {n}).")
         if self.row.shape != (num,) or self.family.shape != (num,):
             raise ValueError(f"row and family must be ({num},).")
+        if self.replacements is not None:
+            if self.xp is not np or len(self.replacements.rows) != self.num_rows:
+                raise ValueError("Summed sample replacements need NumPy tracks and one block per row")
+            for block in self.replacements.rows:
+                if block is not None:
+                    first, xyz = block
+                    if (xyz.ndim != 2 or xyz.shape[0] != nch or xyz.dtype != np.float64
+                            or first < 0 or first + xyz.shape[1] > self.replacements.size):
+                        raise ValueError("Invalid summed channel samples on the detector grid")
 
     @property
     def xp(self):
