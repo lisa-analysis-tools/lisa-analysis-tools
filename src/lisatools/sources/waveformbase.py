@@ -1906,16 +1906,21 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         samples = (input_times, input_amplitudes, input_phases)
         layout = self._row_layout(input_times[::num_modes], buffer_time[::num_modes])
         grids = None
-        if evaluation_times is None and self.node_grid is not None:
-            # each binary's grid on its own samples; its number of nodes joins its layout
-            if callable(getattr(self.node_grid, "select_times", None)):
+        refine = self._response_node_refiner(args, kwargs, merger_time) if evaluation_times is None else None
+        if evaluation_times is None and (self.node_grid is not None or refine is not None):
+            # Each binary's selected and refined nodes determine its own response layout.
+            if self.node_grid is None or callable(getattr(self.node_grid, "select_times", None)):
                 grid_inputs = (input_times,)
             else:
                 grid_inputs = tuple(asnumpy(a) for a in samples)  # one bulk read per array
             grids = []
             for b, num_samples in enumerate(layout[:, 0]):
-                own = (a[b * num_modes : (b + 1) * num_modes, -num_samples:] for a in grid_inputs)
-                grids.append(self.get_evaluation_times(*own))
+                own = tuple(a[b * num_modes : (b + 1) * num_modes, -num_samples:] for a in grid_inputs)
+                nodes = self.get_evaluation_times(*own)
+                if refine is not None:
+                    times = refine(b, own[0][0], nodes[0], delay[b * num_modes])
+                    nodes = self.xp.broadcast_to(times, (num_modes, times.size))
+                grids.append(nodes)
             layout = np.column_stack([layout, [g.shape[-1] for g in grids]])
         keys, part_of = np.unique(layout, axis=0, return_inverse=True)
         settings = (num_modes, evaluation_times, fill_splines)
@@ -1946,6 +1951,10 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             for (rows, inputs, metadata), output in zip(prepared, outputs, strict=True):
                 parts.append((rows, self._finish_response_rows(output, inputs[0], *metadata)))
         return _join_tracks(parts, self.xp)
+
+    def _response_node_refiner(self, intrinsic, keywords, merger_time):
+        """Optional per-binary refinement of selected SSB nodes before the detector shift."""
+        return None
 
     def _row_layout(self, times: NDArrayLike, buffer_time: NDArrayLike) -> np.ndarray:
         """``(num_rows, 3)`` host ints: each row's number of samples (without the leading repeats of
