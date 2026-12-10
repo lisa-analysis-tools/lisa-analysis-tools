@@ -20,7 +20,7 @@ python scripts/mbh/direct_stft_benchmark.py --backend cpu --systems mbh_1e6_5e5_
 
 The cache/adapter benchmark takes one sampler per invocation. Its optional `--out` writes a fresh JSONL with selector, oracle, repeats, accuracy and cost per case. The native sampler requires the LAT backend's `mbh_direct_family_track` binding. The JAX sampler uses x64 on the array owner's device. On a CUDA box select its installed LAT backend with `--backend cuda12x` (or its CUDA version).
 
-### Matched CPU smoke on row 15
+### Historical three-sampler CPU smoke on row 15
 
 The three samplers used depth 1, `tol=1e-4`, `max_pairs=262144`, and the same placed 47-segment grid. All three passed against the independent array dense oracle with worst-segment relative L2 of `2.15528e-5` and 332,488 member-sample evaluations. Their weighted residual against production pyResponse was 7.79414. The on-the-fly versus pyResponse baseline was 7.79245. [Full matched row 15 records (JSONL)](run2-cpu-family-row15.jsonl)
 
@@ -39,7 +39,7 @@ Each timing has one synchronized repeat. The adapter and frozen core gave the sa
 - The CPU XYZ covariance includes the upstream AA, zero-phase Butterworth and decimator power responses, the signed alias at `f - 0.2 Hz`, and convolution with the actual sample window. The runner uses original windowed `dt * rfft` template pixels. The helper supplies `2 df invC` and the per-segment bilinear form supplies the other factor of two. A two-segment CPU test checks the full matrix against independent coefficients.
 - JSONL records include weighted residual norms and fixed-parameter normalized mismatch. The direct accuracy gate uses worst per-segment relative L2 over channels and kept bins above the existing relative norm floor of 1e-13, with exact zeros required for empty reference segments. A separate pyResponse residual measures the generator and response differences. Timings include one warm-up and all repeats. The runner brackets calls with JAX and device completion. Both original-call and placed-output times are available for the public dense waveforms. The adapter returns the placed output directly. CPU RSS is the process high-water mark. CuPy pool reservation is a sample after the case and excludes JAX allocations.
 
-## Measured Run 2 CPU controls
+## Historical Run 2 CPU controls at `08f37f41`
 
 The archive preserves each source’s run settings, baseline comparisons, six depth/tolerance comparisons and completion record. To examine the production response discrepancy, read `onfly_vs_pyresponse` in the baseline record and compare it with `direct_vs.pyresponse` in each comparison record. [Full measured CPU records (JSONL)](run2-cpu-08f37f41.jsonl)
 
@@ -68,11 +68,26 @@ The largest direct-versus-on-the-fly weighted error was 0.01528. The production-
 
 The Hann hop-N/4 logistic onset at 0.04 day ramp width, padding fraction 0.5 and first amplitude fraction 1e-9 exceeded tolerance in segment 0. The ratios were 1.100878 at a shift of 11232 s (`tol=1e-5`) and 1.037458 at 12096 s (`tol=1e-4`) at all three depths. A failed cell that contains the first nonzero knot now escalates to full cadence. The initial plan and the check constant are retained.
 
-The cost fixture counts absolute member-sample evaluations including crossfades and retries. Its own accurate baseline is frozen at `9a5b2bf7`. The three cached systems, three grids and two tolerances had identical depth-0 and depth-1 counts. Full depth reduced evaluations on all 18 cases. The regression checks apply a 15% ceiling at each depth and require full depth to cost at most depth 0. No wall-time threshold follows from evaluation counts.
+The cost fixture counts absolute member-sample evaluations including crossfades and retries. Its own accurate baseline is frozen at `9a5b2bf7`. At the frozen revision the three cached systems, three grids and two tolerances had identical depth-0 and depth-1 counts. Full depth reduced evaluations on all 18 cases. The regression checks apply a 15% ceiling at each depth and require full depth to cost at most depth 0. No wall-time threshold follows from evaluation counts.
 
-### Original and accuracy-matched prototype costs
+### Intermediate physical controls at `6b967e7e`
 
-**The original 1.5× evaluation goal remains open.** Nine full-depth cases exceed the raw prototype count. Five still exceed 1.5× after calibrating the prototype to the required accuracy. The cached regression asserts both gates and currently reports nine raw and five matched subtest failures. Accuracy and the frozen accurate-cost ceiling pass at all three depths.
+The array adapter passed all 18 row/depth/tolerance comparisons against the frozen-track array dense transform. The largest worst-segment L2 was 0.700 times nominal and the largest weighted residual norm was 0.01528. All empty same-track reference segments remained exactly zero. Across the 18 cases, member evaluations fell from 6,033,440 to 5,132,900. The archive includes one warm-up and one measured repeat per case, source and device metadata, every segment error and the separate pyResponse and on-the-fly controls. [Measured physical CPU comparisons (JSONL)](run2-cpu-6b967e7e.jsonl)
+
+| Row | Tolerance | Previous full-depth evaluations | Revised full-depth evaluations |
+|---:|---:|---:|---:|
+| 0 | 1e-4 | 144,938 | 83,602 |
+| 0 | 1e-5 | 366,594 | 206,924 |
+| 15 | 1e-4 | 306,642 | 276,094 |
+| 15 | 1e-5 | 655,368 | 599,660 |
+| 18 | 1e-4 | 169,086 | 166,146 |
+| 18 | 1e-5 | 301,088 | 312,430 |
+
+Sixteen cases used fewer member evaluations. Row 18 at `1e-5` rose 3.9% at depth 1 and 3.8% at full depth against the previous same-depth runs. At full depth 82,902 evaluations ran at full cadence, up from 67,674. The revised unsplit plan took 290,500 evaluations and met tolerance. The source-model discrepancy persisted in the full-depth pyResponse comparisons, with weighted residual norms of 0.87, 7.79 and 33.79 on rows 0, 15 and 18.
+
+### Historical prototype cost misses
+
+Before the planner change, nine full-depth cases exceeded the original 1.5× prototype count. Five exceeded 1.5× after calibrating the prototype to the required accuracy. The following table preserves those measurements. The accuracy and frozen accurate-cost gates passed at all three depths.
 
 The replay starts at the nominal tolerance, multiplies it by 0.9 per trial, and stops at the first measured pass. Both transforms are scored against the same independent SciPy cubic series followed by windowed NumPy RFFTs. Every nonzero segment must meet its nominal relative L2 tolerance and empty segments must stay exactly zero. The denominator is all member-sample evaluations in the successful call, including crossfades and every internal refinement. The JSON also records every calibration attempt and their cumulative evaluations. The calibration cost is paid offline.
 
@@ -90,12 +105,35 @@ The replay starts at the nominal tolerance, multiplies it by 0.9 per trial, and 
 
 The direct worst-segment errors in these cases were 0.069–0.254 times nominal. At day 20 on one-day Tukey, the heavy system used 30,856 full-cadence evaluations and redid 57 cells at `1e-4`. Its matched prototype used 21,400 and redid 20. The lighter system's four remaining misses had 19–114 redone cells, while the matched prototype had zero. Its largest single-segment cost excess on seven-day Tukey was 16,350 evaluations in segment 2. These counts locate the overhead in cadence selection and refinement. They do not measure FFT time or prove a speedup.
 
+### Measured cost after scheduling from window leakage
+
+Revision `fac6446c` passed both 1.5× gates on all 18 cached cases. The largest raw ratio was 1.470 on the day-20 heavy binary on one-day Tukey at `1e-4`. The largest matched ratio was 1.253 on the light binary on seven-day Tukey at `1e-4`. The worst live-segment error across the full-depth cases was 0.349 times nominal. Empty segments were exactly zero. The archive includes every prototype calibration attempt. In `before_c6d14f97`, `total` and `full` count member samples, `redone` counts retry decisions, and `fft` counts waveform FFT points with complex points weighted by two. [Measured cached comparisons (JSONL)](cost-cpu-fac6446c.jsonl)
+
+| Full-depth total, 18 cases | Before | After |
+|---|---:|---:|
+| Member-sample evaluations, including retries | 2,453,902 | 1,752,054 |
+| Cells retried, summed across rounds | 1,100 | 285 |
+| Waveform FFT points, counting a complex point as two real points | 15,304,986 | 12,752,202 |
+
+The planner measures the sampled data window's outer-eighth energy for tones at fractional-bin offsets on each FFT ladder rung. On a whole, in-band segment inside a track, it estimates each family's share of the segment energy from its envelope and chooses the first FFT accordingly. It compares the complex spectrum of the sampled tone with the full-rate window on the represented bins and counts power outside those bins. A comb of weak lines can otherwise alias coherently into the main lobe. Revision `d0b8c137` measured only the omitted power. Each measured spectrum still faces the `KAPPA = 0.02` check. After accumulation each accepted cell in a mixed segment also faces the same energy threshold using the actual completed spectrum, including full-cadence contributions. The runner reports `coherent_rechecks` for segments rebuilt at full cadence and `repeated_full_buffers` for additional real FFTs on already-buffered segments. A rejected cell still doubles its target width or goes to full cadence. The table is shared across tolerances and segment slices with identical windows on the host. Window-only preprocessing FFTs contribute to cold planning time. The FFT counter above counts waveform transforms.
+
+The tree queries the knot ranges over each candidate's crossfade extent. A transition spans half the shorter neighbouring leaf, with the wider leakage margin fitted to the final leaf. Adjacent full-cadence leaves of the same family and segment share one evaluation through their complementary tapers. These changes apply independently of masses, grid names and source indices.
+
+In experiments on the same fixtures, ignoring FFT costs reduced member evaluations by 39% and raised waveform FFT work by 6.37×. Choosing a shorter retry from a fitted power-law slope saved about one further percentage point of total evaluations once the window estimate was in place. The measured gate passed with the existing doubling rule.
+
+The final checks cover three synthetic failures. With two nearly cancelling decimated families, the initial window schedule gave 25.08 times tolerance on a 4,096-sample Hann grid at `1e-4`. Eight weak comb lines in a modulated Hann window gave 2.90 times tolerance through coherent aliasing. Both pass against independent analytic signals. With mixed cadences, two carriers 0.001 bins apart with amplitudes 1 and −0.99 gave 25.88 times tolerance on `01983121`. Rebuilding the affected segment now reproduces the dense pixels exactly. The 12,352 member evaluations include all discarded work and both real FFTs are counted.
+
+The provisional coherent check in `01983121` also changed a singleton's FFT choice when an unrelated row shared its workspace tile at a rounding boundary. The terminal check in `fac6446c` uses each segment's own participants. The regression exercises the original tolerance `0.00034962655758977813`, both row orders and two tile limits, comparing the bit patterns.
+
+The checks remain heuristic for arbitrary tracks. On a 4,096-sample periodic Hann grid with unit cadence, two carriers at bins 301.25 and 551.25 with envelopes `1 + 0.0008 cos(2π · 128 t / 4096)` alias their intrinsic modulation into the carrier. With knots every four samples from −128 through 4224 and depth zero, two 128-point FFTs pass the outer-bin check at `1e-4`. The measured relative L2 against dense is `9.79608e-4`. The pre-cost planner also missed this signal. The full-rate window model measures window aliasing. A signal-side spectral bound or an independent sampling check would be needed for this case.
+
 ```sh
 .claude/pyoverlay/py -m pytest -q tests/test_direct_stft_onset.py
+.claude/pyoverlay/py -m pytest -q tests/test_direct_stft_refinement.py
 .claude/pyoverlay/py -m pytest -q tests/test_direct_stft_run2.py
 .claude/pyoverlay/py -m pytest -q tests/test_direct_stft_benchmark.py
 .claude/pyoverlay/py -m pytest -q tests/test_mojito_run2_noise.py
-.claude/pyoverlay/py scripts/mbh/direct_stft_cost_replay.py > /tmp/mbh-prototype-replay.jsonl
+.claude/pyoverlay/py scripts/mbh/direct_stft_cost_replay.py --all > /tmp/mbh-prototype-replay.jsonl
 .claude/pyoverlay/py -m pytest -qs tests/test_direct_stft_cached.py
 ```
 
@@ -105,7 +143,7 @@ At the measured revision `08f37f41`, the direct adapter reuses the installed nat
 
 The array library handles coefficient layout, knot summaries, range tables, live-span discovery, tree selection, cost decisions, spline evaluation, crossfades, FFT input construction, band-edge energy checks, refinement, folding and placement. The host schedules workspace tiles and FFT-length groups. The measurements above used the array family evaluator. The integration checkout's native and JAX heterodyned correction/projection code serves a different algorithm. This reference-free executor has no dependency on that checkout.
 
-The bounded family-sampling port targets `tracks.evaluate` and ordered member accumulation. Profile that stage on the box before selecting it as the default. Use one component-local interval search per query and Horner evaluation for the carrier and three complex envelopes. Keep `max_pairs` per tile, repeat-knot endpoint conventions, the array implementation as the oracle, and the same logical evaluation counts. Gate an opt-in implementation on edge queries, padded knots, three depths, two tolerances and strict on-device row/reorder identity. Compare stage times and full adapter times. Kernel fusion can reduce the time per evaluation. The five counted-work misses need separate planner/refinement changes.
+The bounded family-sampling port targets `tracks.evaluate` and ordered member accumulation. Profile that stage on the box before selecting it as the default. Use one component-local interval search per query and Horner evaluation for the carrier and three complex envelopes. Keep `max_pairs` per tile, repeat-knot endpoint conventions, the array implementation as the oracle, and the same logical evaluation counts. Gate an opt-in implementation on edge queries, padded knots, three depths, two tolerances and strict on-device row/reorder identity. Compare stage times and full adapter times. Kernel fusion can reduce the time per evaluation. The cached cost results above measure the subsequent planner changes independently of the sampler.
 
 ## CUDA acceptance
 
