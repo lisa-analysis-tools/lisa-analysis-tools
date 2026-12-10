@@ -125,6 +125,11 @@ injection, the two differences can partially cancel. The dense column
 measures the baseline discrepancy already present in these windows.
 [All eight records, including scores after day one](../../scripts/validation/emri_run2_results/brick_references.jsonl)
 
+Repeating every direct reference with the rebuilt native projection changed the
+pre-port pixels by at most 1.10e-8 in the weighted norm. The 284 track days,
+four exact days and measured differences against the stored injections persisted.
+[Paired native, dense and injection comparisons](../../scripts/validation/emri_run2_results/ported_direct_references.jsonl)
+
 ## Physical checks of the ports
 
 On the integration checkout, the correction test exercises one accepted mixed proposal
@@ -162,7 +167,23 @@ between Fresnel approximations, where the old native calculation lost accuracy.
 [EMRI 0 direct](../../scripts/validation/correction_backend_results/direct_emri0_cpu.jsonl) ·
 [EMRI 5 direct](../../scripts/validation/correction_backend_results/direct_emri5_cpu.jsonl)
 
-The separate reference-free MBHB branch contains the matched tolerance/depth study
-in `docs/direct_stft/run2.md`. A synchronized GPU benchmark is needed to choose
-among methods at comparable accuracy. [GPU runs](gpu-validation.md) ·
+## Reference-free MBHB waveform
+
+The direct branch (`feat-mbh-direct-stft`) records the 18 physical cases
+on planner revision `fac6446c` in `docs/direct_stft/run2.md`. Three sources
+each ran at two tolerances and three maximum subdivision depths. All 18 passed.
+The largest per-segment relative L2 error against dense samples of the same
+TDI tracks was 0.699 times the requested tolerance. Empty segments were zero.
+
+On source 18 at depth one and tolerance 1e-4, the weighted error was
+0.000123 against the on-the-fly waveform and 33.787 against the production
+polarizations through pyResponseTDI. The two reference waveforms already
+differed by 33.787, concentrated at the beginning of their signal. The extra
+coherent-cancellation check made 19 full-cadence rebuilds on sources 15 and
+18 relative to the intermediate planner. Across the 18 physical cases,
+evaluation counts rose 28.6% relative to the earlier implementation at
+`08f37f41`. On the 18 cached cases, full-depth counts fell 28.6% and all
+the matched-accuracy cost checks passed. The cost trade-off depends on the
+signal. A synchronized GPU benchmark is needed to choose among methods at
+comparable accuracy. [GPU runs](gpu-validation.md) ·
 [Implementation boundaries](porting.md) · [Consolidation sequence](consolidation.md)
