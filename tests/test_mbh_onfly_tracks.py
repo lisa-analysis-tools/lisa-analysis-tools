@@ -96,6 +96,31 @@ class MergerNodeGeometryTest(unittest.TestCase):
             np.testing.assert_array_equal(refine(0, times, selected, delay),
                                           np.union1d(selected, times[:end]))
 
+    def test_cupy_preserves_native_and_detector_clocks(self):
+        from types import SimpleNamespace
+        try:
+            import cupy
+        except ImportError:
+            self.skipTest("CuPy unavailable")
+        if not cupy.is_available():
+            self.skipTest("No CUDA device")
+
+        for selector in (None, NativeKnotGrid(4, edge_seconds=3600)):
+            results = []
+            for xp in (np, cupy):
+                model = SimpleNamespace(xp=xp, waveform=SimpleNamespace(coarse_grain=True),
+                                        node_grid=selector, waveform_t0=1.e8, dt=5.,
+                                        data_t0=1.e8 + .125, tdi_buffer_time=600., buffer_time=15000.)
+                times = model.waveform_t0 + xp.arange(-25000., 5000., 40.)
+                selected = times if selector is None else selector.select_times(times, xp=xp)
+                refine = PhenomTHMTDIOnFlyWaveform._response_node_refiner(
+                    model, [xp.asarray(1.e5), xp.asarray(2.e5)], {}, xp.asarray([0.])
+                )
+                nodes = refine(0, times, selected, xp.asarray(-317.5))
+                self.assertIsInstance(nodes, xp.ndarray)
+                results.append(nodes if xp is np else nodes.get())
+            np.testing.assert_array_equal(*results)
+
     def test_subdivision_cap_and_disjoint_support(self):
         from types import SimpleNamespace
 
