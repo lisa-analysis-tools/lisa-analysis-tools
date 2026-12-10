@@ -18,15 +18,20 @@ def test_uniform_support_matches_independently_sampled_clock(monkeypatch):
     from lisatools.sources.bbh import waveform as bbh
 
     monkeypatch.setattr(bbh.phentax.waveform, "mass_to_second", lambda t, mass: t)
-    def clock(first, end, *, delta_t, T):
+    def clock(first, end, *, delta_t, T, t_min):
+        assert float(t_min) == -1000.
         assert T == delta_t == 5
         return (SimpleNamespace(Mt_end=jnp.asarray(end), Mt_min=jnp.asarray(first),
                                 Mdelta_t=5., total_mass=jnp.ones(1)),)
 
+    def convert(array):
+        assert isinstance(array, np.ndarray)
+        return jnp.asarray(array)
+
     wf = SimpleNamespace(xp=np, dt=5., data_t0=100.25, waveform_t0=100.25,
                          sampling_frequency=.2, buffer_time=11.2, waveform=SimpleNamespace(T=26.),
                          _uniform_clock=SimpleNamespace(initial_processing=clock),
-                         _from_jax=np.asarray, _to_jax=jnp.asarray,
+                         _from_jax=np.asarray, _to_jax=convert,
                          get_reference_quantities=lambda *args: {})
     mins = np.array([-100., -9., 7., -18.1])
     ends = np.array([3., 12., 11., 6.])
@@ -39,7 +44,7 @@ def test_uniform_support_matches_independently_sampled_clock(monkeypatch):
         bounds.append(wf.data_t0 + 5 * np.array([max(0, first + 2), first + len(t) - 1]))
     for order in [[0, 1, 2, 3], [3, 0, 2, 0], [1]]:
         actual = PhenomTHMTDIOnFlyWaveform._production_support(
-            wf, (mins[order], ends[order]), tc[order], len(order)
+            wf, (mins[order], ends[order]), tc[order], len(order), t_min=np.float32(-1000)
         )
         np.testing.assert_array_equal(actual, np.array(bounds)[order])
 
@@ -80,10 +85,11 @@ def test_ragged_caller_and_dense_tracks_share_inclusive_detector_edges():
 
 class MovingGate(LocalFeature):
     def build_tdi_tracks(self, intrinsic, **kwargs):
+        start_offset = float(np.asarray(kwargs.pop("t_min", 0.)).item())
         tracks = super().build_tdi_tracks(intrinsic, **kwargs)
         # Shared underlying spline at all proposals, moving response gate only.
         tracks.output.sample_support = np.tile(
-            self.data_t0 + np.array([2. + 8. * intrinsic, 18. + 4. * intrinsic]), (2, 1)
+            self.data_t0 + np.array([2. + start_offset + 8. * intrinsic, 18. + 4. * intrinsic]), (2, 1)
         )
         return tracks
 
@@ -134,3 +140,15 @@ def test_sparse_proposal_with_moving_gate_uses_its_configured_fallback():
     result = het(.25)
     assert het.last_reason.tolist() == ["span"]
     np.testing.assert_array_equal(result[0], fallback(.25)[0])
+
+
+def test_native_template_routes_vector_start_times_in_batch_order():
+    wf = MovingGate()
+    wf.buffer_time = 2.
+    template = mbh_heterodyned_template(wf, method="native_hermite", correction_backend="array")
+    template.set_reference(0., t_min=0.)
+    singles = [template(0., t_min=v) for v in (0., .5)]
+    order = [1, 0, 1]
+    result = template(0., t_min=np.array([.5, 0., .5]))
+    for field, joined in enumerate(result):
+        np.testing.assert_array_equal(joined, np.concatenate([singles[i][field] for i in order]))

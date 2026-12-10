@@ -178,6 +178,8 @@ def mbh_heterodyned_template(
         return grid.place(template, start_times, xp=xp), start_freqs, data_start
 
     row_keywords = ("inclination", "psi", "ra", "dec", "merger_time", "start_freq", "ref_freq")
+    if getattr(waveform, "buffer_time", None) is not None:
+        row_keywords += ("t_min",)
     tracks_waveform = waveform
     if correction_backend == "jax":
         from ...jax.reftemplate.mbh import response_waveform

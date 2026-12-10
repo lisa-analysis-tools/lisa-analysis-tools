@@ -608,7 +608,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         merger_time = xp.atleast_1d(xp.asarray(merger_time))
         reference = self.get_reference_quantities(merger_time, start_freq, ref_freq)
         if t_min is not None:
-            reference["t_min"] = self._to_jax(t_min)
+            reference["t_min"] = self._to_jax(xp.asarray(t_min))
         max_lag = ceil((self.waveform.T if T is None else T) / self.dt) - 1
         # Match the singleton parameter solve used by the on-fly mode generator.
         args = [xp.broadcast_to(xp.asarray(v), (rows,)) for v in intrinsic]
@@ -822,7 +822,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         time_kwargs = {}
         if self.buffer_time is not None:
             if kwargs.get("t_min") is not None:
-                reference_kwargs["t_min"] = self._to_jax(kwargs["t_min"])
+                reference_kwargs["t_min"] = self._to_jax(self.xp.asarray(kwargs["t_min"]))
             if kwargs.get("T") is not None:
                 time_kwargs["T"] = kwargs["T"]
         params = (m1, m2, s1z, s2z, distance, phi_ref, inclination, psi)
