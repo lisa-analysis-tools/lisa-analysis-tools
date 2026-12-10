@@ -35,7 +35,8 @@ def test_timing_validates_singletons_and_routes(monkeypatch, method, misplace):
     )
     monkeypatch.setattr(bench.sweep, "proposals", lambda *_: ([], {}))
     args = SimpleNamespace(
-        method=method, backend="cpu", correction_backend="array", repeat=1, batches=[1, 4]
+        method=method, backend="cpu", correction_backend="array", track_backend="native",
+        repeat=1, batches=[1, 4]
     )
     records = []
     if misplace:

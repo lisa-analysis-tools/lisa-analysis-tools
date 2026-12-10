@@ -196,3 +196,12 @@ Outside `lisatools.reftemplate`, which never imports from `lisatools.sources`, w
 3. A factory returning `HeterodynedTemplate(fallback, tracks_of, correction, max_drift)` with
    `SegmentTables(segment_grid(wf))` or `DenseTracks(sample_times, node_grid, to_domain)`, and a
    fallback that puts every batch on one fixed grid (`SegmentGrid.place`), as the two factories do.
+
+## Reference-free EMRI execution
+
+For a configured `EMRISparseSTFTWaveform`, `waveform.with_jax()` returns a callable on
+the same grid with the same FEW generator and mode-selection rules. It computes the
+delayed TDI tracks and their band-limited Fresnel sum in JAX. Its exact-fill route uses
+the waveform's configured response convention. The original callable provides the native
+CPU or CUDA control. The Run 2 parity driver checks the pixels and both placement labels and
+repeats the physical proposals in reordered batches. [Device commands](gpu-validation.md)

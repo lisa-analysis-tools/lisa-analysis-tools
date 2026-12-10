@@ -27,3 +27,41 @@ The historical 36-day plunge fixture reported a noise-weighted mismatch of about
 6. **Choose production defaults from matched measurements.** Record reference build time and memory separately from warmed proposal time. Compare all retained methods at the same physical proposals, acceptance budget and batch sizes 1, 4, 8 and 16. Include fallback work, host transfers and synchronization. Report the fraction routed to each method and the worst *accepted* residual. Require CPU, JAX and CUDA parity at the track-data boundary with the external waveform generators held fixed.
 
 The first integration can share grid construction, controls and route reporting. Keep the EMRI band accumulator and the MBHB cell planner separately replaceable. Their failure modes (a changing harmonic list or a fast plunge, and a moving onset or merger) need different fixtures and different fallback decisions.
+
+A local three-way merge preview against the direct branch at `6b967e7e`
+identified eight conflicts. Four involve native/JAX registration (CMake, the
+backend slots, detector bindings and the JAX loader). Keep the kernels from both
+branches and exercise each public factory in the same build. Three involve Run 2
+validation (the STFT preset, the noise helper and its test). Compare their grid,
+convolved covariance and weight normalization numerically before keeping one
+implementation. The eighth is the task ledger. A separate preview against the
+overlap branch at `02becf37` identified `domains.py` and `sources/waveformbase.py`.
+Resolve the overlap geometry after the direct MBHB merge so all four waveform
+paths can run the same placement checks.
+
+At three XYZ channels and 8,631 bins, a 713-segment complex128 template occupies
+282 MiB per row (4.40 GiB for 16 rows) before reference tables or FFT workspace.
+Use that geometry for a separate memory test on the GPU box. If full-grid output
+dominates, a common block iterator can emit labelled segments directly to the
+likelihood. Check its accumulated inner products against the materialized templates
+before adopting it for either source.
+
+## Evidence for the first integration
+
+The direct MBHB branch has now exercised 18 Run 2 cases, crossing three catalogue systems,
+two tolerances and three maximum cell depths. All passed against dense samples of the same
+TDI tracks. On those systems, the weighted differences between the on-the-fly and production
+polarization responses ranged from 0.87 to 33.79. Keep both controls when connecting a
+direct MBHB waveform as a fallback. The branch includes an array, C++/CUDA and JAX family
+sampler behind the same executor and a common dense oracle. The measured cases and their
+settings are in `docs/direct_stft/run2.md` on `feat-mbh-direct-stft`.
+
+For the heterodyned MBHB path, the same shifted-onset proposal on source 18 gave
+‖h − h_fallback‖ = 0.364 with the intermediate grid and 0.00217 at full knot
+density. On a *different* mixed direction for the same source, full knots gave
+6.86e-7 and 5.36e-5 at 1× and 10×. Stride four gave 0.0520 and 0.10024;
+the sparse ratio gave 1.083 and 0.982. The JAX batch of four included duplicates
+and agreed byte for byte with singleton and reversed calls. These cases support
+keeping the full-knot control beside the sparse options when measuring GPU throughput
+at the 0.1 error budget. [Moving onset, full knots](../../scripts/validation/correction_backend_results/mbhb18_cpu_full.jsonl) ·
+[Batched mixed proposals](../../scripts/validation/correction_backend_results/mbhb18_jax_batch.jsonl)

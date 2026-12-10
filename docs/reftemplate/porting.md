@@ -6,11 +6,11 @@ Use `correction_backend="native"`, `"jax"` or `"array"` on the EMRI and MBHB fac
 |---|---|---|
 | Delayed EMRI response and tracks | The native delayed-response kernel uses the FEW holder. The compiled node evaluator reads the amplitude, residual and carrier coefficients. JAX consumes FEW's returned knots, evaluates delayed tracks and reconstructs the exact channels. | FEW trajectory and amplitudes, mode selection, data geometry, output spline fitting and fallback routing. |
 | EMRI segment corrections | `lat_reftemplate.cu` accumulates table terms in component order. The exact branch batches windowed FFTs within a memory budget. JAX implements moment-table, correction and exact-transform operations. | Reference classification, table layout, calls to the exact source and full-grid placement. |
-| Direct EMRI STFT | `lat_stft_track_sum.cu` evaluates Fresnel bands and sums overlapping harmonics in input order. Exact fill uses the compiled mode sum and response. | Segment classification and exact-window scheduling. The reference-free Fresnel accumulator uses the LAT CPU/CUDA backend. |
+| Direct EMRI STFT | `lat_stft_track_sum.cu` evaluates Fresnel bands and sums overlapping harmonics in input order. The waveform's `with_jax()` copy uses the JAX delayed response and band-limited Fresnel projector. Exact windows use the selected mode sum and response. | FEW generation, cubic fitting, segment classification and exact-window scheduling. JAX reads the maximum bandwidth to size the compiled frequency tile. |
 | Delayed MBHB response | The opt-in native factory can send unlike spline layouts through `lat_ragged_tdi.cu` in one batch. The JAX factory evaluates the delayed response on padded detector-time grids with true-length masks. | PhenomTHM generation, preparation of the original spline layouts, support, zero anchors and fallback. The full/intermediate Hermite adapter currently builds one proposal fit per row. |
 | MBHB sparse-ratio correction | Native reconstruction evaluates the reference spline operators' coefficients and projects the sum of terms onto the dense reference. The aligned STFT batches FFTs. JAX has its own ratio/difference reconstruction. | Reference-grid design, some fits and array operations, row selection and irregular-grid placement. |
 | MBHB intermediate/full-knot correction | `lat_mbh_hermite.cu` builds endpoint corrections, derivatives and phase bounds once per occupied subcell, then projects accepted subcells onto the cached carrier. JAX handles support changes, phase guards, Hermite projection and the windowed FFT in `native_delta`. | In C++/CUDA mode, the Python/CuPy caller constructs the occupied cells, handles unmatched support and exact phase samples, reads diagnostics, sums modes and schedules library FFTs. Each fit caches a contiguous copy of its cubic coefficients on first use. |
-| Reference-free MBHB STFT | The separate direct branch offers the bounded partition-and-short-FFT algorithm. It uses CuPy device kernels for ordered reductions and dispatches FFTs to NumPy or cuFFT. | Its cell planner, spline evaluator and executor have their own porting inventory in `docs/direct_stft/porting.md` on that branch. |
+| Reference-free MBHB STFT | On the direct branch, `family_backend="native"` or `"jax"` evaluates the individual cubics, mixes their carriers and adds members in order inside bounded tiles. Short FFTs use the device FFT library. | Cell planning, transform grouping and retries still belong to the executor. The branch lists the remaining operations in `docs/direct_stft/porting.md`. |
 
 The local acceptance runs use CPU builds. GPU numerical parity, stream ordering, working memory and end-to-end throughput require execution on the box. The two branches expose different algorithms and can be measured separately. [GPU commands](gpu-validation.md) · [JAX boundary](jax.md) · [Consolidation plan](consolidation.md)
 
@@ -85,7 +85,10 @@ EMRI at the defaults, `n_side` 60 and an 18 h tail; MBHB at `a = 2`).
 
 The direct STFT MBHB template (`src/lisatools/direct_stft/`, branch `feat-mbh-direct-stft`) has its own inventory, `docs/direct_stft/porting.md` on that branch, and is not listed here.
 
-## MBHB proposal splines on native and intermediate response grids
+## MBHB response-grid experiments before the port
+
+The following measurements and design notes describe the pre-port knot-density
+experiments. The opening table lists the current native and JAX operations.
 
 The CPU probes compare three choices at the same physical proposals. The current sparse correction calls the response at reference nodes. A local patch additionally builds the proposal's full native response and evaluates it on selected complete STFT segments. The full-knot Hermite correction uses the native response throughout the data window. The measurements cover four catalogue sources and two in-window onset controls. [Matched results and limitations](../../scripts/validation/heterodyned_out/mojito/native_spline/README.md)
 

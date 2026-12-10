@@ -20,13 +20,19 @@ CASES = {
         ("tests/test_emri_device_paths_gpu.py::DevicePathsGPUTest",),
         ("tests/test_emri_mode_sum_kernel.py::ModeSumGPUTest",),
         ("tests/test_mbh_hermite_project.py::test_cuda_current_stream",),
+        ("tests/test_mbh_hermite_phase_guard.py", "-k", "cuda"),
         ("tests/test_native_knot_grid.py", "-k", "cupy"),
         ("tests/test_mbh_native_device_dispatch.py", "-k", "cupy"),
     ],
-    "jax": [("tests/test_jax_reftemplate.py::test_cuda_corrections",)],
+    "jax": [
+        ("tests/test_jax_reftemplate.py::test_cuda_corrections",),
+        ("tests/test_jax_direct_emri.py::test_cuda_fresnel_projector",),
+    ],
     "direct": [
         ("tests/test_direct_stft_batch.py", "-k", "cuda"),
         ("tests/test_direct_stft_gpu.py",),
+        ("tests/test_direct_stft_native.py::test_cuda_family_track",),
+        ("tests/test_direct_stft_jax.py::test_cuda_family_samples",),
     ],
 }
 

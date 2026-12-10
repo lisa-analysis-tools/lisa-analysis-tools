@@ -41,6 +41,8 @@ python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --meth
     --correction-backend native --batches 1 4 8 16 --repeat 3 --out emri0-native.jsonl
 python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method direct \
     --batches 1 4 8 16 --repeat 3 --out emri0-direct.jsonl
+JAX_PLATFORMS=cuda python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 \
+    --method direct --track-backend jax --batches 1 4 8 16 --repeat 3 --out emri0-direct-jax.jsonl
 python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method dense \
     --batches 1 4 8 16 --repeat 3 --out emri0-dense.jsonl
 ```
@@ -52,7 +54,13 @@ JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/correction_back
     --backend cuda12x --source emri --out gpu-parity-emri.jsonl
 JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/correction_backend_parity.py \
     --backend cuda12x --source mbhb --out gpu-parity-mbhb.jsonl
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/emri_direct_backend_parity.py \
+    --backend cuda12x --index 0 --out gpu-parity-direct-emri0.jsonl
 ```
+
+Repeat the standalone direct EMRI comparison for index 5. Its data include days filled by
+the exact waveform as well as days projected with Fresnel integrals. Index 0 exercises
+an entirely track-projected window.
 
 For the historic synthetic plunge fixture, the dense and sparse timers synchronize the device at both ends of each call. Its optional analytic A/E/T statistic is specific to that fixture.
 
@@ -66,11 +74,14 @@ python scripts/emri/compare_sparse_stft_vs_dense.py --preset plunging --backend 
 From the direct checkout, invoke the parity runner by its path in the integration checkout, using the Python that imports this checkout's `lisatools.direct_stft`. Run the following in the same environment.
 
 ```sh
-python "$INTEGRATION_CHECKOUT/scripts/validation/waveform_gpu_checks.py" --suite direct
-python scripts/mbh/direct_stft_run2.py --backend cuda12x --rows 0 15 18 \
-    --tols 1e-4 1e-5 --depths 0 1 full --out mbhb-direct-run2.jsonl
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python "$INTEGRATION_CHECKOUT/scripts/validation/waveform_gpu_checks.py" --suite direct
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/mbh/direct_stft_run2.py --backend cuda12x --rows 0 15 18 \
+    --family-backend array native jax --tols 1e-4 1e-5 --depths 0 1 full --out mbhb-direct.jsonl
 python scripts/mbh/direct_stft_benchmark.py --backend cuda12x --source waveform \
-    --tol 1e-4 1e-5 --max-depth 0 1 full --batch 1 4 8 16 --repeat 3
+    --family-backend native --tol 1e-4 1e-5 --max-depth 0 1 full --batch 1 4 8 16 --repeat 3
 ```
+
+Repeat the timing command with `--family-backend array` and `--family-backend jax`.
+The Run 2 comparison above evaluates the three samplers against the same dense array oracle.
 
 Compare warmed end-to-end proposal time at matched errors, including any exact or fallback work. Record device and software versions, reference setup cost, peak device memory and fraction of rows using each method alongside wall time. CPU timings alone cannot select the production algorithm.
