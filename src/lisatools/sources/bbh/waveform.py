@@ -709,7 +709,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         from .merger_response import assemble_rows, source_rows
 
         rows = []
-        for theta, runtime in source_rows(args, kwargs):
+        for theta, runtime in source_rows(self, args, kwargs):
             tracks, patch = self._production_tracks(theta, runtime)
             times, xyz = super().evaluate_tdi_tracks(tracks)
             rows.append((times[0], xyz[0], patch))

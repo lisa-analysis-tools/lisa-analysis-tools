@@ -7,9 +7,16 @@ import numpy as np
 from ...utils.constants import MTSUN_SI
 
 
-def source_rows(args, kwargs):
-    """Broadcast physical parameters and select singleton runtime frequencies and start times."""
+def source_rows(waveform, args, kwargs):
+    """Broadcast only the physical parameters and frequency/time options used by each fit."""
     options = dict(kwargs)
+    for key in ("start_freq", "ref_freq"):
+        default = getattr(waveform, key, None)
+        if options.get(key) is None and np.ndim(default) > 0:
+            options[key] = default
+    if waveform.use_reference_time:
+        # Phentax uses f_ref=f_min in this convention, independent of ref_freq.
+        options.pop("ref_freq", None)
     sky = ("inclination", "psi", "ra", "dec", "merger_time")
     for key in sky:
         if options.get(key) is None:
@@ -62,12 +69,12 @@ def _uniform_labels(params, last, bounds, dt):
         return np.asarray(mass_to_second(times, params.total_mass))[0]
 
     first = labels([last]).item()
-    # Pad the requested interval by two grid points. Starting an even number of
-    # steps from the true first sample preserves the nearest-even half-cadence tie.
+    # Keep the guard points and original even crop used in the physical controls.
+    # The receiver aligns by the returned integer offset from the full source.
     lo = max(0, int(np.floor((bounds[0] - first) / dt)) - 2)
     lo -= lo % 2
     hi = min(last + 1, int(np.ceil((bounds[1] - first) / dt)) + 3)
-    return labels(last - np.arange(lo, hi))
+    return labels(last - np.arange(lo, hi)), lo
 
 
 def _polarizations(wf, theta, modes, delay, query):
@@ -111,12 +118,18 @@ def project_merger(wf, theta, modes, tracks, support, params, last):
         return None
     t = t0 + np.arange(lo, hi) * dt
     margin = wf.buffer_time + wf.tdi_buffer_time + abs(delay)
-    incident = _uniform_labels(params, last, (t[0] - epoch - margin, t[-1] - epoch + margin), dt)
+    incident, offset = _uniform_labels(
+        params, last, (t[0] - epoch - margin, t[-1] - epoch + margin), dt
+    )
     if incident.size < 2:
         raise ValueError("Live production samples have insufficient incident strain history")
     plus, cross = _polarizations(wf, theta, modes, delay, incident)
+    # support[1] labels the full source's final input sample, even when it is
+    # outside the observation. Anchor the crop to that same snapped grid.
+    full_last_index = int(np.rint((support[1] - t0) / dt))
     clock, xyz = wf._merger_receiver._apply_response(
-        incident[None], plus, cross, *theta[-3:], num_pad=np.zeros(1, dtype=int)
+        incident[None], plus, cross, *theta[-3:], num_pad=np.zeros(1, dtype=int),
+        first_sample_index=full_last_index - int(last.item()) + offset,
     )
     if not clock.size:
         raise ValueError("Local response emitted no labels inside the production support")

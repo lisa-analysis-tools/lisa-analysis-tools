@@ -1054,6 +1054,8 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         dec: float | NDArrayLike,
         merger_time: float | NDArrayLike,
         num_pad: NDArrayLike | None = None,
+        *,
+        first_sample_index: int | NDArrayLike | None = None,
     ) -> Tuple[NDArrayLike, NDArrayLike]:
         """Apply the TDI response to a batch of sources.
 
@@ -1075,6 +1077,9 @@ class TDPyResponseWaveformBase(TDWaveformBase):
                 :meth:`PhenomTHMWaveformBase.trim_and_shift_times`), source ``b``'s own
                 waveform starts at index ``num_pad[b]``. ``None`` means no padding (every
                 source starts at index 0).
+            first_sample_index: For a crop of an already aligned source, its first valid
+                sample's signed data-grid index. This preserves the full source's
+                nearest-even tie when reconstructing cropped labels introduces roundoff.
 
         Returns:
             Tuple of (times_batch, channels_batch) where times_batch is the time array after shifting and padding with shape (Nbatch, Ntimes), and channels_batch is the TDI response with shape (Nbatch, num_channels, num_times).
@@ -1215,9 +1220,10 @@ class TDPyResponseWaveformBase(TDWaveformBase):
             first_valid = self.xp.asarray(num_pad, dtype=int).reshape(batch_size)
             physical_start = shifted_t_arr[self.xp.arange(batch_size), first_valid]
         delta = self.data_t0 - physical_start
-        t0_shift_to_data = delta - self.xp.rint(delta / self.dt) * self.dt
-        # t0_shift_to_data is now in [-dt/2, dt/2], satisfying
-        # pyResponseTDI's assert(|t0_shift_to_data| < dt).
+        if first_sample_index is None:
+            t0_shift_to_data = delta - self.xp.rint(delta / self.dt) * self.dt
+        else:
+            t0_shift_to_data = delta + self.xp.asarray(first_sample_index) * self.dt
 
         first_label = shifted_t_arr[:, 0] + t0_shift_to_data
         start_inds = self.xp.maximum(

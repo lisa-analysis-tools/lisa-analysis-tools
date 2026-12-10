@@ -34,11 +34,11 @@ def test_partial_support_and_outside_window():
         x=np.array([[80.0, 180.0]]), eval_tdi=lambda ts, **k: np.zeros((2, 3, len(ts)))
     )
     with (
-        patch.object(mr, "_uniform_labels", return_value=np.arange(4.0)),
+        patch.object(mr, "_uniform_labels", return_value=(np.arange(4.0), 0)),
         patch.object(mr, "_polarizations", return_value=(0.0, 0.0)),
     ):
         result = mr.project_merger(
-            wf, theta, None, SimpleNamespace(output=out), [120.25, 200.25], None, None
+            wf, theta, None, SimpleNamespace(output=out), [120.25, 200.25], None, np.array(20)
         )
     assert (result.first, result.stop) == (4, 10)
     np.testing.assert_array_equal(result.xyz, xyz[0, :, 4:])
@@ -58,6 +58,62 @@ def test_partial_segment_extension_and_reordered_singletons():
     np.testing.assert_array_equal(got[1][1, 0], [1, 1, 1, 7, 7, 7, 0, 0])
 
 
+@pytest.mark.parametrize("offset_s", [2.5, 7.5])
+def test_cropped_merger_keeps_full_detector_endpoint(offset_s):
+    """Reconstructing a late grid label can cross a half-tick at the Run 2 epoch."""
+    import jax.numpy as jnp
+    from phentax.utils.coarse_graining import generate_uniform_grid
+    from phentax.waveform import mass_to_second
+    from lisatools.sources.waveformbase import TDPyResponseWaveformBase
+
+    dt, epoch, tc = 5.0, 97729089.327664, 3379830.7405456495
+    mass, last = jnp.array([9193841.479431827]), jnp.array([159723])
+    mass_s = mass.item() * mr.MTSUN_SI
+    params = SimpleNamespace(Mt_end=jnp.array([500.0]), Mdelta_t=dt / (mass * mr.MTSUN_SI),
+                             total_mass=mass)
+    units, mask = generate_uniform_grid(params.Mt_end - last * params.Mdelta_t - 0.1,
+                                        params.Mt_end, params.Mdelta_t, max_steps=last.item() + 1)
+    uniform = np.asarray(mass_to_second(units, mass))[np.asarray(mask)]
+    data_t0 = uniform[0] + tc + epoch + offset_s
+
+    class IdentityReceiver:
+        def get_projections(self, strain, **kwargs):
+            self.strain = strain
+            self.shift = kwargs["t0_shift_to_data"].item()
+
+        def get_tdi_delays(self, **kwargs):
+            return [self.strain.real] * 3
+
+    kernel = IdentityReceiver()
+    kernel.dt = dt
+    wf = SimpleNamespace(xp=np, dt=dt, waveform_t0=epoch, data_t0=data_t0, buffer_time=15000.0,
+                         run_async=False, analysis_domain="TD", tdi_buffer_time=600.0,
+                         domain_settings=SimpleNamespace(N=200000), response=kernel,
+                         detector_frame_delay=lambda *a: np.array([0.0]))
+    wf._apply_response = TDPyResponseWaveformBase._apply_response.__get__(wf)
+    wf._merger_receiver = wf
+    theta = (np.array([mass.item() / 2]),) * 2 + (np.zeros(1),) * 8 + (np.array([tc]),)
+
+    def polarizations(t):
+        return (2 + np.sin(t * 0.02))[None], np.zeros((1, len(t)))
+
+    clock, full = wf._apply_response(uniform, *polarizations(uniform), *theta[-3:])
+    full_shift = kernel.shift
+    live = np.flatnonzero(full[0, 0])
+    support = clock[0, live[[0, -1]]]
+    out = SimpleNamespace(x=np.array([[epoch + tc - 1, epoch + tc + 1]]),
+                          eval_tdi=lambda ts, **k: np.zeros((1, 3, len(ts))))
+    with patch.object(mr, "_polarizations", side_effect=lambda *args: polarizations(args[-1])):
+        result = mr.project_merger(wf, theta, None, SimpleNamespace(output=out), support,
+                                   params, last)
+    ticks = data_t0 + dt * np.arange(result.first, result.stop)
+    assert ticks[-1] == pytest.approx(support[-1], abs=1e-7, rel=0)
+    assert kernel.shift == pytest.approx(full_shift, abs=1e-7, rel=0)
+    indices = np.rint((ticks - clock[0, 0]) / dt).astype(int)
+    weight = 0.5 * (1 + np.cos(np.pi * np.clip((abs(ticks - (epoch + tc)) / mass_s - 256) / 256, 0, 1)))
+    np.testing.assert_allclose(result.xyz, full[0][:, indices] * weight, rtol=0, atol=1e-10)
+
+
 def test_scalar_and_vector_clock_overrides():
     args = (5.0,) * 6
     kw = dict(
@@ -69,7 +125,7 @@ def test_scalar_and_vector_clock_overrides():
         t_min=np.array([-3.0, -1.0, -3.0]),
         T=65.0,
     )
-    rows = list(mr.source_rows(args, kw))
+    rows = list(mr.source_rows(SimpleNamespace(use_reference_time=True), args, kw))
     assert [(a[-1].item(), k["t_min"].item(), k["T"]) for a, k in rows] == [
         (4, -3, 65),
         (1, -1, 65),
@@ -77,33 +133,54 @@ def test_scalar_and_vector_clock_overrides():
     ]
 
 
-class FakeMerger(Waveform):
+class FakeMerger(Waveform, PhenomTHMTDIOnFlyWaveform):
     merger_response = "production"
     buffer_time = 15000.0
+    mode_m = None
+    tdi_config = SimpleNamespace(nchannels=3)
 
     def _production_tracks(self, theta, runtime):
         x = theta[0].item()
-        tr = super().build_tdi_tracks(x, merger_time=theta[-1].item())
-        pos = int(27 + x * 20)
+        freq = runtime.get("ref_freq") if not self.use_reference_time else None
+        tr = super().build_tdi_tracks(
+            x, merger_time=theta[-1].item(), start_freq=0.0 if freq is None else freq.item()
+        )
+        tr.parts = None
+        pos = int(27 + x * 20 + theta[-1].item() / self.dt)
+        if pos >= self.domain_settings.N or pos + 24 <= 0:
+            return tr, None
         return tr, mr.MergerSamples(pos, np.full((3, 24), 2 + x))
 
     def __call__(self, *args, **kwargs):
         from lisatools.reftemplate import segment_grid
 
-        theta, runtime = next(mr.source_rows(args, kwargs))
-        tr, m = self._production_tracks(theta, runtime)
-        t = self.get_dense_times(tr.eval_times[:1])[0]
-        live = (t >= tr.output.x[0, 0]) & (t <= tr.output.x[0, -1])
-        signal = np.zeros((3, t.size))
-        if live.any():
-            signal[:, live] = tr.output.eval_tdi(t[live]).sum(axis=0)
-        first = round((t[0] - self.data_t0) / self.dt)
-        m.write(first, signal)
+        t, signal = self.compute_tdi_channels(*args, **kwargs)
         return (
-            segment_grid(self).transform(signal.reshape(3, -1, self.nperseg))[None],
-            np.array([self.freq_min]),
-            t[:1],
+            segment_grid(self).transform(signal.reshape(len(t), 3, -1, self.nperseg)),
+            np.full(len(t), self.freq_min),
+            t[:, 0],
         )
+
+
+@pytest.mark.parametrize("configured", [False, True])
+@pytest.mark.parametrize("use_reference_time", [False, True])
+def test_reference_frequency_cardinality_matches_fallback(configured, use_reference_time):
+    wf = FakeMerger()
+    wf.use_reference_time = use_reference_time
+    params = (np.array(0.0),) * 11
+    tpl = mbh_heterodyned_template(wf, method="native_hermite", correction_backend="array")
+    tpl.set_reference(*params, ref_freq=np.array(0.001))
+    freqs = np.array([0.001, 0.002])
+    wf.ref_freq = freqs if configured else None
+    options = {} if configured else {"ref_freq": freqs}
+    expected_freqs = freqs[:1] if use_reference_time else freqs
+    for generate in (wf, tpl, tpl.fallback):
+        batch = generate(*params, **options)
+        singles = [generate(*params, ref_freq=f[None]) for f in expected_freqs]
+        for field, single_field in zip(batch, zip(*singles), strict=True):
+            np.testing.assert_array_equal(field, np.concatenate(single_field))
+        if not use_reference_time:
+            assert np.any(batch[0][0] != batch[0][1])
 
 
 def test_bounded_native_identity_moving_patch_and_exact_fallback():

@@ -70,9 +70,7 @@ class _Row:
         self.xp = xp = waveform.xp
         self.merger = None
         if getattr(waveform, "merger_response", "onfly") == "production":
-            from .merger_response import source_rows
-            theta, runtime = next(source_rows(params, kwargs))
-            tracks, self.merger = waveform._production_tracks(theta, runtime)
+            tracks, self.merger = waveform._production_tracks(params, kwargs)
         else:
             tracks = waveform.build_tdi_tracks(
                 *params, evaluation_times=None, fill_splines=True, **kwargs
@@ -468,6 +466,11 @@ class NativeHermiteTemplate:
 
     def _rows(self, params, kwargs):
         # Broadcast physical row parameters only. Waveform configuration stays shared.
+        if getattr(self.waveform, "merger_response", "onfly") == "production":
+            from .merger_response import source_rows
+
+            yield from source_rows(self.waveform, params, kwargs)
+            return
         kw = kwargs.copy()
         for key in ("start_freq", "ref_freq"):
             if kw.get(key) is None and getattr(self.waveform, key, None) is not None:
