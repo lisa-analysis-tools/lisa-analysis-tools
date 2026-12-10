@@ -1204,9 +1204,19 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         # template is misaligned with the data — a O(1e-3) mismatch even when
         # all parameters are correct.  Compute t0_shift_to_data per source so
         # the response evaluates on the data grid (modulo integer offsets).
-        delta = self.data_t0 - shifted_t_arr[:, 0]
+        # At a half-sample tie, rint selects the even grid index. Left padding
+        # of odd length flips that parity, so choose the shift on the same
+        # first physical sample that this source would present on its own.
+        batch_size = shifted_t_arr.shape[0]
+        if num_pad is None:
+            first_valid = self.xp.zeros(batch_size, dtype=int)
+            physical_start = shifted_t_arr[:, 0]
+        else:
+            first_valid = self.xp.asarray(num_pad, dtype=int).reshape(batch_size)
+            physical_start = shifted_t_arr[self.xp.arange(batch_size), first_valid]
+        delta = self.data_t0 - physical_start
         t0_shift_to_data = delta - self.xp.rint(delta / self.dt) * self.dt
-        # |t0_shift_to_data| is now in (-dt/2, dt/2], satisfying
+        # t0_shift_to_data is now in [-dt/2, dt/2], satisfying
         # pyResponseTDI's assert(|t0_shift_to_data| < dt).
 
         first_label = shifted_t_arr[:, 0] + t0_shift_to_data
@@ -1280,11 +1290,7 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         # ``buffer_time`` *of each source's own waveform* (plus its leading padding),
         # and everything before data_t0 for that source (what the single-source trim
         # removes), so the output never depends on the batch companions' lengths.
-        batch_size, _, n_out = tdis.shape
-        if num_pad is None:
-            first_valid = self.xp.zeros(batch_size, dtype=int)
-        else:
-            first_valid = self.xp.asarray(num_pad).astype(int).reshape(batch_size)
+        n_out = tdis.shape[-1]
         zero_until = self.xp.maximum(first_valid + num_buffer_ponts, start_inds)
         keep = self.xp.arange(n_out)[None, :] >= zero_until[:, None]  # (Nbatch, Ntimes)
         # In place: ``tdis`` is a view of the fresh array built from the response
