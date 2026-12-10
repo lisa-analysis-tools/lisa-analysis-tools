@@ -39,9 +39,43 @@ Each timing has one synchronized repeat. The adapter and frozen core gave the sa
 - The CPU XYZ covariance includes the upstream AA, zero-phase Butterworth and decimator power responses, the signed alias at `f - 0.2 Hz`, and convolution with the actual sample window. The runner uses original windowed `dt * rfft` template pixels. The helper supplies `2 df invC` and the per-segment bilinear form supplies the other factor of two. A two-segment CPU test checks the full matrix against independent coefficients.
 - JSONL records include weighted residual norms and fixed-parameter normalized mismatch. The direct accuracy gate uses worst per-segment relative L2 over channels and kept bins above the existing relative norm floor of 1e-13, with exact zeros required for empty reference segments. A separate pyResponse residual measures the generator and response differences. Timings include one warm-up and all repeats. The runner brackets calls with JAX and device completion. Both original-call and placed-output times are available for the public dense waveforms. The adapter returns the placed output directly. CPU RSS is the process high-water mark. CuPy pool reservation is a sample after the case and excludes JAX allocations.
 
+## Refined merger response on rows 19 and 18
+
+The direct branch at `0d8fe5a5` uses the integration merger grid from `8f766981`. Its half-width is 120 total-mass times plus the TDI delay buffer (`4d145794`). On a thinned native grid, `f1201e0c` preserves the intrinsic knots through the configured discard and four further knots. Both runs used full native detector knots, the configured output support, scale 12, depth 1, tolerance `1e-4` and `max_pairs=262144`. Array and native refer to the direct family samplers. The dense oracle evaluates the same fitted tracks at full cadence with the array sampler.
+
+Each cached integration reference came from `4d145794`, which uses the same full grid. The prefix applies only when thinning. The runner checked the row, detector grid, full production pixel SHA-256 and exact noise weights before comparing the refined dense pixels. The values below are absolute Run 2 weighted residual norms across the complete source window, except for the final column.
+
+| Row | Dense vs integration on-the-fly | Dense vs production | Direct vs production | Direct vs same-track dense | Worst direct vs dense segment relative L2 |
+|---:|---:|---:|---:|---:|---:|
+| 19 | 6.3867e-11 | 0.564100088 | 0.564099267 | 0.000154807 | 1.2567e-05 |
+| 18 | 1.7847e-11 | 0.0588178899 | 0.148818024 | 0.1407214 | 1.36056e-05 |
+
+Both CPU samplers returned zero measured difference to each other on each row. Row 19's direct–production residual was 23.80940 on the support-only fit. With refinement, the largest direct–dense contribution is 0.00015123 in segment 33. On row 18 the direct transform alone contributes a weighted residual of 0.1407214 despite passing the segment relative L2 gate. Replacing segment 34 alone with dense pixels gives 0.00002234 against same-track dense and 0.05881811 against production. The replacement uses the measured per-segment powers. [Segment replacement controls](refined-0d8fe5a5/segment-34-control.jsonl)
+
+Node counts are per mode before the two STFT zero anchors. Each binary has eight modes. Member evaluations count actual samples across modes, including retries. The support-only row 19 counts come from the historical production-buffer run. Row 18 used the support-only source at `784f6a56` with the same placement, bounds and work-counter settings. [Row 19 support-only record](support-row19-2dd9eb89.jsonl) · [Row 18 support-only counts](refined-0d8fe5a5/support-only-row-18.jsonl)
+
+| Row | Intrinsic → refined response nodes | Added nodes | Support-only → refined member evaluations | Change | Refined full-cadence member evaluations | Dense oracle member evaluations |
+|---:|---:|---:|---:|---:|---:|---:|
+| 19 | 1,634 → 7,743 | 6,109 | 331,442 → 374,908 | +43,466 | 279,896 | 1,105,920 |
+| 18 | 1,487 → 5,799 | 4,312 | 362,396 → 386,000 | +23,604 | 269,756 | 1,244,160 |
+
+The JSONL records include per-segment errors, mismatches, timings, repeated work, exact integration revisions and pixel checksums. [Refined row 19](refined-0d8fe5a5/row-19.jsonl) · [Refined row 18](refined-0d8fe5a5/row-18.jsonl)
+
+To reproduce from the direct checkout, point `INTEGRATION_CACHE` at the directory containing the integration runner’s `response-19.npz` and `response-18.npz` reference files. Use fresh output filenames.
+
+```sh
+set -e
+for row in 19 18; do
+    JAX_PLATFORMS=cpu python3 "$SERIAL_WAVEFORM" "$DIRECT_PYTHON" \
+        scripts/mbh/direct_stft_run2.py --rows "$row" --backend cpu --family-backend array native \
+        --depths 1 --tols 1e-4 --scale 12 --max-pairs 262144 --repeat 1 --onfly-buffer production \
+        --integration-cache "$INTEGRATION_CACHE" --out "/tmp/refined-row-${row}.jsonl"
+done
+```
+
 ## Configured detector-output support on row 19
 
-Use `--onfly-buffer production` to forward the Run 2 response buffer to the on-the-fly waveform. The historical comparison is available with `--onfly-buffer historical`, the driver's default. The intervals in `baseline.detector_sample_support_s` are inclusive absolute detector seconds, with one pair per mode. The comparison scores every segment and bin of the source window.
+Use `--onfly-buffer production` to forward the Run 2 response buffer to the on-the-fly waveform. The driver's default, `--onfly-buffer historical`, omits the output cut. The code revision determines the merger fit. Reproduce the support-only comparison below on `2dd9eb89`. The intervals in `baseline.detector_sample_support_s` are inclusive absolute detector seconds, with one pair per mode. The comparison scores every segment and bin of the source window.
 
 The direct branch ports the output clock from integration commit `17c94eba`. It solves for the uniform Phenom start and end using one clock point, maps the labels to the data cadence, and applies the configured discard to the start of each binary. The delayed links and the fitted cubics retain their input history. The adapter passes the output interval through ragged-part reordering. The planner intersects it with the spline's active span and gives cells crossing a cut full cadence. The array, native and JAX family samplers enforce the bounds on the retained detector samples, including the `tol=0` and coherent-retry dense paths.
 
