@@ -31,3 +31,14 @@ struct MBHHermiteCells {
 };
 
 void mbh_hermite_cells_wrap(MBHHermiteCells args, std::uintptr_t stream);
+
+struct MBHHermiteSignal {
+    double *output;                 // (nch, n)
+    const double *knots, *poly;     // (nk,), (4, 2*nch+1, nk) for a single mode
+    const double *times;            // detector times on this source's sampled support
+    const std::int64_t *local;      // n indices into times and optional cached carrier
+    const double *carrier;          // interleaved complex128 (nt,), null to evaluate phase
+    std::size_t nch, n, nk, nt;
+};
+
+void mbh_hermite_signal_wrap(MBHHermiteSignal args, std::uintptr_t stream);

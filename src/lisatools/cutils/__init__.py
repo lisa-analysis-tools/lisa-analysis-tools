@@ -96,6 +96,7 @@ class LISAToolsBackendMethods(BackendMethods):
     emri_mode_sum_max_index: typing.Optional[int] = dataclasses.field(default=None, kw_only=True)
     mbh_hermite_project: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
     mbh_hermite_cells: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
+    mbh_hermite_signal: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
     reftemplate_segment_tables: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
     reftemplate_dense_reconstruct: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
     reftemplate_emri_nodes: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
@@ -137,6 +138,7 @@ class LISAToolsBackend:
     emri_mode_sum_max_index: typing.Optional[int]
     mbh_hermite_project: typing.Optional[typing.Callable[..., None]]
     mbh_hermite_cells: typing.Optional[typing.Callable[..., None]]
+    mbh_hermite_signal: typing.Optional[typing.Callable[..., None]]
     reftemplate_segment_tables: typing.Optional[typing.Callable[..., None]]
     reftemplate_dense_reconstruct: typing.Optional[typing.Callable[..., None]]
     reftemplate_emri_nodes: typing.Optional[typing.Callable[..., None]]
@@ -177,6 +179,7 @@ class LISAToolsBackend:
         self.wdm_lookup_sum = lisatools_backend_methods.wdm_lookup_sum
         self.mbh_hermite_project = lisatools_backend_methods.mbh_hermite_project
         self.mbh_hermite_cells = lisatools_backend_methods.mbh_hermite_cells
+        self.mbh_hermite_signal = lisatools_backend_methods.mbh_hermite_signal
         self.reftemplate_segment_tables = lisatools_backend_methods.reftemplate_segment_tables
         self.reftemplate_dense_reconstruct = lisatools_backend_methods.reftemplate_dense_reconstruct
         self.reftemplate_emri_nodes = lisatools_backend_methods.reftemplate_emri_nodes
@@ -245,6 +248,7 @@ class LISAToolsCpuBackend(CpuBackend, LISAToolsBackend):
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
             mbh_hermite_cells=getattr(_lat_pd, "mbh_hermite_cells", None),
+            mbh_hermite_signal=getattr(_lat_pd, "mbh_hermite_signal", None),
             reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
             reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
             reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
@@ -325,6 +329,7 @@ class LISAToolsCuda11xBackend(Cuda11xBackend, LISAToolsBackend):
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
             mbh_hermite_cells=getattr(_lat_pd, "mbh_hermite_cells", None),
+            mbh_hermite_signal=getattr(_lat_pd, "mbh_hermite_signal", None),
             reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
             reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
             reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
@@ -402,6 +407,7 @@ class LISAToolsCuda12xBackend(Cuda12xBackend, LISAToolsBackend):
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
             mbh_hermite_cells=getattr(_lat_pd, "mbh_hermite_cells", None),
+            mbh_hermite_signal=getattr(_lat_pd, "mbh_hermite_signal", None),
             reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
             reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
             reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
@@ -480,6 +486,7 @@ class LISAToolsCuda13xBackend(Cuda13xBackend, LISAToolsBackend):
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
             mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
             mbh_hermite_cells=getattr(_lat_pd, "mbh_hermite_cells", None),
+            mbh_hermite_signal=getattr(_lat_pd, "mbh_hermite_signal", None),
             reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
             reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
             reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),

@@ -141,9 +141,37 @@ void prepare(nb::handle coefficients, nb::handle bounds, nb::handle ref_x, nb::h
                             reinterpret_cast<double *>(out.data()), bound.data(), nch, ncell},
                            args.stream);
 }
+
+void evaluate_signal(nb::handle output, nb::handle knots, nb::handle coefficients,
+            nb::handle clock, nb::handle local, nb::handle carrier) {
+    lisatools_native::Arguments args;
+    auto out = args.view<double, 2>(output);
+    auto x = args.view<const double, 1>(knots);
+    auto poly = args.view<const double, 3>(coefficients);
+    auto times = args.view<const double, 1>(clock);
+    auto indices = args.view<const std::int64_t, 1>(local);
+    const auto nch = out.shape(0), n = indices.shape(0), nk = x.shape(0), nt = times.shape(0);
+    if (!nch || nk < 2 || out.shape(1) != n ||
+        !lisatools_native::shape(poly, {4, 2*nch+1, nk}))
+        throw nb::value_error("inconsistent Hermite signal output, cubic or sample shapes");
+    const double *cached = nullptr;
+    if (!carrier.is_none()) {
+        auto phase = args.view<const std::complex<double>, 1>(carrier);
+        if (phase.shape(0) != nt)
+            throw nb::value_error("Hermite signal carrier must match the sample clock");
+        cached = reinterpret_cast<const double *>(phase.data());
+    }
+    nb::gil_scoped_release release;
+    mbh_hermite_signal_wrap({out.data(), x.data(), poly.data(), times.data(), indices.data(),
+                             cached, nch, n, nk, nt}, args.stream);
+}
 } // namespace
 
 void mbh_hermite_part(nb::module_ &m) {
+    m.def("mbh_hermite_signal", &evaluate_signal, nb::arg("output"), nb::arg("knots"),
+          nb::arg("coefficients"), nb::arg("times"), nb::arg("local"), nb::arg("carrier").none(),
+          "Sample one mode on its detector clock. Use a cached carrier or pass None. "
+          "Out-of-range local indices write NaN. CUDA uses the current CuPy stream.");
     m.def("mbh_hermite_cells", &prepare,
           "Build normalized complex Hermite coefficients and phase bounds on occupied "
           "shared cells, using the supplied one-sided native intervals. "

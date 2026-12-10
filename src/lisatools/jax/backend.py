@@ -101,6 +101,7 @@ def _jax_methods_loader() -> LISAToolsBackendMethods:
         emri_mode_sum_max_index=None,
         mbh_hermite_project=None,                      # in-place CPU/CUDA projection
         mbh_hermite_cells=None,                        # native occupied-cell binding
+        mbh_hermite_signal=None,                        # native exact-sample binding
         reftemplate_segment_tables=None,
         reftemplate_dense_reconstruct=None,
         reftemplate_emri_nodes=None,

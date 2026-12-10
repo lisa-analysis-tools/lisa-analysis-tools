@@ -89,6 +89,47 @@ static MBH_DEVICE void prepare_cell(const MBHHermiteCells &p, std::size_t j) {
         p.bound[k] = width*fmax(fmax(fabs(l.rate), fabs(r.rate)), fabs(middle));
     }
 }
+
+// The array oracle evaluates each power and product before adding the next term.
+// In particular an extra rounding in the absolute carrier can move every channel.
+static MBH_DEVICE double sample_cubic(const double *y, std::size_t stride,
+                                      double dx, double xx, double xxx) {
+    return y[0] + rounded_product(y[stride], dx) + rounded_product(y[2*stride], xx)
+                + rounded_product(y[3*stride], xxx);
+}
+
+static MBH_DEVICE void sample_signal(const MBHHermiteSignal &p, std::size_t sample) {
+    const auto local = p.local[sample];
+    if (local < 0 || static_cast<std::size_t>(local) >= p.nt) {
+        for (std::size_t ch = 0; ch < p.nch; ++ch) p.output[ch*p.n + sample] = NAN;
+        return;
+    }
+    const double t = p.times[local];
+    // searchsorted(right) - 1, clipped to [0, nk-2], including the last anchor.
+    std::size_t lo = 0, hi = p.nk-1;
+    while (hi-lo > 1) {
+        const auto mid = lo + (hi-lo)/2;
+        if (p.knots[mid] <= t) lo = mid;
+        else hi = mid;
+    }
+    const double dx = t - p.knots[lo], xx = dx*dx, xxx = dx*xx;
+    const auto stride = (2*p.nch+1)*p.nk;
+    const double *base = p.poly + lo;
+    double re, im;
+    if (p.carrier) {
+        re = p.carrier[2*local];
+        im = p.carrier[2*local+1];
+    } else {
+        const double phi = sample_cubic(base + 2*p.nch*p.nk, stride, dx, xx, xxx);
+        re = cos(phi);
+        im = -sin(phi);
+    }
+    for (std::size_t ch = 0; ch < p.nch; ++ch) {
+        const double er = sample_cubic(base + ch*p.nk, stride, dx, xx, xxx);
+        const double ei = sample_cubic(base + (ch+p.nch)*p.nk, stride, dx, xx, xxx);
+        p.output[ch*p.n + sample] = rounded_product(er, re) - rounded_product(ei, im);
+    }
+}
 } // namespace
 
 static MBH_DEVICE void project_point(const MBHHermiteProjection &p, std::size_t index) {
@@ -106,6 +147,11 @@ static MBH_DEVICE void project_point(const MBHHermiteProjection &p, std::size_t 
 }
 
 #ifdef __CUDACC__
+static __global__ void signal_kernel(MBHHermiteSignal p) {
+    for (std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+         i < p.n; i += static_cast<std::size_t>(gridDim.x) * blockDim.x)
+        sample_signal(p, i);
+}
 static __global__ void cells_kernel(MBHHermiteCells p) {
     for (std::size_t j = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
          j < p.cells * p.nch; j += static_cast<std::size_t>(gridDim.x) * blockDim.x)
@@ -117,6 +163,21 @@ static __global__ void project_kernel(MBHHermiteProjection p) {
         project_point(p, index);
 }
 #endif
+
+void mbh_hermite_signal_wrap(MBHHermiteSignal p, std::uintptr_t stream) {
+    if (!p.n) return;
+#ifdef __CUDACC__
+    constexpr unsigned threads = 128;
+    const auto blocks = 1 + (p.n - 1) / threads;
+    signal_kernel<<<static_cast<unsigned>(blocks > 65535 ? 65535 : blocks), threads, 0,
+                    reinterpret_cast<cudaStream_t>(stream)>>>(p);
+    const auto err = cudaGetLastError();
+    if (err != cudaSuccess) throw std::runtime_error(cudaGetErrorString(err));
+#else
+    (void)stream;
+    for (std::size_t i = 0; i < p.n; ++i) sample_signal(p, i);
+#endif
+}
 
 void mbh_hermite_cells_wrap(MBHHermiteCells p, std::uintptr_t stream) {
     const std::size_t size = p.cells * p.nch;

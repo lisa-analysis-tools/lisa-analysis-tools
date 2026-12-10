@@ -62,6 +62,7 @@ def _resident(array, xp):
 class _Row:
     # On a thinned reference only: original native fit and full placed reference pixels.
     full_reference = None
+    evaluate_signal = None
 
     def __init__(self, waveform, grid, params, kwargs):
         from ...domains import td_grid_offset
@@ -149,7 +150,7 @@ class _Row:
 
     @cached_property
     def packed_cubics(self):
-        """One contiguous coefficient block per mode for the occupied-cell CPU/CUDA kernel."""
+        """One coefficient block per mode, shared by the endpoint and exact-sample kernels."""
         fields = [self.xp.concatenate((e, p[:, None, :]), axis=1)
                   for e, p in zip(self.env, self.phase, strict=True)]
         return self.xp.ascontiguousarray(self.xp.stack(fields, axis=1))
@@ -174,7 +175,13 @@ def _complex(stacked):
 
 
 def _signal(row, mode, indices, cache=None):
+    """Sample one fitted mode on this row's detector clock."""
     local = indices - row.first
+    if row.evaluate_signal is not None:
+        result = row.xp.empty((row.nch, indices.size), dtype=row.xp.float64)
+        row.evaluate_signal(result, row.x, row.packed_cubics[mode], row.times,
+                            local, None if cache is None else cache[mode])
+        return result
     times = row.times[local]
     idx = _interval(row.x, times, row.xp)
     dx = times - row.x[idx]
@@ -399,6 +406,7 @@ class NativeHermiteTemplate:
         self._fallback = fallback
         self._project = resolve_kernel(waveform, correction_backend, "mbh_hermite_project")
         self._prepare_cells = resolve_kernel(waveform, correction_backend, "mbh_hermite_cells")
+        self._evaluate_signal = resolve_kernel(waveform, correction_backend, "mbh_hermite_signal")
         self._row_keywords = row_keywords
         self._reference = None
         self.last_reason = np.empty(0, dtype=object)
@@ -424,6 +432,7 @@ class NativeHermiteTemplate:
     def _row(self, params, kwargs):
         with _waveform_stream(self.xp):
             row = _Row(self.waveform, self.grid, params, kwargs)
+        row.evaluate_signal = self._evaluate_signal
         row.prepare_cells = self._prepare_cells
         return row
 
@@ -481,6 +490,7 @@ class NativeHermiteTemplate:
                     raise ValueError(
                         "The response grid must preserve sampled reference support and modes"
                     )
+                full.evaluate_signal = self._evaluate_signal
                 ref.full_reference = (full, h0[0][0])
             self._transform_grid = (
                 self.grid
