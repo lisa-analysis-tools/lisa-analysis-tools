@@ -87,7 +87,8 @@ def direct_stft(
     ones and checks them: a cell fails when the energy in the outer eighth of its bins exceeds
     ``KAPPA * tol**2 * E / n``, with ``E`` what its (row, segment)'s decimated cells (all
     families) put on the grid's kept bins after the conjugate fold (``band_energy``) and ``n``
-    their number, both fixed after the first pass; where ``E = 0`` every cell with outer energy
+    their number. E is capped by the energy of the coherent sum on the same kept bins,
+    in the same normalization. Both are fixed after the first pass; where ``E = 0`` every cell with outer energy
     fails and goes straight to full cadence. Failed cells are redone with at least twice the band,
     or at full cadence (:func:`~lisatools.direct_stft.plan.escalate`), until none fails: a host
     loop over check rounds, one scalar read-back each. The spectra that pass are added round by
@@ -418,6 +419,7 @@ def _checked_round(
             with _stage(seconds, "check", xp):
                 _add_at(total, pair, band)
                 _add_at(number, pair, 1.0)
+                _limit_reference_energy(out, part, pair, spectra, total, grid, work)
         failed = xp.empty(part.size, dtype=bool)
         for index, values, bins in spectra:
             with _stage(seconds, "check", xp):
@@ -432,6 +434,28 @@ def _checked_round(
         fail[tile] = failed
         del spectra
     return fail, points
+
+
+def _limit_reference_energy(out, cells, pair, spectra, total, grid, work):
+    """Use the coherent folded energy if first-pass decimated cells cancel.
+
+    First-pass tiles contain complete, disjoint row/segment keys. Borrow their
+    zero output slices and clear them before accumulating accepted spectra.
+    Bound the extra reduction workspace by one FFT tile or one segment.
+    """
+    xp = cells.xp
+    keys = xp.unique(pair)
+    if keys.size == cells.size:
+        return
+    for index, values, bins in spectra:
+        _accumulate(out, cells, index, values, bins)
+    for tile in work.slices(keys.size, grid.num_freqs):
+        key = keys[tile]
+        row, seg = key // grid.start.size, key % grid.start.size
+        h = out[row, :, seg, :]
+        coherent = 4 * (h.real**2 + h.imag**2).sum(axis=(1, 2))
+        total[key] = xp.minimum(total[key], coherent)
+        out[row, :, seg, :] = 0.
 
 
 def _transform_decimated(

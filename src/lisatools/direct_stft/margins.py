@@ -39,7 +39,8 @@ __all__ = [
 #: The a-posteriori check: a decimated cell fails when the energy in the outer eighth of its bins
 #: exceeds ``KAPPA * tol**2`` times its share of what its (row, segment)'s decimated cells put on
 #: the grid's kept bins (``band_energy`` summed over that pair's decimated cells, divided by their
-#: number, both after the first pass).
+#: number, both after the first pass). The reference energy is capped at the energy
+#: of the coherent sum of those cells so destructive interference tightens the check.
 #:
 #: Known limit: what aliases into a cell is everything outside its M bins, not its outer eighth.
 #: For a spectrum flat beyond the edge that is ``8 (D - 1)`` times the outer eighth, so a cell
@@ -224,7 +225,7 @@ class PlanConstants:
         g: The crossfades' leakage constant of :func:`design_crossfade`.
         table: Its crossfade table, on ``xp``.
         ladder: :func:`decimation_ladder` of ``nperseg``, ``(D, M)`` on ``xp``.
-        guard: Optional packed window response (table starts, last radii, powers),
+        guard: Optional packed window response (table starts, last radii, guard powers and squared reconstruction errors),
             one row per ladder stride greater than two.
     """
 
@@ -256,71 +257,63 @@ def _grid_arrays(grid, xp):
     return cache[key]
 
 
-def _power_integral(w, pad):
-    """Spectral power antiderivative, one column per fractional-bin offset."""
-    M = w.size
-    power = np.abs(np.fft.fft(w, pad * M).reshape(M, pad)) ** 2
-    energy = power.sum(axis=0)
-    if np.any(energy == 0):
-        return None
-    power /= energy
-    # Sum outward from Nyquist. Subtracting two cumulative sums that include
-    # the main lobe loses precision for small leakage tolerances.
-    mid = M // 2
+def _integral(power, mid):
+    """Antiderivative from mid, so small tails retain precision."""
     return np.concatenate(
         (
             -np.cumsum(power[:mid][::-1], axis=0)[::-1],
-            np.zeros((1, pad)),
+            np.zeros((1, power.shape[1])),
             np.cumsum(power[mid:], axis=0),
         )
     )
 
 
-def _tone_guard(window, D, pad=8):
-    """Worst outer-eighth energy fraction for tone offsets up to each radius.
+def _tone_response(window, stride, full_fft, norm, full_integral):
+    """Worst guard energy and reconstruction error over integer and fractional offsets.
 
-    Sample the actual window at stride D. An 8x zero-padded FFT gives the
-    spectrum for eight fractional-bin tone offsets. Sliding the guard bins
-    over that power accounts for integer offsets in either direction.
+    Per tone, compare the complex folded spectrum against the full-rate window
+    on the represented bins, and include the true power outside them. This counts
+    coherent addition of aliased sidelobes. Each column shifts a tone by 1/8 bin.
     """
-    w = window[::D]
-    M = w.size
+    N, pad = full_fft.shape
+    M = N // stride
+    coarse = stride * np.fft.fft(window[::stride], pad * M).reshape(M, pad)
+    power = abs(coarse) ** 2
+    energy = power.sum(axis=0)
     edge = 7 * M // 16
+    if norm == 0 or np.any(energy == 0):
+        return np.full(edge, np.inf), np.full(edge, np.inf)
+    guard = _integral(power / energy, M // 2)
+    bins = np.arange(-M, M)
+    alias = _integral(abs(coarse[bins % M] - full_fft[bins % N]) ** 2 / norm, M)
     radius = np.arange(edge)
-    integral = _power_integral(w, pad)
-    if integral is None:
-        return np.full(edge, np.inf)
 
-    def fraction(shift):
-        return (integral[M - edge - shift + 1] - integral[edge - shift]).max(axis=1)
+    def loss(shift):
+        outer = guard[M - edge - shift + 1] - guard[edge - shift]
+        lo = -(M // 2) - shift
+        hi = lo + M
+        inside = alias[M + hi] - alias[M + lo]
+        outside = full_integral[N + lo] - full_integral[hi]
+        return outer.max(axis=1), (inside + outside).max(axis=1)
 
-    return np.maximum.accumulate(np.maximum(fraction(radius), fraction(-radius)))
+    plus, minus = loss(radius), loss(-radius)
+    return tuple(np.maximum.accumulate(np.maximum(a, b)) for a, b in zip(plus, minus))
 
 
 @lru_cache(maxsize=8)
 def _window_guards(window_bytes, strides):
-    """Packed lookup for the decimated ladder, shared by grids with the same window."""
+    """Packed lookups shared by grids with the same window and FFT ladder."""
     window = np.frombuffer(window_bytes, dtype=np.float64)
     usable = [d for d in strides if d > 2]
-    tables = []
-    if usable:
-        N = window.size
-        integral = _power_integral(window, 8)
-        bins = np.arange(1, N // 2 + 1)
-        tail = (
-            np.full(bins.size, np.inf)
-            if integral is None
-            else (integral[N - bins + 1] - integral[bins]).max(axis=1)
-        )
-        for D in usable:
-            guard = _tone_guard(window, D)
-            # Decimation can fold a window sideband into the main lobe. Keep the
-            # full-rate leakage outside the candidate Nyquist interval within
-            # the estimated cell tolerance as well as checking its outer eighth.
-            edge = np.maximum(1, (N // D) // 2 - np.arange(guard.size) - 1)
-            tables.append(np.maximum(guard, KAPPA * tail[edge - 1]))
-    sizes = np.asarray([t.size for t in tables], dtype=np.int64)
-    return sizes.cumsum() - sizes, sizes - 1, np.concatenate(tables) if tables else np.empty(0)
+    if not usable:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64), np.empty(0), np.empty(0)
+    N = window.size
+    full = np.fft.fft(window, 8 * N).reshape(N, 8)
+    norm = N * np.dot(window, window)
+    integral = _integral(abs(full) ** 2 / (norm if norm else 1.0), N // 2)
+    guards, errors = zip(*[_tone_response(window, d, full, norm, integral) for d in usable])
+    sizes = np.asarray([t.size for t in guards], dtype=np.int64)
+    return sizes.cumsum() - sizes, sizes - 1, np.concatenate(guards), np.concatenate(errors)
 
 
 def plan_constants(grid, tol, xp) -> PlanConstants:

@@ -239,7 +239,7 @@ def plan_cells(
             ta[keep],
             tb[keep],
         )
-    return replace(cells, D=xp.where(full, 1, D), j_c=j_c.astype(xp.int64))
+    return replace(cells, D=xp.where(full, 1, D), j_c=xp.where(D == 1, 0, j_c).astype(xp.int64))
 
 
 def _window_fit(grid, cells, summary, ranges, constants, tol, D, center, full, ta, tb):
@@ -267,25 +267,30 @@ def _window_fit(grid, cells, summary, ranges, constants, tol, D, center, full, t
     denom = counts[pair] * power
     budget = KAPPA * tol**2 * totals[pair] / xp.where(denom > 0, denom, 1.0)
 
-    starts, last, guard_power = constants.guard
+    starts, last, guard_power, aliased_error = constants.guard
     offset = xp.minimum(radius[:, None], last)
-    leakage = guard_power[starts + offset]
-    fits = (radius[:, None] <= last) & (leakage <= budget[:, None])
+    index = starts + offset
+    shared = counts[pair] > 1
+    fits = (
+        (radius[:, None] <= last)
+        & (KAPPA * aliased_error[index] <= budget[:, None])
+        & (~shared[:, None] | (guard_power[index] <= budget[:, None]))
+    )
     # Require the full segment to be inside the unpadded track, away from its onset
     # and termination. A clipped or tapered subcell needs its own window model.
     knots = summary.knots
     eligible = (
         ~full
         & in_band
-        & (counts[pair] > 1)
         & (denom > 0)
         & (cells.a == 0)
         & (cells.e == N)
         & (ta > knots[cells.family, summary.edge_lo[cells.family]])
         & (tb < knots[cells.family, summary.edge_hi[cells.family]])
-        & fits.any(axis=1)
     )
-    return xp.where(eligible, constants.ladder[0][xp.argmax(fits, axis=1)], D)
+    chosen = xp.where(fits.any(axis=1), constants.ladder[0][xp.argmax(fits, axis=1)], 1)
+    # A lone family keeps its nominal band unless the true window error requires more.
+    return xp.where(eligible, xp.where(shared, chosen, xp.minimum(D, chosen)), D)
 
 
 def escalate(
