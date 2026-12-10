@@ -65,5 +65,47 @@ class TDEnvelopeEvalTest(unittest.TestCase):
         np.testing.assert_allclose(after, 2.0 * before, rtol=1e-12, atol=1e-40)
 
 
+class TDSupportEvalTest(unittest.TestCase):
+    def output(self, modes):
+        # The sample gate extends beyond the fit on both sides, as on MBHB 18.
+        x = 105717114.41282314 + 5.0 * np.arange(-8, 2)
+        x = x + 2.0 * np.arange(modes)[:, None]
+        carrier = 0.03 * (x - x[:, :1])
+        amp = np.broadcast_to(np.array([1., 2., 3.])[None, :, None], (modes, 3, x.shape[1])).copy()
+        out = TDTDIOutput(x, amp, np.zeros_like(amp), carrier, force_backend="cpu")
+        out.sample_support = np.column_stack((x[:, 0] - 500., x[:, -1] + 500.))
+        return out
+
+    def test_disjoint_query_clocks(self):
+        for modes in (1, 3):
+            out = self.output(modes)
+            for direction in (-1, 1):
+                # All 90 ticks share a detector clock across modes.
+                start = out.x.min() - 50. if direction < 0 else out.x.max() + 50.
+                times = start + direction * 5. * np.arange(90)
+                with self.subTest(modes=modes, direction=direction):
+                    with_gate = out.eval_tdi(times, error_out_of_bounds=False)
+                    np.testing.assert_array_equal(with_gate, np.zeros((modes, 3, len(times))))
+                    support, out.sample_support = out.sample_support, None
+                    np.testing.assert_array_equal(out.eval_tdi(times, error_out_of_bounds=False), with_gate)
+                    out.sample_support = support
+                    with self.assertRaises(ValueError):
+                        out.eval_tdi(times)
+
+    def test_per_mode_mixed_query_preserves_live_samples_and_gate(self):
+        out = self.output(3)
+        inside = out.x[:, [0, 3, -1]] + np.array([0., .7, 0.])
+        expected = out.eval_tdi(inside)
+        # One row has no allowed samples at all; the other two retain both fit endpoints.
+        out.sample_support[1] = [out.x[1, 0] + 2., out.x[1, 0] + 1.]
+        expected[1] = 0.
+        query = np.column_stack((out.x[:, 0] - 100., inside, out.x[:, -1] + 100.))
+        got = out.eval_tdi(query, error_out_of_bounds=False)
+        np.testing.assert_array_equal(got[:, :, 1:-1], expected)
+        np.testing.assert_array_equal(got[:, :, [0, -1]], 0.)
+        with self.assertRaises(ValueError):
+            out.eval_tdi(query, error_out_of_bounds=True)
+
+
 if __name__ == "__main__":
     unittest.main()

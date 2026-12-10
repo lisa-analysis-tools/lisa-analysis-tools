@@ -683,21 +683,28 @@ class TDTDIOutput(TDIOutput):
 
         The complex envelope ``c`` (see :attr:`tdi_envelope_spl`) and the carrier ``phase_ref``
         are splined separately, and ``Re(c * exp(-1j * phase_ref))`` is returned. At the nodes this
-        equals ``tdi_amp * cos(tdi_phase + phase_ref)`` exactly.
+        equals ``tdi_amp * cos(tdi_phase + phase_ref)`` exactly. With
+        ``error_out_of_bounds=False``, each mode returns zero outside its fitted
+        interval. An optional detector sample gate also applies at evaluation.
         """
         nchannels = self.tdi_amp.shape[-2]
-        if t_new.ndim == 1:
-            t_env = self.xp.tile(t_new, (self.num_bin, 2 * nchannels, 1))
-            t_ref = self.xp.tile(t_new, (self.num_bin, 1))
-        else:
-            t_env = self.xp.repeat(t_new[:, None, :], 2 * nchannels, axis=1)
-            t_ref = t_new
+        times = self.xp.broadcast_to(t_new, (self.num_bin, t_new.size)) if t_new.ndim == 1 else t_new
+        valid = self.in_sample_support(times) if self.sample_support is not None else None
+        if not kwargs.get("error_out_of_bounds", True):
+            # A batched spline search can cross into another curve if all its
+            # queries lie far outside its knots. Look up a valid knot for those
+            # entries, then zero them on the original query clock.
+            kwargs.pop("error_out_of_bounds")
+            in_fit = (times >= self.x[:, :1]) & (times <= self.x[:, -1:])
+            times = self.xp.where(in_fit, times, self.x[:, :1])
+            valid = in_fit if valid is None else valid & in_fit
 
+        t_env = self.xp.repeat(times[:, None, :], 2 * nchannels, axis=1)
         env = self.tdi_envelope_spl(t_env, **kwargs)
-        phase_ref = self.phase_ref_spl(t_ref, **kwargs)[:, None, :]
+        phase_ref = self.phase_ref_spl(times, **kwargs)[:, None, :]
         signal = env[:, :nchannels] * self.xp.cos(phase_ref) + env[:, nchannels:] * self.xp.sin(phase_ref)
-        if self.sample_support is not None:
-            signal = self.xp.where(self.in_sample_support(t_ref)[:, None], signal, 0.0)
+        if valid is not None:
+            signal = self.xp.where(valid[:, None], signal, 0.0)
         return signal
 
     @property
