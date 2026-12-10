@@ -39,8 +39,8 @@ __all__ = [
 #: The a-posteriori check: a decimated cell fails when the energy in the outer eighth of its bins
 #: exceeds ``KAPPA * tol**2`` times its share of what its (row, segment)'s decimated cells put on
 #: the grid's kept bins (``band_energy`` summed over that pair's decimated cells, divided by their
-#: number, both after the first pass). The reference energy is capped at the energy
-#: of the coherent sum of those cells so destructive interference tightens the check.
+#: number, both after the first pass). The final check also compares accepted outer
+#: energies with their shares of the completed coherent segment power.
 #:
 #: Known limit: what aliases into a cell is everything outside its M bins, not its outer eighth.
 #: For a spectrum flat beyond the edge that is ``8 (D - 1)`` times the outer eighth, so a cell

@@ -87,13 +87,15 @@ def direct_stft(
     ones and checks them: a cell fails when the energy in the outer eighth of its bins exceeds
     ``KAPPA * tol**2 * E / n``, with ``E`` what its (row, segment)'s decimated cells (all
     families) put on the grid's kept bins after the conjugate fold (``band_energy``) and ``n``
-    their number. E is capped by the energy of the coherent sum on the same kept bins,
-    in the same normalization. Both are fixed after the first pass; where ``E = 0`` every cell with outer energy
+    their number, both fixed after the first pass; where ``E = 0`` every cell with outer energy
     fails and goes straight to full cadence. Failed cells are redone with at least twice the band,
     or at full cadence (:func:`~lisatools.direct_stft.plan.escalate`), until none fails: a host
     loop over check rounds, one scalar read-back each. The spectra that pass are added round by
     round, in table order (failed ones zeroed); then the full-cadence buffers are transformed. A row's
-    result depends on that row only.
+    result depends on that row only. Finally compare accepted outer energies to
+    the combined power of each completed segment, including full-cadence cells.
+    Recompute a segment at full cadence when destructive interference invalidates
+    its earlier energy budget.
 
     The accuracy aimed at: per (row, segment), the relative L2 difference from :func:`dense_stft`
     over channels and kept bins within ``tol``. The one exemption: a cell whose band with margins
@@ -122,7 +124,8 @@ def direct_stft(
             ``redone`` (cells redone, over all rounds), ``check_rounds``, ``evaluations`` and
             ``evaluations_full`` (member-sample pairs, redone ones included), ``fft_points``
             (``{M: complex points}`` over all rounds), ``full_buffers`` ((row, segment) pairs with
-            a full-cadence buffer), ``rfft_points``, ``seconds`` per stage (``plan``,
+            a full-cadence buffer), ``coherent_rechecks`` (segments rebuilt after cancellation),
+            ``repeated_full_buffers`` (rebuilt segments with an earlier full buffer), ``rfft_points``, ``seconds`` per stage (``plan``,
             ``decimated``, ``check``, ``accumulate``, ``full_cadence``, and the two parts of
             ``decimated`` and of ``full_cadence``, see ``_STAGES``; the device synchronised
             around each), ``host_steps`` (``fft_lengths``: distinct FFT lengths summed over rounds;
@@ -153,12 +156,16 @@ def direct_stft(
     fft_points, redone, rounds, lengths = {}, 0, 0, 0
     total, number = xp.zeros(R * NT), xp.zeros(R * NT)
     decimated = 0  # member-sample pairs of the decimated rounds (0-d on the device)
+    indices = xp.flatnonzero(cells.D > 1)
+    accepted = xp.full(cells.size, -1.0)
     while todo.size:  # host loop over the check rounds
         rounds += 1
-        fail, points = _checked_round(
+        measured, points = _checked_round(
             tracks, summary, grid, todo, table, out, work, rounds == 1, total, number, tol, seconds
         )
         with _stage(seconds, "check", xp):
+            accepted[indices] = measured
+            fail = measured < 0
             pair = todo.row * NT + todo.segment
             failed = int(xp.count_nonzero(fail))  # the round's read-back
         decimated = decimated + _evaluations(summary, todo)[0]
@@ -172,12 +179,39 @@ def direct_stft(
             forced = total[pair[fail]] == 0
             again, buffered = escalate(todo.take(fail), summary, grid, tol, buffered, forced)
             full.append(again.take(again.D == 1))
-            todo = again.take(again.D > 1)
+            keep = again.D > 1
+            todo = again.take(keep)
+            indices = indices[fail][keep]
     with _stage(seconds, "full_cadence_evaluate", xp):
         full = _join_full_cells(CellTable.concatenate(full))
     buffers = _full_cadence(tracks, summary, grid, full, table, out, work, seconds)
+    with _stage(seconds, "check", xp):
+        rejected = _coherent_rechecks(out, cells, accepted, number, buffered, tol, work)
+    extra = None
+    repeated = 0
+    if rejected.size:
+        with _stage(seconds, "full_cadence_evaluate", xp):
+            repair = xp.zeros(R * NT, dtype=bool)
+            repair[rejected] = True
+            dense = _dense_cells(summary, grid, xp)
+            extra = dense.take(repair[dense.row * NT + dense.segment])
+            out[rejected // NT, :, rejected % NT, :] = 0
+        _full_cadence(tracks, summary, grid, extra, None, out, work, seconds)
+        if stats is not None:
+            repeated = int(xp.count_nonzero(buffered[rejected]))
+            buffers += rejected.size - repeated
+            redone += int(
+                xp.count_nonzero((accepted >= 0) & repair[cells.row * NT + cells.segment])
+            )
+            row, seg = planned["dropped"]
+            keep = ~repair[row * NT + seg]
+            planned["dropped"] = (row[keep], seg[keep])
     if stats is not None:
         evaluations, at_full = _evaluations(summary, full)
+        if extra is not None:
+            dense_evals = _evaluations(summary, extra)[0]
+            evaluations += dense_evals
+            at_full += dense_evals
         stats.update(
             cells=cells.size,
             redone=redone,
@@ -187,7 +221,18 @@ def direct_stft(
             fft_points=fft_points,
             dropped_pairs=planned["dropped"],
         )
-        _finish(stats, tracks, grid, seconds, buffers, lengths, planned["tree_levels"], work)
+        _finish(
+            stats,
+            tracks,
+            grid,
+            seconds,
+            buffers,
+            lengths,
+            planned["tree_levels"],
+            work,
+            rechecks=rejected.size,
+            repeated=repeated,
+        )
     return out
 
 
@@ -217,13 +262,17 @@ def _dense(tracks, grid, seconds, stats, work):
     return out
 
 
-def _finish(stats, tracks, grid, seconds, buffers, lengths, levels, work):
+def _finish(
+    stats, tracks, grid, seconds, buffers, lengths, levels, work, *, rechecks=0, repeated=0
+):
     """The keys of ``stats`` that both paths of :func:`direct_stft` fill alike."""
     seconds["decimated"] = seconds["decimated_evaluate"] + seconds["decimated_fft"]
     seconds["full_cadence"] = seconds["full_cadence_evaluate"] + seconds["full_cadence_rfft"]
     stats.update(
         full_buffers=buffers,
-        rfft_points=buffers * tracks.num_channels * grid.nperseg,
+        rfft_points=(buffers + repeated) * tracks.num_channels * grid.nperseg,
+        coherent_rechecks=rechecks,
+        repeated_full_buffers=repeated,
         seconds=seconds,
         host_steps=dict(
             fft_lengths=lengths,
@@ -401,7 +450,7 @@ def _checked_round(
     """Check all cells against the first pass, without retaining a whole batch of spectra."""
     xp = tracks.xp
     with _stage(seconds, "check", xp):
-        fail = xp.empty(cells.size, dtype=bool)
+        measured = xp.empty(cells.size)
         tiles = list(work.check_tiles(cells, grid)) if first else (slice(None),)
     points = {}
     for tile in tiles:
@@ -419,43 +468,43 @@ def _checked_round(
             with _stage(seconds, "check", xp):
                 _add_at(total, pair, band)
                 _add_at(number, pair, 1.0)
-                _limit_reference_energy(out, part, pair, spectra, total, grid, work)
-        failed = xp.empty(part.size, dtype=bool)
+        checked = xp.empty(part.size)
         for index, values, bins in spectra:
             with _stage(seconds, "check", xp):
                 key = pair[index]
                 bad = outer[index] > KAPPA * tol**2 * total[key] / number[key]
-                failed[index] = bad
+                checked[index] = xp.where(bad, -1.0, outer[index])
             with _stage(seconds, "accumulate", xp):
                 _accumulate(out, part, index, xp.where(bad[:, None, None], 0, values), bins)
             length = values.shape[-1]
             points[length] = points.get(length, 0) + values.size
             del values, bins
-        fail[tile] = failed
+        measured[tile] = checked
         del spectra
-    return fail, points
+    return measured, points
 
 
-def _limit_reference_energy(out, cells, pair, spectra, total, grid, work):
-    """Use the coherent folded energy if first-pass decimated cells cancel.
+def _coherent_rechecks(out, cells, accepted, number, buffered, tol, work):
+    """Pairs whose accepted outer energy exceeds its share of the final coherent power.
 
-    First-pass tiles contain complete, disjoint row/segment keys. Borrow their
-    zero output slices and clear them before accumulating accepted spectra.
-    Bound the extra reduction workspace by one FFT tile or one segment.
+    Include full-cadence contributions after all retries. A lone decimated cell
+    already used its own folded energy, independent of all other rows in its tile.
+    Only affected pairs are recomputed. A complete segment sets the scratch floor.
     """
     xp = cells.xp
+    NT = out.shape[2]
+    pair = cells.row * NT + cells.segment
+    check = (accepted > 0) & ((number[pair] > 1) | buffered[pair])
+    pair, outer = pair[check], accepted[check]
     keys = xp.unique(pair)
-    if keys.size == cells.size:
-        return
-    for index, values, bins in spectra:
-        _accumulate(out, cells, index, values, bins)
-    for tile in work.slices(keys.size, grid.num_freqs):
-        key = keys[tile]
-        row, seg = key // grid.start.size, key % grid.start.size
-        h = out[row, :, seg, :]
-        coherent = 4 * (h.real**2 + h.imag**2).sum(axis=(1, 2))
-        total[key] = xp.minimum(total[key], coherent)
-        out[row, :, seg, :] = 0.
+    if not keys.size:
+        return keys
+    energy = xp.empty_like(number)
+    for tile in work.slices(keys.size, out.shape[-1]):
+        k = keys[tile]
+        h = out[k // NT, :, k % NT, :]
+        energy[k] = 4 * (h.real**2 + h.imag**2).sum(axis=(1, 2))
+    return xp.unique(pair[outer > KAPPA * tol**2 * energy[pair] / number[pair]])
 
 
 def _transform_decimated(

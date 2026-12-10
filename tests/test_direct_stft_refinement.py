@@ -130,3 +130,46 @@ def test_coherently_aliasing_window_sidebands():
         ref = np.fft.rfft(w * np.cos(2 * np.pi * bins * n / N).sum(axis=0))
         got = direct_stft(tracks, grid, tol, max_depth=0)[0, 0, 0]
         assert np.linalg.norm(got - ref) <= tol * np.linalg.norm(ref)
+
+
+def test_mixed_cadences_use_completed_segment_energy_and_count_all_work():
+    N = 4096
+    n = np.arange(N)
+    grid = SegmentGrid(
+        0.0, 1.0, np.array([0]), N, 0.5 - 0.5 * np.cos(2 * np.pi * n / N), 0, N // 2 + 1
+    )
+    knots = np.array([np.linspace(0, 2 * N, 25), np.linspace(-N, 2 * N, 25)])
+    tones = np.array([211.25, 211.251])[:, None]
+    env = np.broadcast_to(np.array([1.0, -0.99])[:, None, None], (2, 1, 25)).astype(complex)
+    tracks = cubic_tracks(knots, env, -2 * np.pi * tones * knots / N, [0, 0], [0, 1])
+    reference = dense_stft(tracks, grid)
+    stats = {}
+    got = direct_stft(tracks, grid, 1e-4, max_depth=0, stats=stats)
+    np.testing.assert_array_equal(got.view(np.uint64), reference.view(np.uint64))
+    assert stats["coherent_rechecks"] == stats["repeated_full_buffers"] == 1
+    assert stats["full_buffers"] == 1 and stats["rfft_points"] == 2 * N
+    assert stats["evaluations_full"] == 3 * N
+    assert stats["evaluations"] == 3 * N + 64
+
+
+def test_single_family_at_rounding_boundary_keeps_identical_bits_in_mixed_batch():
+    N = 4096
+    n = np.arange(N)
+    from scipy.signal.windows import hann
+
+    grid = SegmentGrid(0.0, 1.0, np.array([0]), N, hann(N, sym=False), 0, N // 2 + 1)
+
+    def signal(rows, families):
+        knots = np.tile(np.linspace(-N, 2 * N, 25), (len(rows), 1))
+        phase = -2 * np.pi * 211.171875 * knots / N
+        return cubic_tracks(knots, np.ones((len(rows), 1, 25), complex), phase, rows, families)
+
+    alone = signal([0], [0])
+    forward = signal([0, 1, 1], [0, 0, 1])
+    reverse = signal([0, 0, 1], [0, 1, 0])
+    tol = 0.00034962655758977813
+    ref = direct_stft(alone, grid, tol, max_depth=0, max_pairs=None)[0].view(np.uint64)
+    for limit in (None, 64):
+        for tracks, row in [(forward, 0), (reverse, 1)]:
+            got = direct_stft(tracks, grid, tol, max_depth=0, max_pairs=limit)[row]
+            np.testing.assert_array_equal(got.view(np.uint64), ref)
