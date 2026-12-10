@@ -57,10 +57,14 @@ def reusable(path, index, setup, table, waveform_hashes):
     replay = [json.loads(line) for line in replay_path.read_text().splitlines()]
     fields = ("row", "direct_record_sha256", "binary_sha256", "grid", "noise", "production",
               "onfly_scale", "onfly_buffer_kwarg_s", "reference_epoch_s")
-    if (public[-1].get("kind") != "complete" or replay[-1].get("kind") != "complete"
-            or any(output[0][key] != setup[key] for key in fields for output in (public, replay))
-            or any(output[0]["step_table"] != table for output in (public, replay))):
-        raise ValueError("Existing physical controls do not match the candidate setup")
+    for records in (public, replay):
+        if records[-1].get("kind") != "complete" or records[0]["step_table"] != table:
+            raise ValueError("Existing physical control is incomplete or used a different step table")
+        for key in fields:
+            # Settings such as the Kaiser window are runtime tuples. Compare
+            # their receipt representation, preserving all numerical values.
+            if records[0][key] != json.loads(json.dumps(setup[key], allow_nan=False)):
+                raise ValueError(f"Existing physical control differs in {key}")
     names = ("lisatools.sources.bbh.waveform", "lisatools.sources.bbh.merger_response", "lisatools.sources.waveformbase")
     for name in names:
         if public[0]["source_sha256"][name] != waveform_hashes["src/" + name.replace(".", "/") + ".py"]:
