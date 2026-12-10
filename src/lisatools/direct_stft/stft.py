@@ -97,10 +97,11 @@ def direct_stft(
     Recompute a segment at full cadence when destructive interference invalidates
     its earlier energy budget.
 
-    The accuracy aimed at: per (row, segment), the relative L2 difference from :func:`dense_stft`
-    over channels and kept bins within ``tol``. The one exemption: a cell whose band with margins
-    lies wholly outside the grid's band is dropped, so its leakage tail into the band (below
-    ``tol`` of its own norm, by construction of the margins) is missing (``dropped_pairs``).
+    The accuracy target is a relative L2 difference of at most ``tol`` from :func:`dense_stft`,
+    per row and segment over channels and retained bins. The leakage checks are empirical.
+    Modulation of the track envelope can alias into the carrier under decimation. Cells whose
+    estimated band and margins lie wholly outside the grid also omit their leakage tails
+    (``dropped_pairs``). Use :func:`dense_stft` to validate new track or window families.
 
     Args:
         tracks: The components (they set ``xp``).

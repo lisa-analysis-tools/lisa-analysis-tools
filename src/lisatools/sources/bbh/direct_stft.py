@@ -26,8 +26,10 @@ class MBHDirectSTFT:
 
     Called as the waveform is, it returns what an STFT waveform returns, ``(template (B, nch, NT,
     NF), start_freqs (B,), start_times (B,))``, on the whole grid :attr:`grid` (``start_times`` is
-    its ``t0``): ``template`` is :func:`~lisatools.direct_stft.direct_stft` of :meth:`tracks`,
-    within ``tol`` per segment of the dense template on the same splines.
+    its ``t0``). The transform of :meth:`tracks` targets relative L2 error ``tol``
+    per segment against dense evaluation of the same splines. The noise-weighted
+    error used by a likelihood depends on the source and covariance. Set ``tol=0``
+    for full-cadence evaluation.
 
     It carries the settings ``segment_grid`` reads, taken from the waveform, so that as the
     ``fallback=`` of :func:`~lisatools.sources.bbh.reftemplate.mbh_heterodyned_template` its grid
