@@ -19,6 +19,25 @@ The historical 36-day plunge fixture reported a noise-weighted mismatch of about
 
 ## Integration sequence
 
+The Run 2 response comparison precedes the branch consolidation. Preserve the
+sample support and detector clock for a given response, then compare its
+time samples, the transform of those same samples, and the final approximated
+pixels separately. A direct-transform tolerance cannot correct a different
+detector response. MBHB 19 demonstrates both effects: after the support and
+merger-grid fixes the reference-free transform differed from dense on-the-fly
+by 0.000155 and from production by 0.5641.
+
+The bounded MBHB production-cadence option returns corrected *summed XYZ* on
+integer detector samples. A direct STFT consumer can use these samples on
+segments intersecting the merger interval. Recompute the entire touched
+segment, or add only the transform of the local difference using that segment's
+own window. For overlapping segments the same physical sample contributes to
+each containing window. Compare both constructions against a full transform
+before enabling the option on the direct branch. EMRI exact-fill can share
+the indexing and windowing contract while keeping its own harmonic selection
+and finite-emission boundary.
+[Run 2 response measurements](response-parity.md)
+
 1. **Fix the comparison contract.** For a given source, reuse its physical offsets, mode policy, detector orbit, data epoch and settings across methods. Report the norm of the pixel difference in the full window-convolved XYZ inverse covariance and the normalized mismatch. At both proposal scales measure heterodyne versus its own independent fallback, direct versus dense, and each versus an injection where available. Record the fallback's error at the reference. These comparisons answer different questions even when the zero-offset heterodyne exactly reproduces its reference.
 2. **Share the grid and placement first.** Construct one grid from the analysis settings with integer segment-start samples, sample cadence, segment length, actual window values, first frequency bin and band length. Compare to `dt * rfft(window * samples)` with phase origin at each segment start. Preserve the waveform tuple `(pixels, start_freqs, start_times)`, with full-grid pixels of shape `(rows, 3, segments, bins)` after placement. For a local row, validate its frequency and time labels against the common bin and start arrays before placing it. Test nonzero epochs, shifted onsets, a partially covered segment, a band away from DC and a row entirely outside the data.
 3. **Carry row identity and diagnostics through each adapter.** Use stable component keys and preserve summation order. FEW needs the harmonic indices, signed amplitude, residual phase and trajectory support. PhenomTHM needs mode identity, both carrier orientations, response-envelope phase and the mode-specific onset and end. Keep these mappings in the source adapters. Expose row route and reason, grid, number of active components, retained bins or knots, exact segments or full-cadence cells, memory policy and backend. Repeat a system as a singleton, inside a reordered batch and beside a fallback row. Require identical pixels and labels for that system on the same backend.
