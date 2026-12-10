@@ -18,19 +18,38 @@ from lisatools.globalfit.preprocessing import BaseProcessingStep
 from lisatools.globalfit.stock.l2d.io import DataSection, read_yaml
 
 
-def brick_pixels(source, grid, data, extra_days):
-    """Keep the original filter start and decimation phase. Crop after preprocessing."""
+def brick_pixels(source, grid, data, extra_days, *, left_days=None):
+    """Filter with context and crop to the analysis sample clock.
+
+    The default starts at the file origin. A source-local left context can
+    also align the decimator to a window starting on an odd input sample.
+    """
     origin, input_dt, size, laser = _file_grid(source.brick)
     if source.t0 != grid.t0 or grid.dt != data.dt:
         raise ValueError("Source and analysis clocks differ")
+    start = 0
+    if left_days is not None:
+        if not np.isfinite(left_days) or left_days < 0:
+            raise ValueError("left_days must be finite and nonnegative")
+        analysis_start = round((grid.t0 - origin) / input_dt)
+        stride = round(grid.dt / input_dt)
+        if (
+            analysis_start < 0
+            or stride < 1
+            or grid.dt != stride * input_dt
+            or origin + analysis_start * input_dt != grid.t0
+        ):
+            raise ValueError("The analysis clock must lie on the input lattice")
+        context = min(analysis_start // stride, round(left_days * DAY / grid.dt))
+        start = analysis_start - context * stride
     stop = int(round((source.t_end + extra_days * DAY - origin) / input_dt))
     if stop > size:
         raise ValueError("Insufficient data beyond the analysis window for the filter check")
     with h5py.File(source.brick, "r") as f:
-        channels = np.stack([f[f"tdis/{ch}"][:stop] for ch in ("X2", "Y2", "Z2")])
+        channels = np.stack([f[f"tdis/{ch}"][start:stop] for ch in ("X2", "Y2", "Z2")])
     channels /= laser
     proc = BaseProcessingStep(
-        origin + input_dt * np.arange(stop), channels, 1.0 / input_dt, verbose=False
+        origin + input_dt * np.arange(start, stop), channels, 1.0 / input_dt, verbose=False
     )
     proc.process(
         highpass_kwargs=data.highpass.model_dump(),
@@ -40,7 +59,7 @@ def brick_pixels(source, grid, data, extra_days):
         alias_correction=data.alias_correction,
         trim_kwargs=dict(duration=0, trimming_type="discard_from_start"),
     )
-    first = int(round((grid.t0 - origin) / grid.dt))
+    first = int(round((grid.t0 - proc.times[0]) / grid.dt))
     count = len(grid.start) * grid.nperseg
     sample_times = grid.t0 + np.arange(count) * grid.dt
     if not np.array_equal(proc.times[first : first + count], sample_times):

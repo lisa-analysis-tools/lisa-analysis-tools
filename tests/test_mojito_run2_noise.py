@@ -39,6 +39,42 @@ def orbit():
     )
 
 
+@pytest.mark.parametrize("phase", [0, 1])
+def test_brick_filter_context_keeps_decimation_phase(tmp_path, monkeypatch, phase):
+    """The first analysed sample can be the odd input sample of a decimation pair."""
+    import h5py
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts/validation"))
+    import emri_run2_brick as brick
+
+    index = np.arange(120)
+    origin, input_dt = 100.25, 2.5
+    with h5py.File(path := tmp_path / "source.h5", "w") as file:
+        file.attrs["laser_frequency"] = 2.0
+        file.create_group("tdis/sampling").attrs.update(t0=origin, size=index.size, dt=input_dt)
+        for ch, name in enumerate(("X2", "Y2", "Z2")):
+            file[f"tdis/{name}"] = 2.0 * (index + 100 * ch)
+
+    class Decimate:
+        def __init__(self, times, data, fs, verbose):
+            self.times, self.data = times, data
+
+        def process(self, **filters):
+            self.times, self.data = self.times[::2], self.data[:, ::2]
+
+    monkeypatch.setattr(brick, "BaseProcessingStep", Decimate)
+    settings = brick.DataSection.model_validate(brick.read_yaml(brick.RUN2_YAML)["data"])
+    first = 40 + phase
+    start = origin + first * input_dt
+    grid = SegmentGrid(start, 5.0, np.array([0, 8]), 8, np.ones(8), 0, 5)
+    source = SimpleNamespace(brick=path, t0=start, t_end=start + 80)
+    expected = first + 2 * np.arange(16) + 100 * np.arange(3)[:, None]
+    target = grid.transform(expected.reshape(3, 2, 8))
+    for left_seconds in (0, 20, 200):
+        actual = brick.brick_pixels(source, grid, settings, 0, left_days=left_seconds / 86400)
+        np.testing.assert_array_equal(actual, target)
+
+
 def _power(f):
     """Independent coefficient designs from Run 2 global.yaml, in power units."""
     f = np.abs(f)
