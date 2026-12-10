@@ -101,6 +101,7 @@ def test_control_runner_compares_both_oracles_and_keeps_complete_timings(monkeyp
     monkeypatch.setattr(adapter_module, "MBHDirectSTFT", Adapter)
     args = SimpleNamespace(
         onfly_buffer="historical",
+        integration_cache=None,
         depths=[0, 1, "full"],
         tols=[1e-4, 1e-5],
         scale=12,
@@ -132,6 +133,37 @@ def test_control_runner_compares_both_oracles_and_keeps_complete_timings(monkeyp
             )
         assert row["evaluation_fraction"] == 0.2 and row["fft_fraction"] == 1
         assert len(row["seconds"]["repeats"]) == len(row["core_seconds"]["repeats"]) == 2
+
+
+def test_integration_cache_compares_pixels_and_checks_provenance(tmp_path):
+    grid = SegmentGrid(100, 5, np.array([0]), 8, np.ones(8), 1, 4)
+    prod = np.ones((3, 1, 4), dtype=complex)
+    weights = np.broadcast_to(np.eye(3)[:, :, None, None], (3, 3, 1, 4))
+    refs = dict(pyresponse=prod, onfly=2 * prod, same_tracks_dense=2.1 * prod)
+    cache = tmp_path / "response-7.npz"
+    np.savez(
+        cache,
+        row=7,
+        t0=100,
+        dt=5,
+        nperseg=8,
+        bin_lo=1,
+        production=prod,
+        onfly=2 * prod,
+        weights=weights,
+        integration_head="integration",
+        direct_record_sha256="catalogue",
+    )
+    digest = run.hashlib.sha256(prod).hexdigest()
+    got = run.integration_control(cache, 7, grid, refs, weights, digest)
+    assert got["onfly_vs_integration"]["err_vs_ref"] == 0
+    assert got["dense_vs_integration"]["err_vs_ref"] == pytest.approx(np.sqrt(24) * 0.1)
+    with pytest.raises(ValueError, match="different row"):
+        run.integration_control(cache, 18, grid, refs, weights, digest)
+    with pytest.raises(ValueError, match="different production"):
+        run.integration_control(cache, 7, grid, refs, weights, "different")
+    with pytest.raises(ValueError, match="different noise"):
+        run.integration_control(cache, 7, grid, refs, 2 * weights, digest)
 
 
 def test_rejects_bad_direct_labels():

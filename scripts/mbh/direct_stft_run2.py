@@ -61,6 +61,37 @@ def compare(h, ref, weights):
     )
 
 
+def integration_control(path, index, grid, refs, weights, production_sha):
+    """Compare every placed pixel against an independent integration reference cache."""
+    with np.load(path, allow_pickle=False) as cache:
+        for key, expected in (
+            ("row", index),
+            ("t0", grid.t0),
+            ("dt", grid.dt),
+            ("nperseg", grid.nperseg),
+            ("bin_lo", grid.bin_lo),
+        ):
+            if cache[key].item() != expected:
+                raise ValueError(f"Integration cache has a different {key}")
+        production = cache["production"]
+        if (
+            production.shape != refs["pyresponse"].shape
+            or hashlib.sha256(np.ascontiguousarray(production)).hexdigest() != production_sha
+        ):
+            raise ValueError("Integration cache has different production pixels")
+        del production
+        if not np.array_equal(cache["weights"], weights):
+            raise ValueError("Integration cache has different noise weights")
+        refined = cache["onfly"]
+        return dict(
+            commit=str(cache["integration_head"].item()),
+            catalogue_record_sha256=str(cache["direct_record_sha256"].item()),
+            refined_onfly_pixel_sha256=hashlib.sha256(np.ascontiguousarray(refined)).hexdigest(),
+            onfly_vs_integration=compare(refs["onfly"], refined, weights),
+            dense_vs_integration=compare(refs["same_tracks_dense"], refined, weights),
+        )
+
+
 def measure(call, sync, repeat, *, placement=None):
     """Release each completed output before starting the next measured waveform."""
     times, placed_times = [], []
@@ -205,20 +236,37 @@ def run_row(index, args, xp, sync, emit):
     dense_stft(tracks, grid, stats=counts, **oracle)
     if counts["evaluations"] <= 0 or counts["rfft_points"] <= 0:
         raise ValueError(f"Row {index} has no live dense transform on this grid")
+    production_sha = hashlib.sha256(np.ascontiguousarray(refs["pyresponse"])).hexdigest()
+    control = {}
+    if args.integration_cache is not None:
+        control["integration"] = integration_control(
+            args.integration_cache / f"response-{index}.npz",
+            index,
+            grid,
+            refs,
+            weights,
+            production_sha,
+        )
+        # Count response nodes before the STFT zero anchors in an untimed single-source build.
+        geometry = onfly.build_tdi_tracks(*theta, fill_splines=False, **runtime)
+        control["intrinsic_nodes_per_mode"] = geometry.mode_times.shape[-1]
+        control["response_nodes_per_mode"] = geometry.eval_times.shape[-1]
+        control["modes"] = geometry.num_modes
+        del geometry
     emit(
         dict(
             kind="baseline",
             row=index,
             dense_family_backend="array",
-            pyresponse_pixel_sha256=hashlib.sha256(
-                np.ascontiguousarray(refs["pyresponse"])
-            ).hexdigest(),
+            pyresponse_pixel_sha256=production_sha,
             detector_sample_support_s=None if support is None else asnumpy(support).tolist(),
             seconds=timings,
             dense_evaluations=counts["evaluations"],
             dense_rfft_points=counts["rfft_points"],
             onfly_vs_pyresponse=compare(refs["onfly"], refs["pyresponse"], weights),
             dense_vs_onfly=compare(refs["same_tracks_dense"], refs["onfly"], weights),
+            dense_vs_pyresponse=compare(refs["same_tracks_dense"], refs["pyresponse"], weights),
+            **control,
         )
     )
     passed = True
@@ -290,6 +338,11 @@ def main():
         "--mojito-root", help="local Mojito data folder, defaults to MOJITO_DATA_PATH"
     )
     parser.add_argument("--rows", nargs="+", type=int, default=[0, 15, 18])
+    parser.add_argument(
+        "--integration-cache",
+        type=Path,
+        help="directory of integration response-{row}.npz files for untimed pixel and node checks",
+    )
     parser.add_argument(
         "--depths", nargs="+", choices=["0", "1", "full"], default=["0", "1", "full"]
     )

@@ -16,7 +16,7 @@ import numpy as np
 from lisatools.detector import EqualArmlengthOrbits
 from lisatools.domains import TDSettings
 from lisatools.reftemplate import segment_grid
-from lisatools.reftemplate.marching import marching_node_grid
+from lisatools.reftemplate.marching import NativeKnotGrid, marching_node_grid
 from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform, phentax_available
 from tests.test_mbh_heterodyned_template import DAY, DT, FAR, LATE, NEAR, _changed, _waveform
 from tests.test_tdionfly_wrapper_conditioning import T0, _phentax_onfly
@@ -54,6 +54,67 @@ def _envelope(output):
     return output.tdi_amp * np.exp(-1j * output.tdi_phase)
 
 
+class MergerNodeGeometryTest(unittest.TestCase):
+    def test_detector_clock_and_row_permutation(self):
+        from types import SimpleNamespace
+
+        model = SimpleNamespace(xp=np, waveform=SimpleNamespace(coarse_grain=True),
+                                node_grid=NativeKnotGrid(4), waveform_t0=1.e8,
+                                dt=5., data_t0=1.e8 + .125, tdi_buffer_time=75., buffer_time=None)
+        policy = PhenomTHMTDIOnFlyWaveform._response_node_refiner
+        peaks = np.array([400., -180.])
+        masses = np.array([1.e5, 1.5e5])
+        times = model.waveform_t0 + np.arange(-2200., 2200., 18.75)
+        selected = model.node_grid.select_times(times, xp=np)
+        for i, delay in enumerate((281.5, -400.25)):
+            mixed = policy(model, (masses[::-1], 1.e5), {}, peaks[::-1])
+            alone = policy(model, (masses[i], 1.e5), {}, peaks[i:i+1])
+            nodes = mixed(1 - i, times, selected, delay)
+            np.testing.assert_array_equal(nodes, alone(0, times, selected, delay))
+            detector = nodes + delay
+            arrival = model.waveform_t0 + peaks[i] + delay
+            k0 = int(np.ceil((arrival - model.data_t0) / model.dt))
+            # The retarded eight-link response also needs the samples after arrival.
+            labels = model.data_t0 + (k0 + np.arange(15)) * model.dt
+            np.testing.assert_array_equal(detector[np.searchsorted(detector, labels)], labels)
+            np.testing.assert_array_equal(nodes[nodes < times[4]], selected[selected < times[4]])
+
+    def test_thinned_prefix_spans_the_discard_on_the_source_clock(self):
+        from types import SimpleNamespace
+
+        model = SimpleNamespace(xp=np, waveform=SimpleNamespace(coarse_grain=True),
+                                node_grid=NativeKnotGrid(4), waveform_t0=1e8, dt=5.,
+                                data_t0=1e8, buffer_time=15000., tdi_buffer_time=600.)
+        times = model.waveform_t0 + 500. * np.arange(120)
+        selected = model.node_grid.select_times(times, xp=np)
+        # Merger is outside these knots, isolating the start of the response.
+        refine = PhenomTHMTDIOnFlyWaveform._response_node_refiner(
+            model, [1.e5, 1.e5], {}, np.array([2.e5])
+        )
+        for delay in (-415., 410.):
+            end = np.searchsorted(times, times[0] + 15000. + model.dt - delay, side="right") + 4
+            np.testing.assert_array_equal(refine(0, times, selected, delay),
+                                          np.union1d(selected, times[:end]))
+
+    def test_subdivision_cap_and_disjoint_support(self):
+        from types import SimpleNamespace
+
+        model = SimpleNamespace(xp=np, waveform=SimpleNamespace(coarse_grain=True),
+                                node_grid=NativeKnotGrid(4), waveform_t0=1e8, dt=1e-5,
+                                data_t0=1e8 + 0.125, tdi_buffer_time=600., buffer_time=None)
+        refine = PhenomTHMTDIOnFlyWaveform._response_node_refiner(
+            model, [1.e5], {"m2": 1.e5}, np.array([0., 1.e5])
+        )
+        times = model.waveform_t0 + np.arange(-2000., 2001., 100.)
+        selected = model.node_grid.select_times(times, xp=np)
+        nodes = refine(0, times, selected, 17.)
+        self.assertTrue(np.all(np.diff(nodes + 17.) > 0))
+        np.testing.assert_array_equal(nodes[np.searchsorted(nodes, selected)], selected)
+        np.testing.assert_array_equal(nodes[[0, -1]], times[[0, -1]])
+        self.assertLess(nodes.size, times.size * 33)
+        self.assertIs(refine(1, times, selected, 17.), selected)
+
+
 @unittest.skipUnless(phentax_available, "phentax not available")
 class MBHOnFlyTracksTest(unittest.TestCase):
     @classmethod
@@ -84,8 +145,9 @@ class MBHOnFlyTracksTest(unittest.TestCase):
         self.assertEqual(tracks.mode_times.shape[0], num_sub)
         self.assertEqual(tracks.mode_amplitudes.shape, tracks.mode_times.shape)
         self.assertTrue(np.all(np.diff(tracks.mode_times, axis=-1) > 0))
-        # the default nodes are the mode samples, in the detector frame
-        np.testing.assert_array_equal(tracks.eval_times, tracks.mode_times)
+        # Native mode samples remain exact knots of the detector fit.
+        indices = np.searchsorted(tracks.eval_times[0], tracks.mode_times[0])
+        np.testing.assert_array_equal(tracks.eval_times[:, indices], tracks.mode_times)
         self.assertIsNone(tracks.inside)
 
     def test_nodes_given_by_the_caller(self):
@@ -279,15 +341,27 @@ class NodeGridTest(unittest.TestCase):
     def tearDownClass(cls):
         del cls.default, cls.march
 
-    def test_default_grid_is_unchanged(self):
-        """Without a node grid the response runs at phentax's own samples (the input times).
-        That a single source's template is the one from before node grids rests on a snapshot
-        outside the repository (onfly_before.npz)."""
-        self.assertIsNone(self.default.node_grid)
-        t = T0 + np.arange(10.0)[None]
-        self.assertIs(self.default.get_evaluation_times(t), t)
-        tracks = self.default.build_tdi_tracks(*THETA)
-        np.testing.assert_array_equal(tracks.eval_times, tracks.mode_times)
+    def test_full_and_thinned_grids_preserve_delayed_merger_knots(self):
+        from copy import copy
+
+        wf = self.default
+        full = wf.build_tdi_tracks(*THETA)
+        thin_wf = copy(wf)
+        thin_wf.node_grid = NativeKnotGrid(4)
+        thin = thin_wf.build_tdi_tracks(*THETA)
+        native = full.mode_times[0]
+        all_nodes, thin_nodes = full.eval_times[0], thin.eval_times[0]
+        peak = T0 + THETA[-1] + float(wf.detector_frame_delay(*THETA[-3:]).item())
+        # Includes the geometric displacement of the emitting spacecraft and all
+        # eight light times of a second-generation Michelson path.
+        def near(x):
+            return x[(x >= peak - 80.) & (x <= peak + 80.)]
+
+        np.testing.assert_array_equal(near(thin_nodes), near(all_nodes))
+        self.assertGreater(near(all_nodes).size, near(native).size)
+        self.assertLess(thin_nodes.size, all_nodes.size)
+        np.testing.assert_array_equal(all_nodes[np.searchsorted(all_nodes, native)], native)
+        np.testing.assert_array_equal(all_nodes[[0, -1]], thin_nodes[[0, -1]])
 
     def test_marching_grid_template(self):
         tracks = self.march.build_tdi_tracks(*THETA)

@@ -9,11 +9,50 @@ factor ``a`` scales every tolerance.
 from __future__ import annotations
 
 import inspect
+from dataclasses import dataclass
+from numbers import Integral
 
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-__all__ = ["ARM_DELAY", "MarchingNodeGrid", "marching_grid", "marching_node_grid"]
+__all__ = ["ARM_DELAY", "MarchingNodeGrid", "NativeKnotGrid", "marching_grid", "marching_node_grid"]
+
+
+@dataclass(frozen=True)
+class NativeKnotGrid:
+    """Keep the first `keep` of each `stride` intrinsic knots for TDI evaluation.
+
+    Both end pairs are always kept for the anchored cubic fits. Positive
+    `edge_seconds` keeps every original knot within that duration of either
+    end. Times are the binary's own SSB input times before the detector delay.
+    """
+
+    stride: int
+    edge_seconds: float = 0.0
+    keep: int = 1
+
+    def __post_init__(self):
+        if isinstance(self.stride, bool) or not isinstance(self.stride, Integral) or self.stride < 1:
+            raise ValueError("stride must be a positive integer")
+        if not np.isfinite(self.edge_seconds) or self.edge_seconds < 0:
+            raise ValueError("edge_seconds must be finite and nonnegative")
+        if (isinstance(self.keep, bool) or not isinstance(self.keep, Integral)
+                or not 1 <= self.keep <= self.stride):
+            raise ValueError("keep must be an integer between one and stride")
+
+    def __call__(self, times, frequencies, amplitudes) -> np.ndarray:
+        return self.select_times(np.asarray(times), xp=np)
+
+    def select_times(self, times, *, xp):
+        """Select knots on the array backend that owns the binary's times."""
+        if times.ndim != 1 or times.size < 4:
+            raise ValueError("The native grid must have at least four knots")
+        if self.keep == self.stride or times.size == 4:
+            return times
+        index = xp.arange(times.size)
+        edges = (times - times[0] <= self.edge_seconds) | (times[-1] - times <= self.edge_seconds)
+        end_pairs = (index < 2) | (index >= times.size - 2)
+        return times[edges | end_pairs | (index % self.stride < self.keep)]
 
 #: Light travel time along one LISA arm [s].
 ARM_DELAY = 2.5e9 / 299792458.0

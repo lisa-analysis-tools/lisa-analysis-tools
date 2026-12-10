@@ -532,6 +532,15 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
     inclination, and the on-the-fly response would otherwise apply the quadrupole factors
     :math:`(1+\\cos^2\\iota)/2` and :math:`\\cos\\iota` a second time.
 
+    On coarse intrinsic grids the default detector fit also samples the data clock
+    within 120 total-mass times of merger plus the TDI delay buffer. It retains the
+    native knots there even when a NativeKnotGrid thins the rest of the response.
+    Very fine cadences use a data sublattice capped at 32 extra knots per local
+    intrinsic interval on average. A thinned native grid with a configured production
+    discard retains the source prefix through that discard and four further knots
+    to condition the spline at the first live samples. Explicit detector times and custom marching
+    grids use their own requested nodes.
+
     Args:
         waveform_delta_t: Keyword-only. ``delta_t`` [s] passed to phentax for the mode amplitudes and
             phases. It is the node spacing of a uniform grid. With ``coarse_grain=True`` it is only
@@ -669,6 +678,64 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         if self.waveform_delta_t is not None:
             return self.waveform_delta_t
         return 0.1 if self.waveform.coarse_grain else self.dt
+
+    def _response_node_refiner(self, intrinsic, keywords, merger_time):
+        """Resolve the delayed merger envelope on both full and thinned native knot grids."""
+        from ...reftemplate.marching import NativeKnotGrid
+        from ...utils.utility import asnumpy
+
+        if not self.waveform.coarse_grain or (
+            self.node_grid is not None and not isinstance(self.node_grid, NativeKnotGrid)
+        ):
+            return None
+
+        xp = self.xp
+        m1 = intrinsic[0] if intrinsic else keywords["m1"]
+        m2 = intrinsic[1] if len(intrinsic) > 1 else keywords["m2"]
+        mass_seconds = (xp.asarray(m1) + xp.asarray(m2)) * MTSUN_SI
+        peak = merger_time + self.waveform_t0
+        # The response delays sample both sides of the source's merger/ringdown region.
+        # The same time buffer already covers the multi-link paths in the input padding.
+        half_width = 120 * mass_seconds + self.tdi_buffer_time
+        lower, upper = peak - half_width, peak + half_width
+
+        protect_onset = (
+            self.node_grid is not None and self.node_grid.keep < self.node_grid.stride
+            and self.buffer_time is not None and self.buffer_time >= self.dt
+        )
+
+        def refine(binary, times, selected, delay):
+            if protect_onset:
+                # The pyResponse discard is measured from the unshifted incident
+                # clock. Undo the detector shift and allow one sample for snapping.
+                # Four further native knots condition the cubic across the first
+                # retained samples before the stride resumes.
+                edge = times[0] + self.buffer_time + self.dt - delay
+                end = min(times.size, int(xp.searchsorted(times, edge, side="right")) + 4)
+                selected = xp.concatenate((times[:end], selected[selected > times[end - 1]]))
+            lo = xp.maximum(lower[binary], times[0])
+            hi = xp.minimum(upper[binary], times[-1])
+            intervals = xp.flatnonzero((times[1:] >= lo) & (times[:-1] <= hi))
+            if not intervals.size:
+                return selected
+
+            # Construct actual detector sample labels, then undo the shift applied
+            # by the common response code. Bound work also for very fine data dt.
+            limits = (xp.stack((lo, hi)) + delay - self.data_t0) / self.dt
+            first, last = asnumpy(xp.stack((xp.ceil(limits[0]), xp.floor(limits[1])))).astype(np.int64)
+            stride = max(1, (last - first) // (32 * intervals.size) + 1)
+            first += (-first) % stride  # keep the same sublattice as the proposal moves
+            labels = self.data_t0 + xp.arange(first, last + 1, stride) * self.dt
+            extra = labels - delay
+            right = xp.clip(xp.searchsorted(times, extra), 1, times.size - 1)
+            separation = xp.minimum(extra - times[right - 1], times[right] - extra)
+            # Ignore a label indistinguishable from an intrinsic knot under the
+            # SSB/detector round trip. A near-zero spline interval is ill conditioned.
+            tolerance = 8 * np.finfo(float).eps * xp.maximum(1., xp.abs(extra) + xp.abs(delay))
+            extra = extra[separation > tolerance]
+            return xp.unique(xp.concatenate((selected, times[intervals], times[intervals + 1], extra)))
+
+        return refine
 
     @property
     def onset_taper_time(self) -> float:
