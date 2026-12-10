@@ -1,6 +1,7 @@
 """Measure reference-free MBHB STFTs on Run 2 source windows. See docs/direct_stft/run2.md."""
 
 import argparse
+import hashlib
 import json
 from itertools import product
 import os
@@ -103,7 +104,7 @@ def place(result, grid, xp, *, whole_grid=False):
     return asnumpy(grid.place(pixels, starts, xp=xp)[0])
 
 
-def generators(src, orbit, preset, block, backend, scale):
+def generators(src, orbit, preset, block, backend, scale, onfly_buffer="historical"):
     from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform, PhenomTHMTDIWaveform
 
     if block["waveform"]["class"] != "PhenomTHMTDIWaveform" or block["time_reference"] != "mojito":
@@ -123,7 +124,9 @@ def generators(src, orbit, preset, block, backend, scale):
         **preset.waveform_kwargs(),
     )
     full = PhenomTHMTDIWaveform(**kwargs)
-    for key in ("order", "buffer_time", "run_async"):
+    if onfly_buffer == "historical":
+        kwargs.pop("buffer_time")
+    for key in ("order", "run_async"):
         kwargs.pop(key, None)  # pyResponse options
     kwargs["waveform_kwargs"] = dict(
         kwargs["waveform_kwargs"], coarse_grain=True, coarse_graining_scale_factor=scale
@@ -146,7 +149,7 @@ def run_row(index, args, xp, sync, emit):
     )
     arm = data["orbits"]["armlength"]
     orbit = orbits(args.mojito_root, span, armlength=arm, force_backend=args.backend)
-    full, onfly = generators(src, orbit, preset, block, args.backend, args.scale)
+    full, onfly = generators(src, orbit, preset, block, args.backend, args.scale, args.onfly_buffer)
     grid = preset.checked_grid(onfly)
     other = preset.checked_grid(full)
     if other.t0 != grid.t0 or not np.array_equal(other.start, grid.start):
@@ -186,6 +189,11 @@ def run_row(index, args, xp, sync, emit):
     )
     if tracks.xp is not xp:
         raise ValueError("On-the-fly track arrays are on a different backend")
+    support = getattr(tracks, "sample_support", None)
+    if args.onfly_buffer == "production" and support is None:
+        raise ValueError(
+            "The configured production buffer produced no detector-time sample support"
+        )
     workspace = dict(max_pairs=args.max_pairs or None)
     oracle = dict(**workspace, family_backend="array")
     reference, timings["same_tracks_dense"] = measure(
@@ -202,6 +210,10 @@ def run_row(index, args, xp, sync, emit):
             kind="baseline",
             row=index,
             dense_family_backend="array",
+            pyresponse_pixel_sha256=hashlib.sha256(
+                np.ascontiguousarray(refs["pyresponse"])
+            ).hexdigest(),
+            detector_sample_support_s=None if support is None else asnumpy(support).tolist(),
             seconds=timings,
             dense_evaluations=counts["evaluations"],
             dense_rfft_points=counts["rfft_points"],
@@ -293,6 +305,12 @@ def main():
         default=["array"],
         help="Direct samplers to compare on shared tracks. Including array also scores each port against array direct.",
     )
+    parser.add_argument(
+        "--onfly-buffer",
+        choices=("historical", "production"),
+        default="historical",
+        help="forward the configured production buffer to the on-the-fly waveform",
+    )
     parser.add_argument("--scale", type=float, default=12)
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--out", type=Path, required=True, help="fresh JSONL path")
@@ -367,6 +385,7 @@ def main():
                 ).strip(),
                 requested_backend=args.backend,
                 family_backends=args.family_backend,
+                onfly_buffer=args.onfly_buffer,
                 dense_family_backend="array",
                 backend=backend.name,
                 jax_backend=device.platform,

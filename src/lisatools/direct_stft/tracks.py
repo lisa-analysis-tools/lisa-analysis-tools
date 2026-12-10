@@ -57,6 +57,8 @@ class CubicTracks:
         row: (K,) int64, the row of each component, in ``[0, num_rows)``.
         family: (K,) int64, family label; it only groups components of the same row.
         num_rows: Number of rows ``R``.
+        sample_support: Optional (K, 2) inclusive detector-time bounds on the output
+            samples, shared by members of a family. The fitted cubics retain their history.
     """
 
     knots: Any
@@ -65,11 +67,14 @@ class CubicTracks:
     row: Any
     family: Any
     num_rows: int
+    sample_support: Any = None
 
     def __post_init__(self):
         if self.knots.ndim != 2 or self.knots.shape[1] < 2:
             raise ValueError(f"knots must be (K, n) with n >= 2, got {self.knots.shape}.")
         num, n = self.knots.shape
+        if self.sample_support is not None and self.sample_support.shape != (num, 2):
+            raise ValueError(f"sample_support must have shape ({num}, 2)")
         if len(self.envelope) != 4 or len(self.phase) != 4:
             raise ValueError("envelope and phase hold 4 coefficient arrays each (y, c1, c2, c3).")
         nch = self.envelope[0].shape[1] if self.envelope[0].ndim == 3 else -1
@@ -168,6 +173,9 @@ def evaluate(tracks: CubicTracks, component, t):
     first, last = knots[component, 0], knots[component, -1]
     t = xp.asarray(t, dtype=xp.float64)
     inside = (t >= first) & (t <= last)
+    if tracks.sample_support is not None:
+        lo, hi = tracks.sample_support[component].T
+        inside &= (t >= lo) & (t <= hi)
     t = xp.clip(t, first, last)
     i = _locate(knots, tracks._search_keys, component, t)
     dx = t - knots[component, i]
@@ -264,6 +272,7 @@ class KnotSummary:
     damp_max: Any
     num_rows: int
     num_channels: int
+    sample_support: Any = None  # (families, 2), inclusive detector seconds
 
     @property
     def num_members(self):
@@ -290,17 +299,22 @@ class KnotSummary:
     @property
     def live(self):
         """(F,) bool, the family has signal."""
-        return self.knot_lo <= self.knot_hi
+        active = self.knot_lo <= self.knot_hi
+        return active if self.sample_support is None else active & (self.t_lo <= self.t_hi)
 
     @property
     def t_lo(self):
         """(F,) [s] start of the active span."""
-        return self.knots[get_array_module(self.knots).arange(self.knots.shape[0]), self.knot_lo]
+        xp = get_array_module(self.knots)
+        t = self.knots[xp.arange(self.knots.shape[0]), self.knot_lo]
+        return t if self.sample_support is None else xp.maximum(t, self.sample_support[:, 0])
 
     @property
     def t_hi(self):
         """(F,) [s] end of the active span."""
-        return self.knots[get_array_module(self.knots).arange(self.knots.shape[0]), self.knot_hi]
+        xp = get_array_module(self.knots)
+        t = self.knots[xp.arange(self.knots.shape[0]), self.knot_hi]
+        return t if self.sample_support is None else xp.minimum(t, self.sample_support[:, 1])
 
 
 def knot_summary(tracks: CubicTracks, max_span=None) -> KnotSummary:
@@ -324,6 +338,11 @@ def knot_summary(tracks: CubicTracks, max_span=None) -> KnotSummary:
     if not bool(xp.all(tracks.knots == knots[component_family])):
         raise ValueError("The components of a family must share their knots.")
 
+    support = None
+    if tracks.sample_support is not None:
+        support = tracks.sample_support[members[:, 0]]
+        if not bool(xp.all(tracks.sample_support == support[component_family])):
+            raise ValueError("The components of a family must share their output sample support.")
     step = xp.diff(tracks.knots, axis=-1)
     # a padding with constant phase rings down to subnormal slopes: their underflow is harmless
     with np.errstate(under="ignore"):  # NumPy's flag only; device arithmetic raises nothing
@@ -375,6 +394,7 @@ def knot_summary(tracks: CubicTracks, max_span=None) -> KnotSummary:
         damp_max=_sparse_table(damp, xp.maximum, longest),
         num_rows=tracks.num_rows,
         num_channels=tracks.num_channels,
+        sample_support=support,
     )
 
 

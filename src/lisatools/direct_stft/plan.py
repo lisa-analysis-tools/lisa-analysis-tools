@@ -131,7 +131,7 @@ def live_pairs(summary: KnotSummary, grid, xp):
     spans, family-major (so row-major). One read-back (their number)."""
     _, start = _grid_arrays(grid, xp)
     first = grid.t0 + start * grid.dt
-    last = first + (grid.nperseg - 1) * grid.dt
+    last = grid.t0 + (start + (grid.nperseg - 1)) * grid.dt
     overlap = (first <= summary.t_hi[:, None]) & (last >= summary.t_lo[:, None])
     return xp.nonzero(summary.live[:, None] & overlap)
 
@@ -433,6 +433,14 @@ def _fit(summary, grid, tol, constants, family, ta, tb, ranges, piece):
     need = xp.maximum(xp.minimum(hi - lo + 1, N + 1), MIN_BINS).astype(xp.int64)
     D, M, wide = _ladder_fit(constants.ladder, need, xp)
     hard = _hard_edge(summary, family, ta, tb, amp, tol)
+    if summary.sample_support is not None:
+        # A physical output cut inside a smooth spline produces a broadband step.
+        # Extend by a sample for grid-label rounding at either end of a crossfade.
+        start = summary.sample_support[family, 0]
+        stop = summary.sample_support[family, 1]
+        hard |= ((ta - grid.dt <= start) & (start <= tb + grid.dt)) | (
+            (ta - grid.dt <= stop) & (stop <= tb + grid.dt)
+        )
     decimable = ~wide & ~hard & (amp > 0)
     top = grid.bin_lo + grid.num_freqs - 1
     below = xp.maximum(xp.abs(lo), xp.abs(hi)) < grid.bin_lo  # j and -j below the band

@@ -752,6 +752,9 @@ def _family_track(tracks, summary, family, t, het, work, real=False):
         for slots in work.slices(summary.members.shape[1], num):
             sums = work.family_evaluator(sums, family, t, het, slots.start, slots.stop)
             work.chunks += 1
+        if summary.sample_support is not None:
+            lo, hi = summary.sample_support[family].T
+            sums = xp.where(((t >= lo) & (t <= hi))[None, :, None], sums, 0.0)
         return sums
     sums = [xp.zeros((num, nch)) for _ in range(1 if real else 2)]
     for slots in work.slices(summary.members.shape[1], num):

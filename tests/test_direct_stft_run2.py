@@ -100,6 +100,7 @@ def test_control_runner_compares_both_oracles_and_keeps_complete_timings(monkeyp
     monkeypatch.setattr(run, "direct_stft", direct)
     monkeypatch.setattr(adapter_module, "MBHDirectSTFT", Adapter)
     args = SimpleNamespace(
+        onfly_buffer="historical",
         depths=[0, 1, "full"],
         tols=[1e-4, 1e-5],
         scale=12,
@@ -162,6 +163,11 @@ def test_run2_block_builds_real_td_settings_and_preserves_physical_parameters(mo
     assert full["waveform_kwargs"]["coarse_grain"] is False
     assert onfly["waveform_kwargs"]["coarse_graining_scale_factor"] == 12
     assert full["order"] == 20 and "order" not in onfly
+    assert "buffer_time" not in onfly
+    _, configured = run.generators(
+        src, orbit, run.load_stft_preset(), block, "cpu", 12, "production"
+    )
+    assert configured["buffer_time"] == full["buffer_time"]
 
 
 def test_refuses_real_pixels_and_missing_array_labels():

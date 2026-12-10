@@ -69,7 +69,8 @@ def test_native_tile_budget_and_cache(monkeypatch):
     assert stats["fft_points"] and stats["redone"] and stats["full_buffers"]
 
 
-def test_mbh_adapter_unequal_parts():
+@pytest.mark.parametrize("configured", [False, True])
+def test_mbh_adapter_unequal_parts(configured):
     from lisatools.sources.bbh.direct_stft import MBHDirectSTFT
 
     # Two opposite-m members per binary. build_tdi_tracks returns the parts in
@@ -97,6 +98,8 @@ def test_mbh_adapter_unequal_parts():
                 tdi_envelope_spl=SimpleNamespace(**dict(zip(names, cs))),
                 phase_ref_spl=SimpleNamespace(**dict(zip(names, ps))),
             )
+            if configured:
+                output.sample_support = np.tile([x[1], x[-2]], (2, 1))
             parts.append((np.arange(2 * batch, 2 * batch + 2), SimpleNamespace(output=output)))
         return SimpleNamespace(parts=parts, num_modes=2, num_binaries=len(rows))
 
@@ -117,6 +120,11 @@ def test_mbh_adapter_unequal_parts():
     single = np.concatenate([native([row])[0] for row in (0, 1)])
     assert np.any(single[0]) and np.any(single[1])
     for rows in ([0, 1], [1, 0]):
+        if configured:
+            bounds = [[11.5 + 13 * r, (2 + 5 * r) * 11.5 + 13 * r] for r in rows]
+            np.testing.assert_array_equal(
+                native.tracks(rows).sample_support, np.repeat(bounds, 2, axis=0)
+            )
         got, freq, start = native(rows)
         expected, oracle_freq, oracle_start = oracle(rows)
         np.testing.assert_array_equal(got.view(np.uint64), single[rows].view(np.uint64))

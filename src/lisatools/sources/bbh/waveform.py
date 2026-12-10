@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
+from copy import copy, deepcopy
+from math import ceil
 from typing import Any, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
@@ -539,6 +540,9 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             data cadence, the 33/44 ringdown of a 3e5 Msun binary (~0.1 Hz) aliases in the per-mode
             phase unwrap. ``None`` (default) gives 0.1 s with coarse graining (the post-merger step
             is then the mass-scaled ``C``) and the data ``dt`` without it.
+        buffer_time: Pass the production pyResponse buffer in seconds to retain
+            its output samples on the detector data clock. With ``None`` (the
+            default) the output spans the original detector-shifted mode fits.
 
     """
 
@@ -552,6 +556,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         use_coalescence_time: bool = False,
         *args: Any,
         waveform_delta_t: Optional[float] = None,
+        buffer_time: Optional[float] = None,
         **kwargs: Any,
     ) -> None:
 
@@ -560,6 +565,10 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
                 "PhenomTHMTDIOnFlyWaveform needs zero_inclination=True: phentax's mode amplitudes "
                 "already include the spin-weighted spherical harmonics of the inclination."
             )
+        if buffer_time is not None and (not np.isfinite(buffer_time) or buffer_time < 0):
+            raise ValueError("buffer_time must be finite and nonnegative")
+        self.buffer_time = buffer_time
+        self._canonical_sample_clock = buffer_time is not None
         self.waveform_delta_t = waveform_delta_t
 
         TDTDIOnFlyWaveformBase.__init__(
@@ -579,6 +588,67 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             use_coalescence_time=use_coalescence_time,
         )
 
+        if buffer_time is not None:
+            # One uniform clock point suffices for Phentax to return the same
+            # intrinsic bounds as production. No uniform polarizations are built.
+            self._uniform_clock = copy(self.waveform)
+            self._uniform_clock.coarse_grain = False
+
+    def _production_support(self, intrinsic, merger_time, rows, ref_freq=None, start_freq=None,
+                            t_min=None, T=None):
+        """Inclusive detector sample labels retained by the configured pyResponse wrapper."""
+        xp = self.xp
+        merger_time = xp.atleast_1d(xp.asarray(merger_time))
+        reference = self.get_reference_quantities(merger_time, start_freq, ref_freq)
+        if t_min is not None:
+            reference["t_min"] = self._to_jax(t_min)
+        max_lag = ceil((self.waveform.T if T is None else T) / self.dt) - 1
+        # Match the singleton parameter solve used by the on-fly mode generator.
+        args = [xp.broadcast_to(xp.asarray(v), (rows,)) for v in intrinsic]
+        clocks = []
+        for i in range(rows):
+            ref = {k: v[i:i + 1] if np.size(v) > 1 else v for k, v in reference.items()}
+            params, *_ = self._uniform_clock.initial_processing(
+                *(self._to_jax(v[i:i + 1]) for v in args), delta_t=self.dt, T=self.dt, **ref
+            )
+            # The uniform grid counts backwards from Mt_end with t >= Mt_min.
+            # Check the adjacent candidate in the same mass units as Phentax.
+            last = jnp.floor((params.Mt_end - params.Mt_min) / params.Mdelta_t).astype(jnp.int64) + 1
+            last = jnp.minimum(last, max_lag)
+            first = params.Mt_end - last * params.Mdelta_t
+            last -= first < params.Mt_min
+            first = params.Mt_end - last * params.Mdelta_t
+            seconds = phentax.waveform.mass_to_second(first[:, None], params.total_mass)[:, 0]
+            clocks.append(jnp.stack((seconds, last), axis=-1))
+        clock = self._from_jax(jnp.concatenate(clocks))
+        ssb_first = clock[:, 0] + xp.asarray(merger_time) + self.waveform_t0
+        start = -xp.rint((self.data_t0 - ssb_first) / self.dt).astype(xp.int64)
+        discard = int(self.buffer_time / (1.0 / self.sampling_frequency))
+        indices = xp.stack((xp.maximum(0, start + discard), start + clock[:, 1].astype(xp.int64)), axis=-1)
+        return self.data_t0 + indices * self.dt
+
+    def build_tdi_tracks(self, *args, inclination=None, psi=None, ra=None, dec=None,
+                         merger_time=None, **kwargs):
+        """Build the original response fits, retaining the configured output sample support.
+
+        With a numeric buffer_time the output has sample_support (one inclusive pair
+        of absolute detector seconds per mode). Raw spline coefficients and mode input
+        samples retain the prehistory needed by the delayed response. Raw-coefficient
+        consumers must apply this support when evaluating the summed response.
+        """
+        if inclination is None:
+            *args, inclination, psi, ra, dec, merger_time = args
+        tracks = super().build_tdi_tracks(*args, inclination=inclination, psi=psi, ra=ra,
+                                          dec=dec, merger_time=merger_time, **kwargs)
+        if self.buffer_time is not None:
+            support = self._production_support(
+                (*args, inclination, psi), merger_time, tracks.num_binaries,
+                ref_freq=kwargs.get("ref_freq"), start_freq=kwargs.get("start_freq"),
+                t_min=kwargs.get("t_min"), T=kwargs.get("T"),
+            )
+            tracks.set_sample_support(self.xp.repeat(support, tracks.num_modes, axis=0))
+        return tracks
+
     @property
     def kwargs(self) -> dict:
         """Dictionary of waveform settings used to initialize the waveform, for reproducibility and debugging."""
@@ -590,6 +660,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             **phenom_kwargs,
             **wrapper_kwargs,
             "waveform_delta_t": self.waveform_delta_t,
+            "buffer_time": self.buffer_time,
         }
 
     @property
@@ -696,6 +767,12 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         
         reference_kwargs = self.get_reference_quantities(merger_time=merger_time, start_freq=start_freq, ref_freq=ref_freq)
 
+        time_kwargs = {}
+        if self.buffer_time is not None:
+            if kwargs.get("t_min") is not None:
+                reference_kwargs["t_min"] = self._to_jax(kwargs["t_min"])
+            if kwargs.get("T") is not None:
+                time_kwargs["T"] = kwargs["T"]
         times, mask, amplitude, phase = self.waveform.compute_strain_components_amp_phase(
             self._to_jax(m1),
             self._to_jax(m2),
@@ -706,7 +783,8 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             self._to_jax(inclination),
             self._to_jax(psi),
             delta_t=self.phentax_delta_t,
-            **reference_kwargs
+            **reference_kwargs,
+            **time_kwargs,
         )
         #amplitude.block_until_ready()  # ensure all outputs are ready before moving to self.xp
 

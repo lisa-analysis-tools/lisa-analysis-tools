@@ -124,6 +124,12 @@ class MBHDirectSTFT:
         order = xp.asarray(np.argsort(np.concatenate([rows for rows, _ in parts])))  # batch order
         columns = zip(*(_pad_start(piece, n) for piece in pieces))
         knots, *coefficients = (xp.concatenate(column)[order] for column in columns)
+        support = [getattr(part.output, "sample_support", None) for _, part in parts]
+        bounds = None
+        if any(s is not None for s in support):
+            if any(s is None for s in support):
+                raise ValueError("Only some track parts supplied detector-time sample support.")
+            bounds = xp.concatenate(support)[order]
         sub = np.arange(knots.shape[0])
         return CubicTracks(
             knots=knots,
@@ -132,6 +138,7 @@ class MBHDirectSTFT:
             row=xp.asarray(sub // num_modes),
             family=xp.asarray(self.mode_family[sub % num_modes]),
             num_rows=on_fly.num_binaries,
+            sample_support=bounds,
         )
 
     def __call__(self, *params, **kwargs):

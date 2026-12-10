@@ -1398,6 +1398,14 @@ class OnFlyTracks:
     inside: Any = None  # (num_sub, N) bool, only with caller nodes: the node was not clipped
     parts: Any = None  # [(rows, OnFlyTracks)] of a batch built in parts (host int rows), else None
 
+    def set_sample_support(self, support):
+        """Set inclusive detector-time bounds per sub-source, including ragged parts."""
+        self.output.sample_support = support
+        if self.inside is not None:
+            self.inside &= self.output.in_sample_support(self.eval_times)
+        for rows, part in self.parts or ():
+            part.set_sample_support(support[rows])
+
 
 class TDTDIOnFlyWaveformBase(TDWaveformBase):
     """
@@ -1732,6 +1740,11 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             # make sure num_times is a multiple of nperseg for the STFT case
             num_times = int(np.ceil(num_times / self.nperseg) * self.nperseg)
 
+        if getattr(self, "_canonical_sample_clock", False):
+            # A local segment origin plus a second floating-point offset can
+            # miss an inclusive detector-grid endpoint by one ulp.
+            start_index = self.xp.rint((start_times - t0) / dt).astype(self.xp.int64)
+            return t0 + (start_index[:, None] + self.xp.arange(num_times)) * dt
         return start_times[:, None] + self.xp.arange(num_times)[None, :] * self.dt
 
     def compute_tdi_channels(
