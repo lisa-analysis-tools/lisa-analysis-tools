@@ -46,6 +46,16 @@ dominates, a common block iterator can emit labelled segments directly to the
 likelihood. Check its accumulated inner products against the materialized templates
 before adopting it for either source.
 
+On the reference-free EMRI side, test one concrete extension on the shared
+grid: carry the signed amplitude derivative into the first Fresnel moment
+on each track day. A sampled linear-amplitude control reduced direct-model
+error against the same fitted tracks by factors of about 48 and 101 on the
+two worst catalogue references. At a null, compute the amplitude and
+derivative contributions separately. The existing fractional slope requires
+division by the midpoint amplitude. Compare against a densely sampled linear
+track and an unapproximated track before rechecking the catalogue, including
+the first-day production-response boundary. [Measured controls](run2-validation.md)
+
 ## Evidence for the first integration
 
 The direct MBHB branch has now exercised 18 Run 2 cases, crossing three catalogue systems,
