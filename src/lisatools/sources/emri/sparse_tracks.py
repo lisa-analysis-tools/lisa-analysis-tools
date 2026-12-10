@@ -1674,6 +1674,10 @@ class EMRITrackSource:
             channels of template ``row`` at the absolute times ``t``, used by
             :meth:`td_channels` instead of the dense kernel (``EMRISparseSTFTWaveform`` passes
             the production sum-then-respond path).
+        detector_start (float, optional): First valid detector sample [s] after the
+            production response buffer. Earlier channels are zero, and a segment crossing
+            the edge must use its selected time-domain response. A supplied
+            ``channels_fn`` implements its own buffer, as pyResponse does.
 
     A template whose inspiral ends before the window has no component and an empty signal
     span (its row stays zero). One whose trajectory is too short for the response splines has
@@ -1685,13 +1689,15 @@ class EMRITrackSource:
     a row's harmonics in their order.
     """
 
-    def __init__(self, response, items, holders, stop_taper=120.0, channels_fn=None):
+    def __init__(self, response, items, holders, stop_taper=120.0, channels_fn=None,
+                 detector_start=None):
         if len(items) != len(holders):
             raise ValueError("items and holders must have the same length")
         self.response = response
         self.items = list(items)
         self.stop_taper = float(stop_taper)
         self.channels_fn = channels_fn
+        self.detector_start = detector_start
         self.num_rows = len(self.items)
         xp = response.xp
         t0 = response.t_start
@@ -1743,10 +1749,12 @@ class EMRITrackSource:
         self.xp = xp
 
     def track_span(self):
-        return self._track_span
+        lo, hi = self._track_span
+        return (np.maximum(lo, self.detector_start), hi) if self.detector_start is not None else (lo, hi)
 
     def signal_span(self):
-        return self._signal_span
+        lo, hi = self._signal_span
+        return (np.maximum(lo, self.detector_start), hi) if self.detector_start is not None else (lo, hi)
 
     def eval_tracks(self, t_anchor):
         """``(amp, phase, f, fdot)``, each ``(num harmonics, nch, NT)``; anchors outside a
@@ -1834,6 +1842,9 @@ class EMRITrackSource:
         given, else from the dense kernel, tapered at the trajectory's end."""
         if self.channels_fn is not None:
             return self.channels_fn(int(row), t)
-        return self.response.td_channels(self.items[int(row)], t, sum_subs=True,
-                                         stop_taper=self.stop_taper)
+        channels = self.response.td_channels(self.items[int(row)], t, sum_subs=True,
+                                             stop_taper=self.stop_taper)
+        if self.detector_start is not None:
+            channels = self.xp.where(self.xp.asarray(t) >= self.detector_start, channels, 0.0)
+        return channels
 

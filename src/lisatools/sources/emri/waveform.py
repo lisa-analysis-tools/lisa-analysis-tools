@@ -654,8 +654,13 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             def channels_fn(row, t):
                 return self._fallback_channels(items[row], t, *samples[row])
 
+        # _apply_response zeros the first int(buffer_time / response.dt) output samples
+        # on its detector grid aligned to data_t0. The EMRI rows share waveform_t0.
+        dt = float(self.dt)
+        origin_index = -int(np.rint((self.data_t0 - self.waveform_t0) / dt))
+        detector_start = float(self.data_t0) + (origin_index + int(self.buffer_time / self.response.dt)) * dt
         source = EMRITrackSource(response, items, holders, stop_taper=self.stop_taper,
-                                 channels_fn=channels_fn)
+                                 channels_fn=channels_fn, detector_start=detector_start)
         return source, num, batched
 
     def _sample_times(self, j):
@@ -691,9 +696,8 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         The exact time series that fills the template's dense segments
         (:meth:`EMRITrackSource.td_channels`: production's sum-then-respond with
         ``fallback_via_polarizations``, the TDI-on-the-fly kernel with ``stop_taper`` otherwise),
-        evaluated on every data sample of the segments the signal touches. Unlike
-        :meth:`EMRITDIWaveform.compute_tdi_channels` it has no sample outside the data and does
-        not zero the first ``buffer_time`` after ``waveform_t0``. ``get_td_signals`` and the
+        evaluated on the data samples of the segments the signal touches, with the same
+        detector-start buffer as :meth:`EMRITDIWaveform.compute_tdi_channels`. ``get_td_signals`` and the
         time-series outputs of ``get_signals_for_residuals`` go through here.
 
         The windowed FFT of these channels is the template of :meth:`__call__` in its dense
