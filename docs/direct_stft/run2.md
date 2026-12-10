@@ -39,6 +39,29 @@ Each timing has one synchronized repeat. The adapter and frozen core gave the sa
 - The CPU XYZ covariance includes the upstream AA, zero-phase Butterworth and decimator power responses, the signed alias at `f - 0.2 Hz`, and convolution with the actual sample window. The runner uses original windowed `dt * rfft` template pixels. The helper supplies `2 df invC` and the per-segment bilinear form supplies the other factor of two. A two-segment CPU test checks the full matrix against independent coefficients.
 - JSONL records include weighted residual norms and fixed-parameter normalized mismatch. The direct accuracy gate uses worst per-segment relative L2 over channels and kept bins above the existing relative norm floor of 1e-13, with exact zeros required for empty reference segments. A separate pyResponse residual measures the generator and response differences. Timings include one warm-up and all repeats. The runner brackets calls with JAX and device completion. Both original-call and placed-output times are available for the public dense waveforms. The adapter returns the placed output directly. CPU RSS is the process high-water mark. CuPy pool reservation is a sample after the case and excludes JAX allocations.
 
+## Measured Run 2 controls at `fac6446c`
+
+All 18 array comparisons passed on the pinned CPU checkout. The largest error across the frozen transform and placed adapter checks was 0.69901 times nominal on row 18 at depth 0 and `1e-5`. Every empty same-track reference segment was exactly zero. The archive combines 15 additional controls with the three catalogue runs at depth 1 and `1e-4`. Those three also measured the native CPU sampler. Each comparison used the same array dense oracle, one synchronized repeat after warm-up, and `max_pairs=262144`. The archive identifies the five input streams by SHA-256 and includes the per-segment measurements and scored edges. [Full measured matrix (JSONL)](run2-cpu-fac6446c.jsonl)
+
+| Row | Tolerance | Member evaluations at depth 0 / 1 / full | Worst same-track L2 / tol across depths | Largest weighted error vs same-track dense |
+|---:|---:|---:|---:|---:|
+| 0 | 1e-4 | 105,192 / 93,686 / 83,602 | 0.186 | 0.004564 |
+| 0 | 1e-5 | 232,440 / 222,304 / 206,924 | 0.172 | 0.002414 |
+| 15 | 1e-4 | 444,016 / 432,960 / 552,574 | 0.226 | 0.01528 |
+| 15 | 1e-5 | 940,348 / 919,932 / 1,014,380 | 0.151 | 0.0001628 |
+| 18 | 1e-4 | 302,630 / 302,630 / 442,626 | 0.136 | 0.0001227 |
+| 18 | 1e-5 | 428,740 / 445,566 / 588,910 | 0.699 | 0.0004225 |
+
+Physical cost increased 28.6% over `08f37f41`, from 6,033,440 to 7,759,460 member evaluations. All six row 0 cases became cheaper and all twelve row 15 and 18 cases became more expensive. Relative to the intermediate `6b967e7e` matrix, the terminal coherent-cancellation check rebuilt 19 segments at full cadence on rows 15 and 18. Each rebuild cost 138,240 member evaluations. These rebuilds account for the entire increase of 2,626,560 evaluations over the intermediate result. The full-depth row 15 case at `1e-5` also repeated a previously computed real FFT. The cached 1.5× gates use separate prototype comparisons, documented below.
+
+| Row at depth 1, `1e-4` | Native vs array direct worst segment L2 | Direct vs on-the-fly weighted error | Direct vs pyResponse weighted error | On-the-fly vs pyResponse weighted error |
+|---:|---:|---:|---:|---:|
+| 0 | 0 | 0.001786 | 0.87028 | 0.87022 |
+| 15 | 2.48e-17 | 0.01528 | 7.79414 | 7.79245 |
+| 18 | 1.76e-17 | 0.0001227 | 33.78711 | 33.78711 |
+
+The pyResponse discrepancy was already present in the production baselines. On rows 15 and 18 the largest segment residuals were 7.73857 in segment 6 and 33.69848 in segment 25. Each is the first scored on-the-fly segment, one segment before pyResponse crosses the scoring floor. Row 0 instead peaks in the last scored segment, 34, with weighted error 0.87027. All three comparisons have zero weighted error in the following segment, 35. These are zero-based segment indices within each source-local window.
+
 ## Historical Run 2 CPU controls at `08f37f41`
 
 The archive preserves each source’s run settings, baseline comparisons, six depth/tolerance comparisons and completion record. To examine the production response discrepancy, read `onfly_vs_pyresponse` in the baseline record and compare it with `direct_vs.pyresponse` in each comparison record. [Full measured CPU records (JSONL)](run2-cpu-08f37f41.jsonl)
@@ -124,6 +147,8 @@ In experiments on the same fixtures, ignoring FFT costs reduced member evaluatio
 The final checks cover three synthetic failures. With two nearly cancelling decimated families, the initial window schedule gave 25.08 times tolerance on a 4,096-sample Hann grid at `1e-4`. Eight weak comb lines in a modulated Hann window gave 2.90 times tolerance through coherent aliasing. Both pass against independent analytic signals. With mixed cadences, two carriers 0.001 bins apart with amplitudes 1 and −0.99 gave 25.88 times tolerance on `01983121`. Rebuilding the affected segment now reproduces the dense pixels exactly. The 12,352 member evaluations include all discarded work and both real FFTs are counted.
 
 The provisional coherent check in `01983121` also changed a singleton's FFT choice when an unrelated row shared its workspace tile at a rounding boundary. The terminal check in `fac6446c` uses each segment's own participants. The regression exercises the original tolerance `0.00034962655758977813`, both row orders and two tile limits, comparing the bit patterns.
+
+The window guard evaluates reconstruction at eight fractional offsets per FFT bin. Its measured errors on the Hann and Tukey fixtures provide no certified bound between those offsets or for an arbitrary signal spectrum. For an uncalibrated window or track that requires full-cadence evaluation, use `tol=0` or call `dense_stft` directly.
 
 The checks remain heuristic for arbitrary tracks. On a 4,096-sample periodic Hann grid with unit cadence, two carriers at bins 301.25 and 551.25 with envelopes `1 + 0.0008 cos(2π · 128 t / 4096)` alias their intrinsic modulation into the carrier. With knots every four samples from −128 through 4224 and depth zero, two 128-point FFTs pass the outer-bin check at `1e-4`. The measured relative L2 against dense is `9.79608e-4`. The pre-cost planner also missed this signal. The full-rate window model measures window aliasing. A signal-side spectral bound or an independent sampling check would be needed for this case.
 
