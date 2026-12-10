@@ -151,3 +151,6 @@ correction fails even when every backend agrees at the reference.
 Segment-route diagnostics use the waveform's array backend. Reuse the sweep's
 explicit device-to-host conversion in validation reports and exercise it with an
 array that refuses implicit NumPy conversion.
+
+Scope the approved 0.1 physical approximation budget to accepted MBHB proposals against
+full fallback. Label any EMRI comparison to 0.1 as a diagnostic.
