@@ -33,7 +33,7 @@ class MBHDirectSTFT:
     for full-cadence evaluation.
 
     With ``waveform.merger_response="production"``, the cached tracks also carry each
-    binary's local, tapered summed XYZ on its 5 s CPU detector clock. Every window
+    binary's local, tapered summed XYZ on its 5 s detector clock and waveform device. Every window
     intersecting that block is transformed at full cadence; overlapping windows
     share one corrected sample series. Other windows use the chosen tolerance.
 

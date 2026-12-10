@@ -1,6 +1,8 @@
 """Bounded summed samples through public, cached and overlapping direct STFT windows."""
 
 from dataclasses import replace
+from importlib.util import find_spec
+import os
 from types import SimpleNamespace
 
 from unittest.mock import patch
@@ -172,3 +174,36 @@ def test_cropped_merger_keeps_full_detector_endpoint(offset_s):
     indices = np.rint((ticks - clock[0, 0]) / dt).astype(int)
     weight = 0.5 * (1 + np.cos(np.pi * np.clip((abs(ticks - (epoch + tc)) / mass_s - 256) / 256, 0, 1)))
     np.testing.assert_allclose(result.xyz, full[0][:, indices] * weight, rtol=0, atol=1e-10)
+
+
+@pytest.mark.skipif(find_spec("cupy") is None and os.getenv("LISATOOLS_REQUIRE_CUDA") != "1",
+                    reason="CUDA box check; set LISATOOLS_REQUIRE_CUDA=1 for strict execution")
+@pytest.mark.parametrize("backend", ["array", "native", "jax"])
+def test_cuda_shared_samples_before_overlapping_ffts(backend):
+    import cupy as cp
+    from lisatools.direct_stft import stft
+
+    # Independent reference: overwrite a single dense CPU timeline, then take window views.
+    wf = Binary()
+    adapter = MBHDirectSTFT(wf, overlap=4)
+    grid = replace(adapter.grid, start=np.array([64, 128, 192, 256]))
+    fit, patch_block = wf._production_tracks(params(210), {})
+    ticks = np.arange(wf.domain_settings.N)
+    signal = fit.output.eval_tdi(wf.data_t0 + ticks * wf.dt, error_out_of_bounds=False).sum(axis=0)
+    signal[:, patch_block.first:patch_block.stop] = patch_block.xyz
+    expected = grid.transform(signal[:, grid.start[:, None] + np.arange(grid.nperseg)])
+    tracks = adapter.tracks(*params(210))
+    with cp.cuda.Stream(non_blocking=True):
+        gpu = replace(tracks, knots=cp.asarray(tracks.knots),
+                      envelope=tuple(map(cp.asarray, tracks.envelope)), phase=tuple(map(cp.asarray, tracks.phase)),
+                      row=cp.asarray(tracks.row), family=cp.asarray(tracks.family),
+                      sample_support=cp.asarray(tracks.sample_support),
+                      replacements=replace(tracks.replacements,
+                                           rows=((patch_block.first, cp.asarray(patch_block.xyz)),)))
+        with patch.object(stft, "_family_track", wraps=stft._family_track) as evaluate:
+            result = direct_stft(gpu, grid, 1e-4, max_pairs=128, family_backend=backend)
+        assert isinstance(result, cp.ndarray)
+        np.testing.assert_allclose(result[0].get(), expected, rtol=2e-12, atol=1e-10)
+        # One family, four windows: every exterior detector tick evaluated exactly once.
+        queried = cp.concatenate([call.args[3] for call in evaluate.call_args_list])
+        np.testing.assert_array_equal(queried.get(), wf.data_t0 + wf.dt * np.r_[64:210, 330:512])

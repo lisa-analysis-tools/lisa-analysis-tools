@@ -114,11 +114,18 @@ class CubicTracks:
         if self.row.shape != (num,) or self.family.shape != (num,):
             raise ValueError(f"row and family must be ({num},).")
         if self.replacements is not None:
-            if self.xp is not np or len(self.replacements.rows) != self.num_rows:
-                raise ValueError("Summed sample replacements need NumPy tracks and one block per row")
+            xp = self.xp
+            if xp is not np and xp.__name__ != "cupy":
+                raise ValueError("Summed samples require NumPy or CuPy tracks")
+            if len(self.replacements.rows) != self.num_rows:
+                raise ValueError("Summed sample replacements need one block per row")
             for block in self.replacements.rows:
                 if block is not None:
                     first, xyz = block
+                    if not isinstance(xyz, xp.ndarray) or (
+                        xp is not np and xyz.device != self.knots.device
+                    ):
+                        raise ValueError("Summed samples must be on the tracks' device")
                     if (xyz.ndim != 2 or xyz.shape[0] != nch or xyz.dtype != np.float64
                             or first < 0 or first + xyz.shape[1] > self.replacements.size):
                         raise ValueError("Invalid summed channel samples on the detector grid")

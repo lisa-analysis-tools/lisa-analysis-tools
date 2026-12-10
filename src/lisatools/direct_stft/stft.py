@@ -32,7 +32,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..reftemplate.grid import SegmentGrid
-from ..utils.utility import get_array_module
+from ..utils.utility import asnumpy, get_array_module
 from ._family import prepare_family_track
 from ._tiling import DEFAULT_MAX_PAIRS, Workspace, ordered_add_at as _add_at
 from .margins import KAPPA, _grid_arrays, crossfade, plan_constants
@@ -153,7 +153,7 @@ def direct_stft(
         cells = plan_cells(summary, grid, tol, max_depth=max_depth, info=planned)
         windows = tracks.replacements.segments(grid) if tracks.replacements is not None else None
         if windows is not None:
-            mask = windows[1]
+            mask = xp.asarray(windows[1])
             cells = cells.take(~mask[cells.row, cells.segment])
             if planned is not None:
                 row, seg = planned["dropped"]
@@ -260,7 +260,7 @@ def _dense(tracks, grid, seconds, stats, work, summary=None):
         cells = _dense_cells(summary, grid, xp)
         windows = tracks.replacements.segments(grid) if tracks.replacements is not None else None
         if windows is not None:
-            cells = cells.take(~windows[1][cells.row, cells.segment])
+            cells = cells.take(~xp.asarray(windows[1])[cells.row, cells.segment])
     shape = (tracks.num_rows, tracks.num_channels, grid.start.size, grid.num_freqs)
     out = xp.zeros(shape, dtype=xp.complex128)
     buffers = _full_cadence(tracks, summary, grid, cells, None, out, work, seconds)
@@ -682,7 +682,11 @@ def _replace_windows(tracks, summary, grid, windows, out, work, seconds):
     if windows is None:
         return 0, 0
     starts, mask = windows
-    data = tracks.replacements
+    data, xp = tracks.replacements, tracks.xp
+    # Row/family membership and the short window schedule drive the host loop.
+    family_rows = asnumpy(summary.row)
+    member_counts = np.bincount(asnumpy(tracks.row), minlength=tracks.num_rows)
+    window, _ = _grid_arrays(grid, xp)
     evaluations = 0
     for row, block in enumerate(data.rows):
         segments = np.flatnonzero(mask[row])
@@ -690,14 +694,14 @@ def _replace_windows(tracks, summary, grid, windows, out, work, seconds):
             continue
         patch_first, patch = block
         patch_stop = patch_first + patch.shape[1]
-        families = np.flatnonzero(summary.row == row)
-        member_count = np.count_nonzero(tracks.row == row)
+        families = np.flatnonzero(family_rows == row)
+        member_count = member_counts[row]
         segments = segments[np.argsort(starts[segments])]
         gaps = np.flatnonzero(np.diff(starts[segments]) > grid.nperseg) + 1
         for group in np.split(segments, gaps):
             first, stop = starts[group[0]], starts[group[-1]] + grid.nperseg
-            with _stage(seconds, "full_cadence_evaluate", np):
-                samples = np.zeros((tracks.num_channels, stop - first))
+            with _stage(seconds, "full_cadence_evaluate", xp):
+                samples = xp.zeros((tracks.num_channels, stop - first))
                 lo, hi = max(first, patch_first), min(stop, patch_stop)
                 samples[:, lo - first : hi - first] = patch[:, lo - patch_first : hi - patch_first]
                 # The replacement already contains the tapered sum of all the modes.
@@ -705,17 +709,17 @@ def _replace_windows(tracks, summary, grid, windows, out, work, seconds):
                 for a, b in ((first, lo), (hi, stop)):
                     evaluations += (b - a) * member_count
                     for sl in work.slices(b - a, summary.members.shape[1]):
-                        ticks = np.arange(a + sl.start, a + sl.stop)
-                        times = data.t0 + ticks * data.dt
-                        target = samples[:, ticks[0] - first : ticks[-1] + 1 - first]
+                        left, right = a + sl.start, a + sl.stop
+                        times = data.t0 + xp.arange(left, right) * data.dt
+                        target = samples[:, left - first : right - first]
                         for family in families:
-                            (signal,) = _family_track(tracks, summary, np.full(ticks.size, family),
+                            (signal,) = _family_track(tracks, summary, xp.full(times.size, family),
                                                       times, None, work, real=True)
                             target += signal.T
-            with _stage(seconds, "full_cadence_rfft", np):
+            with _stage(seconds, "full_cadence_rfft", xp):
                 for seg in group:
                     pos = starts[seg] - first
-                    out[row, :, seg] = grid.transform(samples[:, pos:pos + grid.nperseg])
+                    out[row, :, seg] = _rfft_band(grid, window, samples[:, pos:pos + grid.nperseg])
     return int(mask.sum()), int(evaluations)
 
 

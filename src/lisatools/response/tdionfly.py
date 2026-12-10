@@ -1,4 +1,6 @@
 from __future__ import annotations
+from contextlib import contextmanager
+
 import numpy as np
 from typing import Optional, List
 import warnings
@@ -18,6 +20,25 @@ except (ImportError, ModuleNotFoundError) as e:
 
 from scipy.interpolate import CubicSpline as CubicSpline_scipy
 from gpubackendtools.interpolate import CubicSplineInterpolant
+
+
+@contextmanager
+def waveform_stream(xp):
+    """Order the legacy-stream waveform/GBT calls with the caller's CuPy stream."""
+    caller = None if xp is np else xp.cuda.get_current_stream()
+    if caller is None or caller.ptr == xp.cuda.Stream.null.ptr:
+        yield
+    else:
+        legacy = xp.cuda.Stream.null
+        with legacy:
+            legacy.wait_event(caller.record())
+            try:
+                yield
+                caller.wait_event(legacy.record())
+            except BaseException:
+                # The handoff itself can also fail after a kernel has been queued.
+                legacy.synchronize()
+                raise
 
 
 # ---------------------------------------------------------------------------
@@ -434,11 +455,9 @@ class TDTDIonTheFly(TDIonTheFly):
     
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> FDTDIOutput:
         assert self.xp.allclose(tdi_output.x, self.t_arr)
-        # (the output keeps the default backend on cpu / cuda, as before; JAX arrays need JAX)
-        backend_kwargs = {"force_backend": "jax"} if self.is_jax else {}
         return TDTDIOutput(
             tdi_output.x, tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref,
-            fill_splines=fill_splines, **backend_kwargs
+            fill_splines=fill_splines, force_backend=self.backend.name.split("_")[-1],
         )
 
 
