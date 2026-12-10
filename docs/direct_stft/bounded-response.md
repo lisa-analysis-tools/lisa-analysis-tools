@@ -1,0 +1,52 @@
+# Bounded production-clock MBHB STFT
+
+Select the bounded receiver on the waveform. The public direct adapter and its cached path accept the same waveform.
+
+```python
+waveform = PhenomTHMTDIOnFlyWaveform(
+    **onfly_settings, buffer_time=15000, merger_response="production"
+)
+adapter = MBHDirectSTFT(waveform, tol=1e-4, max_depth=1, overlap=1)
+pixels, frequencies, starts = adapter(*params, **runtime)
+tracks = adapter.tracks(*params, **runtime)
+cached = direct_stft(tracks, adapter.grid, tol=1e-4, max_depth=1)
+full_cadence = dense_stft(tracks, adapter.grid)
+```
+
+Here `onfly_settings` supplies the ordinary intrinsic, orbit, XYZ and STFT settings and excludes the two explicit keywords. The default `merger_response="onfly"` retains the ordinary cubic response. The bounded receiver uses NumPy on the CPU at a 5 s data cadence. The family sampler on this host may use `array`, `native` or `jax`; the local projection itself uses the CPU order-20 response.
+
+Each binary generates its own coarse intrinsic modes and physical input clock. Near detector-frame merger the package evaluates the incident polarizations over a short portion of the source's full uniform clock and runs the six-link response with its production history. The start of the crop inherits the full source's nearest-even snapped detector index. The resulting summed XYZ includes the full local correction through ±256 total-mass times and a raised-cosine transition to the output spline by ±512. Its inclusive physical output support and the observation bound the replacement. The projector is carried in this package from integration `e0371f04`.
+
+Every intersecting window uses full-cadence samples. The executor fills the shared interval of overlapping windows once, uses the replacement for its covered ticks and samples the original mode families on the two exteriors. Each window is applied to its own slice immediately before its FFT. Other windows retain the tolerance-controlled planner. Real data scratch for a contiguous group is bounded by the replacement length plus two windows per channel. Disjoint groups and sources are processed separately. The replacement can extend beyond fitted mode knots.
+
+Cached tracks may use another window, overlap or aligned subgrid within the same observation. A different cadence or off-clock origin raises an error. The low-level additive `transform_cells` accepts individual cubic cells and rejects a track cache carrying a summed replacement. Use `direct_stft` or `dense_stft` on that cache. With statistics enabled, `replacement_segments` counts exact output windows across the batch. Work to generate the physical response precedes the cached transform statistics.
+
+## CPU measurements
+
+Both runs used code `cb6b5b97`, depth 1 and `tol=1e-4`. Errors are 47-day noise-weighted norms. The direct array and native family samplers returned identical pixel hashes at all four parameter sets.
+
+| Source | Parameters | Direct vs dense bounded | Direct vs configured pyResponse | Dense bounded vs configured pyResponse | Direct vs dense on intersecting days |
+|---:|:---|---:|---:|---:|---:|
+| 3 | Reference | 0.00203711 | 0.00716198 | 0.00654764 | 2.88e-10 |
+| 3 | Mixed 1× | 0.00205945 | 0.00561926 | 0.00540068 | 3.37e-10 |
+| 19 | Reference | 0.0000330984 | 0.531483 | 0.531483 | 3.31e-11 |
+| 19 | Mixed 1× | 0.0000331820 | 0.510057 | 0.510057 | 1.45e-11 |
+
+Source 3 replaced 770 detector samples in segment 34. Source 19 replaced 24,650 samples spanning segments 33 and 34. For the mixed displacement, the direct-vs-dense change errors were 0.001217 on a step of 0.82574 and 0.000002984 on a step of 0.91407, respectively. Across all four cases, the largest full-cadence cached vs public dense residual was 3.39e-10. The largest direct relative L2 error in any scored segment was 2.04e-5. The public direct array adapter and cached execution gave identical pixels. Every pixel and both labels in each reordered batch (mixed, reference, mixed) matched its singleton byte for byte. [Source 3 receipt](bounded-cb6b5b97/row-03.jsonl) · [Source 19 receipt](bounded-cb6b5b97/row-19.jsonl)
+
+All four independent dense bounded vs pyResponse norms reproduced the integration catalogue measurements to 1e-12. All four production pixel hashes and all three available bounded pixel hashes matched. The source 3 mixed integration record has a weighted comparison and no bounded pixel hash. These real runs cover CPU array and native family sampling. CPU JAX family sampling and overlapped windows were checked on synthetic inputs. CUDA and runtime speedup were outside these measurements.
+
+## Reproduction
+
+Use an interpreter importing this checkout, its direct-family CPU extension, Phentax and BBHx. Set `MOJITO_DATA_PATH` to the Run 2 data root and `WAVEFORM_LOCK_RUNNER` to the serial waveform launcher.
+
+```sh
+export JAX_PLATFORMS=cpu JAX_ENABLE_X64=true
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+for row in 3 19; do
+    python3 "$WAVEFORM_LOCK_RUNNER" "$PYTHON" -Bu scripts/mbh/direct_stft_bounded.py \
+        --row "$row" --out "bounded-$row.jsonl" || exit 1
+done
+```
+
+The driver requires a fresh output path. Each run scores the physical reference and archived S2 random-0 unit mixed proposal on 47 full Run 2 days, using the original window and convolved 3×3 XYZ instrument covariance. It constructs a separate public bounded waveform and configured pyResponse waveform, scores full-cadence and direct spectra, then compares a reordered public direct batch to singletons. The independent integration baseline is recorded for each physical parameter set.

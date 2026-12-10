@@ -1,5 +1,7 @@
 # MBHB direct STFT controls
 
+For the opt-in 5 s merger receiver, see the [bounded direct STFT usage and source 3/19 measurements](bounded-response.md).
+
 Run from the direct worktree. Use a fresh JSONL output outside the archive. One process owns the waveform slot at a time. The first command exercises a complete source at the default planner depth. The second runs the 18 source, tolerance and depth combinations, reusing the reference waveforms and covariance for each source.
 
 ```sh

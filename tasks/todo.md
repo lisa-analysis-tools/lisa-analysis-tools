@@ -40,3 +40,14 @@ The bounded test file passed 13 CPU cases at 404 MB peak RSS. Two native CUDA ca
 CuPy on the box. Six selected executor regressions and the hand-counted statistics test passed
 in separate processes. The measured allocation and the single-transform, reference, planner
 and output memory terms are in `docs/direct_stft/porting.md`.
+
+## Bounded production-clock direct MBHB STFT
+
+- [x] Bring the scoped e0371f04 physical replay and its required clock/mode hooks into this branch.
+- [x] Carry row-specific corrected samples through cached direct and dense transforms, sharing samples across overlapping windows.
+- [x] Check overlap, support edges, mixed and reordered singletons, and sources 3 and 19 against independent dense bounded waveforms under the serial lock.
+- [x] Record measurements, scope and local revisions.
+
+### Review
+
+31 focused CPU tests passed. The two 47-day physical controls and their measured residuals are archived in `docs/direct_stft/bounded-response.md`.
