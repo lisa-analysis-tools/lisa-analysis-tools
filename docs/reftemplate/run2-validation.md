@@ -4,8 +4,10 @@ The catalogue comparisons use the time and frequency labels of the production ST
 and its window-convolved XYZ inverse noise covariance, including cross-channel terms.
 Weighted error means ‖h₁ − h₂‖ at fixed physical parameters and alignment.
 Mismatch measures normalized overlap and can be small even when a loud source
-has appreciable absolute error. The MBHB acceptance budget is 0.1 at both proposal
-scales. For EMRIs, 0.1 is a diagnostic level.
+has appreciable absolute error. The 0.1 MBHB budget applies to accepted heterodyne
+proposals against their own fallback at both step sizes. For EMRI corrections,
+0.1 is a diagnostic level. The comparison with the configured production response
+reports per-source errors and mismatches at fixed parameters. [Response comparisons](response-parity.md)
 
 ## What each comparison measures
 

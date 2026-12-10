@@ -14,6 +14,15 @@ Use `correction_backend="native"`, `"jax"` or `"array"` on the EMRI and MBHB fac
 
 The local acceptance runs use CPU builds. GPU numerical parity, stream ordering, working memory and end-to-end throughput require execution on the box. The two branches expose different algorithms and can be measured separately. [GPU commands](gpu-validation.md) · [JAX boundary](jax.md) · [Consolidation plan](consolidation.md)
 
+For production-response comparisons, include two operations in the MBHB proposal
+timings. Passing the configured `buffer_time` computes the first and last detector
+sample from PhenomTHM's uniform clock, once per binary. The merger-grid refinement
+selects the extra detector labels, reads two endpoint indices per binary to the host
+and merges the selected knots before fitting the response. Record these costs and
+the number of delayed evaluations when comparing native, thinned and custom grids.
+Any compiled version must retain the exact detector sample labels for each binary,
+including rows evaluated inside a heterogeneous batch. [Response measurements](response-parity.md)
+
 ## Original array implementation and measured costs
 
 The following inventory records the array implementation used to select the port targets. References to work remaining and measurements in this section describe that earlier revision.

@@ -1,0 +1,81 @@
+# Production response comparisons on Mojito Run 2
+
+The production reference uses FEW or PhenomTHM polarizations through pyResponseTDI.
+The comparison uses identical physical parameters, an absolute detector clock and all
+three XYZ channels. The catalogue windows span 36 days for EMRIs and about 47 days
+for MBHBs. The norm uses the full window-convolved Run 2 inverse noise covariance.
+It measures the waveform difference at fixed time, phase and amplitude. No response
+cutoff is applied.
+
+The original 20-source MBHB catalogue separates two effects. The largest
+segment residual was at onset for sources 15, 16, 18 and 19. For each of the
+other 16 it was on the merger day. For example, on source 7 imposing the
+measured production support left the full residual at 4.7984. On source 18
+the same control reduced 33.787 to 2.446. Source indices here are zero-based.
+
+## What this measures for a heterodyne
+
+Let $A$ be production, $B$ the on-the-fly waveform and $H$ the result of the
+heterodyne. At any proposal, $H-A=(H-B)+(B-A)$. The two waveform differences
+add before taking the norm. Their norms alone cannot establish the total error.
+At the reference a heterodyne that exactly returns $B_0$ inherits its entire
+production discrepancy. With a production anchor, the corresponding diagnostic is
+$A_0+(H-H_0)$. This cancels the reference discrepancy and retains any error
+in the predicted change. It can be measured by evaluating production at both
+parameter points.
+
+## MBHB 19
+
+The two intrinsic series began 1.20 s apart. The first nonzero on-the-fly XYZ
+sample appeared 14,505 s before production's. The production response discards
+its first 15,000 s on its uniform detector clock. The original on-the-fly fit
+started near the sky-delayed first mode knot, and its coarse output spline also
+overshot the raw response during onset.
+
+| Before-fix control | Noise-weighted difference |
+|---|---:|
+| On-the-fly versus production, full window | 833.326 |
+| Same two outputs, first live day only | 832.986 |
+| On-the-fly with production's measured output support, full window | 23.794 |
+| Same support control, first live day only | 0.0383 |
+| Production versus the filtered L1 injection | 1.859 |
+| On-the-fly versus the filtered L1 injection | 833.409 |
+| Production after supplying 15,000 s of extra zero input history versus the injection | 44.065 |
+
+The independent injection favors the configured production boundary on this source.
+Changing only the filter context from four to eight days changed the measured
+injection by 0.0000183. This check aligns the decimator to the source window's
+5 s lattice, which begins on an odd sample of the stored 2.5 s stream.
+
+The remaining difference is concentrated near merger. The original output spline
+gave 23.788 on the merger day. Evaluating the delayed response at each detector
+sample with the same coarse intrinsic modes gave 0.1474. Putting those coarse
+polarizations through production instead gave 0.1320. Holding the coarse modes
+fixed, the two response operators differed by 0.0657 on that day. These norms
+come from separate paired evaluations.
+
+At the archived one-step mixed proposal the original baseline discrepancy was
+833.282. Subtracting each generator's own reference still left a discrepancy of
+0.8393 in the change, compared with a production change of 0.7827.
+
+With the production support and the merger refinement at `4d145794`, the full
+reference discrepancy fell to 0.5641 (mismatch 1.33e−8). Both heterodynes
+reproduced their on-the-fly reference bit for bit. Each column below is a
+separately evaluated noise-weighted difference, using the original production
+grid at the archived mixed proposal.
+
+| Proposal | On-the-fly vs production | Disagreement in change from reference | Full-knot heterodyne vs on-the-fly | Sparse heterodyne vs on-the-fly | Sparse heterodyne vs production |
+|---|---:|---:|---:|---:|---:|
+| 1× | 0.556 | 0.494 | 8.94e−11 | 0.962 | 1.055 |
+| 10× | 0.544 | 0.517 | 1.08e−10 | 1.025 | 1.097 |
+
+Using a production reference with the full-knot correction left errors of
+0.494 and 0.517. At 1×, evaluating the change with the coarse intrinsic modes
+through pyResponse gave an error of 2.80e−5 against production. Changing the
+projection of those modes to on-the-fly at the detector samples changed the
+answer by 0.0881. Replacing that sampled response with the fitted detector
+output changed it by a further 0.491. The last measurement includes any
+differences at the supported edges. This identifies the largest contribution
+in this proposal. Both sparse proposals were accepted and exceeded the 0.1
+heterodyne-versus-fallback budget.
+[Paired waveforms and operator controls](../../scripts/validation/response_parity/mbhb19-heterodyne-4d145794.jsonl)
