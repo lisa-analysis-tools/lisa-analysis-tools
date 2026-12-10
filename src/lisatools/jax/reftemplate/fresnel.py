@@ -198,6 +198,7 @@ def _sum(
     freqs,
     fdots,
     slopes,
+    bin_spacing,
     fmin,
     first_bin,
     scale,
@@ -218,7 +219,8 @@ def _sum(
         p, d = jnp.where(f < 0, -p, p), jnp.where(f < 0, -d, d)
         d = jnp.where(jnp.abs(d) < 1e-22, jnp.where(d < 0, -1e-22, 1e-22), d)
         f = jnp.abs(f)
-        bin_spacing = 1.0 / duration
+        # A run-time divisor preserves binary64 division at a half-bin tie. With a
+        # static day length XLA can multiply by a reciprocal and pick the next bin.
         centre = (f - fmin) / bin_spacing
         width = widths[i, None, :, None]
         nearest = jnp.floor(centre + 0.5) - first_bin
@@ -251,6 +253,7 @@ def add_tracks(acc, out, rows, widths, amp, phase, f, fdot, slopes, scale):
     result = _sum(
         *(device(v) for v in (out, rows, widths, amp, phase, f, fdot)),
         device(slopes) if slopes.size else None,
+        acc.df,
         0.0 if aligned else acc.f_min,
         float(offset) if aligned else 0.0,
         scale,

@@ -79,6 +79,28 @@ def test_weak_chirp_with_linear_envelope():
     np.testing.assert_allclose(value, expected, rtol=0.0, atol=1e-12 * length)
 
 
+def _check_daily_half_bins(xp, backend):
+    length = 86400.0
+    df = 1.0 / length
+    half_bins = (np.arange(4, 40) + 0.5) * df
+    freqs = np.concatenate((np.nextafter(half_bins, 0), half_bins, np.nextafter(half_bins, np.inf)))
+    ones = xp.ones((1, 1, freqs.size))
+    expected = np.floor(freqs / df + 0.5).astype(int)
+    for implementation in ("native", "jax"):
+        acc = STFTTrackAccumulator(length, 0.0, 45, force_backend=backend, implementation=implementation)
+        out = acc(
+            ones, ones * 0, xp.asarray(freqs).reshape(ones.shape), ones * 1e-14,
+            half_width=xp.zeros((1, freqs.size), dtype=xp.int32),
+        )
+        assert int(xp.count_nonzero(out)) == freqs.size
+        xp.testing.assert_array_equal(xp.abs(out[0, 0]).argmax(axis=-1), xp.asarray(expected))
+
+
+def test_daily_half_bins_and_neighbouring_frequencies():
+    pytest.importorskip("jax")
+    _check_daily_half_bins(np, "cpu")
+
+
 def test_cuda_fresnel_projector():
     jax = pytest.importorskip("jax")
     cp = pytest.importorskip("cupy")
@@ -104,6 +126,7 @@ def test_cuda_fresnel_projector():
         acc.implementation = "jax"
         result = acc(a, p, f, fdot, component_row=rows)
         one = acc(a[::2], p[::2], f[::2], fdot[::2])
+        _check_daily_half_bins(cp, backend)
     stream.synchronize()
     cp.testing.assert_allclose(result, native, rtol=2e-8, atol=1e-7)
     cp.testing.assert_array_equal(result[1], one[0])
