@@ -35,7 +35,7 @@ Latent batch bugs beyond the crash (correct only coincidentally at N=1):
 - [x] Flush comparison and failure records before exiting.
 - [x] Run the real fixtures in the assigned slot and retain failed attempts.
 - [x] Repeat EMRI source 0 after the JAX reference identity fix.
-- [ ] Measure full native knots at the identical shifted S4 source 18 proposal.
+- [x] Measure full native knots at the identical shifted S4 source 18 proposal.
 - [ ] Complete direct reference sensitivity for the two worst catalogue sources.
 
 Eight synthetic checks passed, including independent weighted and maximum-pixel failures.
@@ -46,3 +46,6 @@ The S4 source 18 run passed both gates and all repeat and reference identity che
 Its deliberately shifted mixed proposal differed from full fallback by 0.364 in the Run 2 norm.
 The EMRI CPU FFT fix passed all six singleton repeats and three reference identities.
 All five additional JAX reference calls after the mixed proposal matched the pinned fallback byte-for-byte.
+All three final fixtures passed on the same rebuilt CPU binary. The complete setup of the two
+MBHB runs matched except for knot selection. Retaining all 834 knots lowered the error from
+0.364182 at 627 knots to 0.00216638 on array, native and JAX.
