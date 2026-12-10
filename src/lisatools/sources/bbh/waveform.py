@@ -533,7 +533,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
     :math:`(1+\\cos^2\\iota)/2` and :math:`\\cos\\iota` a second time.
 
     On coarse intrinsic grids the default detector fit also samples the data clock
-    within 60 total-mass times of merger plus the TDI delay buffer. It retains the
+    within 120 total-mass times of merger plus the TDI delay buffer. It retains the
     native knots there even when a NativeKnotGrid thins the rest of the response.
     Very fine cadences use a data sublattice capped at 32 extra knots per local
     intrinsic interval on average. Explicit detector times and custom marching
@@ -694,7 +694,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         peak = merger_time + self.waveform_t0
         # The response delays sample both sides of the source's merger/ringdown region.
         # The same time buffer already covers the multi-link paths in the input padding.
-        half_width = 60 * mass_seconds + self.tdi_buffer_time
+        half_width = 120 * mass_seconds + self.tdi_buffer_time
         lower, upper = peak - half_width, peak + half_width
 
         def refine(binary, times, selected, delay):
