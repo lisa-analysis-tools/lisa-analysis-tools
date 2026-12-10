@@ -39,6 +39,39 @@ Each timing has one synchronized repeat. The adapter and frozen core gave the sa
 - The CPU XYZ covariance includes the upstream AA, zero-phase Butterworth and decimator power responses, the signed alias at `f - 0.2 Hz`, and convolution with the actual sample window. The runner uses original windowed `dt * rfft` template pixels. The helper supplies `2 df invC` and the per-segment bilinear form supplies the other factor of two. A two-segment CPU test checks the full matrix against independent coefficients.
 - JSONL records include weighted residual norms and fixed-parameter normalized mismatch. The direct accuracy gate uses worst per-segment relative L2 over channels and kept bins above the existing relative norm floor of 1e-13, with exact zeros required for empty reference segments. A separate pyResponse residual measures the generator and response differences. Timings include one warm-up and all repeats. The runner brackets calls with JAX and device completion. Both original-call and placed-output times are available for the public dense waveforms. The adapter returns the placed output directly. CPU RSS is the process high-water mark. CuPy pool reservation is a sample after the case and excludes JAX allocations.
 
+## Configured detector-output support on row 19
+
+Use `--onfly-buffer production` to forward the Run 2 response buffer to the on-the-fly waveform. The historical comparison is available with `--onfly-buffer historical`, the driver's default. The intervals in `baseline.detector_sample_support_s` are inclusive absolute detector seconds, with one pair per mode. The comparison scores every segment and bin of the source window.
+
+The direct branch ports the output clock from integration commit `17c94eba`. It solves for the uniform Phenom start and end using one clock point, maps the labels to the data cadence, and applies the configured discard to the start of each binary. The delayed links and the fitted cubics retain their input history. The adapter passes the output interval through ragged-part reordering. The planner intersects it with the spline's active span and gives cells crossing a cut full cadence. The array, native and JAX family samplers enforce the bounds on the retained detector samples, including the `tol=0` and coherent-retry dense paths.
+
+From the direct checkout in its CPU environment, with the local catalogue and the shared process lock configured:
+
+```sh
+JAX_PLATFORMS=cpu python3 "$SERIAL_WAVEFORM" "$DIRECT_PYTHON" \
+    scripts/mbh/direct_stft_run2.py --rows 19 --onfly-buffer production \
+    --backend cpu --family-backend array native --depths 1 --tols 1e-4 \
+    --scale 12 --max-pairs 262144 --repeat 1 --out /tmp/mbh19-support.jsonl
+```
+
+The measured executable was `2dd9eb89`. At depth 1 and tolerance `1e-4`, all eight mode bounds were [132244032.327664, 132855972.327664] seconds, sample indices 481164 through 603552 in the source window. A SHA-256 comparison confirmed byte identity of the complete production pixel array with the independently cached integration waveform. The production waveform class and pyResponse wrapper also match their historical implementations. [Full measured CPU records (JSONL)](support-row19-2dd9eb89.jsonl)
+
+| Row 19 metric | Historical `fac6446c` | Configured `2dd9eb89` |
+|---|---:|---:|
+| Direct vs production weighted error (array and native) | 833.32619 | 23.80940 |
+| Direct vs production normalized mismatch | 0.0277235 | 2.36075e-5 |
+| Direct vs production weighted error in first active segment (27) | 832.98599 | 0.0383055 |
+| Direct vs production weighted error in last active segment (34) | 23.80325 | 23.80325 |
+| On-the-fly vs production weighted error | 833.32575 | 23.79409 |
+| Direct vs same-track dense weighted error | 0.01856287 | 0.01856285 |
+| Direct vs same-track dense worst segment relative L2 | 2.37438e-5 | 2.37431e-5 |
+| Member-sample evaluations, including full cadence | 160,982 | 331,442 |
+| Member-sample evaluations at full cadence | 60,154 | 243,818 |
+
+The configured independent array dense transform differed from on-the-fly by 9.76e-11 in weighted norm. The placed and frozen native comparisons to array direct both had zero measured error. One coherent segment rebuild and its repeated real FFT are included in the configured counts. The remaining production discrepancy concentrates in segment 34. This comparison kept the historical merger fit to isolate the output-support change. [Historical source record](catalogue-fac6446c/row-19.jsonl)
+
+Each family can evaluate only the fitted response knots it receives. For a finite track with nonzero amplitude at its final knot, a delayed TDI path can remain live after the last fitted knot. Representing that tail requires the upstream response builder to supply later detector-time knots. The per-binary support convention follows singleton production rounding. A separate exact-half-sample tie with odd batch padding can move the historical batched production origin by one sample.
+
 ## Measured Run 2 controls at `fac6446c`
 
 Across the full 20-row catalogue, rows 7, 10 and 13 exceeded a default weighted error of 0.1 against on-the-fly. The separate diagnostic reports tighter-tolerance measurements and the residual after replacing the last scored segment with its dense pixels. [Weighted-error diagnostics](weighted-fac6446c.md)

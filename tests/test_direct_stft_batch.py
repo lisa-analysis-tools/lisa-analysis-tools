@@ -139,6 +139,7 @@ def _on_backend(tracks, xp):
         xp.asarray(tracks.row),
         xp.asarray(tracks.family),
         tracks.num_rows,
+        sample_support=None if tracks.sample_support is None else xp.asarray(tracks.sample_support),
     )
 
 

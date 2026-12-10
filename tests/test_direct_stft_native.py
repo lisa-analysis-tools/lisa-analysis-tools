@@ -148,7 +148,9 @@ def _samples():
     members = np.full((2, k), -1, dtype=np.int64)
     members[0] = rng.permutation(k)
     members[1, :2] = [3, 0]
-    summary = SimpleNamespace(members=members, conj=rng.integers(2, size=k).astype(bool))
+    summary = SimpleNamespace(
+        members=members, conj=rng.integers(2, size=k).astype(bool), sample_support=None
+    )
     boundaries = knots.ravel()
     t = np.concatenate(
         (
@@ -284,7 +286,11 @@ def test_cuda_family_track():
         f, t, angle = (cp.asarray(v)[::-1] for v in (family, times, het))
         got = stft._family_track(
             _on_backend(tracks, cp),
-            SimpleNamespace(members=cp.asarray(summary.members), conj=cp.asarray(summary.conj)),
+            SimpleNamespace(
+                members=cp.asarray(summary.members),
+                conj=cp.asarray(summary.conj),
+                sample_support=None,
+            ),
             f,
             t,
             angle,
@@ -293,3 +299,14 @@ def test_cuda_family_track():
         cp.empty_like(t).fill(cp.nan)
         cp.testing.assert_allclose(got[:, ::-1], cp.asarray(oracle), atol=1e-13, rtol=5e-14)
         _check_templates(cp, 1.0e-4)
+
+        try:
+            from tests.test_direct_stft_support import supported_tones
+        except ImportError:
+            from test_direct_stft_support import supported_tones
+        host, grid, want = supported_tones([1, 0, 2])
+        for tol in (0.0, 1.0e-4):
+            got = stft.direct_stft(_on_backend(host, cp), grid, tol, family_backend="native")
+            norm = np.linalg.norm(want, axis=(1, 3))
+            error = np.linalg.norm(cp.asnumpy(got) - want, axis=(1, 3))
+            assert np.all(error <= max(tol, 3.0e-12) * norm)

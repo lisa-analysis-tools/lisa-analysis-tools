@@ -93,3 +93,32 @@ def test_one_supported_endpoint_on_fractional_cadence():
     signal[..., -1] = 1.0
     for tol in (0.0, 1.0e-4):
         np.testing.assert_array_equal(direct_stft(tracks, grid, tol), grid.transform(signal))
+
+
+def test_output_bounds_intersect_each_input_spline_domain():
+    grid = SegmentGrid(0.0, 1.0, np.array([0, 32]), 32, np.ones(32), 0, 17)
+    knots = np.tile([5.0, 18.0, 27.0, 51.0], (3, 1))
+    row = np.arange(3)
+    zero = np.zeros_like(knots)
+    blank = zero[:, None].astype(complex)
+    tracks = CubicTracks(
+        knots,
+        (blank + 1, blank, blank, blank),
+        (zero,) * 4,
+        row,
+        row,
+        3,
+        sample_support=np.array([[-10.0, 19.0], [6.5, 80.0], [65.0, 90.0]]),
+    )
+    time = np.arange(64)
+    expected = grid.transform(
+        np.stack(
+            [
+                (time >= 5) & (time <= 19),
+                (time >= 7) & (time <= 51),
+                np.zeros(time.shape, bool),
+            ]
+        ).reshape(3, 1, 2, 32)
+    )
+    for tol in (0.0, 1.0e-4):
+        np.testing.assert_array_equal(direct_stft(tracks, grid, tol), expected)
