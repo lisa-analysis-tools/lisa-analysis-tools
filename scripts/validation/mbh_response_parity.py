@@ -64,7 +64,7 @@ def evaluate(model, theta, runtime, grid):
     )
 
 
-def measure(index, record, emit, *, production_buffer, reference_cache=None):
+def measure(index, record, emit, *, production_buffer, reference_cache=None, include_10x=False):
     from correction_backend_results.mbhb19_response_baseline import prepare
     from mbh_native_hermite import archived_steps, selected_trials
     from lisatools.sources import waveformbase
@@ -74,18 +74,26 @@ def measure(index, record, emit, *, production_buffer, reference_cache=None):
         record, index, production_buffer=production_buffer
     )
     table, sigma = archived_steps(f"S2_mbh{index}")
-    [(_, _, mixed)] = selected_trials(src.theta, sigma, ["random 0"], [1])
+    scales = [1, 10] if include_10x else [1]
+    trials = selected_trials(src.theta, sigma, ["random 0"], scales)
+    proposals = {scale: theta for _, scale, theta in trials}
+    if list(proposals) != scales:
+        raise ValueError(f"Missing archived mixed proposals for row {index}")
     setup.update(
         step_table=table,
         directions="S2 random 0, scale 1, seed 1",
-        mixed=dict(zip(src.names, mixed, strict=True)),
+        mixed=dict(zip(src.names, proposals[1], strict=True)),
+        proposal_scales=scales,
         sigma=sigma,
         waveform_source_sha256=sha256(Path(waveform.__file__).read_bytes()).hexdigest(),
         waveformbase_source_sha256=sha256(Path(waveformbase.__file__).read_bytes()).hexdigest(),
     )
+    if include_10x:
+        setup["mixed10"] = dict(zip(src.names, proposals[10], strict=True))
     emit(setup)
     ref = None
-    for label, theta in (("reference", src.theta), ("mixed", mixed)):
+    for scale, theta in [(0, src.theta), *proposals.items()]:
+        label = {0: "reference", 1: "mixed", 10: "mixed10"}[scale]
         a, pa = evaluate(full, theta, runtime, grid)
         b, pb = evaluate(onfly, theta, runtime, grid)
         metrics = comparison(a, b, weights)
@@ -120,8 +128,10 @@ def measure(index, record, emit, *, production_buffer, reference_cache=None):
                         integration_head=setup["integration_head"],
                         direct_record_sha256=setup["direct_record_sha256"],
                     )
-        emit(dict(kind=label, pyresponse=pa, onfly=pb, **metrics))
-    emit(dict(kind="differential", **comparison(a - ref[0], b - ref[1], weights)))
+        emit(dict(kind=label, scale=scale, pyresponse=pa, onfly=pb, **metrics))
+        if scale:
+            kind = "differential" if scale == 1 else "differential10"
+            emit(dict(kind=kind, scale=scale, **comparison(a - ref[0], b - ref[1], weights)))
 
 
 if __name__ == "__main__":
@@ -140,6 +150,9 @@ if __name__ == "__main__":
         type=Path,
         help="Save the two reference pixels and their weights for injection checks.",
     )
+    p.add_argument(
+        "--include-10x", action="store_true", help="Also evaluate the archived 10× random-0 draw."
+    )
     args = p.parse_args()
     with args.out.open("x") as stream:
 
@@ -152,4 +165,5 @@ if __name__ == "__main__":
             emit,
             production_buffer=args.onfly_buffer == "production",
             reference_cache=args.reference_cache,
+            include_10x=args.include_10x,
         )
