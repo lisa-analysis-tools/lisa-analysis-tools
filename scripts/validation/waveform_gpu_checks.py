@@ -21,6 +21,7 @@ CASES = {
         ("tests/test_emri_mode_sum_kernel.py::ModeSumGPUTest",),
         ("tests/test_mbh_hermite_project.py::test_cuda_current_stream",),
         ("tests/test_mbh_hermite_phase_guard.py", "-k", "cuda"),
+        ("tests/test_mbh_hermite_signal.py", "-k", "cupy"),
         ("tests/test_native_knot_grid.py", "-k", "cupy"),
         ("tests/test_mbh_native_device_dispatch.py", "-k", "cupy"),
     ],
