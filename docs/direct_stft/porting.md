@@ -13,11 +13,9 @@ heterodyning, and carries the ordered channel sums across member tiles. The exis
 budget applies to each launch. CUDA enqueues on CuPy's current stream. The caller follows CuPy's
 usual event ordering when producing or consuming arrays on another stream.
 
-The compiled CPU mirror has synthetic differential and strict mixed-row coverage. Run the device
-gate against a rebuilt CUDA extension with
-`python -m pytest -q tests/test_direct_stft_native.py::test_cuda_family_track`.
-It checks graph replay, nondefault streams, support and row identity. CUDA execution and real
-catalogue acceptance require separate runs.
+The compiled CPU mirror has synthetic differential and strict mixed-row coverage. The strict
+device suite below checks graph replay, nondefault streams, support and row identity against a
+rebuilt CUDA extension. CUDA execution and real catalogue acceptance require separate runs.
 
 Columns
 - **Runs:** per grid (once per `(SegmentGrid, tol)`, cached), per template call (once per batch), per row
@@ -88,7 +86,7 @@ Columns
 - All of `lisatools.direct_stft` and `lisatools.sources.bbh.direct_stft` on CuPy (no GPU on the development
   machine). First run: `tests/test_direct_stft_gpu.py` and `scripts/mbh/direct_stft_benchmark.py
   --backend cuda` (see "First run on the box").
-- There is no JAX version of any piece.
+- The JAX family sampler has CPU coverage. The strict device suite includes its GPU parity check.
 - Exercised by the Task 8 scripts and gate, never run on a GPU (the scripts add no package code, so no row
   above; their own array code, the batch stacking and the inner products, is set-up that stays in Python):
   - `tests/test_direct_stft_gpu.py`: `stft._add_at` on CuPy with complex128 values and a tuple of
@@ -111,10 +109,10 @@ Columns
 
 ## First run on the box
 
-From the worktree root, in the box's environment (CuPy matching the CUDA backend), one process at a
-time, every output kept with `2>&1 | tee <name>.txt`. The gate first: `AddAtOnDeviceTest` alone,
-stopping at the first failure, then the whole file. Expect "7 passed" and 0 skipped: "7 skipped" means
-CuPy or the device was not found, and then nothing was tested. The benchmark's header gives the backend
+From the direct worktree root, use the box environment with its matching CuPy and CUDA backend.
+Run each command in sequence. The strict runner executes one pytest file per process and rejects
+a missing device, skipped test or empty selection. Set `INTEGRATION_ROOT` to the absolute path of
+the integration checkout if the box uses a different worktree layout. The benchmark's header gives the backend
 (a lisatools CUDA backend, or plain CuPy for `--source cache` when none loads), the device, the library
 versions, the commit (`git describe --always --dirty`) and the machine as `--host-label` names it (the
 scripts never read the host name: their tables are committed).
@@ -136,28 +134,27 @@ per additional pair). The larger run peaked at 98.14 MB with the default. Device
 and process RSS use different accounting. The box benchmark prints the device pool size.
 The estimates in the older commands below predate tiling.
 
-```sh
+```bash
+set -e -o pipefail
 BOX="<box name>"                             # how the tables and headers name the machine
-# 1. Run the two small native identity tests, then the larger device gate.
-python -m pytest -q -rs tests/test_direct_stft_batch.py -k cuda
-python -m pytest tests/test_direct_stft_gpu.py -q -rs -x -k AddAtOnDeviceTest 2>&1 | tee gate_add_at.txt
-python -m pytest tests/test_direct_stft_gpu.py -q -rs 2>&1 | tee gate.txt     # expect: 7 passed
+INTEGRATION_ROOT="${INTEGRATION_ROOT:-$(git -C ../../.. rev-parse --show-toplevel)}"
+python "$INTEGRATION_ROOT/scripts/validation/waveform_gpu_checks.py" --suite direct 2>&1 | tee gate.txt
 # 2. the benchmark from the cached knots (light)
-python scripts/mbh/direct_stft_benchmark.py --backend cuda --repeat 5 --host-label "$BOX" \
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --repeat 5 --host-label "$BOX" \
     2>&1 | tee bench_cache.txt               # 3 systems x 3 grids; about 6 GB (lighter system, Hann)
-python scripts/mbh/direct_stft_benchmark.py --backend cuda --repeat 5 --batch 8 --host-label "$BOX" \
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --repeat 5 --batch 8 --host-label "$BOX" \
     --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig 2>&1 | tee bench_batch8.txt   # about 9 GB
-python scripts/mbh/direct_stft_benchmark.py --backend cuda --repeat 5 --grids tukey0.1_1d_contig \
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --repeat 5 --grids tukey0.1_1d_contig \
     --batch mbh_1e6_5e5_tm20 mbh_1e6_5e5_tm19.6 mbh_3e5_1.5e5_tm20 --host-label "$BOX" \
     2>&1 | tee bench_distinct.txt            # distinct systems in one batch; about 4 GB
-python scripts/mbh/direct_stft_benchmark.py --backend cuda --repeat 5 --tol 1e-4 1e-5 \
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --repeat 5 --tol 1e-4 1e-5 \
     --max-depth 0 full --host-label "$BOX" 2>&1 | tee bench_tols.txt   # about 6 GB
 # 3. heavy (phentax + JAX): the adapter, the production dense path whole and by stage
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
-python scripts/mbh/direct_stft_benchmark.py --backend cuda --source waveform --batch 4 --repeat 5 \
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --source waveform --batch 4 --repeat 5 \
     --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig --host-label "$BOX" \
     2>&1 | tee bench_waveform_gpu.txt        # about 5 GB, plus what JAX takes
-python scripts/mbh/direct_stft_benchmark.py --backend cpu --source waveform --batch 4 --repeat 3 \
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cpu --source waveform --batch 4 --repeat 3 \
     --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig --host-label "$BOX" \
     2>&1 | tee bench_waveform_cpu.txt        # the same on the box's CPU (host memory)
 python scripts/mbh/direct_stft_validation.py --from-waveform --out direct_stft_box \

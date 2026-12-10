@@ -147,15 +147,18 @@ The bounded family-sampling port targets `tracks.evaluate` and ordered member ac
 
 ## CUDA acceptance
 
-In the CUDA environment, check the installed checkout and device before collecting timings. The small device gate requires two passes. The larger gate checks rows alone and reordered. A skipped device test leaves GPU identity unverified.
+Run from the direct checkout with its installed Python. The integration checkout supplies the strict test runner. For separately located checkouts, set `INTEGRATION_ROOT` to its absolute path. The suite runs one pytest file per process and exits nonzero for a missing device, empty selection, skip or failure.
 
 ```sh
-python -m pytest -q -rs tests/test_direct_stft_batch.py -k cuda
-python -m pytest -q -rs tests/test_direct_stft_gpu.py
-python -m pytest -q -rs tests/test_direct_stft_native.py::test_cuda_family_track
-python -m pytest -q -rs tests/test_direct_stft_jax.py::test_cuda_family_samples
-python scripts/mbh/direct_stft_benchmark.py --backend cuda12x --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig --max-depth 0 1 full --tol 1e-4 1e-5 --core-max-pairs 262144 --repeat 5
+set -e
+INTEGRATION_ROOT="${INTEGRATION_ROOT:-$(git -C ../../.. rev-parse --show-toplevel)}"
+python "$INTEGRATION_ROOT/scripts/validation/waveform_gpu_checks.py" --suite direct
+for batch in 1 4 8 16; do
+    python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda12x --batch "$batch" --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig --max-depth 0 1 full --tol 1e-4 1e-5 --core-max-pairs 262144 --repeat 5 --out "/tmp/mbh-bench-b${batch}.jsonl"
+done
 python scripts/mbh/direct_stft_run2.py --backend cuda12x --rows 0 15 18 --repeat 3 --out /tmp/mbh-direct-cuda.jsonl
 ```
+
+`--require-measured` finishes the case loop and exits nonzero if any case lacks a measurement or the loop produced zero cases. An OOM keeps its JSONL status of `out_of_memory`. Read `within_tol` separately for accuracy. Each invocation accepts one numeric batch size and requires a fresh output path.
 
 The planner's combined-family flags in `full_cadence_pairs`, `_partition` and `_balance` only write the same Boolean value at a duplicate key. The floating-point accumulation and FFTs require actual device tests for row identity. In the box report, keep strict same-device repeat/singleton/reorder checks alongside CPU–CUDA numerical comparisons. Record skipped and out-of-memory cases explicitly. Use a device profiler for allocator-independent peak workspace. Compare cached transform-only, sparse response generation, full adapter and placed dense timings independently.

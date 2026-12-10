@@ -5,6 +5,7 @@ import sys
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from scripts.mbh import direct_stft_benchmark as benchmark
 
@@ -74,6 +75,7 @@ def test_native_adapter_and_frozen_transform_use_array_dense_oracle(monkeypatch,
             "1",
             "--repeat",
             "1",
+            "--require-measured",
             "--out",
             str(out),
         ],
@@ -84,3 +86,30 @@ def test_native_adapter_and_frozen_transform_use_array_dense_oracle(monkeypatch,
     assert record["within_tol"] and record["depth"] == 1
     assert record["adapter_worst_segment_l2"] == 0
     assert len(record["seconds"]["adapter"]) == len(record["seconds"]["direct"]) == 1
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_oom_preserves_records_and_finishes_remaining_cases(monkeypatch, tmp_path, strict):
+    grid = SimpleNamespace(start=np.array([0]), nperseg=8, num_freqs=2)
+    monkeypatch.setattr(benchmark, "cached_batch", lambda rows, xp: object())
+    monkeypatch.setattr(benchmark, "prototype_grids", lambda alpha: {"hann": grid})
+
+    def bench(tracks, grid, tol, depth, *args, **kwargs):
+        if depth == 0:
+            raise MemoryError("simulated allocation failure")
+        return {"status": "measured", "within_tol": False}
+
+    monkeypatch.setattr(benchmark, "bench", bench)
+    out = tmp_path / "bench.jsonl"
+    argv = ["bench", "--systems", "mbh_1e6_5e5_tm20", "--grids", "hann",
+            "--max-depth", "0", "1", "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    if strict:
+        argv.append("--require-measured")
+        with pytest.raises(SystemExit, match="1 of 2") as exc:
+            benchmark.main()
+        assert exc.value.code != 0
+    else:
+        benchmark.main()
+    cases = [json.loads(line) for line in out.read_text().splitlines()]
+    assert [(r["depth"], r["status"]) for r in cases] == [(0, "out_of_memory"), (1, "measured")]

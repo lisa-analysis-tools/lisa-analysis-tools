@@ -558,6 +558,8 @@ def main():
         default="array",
         help="Direct family sampler for both the frozen transform and waveform adapter",
     )
+    p.add_argument("--require-measured", action="store_true",
+                   help="exit nonzero after reporting if any case was skipped or none were measured")
     p.add_argument("--out", type=Path, help="optional fresh JSONL results file")
     args = p.parse_args()
     if args.core_max_pairs < 0:
@@ -586,12 +588,15 @@ def main():
     header(args, backend)
     print(f"direct family sampler: {args.family_backend}; dense family sampler: array")
     with args.out.open("x") if args.out else nullcontext() as output:
-        run_cases(args, backend, core_max_pairs, output)
+        measured, total = run_cases(args, backend, core_max_pairs, output)
+    if args.require_measured and (total == 0 or measured != total):
+        raise SystemExit(f"--require-measured: measured {measured} of {total} benchmark cases")
 
 
 def run_cases(args, backend, core_max_pairs, output):
     xp = backend.xp
     alpha = args.tukey_alpha
+    measured = total = 0
     for rows in batches(args.batch, args.systems):
         if args.source == "cache":
             tracks = cached_batch(rows, xp)
@@ -629,6 +634,8 @@ def run_cases(args, backend, core_max_pairs, output):
                     except MemoryError as exc:  # CuPy's OutOfMemoryError is one: go on
                         print(f"  out of memory, configuration skipped: {exc}")
                         record = dict(status="out_of_memory")
+                    total += 1
+                    measured += record["status"] == "measured"
                     if output is not None:
                         record.update(
                             family_backend=args.family_backend,
@@ -648,6 +655,7 @@ def run_cases(args, backend, core_max_pairs, output):
                     if held is not None:
                         memory += f"; the device memory pool held {held:.2f} GB (about its peak)"
                     print(memory)
+    return measured, total
 
 
 if __name__ == "__main__":
