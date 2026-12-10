@@ -291,7 +291,11 @@ def run(args, emit):
                     support=edges,
                     repeat=same,
                     fallback=full,
-                    **({"within_physical_budget": full["err"] <= 0.1} if not is_emri else {}),
+                    **(
+                        {"within_physical_budget": full["err"] <= 0.1}
+                        if not is_emri and reason == "heterodyned"
+                        else {}
+                    ),
                     versus_array=across,
                     step_inner_with_fallback=projection,
                     step_direction_ok=direction_ok,

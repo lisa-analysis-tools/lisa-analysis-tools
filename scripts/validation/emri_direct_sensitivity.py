@@ -90,6 +90,29 @@ def measurements(wf, theta, grid, sync, kw, weights, dense, evaluate):
         wf.n_side, wf.cubic_tol = original
 
 
+def reference_case(args):
+    """Rebuild the pilot sparse source and verify the backend, coordinates and grid of row0."""
+    args.phase, args.coverage = "compare", "pilot"
+    with np.load(args.cache, allow_pickle=False) as cache:
+        cached_setup = json.loads(cache["setup"].item())
+        if (cached_setup["index"], cached_setup["backend"]) != (args.index, args.backend):
+            raise ValueError("Select the dense cache for this source and backend")
+        src, wf, grid, rows, kw, sync, meta = sweep.prepare(args)
+        if cached_setup != json.loads(json.dumps(meta)) or rows[0][:2] != ("reference", 0):
+            raise ValueError("Dense cache and reference configuration differ")
+        dense = cache["row0"]
+    preset = sweep.load_stft_preset("run2")
+    orbit = (
+        wf.orbits
+        if args.backend == "cpu"
+        else sweep.ms.orbits(
+            args.mojito, src.orbit_span(), force_backend="cpu", **preset.orbit_kwargs()
+        )
+    )
+    weights, noise = preset.noise_weights(grid, orbit, input_dt=src.dt)
+    return wf, grid, rows[0][2], kw, sync, meta, dense, weights, noise
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--catalogue", type=Path, default=Path(__file__).with_name("emri_run2_results"))
@@ -114,31 +137,14 @@ def main():
         )
     if args.out.exists():
         p.error(f"Output already exists: {args.out}")
-    args.phase, args.coverage = "compare", "pilot"
-    with np.load(args.cache, allow_pickle=False) as cache:
-        cached_setup = json.loads(cache["setup"].item())
-        if (cached_setup["index"], cached_setup["backend"]) != (args.index, args.backend):
-            p.error("Select the dense cache for this source and backend")
-        src, wf, grid, rows, kw, sync, meta = sweep.prepare(args)
-        if cached_setup != json.loads(json.dumps(meta)) or rows[0][:2] != ("reference", 0):
-            raise ValueError("Dense cache and reference configuration differ")
-        dense = cache["row0"]
-    preset = sweep.load_stft_preset("run2")
-    orbit = (
-        wf.orbits
-        if args.backend == "cpu"
-        else sweep.ms.orbits(
-            args.mojito, src.orbit_span(), force_backend="cpu", **preset.orbit_kwargs()
-        )
-    )
-    weights, noise = preset.noise_weights(grid, orbit, input_dt=src.dt)
+    wf, grid, theta, kw, sync, meta, dense, weights, noise = reference_case(args)
     with args.out.open("x") as f:
 
         def emit(row):
             print(json.dumps(row, allow_nan=False), file=f, flush=True)
 
         emit(dict(kind="setup", ranking=ranking, noise=noise, **meta))
-        for row in measurements(wf, rows[0][2], grid, sync, kw, weights, dense, sweep.evaluate):
+        for row in measurements(wf, theta, grid, sync, kw, weights, dense, sweep.evaluate):
             if row["case"] == "catalogue":
                 row["err_minus_catalogue"] = row["err"] - dict(ranking)[args.index]
             emit(dict(kind="reference", **row))
