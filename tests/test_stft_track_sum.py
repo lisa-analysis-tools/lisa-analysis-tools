@@ -202,6 +202,47 @@ class TrackSumTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.acc(0.3)(*args, slope=slope * z)
 
+    def test_round_before_cropping_track_band(self):
+        z = np.ones((1, 1, 1))
+        lo, n = 10, 4
+        for width in (0, 2):
+            for center in (lo-width-.25, lo+n-1+width+.25):
+                args = (z, z, center*DF*z, 0*z)
+                full = self.get(self.acc(.3)(*args, half_width=[[width]]))
+                crop = self.get(self.acc(.3, f_min=lo*DF, num_freqs=n)(*args, half_width=[[width]]))
+                self.assertGreater(np.abs(full[..., lo:lo+n]).max(), 0.)
+                np.testing.assert_allclose(crop, full[..., lo:lo+n], rtol=1e-10, atol=1e-10)
+
+    def test_explicit_half_width_overflow(self):
+        z = np.ones((1, 1, 1))
+        with self.assertRaisesRegex(ValueError, "half_width"):
+            self.acc(.3)(z, z, 12*DF*z, 0*z, half_width=[[2**31]])
+
+    def test_half_bin_tie_uses_absolute_fft_grid(self):
+        z = np.ones((1, 1, 1))
+        outputs = []
+        for fmin in (0., .1):
+            acc = STFTTrackAccumulator(10., fmin, 5, force_backend=self.backend)
+            outputs.append(self.get(acc(z, z, .25*z, 0*z, half_width=[[0]])))
+        self.assertNotEqual(outputs[0][0, 0, 0, 3], 0.)
+        np.testing.assert_array_equal(outputs[1][..., :4], outputs[0][..., 1:])
+
+    def test_weak_chirp_across_fresnel_seam(self):
+        # Endpoints at 1.6 +/- 2.9e-8. Subtracting two different approximations
+        # to their primitives corrupts both the integral and its first moment.
+        length = 4096.
+        f = float.fromhex("0x1.8e10d3a69204cp-37")
+        d = 1e-22
+        acc = STFTTrackAccumulator(length, 0., 1, linear_envelope=True, force_backend=self.backend)
+        z = np.ones((1, 1, 1))
+        nodes, weights = np.polynomial.legendre.leggauss(20)
+        tau = nodes*length/2
+        phasor = np.exp(1j*np.pi*(2*f*tau + d*tau**2))
+        for slope in (0., 1e-5):
+            reference = (weights @ ((1 + slope*tau)*phasor))*length/2
+            actual = self.get(acc(z, z*0, z*f, z*d, slope=z*slope, half_width=[[0]], scale=1.)).item()
+            np.testing.assert_allclose(actual, reference, rtol=0, atol=1e-12*length)
+
     def test_cubic_phase_error(self):
         t = (np.arange(6) + 0.5) * T_SEG
         fddot = 3e-15
@@ -400,6 +441,18 @@ def _gpu_backend():
 @unittest.skipIf(_gpu_backend() is None, "no usable GPU backend")
 class TrackSumGPUTest(TrackSumTest):
     backend = _gpu_backend()
+
+    def test_output_device(self):
+        acc = self.acc(0.1, num_freqs=4)
+        z = np.ones((1, 1, 1))
+        with self.assertRaisesRegex(ValueError, "current CUDA device"):
+            acc(z, z, z, z, out=np.zeros((1, 1, 1, 4), dtype=np.complex128))
+        if acc.xp.cuda.runtime.getDeviceCount() > 1:
+            with acc.xp.cuda.Device((acc.xp.cuda.runtime.getDevice() + 1)
+                                    % acc.xp.cuda.runtime.getDeviceCount()):
+                foreign = acc.xp.zeros((1, 1, 1, 4), dtype=acc.xp.complex128)
+            with self.assertRaisesRegex(ValueError, "current CUDA device"):
+                acc(z, z, z, z, out=foreign)
 
     def test_accumulation_on_nonblocking_stream(self):
         acc = self.acc(0.1, num_freqs=203)

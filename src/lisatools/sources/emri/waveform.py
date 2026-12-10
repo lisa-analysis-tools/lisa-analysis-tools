@@ -481,6 +481,21 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
                 data_dt=self.dt, sparse_dt=self.sparse_dt, force_backend=self.force_backend)
         return self._sparse_response, self._accumulator
 
+    def with_jax(self):
+        """Return a sparse STFT waveform with JAX delayed response and Fresnel projection.
+
+        The copy shares the external FEW generator, observing geometry and owner
+        array module. It keeps its own response, accumulator and segment diagnostics.
+        """
+        from copy import copy
+        from ...jax.reftemplate.emri import response_waveform
+
+        waveform = response_waveform(self)
+        waveform._accumulator = copy(waveform._accumulator)
+        waveform._accumulator.implementation = "jax"
+        waveform.last_segment_mode = None
+        return waveform
+
     def _production_samples(self, m1, m2, traj_first, traj_last):
         """``(n_signal, n_prod)`` of production's polarizations of one template.
 

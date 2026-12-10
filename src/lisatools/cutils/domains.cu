@@ -705,6 +705,32 @@ void STFTFresnel::get_phase_kernel_core(double f_eff, double t_ref, double f0,
   double delta_f = f0 - f_eff;  // = fdot0 * zeta, without the round trip through zeta
   bool with_moment = (moment_out != nullptr);
 
+  // When the phase hardly changes, subtracting nearly equal Fresnel endpoints
+  // magnifies even a tiny mismatch between the series and auxiliary branches.
+  // Integrate the *interval* directly after removing its centre phase. Eight
+  // Gauss-Legendre nodes integrate powers through degree 15 exactly; the phase
+  // excursion bound keeps higher terms below double precision for weak chirps.
+  const double half_length = 0.5 * (t_end - t_start);
+  const double tau_mid = (t_start - t_ref) + half_length;
+  const double linear = 2.0 * M_PI * half_length * (delta_f + fdot0 * tau_mid);
+  const double quadratic = M_PI * fdot0 * half_length * half_length;
+  if (std::abs(linear) + std::abs(quadratic) <= 0.125) {
+    const double x[4] = {0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363};
+    const double w[4] = {0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
+    cmplx avg(0.0, 0.0), odd(0.0, 0.0);
+    for (int j = 0; j < 4; ++j) {
+      cmplx pair = w[j] * gcmplx::polar(1.0, quadratic * x[j] * x[j]);
+      avg += std::cos(linear * x[j]) * pair;
+      if (with_moment) odd += cmplx(0.0, x[j] * std::sin(linear * x[j])) * pair;
+    }
+    const double phase = M_PI * fdot0 * tau_mid * tau_mid + 2.0 * M_PI * delta_f * tau_mid;
+    const cmplx normal = (root * (2.0 * half_length)) * gcmplx::polar(1.0, phase) *
+                         gcmplx::polar(1.0, -2.0 * M_PI * f_eff * (t_ref - t_ft_origin));
+    *kernel_out = normal * avg;
+    if (with_moment) *moment_out = normal * (tau_mid * avg + half_length * odd);
+    return;
+  }
+
   cmplx oscillating(0.0, 0.0);
   cmplx oscillating_moment(0.0, 0.0);
   cmplx series_part(0.0, 0.0);

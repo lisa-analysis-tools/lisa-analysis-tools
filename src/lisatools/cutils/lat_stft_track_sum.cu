@@ -1,6 +1,7 @@
 // lat_stft_track_sum.cu: see lat_stft_track_sum.hh. One source for the CPU and GPU backends.
 
 #include <cmath>
+#include <limits>
 #include "lat_stft_track_sum.hh"
 
 // One (component, channel, segment): normalise the track, then add its band to the output.
@@ -35,10 +36,10 @@ static CUDA_DEVICE void stft_track_sum_point(STFTFresnel &fresnel, const STFTTra
   if (std::fabs(fdot) < STFT_TRACK_FDOT_FLOOR)
     fdot = (fdot < 0.0) ? -STFT_TRACK_FDOT_FLOOR : STFT_TRACK_FDOT_FLOOR;
 
-  double centre = (f_centre - args.f_min) / fresnel.df;
-  // ! Compared as doubles first: a centre far outside the output would overflow the int cast.
-  if ((centre + half_width < 0.0) || (centre - half_width > (double)(args.num_freqs - 1))) return;
-  long long bin_centre = (long long)std::floor(centre + 0.5);
+  const double nearest = std::floor((f_centre - args.f_min) / fresnel.df + 0.5) - args.first_bin;
+  // Clip the rounded bin so cropping commutes with the projection. Check before narrowing.
+  if (!(nearest + half_width >= 0.0 && nearest - half_width < args.num_freqs)) return;
+  long long bin_centre = (long long)nearest;
   long long bin_lo = bin_centre - half_width;
   long long bin_hi = bin_centre + half_width + 1;
   if (bin_lo < 0) bin_lo = 0;
@@ -53,7 +54,7 @@ static CUDA_DEVICE void stft_track_sum_point(STFTFresnel &fresnel, const STFTTra
   for (long long bin = first; bin < bin_hi; bin += lanes) {
     // * Segment start at time zero: only times relative to the Fourier origin enter the value.
     cmplx value = fresnel.get_fourier_value(amp, phase, f, fdot, 0.0,
-                                            args.f_min + bin * fresnel.df, 1.0, slope);
+                                            args.f_min + (args.first_bin + bin) * fresnel.df, 1.0, slope);
     out[2 * bin] += args.scale * value.real();
     out[2 * bin + 1] += args.scale * value.imag();
   }
@@ -80,6 +81,15 @@ void stft_track_sum_kernel(STFTFresnel fresnel, STFTTrackSumArgs args) {
 
 void stft_track_sum_wrap(STFTFresnel &fresnel, STFTTrackSumArgs args) {
   if ((args.num_components <= 0) || (args.num_segments <= 0) || (args.num_channels <= 0)) return;
+  // On an FFT lattice, round before subtracting the band's first bin. Subtracting
+  // floating-point frequencies first can change the support of a half-bin tie.
+  const double offset = std::round(args.f_min / fresnel.df);
+  args.first_bin = 0.0;
+  if (std::abs(args.f_min - offset * fresnel.df) <=
+      2.0 * std::numeric_limits<double>::epsilon() * std::abs(args.f_min)) {
+    args.first_bin = offset;
+    args.f_min = 0.0;
+  }
 #ifdef __CUDACC__
   long long blocks = (long long)args.num_rows * args.num_channels * args.num_segments;
   int threads = 128;

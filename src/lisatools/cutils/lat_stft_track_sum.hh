@@ -55,6 +55,7 @@ struct STFTTrackSumArgs {
   const double *f;          // same shape [Hz]
   const double *fdot;       // same shape [Hz/s]
   const double *slope;      // same shape, amp' / amp [1/s]; nullptr: constant envelope
+  double first_bin = 0.0;   // integer offset on an aligned FFT grid, set by the launch wrapper
 };
 
 void stft_track_sum_wrap(STFTFresnel &fresnel, STFTTrackSumArgs args);

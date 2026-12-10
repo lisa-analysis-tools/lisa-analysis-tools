@@ -81,7 +81,7 @@ def track_half_width(fdot, window_length: float, n_side: int, xp=np):
     """
     half_sweep = 0.5 * xp.abs(fdot).max(axis=1) * window_length**2
     half_sweep = xp.where(xp.isfinite(half_sweep), half_sweep, 0.0)
-    return (xp.ceil(half_sweep) + n_side).astype(xp.int32)
+    return xp.clip(xp.ceil(half_sweep) + n_side, -1, np.iinfo(np.int32).max).astype(xp.int32)
 
 
 def cubic_phase_error(fdot, t_anchor, window_length: float, valid=None, xp=np):
@@ -136,13 +136,17 @@ class STFTTrackAccumulator:
             window of the data), zero at the first and at the last sample. ``None``: the
             periodic window, which ends at the first sample of the next segment.
         linear_envelope: Use the amplitude slope of each track (``slope`` in :meth:`__call__`).
+        implementation: Project the chirps using the native binding or JAX on the owner device.
         force_backend: Backend name (``"cpu"``, ``"cuda12x"``, ...).
     """
 
     def __init__(self, window_length: float, f_min: float, num_freqs: int, window_alpha: float = 0.0,
                  *, window_samples: Optional[int] = None, linear_envelope: bool = False,
-                 force_backend: Optional[str] = None):
+                 force_backend: Optional[str] = None, implementation: str = "native"):
         self.backend = get_backend(force_backend or "cpu")
+        if implementation not in ("native", "jax"):
+            raise ValueError("implementation must be native or jax")
+        self.implementation = implementation
         self.xp = self.backend.xp
         self.window_length = float(window_length)
         self.df = 1.0 / self.window_length
@@ -178,6 +182,15 @@ class STFTTrackAccumulator:
             scale: Multiplies every value; 0.5 is the transform of ``amp * cos(phase)``.
         """
         xp = self.xp
+        if hasattr(xp, "cuda"):
+            current = xp.cuda.runtime.getDevice()
+            for value in (amp, phase, f, fdot, slope, component_row, half_width, out):
+                if isinstance(value, xp.ndarray) and value.device.id != current:
+                    raise ValueError("track arrays must reside on the current CUDA device")
+            if out is not None and not isinstance(out, xp.ndarray):
+                raise ValueError("out must be a CuPy array on the current CUDA device")
+        elif out is not None and hasattr(out, "__cuda_array_interface__"):
+            raise ValueError("out must reside on the accumulator's CPU backend")
         amp = xp.ascontiguousarray(xp.asarray(amp, dtype=xp.float64))
         if amp.ndim != 3:
             raise ValueError("amp, phase, f, fdot must have shape (components, channels, segments).")
@@ -207,6 +220,15 @@ class STFTTrackAccumulator:
             raise ValueError("component_row outside [0, num_rows).")
         if half_width is None:
             half_width = track_half_width(fdot, self.window_length, n_side, xp=xp)
+        else:
+            half_width = xp.asarray(half_width)
+            if half_width.dtype != xp.int32 and half_width.size:
+                # The kernel ABI takes signed 32-bit widths. A wrapped positive
+                # width becomes the skip sentinel and silently drops a harmonic.
+                invalid = ~xp.isfinite(half_width) | (half_width > np.iinfo(np.int32).max)
+                if bool(invalid.any()):
+                    raise ValueError("half_width must be finite and fit in a signed 32-bit bin count")
+                half_width = xp.maximum(half_width, -1)
         half_width = xp.ascontiguousarray(xp.asarray(half_width, dtype=xp.int32))
         if half_width.shape != (num_comp, num_seg):
             raise ValueError(f"half_width has shape {half_width.shape}, expected {(num_comp, num_seg)}.")
@@ -217,6 +239,9 @@ class STFTTrackAccumulator:
             raise ValueError(f"out must be a C-contiguous complex128 array of shape {shape}.")
         if num_comp == 0 or num_seg == 0:
             return out
+        if self.implementation == "jax":
+            from .jax.reftemplate.fresnel import add_tracks
+            return add_tracks(self, out, component_row, half_width, amp, phase, f, fdot, slope, scale)
         args = (out.reshape(-1), num_rows, nch, num_seg, self.num_freqs, self.f_min, float(scale),
                 num_comp, component_row, half_width.reshape(-1), amp.reshape(-1), phase.reshape(-1),
                 f.reshape(-1), fdot.reshape(-1), slope.reshape(-1))
