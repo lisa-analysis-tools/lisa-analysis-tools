@@ -37,11 +37,12 @@ Latent batch bugs beyond the crash (correct only coincidentally at N=1):
 - [x] Repeat EMRI source 0 after the JAX reference identity fix.
 - [x] Measure full native knots at the identical shifted S4 source 18 proposal.
 - [x] Complete direct reference sensitivity for the two worst catalogue sources.
-- [ ] Compare actual Fresnel pixels, sampled midpoint chirps, sampled fitted harmonics and production dense pixels on sources 3 and 6.
+- [x] Compare actual Fresnel pixels, sampled midpoint chirps, sampled fitted harmonics and production dense pixels on sources 3 and 6.
+- [x] Measure sampled signed linear-amplitude errors against the fitted-amplitude oracle and production dense.
 
-Eight synthetic checks passed, including independent weighted and maximum-pixel failures.
+Nine synthetic checks passed, including independent weighted and maximum-pixel failures.
 Each injected zero or sign reversal failed both parity gates even though its absolute
-error was below the physical approximation budget of 0.1.
+error was below 0.1.
 The initial EMRI run passed all numerical gates and failed JAX reference identity.
 The S4 source 18 run passed both gates and all repeat and reference identity checks.
 Its deliberately shifted mixed proposal differed from full fallback by 0.364 in the Run 2 norm.
