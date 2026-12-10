@@ -176,6 +176,42 @@ def print_report(results):
         r for d in results.values() for r in d["methods"] if r["policy"] == "side60_tail64800"
     ]
     accepted = [r for r in methods if r["accepted"]]
+    print(
+        "\n| Scale | Comparison | Cases | Errors above 0.1 | Error range | Max normalized mismatch |"
+    )
+    print("|---:|---|---:|---:|---:|---:|")
+    for scale in [1, 10]:
+        base = [r for r in bases if r["scale"] == scale]
+        ranked = [r for r in accepted if r["scale"] == scale]
+        declined = [r for r in methods if r["scale"] == scale and not r["accepted"]]
+        for name, group, control in [
+            ("Accepted vs pinned", ranked, "pin"),
+            ("Accepted vs free", ranked, "free"),
+            ("Guard fallback vs free", declined, "free"),
+            ("Direct vs dense", base, "direct_vs_dense"),
+            ("Exact free vs dense", base, "free_vs_dense"),
+        ]:
+            if group:
+                errors = [r[control]["err"] for r in group]
+                angles = [
+                    r[control]["mismatch"] for r in group if r[control]["mismatch"] is not None
+                ]
+                angle = f"{max(angles):.5g}" if angles else "undefined"
+                print(
+                    f"| {scale} | {name} | {len(group)} | {sum(e>.1 for e in errors)} | "
+                    f"{min(errors):.5g}–{max(errors):.5g} | {angle} |"
+                )
+    print(
+        "\n| Nominal scale | Pinned displacement range | Free displacement range | Dense displacement range |"
+    )
+    print("|---:|---:|---:|---:|")
+    for scale in [1, 10]:
+        base = [r for r in bases if r["scale"] == scale]
+        bounds = [
+            f"{min(r[k] for r in base):.5g}–{max(r[k] for r in base):.5g}"
+            for k in ["step_pin", "step_free", "step_dense"]
+        ]
+        print(f'| {scale} | {" | ".join(bounds)} |')
     den = [r["call_s"] for d in results.values() for r in d["calls"] if r["scale"]]
     timing = [
         ("Independent dense", den),

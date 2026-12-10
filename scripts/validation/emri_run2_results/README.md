@@ -1,5 +1,7 @@
 # Run 2 EMRI catalogue validation
 
+[Eight-source measurements and resource totals](SUMMARY.md)
+
 These are source-local, 36-day waveform comparisons. All eight systems start at
 the historical brick window, 11,650.5 seconds after the catalogue reference epoch.
 The dense response uses its configured 15,000-second buffer, which extends
@@ -24,6 +26,12 @@ coordinates and mixed directions follow historical S1, reconstructed from its
 four-significant-figure printed steps and seed 1. S1 drew separate mixed vectors
 at 1× and 10×. Both scales are nominal. The `step_*` columns give the newly
 measured displacement norms.
+
+Historical S1 used 144 six-hour segments, 10-second sampling, 646 retained
+bins, Tukey alpha 0.5 and analytic weights. Its reported catalogue-wide worst
+pinned errors were 0.0016 and 0.013 at the two scales. Its worst free-selection
+errors were 1.0 and 2.4. The present report scores the Run 2 grid and noise model
+independently. [Historical S1 tables](../heterodyned_out/mojito/SUMMARY.md)
 
 ## Reproduce
 
@@ -68,7 +76,10 @@ done
 ```
 
 Each cache is local scratch, approximately 43 MiB for the pilot and 413 MiB
-for remaining coverage. Both phases check physical inputs and geometry. Files
+for remaining coverage. Use the optional comparison argument
+`--direct-reference-output direct0-reference.npy` to retain the placed
+complex128 XYZ pixels at the reference from the positive-tolerance direct
+call. Both phases check physical inputs and geometry. Files
 are created exclusively. Each completed phase ends with a `complete` record.
 
 For a **CUDA box run**, select the installed target checkout without the Mac
