@@ -13,7 +13,9 @@ import emri_run2_sweep as sweep
 from correction_backend_parity import compare
 
 
-REFERENCE_COUNTS = {0: [0, 36, 0], 5: [0, 32, 4]}  # zero, track, exact
+# Run 2 after detector-start masking (c6cc54fb): day zero crosses the
+# production buffer boundary and requires exact evaluation on both sources.
+REFERENCE_COUNTS = {0: [0, 35, 1], 5: [0, 31, 5]}  # zero, track, exact
 
 
 def run(args, emit):
@@ -54,6 +56,11 @@ def run(args, emit):
             device=str(jax.devices()[0]),
             index=src.index,
             expected_reference_counts=reference_counts,
+            brick=meta["brick"],
+            waveform_config=meta["waveform_config"],
+            cubic_tol=native.cubic_tol,
+            n_side=native.n_side,
+            fallback_via_polarizations=native.fallback_via_polarizations,
             geometry=preset.metadata(grid),
             noise=noise,
             step_table=meta["step_table"],
