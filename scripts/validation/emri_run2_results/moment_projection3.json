@@ -1,0 +1,202 @@
+{
+  "index": 3,
+  "reference": [
+    1576995.0,
+    127.6615,
+    0.26,
+    12.333,
+    0.3,
+    -1.0,
+    2.8618695895098547,
+    2.1887084242210886,
+    3.7020273357277653,
+    4.594170304642935,
+    0.0,
+    4.313522725167648,
+    0.728398883085109,
+    0.19173508306847886
+  ],
+  "brick": "EMRI_731d_2.5s_L1_source3_0_20251203T230015480422Z.h5",
+  "noise": {
+    "run_config": "mojito_input/mojito_run_2/global.yaml",
+    "noise_backend": "XYZSensitivityBackend",
+    "force_backend": "cpu",
+    "armlength_m": 2493162305.42235,
+    "orbit_frame": "icrs",
+    "t0": 97740739.827664,
+    "segments": 36,
+    "input_dt_s": 2.5,
+    "analysis_dt_s": 5.0,
+    "bin_lo": 9,
+    "num_freqs": 8631,
+    "df_hz": 1.1574074074074073e-05,
+    "highpass": {
+      "cutoff": 1e-05,
+      "order": 2,
+      "zero_phase": true
+    },
+    "lowpass": {
+      "cutoff": 0.1,
+      "order": 2,
+      "zero_phase": true
+    },
+    "upstream_aafilter": {
+      "attenuation": 186.2,
+      "freq1": 0.09432,
+      "freq2": 0.20585,
+      "fs": 4.0
+    },
+    "downsample": {
+      "window": [
+        "kaiser",
+        31.0
+      ]
+    },
+    "alias_correction": true,
+    "signed_alias_hz": "f - 1 / analysis_dt_s",
+    "sensitivity_kwargs": {
+      "tdi_generation": 2,
+      "mask_percentage": 0.0,
+      "smoothing_sigma": 0.0,
+      "average_transfer_functions": true,
+      "noise_symmetry": "symmetric",
+      "convolve_window": true,
+      "psd_batch_size": null
+    },
+    "psd_params": [
+      1.5000000000000003e-11,
+      3.000000000000001e-15
+    ],
+    "psd_source": "psd.yaml injection",
+    "galfor_params": null,
+    "foreground_geometry": "zero foreground",
+    "cartwheel_fit": null,
+    "proposal_pixels": "original windowed dt*rfft"
+  },
+  "segment_mode": [
+    2,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "n_side": 30,
+  "max_half_width": 31,
+  "harmonics": 80,
+  "chain": [
+    "public",
+    "sampled_positive_in_band",
+    "sampled_positive",
+    "sampled_real",
+    "sampled_real_stencil",
+    "dense"
+  ],
+  "step_errors": [
+    1.6109468253060876e-08,
+    0.049735284581421416,
+    0.0010608654501066642,
+    8.5761199941318e-11,
+    0.03209600956938964
+  ],
+  "residual_gram": [
+    [
+      2.595149673963762e-16,
+      7.764088115223494e-12,
+      6.572734120995477e-16,
+      1.0645786843038503e-20,
+      -5.6927157046419655e-12
+    ],
+    [
+      7.764088115223356e-12,
+      0.0024735985323949745,
+      -3.176427009958657e-08,
+      -8.999476458139788e-16,
+      7.41451474554358e-07
+    ],
+    [
+      6.57273412094297e-16,
+      -3.176427010652546e-08,
+      1.1254355032300154e-06,
+      8.218172788973176e-17,
+      -6.672750797980921e-08
+    ],
+    [
+      1.0645786843038575e-20,
+      -8.999476458140766e-16,
+      8.218172788971361e-17,
+      7.354983415374723e-21,
+      1.3069186922867465e-14
+    ],
+    [
+      -5.6927157046419784e-12,
+      7.414514745541819e-07,
+      -6.672750797984585e-08,
+      1.306918692286744e-14,
+      0.0010301538302783513
+    ]
+  ],
+  "vs_dense": {
+    "public": {
+      "err": 0.059212867872976645,
+      "mismatch": 2.2147422706108787e-05,
+      "dense_norm": 8.896855861086053,
+      "direct_norm": 8.896952749421233
+    },
+    "sampled_positive_in_band": {
+      "err": 0.05921286783796206,
+      "mismatch": 2.214742267990578e-05,
+      "dense_norm": 8.896855861086053,
+      "direct_norm": 8.896952749427864
+    },
+    "sampled_positive": {
+      "err": 0.03211145918191437,
+      "mismatch": 6.513506283091921e-06,
+      "dense_norm": 8.896855861086053,
+      "direct_norm": 8.896706040057257
+    },
+    "sampled_real": {
+      "err": 0.03209600956979679,
+      "mismatch": 6.507240356498948e-06,
+      "dense_norm": 8.896855861086053,
+      "direct_norm": 8.896706314215878
+    },
+    "sampled_real_stencil": {
+      "err": 0.03209600956938964,
+      "mismatch": 6.507240356333832e-06,
+      "dense_norm": 8.896855861086053,
+      "direct_norm": 8.896706314215686
+    }
+  },
+  "archived_stencil_error": 0.032096009569389725
+}
