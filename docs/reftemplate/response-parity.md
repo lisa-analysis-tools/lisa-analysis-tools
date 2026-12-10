@@ -79,3 +79,16 @@ differences at the supported edges. This identifies the largest contribution
 in this proposal. Both sparse proposals were accepted and exceeded the 0.1
 heterodyne-versus-fallback budget.
 [Paired waveforms and operator controls](../../scripts/validation/response_parity/mbhb19-heterodyne-4d145794.jsonl)
+
+## Two other mixed-proposal controls
+
+On source 3 the full-knot correction reproduced its fallback to within 5.7e−10,
+while the fallback differed from production by 14.013 at the reference.
+Anchoring the predicted change to production gave errors of 0.0269 and 3.728
+at 1× and 10×. On source 18 the corresponding reference discrepancy was
+0.0588 and the anchored errors were 0.0462 and 0.0615. For both sources the
+sparse guard selected the fallback at both proposals. In these four cases the
+returned sparse waveform had zero measured difference from its independently
+evaluated fallback. The production anchor is an offline diagnostic of the predicted
+change. [Source 3](../../scripts/validation/response_parity/mbhb03-heterodyne-dc5f9ccd.jsonl) ·
+[Source 18](../../scripts/validation/response_parity/mbhb18-heterodyne-6b06df6f.jsonl)
