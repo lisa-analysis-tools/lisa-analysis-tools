@@ -2,6 +2,9 @@
 
 Run with --rank to read the eight pilot compare JSONLs without loading a waveform.
 Run one selected --index per process with its independent pilot --cache and a new --out.
+On CUDA, pass --backend cuda12x or cuda13x and a pilot dense cache made on that
+backend. Pass --catalogue for the directory containing the eight pilot compare
+JSONLs to rank. The default ranks the archived CPU catalogue.
 """
 
 import argparse
@@ -11,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+import emri_run2_sweep as sweep
 import heterodyned_templates as h
 from emri_direct_control import direct_control
 from mbh_knot_sweep import norm
@@ -68,7 +72,7 @@ def measurements(wf, theta, grid, sync, kw, weights, dense, evaluate):
                 )
                 diff = direct[:, j : j + 1] - dense[:, j : j + 1]
                 errors.append(norm(h.make_inner(w), diff))
-            counts = np.bincount(np.asarray(wf.last_segment_mode).ravel(), minlength=3).tolist()
+            counts = sweep.counts(wf.last_segment_mode)
             if case == "exact" and counts[1]:
                 raise RuntimeError("The exact control contains track-summed segments")
             yield dict(
@@ -110,8 +114,6 @@ def main():
         )
     if args.out.exists():
         p.error(f"Output already exists: {args.out}")
-    import emri_run2_sweep as sweep
-
     args.phase, args.coverage = "compare", "pilot"
     with np.load(args.cache, allow_pickle=False) as cache:
         cached_setup = json.loads(cache["setup"].item())

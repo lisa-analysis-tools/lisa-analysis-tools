@@ -78,16 +78,28 @@ def test_sensitivity_ranks_only_catalogue_references(tmp_path):
     assert sensitivity.ranked_references(tmp_path)[:2] == [(2, 0.5), (4, 0.4)]
 
 
-def test_sensitivity_changes_one_setting_and_partitions_weighted_error():
+@pytest.mark.parametrize("device_mode", [False, True])
+def test_sensitivity_changes_one_setting_and_partitions_weighted_error(device_mode):
     from types import SimpleNamespace
 
     dense = np.ones((3, 2, 1), dtype=complex)
     weights = np.eye(3)[:, :, None, None] * np.array([1.0, 4.0])[None, None, :, None]
     wf = SimpleNamespace(n_side=77, cubic_tol=0.77)
 
+    class DeviceMode:
+        def __init__(self, value):
+            self.value = value
+
+        def __array__(self, *args, **kwargs):
+            raise TypeError("CuPy requires an explicit transfer to the host")
+
+        def get(self):
+            return self.value
+
     def evaluate(wf, theta, grid, sync, **kw):
         track = wf.cubic_tol >= 0
-        wf.last_segment_mode = np.array([[1 if track else 2] * 2])
+        modes = np.array([[1 if track else 2] * 2], dtype=np.int8)
+        wf.last_segment_mode = DeviceMode(modes) if device_mode else modes
         delta = np.ones_like(dense) * (1j * wf.cubic_tol / wf.n_side if track else 0)
         return ((dense + delta)[None], np.array([0.5]), np.array([42.0])), 0.01
 

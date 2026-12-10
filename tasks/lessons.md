@@ -147,3 +147,7 @@ modules is something to ask for first, with the expected memory, or to hand over
 For cross-backend parity, choose pixel and noise-weighted tolerances against the measured
 proposal displacement before running the real cases. Verify that a missing or reversed
 correction fails even when every backend agrees at the reference.
+
+Segment-route diagnostics use the waveform's array backend. Reuse the sweep's
+explicit device-to-host conversion in validation reports and exercise it with an
+array that refuses implicit NumPy conversion.
