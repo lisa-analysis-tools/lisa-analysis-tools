@@ -437,10 +437,12 @@ class NativeHermiteTemplate:
     mode-samples evaluated directly because their cell bound exceeded 0.6 rad. A row sent
     to the full waveform records NaN and zero respectively. The bound concerns only the
     relative carrier of the fitted cubics. Waveform error still needs independent validation.
+    With a ``reference_clock``, each set_reference first binds it to the reference and takes
+    its tracks and full reference waveform (the reference's merger day).
     """
 
     def __init__(self, waveform, grid, fallback, row_keywords, *, full_reference_waveform=None,
-                 correction_backend="auto"):
+                 correction_backend="auto", reference_clock=None):
         self.xp = xp = waveform.xp
         if is_jax_module(xp):
             raise ValueError("native_hermite does not support a JAX response or traced evaluation")
@@ -456,6 +458,7 @@ class NativeHermiteTemplate:
         self._prepare_cells = resolve_kernel(waveform, correction_backend, "mbh_hermite_cells")
         self._evaluate_signal = resolve_kernel(waveform, correction_backend, "mbh_hermite_signal")
         self._row_keywords = row_keywords
+        self._reference_clock = reference_clock
         self._reference = None
         self.last_reason = np.empty(0, dtype=object)
         self.last_heterodyned = np.empty(0, dtype=bool)
@@ -518,6 +521,10 @@ class NativeHermiteTemplate:
             yield values[: len(params)], {**kw, **row_kw}
 
     def set_reference(self, *params, **kwargs):
+        clock = self._reference_clock
+        if clock is not None:
+            clock.set(params, kwargs)
+            self.waveform, self._full_reference_waveform = clock.tracks, clock.full
         self._reference = None
         rows = self._rows(params, kwargs)
         p, kw = next(rows)

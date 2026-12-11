@@ -1,15 +1,17 @@
 """Small GBT spline fits on a detector-time lattice and an opt-in genuine Mojito binary."""
 
 import os
+from copy import copy
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import pytest
 
 from lisatools.reftemplate import HeterodynedTemplate, segment_grid
 from lisatools.response.tdionfly import TDTDIOutput
-from lisatools.sources.bbh.native_heterodyne import _phase_bound
-from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
+from lisatools.sources.bbh.native_heterodyne import NativeHermiteTemplate, _phase_bound
+from lisatools.sources.bbh.reftemplate import _ReferenceClock, mbh_heterodyned_template
 from lisatools.sources.waveformbase import TDTDIOnFlyWaveformBase
 
 
@@ -86,7 +88,7 @@ def assert_fields(got, expected):
 
 def test_opt_in_and_matching_fallback():
     wf = Waveform()
-    assert isinstance(mbh_heterodyned_template(wf), HeterodynedTemplate)
+    assert isinstance(mbh_heterodyned_template(wf), NativeHermiteTemplate)
     assert isinstance(mbh_heterodyned_template(wf, method="sparse"), HeterodynedTemplate)
     with pytest.raises(ValueError, match="method"):
         mbh_heterodyned_template(wf, method="typo")
@@ -107,8 +109,9 @@ def test_response_grid_only_changes_correction_tracks():
     wf = Waveform()
     policy = NativeKnotGrid(4)
     with pytest.raises(ValueError, match="native_hermite"):
-        mbh_heterodyned_template(wf, response_grid=policy)
-    het = mbh_heterodyned_template(wf, method="native_hermite", response_grid=policy)
+        mbh_heterodyned_template(wf, method="sparse", response_grid=policy)
+    het = mbh_heterodyned_template(wf, response_grid=policy)
+    assert isinstance(het, NativeHermiteTemplate)
     het.set_reference(0.0)
     assert het._reference[0].x.size == 6  # four TDI evaluations and two zero anchors
     assert_fields(het(0.0), exact(wf, 0.0))
@@ -240,6 +243,81 @@ def test_mode_identity_and_invalid_reference_lifecycle():
         het.set_reference(0.0, merger_time=100.0)
     het.set_reference(0.1)
     assert_fields(het(0.1), exact(wf, 0.1))
+
+
+class DayWaveform(Waveform):
+    """Records the response setting of every track build. data_t0 = 1000.5, 64 s of data."""
+
+    waveform_t0 = 43198.0  # merger_time 0.0 -> day 0; 4.0 -> 43202 s -> day 1
+    response_epoch = "merger_day"
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def with_response_epoch(self, setting):
+        bound = copy(self)  # shares self.seen
+        bound.response_epoch = setting
+        return bound
+
+    def build_tdi_tracks(self, intrinsic, **kwargs):
+        self.seen.append(self.response_epoch)
+        return super().build_tdi_tracks(intrinsic, **kwargs)
+
+
+def test_reference_day_is_shared_by_reference_proposals_and_fallback():
+    wf = DayWaveform()
+    het = mbh_heterodyned_template(wf)
+    het.fallback(0.0, merger_time=4.0)  # before any reference: the waveform's own setting
+    assert wf.seen == ["merger_day"]
+    wf.seen.clear()
+    het.set_reference(0.0, merger_time=0.0)
+    het(0.0, merger_time=4.0)
+    het.fallback(0.0, merger_time=4.0)
+    assert wf.seen and set(wf.seen) == {0.0}
+    het.set_reference(0.0, merger_time=4.0)
+    assert wf.seen[-1] == 86400.0
+    assert wf.response_epoch == "merger_day"  # the caller's object is never changed
+    het.set_reference(0.0, merger_time=0.0)
+    assert wf.seen[-1] == 0.0  # re-derived from the original objects
+
+
+@pytest.mark.parametrize("setting", [7.0, None])
+def test_fixed_and_ordinary_settings_are_left_alone(setting):
+    wf = DayWaveform()
+    wf.response_epoch = setting
+    het = mbh_heterodyned_template(wf)
+    het.set_reference(0.0, merger_time=4.0)
+    het(0.0, merger_time=0.0)
+    assert set(wf.seen) == {setting}
+
+
+def test_reference_clock_unit():
+    wf, other = DayWaveform(), object()
+    clock = _ReferenceClock(wf, wf, None, other)
+    assert clock.tracks is wf and clock.full is None and clock.generator is other
+    clock.set((0.0,), {"merger_time": 4.0})
+    assert clock.tracks.response_epoch == 86400.0
+    assert clock.full is None and clock.generator is other
+    clock.set((0.0, 0.0), {})  # the last positional parameter
+    assert clock.tracks.response_epoch == 0.0
+    clock.set((0.0, 4.0), {"merger_time": None})
+    assert clock.tracks.response_epoch == 86400.0
+    with pytest.raises(ValueError, match="one template"):
+        clock.set((0.0,), {"merger_time": np.array([0.0, 4.0])})
+
+
+def test_sparse_template_shares_the_reference_day():
+    wf = DayWaveform()
+    het = mbh_heterodyned_template(wf, method="sparse")
+    with mock.patch.object(HeterodynedTemplate, "set_reference") as core:
+        het.set_reference(0.0, merger_time=4.0)
+    core.assert_called_once_with(0.0, merger_time=4.0)
+    het.fallback(0.0, merger_time=0.0)
+    assert wf.seen == [86400.0]
+    with mock.patch("lisatools.sources.bbh.reftemplate.MBHCarrierTracks"):
+        het.tracks_of((0.0,), None, merger_time=0.0)
+    assert wf.seen == [86400.0] * 2
 
 
 @pytest.mark.skipif(
