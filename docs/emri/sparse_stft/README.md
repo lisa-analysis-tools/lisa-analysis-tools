@@ -141,8 +141,11 @@ The kernel `STFTFresnelWrap.sum_tracks` (bound in `binding_detector.cxx`) takes,
 channel, segment), `(amp, phase, f, fdot)` at the midpoint and adds
 `0.5 * STFTFresnel::get_fourier_value(...)` over the `half_width` bins around the mid-segment
 frequency into `(row, channel, segment, bin)`. That is the windowed transform of a linear chirp
-`amp cos(phase + 2 pi f tau + pi fdot tau^2)`, exact for any sweep width; the amplitude is constant
-across the segment (the kernel accepts a slope; the EMRI path does not pass one). Conventions,
+`amp cos(phase + 2 pi f tau + pi fdot tau^2)`, exact for any sweep width. By default
+(`linear_envelope=True`, since `172e6ae7`; the option is `6455af52`) the amplitude is linear about
+the midpoint: the signed derivative of the response-amplitude spline enters the first Fresnel
+moment, through response nulls too. `linear_envelope=False` keeps it constant across the
+segment, the earlier default. Conventions,
 those of the STFT likelihood: pixel = `dt * rfft(w * x)`, positive-frequency half (the
 negative-frequency image is neglected), Fourier origin at the segment start. A negative amplitude
 becomes `(|amp|, phase + pi)`, a negative frequency is mirrored, `|fdot|` is floored at 1e-22.
@@ -289,6 +292,7 @@ Settings beyond `EMRITDIWaveform`'s (all in `kwargs`, so a waveform can be rebui
 | --- | --- | --- |
 | `cubic_tol` | 0.03 rad | Edge phase error a linear chirp may leave before a segment goes dense. The main accuracy/speed knob: 0.003 cuts the plunging mismatch 7x for +25% CPU time (`results.md`). |
 | `fallback_via_polarizations` | `False` | Which exact series fills dense segments: TDI-on-the-fly with `stop_taper` (`False`) or the production response (`True`, exact and 20x cheaper per sample). |
+| `linear_envelope` | `True` | Signed amplitude derivative in the first Fresnel moment on track segments (`False`: constant amplitude). On the 240 Run 2 proposals it took those above 0.1 against dense production from 116 to 0 for 1.13x CPU time ([run 2 validation](../../reftemplate/run2-validation.md)). |
 | `n_side` | 30 | Bins kept beyond half a harmonic's sweep, each side, on track segments. |
 | `max_half_width` | `None` | Cap on a track segment's band half-width; wider goes dense. |
 | `sparse_dt` | 43200 s | Largest spacing of the sparse response grid. |
@@ -360,7 +364,8 @@ In order of what they decide.
    the Fresnel segments (1.2e-5 white / 1.5e-5 noise-weighted over them at `cubic_tol` 0.03).
    The tracks themselves are better than the linear-chirp model built on them: summed densely
    they match the exact channels to 6e-6 - 2e-5 in most segments. Candidates: the amplitude
-   slope the kernel already accepts (`linear_envelope`), or sampling each track inside the
+   slope the kernel already accepts (`linear_envelope`, now the default as the signed first
+   moment, `172e6ae7`), or sampling each track inside the
    segment and taking a small FFT (the het-FFT design of the GB STFT,
    `docs/specs/2026-07-10-stft-gb-fresnel-accuracy-and-het-fft-successor.md`).
 6. **Track accuracy anomalies: resolved (2026-11-23).** The tracks were off by up to 1.8e-3 in

@@ -149,8 +149,11 @@ against its own singletons in both batch orders.
 
 Repeat the two `emri_direct_backend_parity.py` commands and `--method direct`
 timings with `--linear-envelope` and fresh output filenames to exercise the
-signed first Fresnel moment. The dense and heterodyned benchmarks above provide
-the independent costs on the same inputs.
+signed first Fresnel moment. Since `172e6ae7` that moment is the waveform's
+default (`linear_envelope=True`), so these runs check the default path; the
+drivers pass `linear_envelope=False` explicitly without the flag, so the commands
+above keep the recorded constant-amplitude transform. The dense and heterodyned
+benchmarks above provide the independent costs on the same inputs.
 
 For the historic synthetic plunge fixture, the dense and sparse timers synchronize the device at both ends of each call. Its optional analytic A/E/T statistic is specific to that fixture.
 
@@ -158,6 +161,9 @@ For the historic synthetic plunge fixture, the dense and sparse timers synchroni
 python scripts/emri/compare_sparse_stft_vs_dense.py --preset plunging --backend cuda12x \
     --fallback-via-polarizations --repeat 3 --no-show
 ```
+
+Add `--linear-envelope` to this command for the default projection; without it the
+script keeps the constant-amplitude transform of its recorded runs.
 
 ## Direct MBHB checkout
 

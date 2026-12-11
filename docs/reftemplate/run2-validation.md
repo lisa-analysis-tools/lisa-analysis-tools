@@ -106,10 +106,12 @@ midpoint amplitude is zero. [Source 3 linear model](../../scripts/validation/emr
 The public option `linear_envelope=True` of `EMRISparseSTFTWaveform` adds the
 signed amplitude derivative to the first Fresnel moment (`6455af52`). Rerun at
 `04ea049f` on the CPU extension `720139e9…`, it reduced the reference error
-against dense production on every source. The default stays
-`linear_envelope=False`. For EMRIs, 0.1 is a diagnostic level, not a budget.
+against dense production on every source. Since `172e6ae7` the default is
+`linear_envelope=True`; `linear_envelope=False` gives the constant-amplitude
+transform, the default when these runs were made (the "Default" columns and
+rows below). For EMRIs, 0.1 is a diagnostic level, not a budget.
 
-| Source | Default: reference / 1× / 10× | `linear_envelope=True`: reference / 1× / 10× | Moment mismatch at the reference |
+| Source | Default (`False`): reference / 1× / 10× | `linear_envelope=True`: reference / 1× / 10× | Moment mismatch at the reference |
 |---:|---|---|---:|
 | 0 | 0.0851 / 0.0840 / 0.0946 | 0.0277 / 0.0279 / 0.0274 | 1.68e-6 |
 | 1 | 0.0311 / 0.0308 / 0.0337 | 0.0233 / 0.0235 / 0.0243 | 1.68e-6 |
@@ -168,6 +170,10 @@ uv run --no-sync python -Bu scripts/validation/emri_run2_sweep.py --phase compar
   --coverage pilot|remaining --index "$i" --backend cpu [--linear-envelope] \
   --cache "$dense_cache" --out "compare$tag.jsonl"
 ```
+
+The drivers pass the setting explicitly (`172e6ae7`): without `--linear-envelope`
+they keep `linear_envelope=False`, as recorded, so these commands reproduce the
+receipts under the new default.
 
 ### Comparison with the stored injections
 
