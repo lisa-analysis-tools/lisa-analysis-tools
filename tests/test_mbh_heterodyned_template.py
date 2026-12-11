@@ -39,7 +39,8 @@ LATE = _changed(t_merge=t_merge + 2000.0)
 def _waveform(stft_dt=DAY, **kwargs):
     """30 days at 5 s, one-day STFT segments (``stft_dt=None``: an FD target); with
     start_freq = 2e-4 the signal lasts 12.8 days (days 7.2 to 20). ``kwargs`` go to the
-    waveform."""
+    waveform; ``merger_response="onfly"`` unless given (the sparse template and the raw track
+    APIs refuse the bounded merger)."""
     return PhenomTHMTDIOnFlyWaveform(
         waveform_kwargs=dict(
             higher_modes=[21, 33, 44],
@@ -62,7 +63,7 @@ def _waveform(stft_dt=DAY, **kwargs):
         freq_min=1e-5,
         freq_max=0.1,
         force_backend="cpu",
-        **kwargs,
+        **{"merger_response": "onfly", **kwargs},
     )
 
 
@@ -89,7 +90,7 @@ def _settings(**changes):
 class FactoryInputTest(unittest.TestCase):
     def test_needs_an_stft_waveform(self):
         with self.assertRaisesRegex(ValueError, "STFT"):
-            mbh_heterodyned_template(types.SimpleNamespace(analysis_domain="FD"))
+            mbh_heterodyned_template(types.SimpleNamespace(analysis_domain="FD"), method="sparse")
 
     def test_fallback_on_another_grid(self):
         fewer_segments = types.SimpleNamespace(N=int(29 * DAY / DT))
@@ -101,17 +102,21 @@ class FactoryInputTest(unittest.TestCase):
         ):
             with self.subTest(**changes):
                 with self.assertRaisesRegex(ValueError, "grid"):
-                    mbh_heterodyned_template(_settings(), fallback=_settings(**changes))
+                    mbh_heterodyned_template(
+                        _settings(), method="sparse", fallback=_settings(**changes)
+                    )
         with self.assertRaisesRegex(ValueError, "window"):
-            mbh_heterodyned_template(_settings(), fallback=_settings(tukey_alpha=0.1))
+            mbh_heterodyned_template(
+                _settings(), method="sparse", fallback=_settings(tukey_alpha=0.1)
+            )
         for fallback in (_settings(), lambda *params: None):  # same grid; a plain callable
-            mbh_heterodyned_template(_settings(), fallback=fallback)
+            mbh_heterodyned_template(_settings(), method="sparse", fallback=fallback)
 
     def test_fallback_with_some_grid_settings_is_checked(self):  # not taken for a plain callable
         seven = _settings()
         del seven.freq_max
         with self.assertRaisesRegex(AttributeError, "freq_max"):
-            mbh_heterodyned_template(_settings(), fallback=seven)
+            mbh_heterodyned_template(_settings(), method="sparse", fallback=seven)
 
 
 @unittest.skipUnless(phentax_available, "phentax not available")
@@ -120,7 +125,7 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
     def setUpClass(cls):
         cls.wf = _waveform()
         cls.grid = segment_grid(cls.wf)
-        cls.het = mbh_heterodyned_template(cls.wf)
+        cls.het = mbh_heterodyned_template(cls.wf, method="sparse")
         cls.het.set_reference(*THETA)
         cls.h0 = cls.het.fallback(*THETA)[0]
 
@@ -167,7 +172,7 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
         envelope varies fast relative to itself. This fixture has no near-null (no envelope dips
         below 30 % near the merger): the extra nodes go to the last hours before the merger, and
         a later arrival is followed more closely than on the marching grid alone."""
-        marching = mbh_heterodyned_template(self.wf, refine=None)
+        marching = mbh_heterodyned_template(self.wf, method="sparse", refine=None)
         marching.set_reference(*THETA)
         refined, given = self.het.correction.nodes, marching.correction.nodes
         extra = np.setdiff1d(refined, given)
@@ -242,7 +247,7 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
         """inc = 0: 7 of the 8 modes vanish (amplitude 0, phase 0 or pi in phentax), so 21 of
         the 24 terms have no carrier. A tilted proposal gives them signal: it must fall back or
         be right (heterodyned, its error was 0.89); one that stays face-on is heterodyned."""
-        het = mbh_heterodyned_template(self.wf)
+        het = mbh_heterodyned_template(self.wf, method="sparse")
         face = _changed(inc=0.0)
         het.set_reference(*face)
         h0 = het.fallback(*face)[0]
@@ -260,7 +265,7 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
             self.assertLess(_relative(out, own, own - h0), 1e-2)  # 7e-8 measured
 
     def test_single_precision(self):
-        double = mbh_heterodyned_template(self.wf, precision="double")
+        double = mbh_heterodyned_template(self.wf, method="sparse", precision="double")
         double.set_reference(*THETA)
         out64 = double(*NEAR)[0]
         out32 = self.het(*NEAR)[0]
