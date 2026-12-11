@@ -12,6 +12,7 @@ This module defines the base wrappers for waveform generation, including the app
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from copy import copy
 from dataclasses import dataclass
 import logging
 import os
@@ -22,7 +23,13 @@ import numpy as np
 # stft_tof merge: fastlisaresponse is retired -- these live in
 # lisatools.response since Phase 3B/3E.
 from ..response import pyResponseTDI
-from ..response.local_clock import fixed_epoch, response_at_epoch
+from ..response.local_clock import (
+    MERGER_DAY,
+    epoch_setting,
+    fixed_epoch,
+    merger_day_origin,
+    response_at_epoch,
+)
 from ..response.tdiconfig import TDIConfig
 from ..response.tdionfly import TDTDIonTheFly, TDTDIOutput
 
@@ -1431,9 +1438,13 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         data_t0: float = None,
         tukey_alpha: float = 0.01,
         force_backend: str = "cpu",
-        response_epoch: Optional fixed absolute time in seconds near the observation.
-            Delayed mode and orbit evaluations subtract this origin for all parameter rows.
-            Detector output labels and support use the observation clock. The default is None.
+        response_epoch: Origin of the delayed-response clock. ``None`` (default): the ordinary
+            absolute clock. A finite float: one fixed absolute time in seconds near the
+            observation, for all parameter rows. ``"merger_day"``: each parameter row's own day
+            boundary nearest its merger, ``rint((waveform_t0 + merger_time) / 86400) * 86400``;
+            the rows of a batch are grouped by origin, one response call per distinct origin.
+            Delayed mode and orbit evaluations subtract the origin. Detector output labels and
+            support use the observation clock.
         node_grid: ``None`` (default) runs the response at the input times. Else a callable
             ``node_grid(times (n,), frequencies (S, n), amplitudes (S, n)) -> (K,)`` returning a
             binary's response nodes, increasing, from ``times[0]`` to ``times[-1]``, K >= 4, from
@@ -1461,7 +1472,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         output_backend: str = None,
         force_backend: str = "cpu",
         node_grid: Callable | None = None,
-        response_epoch: float | None = None,
+        response_epoch: float | str | None = None,
     ) -> None:
 
         if tdi_channels != "XYZ":
@@ -1500,12 +1511,29 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         self.zero_inclination = zero_inclination
         self.node_grid = node_grid
-        self._response_epoch = fixed_epoch(response_epoch)
+        self._response_epoch = epoch_setting(response_epoch)
 
     @property
     def response_epoch(self):
-        """Fixed origin in absolute seconds for delayed response arithmetic only."""
+        """Origin setting of the delayed-response clock: ``"merger_day"``, a fixed origin in
+        absolute seconds or ``None`` (the ordinary clock)."""
         return getattr(self, "_response_epoch", None)
+
+    def with_response_epoch(self, setting):
+        """A shallow copy with the ``response_epoch`` ``setting``; everything else is shared."""
+        waveform = copy(self)
+        waveform._response_epoch = epoch_setting(setting)
+        return waveform
+
+    def _response_origins(self, merger_time, rows: int) -> np.ndarray | None:
+        """Host origins ``(rows,)`` of the delayed-response clock, one per binary, from each
+        binary's own ``merger_time``; ``None`` on the ordinary clock."""
+        setting = self.response_epoch
+        if setting is None:
+            return None
+        if setting == MERGER_DAY:
+            return np.broadcast_to(merger_day_origin(self.waveform_t0, merger_time), (rows,))
+        return np.full(rows, setting)
 
     @property
     def wrapper_kwargs(self):
@@ -1946,13 +1974,20 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
                     nodes = self.xp.broadcast_to(times, (num_modes, times.size))
                 grids.append(nodes)
             layout = np.column_stack([layout, [g.shape[-1] for g in grids]])
+        # Each binary's own delayed-response origin, if any: binaries with different origins run
+        # as separate batches too, one response call per distinct origin.
+        origins = self._response_origins(merger_time, num_binaries)
+        if origins is not None:
+            layout = np.column_stack([layout, np.unique(origins, return_inverse=True)[1]])
         keys, part_of = np.unique(layout, axis=0, return_inverse=True)
         settings = (num_modes, evaluation_times, fill_splines)
         if keys.shape[0] == 1:
             nodes = None
             if grids is not None:
                 nodes = grids[0] if len(grids) == 1 else self.xp.concatenate(grids)
-            return self._build_rows(samples, delay, buffer_time, sky, *settings, nodes)
+            epoch = None if origins is None else float(origins[0])
+            return self._build_rows(samples, delay, buffer_time, sky, *settings, nodes,
+                                    **_keyword("epoch", epoch))
 
         parts = []
         batched = getattr(self, "_batch_responses", None)
@@ -1965,14 +2000,18 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             sky_rows = tuple(p[index] for p in sky)
             nodes = None if grids is None else self.xp.concatenate([grids[b] for b in binaries])
             per_row = (delay[index], buffer_time[index], sky_rows)
+            epoch = None if origins is None else float(origins[binaries[0]])
             if batched is None:
-                parts.append((rows, self._build_rows(own, *per_row, *settings, nodes)))
+                parts.append((rows, self._build_rows(own, *per_row, *settings, nodes,
+                                                     **_keyword("epoch", epoch))))
             else:
                 inputs, metadata = self._prepare_response_rows(own, *per_row, *settings, nodes)
-                prepared.append((rows, inputs, metadata))
+                prepared.append((rows, inputs, metadata, epoch))
         if prepared:
-            outputs = batched(self, [inputs for _, inputs, _ in prepared], fill_splines)
-            for (rows, inputs, metadata), output in zip(prepared, outputs, strict=True):
+            epochs = None if origins is None else [epoch for *_, epoch in prepared]
+            outputs = batched(self, [inputs for _, inputs, _, _ in prepared], fill_splines,
+                              **_keyword("epochs", epochs))
+            for (rows, inputs, metadata, _), output in zip(prepared, outputs, strict=True):
                 parts.append((rows, self._finish_response_rows(output, inputs[0], *metadata)))
         return _join_tracks(parts, self.xp)
 
@@ -2003,18 +2042,21 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         evaluation_times: NDArrayLike,
         fill_splines: bool,
         nodes: NDArrayLike = None,
+        epoch: float = None,
     ) -> OnFlyTracks:
         """Steps 2 to 5.5 of :meth:`build_tdi_tracks` for sub-sources whose ``samples`` (times,
         amplitudes, phases), pads and nodes have the same lengths; ``delay``, ``buffer_time`` and
         ``sky`` (inclination, psi, ra, dec) hold one value per sub-source. ``nodes``: their
-        ``node_grid`` nodes (SSB frame), else the input times."""
+        ``node_grid`` nodes (SSB frame), else the input times. ``epoch``: their delayed-response
+        origin in absolute seconds, ``None`` for the ordinary clock."""
         inputs, metadata = self._prepare_response_rows(
             samples, delay, buffer_time, sky, num_modes, evaluation_times, fill_splines, nodes)
         batched = getattr(self, "_batch_responses", None)
         if batched is None:
-            output = self._response_at_nodes(*inputs, fill_splines)
+            output = self._response_at_nodes(*inputs, fill_splines, **_keyword("epoch", epoch))
         else:
-            output, = batched(self, [inputs], fill_splines)
+            epochs = None if epoch is None else [epoch]
+            output, = batched(self, [inputs], fill_splines, **_keyword("epochs", epochs))
         return self._finish_response_rows(output, inputs[0], *metadata)
 
     def _prepare_response_rows(self, samples, delay, buffer_time, sky, num_modes,
@@ -2105,11 +2147,13 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         )
 
     def _response_at_nodes(self, evaluation_times, padded_times, padded_amplitudes,
-                           padded_phases, sky, fill_splines):
-        """Delayed TDI response of one compatible mode layout on its detector-time nodes."""
-        if getattr(self, "response_epoch", None) is not None:
+                           padded_phases, sky, fill_splines, epoch=None):
+        """Delayed TDI response of one compatible mode layout on its detector-time nodes, on the
+        local clock of origin ``epoch`` (absolute seconds), else on the ordinary clock."""
+        epoch = fixed_epoch(epoch)
+        if epoch is not None:
             return response_at_epoch(self, evaluation_times, padded_times, padded_amplitudes,
-                                     padded_phases, sky, fill_splines)
+                                     padded_phases, sky, fill_splines, epoch)
         tdi_generator = TDTDIonTheFly(
             evaluation_times,
             padded_amplitudes,
@@ -2170,6 +2214,12 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         ]  # reshape and take the time array from the first mode (all modes share the same time array)
 
         return dense_times, tdi_channels
+
+
+def _keyword(name, value):
+    """``{name: value}``, or no keyword for ``None``: a response hook is given an origin only when
+    one is in use, so a hook with the signature that predates it keeps the ordinary clock."""
+    return {} if value is None else {name: value}
 
 
 def _in_batch_order(arrays, parts, xp):
