@@ -28,14 +28,15 @@ merger-grid fixes the reference-free transform differed from dense on-the-fly
 by 0.000155 and from production by 0.5641.
 
 The bounded MBHB production-cadence option returns corrected *summed XYZ* on
-integer detector samples. A direct STFT consumer can use these samples on
-segments intersecting the merger interval. Recompute the entire touched
-segment, or add only the transform of the local difference using that segment's
-own window. For overlapping segments the same physical sample contributes to
-each containing window. Compare both constructions against a full transform
-before enabling the option on the direct branch. EMRI exact-fill can share
-the indexing and windowing contract while keeping its own harmonic selection
-and finite-emission boundary.
+integer detector samples. On the direct branch every window intersecting the
+merger uses those samples. Overlapping windows share one corrected timeline
+and apply their own weights. On MBHB 19 the direct transform at the reference
+differed from its independent bounded dense control by 0.0000331. Both
+differed from configured pyResponse by 0.53148. On source 3 the same errors
+were 0.00204 for the transform and 0.00655 for the dense response. These
+CPU controls are recorded in `docs/direct_stft/bounded-response.md` on
+`feat-mbh-direct-stft`. EMRI exact fill can share the integer sample and
+window placement while retaining its own harmonic selection and emission boundary.
 [Run 2 response measurements](response-parity.md)
 
 1. **Fix the comparison contract.** For a given source, reuse its physical offsets, mode policy, detector orbit, data epoch and settings across methods. Report the norm of the pixel difference in the full window-convolved XYZ inverse covariance and the normalized mismatch. At both proposal scales measure heterodyne versus its own independent fallback, direct versus dense, and each versus an injection where available. Record the fallback's error at the reference. These comparisons answer different questions even when the zero-offset heterodyne exactly reproduces its reference.

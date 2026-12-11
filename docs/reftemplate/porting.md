@@ -23,26 +23,35 @@ the number of delayed evaluations when comparing native, thinned and custom grid
 Any compiled version must retain the exact detector sample labels for each binary,
 including rows evaluated inside a heterogeneous batch. [Response measurements](response-parity.md)
 
-The optional MBHB `merger_response="production"` adds a CPU path in
-`sources/bbh/merger_response.py`. Its port has four parts.
+## Finite-cadence MBHB merger
 
-1. Select the local uniform strain labels on the proposal's own Phenom clock,
-   retaining the parity of the first physical sample when rounding half ticks.
-2. Evaluate the signed mode amplitudes and phases on those labels and sum the
-   incident polarizations. Keep the samples resident for the finite-cadence
-   receiver. Reuse its configured link interpolation, output discard and
-   delayed XYZ combination on the GPU. A JAX equivalent needs that same
-   discrete operator and interpolation order.
-3. Blend the bounded XYZ difference on integer detector indices. Apply the
-   correction once per time sample, including when two STFT windows share it.
-4. For full-knot Hermite proposals, form the difference of the corrected
-   proposal and reference on every touched segment and batch the windowed
-   transforms. Preserve different supports and merger times within a batch.
+`merger_response="production"` selects the bounded receiver in
+`sources/bbh/merger_response.py`. The external Phenom generator supplies the
+modes. The wrapper recovers each row's original uniform strain clock, including
+half-tick rounding, then evaluates the polarizations over the merger and its
+required delay history. With `merger_backend="array"` it calls the configured
+pyResponseTDI receiver on NumPy or CuPy. With `merger_backend="jax"` it uses
+the discrete JAX response. Both return summed XYZ on integer detector indices.
 
-Time these stages separately from intrinsic generation. Compare the output
-of each stage against the CPU option on the same labels, including cases with
-partial or absent merger coverage. Existing continuous delayed-response GPU
-timings do not measure this operation.
+The full- and intermediate-knot Hermite paths sample each touched segment and
+replace its merger samples before transforming the difference. Native/array
+corrections use the waveform's array module on those segments. JAX carries
+the replacement, reference subtraction and FFT through `native_delta`.
+Unpaired detector samples and vacated segments use the full reference. Each
+overlapping segment needs its own window on the shared corrected samples.
+
+On source 19, the CPU JAX and compiled finite receivers returned identical
+detector labels and merger sample ranges at the reference and the mixed 1×
+proposal. Their full-window differences had Run 2 norms of 2.20e-8 and
+2.64e-8, respectively.
+[CPU receiver comparisons](../../scripts/validation/response_parity/production_merger/device-row-19.jsonl)
+
+The remaining host work includes row scheduling, reading support bounds and
+receiver label checks. Measure these alongside mode generation, the receiver,
+Hermite interpolation and segment transforms before deciding whether to fuse
+them. The GPU runner checks the actual receiver as well as the correction.
+The benchmark times the configured dense production waveform on the same rows
+and records the fallback fraction. [GPU checks and timing](gpu-validation.md)
 
 ## Original array implementation and measured costs
 
