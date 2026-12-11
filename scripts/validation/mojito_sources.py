@@ -450,6 +450,8 @@ def mbh_waveform(
         freq_min=1e-5,
         freq_max=0.1,
         force_backend=force_backend,
+        merger_response="onfly",
+        response_epoch=None,
     )
     kw.update(overrides)
     return PhenomTHMTDIOnFlyWaveform(**kw)

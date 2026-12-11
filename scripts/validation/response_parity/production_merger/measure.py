@@ -107,7 +107,7 @@ def measure(index, record, cache, revision, public_receipt, emit):
 
     settings = original.kwargs
     settings["waveform_kwargs"]["coarse_graining_scale_factor"] = setup["onfly_scale"]
-    candidate = type(original)(**settings, merger_response="production")
+    candidate = type(original)(**{**settings, "merger_response": "production"})
     if (candidate.waveform.coarse_graining_scale_factor != original.waveform.coarse_graining_scale_factor
             or candidate.merger_response != "production" or candidate.xp is not np):
         raise ValueError("Unexpected candidate configuration")

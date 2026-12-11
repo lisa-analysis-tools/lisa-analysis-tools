@@ -74,7 +74,7 @@ def run(index, root, cache=None):
     options["waveform_kwargs"] = dict(
         options["waveform_kwargs"], coarse_grain=True, coarse_graining_scale_factor=12
     )
-    b = PhenomTHMTDIOnFlyWaveform(**options)
+    b = PhenomTHMTDIOnFlyWaveform(**{**options, "merger_response": "onfly", "response_epoch": None})
     g = preset.checked_grid(a)
     params = tuple(np.array([v]) for v in src.theta)
     ra, dec, tc = params[-3:]
