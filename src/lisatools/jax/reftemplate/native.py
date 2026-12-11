@@ -242,12 +242,17 @@ class JaxNativeHermiteTemplate(NativeHermiteTemplate):
 
     def set_reference(self, *params, **kwargs):
         self._packed = None
+        self._reference_patches = None
         super().set_reference(*params, **kwargs)
         try:
             ref, cache, (h0, *_) = self._reference
             packed = _pack(ref)
             edge = packed if ref.full_reference is None else _pack(ref.full_reference[0])
             self._packed = packed, edge, bucket(cache, self.xp), device(h0[0])
+            if getattr(self.waveform, "merger_response", "onfly") == "production":
+                ref_patch = _pack_patch(ref)
+                edge_patch = ref_patch if ref.full_reference is None else _pack_patch(ref.full_reference[0])
+                self._reference_patches = ref_patch, edge_patch
         except Exception:
             self._reference = None
             raise
@@ -263,8 +268,7 @@ class JaxNativeHermiteTemplate(NativeHermiteTemplate):
         grid = self.grid
         patches = None
         if ref.merger is not None or prop.merger is not None:
-            ref_patch = _pack_patch(ref)
-            edge_patch = ref_patch if ref.full_reference is None else _pack_patch(ref.full_reference[0])
+            ref_patch, edge_patch = self._reference_patches
             patches = ref_patch, _pack_patch(prop), edge_patch
         delta, peak, count, valid = native_delta(
             packed,

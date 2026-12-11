@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from lisatools.sources.bbh import merger_response as mr
-from lisatools.reftemplate import NativeKnotGrid
+from lisatools.reftemplate import NativeKnotGrid, segment_grid
 from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
 from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
 from tests.test_mbh_native_heterodyne import Waveform, exact
@@ -153,8 +153,6 @@ class FakeMerger(Waveform, PhenomTHMTDIOnFlyWaveform):
         return tr, mr.MergerSamples(pos, np.full((3, 24), 2 + x))
 
     def __call__(self, *args, **kwargs):
-        from lisatools.reftemplate import segment_grid
-
         t, signal = self.compute_tdi_channels(*args, **kwargs)
         return (
             segment_grid(self).transform(signal.reshape(len(t), 3, -1, self.nperseg)),
@@ -258,6 +256,7 @@ def test_bounded_intermediate_changes_use_full_reference_and_fallback(backend):
     # merger. On vacated samples the correction must remove the full reference.
     moved = (*prop[:-1], np.array(8.0))
     clock = wf.data_t0 + wf.dt * np.arange(wf.nperseg)
+
     def first_segment(model, params):
         labels, xyz = model.compute_tdi_channels(*params)
         loc = np.rint((clock - labels[0, 0]) / wf.dt).astype(int)
@@ -265,8 +264,6 @@ def test_bounded_intermediate_changes_use_full_reference_and_fallback(backend):
         keep = (loc >= 0) & (loc < xyz.shape[-1])
         out[:, keep] = xyz[0][:, loc[keep]]
         return out
-
-    from lisatools.reftemplate import segment_grid
 
     full0, small0 = (first_segment(m, args(0)) for m in (wf, thin))
     shifted = first_segment(thin, moved)
