@@ -707,14 +707,15 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         args = [xp.broadcast_to(xp.asarray(v), (rows,)) for v in intrinsic]
         clocks = []
         limits = []
+        steps = []
         for i in range(rows):
             ref = {k: v[i:i + 1] if np.size(v) > 1 else v for k, v in reference.items()}
             params, *_ = self._uniform_clock.initial_processing(
                 *(self._to_jax(v[i:i + 1]) for v in args), delta_t=self.dt, T=self.dt, **ref
             )
-            _check_uniform_step(
-                phentax.waveform.mass_to_second(params.Mdelta_t, params.total_mass).item(), self.dt
-            )
+            # Phentax's uniform step of this row [s], read to the host once after the loop.
+            row_step = phentax.waveform.mass_to_second(params.Mdelta_t, params.total_mass)
+            steps.append(jnp.ravel(row_step))
             # The uniform grid counts backwards from Mt_end with t >= Mt_min.
             # Check the adjacent candidate in the same mass units as Phentax.
             last = jnp.floor((params.Mt_end - params.Mt_min) / params.Mdelta_t).astype(jnp.int64) + 1
@@ -726,6 +727,8 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             if with_clock:
                 limits.append((params, last))
             clocks.append(jnp.stack((seconds, last), axis=-1))
+        for step in np.asarray(jnp.concatenate(steps), dtype=np.float64):
+            _check_uniform_step(float(step), self.dt)
         clock = self._from_jax(jnp.concatenate(clocks))
         ssb_first = clock[:, 0] + xp.asarray(merger_time) + self.waveform_t0
         start = -xp.rint((self.data_t0 - ssb_first) / self.dt).astype(xp.int64)
