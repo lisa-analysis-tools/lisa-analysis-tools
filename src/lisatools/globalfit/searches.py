@@ -5,6 +5,7 @@ Global fit interface with external search results.
 from __future__ import annotations
 
 import os
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
 from abc import ABC, abstractmethod
 import logging
 from eryn.prior import ProbDistContainer
@@ -186,7 +187,7 @@ class BaseSearchInterface(ABC):
         return {
             "prior": self.draw_from_distribution,
             "distribution": self.draw_from_distribution,
-            "samples": self.draw_from_point_value, #todo: add a density estimation method for samples and switch to  `draw_from_distribution`
+            "samples": self.draw_from_distribution,
             "point_estimate": self.draw_from_point_value,
             "catalog": self.draw_from_point_value,
         }
@@ -732,6 +733,35 @@ class BaseSearchInterface(ABC):
             covs[leaf] = np.cov(samples[leaf], rowvar=False)
         return covs
 
+    def fit_gmm_to_samples(self, samples: np.ndarray) -> callable | list[callable]:
+        """
+        Fits a Gaussian Mixture Model (GMM) to the samples for each leaf and returns the fitted GMMs.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Array of shape (num_leaves, num_samples, num_dim) containing the samples for each leaf.
+
+        Returns
+        -------
+        callable | list[callable]
+            A callable that takes a point and returns the probability density for the GMM of each leaf, or a list of
+            such callables if there are multiple leaves.
+        """
+        from sklearn.mixture import BayesianGaussianMixture
+
+        num_leaves, num_samples, num_dim = samples.shape
+        gmm_models = []
+        for leaf in range(num_leaves):
+            logger.info(f"Fitting GMM to samples of leaf {leaf} with shape {samples[leaf].shape}")
+            gmm = BayesianGaussianMixture(n_components=8, covariance_type='full', random_state=42)
+            gmm.fit(samples[leaf])
+            logger.info(f"GMM fitted")
+
+            gmm_models.append(gmm)
+
+        return gmm_models if num_leaves > 1 else gmm_models[0]
+
     def draw_from_point_value(self,
                             starting_points: np.ndarray,
                             covariances: np.ndarray,
@@ -972,12 +1002,15 @@ class BaseSearchInterface(ABC):
         np.ndarray
             Array of shape (num_temps, num_walkers, num_leaves, num_dim) containing the generated draws for each temperature, walker, leaf, and dimension.
         """
-        if self.search_type in ["prior", "distribution"]:
-
-            if self.search_type == "prior":
+        if self.search_type in ["prior", "distribution", "samples"]:
+            if self.search_type == "distribution":
+                raise ValueError("search_type 'distribution' is not implemented yet. Use 'prior' or 'samples'.")
+            elif self.search_type == "prior":
                 distribution = kwargs.get("priors")[self.branch_name]
             else:
-                raise NotImplementedError("Distribution-based search is not yet implemented.")
+                # check if the search path leads to samples or a distribution weight file
+                samples = self.read_samples_from_file(curr)
+                distribution = self.fit_gmm_to_samples(samples)
 
             return self.search_methods_map[self.search_type](
                 num_walkers=num_walkers,
@@ -988,17 +1021,7 @@ class BaseSearchInterface(ABC):
             )
 
         else:
-            if self.search_type == "samples":
-                samples = self.read_samples_from_file(curr)
-                if samples.shape[1] < 2:  # the covariance of one point is NaN
-                    raise ValueError(
-                        f"samples needs several samples per source; {self.search_path} holds one point per source "
-                        f"(shape {samples.shape}): use search_type point_estimate."
-                    )
-                starting_points = self.wrap_periodic(np.median(samples, axis=1))
-                covariances = self.get_covariance_matrices_from_samples(samples)
-
-            elif self.search_type == "point_estimate":
+            if self.search_type == "point_estimate":
                 starting_points = self.read_samples_from_file(curr)
                 if self.multimodal:
                     # * (num_leaves, num_modes, num_dim), NaN rows as padding: kept, each leaf seeded around its modes
