@@ -26,6 +26,7 @@ Convention reminders (from ``Detector.cu`` and ``configure()``):
 """
 from __future__ import annotations
 
+from copy import copy
 from typing import Tuple
 
 import jax
@@ -123,6 +124,14 @@ class OrbitsWrapJAX:
         obj.sc_e = np.asarray(sc_e, dtype=np.int32)
         obj._link_to_ind = {int(c): i for i, c in enumerate(obj.links)}
         return obj
+
+    def with_table_origins(self, sc_t0: float, ltt_t0: float) -> "OrbitsWrapJAX":
+        """A shallow copy with the spacecraft and light-travel-time table origins ``sc_t0`` and
+        ``ltt_t0``: it shares every table (no device copy), only the two static origins differ."""
+        moved = copy(self)
+        moved.sc_t0 = float(sc_t0)
+        moved.ltt_t0 = float(ltt_t0)
+        return moved
 
     # ---- index helpers ----
     def get_link_ind(self, link_code: int) -> int:

@@ -175,6 +175,41 @@ def test_jax_adapter_traces_once_per_origin():
     assert response_rows._cache_size() > size
 
 
+def test_jax_origin_orbits_share_the_tables():
+    jax = pytest.importorskip("jax")
+    from lisatools.jax.orbits import OrbitsWrapJAX
+    from lisatools.response.local_clock import orbit_arguments
+    from lisatools.response.tdionfly import _get_configured_orbits
+
+    orbits = EqualArmlengthOrbits(dt=3600.0, linear_interp_setup=False, force_backend="cpu")
+    args = _get_configured_orbits(orbits).pycppdetector_args
+    base = OrbitsWrapJAX(*args)
+    origins = (base.sc_t0, base.ltt_t0)
+    for epoch in (BEFORE, AFTER):
+        sc_t0, _, _, ltt_t0, *_ = orbit_arguments(args, epoch)
+        derived = base.with_table_origins(sc_t0, ltt_t0)
+        reference = OrbitsWrapJAX(*orbit_arguments(args, epoch))
+        assert derived.n is base.n and derived.ltt is base.ltt and derived.x is base.x
+        assert (derived.sc_t0, derived.ltt_t0) == (reference.sc_t0, reference.ltt_t0)
+        # the same static data: the same trace as an object built on the translated arguments
+        assert jax.tree_util.tree_structure(derived) == jax.tree_util.tree_structure(reference)
+    assert (base.sc_t0, base.ltt_t0) == origins
+
+
+def test_jax_adapter_shares_one_table_copy_across_origins():
+    pytest.importorskip("jax")
+    from lisatools.jax.reftemplate import mbh
+
+    port = wave("merger_day", "jax")
+    with mock.patch.object(mbh, "response_rows", wraps=mbh.response_rows) as spy:
+        port.build_tdi_tracks(*params(TC - 60.0, TC + 60.0))  # two origins, one batch
+        port.with_response_epoch(None).build_tdi_tracks(*params(TC - 60.0))  # the ordinary clock
+    used = [call.args[-2] for call in spy.call_args_list]
+    assert len({(o.sc_t0, o.ltt_t0) for o in used}) == 3
+    for o in used:
+        assert o.n is used[0].n and o.ltt is used[0].ltt and o.x is used[0].x
+
+
 class _OldHook(_Modes):
     """A subclass with the hook signature that predates the response origin."""
 

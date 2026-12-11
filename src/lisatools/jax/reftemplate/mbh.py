@@ -60,9 +60,19 @@ def response_waveform(waveform):
         return waveform
     wf = copy(waveform)
     args = _get_configured_orbits(wf.orbits).pycppdetector_args
-    # One orbit table per response origin (``None``: the ordinary clock). Its table origins are
-    # static in the trace: one trace per origin and shape.
+    # One orbit object per response origin; ``None`` (the ordinary clock) is the base object, and
+    # every other origin's object shares its device tables. The table origins are static in the
+    # trace: one trace per origin and shape.
     orbits = {}
+
+    def orbits_at(epoch):
+        if None not in orbits:
+            orbits[None] = OrbitsWrapJAX(*args)
+        if epoch not in orbits:
+            sc_t0, _, _, ltt_t0, *_ = orbit_arguments(args, epoch)
+            orbits[epoch] = orbits[None].with_table_origins(sc_t0, ltt_t0)
+        return orbits[epoch]
+
     config = TDIConfigWrapJAX(*(asnumpy(a) for a in wf.tdi_config.pytdiconfig_args))
 
     def batch_responses(wf, inputs, fill_splines, epochs=None):
@@ -77,9 +87,7 @@ def response_waveform(waveform):
         for i, ((t, x, *_), epoch) in enumerate(zip(inputs, epochs, strict=True)):
             capacities = ((x.shape[-1] - 1).bit_length(), (t.shape[-1] - 1).bit_length())
             groups.setdefault((fixed_epoch(epoch), *capacities), []).append(i)
-        for epoch, *_ in groups:
-            if epoch not in orbits:
-                orbits[epoch] = OrbitsWrapJAX(*orbit_arguments(args, epoch))
+        origin_orbits = {epoch: orbits_at(epoch) for epoch, *_ in groups}
         outputs = [None] * len(inputs)
         with waveform_stream(xp):
             for (epoch, *_), members in groups.items():
@@ -98,8 +106,8 @@ def response_waveform(waveform):
                             jnp.full((rows,), t.shape[-1]),
                         )
                     )
-                fields = response_rows(*(jnp.concatenate(v) for v in zip(*packed)), orbits[epoch],
-                                       config)
+                fields = response_rows(*(jnp.concatenate(v) for v in zip(*packed)),
+                                       origin_orbits[epoch], config)
                 start = 0
                 for i in members:
                     t = inputs[i][0]
