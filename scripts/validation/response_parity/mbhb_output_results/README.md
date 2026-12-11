@@ -77,6 +77,8 @@ The receipts are `catalogue/row-00.jsonl` to `catalogue/row-19.jsonl`. Rows 0–
 
 The local clock combined with the bounded production-cadence merger (variant d) has the lowest full error of the four variants on every source at all three points. Its median error is 0.0047 at the reference, 0.00052 for the 1× change and 0.0019 for the 10× change. The largest values are all on source 19: 0.342, 0.0034 and 0.032. Source 19 at the reference is the only value above 0.1. No source exceeds 0.1 in either proposal change.
 
+2026-12-11: variant d is now the constructor default of `PhenomTHMTDIOnFlyWaveform` (`merger_response="production"` with `response_epoch="merger_day"`, the day boundary nearest each row's merger); in this note "the default merger" still means the earlier default, `merger_response="onfly"`.
+
 Each of the two options removes one part of the error, and neither removes the other part:
 
 - The bounded merger removes the merger-day error. With the default merger, the merger days alone exceed 0.1 at the reference on 11 sources with either clock. The largest error is 14.01, on source 3.

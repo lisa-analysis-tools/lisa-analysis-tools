@@ -179,7 +179,7 @@ def mbh_heterodyned_template(
         waveform: A ``TDTDIOnFlyWaveformBase`` (``PhenomTHMTDIOnFlyWaveform``): the tracks.
         method: ``"native_hermite"`` (default) or ``"sparse"``. The former uses PhenomTHM's
             own anchored TDI output splines on NumPy or CuPy, four Hermite subdivisions
-            per union interval and double precision. On unmatched samples this experimental
+            per union interval and double precision. On unmatched samples this default
             method subtracts the full reference or adds the proposal from its configured
             correction grid, each on its own clock. In each occupied subcell it bounds total
             relative phase variation by the width times a Bernstein bound on the absolute phase rate.

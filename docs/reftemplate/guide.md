@@ -11,8 +11,23 @@ Both source factories accept `correction_backend`. Use `"array"` for the NumPy/C
 `"native"` for the compiled CPU or CUDA implementation, and `"jax"` to run the correction and
 supported response operations in JAX from the external generator's tracks. The default,
 `"auto"`, uses the registered native correction kernels when available. Choose the MBHB
-algorithm separately with `method="sparse"` or `method="native_hermite"`; a `NativeKnotGrid`
-can thin the response grid of the latter. [Port coverage](porting.md) · [JAX examples](jax.md)
+algorithm separately: `method="native_hermite"` with full knots is the default (a
+`NativeKnotGrid` can thin its response grid), and `method="sparse"` needs a waveform built with
+`merger_response="onfly"`. [Port coverage](porting.md) · [JAX examples](jax.md)
+
+`PhenomTHMTDIOnFlyWaveform` has two defaults. `merger_response="production"` is the bounded
+merger: the finite pyResponse receiver of order `merger_order` (default 20) at the data `dt`
+(there is no 5 s restriction). `response_epoch="merger_day"` runs each row's delayed response on
+its own clock, with origin `rint((waveform_t0 + merger_time) / 86400) * 86400`, the day boundary
+nearest that row's merger. `waveform_t0` alone is not the origin: Run 2 sets it to
+97729089.327664 s for every source, 92-713 days before the mergers. Opt out with
+`merger_response="onfly"` (the ordinary output splines everywhere) and `response_epoch=None`
+(the ordinary absolute clock); a float fixes one origin. The bounded merger needs `buffer_time`
+(the pyResponse buffer, 15000 s in Run 2); without it the constructor raises "PhenomTHMTDIOnFlyWaveform
+defaults to merger_response='production', which needs the production buffer: pass
+buffer_time=<the pyResponse buffer_time in seconds>, or opt out with merger_response='onfly'."
+Under the bounded merger `build_tdi_tracks` and `evaluate_tdi_tracks` raise. A heterodyned template
+runs its reference, every proposal and the fallback on the reference's merger day.
 
 Each template is a sum of components (EMRI harmonics, MBHB modes); in each TDI channel a component
 is `Re[E exp(i Psi)]`, with the carrier `Psi` increasing in time and the envelope `E` complex and
@@ -55,8 +70,9 @@ wf = PhenomTHMTDIOnFlyWaveform(
     data_td_settings=TDSettings(int(30 * DAY / DT), DT, t0=T0, force_backend="cpu"),
     tdi_generation="2nd generation", tdi_channels="XYZ", sampling_frequency=1.0 / DT,
     start_freq=2e-4, use_reference_time=True, stft_dt=DAY, freq_min=1e-5, freq_max=0.1,
+    buffer_time=15000.0,  # required by the default bounded merger
     force_backend="cpu")
-het = mbh_heterodyned_template(wf)
+het = mbh_heterodyned_template(wf)  # native_hermite, full knots, the reference's merger day
 # m1, m2, s1z, s2z, dist, phi, inc, psi, ra, dec, t_merge: all positional
 theta0 = (1e6, 5e5, 0.3, -0.2, 3e4, 0.7, 1.0, 0.4, 1.3, -0.35, 20 * DAY)
 het.set_reference(*theta0)
@@ -74,8 +90,9 @@ template, start_freqs, start_times = het(*[[v, v] for v in theta0])
 - EMRI, `pin_fallback_modes=True` (recommended for sampling): while a reference is set the fallback
   takes the reference's harmonic list, as the heterodyned rows do. Otherwise it selects its own, and
   where it differs (4 of 15 proposals at one step, 36 d source) its template is `err` 0.6-2.7 away.
-- MBHB: the default is the on-the-fly waveform; `fallback=` takes the dense `PhenomTHMTDIWaveform`
-  on the same STFT grid. With `node_grid=marching_node_grid(a=1)` the on-the-fly waveform is twice
+- MBHB: the default is the on-the-fly waveform, run on the reference's merger day once a reference
+  is set; `fallback=` takes the dense `PhenomTHMTDIWaveform` on the same STFT grid, with
+  `method="sparse"` and `merger_response="onfly"` (native Hermite requires `fallback=None`). With `node_grid=marching_node_grid(a=1)` the on-the-fly waveform is twice
   as fast, but each proposal marches its own nodes (`err` 8.2e-2 at ten steps, near the merger).
 
 ## Row validity for EMRI tables and the sparse MBHB method
@@ -135,9 +152,10 @@ steps. The MBHB figures below use the original marching grid and analytic noise 
 
 ## Choosing the MBHB response knots
 
-The default sparse method evaluates the XYZ response at the reference's marching-grid
-nodes. The Hermite method evaluates the reference and the proposal on each binary's own
-response grid. It forms their demodulated difference in double precision and applies the
+The sparse method evaluates the XYZ response at the reference's marching-grid nodes; it
+needs `merger_response="onfly"`, because the bounded merger refuses the raw tracks. The
+Hermite method, the default with full knots, evaluates the reference and the proposal on
+each binary's own response grid. It forms their demodulated difference in double precision and applies the
 same STFT as the fallback. Both methods return the same waveform fields.
 
 Full and intermediate Hermite use binary64 regardless of the sparse-method `precision`
@@ -152,8 +170,8 @@ template against full fallback to measure its absolute weighted error.
 from lisatools.reftemplate import NativeKnotGrid
 from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
 
-sparse = mbh_heterodyned_template(wf, method="sparse")
-native = mbh_heterodyned_template(wf, method="native_hermite")
+sparse = mbh_heterodyned_template(onfly_wf, method="sparse")  # built with merger_response="onfly"
+native = mbh_heterodyned_template(wf)  # the default: method="native_hermite", full knots
 intermediate = mbh_heterodyned_template(
     wf, method="native_hermite", response_grid=NativeKnotGrid(4, edge_seconds=3600)
 )

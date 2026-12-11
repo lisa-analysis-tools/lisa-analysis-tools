@@ -25,9 +25,20 @@ including rows evaluated inside a heterogeneous batch. [Response measurements](r
 
 ## Finite-cadence MBHB merger
 
-`merger_response="production"` selects the bounded receiver in
-`sources/bbh/merger_response.py`. The external Phenom generator supplies the
-modes. The wrapper recovers each row's original uniform strain clock, including
+`merger_response="production"`, the default of `PhenomTHMTDIOnFlyWaveform`, selects
+the bounded receiver in `sources/bbh/merger_response.py`: order `merger_order`
+(default 20) at the data `dt`, with no 5 s restriction. It requires `buffer_time`;
+without it the constructor raises "PhenomTHMTDIOnFlyWaveform defaults to
+merger_response='production', which needs the production buffer: pass
+buffer_time=<the pyResponse buffer_time in seconds>, or opt out with
+merger_response='onfly'." The other default, `response_epoch="merger_day"`, gives
+each row the origin `rint((waveform_t0 + merger_time) / 86400) * 86400`, the day
+boundary nearest its own merger, not `waveform_t0` (Run 2 sets 97729089.327664 s
+for every source, 92-713 days before the mergers); a heterodyned template keeps
+its reference's day. Opt out with `merger_response="onfly"` and
+`response_epoch=None`. The raw track APIs and `method="sparse"` need
+`merger_response="onfly"`; the template default is `method="native_hermite"` with
+full knots. The external Phenom generator supplies the modes. The wrapper recovers each row's original uniform strain clock, including
 half-tick rounding, then evaluates the polarizations over the merger and its
 required delay history. With `merger_backend="array"` it calls the configured
 pyResponseTDI receiver on NumPy or CuPy. With `merger_backend="jax"` it uses

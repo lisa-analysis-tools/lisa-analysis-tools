@@ -29,16 +29,28 @@ largest squared-error contribution still came from the merger day. The
 largest disagreement in a predicted change was 0.494 at 1× (source 19) and
 3.728 at 10× (source 3).
 
-The optional CPU waveform with `merger_response="production"` computes the
-delayed links at production cadence near merger. Against configured production
+The bounded merger, `merger_response="production"`, computes the delayed links
+at production cadence near merger: the finite receiver of order `merger_order`
+(default 20) at the data `dt`, with no 5 s restriction. It is now the waveform's
+default, together with `response_epoch="merger_day"`; opt out with
+`merger_response="onfly"` and `response_epoch=None`. It requires `buffer_time`
+(the pyResponse buffer); without it the constructor raises "PhenomTHMTDIOnFlyWaveform
+defaults to merger_response='production', which needs the production buffer: pass
+buffer_time=<the pyResponse buffer_time in seconds>, or opt out with
+merger_response='onfly'." The measurements below ran it on the CPU on the ordinary
+clock (`response_epoch=None`). Against configured production
 it reduced the absolute error for all 20 reference waveforms and all 40 mixed
 proposals. The reference median was 0.0187, with a range of 0.00248–0.531.
 The median disagreement in the predicted change was 0.0196 at 1× and 0.0227
 at 10×. Source 19 had the largest change errors, 0.472 and 0.493. Source 8
 was the one change comparison that increased, from 0.01304 to 0.01341 at 1×.
-The full-knot Hermite correction can use this same waveform for its reference,
-proposals and fallback. The direct STFT and reduced-knot implementations still
-use the ordinary on-the-fly response.
+The full-knot Hermite correction, the template default (`method="native_hermite"`),
+uses this same waveform for its reference, proposals and fallback, all on the
+reference's merger day. A `NativeKnotGrid` thins only the correction fits; the
+reference template and fallback keep all their knots and the bounded receiver.
+`method="sparse"` needs `merger_response="onfly"`: the
+bounded merger refuses the raw tracks (`build_tdi_tracks`, `evaluate_tdi_tracks`).
+The direct STFT still uses the ordinary on-the-fly response.
 [Bounded merger results, including the independent injection joins](../../scripts/validation/response_parity/production_merger/README.md)
 
 ## What this measures for a heterodyne
@@ -139,7 +151,9 @@ response by 512. The 47-day reference differences became 0.00573 on source 2
 and 0.00655 on source 3. At the two mixed proposals the worst absolute
 difference was 0.00659. The worst error in a predicted change was 0.00922.
 Each proposal used its own incident modes and physical clock. The local
-receiver processed fewer than 4,000 incident samples per source.
+receiver processed fewer than 4,000 incident samples per source. These runs used
+the configured 5 s data; the waveform has no 5 s restriction: the receiver runs at
+the data `dt` with order `merger_order` (default 20).
 
 Increasing the detector cadence tests a different physical question. With
 the production exterior held fixed, the filtered high-cadence merger on
@@ -155,7 +169,13 @@ fixed and moved the response's internal time origin near merger. The
 fit-versus-direct difference fell from 0.5494 to 0.3392. This identifies
 absolute-clock precision as one contributor. The larger share of the
 original fit error was in the inspiral, on days 28–33. The public catalogue
-uses the original absolute clock.
+used the original absolute clock. The waveform's default is now
+`response_epoch="merger_day"`: each row's origin is
+`rint((waveform_t0 + merger_time) / 86400) * 86400`, the day boundary nearest
+its own merger. `waveform_t0` alone would not do: Run 2 sets it to
+97729089.327664 s for every source, 92-713 days before the mergers. A
+heterodyned template keeps its reference's day for every proposal and the
+fallback. `response_epoch=None` restores the absolute clock.
 [Fixed-knot clock and output-density controls](../../scripts/validation/response_parity/row19-output-fit.md)
 
 ## What changed for the eight EMRI references
