@@ -73,6 +73,93 @@ The same errors split into complete days before the earlier of the reference and
 
 The receipts are `catalogue/row-00.jsonl` to `catalogue/row-19.jsonl`. Rows 0–16 and 18 ran on the CPU native module with SHA-256 `5f4198b3…`, the integration `.venv` build before its December rebuild. Rows 17 and 19 were produced separately on native module `73d16c76…`. To connect the two, row 19 was rerun on `5f4198b3…`. Every digest (production, local, bounded-local and ordinary pixels, and the parameter vector) and every error value matched the committed row 19 receipt bit for bit at all three points. Rows 17 and 19 read the frozen production pixels from the reference cache at the reference point (`production_cached: true`). Every other point, including the row 19 rerun's reference, recomputed production. The driver checked each production pixel digest against the archived survey before scoring. The integration commits recorded in the receipts range from `c7ea7bb6` to `07b3cc1e`. The five loaded response and waveform modules have the same SHA-256 digests in all 20 receipts. Waveforms came from Phentax `a0e6587b`. Each source ran in its own CPU process with `JAX_PLATFORMS=cpu` and `JAX_ENABLE_X64=true`. `PYTHONPATH` contained the BBHx overlay and the Phentax `src` directory, and `MOJITO_DATA_PATH` pointed at the 2.5-second Mojito light data. A source took 26–69 s, and the peak RSS was 7.2 GB, on row 17.
 
+## Combined: local clock with the bounded merger
+
+The local clock combined with the bounded production-cadence merger (variant d) has the lowest full error of the four variants on every source at all three points. Its median error is 0.0047 at the reference, 0.00052 for the 1× change and 0.0019 for the 10× change. The largest values are all on source 19: 0.342, 0.0034 and 0.032. Source 19 at the reference is the only value above 0.1. No source exceeds 0.1 in either proposal change.
+
+Each of the two options removes one part of the error, and neither removes the other part:
+
+- The bounded merger removes the merger-day error. With the default merger, the merger days alone exceed 0.1 at the reference on 11 sources with either clock. The largest error is 14.01, on source 3.
+- The local clock removes the inspiral error before the merger. With the ordinary clock, sources 17 and 19 exceed 0.1 at all three points with either merger option.
+
+The four variants are compared with the same independent production pixels, at the same three parameter points, with the same weights:
+
+- **a**, ordinary clock with the default merger: the frozen ordinary comparisons carried in `catalogue/`.
+- **b**, local clock with the default merger: the step-2 receipts in `catalogue/`.
+- **c**, ordinary clock with the bounded merger: [`../production_merger/row-NN.jsonl`](../production_merger/README.md), measured at `cf8d775f`.
+- **d**, local clock with the bounded merger: `combined/row-NN.jsonl`.
+
+Full 47-day error. Each cell gives a / b / c / d. The reference compares the waveforms with production. The proposal columns compare changes from each variant's own reference.
+
+| Source | Reference | 1× change | 10× change |
+|---:|---:|---:|---:|
+| 0 | 1.75 / 1.75 / 0.0043 / 0.00274 | 0.122 / 0.122 / 0.00343 / 0.000168 | 0.431 / 0.432 / 0.00389 / 0.000543 |
+| 1 | 6.13 / 6.14 / 0.00858 / 0.00373 | 0.0819 / 0.079 / 0.00839 / 0.000199 | 3.29 / 3.29 / 0.0105 / 0.000826 |
+| 2 | 7.13 / 7.12 / 0.00573 / 0.00352 | 0.0108 / 0.0038 / 0.00552 / 0.000269 | 0.082 / 0.0823 / 0.00582 / 0.00102 |
+| 3 | 14.0 / 14.0 / 0.00655 / 0.00132 | 0.0269 / 0.0274 / 0.00611 / 0.0003 | 3.73 / 3.73 / 0.00922 / 0.000777 |
+| 4 | 6.71 / 6.71 / 0.00866 / 0.00363 | 0.0291 / 0.027 / 0.00747 / 0.000366 | 0.304 / 0.307 / 0.00912 / 0.00133 |
+| 5 | 3.65 / 3.65 / 0.00248 / 0.00195 | 0.0067 / 0.00736 / 0.00214 / 9.43e-05 | 0.28 / 0.281 / 0.0025 / 0.000714 |
+| 6 | 1.28 / 1.28 / 0.00425 / 0.00184 | 0.00535 / 0.0014 / 0.00521 / 0.000126 | 0.317 / 0.315 / 0.00584 / 0.000927 |
+| 7 | 0.963 / 0.961 / 0.0179 / 0.00779 | 0.02 / 0.00338 / 0.0186 / 0.000796 | 0.023 / 0.00183 / 0.0216 / 0.00178 |
+| 8 | 0.334 / 0.33 / 0.014 / 0.00441 | 0.013 / 0.000439 / 0.0134 / 0.000314 | 0.0355 / 0.0364 / 0.0153 / 0.000755 |
+| 9 | 0.0292 / 0.0304 / 0.0208 / 0.00503 | 0.0233 / 0.00243 / 0.021 / 0.00105 | 0.11 / 0.11 / 0.026 / 0.00266 |
+| 10 | 2.75 / 2.72 / 0.0262 / 0.00873 | 0.0319 / 0.0224 / 0.0294 / 0.0012 | 0.115 / 0.148 / 0.0309 / 0.00213 |
+| 11 | 0.0404 / 0.0342 / 0.0195 / 0.00279 | 0.0233 / 0.000547 / 0.0229 / 0.000502 | 0.026 / 0.00112 / 0.025 / 0.00108 |
+| 12 | 0.0412 / 0.0416 / 0.00688 / 0.00154 | 0.00898 / 0.0013 / 0.00829 / 0.000364 | 0.0146 / 0.0124 / 0.00998 / 0.00201 |
+| 13 | 0.0464 / 0.0237 / 0.0369 / 0.00797 | 0.0461 / 0.00115 / 0.0454 / 0.00113 | 0.0507 / 0.00621 / 0.0497 / 0.00355 |
+| 14 | 0.0706 / 0.0399 / 0.0609 / 0.0247 | 0.0607 / 0.00104 / 0.0545 / 0.000928 | 0.092 / 0.0408 / 0.0784 / 0.00527 |
+| 15 | 0.025 / 0.0153 / 0.0226 / 0.0122 | 0.0219 / 0.000579 / 0.0205 / 0.000547 | 0.029 / 0.0108 / 0.0268 / 0.00567 |
+| 16 | 0.0686 / 0.0661 / 0.0199 / 0.0116 | 0.0228 / 0.000759 / 0.0213 / 0.000733 | 0.049 / 0.0414 / 0.0239 / 0.00982 |
+| 17 | 0.114 / 0.0256 / 0.107 / 0.0203 | 0.125 / 0.0021 / 0.116 / 0.00208 | 0.156 / 0.00317 / 0.152 / 0.00277 |
+| 18 | 0.0588 / 0.0389 / 0.0534 / 0.0353 | 0.0462 / 0.000961 / 0.0448 / 0.000955 | 0.0615 / 0.0211 / 0.0607 / 0.0196 |
+| 19 | 0.564 / 0.363 / 0.531 / 0.342 | 0.494 / 0.00355 / 0.472 / 0.00343 | 0.517 / 0.0347 / 0.493 / 0.0315 |
+| Median | 0.449 / 0.346 / 0.0187 / 0.00472 | 0.0251 / 0.00226 / 0.0196 / 0.000525 | 0.101 / 0.0411 / 0.0227 / 0.0019 |
+| Maximum (source) | 14.0 (3) / 14.0 (3) / 0.531 (19) / 0.342 (19) | 0.494 (19) / 0.122 (0) / 0.472 (19) / 0.00343 (19) | 3.73 (3) / 3.73 (3) / 0.493 (19) / 0.0315 (19) |
+| Sources above 0.1 | 12 / 11 / 2 / 1 | 3 / 1 / 2 / 0 | 10 / 8 / 2 / 0 |
+
+Sources above 0.1 on the full score:
+
+| Variant | Reference | 1× change | 10× change |
+|---|---|---|---|
+| a | 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 17, 19 | 0, 17, 19 | 0, 1, 3, 4, 5, 6, 9, 10, 17, 19 |
+| b | 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 19 | 0 | 0, 1, 3, 4, 5, 6, 9, 10 |
+| c | 17, 19 | 17, 19 | 17, 19 |
+| d | 19 | none | none |
+
+### Where the remaining error sits
+
+In variant d, most of the remaining squared error falls on the complete days before the merger, on every source and point. The share is at least 63% at the reference (median 87%) and at least 94% for both proposal changes (medians 99.4% and 99.8%). Source 19's reference error of 0.342 splits into 0.316 before the merger and 0.132 on the merger day. The before-merger part is close to variant b's 0.337. The output-fit table below shows the local clock's source 19 reference error against production falling as the output-knot density rises, from 0.363 at density 1 to 0.215 at density 8.
+
+Each cell gives the median, then the maximum with its source in parentheses, then the sources above 0.1.
+
+| Point | Days | a | b | c | d |
+|---|---|---|---|---|---|
+| Reference | before merger | 0.0179; 0.541 (19); 17, 19 | 0.00445; 0.337 (19); 19 | 0.0179; 0.515 (19); 17, 19 | 0.00445; 0.316 (19); 19 |
+| Reference | merger days | 0.246; 14.0 (3); 0–8, 10, 19 | 0.232; 14.0 (3); 0–8, 10, 19 | 0.00327; 0.132 (19); 19 | 0.00156; 0.132 (19); 19 |
+| 1× change | before merger | 0.0192; 0.486 (19); 17, 19 | 0.000523; 0.00354 (19); none | 0.0192; 0.472 (19); 17, 19 | 0.000523; 0.00343 (19); none |
+| 1× change | merger days | 0.00902; 0.122 (0); 0 | 0.00132; 0.122 (0); 0 | 0.00192; 0.00998 (10); none | 3.61e-05; 0.000191 (10); none |
+| 10× change | before merger | 0.0216; 0.502 (19); 17, 19 | 0.00189; 0.032 (19); none | 0.0216; 0.493 (19); 17, 19 | 0.00189; 0.0315 (19); none |
+| 10× change | merger days | 0.0651; 3.73 (3); 0, 1, 3–6, 9, 10, 19 | 0.0403; 3.73 (3); 0, 1, 3–6, 9, 10 | 0.00215; 0.00977 (7); none | 7.3e-05; 0.0017 (19); none |
+
+With the bounded merger, the local clock also lowers the merger-day error on 17 of 20 sources at the reference and 18 of 20 at both proposal scales. For example, source 3's reference merger-day error falls from 0.0021 (c) to 0.00012 (d). On sources 18 and 19, the merger-day errors of c and d differ by less than one part in 10¹¹ at all three points. On sources 0–15, the merger option changes the before-merger errors by less than 0.008%. On sources 16–19, the bounded merger also changes the last complete day before the merger (day index 33), which shifts their before-merger errors slightly. For example, on source 19 at the reference they fall from 0.541 to 0.515 (ordinary) and from 0.337 to 0.316 (local).
+
+### Checks and provenance
+
+`python3 scripts/validation/response_parity/mbhb_output_audit.py scripts/validation/response_parity/mbhb_output_results --combined` passes. For each of the 20 rows, it checks the parameter and production digests at all three points against both `../production_merger/row-NN.jsonl` and the step-2 receipt. It also checks that the frozen ordinary values and merger days are unchanged. It splits c by day from the per-day errors in the production_merger receipts, after checking that they add up to the stored full error.
+
+The combined receipts ran on the rebuilt CPU native module `720139e9…` at integration commit `68716025`, with the `--bounded-all` driver option added in the next commit. The rebuild did not change either local-clock path. The local-clock pixel digests and errors equal the step-2 receipts at all 60 points. Those receipts were made on `5f4198b3…` (rows 0–16 and 18) and `73d16c76…` (rows 17 and 19). On rows 17 and 19, the bounded local-clock pixel digests equal the step-2 values at all three points. All 20 runs read the reference production from the frozen reference cache. The driver checked the cached grid, weights, source row, direct record and frozen ordinary digest. Production at 1× and 10× was recomputed and matched the archived survey digests.
+
+Variant c comes from `cf8d775f`. The merger code has since gained the crop anchoring of `e0371f04`, the array and JAX receivers of `f85ebfb8` and the local epoch of `f5d43a9b`. The crop-clock audit in `../production_merger` shows identical labels for `e0371f04`. The identical merger-day errors of c and d on sources 18 and 19 are consistent with an unchanged patch result. The bounded merger was not rerun with the ordinary clock at the current revision.
+
+The environment matches step 2. One source per process took 40–118 s inside the driver and 45–124 s end to end. The full sequential pass took about 28 minutes, and the peak RSS was 7.07 GB, on source 11. On rows 0–16 and 18, the driver times are 13–53 s longer than in step 2, even though step 2 recomputed the reference production that these runs read from the cache.
+
+Replay one source per process with a fresh output file, then audit:
+
+```sh
+mbhb_output_catalogue.py --index N --bounded-all --reference-cache DIR --out combined/row-NN.jsonl
+python3 scripts/validation/response_parity/mbhb_output_audit.py RESULTS --combined
+```
+
 ## Controls
 
 The ordinary and local delayed responses receive the same signed Phenom modes, physical output knots, detector labels and support at each parameter point. The local calculation subtracts one fixed origin from the padded input knots, detector queries and the spacecraft and link-time table origins. Both clocks fit the output against the original absolute knot labels. Each waveform instance uses the day nearest its catalogue **reference** merger for its entire series. A proposal that crosses midnight still uses that instance's configured origin.

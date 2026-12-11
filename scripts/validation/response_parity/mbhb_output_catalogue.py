@@ -13,7 +13,7 @@ from mbhb_output_changes import VALIDATION, digest, measure_residual
 from mbh_heterodyne_vs_production import archived_steps, evaluate, prepare, selected_trials
 
 
-def run(row, records, cache, emit):
+def run(row, records, cache, emit, bounded_all=False):
     start = perf_counter()
     src, production, ordinary, grid, weights, kw, setup, _ = prepare(
         records / f"row-{row:02d}.jsonl", row, production_buffer=True)
@@ -31,7 +31,7 @@ def run(row, records, cache, emit):
     local = type(ordinary)(**options)
     assert local.response_epoch == local.kwargs["response_epoch"] == epoch
     assert local.waveform.coarse_graining_scale_factor == local.kwargs["waveform_kwargs"]["coarse_graining_scale_factor"] == setup["onfly_scale"]
-    bounded = type(ordinary)(**options, merger_response="production") if row in (17, 19) else None
+    bounded = type(ordinary)(**options, merger_response="production") if bounded_all or row in (17, 19) else None
     if bounded is not None:
         assert bounded.response_epoch == epoch and bounded.merger_backend == "array"
     _, steps = archived_steps(f"S2_mbh{row}")
@@ -104,7 +104,9 @@ if __name__ == "__main__":
     parser.add_argument("--records", type=Path, default=Path(".claude/worktrees/mbh-direct-stft/docs/direct_stft/catalogue-fac6446c"))
     parser.add_argument("--reference-cache", type=Path)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--bounded-all", action="store_true",
+                        help="build the local-clock bounded merger for every row, not just 17 and 19")
     ns = parser.parse_args()
     with ns.out.open("x") as stream:
         run(ns.index, ns.records, ns.reference_cache,
-            lambda r: print(json.dumps(r, allow_nan=False), file=stream, flush=True))
+            lambda r: print(json.dumps(r, allow_nan=False), file=stream, flush=True), ns.bounded_all)
