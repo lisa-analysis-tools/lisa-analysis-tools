@@ -203,15 +203,36 @@ class SparseSTFTWaveformTest(unittest.TestCase):
             np.testing.assert_allclose(np.asarray(one.arr), np.asarray(td.arr), rtol=0,
                                        atol=1e-12 * np.abs(td.arr).max())
 
+    def test_signed_moment_is_the_default(self):
+        """A bare construction projects each track with its signed response-amplitude derivative
+        (the first Fresnel moment) and exports that setting for a rebuild."""
+        import inspect
+
+        from lisatools.sources.emri.waveform import EMRISparseSTFTWaveform
+        from lisatools.stft_tracks import STFTTrackAccumulator
+
+        signature = inspect.signature(EMRISparseSTFTWaveform.__init__)
+        self.assertIs(signature.parameters["linear_envelope"].default, True)
+        self.assertIs(self.sparse.linear_envelope, True)        # built without the option
+        self.assertIs(self.sparse.kwargs["linear_envelope"], True)
+        self.assertIs(self.sparse._sparse_setup()[1].linear_envelope, True)
+        project = STFTTrackAccumulator.__call__
+        with mock.patch.object(STFTTrackAccumulator, "__call__", autospec=True,
+                               side_effect=project) as projected:
+            self.sparse(*PAR, **KW)
+        self.assertEqual(projected.call_count, 1)
+        self.assertIsNotNone(projected.call_args.kwargs.get("amp_derivative"))
+
     def test_kwargs_rebuild_and_inherited_paths(self):
         from lisatools.sources.emri.waveform import EMRISparseSTFTWaveform
 
         kw = self.sparse.kwargs
         for key in ("n_side", "cubic_tol", "max_half_width", "sparse_dt", "stop_taper",
-                    "fallback_via_polarizations", "waveform_class", "stft_dt"):
+                    "fallback_via_polarizations", "linear_envelope", "waveform_class", "stft_dt"):
             self.assertIn(key, kw)
         clone = EMRISparseSTFTWaveform(**kw)
-        np.testing.assert_allclose(clone(*PAR, **KW)[0], self.sparse(*PAR, **KW)[0], rtol=1e-12, atol=0)
+        self.assertIs(clone.linear_envelope, True)
+        np.testing.assert_array_equal(clone(*PAR, **KW)[0], self.sparse(*PAR, **KW)[0])
         self.assertIs(self.sparse.xp, np)
         # the time domain goes through the parent's get_td_signals, on this class's channels
         self.assertIs(type(self.sparse).get_td_signals, type(self.dense).get_td_signals)
@@ -360,6 +381,29 @@ class PolarizationFallbackTest(unittest.TestCase):
         for j in np.flatnonzero(mode == 0):
             self.assertFalse(np.any(out[:, j]))
             self.assertFalse(np.any(ref[:, j]))
+
+    def test_constant_envelope_changes_only_track_segments(self):
+        """``linear_envelope=False`` (the constant-amplitude transform): the same routes, the
+        exact and zero segments bit for bit, and a different projection on track segments."""
+        from lisatools.sources.emri.waveform import EMRISparseSTFTWaveform
+
+        self.assertIs(self.sparse.linear_envelope, True)        # the fixture takes the default
+        moment = self.sparse(*PLUNGE_PAR, **KW)[0][0]
+        mode = self.sparse.last_segment_mode.copy()
+        constant = EMRISparseSTFTWaveform(**{**self.sparse.kwargs, "linear_envelope": False})
+        try:
+            flat = constant(*PLUNGE_PAR, **KW)[0][0]
+            flat_mode = constant.last_segment_mode.copy()
+        finally:
+            del constant                                         # a second FEW generator
+            gc.collect()
+        np.testing.assert_array_equal(flat_mode, mode)
+        self.assertEqual(set(np.unique(mode).tolist()), {0, 1, 2})
+        shared = mode[0] != 1
+        np.testing.assert_array_equal(flat[:, shared], moment[:, shared])
+        changed = [j for j in np.flatnonzero(mode[0] == 1)
+                   if not np.array_equal(flat[:, j], moment[:, j])]
+        self.assertGreater(len(changed), 0)
 
     def test_time_series_matches_the_template_per_segment(self):
         scale_ref = np.abs(self.ref).max()

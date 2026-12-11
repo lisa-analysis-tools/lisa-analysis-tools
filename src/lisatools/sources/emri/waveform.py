@@ -406,7 +406,8 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         *args: As :class:`EMRITDIWaveform`; ``stft_dt`` is required.
         n_side: Bins kept beyond half a harmonic's sweep, each side.
         linear_envelope: Include the signed response-amplitude spline derivative in each
-            track's midpoint expansion. Default False keeps the constant-amplitude transform.
+            track's midpoint expansion, as the first Fresnel moment (default True). ``False``
+            gives the constant-amplitude transform.
         cubic_tol: Largest phase [rad] the linear chirp may leave out at a segment edge before
             the segment is filled from the exact time series.
         max_half_width: Largest band half-width [bins] of a track segment (``None``: no cap).
@@ -427,7 +428,7 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
 
     def __init__(self, *args: Any, n_side: int = 30, cubic_tol: float = 0.03,
                  max_half_width: Optional[int] = None, sparse_dt: float = 43200.0,
-                 stop_taper: float = 120.0, fallback_via_polarizations: bool = False, linear_envelope: bool = False,
+                 stop_taper: float = 120.0, fallback_via_polarizations: bool = False, linear_envelope: bool = True,
                  **kwargs: Any):
         super().__init__(*args, **kwargs)
         if self.analysis_domain != "STFT":

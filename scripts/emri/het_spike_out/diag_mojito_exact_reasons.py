@@ -48,7 +48,7 @@ wf = EMRISparseSTFTWaveform(
     waveform_t0=REF, data_td_settings=TDSettings(N=N, dt=DT, t0=T0), sampling_frequency=1.0 / DT,
     tdi_generation="2nd generation", tdi_channels="XYZ", order=30, tukey_alpha=0.116, buffer_time=15000,
     stft_dt=STFT_DT, freq_min=1e-4, freq_max=1e-1, cubic_tol=CUBIC_TOL, fallback_via_polarizations=True,
-    force_backend="cpu")
+    linear_envelope=False, force_backend="cpu")  # as recorded: constant amplitude
 
 for i in (int(v) for v in sys.argv[2:]):
     theta, b = source_params(i)

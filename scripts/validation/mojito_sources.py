@@ -489,6 +489,7 @@ def emri_waveform(source, orbit, *, stft_dt=21600.0, sampling_dt=None, **overrid
         freq_max=3e-2,
         cubic_tol=-1.0,
         fallback_via_polarizations=True,
+        linear_envelope=False,  # as recorded: the waveform's default before the signed moment
     )
     kw.update(overrides)
     lead, buffer = source.t0 - source.ref_epoch, kw.get("buffer_time", 10000.0)

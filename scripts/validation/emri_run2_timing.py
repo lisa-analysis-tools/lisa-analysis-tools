@@ -142,7 +142,9 @@ def main():
     p.add_argument("--method", choices=("dense", "direct", "heterodyne"), required=True)
     p.add_argument("--correction-backend", choices=("array", "native", "jax"), default="native")
     p.add_argument("--track-backend", choices=("native", "jax"), default="native")
-    p.add_argument("--linear-envelope", action="store_true", help="include the signed first Fresnel moment")
+    p.add_argument("--linear-envelope", action="store_true",
+                   help="include the signed first Fresnel moment (the waveform default; without "
+                   "the flag the recorded constant-amplitude transform, passed explicitly)")
     p.add_argument("--batches", nargs="+", type=int, choices=(1, 4, 8, 16), default=[1, 4, 8, 16])
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--out", type=Path, required=True)

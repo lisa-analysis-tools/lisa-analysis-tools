@@ -424,7 +424,9 @@ def emri_waveform(kind, t0, dt, num):
     kw.update(tukey_alpha=0.5, stft_dt=21600.0, freq_min=1e-4, freq_max=3e-2)
     if kind == "dense":
         return EMRITDIWaveform(**kw)
-    kw.update(n_side=30, sparse_dt=43200.0, fallback_via_polarizations=True)
+    # linear_envelope=False: the constant-amplitude transform of the recorded spikes (the
+    # waveform's default before the signed moment became the default)
+    kw.update(n_side=30, sparse_dt=43200.0, fallback_via_polarizations=True, linear_envelope=False)
     return EMRISparseSTFTWaveform(cubic_tol=0.03 if kind == "sparse" else -1.0, **kw)
 
 

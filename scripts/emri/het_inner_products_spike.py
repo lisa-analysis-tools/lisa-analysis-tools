@@ -122,7 +122,8 @@ class Setup:
             sampling_frequency=1.0 / dt, tdi_generation="2nd generation", tdi_channels="XYZ",
             tukey_alpha=alpha, stft_dt=args.stft_dt, freq_min=1e-4, freq_max=3e-2,
             cubic_tol=args.cubic_tol, n_side=args.n_side, sparse_dt=args.sparse_dt,
-            fallback_via_polarizations=not args.tdi_fallback, force_backend="cpu")
+            fallback_via_polarizations=not args.tdi_fallback, force_backend="cpu",
+            linear_envelope=False)   # as recorded: the constant-amplitude template and accumulator
         self.response, self.acc = wf._sparse_setup()
         acc = self.acc
         self.acc_slope = STFTTrackAccumulator(acc.window_length, acc.f_min, acc.num_freqs, acc.window_alpha,

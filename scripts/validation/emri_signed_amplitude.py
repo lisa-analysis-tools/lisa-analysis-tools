@@ -5,8 +5,6 @@ import gc
 import hashlib
 import json
 import os
-from contextlib import nullcontext
-from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
 from time import perf_counter
@@ -99,15 +97,15 @@ def measure(args, emit):
 
     is_plunge = args.index == "plunge"
     linear = args.phase_name == "moment"
-    # The two existing factories import this public constructor locally. Supply
-    # the opt-in at construction and retain every archived factory setting.
+    # The two existing factories import this public constructor locally and pass the
+    # constant-amplitude setting of their receipts explicitly. Force the variant's setting
+    # at construction (over theirs) and retain every other archived factory setting.
     factory = waveform.EMRISparseSTFTWaveform
-    constructor = (
-        patch.object(waveform, "EMRISparseSTFTWaveform", partial(factory, linear_envelope=True))
-        if linear
-        else nullcontext()
-    )
-    with constructor:
+
+    def construct(*a, **k):
+        return factory(*a, **{**k, "linear_envelope": linear})
+
+    with patch.object(waveform, "EMRISparseSTFTWaveform", construct):
         wf, grid, thetas, kw, sync, targets, weights, modes, archived, dense_times = (
             plunge(args) if is_plunge else catalogue(args)
         )

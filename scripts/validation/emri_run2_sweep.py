@@ -118,9 +118,11 @@ def prepare(args):
     )
     cls = EMRITDIWaveform if args.phase == "dense" else EMRISparseSTFTWaveform
     if args.phase == "compare":
-        kw.update(cubic_tol=-1.0, fallback_via_polarizations=True)
-        if getattr(args, "linear_envelope", False):
-            kw["linear_envelope"] = True
+        # Explicit: the receipts without --linear-envelope (and every driver whose args lack
+        # it) were recorded with the constant-amplitude transform, the waveform's default
+        # before the signed moment became the default.
+        kw.update(cubic_tol=-1.0, fallback_via_polarizations=True,
+                  linear_envelope=bool(getattr(args, "linear_envelope", False)))
     wf = cls(**kw)
     grid = p.checked_grid(wf)
     if grid.start.size != 36:
@@ -449,7 +451,10 @@ def main():
     )
     parser.add_argument("--coverage", choices=("pilot", "remaining"), default="pilot")
     parser.add_argument(
-        "--linear-envelope", action="store_true", help="compare: signed first Fresnel moment"
+        "--linear-envelope",
+        action="store_true",
+        help="compare: signed first Fresnel moment (the waveform default; without the flag the "
+        "direct EMRI keeps the recorded constant-amplitude transform)",
     )
     args = parser.parse_args()
     if args.linear_envelope and args.phase != "compare":

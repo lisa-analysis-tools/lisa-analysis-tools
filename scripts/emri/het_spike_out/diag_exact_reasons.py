@@ -94,7 +94,7 @@ wf = EMRISparseSTFTWaveform(
     waveform_t0=t0 - DAY, data_td_settings=TDSettings(N=int(round(days * DAY / DT)), dt=DT, t0=t0),
     sampling_frequency=1.0 / DT, tdi_generation="2nd generation", tdi_channels="XYZ", tukey_alpha=0.5,
     stft_dt=DAY / 3, freq_min=1e-4, freq_max=1e-1, cubic_tol=1e-2, fallback_via_polarizations=True,
-    buffer_time=15000, force_backend="cpu")
+    buffer_time=15000, linear_envelope=False, force_backend="cpu")  # as recorded
 theta = [params[n] for n in cmp.PARAM_NAMES]
 wf(*theta, mode_selection_threshold=1e-4)
 report_exact_reasons()

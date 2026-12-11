@@ -57,7 +57,8 @@ def main():
     N = int(round(args.days * DAY / dt))
     wf = EMRISparseSTFTWaveform(
         orbits=EqualArmlengthOrbits(force_backend="cpu"), cubic_tol=args.cubic_tol,
-        fallback_via_polarizations=True, waveform_class="FastKerrEccentricEquatorialFlux",
+        fallback_via_polarizations=True, linear_envelope=False,   # as recorded: constant amplitude
+        waveform_class="FastKerrEccentricEquatorialFlux",
         waveform_kwargs=dict(inspiral_kwargs=dict(EMRI_INSPIRAL_KWARGS), sum_kwargs=dict(EMRI_SUM_KWARGS)),
         waveform_t0=t0 - DAY, data_td_settings=TDSettings(N=N, dt=dt, t0=t0), sampling_frequency=1 / dt,
         tdi_generation="2nd generation", tdi_channels="XYZ", tukey_alpha=args.tukey_alpha,

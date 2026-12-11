@@ -128,7 +128,9 @@ if __name__ == "__main__":
     p.add_argument("--mojito", default=os.environ.get("MOJITO_DATA_PATH"))
     p.add_argument("--index", type=int, default=0, choices=range(8))
     p.add_argument("--backend", choices=("cpu", "cuda12x", "cuda13x"), default="cpu")
-    p.add_argument("--linear-envelope", action="store_true", help="compare the signed first Fresnel moment")
+    p.add_argument("--linear-envelope", action="store_true",
+                   help="compare the signed first Fresnel moment (the waveform default; without "
+                   "the flag the recorded constant-amplitude transform, passed explicitly)")
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     if not args.mojito:

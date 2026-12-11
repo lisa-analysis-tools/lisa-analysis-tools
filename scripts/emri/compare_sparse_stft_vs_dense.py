@@ -93,6 +93,9 @@ def parse_args():
     sp.add_argument("--fallback-via-polarizations", action="store_true",
                     help="fill the segments the tracks cannot represent with modes -> h+, hx -> "
                          "production response instead of the per-harmonic TDI-on-the-fly response")
+    sp.add_argument("--linear-envelope", action="store_true",
+                    help="signed first Fresnel moment on track segments (the waveform default); "
+                         "without it the recorded constant-amplitude transform, passed explicitly")
     out = p.add_argument_group("output")
     out.add_argument("--psd", action="store_true",
                      help="also noise-weighted mismatches and an SNR estimate (A/E/T)")
@@ -148,7 +151,7 @@ def build_waveforms(args):
         orbits=orbits_class(force_backend=args.backend), n_side=args.n_side,
         cubic_tol=args.cubic_tol, max_half_width=args.max_half_width, sparse_dt=args.sparse_dt,
         stop_taper=args.stop_taper, fallback_via_polarizations=args.fallback_via_polarizations,
-        **common)
+        linear_envelope=args.linear_envelope, **common)
     return dense, sparse
 
 
