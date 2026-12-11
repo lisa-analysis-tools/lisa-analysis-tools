@@ -95,7 +95,7 @@ def source_digest(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def run(args, emit):
+def run(args, emit, *, waveform_control=None):
     xp, sync, backend = timing.runtime(args.backend)
 
     from lisatools.reftemplate import NativeKnotGrid
@@ -114,6 +114,12 @@ def run(args, emit):
     receipt = next(r for r in control if r["kind"] == "comparison" and r["scale"] == 0)
     if json.loads(json.dumps(settings["noise"])) != control[0]["noise"]:
         raise ValueError("Held-out and archived reference weights use different settings")
+    reference_hash = receipt["candidate_sha256"]
+    controls = {}
+    if waveform_control is not None:
+        wf, controls = waveform_control(wf, src, core, inner, control, settings)
+        reference_hash = controls["independent_local_reference_sha256"]
+        settings = {**settings, "response_epoch": wf.response_epoch}
     paths = [
         "src/lisatools/sources/bbh/reftemplate.py",
         "src/lisatools/sources/bbh/native_heterodyne.py",
@@ -153,8 +159,9 @@ def run(args, emit):
             paired_jax=args.paired_jax,
             budget=BUDGET,
             edge_seconds=3600,
-            reference_sha256=receipt["candidate_sha256"],
+            reference_sha256=reference_hash,
             archive_sha256=source_digest(archive),
+            **({"clock_control": controls} if controls else {}),
         )
     )
     adapters = {}
@@ -168,6 +175,11 @@ def run(args, emit):
             adapters[key] = mbh_heterodyned_template(
                 wf, method="native_hermite", correction_backend=impl, response_grid=selector
             )
+            if controls:
+                fits = (adapters[key].waveform, adapters[key]._full_reference_waveform)
+                for fit in fits:
+                    if fit is not None and fit.response_epoch != wf.response_epoch:
+                        raise ValueError(f"{key}: correction or full reference lost its fixed epoch")
     # This independent entry point always calls the original waveform with its full node grid.
     oracle = adapters["full"].fallback
     outcomes = {p: dict(accepted=0, fallback=0, accepted_over_budget=0) for p in adapters}
@@ -198,7 +210,7 @@ def run(args, emit):
                 i == 0
                 and args.merger_response == "production"
                 and xp is np
-                and pixel_hash != receipt["candidate_sha256"]
+                and pixel_hash != reference_hash
             ):
                 raise ValueError(
                     "Original bounded reference differs from the archived physical pixels"
