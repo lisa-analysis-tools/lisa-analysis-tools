@@ -1,4 +1,5 @@
-"""Repeat the four held-out row 19 proposals on the public fixed local response clock."""
+"""Repeat the four held-out proposals of one source (row 19 by default) on the public fixed local
+response clock."""
 
 import argparse
 import json
@@ -10,12 +11,16 @@ import numpy as np
 
 import heldout as sweep
 
+# Fixed public response clocks verified independently by the output catalogue
+# (`../mbhb_output_results/catalogue/row-NN.jsonl`, field `local_origin_s`).
+VERIFIED_EPOCHS = {17: 148348800.0, 19: 132796800.0}
+
 
 def read_records(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-def run(ordinary_path, emit):
+def run(ordinary_path, emit, row=19):
     from mbh_response_parity import evaluate
     from mbh_stft_preset import load_stft_preset
     from lisatools.response import local_clock
@@ -24,16 +29,16 @@ def run(ordinary_path, emit):
     saved = read_records(ordinary_path)
     setup, done = saved[0], saved[-1]
     if (
-        setup["row"] != 19
+        setup["row"] != row
         or done["kind"] != "complete"
-        or done["row"] != 19
+        or done["row"] != row
         or setup["seed"] != sweep.SEED
         or setup["draws_per_scale"] != 2
         or setup["settings"].get("response_epoch") is not None
         or setup["settings"]["merger_response"] != "production"
         or setup["correction_backend"] != "native"
     ):
-        raise ValueError("Expected the completed ordinary-clock row 19 native survey")
+        raise ValueError(f"Expected the completed ordinary-clock row {row} native survey")
     baseline = {
         (r["policy"], r["scale"], r["label"]): r for r in saved if r["kind"] == "correction"
     }
@@ -57,8 +62,8 @@ def run(ordinary_path, emit):
         if archive[0]["reference_epoch_s"] != ordinary.waveform_t0:
             raise ValueError("Unexpected physical waveform epoch")
         epoch = float(np.rint((ordinary.waveform_t0 + src.theta[-1]) / 86400) * 86400)
-        if epoch != 132796800.0:
-            raise ValueError("Row 19 disagrees with the verified fixed public response clock")
+        if epoch != VERIFIED_EPOCHS[row]:
+            raise ValueError(f"Row {row} disagrees with the verified fixed public response clock")
         options = dict(ordinary.kwargs, response_epoch=epoch)
         options["waveform_kwargs"] = {
             **options["waveform_kwargs"],
@@ -131,7 +136,7 @@ def run(ordinary_path, emit):
         merger_response="production",
         stage="production",
         stft_preset="run2",
-        index=19,
+        index=row,
         draws=2,
         paired_jax=False,
         mojito=os.environ["MOJITO_DATA_PATH"],
@@ -141,7 +146,10 @@ def run(ordinary_path, emit):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--ordinary", type=Path, required=True, help="Completed ordinary row 19 receipt")
+    p.add_argument("--row", type=int, default=19, choices=sorted(VERIFIED_EPOCHS))
+    p.add_argument(
+        "--ordinary", type=Path, required=True, help="Completed ordinary receipt of that row"
+    )
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     with args.out.open("x") as stream:
@@ -153,4 +161,4 @@ if __name__ == "__main__":
                 flush=True,
             )
 
-        run(args.ordinary, emit)
+        run(args.ordinary, emit, args.row)
