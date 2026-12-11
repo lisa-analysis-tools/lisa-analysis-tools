@@ -17,6 +17,7 @@ import numpy as np
 from lisatools.detector import EqualArmlengthOrbits
 from lisatools.domains import TDSettings
 from lisatools.reftemplate import segment_grid
+from lisatools.response.local_clock import merger_day_origin
 from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
 from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform, phentax_available
 
@@ -158,7 +159,14 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
         np.testing.assert_array_equal(out, self.het.fallback(*LATE)[0])
 
     def test_proposal_runs_the_response_on_the_nodes(self):
-        with mock.patch.object(self.wf, "build_tdi_tracks", wraps=self.wf.build_tdi_tracks) as spy:
+        # Spied on the class: the template runs a copy of the waveform bound to the reference's day.
+        cls = type(self.wf)
+        with (
+            mock.patch.object(cls, "build_tdi_tracks", autospec=True,
+                              side_effect=cls.build_tdi_tracks) as spy,
+            mock.patch.object(cls, "_response_at_nodes", autospec=True,
+                              side_effect=cls._response_at_nodes) as response,
+        ):
             self.het(*NEAR)
         self.assertTrue(self.het.last_heterodyned.all())
         (call,) = spy.call_args_list  # one call: no fallback
@@ -166,6 +174,8 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
         nodes = call.kwargs["evaluation_times"]
         np.testing.assert_array_equal(nodes, self.het.correction.nodes)
         self.assertLess(np.size(nodes), 500)  # 343 (141 marching), of 15316 phentax nodes
+        day = float(merger_day_origin(self.wf.waveform_t0, THETA[-1])[0])  # the reference's
+        self.assertEqual({c.kwargs.get("epoch") for c in response.call_args_list}, {day})
 
     def test_grid_is_refined_where_the_envelope_varies_fast(self):
         """The default grid is the marching grid plus sample times where the reference's TDI
