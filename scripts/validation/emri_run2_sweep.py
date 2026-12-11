@@ -448,7 +448,12 @@ def main():
         "--max-elements", type=int, default=2**20, help="reference table block target"
     )
     parser.add_argument("--coverage", choices=("pilot", "remaining"), default="pilot")
+    parser.add_argument(
+        "--linear-envelope", action="store_true", help="compare: signed first Fresnel moment"
+    )
     args = parser.parse_args()
+    if args.linear_envelope and args.phase != "compare":
+        parser.error("--linear-envelope selects the direct EMRI of the compare phase")
     if args.direct_reference_output is not None:
         if args.phase != "compare" or args.direct_reference_output.exists():
             parser.error("--direct-reference-output requires --phase compare and a new path")
@@ -471,6 +476,7 @@ def main():
                 kind="setup",
                 phase=args.phase,
                 correction_backend=args.correction_backend,
+                linear_envelope=args.linear_envelope,
                 coverage=args.coverage,
                 git_head=head,
                 setup_s=perf_counter() - tic,

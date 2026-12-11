@@ -101,6 +101,74 @@ signed amplitude derivative through a response null, including when its
 midpoint amplitude is zero. [Source 3 linear model](../../scripts/validation/emri_run2_results/linear_amp3.jsonl) ·
 [Source 6 linear model](../../scripts/validation/emri_run2_results/linear_amp6.jsonl)
 
+### Signed first moment on all eight sources
+
+The public option `linear_envelope=True` of `EMRISparseSTFTWaveform` adds the
+signed amplitude derivative to the first Fresnel moment (`6455af52`). Rerun at
+`04ea049f` on the CPU extension `720139e9…`, it reduced the reference error
+against dense production on every source. The default stays
+`linear_envelope=False`. For EMRIs, 0.1 is a diagnostic level, not a budget.
+
+| Source | Default: reference / 1× / 10× | `linear_envelope=True`: reference / 1× / 10× | Moment mismatch at the reference |
+|---:|---|---|---:|
+| 0 | 0.0851 / 0.0840 / 0.0946 | 0.0277 / 0.0279 / 0.0274 | 1.68e-6 |
+| 1 | 0.0311 / 0.0308 / 0.0337 | 0.0233 / 0.0235 / 0.0243 | 1.68e-6 |
+| 2 | 0.1184 / 0.1257 / 0.0660 | 0.0103 / 0.0102 / 0.0118 | 1.97e-6 |
+| 3 | 1.5121 / 1.5225 / 1.6040 | 0.0592 / 0.0602 / 0.0572 | 2.21e-5 |
+| 4 | 0.0552 / 0.0558 / 0.0649 | 0.0206 / 0.0207 / 0.0258 | 1.68e-6 |
+| 5 | 0.2471 / 0.2453 / 0.3393 | 0.0083 / 0.0084 / 0.0138 | 1.66e-6 |
+| 6 | 0.3619 / 0.3652 / 0.3694 | 0.0178 / 0.0184 / 0.0182 | 1.89e-6 |
+| 7 | 0.0243 / 0.0245 / 0.0257 | 0.0210 / 0.0212 / 0.0222 | 1.68e-6 |
+
+These are weighted errors of the direct waveform against the cached dense
+production pixels (`EMRITDIWaveform`, pyResponseTDI) at fixed parameters on the
+36-day windows, with the FEW mode list of dense production. They combine the
+Fresnel projection error with the on-the-fly response difference, which is
+at most 3.39e-4 on these references. No heterodyne correction and no injection
+enters. The 1× and 10× columns are the archived random-0 pilot proposals. Each
+default reproduced the archived reference error of the post-fix catalogue
+(0.0243–1.512) within relative 2e-10 and its frozen baseline pixels bit for
+bit. The option changed only track days. Exact and zero days stayed bitwise,
+and routes did not change: every source has 35 track days and one exact day,
+except source 5 with five, three and one exact days at the three scales. On source 3, 0.0497 of the remaining error is the finite
+harmonic band ([projection control](../../scripts/validation/emri_run2_results/moment_projection3.json)).
+Every reordered three-row batch reproduced its singletons bit for bit.
+[Eight paired receipts](../../scripts/validation/emri_signed_amplitude_results/head-04ea049f/)
+
+The 240 catalogue proposals were rerun through the same comparison driver
+with each option. The direct waveform of every proposal is scored against its
+own dense production pixels. The diagnostic count has three code states:
+
+| Code state | Proposals above 0.1 (diagnostic) | Worst | Median direct call on CPU |
+|---|---:|---:|---:|
+| Frozen pre-port code `6c7592cc`, before the detector-start fix (archived) | 209 / 240 | 2.603 | 0.362 s |
+| `04ea049f`, default `linear_envelope=False` | 116 / 240 | 2.541 | 0.402 s |
+| `04ea049f`, `linear_envelope=True` | **0 / 240** | **0.0696** | 0.464 s |
+
+At `04ea049f` the default exceeds 0.1 on 1, 27, 30, 28 and 30 proposals of
+sources 0, 2, 3, 5 and 6. With the signed moment, the largest error per source
+ranges from 0.0266 (source 7) to 0.0696 (source 3). It reduced the error of
+every one of the 240 proposals and left every route unchanged. The drop from
+209 to 116 comes from the detector-start fix and the native port, not from
+the moment. On the same proposals the moment's paired cost ratio is 1.13 at
+the median (interquartile 1.10–1.20, worst source 5 at 1.30). The ratio of
+summed direct time is 1.19. Both reruns reused the archived dense caches and
+ran one process at a time. The peak RSS was 6.0 GB with the default and 6.8 GB
+with the moment.
+[Default sweep](../../scripts/validation/emri_run2_results/head-04ea049f/default/) ·
+[Signed-moment sweep](../../scripts/validation/emri_run2_results/head-04ea049f/linear/)
+
+```sh
+# Run from the integration worktree. Use the FEW environment of the reproduction
+# notes in emri_run2_results/README.md, without the frozen-source overlay.
+uv run --no-sync python -Bu scripts/validation/emri_signed_amplitude.py --index "$i" \
+  --phase-name staged --cache-dir "$dense_cache_dir" --scratch "$baseline_dir" \
+  --revision 04ea049f --out "case-$i.jsonl"
+uv run --no-sync python -Bu scripts/validation/emri_run2_sweep.py --phase compare \
+  --coverage pilot|remaining --index "$i" --backend cpu [--linear-envelope] \
+  --cache "$dense_cache" --out "compare$tag.jsonl"
+```
+
 ### Comparison with the stored injections
 
 The individually stored L1 XYZ signals went through the configured Run 2
