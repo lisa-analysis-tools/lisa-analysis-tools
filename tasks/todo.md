@@ -51,3 +51,13 @@ and output memory terms are in `docs/direct_stft/porting.md`.
 ### Review
 
 31 focused CPU tests passed. The two 47-day physical controls and their measured residuals are archived in `docs/direct_stft/bounded-response.md`.
+
+## Portable bounded receiver on direct
+
+- [x] Carry Ohm's tested f85ebfb8 receiver, required stream and owner hooks by exact source.
+- [x] Keep bounded samples/FFTs on the owner and test shared detector samples in overlapping windows.
+- [x] Exercise the CPU portable path, provide a strict physical CUDA driver with provenance, and document the box commands and limits.
+
+### Review
+
+The three portable receiver tests and eight direct CPU tests passed. The full source 3 JAX receiver/native-family run matched its cached public outputs and reordered fields. Both 47-day CPU controls and the CUDA box commands are in `docs/direct_stft/bounded-response.md`. This host has no GPU.

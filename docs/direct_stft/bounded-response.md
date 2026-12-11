@@ -13,9 +13,9 @@ cached = direct_stft(tracks, adapter.grid, tol=1e-4, max_depth=1)
 full_cadence = dense_stft(tracks, adapter.grid)
 ```
 
-Here `onfly_settings` supplies the ordinary intrinsic, orbit, XYZ and STFT settings and excludes the two explicit keywords. The default `merger_response="onfly"` retains the ordinary cubic response. The bounded receiver uses NumPy on the CPU at a 5 s data cadence. The family sampler on this host may use `array`, `native` or `jax`; the local projection itself uses the CPU order-20 response.
+Here `onfly_settings` supplies the ordinary intrinsic, orbit, XYZ and STFT settings and excludes the two explicit keywords. The default `merger_response="onfly"` retains the ordinary cubic response. The bounded receiver requires a 5 s data cadence. On a NumPy or CuPy waveform, `merger_backend="array"` uses the compiled order-20 receiver on the waveform device. With `merger_backend="jax"` the incident spline, discrete receiver and blend use x64 JAX on that device. The adapter independently selects the direct family sampler through `family_backend="array" | "native" | "jax"`.
 
-Each binary generates its own coarse intrinsic modes and physical input clock. Near detector-frame merger the package evaluates the incident polarizations over a short portion of the source's full uniform clock and runs the six-link response with its production history. The start of the crop inherits the full source's nearest-even snapped detector index. The resulting summed XYZ includes the full local correction through ±256 total-mass times and a raised-cosine transition to the output spline by ±512. Its inclusive physical output support and the observation bound the replacement. The projector is carried in this package from integration `e0371f04`.
+Each binary generates its own coarse intrinsic modes and physical input clock. Near detector-frame merger the package evaluates the incident polarizations over a short portion of the source's full uniform clock and runs the six-link response with its production history. The start of the crop inherits the full source's nearest-even snapped detector index. The resulting summed XYZ includes the full local correction through ±256 total-mass times and a raised-cosine transition to the output spline by ±512. Its inclusive physical output support and the observation bound the replacement. The CPU measurements below use the projector from integration `e0371f04`. The portable projector is carried byte-for-byte from `f85ebfb8` (Git blob `82ea4905a49ff0dbb4b913236ebbff13d1214d69`). Both live in the direct package at their respective revisions.
 
 Every intersecting window uses full-cadence samples. The executor fills the shared interval of overlapping windows once, uses the replacement for its covered ticks and samples the original mode families on the two exteriors. Each window is applied to its own slice immediately before its FFT. Other windows retain the tolerance-controlled planner. Real data scratch for a contiguous group is bounded by the replacement length plus two windows per channel. Disjoint groups and sources are processed separately. The replacement can extend beyond fitted mode knots.
 
@@ -36,6 +36,8 @@ Source 3 replaced 770 detector samples in segment 34. Source 19 replaced 24,650 
 
 All four independent dense bounded vs pyResponse norms reproduced the integration catalogue measurements to 1e-12. All four production pixel hashes and all three available bounded pixel hashes matched. The source 3 mixed integration record has a weighted comparison and no bounded pixel hash. These real runs cover CPU array and native family sampling. CPU JAX family sampling and overlapped windows were checked on synthetic inputs. CUDA and runtime speedup were outside these measurements.
 
+The portable direct revision `39d6a408` also ran source 3 with the x64 JAX receiver and native family sampler against the independent public compiled bounded waveform. The direct weighted errors were 0.00203711 and 0.00205945 at the reference and mixed proposal. On the intersecting day these fell to 1.03e-9 and 8.46e-10. Both receivers produced 41,634 float64 link values at each point. The direct native/array family distance was zero and all nine reordered fields were byte-identical. The run started on parent `2a6df4c2` with the pending portable changes. All eleven recorded module hashes and the driver hash match `39d6a408`. [Portable source 3 receipt](bounded-39d6a408/row-03-jax-cpu.jsonl)
+
 ## Reproduction
 
 Use an interpreter importing this checkout, its direct-family CPU extension, Phentax and BBHx. Set `MOJITO_DATA_PATH` to the Run 2 data root and `WAVEFORM_LOCK_RUNNER` to the serial waveform launcher.
@@ -49,4 +51,30 @@ for row in 3 19; do
 done
 ```
 
-The driver requires a fresh output path. Each run scores the physical reference and archived S2 random-0 unit mixed proposal on 47 full Run 2 days, using the original window and convolved 3×3 XYZ instrument covariance. It constructs a separate public bounded waveform and configured pyResponse waveform, scores full-cadence and direct spectra, then compares a reordered public direct batch to singletons. The independent integration baseline is recorded for each physical parameter set.
+To reproduce the archived driver and exact pixel hashes, use direct revision `cb6b5b97` and its indicated binary. The current driver also measures the selected public family sampler and records the actual receiver buffers. The driver requires a fresh output path. Each run scores the physical reference and archived S2 random-0 unit mixed proposal on 47 full Run 2 days, using the original window and convolved 3×3 XYZ instrument covariance. It constructs a separate public bounded waveform and configured pyResponse waveform, scores full-cadence and direct spectra, then compares a reordered public direct batch to singletons. The independent integration baseline is recorded for each physical parameter set.
+
+## CUDA box verification
+
+Run from the direct checkout with its editable package or its `src` first on `PYTHONPATH`. Use the direct CPU and CUDA LAT/GBT builds, Phentax, BBHx, the configured pyResponse implementation, CuPy and matching CUDA/x64 JAX. Set `PYTHON`, `WAVEFORM_LOCK_RUNNER` and `MOJITO_DATA_PATH` for the box. Select the CUDA backend built for that installation. These shell commands use one file or physical case per locked process.
+
+```sh
+set -eu
+export JAX_PLATFORMS=cuda,cpu JAX_ENABLE_X64=true LISATOOLS_REQUIRE_CUDA=1
+export XLA_PYTHON_CLIENT_PREALLOCATE=false OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+backend=cuda12x
+out=$(mktemp -d)
+run() { python3 "$WAVEFORM_LOCK_RUNNER" "$PYTHON" -B "$@"; }
+
+run -m pytest -q tests/test_mbh_merger_device.py -k cuda
+run -m pytest -q tests/test_mbh_direct_merger.py::test_cuda_shared_samples_before_overlapping_ffts
+for row in 3 19; do
+    run scripts/mbh/direct_stft_bounded.py --row "$row" --backend "$backend" \
+        --merger-backend array --family-backend native --out "$out/row-$row-native.jsonl"
+    run scripts/mbh/direct_stft_bounded.py --row "$row" --backend "$backend" \
+        --merger-backend jax --family-backend jax --out "$out/row-$row-jax.jsonl"
+done
+```
+
+The two test selections each require three CUDA cases. The overlap cases compare four windows against a single independently corrected dense timeline and count each exterior detector sample. The physical commands verify receiver placement from the six-link buffers, compare the selected family with the array family, compare each against an independent public dense bounded waveform using the compiled receiver, and require byte-identical public singleton/reordered outputs. Each fresh JSONL contains a completion row on success. A route, numerical, or allocation failure exits nonzero and preserves the partial record.
+
+The compiled receiver uses the waveform/GBT legacy stream with events at the caller boundary. The bounded samples, exterior family evaluation, window views, FFTs and assembled pixels stay on the waveform device. Python schedules source rows and overlapping groups. Clock endpoints, masks, row/family metadata and fit/receiver validity checks can synchronize with the host. Initializing the discrete JAX receiver also stages orbit tables through host memory. The validation driver additionally copies pixels to the host for weighted scoring and hashing. CUDA execution and timings await the box.
