@@ -58,14 +58,15 @@ def check_projection(backend, xp, adapter):
     later[3] += epoch
     source.orbits.pycppdetector_args = later
 
-    def project(waveform, inputs, epoch):
+    def project(waveform, inputs, epochs):
         if adapter == "native":
-            return _batch_responses(waveform, inputs, False)
+            return _batch_responses(waveform, inputs, False, epochs=epochs)
         if adapter == "jax":
             from lisatools.jax.reftemplate.mbh import response_waveform
             port = response_waveform(waveform)
-            return port._batch_responses(port, inputs, False)
-        return [waveform._response_at_nodes(*row, False, epoch=epoch) for row in inputs]
+            return port._batch_responses(port, inputs, False, epochs=epochs)
+        return [waveform._response_at_nodes(*row, False, epoch=e)
+                for row, e in zip(inputs, epochs, strict=True)]
 
     # Dyadic labels isolate any error in the translation or in returning the
     # absolute clock. Keep sky, input amplitudes and phases identical.
@@ -75,13 +76,23 @@ def check_projection(backend, xp, adapter):
             t, x = (xp.rint(a * 2**14) / 2**14 for a in (t, x))
             near.append((t, x, *fields))
             far.append((t + epoch, x + epoch, *fields))
-        expected = project(wf, near, None)
-        actual = project(source, far[::-1], epoch)[::-1]
+        expected = project(wf, near, [None] * len(near))
+        actual = project(source, far[::-1], [epoch] * len(far))[::-1]
         for (t, *_), a, b in zip(far, expected, actual, strict=True):
             xp.testing.assert_array_equal(b.x, t)
             assert bool(xp.any(a.tdi_amp))
             for field in ("tdi_amp", "tdi_phase", "phase_ref"):
                 xp.testing.assert_array_equal(getattr(a, field), getattr(b, field))
+        # Two origins in one call: grouping the rows by origin changes no row, in either order.
+        origins = [epoch + (i % 2) * 2.0**20 for i in range(len(far))]
+        mixed = project(source, far, origins)
+        reverse = project(source, far[::-1], origins[::-1])[::-1]
+        for row, origin, together, reordered in zip(far, origins, mixed, reverse, strict=True):
+            alone, = project(source, [row], [origin])
+            assert bool(xp.any(alone.tdi_amp))
+            for field in ("x", "tdi_amp", "tdi_phase", "phase_ref"):
+                xp.testing.assert_array_equal(getattr(together, field), getattr(alone, field))
+                xp.testing.assert_array_equal(getattr(reordered, field), getattr(alone, field))
         assert source.orbits.pycppdetector_args[0] == 15. + epoch
         assert source.orbits.pycppdetector_args[3] == -27. + epoch
 

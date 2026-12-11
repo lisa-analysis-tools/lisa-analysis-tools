@@ -29,10 +29,26 @@ def _settings():
     )
 
 
+ADAPTERS = ("single", "native", "jax")
+
+
 def wave(setting, adapter="single", cls=_Modes):
-    if adapter != "single":  # the "native" and "jax" adapters come with their epochs hook
+    wf = cls(**_settings(), response_epoch=setting)
+    if adapter == "single":
+        return wf
+    if adapter == "native":
+        from lisatools.response.ragged_tdi import with_ragged_response
+
+        port = with_ragged_response(wf)
+    elif adapter == "jax":
+        pytest.importorskip("jax")
+        from lisatools.jax.reftemplate.mbh import response_waveform
+
+        port = response_waveform(wf)
+    else:
         raise ValueError(f"unknown adapter {adapter!r}")
-    return cls(**_settings(), response_epoch=setting)
+    assert callable(getattr(port, "_batch_responses", None))  # the adapter is in use
+    return port
 
 
 def params(*merger_times):              # start = 0 for every row: one layout
@@ -88,9 +104,10 @@ def test_one_response_call_per_distinct_origin():
     assert calls[0].kwargs["epoch"] == BEFORE
 
 
+@pytest.mark.parametrize("adapter", ADAPTERS)
 @pytest.mark.parametrize("order", [1, -1])
-def test_each_row_equals_its_single_result_across_two_origins(order):
-    wf = wave("merger_day")
+def test_each_row_equals_its_single_result_across_two_origins(order, adapter):
+    wf = wave("merger_day", adapter)
     merger_times = (TC - 60.0, TC - 30.0, TC + 60.0)[::order]
     batch = wf.build_tdi_tracks(*params(*merger_times))
     times, dense = wf.evaluate_tdi_tracks(batch)
@@ -116,7 +133,7 @@ def test_mode_equals_the_fixed_origin():
                                   channels(wave(BEFORE), TC - 60.0))
 
 
-@pytest.mark.parametrize("adapter", ["single"])
+@pytest.mark.parametrize("adapter", ADAPTERS)
 def test_origin_after_and_before_the_whole_window(adapter):
     # Origin after the whole window (every shifted time negative), before it (every shifted time
     # positive), and on the merger day.
@@ -127,7 +144,9 @@ def test_origin_after_and_before_the_whole_window(adapter):
     assert scale > 0
     # Primary guard (negative-time indexing): the local clocks agree with one another. Measured
     # ("single"): after == before bit for bit, both within 5.3e-10 * max|day| of the merger-day
-    # origin; an off-by-one table index would be orders of magnitude above the bound.
+    # origin; an off-by-one table index would be orders of magnitude above the bound. Measured
+    # ("native"): the same, 5.316758492023986e-10 as "single"; ("jax"): after == before bit for
+    # bit, 5.316744160048315e-10 from the merger-day origin.
     for a, b in ((after, before), (after, day), (before, day)):
         assert np.abs(a - b).max() <= 2e-9 * scale
 
@@ -136,8 +155,24 @@ def test_origin_after_and_before_the_whole_window(adapter):
     # Secondary check against the ordinary clock. Measured ("single"): 3.7421555216421864e-08 for
     # both origins. That is the ordinary clock's own rounding error at ~9.8e7 s absolute times (the
     # error the local clock removes): a 1e-8 bound failed identically on the unchanged code.
+    # Measured ("native"): 3.7421555216421864e-08, as "single"; ("jax"): 3.7421553385113855e-08,
+    # both origins.
     for local in (after, before):
         assert np.abs(local - ordinary).max() <= 1e-7 * np.abs(ordinary).max()
+
+
+def test_jax_adapter_traces_once_per_origin():
+    pytest.importorskip("jax")
+    from lisatools.jax.reftemplate.mbh import response_rows
+
+    wf = wave("merger_day", "jax")
+    response_rows.clear_cache()  # earlier tests of this process may have traced these origins
+    wf.build_tdi_tracks(*params(TC - 60.0))
+    size = response_rows._cache_size()
+    wf.build_tdi_tracks(*params(TC - 30.0))  # same origin
+    assert response_rows._cache_size() == size
+    wf.build_tdi_tracks(*params(TC + 60.0))  # new origin
+    assert response_rows._cache_size() > size
 
 
 class _OldHook(_Modes):

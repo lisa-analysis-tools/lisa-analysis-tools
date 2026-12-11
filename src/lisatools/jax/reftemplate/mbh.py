@@ -9,7 +9,7 @@ jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 
-from ...response.local_clock import at_epoch, orbit_arguments
+from ...response.local_clock import at_epoch, fixed_epoch, orbit_arguments
 from ...response.tdionfly import TDTDIOutput, _get_configured_orbits, waveform_stream
 from ...utils.utility import asnumpy
 from ..orbits import OrbitsWrapJAX
@@ -59,22 +59,30 @@ def response_waveform(waveform):
         # Track providers may already supply response data directly.
         return waveform
     wf = copy(waveform)
-    epoch = getattr(wf, "response_epoch", None)
     args = _get_configured_orbits(wf.orbits).pycppdetector_args
-    orb = OrbitsWrapJAX(*orbit_arguments(args, epoch))
+    # One orbit table per response origin (``None``: the ordinary clock). Its table origins are
+    # static in the trace: one trace per origin and shape.
+    orbits = {}
     config = TDIConfigWrapJAX(*(asnumpy(a) for a in wf.tdi_config.pytdiconfig_args))
 
-    def batch_responses(wf, inputs, fill_splines):
+    def batch_responses(wf, inputs, fill_splines, epochs=None):
+        """``epochs``: each input group's response origin in absolute seconds (``None`` entries:
+        the ordinary clock); ``None``: all on the ordinary clock. Outputs in input order."""
         xp = wf.xp
-        # Each pair of capacities has one fit and projection shape, even when
+        if epochs is None:
+            epochs = [None] * len(inputs)
+        # Each origin and pair of capacities has one fit and projection shape, even when
         # the physical input and detector clocks of its rows have different lengths.
         groups = {}
-        for i, (t, x, amp, phase, sky) in enumerate(inputs):
-            key = ((x.shape[-1] - 1).bit_length(), (t.shape[-1] - 1).bit_length())
-            groups.setdefault(key, []).append(i)
+        for i, ((t, x, *_), epoch) in enumerate(zip(inputs, epochs, strict=True)):
+            capacities = ((x.shape[-1] - 1).bit_length(), (t.shape[-1] - 1).bit_length())
+            groups.setdefault((fixed_epoch(epoch), *capacities), []).append(i)
+        for epoch, *_ in groups:
+            if epoch not in orbits:
+                orbits[epoch] = OrbitsWrapJAX(*orbit_arguments(args, epoch))
         outputs = [None] * len(inputs)
         with waveform_stream(xp):
-            for members in groups.values():
+            for (epoch, *_), members in groups.items():
                 packed = []
                 for i in members:
                     t, x, amp, phase, sky = inputs[i]
@@ -90,7 +98,8 @@ def response_waveform(waveform):
                             jnp.full((rows,), t.shape[-1]),
                         )
                     )
-                fields = response_rows(*(jnp.concatenate(v) for v in zip(*packed)), orb, config)
+                fields = response_rows(*(jnp.concatenate(v) for v in zip(*packed)), orbits[epoch],
+                                       config)
                 start = 0
                 for i in members:
                     t = inputs[i][0]
@@ -102,8 +111,8 @@ def response_waveform(waveform):
                     start = stop
         return outputs
 
-    def at_nodes(t, x, amp, phase, sky, fill_splines):
-        return batch_responses(wf, [(t, x, amp, phase, sky)], fill_splines)[0]
+    def at_nodes(t, x, amp, phase, sky, fill_splines, epoch=None):
+        return batch_responses(wf, [(t, x, amp, phase, sky)], fill_splines, [epoch])[0]
 
     wf._response_at_nodes = at_nodes
     wf._batch_responses = batch_responses
