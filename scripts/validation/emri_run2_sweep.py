@@ -119,6 +119,8 @@ def prepare(args):
     cls = EMRITDIWaveform if args.phase == "dense" else EMRISparseSTFTWaveform
     if args.phase == "compare":
         kw.update(cubic_tol=-1.0, fallback_via_polarizations=True)
+        if getattr(args, "linear_envelope", False):
+            kw["linear_envelope"] = True
     wf = cls(**kw)
     grid = p.checked_grid(wf)
     if grid.start.size != 36:

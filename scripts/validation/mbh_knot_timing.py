@@ -24,6 +24,7 @@ fail when any heterodyned row exceeds the absolute error budget of 0.1.
 import argparse
 import json
 import os
+import resource
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -115,8 +116,8 @@ def runtime(requested):
     return xp, sync, metadata
 
 
-def production_options(src):
-    """Use the same Phenom settings, detector support and orbit span as the Run 2 comparison."""
+def production_configuration():
+    """Read the unchanged dense waveform constructor from the Run 2 block."""
     from mbh_stft_preset import RUN2_YAML
     from lisatools.globalfit.stock.l2d.io import read_yaml
 
@@ -126,7 +127,12 @@ def production_options(src):
         raise ValueError("This timing stage expects the Mojito PhenomTHM production block")
     if waveform.get("runtime_kwargs"):
         raise ValueError("The benchmark expects the Run 2 waveform's empty runtime_kwargs")
-    options = dict(waveform["kwargs"])
+    return dict(waveform["kwargs"])
+
+
+def production_options(src):
+    """Use the same Phenom settings, detector support and orbit span as the Run 2 comparison."""
+    options = production_configuration()
     for key in ("order", "run_async"):
         options.pop(key, None)  # pyResponse-only constructor arguments
     options["waveform_kwargs"] = dict(
@@ -134,6 +140,24 @@ def production_options(src):
     )
     day = H.ms.DAY
     return options, [min(src.t0, src.t_event - options["Tobs"]) - day, max(src.t_end, src.t_event) + day]
+
+
+def placed_production(wf, src, args, xp):
+    from lisatools.sources.bbh.waveform import PhenomTHMTDIWaveform
+
+    preset = load_stft_preset(args.stft_preset)
+    model = PhenomTHMTDIWaveform(
+        **production_configuration(), **preset.waveform_kwargs(), waveform_t0=src.ref_epoch,
+        data_td_settings=wf.domain_settings, sampling_frequency=1 / wf.dt,
+        orbits=wf.orbits, force_backend=args.backend,
+    )
+    grid = preset.checked_grid(model)
+
+    def call(*params):
+        pixels, freqs, starts = model(*params)
+        return grid.place(pixels, starts, xp=xp), freqs, xp.full(len(starts), grid.t0)
+
+    return call
 
 
 def prepare(args, src, xp):
@@ -156,6 +180,10 @@ def prepare(args, src, xp):
     merger_response = getattr(args, "merger_response", "onfly")
     if merger_response == "production":
         options["merger_response"] = merger_response
+        options["merger_backend"] = getattr(args, "merger_backend", "array")
+    response_epoch = getattr(args, "response_epoch", None)
+    if response_epoch is not None:
+        options["response_epoch"] = response_epoch
     orbit_kwargs = preset.orbit_kwargs()
     orbit = H.ms.orbits(args.mojito, span, force_backend=args.backend, **orbit_kwargs)
     wf = H.ms.mbh_waveform(src, orbit, sampling_dt=preset.sampling_dt, **options)
@@ -174,6 +202,8 @@ def prepare(args, src, xp):
         lead_s=options.get("lead"),
         buffer_time_s=options.get("buffer_time"),
         merger_response=merger_response,
+        merger_backend=options.get("merger_backend"),
+        response_epoch=response_epoch,
         start_freq_hz=float(wf.start_freq),
         noise=noise_meta,
         noise_orbit_backend=noise_orbit.backend_name,
@@ -222,9 +252,9 @@ def same_bits(a, b):
     )
 
 
-def routes(adapter, size):
+def routes(adapter, size, baseline="full_fallback"):
     if adapter is None:
-        return ["full_fallback"] * size
+        return [baseline] * size
     if len(adapter.last_reason) != size:
         raise ValueError("Incomplete route diagnostics for the measured batch")
     if not np.array_equal(adapter.last_reason == "heterodyned", adapter.last_heterodyned):
@@ -241,7 +271,7 @@ def reversed_parity(call, adapter, params, fields, reasons, xp, sync):
     sync(result)
     reverse = host_fields(result, size, xp)
     forward_order = tuple(a[::-1] for a in reverse)
-    reverse_reasons = routes(adapter, size)[::-1]
+    reverse_reasons = routes(adapter, size, reasons[0])[::-1]
     return [
         reason == reverse_reasons[i]
         and all(same_bits(a[i], b[i]) for a, b in zip(fields, forward_order, strict=True))
@@ -265,10 +295,11 @@ def benchmark_method(
             )
             fields = host_fields(result, size, xp)
             del result
-            reasons = routes(adapter, size)  # singleton calls overwrite this state
+            reasons = routes(adapter, size, name)  # singleton calls overwrite this state
             median = float(np.median(elapsed))
+            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             key = (size, tuple(ids))
-            if adapter is None:
+            if name == "full_fallback":
                 fallback_times[key] = median
             emit(
                 dict(
@@ -280,9 +311,11 @@ def benchmark_method(
                     repeat_s=elapsed,
                     median_s=median,
                     rows_per_s=size / median,
+                    host_peak_rss_bytes=int(rss if sys.platform == "darwin" else 1024 * rss),
+                    cupy_pool_reserved_bytes=(None if xp is np else xp.get_default_memory_pool().total_bytes()),
                     speedup_vs_fallback=fallback_times[key] / median,
-                    fallback_counts=counts,
-                    fallback_fraction=sum(counts) / (size * args.repeat),
+                    fallback_counts=None if name == "pyresponse" else counts,
+                    fallback_fraction=None if name == "pyresponse" else sum(counts) / (size * args.repeat),
                     reasons=reasons,
                 )
             )
@@ -293,9 +326,9 @@ def benchmark_method(
                 if idx not in singles:
                     single = call(*(p[i : i + 1] for p in params))
                     sync(single)
-                    singles[idx] = host_fields(single, 1, xp), routes(adapter, 1)[0]
+                    singles[idx] = host_fields(single, 1, xp), routes(adapter, 1, name)[0]
                     del single
-                    if adapter is None:
+                    if name == "full_fallback":
                         single_fields, _ = singles[idx]
                         gold[idx] = single_fields, squared_norm(inner, single_fields[0][0])
                 single_fields, reason = singles[idx]
@@ -309,7 +342,8 @@ def benchmark_method(
                     all(same_bits(a, b) for a, b in zip(row[1:], full_fields[1:], strict=True))
                 )
                 heterodyned = reasons[i] == "heterodyned"
-                fallback_ok.append(None if heterodyned else same_bits(row[0], full_fields[0]))
+                fallback_ok.append(None if heterodyned or reason == "pyresponse"
+                                   else same_bits(row[0], full_fields[0]))
                 parity.append(
                     singles_ok[-1]
                     and labels_ok[-1]
@@ -400,6 +434,9 @@ def run(args, emit, xp, sync, backend):
             if args.merger_response == "production":
                 options = dict(method="native_hermite", correction_backend=args.correction_backend)
             call = mbh_heterodyned_template(wf, **options).fallback
+        elif name == "pyresponse":
+            adapter = None
+            call = placed_production(wf, src, args, xp)
         else:
             options = {} if name == "sparse" else dict(method="native_hermite")
             options["correction_backend"] = args.correction_backend
@@ -456,7 +493,11 @@ def main():
     p.add_argument("--stage", choices=("S2", "S4", "production"), default="S2",
                    help="waveform setup: archived lead (S2), fixed start (S4), or Run 2 MBHB block")
     p.add_argument("--merger-response", choices=("onfly", "production"), default="onfly",
-                   help="production replays the finite-cadence merger on CPU; use --stage production --methods native")
+                   help="production replays the finite-cadence merger; use --stage production --methods stride native")
+    p.add_argument("--merger-backend", choices=("array", "jax"), default="array",
+                   help="finite-cadence merger receiver implementation")
+    p.add_argument("--response-epoch", type=float,
+                   help="fixed absolute origin in seconds for the on-the-fly delayed response")
     p.add_argument("--correction-backend", choices=("auto", "array", "native", "jax"),
                    default="auto", help="implementation of the proposal correction")
     p.add_argument("--index", type=int, required=True)
@@ -470,9 +511,9 @@ def main():
     p.add_argument(
         "--methods",
         nargs="+",
-        choices=METHODS,
+        choices=(*METHODS, "pyresponse"),
         default=METHODS,
-        help="candidates to time alongside the full fallback",
+        help="candidates to time alongside the full fallback; pyresponse benchmarks Run 2 dense production",
     )
     p.add_argument("--stride", type=int, default=4)
     p.add_argument(
@@ -500,12 +541,15 @@ def main():
         p.error("Require 1 <= --keep <= --stride")
     if not np.isfinite(args.edge_seconds) or args.edge_seconds < 0:
         p.error("Supply a finite nonnegative edge window")
+    if "pyresponse" in args.methods and args.stage != "production":
+        p.error("Use --stage production to time the configured dense pyResponse waveform")
     if args.merger_response == "production" and (
-        args.stage != "production" or args.backend != "cpu" or args.methods != ["native"]
-        or args.correction_backend == "jax"
+        args.stage != "production" or "sparse" in args.methods
     ):
-        p.error("The production merger requires --stage production --backend cpu --methods native "
-                "and an array or native CPU correction")
+        p.error("The production merger requires --stage production and supports the "
+                "stride, native and pyresponse methods")
+    if args.merger_backend == "jax" and args.merger_response != "production":
+        p.error("--merger-backend jax requires --merger-response production")
     xp, sync, backend = runtime(args.backend)
     with args.out.open("x") if args.out else nullcontext(sys.stdout) as stream:
 

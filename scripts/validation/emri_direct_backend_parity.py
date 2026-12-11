@@ -59,6 +59,7 @@ def run(args, emit):
             brick=meta["brick"],
             waveform_config=meta["waveform_config"],
             cubic_tol=native.cubic_tol,
+            linear_envelope=native.linear_envelope,
             n_side=native.n_side,
             fallback_via_polarizations=native.fallback_via_polarizations,
             geometry=preset.metadata(grid),
@@ -127,6 +128,7 @@ if __name__ == "__main__":
     p.add_argument("--mojito", default=os.environ.get("MOJITO_DATA_PATH"))
     p.add_argument("--index", type=int, default=0, choices=range(8))
     p.add_argument("--backend", choices=("cpu", "cuda12x", "cuda13x"), default="cpu")
+    p.add_argument("--linear-envelope", action="store_true", help="compare the signed first Fresnel moment")
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     if not args.mojito:

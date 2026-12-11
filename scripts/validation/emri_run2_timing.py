@@ -85,6 +85,7 @@ def run(args, emit):
             method=args.method,
             correction_backend=args.correction_backend,
             direct_track_backend=args.track_backend if args.method == "direct" else None,
+            linear_envelope=getattr(args, "linear_envelope", False) if args.method == "direct" else None,
             setup_s=perf_counter() - start,
             index=src.index,
             backend=args.backend,
@@ -141,12 +142,15 @@ def main():
     p.add_argument("--method", choices=("dense", "direct", "heterodyne"), required=True)
     p.add_argument("--correction-backend", choices=("array", "native", "jax"), default="native")
     p.add_argument("--track-backend", choices=("native", "jax"), default="native")
+    p.add_argument("--linear-envelope", action="store_true", help="include the signed first Fresnel moment")
     p.add_argument("--batches", nargs="+", type=int, choices=(1, 4, 8, 16), default=[1, 4, 8, 16])
     p.add_argument("--repeat", type=int, default=3)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     if not args.mojito or args.repeat < 1:
         p.error("Supply the dataset path and a positive repeat count")
+    if args.linear_envelope and args.method != "direct":
+        p.error("--linear-envelope selects a direct EMRI waveform")
     with args.out.open("x") as stream:
         run(args, lambda r: print(json.dumps(r, allow_nan=False), file=stream, flush=True))
 

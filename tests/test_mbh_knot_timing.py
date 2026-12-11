@@ -67,6 +67,30 @@ def test_reused_numpy_output_cannot_overwrite_measured_batch():
         np.testing.assert_array_equal(cached, original)
 
 
+def test_production_timing_compares_with_independent_fallback_without_changing_oracle():
+    trials = np.array([[1.0], [3.0]])
+    args = SimpleNamespace(batches=[2], warmup=0, repeat=1)
+    gold, medians, records = {}, {}, []
+
+    def fallback(p):
+        return p[:, None], np.zeros_like(p), np.ones_like(p)
+
+    def production(p):
+        pixels, f, t = fallback(p)
+        return pixels + 0.125, f, t
+
+    for name, call in (("full_fallback", fallback), ("pyresponse", production)):
+        check = timing.benchmark_method(
+            name, call, None, trials, np, lambda *_: None, args, np.vdot, gold, medians, records.append
+        )
+        assert check.bitwise_row_parity and check.accepted_rows == 0
+    assert records[-1]["err_vs_full"] == [0.125, 0.125]
+    assert records[-1]["within_budget"] == [None, None]
+    assert records[-1]["fallback_pixels_equal"] == [None, None]
+    assert records[-2]["reasons"] == ["pyresponse", "pyresponse"]
+    assert medians[2, (0, 1)] == records[0]["median_s"]
+
+
 @pytest.mark.parametrize("reverse_change", ["route", "pixels"])
 def test_independent_full_labels_fallback_pixels_and_reversed_batch(reverse_change):
     trials = np.arange(1.0, 5.0)[:, None]
@@ -292,8 +316,6 @@ def test_cli_near_native_grid_and_complete_jsonl(monkeypatch, tmp_path, binding,
 @pytest.mark.parametrize("options", [
     ["--stage", "S2", "--methods", "native"],
     ["--stage", "production", "--methods", "sparse"],
-    ["--stage", "production", "--methods", "native", "--backend", "cuda12x"],
-    ["--stage", "production", "--methods", "native", "--correction-backend", "jax"],
 ])
 def test_unsupported_merger_timing_rejected_before_backend_setup(monkeypatch, options):
     monkeypatch.setattr(sys, "argv", ["timing", "--index", "0", "--mojito", ".",

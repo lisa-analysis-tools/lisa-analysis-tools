@@ -37,9 +37,8 @@ In the singleton CPU check on source 19, this stage reproduced the independent
 1× full-knot correction error of 8.94e−11 with the 15,000 s production buffer.
 [Independent source 19 proposal](../../scripts/validation/response_parity/mbhb19-heterodyne-4d145794.jsonl)
 
-The bounded 5 s merger receiver is available on CPU with the full native-knot
-correction. This command measures its warm proposal cost and its independent
-fallback on the same physical parameters.
+This CPU example measures the bounded 5 s merger receiver with the full
+native-knot correction and its independent fallback at the same parameters.
 
 ```sh
 python scripts/validation/mbh_knot_timing.py --backend cpu --stage production --index 19 \
@@ -61,6 +60,42 @@ the Run 2 norm. The ratios compare methods within each run. Measuring the
 incremental cost of the merger operation itself would require a paired stage
 benchmark. GPU cost for this option remains open.
 [Raw timing samples and setup costs](../../scripts/validation/response_parity/production_merger/cpu-timings.jsonl)
+
+For the GPU comparison, select the receiver with `--merger-backend` and the
+Hermite implementation with `--correction-backend`. The `pyresponse` method
+times the configured dense Run 2 waveform and places it on the same analysis
+grid. Its validation error is a baseline response comparison. The 0.1 budget
+applies only to accepted heterodyne rows versus their own full fallback.
+Use sources 3 and 19 to sample a light merger and a long inspiral.
+
+On the source 19 mixed 1× proposal the warmed CPU production template took
+0.601 s and its independent bounded on-the-fly comparator took 1.990 s
+(three singleton calls each). Their difference was 0.510057 in the Run 2
+norm. A correction can save time against the bounded waveform and still cost
+more than dense production on this hardware. [Matched dense CPU timing](../../scripts/validation/response_parity/production_merger/dense-timing-row-19.jsonl)
+
+```sh
+export JAX_PLATFORMS=cuda JAX_ENABLE_X64=true
+for source in 3 19; do
+    for impl in native jax; do
+        receiver=array
+        if [ "$impl" = jax ]; then receiver=jax; fi
+        python scripts/validation/mbh_knot_timing.py --backend cuda12x --stage production \
+            --index "$source" --merger-response production --merger-backend "$receiver" \
+            --stft-preset run2 --correction-backend "$impl" --methods pyresponse native stride \
+            --stride 8 --keep 7 --directions mixed --scales 1 10 --batches 1 4 8 16 --repeat 3 \
+            --out "mbhb-$source-$impl-bounded.jsonl" || exit 1
+    done
+done
+```
+
+For each trial list and batch size, divide the dense `pyresponse` median by
+the candidate median to measure speedup against today's production template.
+The recorded `speedup_vs_fallback` divides the full on-the-fly median by the
+candidate median. Report setup time and rejected rows separately.
+For peak GPU memory, sample process VRAM with `nvidia-smi` during each run
+and retain the samples for the benchmark PID. The CuPy pool reservation in the
+timing output excludes allocations made by JAX and other native libraries.
 
 For EMRIs, run dense and compare as separate processes. The scratch archive holds dense pixels for exactly that source, backend and proposal list. Keep the two JSONL outputs. Repeat for indices 0 through 7. The `pilot` covers the reference and the same mixed direction at both scales across the band/tail choices. The `remaining` coverage adds the other proposal directions at the default policy and needs its own archive.
 
@@ -112,6 +147,11 @@ The driver compares native and JAX
 singletons, then checks each backend's pixels, labels and segment classifications
 against its own singletons in both batch orders.
 
+Repeat the two `emri_direct_backend_parity.py` commands and `--method direct`
+timings with `--linear-envelope` and fresh output filenames to exercise the
+signed first Fresnel moment. The dense and heterodyned benchmarks above provide
+the independent costs on the same inputs.
+
 For the historic synthetic plunge fixture, the dense and sparse timers synchronize the device at both ends of each call. Its optional analytic A/E/T statistic is specific to that fixture.
 
 ```sh
@@ -141,5 +181,14 @@ done
 The Run 2 comparison evaluates all three samplers against the same dense array oracle.
 The benchmark accepts one numeric batch size per call. Keep each JSONL so an
 out-of-memory case and the measurements that completed can both be inspected.
+
+On the direct branch run `scripts/mbh/direct_stft_bounded.py` for Run 2
+sources 3 and 19 as well. Choose `--merger-backend array --family-backend native`
+and repeat with `--merger-backend jax --family-backend jax`. Supply
+`--backend cuda12x --row N --out NEW_FILE` each time. This exercises the
+finite receiver, direct transform and dense control together. The
+`--suite direct` command above includes the overlapping-window and receiver
+device tests. See `docs/direct_stft/bounded-response.md` in that checkout
+for prerequisites and the corresponding CPU receipts.
 
 Compare warmed end-to-end proposal time at matched errors, including any exact or fallback work. Record device and software versions, reference setup cost, peak device memory and fraction of rows using each method alongside wall time. CPU timings alone cannot select the production algorithm.
