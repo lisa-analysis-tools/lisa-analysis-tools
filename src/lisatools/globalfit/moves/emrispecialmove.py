@@ -32,6 +32,34 @@ from .addremovemove import MultiGPUResidualAddRemoveMove
 logger = logging.getLogger(__name__)
 
 
+def single_source_templates(generator, like_method: str, like_kwargs: dict, coords_split: np.ndarray) -> tuple:
+    """Generate ``coords_split``'s sources one at a time and stack them for the batched likelihood kernel.
+
+    The EMRI twin of :func:`~lisatools.globalfit.moves.addremovemove.batched_templates`, with its
+    signature. Each source is produced from **scalar numpy floats** by ``generator.<like_method>`` (the
+    generator's single-source path), which returns
+    ``(signal (1, nch, ...), start_freqs (1,)[, start_times (1,)])``.
+
+    Returns:
+        ``(template_vals, start_freqs)`` for FD, or ``(template_vals, start_freqs, start_times)`` for
+        STFT/WDM, with ``template_vals`` of shape ``(n_sources_in_split, nchannels, ...)``.
+    """
+    like, xp = getattr(generator, like_method), generator.xp
+    signals, start_freqs, start_times = [], [], []
+    for row in coords_split:
+        out = like(*row, **like_kwargs)
+        signals.append(out[0])
+        start_freqs.append(out[1])
+        if len(out) > 2:
+            start_times.append(out[2])
+
+    template_vals = xp.concatenate(signals, axis=0)
+    start_freqs = xp.concatenate(start_freqs)
+    if start_times:
+        return template_vals, start_freqs, xp.concatenate(start_times)
+    return template_vals, start_freqs
+
+
 class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
     """Multi-GPU add/remove move for per-source (scalar-float) EMRI waveforms.
 
@@ -40,6 +68,8 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
     batched, cupy-array waveform call with a per-source loop (per split) and
     re-stacks the single-source templates for the shared C++ likelihood.
     """
+
+    SUPPORTS_WORKERS = True
 
     def _compute_like_chunk(
         self, coords_in: np.ndarray, data_index: np.ndarray
@@ -59,6 +89,10 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
         Returns:
             ll: Likelihood per source, shape ``(n_sources,)``.
         """
+        if self.parallel == "workers":
+            # the base class's workers path, with this move's per-source templates (worker_templates)
+            return self._compute_like_chunk_in_workers(coords_in, data_index)
+
         # Route walkers to splits; keep coords as numpy host floats -- we do NOT
         # place the *parameters* on the device, because few needs scalar numpy
         # floats (cupy arrays break its numpy-internal frame transforms).
@@ -110,13 +144,11 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
         # chunk. The pool is emptied once per proposal by the base move.
         del likelihood_args_per_split
 
-        if np.any(~np.isfinite(likelihoods)):
-            logger.warning(
-                f"Non-finite likelihoods encountered: {likelihoods}. "
-                f"This could be a sign of numerical issues."
-            )
+        return self._finite_or_floor(likelihoods)
 
-        return np.where(np.isfinite(likelihoods), likelihoods, -1e300)
+    def worker_templates(self):
+        """Per-source templates in the workers too: the generator takes one source of scalar floats."""
+        return single_source_templates
 
     def get_split_inds(self) -> np.ndarray:
         """Half-split the ensemble with per-GPU-balanced membership.
@@ -170,20 +202,6 @@ class EMRISpecialMove(MultiGPUResidualAddRemoveMove):
             ``(template_vals, start_freqs, start_times)`` for STFT/WDM, with
             ``template_vals`` of shape ``(n_sources_in_split, nchannels, ...)``.
         """
-        like = getattr(self.waveform_generators[split_idx], self.waveform_like_method)
-        xp = self.waveform_generators[split_idx].xp
-        like_kwargs = self.waveform_like_kwargs
-
-        signals, start_freqs, start_times = [], [], []
-        for row in coords_split:
-            out = like(*row, **like_kwargs)
-            signals.append(out[0])
-            start_freqs.append(out[1])
-            if len(out) > 2:
-                start_times.append(out[2])
-
-        template_vals = xp.concatenate(signals, axis=0)
-        start_freqs = xp.concatenate(start_freqs)
-        if start_times:
-            return template_vals, start_freqs, xp.concatenate(start_times)
-        return template_vals, start_freqs
+        return single_source_templates(
+            self.waveform_generators[split_idx], self.waveform_like_method, self.waveform_like_kwargs, coords_split
+        )
