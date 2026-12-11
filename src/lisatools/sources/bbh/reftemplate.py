@@ -31,12 +31,17 @@ class _ReferenceClock:
     objects given whose own setting is ``"merger_day"`` to the day boundary nearest the
     reference's merger (a :meth:`with_response_epoch` copy), so the reference, every proposal
     and the fallback share one response clock. Any other object is kept as given; the objects
-    given are never changed. Until the first :meth:`set` the attributes are the objects given.
+    given are never changed. Until the first :meth:`set`, and after :meth:`reset`, the
+    attributes are the objects given.
     """
 
     def __init__(self, waveform, tracks, full, generator):
         self._waveform = waveform
         self._given = (tracks, full, generator)
+        self.reset()
+
+    def reset(self) -> None:
+        """Back to the objects given: a merger-day object puts each row on its own day."""
         self.tracks, self.full, self.generator = self._given
 
     def set(self, params, kwargs) -> None:
@@ -60,15 +65,22 @@ class _ReferenceClock:
 
 class _ReferenceDayTemplate(HeterodynedTemplate):
     """:class:`HeterodynedTemplate` whose tracks and fallback follow the reference's merger day
-    (:class:`_ReferenceClock`)."""
+    (:class:`_ReferenceClock`). A failed :meth:`set_reference` leaves no reference and the
+    clock reset."""
 
     def __init__(self, clock, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._clock = clock
+        self._reference_clock = clock
 
     def set_reference(self, *params, **kwargs) -> None:
-        self._clock.set(params, kwargs)
-        super().set_reference(*params, **kwargs)
+        # No reference until this one is accepted (the core's own failures leave it None too).
+        self._reference = None
+        try:
+            self._reference_clock.set(params, kwargs)
+            super().set_reference(*params, **kwargs)
+        except BaseException:
+            self._reference_clock.reset()
+            raise
 
 
 class MBHCarrierTracks:

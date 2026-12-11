@@ -305,6 +305,69 @@ def test_reference_clock_unit():
     assert clock.tracks.response_epoch == 86400.0
     with pytest.raises(ValueError, match="one template"):
         clock.set((0.0,), {"merger_time": np.array([0.0, 4.0])})
+    clock.reset()
+    assert clock.tracks is wf and clock.full is None and clock.generator is other
+
+
+def _accepting_core(self, *params, **kwargs):
+    """Stands in for HeterodynedTemplate.set_reference, which the fake's tracks cannot feed."""
+    self._reference = self.fallback(*params, **kwargs)
+
+
+def _rejecting_core(self, *params, **kwargs):
+    """A core check failing after the clock moved; like the core, it first drops the old
+    reference and asks for the new reference's template."""
+    self._reference = None
+    self.fallback(*params, **kwargs)
+    raise ValueError("The reference has no sampled support on the data grid")
+
+
+def assert_no_reference_and_own_day(het, wf):
+    with pytest.raises(RuntimeError, match="set_reference"):
+        het(0.0, merger_time=4.0)
+    het.fallback(0.0, merger_time=4.0)
+    assert wf.seen[-1] == "merger_day"  # the waveform's own setting: this row's own day, 86400 s
+    clock = het._reference_clock
+    assert clock.tracks is wf and clock.full is None and clock.generator is wf
+    assert getattr(het, "waveform", wf) is wf
+
+
+@pytest.mark.parametrize("method", ["native_hermite", "sparse"])
+def test_failed_reference_leaves_none_and_resets_the_day(method):
+    wf = DayWaveform()
+    het = mbh_heterodyned_template(wf, method=method)
+    with mock.patch.object(HeterodynedTemplate, "set_reference", _accepting_core):
+        het.set_reference(0.0, merger_time=0.0)
+        assert het._reference is not None
+        with pytest.raises(ValueError, match="one template"):
+            het.set_reference(0.0, merger_time=np.array([0.0, 4.0]))
+    assert_no_reference_and_own_day(het, wf)
+
+
+@pytest.mark.parametrize("method", ["native_hermite", "sparse"])
+def test_reference_rejected_after_the_clock_moved_resets_the_day(method):
+    wf = DayWaveform()
+    het = mbh_heterodyned_template(wf, method=method)
+    with mock.patch.object(HeterodynedTemplate, "set_reference", _accepting_core):
+        het.set_reference(0.0, merger_time=0.0)
+    with mock.patch.object(HeterodynedTemplate, "set_reference", _rejecting_core):
+        with pytest.raises(ValueError, match="support"):
+            het.set_reference(0.0, merger_time=100.0)  # native: no sampled support
+    assert wf.seen[-1] == 86400.0  # the rejected reference ran on its own day
+    assert_no_reference_and_own_day(het, wf)
+
+
+def test_batch_rows_run_on_the_reference_day_and_equal_their_single_results():
+    wf = DayWaveform()
+    het = mbh_heterodyned_template(wf)
+    het.set_reference(0.0, merger_time=0.0)
+    wf.seen.clear()
+    shifts = np.array([0.0, 4.0])  # own days 0 and 1
+    batch = het(np.zeros(2), merger_time=shifts)
+    assert wf.seen and set(wf.seen) == {0.0}
+    for i, shift in enumerate(shifts):
+        assert_fields(tuple(a[i : i + 1] for a in batch), het(0.0, merger_time=shift))
+    assert set(wf.seen) == {0.0}
 
 
 def test_sparse_template_shares_the_reference_day():

@@ -437,8 +437,9 @@ class NativeHermiteTemplate:
     mode-samples evaluated directly because their cell bound exceeded 0.6 rad. A row sent
     to the full waveform records NaN and zero respectively. The bound concerns only the
     relative carrier of the fitted cubics. Waveform error still needs independent validation.
-    With a ``reference_clock``, each set_reference first binds it to the reference and takes
-    its tracks and full reference waveform (the reference's merger day).
+    With a ``reference_clock``, each set_reference binds it to the reference and takes its
+    tracks and full reference waveform (the reference's merger day). A failed set_reference
+    leaves no reference and the clock reset.
     """
 
     def __init__(self, waveform, grid, fallback, row_keywords, *, full_reference_waveform=None,
@@ -521,11 +522,26 @@ class NativeHermiteTemplate:
             yield values[: len(params)], {**kw, **row_kw}
 
     def set_reference(self, *params, **kwargs):
+        self._reference = None
+        clock = self._reference_clock
+        try:
+            if clock is not None:
+                clock.set(params, kwargs)
+                self.waveform, self._full_reference_waveform = clock.tracks, clock.full
+            self._set_reference(params, kwargs)
+        except BaseException:
+            self._clear_reference()
+            raise
+
+    def _clear_reference(self):
+        """Leave no reference, with the clock (if any) back on each row's own day."""
+        self._reference = None
         clock = self._reference_clock
         if clock is not None:
-            clock.set(params, kwargs)
+            clock.reset()
             self.waveform, self._full_reference_waveform = clock.tracks, clock.full
-        self._reference = None
+
+    def _set_reference(self, params, kwargs):
         rows = self._rows(params, kwargs)
         p, kw = next(rows)
         if next(rows, None) is not None:
