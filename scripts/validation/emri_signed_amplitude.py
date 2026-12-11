@@ -195,13 +195,14 @@ def measure(args, emit):
         routes = sweep.counts(mode)
         if not routes[1] or not routes[2]:
             raise ValueError(f"Expected both track and exact segments: {routes}")
-        if is_plunge and not (grid.start[0] < ends[0] < grid.start[-1] and routes[0] > 0):
-            raise ValueError(
-                "The physical trajectory must end inside the grid with zero tail segments"
-            )
         plunge_control = {}
         if is_plunge:
-            edge = int(np.searchsorted(grid.start, ends[0], side="right") - 1)
+            segment_times = grid.t0 + grid.start * grid.dt
+            if not (segment_times[0] < ends[0] < segment_times[-1] and routes[0] > 0):
+                raise ValueError(
+                    f"Expected a physical plunge and zero tail: end={ends[0]}, routes={routes}"
+                )
+            edge = int(np.searchsorted(segment_times, ends[0], side="right") - 1)
             if mode[0, edge] != 2 or np.any(px[:, mode[0] == 0]):
                 raise ValueError("The plunge segment or the zero tail took the wrong route")
             plunge_control = dict(
