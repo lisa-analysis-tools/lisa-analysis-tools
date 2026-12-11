@@ -159,3 +159,11 @@ Compare EMRI response support against the global detector lattice and the
 segment-local clock at fractional cadences. Exercise a genuine off-grid query,
 both half-sample rounding parities, and the first and last live sample of a
 local window against the full response. Use the response cadence for its buffer.
+
+## 2026-12-10 — broadcast effective MBHB parameters
+
+When the waveform chooses a reference time it derives the reference frequency from the start frequency. Select effective frequency options before broadcasting source rows. Test ignored vectors, active vectors, and constructor defaults through the public waveform and its matching correction and fallback.
+
+For concurrent edits in one waveform module, agree on hunk ownership before
+staging. Check both the staged and unstaged diffs; a path-limited commit of
+the working file includes the other owner's unstaged hunks.
