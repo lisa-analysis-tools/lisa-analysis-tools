@@ -53,6 +53,29 @@ bounded merger refuses the raw tracks (`build_tdi_tracks`, `evaluate_tdi_tracks`
 The direct STFT still uses the ordinary on-the-fly response.
 [Bounded merger results, including the independent injection joins](../../scripts/validation/response_parity/production_merger/README.md)
 
+At a second cadence, 2.5 s (the stored data's own, not decimated), the defaults were
+compared with dense production built at 2.5 s on sources 19 and 17, at the reference and
+the same 1× and 10× proposals. The constructor accepted the 15,000 s buffer; the order-20
+receiver needs 2,052.5 s at 2.5 s. The Run 2 noise helper is tied to the 5 s cadence and
+its decimation filters, so the weights are the Run 2 XYZ sensitivity at 2.5 s with no
+decimation filters and no alias term (the `psd.yaml` injection, zero foreground). Both
+objects use the same weights: the numbers compare the defaults with the opted-out object
+(`merger_response="onfly"`, `response_epoch=None`), not with the 5 s values above in
+absolute value. Each cell gives defaults / opted out.
+
+| Source | Reference | 1× change | 10× change |
+|---:|---:|---:|---:|
+| 19 | 0.3424 / 0.5644 | 0.003424 / 0.4940 | 0.03153 / 0.5168 |
+| 17 | 0.02037 / 0.1116 | 0.002083 / 0.1254 | 0.002772 / 0.1553 |
+
+The defaults have the lower error at every point, both before the merger and on the
+merger day. Before the merger, source 19 gives 0.3159 / 0.5415 at the reference and
+0.03149 / 0.5024 in the 10× change. On the merger day it gives 0.1321 / 0.1592 and
+0.001576 / 0.1212. The 10× change error of the defaults stays below 0.1 on both sources.
+Source 19 took 48.2 s with a peak RSS of 4.24 GB; source 17 took 99.2 s and 8.39 GB.
+[Second-cadence receipts](../../scripts/validation/response_parity/mbhb_output_results/cadence-2p5s/row-19.jsonl)
+· [Source 17](../../scripts/validation/response_parity/mbhb_output_results/cadence-2p5s/row-17.jsonl)
+
 ## What this measures for a heterodyne
 
 Let $A$ be production, $B$ the on-the-fly waveform and $H$ the result of the
