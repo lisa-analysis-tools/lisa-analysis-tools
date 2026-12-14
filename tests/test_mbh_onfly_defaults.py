@@ -90,6 +90,60 @@ def test_batch_rows_equal_their_single_result_across_two_origins():
             np.testing.assert_array_equal(batch_freqs[row], freqs[0], err_msg=f"{changes} row {row}")
 
 
+def test_default_template_runs_on_the_reference_day():
+    """The default template (native Hermite, full knots) on real waveforms: a proposal whose own
+    merger day is not the reference's runs, heterodyned and in the fallback, on the reference's."""
+    from lisatools.sources.bbh.native_heterodyne import NativeHermiteTemplate
+    from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
+
+    wf = onfly(t0=STRADDLE)
+    het = mbh_heterodyned_template(wf)
+    assert isinstance(het, NativeHermiteTemplate)
+    reference, proposal = (*PARAMS[:-1], 6002.0), (*PARAMS[:-1], 6003.0)
+    origins = wf._response_origins(np.array([6002.0, 6003.0]), 2).tolist()
+    assert origins == [950400.0, 1036800.0]
+    pinned = wf.with_response_epoch(origins[0])
+    expected = mbh_heterodyned_template(pinned).fallback(*proposal)
+    np.testing.assert_array_equal(expected[0], placed(pinned, *proposal)[0])
+    own_day = mbh_heterodyned_template(wf).fallback(*proposal)  # no reference: the row's own day
+
+    het.set_reference(*reference)
+    # (i) The fallback runs on the reference's day, which really differs from the proposal's.
+    # On this compact configuration the own-day and reference-day outputs differ only at
+    # rounding level (measured max 1.518e-33, 8.4e-17 of the template maximum), so the bit-exact
+    # equality with the pinned output is the discriminating assertion.
+    for got, want in zip(het.fallback(*proposal), expected, strict=True):
+        np.testing.assert_array_equal(got, want)
+    difference = np.abs(own_day[0] - expected[0]).max()
+    print(f"max |own day - reference day| = {difference:.3e} (max |template| "
+          f"{np.abs(expected[0]).max():.3e})")
+    assert difference > 0
+
+    # (ii) The heterodyned proposal against the exact template on the reference's day.
+    h0 = het.fallback(*reference)[0]
+    out = het(*proposal)
+    reasons = het.last_reason.tolist()
+    error = np.linalg.norm(out[0] - expected[0]) / np.linalg.norm(expected[0] - h0)
+    print(f"route {reasons}, ||het - exact|| / ||exact - reference|| = {error:.3e}, "
+          f"max |het - exact| / max |exact| = "
+          f"{np.abs(out[0] - expected[0]).max() / np.abs(expected[0]).max():.3e}")
+    assert reasons == ["heterodyned"]
+    # Bound of tests/test_mbh_merger_response.py::
+    # test_bounded_native_identity_moving_patch_and_exact_fallback (same route: bounded merger,
+    # native Hermite, full knots, vs exact), rtol=atol=1e-12 at unit amplitude; atol scaled to
+    # the strain amplitude here. Measured 7.666e-15 norm-relative, 1.180e-15 max-relative.
+    np.testing.assert_allclose(out[0], expected[0], rtol=1e-12,
+                               atol=1e-12 * np.abs(expected[0]).max())
+
+    # (iii) A row gives its single result in a batch.
+    merger_times = (6002.5, 6003.0)
+    batch = het(*(np.full(2, v) for v in PARAMS[:-1]), np.array(merger_times))
+    for row, merger_time in enumerate(merger_times):
+        alone = het(*PARAMS[:-1], merger_time)
+        for got, want in zip(batch, alone, strict=True):
+            np.testing.assert_array_equal(got[row], want[0], err_msg=f"row {row}")
+
+
 def test_second_cadence_builds_the_bounded_merger():
     template = placed(onfly(dt=2.5), *PARAMS)[0]  # used to raise "requires dt=5 s"
     assert np.all(np.isfinite(template)) and np.abs(template).max() > 0
