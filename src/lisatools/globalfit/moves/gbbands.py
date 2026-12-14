@@ -390,9 +390,12 @@ class BandScheduler:
     def any_active(self) -> bool:
         return bool(self.xp.any(self.slot_active))
 
-    def record_picks(self, picked_specials) -> None:
-        """Count one consumed source for each cell that got a pick."""
-        self.cell_run[self._cells_of(picked_specials)] += 1
+    def record_picks(self, picked_specials, counts=None) -> None:
+        """Count the consumed sources of each cell that got a pick: one each, or ``counts`` per cell.
+
+        ``picked_specials`` holds each cell once, so the fancy-index update adds every count.
+        """
+        self.cell_run[self._cells_of(picked_specials)] += 1 if counts is None else counts
 
     def advance(self):
         """Retire finished slots and stage pending cells into them.

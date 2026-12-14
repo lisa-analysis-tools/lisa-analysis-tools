@@ -12,6 +12,7 @@ followed by the in-model pass. On the outcome of section 5 the two passes became
 | 3 | Do the two passes sample the same distribution as the joint pass, and do they mix as well? | No difference is seen, in the prior recovery or in a posterior with births and deaths. The mixing test resolves a factor of about 1.5 to 2. |
 | 4 | A departure of f0 from its prior, found in both orders | It is in the move as it was, not in the order: an in-model step may cross a band edge. Open. |
 | 5 | Does it run on the cards, and is it faster? | Yes, after one fault in the memory handling between the passes was fixed. The three GB moves together take 37 % less time; acceptance, source counts and drift agree. |
+| 6 | Does the split and merge move's RJ pass still pick leaves that cannot split or merge? | Not since 2026-12-14: it picks the members of a cell only. The move then takes 24 % less time, with the same proposals. |
 
 The scripts of sections 1, 3 and 5 are outside this repository (`global_fit_dev/scripts/gb_update_order`), with
 their outputs in `global_fit_dev/results/gb_update_order`.
@@ -436,3 +437,100 @@ The rule set before the runs was to switch the order on if the three moves toget
 pass, and the acceptance and source counts of the two orders agree; all three hold. The minimum width stays 0,
 since the 64-bin class loses less than the scatter between its two units. `RJ_SWEEP_FIRST = False` still gives
 the joint pass, bit for bit as before the change (section 1).
+
+## 6. The RJ pass of the split and merge move
+
+In the split and merge move a pick proposes only at a member of its cell, an alive source with f0 inside the band's
+edges. The RJ pass of the two passes picked every leaf in turn, most of them dead birth candidates: in the run with
+the two passes the split and merge move made 937 249 picks without a primary, and its RJ pass took 3203 rounds and
+740 s in the wide classes. Since 2026-12-14 the RJ pass of this move picks, per round and cell, the next member in
+the cell's random order and uses up the leaves before it (`README.md`, "The RJ pass of the split and merge move").
+
+**The other paths are unchanged.** Seeded proposes against references recorded before the change are identical in all
+28 stored arrays for the prior RJ move in both orders and for the split and merge move in the joint pass. With the
+picker of the base class restored, the split and merge move's two passes reproduce their own reference bit for bit;
+with the new picker they differ, as they must, with proposal counts of the same size.
+
+**Unit tests** (`tests/test_gb_update_order.py`, 11 tests): in each propose of the split and merge move every leaf is
+used up exactly once, the picks are the members at their turn, every skipped leaf was no member at that moment, some
+leaves are skipped, and no pick lacks a primary. The joint pass still picks every leaf, and the scheduler retires a
+cell when all its leaves are used up.
+
+**The new picker against the old one on the CPU.** Prior recovery at beta = 0 is not possible for this move: its
+amplitude draw has the precision beta M plus a ridge in proportion to it. In its place, chains of the CPU fixture
+with the DFFR response compare the two pickers directly, both with the two passes: 8 chain seeds of 6000 proposes per
+picker, in the posterior case (weak sources) and at a low band temperature (every band at beta = 0.05, where the prior
+on the source count dominates). The CPU path stopped these chains at first, with the old picker as with the new: when
+the precision of a pair's amplitude Gaussian is not positive definite, numpy raises for the whole batch, where cupy
+leaves NaN in the row and the move makes no proposal there. The chains below gave the CPU the GPU's behaviour, for
+both pickers alike.
+
+Chains of 6000 proposes, the first 300 left out; the values after +- are the standard deviations between the 8
+chains of a picker (`chain_report.py --compare picker`, report in `global_fit_dev/results/gb_update_order`).
+
+| Case | Picker | Mean k, cold | Mean k, hot | RJ acceptance, cold | RJ acceptance, hot | In-model acceptance, cold | tau of k, cold [proposes] | s per propose |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Posterior | every leaf | 2.13 +- 0.09 | 2.16 +- 0.15 | 0.0193 +- 0.0012 | 0.0142 +- 0.0007 | 0.3179 +- 0.0061 | 379 | 0.185 |
+| Posterior | members | 2.06 +- 0.09 | 2.04 +- 0.09 | 0.0196 +- 0.0006 | 0.0137 +- 0.0007 | 0.3175 +- 0.0017 | 295 | 0.167 |
+| Low beta | every leaf | 2.84 +- 0.24 | 2.79 +- 0.27 | 0.0022 +- 0.0003 | 0.0021 +- 0.0002 | 0.4292 +- 0.0005 | 1100 | 0.224 |
+| Low beta | members | 2.78 +- 0.53 | 2.65 +- 0.25 | 0.0021 +- 0.0002 | 0.0021 +- 0.0002 | 0.4287 +- 0.0008 | 1067 | 0.223 |
+
+Agreement of the two pickers, permutation tests over the picker labels (5000 shuffles), p-values:
+
+| Quantity | Posterior | Low beta |
+| :--- | ---: | ---: |
+| Mean k per walker, cold chain | 0.752 | 0.806 |
+| Mean k per walker, hot chain | 0.145 | 0.306 |
+| P(k) per walker, cold chain | 0.935 | 0.625 |
+| P(k) per walker, hot chain | 0.272 | 0.213 |
+| Share of states that hold each start source | 0.789 | 0.160 |
+| Mean ln A and f0 of the bright start sources (7 at beta = 1, none at 0.05) | 0.446, 0.426 | none |
+| Mean ln L per walker, cold chain | 0.103 | 0.362 |
+
+Mixing, the ratio of the variances of chain means between the chains (members over every leaf; it is the ratio of the
+autocorrelation times): posterior 0.92, 0.71, 0.71, 0.83 for the mean k (cold, hot), the share of start sources and
+ln L, p 0.29 to 0.74; low beta 1.10, 0.98, 1.24, 1.05, p 0.27 to 0.92.
+
+No difference between the pickers is resolved, in the source counts and their distribution, the recovered sources,
+ln L, the acceptance or the mixing. The resolution is limited: at beta = 0.05 the source count of a walker has an
+autocorrelation time of about 1100 proposes, so a chain holds about 5 independent values of it. Rows whose amplitude
+precision was not positive definite: 290 and 235 (posterior, every leaf and members), 41 and 20 (low beta), none of
+which stopped a chain.
+
+**On the cards.** One split and merge move with the new picker, from the stored state of the profile run, against the
+split and merge move of the run with the two passes (2 A100, free timers, time nodes with the limit):
+
+| Quantity | Old picker (`order_on`) | New picker (`split_merge_members`) |
+| :--- | ---: | ---: |
+| Whole move [s] | 3092 | 2363 |
+| Search and setup before the first band unit [s] | 771 | 701 |
+| Proposals [s] | 2192 | 1535 |
+| RJ pass of the wide classes [s] | 740 | 91 |
+| RJ pass of the 64-bin class [s] | 447 | 443 |
+| Pick rounds, all passes | 3636 | 592 |
+| Picks without a primary | 937 249 | 0 |
+| Splits proposed, all temperatures | 502 972 | 505 617 |
+| Merges proposed, all temperatures | 1 064 482 | 1 062 941 |
+| Split acceptance, cold chain / all temperatures | 0.0461 / 0.0091 | 0.0377 / 0.0094 |
+| Merge acceptance, cold chain / all temperatures | 0.0004 / 0.0078 | 0.0007 / 0.0077 |
+| In-model acceptance, cold chain / all temperatures | 0.2973 / 0.2969 | 0.2980 / 0.2972 |
+| Likelihood drift after the proposals | 76.1 | 71.7 |
+| Peak memory of the two cards [MiB] | 80 233 / 80 233 | 80 081 / 79 379 |
+
+RJ pass per width class, rounds and seconds, summed over the two band parities:
+
+| Cell width [bins] | Old picker | New picker |
+| ---: | ---: | ---: |
+| 64 | 152 rounds, 447 s | 136 rounds, 443 s |
+| 128 | 220 rounds, 62 s | 26 rounds, 19 s |
+| 256 | 407 rounds, 77 s | 22 rounds, 13 s |
+| 512 | 338 rounds, 71 s | 18 rounds, 8 s |
+| 1024 | 593 rounds, 153 s | 31 rounds, 14 s |
+| 4096 | 1645 rounds, 377 s | 80 rounds, 37 s |
+
+The move makes the same number of proposals and takes 24 % less time; the RJ pass of the wide classes runs 8 times
+faster. The 64-bin class gains little: its cells hold on average less than one dead leaf. The two moves start from
+different states of the same chain (the run with the two passes made an F-statistic move first), so their acceptance
+rates compare loosely. In the cold chain the splits agree within their counting scatter (85 of 2254 against 55 of
+1192), the merges do not (125 against 71 accepted of about 178 000). The cold chain's merge acceptance also moved from
+move to move in the profile run (0.0015 to 0.0024), and the CPU chains above compare the two pickers on the same data.

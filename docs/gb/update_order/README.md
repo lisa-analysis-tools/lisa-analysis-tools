@@ -112,6 +112,38 @@ of the memory pool acts on the current card alone; the move therefore frees the 
 between the passes and sizes the second buffer from the memory that is then free. A block that is
 still held costs slots, not an allocation fault.
 
+## The RJ pass of the split and merge move
+
+In the split and merge move (`GBFStatSplitMergeRJMove`) a picked leaf proposes a split or a merge only
+when it is a member of its cell: alive, with f0 inside the band edges. A dead leaf cannot be split or
+merged, and an alive leaf in the margin beyond the band edges is no member either. When the RJ pass
+picked every leaf in turn, most rounds of a wide unit held dead leaves, the birth candidates that the
+band sorter draws for the prior RJ move. In the run of 2026-12-13 the RJ pass of this move took 3203
+rounds and 740 s in the wide classes, for at most 57 members per cell, and 937 249 of its picks had no
+primary.
+
+The RJ pass of this move therefore picks, in each round and cell, the next member in the random order
+of the cell. The leaves ranked before it are used up with it, and a cell with no member left uses up
+all its leaves and retires (`GBSplitMergeCellsMixin._pick_members`). This removes only steps that do
+nothing:
+
+- Within a cell the leaves are visited in a uniformly random order. Drawing the next member directly
+  gives the same member, in distribution, as stepping through that order and doing nothing at the
+  leaves before it.
+- Between two proposals in a cell nothing in the cell changes, so a leaf that is no member at its turn
+  would also be no member at its turn in the old pass. A child placed by a split in a leaf not yet
+  visited, or a partner removed by a merge, is visited or skipped as in the old pass.
+
+Each cell therefore makes the same sequence of proposals as before, with the same distribution, in
+fewer rounds. What changes is the round in which a proposal falls, and with it the order of the
+decisions in the cells of one walker in the other bands of the unit. Those decisions share the
+walker's source count k through the prior on k. That order already depended on the state, through the
+number of leaves per cell; the chains of `results.md` compare the two pickers directly.
+
+The skip applies to the RJ pass of the two-pass order only. In the joint pass an alive leaf that is
+not a member still gets its in-model repeats in the round of its pick, so the joint pass picks every
+leaf, as before.
+
 ## Where the pieces live
 
 | Code | Role |
@@ -122,15 +154,20 @@ still held costs slots, not an allocation fault.
 | `GBSpecialBase._run_band_unit` | Runs the unit as one pass (`"joint"`) or as two (`"rj"`, then `"in_model"`). Between the two it gives the pool blocks of the RJ buffer back on every device (`_free_device_pools`) and reads the slot count of the in-model buffer anew from the free memory (`_proposal_num_slots`), as for a new width class. |
 | `GBSpecialBase._run_band_unit_pass` | The loop over the pick rounds of one pass. The in-model pass keeps the alive rows of the unit, builds its scheduler from their cells and clears their visit marks. |
 | `GBSpecialBase._pick_sources` | One unvisited leaf per active cell. The visit marks are `BandSorter.has_run_rj`; the RJ pass sets them for every leaf of the unit and the in-model pass clears those of its leaves. |
+| `GBSpecialBase._pass_picker` | The picker of a pass: `_pick_sources` in every pass of the base class. |
+| `GBSplitMergeCellsMixin._pick_members` | The picker of the split and merge move's RJ pass: the next member of each cell, with the leaves before it used up. |
+| `BandScheduler.record_picks` | Counts the leaves that each cell used up in a round: one per pick, or the counts that `_pick_members` returns. A cell retires when all its leaves are used up. |
 
-The split-merge move overrides the RJ step only (`GBSplitMergeCellsMixin._run_rj_step`), so its pick
-rounds follow the same passes. A dead pick makes no proposal in that move; a child born by a split is
-picked later in the same RJ pass, as in the joint pass.
+The split-merge move overrides the RJ step (`GBSplitMergeCellsMixin._run_rj_step`) and the picker of
+the RJ pass; its pick rounds follow the same passes.
 
 The move's timer line counts the passes apart: `cells_rj`, `pick_rounds_rj` and `picked_sources_rj` for
 the RJ pass, `cells_inmodel`, `pick_rounds_inmodel` and `picked_sources_inmodel` for the in-model pass;
-the joint pass keeps `cells`, `pick_rounds` and `picked_sources`. The log line of a finished pass reads
-"band unit complete after N RJ pick rounds" or "after N in-model pick rounds".
+the joint pass keeps `cells`, `pick_rounds` and `picked_sources`. In the split and merge move's RJ pass
+`picked_sources_rj` counts the members picked, and its log counter "no primary" counts no pick of a
+two-pass class. The
+log line of a finished pass reads "band unit complete after N RJ pick rounds" or "after N in-model pick
+rounds".
 
 ## How to choose the order
 

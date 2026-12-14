@@ -1217,7 +1217,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         With ``RJ_SWEEP_FIRST`` an RJ move runs _run_band_unit as two passes, each with its own
         bandbuffer and its own loop over the cells:
-            RJ pass:       every leaf of every cell once, _run_rj_step only
+            RJ pass:       every leaf of every cell once, _run_rj_step only; the split and merge
+                           move skips the leaves that are not members of their cell at their turn
             in-model pass: every leaf that is alive after the RJ pass once, _run_inmodel_repeats only
         The kernels and the cold-chain open and close are those above; ``docs/gb/update_order``
         gives the reason and shows why the target distribution is kept.
@@ -1500,11 +1501,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # the in-model pass keeps the alive ones).
         eligible = self.xp.zeros(band_sorter.num_sources, dtype=bool)
         eligible[rows] = True
+        pick = self._pass_picker(phase)
 
         round_i = 0
         while scheduler.any_active():
             with _tspan(tm, "pick"):
-                picked = self._pick_sources(band_sorter, buffer_obj, scheduler, eligible)
+                picked = pick(band_sorter, buffer_obj, scheduler, eligible)
             if picked is None:
                 break
             if tm is not None:
@@ -1513,7 +1515,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 tm.count("picked_sources" + counter_suffix, int(len(picked["specials"])))
 
             #? Why rj_prop before in_model repeats? eryn/ensemble.py does the reverse
-            if self.is_rj_prop and phase != "in_model":
+            # * A round of a picker that skips rows may only end cells, with no pick to propose at.
+            if self.is_rj_prop and phase != "in_model" and len(picked["ids"]):
                 # RJ before/after trace of the chosen cell: snapshots
                 # bracket the RJ step; figures save only when the cell's RJ
                 # proposal was ACCEPTED (buffer changed). Chronologically
@@ -1533,7 +1536,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                         ll_change_log, prop_counts, acc_counts,
                     )
 
-            scheduler.record_picks(picked["specials"])
+            # A picker that skips rows names the rows each cell used up; one per pick otherwise.
+            scheduler.record_picks(picked.get("consumed_specials", picked["specials"]), picked.get("consumed_counts"))
             inds_fill, new_specials = scheduler.advance()
             if len(inds_fill):
                 with _tspan(tm, "buffer_build"):
@@ -1572,6 +1576,14 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         if self.gb_stft_comp is not None and parent_acs is not None:
             release_gb_comp_groups(self.gb_stft_comp, parent_acs)
 
+    def _pass_picker(self, phase):
+        """The method that picks the rows of a round in a pass of ``phase``: :meth:`_pick_sources` in every pass here.
+
+        A move overrides it when some rows make no proposal at their turn, as the split and merge move does in the RJ
+        pass (:meth:`GBSplitMergeCellsMixin._pick_members`).
+        """
+        return self._pick_sources
+
     def _pick_sources(self, band_sorter, buffer_obj, scheduler, eligible):
         """One not-yet-visited source per active cell, without replacement.
 
@@ -1605,7 +1617,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ids = ids_sorted[first]
 
         band_sorter.has_run_rj[ids] = True
+        return self._picked_dict(band_sorter, buffer_obj, ids)
 
+    def _picked_dict(self, band_sorter, buffer_obj, ids):
+        """The picks of a round as the RJ step and the in-model repeats read them: the rows ``ids``, one per cell, and
+        their cell, slot, temperature, walker and band."""
+        xp = self.xp
         specials_picked = band_sorter.special_band_inds[ids]
         band_inds = band_sorter.band_inds[ids]
         return {
@@ -6750,6 +6767,52 @@ class GBSplitMergeCellsMixin:
         """Whether f0 (mHz) lies in band ``bands``, by the test that gives a sorter row its band."""
         hertz = frequencies / 1e3
         return (hertz >= self.band_edges[bands]) & (hertz < self.band_edges[bands + 1])
+
+    def _pass_picker(self, phase):
+        """:meth:`_pick_members` in the RJ pass of the two-pass order; the base class's picker in the others, where an
+        alive row that is not a member still gets its in-model repeats."""
+        if phase == "rj":
+            return self._pick_members
+        return super()._pass_picker(phase)
+
+    def _pick_members(self, band_sorter, buffer_obj, scheduler, eligible):
+        """Per active cell, the next row in a random order that is a member of the cell now.
+
+        A row that is not a member at its turn makes no split or merge, so the rows ranked before the member are
+        used up with it, and a cell with no member left uses up all its rows. Each cell makes the proposals that
+        :meth:`_pick_sources` would give it, in the same random order, in fewer rounds. The result adds
+        ``consumed_specials`` and ``consumed_counts``, the rows that each cell used up, for the scheduler.
+        """
+        xp = self.xp
+        candidates = (
+            eligible
+            & (~band_sorter.has_run_rj)
+            & band_sorter.get_subset_bool(special_band_inds=scheduler.active_slot_specials)
+        )
+        candidate_ids = xp.flatnonzero(candidates)
+        if len(candidate_ids) == 0:
+            return None
+
+        # * Random order within each cell, as in _pick_sources: the specials are integers, U[0, 0.5) keeps the blocks.
+        specials = band_sorter.special_band_inds[candidate_ids]
+        order = xp.argsort(specials.astype(xp.float64) + xp.random.rand(len(specials)) * 0.5)
+        ids, specials = candidate_ids[order], specials[order]
+        is_member = band_sorter.inds[ids] & self._inside_band(band_sorter.coords[ids, 1], band_sorter.band_inds[ids])
+
+        cells, cell_start, cell_of_row = xp.unique(specials, return_index=True, return_inverse=True)
+        cell_of_row = cell_of_row.reshape(-1)
+        # * Last row used up per cell: its first member in the order, or its last row when it holds none.
+        last_used = xp.concatenate([cell_start[1:], xp.asarray([len(ids)], dtype=cell_start.dtype)]) - 1
+        member_rows = xp.flatnonzero(is_member)
+        _, first_of_cell = xp.unique(cell_of_row[member_rows], return_index=True)
+        first_member = member_rows[first_of_cell]
+        last_used[cell_of_row[first_member]] = first_member
+        band_sorter.has_run_rj[ids[xp.arange(len(ids)) <= last_used[cell_of_row]]] = True
+
+        picked = self._picked_dict(band_sorter, buffer_obj, ids[first_member])
+        picked["consumed_specials"] = cells
+        picked["consumed_counts"] = last_used - cell_start + 1
+        return picked
 
     def run_proposal(self, model, state, band_sorter, band_temps):
         """Production's pass, with the band shares and the counters set up first and one log line of them after it."""

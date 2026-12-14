@@ -12,7 +12,10 @@ only. The evidence behind its constants and its tests are in [`results.md`](resu
 The move keeps the pass of the prior RJ move (the band sorter, the bands in two halves of alternating parity, the
 in-model repeats, the tempering) and replaces the birth and the death by a split and a merge. A cell is one
 temperature, walker and band. One alive source of the cell is picked as the primary: the parent of a split and the
-kept source of a merge, so that its choice cancels in the acceptance.
+kept source of a merge, so that its choice cancels in the acceptance. In the RJ pass of the two-pass order
+(`docs/gb/update_order`) the move picks only the members of a cell, the alive sources with f0 inside the band's
+edges; the leaves that cannot be split or merged are passed over in the same random order, without a pick round of
+their own.
 
 1. **The direction.** A split is possible when the cell has a dead slot, a merge when the primary has a partner within
    the window $W$ in frequency. When both are possible each is drawn with probability 1/2.
