@@ -103,6 +103,23 @@ def test_opt_in_and_matching_fallback():
         mbh_heterodyned_template(wf, method="native_hermite")
 
 
+def test_sparse_only_options_need_the_sparse_method():
+    # Under the native_hermite default a sparse option would tune nothing: it raises instead.
+    wf = Waveform()
+    with pytest.raises(ValueError, match=r"only to method='sparse'.*: precision$"):
+        mbh_heterodyned_template(wf, precision="double")
+    with pytest.raises(ValueError, match=r"only to method='sparse'.*: max_drift, refine$"):
+        mbh_heterodyned_template(wf, method="native_hermite", max_drift=0.6, refine=None)
+    # The sparse method takes them, and its defaults are the values it always had.
+    het = mbh_heterodyned_template(wf, method="sparse", precision="double", refine=None)
+    assert isinstance(het, HeterodynedTemplate)
+    assert (het.correction.precision, het.correction.refine) == ("double", None)
+    het = mbh_heterodyned_template(wf, method="sparse")
+    assert het.max_drift == 0.6
+    c = het.correction
+    assert (c.refine, c.lo, c.edge_margin, c.precision) == (0.1, 0.005, 300.0, "single")
+
+
 def test_response_grid_only_changes_correction_tracks():
     from lisatools.reftemplate import NativeKnotGrid
 

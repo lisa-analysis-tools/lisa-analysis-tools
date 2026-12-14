@@ -91,8 +91,12 @@ def test_batch_rows_equal_their_single_result_across_two_origins():
 
 
 def test_default_template_runs_on_the_reference_day():
-    """The default template (native Hermite, full knots) on real waveforms: a proposal whose own
-    merger day is not the reference's runs, heterodyned and in the fallback, on the reference's."""
+    """The default template (native Hermite, full knots) on real waveforms, with a proposal whose
+    own merger day is not the reference's: (i) its fallback equals bit for bit the fallback of
+    the waveform pinned to the reference's day (and is not bit-equal to its own-day output);
+    (ii) it is heterodyned, equal bit for bit to the heterodyned template of the pinned waveform,
+    and within 1e-12 of the exact template on the reference's day; (iii) in a heterodyned batch
+    each row equals its single result bit for bit."""
     from lisatools.sources.bbh.native_heterodyne import NativeHermiteTemplate
     from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
 
@@ -117,6 +121,9 @@ def test_default_template_runs_on_the_reference_day():
     difference = np.abs(own_day[0] - expected[0]).max()
     print(f"max |own day - reference day| = {difference:.3e} (max |template| "
           f"{np.abs(expected[0]).max():.3e})")
+    # The own-day vs reference-day difference is rounding-level on this compact configuration:
+    # a failure here means the test needs a configuration where the origin matters, not that
+    # the code broke.
     assert difference > 0
 
     # (ii) The heterodyned proposal against the exact template on the reference's day.
@@ -134,10 +141,19 @@ def test_default_template_runs_on_the_reference_day():
     # the strain amplitude here. Measured 7.666e-15 norm-relative, 1.180e-15 max-relative.
     np.testing.assert_allclose(out[0], expected[0], rtol=1e-12,
                                atol=1e-12 * np.abs(expected[0]).max())
+    # The heterodyned path itself runs on the reference's day: bit for bit the heterodyned
+    # template of the waveform pinned to it.
+    het_pinned = mbh_heterodyned_template(pinned)
+    het_pinned.set_reference(*reference)
+    pinned_out = het_pinned(*proposal)
+    assert het_pinned.last_reason.tolist() == ["heterodyned"]
+    for got, want in zip(out, pinned_out, strict=True):
+        np.testing.assert_array_equal(got, want)
 
     # (iii) A row gives its single result in a batch.
     merger_times = (6002.5, 6003.0)
     batch = het(*(np.full(2, v) for v in PARAMS[:-1]), np.array(merger_times))
+    assert het.last_reason.tolist() == ["heterodyned", "heterodyned"]
     for row, merger_time in enumerate(merger_times):
         alone = het(*PARAMS[:-1], merger_time)
         for got, want in zip(batch, alone, strict=True):

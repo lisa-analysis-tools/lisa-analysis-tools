@@ -148,18 +148,33 @@ class MBHCarrierTracks:
         return self._span
 
 
+class _SparseDefault:
+    """The default ``value`` of an option of ``method="sparse"`` only, when the caller gives none.
+
+    Not ``None``: ``refine=None`` is itself a sparse setting (no refinement).
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+    def __repr__(self) -> str:
+        return repr(self.value)
+
+
 def mbh_heterodyned_template(
     waveform,
     *,
     method="native_hermite",
     response_grid=None,
     fallback=None,
-    max_drift=0.6,
-    a=2.0,
-    refine=0.1,
-    lo=0.005,
-    edge_margin=300.0,
-    precision="single",
+    max_drift=_SparseDefault(0.6),
+    a=_SparseDefault(2.0),
+    refine=_SparseDefault(0.1),
+    lo=_SparseDefault(0.005),
+    edge_margin=_SparseDefault(300.0),
+    precision=_SparseDefault("single"),
     correction_backend="auto",
 ) -> HeterodynedTemplate | NativeHermiteTemplate:
     """Heterodyned template of an on-the-fly MBH ``waveform`` with an STFT target: a
@@ -188,7 +203,8 @@ def mbh_heterodyned_template(
             Incompatible ordered modes, unusable tracks, disjoint sampled support and nonfinite
             corrections send the row to the waveform. Noise-weighted waveform error is measured
             separately. ``max_drift, a, refine, lo, edge_margin, precision``
-            configure the sparse method only. ``merger_response="production"`` (the
+            configure the sparse method only: giving any of them with ``"native_hermite"``
+            raises ``ValueError``. ``merger_response="production"`` (the
             waveform's default) requires native Hermite, which samples the summed XYZ
             change on each segment touched by either merger window. A ``NativeKnotGrid``
             may thin the correction fits; the reference template and fallback keep all
@@ -222,8 +238,10 @@ def mbh_heterodyned_template(
             fitted knots. The waveform continues to own the external generator and fallback.
 
     Raises:
-        ValueError: if the waveform's analysis domain is not STFT, or if ``fallback`` has the
-            settings of a waveform and its STFT grid is not the waveform's.
+        ValueError: if the waveform's analysis domain is not STFT, if ``fallback`` has the
+            settings of a waveform and its STFT grid is not the waveform's, or if any of
+            ``max_drift, a, refine, lo, edge_margin, precision`` is given with
+            ``method="native_hermite"``.
         AttributeError: if ``fallback`` has some of those settings but not all.
     """
     if waveform.analysis_domain != "STFT":
@@ -232,6 +250,19 @@ def mbh_heterodyned_template(
         )
     if method not in ("sparse", "native_hermite"):
         raise ValueError(f"Unknown MBHB heterodyne method {method!r}")
+    sparse_options = dict(
+        max_drift=max_drift, a=a, refine=refine, lo=lo, edge_margin=edge_margin, precision=precision
+    )
+    given = [name for name, v in sparse_options.items() if not isinstance(v, _SparseDefault)]
+    if method == "native_hermite" and given:
+        raise ValueError(
+            "Options that apply only to method='sparse' were given with "
+            f"method='native_hermite': {', '.join(given)}"
+        )
+    max_drift, a, refine, lo, edge_margin, precision = (
+        value.value if isinstance(value, _SparseDefault) else value
+        for value in sparse_options.values()
+    )
     if response_grid is not None and (method != "native_hermite" or not callable(response_grid)):
         raise ValueError("response_grid must be a callable for method='native_hermite'")
     if method == "native_hermite" and fallback is not None and fallback is not waveform:
