@@ -53,6 +53,7 @@
 #include "gbt_global.h"        // cmplx, gcmplx, CUDA_* macros, THREAD_START_X, BLOCK_INCR_X
 #include "Detector.hpp"        // KinematicsTable
 #include "domains.hpp"         // STFTFresnel, STFTDomain
+#include "lat_dffr_dual.hh"    // dffr_mul, dffr_polar_unit and the dual numbers of the build
 #include "lat_fresnel.hh"      // lat_fresnel_series, lat_fresnel_aux, LAT_FRESNEL_SEAM
 #include "lat_stft_kernels.hh" // StftBandBinMap, stft_tile_arena, the launch helpers
 
@@ -107,24 +108,6 @@ inline int dffr_link_channel_first(int link_index) {
 CUDA_CALLABLE_MEMBER
 inline int dffr_link_channel_second(int link_index) {
   return (DFFR_LINK_CHANNELS_SECOND >> (2 * link_index)) & 3;
-}
-
-// Unit phasor exp(i theta), with one sincos on the device.
-CUDA_CALLABLE_MEMBER
-inline cmplx dffr_polar_unit(double theta) {
-#if defined(__CUDA_ARCH__)
-  double sine_value, cosine_value;
-  sincos(theta, &sine_value, &cosine_value);
-  return cmplx(cosine_value, sine_value);
-#else
-  return cmplx(std::cos(theta), std::sin(theta));
-#endif
-}
-
-CUDA_CALLABLE_MEMBER
-inline cmplx dffr_mul(const cmplx &left, const cmplx &right) {
-  return cmplx(left.real() * right.real() - left.imag() * right.imag(),
-               left.real() * right.imag() + left.imag() * right.real());
 }
 
 // ===========================================================================
@@ -284,21 +267,24 @@ inline void dffr_check_table(const DFFRSettings &settings, const KinematicsTable
 // Quadratic phase
 // ===========================================================================
 
-// Quadratic phase expansion of one state at a retarded time.
-struct DFFRQuadPhaseExpansion {
-  double reference_phase;
-  double instantaneous_frequency;  // in retarded time [Hz]
-  double frequency_rate;           // d f / d T [Hz/s]
-  double amplitude_ratio;          // A(T) over the amplitude that enters the link amplitude
+// Quadratic phase expansion of one state at a retarded time, in double or dual numbers.
+template <class Real>
+struct DFFRQuadPhaseExpansionOf {
+  Real reference_phase;
+  Real instantaneous_frequency;  // in retarded time [Hz]
+  Real frequency_rate;           // d f / d T [Hz/s]
+  Real amplitude_ratio;          // A(T) over the amplitude that enters the link amplitude
 };
+using DFFRQuadPhaseExpansion = DFFRQuadPhaseExpansionOf<double>;
 
 // Sign-preserving floor on the local chirp rate, STFT_FDOT_FLOOR of the existing response. The
 // transform carries 1 / sqrt(2 |alpha|) and a stationary offset (f_eff - f) / alpha, and the
 // Doppler-dominated alpha crosses zero twice a year.
-CUDA_DEVICE
-inline double dffr_apply_chirp_rate_floor(double chirp_rate) {
-  if (std::fabs(chirp_rate) < STFT_FDOT_FLOOR)
-    return (chirp_rate < 0.0) ? -STFT_FDOT_FLOOR : STFT_FDOT_FLOOR;
+// * A floored rate is a constant, so its tangents are zero.
+template <class Real>
+CUDA_DEVICE inline Real dffr_apply_chirp_rate_floor(const Real &chirp_rate) {
+  if (dffr_fabs(chirp_rate) < STFT_FDOT_FLOOR)
+    return Real((chirp_rate < 0.0) ? -STFT_FDOT_FLOOR : STFT_FDOT_FLOOR);
   return chirp_rate;
 }
 
@@ -567,20 +553,106 @@ inline void dffr_evaluate_windowed_kernel(const DFFRSettings &settings,
 }
 
 // ===========================================================================
+// The windowed moments from the midpoint series
+// ===========================================================================
+// M_k = sum_p w_p int tau^k exp(i [2 pi (f_c - f + s_p) tau + pi alpha tau^2]) dtau, k = 0 to 3, over the
+// six window pieces of dffr_windowed_sums. M_0 and M_1 are the windowed sum and first moment; the
+// analytic Fisher matrix needs M_2 for dK/dalpha = i pi M_2 and dM_1/df_c = 2 pi i M_2, and M_3 for
+// dM_1/dalpha = i pi M_3.
+// * No anchors: the detunings stay within the band, so every phase stays below about 1e2 rad.
+#define DFFR_NUM_WINDOWED_MOMENTS 4
+
+// x = pi |alpha| tau_max^2 of the midpoint series over the whole window.
+CUDA_CALLABLE_MEMBER
+inline double dffr_midpoint_series_phase(const DFFRSettings &settings, double chirp_rate) {
+  const double max_offset = std::fmax(std::fabs(settings.outer_lower), std::fabs(settings.outer_upper));
+  return lat_midpoint_series_phase(chirp_rate, max_offset);
+}
+
+// Whether the midpoint series holds for a chirp rate over the whole window (x <= LAT_MIDPOINT_SERIES_LIMIT).
+CUDA_CALLABLE_MEMBER
+inline bool dffr_midpoint_series_holds(const DFFRSettings &settings, double chirp_rate) {
+  return dffr_midpoint_series_phase(settings, chirp_rate) <= LAT_MIDPOINT_SERIES_LIMIT;
+}
+
+// ! The caller checks dffr_midpoint_series_holds; beyond it the truncation grows as x^Terms / Terms!.
+// * The two sidebands of each taper share its interval and so one shift and series
+// * (lat_accumulate_midpoint_moments).
+template <bool SymmetricWindow, int Terms = LAT_MIDPOINT_SERIES_TERMS>
+CUDA_DEVICE inline void dffr_windowed_moments(const DFFRSettings &settings, double chirp_rate,
+                                              double effective_frequency, double frequency,
+                                              cmplx (&moments)[DFFR_NUM_WINDOWED_MOMENTS]) {
+  constexpr int top_power = DFFR_NUM_WINDOWED_MOMENTS - 1;
+  constexpr int terms = Terms;
+#pragma unroll
+  for (int power = 0; power < DFFR_NUM_WINDOWED_MOMENTS; power += 1) moments[power] = cmplx(0.0, 0.0);
+  const double detuning_base = effective_frequency - frequency;
+
+  if (!SymmetricWindow && settings.window_taper <= 0.0) {
+    // * A boxcar keeps only the full span.
+    lat_accumulate_midpoint_moments<top_power, terms>(-settings.half_duration, settings.half_duration,
+                                                      detuning_base, chirp_rate, cmplx(1.0, 0.0), moments);
+    return;
+  }
+  // * The edges and taper phasors of both windows; the periodic window's are symmetric about zero.
+  const double window_start = SymmetricWindow ? settings.outer_lower : -settings.half_duration;
+  const double window_end = SymmetricWindow ? settings.outer_upper : settings.half_duration;
+  const double plateau_start = SymmetricWindow ? settings.inner_lower : -settings.plateau_half_width;
+  const double plateau_end = SymmetricWindow ? settings.inner_upper : settings.plateau_half_width;
+  const cmplx left_phasor = SymmetricWindow ? settings.taper_phasor_left : settings.taper_phasor;
+  const cmplx right_phasor = SymmetricWindow ? settings.taper_phasor_right : settings.taper_phasor;
+  const double sidebands[2] = {detuning_base + settings.taper_frequency, detuning_base - settings.taper_frequency};
+  const cmplx left_weights[2] = {0.25 * left_phasor, 0.25 * gcmplx::conj(left_phasor)};
+  const cmplx right_weights[2] = {0.25 * gcmplx::conj(right_phasor), 0.25 * right_phasor};
+
+  lat_accumulate_midpoint_moments<top_power, terms>(window_start, window_end, detuning_base, chirp_rate,
+                                                    cmplx(0.5, 0.0), moments);
+  lat_accumulate_midpoint_moments<top_power, terms>(plateau_start, plateau_end, detuning_base, chirp_rate,
+                                                    cmplx(0.5, 0.0), moments);
+  lat_accumulate_midpoint_moments<top_power, terms, 2>(window_start, plateau_start, sidebands, chirp_rate,
+                                                       left_weights, moments);
+  lat_accumulate_midpoint_moments<top_power, terms, 2>(plateau_end, window_end, sidebands, chirp_rate,
+                                                       right_weights, moments);
+}
+
+// The windowed moments with a term count of lat_midpoint_series_terms, known at run time only.
+template <bool SymmetricWindow>
+CUDA_DEVICE inline void dffr_windowed_moments_with_terms(const DFFRSettings &settings, int terms, double chirp_rate,
+                                                         double effective_frequency, double frequency,
+                                                         cmplx (&moments)[DFFR_NUM_WINDOWED_MOMENTS]) {
+  if (terms == LAT_MIDPOINT_SERIES_FEW_TERMS)
+    dffr_windowed_moments<SymmetricWindow, LAT_MIDPOINT_SERIES_FEW_TERMS>(settings, chirp_rate, effective_frequency,
+                                                                          frequency, moments);
+  else if (terms == LAT_MIDPOINT_SERIES_MID_TERMS)
+    dffr_windowed_moments<SymmetricWindow, LAT_MIDPOINT_SERIES_MID_TERMS>(settings, chirp_rate, effective_frequency,
+                                                                          frequency, moments);
+  else
+    dffr_windowed_moments<SymmetricWindow, LAT_MIDPOINT_SERIES_TERMS>(settings, chirp_rate, effective_frequency,
+                                                                      frequency, moments);
+}
+
+// ===========================================================================
 // Source-model contract
 // ===========================================================================
-// A source type SourceT supplies, all as CUDA_DEVICE static members:
-//   Constants                       POD, one per template in shared memory, with a
-//                                   DFFRSourceGeometry member named geometry
+// A source type SourceT supplies, all as CUDA_DEVICE static members, templates on the number type
+// Real (double, or the dual numbers of lat_dffr_dual.hh) where they take source constants:
+//   ConstantsOf<Real>               POD, one per template in shared memory, with a
+//                                   DFFRSourceGeometryOf<Real> member named geometry
+//   Constants                       ConstantsOf<double>
 //   num_components                  compile-time number of components (phase expansions)
-//   load(Constants*, params)        fill the constants from the parameters; one thread calls it
-//   time_reference(c)               epoch of the phase model, in the time frame of the orbits [s]
+//   load(ConstantsOf<Real>*, model, const Real *params)
+//                                   fill the constants from the parameters; one thread calls it
+//   time_reference(c)               epoch of the phase model, in the time frame of the orbits [s],
+//                                   a double for every Real
 //   amplitude(c)                    amplitude shared by the components
 //   plus_weight(c, k)               weights of the plus and cross projections of component k in
 //   cross_weight(c, k)                the link amplitude, LAT's strain factor -2 included
-//   expand(c, k, T)                 DFFRQuadPhaseExpansion of component k at retarded time T,
-//                                   counted from time_reference
-//   amplitude_log_slope(c, k, T)    d ln A_k / dt at the segment midpoint T, also from the epoch
+//   expand(c, k, T)                 DFFRQuadPhaseExpansionOf<Real> of component k at retarded
+//                                   time T (a Real), counted from time_reference
+//   amplitude_log_slope(c, k, T)    d ln A_k / dt at the segment midpoint T (a double), also from
+//                                   the epoch
+// * The analytic Fisher matrix loads the parameters as dual numbers, so the model needs no
+// * derivative of its own: the build carries them through every table.
 //   reception_invariant_params      bit mask, bit k set when parameter k changes no reception
 //                                   state (effective frequency, chirp rate, band start) but only
 //                                   the reference phasors and the TDI weights; the Fisher matrix
@@ -590,22 +662,24 @@ inline void dffr_evaluate_windowed_kernel(const DFFRSettings &settings,
 // ! bins apart, belong in separate templates.
 
 // Sky basis and polarisation of one source, shared by its components; the basis of
-// LISATDIonTheFly::get_sky_vectors.
-struct DFFRSourceGeometry {
-  double propagation_vector[3];  // from the source towards the barycentre
-  double u_vector[3];
-  double v_vector[3];
-  double cos_two_polarization;
-  double sin_two_polarization;
+// LISATDIonTheFly::get_sky_vectors. In double or dual numbers.
+template <class Real>
+struct DFFRSourceGeometryOf {
+  Real propagation_vector[3];  // from the source towards the barycentre
+  Real u_vector[3];
+  Real v_vector[3];
+  Real cos_two_polarization;
+  Real sin_two_polarization;
 };
+using DFFRSourceGeometry = DFFRSourceGeometryOf<double>;
 
-CUDA_DEVICE
-inline void dffr_fill_source_geometry(DFFRSourceGeometry *geometry, double polarization,
-                                      double longitude, double latitude) {
-  const double cos_latitude = std::cos(latitude);
-  const double sin_latitude = std::sin(latitude);
-  const double cos_longitude = std::cos(longitude);
-  const double sin_longitude = std::sin(longitude);
+template <class Real>
+CUDA_DEVICE inline void dffr_fill_source_geometry(DFFRSourceGeometryOf<Real> *geometry, const Real &polarization,
+                                                  const Real &longitude, const Real &latitude) {
+  const Real cos_latitude = dffr_cos(latitude);
+  const Real sin_latitude = dffr_sin(latitude);
+  const Real cos_longitude = dffr_cos(longitude);
+  const Real sin_longitude = dffr_sin(longitude);
 
   // * The wave travels from the source towards the barycentre; the minus sign makes the
   // * propagation delay enter as t + d_A(t).
@@ -621,8 +695,8 @@ inline void dffr_fill_source_geometry(DFFRSourceGeometry *geometry, double polar
   geometry->v_vector[1] = -sin_latitude * sin_longitude;
   geometry->v_vector[2] = cos_latitude;
 
-  geometry->cos_two_polarization = std::cos(2.0 * polarization);
-  geometry->sin_two_polarization = std::sin(2.0 * polarization);
+  geometry->cos_two_polarization = dffr_cos(2.0 * polarization);
+  geometry->sin_two_polarization = dffr_sin(2.0 * polarization);
 }
 
 // ===========================================================================
@@ -661,23 +735,22 @@ struct DFFRSegmentTable {
 static_assert(sizeof(DFFRSegmentTable<32>) == 32 * DFFR_SEGMENT_TABLE_BYTES_PER_ROW,
               "the segment table no longer holds 1012 bytes per row");
 
-// The bin-independent scalars of one reception state; its reference phasor is the
-// dffr_expansion_phasor of the same expansion.
+// The bin-independent scalars of one reception state, in double or dual numbers; its reference
+// phasor is the dffr_expansion_phasor of the same expansion.
+template <class Real>
 struct DFFRReceptionScalars {
-  double effective_frequency;
-  DFFRQuadPhaseScalars quad_phase;
+  Real effective_frequency;
+  Real chirp_rate;  // floored by dffr_apply_chirp_rate_floor
 };
 
-CUDA_DEVICE
-inline DFFRReceptionScalars dffr_make_reception_scalars(const DFFRSettings &settings,
-                                                        const DFFRQuadPhaseExpansion &expansion,
-                                                        double first_derivative,
-                                                        double second_derivative) {
-  const double chirp_rate = dffr_apply_chirp_rate_floor(
+template <class Real>
+CUDA_DEVICE inline DFFRReceptionScalars<Real> dffr_make_reception_scalars(
+    const DFFRQuadPhaseExpansionOf<Real> &expansion, const Real &first_derivative,
+    const Real &second_derivative) {
+  DFFRReceptionScalars<Real> state;
+  state.chirp_rate = dffr_apply_chirp_rate_floor(
       expansion.frequency_rate * first_derivative * first_derivative +
       expansion.instantaneous_frequency * second_derivative);
-  DFFRReceptionScalars state;
-  state.quad_phase = dffr_make_quad_phase_scalars(chirp_rate);
   state.effective_frequency = expansion.instantaneous_frequency * first_derivative;
   return state;
 }
@@ -685,22 +758,24 @@ inline DFFRReceptionScalars dffr_make_reception_scalars(const DFFRSettings &sett
 // The phasor of a state at its epoch, amplitude ratio times exp(i phase).
 // * The amplitude ratio multiplies the kernel and its moment alike, so it folds into the phasor
 // * together with the phase.
-CUDA_DEVICE
-inline cmplx dffr_expansion_phasor(const DFFRQuadPhaseExpansion &expansion) {
+template <class Real>
+CUDA_DEVICE inline typename DFFRComplexOf<Real>::type dffr_expansion_phasor(
+    const DFFRQuadPhaseExpansionOf<Real> &expansion) {
   return expansion.amplitude_ratio * dffr_polar_unit(expansion.reference_phase);
 }
 
 // Store the scalars of a reception state in a DFFRSegmentTable or a DFFRFisherReception, which
-// share their names.
+// share their names, with the quad-phase scalars of the endpoint form made from its chirp rate.
 template <class StatesT>
 CUDA_DEVICE inline void dffr_store_reception_scalars(StatesT &states, int slot,
-                                                     const DFFRReceptionScalars &state) {
+                                                     const DFFRReceptionScalars<double> &state) {
+  const DFFRQuadPhaseScalars quad_phase = dffr_make_quad_phase_scalars(state.chirp_rate);
   states.effective_frequency[slot] = state.effective_frequency;
-  states.chirp_rate[slot] = state.quad_phase.chirp_rate;
-  states.scale_factor[slot] = state.quad_phase.scale_factor;
-  states.inverse_scale[slot] = state.quad_phase.inverse_scale;
-  states.reciprocal_chirp[slot] = state.quad_phase.reciprocal_chirp;
-  states.moment_prefactor[slot] = state.quad_phase.moment_prefactor;
+  states.chirp_rate[slot] = quad_phase.chirp_rate;
+  states.scale_factor[slot] = quad_phase.scale_factor;
+  states.inverse_scale[slot] = quad_phase.inverse_scale;
+  states.reciprocal_chirp[slot] = quad_phase.reciprocal_chirp;
+  states.moment_prefactor[slot] = quad_phase.moment_prefactor;
 }
 
 // ===========================================================================
@@ -712,6 +787,9 @@ CUDA_DEVICE inline void dffr_store_reception_scalars(StatesT &states, int slot,
 // (DFFRFisherWaveStorage). Each field is the same function of the same inputs in both, only
 // stored elsewhere, so both hold the same values bit for bit.
 // A storage type supplies, as CUDA_DEVICE members:
+//   Real                              number type of the build: double, or DFFRDual<Tangents> for a
+//                                     build that carries derivatives; complex fields are
+//                                     DFFRComplexOf<Real>::type
 //   single_variant                    static constexpr bool, true when it holds one variant
 //   num_variants()                    variants of the build
 //   source(v)                         source constants of variant v
@@ -726,17 +804,22 @@ CUDA_DEVICE inline void dffr_store_reception_scalars(StatesT &states, int slot,
 //   start_freq_ind(v, row)            reference to the band start of a row
 //   tdi_weights(v, row)               pointer to the eighteen weights of a row
 
+// The complex type of the fields of a storage.
+template <class StorageT>
+using DFFRStorageComplex = typename DFFRComplexOf<typename StorageT::Real>::type;
+
 // The tile's segment table as the storage of a build of one variant.
 template <class SourceT, int Rows>
 struct DFFRTableStorage {
   DFFRSegmentTable<Rows> &table;
   const typename SourceT::Constants &constants;
 
+  using Real = double;
   static constexpr bool single_variant = true;
   CUDA_DEVICE int num_variants() const { return 1; }
   CUDA_DEVICE const typename SourceT::Constants &source(int) const { return constants; }
   CUDA_DEVICE bool writes_states(int) const { return true; }
-  CUDA_DEVICE void store_reception(int, int slot, const DFFRReceptionScalars &state) const {
+  CUDA_DEVICE void store_reception(int, int slot, const DFFRReceptionScalars<double> &state) const {
     dffr_store_reception_scalars(table, slot, state);
   }
   CUDA_DEVICE double effective_frequency(int, int slot) const {
@@ -759,56 +842,77 @@ struct DFFRTableStorage {
 // The emission phasor of a link over the reception phasor of its sender: their exact amplitude
 // ratio and phase difference at the segment anchor.
 template <class StorageT>
-CUDA_DEVICE inline cmplx dffr_emission_rotation(const StorageT &storage, int variant,
-                                                int link_slot, int sender_slot) {
-  const cmplx sender_reference = storage.reference_phasor(variant, sender_slot);
-  const double sender_norm = sender_reference.real() * sender_reference.real() +
-                             sender_reference.imag() * sender_reference.imag();
+CUDA_DEVICE inline DFFRStorageComplex<StorageT> dffr_emission_rotation(const StorageT &storage, int variant,
+                                                                       int link_slot, int sender_slot) {
+  using Real = typename StorageT::Real;
+  using Complex = DFFRStorageComplex<StorageT>;
+  const Complex sender_reference = storage.reference_phasor(variant, sender_slot);
+  const Real sender_norm = sender_reference.real() * sender_reference.real() +
+                           sender_reference.imag() * sender_reference.imag();
   // ! A sender without signal has no ratio; zero keeps NaN out of the weights and of the global
   // ! grid that the atomics share between sources.
-  if (!(sender_norm > 0.0)) return cmplx(0.0, 0.0);
+  if (!(sender_norm > 0.0)) return Complex(0.0, 0.0);
   return (1.0 / sender_norm) *
-         dffr_mul(storage.emission_phasor(variant, link_slot), gcmplx::conj(sender_reference));
+         dffr_mul(storage.emission_phasor(variant, link_slot), dffr_conj(sender_reference));
+}
+
+// Add one link's term, with its channel coefficient, to the six weights of that channel: the sender's state rotated
+// to the emission epoch, the receiver's state subtracted.
+template <class Complex>
+CUDA_DEVICE inline void dffr_add_link_weight(Complex *channel_weights, const Complex &coefficient, const Complex &antenna,
+                                             const Complex &slope, const Complex &rotation,
+                                             const Complex &moment_factor, int sender_index, int receiver_index) {
+  const Complex link_weight = dffr_mul(coefficient, antenna);
+  const Complex sender_weight = dffr_mul(link_weight, rotation);
+  channel_weights[2 * sender_index] = channel_weights[2 * sender_index] + sender_weight;
+  channel_weights[2 * sender_index + 1] =
+      channel_weights[2 * sender_index + 1] + dffr_mul(sender_weight, moment_factor);
+  channel_weights[2 * receiver_index] = channel_weights[2 * receiver_index] - link_weight;
+  channel_weights[2 * receiver_index + 1] =
+      channel_weights[2 * receiver_index + 1] - dffr_mul(link_weight, slope);
+}
+
+// The moment factor of a link's sender term: the carrier offset shifts the rebuilt state by 2 pi i offset times its
+// first moment; switched off, the sender keeps only its exact phase at the anchor.
+template <class StorageT>
+CUDA_DEVICE inline DFFRStorageComplex<StorageT> dffr_link_moment_factor(const StorageT &storage, int variant,
+                                                                        int link_slot, int sender_slot,
+                                                                        const DFFRStorageComplex<StorageT> &slope,
+                                                                        bool sender_delay_moment) {
+  using Complex = DFFRStorageComplex<StorageT>;
+  return sender_delay_moment
+             ? Complex(0.0, DFFR_TWO_PI * (storage.emission_frequency(variant, link_slot) -
+                                           storage.effective_frequency(variant, sender_slot))) +
+                   slope
+             : slope;
 }
 
 // Add one link's two channel coefficients to the eighteen weights of its row. Each link difference
 // becomes a combination of the three reception kernels and moments.
 template <class StorageT>
 CUDA_DEVICE inline void dffr_fold_link_weights(const StorageT &storage, int variant, int row,
-                                               int link_index, const cmplx &first_coefficient,
-                                               const cmplx &second_coefficient,
-                                               bool sender_delay_moment, cmplx *weights) {
+                                               int link_index,
+                                               const DFFRStorageComplex<StorageT> &first_coefficient,
+                                               const DFFRStorageComplex<StorageT> &second_coefficient,
+                                               bool sender_delay_moment, DFFRStorageComplex<StorageT> *weights) {
+  using Complex = DFFRStorageComplex<StorageT>;
   const int link_slot = row * DFFR_NUM_LINKS + link_index;
   const int sender_index = dffr_link_sender(link_index);
   const int receiver_index = dffr_link_receiver(link_index);
   const int sender_slot = row * DFFR_NUM_SPACECRAFT + sender_index;
-  const cmplx antenna = 0.5 * gcmplx::conj(storage.link_amplitude(variant, link_slot));
-  const cmplx slope = storage.envelope_slope(variant, link_slot);
-  const cmplx rotation = dffr_emission_rotation(storage, variant, link_slot, sender_slot);
-  // * The carrier offset shifts the rebuilt state by 2 pi i offset times its first moment;
-  // * switched off, the sender keeps only its exact phase at the anchor.
-  const cmplx moment_factor =
-      sender_delay_moment
-          ? cmplx(0.0, DFFR_TWO_PI * (storage.emission_frequency(variant, link_slot) -
-                                      storage.effective_frequency(variant, sender_slot))) +
-                slope
-          : slope;
+  const Complex antenna = 0.5 * dffr_conj(storage.link_amplitude(variant, link_slot));
+  const Complex slope = storage.envelope_slope(variant, link_slot);
+  const Complex rotation = dffr_emission_rotation(storage, variant, link_slot, sender_slot);
+  const Complex moment_factor =
+      dffr_link_moment_factor(storage, variant, link_slot, sender_slot, slope, sender_delay_moment);
 
   const int channel_of[2] = {dffr_link_channel_first(link_index),
                              dffr_link_channel_second(link_index)};
-  const cmplx coefficient_of[2] = {first_coefficient, second_coefficient};
+  const Complex coefficient_of[2] = {first_coefficient, second_coefficient};
 #pragma unroll
-  for (int which = 0; which < 2; which += 1) {
-    const cmplx link_weight = dffr_mul(coefficient_of[which], antenna);
-    const cmplx sender_weight = dffr_mul(link_weight, rotation);
-    cmplx *channel_weights = weights + 6 * channel_of[which];
-    channel_weights[2 * sender_index] = channel_weights[2 * sender_index] + sender_weight;
-    channel_weights[2 * sender_index + 1] =
-        channel_weights[2 * sender_index + 1] + dffr_mul(sender_weight, moment_factor);
-    channel_weights[2 * receiver_index] = channel_weights[2 * receiver_index] - link_weight;
-    channel_weights[2 * receiver_index + 1] =
-        channel_weights[2 * receiver_index + 1] - dffr_mul(link_weight, slope);
-  }
+  for (int which = 0; which < 2; which += 1)
+    dffr_add_link_weight(weights + 6 * channel_of[which], coefficient_of[which], antenna, slope, rotation,
+                         moment_factor, sender_index, receiver_index);
 }
 
 // The two TDI coefficients of every link at zeroth order in the delays: link l enters channel
@@ -817,30 +921,30 @@ CUDA_DEVICE inline void dffr_fold_link_weights(const StorageT &storage, int vari
 //   (1 - R_13 R_12) [(1 - R_12)(eta_13 + z_13 eta_31) - (1 - R_13)(eta_12 + z_12 eta_21)],
 // with round trips R_ij = z_ij z_ji; the 1st generation drops the factor (1 - R_13 R_12), and Y
 // and Z follow by cyclic permutation. Both are the combinations of LAT's TDIConfig.
-CUDA_CALLABLE_MEMBER
-inline void dffr_link_coefficients(const cmplx *delay_phasor, int generation, cmplx *first,
-                                   cmplx *second) {
-  const cmplx one(1.0, 0.0);
-  const cmplx round_trip_121 = dffr_mul(delay_phasor[0], delay_phasor[5]);
-  const cmplx round_trip_232 = dffr_mul(delay_phasor[1], delay_phasor[4]);
-  const cmplx round_trip_313 = dffr_mul(delay_phasor[2], delay_phasor[3]);
+template <class Complex>
+CUDA_CALLABLE_MEMBER inline void dffr_link_coefficients(const Complex *delay_phasor, int generation,
+                                                        Complex *first, Complex *second) {
+  const Complex one(1.0, 0.0);
+  const Complex round_trip_121 = dffr_mul(delay_phasor[0], delay_phasor[5]);
+  const Complex round_trip_232 = dffr_mul(delay_phasor[1], delay_phasor[4]);
+  const Complex round_trip_313 = dffr_mul(delay_phasor[2], delay_phasor[3]);
 
-  const cmplx complement_121 = one - round_trip_121;
-  const cmplx complement_232 = one - round_trip_232;
-  const cmplx complement_313 = one - round_trip_313;
+  const Complex complement_121 = one - round_trip_121;
+  const Complex complement_232 = one - round_trip_232;
+  const Complex complement_313 = one - round_trip_313;
 
   // * The factor that turns the 1st generation into the 2nd.
   const bool second_generation = (generation == 2);
-  const cmplx second_x = second_generation ? one - dffr_mul(round_trip_313, round_trip_121) : one;
-  const cmplx second_y = second_generation ? one - dffr_mul(round_trip_121, round_trip_232) : one;
-  const cmplx second_z = second_generation ? one - dffr_mul(round_trip_232, round_trip_313) : one;
+  const Complex second_x = second_generation ? one - dffr_mul(round_trip_313, round_trip_121) : one;
+  const Complex second_y = second_generation ? one - dffr_mul(round_trip_121, round_trip_232) : one;
+  const Complex second_z = second_generation ? one - dffr_mul(round_trip_232, round_trip_313) : one;
 
-  const cmplx x_on_131 = dffr_mul(second_x, complement_121);
-  const cmplx x_on_121 = dffr_mul(second_x, complement_313);
-  const cmplx y_on_212 = dffr_mul(second_y, complement_232);
-  const cmplx y_on_232 = dffr_mul(second_y, complement_121);
-  const cmplx z_on_323 = dffr_mul(second_z, complement_313);
-  const cmplx z_on_313 = dffr_mul(second_z, complement_232);
+  const Complex x_on_131 = dffr_mul(second_x, complement_121);
+  const Complex x_on_121 = dffr_mul(second_x, complement_313);
+  const Complex y_on_212 = dffr_mul(second_y, complement_232);
+  const Complex y_on_232 = dffr_mul(second_y, complement_121);
+  const Complex z_on_323 = dffr_mul(second_z, complement_313);
+  const Complex z_on_313 = dffr_mul(second_z, complement_232);
 
   first[0] = -x_on_121;
   second[0] = dffr_mul(y_on_212, delay_phasor[5]);
@@ -859,15 +963,16 @@ inline void dffr_link_coefficients(const cmplx *delay_phasor, int generation, cm
 // The eighteen weights of one row at zeroth order in the delays.
 template <class StorageT>
 CUDA_DEVICE inline void dffr_store_channel_weights(const StorageT &storage, int variant, int row,
-                                                   const cmplx *delay_phasor,
+                                                   const DFFRStorageComplex<StorageT> *delay_phasor,
                                                    bool sender_delay_moment, int generation) {
-  cmplx first[DFFR_NUM_LINKS];
-  cmplx second[DFFR_NUM_LINKS];
+  using Complex = DFFRStorageComplex<StorageT>;
+  Complex first[DFFR_NUM_LINKS];
+  Complex second[DFFR_NUM_LINKS];
   dffr_link_coefficients(delay_phasor, generation, first, second);
 
   // ? One thread owns a row here, so the weights accumulate without atomics.
-  cmplx *weights = storage.tdi_weights(variant, row);
-  for (int entry = 0; entry < DFFR_TDI_WEIGHTS; entry += 1) weights[entry] = cmplx(0.0, 0.0);
+  Complex *weights = storage.tdi_weights(variant, row);
+  for (int entry = 0; entry < DFFR_TDI_WEIGHTS; entry += 1) weights[entry] = Complex(0.0, 0.0);
 #pragma unroll
   for (int link_index = 0; link_index < DFFR_NUM_LINKS; link_index += 1)
     dffr_fold_link_weights(storage, variant, row, link_index, first[link_index],
@@ -882,16 +987,19 @@ CUDA_DEVICE inline void dffr_store_channel_weights(const StorageT &storage, int 
 // a rate W', on the link moment, and a delay-weighted part E, which the antenna slope turns into
 // -kappa E.
 
-struct DFFRTDIChainExpansion {
-  cmplx value;     // the phasor product
-  cmplx rate;      // its derivative across the segment
-  cmplx weighted;  // each phasor-product term times its total delay
+// In cmplx or complex dual numbers.
+template <class Complex>
+struct DFFRTDIChainExpansionOf {
+  Complex value;     // the phasor product
+  Complex rate;      // its derivative across the segment
+  Complex weighted;  // each phasor-product term times its total delay
 };
+using DFFRTDIChainExpansion = DFFRTDIChainExpansionOf<cmplx>;
 
-CUDA_DEVICE
-inline DFFRTDIChainExpansion dffr_chain_mul(const DFFRTDIChainExpansion &first,
-                                            const DFFRTDIChainExpansion &second) {
-  DFFRTDIChainExpansion product;
+template <class Complex>
+CUDA_DEVICE inline DFFRTDIChainExpansionOf<Complex> dffr_chain_mul(const DFFRTDIChainExpansionOf<Complex> &first,
+                                                                   const DFFRTDIChainExpansionOf<Complex> &second) {
+  DFFRTDIChainExpansionOf<Complex> product;
   product.value = dffr_mul(first.value, second.value);
   product.rate = dffr_mul(first.rate, second.value) + dffr_mul(first.value, second.rate);
   product.weighted =
@@ -899,18 +1007,19 @@ inline DFFRTDIChainExpansion dffr_chain_mul(const DFFRTDIChainExpansion &first,
   return product;
 }
 
-CUDA_DEVICE
-inline DFFRTDIChainExpansion dffr_chain_complement(const DFFRTDIChainExpansion &jet) {
-  DFFRTDIChainExpansion complement;
-  complement.value = cmplx(1.0, 0.0) - jet.value;
+template <class Complex>
+CUDA_DEVICE inline DFFRTDIChainExpansionOf<Complex> dffr_chain_complement(
+    const DFFRTDIChainExpansionOf<Complex> &jet) {
+  DFFRTDIChainExpansionOf<Complex> complement;
+  complement.value = Complex(1.0, 0.0) - jet.value;
   complement.rate = -jet.rate;
   complement.weighted = -jet.weighted;
   return complement;
 }
 
-CUDA_DEVICE
-inline DFFRTDIChainExpansion dffr_chain_negate(const DFFRTDIChainExpansion &jet) {
-  DFFRTDIChainExpansion negated;
+template <class Complex>
+CUDA_DEVICE inline DFFRTDIChainExpansionOf<Complex> dffr_chain_negate(const DFFRTDIChainExpansionOf<Complex> &jet) {
+  DFFRTDIChainExpansionOf<Complex> negated;
   negated.value = -jet.value;
   negated.rate = -jet.rate;
   negated.weighted = -jet.weighted;
@@ -918,44 +1027,43 @@ inline DFFRTDIChainExpansion dffr_chain_negate(const DFFRTDIChainExpansion &jet)
 }
 
 // One delay at the segment midpoint as a jet.
-CUDA_DEVICE
-inline DFFRTDIChainExpansion dffr_make_chain_expansion(const KinematicsTable &kinematics,
-                                                       int link_index, int segment_index,
-                                                       double carrier_frequency,
-                                                       double delay_chirp) {
+template <class Real>
+CUDA_DEVICE inline DFFRTDIChainExpansionOf<typename DFFRComplexOf<Real>::type> dffr_make_chain_expansion(
+    const KinematicsTable &kinematics, int link_index, int segment_index, const Real &carrier_frequency,
+    const Real &delay_chirp) {
+  using Complex = typename DFFRComplexOf<Real>::type;
   const int table_slot = link_index * kinematics.num_time_segments + segment_index;
   const double light_travel_time = kinematics.light_travel_time[table_slot];
-  const cmplx phasor = dffr_polar_unit(-DFFR_TWO_PI * carrier_frequency * light_travel_time);
+  const Complex phasor = dffr_polar_unit(-DFFR_TWO_PI * carrier_frequency * light_travel_time);
   // * Carrier offset of the delayed copy: the breathing arm and the chirp across the delay.
-  const double delay_offset = -(carrier_frequency * kinematics.light_travel_time_rate[table_slot] +
-                                delay_chirp * light_travel_time);
-  DFFRTDIChainExpansion jet;
+  const Real delay_offset = -(carrier_frequency * kinematics.light_travel_time_rate[table_slot] +
+                              delay_chirp * light_travel_time);
+  DFFRTDIChainExpansionOf<Complex> jet;
   jet.value = phasor;
-  jet.rate = dffr_mul(cmplx(0.0, DFFR_TWO_PI * delay_offset), phasor);
+  jet.rate = dffr_mul(Complex(0.0, DFFR_TWO_PI * delay_offset), phasor);
   jet.weighted = light_travel_time * phasor;
   return jet;
 }
 
 // Add one link's first-order terms to a channel's six increments, held by place relative to the
-// channel's vertex (i, j, k at places 0, 1, 2).
+// channel's vertex (i, j, k at places 0, 1, 2); rotation is the link's dffr_emission_rotation.
 template <class StorageT>
-CUDA_DEVICE inline void dffr_fold_first_order_link(const StorageT &storage, int variant, int row,
-                                                   int link_index, int sender_place,
-                                                   int receiver_place,
-                                                   const DFFRTDIChainExpansion &coefficient,
-                                                   cmplx *increment) {
+CUDA_DEVICE inline void dffr_fold_first_order_link(
+    const StorageT &storage, int variant, int row, int link_index, int sender_place, int receiver_place,
+    const DFFRTDIChainExpansionOf<DFFRStorageComplex<StorageT>> &coefficient,
+    const DFFRStorageComplex<StorageT> &rotation, DFFRStorageComplex<StorageT> *increment) {
+  using Complex = DFFRStorageComplex<StorageT>;
   const int link_slot = row * DFFR_NUM_LINKS + link_index;
   const int sender_slot = row * DFFR_NUM_SPACECRAFT + dffr_link_sender(link_index);
-  const cmplx antenna = 0.5 * gcmplx::conj(storage.link_amplitude(variant, link_slot));
-  const cmplx slope = storage.envelope_slope(variant, link_slot);
-  const cmplx rotation = dffr_emission_rotation(storage, variant, link_slot, sender_slot);
-  const cmplx moment_factor =
-      cmplx(0.0, DFFR_TWO_PI * (storage.emission_frequency(variant, link_slot) -
-                                storage.effective_frequency(variant, sender_slot))) +
+  const Complex antenna = 0.5 * dffr_conj(storage.link_amplitude(variant, link_slot));
+  const Complex slope = storage.envelope_slope(variant, link_slot);
+  const Complex moment_factor =
+      Complex(0.0, DFFR_TWO_PI * (storage.emission_frequency(variant, link_slot) -
+                                  storage.effective_frequency(variant, sender_slot))) +
       slope;
 
-  const cmplx link_change = -dffr_mul(antenna, dffr_mul(slope, coefficient.weighted));
-  const cmplx link_rate = dffr_mul(antenna, coefficient.rate);
+  const Complex link_change = -dffr_mul(antenna, dffr_mul(slope, coefficient.weighted));
+  const Complex link_rate = dffr_mul(antenna, coefficient.rate);
   increment[2 * sender_place] = increment[2 * sender_place] + dffr_mul(link_change, rotation);
   increment[2 * sender_place + 1] =
       increment[2 * sender_place + 1] +
@@ -963,6 +1071,45 @@ CUDA_DEVICE inline void dffr_fold_first_order_link(const StorageT &storage, int 
   increment[2 * receiver_place] = increment[2 * receiver_place] - link_change;
   increment[2 * receiver_place + 1] =
       increment[2 * receiver_place + 1] - (dffr_mul(link_change, slope) + link_rate);
+}
+
+// The first-order increments of one channel of one row from the delay jets of its four links (ij, ji, ik and ki of
+// dffr_first_order_delay_increments) and rotation_of(link), the link's dffr_emission_rotation.
+template <class StorageT, class RotationT>
+CUDA_DEVICE inline void dffr_first_order_increments_from_jets(
+    const StorageT &storage, int variant, int row, int channel, int generation,
+    const DFFRTDIChainExpansionOf<DFFRStorageComplex<StorageT>> &delay_ij,
+    const DFFRTDIChainExpansionOf<DFFRStorageComplex<StorageT>> &delay_ji,
+    const DFFRTDIChainExpansionOf<DFFRStorageComplex<StorageT>> &delay_ik,
+    const DFFRTDIChainExpansionOf<DFFRStorageComplex<StorageT>> &delay_ki, const RotationT &rotation_of,
+    DFFRStorageComplex<StorageT> *increment) {
+  using Complex = DFFRStorageComplex<StorageT>;
+  using Jet = DFFRTDIChainExpansionOf<Complex>;
+  const int link_ij = channel;
+  const int link_ji = 5 - channel;
+  const int link_ki = (channel + 2) % 3;
+  const int link_ik = 5 - link_ki;
+
+  const Jet round_trip_ij = dffr_chain_mul(delay_ij, delay_ji);
+  const Jet round_trip_ik = dffr_chain_mul(delay_ik, delay_ki);
+  Jet on_iki = dffr_chain_complement(round_trip_ij);
+  Jet on_iji = dffr_chain_negate(dffr_chain_complement(round_trip_ik));
+  if (generation == 2) {
+    const Jet second = dffr_chain_complement(dffr_chain_mul(round_trip_ik, round_trip_ij));
+    on_iki = dffr_chain_mul(second, dffr_chain_complement(round_trip_ij));
+    on_iji = dffr_chain_negate(dffr_chain_mul(second, dffr_chain_complement(round_trip_ik)));
+  }
+
+#pragma unroll
+  for (int entry = 0; entry < 6; entry += 1) increment[entry] = Complex(0.0, 0.0);
+  // * Link ij is received by i and sent by j: places (receiver 0, sender 1). Likewise ji sits at
+  // * (1, 0), ik at (0, 2) and ki at (2, 0).
+  dffr_fold_first_order_link(storage, variant, row, link_ik, 2, 0, on_iki, rotation_of(link_ik), increment);
+  dffr_fold_first_order_link(storage, variant, row, link_ki, 0, 2, dffr_chain_mul(on_iki, delay_ik),
+                             rotation_of(link_ki), increment);
+  dffr_fold_first_order_link(storage, variant, row, link_ij, 1, 0, on_iji, rotation_of(link_ij), increment);
+  dffr_fold_first_order_link(storage, variant, row, link_ji, 0, 1, dffr_chain_mul(on_iji, delay_ij),
+                             rotation_of(link_ji), increment);
 }
 
 // The first-order increments of one channel of one row. Channel c is the combination at vertex
@@ -973,7 +1120,11 @@ template <class StorageT>
 CUDA_DEVICE inline void dffr_first_order_delay_increments(const StorageT &storage, int variant,
                                                           const KinematicsTable &kinematics,
                                                           int row, int segment_index, int channel,
-                                                          int generation, cmplx *increment) {
+                                                          int generation,
+                                                          DFFRStorageComplex<StorageT> *increment) {
+  using Real = typename StorageT::Real;
+  using Complex = DFFRStorageComplex<StorageT>;
+  using Jet = DFFRTDIChainExpansionOf<Complex>;
   // ? Link order 12, 23, 31, 13, 32, 21: the forward link of vertex i is i, its reverse 5 - i,
   // ? and the arm to k = i - 1 is ki = (i + 2) mod 3 with ik = 5 - ki.
   const int link_ij = channel;
@@ -982,57 +1133,42 @@ CUDA_DEVICE inline void dffr_first_order_delay_increments(const StorageT &storag
   const int link_ik = 5 - link_ki;
 
   // * The carrier of the zeroth-order phasors, recomputed, and the mean reception chirp.
-  double carrier_sum = 0.0;
+  Real carrier_sum = 0.0;
   for (int link_index = 0; link_index < DFFR_NUM_LINKS; link_index += 1) {
     const int receiver_index = dffr_link_receiver(link_index);
     carrier_sum +=
         0.5 * (storage.effective_frequency(variant, row * DFFR_NUM_SPACECRAFT + receiver_index) +
                storage.emission_frequency(variant, row * DFFR_NUM_LINKS + link_index));
   }
-  const double carrier_frequency = carrier_sum / (double)DFFR_NUM_LINKS;
-  double chirp_sum = 0.0;
+  const Real carrier_frequency = carrier_sum / (double)DFFR_NUM_LINKS;
+  Real chirp_sum = 0.0;
   for (int spacecraft_index = 0; spacecraft_index < DFFR_NUM_SPACECRAFT; spacecraft_index += 1)
     chirp_sum += storage.chirp_rate(variant, row * DFFR_NUM_SPACECRAFT + spacecraft_index);
-  const double delay_chirp = chirp_sum / (double)DFFR_NUM_SPACECRAFT;
+  const Real delay_chirp = chirp_sum / (double)DFFR_NUM_SPACECRAFT;
 
-  const DFFRTDIChainExpansion delay_ij =
+  const Jet delay_ij =
       dffr_make_chain_expansion(kinematics, link_ij, segment_index, carrier_frequency, delay_chirp);
-  const DFFRTDIChainExpansion delay_ji =
+  const Jet delay_ji =
       dffr_make_chain_expansion(kinematics, link_ji, segment_index, carrier_frequency, delay_chirp);
-  const DFFRTDIChainExpansion delay_ik =
+  const Jet delay_ik =
       dffr_make_chain_expansion(kinematics, link_ik, segment_index, carrier_frequency, delay_chirp);
-  const DFFRTDIChainExpansion delay_ki =
+  const Jet delay_ki =
       dffr_make_chain_expansion(kinematics, link_ki, segment_index, carrier_frequency, delay_chirp);
-
-  const DFFRTDIChainExpansion round_trip_ij = dffr_chain_mul(delay_ij, delay_ji);
-  const DFFRTDIChainExpansion round_trip_ik = dffr_chain_mul(delay_ik, delay_ki);
-  DFFRTDIChainExpansion on_iki = dffr_chain_complement(round_trip_ij);
-  DFFRTDIChainExpansion on_iji = dffr_chain_negate(dffr_chain_complement(round_trip_ik));
-  if (generation == 2) {
-    const DFFRTDIChainExpansion second =
-        dffr_chain_complement(dffr_chain_mul(round_trip_ik, round_trip_ij));
-    on_iki = dffr_chain_mul(second, dffr_chain_complement(round_trip_ij));
-    on_iji = dffr_chain_negate(dffr_chain_mul(second, dffr_chain_complement(round_trip_ik)));
-  }
-
-#pragma unroll
-  for (int entry = 0; entry < 6; entry += 1) increment[entry] = cmplx(0.0, 0.0);
-  // * Link ij is received by i and sent by j: places (receiver 0, sender 1). Likewise ji sits at
-  // * (1, 0), ik at (0, 2) and ki at (2, 0).
-  dffr_fold_first_order_link(storage, variant, row, link_ik, 2, 0, on_iki, increment);
-  dffr_fold_first_order_link(storage, variant, row, link_ki, 0, 2,
-                             dffr_chain_mul(on_iki, delay_ik), increment);
-  dffr_fold_first_order_link(storage, variant, row, link_ij, 1, 0, on_iji, increment);
-  dffr_fold_first_order_link(storage, variant, row, link_ji, 0, 1,
-                             dffr_chain_mul(on_iji, delay_ij), increment);
+  dffr_first_order_increments_from_jets(
+      storage, variant, row, channel, generation, delay_ij, delay_ji, delay_ik, delay_ki,
+      [&](int link_index) {
+        return dffr_emission_rotation(storage, variant, row * DFFR_NUM_LINKS + link_index,
+                                      row * DFFR_NUM_SPACECRAFT + dffr_link_sender(link_index));
+      },
+      increment);
 }
 
 // Add a channel's increments to its six weights, mapping places back to spacecraft.
 template <class StorageT>
 CUDA_DEVICE inline void dffr_add_first_order_increments(const StorageT &storage, int variant,
                                                         int row, int channel,
-                                                        const cmplx *increment) {
-  cmplx *channel_weights = storage.tdi_weights(variant, row) + 6 * channel;
+                                                        const DFFRStorageComplex<StorageT> *increment) {
+  DFFRStorageComplex<StorageT> *channel_weights = storage.tdi_weights(variant, row) + 6 * channel;
 #pragma unroll
   for (int place = 0; place < DFFR_NUM_SPACECRAFT; place += 1) {
     const int spacecraft_index = (channel + place) % DFFR_NUM_SPACECRAFT;
@@ -1046,6 +1182,168 @@ CUDA_DEVICE inline void dffr_add_first_order_increments(const StorageT &storage,
 // ===========================================================================
 // Building the rows
 // ===========================================================================
+
+// The segment of row `row` of a build from row_base: consecutive segments.
+struct DFFRConsecutiveSegments {
+  CUDA_DEVICE int operator()(int row_base, int row) const { return row_base + row; }
+};
+
+// One item of each of the first three stages of dffr_build_rows, for any storage: the reception state of one
+// spacecraft, the emission state of one link, and the link amplitude with its envelope slope, of one row of one
+// variant at segment segment_index.
+template <class SourceT, class StorageT>
+CUDA_DEVICE inline void dffr_build_reception_state(const StorageT &storage, const KinematicsTable &kinematics,
+                                                   int variant, int row, int spacecraft_index, int segment_index) {
+  using Real = typename StorageT::Real;
+  const auto &source = storage.source(variant);
+  const DFFRSourceGeometryOf<Real> &geometry = source.geometry;
+  const double segment_midpoint = kinematics.segment_midpoint(segment_index);
+
+  Real projection_delay = 0.0;
+  Real projection_delay_rate = 0.0;
+  Real projection_delay_acceleration = 0.0;
+  for (int xyz = 0; xyz < 3; xyz += 1) {
+    const int slot = (spacecraft_index * 3 + xyz) * kinematics.num_time_segments + segment_index;
+    projection_delay -= geometry.propagation_vector[xyz] * kinematics.position_receiver[slot];
+    projection_delay_rate -=
+        geometry.propagation_vector[xyz] * kinematics.velocity_receiver[slot];
+    projection_delay_acceleration -=
+        geometry.propagation_vector[xyz] * kinematics.acceleration_receiver[slot];
+  }
+  projection_delay /= DFFR_LIGHT_SPEED;
+  projection_delay_rate /= DFFR_LIGHT_SPEED;
+  projection_delay_acceleration /= DFFR_LIGHT_SPEED;
+
+  const Real retarded_time =
+      (segment_midpoint - SourceT::time_reference(source)) + projection_delay;
+  const DFFRQuadPhaseExpansionOf<Real> expansion = SourceT::expand(source, 0, retarded_time);
+  const int slot = row * DFFR_NUM_SPACECRAFT + spacecraft_index;
+  storage.reference_phasor(variant, slot) = dffr_expansion_phasor(expansion);
+  if (storage.writes_states(variant))
+    storage.store_reception(variant, slot,
+                            dffr_make_reception_scalars(expansion, Real(1.0 + projection_delay_rate),
+                                                        projection_delay_acceleration));
+}
+
+template <class SourceT, class StorageT>
+CUDA_DEVICE inline void dffr_build_emission_state(const StorageT &storage, const KinematicsTable &kinematics,
+                                                  int variant, int row, int link_index, int segment_index) {
+  using Real = typename StorageT::Real;
+  const auto &source = storage.source(variant);
+  const DFFRSourceGeometryOf<Real> &geometry = source.geometry;
+  const double segment_midpoint = kinematics.segment_midpoint(segment_index);
+  const int link_slot = link_index * kinematics.num_time_segments + segment_index;
+
+  const double light_travel_time = kinematics.light_travel_time[link_slot];
+  const double light_travel_time_rate = kinematics.light_travel_time_rate[link_slot];
+  const double emission_time = segment_midpoint - light_travel_time;
+
+  Real projection_delay = 0.0;
+  Real projection_delay_rate = 0.0;
+  for (int xyz = 0; xyz < 3; xyz += 1) {
+    const int slot = (link_index * 3 + xyz) * kinematics.num_time_segments + segment_index;
+    projection_delay -= geometry.propagation_vector[xyz] * kinematics.position_sender[slot];
+    projection_delay_rate -= geometry.propagation_vector[xyz] * kinematics.velocity_sender[slot];
+  }
+  projection_delay /= DFFR_LIGHT_SPEED;
+  projection_delay_rate /= DFFR_LIGHT_SPEED;
+
+  const Real retarded_time =
+      (emission_time - SourceT::time_reference(source)) + projection_delay;
+  const DFFRQuadPhaseExpansionOf<Real> expansion = SourceT::expand(source, 0, retarded_time);
+
+  // * The emission epoch advances at (1 - dL/dt), which rescales the sender's Doppler factor.
+  const Real first_derivative = (1.0 - light_travel_time_rate) * (1.0 + projection_delay_rate);
+  const int slot = row * DFFR_NUM_LINKS + link_index;
+  storage.emission_phasor(variant, slot) = dffr_expansion_phasor(expansion);
+  storage.emission_frequency(variant, slot) =
+      expansion.instantaneous_frequency * first_derivative;
+}
+
+template <class SourceT, class StorageT>
+CUDA_DEVICE inline void dffr_build_link_amplitude(const StorageT &storage, const DFFRSettings &settings,
+                                                  const KinematicsTable &kinematics, int variant, int row,
+                                                  int link_index, int segment_index) {
+  using Real = typename StorageT::Real;
+  using Complex = DFFRStorageComplex<StorageT>;
+  const auto &source = storage.source(variant);
+  const DFFRSourceGeometryOf<Real> &geometry = source.geometry;
+
+  double unit_direction[3], unit_direction_rate[3];
+  for (int xyz = 0; xyz < 3; xyz += 1) {
+    const int slot = (link_index * 3 + xyz) * kinematics.num_time_segments + segment_index;
+    unit_direction[xyz] = kinematics.unit_direction[slot];
+    unit_direction_rate[xyz] = kinematics.unit_direction_rate[slot];
+  }
+
+  Real propagation_dot_beam = 0.0, u_dot_beam = 0.0, v_dot_beam = 0.0;
+  Real propagation_dot_rate = 0.0, u_dot_rate = 0.0, v_dot_rate = 0.0;
+  for (int xyz = 0; xyz < 3; xyz += 1) {
+    propagation_dot_beam += unit_direction[xyz] * geometry.propagation_vector[xyz];
+    u_dot_beam += unit_direction[xyz] * geometry.u_vector[xyz];
+    v_dot_beam += unit_direction[xyz] * geometry.v_vector[xyz];
+    propagation_dot_rate += unit_direction_rate[xyz] * geometry.propagation_vector[xyz];
+    u_dot_rate += unit_direction_rate[xyz] * geometry.u_vector[xyz];
+    v_dot_rate += unit_direction_rate[xyz] * geometry.v_vector[xyz];
+  }
+
+  // * The obliquity denominator comes from integrating the null geodesic along the arm.
+  const Real denominator = 2.0 * (1.0 - propagation_dot_beam);
+  const Real inverse_denominator = 1.0 / denominator;
+
+  const Real numerator_plus = u_dot_beam * u_dot_beam - v_dot_beam * v_dot_beam;
+  const Real numerator_cross = 2.0 * u_dot_beam * v_dot_beam;
+  const Real antenna_plus = numerator_plus * inverse_denominator;
+  const Real antenna_cross = numerator_cross * inverse_denominator;
+
+  const Real amplitude_plus = antenna_plus * geometry.cos_two_polarization +
+                              antenna_cross * geometry.sin_two_polarization;
+  const Real amplitude_cross = -antenna_plus * geometry.sin_two_polarization +
+                               antenna_cross * geometry.cos_two_polarization;
+
+  const Real amplitude = SourceT::amplitude(source);
+  const Real plus_weight = SourceT::plus_weight(source, 0);
+  const Real cross_weight = SourceT::cross_weight(source, 0);
+  const int slot = row * DFFR_NUM_LINKS + link_index;
+  const Complex factor(amplitude * plus_weight * amplitude_plus,
+                       amplitude * cross_weight * amplitude_cross);
+  storage.link_amplitude(variant, slot) = factor;
+
+  if (settings.linear_envelope) {
+    const Real numerator_plus_rate = 2.0 * (u_dot_beam * u_dot_rate - v_dot_beam * v_dot_rate);
+    const Real numerator_cross_rate = 2.0 * (u_dot_rate * v_dot_beam + u_dot_beam * v_dot_rate);
+    // * d(1 / denominator)/dt = 2 (k . ndot) / denominator^2.
+    const Real antenna_plus_rate =
+        numerator_plus_rate * inverse_denominator +
+        2.0 * numerator_plus * propagation_dot_rate * inverse_denominator * inverse_denominator;
+    const Real antenna_cross_rate =
+        numerator_cross_rate * inverse_denominator +
+        2.0 * numerator_cross * propagation_dot_rate * inverse_denominator * inverse_denominator;
+
+    const Real amplitude_plus_rate = antenna_plus_rate * geometry.cos_two_polarization +
+                                     antenna_cross_rate * geometry.sin_two_polarization;
+    const Real amplitude_cross_rate = -antenna_plus_rate * geometry.sin_two_polarization +
+                                      antenna_cross_rate * geometry.cos_two_polarization;
+
+    const Complex factor_rate(amplitude * plus_weight * amplitude_plus_rate,
+                              amplitude * cross_weight * amplitude_cross_rate);
+    // ! Where the link amplitude vanishes the slope multiplies a zero term; dividing would give
+    // ! NaN, which the reductions and atomics would spread.
+    const Real factor_magnitude_squared =
+        factor.real() * factor.real() + factor.imag() * factor.imag();
+    // ! The response pairs the kernel with conj(F), so the slope is the conjugate of the
+    // ! logarithmic derivative. The source amplitude slope adds to it.
+    const Real amplitude_slope = SourceT::amplitude_log_slope(
+        source, 0, kinematics.segment_midpoint(segment_index) - SourceT::time_reference(source));
+    storage.envelope_slope(variant, slot) = ((factor_magnitude_squared > 0.0)
+                                                 ? dffr_conj(factor_rate / factor)
+                                                 : Complex(0.0, 0.0)) +
+                                            Complex(amplitude_slope, 0.0);
+  } else {
+    storage.envelope_slope(variant, slot) = Complex(0.0, 0.0);
+  }
+}
+
 // Fill rows row_base .. row_base + rows_here - 1 of every variant of a storage: the reception
 // states, emission states, link amplitudes, band starts and the eighteen weights. The anchors are
 // not part of it (dffr_store_anchors), because the Fisher matrix builds them after all its
@@ -1053,10 +1351,15 @@ CUDA_DEVICE inline void dffr_add_first_order_increments(const StorageT &storage,
 // neighbouring rows of one variant. Every thread of the block must enter: the body has barriers
 // between stages that read what an earlier stage wrote. The caller separates it from earlier
 // readers of the storage and from later readers by barriers of its own.
-template <class SourceT, class StorageT>
+// * SegmentsT gives the segment of each row: consecutive segments from row_base by default, the
+// * node segments of a panel for the time nodes, which then build in one call.
+template <class SourceT, class StorageT, class SegmentsT = DFFRConsecutiveSegments>
 CUDA_DEVICE inline void dffr_build_rows(const StorageT &storage, const DFFRSettings &settings,
                                         const KinematicsTable &kinematics, int row_base,
-                                        int rows_here) {
+                                        int rows_here, const SegmentsT &segments = SegmentsT()) {
+  // * The number types of the storage: double, or dual numbers that carry the derivatives.
+  using Real = typename StorageT::Real;
+  using Complex = DFFRStorageComplex<StorageT>;
   const int num_variants = storage.num_variants();
 
   // --- reception events, three per segment -------------------------------------------------------
@@ -1067,36 +1370,8 @@ CUDA_DEVICE inline void dffr_build_rows(const StorageT &storage, const DFFRSetti
     const int variant_item = item - variant * reception_items;
     const int spacecraft_index = variant_item / rows_here;
     const int row = variant_item - spacecraft_index * rows_here;
-    const int segment_index = row_base + row;
-    const typename SourceT::Constants &source = storage.source(variant);
-    const DFFRSourceGeometry &geometry = source.geometry;
-    const double segment_midpoint = kinematics.segment_midpoint(segment_index);
-
-    double projection_delay = 0.0;
-    double projection_delay_rate = 0.0;
-    double projection_delay_acceleration = 0.0;
-    for (int xyz = 0; xyz < 3; xyz += 1) {
-      const int slot = (spacecraft_index * 3 + xyz) * kinematics.num_time_segments + segment_index;
-      projection_delay -= geometry.propagation_vector[xyz] * kinematics.position_receiver[slot];
-      projection_delay_rate -=
-          geometry.propagation_vector[xyz] * kinematics.velocity_receiver[slot];
-      projection_delay_acceleration -=
-          geometry.propagation_vector[xyz] * kinematics.acceleration_receiver[slot];
-    }
-    projection_delay /= DFFR_LIGHT_SPEED;
-    projection_delay_rate /= DFFR_LIGHT_SPEED;
-    projection_delay_acceleration /= DFFR_LIGHT_SPEED;
-
-    const double retarded_time =
-        (segment_midpoint - SourceT::time_reference(source)) + projection_delay;
-    const DFFRQuadPhaseExpansion expansion = SourceT::expand(source, 0, retarded_time);
-    const int slot = row * DFFR_NUM_SPACECRAFT + spacecraft_index;
-    storage.reference_phasor(variant, slot) = dffr_expansion_phasor(expansion);
-    if (storage.writes_states(variant))
-      storage.store_reception(variant, slot,
-                              dffr_make_reception_scalars(settings, expansion,
-                                                          1.0 + projection_delay_rate,
-                                                          projection_delay_acceleration));
+    const int segment_index = segments(row_base, row);
+    dffr_build_reception_state<SourceT>(storage, kinematics, variant, row, spacecraft_index, segment_index);
   }
 
   // --- emission events, one per link ------------------------------------------------------------
@@ -1107,36 +1382,8 @@ CUDA_DEVICE inline void dffr_build_rows(const StorageT &storage, const DFFRSetti
     const int variant_item = item - variant * link_items;
     const int link_index = variant_item / rows_here;
     const int row = variant_item - link_index * rows_here;
-    const int segment_index = row_base + row;
-    const typename SourceT::Constants &source = storage.source(variant);
-    const DFFRSourceGeometry &geometry = source.geometry;
-    const double segment_midpoint = kinematics.segment_midpoint(segment_index);
-    const int link_slot = link_index * kinematics.num_time_segments + segment_index;
-
-    const double light_travel_time = kinematics.light_travel_time[link_slot];
-    const double light_travel_time_rate = kinematics.light_travel_time_rate[link_slot];
-    const double emission_time = segment_midpoint - light_travel_time;
-
-    double projection_delay = 0.0;
-    double projection_delay_rate = 0.0;
-    for (int xyz = 0; xyz < 3; xyz += 1) {
-      const int slot = (link_index * 3 + xyz) * kinematics.num_time_segments + segment_index;
-      projection_delay -= geometry.propagation_vector[xyz] * kinematics.position_sender[slot];
-      projection_delay_rate -= geometry.propagation_vector[xyz] * kinematics.velocity_sender[slot];
-    }
-    projection_delay /= DFFR_LIGHT_SPEED;
-    projection_delay_rate /= DFFR_LIGHT_SPEED;
-
-    const double retarded_time =
-        (emission_time - SourceT::time_reference(source)) + projection_delay;
-    const DFFRQuadPhaseExpansion expansion = SourceT::expand(source, 0, retarded_time);
-
-    // * The emission epoch advances at (1 - dL/dt), which rescales the sender's Doppler factor.
-    const double first_derivative = (1.0 - light_travel_time_rate) * (1.0 + projection_delay_rate);
-    const int slot = row * DFFR_NUM_LINKS + link_index;
-    storage.emission_phasor(variant, slot) = dffr_expansion_phasor(expansion);
-    storage.emission_frequency(variant, slot) =
-        expansion.instantaneous_frequency * first_derivative;
+    const int segment_index = segments(row_base, row);
+    dffr_build_emission_state<SourceT>(storage, kinematics, variant, row, link_index, segment_index);
   }
 
   // --- link amplitude and its logarithmic slope -------------------------------------------------
@@ -1145,83 +1392,8 @@ CUDA_DEVICE inline void dffr_build_rows(const StorageT &storage, const DFFRSetti
     const int variant_item = item - variant * link_items;
     const int link_index = variant_item / rows_here;
     const int row = variant_item - link_index * rows_here;
-    const int segment_index = row_base + row;
-    const typename SourceT::Constants &source = storage.source(variant);
-    const DFFRSourceGeometry &geometry = source.geometry;
-
-    double unit_direction[3], unit_direction_rate[3];
-    for (int xyz = 0; xyz < 3; xyz += 1) {
-      const int slot = (link_index * 3 + xyz) * kinematics.num_time_segments + segment_index;
-      unit_direction[xyz] = kinematics.unit_direction[slot];
-      unit_direction_rate[xyz] = kinematics.unit_direction_rate[slot];
-    }
-
-    double propagation_dot_beam = 0.0, u_dot_beam = 0.0, v_dot_beam = 0.0;
-    double propagation_dot_rate = 0.0, u_dot_rate = 0.0, v_dot_rate = 0.0;
-    for (int xyz = 0; xyz < 3; xyz += 1) {
-      propagation_dot_beam += unit_direction[xyz] * geometry.propagation_vector[xyz];
-      u_dot_beam += unit_direction[xyz] * geometry.u_vector[xyz];
-      v_dot_beam += unit_direction[xyz] * geometry.v_vector[xyz];
-      propagation_dot_rate += unit_direction_rate[xyz] * geometry.propagation_vector[xyz];
-      u_dot_rate += unit_direction_rate[xyz] * geometry.u_vector[xyz];
-      v_dot_rate += unit_direction_rate[xyz] * geometry.v_vector[xyz];
-    }
-
-    // * The obliquity denominator comes from integrating the null geodesic along the arm.
-    const double denominator = 2.0 * (1.0 - propagation_dot_beam);
-    const double inverse_denominator = 1.0 / denominator;
-
-    const double numerator_plus = u_dot_beam * u_dot_beam - v_dot_beam * v_dot_beam;
-    const double numerator_cross = 2.0 * u_dot_beam * v_dot_beam;
-    const double antenna_plus = numerator_plus * inverse_denominator;
-    const double antenna_cross = numerator_cross * inverse_denominator;
-
-    const double amplitude_plus = antenna_plus * geometry.cos_two_polarization +
-                                  antenna_cross * geometry.sin_two_polarization;
-    const double amplitude_cross = -antenna_plus * geometry.sin_two_polarization +
-                                   antenna_cross * geometry.cos_two_polarization;
-
-    const double amplitude = SourceT::amplitude(source);
-    const double plus_weight = SourceT::plus_weight(source, 0);
-    const double cross_weight = SourceT::cross_weight(source, 0);
-    const int slot = row * DFFR_NUM_LINKS + link_index;
-    const cmplx factor(amplitude * plus_weight * amplitude_plus,
-                       amplitude * cross_weight * amplitude_cross);
-    storage.link_amplitude(variant, slot) = factor;
-
-    if (settings.linear_envelope) {
-      const double numerator_plus_rate = 2.0 * (u_dot_beam * u_dot_rate - v_dot_beam * v_dot_rate);
-      const double numerator_cross_rate = 2.0 * (u_dot_rate * v_dot_beam + u_dot_beam * v_dot_rate);
-      // * d(1 / denominator)/dt = 2 (k . ndot) / denominator^2.
-      const double antenna_plus_rate =
-          numerator_plus_rate * inverse_denominator +
-          2.0 * numerator_plus * propagation_dot_rate * inverse_denominator * inverse_denominator;
-      const double antenna_cross_rate =
-          numerator_cross_rate * inverse_denominator +
-          2.0 * numerator_cross * propagation_dot_rate * inverse_denominator * inverse_denominator;
-
-      const double amplitude_plus_rate = antenna_plus_rate * geometry.cos_two_polarization +
-                                         antenna_cross_rate * geometry.sin_two_polarization;
-      const double amplitude_cross_rate = -antenna_plus_rate * geometry.sin_two_polarization +
-                                          antenna_cross_rate * geometry.cos_two_polarization;
-
-      const cmplx factor_rate(amplitude * plus_weight * amplitude_plus_rate,
-                              amplitude * cross_weight * amplitude_cross_rate);
-      // ! Where the link amplitude vanishes the slope multiplies a zero term; dividing would give
-      // ! NaN, which the reductions and atomics would spread.
-      const double factor_magnitude_squared =
-          factor.real() * factor.real() + factor.imag() * factor.imag();
-      // ! The response pairs the kernel with conj(F), so the slope is the conjugate of the
-      // ! logarithmic derivative. The source amplitude slope adds to it.
-      const double amplitude_slope = SourceT::amplitude_log_slope(
-          source, 0, kinematics.segment_midpoint(segment_index) - SourceT::time_reference(source));
-      storage.envelope_slope(variant, slot) = ((factor_magnitude_squared > 0.0)
-                                                   ? gcmplx::conj(factor_rate / factor)
-                                                   : cmplx(0.0, 0.0)) +
-                                              cmplx(amplitude_slope, 0.0);
-    } else {
-      storage.envelope_slope(variant, slot) = cmplx(0.0, 0.0);
-    }
+    const int segment_index = segments(row_base, row);
+    dffr_build_link_amplitude<SourceT>(storage, settings, kinematics, variant, row, link_index, segment_index);
   }
 
   CUDA_SYNC_THREADS;
@@ -1230,8 +1402,8 @@ CUDA_DEVICE inline void dffr_build_rows(const StorageT &storage, const DFFRSetti
   for (int item = THREAD_START_X; item < num_variants * rows_here; item += BLOCK_INCR_X) {
     const int variant = StorageT::single_variant ? 0 : item / rows_here;
     const int row = item - variant * rows_here;
-    const int segment_index = row_base + row;
-    double carrier_sum = 0.0;
+    const int segment_index = segments(row_base, row);
+    Real carrier_sum = 0.0;
     for (int link_index = 0; link_index < DFFR_NUM_LINKS; link_index += 1) {
       const int receiver_index = dffr_link_receiver(link_index);
       // * The two states of a link differ only by inter-spacecraft Doppler.
@@ -1239,15 +1411,16 @@ CUDA_DEVICE inline void dffr_build_rows(const StorageT &storage, const DFFRSetti
           0.5 * (storage.effective_frequency(variant, row * DFFR_NUM_SPACECRAFT + receiver_index) +
                  storage.emission_frequency(variant, row * DFFR_NUM_LINKS + link_index));
     }
-    const double carrier_frequency = carrier_sum / (double)DFFR_NUM_LINKS;
+    const Real carrier_frequency = carrier_sum / (double)DFFR_NUM_LINKS;
 
+    // * The band start is an integer: it follows the value and carries no derivative.
     const int carrier_bin =
-        (int)std::floor((carrier_frequency - settings.f_min) / settings.df + 0.5);
+        (int)std::floor((dffr_value(carrier_frequency) - settings.f_min) / settings.df + 0.5);
     // ? A variant that reads the reception states of another has that variant's band start.
     if (storage.writes_states(variant))
       storage.start_freq_ind(variant, row) = carrier_bin - settings.num_side_bins;
 
-    cmplx delay_phasor[DFFR_NUM_LINKS];
+    Complex delay_phasor[DFFR_NUM_LINKS];
     for (int link_index = 0; link_index < DFFR_NUM_LINKS; link_index += 1) {
       const double light_travel_time =
           kinematics.light_travel_time[link_index * kinematics.num_time_segments + segment_index];
@@ -1268,11 +1441,191 @@ CUDA_DEVICE inline void dffr_build_rows(const StorageT &storage, const DFFRSetti
       const int variant_item = item - variant * channel_items;
       const int channel = variant_item / rows_here;
       const int row = variant_item - channel * rows_here;
-      cmplx increment[6];
-      dffr_first_order_delay_increments(storage, variant, kinematics, row, row_base + row,
+      Complex increment[6];
+      dffr_first_order_delay_increments(storage, variant, kinematics, row, segments(row_base, row),
                                         channel, settings.tdi_generation, increment);
       dffr_add_first_order_increments(storage, variant, row, channel, increment);
     }
+  }
+}
+
+// First item of the calling thread in an item loop that follows `offset` items of earlier loops of the same stage:
+// consecutive loops then spread their items over the threads as one loop would.
+CUDA_DEVICE inline int dffr_first_item(int offset) {
+#ifdef __CUDACC__
+  return ((int)threadIdx.x - offset % (int)blockDim.x + (int)blockDim.x) % (int)blockDim.x;
+#else
+  (void)offset;
+  return 0;
+#endif
+}
+
+// A jet or a complex number with its value kept and its derivatives dropped.
+template <class Complex>
+CUDA_DEVICE inline DFFRTDIChainExpansionOf<Complex> dffr_values_only(const DFFRTDIChainExpansionOf<Complex> &jet) {
+  DFFRTDIChainExpansionOf<Complex> values;
+  values.value = Complex(dffr_value(jet.value));
+  values.rate = Complex(dffr_value(jet.rate));
+  values.weighted = Complex(dffr_value(jet.weighted));
+  return values;
+}
+
+// dffr_build_rows for a storage of several variants, with its last two stages taken apart and the reception side
+// built once. Per link (6 per row) the delay as a jet, whose value is the zeroth-order delay phasor, and the emission
+// rotation go to the storage's scratch; per channel (3 per row) the channel's six weights at zeroth order and its
+// first-order increments follow from them, adding in the link order of dffr_store_channel_weights, so every weight sums
+// the same terms in the same order (the rows equal those of dffr_build_rows up to the contraction of multiply-adds).
+// The rows of dffr_build_rows formed each delay phasor up to three times and each rotation up to three times, in
+// items of a whole row or channel, too few to fill a block.
+// A variant with reception_source(variant) >= 0 builds no reception side of its own: its direction moves no reception
+// state, so it copies that variant's values of the reception and emission states and reads its delay jets and
+// rotations, all without derivatives. Every thread of the block must enter; the barriers are as in dffr_build_rows.
+// * The storage adds to the contract of dffr_build_rows:
+// *   num_computing(), computing_variant(k)   the variants that build their reception side;
+// *   reception_source(variant)                -1 for those, else the variant whose values it takes;
+// *   copy_reception_values(variant, source, slot), copy_emission_values(variant, source, link_slot),
+// *   copy_band_start(variant, source, row)    the copies, values only;
+// *   link_jet(variant, row, link), link_rotation(variant, row, link)   scratch of the computing variants.
+template <class SourceT, class StorageT>
+CUDA_DEVICE inline void dffr_build_rows_split(const StorageT &storage, const DFFRSettings &settings,
+                                              const KinematicsTable &kinematics, int row_base, int rows_here) {
+  using Real = typename StorageT::Real;
+  using Complex = DFFRStorageComplex<StorageT>;
+  using Jet = DFFRTDIChainExpansionOf<Complex>;
+  const int num_variants = storage.num_variants();
+  const int num_computing = storage.num_computing();
+  const int reception_items = rows_here * DFFR_NUM_SPACECRAFT;
+  const int link_items = rows_here * DFFR_NUM_LINKS;
+
+  // --- reception and emission events of the computing variants --------------------------------------------------
+  int offset = 0;
+  for (int item = dffr_first_item(offset); item < num_computing * reception_items; item += BLOCK_INCR_X) {
+    const int computing = item / reception_items;
+    const int variant_item = item - computing * reception_items;
+    const int spacecraft_index = variant_item / rows_here;
+    const int row = variant_item - spacecraft_index * rows_here;
+    dffr_build_reception_state<SourceT>(storage, kinematics, storage.computing_variant(computing), row,
+                                        spacecraft_index, row_base + row);
+  }
+  offset += num_computing * reception_items;
+  for (int item = dffr_first_item(offset); item < num_computing * link_items; item += BLOCK_INCR_X) {
+    const int computing = item / link_items;
+    const int variant_item = item - computing * link_items;
+    const int link_index = variant_item / rows_here;
+    const int row = variant_item - link_index * rows_here;
+    dffr_build_emission_state<SourceT>(storage, kinematics, storage.computing_variant(computing), row, link_index,
+                                       row_base + row);
+  }
+  CUDA_SYNC_THREADS;
+
+  // --- link amplitudes of every variant, the copies of the others, the delay jets and rotations ------------------
+  // ? None of these reads another's output; the barrier after them publishes all three.
+  offset = 0;
+  for (int item = dffr_first_item(offset); item < num_variants * link_items; item += BLOCK_INCR_X) {
+    const int variant = item / link_items;
+    const int variant_item = item - variant * link_items;
+    const int link_index = variant_item / rows_here;
+    const int row = variant_item - link_index * rows_here;
+    dffr_build_link_amplitude<SourceT>(storage, settings, kinematics, variant, row, link_index, row_base + row);
+  }
+  offset += num_variants * link_items;
+  for (int item = dffr_first_item(offset); item < num_variants * rows_here; item += BLOCK_INCR_X) {
+    const int variant = item / rows_here;
+    const int row = item - variant * rows_here;
+    const int source = storage.reception_source(variant);
+    if (source < 0) continue;
+    for (int spacecraft_index = 0; spacecraft_index < DFFR_NUM_SPACECRAFT; spacecraft_index += 1)
+      storage.copy_reception_values(variant, source, row * DFFR_NUM_SPACECRAFT + spacecraft_index);
+    for (int link_index = 0; link_index < DFFR_NUM_LINKS; link_index += 1)
+      storage.copy_emission_values(variant, source, row * DFFR_NUM_LINKS + link_index);
+  }
+  offset += num_variants * rows_here;
+  for (int item = dffr_first_item(offset); item < num_computing * link_items; item += BLOCK_INCR_X) {
+    const int computing = item / link_items;
+    const int variant = storage.computing_variant(computing);
+    const int variant_item = item - computing * link_items;
+    const int link_index = variant_item / rows_here;
+    const int row = variant_item - link_index * rows_here;
+    // * The carrier and the mean chirp of the row, as dffr_build_rows and dffr_first_order_delay_increments form them.
+    Real carrier_sum = 0.0;
+    for (int other_link = 0; other_link < DFFR_NUM_LINKS; other_link += 1) {
+      const int receiver_index = dffr_link_receiver(other_link);
+      carrier_sum +=
+          0.5 * (storage.effective_frequency(variant, row * DFFR_NUM_SPACECRAFT + receiver_index) +
+                 storage.emission_frequency(variant, row * DFFR_NUM_LINKS + other_link));
+    }
+    const Real carrier_frequency = carrier_sum / (double)DFFR_NUM_LINKS;
+    Real chirp_sum = 0.0;
+    for (int spacecraft_index = 0; spacecraft_index < DFFR_NUM_SPACECRAFT; spacecraft_index += 1)
+      chirp_sum += storage.chirp_rate(variant, row * DFFR_NUM_SPACECRAFT + spacecraft_index);
+    const Real delay_chirp = chirp_sum / (double)DFFR_NUM_SPACECRAFT;
+    storage.link_jet(variant, row, link_index) =
+        dffr_make_chain_expansion(kinematics, link_index, row_base + row, carrier_frequency, delay_chirp);
+    storage.link_rotation(variant, row, link_index) =
+        dffr_emission_rotation(storage, variant, row * DFFR_NUM_LINKS + link_index,
+                               row * DFFR_NUM_SPACECRAFT + dffr_link_sender(link_index));
+    if (link_index == 0 && storage.writes_states(variant)) {
+      // * The band start is an integer: it follows the value and carries no derivative.
+      const int carrier_bin =
+          (int)std::floor((dffr_value(carrier_frequency) - settings.f_min) / settings.df + 0.5);
+      storage.start_freq_ind(variant, row) = carrier_bin - settings.num_side_bins;
+    }
+  }
+  CUDA_SYNC_THREADS;
+
+  // --- per channel: its six weights at zeroth order, then its first-order increments ----------------------------
+  const int channel_items = rows_here * DFFR_NUM_CHANNELS;
+  for (int item = THREAD_START_X; item < num_variants * channel_items; item += BLOCK_INCR_X) {
+    const int variant = item / channel_items;
+    const int variant_item = item - variant * channel_items;
+    const int channel = variant_item / rows_here;
+    const int row = variant_item - channel * rows_here;
+    const int source = storage.reception_source(variant);
+    const int reader = (source < 0) ? variant : source;
+    const bool values_only = (source >= 0);
+    if (values_only && channel == 0) storage.copy_band_start(variant, source, row);
+    // ? Read from the scratch on demand: copies in arrays indexed by the channel's links would go to local memory.
+    auto jet_of = [&](int link_index) {
+      const Jet jet = storage.link_jet(reader, row, link_index);
+      return values_only ? dffr_values_only(jet) : jet;
+    };
+    auto rotation_of = [&](int link_index) {
+      const Complex rotation = storage.link_rotation(reader, row, link_index);
+      return values_only ? Complex(dffr_value(rotation)) : rotation;
+    };
+
+    Complex delay_phasor[DFFR_NUM_LINKS];
+#pragma unroll
+    for (int link_index = 0; link_index < DFFR_NUM_LINKS; link_index += 1)
+      delay_phasor[link_index] = jet_of(link_index).value;
+    Complex first[DFFR_NUM_LINKS], second[DFFR_NUM_LINKS];
+    dffr_link_coefficients(delay_phasor, settings.tdi_generation, first, second);
+
+    Complex *channel_weights = storage.tdi_weights(variant, row) + 6 * channel;
+    for (int entry = 0; entry < 6; entry += 1) channel_weights[entry] = Complex(0.0, 0.0);
+#pragma unroll
+    for (int link_index = 0; link_index < DFFR_NUM_LINKS; link_index += 1) {
+      const bool is_first = (dffr_link_channel_first(link_index) == channel);
+      if (!is_first && dffr_link_channel_second(link_index) != channel) continue;
+      const int link_slot = row * DFFR_NUM_LINKS + link_index;
+      const int sender_index = dffr_link_sender(link_index);
+      const int sender_slot = row * DFFR_NUM_SPACECRAFT + sender_index;
+      const Complex antenna = 0.5 * dffr_conj(storage.link_amplitude(variant, link_slot));
+      const Complex slope = storage.envelope_slope(variant, link_slot);
+      const Complex moment_factor =
+          dffr_link_moment_factor(storage, variant, link_slot, sender_slot, slope, settings.first_order_delays);
+      dffr_add_link_weight(channel_weights, is_first ? first[link_index] : second[link_index], antenna, slope,
+                           rotation_of(link_index), moment_factor, sender_index, dffr_link_receiver(link_index));
+    }
+    if (!settings.first_order_delays) continue;
+    const int link_ij = channel;
+    const int link_ji = 5 - channel;
+    const int link_ki = (channel + 2) % 3;
+    const int link_ik = 5 - link_ki;
+    Complex increment[6];
+    dffr_first_order_increments_from_jets(storage, variant, row, channel, settings.tdi_generation, jet_of(link_ij),
+                                          jet_of(link_ji), jet_of(link_ik), jet_of(link_ki), rotation_of, increment);
+    dffr_add_first_order_increments(storage, variant, row, channel, increment);
   }
 }
 
@@ -1878,6 +2231,7 @@ struct DFFRFisherWaveStorage {
   DFFRFisherAmplitude<Rows> *amplitudes;
   DFFRFisherWave<SourceT, Rows> wave;
 
+  using Real = double;
   static constexpr bool single_variant = false;
   CUDA_DEVICE int num_variants() const { return wave_size; }
   CUDA_DEVICE const typename SourceT::Constants &source(int variant) const {
@@ -1889,7 +2243,7 @@ struct DFFRFisherWaveStorage {
   CUDA_DEVICE DFFRFisherReception<Rows> &reception(int variant) const {
     return states[layout.variant_states[first_variant + variant]];
   }
-  CUDA_DEVICE void store_reception(int variant, int slot, const DFFRReceptionScalars &state) const {
+  CUDA_DEVICE void store_reception(int variant, int slot, const DFFRReceptionScalars<double> &state) const {
     dffr_store_reception_scalars(reception(variant), slot, state);
   }
   CUDA_DEVICE double effective_frequency(int variant, int slot) const {
@@ -2069,12 +2423,15 @@ CUDA_DEVICE inline void dffr_information_derivatives(
   }
 }
 
-// The bands of a pass for StftBandBinMap, which reads them through a context.
-template <int Rows>
-struct DFFRFisherBands {
-  typename StftBandBinMap<Rows>::Shared *shared;
-  CUDA_DEVICE typename StftBandBinMap<Rows>::Shared *band_shared() const { return shared; }
+// The bands of a pass for a pixel map, which reads them through a context.
+template <class MapT>
+struct DFFRMapBands {
+  typename MapT::Shared *shared;
+  CUDA_DEVICE typename MapT::Shared *band_shared() const { return shared; }
 };
+
+template <int Rows>
+using DFFRFisherBands = DFFRMapBands<StftBandBinMap<Rows>>;
 
 // One block per source. Writes info_out[(bin * num_derivs + i) * num_derivs + j].
 template <class SourceT, int Rows, bool SymmetricWindow>
@@ -2344,8 +2701,28 @@ CUDA_CALLABLE_MEMBER inline DFFRFisherLayout dffr_fstat_layout() {
   return layout;
 }
 
-// The three channels of T+ and Tx at one pixel: the windowed sums once, then each template's
-// reference phasors and weights in the order of dffr_evaluate_pixel.
+// The five products of the F-statistic of a row, in this order: (d|T+), (d|Tx), (T+|T+), (Tx|Tx) and (T+|Tx).
+constexpr int DFFR_FSTAT_NUM_PRODUCTS = 5;
+
+// The windowed sums of one reception state added to the channels of T+ and Tx at one pixel: each template's
+// reference phasor and weights, in the order of dffr_evaluate_pixel.
+template <int Rows>
+CUDA_DEVICE inline void dffr_fstat_add_state(const DFFRFisherAmplitude<Rows> *amplitudes,
+                                             const cmplx &origin_phasor, int row, int spacecraft_index,
+                                             const cmplx &total, const cmplx &total_moment,
+                                             cmplx *plus_values, cmplx *cross_values) {
+  const int slot = row * DFFR_NUM_SPACECRAFT + spacecraft_index;
+  const DFFRFisherAmplitude<Rows> &plus = amplitudes[0];
+  const DFFRFisherAmplitude<Rows> &cross = amplitudes[1];
+  const cmplx plus_overall = dffr_mul(plus.reference_phasor[slot], origin_phasor);
+  dffr_add_reception_state(plus.tdi_weights + row * DFFR_TDI_WEIGHTS, spacecraft_index,
+                           dffr_mul(plus_overall, total), dffr_mul(plus_overall, total_moment), plus_values);
+  const cmplx cross_overall = dffr_mul(cross.reference_phasor[slot], origin_phasor);
+  dffr_add_reception_state(cross.tdi_weights + row * DFFR_TDI_WEIGHTS, spacecraft_index,
+                           dffr_mul(cross_overall, total), dffr_mul(cross_overall, total_moment), cross_values);
+}
+
+// The three channels of T+ and Tx at one pixel: the windowed sums of each reception state once, for both templates.
 template <bool SymmetricWindow, int Rows>
 CUDA_DEVICE inline void dffr_fstat_pixel_values(const DFFRFisherReception<Rows> &states,
                                                 const DFFRFisherAnchors<Rows> &anchors,
@@ -2357,10 +2734,6 @@ CUDA_DEVICE inline void dffr_fstat_pixel_values(const DFFRFisherReception<Rows> 
       settings, freq_j_here - states.start_freq_ind[row]);
   const double bin_sign = (freq_j_here & 1) ? -1.0 : 1.0;
   const cmplx origin_phasor = bin_sign * settings.origin_phasor_base;
-  const DFFRFisherAmplitude<Rows> &plus = amplitudes[0];
-  const DFFRFisherAmplitude<Rows> &cross = amplitudes[1];
-  const cmplx *plus_weights = plus.tdi_weights + row * DFFR_TDI_WEIGHTS;
-  const cmplx *cross_weights = cross.tdi_weights + row * DFFR_TDI_WEIGHTS;
   for (int channel = 0; channel < DFFR_NUM_CHANNELS; channel += 1) {
     plus_values[channel] = cmplx(0.0, 0.0);
     cross_values[channel] = cmplx(0.0, 0.0);
@@ -2368,51 +2741,123 @@ CUDA_DEVICE inline void dffr_fstat_pixel_values(const DFFRFisherReception<Rows> 
 
   // ! Not unrolled, as in dffr_evaluate_pixel: each iteration inlines a reception state.
   for (int spacecraft_index = 0; spacecraft_index < DFFR_NUM_SPACECRAFT; spacecraft_index += 1) {
-    const int slot = row * DFFR_NUM_SPACECRAFT + spacecraft_index;
     cmplx total, total_moment;
-    dffr_reception_sums<SymmetricWindow>(states, anchors, settings, slot, frequency,
-                                         band_bin_phasors, &total, &total_moment);
-    const cmplx plus_overall = dffr_mul(plus.reference_phasor[slot], origin_phasor);
-    dffr_add_reception_state(plus_weights, spacecraft_index, dffr_mul(plus_overall, total),
-                             dffr_mul(plus_overall, total_moment), plus_values);
-    const cmplx cross_overall = dffr_mul(cross.reference_phasor[slot], origin_phasor);
-    dffr_add_reception_state(cross_weights, spacecraft_index, dffr_mul(cross_overall, total),
-                             dffr_mul(cross_overall, total_moment), cross_values);
+    dffr_reception_sums<SymmetricWindow>(states, anchors, settings, row * DFFR_NUM_SPACECRAFT + spacecraft_index,
+                                         frequency, band_bin_phasors, &total, &total_moment);
+    dffr_fstat_add_state<Rows>(amplitudes, origin_phasor, row, spacecraft_index, total, total_moment, plus_values,
+                               cross_values);
   }
 }
 
-// One block per row: N, the upper triangle of M and 2F into projections_out[row * 4 + i],
-// overlaps_out[row * 10 + k] and two_f_out[row]. Pixels, window and reduction as in
-// stft_eval_block_swap; the tile's doubling and the consumer's halving cancel exactly, so both are
-// left out.
-template <class SourceT, int Rows, bool SymmetricWindow>
-CUDA_KERNEL void dffr_get_fstat_kernel(double *projections_out, double *overlaps_out,
-                                       double *two_f_out, DFFRTileInputs<SourceT> inputs,
-                                       STFTDomain *stft, const double *params_all,
-                                       const int *data_index_all, const int *noise_index_all,
-                                       DFFRFisherLayout layout, int num_bin, int nparams,
-                                       const int *start_freq_inds, unsigned char *host_arena) {
+// The five products of one pixel into `products`: the terms of add_ip_swap_contrib in its order, each inverse-CSD
+// entry and data value read once.
+CUDA_DEVICE inline void dffr_fstat_pixel_products(STFTDomain *stft, int time_i, int freq_j_here, int freq_j_local,
+                                                  int data_index, int noise_index, const cmplx *plus_values,
+                                                  const cmplx *cross_values, cmplx *products) {
+  const int noise_bin = stft->noise_bin(freq_j_here, freq_j_local);
+  cmplx data_values[DFFR_NUM_CHANNELS];
+  for (int channel = 0; channel < DFFR_NUM_CHANNELS; channel += 1)
+    data_values[channel] = stft->get_data_value(time_i, freq_j_local, channel, data_index);
+  cmplx d_plus_value(0.0, 0.0);
+  cmplx d_cross_value(0.0, 0.0);
+  cmplx plus_plus_value(0.0, 0.0);
+  cmplx cross_cross_value(0.0, 0.0);
+  cmplx plus_cross_value(0.0, 0.0);
+  for (int channel = 0; channel < DFFR_NUM_CHANNELS; channel += 1) {
+    for (int other_channel = 0; other_channel < DFFR_NUM_CHANNELS; other_channel += 1) {
+      const cmplx inverse_csd = stft->get_invC_cross_value(time_i, noise_bin, channel, other_channel, noise_index);
+      const cmplx weighted_plus = inverse_csd * plus_values[other_channel];
+      d_plus_value += gcmplx::conj(data_values[channel]) * weighted_plus;
+      plus_plus_value += gcmplx::conj(plus_values[channel]) * weighted_plus;
+      const cmplx weighted_cross = inverse_csd * cross_values[other_channel];
+      d_cross_value += gcmplx::conj(data_values[channel]) * weighted_cross;
+      cross_cross_value += gcmplx::conj(cross_values[channel]) * weighted_cross;
+      plus_cross_value += gcmplx::conj(plus_values[channel]) * weighted_cross;
+    }
+  }
+  products[0] = d_plus_value;
+  products[1] = d_cross_value;
+  products[2] = plus_plus_value;
+  products[3] = cross_cross_value;
+  products[4] = plus_cross_value;
+}
+
+// N, the upper triangle of M and 2F of one row from its five products.
+CUDA_DEVICE inline void dffr_fstat_store(const cmplx *products, double *projections, double *overlaps,
+                                         double *two_f) {
+  const cmplx d_plus = products[0];
+  const cmplx d_cross = products[1];
+  const cmplx plus_plus = products[2];
+  const cmplx cross_cross = products[3];
+  const cmplx plus_cross = products[4];
+  projections[0] = d_plus.real();
+  projections[1] = -d_cross.real();
+  projections[2] = -d_plus.imag();
+  projections[3] = d_cross.imag();
+  overlaps[0] = plus_plus.real();
+  overlaps[1] = -plus_cross.real();
+  overlaps[2] = 0.0;
+  overlaps[3] = plus_cross.imag();
+  overlaps[4] = cross_cross.real();
+  overlaps[5] = -plus_cross.imag();
+  overlaps[6] = 0.0;
+  overlaps[7] = plus_plus.real();
+  overlaps[8] = -plus_cross.real();
+  overlaps[9] = cross_cross.real();
+
+  const double plus_norm = plus_plus.real();
+  const double cross_norm = cross_cross.real();
+  const double d_plus_squared = d_plus.real() * d_plus.real() + d_plus.imag() * d_plus.imag();
+  const double d_cross_squared = d_cross.real() * d_cross.real() + d_cross.imag() * d_cross.imag();
+  const double plus_cross_squared = plus_cross.real() * plus_cross.real() + plus_cross.imag() * plus_cross.imag();
+  const double mixed = dffr_mul(dffr_mul(plus_cross, d_plus), gcmplx::conj(d_cross)).real();
+  *two_f = (cross_norm * d_plus_squared + plus_norm * d_cross_squared - 2.0 * mixed) /
+           (plus_norm * cross_norm - plus_cross_squared);
+}
+
+// Where the F-statistic takes its pixels from. A pixel source names the pixel map of a pass (Map) and whether a
+// thread keeps its running products in registers (register_sums) or in its slots of the block's sums, and has
+// start_row, start_pass and values. This one evaluates every pixel directly; DFFRTimeNodeFstatPixels of
+// lat_dffr_chebyshev_nodes.hh takes the windowed sums from time nodes.
+template <int Rows, bool SymmetricWindow>
+struct DFFRFstatDirectPixels {
+  using Map = StftBandBinMap<Rows>;
+  static constexpr bool register_sums = false;
+
+  CUDA_DEVICE void start_row(int) {}
+  CUDA_DEVICE void start_pass(typename Map::Shared &, int, int) {}
+  CUDA_DEVICE void values(const DFFRFisherReception<Rows> &states, const DFFRFisherAnchors<Rows> &anchors,
+                          const DFFRFisherAmplitude<Rows> *amplitudes, const DFFRSettings &settings, int row,
+                          int freq_j_here, double freq_here, cmplx *plus_values, cmplx *cross_values) const {
+    dffr_fstat_pixel_values<SymmetricWindow, Rows>(states, anchors, amplitudes, settings, row, freq_j_here,
+                                                   freq_here, plus_values, cross_values);
+  }
+};
+
+// The F-statistic of the rows of a chunk, one block per row: N, the upper triangle of M and 2F into
+// projections_out[row * 4 + i], overlaps_out[row * 10 + k] and two_f_out[row]. Pixels, window and reduction as in
+// stft_eval_block_swap; the tile's doubling and the consumer's halving cancel exactly, so both are left out.
+// `arena` holds the tables of the two variants; `params`, `bands` and `sums` (DFFR_FSTAT_NUM_PRODUCTS values per
+// thread) are shared by the block; `pixels` is the pixel source. Every thread of the block must enter.
+template <class SourceT, int Rows, bool SymmetricWindow, class PixelsT>
+CUDA_DEVICE inline void dffr_fstat_blocks(double *projections_out, double *overlaps_out, double *two_f_out,
+                                          const DFFRTileInputs<SourceT> &inputs, STFTDomain *stft,
+                                          const double *params_all, const int *data_index_all,
+                                          const int *noise_index_all, const DFFRFisherLayout &layout, int num_bin,
+                                          int nparams, const int *start_freq_inds, unsigned char *arena,
+                                          double *params, typename PixelsT::Map::Shared &bands, cmplx *sums,
+                                          PixelsT &pixels) {
   static_assert(SourceT::num_params == DFFR_FSTAT_NUM_PARAMS,
                 "the F-statistic kernel takes the nine parameters of a galactic binary");
   static_assert(((SourceT::reception_invariant_params >> DFFR_FSTAT_SLOT_POLARIZATION) & 1u) != 0u,
                 "T+ and Tx share their reception states only if psi changes none of them");
-  using Map = StftBandBinMap<Rows>;
-
-  // Per-thread shares of the five products.
-  CUDA_SHARED cmplx d_plus_sums[NUM_THREADS_HERE];
-  CUDA_SHARED cmplx d_cross_sums[NUM_THREADS_HERE];
-  CUDA_SHARED cmplx plus_plus_sums[NUM_THREADS_HERE];
-  CUDA_SHARED cmplx cross_cross_sums[NUM_THREADS_HERE];
-  CUDA_SHARED cmplx plus_cross_sums[NUM_THREADS_HERE];
-  CUDA_SHARED double params[N_PARAMS_MAX];
-  CUDA_SHARED typename Map::Shared bands;
+  using Map = typename PixelsT::Map;
 #ifdef __CUDACC__
   const int thread_index = threadIdx.x;
 #else
   const int thread_index = 0;
 #endif
 
-  unsigned char *arena = stft_tile_arena(host_arena);
   DFFRSettings *shared_settings = reinterpret_cast<DFFRSettings *>(arena);
   DFFRFisherReception<Rows> *states =
       reinterpret_cast<DFFRFisherReception<Rows> *>(arena + dffr_information_states_offset());
@@ -2421,7 +2866,7 @@ CUDA_KERNEL void dffr_get_fstat_kernel(double *projections_out, double *overlaps
   DFFRFisherAnchors<Rows> *anchors = reinterpret_cast<DFFRFisherAnchors<Rows> *>(
       arena + dffr_information_anchors_offset<Rows>(layout));
   const DFFRSettings &settings = *shared_settings;
-  const DFFRFisherBands<Rows> band_context{&bands};
+  const DFFRMapBands<Map> band_context{&bands};
   const int wave_variants = dffr_information_wave_variants<SourceT, Rows>(layout);
 
   const int num_times = inputs.settings.num_time_segments;
@@ -2448,15 +2893,18 @@ CUDA_KERNEL void dffr_get_fstat_kernel(double *projections_out, double *overlaps
       params[DFFR_FSTAT_SLOT_INCLINATION] = M_PI / 2.0;
       params[DFFR_FSTAT_SLOT_POLARIZATION] = 0.0;
     }
-    d_plus_sums[thread_index] = cmplx(0.0, 0.0);
-    d_cross_sums[thread_index] = cmplx(0.0, 0.0);
-    plus_plus_sums[thread_index] = cmplx(0.0, 0.0);
-    cross_cross_sums[thread_index] = cmplx(0.0, 0.0);
-    plus_cross_sums[thread_index] = cmplx(0.0, 0.0);
+    // * The running products of this thread: in registers, or in its slots of the block's sums.
+    cmplx thread_sums[DFFR_FSTAT_NUM_PRODUCTS];
+    for (int product = 0; product < DFFR_FSTAT_NUM_PRODUCTS; product += 1) {
+      thread_sums[product] = cmplx(0.0, 0.0);
+      if constexpr (!PixelsT::register_sums) sums[product * NUM_THREADS_HERE + thread_index] = cmplx(0.0, 0.0);
+    }
+    pixels.start_row(bin_i);
     CUDA_SYNC_THREADS;
 
     for (int row_base = 0; row_base < num_times; row_base += Rows) {
       const int rows_here = (num_times - row_base < Rows) ? (num_times - row_base) : Rows;
+      pixels.start_pass(bands, row_base, rows_here);
       dffr_information_build<SymmetricWindow, SourceT, Rows>(states, amplitudes, anchors, inputs,
                                                              layout, wave_variants, params,
                                                              nparams, row_base, rows_here);
@@ -2479,92 +2927,57 @@ CUDA_KERNEL void dffr_get_fstat_kernel(double *projections_out, double *overlaps
 
         cmplx plus_values[DFFR_NUM_CHANNELS];
         cmplx cross_values[DFFR_NUM_CHANNELS];
-        dffr_fstat_pixel_values<SymmetricWindow, Rows>(states[0], anchors[0], amplitudes,
-                                                       settings, row, freq_j_here, freq_here,
-                                                       plus_values, cross_values);
-        const int noise_bin = stft->noise_bin(freq_j_here, freq_j_local);
-        // * The terms of add_ip_swap_contrib in its order, each inverse-CSD entry and data value
-        // * read once.
-        cmplx data_values[DFFR_NUM_CHANNELS];
-        for (int channel = 0; channel < DFFR_NUM_CHANNELS; channel += 1)
-          data_values[channel] = stft->get_data_value(time_i, freq_j_local, channel, data_index);
-        cmplx d_plus_value(0.0, 0.0);
-        cmplx d_cross_value(0.0, 0.0);
-        cmplx plus_plus_value(0.0, 0.0);
-        cmplx cross_cross_value(0.0, 0.0);
-        cmplx plus_cross_value(0.0, 0.0);
-        for (int channel = 0; channel < DFFR_NUM_CHANNELS; channel += 1) {
-          for (int other_channel = 0; other_channel < DFFR_NUM_CHANNELS; other_channel += 1) {
-            const cmplx inverse_csd = stft->get_invC_cross_value(time_i, noise_bin, channel,
-                                                                 other_channel, noise_index);
-            const cmplx weighted_plus = inverse_csd * plus_values[other_channel];
-            d_plus_value += gcmplx::conj(data_values[channel]) * weighted_plus;
-            plus_plus_value += gcmplx::conj(plus_values[channel]) * weighted_plus;
-            const cmplx weighted_cross = inverse_csd * cross_values[other_channel];
-            d_cross_value += gcmplx::conj(data_values[channel]) * weighted_cross;
-            cross_cross_value += gcmplx::conj(cross_values[channel]) * weighted_cross;
-            plus_cross_value += gcmplx::conj(plus_values[channel]) * weighted_cross;
-          }
+        pixels.values(states[0], anchors[0], amplitudes, settings, row, freq_j_here, freq_here, plus_values,
+                      cross_values);
+        cmplx pixel_products[DFFR_FSTAT_NUM_PRODUCTS];
+        dffr_fstat_pixel_products(stft, time_i, freq_j_here, freq_j_local, data_index, noise_index, plus_values,
+                                  cross_values, pixel_products);
+        for (int product = 0; product < DFFR_FSTAT_NUM_PRODUCTS; product += 1) {
+          if constexpr (PixelsT::register_sums)
+            thread_sums[product] += pixel_products[product];
+          else
+            sums[product * NUM_THREADS_HERE + thread_index] += pixel_products[product];
         }
-        d_plus_sums[thread_index] += d_plus_value;
-        plus_plus_sums[thread_index] += plus_plus_value;
-        d_cross_sums[thread_index] += d_cross_value;
-        cross_cross_sums[thread_index] += cross_cross_value;
-        plus_cross_sums[thread_index] += plus_cross_value;
       }
       map.finish_pass();
     }
     CUDA_SYNC_THREADS;
 
+    cmplx products[DFFR_FSTAT_NUM_PRODUCTS];
+    for (int product = 0; product < DFFR_FSTAT_NUM_PRODUCTS; product += 1) {
+      cmplx *product_sums = sums + product * NUM_THREADS_HERE;
+      if constexpr (PixelsT::register_sums) product_sums[thread_index] = thread_sums[product];
 #ifdef __CUDACC__
-    const cmplx d_plus = 4.0 * stft->diff_comp * stft_block_reduce_cmplx(d_plus_sums);
-    CUDA_SYNC_THREADS;
-    const cmplx d_cross = 4.0 * stft->diff_comp * stft_block_reduce_cmplx(d_cross_sums);
-    CUDA_SYNC_THREADS;
-    const cmplx plus_plus = 4.0 * stft->diff_comp * stft_block_reduce_cmplx(plus_plus_sums);
-    CUDA_SYNC_THREADS;
-    const cmplx cross_cross = 4.0 * stft->diff_comp * stft_block_reduce_cmplx(cross_cross_sums);
-    CUDA_SYNC_THREADS;
-    const cmplx plus_cross = 4.0 * stft->diff_comp * stft_block_reduce_cmplx(plus_cross_sums);
+      products[product] = 4.0 * stft->diff_comp * stft_block_reduce_cmplx(product_sums);
+      CUDA_SYNC_THREADS;
 #else
-    const cmplx d_plus = 4.0 * stft->diff_comp * d_plus_sums[0];
-    const cmplx d_cross = 4.0 * stft->diff_comp * d_cross_sums[0];
-    const cmplx plus_plus = 4.0 * stft->diff_comp * plus_plus_sums[0];
-    const cmplx cross_cross = 4.0 * stft->diff_comp * cross_cross_sums[0];
-    const cmplx plus_cross = 4.0 * stft->diff_comp * plus_cross_sums[0];
+      products[product] = 4.0 * stft->diff_comp * product_sums[0];
 #endif
-
-    if (thread_index == 0) {
-      double *projections = projections_out + (size_t)bin_i * DFFR_FSTAT_NUM_PROJECTIONS;
-      projections[0] = d_plus.real();
-      projections[1] = -d_cross.real();
-      projections[2] = -d_plus.imag();
-      projections[3] = d_cross.imag();
-      double *overlaps = overlaps_out + (size_t)bin_i * DFFR_FSTAT_NUM_OVERLAPS;
-      overlaps[0] = plus_plus.real();
-      overlaps[1] = -plus_cross.real();
-      overlaps[2] = 0.0;
-      overlaps[3] = plus_cross.imag();
-      overlaps[4] = cross_cross.real();
-      overlaps[5] = -plus_cross.imag();
-      overlaps[6] = 0.0;
-      overlaps[7] = plus_plus.real();
-      overlaps[8] = -plus_cross.real();
-      overlaps[9] = cross_cross.real();
-
-      const double plus_norm = plus_plus.real();
-      const double cross_norm = cross_cross.real();
-      const double d_plus_squared = d_plus.real() * d_plus.real() + d_plus.imag() * d_plus.imag();
-      const double d_cross_squared =
-          d_cross.real() * d_cross.real() + d_cross.imag() * d_cross.imag();
-      const double plus_cross_squared =
-          plus_cross.real() * plus_cross.real() + plus_cross.imag() * plus_cross.imag();
-      const double mixed = dffr_mul(dffr_mul(plus_cross, d_plus), gcmplx::conj(d_cross)).real();
-      two_f_out[bin_i] = (cross_norm * d_plus_squared + plus_norm * d_cross_squared - 2.0 * mixed) /
-                         (plus_norm * cross_norm - plus_cross_squared);
     }
+    if (thread_index == 0)
+      dffr_fstat_store(products, projections_out + (size_t)bin_i * DFFR_FSTAT_NUM_PROJECTIONS,
+                       overlaps_out + (size_t)bin_i * DFFR_FSTAT_NUM_OVERLAPS, two_f_out + bin_i);
     CUDA_SYNC_THREADS;
   }
+}
+
+// One block per row, every pixel evaluated directly (DFFRFstatDirectPixels).
+template <class SourceT, int Rows, bool SymmetricWindow>
+CUDA_KERNEL void dffr_get_fstat_kernel(double *projections_out, double *overlaps_out,
+                                       double *two_f_out, DFFRTileInputs<SourceT> inputs,
+                                       STFTDomain *stft, const double *params_all,
+                                       const int *data_index_all, const int *noise_index_all,
+                                       DFFRFisherLayout layout, int num_bin, int nparams,
+                                       const int *start_freq_inds, unsigned char *host_arena) {
+  using Pixels = DFFRFstatDirectPixels<Rows, SymmetricWindow>;
+  CUDA_SHARED cmplx sums[DFFR_FSTAT_NUM_PRODUCTS * NUM_THREADS_HERE];
+  CUDA_SHARED double params[N_PARAMS_MAX];
+  CUDA_SHARED typename Pixels::Map::Shared bands;
+  Pixels pixels;
+  dffr_fstat_blocks<SourceT, Rows, SymmetricWindow>(projections_out, overlaps_out, two_f_out, inputs, stft,
+                                                    params_all, data_index_all, noise_index_all, layout, num_bin,
+                                                    nparams, start_freq_inds, stft_tile_arena(host_arena), params,
+                                                    bands, sums, pixels);
 }
 
 // Host launcher of the F-statistic kernel.
