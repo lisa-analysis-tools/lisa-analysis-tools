@@ -201,3 +201,14 @@ From the integration checkout, use the Run 2 CPU environment and the shared wave
 - Run `scripts/validation/response_parity/mbhb_output_changes.py --index 19 --out row-19.jsonl` and repeat for 17. This crosses both clocks with four output densities. The driver records SHA-256 digests of the intrinsic arrays, absolute knot labels, full detector grid and production pixels.
 - Run `scripts/validation/response_parity/mbhb_output_catalogue.py --index N --reference-cache DIR --out catalogue/row-NN.jsonl` for the public constructor, original density and the three physical parameter points. The optional cache directory contains the frozen `response-N.npz` reference arrays. The driver verifies each reference's pixels and weights and every production proposal against the separate archived survey. The frozen ordinary comparisons supply the baseline across the catalogue.
 - Run `python3 scripts/validation/response_parity/mbhb_output_audit.py RESULTS` to check all 20 receipts. It also checks the native-density public pixels for 17 and 19 against the independently instrumented diagnostic at all three parameter points.
+
+## Defaults spot check
+
+`PhenomTHMTDIOnFlyWaveform` now defaults to the bounded merger (`merger_response="production"`, order 20) and the merger-day clock (`response_epoch="merger_day"`). `scripts/validation/response_parity/mbhb_default_spotcheck.py --index N --frozen combined/row-NN.jsonl --out defaults/row-NN.jsonl` rebuilds each row's waveform from its kwargs with those four settings dropped, so the defaults apply. It compares the pixels with the frozen bounded-local receipts at the reference and the 1× and 10× proposals. The pinned check fixes the default waveform to the frozen origin (`with_response_epoch`) and must match at every scale. The default check leaves the clock on each row's own merger day and must match at the reference and wherever that day's origin is the frozen one. Elsewhere the script records the weighted difference between the two clocks instead of checking it. In both rows, every proposal's own origin is the reference's, so every check applied and no difference was recorded.
+
+| Row | Origin (s) | Reference | 1× | 10× | Pinned / default | Wall time, peak RSS |
+|---|---:|---|---|---|---|---|
+| 19 | 132796800 | `95458660` | `31dc2c7c` | `0d6e07ee` | equal / equal at all three | 36.1 s, 2,723,971,072 B |
+| 17 | 148348800 | `eb331e54` | `239ad1c3` | `c6b29a2f` | equal / equal at all three | 40.9 s, 5,703,696,384 B |
+
+Both runs exited with status 0 (`passed: true`) at head `583517e7`, with `binary_sha256` `720139e9…`, the same binary as the frozen receipts. The digests above are the bounded-local pixel digests of `combined/` and are matched in full. The wall time and peak RSS come from `/usr/bin/time -l`.
