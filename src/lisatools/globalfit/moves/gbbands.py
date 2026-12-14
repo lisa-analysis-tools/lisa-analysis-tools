@@ -340,8 +340,12 @@ class BandScheduler:
       finishes (:meth:`advance` returns the ``(inds_fill, new_specials)``
       pair that :meth:`SubBandBuffer` loading consumes).
 
-    Cells are ordered by ascending source count so short cells retire early
-    and the buffer stays densely packed with work.
+    Cells are ordered by descending source count, so the longest cells start
+    first and the buffer stays densely packed with work.
+
+    With ``group_of_walker`` (the card of each walker) the slots form one block
+    per card, and a card's slots only ever take cells of that card's walkers:
+    every card gets ``n_subbands // cards`` slots, or its cell count if smaller.
     """
 
     @property
@@ -350,23 +354,47 @@ class BandScheduler:
         (raw module attributes break deepcopy/pickle of containing graphs)."""
         return cp if self._uses_cupy else np
 
-    def __init__(self, special_band_inds, n_subbands, xp=np):
+    def __init__(self, special_band_inds, n_subbands, xp=np, group_of_walker=None, nwalkers=None):
         # Store a flag, not the module (see the ``xp`` property).
         self._uses_cupy = (getattr(xp, "__name__", "numpy") == "cupy")
         uni, counts = xp.unique(special_band_inds, return_counts=True)
         order = xp.argsort(counts)[::-1]
         self.cell_specials = uni[order]
         self.cell_counts = counts[order]
-        self.cell_run = xp.zeros_like(self.cell_counts)
         self.n_cells = int(len(uni))
+        # Card group of each slot (host array); None for one queue.
+        self.slot_group = None
+        if group_of_walker is None:
+            n_slots = min(int(n_subbands), self.n_cells)
+            self.slot_cell = xp.arange(n_slots)
+            self._next_cell = n_slots
+        else:
+            self._init_group_queues(np.asarray(group_of_walker, dtype=np.int64), int(nwalkers), int(n_subbands))
+        self.cell_run = xp.zeros_like(self.cell_counts)
         # lookup table: special index -> cell position (cell_specials order)
         self._lookup_order = xp.argsort(self.cell_specials)
         self._specials_sorted = self.cell_specials[self._lookup_order]
+        self.slot_active = xp.ones(self.n_slots, dtype=bool)
 
-        n_slots = min(int(n_subbands), self.n_cells)
-        self.slot_cell = xp.arange(n_slots)
-        self.slot_active = xp.ones(n_slots, dtype=bool)
-        self._next_cell = n_slots
+    def _init_group_queues(self, group_of_walker, nwalkers: int, n_subbands: int) -> None:
+        """Order the cells by card, longest first within a card, and give each card its block of slots."""
+        _, cell_walkers, _ = unpack_special_index(asnumpy(self.cell_specials), nwalkers)
+        cell_group = group_of_walker[np.asarray(cell_walkers, dtype=np.int64)]
+        # * A stable sort keeps the longest-first order inside each card's queue.
+        by_group = np.argsort(cell_group, kind="stable")
+        self.cell_specials = self.cell_specials[self.xp.asarray(by_group)]
+        self.cell_counts = self.cell_counts[self.xp.asarray(by_group)]
+        group_ids = np.arange(int(group_of_walker.max()) + 1)
+        group_sorted = cell_group[by_group]
+        # Queue of card g: cells [_group_start[g], _group_end[g]); _group_next[g] is its next pending cell.
+        self._group_start = np.searchsorted(group_sorted, group_ids, side="left")
+        self._group_end = np.searchsorted(group_sorted, group_ids, side="right")
+        group_slots = np.minimum(max(1, n_subbands // group_ids.size), self._group_end - self._group_start)
+        self.slot_group = np.repeat(group_ids, group_slots)
+        self.slot_cell = self.xp.asarray(np.concatenate(
+            [start + np.arange(num) for start, num in zip(self._group_start, group_slots)]
+        ).astype(np.int64))
+        self._group_next = self._group_start + group_slots
 
     def _cells_of(self, specials):
         """Map special indices to cell positions."""
@@ -410,6 +438,8 @@ class BandScheduler:
         n_finished = int(finished.sum())
         if n_finished == 0:
             return self.xp.zeros(0, dtype=int), self.xp.zeros(0, dtype=int)
+        if self.slot_group is not None:
+            return self._advance_groups(finished)
 
         n_pending = self.n_cells - self._next_cell
         n_replace = min(n_finished, n_pending)
@@ -422,6 +452,24 @@ class BandScheduler:
 
         # slots beyond the replacements retire
         self.slot_active[finished_slots[n_replace:]] = False
+        return inds_fill, self.cell_specials[new_cells]
+
+    def _advance_groups(self, finished):
+        """:meth:`advance` with one queue per card: a finished slot takes the next cell of its own card."""
+        finished_slots = np.flatnonzero(asnumpy(finished))
+        finished_groups = self.slot_group[finished_slots]
+        fill_slots, new_cells, retired_slots = [], [], []
+        for group in np.unique(finished_groups).tolist():
+            slots = finished_slots[finished_groups == group]
+            num_replace = min(slots.size, int(self._group_end[group] - self._group_next[group]))
+            fill_slots.append(slots[:num_replace])
+            new_cells.append(self._group_next[group] + np.arange(num_replace))
+            retired_slots.append(slots[num_replace:])
+            self._group_next[group] += num_replace
+        inds_fill = self.xp.asarray(np.concatenate(fill_slots).astype(np.int64))
+        new_cells = self.xp.asarray(np.concatenate(new_cells).astype(np.int64))
+        self.slot_cell[inds_fill] = new_cells
+        self.slot_active[self.xp.asarray(np.concatenate(retired_slots).astype(np.int64))] = False
         return inds_fill, self.cell_specials[new_cells]
 
 
@@ -1361,6 +1409,7 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         parent_noise_copies: Optional[dict] = None,
         contiguous_splits: bool = False,
         stft_cell_width: Optional[int] = None,
+        slot_devices=None,
         *args,
         **kwargs,
     ):
@@ -1371,6 +1420,8 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         self._parent_noise_copies = {} if parent_noise_copies is None else parent_noise_copies
         # Cells in contiguous blocks per device rather than striped (the tempering buffer).
         self.contiguous_splits = contiguous_splits
+        # * The card of each slot, the card of its walker's parent row; None stripes the slots.
+        self.slot_devices = None if slot_devices is None else np.asarray(slot_devices, dtype=np.int64)
         LISAToolsParallelModule.__init__(self, force_backend=force_backend)
         assert self.backend.name.split("_")[-1] == gb.backend.name.split("_")[-1]
         self.gb = gb
@@ -1897,13 +1948,20 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         # Resolved BEFORE the allocation loop because each band's sensitivity
         # backend has to be built for its OWN device (see below).
         gpus_in = getattr(self.gb, "gpus", None) if self.backend.uses_cupy else None
-        if gpus_in:
+        slot_devices = getattr(self, "slot_devices", None)
+        if gpus_in and slot_devices is not None:
+            # * Cells on their walker's card: one split per card that holds slots, in the order of gpus.
+            # * A buffer with no slot keeps the first card, as the striped layout does.
+            gpus_in = [int(gpu) for gpu in gpus_in if int(gpu) in set(slot_devices.tolist())] or [int(gpus_in[0])]
+        elif gpus_in:
             gpus_in = list(gpus_in)[: max(1, int(self.num_bands_now))]
         gpu_assignment = (
             band_gpu_assignment(self.num_bands_now, list(gpus_in))
             if gpus_in else None
         )
-        if gpus_in and getattr(self, "contiguous_splits", False):
+        if gpus_in and slot_devices is not None:
+            gpu_assignment = slot_devices
+        elif gpus_in and getattr(self, "contiguous_splits", False):
             # * Contiguous blocks keep each tempering row (consecutive slots) in one split.
             gpu_assignment = band_gpu_assignment(self.num_bands_now, list(gpus_in), mode="block")
         primary_device = int(gpus_in[0]) if gpus_in else None
@@ -2018,17 +2076,59 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         walker order, so a cell's row is its walker.
         """
         parent = self.parent_acs
-        num_bins = self.parent_noise_bins(parent, self.stft_store_windows)
+        on_walker_cards = self._cells_on_walker_cards
+        num_bins = self.parent_noise_bins(parent, self.stft_store_windows, in_place=on_walker_cards)
         arrays = []
         for device in split_devices:
-            if self._reads_own_parent_noise(parent, device):
+            if on_walker_cards:
+                arrays.append(parent.linear_psd_arr[self._parent_split_of_device(parent, device)])
+            elif self._reads_own_parent_noise(parent, device):
                 arrays.append(parent.linear_psd_arr[0])
             else:
                 arrays.append(
                     self._parent_noise_copy(self.xp, parent, device, self._parent_noise_copies, num_bins)
                 )
-        walkers = np.asarray(asnumpy(self.unique_band_combos[:, 1]), dtype=np.int32)
-        return NoiseRowSource(arrays, tuple(parent.end_shape[:-1]) + (num_bins,), walkers)
+        slots = np.arange(int(self.num_bands_now))
+        return NoiseRowSource(arrays, tuple(parent.end_shape[:-1]) + (num_bins,), self._noise_rows_of_slots(slots))
+
+    @property
+    def _cells_on_walker_cards(self) -> bool:
+        """True when every slot sits on its walker's card, so each split reads its card's parent rows in place."""
+        parent = self.parent_acs
+        return (
+            getattr(self, "slot_devices", None) is not None
+            and parent is not None
+            and parent.gpus is not None
+            and len(parent.linear_psd_arr) > 1
+        )
+
+    @staticmethod
+    def _parent_split_of_device(parent, device) -> int:
+        """The parent split that lives on ``device``."""
+        parent_devices = [int(gpu) for gpu in parent.gpus]
+        if int(device) not in parent_devices:
+            raise ValueError(f"no parent split on device {device}; the parent lives on {parent_devices}.")
+        return parent_devices.index(int(device))
+
+    def _noise_rows_of_slots(self, slots) -> np.ndarray:
+        """Noise row of each slot in its split's noise array: the walker's row in its card's parent array in
+        place, else the walker (a copy holds every row in walker order)."""
+        slots = np.asarray(slots, dtype=np.int64)
+        walkers = np.asarray(asnumpy(self.unique_band_combos[slots, 1]), dtype=np.int64)
+        if not self._cells_on_walker_cards:
+            return walkers.astype(np.int32)
+        parent = self.parent_acs
+        # ! A cell on another card than its walker would read a row of another walker on that card.
+        walker_devices = np.asarray(parent.gpu_map)[walkers]
+        misplaced = np.flatnonzero(walker_devices != self.slot_devices[slots])
+        if misplaced.size:
+            first = int(misplaced[0])
+            raise ValueError(
+                f"{misplaced.size} cells sit on another card than their walker (slot {int(slots[first])}: walker "
+                f"{int(walkers[first])} on card {int(walker_devices[first])}, slot on card "
+                f"{int(self.slot_devices[slots[first]])})."
+            )
+        return np.asarray(parent.ac_to_intra)[walkers].astype(np.int32)
 
     @staticmethod
     def _reads_own_parent_noise(parent, device) -> bool:
@@ -2037,14 +2137,15 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         return len(parent.linear_psd_arr) == 1 and device == parent_device
 
     @staticmethod
-    def parent_noise_bins(parent, store_windows) -> int:
+    def parent_noise_bins(parent, store_windows, in_place: bool = False) -> int:
         """Frequency bins, from active bin 0, of the noise rows that the STFT cells read.
 
-        A parent on one device is read in place, so its rows and any copy keep the full grid. A parent over
-        several devices is read only through copies, which stop at the last bin a cell can touch.
+        Rows read in place keep the full grid: those of a parent on one device, and those of cells on their
+        walker's card. Otherwise a parent over several devices is read through copies, which stop at the last
+        bin a cell can touch.
         """
         full_bins = int(parent.end_shape[-1])
-        if store_windows is None or len(parent.linear_psd_arr) == 1:
+        if store_windows is None or in_place or len(parent.linear_psd_arr) == 1:
             return full_bins
         return min(full_bins, int(store_windows.noise_bins))
 
@@ -2237,10 +2338,10 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
     def _refresh_noise_rows(self) -> None:
         """Point refilled cells at their walkers' parent noise rows, in place, here and in the twin.
 
-        A cell's row is its walker: the parent's own array and a device copy both hold the rows in
-        walker order.
+        A cell's row is its walker in a copy or a one-device parent, and its walker's row on its card when the
+        cells sit on their walkers' cards (see :meth:`_noise_rows_of_slots`).
         """
-        rows = np.asarray(asnumpy(self.unique_band_combos[:, 1]), dtype=np.int32)
+        rows = self._noise_rows_of_slots(np.arange(int(self.num_bands_now)))
         changed = np.nonzero(rows != self.noise_row_of_ac)[0]
         if changed.size == 0:
             return
@@ -3447,18 +3548,19 @@ class BandSorter(LISAToolsParallelModule):
     def main_band_sorter(self, main_band_sorter):
         self._main_band_sorter = main_band_sorter
 
-    def make_parent_noise_copies(self, parent_acs) -> None:
+    def make_parent_noise_copies(self, parent_acs, cells_on_walker_cards: bool = False) -> None:
         """Make now the copies of the parent noise rows that this propose's buffers read.
 
-        On several devices every buffer split reads a copy of the parent rows on its device. A
-        buffer would make it at its first build, after the move read the free memory that sizes
-        that build, so the budget counted the copy as free. On one device the buffers read the
-        parent's own array and nothing is made.
+        With striped cells on several devices every buffer split reads a copy of the parent rows on
+        its device. A buffer would make it at its first build, after the move read the free memory
+        that sizes that build, so the budget counted the copy as free. On one device, or with every
+        cell on its walker's card (``cells_on_walker_cards``), the buffers read the parent's own
+        arrays and nothing is made.
         """
         reads_parent_rows = (
             isinstance(parent_acs.settings, STFTSettings) and SubBandBuffer.READ_PARENT_NOISE_ROWS
         )
-        if not reads_parent_rows:
+        if not reads_parent_rows or cells_on_walker_cards:
             return
         gpus = getattr(self.gb, "gpus", None) if self.backend.uses_cupy else None
         # * The same row length as the buffers ask for, so they find these copies.
