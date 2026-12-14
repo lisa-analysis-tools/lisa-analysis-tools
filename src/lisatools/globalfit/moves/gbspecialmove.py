@@ -492,6 +492,13 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     # * other bands of its class stay subtracted at their values from the start of the pass. The cells of a
     # * class still run in parallel. False first adds the class back to the parent, as before.
     PARALLEL_GIBBS = True
+    # * True runs each width class of an RJ move as two passes: an RJ pass over every leaf, then an in-model pass
+    # * over the leaves that are alive after it. False runs both updates of a leaf in one pick round. The method
+    # * and its tests are described in ``docs/gb/update_order``.
+    RJ_SWEEP_FIRST = False
+    # Smallest cell width (STFT bins) that takes the two passes; 0 is every class. A move with one cell width
+    # follows RJ_SWEEP_FIRST alone.
+    RJ_SWEEP_FIRST_MIN_WIDTH = 0
 
     @property
     def xp(self) -> Union[ModuleType, numpy , cupy]:
@@ -1207,8 +1214,14 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                         -> record that source has been run
                         -> pick new cell if all sources have been run
                 -> subtract cold-chain sources of unit from residual (t=0, b in unit)
-                
-                
+
+        With ``RJ_SWEEP_FIRST`` an RJ move runs _run_band_unit as two passes, each with its own
+        bandbuffer and its own loop over the cells:
+            RJ pass:       every leaf of every cell once, _run_rj_step only
+            in-model pass: every leaf that is alive after the RJ pass once, _run_inmodel_repeats only
+        The kernels and the cold-chain open and close are those above; ``docs/gb/update_order``
+        gives the reason and shows why the target distribution is kept.
+
         Returns ``(ll_change_log, prop_counts, acc_counts)``; the count
         arrays have shape ``(2, ntemps, nwalkers, num_bands)`` with row 0 =
         RJ proposals and row 1 = in-model proposals.
@@ -1233,6 +1246,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         # Reset per-step debug state
         self.debugger.start_proposal_step()
+
+        if self.is_rj_prop and getattr(self, "RJ_SWEEP_FIRST", False):
+            logger.info(
+                f"{self.name}: an RJ pass and then an in-model pass per band unit, for cells of "
+                f"{int(getattr(self, 'RJ_SWEEP_FIRST_MIN_WIDTH', 0))} bins and wider."
+            )
 
         units = self.band_units if self.num_bands > 1 else 1
         start_unit = model.random.randint(units)
@@ -1398,16 +1417,67 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                         self.xp.cuda.runtime.deviceSynchronize()
                     self.mempool.free_all_blocks()
 
+    def _runs_rj_sweep_first(self, cell_width=None) -> bool:
+        """Whether the cells of width ``cell_width`` (None: the one width) take an RJ pass and then an in-model pass."""
+        if not (self.is_rj_prop and getattr(self, "RJ_SWEEP_FIRST", False)):
+            return False
+        return cell_width is None or int(cell_width) >= int(getattr(self, "RJ_SWEEP_FIRST_MIN_WIDTH", 0))
+
     def _run_band_unit(self, model, band_sorter, subset, band_temps,
                        ll_change_log, prop_counts, acc_counts, cell_width=None, num_slots=None):
-        """Drive one parity unit's cells through the sub-band buffer.
+        """Drive one parity unit's cells through the sub-band buffer, in the order that ``RJ_SWEEP_FIRST`` sets.
 
         ``cell_width`` and ``num_slots`` size the buffer of one width class; by default it takes the
-        widest window and ``num_band_preload`` cells.
+        widest window and ``num_band_preload`` cells. With the two passes each pass builds its own buffer: a cell
+        is filled from the parent and the main sorter's rows, so the second build holds the outcome of the RJ pass.
+        """
+        unit = (model, band_sorter, subset, band_temps, ll_change_log, prop_counts, acc_counts)
+        sizes = dict(cell_width=cell_width, num_slots=num_slots)
+        if not self._runs_rj_sweep_first(cell_width):
+            self._run_band_unit_pass(*unit, phase="joint", **sizes)
+            return
+        self._run_band_unit_pass(*unit, phase="rj", **sizes)
+        # ! The in-model buffer needs the RJ buffer's memory back on every device, and takes its slots from the
+        # ! free memory as a new class does: a block that is still held then costs slots, not an allocation fault.
+        with _tspan(getattr(self, "_prop_timer", None), "mempool_free"):
+            self._free_device_pools()
+        if num_slots is not None:
+            sizes["num_slots"] = self._proposal_num_slots(cell_width)
+        self._run_band_unit_pass(*unit, phase="in_model", **sizes)
+
+    def _free_device_pools(self) -> None:
+        """Give the free pool blocks of every device of the move back to it; nothing to do on the CPU.
+
+        ``mempool.free_all_blocks`` acts on the current device alone, which leaves the blocks of a finished buffer
+        in the pools of the other devices.
+        """
+        if self.backend.uses_cupy:
+            free_device_bytes(self.xp, getattr(self.gb, "gpus", None))
+
+    def _run_band_unit_pass(self, model, band_sorter, subset, band_temps,
+                            ll_change_log, prop_counts, acc_counts, phase="joint", cell_width=None, num_slots=None):
+        """One pass over the cells of a unit: every leaf once, one leaf per active cell and pick round.
+
+        ``phase`` names what a round does: ``"joint"`` the RJ step and then the in-model repeats (a pure in-model
+        move runs the repeats alone), ``"rj"`` the RJ step alone, ``"in_model"`` the repeats alone, on the leaves
+        that are alive when the pass starts.
         """
         tm = getattr(self, "_prop_timer", None)
+        rows, specials = subset.inds_main_band_sorter, subset.special_band_inds
+        if phase == "in_model":
+            # ! The leaves of this pass are fixed here and visited once each: no in-model repeat changes the
+            # ! alive set, so the pass is a fixed list of kernels given that set.
+            alive = band_sorter.inds[rows]
+            rows, specials = rows[alive], specials[alive]
+            if len(rows) == 0:
+                logger.info(f"{self.name}: no alive leaf for the in-model pass of this band unit.")
+                return
+            # The RJ pass marked every leaf of the unit as visited; the alive ones get their second visit.
+            band_sorter.has_run_rj[rows] = False
+        # * Timer counters of the pass: the joint pass keeps the names it had.
+        counter_suffix = {"joint": "", "rj": "_rj", "in_model": "_inmodel"}[phase]
         scheduler = BandScheduler(
-            subset.special_band_inds,
+            specials,
             self.num_band_preload if num_slots is None else num_slots,
             xp=self.xp,
         )
@@ -1421,14 +1491,15 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 **({} if cell_width is None else {"stft_cell_width": cell_width}),
             )
         if tm is not None:
-            tm.count("cells", int(scheduler.n_cells))
+            tm.count("cells" + counter_suffix, int(scheduler.n_cells))
         self._debug_log_band_null(buffer_obj)
 
         # Pick eligibility lives on the MAIN sorter: only sources inside this
         # unit's subset are candidates (for in-model moves the subset already
-        # applied ``inds``; for RJ it includes the freshly-drawn dead ones).
+        # applied ``inds``; for RJ it includes the freshly-drawn dead ones;
+        # the in-model pass keeps the alive ones).
         eligible = self.xp.zeros(band_sorter.num_sources, dtype=bool)
-        eligible[subset.inds_main_band_sorter] = True
+        eligible[rows] = True
 
         round_i = 0
         while scheduler.any_active():
@@ -1439,10 +1510,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             if tm is not None:
                 # Batch size per repeat round: on GPU, small batches mean the
                 # 100-repeat in-model loop is kernel-launch-overhead-bound.
-                tm.count("picked_sources", int(len(picked["specials"])))
+                tm.count("picked_sources" + counter_suffix, int(len(picked["specials"])))
 
             #? Why rj_prop before in_model repeats? eryn/ensemble.py does the reverse
-            if self.is_rj_prop:
+            if self.is_rj_prop and phase != "in_model":
                 # RJ before/after trace of the chosen cell: snapshots
                 # bracket the RJ step; figures save only when the cell's RJ
                 # proposal was ACCEPTED (buffer changed). Chronologically
@@ -1455,11 +1526,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     )
                 self._debug_plot_rj_pair(buffer_obj, rj_seq)
 
-            with _tspan(tm, "inmodel_repeats"):
-                self._run_in_model_repeats(
-                    model, band_sorter, buffer_obj, band_temps, picked,
-                    ll_change_log, prop_counts, acc_counts,
-                )
+            if phase != "rj":
+                with _tspan(tm, "inmodel_repeats"):
+                    self._run_in_model_repeats(
+                        model, band_sorter, buffer_obj, band_temps, picked,
+                        ll_change_log, prop_counts, acc_counts,
+                    )
 
             scheduler.record_picks(picked["specials"])
             inds_fill, new_specials = scheduler.advance()
@@ -1477,14 +1549,15 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             with _tspan(tm, "mempool_free"):
                 self.mempool.free_all_blocks()
         if tm is not None:
-            tm.count("pick_rounds", round_i)
+            tm.count("pick_rounds" + counter_suffix, round_i)
         if probe is not None:
             probe.watch("inmodel_buffer", buffer_obj, span_name="buffer_build")
-        
+
         self._release_stft_comp_groups()
 
+        pass_name = {"joint": "", "rj": " RJ", "in_model": " in-model"}[phase]
         logger.info(
-            f"{self.name}: band unit complete after {round_i} pick rounds "
+            f"{self.name}: band unit complete after {round_i}{pass_name} pick rounds "
             f"({scheduler.n_cells} cells)."
         )
 
@@ -1506,7 +1579,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         special-index maps, randomly ranked within each cell, and the first
         per cell wins. ``band_sorter.has_run_rj`` marks consumed sources for
         the remainder of this proposal, so every source is visited exactly
-        once per pass.
+        once per pass. With ``RJ_SWEEP_FIRST`` the in-model pass clears the
+        marks of its leaves first (:meth:`_run_band_unit_pass`).
         """
         xp = self.xp
         cand = (
