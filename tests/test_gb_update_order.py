@@ -281,6 +281,16 @@ class UpdateOrderDispatchTest(unittest.TestCase):
             self.assertEqual(self.passes_of(move, 4096), [("rj", self.GIVEN_SLOTS), ("in_model", self.READ_SLOTS)])
             free_pools.assert_called_once()
 
+    def test_default_is_two_passes_in_every_class(self):
+        """The default chosen on the timing of the comparison runs (``docs/gb/update_order/results.md``)."""
+        from lisatools.globalfit.moves.gbspecialmove import GBSpecialBase
+
+        self.assertTrue(GBSpecialBase.RJ_SWEEP_FIRST)
+        self.assertEqual(GBSpecialBase.RJ_SWEEP_FIRST_MIN_WIDTH, 0)
+        move = make_move(build_fixture())
+        for cell_width in (None, 64, 4096):
+            self.assertEqual(self.phases_of(move, cell_width), ["rj", "in_model"])
+
 
 if __name__ == "__main__":
     unittest.main()

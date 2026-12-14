@@ -493,9 +493,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     # * class still run in parallel. False first adds the class back to the parent, as before.
     PARALLEL_GIBBS = True
     # * True runs each width class of an RJ move as two passes: an RJ pass over every leaf, then an in-model pass
-    # * over the leaves that are alive after it. False runs both updates of a leaf in one pick round. The method
-    # * and its tests are described in ``docs/gb/update_order``.
-    RJ_SWEEP_FIRST = False
+    # * over the leaves that are alive after it. False runs both updates of a leaf in one pick round. The method,
+    # * its tests and the timing behind the default (three GB moves 37 % faster) are in ``docs/gb/update_order``.
+    RJ_SWEEP_FIRST = True
     # Smallest cell width (STFT bins) that takes the two passes; 0 is every class. A move with one cell width
     # follows RJ_SWEEP_FIRST alone.
     RJ_SWEEP_FIRST_MIN_WIDTH = 0
