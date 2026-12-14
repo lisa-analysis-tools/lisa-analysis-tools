@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "valida
 import mojito_run2_noise as noise
 import mojito_sources as sources
 from heterodyned_templates import make_inner
+from scripts.mbh.direct_stft_run2 import segment_inner
 
 sys.path.pop(0)
 
@@ -134,6 +135,16 @@ def test_source_local_weights_against_engine_inputs(grid, orbit):
     assert expected > 0
 
 
+def test_segment_inner_against_engine_inputs(monkeypatch, grid, orbit):
+    """Repeat the engine check above with direct_stft_run2.segment_inner as the inner product.
+
+    Its pixel assertion becomes segment_inner(h, h, weights).sum() == expected.
+    """
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "make_inner", lambda w: lambda a, b: segment_inner(a, b, w).sum())
+    test_source_local_weights_against_engine_inputs(grid, orbit)
+
+
 def test_filter_and_signed_alias_power():
     data = noise.DataSection.model_validate(noise.read_yaml(noise.RUN2_YAML)["data"])
     f = np.array([1e-5, 1e-4, 0.031, 0.060, 0.09, 0.09999])
@@ -198,4 +209,25 @@ def test_orbits_uses_configured_armlength_only_on_request(monkeypatch):
     assert arm == 2493162305.42235
     assert sources.orbits(force_backend="cuda12x", armlength=arm).kwargs == dict(
         force_backend="cuda12x", frame="icrs", armlength=arm
+    )
+
+
+def test_span_reader_passes_nominal_length_and_frame(monkeypatch):
+    import lisatools.detector
+    import mojito_run2_orbits as reader
+
+    class Probe:
+        def __init__(self, filename, **kwargs):
+            self.kwargs = kwargs
+
+        def _ensure_configured(self):
+            pass
+
+    monkeypatch.setattr(lisatools.detector, "L1Orbits", Probe)
+    monkeypatch.setattr(reader, "_root", lambda _: "root")
+    monkeypatch.setattr(reader, "_brick", lambda *_: "brick")
+    arm = noise.run2_armlength()
+    assert arm == 2493162305.42235
+    assert reader.orbits(armlength=arm, force_backend="cuda12x").kwargs == dict(
+        armlength=arm, frame="icrs", force_backend="cuda12x"
     )
