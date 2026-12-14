@@ -568,7 +568,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     # * On several cards, STFT cells sit on the card of their walker's parent row and read its noise in place, so
     # * no card holds a copy of the other walkers' noise rows. False stripes the cells over the cards and copies
     # * every walker's noise rows onto every card at each propose.
-    CELLS_ON_WALKER_CARD = False
+    CELLS_ON_WALKER_CARD = True
 
     @property
     def xp(self) -> Union[ModuleType, numpy , cupy]:
