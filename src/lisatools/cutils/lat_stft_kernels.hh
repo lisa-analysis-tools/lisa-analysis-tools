@@ -815,7 +815,7 @@ static CUDA_DEVICE unsigned char* stft_tile_arena(unsigned char* host_arena)
     return stft_tile_dynamic_shared;
 }
 
-// A launch gets 48 kB of dynamic shared memory; a tile that needs more raises the kernel's limit,
+// A launch gets 48 kB of shared memory by default; a tile that needs more raises the kernel's limit,
 // within what the current device allows a block: cudaDevAttrMaxSharedMemoryPerBlockOptin, 163 kB on
 // an A100 and 227 kB on an H100, static shared memory included. The two DFFR tables of swap_ll
 // (64.8 kB at 32 rows) then fit 2 blocks per SM on an A100 and 3 on an H100.
@@ -826,13 +826,15 @@ template <class KernelT>
 inline void stft_prepare_dynamic_shared(KernelT kernel, size_t dynamic_bytes)
 {
     constexpr size_t default_limit = 48 * 1024;
-    if (dynamic_bytes <= default_limit)
+    // ! The 48 kB hold for static and dynamic shared memory together: a launch just below them in
+    // ! dynamic memory alone still fails with "invalid argument" unless the limit is raised.
+    cudaFuncAttributes attributes;
+    gpuErrchk(cudaFuncGetAttributes(&attributes, kernel));
+    if (dynamic_bytes + attributes.sharedSizeBytes <= default_limit)
         return;
     int device = 0, optin_limit = 0;
     gpuErrchk(cudaGetDevice(&device));
     gpuErrchk(cudaDeviceGetAttribute(&optin_limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
-    cudaFuncAttributes attributes;
-    gpuErrchk(cudaFuncGetAttributes(&attributes, kernel));
     if (dynamic_bytes + attributes.sharedSizeBytes > static_cast<size_t>(optin_limit))
         throw std::runtime_error("stft tile launch: " + std::to_string(dynamic_bytes) +
                                  " bytes of dynamic and " +
@@ -840,8 +842,11 @@ inline void stft_prepare_dynamic_shared(KernelT kernel, size_t dynamic_bytes)
                                  " bytes of static shared memory exceed the " +
                                  std::to_string(optin_limit) + " bytes a block gets on device " +
                                  std::to_string(device) + ".");
+    // ? Never below the default: a later launch of this kernel that fits the default returns above
+    // ? without a call.
+    const size_t dynamic_limit = (dynamic_bytes > default_limit) ? dynamic_bytes : default_limit;
     gpuErrchk(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                   static_cast<int>(dynamic_bytes)));
+                                   static_cast<int>(dynamic_limit)));
 }
 #else
 inline unsigned char* stft_tile_arena(unsigned char* host_arena)
