@@ -173,7 +173,7 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
         self.assertIs(call.kwargs["fill_splines"], False)
         nodes = call.kwargs["evaluation_times"]
         np.testing.assert_array_equal(nodes, self.het.correction.nodes)
-        self.assertLess(np.size(nodes), 500)  # 343 (141 marching), of 15316 phentax nodes
+        self.assertLess(np.size(nodes), 500)  # 337 (141 marching), of 15316 phentax nodes
         day = float(merger_day_origin(self.wf.waveform_t0, THETA[-1])[0])  # the reference's
         self.assertEqual({c.kwargs.get("epoch") for c in response.call_args_list}, {day})
 
@@ -188,7 +188,7 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
         extra = np.setdiff1d(refined, given)
         self.assertTrue(np.isin(given, refined).all())
         self.assertTrue(np.isin(extra, self.het.correction.times).all())
-        self.assertGreater(extra.size, 50)  # 202
+        self.assertGreater(extra.size, 50)  # 196
         merger = T0 + t_merge
         self.assertTrue((np.abs(extra - merger) < 6 * 3600.0).all())  # -5.3 h to +17 min
         late = _changed(t_merge=t_merge + 1.0)

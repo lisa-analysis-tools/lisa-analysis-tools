@@ -92,8 +92,10 @@ template, start_freqs, start_times = het(*[[v, v] for v in theta0])
   where it differs (4 of 15 proposals at one step, 36 d source) its template is `err` 0.6-2.7 away.
 - MBHB: the default is the on-the-fly waveform, run on the reference's merger day once a reference
   is set; `fallback=` takes the dense `PhenomTHMTDIWaveform` on the same STFT grid, with
-  `method="sparse"` and `merger_response="onfly"` (native Hermite requires `fallback=None`). With `node_grid=marching_node_grid(a=1)` the on-the-fly waveform is twice
-  as fast, but each proposal marches its own nodes (`err` 8.2e-2 at ten steps, near the merger).
+  `method="sparse"` and `merger_response="onfly"` (native Hermite accepts only `fallback=None`
+  or the waveform itself). With `node_grid=marching_node_grid(a=1)` the on-the-fly waveform is
+  twice as fast, but each proposal marches its own nodes (`err` 8.2e-2 at ten steps, near the
+  merger).
 
 ## Row validity for EMRI tables and the sparse MBHB method
 
@@ -158,9 +160,10 @@ Hermite method, the default with full knots, evaluates the reference and the pro
 each binary's own response grid. It forms their demodulated difference in double precision and applies the
 same STFT as the fallback. Both methods return the same waveform fields.
 
-Full and intermediate Hermite use binary64 regardless of the sparse-method `precision`
-setting. On a shared detector clock, a bound on relative carrier-phase variation strictly
-above 0.6 rad selects direct spline samples for that mode in that occupied subcell.
+Full and intermediate Hermite use binary64. The sparse-method options (`max_drift`, `a`,
+`refine`, `lo`, `edge_margin`, `precision`) do not apply to them: given with
+`method="native_hermite"` (the default) they raise `ValueError`. On a shared detector
+clock, a bound on relative carrier-phase variation strictly above 0.6 rad selects direct spline samples for that mode in that occupied subcell.
 The row can still be heterodyned. `last_exact_phase_samples` counts those mode-samples.
 At unmatched samples the correction subtracts the full reference and adds the proposal
 from its configured grid, each where supported and on its own clock. Check the returned
@@ -170,12 +173,15 @@ template against full fallback to measure its absolute weighted error.
 from lisatools.reftemplate import NativeKnotGrid
 from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
 
-sparse = mbh_heterodyned_template(onfly_wf, method="sparse")  # built with merger_response="onfly"
+# wf, theta0: the MBHB example above; the sparse method needs the unbounded merger
+onfly_wf = PhenomTHMTDIOnFlyWaveform(**{**wf.kwargs, "merger_response": "onfly"})
+sparse = mbh_heterodyned_template(onfly_wf, method="sparse")
 native = mbh_heterodyned_template(wf)  # the default: method="native_hermite", full knots
 intermediate = mbh_heterodyned_template(
     wf, method="native_hermite", response_grid=NativeKnotGrid(4, edge_seconds=3600)
 )
 intermediate.set_reference(*theta0)
+theta = (*theta0[:-1], theta0[-1] + 30.0)  # a proposal: the merger 30 s later
 h, start_freqs, start_times = intermediate(*theta)
 ```
 
