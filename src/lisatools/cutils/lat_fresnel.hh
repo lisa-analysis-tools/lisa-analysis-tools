@@ -4,6 +4,9 @@
 // Fresnel integrals C and S, their auxiliary functions f and g, and the derivatives of f and g,
 // shared by STFTFresnel (domains.cu) and the DFFR kernels. Ported from the standalone DFFR package
 // (direct-fast-fresnel-response, commit 01530a5). tests/test_fresnel.py checks the numbers below.
+// * At the end: the moments of an interval (port of the package's branch feat-bhb) and the chirp
+// * moments of a bounded interval from the series about the phase origin, which the analytic DFFR
+// * Fisher matrix uses.
 //
 // * Definitions (DLMF 7.2): C(x) + i S(x) = int_0^x exp(i pi t^2 / 2) dt and, for x > 0,
 // *   f(x) = (1/2 - S) cos(pi x^2 / 2) - (1/2 - C) sin(pi x^2 / 2),
@@ -206,6 +209,251 @@ inline void lat_fresnel_integrals(double *cosine_out, double *sine_out, double a
   const double sine_value = 0.5 - aux_f * cosine_phase - aux_g * sine_phase;
   *cosine_out = (argument < 0.0) ? -cosine_value : cosine_value;
   *sine_out = (argument < 0.0) ? -sine_value : sine_value;
+}
+
+// ===========================================================================
+// The moments of an interval
+// ===========================================================================
+//   m_k(theta) = int_{-1}^{1} t^k exp(i theta t) dt,
+//   K_k(beta, h) = int_{-h}^{h} r^k exp(2 pi i beta r) dr = h^(k+1) m_k(2 pi beta h).
+// * Port of evaluate_unit_moments of the standalone DFFR package (branch feat-bhb), which follows
+// * dffr.fresnel.edge_moments: upward from m_0 above |theta| = 2, downward from a power series of the
+// * highest moment below it. An upward step multiplies an error by k / |theta|, a downward one by |theta| / k.
+
+#define LAT_MOMENT_SERIES_LIMIT 2.0
+#define LAT_MOMENT_SERIES_TERMS 14
+// * The midpoint series below needs degree 3 + 2 (terms - 1), 17 for M_3 with 8 terms.
+#define LAT_MOMENT_MAX_DEGREE 17
+#define LAT_FRESNEL_TWO_PI 6.283185307179586476925286766559
+
+// Term n of the series of the highest moment m_k is (-1)^n theta^(2n) times 2 / ((2n)! (k + 2n + 1))
+// for even k, and i theta (-1)^n theta^(2n) times 2 / ((2n + 1)! (k + 2n + 2)) for odd k.
+// * The denominator as two partial products, each below 2^53 and so exact in a double.
+struct LatMomentSeriesDenominator {
+  unsigned long long leading;
+  unsigned long long trailing;
+};
+
+CUDA_CALLABLE_MEMBER
+constexpr LatMomentSeriesDenominator lat_moment_series_denominator(int highest_degree, int order) {
+  const int last_factor = (highest_degree % 2) ? 2 * order + 1 : 2 * order;
+  const unsigned long long extra_factor = (highest_degree % 2) ? highest_degree + 2 * order + 2
+                                                               : highest_degree + 2 * order + 1;
+  LatMomentSeriesDenominator denominator = {1ull, extra_factor};
+  int factor = 1;
+  while (factor <= last_factor && denominator.leading * (unsigned long long)factor < (1ull << 53)) {
+    denominator.leading *= (unsigned long long)factor;
+    factor += 1;
+  }
+  while (factor <= last_factor) {
+    denominator.trailing *= (unsigned long long)factor;
+    factor += 1;
+  }
+  return denominator;
+}
+
+CUDA_CALLABLE_MEMBER
+constexpr bool lat_moment_series_is_exact(int highest_degree) {
+  for (int order = 0; order < LAT_MOMENT_SERIES_TERMS; order += 1)
+    if (lat_moment_series_denominator(highest_degree, order).trailing >= (1ull << 53)) return false;
+  return true;
+}
+
+// * (-1)^n 2 over the double nearest to the exact denominator, as Python forms the coefficients.
+template <int HighestDegree>
+struct LatMomentSeriesCoefficients {
+  double value[LAT_MOMENT_SERIES_TERMS];
+
+  CUDA_CALLABLE_MEMBER constexpr LatMomentSeriesCoefficients() : value() {
+    for (int order = 0; order < LAT_MOMENT_SERIES_TERMS; order += 1) {
+      const LatMomentSeriesDenominator denominator = lat_moment_series_denominator(HighestDegree, order);
+      value[order] =
+          ((order % 2) ? -2.0 : 2.0) / ((double)denominator.leading * (double)denominator.trailing);
+    }
+  }
+};
+
+CUDA_CALLABLE_MEMBER
+inline cmplx lat_fresnel_mul(const cmplx &left, const cmplx &right) {
+  return cmplx(left.real() * right.real() - left.imag() * right.imag(),
+               left.real() * right.imag() + left.imag() * right.real());
+}
+
+CUDA_CALLABLE_MEMBER
+inline cmplx lat_fresnel_polar_unit(double theta) {
+#if defined(__CUDA_ARCH__)
+  double sine_value, cosine_value;
+  sincos(theta, &sine_value, &cosine_value);
+  return cmplx(cosine_value, sine_value);
+#else
+  return cmplx(std::cos(theta), std::sin(theta));
+#endif
+}
+
+// i c z for a real c.
+CUDA_CALLABLE_MEMBER
+inline cmplx lat_fresnel_times_imaginary(double imaginary, const cmplx &value) {
+  return cmplx(-imaginary * value.imag(), imaginary * value.real());
+}
+
+// m_k into moments[k] for k = 0 to HighestDegree.
+// * Every loop has a fixed length, so the moments stay in registers.
+// ! Just above |theta| = 2 the upward recurrence leaves m_16 good to about 5e-8 and m_17 to about 4e-7
+// ! (growth k! / 2^k). The midpoint series weights them by x^7 / 7!, at most 7e-4 at its limit, so they stay below
+// ! its truncation.
+template <int HighestDegree>
+CUDA_DEVICE inline void lat_unit_moments(double theta, cmplx (&moments)[HighestDegree + 1]) {
+  static_assert(HighestDegree >= 0 && HighestDegree <= LAT_MOMENT_MAX_DEGREE,
+                "the series coefficients are formed for the degrees 0 to LAT_MOMENT_MAX_DEGREE");
+  static_assert(lat_moment_series_is_exact(HighestDegree), "a partial product of the series exceeds 2^53");
+  const double sine = std::sin(theta);
+  const double cosine = std::cos(theta);
+
+  if (std::fabs(theta) > LAT_MOMENT_SERIES_LIMIT) {
+    // * Upward from m_0 by i theta m_k = B_k - k m_(k-1).
+    const double reciprocal_theta = 1.0 / theta;
+    cmplx previous(2.0 * sine / theta, 0.0);
+    moments[0] = previous;
+#pragma unroll
+    for (int degree = 1; degree <= HighestDegree; degree += 1) {
+      const cmplx boundary = (degree % 2) ? cmplx(2.0 * cosine, 0.0) : cmplx(0.0, 2.0 * sine);
+      const cmplx difference = boundary - (double)degree * previous;
+      previous = cmplx(difference.imag() * reciprocal_theta, -difference.real() * reciprocal_theta);
+      moments[degree] = previous;
+    }
+  } else {
+    // * Horner in theta^2 over the series of the highest moment, then downward by
+    // * m_(k-1) = (B_k - i theta m_k) / k.
+    constexpr LatMomentSeriesCoefficients<HighestDegree> coefficients{};
+    const double square = theta * theta;
+    double series = 0.0;
+#pragma unroll
+    for (int order = LAT_MOMENT_SERIES_TERMS - 1; order >= 0; order -= 1)
+      series = series * square + coefficients.value[order];
+    cmplx current = (HighestDegree % 2) ? cmplx(0.0, theta * series) : cmplx(series, 0.0);
+    moments[HighestDegree] = current;
+#pragma unroll
+    for (int degree = HighestDegree; degree > 0; degree -= 1) {
+      const cmplx boundary = (degree % 2) ? cmplx(2.0 * cosine, 0.0) : cmplx(0.0, 2.0 * sine);
+      const double inverse_degree = 1.0 / (double)degree;
+      current = cmplx((boundary.real() + theta * current.imag()) * inverse_degree,
+                      (boundary.imag() - theta * current.real()) * inverse_degree);
+      moments[degree - 1] = current;
+    }
+  }
+}
+
+// K_k into moments[k] for k = 0 to HighestDegree, at the detuning beta [Hz] and the half-width h [s].
+template <int HighestDegree>
+CUDA_DEVICE inline void lat_interval_moments(double detuning, double half_width,
+                                             cmplx (&moments)[HighestDegree + 1]) {
+  lat_unit_moments<HighestDegree>(LAT_FRESNEL_TWO_PI * detuning * half_width, moments);
+  double scale = half_width;
+#pragma unroll
+  for (int degree = 0; degree <= HighestDegree; degree += 1) {
+    moments[degree] = scale * moments[degree];
+    scale *= half_width;
+  }
+}
+
+// ===========================================================================
+// The chirp moments of a bounded interval: the midpoint series
+// ===========================================================================
+//   I_k(a, b) = int_a^b tau^k exp(i [2 pi beta tau + pi alpha tau^2]) dtau,  k = 0 to HighestPower,
+// with the chirp expanded about tau = 0, the origin of the phase (the segment midpoint in DFFR):
+//   I_k = sum_j (i pi alpha)^j / j! int_a^b tau^(k + 2 j) exp(2 pi i beta tau) dtau.
+// * Nothing divides by alpha, so the series holds down to alpha = 0, where the endpoint form of the
+// * Fresnel integrals cancels. The truncation is about x^Terms / Terms!, x = pi |alpha| max(a^2, b^2).
+
+// * 8 terms keep the moments M_0 to M_3 of a Tukey-windowed segment to 2e-12 of the largest one at x = 0.2 and to
+// * 3e-6 at the limit, which a proposal covariance tolerates.
+// ! Beyond the limit the truncation grows as x^8 and the moments are no longer usable; callers must refuse such x.
+#define LAT_MIDPOINT_SERIES_TERMS 8
+#define LAT_MIDPOINT_SERIES_LIMIT 1.2
+
+// x = pi |alpha| tau_max^2 of the midpoint series over |tau| <= tau_max.
+CUDA_CALLABLE_MEMBER
+inline double lat_midpoint_series_phase(double chirp_rate, double max_offset) {
+  return M_PI * std::fabs(chirp_rate) * max_offset * max_offset;
+}
+
+// * Fewer terms where x is small: 4 terms keep a Tukey-windowed segment at rounding (6e-16 of its largest moment) at
+// * x = 5.9e-4 and 6 terms (1.5e-15) at x = 0.018; the limits below leave margin. Most GBs
+// * lie near x = 1e-3 on one-day segments; only those near the prior's fdot bound need 8.
+#define LAT_MIDPOINT_SERIES_FEW_TERMS 4
+#define LAT_MIDPOINT_SERIES_FEW_LIMIT 5.0e-4
+#define LAT_MIDPOINT_SERIES_MID_TERMS 6
+#define LAT_MIDPOINT_SERIES_MID_LIMIT 1.2e-2
+
+// The terms of the midpoint series for x, the largest of the states it serves.
+CUDA_CALLABLE_MEMBER
+inline int lat_midpoint_series_terms(double phase) {
+  if (phase <= LAT_MIDPOINT_SERIES_FEW_LIMIT) return LAT_MIDPOINT_SERIES_FEW_TERMS;
+  if (phase <= LAT_MIDPOINT_SERIES_MID_LIMIT) return LAT_MIDPOINT_SERIES_MID_TERMS;
+  return LAT_MIDPOINT_SERIES_TERMS;
+}
+
+// * weights[p] times I_k(a, b) at detunings[p], for the Count pieces p that share the interval [a, b], added into
+// * totals[k]. The exponential moments come from K_l about the interval centre c, shifted binomially:
+// * int_a^b tau^n e^{2 pi i beta tau} = e^{2 pi i beta c} sum_l C(n, l) c^(n - l) K_l. Shift and series are linear in
+// * the K_l, so the pieces combine their K_l, each with its weight and centre phasor, before one shift and one series:
+// * the two taper sidebands of a window edge cost one shift instead of two.
+// * The shift runs in place, top passes of a[n] += c a[n - 1] (a Taylor shift), so it needs no second array. All its
+// * terms share one sign pattern, so it does not cancel.
+template <int HighestPower, int Terms, int Count>
+CUDA_DEVICE inline void lat_accumulate_midpoint_moments(double lower_bound, double upper_bound,
+                                                        const double (&detunings)[Count], double chirp_rate,
+                                                        const cmplx (&weights)[Count],
+                                                        cmplx (&totals)[HighestPower + 1]) {
+  constexpr int top = HighestPower + 2 * (Terms - 1);
+  static_assert(Terms >= 1 && top <= LAT_MOMENT_MAX_DEGREE,
+                "the midpoint series needs moments up to LAT_MOMENT_MAX_DEGREE");
+  if (!(upper_bound > lower_bound)) return;
+  const double centre = 0.5 * (lower_bound + upper_bound);
+  const double half_width = 0.5 * (upper_bound - lower_bound);
+
+  // * The weighted sum over the pieces of e^{2 pi i beta_p c} K_l, the moments about the centre.
+  cmplx moments[top + 1];
+#pragma unroll
+  for (int piece = 0; piece < Count; piece += 1) {
+    cmplx centred[top + 1];
+    lat_interval_moments<top>(detunings[piece], half_width, centred);
+    const cmplx centre_phasor =
+        lat_fresnel_mul(weights[piece], lat_fresnel_polar_unit(LAT_FRESNEL_TWO_PI * detunings[piece] * centre));
+#pragma unroll
+    for (int degree = 0; degree <= top; degree += 1)
+      moments[degree] = (piece == 0) ? lat_fresnel_mul(centre_phasor, centred[degree])
+                                     : moments[degree] + lat_fresnel_mul(centre_phasor, centred[degree]);
+  }
+
+  // * In place to the moments about tau = 0: after pass p, entries n >= p hold their shift to order p.
+#pragma unroll
+  for (int pass = 1; pass <= top; pass += 1)
+#pragma unroll
+    for (int degree = top; degree >= pass; degree -= 1)
+      moments[degree] = moments[degree] + centre * moments[degree - 1];
+
+  // * Horner over the series: I_k = S_k + i q (S_(k+2) + (i q / 2) (S_(k+4) + ...)), q = pi alpha.
+  const double chirp_phase = M_PI * chirp_rate;
+#pragma unroll
+  for (int power = 0; power <= HighestPower; power += 1) {
+    cmplx value = moments[power + 2 * (Terms - 1)];
+#pragma unroll
+    for (int order = Terms - 1; order >= 1; order -= 1)
+      value = moments[power + 2 * (order - 1)] + lat_fresnel_times_imaginary(chirp_phase / (double)order, value);
+    totals[power] = totals[power] + value;
+  }
+}
+
+// * One piece: weight times I_k(a, b) at the detuning, added into totals[k].
+template <int HighestPower, int Terms>
+CUDA_DEVICE inline void lat_accumulate_midpoint_moments(double lower_bound, double upper_bound, double detuning,
+                                                        double chirp_rate, const cmplx &weight,
+                                                        cmplx (&totals)[HighestPower + 1]) {
+  const double detunings[1] = {detuning};
+  const cmplx weights[1] = {weight};
+  lat_accumulate_midpoint_moments<HighestPower, Terms, 1>(lower_bound, upper_bound, detunings, chirp_rate, weights,
+                                                          totals);
 }
 
 #endif  // __LAT_FRESNEL_HH__

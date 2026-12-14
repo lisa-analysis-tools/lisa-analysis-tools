@@ -81,6 +81,14 @@
 #endif
 #endif
 
+// * For the bodies of the get_ll and fill_global kernels, which a kernel without and one with a register bound share:
+// * inlined into each, so that each gets its own register allocation.
+#ifdef __CUDACC__
+#define STFT_KERNEL_BODY_INLINE __forceinline__
+#else
+#define STFT_KERNEL_BODY_INLINE inline
+#endif
+
 // ---------------------------------------------------------------------------
 // Device copies of the four host structs every STFT launch reads, one set per device. The objects
 // never change after construction, so a launch uploads a struct only when its bytes differ from the
@@ -965,8 +973,8 @@ CUDA_DEVICE void stft_eval_block_ll(
 // get_ll : (d|h) and (h|h) per binary.
 // ===========================================================================
 template <class TileT>
-CUDA_KERNEL
-void stft_get_ll_kernel(
+CUDA_DEVICE STFT_KERNEL_BODY_INLINE
+void stft_get_ll_blocks(
     cmplx* d_h_out, cmplx* h_h_out,
     typename TileT::Inputs inputs, STFTDomain* stft,
     double* params_all, int* data_index_all, int* noise_index_all,
@@ -1012,6 +1020,36 @@ void stft_get_ll_kernel(
         CUDA_SYNC_THREADS;
     }
 }
+
+template <class TileT>
+CUDA_KERNEL
+void stft_get_ll_kernel(
+    cmplx* d_h_out, cmplx* h_h_out,
+    typename TileT::Inputs inputs, STFTDomain* stft,
+    double* params_all, int* data_index_all, int* noise_index_all,
+    int num_bin, int nparams, int n_side_bins,
+    int* start_freq_inds, unsigned char* host_arena)
+{
+    stft_get_ll_blocks<TileT>(d_h_out, h_h_out, inputs, stft, params_all, data_index_all, noise_index_all,
+                              num_bin, nparams, n_side_bins, start_freq_inds, host_arena);
+}
+
+#ifdef __CUDACC__
+// * stft_get_ll_kernel with the register bound of a tile that asks for one (TileT::min_blocks_per_sm blocks of
+// * NUM_THREADS_HERE threads per SM); the other tiles keep the kernel without a bound.
+template <class TileT>
+CUDA_KERNEL
+void __launch_bounds__(NUM_THREADS_HERE, TileT::min_blocks_per_sm) stft_get_ll_bounded_kernel(
+    cmplx* d_h_out, cmplx* h_h_out,
+    typename TileT::Inputs inputs, STFTDomain* stft,
+    double* params_all, int* data_index_all, int* noise_index_all,
+    int num_bin, int nparams, int n_side_bins,
+    int* start_freq_inds, unsigned char* host_arena)
+{
+    stft_get_ll_blocks<TileT>(d_h_out, h_h_out, inputs, stft, params_all, data_index_all, noise_index_all,
+                              num_bin, nparams, n_side_bins, start_freq_inds, host_arena);
+}
+#endif
 
 template <class TileT>
 inline void stft_get_ll_launch(
@@ -1071,8 +1109,8 @@ inline void stft_get_ll_impl(
 // is the implemented path.
 // ===========================================================================
 template <class TileT>
-CUDA_KERNEL
-void stft_fill_global_kernel(
+CUDA_DEVICE STFT_KERNEL_BODY_INLINE
+void stft_fill_global_blocks(
     cmplx* template_fill,
     typename TileT::Inputs inputs, STFTDomain* stft,
     double* params_all, int* data_index_all, double* factors_all,
@@ -1153,6 +1191,35 @@ void stft_fill_global_kernel(
         CUDA_SYNC_THREADS;
     }
 }
+
+template <class TileT>
+CUDA_KERNEL
+void stft_fill_global_kernel(
+    cmplx* template_fill,
+    typename TileT::Inputs inputs, STFTDomain* stft,
+    double* params_all, int* data_index_all, double* factors_all,
+    int num_bin, int nparams, int n_side_bins, bool active_band,
+    int* start_freq_inds, unsigned char* host_arena)
+{
+    stft_fill_global_blocks<TileT>(template_fill, inputs, stft, params_all, data_index_all, factors_all,
+                                   num_bin, nparams, n_side_bins, active_band, start_freq_inds, host_arena);
+}
+
+#ifdef __CUDACC__
+// * stft_fill_global_kernel with the register bound of a tile that asks for one, as stft_get_ll_bounded_kernel.
+template <class TileT>
+CUDA_KERNEL
+void __launch_bounds__(NUM_THREADS_HERE, TileT::min_blocks_per_sm) stft_fill_global_bounded_kernel(
+    cmplx* template_fill,
+    typename TileT::Inputs inputs, STFTDomain* stft,
+    double* params_all, int* data_index_all, double* factors_all,
+    int num_bin, int nparams, int n_side_bins, bool active_band,
+    int* start_freq_inds, unsigned char* host_arena)
+{
+    stft_fill_global_blocks<TileT>(template_fill, inputs, stft, params_all, data_index_all, factors_all,
+                                   num_bin, nparams, n_side_bins, active_band, start_freq_inds, host_arena);
+}
+#endif
 
 template <class TileT>
 inline void stft_fill_global_launch(
