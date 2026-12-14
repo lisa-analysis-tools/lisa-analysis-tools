@@ -57,7 +57,8 @@ from .moves.gbspecialmove import (
     GBFStatSplitMergeRJMove,
     GBSpecialRJPriorMove,
     GBSpecialRJRefitMove,
-    GBSpecialBase
+    GBSpecialBase,
+    align_time_node_limit,
 )
 # from .moves.gbspecialstretch import GBSpecialBase
 
@@ -1837,6 +1838,8 @@ def setup_gb_waveform(
             window_alpha=general_info.window_alpha,
             **stft_settings.computation_kwargs,
         )
+        # * Before any template is evaluated: the start subtraction and the moves then share one time-node limit.
+        align_time_node_limit(gb_info.gb_stft_comp, getattr(gb_info, "band_edges", None), name="gb setup")
 
     return gb
 
