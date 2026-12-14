@@ -37,7 +37,7 @@ def make_move(fixture, stretch_probability=0.0, split_merge=False):
     return move
 
 
-def build_dffr_fixture():
+def build_dffr_fixture(seed=42):
     """The fixture with the DFFR response and its store windows, so that the move runs its width classes."""
     import gbgpu.gbcomps as gbcomps
 
@@ -50,7 +50,7 @@ def build_dffr_fixture():
 
     # ? The fixture builds its computations with TDI on the fly; only the response is replaced.
     with mock.patch.object(gbcomps, "STFTGBComputations", dffr_computations):
-        fixture = build_fixture()
+        fixture = build_fixture(seed=seed)
     settings, comp = fixture["settings"], fixture["gb_stft_comp"]
     structure = GBBandStructure(
         domain="stft", edges_hz=np.asarray(fixture["band_edges"]),
@@ -139,16 +139,18 @@ class UpdateOrderFlowTest(unittest.TestCase):
                 records.append((recorder, state, captured.output))
         return records
 
-    def check_two_passes(self, recorder, state, log_lines):
+    def check_two_passes(self, recorder, state, log_lines, rj_visits_every_leaf=True):
         self.assertTrue(np.all(np.isfinite(state.log_like)))
         self.assertFalse([line for line in log_lines if "incremental ll drift" in line])
         # * Each band unit runs its RJ pass and then its in-model pass.
         self.assertGreater(len(recorder.phases), 0)
         self.assertEqual(recorder.phases[0::2], ["rj"] * (len(recorder.phases) // 2))
         self.assertEqual(recorder.phases[1::2], ["in_model"] * (len(recorder.phases) // 2))
-        # * RJ pass: every leaf once (the fixture's prior puts every leaf in an interior band).
-        self.assertEqual(len(recorder.rj_rows), self.NUM_LEAVES)
-        self.assertEqual(len(set(recorder.rj_rows)), self.NUM_LEAVES)
+        # * RJ pass: every leaf once (the fixture's prior puts every leaf in an interior band), or for the split and
+        # * merge move, which skips the leaves that are not members, each picked leaf once.
+        self.assertEqual(len(recorder.rj_rows), len(set(recorder.rj_rows)))
+        if rj_visits_every_leaf:
+            self.assertEqual(len(recorder.rj_rows), self.NUM_LEAVES)
         # * In-model pass: the leaves alive at its start, once each, and no other.
         alive_after_rj = set()
         for phase, rows in recorder.alive_at_start:
@@ -198,22 +200,69 @@ class UpdateOrderFlowTest(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(state.log_like)))
         self.assertEqual(set(recorder.phases), {"joint"})
 
-    def test_two_passes_of_the_split_and_merge_move(self):
-        """The split and merge move has its own RJ step; its pick rounds follow the same two passes."""
-        from lisatools.globalfit.moves.gbspecialmove import GBSpecialBase
-
+    def split_merge_fixture(self):
         with mock.patch.object(fixture_module, "INVC_SCALE", WEAK_SOURCES_INVC_SCALE):
             fixture = build_dffr_fixture()
-        move = make_move(fixture, split_merge=True)
+        return fixture, make_move(fixture, split_merge=True)
+
+    def test_two_passes_of_the_split_and_merge_move(self):
+        """The split and merge move has its own RJ step; its pick rounds follow the same two passes, and its RJ pass
+        picks only the leaves that are members of their cell at their turn, using up the others."""
+        from lisatools.globalfit.moves.gbspecialmove import GBFStatSplitMergeRJMove, GBSpecialBase
+
+        fixture, move = self.split_merge_fixture()
         state = fixture["state"]
-        with mock.patch.object(GBSpecialBase, "RJ_SWEEP_FIRST", True):
+        pick_members = GBFStatSplitMergeRJMove._pick_members
+        # Per call of the picker: the rows it used up, those it picked, and which rows were members before the call
+        calls = []
+
+        def recording_pick(picking_move, band_sorter, buffer_obj, scheduler, eligible):
+            visited_before = np.array(band_sorter.has_run_rj, copy=True)
+            is_member = np.asarray(band_sorter.inds) & np.asarray(picking_move._inside_band(
+                band_sorter.coords[:, 1], band_sorter.band_inds))
+            picked = pick_members(picking_move, band_sorter, buffer_obj, scheduler, eligible)
+            used = np.flatnonzero(np.asarray(band_sorter.has_run_rj) & ~visited_before)
+            calls.append((used, np.asarray(picked["ids"]) if picked is not None else np.zeros(0, int), is_member))
+            return picked
+
+        no_primary = GBFStatSplitMergeRJMove.COUNTER_NAMES.index("no primary")
+        with mock.patch.object(GBSpecialBase, "RJ_SWEEP_FIRST", True), \
+                mock.patch.object(GBFStatSplitMergeRJMove, "_pick_members", recording_pick):
             for _ in range(2):
+                calls.clear()
                 recorder = PassRecorder(move)
                 with self.assertLogs("lisatools.globalfit.moves", level=logging.INFO) as captured:
                     state, _ = recorder.propose(fixture["model"], state)
-                self.check_two_passes(recorder, state, captured.output)
+                self.check_two_passes(recorder, state, captured.output, rj_visits_every_leaf=False)
+                # * Every leaf is used up once per propose; the picks are the members at their turn, the rest not.
+                used = np.concatenate([call_used for call_used, _, _ in calls])
+                self.assertEqual(len(used), self.NUM_LEAVES)
+                self.assertEqual(len(np.unique(used)), self.NUM_LEAVES)
+                for call_used, call_picked, is_member in calls:
+                    self.assertTrue(np.all(is_member[call_picked]))
+                    self.assertFalse(np.any(is_member[np.setdiff1d(call_used, call_picked)]))
+                # ! Some leaves must have been skipped, or the test shows nothing about the skip.
+                self.assertGreater(len(used) - sum(len(call_picked) for _, call_picked, _ in calls), 0)
+                self.assertEqual(sorted(recorder.rj_rows), sorted(np.concatenate([picks for _, picks, _ in calls])))
+                # ! Every RJ step had its primary: no pick of the RJ pass falls on a leaf that cannot split or merge.
+                self.assertEqual(int(np.asarray(move._move_counts)[no_primary].sum()), 0)
         # ! A split or a merge must have been accepted, or the alive set never changed in an RJ pass.
         self.assertGreater(int(state.sub_states["gb"].band_info["band_num_accepted_rj"].sum()), 0)
+
+    def test_joint_pass_of_the_split_and_merge_move_picks_every_leaf(self):
+        """In the joint pass an alive leaf outside the members still gets its in-model repeats, so every leaf is
+        picked, as before."""
+        from lisatools.globalfit.moves.gbspecialmove import GBSpecialBase
+
+        fixture, move = self.split_merge_fixture()
+        with mock.patch.object(GBSpecialBase, "RJ_SWEEP_FIRST", False):
+            recorder = PassRecorder(move)
+            with self.assertLogs("lisatools.globalfit.moves", level=logging.INFO):
+                state, _ = recorder.propose(fixture["model"], fixture["state"])
+        self.assertEqual(set(recorder.phases), {"joint"})
+        self.assertEqual(len(recorder.rj_rows), self.NUM_LEAVES)
+        self.assertEqual(len(set(recorder.rj_rows)), self.NUM_LEAVES)
+        self.assertTrue(np.all(np.isfinite(state.log_like)))
 
     def test_constant_off_keeps_the_joint_pass(self):
         recorder, state, log_lines = self.run_propose(rj_sweep_first=False)[0]
@@ -290,6 +339,25 @@ class UpdateOrderDispatchTest(unittest.TestCase):
         move = make_move(build_fixture())
         for cell_width in (None, 64, 4096):
             self.assertEqual(self.phases_of(move, cell_width), ["rj", "in_model"])
+
+
+class BandSchedulerCountsTest(unittest.TestCase):
+    """A pick that uses up several rows of its cell, as in the split and merge move's RJ pass, retires the cell when
+    all its rows are used up."""
+
+    def test_record_picks_with_counts(self):
+        from lisatools.globalfit.moves.gbbands import BandScheduler
+
+        # Cells 7, 4 and 9 with 5, 3 and 1 rows; two slots, which take the two largest cells first
+        specials = np.array([7] * 5 + [4] * 3 + [9])
+        scheduler = BandScheduler(specials, 2)
+        self.assertEqual(scheduler.active_slot_specials.tolist(), [7, 4])
+        scheduler.record_picks(np.array([7, 4]), np.array([2, 3]))
+        slots_filled, new_specials = scheduler.advance()
+        self.assertEqual((slots_filled.tolist(), new_specials.tolist()), ([1], [9]))
+        scheduler.record_picks(np.array([7, 9]), np.array([3, 1]))
+        scheduler.advance()
+        self.assertFalse(scheduler.any_active())
 
 
 if __name__ == "__main__":
