@@ -123,6 +123,7 @@ from .gbbands import (
     BandSorter,
     Buffer,
     SubBandBuffer,
+    free_bytes_per_device,
     free_device_bytes,
     split_rows_by_budget,
     stft_batch_budget_bytes,
@@ -205,6 +206,71 @@ class _ProposeTimer:
 def _tspan(tm, name: str):
     """Timer span or no-op when the propose-level timer is absent."""
     return tm.span(name) if tm is not None else nullcontext()
+
+
+class _CardRecord:
+    """Memory and cells of each card over one GB propose, for its ``[GB_CARDS]`` log line.
+
+    The used memory is read after every buffer build and at the end of a pass's first round, before the pool frees
+    its blocks: its largest value is a lower bound on the card's peak. Cells count every cell loaded into a slot of
+    a proposal pass, by width class.
+    """
+
+    def __init__(self, xp, devices):
+        self.xp = xp
+        self.devices = [int(device) for device in devices]
+        self.free_start = {}
+        self.total = {}
+        self.most_used = {device: 0 for device in self.devices}
+        # Width class -> {card: count}.
+        self.cells = {}
+        self.most_slots = {}
+        self.budgets = []
+
+    def record_start(self) -> None:
+        """Free memory of each card when the proposal passes start."""
+        self.free_start = dict(zip(self.devices, free_bytes_per_device(self.xp, self.devices)))
+        self.read_used()
+
+    def read_used(self) -> None:
+        """Used memory of each card now, without waiting for the card."""
+        for device in self.devices:
+            with self.xp.cuda.Device(device):
+                free, total = self.xp.cuda.runtime.memGetInfo()
+            self.total[device] = int(total)
+            self.most_used[device] = max(self.most_used[device], int(total) - int(free))
+
+    def record_cells(self, buffer, slots=None) -> None:
+        """Cells loaded per card: every slot of a new buffer, or the refilled ``slots``."""
+        width = int(buffer._stft_cell_width) if getattr(buffer, "_stft_cell_width", None) else 0
+        cards = np.asarray(buffer.gpu_map)
+        if slots is not None:
+            cards = cards[np.asarray(asnumpy(slots), dtype=np.int64)]
+        devices, counts = np.unique(cards, return_counts=True)
+        cells = self.cells.setdefault(width, {})
+        for device, count in zip(devices.tolist(), counts.tolist()):
+            cells[device] = cells.get(device, 0) + count
+        if slots is None:
+            most_slots = self.most_slots.setdefault(width, {})
+            for device, count in zip(devices.tolist(), counts.tolist()):
+                most_slots[device] = max(most_slots.get(device, 0), count)
+
+    def report(self) -> str:
+        gib = 2**30
+        parts = []
+        for device in self.devices:
+            widths = sorted(self.cells)
+            cells = " ".join(f"{width}:{self.cells[width].get(device, 0)}" for width in widths)
+            slots = " ".join(f"{width}:{self.most_slots.get(width, {}).get(device, 0)}" for width in widths)
+            parts.append(
+                f"card {device}: free at start {self.free_start.get(device, 0) / gib:.2f} GiB, most used "
+                f"{self.most_used[device] / gib:.2f} of {self.total.get(device, 0) / gib:.2f} GiB, cells {{{cells}}}, "
+                f"most slots {{{slots}}}"
+            )
+        budgets = (
+            f"{min(self.budgets) / gib:.2f}-{max(self.budgets) / gib:.2f} GiB per card" if self.budgets else "none"
+        )
+        return "; ".join(parts) + f"; budgets {budgets}"
 
 
 # * Currently only using uniform priors for which the variance is w^2 / 12 for width w
@@ -499,6 +565,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     # Smallest cell width (STFT bins) that takes the two passes; 0 is every class. A move with one cell width
     # follows RJ_SWEEP_FIRST alone.
     RJ_SWEEP_FIRST_MIN_WIDTH = 0
+    # * On several cards, STFT cells sit on the card of their walker's parent row and read its noise in place, so
+    # * no card holds a copy of the other walkers' noise rows. False stripes the cells over the cards and copies
+    # * every walker's noise rows onto every card at each propose.
+    CELLS_ON_WALKER_CARD = False
 
     @property
     def xp(self) -> Union[ModuleType, numpy , cupy]:
@@ -1352,6 +1422,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             return self._class_num_slots(self.num_band_preload, cell_width)
         width = int(self.stft_store_windows.buffer_width) if cell_width is None else int(cell_width)
         budget_bytes, num_devices = self._batch_budget_bytes()
+        if getattr(self, "_card_record", None) is not None:
+            self._card_record.budgets.append(budget_bytes)
         num_slots = max(1, num_devices * budget_bytes // (self._stft_bytes_per_bin * width))
         logger.info(
             f"{self.name}: {num_slots} proposal cells of {width} bins, from a budget of "
@@ -1366,6 +1438,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         every class does not fit: a class buffer stays for the whole propose.
         """
         budget_bytes, _ = self._batch_budget_bytes()
+        if getattr(self, "_card_record", None) is not None:
+            self._card_record.budgets.append(budget_bytes)
         # A row is one cell and its twin per temperature.
         budget_bins = budget_bytes // (2 * int(self.ntemps) * self._stft_bytes_per_bin)
         if class_widths is not None:
@@ -1455,6 +1529,26 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         if self.backend.uses_cupy:
             free_device_bytes(self.xp, getattr(self.gb, "gpus", None))
 
+    def _cells_on_walker_cards(self, acs) -> bool:
+        """Whether the STFT cells of this move sit on their walkers' cards (``CELLS_ON_WALKER_CARD``).
+
+        Only when the parent's walkers span several cards; the GB computations must then use the same cards in the
+        same order, since a cell's split is its walker's card.
+        """
+        if not (getattr(self, "CELLS_ON_WALKER_CARD", False) and self.backend.uses_cupy):
+            return False
+        if not (isinstance(acs.settings, STFTSettings) and SubBandBuffer.READ_PARENT_NOISE_ROWS):
+            return False
+        gpus = getattr(self.gb, "gpus", None)
+        if not gpus or len(gpus) < 2 or acs.gpus is None or len(acs.gpu_splits) < 2:
+            return False
+        if [int(gpu) for gpu in gpus] != [int(gpu) for gpu in acs.gpus]:
+            raise ValueError(
+                f"{self.name}: cells on their walkers' cards need the GB cards {list(gpus)} to equal the parent's "
+                f"walker cards {list(acs.gpus)}."
+            )
+        return True
+
     def _run_band_unit_pass(self, model, band_sorter, subset, band_temps,
                             ll_change_log, prop_counts, acc_counts, phase="joint", cell_width=None, num_slots=None):
         """One pass over the cells of a unit: every leaf once, one leaf per active cell and pick round.
@@ -1477,22 +1571,34 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             band_sorter.has_run_rj[rows] = False
         # * Timer counters of the pass: the joint pass keeps the names it had.
         counter_suffix = {"joint": "", "rj": "_rj", "in_model": "_inmodel"}[phase]
+        acs = model.analysis_container_arr
+        # * One queue per card: a slot only ever holds cells of the walkers whose parent rows sit on its card.
+        walker_cards = (
+            dict(group_of_walker=np.asarray(acs.split_map), nwalkers=band_sorter.nwalkers)
+            if self._cells_on_walker_cards(acs) else {}
+        )
         scheduler = BandScheduler(
             specials,
             self.num_band_preload if num_slots is None else num_slots,
             xp=self.xp,
+            **walker_cards,
         )
         probe = getattr(self, "_mem_probe", None)
         if probe is not None:
             probe.check_released("inmodel_buffer")
         with _tspan(tm, "buffer_build"):
             buffer_obj = subset.get_buffer(
-                model.analysis_container_arr, scheduler.slot_specials.copy(),
+                acs, scheduler.slot_specials.copy(),
                 track_counter=self._track_counter,
                 **({} if cell_width is None else {"stft_cell_width": cell_width}),
+                **({"slot_devices": np.asarray(acs.gpus)[scheduler.slot_group]} if walker_cards else {}),
             )
         if tm is not None:
             tm.count("cells" + counter_suffix, int(scheduler.n_cells))
+        card_record = getattr(self, "_card_record", None)
+        if card_record is not None:
+            card_record.record_cells(buffer_obj)
+            card_record.read_used()
         self._debug_log_band_null(buffer_obj)
 
         # Pick eligibility lives on the MAIN sorter: only sources inside this
@@ -1545,7 +1651,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                         model.analysis_container_arr, new_specials,
                         inds_fill=inds_fill, buffer_obj=buffer_obj,
                     )
+                if card_record is not None:
+                    card_record.record_cells(buffer_obj, inds_fill)
                 self._debug_log_band_null(buffer_obj)
+            if card_record is not None and round_i == 0:
+                # * Before the pool frees the round's blocks, so their peak counts.
+                card_record.read_used()
             round_i += 1
             # NOTE (GPU efficiency): freeing the WHOLE CuPy pool every pick
             # round forces cudaFree/cudaMalloc churn for every allocation in
@@ -3058,6 +3169,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 f"tempering buffer devices {list(buffer_gpus)} must equal the parent's walker "
                 f"splits on {acs.gpus}."
             )
+        # * With CELLS_ON_WALKER_CARD each split reads its card's parent noise rows in place: a row of a split holds
+        # * walkers of that split's card only.
+        on_walker_cards = num_buffer_splits > 1 and getattr(
+            self, "_cells_on_walker_cards", lambda parent: False
+        )(acs)
         # Verify runs measure what a band-window sum would drop.
         window_totals = None
         if (getattr(getattr(self, "debug_settings", None), "verify_buffer", False)
@@ -3154,12 +3270,19 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                                 # ! points at the group of the class scored last.
                                 self._release_stft_comp_groups()
                             # The first chunk fills every slot, in slot order.
+                            split_of_slot = np.repeat(
+                                np.arange(len(chunk_row_slots)),
+                                [row_slots.size * ntemps for row_slots in chunk_row_slots],
+                            )
                             buffer_obj = band_sorter.get_buffer(
                                 acs, chunk_specials, use_template_arr=True,
                                 track_counter=self._track_counter, contiguous_splits=True,
                                 **({} if cell_width is None else {"stft_cell_width": cell_width}),
+                                **({"slot_devices": np.asarray(acs.gpus)[split_of_slot]} if on_walker_cards else {}),
                             )
                             class_buffers[cell_width] = buffer_obj
+                            if getattr(self, "_card_record", None) is not None:
+                                self._card_record.read_used()
                         else:
                             band_sorter.get_buffer(
                                 acs, chunk_specials, inds_fill=xp.asarray(chunk_slots.reshape(-1)),
@@ -3664,13 +3787,25 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # ! Every budget of this propose must see the copies of the parent noise rows that the
         # ! buffers read on several devices, so they are made before the first budget reading.
         with tm.span("parent_noise_copies"):
-            band_sorter.make_parent_noise_copies(model.analysis_container_arr)
+            # * The swap tempering still pairs walkers across cards, so it keeps the copies.
+            band_sorter.make_parent_noise_copies(
+                model.analysis_container_arr,
+                cells_on_walker_cards=(
+                    self._cells_on_walker_cards(model.analysis_container_arr) and self.TEMPERING_CROSS_TERMS
+                ),
+            )
 
         if self.EMPTY_POOL_BEFORE_PROPOSAL:
             with tm.span("mempool_free"):
                 if self.backend.uses_cupy:
                     self.xp.cuda.runtime.deviceSynchronize()
                 self.mempool.free_all_blocks()
+
+        card_gpus = getattr(self.gb, "gpus", None) if self.backend.uses_cupy else None
+        self._card_record = _CardRecord(self.xp, card_gpus) if card_gpus else None
+        if self._card_record is not None:
+            with tm.span("card_record"):
+                self._card_record.record_start()
 
         st_prop = time.perf_counter()
         with tm.span("run_proposal"):
@@ -3917,6 +4052,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             self.name,
             tm.report(time.perf_counter() - st_all),
         )
+        if getattr(self, "_card_record", None) is not None:
+            logger.info("[GB_CARDS %s] %s", self.name, self._card_record.report())
+            self._card_record = None
         if self._mem_probe is not None:
             self._mem_probe.finish()
 

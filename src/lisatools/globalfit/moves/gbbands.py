@@ -200,10 +200,18 @@ def free_device_bytes(xp, gpus: Optional[List[int]] = None) -> int:
 
     ``gpus=None`` reads the current device; the CPU backend reads the host's available memory.
     """
+    return min(free_bytes_per_device(xp, gpus))
+
+
+def free_bytes_per_device(xp, gpus: Optional[List[int]] = None) -> List[int]:
+    """Free memory of each of ``gpus`` in bytes, in their order, after the pool hands back its free blocks.
+
+    ``gpus=None`` reads the current device; the CPU backend reads the host's available memory.
+    """
     if getattr(xp, "__name__", "") != "cupy":
         import psutil
 
-        return int(psutil.virtual_memory().available)
+        return [int(psutil.virtual_memory().available)]
     # Arrays in reference cycles hold their blocks until the collector happens to run: 2.64 GiB of
     # garbage after the setup of a full-band run.
     gc.collect()
@@ -214,7 +222,7 @@ def free_device_bytes(xp, gpus: Optional[List[int]] = None) -> int:
             xp.cuda.runtime.deviceSynchronize()
             pool.free_all_blocks()
             free_bytes.append(int(xp.cuda.runtime.memGetInfo()[0]))
-    return min(free_bytes)
+    return free_bytes
 
 
 def pack_special_index(temp_inds, walker_inds, band_inds, nwalkers: int):
