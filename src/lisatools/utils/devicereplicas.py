@@ -264,6 +264,11 @@ def release_gb_comp_groups(comp, parent_acs) -> None:
         replica.stft_comps = splits[split_index]
 
 
+def gb_comp_replicas(comp) -> list:
+    """The device replicas built so far for ``comp``, for a setting that must reach every card."""
+    return [replica for prototype, replica in _DEVICE_GB_COMP_REPLICAS.values() if prototype is comp]
+
+
 def device_local_gb_comp(comp, xp, device, primary_device):
     """A GB comp replica resident on ``device``.
 

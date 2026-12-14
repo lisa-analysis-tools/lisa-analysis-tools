@@ -134,7 +134,7 @@ from .gbbands import (
 )
 from .gbbandstructure import stft_band_width_hz, worst_case_fdot_hz_per_s
 from .gbmemprobe import make_probe
-from ...utils.devicereplicas import release_gb_comp_groups
+from ...utils.devicereplicas import gb_comp_replicas, release_gb_comp_groups
 
 
 
@@ -375,6 +375,46 @@ def sweep_tempering_rows(values, betas, log_uniforms, bands, walkers, source_cou
 
 
 # MHMove needs to be to the left here to overwrite GBBruteRejectionRJ RJ proposal method
+def align_time_node_limit(comp, band_edges, class_widths=None, name: str = "gb") -> None:
+    """Put the f0 limit of the comp's time nodes ("auto") on a band edge of the run: the highest edge at or below it.
+
+    Below the limit a source takes its time-node layout, from the limit on the direct response. A band across the
+    limit gives the calls of its unit two classes, and every class of a call is a launch of its own.
+
+    The run calls this where it builds the comp, before anything evaluates a template, so that the subtraction of the
+    start state, the moves and the search share one limit. A move calls it again with the width classes of its cells
+    (``class_widths``, per band), which it checks against the limit. A second call changes nothing.
+    """
+    if (band_edges is None or getattr(comp, "time_node_degree", None) != "auto"
+            or not hasattr(comp, "set_time_node_f0_limit")):
+        return
+    edges = np.asarray(asnumpy(band_edges), dtype=np.float64)
+    standard = float(comp.time_node_f0_limit)
+    at_or_below = edges[edges <= standard]
+    # ? A limit outside the bands splits no band: it stays as it is.
+    if at_or_below.size in (0, edges.size):
+        return
+    limit = float(at_or_below.max())
+    if limit != standard:
+        for holder in (comp, *gb_comp_replicas(comp)):
+            holder.set_time_node_f0_limit(limit)
+        logger.info(
+            f"{name}: time nodes below the band edge at {1e3 * limit:.4f} mHz, the direct response from there on "
+            f"(limit of the comp: {1e3 * standard:.4f} mHz)."
+        )
+    # ! The limit must also separate the width classes: a class with bands on both sides launches twice per call.
+    if class_widths is not None and len(class_widths) == edges.size - 1:
+        # * The first and the last band hold no cells.
+        interior = np.arange(1, edges.size - 2)
+        below = edges[interior] < limit
+        split = np.intersect1d(np.asarray(class_widths)[interior][below], np.asarray(class_widths)[interior][~below])
+        if split.size:
+            logger.warning(
+                f"{name}: the width classes of {split.tolist()} bins hold bands on both sides of the time-node "
+                f"limit at {1e3 * limit:.4f} mHz; their calls launch once per side."
+            )
+
+
 class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModule):
     """Base class for GB-specific stretch / reversible-jump moves.
 
@@ -602,6 +642,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         self.snr_lim = snr_lim
 
         self.band_edges = self.xp.asarray(self.band_edges)
+        self._align_time_node_limit()
 
         self.rj_proposal_distribution = rj_proposal_distribution
         self.is_rj_prop = is_rj_prop or (self.rj_proposal_distribution is not None)
@@ -644,6 +685,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         self._t_ref = float(t_ref)
         self._bind_parent_acs(acs)
 
+
+    def _align_time_node_limit(self) -> None:
+        """The comp's time-node limit on a band edge of this move (:func:`align_time_node_limit`), with the check of
+        the width classes of its cells."""
+        align_time_node_limit(self.gb_stft_comp, self.band_edges,
+                              class_widths=getattr(self.stft_store_windows, "class_width", None), name=self.name)
 
     def _configure_domain(self, acs) -> None:
         """Derive ``self.fd`` / ``self.df`` / ``self._basis_settings`` from an ACA.
