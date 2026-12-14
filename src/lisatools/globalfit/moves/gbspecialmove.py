@@ -8735,14 +8735,28 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         Precision beta M_u + epsilon I, epsilon = ``ridge_fraction`` times the mean diagonal of
         beta M_u, so that the ridge scales with the source's loudness and with beta;
         mean = precision^-1 beta N_u. Returns the mean (n, d) and the lower Cholesky factor R
-        (n, d, d) of the precision, R R^T = precision.
+        (n, d, d) of the precision, R R^T = precision. A row whose precision is not positive definite
+        gets NaN in both, and the move makes no proposal there.
         """
         dimension = projections_circular.shape[-1]
         tempered = beta[:, None, None] * matrix_circular
         ridge = ridge_fraction * xp.trace(tempered, axis1=-2, axis2=-1) / dimension
         precision = tempered + ridge[:, None, None] * xp.eye(dimension)
-        factor = xp.linalg.cholesky(precision)
-        mean = xp.linalg.solve(precision, (beta[:, None] * projections_circular)[..., None])[..., 0]
+        right_side = (beta[:, None] * projections_circular)[..., None]
+        try:
+            factor = xp.linalg.cholesky(precision)
+            mean = xp.linalg.solve(precision, right_side)[..., 0]
+        except np.linalg.LinAlgError:
+            # ! numpy raises for the whole batch when one row is not positive definite, where cupy leaves NaN in
+            # ! that row: the rows then one at a time, NaN where one fails, as on the GPU.
+            factor = xp.full(precision.shape, xp.nan)
+            mean = xp.full(projections_circular.shape, xp.nan)
+            for row in range(precision.shape[0]):
+                try:
+                    factor[row] = xp.linalg.cholesky(precision[row])
+                    mean[row] = xp.linalg.solve(precision[row], right_side[row])[:, 0]
+                except np.linalg.LinAlgError:
+                    factor[row] = xp.nan
         return mean, factor
 
     @staticmethod
