@@ -109,6 +109,10 @@ class GBSTFTSettings:
     first_order_delays: bool = True
     use_midpoint: bool = True
     linear_envelope: bool = True
+    # * Time nodes of the DFFR response: None runs the direct response, an integer the degree of the interpolant on
+    # * panels of at most time_node_panel_days, "auto" the calibrated layout of each source's f0 on the card.
+    time_node_degree: Optional[typing.Union[int, str]] = None
+    time_node_panel_days: float = 96.0
     # DFFR does not read it; the TDI-on-the-fly response does.
     freq_from_tdi_phase: bool = True
     # Forwarded to stft_band_structure (k_safety_factor, q, floor_correction, convention).
@@ -127,6 +131,8 @@ class GBSTFTSettings:
             linear_envelope=self.linear_envelope,
             response=self.response,
             first_order_delays=self.first_order_delays,
+            time_node_degree=self.time_node_degree,
+            time_node_panel_days=self.time_node_panel_days,
         )
 
 
