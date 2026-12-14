@@ -86,10 +86,11 @@ def run(row, emit, *, backend="cpu", merger_backend="array", family_backend="nat
     orbit_options = dict(armlength=data["orbits"]["armlength"])
     orbit = orbits(os.environ["MOJITO_DATA_PATH"], span, force_backend=backend, **orbit_options)
     production, original = generators(src, orbit, preset, block, backend, 12, "production")
-    settings = original.kwargs
+    # The recorded bounded configuration: production merger, response at the waveform epoch.
+    settings = {**original.kwargs, "merger_response": "production", "response_epoch": None}
     settings["waveform_kwargs"]["coarse_graining_scale_factor"] = 12
-    bounded = type(original)(**settings, merger_response="production")
-    direct_wf = type(original)(**settings, merger_response="production", merger_backend=merger_backend)
+    bounded = type(original)(**settings)
+    direct_wf = type(original)(**{**settings, "merger_backend": merger_backend})
     if any(wf.xp is not xp for wf in (bounded, production, direct_wf)):
         raise ValueError("Waveform selected a different array backend")
     adapter = MBHDirectSTFT(direct_wf, tol=1e-4, max_depth=1, family_backend=family_backend)
