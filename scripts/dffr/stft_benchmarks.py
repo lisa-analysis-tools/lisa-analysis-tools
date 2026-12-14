@@ -150,13 +150,27 @@ def main(argv=None):
         default="symmetric",
         help="Tukey window of the templates: the data's symmetric one, or the periodic one",
     )
+    parser.add_argument(
+        "--time-nodes",
+        default=None,
+        metavar="DEGREExDAYS",
+        help="time-node layout of the DFFR comp, for example 8x96 (degree 8, panels of at most 96 days): "
+        "get_ll_stft, get_fstat_terms_stft, fill_global_stft and the analytic information_matrix take the "
+        "time nodes (--response dffr only)",
+    )
+    parser.add_argument(
+        "--n-side-bins",
+        type=int,
+        default=None,
+        help="side bins of the comp in place of the fixture's (production of the GB block: 16)",
+    )
     parser.add_argument("--output", required=True, metavar="OUT_JSON")
     args = parser.parse_args(argv)
     if args.without_swap:
         args.methods = [method for method in args.methods if "swap" not in method]
     if args.response != "dffr":
         args.methods = [method for method in args.methods if method not in DFFR_ONLY_METHODS]
-    for option in ("dffr_rows", "dffr_fisher_rows", "dffr_first_order_delays"):
+    for option in ("dffr_rows", "dffr_fisher_rows", "dffr_first_order_delays", "time_nodes"):
         if getattr(args, option) is not None and args.response != "dffr":
             parser.error(f"--{option.replace('_', '-')} needs --response dffr")
 
@@ -176,6 +190,12 @@ def main(argv=None):
         fixture.comp._DFFR_FISHER_ROWS_PER_PASS = args.dffr_fisher_rows
     if args.dffr_first_order_delays is not None:
         fixture.comp.first_order_delays = bool(args.dffr_first_order_delays)
+    if args.n_side_bins is not None:
+        fixture.comp.n_side_bins = args.n_side_bins
+    if args.time_nodes is not None:
+        degree, days = args.time_nodes.split("x")
+        fixture.comp.time_node_degree, fixture.comp.time_node_panel_days = (
+            fixture.comp._check_time_node_settings(int(degree), float(days)))
     results = []
     for batch_size in args.batch_sizes:
         calls = method_calls(fixture, batch_size)
@@ -206,6 +226,8 @@ def main(argv=None):
         dffr_rows=args.dffr_rows,
         dffr_fisher_rows=args.dffr_fisher_rows,
         dffr_first_order_delays=args.dffr_first_order_delays,
+        time_nodes=args.time_nodes,
+        n_side_bins=fixture.comp.n_side_bins,
         fixture=fixture.description,
         repeats=args.repeats,
         results=results,
