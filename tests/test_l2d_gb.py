@@ -388,6 +388,31 @@ class GBBuildTest(_GBConfig):
         self.assertEqual(seed.shape, (2, 1, 8))
         self.assertTrue(np.isfinite(setup.priors["gb"].logpdf(seed[:, 0])).all())
 
+    def test_t_ref_reaches_the_stft_computation_and_the_metadata(self):
+        # * The epoch of the sampled parameters: the mojito reference time unless the block's t_ref sets another.
+        from lisatools.globalfit import recipe
+
+        for runtime_kwargs, expected_t_ref in (({}, MOJITO_REFERENCE_TIME_S), ({"t_ref": 9.8e7}, 9.8e7)):
+            with self.subTest(runtime_kwargs=runtime_kwargs):
+                cfg = self.config({
+                    "waveform": {"class": "GBGPU", "runtime_kwargs": runtime_kwargs}, "search": gb_search(),
+                })
+                with mock.patch.dict(load_settings.LOADERS, {"mojito_l1": FakeL1}):
+                    general = load_general_setup(cfg)
+                build = load_blocks(cfg, general)["gb"]
+                self.assertEqual(build.setup.waveform.t_ref, expected_t_ref)
+                # * t_0 and GBGPU's own t0 stay the data start.
+                self.assertEqual((build.metadata.t_0, build.metadata.t_init), (general.data_t0, expected_t_ref))
+                self.assertEqual(build.setup.waveform.initialize_kwargs["t0"], general.data_t0)
+
+                general_info = mock.Mock(wraps=general, gpus=None, force_backend="cpu",
+                                         domain_settings=general.domain_settings, window_alpha=general.window_alpha)
+                curr = mock.Mock(source_info={"gb": build.setup}, general_info=general_info)
+                container = mock.Mock(domain_group_kwargs={"tdi_type": "XYZ"}, cpp_splits=[None])
+                with mock.patch("gbgpu.gbcomps.STFTGBComputations") as computation:
+                    recipe.setup_gb_waveform(curr, container, waveform_class=mock.Mock())
+                self.assertEqual(computation.call_args.kwargs["t_ref"], expected_t_ref)
+
     def test_ladder(self):
         cfg, build = self.build({"search": gb_search()})
         ntemps = cfg.sampler.ntemps

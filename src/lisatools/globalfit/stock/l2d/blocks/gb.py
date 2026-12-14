@@ -5,7 +5,8 @@ engine-owned arguments (``recipe.prepare_gb_moves``). The in-model proposals bel
 ``stretch_probability`` sets how often a proposal is a stretch instead of a Fisher-matrix one, so the block
 takes no ``inner_moves`` and no ``flow``. ``waveform.runtime_kwargs`` and ``stft`` hold the knobs of
 ``GBWaveformSettings`` and ``GBSTFTSettings``; the builder fills their time grid, window, orbits and domain
-from the ``GeneralSetup``. ``extra_moves`` adds GB moves that take turns with ``pe_move`` (``EXTRA_MOVES``, the
+from the ``GeneralSetup``. ``waveform.runtime_kwargs.t_ref`` is the epoch of the sampled parameters, the mojito
+reference time unless set. ``extra_moves`` adds GB moves that take turns with ``pe_move`` (``EXTRA_MOVES``, the
 F-statistic RJ move ``GBFStatRJMove`` and the F-statistic split and merge ``GBFStatSplitMergeRJMove`` among them),
 each in its share of each recipe stage's iterations. The search seeds each source's walkers at the four copies of
 (phi0, psi) where the template is the same (``seed_phase_copies`` of ``GBSearchInterface``) unless its ``kwargs`` set
@@ -96,7 +97,7 @@ class GBBlock(SourceBlock):
     SEARCH_TYPES: ClassVar[tuple[str, ...]] = ("point_estimate",)
     FULL_LADDER: ClassVar[bool] = True  # the band temperatures span every temperature
     STAGES_HINT: ClassVar[str] = " Set the moves' shares per stage in extra_moves.<name>.stage_weights."
-    # ? The STFT computations take the parameters at the mojito catalogue epoch, not at data.reference_time.
+    # The STFT computations take the parameters at waveform.runtime_kwargs.t_ref, not at data.reference_time.
     NEEDS_REFERENCE_TIME: ClassVar[bool] = False
     # * GBGPU registers no Settings.signal_gen, and the GB move makes its own in-model proposals.
     SUPPORTS_INFO_MATRIX: ClassVar[bool] = False

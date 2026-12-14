@@ -285,6 +285,8 @@ class DFFRGBSetupReferenceTest(unittest.TestCase):
             self.gb_metadata.waveform_model_config["init_kwargs"],
             dict(t0=DATA_START_S, force_backend="cpu"),
         )
+        # * The data start, and the epoch of the sampled parameters: the mojito reference time.
+        self.assertEqual((self.gb_metadata.t_0, self.gb_metadata.t_init), (DATA_START_S, 97729089.327664))
 
 
 class OtherDomainsTest(unittest.TestCase):
