@@ -1,19 +1,13 @@
 // lat_stft_track_sum.cu: see lat_stft_track_sum.hh. One source for the CPU and GPU backends.
 
 #include <cmath>
+#include <limits>
 #include "lat_stft_track_sum.hh"
-
-static CUDA_DEVICE inline void stft_track_atomic_add(double *target, double value) {
-#ifdef __CUDA_ARCH__  // device pass only (atomicAdd is __device__)
-  atomicAdd(target, value);
-#else
-  *target += value;
-#endif
-}
 
 // One (component, channel, segment): normalise the track, then add its band to the output.
 static CUDA_DEVICE void stft_track_sum_point(STFTFresnel &fresnel, const STFTTrackSumArgs &args,
-                                             int component, int channel, int segment) {
+                                             int component, int channel, int segment,
+                                             int lane, int lanes) {
   int half_width = args.half_width[(size_t)component * args.num_segments + segment];
   if (half_width < 0) return;
 
@@ -23,11 +17,12 @@ static CUDA_DEVICE void stft_track_sum_point(STFTFresnel &fresnel, const STFTTra
   double f = args.f[index];
   double fdot = args.fdot[index];
   double slope = (args.slope != nullptr) ? args.slope[index] : 0.0;
-  if (!(amp != 0.0) || !std::isfinite(amp) || !std::isfinite(phase) || !std::isfinite(f) ||
+  const bool signed_moment = args.absolute_derivative && slope != 0.0;
+  if ((amp == 0.0 && !signed_moment) || !std::isfinite(amp) || !std::isfinite(phase) || !std::isfinite(f) ||
       !std::isfinite(fdot))
     return;
 
-  if (amp < 0.0) {
+  if (amp < 0.0 && !signed_moment) {
     amp = -amp;
     phase += M_PI;
   }
@@ -42,12 +37,12 @@ static CUDA_DEVICE void stft_track_sum_point(STFTFresnel &fresnel, const STFTTra
   if (std::fabs(fdot) < STFT_TRACK_FDOT_FLOOR)
     fdot = (fdot < 0.0) ? -STFT_TRACK_FDOT_FLOOR : STFT_TRACK_FDOT_FLOOR;
 
-  double centre = (f_centre - args.f_min) / fresnel.df;
-  // ! Compared as doubles first: a centre far outside the output would overflow the int cast.
-  if ((centre + half_width < 0.0) || (centre - half_width > (double)(args.num_freqs - 1))) return;
-  int bin_centre = (int)std::floor(centre + 0.5);
-  int bin_lo = bin_centre - half_width;
-  int bin_hi = bin_centre + half_width + 1;
+  const double nearest = std::floor((f_centre - args.f_min) / fresnel.df + 0.5) - args.first_bin;
+  // Clip the rounded bin so cropping commutes with the projection. Check before narrowing.
+  if (!(nearest + half_width >= 0.0 && nearest - half_width < args.num_freqs)) return;
+  long long bin_centre = (long long)nearest;
+  long long bin_lo = bin_centre - half_width;
+  long long bin_hi = bin_centre + half_width + 1;
   if (bin_lo < 0) bin_lo = 0;
   if (bin_hi > args.num_freqs) bin_hi = args.num_freqs;
 
@@ -55,38 +50,63 @@ static CUDA_DEVICE void stft_track_sum_point(STFTFresnel &fresnel, const STFTTra
   double *out = reinterpret_cast<double *>(args.out) +
                 2 * ((((size_t)row * args.num_channels + channel) * args.num_segments + segment) *
                      args.num_freqs);
-  for (int bin = bin_lo; bin < bin_hi; bin += 1) {
+  // A given bin always belongs to the same lane, even when two bands start at different bins.
+  const long long first = bin_lo + (lane + lanes - bin_lo % lanes) % lanes;
+  for (long long bin = first; bin < bin_hi; bin += lanes) {
     // * Segment start at time zero: only times relative to the Fourier origin enter the value.
-    cmplx value = fresnel.get_fourier_value(amp, phase, f, fdot, 0.0,
-                                            args.f_min + bin * fresnel.df, 1.0, slope);
-    stft_track_atomic_add(&out[2 * bin], args.scale * value.real());
-    stft_track_atomic_add(&out[2 * bin + 1], args.scale * value.imag());
+    const double bin_f = args.f_min + (args.first_bin + bin) * fresnel.df;
+    cmplx value;
+    if (signed_moment) {
+      // Both coefficients are signed in the original cosine convention. This
+      // includes A=0, A'!=0 and never requires a logarithmic derivative.
+      cmplx kernel, moment;
+      if (fresnel.window_alpha > 0.0)
+        fresnel.get_windowed_fourier_core(f, fdot, 0.0, bin_f, &kernel, &moment);
+      else
+        fresnel.get_phase_kernel_core(bin_f, fresnel.use_midpoint ? 0.5 * fresnel.dt : 0.0,
+                                      f, fdot, 0.0, fresnel.dt, 0.0, &kernel, &moment);
+      value = fresnel.get_fourier_prefactor(1.0, phase, fdot, 1.0) * (amp * kernel + slope * moment);
+    } else {
+      value = fresnel.get_fourier_value(amp, phase, f, fdot, 0.0, bin_f, 1.0, slope);
+    }
+    out[2 * bin] += args.scale * value.real();
+    out[2 * bin + 1] += args.scale * value.imag();
   }
 }
 
 #ifdef __CUDACC__
 CUDA_KERNEL
 void stft_track_sum_kernel(STFTFresnel fresnel, STFTTrackSumArgs args) {
-  long long per_component = (long long)args.num_channels * args.num_segments;
-  long long total = (long long)args.num_components * per_component;
-  // Adjacent threads are adjacent segments of one (component, channel).
-  for (long long j = (long long)blockIdx.x * blockDim.x + threadIdx.x; j < total;
-       j += (long long)gridDim.x * blockDim.x) {
-    int component = (int)(j / per_component);
-    long long rest = j - (long long)component * per_component;
+  const long long per_row = (long long)args.num_channels * args.num_segments;
+  const long long total = (long long)args.num_rows * per_row;
+  // One block owns a row/channel/segment. Each lane adds in the singleton component order.
+  for (long long j = blockIdx.x; j < total; j += gridDim.x) {
+    int row = (int)(j / per_row);
+    long long rest = j % per_row;
     int channel = (int)(rest / args.num_segments);
     int segment = (int)(rest - (long long)channel * args.num_segments);
-    stft_track_sum_point(fresnel, args, component, channel, segment);
+    for (int component = 0; component < args.num_components; ++component) {
+      if (args.component_row[component] == row)
+        stft_track_sum_point(fresnel, args, component, channel, segment, threadIdx.x, blockDim.x);
+    }
   }
 }
 #endif
 
 void stft_track_sum_wrap(STFTFresnel &fresnel, STFTTrackSumArgs args) {
   if ((args.num_components <= 0) || (args.num_segments <= 0) || (args.num_channels <= 0)) return;
+  // On an FFT lattice, round before subtracting the band's first bin. Subtracting
+  // floating-point frequencies first can change the support of a half-bin tie.
+  const double offset = std::round(args.f_min / fresnel.df);
+  args.first_bin = 0.0;
+  if (std::abs(args.f_min - offset * fresnel.df) <=
+      2.0 * std::numeric_limits<double>::epsilon() * std::abs(args.f_min)) {
+    args.first_bin = offset;
+    args.f_min = 0.0;
+  }
 #ifdef __CUDACC__
-  long long total = (long long)args.num_components * args.num_channels * args.num_segments;
+  long long blocks = (long long)args.num_rows * args.num_channels * args.num_segments;
   int threads = 128;
-  long long blocks = (total + threads - 1) / threads;
   if (blocks > (1LL << 20)) blocks = 1LL << 20;
   stft_track_sum_kernel<<<(int)blocks, threads>>>(fresnel, args);
   cudaDeviceSynchronize();
@@ -95,6 +115,6 @@ void stft_track_sum_wrap(STFTFresnel &fresnel, STFTTrackSumArgs args) {
   for (int component = 0; component < args.num_components; component += 1)
     for (int channel = 0; channel < args.num_channels; channel += 1)
       for (int segment = 0; segment < args.num_segments; segment += 1)
-        stft_track_sum_point(fresnel, args, component, channel, segment);
+        stft_track_sum_point(fresnel, args, component, channel, segment, 0, 1);
 #endif
 }

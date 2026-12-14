@@ -6,9 +6,12 @@ or that left a ``.skipped`` / ``.failed`` marker, is not run again; start the ba
 Between runs it waits while a file ``PAUSE`` exists in the output folder, and while another
 python process holds more than 2 GB (the heavy slot is shared). A run above 16 GB resident or 90
 minutes is stopped and marked skipped. One line per finished run goes to ``progress.log``; the
-summary (``SUMMARY.md``) is rewritten after every run, and by ``--summary`` at any time.
+summary (``SUMMARY.md``) is rewritten after every run, and by ``--summary`` at any time. To rerun
+some stages after a change, move their tables to a subfolder (``a2_uncapped/`` holds the first
+MBHB tables) and start the batch with ``--stages``: the tables still in place are not rerun.
 
     nohup python scripts/validation/mojito_batch.py --mojito PATH > /dev/null 2>&1 &
+    python scripts/validation/mojito_batch.py --mojito PATH --stages S2 S4 S5  # MBHB rerun
     python scripts/validation/mojito_batch.py --summary
 """
 
@@ -37,6 +40,15 @@ LIMIT_KB, LIMIT_S, OTHER_KB = 16e6, 5400.0, 2e6  # 16 GB, 90 min; another heavy 
 COMMON = ["--scales", "1", "10", "--precision", "single"]
 EMRI_S1 = ["--sampling-dt", "10", "--fallback", "exact", "--pin-fallback-modes"]
 MBH_S2 = ["--sampling-dt", "5", "--scale", "12"]
+#: The MBHB stages (S2, S4, S5 MBHB) were rerun after two changes; the first tables stay on record.
+MBH_RERUN_NOTE = (
+    "MBHB tables (S2, S4, S5 MBHB): node grid refined where the reference's envelope varies "
+    "fast (`mbh_heterodyned_template` defaults `refine=0.1, lo=0.005`) and noise weights from "
+    "the XYZSensitivityBackend of `mojito_input/mojito_run_2` with the window convolved (the "
+    "harness's `--noise backend`); the first tables (marching grid only, `lo=0.03`, lisa_psd_x "
+    "to 0.1 Hz) and their summary are in `a2_uncapped/`. The EMRI tables still use the earlier "
+    "analytic A, E, T weights (`--noise psd`)."
+)
 ONSET_INSIDE = (4, *range(6, 20))  # rows whose onset falls inside the window at 2e-4 Hz (survey)
 FILE_START = 850.5  # the file start after REF [s] (mojito_sources' docstring)
 
@@ -115,7 +127,8 @@ def run_one(path, stage, kind, index, options):
     """One harness process; returns (status, message)."""
     stem = stem_of(stage, kind, index, options)
     cmd = [sys.executable, HARNESS, "--source", kind, "--mojito", path, "--index", str(index)]
-    cmd += COMMON + options + ["--tag", stem, "--out", OUT]
+    noise = "psd" if kind == "emri" else "backend"
+    cmd += COMMON + options + ["--noise", noise, "--tag", stem, "--out", OUT]
     env = dict(os.environ)
     if kind == "emri":
         env.update(FEW_ENV)
@@ -269,6 +282,7 @@ def write_summary():
         "# Heterodyned templates on the mojito sources: summary",
         f"\nWritten {time.strftime('%Y-%m-%d %H:%M')} from {len(tables)} tables "
         "(an unfinished table shows what it has). Worst / median `err` = sqrt(<delta|delta>).\n",
+        MBH_RERUN_NOTE + "\n",
     ]
 
     def section(title, head, rows, reading="Reading: to be written when the batch is done."):

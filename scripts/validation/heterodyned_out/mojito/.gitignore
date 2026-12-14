@@ -1,0 +1,6 @@
+# run-time files of mojito_batch.py: logs carry machine paths
+logs/
+progress.log
+PAUSE
+*.skipped
+*.failed

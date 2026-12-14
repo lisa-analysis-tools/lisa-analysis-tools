@@ -51,6 +51,7 @@ __all__ = [
     "load_source",
     "mbh_waveform",
     "orbits",
+    "verified_mbh_lead",
 ]
 
 DAY = 86400.0
@@ -312,10 +313,11 @@ def load_source(path=None, kind="mbh", index=0, *, window=None, merger_catalogue
     )  # fmt: skip
 
 
-def orbits(path=None, span=None, *, force_backend="cpu"):
+def orbits(path=None, span=None, *, force_backend="cpu", armlength=None):
     """The mojito orbits in ICRS (``L1Orbits(frame="icrs")``), configured.
 
     Args:
+        armlength: Optional nominal L1 arm length in metres. Omit for the L1Orbits default.
         span: ``(t_lo, t_hi)`` absolute times the light-travel times must cover (the signal, not
             only the data window); ``None``: the whole file, 1.2 GB of LTTs read from the drive.
             Before the first LTT sample (REF + 850.5 s) the LTTs are extended on the same 2.5 s
@@ -359,20 +361,45 @@ def orbits(path=None, span=None, *, force_backend="cpu"):
             self.ltt_dt, self.sc_dt = dt, sc_dt
             self.ltt_t0, self.sc_t0 = float(self.ltt_t[0]), sc_t0
 
-    orbit = _SpanOrbits(brick, force_backend=force_backend, frame="icrs")
+    kwargs = {} if armlength is None else {"armlength": armlength}
+    orbit = _SpanOrbits(brick, force_backend=force_backend, frame="icrs", **kwargs)
     orbit._ensure_configured()  # copies made by the responses are then shallow
     return orbit
 
 
 def _mbh_start(source, lead):
-    """Start frequency [Hz] whose chirp time puts the onset ``lead`` before the window, and a
-    phentax length cap 25 % longer (it does not bind)."""
+    """2PN estimate of the start frequency and a phentax length cap, both for the given lead."""
     m1, m2 = source.theta[0], source.theta[1]
     tau = source.t_event - source.t0 + lead
     return _frequency_of_chirp_time(tau, m1, m2), 1.25 * tau + DAY
 
 
-def _template_grid(source, sampling_dt):
+def verified_mbh_lead(source, sampling_dt, **overrides):
+    """Choose one pre-window start for the catalogue and scan cadences using actual mode times.
+
+    Only the intrinsic modes are needed here. Load the orbit table for the accepted lead after
+    this check. Explicit start frequencies (the onset controls) bypass it.
+    """
+    lead = 3 * DAY
+    params = [np.atleast_1d(float(v)) for v in source.theta]
+    cadences = dict.fromkeys((source.dt, source.dt if sampling_dt is None else sampling_dt))
+    for _ in range(4):
+        latest = -np.inf
+        for dt in cadences:
+            wf = mbh_waveform(source, None, sampling_dt=dt, lead=lead, **overrides)
+            times = wf.get_amp_phase(*params)[0]
+            onset = source.t_event - source.t0 + float(times[0, 0])
+            if not np.isfinite(onset):
+                raise ValueError(f"Nonfinite MBHB onset at dt={dt:g} s")
+            # Allow the ramp and margins for detector arrival and delayed response.
+            latest = max(latest, onset + wf.onset_taper_time + 2 * wf.tdi_buffer_time)
+        if latest <= 0:
+            return lead
+        lead += latest + 3 * DAY
+    raise ValueError(f"Cannot place MBHB onset before the data (short by {latest:g} s)")
+
+
+def _template_grid(source, sampling_dt, *, force_backend="cpu"):
     """``TDSettings`` of the window at ``sampling_dt`` (``None``: the data's spacing)."""
     from lisatools.domains import TDSettings
 
@@ -380,21 +407,23 @@ def _template_grid(source, sampling_dt):
     num = int(round(source.num * source.dt / dt))
     if not np.isclose(num * dt, source.num * source.dt):
         raise ValueError(f"sampling_dt {dt} does not divide the window")
-    return TDSettings(num, dt, t0=source.t0, force_backend="cpu")
+    return TDSettings(num, dt, t0=source.t0, force_backend=force_backend)
 
 
 def mbh_waveform(
-    source, orbit, *, start_freq=None, stft_dt=DAY, lead=3 * DAY, sampling_dt=None, **overrides
+    source, orbit, *, start_freq=None, stft_dt=DAY, lead=3 * DAY, sampling_dt=None,
+    force_backend="cpu", **overrides
 ):
     """``PhenomTHMTDIOnFlyWaveform`` on the window of ``source`` (an MBHB).
 
-    ``start_freq=None``: the frequency whose 2PN chirp time starts the template ``lead`` before
-    the window (the global fit's template starts before its window), with the phentax cap
-    ``Tobs`` 25 % + 1 d longer (measured onsets: 2.4-4.6 d before the window for ``lead`` 3 d).
+    ``start_freq=None``: estimate the frequency from a 2PN chirp time with the given lead
+    and a phentax cap ``Tobs`` 25 % + 1 d longer. The validation harness supplies the lead
+    measured with :func:`verified_mbh_lead`.
     Else ``Tobs`` defaults to the window length (the harness's ``--tobs-days`` default). STFT
     segments of ``stft_dt``, band 1e-5 to 0.1 Hz, XYZ TDI-2, mojito orbits, ``waveform_t0 = REF``,
     phentax options :data:`MBH_PHENTAX`; ``sampling_dt`` as in :func:`emri_waveform` (template
-    side only). ``overrides`` go to the constructor (e.g. ``Tobs``, ``waveform_kwargs``,
+    side only). Pass the same ``force_backend`` to :func:`orbits` for a CUDA waveform and
+    its TD grid. ``overrides`` go to the constructor (e.g. ``Tobs``, ``waveform_kwargs``,
     ``node_grid``). Call it with ``source.theta`` (one-element arrays for one row).
     """
     from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
@@ -405,7 +434,7 @@ def mbh_waveform(
         start_freq, tobs = _mbh_start(source, lead)
     else:
         tobs = source.num * source.dt
-    td = _template_grid(source, sampling_dt)
+    td = _template_grid(source, sampling_dt, force_backend=force_backend)
     kw = dict(
         waveform_kwargs=dict(MBH_PHENTAX),
         Tobs=tobs,
@@ -420,7 +449,7 @@ def mbh_waveform(
         stft_dt=stft_dt,
         freq_min=1e-5,
         freq_max=0.1,
-        force_backend="cpu",
+        force_backend=force_backend,
     )
     kw.update(overrides)
     return PhenomTHMTDIOnFlyWaveform(**kw)

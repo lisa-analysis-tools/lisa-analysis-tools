@@ -1,0 +1,94 @@
+# heterodyned templates, 2026-12-05 23:57: --source mbh --mojito <mojito> --index 14 --scales 1 10 --precision single --sampling-dt 5 --scale 12 --tag S2_mbh14 --out <out>
+# options: source mbh, preset nonplunging, fallback onfly, scales [1.0, 10.0], num_random 3, seed 1, precision single, snr 50.0, max_drift 0.6, tail None, n_side None, pin_fallback_modes False, a 2.0, edge_margin 300.0, onfly_node_grid default, onfly_a 1.0, start_freq None, tobs_days None, mojito <mojito>, index 14, window None, sampling_dt 5.0, scale 12.0, tag S2_mbh14, out <out>
+# <a|b> = 2 Re sum over the STFT pixels of the data grid of conj(a) W b, W the inverse noise matrix
+#   of a pixel of variance 0.5 S(f) T_seg mean(w^2). EMRI: analytic A, E, T TDI-2 sensitivities
+#   applied to XYZ (het_inner_products_spike.Setup.Winv); MBHB: lisa_psd_x of the repro script on
+#   each of X, Y, Z. <h|h> = SNR^2.
+# mismatch(a, b) = 1 - <a|b> / sqrt(<a|a> <b|b>).
+# step of a parameter: the offset with <dh|dh> = 1, dh = fallback(reference + offset) -
+#   fallback(reference) (EMRI: both with the reference's FEW modes, as the spike), found as the
+#   spikes do (a trial offset rescaled by 0.3 / sqrt(<dh|dh>) until in (low, 1), then linearly).
+# delta = heterodyned(proposal) - fallback(proposal); err = sqrt(<delta|delta>), the standard
+#   deviation of the logL error over noise. EMRI: 'err' against the fallback with the reference's
+#   FEW modes (the harmonics of the heterodyned template), 'err free' against the fallback with its
+#   own (mode_selection_threshold): the difference is the harmonic-list jump. With
+#   --pin-fallback-modes, 'err' is against the object's own (pinned) fallback and 'err free'
+#   against the waveform called directly. list: the free FEW mode list is the reference's (same)
+#   or not (diff).
+# path: heterodyned, or 'fallback: <het.last_reason>' (tracks, components, span, limit, not
+#   finite, drift).
+#   err in brackets: a row the drift rule refused, heterodyned anyway (h0 + correction), for
+#   comparison with the spikes (they had no drift rule).
+# single+ = sqrt(<x|x>), x = template with the single-precision correction - with the double one.
+waveforms (and the dense reference template) built in 19 s
+grid: data at 5 s from 156349112.3 s; 47 segments of
+  86400 s, 8640 bins from 1.1574e-05 Hz, Tukey 0.01
+reference: m1 3706185.773, m2 3445714.75, s1z -0.5570895925, s2z -0.9649439605, dist 27032.34209, phi 1.951510464, inc 1.728928701, psi 2.418573206, ra 4.700283129, dec 0.3030271501, t_merge 61576614.5
+SNR 812.2 (STFT pixels); 8 components x 3 channels
+  SNR 809.6 with the spike's full-FFT weighting
+  on-the-fly response nodes: default (phentax), 3554 per mode
+  template starts 34.424 d before the merger, 0.204 d before the data
+correction (DenseTracks): 215 marching nodes, 622080 samples, 24 of 24 (mode, channel) terms in ratio form; arrays held 182.1 MB; h0 19.5 MB
+(a) at the reference: the fallback at the catalogue parameters against mojito:
+  mojito at 2.5 s: flat mismatch 2.40e-07, |h| 1.5009e-16, |d| 1.5009e-16; noise mismatch 6.21e-09, |h| 812.2, |d| 812.21 (14.1 s)
+  source: brick MBHB_731d_2.5s_L1_source14_0_20251203T233528584294Z.h5; file t0 97729939.827664 s = REF + 850.5 s; window: the global fit's MBHB window, 47.5410 d from 678.4626 d after the file start (t_c of the original catalogue, as the settings file); data: X2, Y2, Z2 / laser_frequency 2.816e+14 Hz (Doppler), 1643016 samples; theta: mbh_catalogue_to_sampling_basis + MBH transform (ICRS, dist Mpc); t_merge of the fixed catalogue, 61576614.501 s from REF
+  heterodyned == fallback bit for bit: True (largest |difference| 0.0e+00)
+(b) step (<dh|dh> = 1): m1 1.169e+00, m2 1.059e+00, s1z 7.751e-06, s2z 8.511e-06, dist 3.329e+01, phi 4.778e-04, inc 6.694e-04, psi 6.162e-04, ra 1.301e-03, dec 2.446e-04, t_merge 7.876e-02
+     direction scale   <dh|dh>                  path     drift       err  err free   single+ list
+            m1     1         1           heterodyned  5.28e-02   1.7e-05         -         -    -
+            m2     1         1           heterodyned  5.22e-02   1.7e-05         -         -    -
+           s1z     1         1           heterodyned  4.43e-04   1.4e-05         -         -    -
+           s2z     1         1           heterodyned  4.43e-04   1.0e-05         -         -    -
+          dist     1     0.998           heterodyned  1.67e-07   7.4e-08         -         -    -
+           phi     1         1           heterodyned  2.31e-07   6.5e-08         -         -    -
+           inc     1         1           heterodyned  2.06e-07   6.1e-08         -         -    -
+           psi     1         1           heterodyned  4.20e-09   7.0e-08         -         -    -
+            ra     1     0.994           heterodyned  3.12e-02   1.9e-02         -         -    -
+           dec     1         1           heterodyned  8.60e-03   1.6e-02         -         -    -
+       t_merge     1         1           heterodyned  9.56e-03   1.6e-02         -         -    -
+      random 0     1     0.542           heterodyned  2.30e-02   7.4e-04         -         -    -
+      random 1     1     0.114           heterodyned  4.78e-03   2.9e-03         -         -    -
+      random 2     1      9.26           heterodyned  5.37e-02   1.6e-02         -         -    -
+            m1    10      99.9           heterodyned  3.38e-01   5.4e-05         -         -    -
+            m2    10      99.9           heterodyned  3.36e-01   4.4e-05         -         -    -
+           s1z    10       100           heterodyned  2.05e-01   1.4e-04         -         -    -
+           s2z    10       100           heterodyned  2.05e-01   1.0e-04         -         -    -
+          dist    10      97.7           heterodyned  1.63e-07   4.5e-07         -         -    -
+           phi    10       100           heterodyned  3.01e-07   6.4e-07         -         -    -
+           inc    10      99.8           heterodyned  1.68e-07   6.6e-07         -         -    -
+           psi    10       100           heterodyned  3.97e-09   5.9e-07         -         -    -
+            ra    10      91.9           heterodyned  2.43e-01   1.8e-01         -         -    -
+           dec    10       100           heterodyned  8.00e-02   1.6e-01         -         -    -
+       t_merge    10       100           heterodyned  1.03e-01   1.7e-01         -         -    -
+      random 0    10      28.3           heterodyned  2.82e-01   8.2e-02         -         -    -
+      random 1    10      23.6           heterodyned  3.08e-02   1.1e-01         -         -    -
+      random 2    10      15.3           heterodyned  1.30e-01   9.6e-02         -         -    -
+scale 1: heterodyned 14/14
+  err over the heterodyned rows: worst 1.9e-02, median 1.7e-05 (14 rows)
+scale 10: heterodyned 14/14
+  err over the heterodyned rows: worst 1.8e-01, median 1.2e-04 (14 rows)
+(d) wall times, CPU, this machine (median of 3; the proposal is heterodyned):
+  reference set-up 11.13 s; fallback call 2.496 s
+  heterodyned call 0.212 s, of which tracks at the 215 nodes
+  0.095 s and the backend's delta alone 0.118 s
+batch vs single calls (row: path single/batch, then equal bit for bit, or the largest
+  |batch - single| / max |single| and sqrt(<x|x>) of x = batch - single):
+  near A, near B, far: near A het/het 1.2e-10, 5.3e-08; near B het/het 7.0e-10, 1.4e-07; far fallback/fallback equal
+  far, near B, near A: far fallback/fallback equal; near B het/het 7.0e-10, 1.4e-07; near A het/het 1.2e-10, 5.3e-08
+start-shift sweep at fixed merger time: m1 changed (0.7007 s/Msun at the
+reference), the other parameters the reference's; shift = start - reference's [s]
+ m1 - m1_ref   shift      direction scale   <dh|dh>                  path     drift       err  err free   single+ list
+ -4.2785e+02  -300.0   start -300 s   nan  1.33e+05       fallback: drift  2.55e+00 (1.9e-03)         -         -    -
+ -1.4257e+02  -100.0   start -100 s   nan  1.49e+04       fallback: drift  2.10e+00 (5.9e-04)         -         -    -
+ -4.2813e+01   -30.0    start -30 s   nan  1.34e+03       fallback: drift  1.95e+00 (1.7e-04)         -         -    -
+ -7.1355e+00    -5.0     start -5 s   nan      37.2           heterodyned  4.47e-01   2.9e-05         -         -    -
+ +7.1355e+00    +5.0     start +5 s   nan      37.2           heterodyned  2.49e-01   4.0e-05         -         -    -
+ +4.2813e+01   +30.0    start +30 s   nan  1.34e+03           heterodyned  4.87e-01   1.7e-04         -         -    -
+ +1.4271e+02  +100.0   start +100 s   nan  1.48e+04           heterodyned  4.70e-01   5.4e-04         -         -    -
+ +4.2799e+02  +300.0   start +300 s   nan  1.28e+05           heterodyned  4.56e-01   1.4e-03         -         -    -
+where the error sits (share of <delta|delta>; the intervals do not partition):
+  scale 1, worst direction ra: <delta|delta> 3.51e-04
+    (templates), 3.51e-04 (time series); first day of the signal 0.00, last hour before the merger 0.00, after the merger 1.00
+  scale 10, worst direction ra: <delta|delta> 3.31e-02
+    (templates), 3.31e-02 (time series); first day of the signal 0.00, last hour before the merger 0.00, after the merger 1.00
+done; table in scripts/validation/heterodyned_out/mojito/S2_mbh14.txt

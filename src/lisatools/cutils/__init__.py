@@ -94,6 +94,13 @@ class LISAToolsBackendMethods(BackendMethods):
     # Its largest supported |harmonic index| (EMRI_MODE_SUM_MAX_INDEX of lat_emri_mode_sum.hh).
     # ``None`` on a module built before the attribute was exported.
     emri_mode_sum_max_index: typing.Optional[int] = dataclasses.field(default=None, kw_only=True)
+    mbh_hermite_project: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
+    mbh_hermite_cells: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
+    mbh_hermite_signal: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
+    reftemplate_segment_tables: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
+    reftemplate_dense_reconstruct: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
+    reftemplate_emri_nodes: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
+    mbh_ragged_tdi: typing.Optional[typing.Callable[..., None]] = dataclasses.field(default=None, kw_only=True)
     # Ordered direct-STFT family samples on the owner backend.
     mbh_direct_family_track: typing.Optional[typing.Callable[(...), None]] = dataclasses.field(default=None, kw_only=True)
 
@@ -132,6 +139,13 @@ class LISAToolsBackend:
     emri_mode_sum: typing.Optional[typing.Callable[(...), None]]
     mbh_direct_family_track: typing.Optional[typing.Callable[(...), None]]
     emri_mode_sum_max_index: typing.Optional[int]
+    mbh_hermite_project: typing.Optional[typing.Callable[..., None]]
+    mbh_hermite_cells: typing.Optional[typing.Callable[..., None]]
+    mbh_hermite_signal: typing.Optional[typing.Callable[..., None]]
+    reftemplate_segment_tables: typing.Optional[typing.Callable[..., None]]
+    reftemplate_dense_reconstruct: typing.Optional[typing.Callable[..., None]]
+    reftemplate_emri_nodes: typing.Optional[typing.Callable[..., None]]
+    mbh_ragged_tdi: typing.Optional[typing.Callable[..., None]]
     # Phase 3L.7k LISA-response Wraps (see LISAToolsBackendMethods).
     TDSplineTDIWaveformWrap: object
     FDSplineTDIWaveformWrap: object
@@ -166,6 +180,13 @@ class LISAToolsBackend:
         self.compute_logpdf = lisatools_backend_methods.compute_logpdf
         self.TDDenseTDIWaveformWrap = lisatools_backend_methods.TDDenseTDIWaveformWrap
         self.wdm_lookup_sum = lisatools_backend_methods.wdm_lookup_sum
+        self.mbh_hermite_project = lisatools_backend_methods.mbh_hermite_project
+        self.mbh_hermite_cells = lisatools_backend_methods.mbh_hermite_cells
+        self.mbh_hermite_signal = lisatools_backend_methods.mbh_hermite_signal
+        self.reftemplate_segment_tables = lisatools_backend_methods.reftemplate_segment_tables
+        self.reftemplate_dense_reconstruct = lisatools_backend_methods.reftemplate_dense_reconstruct
+        self.reftemplate_emri_nodes = lisatools_backend_methods.reftemplate_emri_nodes
+        self.mbh_ragged_tdi = lisatools_backend_methods.mbh_ragged_tdi
         self.emri_mode_sum = lisatools_backend_methods.emri_mode_sum
         self.mbh_direct_family_track = lisatools_backend_methods.mbh_direct_family_track
         self.emri_mode_sum_max_index = lisatools_backend_methods.emri_mode_sum_max_index
@@ -229,6 +250,13 @@ class LISAToolsCpuBackend(CpuBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapCPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
+            mbh_hermite_cells=getattr(_lat_pd, "mbh_hermite_cells", None),
+            mbh_hermite_signal=getattr(_lat_pd, "mbh_hermite_signal", None),
+            reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
+            reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
+            reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
+            mbh_ragged_tdi=getattr(_lat_pd, "mbh_ragged_tdi", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             mbh_direct_family_track=getattr(_lat_pd, "mbh_direct_family_track", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
@@ -304,6 +332,13 @@ class LISAToolsCuda11xBackend(Cuda11xBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
+            mbh_hermite_cells=getattr(_lat_pd, "mbh_hermite_cells", None),
+            mbh_hermite_signal=getattr(_lat_pd, "mbh_hermite_signal", None),
+            reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
+            reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
+            reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
+            mbh_ragged_tdi=getattr(_lat_pd, "mbh_ragged_tdi", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             mbh_direct_family_track=getattr(_lat_pd, "mbh_direct_family_track", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
@@ -376,6 +411,13 @@ class LISAToolsCuda12xBackend(Cuda12xBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
+            mbh_hermite_cells=getattr(_lat_pd, "mbh_hermite_cells", None),
+            mbh_hermite_signal=getattr(_lat_pd, "mbh_hermite_signal", None),
+            reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
+            reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
+            reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
+            mbh_ragged_tdi=getattr(_lat_pd, "mbh_ragged_tdi", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             mbh_direct_family_track=getattr(_lat_pd, "mbh_direct_family_track", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),
@@ -449,6 +491,13 @@ class LISAToolsCuda13xBackend(Cuda13xBackend, LISAToolsBackend):
             compute_logpdf=_lat_pd.compute_logpdf,
             TDDenseTDIWaveformWrap=getattr(_lat_pd, "TDDenseTDIWaveformWrapGPU", None),
             wdm_lookup_sum=getattr(_lat_pd, "wdm_lookup_sum", None),
+            mbh_hermite_project=getattr(_lat_pd, "mbh_hermite_project", None),
+            mbh_hermite_cells=getattr(_lat_pd, "mbh_hermite_cells", None),
+            mbh_hermite_signal=getattr(_lat_pd, "mbh_hermite_signal", None),
+            reftemplate_segment_tables=getattr(_lat_pd, "reftemplate_segment_tables", None),
+            reftemplate_dense_reconstruct=getattr(_lat_pd, "reftemplate_dense_reconstruct", None),
+            reftemplate_emri_nodes=getattr(_lat_pd, "reftemplate_emri_nodes", None),
+            mbh_ragged_tdi=getattr(_lat_pd, "mbh_ragged_tdi", None),
             emri_mode_sum=getattr(_lat_pd, "emri_mode_sum", None),
             mbh_direct_family_track=getattr(_lat_pd, "mbh_direct_family_track", None),
             emri_mode_sum_max_index=getattr(_lat_pd, "EMRI_MODE_SUM_MAX_INDEX", None),

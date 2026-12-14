@@ -540,6 +540,13 @@ class ProductionEdgeCasesTest(unittest.TestCase):
 
         dense, sparse = self._build(dict(pad_output=True), int(2 * DAY / DT), T0 - 2000.0 + 3.7)
         ref = _production_on_data_grid(dense, PAR, KW)
+        first = int(np.flatnonzero(np.any(ref != 0, axis=0))[0])
+        indices = np.array([first, first - 1, first + 1])
+        sparse.fallback_via_polarizations = False
+        onfly = sparse._track_source(*PAR, **KW)[0]
+        sparse.fallback_via_polarizations = True
+        np.testing.assert_array_equal(onfly.td_channels(0, T0 + indices * DT) != 0,
+                                      ref[:, indices] != 0)
         item = _item(sparse, PAR, KW)
         n_signal, n_prod = _assert_production_samples(self, dense, sparse, PAR, item)
         merger_time = float(dense.domain_settings.t_end - dense.waveform_t0)

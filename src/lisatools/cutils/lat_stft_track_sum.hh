@@ -31,6 +31,8 @@
 // * frequency, clipped to the output. The caller sets half_width, typically the side bins it
 // * wants beyond half the sweep |fdot| dt / (2 df).
 // ! The output is accumulated, never zeroed here.
+// Each bin sums components in input order on both backends. On CUDA a block owns a
+// row/channel/segment and assigns lanes by absolute output bin modulo block size.
 // ! df of the STFTFresnel is the bin spacing of the output; dt is the window length.
 
 #include "domains.hpp"
@@ -52,7 +54,9 @@ struct STFTTrackSumArgs {
   const double *phase;      // same shape [rad]
   const double *f;          // same shape [Hz]
   const double *fdot;       // same shape [Hz/s]
-  const double *slope;      // same shape, amp' / amp [1/s]; nullptr: constant envelope
+  const double *slope;      // same shape; nullptr: constant envelope
+  bool absolute_derivative; // slope is signed d(amp)/dt, otherwise fractional amp'/amp
+  double first_bin = 0.0;   // integer offset on an aligned FFT grid, set by the launch wrapper
 };
 
 void stft_track_sum_wrap(STFTFresnel &fresnel, STFTTrackSumArgs args);

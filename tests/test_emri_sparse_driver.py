@@ -183,6 +183,49 @@ class TrackSourceTest(unittest.TestCase):
             # what the driver calls zero really is zero in the exact series
             self.assertLess(np.abs(ref[:, mode[r] == 0]).max(initial=0.0), 1e-12 * np.abs(ref).max())
 
+    def test_detector_start_crossing_uses_selected_response(self):
+        from lisatools.sources.emri.sparse_tracks import EMRITrackSource
+        from lisatools.stft_tracks import STFTTrackAccumulator, stft_templates_from_tracks
+
+        duration, dt = 14400.0, 10.0
+        seg = T_START + DAY + np.arange(4) * duration
+        edge = seg[1] + 7 * dt
+        response = _driver(t_window=(seg[0], seg[-1] + duration), data_dt=dt)
+        item = _item(4 * DAY)
+        source = EMRITrackSource(response, [item], [SimpleNamespace(t_arr=item[0][0])],
+                                 detector_start=edge)
+        times = np.array([edge + dt, edge - dt, edge])
+        raw = response.td_channels(item, times, sum_subs=True, stop_taper=source.stop_taper)
+        self.assertTrue(np.all(np.any(raw != 0, axis=0)))
+        np.testing.assert_array_equal(source.td_channels(0, times), np.where(times >= edge, raw, 0))
+        nper = int(duration / dt)
+        accumulator = STFTTrackAccumulator(duration, 0.0, nper // 2 + 1, 0.3)
+        pixels, info = stft_templates_from_tracks(source, accumulator, seg, dt, return_info=True)
+        np.testing.assert_array_equal(info["mode"][0], [0, 2, 1, 1])
+        self.assertFalse(np.any(pixels[0, :, 0]))
+
+    def test_fractional_segment_clock_keeps_first_live_index(self):
+        from lisatools.sources.emri.sparse_tracks import EMRITrackSource
+        from lisatools.sources.emri.waveform import EMRISparseSTFTWaveform
+
+        dt, nper = 0.1, 32
+        for origin, first in [(9.33, 68), (97729089.327664, 150017)]:
+            with self.subTest(origin=origin, first=first):
+                response = SimpleNamespace(t_start=origin, t_lo=origin, data_dt=dt, xp=np,
+                                           ends_before_window=lambda holder: True,
+                                           td_channels=lambda item, t, **kw: np.ones((3, len(t))))
+                wf = SimpleNamespace(dt=dt, data_t0=origin, waveform_t0=origin, nperseg=nper,
+                                     response=SimpleNamespace(dt=dt), buffer_time=first * dt)
+                wf._sample_times = lambda j: EMRISparseSTFTWaveform._sample_times(wf, j)
+                edge = EMRISparseSTFTWaveform._detector_start(wf)
+                source = EMRITrackSource(response, [None], [None], detector_start=edge)
+                indices = np.arange(first - 1, first + 2)
+                t = (origin + (indices // nper) * (nper * dt)) + (indices % nper) * dt
+                self.assertLess(t[1], origin + first * dt)
+                np.testing.assert_array_equal(source.td_channels(0, t)[0], [0, 1, 1])
+                np.testing.assert_array_equal(source.td_channels(0, [t[1] - dt / 4, origin + first * dt])[0],
+                                              [0, 1])
+
     def test_too_short_a_trajectory_is_dense(self):
         from lisatools.sources.emri.sparse_tracks import EMRITrackSource
         from lisatools.stft_tracks import STFTTrackAccumulator, stft_templates_from_tracks

@@ -725,26 +725,28 @@ class SplinedTDIOutput:
         return self._by_template(
             t, subs, lambda b, rows, seg, dx: self._carrier_at(b, t, rows, seg, dx, derivs=True))
 
-    def eval_tracer(self, t, subs=None):
+    def eval_tracer(self, t, subs=None, *, with_amp_derivative=False):
         """``(amp, phase, f, fdot)`` at times ``t`` with ANALYTIC derivatives, one evaluation
         per time: ``f = (carrier' + r') / 2 pi`` and ``fdot = (carrier'' + r'') / 2 pi`` (the
         residual spline's own derivatives, the carrier's exact ones). A negative-frequency sub
         (a -m partner) is mirrored as in :func:`tracer_from_tof_output`. Each ``(len(subs),
-        nch, len(t))``. ``subs`` may hold harmonics of several templates."""
+        nch, len(t))``. ``subs`` may hold harmonics of several templates. With
+        ``with_amp_derivative``, append the signed channel-amplitude spline derivative."""
         xp = self.xp
         subs = self._subs(subs)
         t = xp.asarray(t, dtype=float)
 
         def tracer(b, rows, seg, dx):
             idx = self._chan_index(rows, seg)
-            amp, = _cubic_at(self._amp_spl, idx, dx)
+            amplitude = _cubic_at(self._amp_spl, idx, dx, (0, 1) if with_amp_derivative else (0,))
             r, r1, r2 = _cubic_at(self._res_spl, idx, dx, (0, 1, 2))
             car, car1, car2 = self._carrier_at(b, t, rows, seg, dx, derivs=True)
             ph = r + car[:, None, :]
             f = (r1 + car1[:, None, :]) / (2 * np.pi)
             fdot = (r2 + car2[:, None, :]) / (2 * np.pi)
             neg = f < 0
-            return amp, xp.where(neg, -ph, ph), xp.where(neg, -f, f), xp.where(neg, -fdot, fdot)
+            return (amplitude[0], xp.where(neg, -ph, ph), xp.where(neg, -f, f),
+                    xp.where(neg, -fdot, fdot), *amplitude[1:])
 
         return self._by_template(t, subs, tracer)
 
@@ -835,6 +837,19 @@ class ExactPhaseTDIOutput(SplinedTDIOutput):
         self._C = [xp.asarray(np.asarray(c, dtype=float)) for c in coeffs]
         self._mkn = xp.asarray(np.asarray(sub_mkn, dtype=float).reshape(-1, 3))
         super().__init__(out, sub_mkn, sub_temp)
+
+    def _node_kernel_inputs(self):
+        """Response cubics and packed true-length trajectories for the native node evaluator."""
+        xp = self.xp
+        shape = (self.num_sub, self.nch, self.x.shape[-1])
+        def cubic(spline):
+            return tuple(xp.ascontiguousarray(getattr(spline, name).reshape(shape))
+                         for name in ("y_flat", "c1_flat", "c2_flat", "c3_flat"))
+        def join(arrays):
+            return xp.ascontiguousarray(arrays[0]) if len(arrays) == 1 else xp.concatenate(arrays)
+        begin = np.cumsum([0, *(tk.size for tk in self._tk)], dtype=np.int64)
+        return (xp.ascontiguousarray(self.x), cubic(self._amp_spl), cubic(self._res_spl),
+                xp.asarray(self._temp), xp.asarray(begin), join(self._tk), join(self._C), self._mkn)
 
     def _residual(self, out, tdi_phase):
         """The slow residual ``tdi_phase + phase_ref - Phi_s`` on the response grid."""
@@ -1661,6 +1676,10 @@ class EMRITrackSource:
             channels of template ``row`` at the absolute times ``t``, used by
             :meth:`td_channels` instead of the dense kernel (``EMRISparseSTFTWaveform`` passes
             the production sum-then-respond path).
+        detector_start (float, optional): First valid detector sample [s] after the
+            production response buffer. Earlier channels are zero, and a segment crossing
+            the edge must use its selected time-domain response. A supplied
+            ``channels_fn`` implements its own buffer, as pyResponse does.
 
     A template whose inspiral ends before the window has no component and an empty signal
     span (its row stays zero). One whose trajectory is too short for the response splines has
@@ -1672,13 +1691,15 @@ class EMRITrackSource:
     a row's harmonics in their order.
     """
 
-    def __init__(self, response, items, holders, stop_taper=120.0, channels_fn=None):
+    def __init__(self, response, items, holders, stop_taper=120.0, channels_fn=None,
+                 detector_start=None):
         if len(items) != len(holders):
             raise ValueError("items and holders must have the same length")
         self.response = response
         self.items = list(items)
         self.stop_taper = float(stop_taper)
         self.channels_fn = channels_fn
+        self.detector_start = detector_start
         self.num_rows = len(self.items)
         xp = response.xp
         t0 = response.t_start
@@ -1730,24 +1751,27 @@ class EMRITrackSource:
         self.xp = xp
 
     def track_span(self):
-        return self._track_span
+        lo, hi = self._track_span
+        return (np.maximum(lo, self.detector_start), hi) if self.detector_start is not None else (lo, hi)
 
     def signal_span(self):
-        return self._signal_span
+        lo, hi = self._signal_span
+        return (np.maximum(lo, self.detector_start), hi) if self.detector_start is not None else (lo, hi)
 
-    def eval_tracks(self, t_anchor):
+    def eval_tracks(self, t_anchor, *, with_amp_derivative=False):
         """``(amp, phase, f, fdot)``, each ``(num harmonics, nch, NT)``; anchors outside a
         template's response grid are evaluated at its nearest end (ignored by the caller). Each
-        template from the output of its group."""
+        template from the output of its group. Optionally append signed d(amp)/dt."""
         xp = self.xp
         t = xp.asarray(t_anchor, dtype=float)
         nch = self.response.tdi_config.nchannels
-        outs = [xp.zeros((self._temp.size, nch, int(t.size))) for _ in range(4)]
+        outs = [xp.zeros((self._temp.size, nch, int(t.size))) for _ in range(5 if with_amp_derivative else 4)]
         lo, hi = self._track_span
         for b in np.unique(self._temp):
             comps = np.flatnonzero(self._temp == b)
             out = self._outs[int(self._group[comps[0]])]
-            vals = out.eval_tracer(xp.clip(t, float(lo[comps[0]]), float(hi[comps[0]])), self._sub[comps])
+            vals = out.eval_tracer(xp.clip(t, float(lo[comps[0]]), float(hi[comps[0]])), self._sub[comps],
+                                   with_amp_derivative=with_amp_derivative)
             for o, v in zip(outs, vals):
                 o[xp.asarray(comps)] = v
         return tuple(outs)
@@ -1774,6 +1798,39 @@ class EMRITrackSource:
                 o[xp.asarray(comps)] = v
         return outs
 
+    def native_eval_envelope(self, t, *, kernel):
+        """Exact response amplitude, residual and carrier in component order, per grid length.
+
+        Clip each query to its own response grid first, then hold the fundamental
+        phases at their own trajectory ends. Mode identities and acceptance stay
+        with the caller. The plan is local to this proposal's immutable tracks.
+        """
+        if any(not isinstance(out, ExactPhaseTDIOutput) for out in self._outs):
+            return self.eval_envelope(t)
+        xp = self.xp
+        times = xp.ascontiguousarray(t, dtype=xp.float64)
+        if times.ndim != 1:
+            raise ValueError("EMRI node times must be one-dimensional")
+        if not hasattr(self, "_native_node_plan"):
+            plans = []
+            for g, out in enumerate(self._outs):
+                dest = np.flatnonzero(self._group == g)
+                src = self._sub[dest]
+                identity = np.array_equal(src, np.arange(out.num_sub))
+                plans.append((out._node_kernel_inputs(), out.num_sub,
+                              xp.asarray(dest), None if identity else xp.asarray(src)))
+            self._native_node_plan = plans
+        nch = self.response.tdi_config.nchannels
+        fields = 2*nch + 1
+        result = xp.empty((self._temp.size, fields, times.size), dtype=xp.float64)
+        for args, count, dest, src in self._native_node_plan:
+            direct = count == self._temp.size and src is None
+            part = result if direct else xp.empty((count, fields, times.size), dtype=xp.float64)
+            kernel(part, times, *args)
+            if not direct:
+                result[dest] = part if src is None else part[src]
+        return result[:, :nch], result[:, nch:2*nch], result[:, -1]
+
     @property
     def component_mkn(self):
         """``(C, 3)`` host int64: the ``(m, k, n)`` of every component, in component order."""
@@ -1788,6 +1845,9 @@ class EMRITrackSource:
         given, else from the dense kernel, tapered at the trajectory's end."""
         if self.channels_fn is not None:
             return self.channels_fn(int(row), t)
-        return self.response.td_channels(self.items[int(row)], t, sum_subs=True,
-                                         stop_taper=self.stop_taper)
+        channels = self.response.td_channels(self.items[int(row)], t, sum_subs=True,
+                                             stop_taper=self.stop_taper)
+        if self.detector_start is not None:
+            channels = self.xp.where(self.xp.asarray(t) >= self.detector_start, channels, 0.0)
+        return channels
 

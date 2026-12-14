@@ -15,6 +15,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..utils.utility import asnumpy
+from ._fft import ExactSegmentFFT
 from .core import Correction, NodeValues
 from .grid import SegmentGrid
 
@@ -74,8 +75,12 @@ class SegmentTables(Correction):
         precision="single",
         signal_floor=1e-2,
         xp=np,
+        native_kernel=None,
     ):
         super().__init__(precision=precision, signal_floor=signal_floor, xp=xp)
+        self._native_kernel = native_kernel
+        self._exact_fft = None
+        self._segment_map = self._band_start = None
         self.grid = grid
         self.tail = float(tail)
         self.n_side = int(n_side)
@@ -92,8 +97,7 @@ class SegmentTables(Correction):
         self._node_index = self._table_segment = self._columns = None
 
     def delta(self, values: NodeValues, tracks, rows):
-        """``(len(rows), nch, NT, NF)`` complex128, a non-contiguous view of an ``NF + 1``
-        column buffer: tables on mode-1 segments, the exact difference ``X(proposal) - X_ref``
+        """``(len(rows), nch, NT, NF)`` complex128: tables on mode-1 segments, the exact difference ``X(proposal) - X_ref``
         on mode-2 segments, zero elsewhere."""
         xp, grid = self.xp, self.grid
         if self._exact.size and not _has_exact_channels(tracks):
@@ -102,9 +106,20 @@ class SegmentTables(Correction):
             )
         rows = np.asarray(rows, dtype=np.int64)
         nch = values.dz.shape[2]
-        out = xp.zeros((rows.size, nch, grid.start.size, grid.num_freqs + 1), dtype=xp.complex128)
-        self._add_tables(out, values.dz[xp.asarray(rows)])
-        if self._exact.size:
+        dz = values.dz[xp.asarray(rows)]
+        shape = (rows.size, nch, grid.start.size)
+        if self._native_kernel is None:
+            out = xp.zeros((*shape, grid.num_freqs + 1), dtype=xp.complex128)
+            self._add_tables(out, dz)
+        else:
+            out = xp.empty((*shape, grid.num_freqs), dtype=xp.complex128)
+            self._native_kernel(out, xp.ascontiguousarray(dz), self.tables, self._segment_map,
+                                self._node_index, self._band_start)
+        if self._exact_fft is not None:
+            exact = xp.asarray(self._exact)
+            for rr, ss, pixels in self._exact_fft.blocks(tracks, rows):
+                out[rr, :, exact[ss], :] = pixels - self.X_ref[:, ss]
+        elif self._exact.size:
             exact = xp.asarray(self._exact)
             for i, row in enumerate(rows):  # out[i, :, exact] would put the segments first
                 x = self._exact_transform(tracks, int(row), self._exact, self._step)
@@ -113,8 +128,10 @@ class SegmentTables(Correction):
 
     def _forget_reference(self) -> None:
         super()._forget_reference()
+        self._exact_fft = None
         self.segment_mode = self.tables = self.band_lo = self.X_ref = None
         self._tabled = self._exact = self._step = None
+        self._segment_map = self._band_start = None
         self._node_index = self._table_segment = self._columns = None
 
     def _prepare(self, tracks0) -> np.ndarray:
@@ -135,9 +152,6 @@ class SegmentTables(Correction):
         unique, node_index = np.unique(halves.ravel(), return_inverse=True)
         node_index = node_index.reshape(halves.shape)
         pairs = np.concatenate([node_index[:, :2], node_index[:, 1:]])
-        columns = band_lo.T[:, :, None] - grid.bin_lo + np.arange(width)  # (C, NT_tab, W)
-        columns[(columns < 0) | (columns >= grid.num_freqs)] = grid.num_freqs
-        columns = columns.astype(np.int32)  # at most NF
         # _limit: a signal must not reach a zero segment (on a contiguous grid, the extent of the
         # other segments); every zero segment lies wholly before or after the reference's signal
         s_lo, s_hi = _row0(tracks0.signal_span())
@@ -146,8 +160,18 @@ class SegmentTables(Correction):
 
         self.segment_mode, self.tables, self.band_lo = mode, tables, band_lo
         self._tabled, self._exact, self._step = tabled, exact, step
-        self._node_index, self._columns = xp.asarray(node_index), xp.asarray(columns)
-        self._table_segment = xp.asarray(tabled)[:, None]
+        self._node_index = xp.asarray(node_index, dtype=xp.int64)
+        if self._native_kernel is None:
+            columns = band_lo.T[:, :, None] - grid.bin_lo + np.arange(width)  # (C, NT_tab, W)
+            columns[(columns < 0) | (columns >= grid.num_freqs)] = grid.num_freqs
+            columns = columns.astype(np.int32)  # at most NF
+            self._columns = xp.asarray(columns)
+            self._table_segment = xp.asarray(tabled)[:, None]
+        else:
+            segment_map = np.full(mode.size, -1, dtype=np.int64)
+            segment_map[tabled] = np.arange(tabled.size)
+            self._segment_map = xp.asarray(segment_map)
+            self._band_start = xp.ascontiguousarray(band_lo - grid.bin_lo, dtype=xp.int64)
         self._pairs = np.unique(pairs, axis=0)  # overlapping segments share pairs
         self._need = (float(self._begin[tabled[0]]), float(self._end[tabled[-1]]))
         self._limit = (
@@ -165,7 +189,16 @@ class SegmentTables(Correction):
                 f"{self._exact.size} segments are exact; the reference's tracks at the nodes lack "
                 "exact_channels."
             )
-        x_ref = self._exact_transform(ref, 0, self._exact, self._step)
+        if self._native_kernel is None:
+            x_ref = self._exact_transform(ref, 0, self._exact, self._step)
+        else:
+            nch = self.E0.shape[1]
+            self._exact_fft = ExactSegmentFFT(self.grid, self._exact, self._step, nch,
+                                              self.max_elements, self.xp)
+            x_ref = self.xp.empty((nch, len(self._exact), self.grid.num_freqs),
+                                  dtype=self.xp.complex128)
+            for _, ss, pixels in self._exact_fft.blocks(ref, [0]):
+                x_ref[:, ss] = pixels[0]
         if not bool(self.xp.isfinite(x_ref).all()):
             raise ValueError("The reference's exact_channels are not finite on exact segments.")
         self.X_ref = x_ref

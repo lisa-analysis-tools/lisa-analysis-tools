@@ -34,6 +34,10 @@ AMP = (1.0, 0.6, 0.3, 0.0)
 RAMP = 3000.0
 #: Native nodes for the fading reference: 600 s apart, so +-16 of them span +-9600 s.
 NATIVE = np.arange(0.0, T + 1.0, 600.0)
+#: Centre of the near-null of the dipping reference [s], and the window its error is measured in.
+DIP, NEAR_DIP = DAY, np.abs(TIMES - DAY) < 600.0
+#: The envelope refinement as the MBHB factory sets it.
+REFINED = {"refine": 0.1, "lo": 0.005}
 
 
 class _FadingChirps(ChirpTracks):
@@ -54,6 +58,28 @@ class _FadingChirps(ChirpTracks):
         return (self.envelope(t)[row] * np.exp(1j * self.carrier(t)[row])).real.sum(axis=0)
 
 
+class _DippingChirps(ChirpTracks):
+    """The chirps through a near-null at ``DIP``: every channel's envelope times
+    ``(u + i depth) / sqrt(u^2 + 1)``, ``u = (t - shift - DIP) / width``, while the carriers stay
+    smooth; ``shift`` [s] moves the whole signal in time (an arrival-time change)."""
+
+    width = 300.0
+
+    def __init__(self, offsets, *, shift=0.0, depth=0.05, **kwargs):
+        super().__init__(offsets, **kwargs)
+        self.shift, self.depth = float(shift), float(depth)
+
+    def envelope(self, t):
+        u = (np.asarray(t, dtype=np.float64) - self.shift - DIP) / self.width
+        return super().envelope(t) * (u + 1j * self.depth) / np.sqrt(u**2 + 1.0)
+
+    def carrier(self, t):
+        return super().carrier(np.asarray(t, dtype=np.float64) - self.shift)
+
+    def exact_channels(self, row, t):
+        return (self.envelope(t)[row] * np.exp(1j * self.carrier(t)[row])).real.sum(axis=0)
+
+
 def _onset(t):
     """``(1, M)``: a raised cosine from 0 to 1 over the first ``RAMP`` seconds, then flat."""
     t = np.asarray(t, dtype=np.float64)
@@ -67,12 +93,12 @@ def _chirps(offsets, components=4, cls=ChirpTracks, **kwargs):
     return cls(offsets, f0=F0[c], fdot=FDOT[c], amp=AMP[c], **kwargs)
 
 
-def _with_mode(params):
+def _with_mode(params, cls=ChirpTracks):
     """The chirps at ``params = (da, df, dphi, amp3)``: component 3 of amplitude ``amp3``, with
     no carrier (constant phase, as a mode that vanishes) where ``amp3 = 0``."""
     *offsets, amp3 = (float(np.ravel(p)[0]) for p in params)
     f0, fdot = (F0, FDOT) if amp3 else (F0[:3] + (0.0,), FDOT[:3] + (0.0,))
-    return ChirpTracks(offsets, t_hi=T, f0=f0, fdot=fdot, amp=AMP[:3] + (amp3,))
+    return cls(offsets, t_hi=T, f0=f0, fdot=fdot, amp=AMP[:3] + (amp3,))
 
 
 def _node_grid(tracks0):
@@ -231,14 +257,22 @@ class DenseTracksTest(unittest.TestCase):
         self.assertLess(_relative_error(dh, _truth(self.near, self.ref)), 1e-3)
 
     def test_zero_component_is_harmless(self):
-        with np.errstate(divide="raise", invalid="raise"), warnings.catch_warnings():
-            warnings.simplefilter("error")
-            four = _with_reference(_dense(), self.ref)
-            dh = _delta(four, self.near)
-        self.assertTrue(np.isfinite(dh).all())
-        # the same nodes without the zero component: bit for bit the same correction
-        three = _with_reference(_dense(node_grid=lambda _: four.nodes), _chirps([0, 0, 0], 3))
-        np.testing.assert_array_equal(dh, _delta(three, _chirps(self.near.offsets, 3)))
+        cases = {"given grid": (ChirpTracks, {}), "refined grid": (_DippingChirps, REFINED)}
+        for name, (cls, settings) in cases.items():
+            with self.subTest(name):
+                ref = _chirps([0, 0, 0], cls=cls)
+                with np.errstate(divide="raise", invalid="raise"), warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    four = _with_reference(_dense(**settings), ref)
+                    dh = _delta(four, _chirps(self.near.offsets, cls=cls))
+                self.assertTrue(np.isfinite(dh).all())
+                # the same nodes without the zero component: bit for bit the same correction
+                three = _dense(node_grid=lambda _: four.nodes, **settings)
+                three = _with_reference(three, _chirps([0, 0, 0], 3, cls=cls))
+                np.testing.assert_array_equal(three.nodes, four.nodes)
+                np.testing.assert_array_equal(
+                    dh, _delta(three, _chirps(self.near.offsets, 3, cls=cls))
+                )
 
     def test_single_precision_adds_little(self):
         d32 = _delta(self.dense, self.near)
@@ -312,19 +346,24 @@ class DenseTracksTest(unittest.TestCase):
         no carrier for its difference: a proposal that carries it would be heterodyned with an
         error of about its own size, so it falls back ("limit"); one that keeps it zero does not."""
 
-        def fallback(*params, **kwargs):
-            return (_with_mode(params).exact_channels(0, TIMES)[None],)
+        cases = {"given grid": (ChirpTracks, {}), "refined grid": (_DippingChirps, REFINED)}
+        for name, (cls, settings) in cases.items():
+            with self.subTest(name):
 
-        het = HeterodynedTemplate(fallback, lambda params, nodes: _with_mode(params), _dense())
-        het.set_reference(0.0, 0.0, 0.0, 0.0)
-        np.testing.assert_array_equal(het.correction.frozen.all(axis=1), [0, 0, 0, 1])
-        carried = (1e-3, self.df, 0.0, 1e-3)
-        np.testing.assert_array_equal(het(*carried)[0], fallback(*carried)[0])
-        np.testing.assert_array_equal(het.last_reason, ["limit"])
-        kept, h0 = (1e-3, self.df, 0.0, 0.0), fallback(0.0, 0.0, 0.0, 0.0)[0]
-        dh = het(*kept)[0] - h0
-        self.assertTrue(het.last_heterodyned[0])
-        self.assertLess(_relative_error(dh, fallback(*kept)[0] - h0), 1e-5)  # 5.8e-7
+                def fallback(*params, **kwargs):
+                    return (_with_mode(params, cls).exact_channels(0, TIMES)[None],)
+
+                tracks_of = lambda params, nodes: _with_mode(params, cls)  # noqa: E731
+                het = HeterodynedTemplate(fallback, tracks_of, _dense(**settings))
+                het.set_reference(0.0, 0.0, 0.0, 0.0)
+                np.testing.assert_array_equal(het.correction.frozen.all(axis=1), [0, 0, 0, 1])
+                carried = (1e-3, self.df, 0.0, 1e-3)
+                np.testing.assert_array_equal(het(*carried)[0], fallback(*carried)[0])
+                np.testing.assert_array_equal(het.last_reason, ["limit"])
+                kept, h0 = (1e-3, self.df, 0.0, 0.0), fallback(0.0, 0.0, 0.0, 0.0)[0]
+                dh = het(*kept)[0] - h0
+                self.assertTrue(het.last_heterodyned[0])
+                self.assertLess(_relative_error(dh, fallback(*kept)[0] - h0), 1e-5)  # 5.8e-7
 
     def test_nodes_where_the_reference_vanishes_are_left_out(self):  # else 0 / 0 at node 0
         for name, native_nodes in (("node grid", None), ("native nodes", NATIVE)):
@@ -349,6 +388,84 @@ class DenseTracksTest(unittest.TestCase):
             {k: v.tolist() for k, v in left_out.items()},
             {"node grid": [0, 1, 2], "native nodes": [0]},
         )
+
+
+class EnvelopeRefinementTest(unittest.TestCase):
+    """``refine``: nodes where the reference's envelope dips. The reference has a near-null at
+    day 1 (``|E0|`` down to 5 % over ~300 s in every channel, the carriers smooth); the proposal
+    arrives 1 s later, so its ratio to the reference carries ``-dt E0'/E0``, a bump at the dip that
+    the marching grid (nodes ~1e4 s apart, blind to the envelope) cannot follow."""
+
+    def setUp(self):
+        self.ref = _chirps([0.0, 0.0, 0.0], cls=_DippingChirps)
+        self.late = _chirps([0.0, 0.0, 0.0], cls=_DippingChirps, shift=1.0)
+        self.truth = _truth(self.late, self.ref)
+
+    def _error_near_the_dip(self, dense):
+        values = dense.relative_envelope(self.late)
+        dh = dense.delta(values, self.late, np.arange(1))[0]
+        return (
+            _relative_error(dh[:, NEAR_DIP], self.truth[:, NEAR_DIP]),
+            values,
+            dense.drift(values),
+        )
+
+    def test_off_is_the_given_grid(self):
+        given = _with_reference(_dense(), self.ref)
+        np.testing.assert_array_equal(given.nodes, _node_grid(self.ref))
+        # a reference without a dip asks for nothing: the same nodes, bit for bit the same dh
+        smooth, near = _chirps([0.0, 0.0, 0.0]), _chirps([1e-3, 1e-6, 0.1])
+        plain, refined = (_with_reference(_dense(**s), smooth) for s in ({}, {"refine": 0.1}))
+        np.testing.assert_array_equal(refined.nodes, plain.nodes)
+        np.testing.assert_array_equal(_delta(refined, near), _delta(plain, near))
+
+    def test_dip_defect_and_fix(self):
+        """Off: the error within 600 s of the dip is a quarter of dh there and the row is
+        accepted. On: the nodes follow the dip and the error falls below 1e-4 (3.7e-5)."""
+        given = _with_reference(_dense(lo=0.005), self.ref)
+        error, values, drift = self._error_near_the_dip(given)
+        self.assertGreater(error, 0.2)  # 0.25
+        self.assertTrue(values.ok[0] and drift[0] < 0.6)  # 3e-5: the drift does not see it
+        refined = _with_reference(_dense(**REFINED), self.ref)
+        error, values, drift = self._error_near_the_dip(refined)
+        self.assertLess(error, 1e-4)
+        self.assertTrue(values.ok[0] and drift[0] < 0.6)
+        # the extra nodes are sample times around the dip, a few tens of them
+        extra = np.setdiff1d(refined.nodes, given.nodes)
+        self.assertTrue(np.isin(extra, TIMES).all())
+        self.assertLessEqual(extra.size, 100)  # 70, graded out to 0.22 d from the dip
+        self.assertLess(np.abs(extra - DIP).max(), 0.25 * DAY)
+
+    def test_exact_zero_is_bounded(self):
+        """An envelope that is exactly zero at a sample (and a component of zero amplitude) asks
+        for a bounded number of nodes and gives a finite correction."""
+        ref = _chirps([0.0, 0.0, 0.0], 4, cls=_DippingChirps, depth=0.0)
+        late = _chirps([0.0, 0.0, 0.0], 4, cls=_DippingChirps, depth=0.0, shift=1.0)
+        self.assertEqual(np.abs(ref.envelope(np.array([DIP]))[0, :3]).max(), 0.0)
+        with np.errstate(divide="raise", invalid="raise"), warnings.catch_warnings():
+            warnings.simplefilter("error")
+            dense = _with_reference(_dense(**REFINED), ref)
+            dh = _delta(dense, late)
+        self.assertLessEqual(dense.nodes.size, 120)  # 89
+        self.assertTrue(np.isfinite(dh).all())
+
+    def test_node_cap(self):
+        dense = _with_reference(_dense(**REFINED), self.ref)
+        with self.assertRaisesRegex(ValueError, "max_nodes = 40"):
+            _with_reference(_dense(max_nodes=40, **REFINED), self.ref)
+        for refine in (0.0, -1.0):
+            with self.subTest(refine=refine), self.assertRaisesRegex(ValueError, "refine"):
+                _dense(refine=refine)
+        self.assertGreater(dense.nodes.size, 40)
+
+    def test_rows_are_independent(self):  # bit for bit, as a row alone, on the refined grid
+        dense = _with_reference(_dense(**REFINED), self.ref)
+        offsets = [[1e-3, 1e-6, 0.0], [-2e-3, 0.0, 0.3], [5e-4, -1e-6, -0.2]]
+        batch = _delta(dense, _chirps(offsets, cls=_DippingChirps), rows=[2, 0])
+        for k, row in enumerate([2, 0]):
+            with self.subTest(row=row):
+                single = _delta(dense, _chirps(offsets[row], cls=_DippingChirps))[0]
+                np.testing.assert_array_equal(batch[k], single)
 
 
 if __name__ == "__main__":

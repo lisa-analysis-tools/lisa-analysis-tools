@@ -20,6 +20,11 @@ MBHB onfly (default) or dense (PhenomTHMTDIWaveform with the on-the-fly onset ra
 scripts/validation/mojito_sources.py (parameters, window, ICRS orbits, waveform objects); no dense
 template then, and (a) compares the fallback with the mojito signal at the data's own spacing.
 
+Noise (--noise): by default every noise-weighted number uses the inverse 3 x 3 covariance of
+lisatools.sensitivity.XYZSensitivityBackend, configured as the run configuration NOISE_RUN
+configures it, on the harness's own STFT grid with the window of its templates convolved in
+(``--noise psd`` / ``psd-full``: the earlier per-channel weights).
+
     FEW_FILE_ALLOW_DOWNLOAD=0 FEW_FILE_EXTRA_PATHS=<FEW data> python \\
         scripts/validation/heterodyned_templates.py --source emri --preset plunging --fallback exact
     PYTHONPATH=<bbhx overlay>:<Phentax/src> python \\
@@ -50,11 +55,22 @@ STEP_SEARCH = {"emri": (1e-7, 4, 0.03, 1e-12), "mbh": (1e-8, 5, 0.05, 1e-30)}
 SHIFTS = (-300, -100, -30, -5, 5, 30, 100, 300)
 PRESETS, PRECISIONS = ("nonplunging", "plunging"), ("single", "double", "both")
 FALLBACKS = ("sparse", "exact", "dense", "onfly")
+#: [Hz] With ``--noise psd``, the upper end of every noise-weighted MBHB quantity. lisa_psd_x is
+#: zero at c / (2L) = 0.05996 Hz, inside the MBHB band: the two STFT bins next to it weigh up to
+#: 1e5 times the 0.01 Hz level, and an error that is not TDI-shaped is then measured there instead
+#: of where it is made (87 to 99.7 % of err on mojito rows 1 and 4). Below the cap <h|h> and
+#: <dh|dh> move by 0.1 % or less. ``--noise psd-full``: no cap (the tables before 2026-12-06).
+MBH_NOISE_BAND_MAX = 0.05
+MBH_ERROR_BUDGET = 0.1  # absolute norm of an accepted proposal's error, using windowed XYZ
+#: The run configuration whose noise model ``--noise backend`` uses: its global.yaml
+#: (``sensitivity``: class and kwargs) and the injections of blocks/psd.yaml and blocks/galfor.yaml.
+NOISE_RUN = os.path.join(REPO, "mojito_input", "mojito_run_2")
+NOISES = ("backend", "psd", "psd-full")
 DEFINITIONS = """\
-<a|b> = 2 Re sum over the STFT pixels of the data grid of conj(a) W b, W the inverse noise matrix
-  of a pixel of variance 0.5 S(f) T_seg mean(w^2). EMRI: analytic A, E, T TDI-2 sensitivities
-  applied to XYZ (het_inner_products_spike.Setup.Winv); MBHB: lisa_psd_x of the repro script on
-  each of X, Y, Z. <h|h> = SNR^2.
+<a|b> = 2 Re sum over the STFT pixels of the data grid of conj(a) W b, W = 2 / T_seg times the
+  inverse 3 x 3 noise covariance of a pixel (X, Y, Z; per segment with --noise backend), so that
+  <a|b> = 4 df Re sum conj(a) C^-1 b as lisatools.diagnostic.inner_product; the noise model is on
+  the '# noise' line. <h|h> = SNR^2.
 mismatch(a, b) = 1 - <a|b> / sqrt(<a|a> <b|b>).
 step of a parameter: the offset with <dh|dh> = 1, dh = fallback(reference + offset) -
   fallback(reference) (EMRI: both with the reference's FEW modes, as the spike), found as the
@@ -107,6 +123,20 @@ def parse_args():
     p.add_argument("--pin-fallback-modes", action="store_true", help="EMRI: the factory's option")
     p.add_argument("--a", type=float, default=2.0, help="MBHB: marching tolerance factor")
     p.add_argument("--edge-margin", type=float, default=300.0, help="MBHB [s]")
+    refine = "MBHB: envelope refinement k, or 'none'; None: the factory's"
+    p.add_argument("--refine", type=lambda v: v if v == "none" else float(v), help=refine)
+    p.add_argument("--lo", type=float, help="MBHB: usable-node threshold; None: the factory's")
+    noise = "backend: NOISE_RUN's XYZSensitivityBackend; psd: the earlier weights (MBHB capped at "
+    noise += "MBH_NOISE_BAND_MAX); psd-full: the earlier MBHB weight on the full band"
+    p.add_argument("--noise", choices=NOISES, default="backend", help=noise)
+    p.add_argument(
+        "--galfor",
+        type=float,
+        nargs=5,
+        metavar=("AMP", "ALPHA", "F1", "FKNEE", "F2"),
+        help="--noise backend: galactic foreground (the backend's galfor_params, physical units); "
+        "None: the injection of NOISE_RUN's galfor block (null there: no foreground)",
+    )
     grids = ("default", "marching")
     p.add_argument("--onfly-node-grid", choices=grids, default="default", help="MBHB fallback")
     p.add_argument("--onfly-a", type=float, default=1.0, help="MBHB: a of the marching node grid")
@@ -171,8 +201,110 @@ def progress(message, since):
 # ---- metrics ------------------------------------------------------------------------------------
 
 
-def pixel_weights(source, grid):
-    """``(X, Y, NF)`` inverse noise matrix of an STFT pixel (see the definitions)."""
+def noise_model(args):
+    """``(backend kwargs, [S_oms, S_tm], galfor_params or None)`` of ``--noise backend``: the
+    ``sensitivity`` section of NOISE_RUN's global.yaml, the noise amplitudes of its psd block's
+    injection (``10 ** logS``) and the foreground of ``--galfor`` (NOISE_RUN's galfor injection is
+    used only when it is null: there is no mapping of its prior basis here)."""
+    import yaml
+
+    def read(*path):
+        with open(os.path.join(NOISE_RUN, *path)) as f:
+            return yaml.safe_load(f)
+
+    sensitivity = read("global.yaml")["sensitivity"]
+    if sensitivity["class"] != "XYZSensitivityBackend":
+        raise SystemExit(f"{NOISE_RUN}: --noise backend needs XYZSensitivityBackend")
+    injection = read("blocks", "psd.yaml")["injection"]
+    amplitudes = np.array([10.0 ** injection["logS_oms"], 10.0 ** injection["logS_tm"]])
+    galfor = args.galfor
+    if galfor is None and read("blocks", "galfor.yaml").get("injection") is not None:
+        raise SystemExit(f"{NOISE_RUN}: its galfor block has an injection; pass it as --galfor")
+    return dict(sensitivity["kwargs"]), amplitudes, galfor
+
+
+def noise_description(args):
+    """The '# noise' header line."""
+    if args.noise != "backend":
+        cap = (
+            f"MBHB band capped at {MBH_NOISE_BAND_MAX:g} Hz" if args.noise == "psd" else "full band"
+        )
+        return (
+            f"noise: --noise {args.noise}: per channel, variance 0.5 S(f) T_seg mean(w^2); EMRI "
+            "analytic A, E, T TDI-2 sensitivities applied to XYZ; MBHB lisa_psd_x of the repro "
+            f"script on each of X, Y, Z ({cap}; zero at c / (2L) = 0.05996 Hz)"
+        )
+    kwargs, amplitudes, galfor = noise_model(args)
+    grid_kwargs = kwargs.pop("galactic_grid_kwargs", None)
+    settings = ", ".join(f"{k} {v}" for k, v in kwargs.items())
+    foreground = (
+        f"foreground {list(galfor)} (galactic grid {grid_kwargs}, t0 the data start)"
+        if galfor is not None
+        else "no foreground (the galfor block's injection is null; --galfor to set one)"
+    )
+    return (
+        f"noise: XYZSensitivityBackend of {os.path.relpath(NOISE_RUN, REPO)} ({settings}) on this "
+        "STFT grid, the window of its templates convolved in (window_values = the grid's window), "
+        f"S_oms {amplitudes[0]:.4g}, S_tm {amplitudes[1]:.4g} (its psd injection); {foreground}; "
+        "the orbits of the source; full 3 x 3 inverse per segment and pixel; not applied: the "
+        "run's filter responses and alias correction (these signals are neither filtered nor "
+        "decimated)"
+    )
+
+
+def noise_weights(args, source, grid, orbits):
+    """``(X, Y, NT or 1, NF)`` pixel weights ``W`` of :func:`make_inner` on ``grid``, by
+    ``--noise``; with the backend, also the line of its set-up."""
+    if args.noise != "backend":
+        band_max = MBH_NOISE_BAND_MAX if args.noise == "psd" else None
+        return pixel_weights(source, grid, band_max)[:, :, None, :], None
+
+    import resource
+
+    from lisatools.domains import STFTSettings
+    from lisatools.sensitivity import XYZSensitivityBackend
+
+    kwargs, amplitudes, galfor = noise_model(args)
+    grid_kwargs = kwargs.pop("galactic_grid_kwargs", None)
+    if galfor is not None and grid_kwargs:  # as the run builder: anchored at the data start
+        kwargs["galactic_grid_kwargs"] = {**grid_kwargs, "t0": grid.t0}
+    settings = STFTSettings(  # the harness's grid: its segments, bins and sample step
+        t0=grid.t0,
+        dt=grid.duration,
+        df=1.0 / grid.duration,
+        NT=grid.start.size,
+        NF=grid.nperseg // 2 + 1,
+        min_freq=(grid.bin_lo - 0.5) / grid.duration,
+        max_freq=(grid.bin_lo + grid.num_freqs - 0.5) / grid.duration,
+        sample_cadence=grid.dt,
+        force_backend="cpu",
+    )
+    if (settings.ind_min, settings.NF_active) != (grid.bin_lo, grid.num_freqs):
+        raise RuntimeError(f"{settings} is not the grid's band ({grid.bin_lo}, {grid.num_freqs}).")
+    tic, before = time.perf_counter(), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    backend = XYZSensitivityBackend(
+        orbits=orbits,
+        settings=settings,
+        force_backend="cpu",
+        window_values=np.asarray(grid.window),
+        **kwargs,
+    )
+    sens = backend("harness", amplitudes, galfor_params=galfor)
+    weights = 2.0 / grid.duration * np.asarray(sens.invC)  # (X, Y, NT, NF)
+    took = time.perf_counter() - tic
+    grew = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1e9  # bytes, macOS
+    line = (
+        f"noise backend: built in {took:.1f} s (galactic grid: {'yes' if galfor is not None else 'no'}), "
+        f"process peak +{grew:.2f} GB; weights {weights.shape} {weights.nbytes / 1e6:.0f} MB"
+    )
+    del backend, sens
+    gc.collect()
+    return weights, line
+
+
+def pixel_weights(source, grid, band_max=None):
+    """``(X, Y, NF)`` inverse noise matrix of an STFT pixel with ``--noise psd``: zero above
+    ``band_max`` [Hz] for an MBHB (None: the full band)."""
     freqs = (grid.bin_lo + np.arange(grid.num_freqs)) / grid.duration
     if source == "emri":
         import compare_sparse_stft_vs_dense as cmp
@@ -185,13 +317,19 @@ def pixel_weights(source, grid):
     import mbh_onfly_vs_pyresponse_repro as rep
 
     var = 0.5 * rep.lisa_psd_x(freqs) * grid.duration * np.mean(grid.window**2)
-    return np.eye(3)[:, :, None] / var
+    in_band = np.ones(freqs.size, bool) if band_max is None else freqs <= band_max
+    return np.eye(3)[:, :, None] * np.divide(1.0, var, out=np.zeros_like(var), where=in_band)
 
 
 def make_inner(weights):
+    """``inner(a, b)``: Re <a|b> of two ``(3, NT, NF)`` templates with the pixel weights
+    ``(X, Y, NF)`` (the same in every segment) or ``(X, Y, NT or 1, NF)``."""
+    if weights.ndim == 4 and weights.shape[2] == 1:
+        weights = weights[:, :, 0]
+    path = "xtk,xyk,ytk->" if weights.ndim == 3 else "xtk,xytk,ytk->"
+
     def inner(a, b):
-        """Re <a|b> of two ``(3, NT, NF)`` templates."""
-        return 2.0 * float(np.real(np.einsum("xtk,xyk,ytk->", np.conj(a), weights, b)))
+        return 2.0 * float(np.real(np.einsum(path, np.conj(a), weights, b)))
 
     return inner
 
@@ -216,13 +354,15 @@ def td_series(ctx, theta):
     return rep.first_signal(ctx.wf.get_td_signals(*theta, td_settings=ctx.td)).astype(float)
 
 
-def fft_snr(x, dt):
+def fft_snr(x, dt, band_max):
     """SNR of ``(3, N)`` samples with the MBHB spike's weighting: a full FFT of the series,
-    ``4 dt / N / lisa_psd_x(f)`` from 1e-5 to 0.1 Hz, summed over the channels."""
+    ``4 dt / N / lisa_psd_x(f)`` from 1e-5 Hz to ``band_max``, summed over the
+    channels."""
     import mbh_onfly_vs_pyresponse_repro as rep
 
     f = np.fft.rfftfreq(x.shape[-1], dt)
-    weight = np.where((f >= 1e-5) & (f <= 0.1), 1.0 / rep.lisa_psd_x(np.maximum(f, 1e-6)), 0.0)
+    band = (f >= 1e-5) & (f <= band_max)
+    weight = np.where(band, 1.0 / rep.lisa_psd_x(np.maximum(f, 1e-6)), 0.0)
     return np.sqrt(np.sum(np.abs(np.fft.rfft(x, axis=-1)) ** 2 * weight) * 4.0 * dt / x.shape[-1])
 
 
@@ -256,7 +396,8 @@ def describe(corr):
         segments = f"segments {tabled} from tables, {exact} exact, {zero} zero"
         return f"{corr.nodes.size} nodes; {segments}; {tables}; {held}"
     ratio, terms = int((np.asarray(corr.usable).sum(-1) >= 4).sum()), corr.usable[..., 0].size
-    nodes = f"{corr.nodes.size} marching nodes, {corr.times.size} samples"
+    refined = f" (marching, refined: refine {corr.refine:g}, lo {corr.lo:g})" if corr.refine else ""
+    nodes = f"{corr.nodes.size} nodes{refined}, {corr.times.size} samples"
     return f"{nodes}, {ratio} of {terms} (mode, channel) terms in ratio form; {held}"
 
 
@@ -337,7 +478,13 @@ def mojito_source(ctx, args, kind):
         over["waveform_kwargs"] = {**ms.MBH_PHENTAX, "coarse_graining_scale_factor": args.scale}
     if kind == "emri" and args.fallback == "sparse":
         over["cubic_tol"] = 0.03
-    span = src.orbit_span(args.start_freq) if kind == "mbh" else src.orbit_span()
+    if kind == "mbh" and args.start_freq is None:
+        lead = ms.verified_mbh_lead(src, args.sampling_dt, **over)
+        over["lead"] = lead
+        src.notes.append(f"validated automatic start (2PN input lead {lead / DAY:.3f} d)")
+        span = src.orbit_span(lead=lead)
+    else:
+        span = src.orbit_span(args.start_freq)
     orbit = ms.orbits(args.mojito, span)
 
     def build(sampling_dt):
@@ -347,24 +494,25 @@ def mojito_source(ctx, args, kind):
             )
         return ms.emri_waveform(src, orbit, sampling_dt=sampling_dt, **over)
 
-    ctx.mojito_lines = against_mojito(src, build(None), kind)
+    ctx.mojito_lines = against_mojito(src, build(None), kind, args)
     gc.collect()
     ctx.mojito_lines.append(f"  source: {'; '.join(src.notes)}")
     return src, build(args.sampling_dt), ms._template_grid(src, args.sampling_dt)  # private
 
 
-def against_mojito(src, wf, kind):
+def against_mojito(src, wf, kind, args):
     """(a) with ``--mojito``: the fallback at the catalogue parameters against the mojito signal on
-    the data's own spacing, with a flat and with the noise weight, and the two norms (EMRI: at the
-    mode thresholds 1e-3 and 1e-5)."""
+    the data's own spacing, with a flat and with the noise weight (``--noise``, on this grid), and
+    the two norms (EMRI: at the mode thresholds 1e-3 and 1e-5)."""
     from lisatools.reftemplate import segment_grid
 
     grid = segment_grid(wf)
     d = stft(grid, src.data)
     params = [np.atleast_1d(np.asarray(v, dtype=float)) for v in src.theta]
     flat = np.eye(3)[:, :, None] * np.ones(grid.num_freqs)
-    weights = {"flat": make_inner(flat), "noise": make_inner(pixel_weights(kind, grid))}
-    lines = []
+    noise, backend_line = noise_weights(args, kind, grid, wf.orbits)
+    weights = {"flat": make_inner(flat), "noise": make_inner(noise)}
+    lines = [f"  ({backend_line}, data spacing)"] if backend_line else []
     for eps in (1e-3, 1e-5) if kind == "emri" else (None,):
         tic = time.perf_counter()
         h = on_grid(wf(*params, **({} if eps is None else {"mode_selection_threshold": eps})), grid)
@@ -422,12 +570,16 @@ def setup_mbh(ctx, args):
     from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
 
     ctx.kw, ctx.names, ctx.scan = {}, list(MBH_NAMES), MBH_NAMES
+    # only the grid options given: a run without them measures the factory's defaults
+    grid_options = {} if args.lo is None else {"lo": args.lo}
+    if args.refine is not None:
+        grid_options["refine"] = None if args.refine == "none" else args.refine
     if args.mojito:  # no dense template: (a) is against the mojito signal
         src, ctx.wf, ctx.td = mojito_source(ctx, args, "mbh")
         ctx.theta0 = [float(v) for v in src.theta]
         ctx.t0, ctx.dt, ctx.wf_t0 = float(ctx.td.t0), float(ctx.td.dt), float(src.ref_epoch)
         ctx.grid, ctx.h_dense = segment_grid(ctx.wf), None
-        options = dict(fallback=None, a=args.a, max_drift=args.max_drift)
+        options = dict(fallback=None, a=args.a, max_drift=args.max_drift, **grid_options)
         ctx.make = partial(
             mbh_heterodyned_template, ctx.wf, edge_margin=args.edge_margin, **options
         )
@@ -448,7 +600,7 @@ def setup_mbh(ctx, args):
         ctx.h_dense, fallback = None, dense
     del dense, dense_grid
     gc.collect()
-    options = dict(fallback=fallback, a=args.a, max_drift=args.max_drift)
+    options = dict(fallback=fallback, a=args.a, max_drift=args.max_drift, **grid_options)
     ctx.make = partial(mbh_heterodyned_template, ctx.wf, edge_margin=args.edge_margin, **options)
 
 
@@ -560,6 +712,12 @@ def summarize(ctx, rows, scales):
         paths = Counter(r["path"] for r in mine)
         table(f"scale {s:g}: " + ", ".join(f"{p} {k}/{len(mine)}" for p, k in paths.items()))
         table(f"  err over the heterodyned rows: {stats(het, 'err')}")
+        if ctx.args.source == "mbh" and ctx.args.noise == "backend":
+            err = np.array([r["err"] for r in het])
+            misses = np.count_nonzero(~np.isfinite(err) | (err > MBH_ERROR_BUDGET))
+            table(
+                f"  accepted MBHB errors above {MBH_ERROR_BUDGET:g} or nonfinite: {misses}/{len(het)}"
+            )
         if ctx.args.source == "emri":
             table(f"  err free over the heterodyned rows: {stats(het, 'err_free')}")
             differ = [r["label"] for r in mine if r["list"] == "diff"]
@@ -666,7 +824,8 @@ def segment_location(ctx, rows):
         r = max(candidates, key=lambda row: row["err"])
         delta = host(het(*r["theta"], **ctx.kw)[0])[0]
         delta = delta - host(het.fallback(*r["theta"], **ctx.pinned)[0])[0]
-        per_segment = 2.0 * np.real(np.einsum("xtk,xyk,ytk->t", delta.conj(), ctx.weights, delta))
+        weights = np.broadcast_to(ctx.weights, (3, 3, *delta.shape[1:]))
+        per_segment = 2.0 * np.real(np.einsum("xtk,xytk,ytk->t", delta.conj(), weights, delta))
         shares = ", ".join(
             f"{k} {per_segment[v].sum() / per_segment.sum():.2f}" for k, v in groups.items()
         )
@@ -748,7 +907,10 @@ def reference(ctx, args):
     table(f"SNR {np.sqrt(inner(h0, h0)):.1f} (STFT pixels); {modes}{components}")
     if not emri:  # the reference's time series: the spike's SNR, and the error location below
         ctx.h0_td = td_series(ctx, theta0)
-        table(f"  SNR {fft_snr(ctx.h0_td, ctx.dt):.1f} with the spike's full-FFT weighting")
+        if args.noise != "backend":  # lisa_psd_x on a full FFT: the spike's, not the backend's
+            band_max = MBH_NOISE_BAND_MAX if args.noise == "psd" else 0.1
+            snr = fft_snr(ctx.h0_td, ctx.dt, band_max)
+            table(f"  SNR {snr:.1f} with the spike's full-FFT weighting through {band_max:g} Hz")
         grid_name = f"marching, a = {args.onfly_a:g}" if args.onfly_node_grid == "marching" else ""
         nodes = ctx.wf.build_tdi_tracks(*theta0).eval_times.shape[-1]
         table(f"  on-the-fly response nodes: {grid_name or 'default (phentax)'}, {nodes} per mode")
@@ -792,6 +954,8 @@ def main():
     if args.pin_fallback_modes:
         name += "_pinned"
     name += f"_{args.precision}" + (f"_mojito{args.index}" if args.mojito else "")
+    if args.noise != "backend":
+        name += f"_noise-{args.noise}"
     table = Table(os.path.join(args.out, f"{args.tag or args.source + '_' + name}.txt"))
 
     def shown(text):  # no absolute path of this machine in a table
@@ -805,11 +969,14 @@ def main():
     settings = "" if args.mojito else SETTINGS[args.source] + "\n"  # mojito: the loader's
     for line in (settings + DEFINITIONS).splitlines():
         table("# " + line)
+    table("# " + noise_description(args))
     tic = time.perf_counter()
     ctx = SimpleNamespace(args=args, table=table)
     (setup_emri if emri else setup_mbh)(ctx, args)
-    ctx.weights = pixel_weights(args.source, ctx.grid)
+    ctx.weights, backend_line = noise_weights(args, args.source, ctx.grid, ctx.wf.orbits)
     ctx.inner = inner = make_inner(ctx.weights)
+    if backend_line:
+        table(backend_line)
     ctx.het = het = ctx.make(precision="double" if args.precision == "double" else "single")
     ctx.het64 = ctx.make(precision="double") if args.precision == "both" else None
     table(
@@ -824,7 +991,7 @@ def main():
     for n in ctx.scan:
         sigma[n] = find_step(pinned, ctx.theta0, ctx.names.index(n), ctx.h0_pin, inner, search)
         progress(f"step of {n}: {sigma[n]:.3e}", tic)
-    table("(b) step (<dh|dh> = 1): " + ", ".join(f"{n} {sigma[n]:.3e}" for n in ctx.scan))
+    table("(b) step (<dh|dh> = 1): " + ", ".join(f"{n} {sigma[n]:.17g}" for n in ctx.scan))
     rng = np.random.default_rng(args.seed)
     if emri:  # the EMRI spike drew its injection first: its random directions come after
         for _ in ctx.scan:

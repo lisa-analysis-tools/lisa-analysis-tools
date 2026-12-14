@@ -367,17 +367,17 @@ def _read_back_response_on_window(wf, span, k0, h_plus, h_cross, ra, dec, t_out)
     return out
 
 
-def _response_waveform(offset, orbits, days=4.0):
+def _response_waveform(offset, orbits, days=4.0, dt=DT, buffer_time=10000):
     """An ``EMRITDIWaveform`` with production's response and without its FEW generator (its
     ``_apply_response`` needs none): data from 2e7 s, ``waveform_t0`` ``offset`` s before."""
     from lisatools.domains import TDSettings
     from lisatools.sources.waveformbase import TDPyResponseWaveformBase
 
     wf = EMRITDIWaveform.__new__(EMRITDIWaveform)
-    data = TDSettings(N=int(days * 86400 / DT), dt=DT, t0=2.0e7)
+    data = TDSettings(N=int(days * 86400 / dt), dt=dt, t0=2.0e7)
     TDPyResponseWaveformBase.__init__(
-        wf, waveform_t0=2.0e7 - offset, data_td_settings=data, sampling_frequency=1 / DT, orbits=orbits,
-        tukey_alpha=0.5, stft_dt=21600.0, freq_min=1e-4, freq_max=3e-2, force_backend="cpu")
+        wf, waveform_t0=2.0e7 - offset, data_td_settings=data, sampling_frequency=1 / dt, orbits=orbits,
+        tukey_alpha=0.5, stft_dt=2160*dt, freq_min=1e-4, freq_max=3e-2, buffer_time=buffer_time, force_backend="cpu")
     return wf
 
 
@@ -418,6 +418,37 @@ class FirstLabelTest(unittest.TestCase):
                 t_out = d0 + (j_first + np.arange(n_out)) * dt
                 k0, n_in, _n_zero = wr.window_input_range(wf, (t_w0, n), t_out[0], t_out[-1])
                 yield (t_w0, n), k0, rng.normal(size=n_in), rng.normal(size=n_in), t_out
+
+    def test_emri_windows_respect_full_output_at_both_half_sample_ties(self):
+        wf0 = self.waveforms["tie"]
+        item = synthetic_item(harmonics(), seed=71)
+        _, lam, beta = item[1]
+        def mode_sum(item, t, **kw):
+            return np.sin(0.0017 * t), np.cos(0.0021 * t)
+
+        for wf in [wf0, _response_waveform(86415.0, wf0.orbits),
+                   _response_waveform(-3.15, wf0.orbits, dt=6.3, buffer_time=18900)]:
+            n = 17000
+            t = np.arange(n) * wf.dt
+            hp, hc = mode_sum(item, t)
+            for unit in (True, False):
+                with self.subTest(w0=wf.waveform_t0, unit=unit), contextlib.ExitStack() as stack:
+                    if unit:
+                        stack.enter_context(mock.patch.object(wf.response, "get_projections"))
+                        stack.enter_context(mock.patch.object(wf.response, "get_tdi_delays",
+                            side_effect=lambda **kw: np.ones((3, wf.response.num_pts))))
+                    times, full = wf._apply_response(t, hp, hc, lam, beta, 0.0)
+                    for j in [-3, -2, -1, 0, 1]:
+                        target = times[-1:] + (j + 1) * wf.dt
+                        actual = EMRISparseSTFTWaveform._fallback_channels(
+                            wf, item, target, n, n, mode_sum=mode_sum)
+                        want = full[:, [j]] if j < 0 else np.zeros((3, 1))
+                        np.testing.assert_allclose(actual, want, atol=1e-12, rtol=1e-12)
+                    if unit:
+                        first = np.flatnonzero(full[0])[0]
+                        actual = EMRISparseSTFTWaveform._fallback_channels(
+                            wf, item, times[first:first+1], n, n, mode_sum=mode_sum)
+                        np.testing.assert_array_equal(actual, full[:,first:first+1])
 
     def test_matches_the_read_back(self):
         for name, wf in self.waveforms.items():

@@ -22,6 +22,7 @@ import numpy as np
 # stft_tof merge: fastlisaresponse is retired -- these live in
 # lisatools.response since Phase 3B/3E.
 from ..response import pyResponseTDI
+from ..response.local_clock import fixed_epoch, response_at_epoch
 from ..response.tdiconfig import TDIConfig
 from ..response.tdionfly import TDTDIonTheFly, TDTDIOutput
 
@@ -1209,13 +1210,21 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         # template is misaligned with the data — a O(1e-3) mismatch even when
         # all parameters are correct.  Compute t0_shift_to_data per source so
         # the response evaluates on the data grid (modulo integer offsets).
+        # At a half-sample tie, rint selects the even grid index. Left padding
+        # of odd length flips that parity, so choose the shift on the same
+        # first physical sample that this source would present on its own.
+        batch_size = shifted_t_arr.shape[0]
+        if num_pad is None:
+            first_valid = self.xp.zeros(batch_size, dtype=int)
+            physical_start = shifted_t_arr[:, 0]
+        else:
+            first_valid = self.xp.asarray(num_pad, dtype=int).reshape(batch_size)
+            physical_start = shifted_t_arr[self.xp.arange(batch_size), first_valid]
+        delta = self.data_t0 - physical_start
         if first_sample_index is None:
-            delta = self.data_t0 - shifted_t_arr[:, 0]
             t0_shift_to_data = delta - self.xp.rint(delta / self.dt) * self.dt
         else:
-            first = (shifted_t_arr[:, 0] if num_pad is None else
-                     shifted_t_arr[self.xp.arange(shifted_t_arr.shape[0]), self.xp.asarray(num_pad, dtype=int)])
-            t0_shift_to_data = (self.data_t0 - first) + self.xp.asarray(first_sample_index) * self.dt
+            t0_shift_to_data = delta + self.xp.asarray(first_sample_index) * self.dt
 
         first_label = shifted_t_arr[:, 0] + t0_shift_to_data
         start_inds = self.xp.maximum(
@@ -1288,11 +1297,7 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         # ``buffer_time`` *of each source's own waveform* (plus its leading padding),
         # and everything before data_t0 for that source (what the single-source trim
         # removes), so the output never depends on the batch companions' lengths.
-        batch_size, _, n_out = tdis.shape
-        if num_pad is None:
-            first_valid = self.xp.zeros(batch_size, dtype=int)
-        else:
-            first_valid = self.xp.asarray(num_pad).astype(int).reshape(batch_size)
+        n_out = tdis.shape[-1]
         zero_until = self.xp.maximum(first_valid + num_buffer_ponts, start_inds)
         keep = self.xp.arange(n_out)[None, :] >= zero_until[:, None]  # (Nbatch, Ntimes)
         # In place: ``tdis`` is a view of the fresh array built from the response
@@ -1426,13 +1431,16 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         data_t0: float = None,
         tukey_alpha: float = 0.01,
         force_backend: str = "cpu",
+        response_epoch: Optional fixed absolute time in seconds near the observation.
+            Delayed mode and orbit evaluations subtract this origin for all parameter rows.
+            Detector output labels and support use the observation clock. The default is None.
         node_grid: ``None`` (default) runs the response at the input times. Else a callable
             ``node_grid(times (n,), frequencies (S, n), amplitudes (S, n)) -> (K,)`` returning a
             binary's response nodes, increasing, from ``times[0]`` to ``times[-1]``, K >= 4, from
             the host times of its samples and the frequencies and amplitude magnitudes of its S
-            modes (e.g. :func:`lisatools.reftemplate.marching.marching_node_grid`). It runs on the
-            host, once per binary and per call (marching ``a = 1`` on a 12.8-day MBHB: 0.09 s of a
-            0.88 s template), so it is a per-proposal host step until it is ported.
+            modes (e.g. :func:`lisatools.reftemplate.marching.marching_node_grid`). A grid can
+            implement ``select_times(times, *, xp)`` to select nodes from the binary's times
+            directly on the waveform backend.
     """
 
     def __init__(
@@ -1453,6 +1461,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         output_backend: str = None,
         force_backend: str = "cpu",
         node_grid: Callable | None = None,
+        response_epoch: float | None = None,
     ) -> None:
 
         if tdi_channels != "XYZ":
@@ -1491,6 +1500,12 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         self.zero_inclination = zero_inclination
         self.node_grid = node_grid
+        self._response_epoch = fixed_epoch(response_epoch)
+
+    @property
+    def response_epoch(self):
+        """Fixed origin in absolute seconds for delayed response arithmetic only."""
+        return getattr(self, "_response_epoch", None)
 
     @property
     def wrapper_kwargs(self):
@@ -1823,10 +1838,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         A binary's tracks come from its own samples alone, whatever its batch companions: the
         binaries of a batch that differ in their numbers of samples, pad points or nodes (their
-        layout) run as separate batches, the parts of :class:`OnFlyTracks`. Each part costs its own
-        input splines, kernel launch, output splines and dense evaluation; the pad points depend on
-        the sky (``|delay|``), so a typical MCMC batch has one part per binary. A kernel taking one
-        spline length per row would run it in one launch.
+        layout) keep separate fits, the parts of :class:`OnFlyTracks`. The standard route calls
+        the response per part. The optional native batch response evaluates several layouts
+        together with each part's own input and output lengths.
 
         Args:
             evaluation_times: Strictly increasing detector-frame times (K,), K >= 4 (K >= 2
@@ -1881,6 +1895,11 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         num_binaries, num_modes = input_amplitudes.shape[:2]
         num_sub = num_binaries * num_modes
+        # A shared sky coordinate or merger time still needs one entry per binary
+        # before computing detector delays and expanding the sky across modes.
+        inclination, psi, ra, dec, merger_time = (
+            self.xp.broadcast_to(p, (num_binaries,)) for p in (inclination, psi, ra, dec, merger_time)
+        )
 
         if len(input_times.shape) == 2 and (input_times.shape[0] == num_binaries):
             input_times = self.xp.repeat(input_times, num_modes, axis=0)
@@ -1930,10 +1949,14 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         keys, part_of = np.unique(layout, axis=0, return_inverse=True)
         settings = (num_modes, evaluation_times, fill_splines)
         if keys.shape[0] == 1:
-            nodes = None if grids is None else self.xp.concatenate(grids)
+            nodes = None
+            if grids is not None:
+                nodes = grids[0] if len(grids) == 1 else self.xp.concatenate(grids)
             return self._build_rows(samples, delay, buffer_time, sky, *settings, nodes)
 
         parts = []
+        batched = getattr(self, "_batch_responses", None)
+        prepared = []
         for k, num_samples in enumerate(keys[:, 0]):
             binaries = np.flatnonzero(part_of.ravel() == k)
             rows = (binaries[:, None] * num_modes + np.arange(num_modes)).ravel()
@@ -1942,8 +1965,15 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             sky_rows = tuple(p[index] for p in sky)
             nodes = None if grids is None else self.xp.concatenate([grids[b] for b in binaries])
             per_row = (delay[index], buffer_time[index], sky_rows)
-            part = self._build_rows(own, *per_row, *settings, nodes)
-            parts.append((rows, part))
+            if batched is None:
+                parts.append((rows, self._build_rows(own, *per_row, *settings, nodes)))
+            else:
+                inputs, metadata = self._prepare_response_rows(own, *per_row, *settings, nodes)
+                prepared.append((rows, inputs, metadata))
+        if prepared:
+            outputs = batched(self, [inputs for _, inputs, _ in prepared], fill_splines)
+            for (rows, inputs, metadata), output in zip(prepared, outputs, strict=True):
+                parts.append((rows, self._finish_response_rows(output, inputs[0], *metadata)))
         return _join_tracks(parts, self.xp)
 
     def _response_node_refiner(self, intrinsic, keywords, merger_time):
@@ -1978,6 +2008,17 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         amplitudes, phases), pads and nodes have the same lengths; ``delay``, ``buffer_time`` and
         ``sky`` (inclination, psi, ra, dec) hold one value per sub-source. ``nodes``: their
         ``node_grid`` nodes (SSB frame), else the input times."""
+        inputs, metadata = self._prepare_response_rows(
+            samples, delay, buffer_time, sky, num_modes, evaluation_times, fill_splines, nodes)
+        batched = getattr(self, "_batch_responses", None)
+        if batched is None:
+            output = self._response_at_nodes(*inputs, fill_splines)
+        else:
+            output, = batched(self, [inputs], fill_splines)
+        return self._finish_response_rows(output, inputs[0], *metadata)
+
+    def _prepare_response_rows(self, samples, delay, buffer_time, sky, num_modes,
+                               evaluation_times, fill_splines, nodes):
         input_times, input_amplitudes, input_phases = samples
         num_sub = input_times.shape[0]
 
@@ -2009,21 +2050,13 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             buffer_time=buffer_time,
         )
 
-        tdi_generator = TDTDIonTheFly(
-            evaluation_times,
-            padded_amplitudes,
-            padded_phases,
-            sampling_frequency=self.sampling_frequency,
-            num_sub=num_sub,
-            t_input=padded_times,
-            tdi_config=self.tdi_config,
-            orbits=self.orbits,
-            force_backend=self.force_backend,
-        )
+        inputs = evaluation_times, padded_times, padded_amplitudes, padded_phases, sky
+        metadata = num_modes, mode_times, input_amplitudes, inside, own_nodes
+        return inputs, metadata
 
-        # step 4: generate the TDI on-the-fly response for each source and mode
-        tdi_spline = tdi_generator(*sky, return_spline=fill_splines)
-
+    def _finish_response_rows(self, tdi_spline, evaluation_times, num_modes, mode_times,
+                              input_amplitudes, inside, own_nodes):
+        num_sub = input_amplitudes.shape[0]
         # step 5.5: extend TDI spline domain to safely taper the signal to zero.
         # STFT boundary snapping in `get_dense_times` can expand the domain by thousands of
         # seconds. Anchoring the spline's immediate edges at zero ensures that out-of-bounds
@@ -2070,6 +2103,27 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             mode_amplitudes=input_amplitudes,
             inside=inside,
         )
+
+    def _response_at_nodes(self, evaluation_times, padded_times, padded_amplitudes,
+                           padded_phases, sky, fill_splines):
+        """Delayed TDI response of one compatible mode layout on its detector-time nodes."""
+        if getattr(self, "response_epoch", None) is not None:
+            return response_at_epoch(self, evaluation_times, padded_times, padded_amplitudes,
+                                     padded_phases, sky, fill_splines)
+        tdi_generator = TDTDIonTheFly(
+            evaluation_times,
+            padded_amplitudes,
+            padded_phases,
+            sampling_frequency=self.sampling_frequency,
+            num_sub=evaluation_times.shape[0],
+            t_input=padded_times,
+            tdi_config=self.tdi_config,
+            orbits=self.orbits,
+            force_backend=self.force_backend,
+        )
+
+        # step 4: generate the TDI on-the-fly response for each source and mode
+        return tdi_generator(*sky, return_spline=fill_splines)
 
     def evaluate_tdi_tracks(self, tracks: OnFlyTracks) -> Tuple[NDArrayLike, NDArrayLike]:
         """

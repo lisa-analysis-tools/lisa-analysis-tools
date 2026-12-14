@@ -29,26 +29,14 @@ from __future__ import annotations
 from typing import Tuple
 
 import jax
+jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
+from .array_exchange import device as _to_jnp
+
 NLINKS = 6
 NSC = 3
-
-
-def _to_jnp(arr) -> jnp.ndarray:
-    """Convert numpy/cupy arrays to jnp.
-
-    ``cupy`` arrays go through ``cp.asnumpy`` first so we don't
-    force a JAX dependency on cupy.
-    """
-    try:
-        import cupy as cp
-        if isinstance(arr, cp.ndarray):
-            arr = cp.asnumpy(arr)
-    except (ImportError, ModuleNotFoundError):
-        pass
-    return jnp.asarray(np.asarray(arr))
 
 
 @jax.tree_util.register_pytree_node_class

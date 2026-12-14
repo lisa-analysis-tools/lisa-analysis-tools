@@ -7,6 +7,13 @@ fallback, a full template generator (by default the waveform itself). The object
 the waveform and returns what it returns, `(template, start_freqs, start_times)` on the full STFT
 grid of the data.
 
+Both source factories accept `correction_backend`. Use `"array"` for the NumPy/CuPy control,
+`"native"` for the compiled CPU or CUDA implementation, and `"jax"` to run the correction and
+supported response operations in JAX from the external generator's tracks. The default,
+`"auto"`, uses the registered native correction kernels when available. Choose the MBHB
+algorithm separately with `method="sparse"` or `method="native_hermite"`; a `NativeKnotGrid`
+can thin the response grid of the latter. [Port coverage](porting.md) · [JAX examples](jax.md)
+
 Each template is a sum of components (EMRI harmonics, MBHB modes); in each TDI channel a component
 is `Re[E exp(i Psi)]`, with the carrier `Psi` increasing in time and the envelope `E` complex and
 slow (its tracks). A proposal enters `dh` through `zeta = E exp(i (Psi - Psi0))` at the nodes
@@ -71,7 +78,7 @@ template, start_freqs, start_times = het(*[[v, v] for v in theta0])
   on the same STFT grid. With `node_grid=marching_node_grid(a=1)` the on-the-fly waveform is twice
   as fast, but each proposal marches its own nodes (`err` 8.2e-2 at ten steps, near the merger).
 
-## When a row is heterodyned
+## Row validity for EMRI tables and the sparse MBHB method
 
 `het.last_reason` gives per row `"heterodyned"` or the first rule failed: `"tracks"` (e.g. another
 harmonic list), `"components"`, `"span"` (tracks short of what the backend needs), `"limit"` (signal
@@ -80,7 +87,7 @@ or equal-mass MBHB reference), `"not finite"` (at a node or in the template), `"
 change of the phase of `zeta / E0` between neighbouring nodes, counted where both envelopes exceed
 1% of that pair's peak.
 
-- `max_drift` [rad], default 0.6, uncalibrated: the largest drift met at ten steps was 0.087.
+- `max_drift` (default 0.6 rad) selects rows for fallback when their node-to-node drift exceeds the threshold. Measure weighted waveform error separately.
 - EMRI `tail` [s], default 64800 (18 h): segments within `tail` of the end of the reference's
   tracks are computed from each proposal's exact time series. `n_side`, default 60: bins kept on
   each side of a harmonic's track in the tables (not the waveform's own `n_side`), calibrated for a
@@ -88,16 +95,21 @@ change of the phase of `zeta / E0` between neighbouring nodes, counted where bot
 - MBHB `edge_margin` [s], default 300: a proposal's tracks must cover the reference's span less
   `edge_margin` at each end, and its signal stay within that span plus `edge_margin`. `a`, default
   2: the nodes are marched along the reference's modes (Cornish, arXiv:2609.28316, Sec. II.3), every
-  tolerance scaled by `a`; `a = 2` gives 141 nodes, where phentax's grid has 4976.
-- `precision="single"` (default) keeps the tables, the dense reference tracks, the spline
-  coefficients and the sample offsets in single precision; `h0`, the carriers and the node values
-  stay double.
+  tolerance scaled by `a`. `refine`, default 0.1, adds sample times to the reference's grid where
+  its TDI envelope varies quickly, including near response nulls. `lo`, default 0.005, sets the
+  minimum usable envelope relative to its local peak. Use `refine=None, lo=0.03` for the original
+  marching grid.
+- `precision="single"` (default) stores EMRI moment tables in complex64 and accumulates their
+  corrections in complex128. For the sparse MBHB method it stores the dense reference tracks,
+  correction spline coefficients and sample offsets in single precision. The reference pixels,
+  carrier phases and node changes retain double precision.
 
 ## Limits measured so far
 
 `err = sqrt(<delta|delta>)`, `delta` the heterodyned minus the fallback template, is the standard
 deviation of the `logL` error over noise; a step is the offset of one parameter with `<dh|dh> = 1`.
-Worst `err` at one / ten steps, one source each, on a CPU (`scripts/validation/heterodyned_out/`):
+Initial synthetic CPU baselines in `scripts/validation/heterodyned_out/`, worst `err` at one and ten
+steps. The MBHB figures below use the original marching grid and analytic noise weights.
 
 - EMRI, 8 d, no plunge, SNR 50: 7.3e-5 / 7.7e-4 (`n_side` 30: 1.8e-4 / 1.9e-3; full band: 5.2e-5 /
   5.4e-4). The tail also applies at the end of the data, where this source needs none: `tail=0`
@@ -108,16 +120,81 @@ Worst `err` at one / ten steps, one source each, on a CPU (`scripts/validation/h
   the start (masses, merger time, sky) leave about 7e-3 in the first day, as the correction keeps
   the reference's onset; a start moved by +300 s is still heterodyned, with `err` 0.13 (2.5e-4 of
   `sqrt(<dh|dh>)`). Spins: 2.2e-4 / 2.3e-3. Signal starting before the data: 1.4e-4 / 1.4e-3.
-- Single precision moves the template by at most 9.6e-6.
-- Batch rows equal their single calls bit for bit for EMRIs. MBHB rows agree to 1e-10 of the peak
-  (phentax's batched modes are not bit-identical to single calls); with a marching `node_grid` a
-  row's nodes then move by 1e-7 s, and its node count could change by one on another source.
+- On these historical fixtures the largest measured change from single-precision storage was 9.6e-6.
+- Batch rows must equal their single calls bit for bit, including frequency and time labels.
+  The MBHB generator computes each binary's intrinsic modes with the singleton layout before
+  grouping compatible TDI responses. The package timing check exercises singles and reordered batches.
 - CPU time per call, heterodyned / fallback: EMRI 8 d 0.042 / 0.298 s, EMRI 36 d 0.201 / 1.287 s,
   MBHB 0.121 / 1.770 s. A reference takes 1.0 s, 8.5 s, 5.0 s and holds 13 MB, 119 MB, 68 MB.
-- Not measured: anything on a GPU or with JAX; the mojito sources; the share of proposals a real
-  chain keeps inside the rule (all validation proposals at one and ten steps were heterodyned).
+- The Mojito catalogue results are in `scripts/validation/heterodyned_out/mojito/SUMMARY.md`.
+  The new MBHB tables use the refined grid and the Run 2 XYZ covariance convolved with the
+  validation STFT window. Each noise model defines its own proposal step sizes. Matched probes
+  show opposite accuracy effects from refinement on MBHBs 5 and 17. An in-band onset is a separate
+  source of large errors, so verify the waveform's actual onset when configuring a pre-data lead.
+- GPU and JAX timings and the fraction of proposals accepted by the rule in a real chain are open.
+
+## Choosing the MBHB response knots
+
+The default sparse method evaluates the XYZ response at the reference's marching-grid
+nodes. The Hermite method evaluates the reference and the proposal on each binary's own
+response grid. It forms their demodulated difference in double precision and applies the
+same STFT as the fallback. Both methods return the same waveform fields.
+
+Full and intermediate Hermite use binary64 regardless of the sparse-method `precision`
+setting. On a shared detector clock, a bound on relative carrier-phase variation strictly
+above 0.6 rad selects direct spline samples for that mode in that occupied subcell.
+The row can still be heterodyned. `last_exact_phase_samples` counts those mode-samples.
+At unmatched samples the correction subtracts the full reference and adds the proposal
+from its configured grid, each where supported and on its own clock. Check the returned
+template against full fallback to measure its absolute weighted error.
+
+```python
+from lisatools.reftemplate import NativeKnotGrid
+from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
+
+sparse = mbh_heterodyned_template(wf, method="sparse")
+native = mbh_heterodyned_template(wf, method="native_hermite")
+intermediate = mbh_heterodyned_template(
+    wf, method="native_hermite", response_grid=NativeKnotGrid(4, edge_seconds=3600)
+)
+intermediate.set_reference(*theta0)
+h, start_freqs, start_times = intermediate(*theta)
+```
+
+Use an on-the-fly waveform with its original intrinsic grid for `wf`. The example keeps
+every fourth interior response knot and every knot within an hour of either end. To
+test a smaller reduction, `NativeKnotGrid(8, edge_seconds=3600, keep=7)` drops one in
+eight interior knots. Both settings retain the full reference template and fallback.
+The reduced-grid method also retains the full reference fit for samples exposed by a
+moving signal boundary. The four Hermite subdivisions inside a knot interval reuse
+its spline coefficients.
+
+Validate a grid against both the full-knot correction and the independent fallback
+at the same physical proposals. A `heterodyned` route records which template ran.
+The absolute weighted residual measures whether that template met the 0.1 budget.
+The retained knot fraction needed to meet it varies across the catalogue.
+[Mojito results and sweep](../../scripts/validation/heterodyned_out/mojito/native_spline/README.md)
+
+For GPU throughput, build the matching LAT CUDA backend and run the paired benchmark
+on the GPU with the Mojito dataset available via `MOJITO_DATA_PATH`. The default validation
+preset reads the Run 2 frequency band, window and noise-processing settings. Each timing
+includes the proposal waveform, routing and STFT. The runner also compares each
+batch row with its singleton and a reversed batch, and measures both absolute error
+and normalized mismatch against the full on-the-fly waveform. Add `--require-budget`
+when a run should fail on any accepted row above 0.1. The setup record identifies
+the compiled projector or array implementation used.
+
+```sh
+python scripts/validation/mbh_knot_timing.py --backend cuda12x --stage S4 --index 19 \
+    --correction-backend native --stft-preset run2 --directions mixed --stride 4 --edge-seconds 3600 --batches 1 4 8 16 \
+    --repeat 3 --out mbhb19-gpu.jsonl
+```
 
 ## Adding a source
+
+The [STFT consolidation plan](consolidation.md) maps the direct and heterodyned
+waveforms for both sources and describes the shared grid, overlap and validation work.
+The [GPU validation commands](gpu-validation.md) cover numerical parity and end-to-end timings.
 
 Outside `lisatools.reftemplate`, which never imports from `lisatools.sources`, write:
 1. A `CarrierTracks` class: `num_rows`, `num_components`, `ok` `(R,)`; `envelope(t)` `(R, C, nch,
@@ -128,3 +205,12 @@ Outside `lisatools.reftemplate`, which never imports from `lisatools.sources`, w
 3. A factory returning `HeterodynedTemplate(fallback, tracks_of, correction, max_drift)` with
    `SegmentTables(segment_grid(wf))` or `DenseTracks(sample_times, node_grid, to_domain)`, and a
    fallback that puts every batch on one fixed grid (`SegmentGrid.place`), as the two factories do.
+
+## Reference-free EMRI execution
+
+For a configured `EMRISparseSTFTWaveform`, `waveform.with_jax()` returns a callable on
+the same grid with the same FEW generator and mode-selection rules. It computes the
+delayed TDI tracks and their band-limited Fresnel sum in JAX. Its exact-fill route uses
+the waveform's configured response convention. The original callable provides the native
+CPU or CUDA control. The Run 2 parity driver checks the pixels and both placement labels and
+repeats the physical proposals in reordered batches. [Device commands](gpu-validation.md)

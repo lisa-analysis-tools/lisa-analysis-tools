@@ -11,6 +11,7 @@ from gpubackendtools import wrapper
 import time
 import h5py
 from .directresponse import ecliptic_to_icrs, warn_deprecated_frame_conversion
+from .local_clock import orbit_arguments
 
 try:
     import cupy as cp
@@ -192,6 +193,7 @@ class TDIonTheFly(FastLISAResponseParallelModule):
         orbits: Optional[Orbits] = EqualArmlengthOrbits,
         tdi_chan="XYZ",
         force_backend=None,
+        *, _orbit_epoch=None,
     ):
 
         # setup all quantities
@@ -202,6 +204,7 @@ class TDIonTheFly(FastLISAResponseParallelModule):
 
         # setup TDI information
         self.tdi_chan = tdi_chan
+        self._orbit_epoch = _orbit_epoch
         super().__init__(force_backend=force_backend)
 
         # setup orbits
@@ -260,7 +263,8 @@ class TDIonTheFly(FastLISAResponseParallelModule):
 
         # pycppdetector_args triggers lazy configuration if needed.
         with _stage("3a2_OrbitsWrap", self.xp):
-            self.cpp_orbits = self.backend.OrbitsWrap(*self._orbits.pycppdetector_args)
+            args = orbit_arguments(self._orbits.pycppdetector_args, self._orbit_epoch)
+            self.cpp_orbits = self.backend.OrbitsWrap(*args)
     
     @property
     def citation(self):

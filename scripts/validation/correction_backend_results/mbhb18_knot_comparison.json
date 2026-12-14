@@ -1,0 +1,71 @@
+{
+  "source": "S4_mbh18",
+  "backend": "cpu",
+  "binary_sha256": "17e4cb3273377ed623a545a105377919f7798e705731665b6a105c0254006aa6",
+  "checked_inputs": "All setup fields equal except mbhb_grid, stride and keep.",
+  "reference": [
+    11819689.732199997,
+    5405225.836919999,
+    -0.1278766201232866,
+    0.5007290688254868,
+    61128.74112902759,
+    0.8175850132930255,
+    2.267026728679152,
+    3.106656407651742,
+    4.016646424125452,
+    -0.3433144952663676,
+    7946050.389868506
+  ],
+  "mixed": [
+    11819692.41841295,
+    5405228.901305353,
+    -0.12787522928112774,
+    0.5007137607912796,
+    61150.3198078907,
+    0.8176638543561603,
+    2.266767368897018,
+    3.1067693679247474,
+    4.016706650780107,
+    -0.34320700991349223,
+    7946080.391692123
+  ],
+  "common_clock_samples": 10916,
+  "reference_only_samples": 6,
+  "proposal_only_samples": 6,
+  "physical_error_budget": 0.1,
+  "intermediate_knots": 627,
+  "full_knots": 834,
+  "records": {
+    "mbhb18_cpu_intermediate_final.jsonl": "caea1ec91ae2d55bf97c33a401a576ddb6b672a75b4f9a302ea9a8915d9d77f0",
+    "mbhb18_cpu_full_final.jsonl": "b41554c1ca75f462b908b1aed91a1a626b9e28edb0f0f9a6dee115d46f315080"
+  },
+  "comparison": {
+    "array": {
+      "intermediate_error": 0.3641816313826367,
+      "full_error": 0.0021663835597623858,
+      "error_ratio_intermediate_over_full": 168.10579536644056,
+      "intermediate_mismatch": 2.2330920982654517e-07,
+      "full_mismatch": 7.901166140128983e-12,
+      "intermediate_within_budget": false,
+      "full_within_budget": true
+    },
+    "native": {
+      "intermediate_error": 0.3641816313810759,
+      "full_error": 0.0021663835605823497,
+      "error_ratio_intermediate_over_full": 168.10579530209301,
+      "intermediate_mismatch": 2.2330920982616337e-07,
+      "full_mismatch": 7.901166144802244e-12,
+      "intermediate_within_budget": false,
+      "full_within_budget": true
+    },
+    "jax": {
+      "intermediate_error": 0.36418163122936115,
+      "full_error": 0.0021663830244538535,
+      "error_ratio_intermediate_over_full": 168.10583683426506,
+      "intermediate_mismatch": 2.2330920963128923e-07,
+      "full_mismatch": 7.901162230276875e-12,
+      "intermediate_within_budget": false,
+      "full_within_budget": true
+    }
+  }
+}

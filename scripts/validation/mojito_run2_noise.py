@@ -2,9 +2,8 @@
 
 GeneralSetup preprocesses the observed L1 data and gives XYZSensitivityBackend the
 resulting power response, signed aliases, orbit and sample window. The MBH move
-passes the model's original windowed dt*rfft pixels to the XYZ likelihood. Contract
-these pixels with the segment-resolved weights in direct_stft_run2.segment_inner.
-Build the weights outside timing.
+passes the model's original windowed dt*rfft pixels to the XYZ likelihood. Use
+`make_inner(weights)` directly on these pixels. Build the weights outside timing.
 
 The default fixes the PSD at the Run 2 block's injection and sets the foreground
 to zero. A historical walker used its own PSD and foreground. With a supplied

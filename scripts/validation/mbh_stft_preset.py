@@ -6,10 +6,20 @@ preset reads the segment, band, cadence and taper from the stock global.yaml.
 
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
 RUN2_YAML = Path(__file__).resolve().parents[2] / "mojito_input/mojito_run_2/global.yaml"
+
+
+def add_stft_preset_argument(parser):
+    parser.add_argument(
+        "--stft-preset",
+        choices=("run2", "historical"),
+        default="run2",
+        help="analysis segment, cadence, band and window (default: run2 from global.yaml)",
+    )
 
 
 @dataclass(frozen=True)
@@ -29,6 +39,40 @@ class STFTPreset:
             freq_max=self.freq_max,
             tukey_alpha=self.taper_s / self.segment_s,
         )
+
+    def orbit_kwargs(self):
+        """Forward to every orbit constructor, including a GPU waveform's CPU noise twin."""
+        if self.name == "historical":
+            return {}
+        from mojito_run2_noise import run2_armlength
+
+        return {"armlength": run2_armlength()}
+
+    def noise_weights(self, grid, orbit, *, input_dt):
+        """Return CPU weights and the noise setup to archive with this grid."""
+        if self.name == "historical":
+            import heterodyned_templates as h
+
+            noise = SimpleNamespace(noise="backend", galfor=None)
+            weights, _ = h.noise_weights(noise, "mbh", grid, orbit)
+            return weights, h.noise_description(noise)
+
+        from mojito_run2_noise import run2_noise_weights
+
+        weights, meta = run2_noise_weights(grid, orbit, input_dt=input_dt)
+        required = (
+            "highpass",
+            "lowpass",
+            "downsample",
+            "upstream_aafilter",
+            "alias_correction",
+            "signed_alias_hz",
+        )
+        if not all(meta.get(k) for k in required):
+            raise ValueError("Run 2 noise setup must record the filters and signed aliases")
+        if not meta["sensitivity_kwargs"]["convolve_window"]:
+            raise ValueError("Run 2 noise must convolve the STFT sample window")
+        return weights, meta
 
     def checked_grid(self, wf):
         """Check the template grid against the data-side STFT factory and raw windowfun."""
@@ -89,6 +133,8 @@ class STFTPreset:
 
 def load_stft_preset(name="run2", *, global_yaml=RUN2_YAML):
     """Read only the relevant config sections. Loading the whole run would probe GPUs."""
+    if name == "historical":
+        return STFTPreset(name, 5.0, 86400.0, 1e-5, 0.1, 0.01 * 86400.0)
     if name != "run2":
         raise ValueError(f"Unknown STFT preset {name!r}")
 

@@ -67,6 +67,9 @@ namespace nb = nanobind;
 // implementation live in binding_flr.cxx, which is compiled into the
 // pycppdetector nanobind module alongside this file.
 void response_part(nb::module_ &m);
+void mbh_hermite_part(nb::module_ &m);
+void reftemplate_part(nb::module_ &m);
+void ragged_tdi_part(nb::module_ &m);
 void direct_family_part(nb::module_ &m);
 
 // ============================================================================
@@ -906,7 +909,7 @@ static void stft_fresnel_sum_tracks(
     int num_segments, int num_freqs, double f_min, double scale, int num_components,
     array_type<int> component_row, array_type<int> half_width, array_type<double> amp,
     array_type<double> phase, array_type<double> f, array_type<double> fdot,
-    array_type<double> slope)
+    array_type<double> slope, bool absolute_derivative)
 {
     if ((num_rows <= 0) || (num_channels <= 0) || (num_segments <= 0) || (num_freqs <= 0) ||
         (num_components < 0))
@@ -932,6 +935,7 @@ static void stft_fresnel_sum_tracks(
     args.f = track_sum_pointer(f, "f", tracks);
     args.fdot = track_sum_pointer(fdot, "fdot", tracks);
     args.slope = (slope.size() == 0) ? nullptr : track_sum_pointer(slope, "slope", tracks);
+    args.absolute_derivative = absolute_derivative;
 #if !(defined(__CUDA_COMPILATION__) || defined(__CUDACC__))
     for (size_t i = 0; i < components; i += 1)
         if ((args.component_row[i] < 0) || (args.component_row[i] >= num_rows))
@@ -1089,7 +1093,7 @@ void domains_part(nb::module_ &m) {
          nb::arg("out"), nb::arg("num_rows"), nb::arg("num_channels"), nb::arg("num_segments"),
          nb::arg("num_freqs"), nb::arg("f_min"), nb::arg("scale"), nb::arg("num_components"),
          nb::arg("component_row"), nb::arg("half_width"), nb::arg("amp"), nb::arg("phase"),
-         nb::arg("f"), nb::arg("fdot"), nb::arg("slope"),
+         nb::arg("f"), nb::arg("fdot"), nb::arg("slope"), nb::arg("absolute_derivative") = false,
          nb::call_guard<nb::gil_scoped_release>(),
          "Add the windowed transforms of chirping tracks into dense STFT templates\n"
          "(see lat_stft_track_sum.hh). slope may be an empty array (constant envelope).")
@@ -1126,6 +1130,9 @@ NB_MODULE(pycppdetector, m) {
     // 2026-06-04 in favor of the canonical OrbitsWrap; CubicSplineWrap
     // moved to GBT's `interp` module 2026-06-10.)
     response_part(m);
+    mbh_hermite_part(m);
+    reftemplate_part(m);
+    ragged_tdi_part(m);
     direct_family_part(m);
     // 2026-06 domains consolidation: STFT/FD domain wraps (STFTDomainWrap,
     // FDDomainForStftWrap, STFTFresnelWrap) from binding_domains.hpp.

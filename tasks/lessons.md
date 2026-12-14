@@ -141,3 +141,29 @@ waveform holds ~5.5 GB and that only one FEW-heavy process may run at a time, an
 Rule: on this machine run only the test modules the change touches, one process at a time, in the foreground,
 and report the peak memory (`/usr/bin/time -l`). A whole-suite run or a base-vs-branch re-run of unrelated
 modules is something to ask for first, with the expected memory, or to hand over as a command.
+
+## 2026-12-10 — test the correction itself
+
+For cross-backend parity, choose pixel and noise-weighted tolerances against the measured
+proposal displacement before running the real cases. Verify that a missing or reversed
+correction fails even when every backend agrees at the reference.
+
+Segment-route diagnostics use the waveform's array backend. Reuse the sweep's
+explicit device-to-host conversion in validation reports and exercise it with an
+array that refuses implicit NumPy conversion.
+
+Scope the approved 0.1 physical approximation budget to accepted MBHB proposals against
+full fallback. Label any EMRI comparison to 0.1 as a diagnostic.
+
+Compare EMRI response support against the global detector lattice and the
+segment-local clock at fractional cadences. Exercise a genuine off-grid query,
+both half-sample rounding parities, and the first and last live sample of a
+local window against the full response. Use the response cadence for its buffer.
+
+## 2026-12-10 — broadcast effective MBHB parameters
+
+When the waveform chooses a reference time it derives the reference frequency from the start frequency. Select effective frequency options before broadcasting source rows. Test ignored vectors, active vectors, and constructor defaults through the public waveform and its matching correction and fallback.
+
+For concurrent edits in one waveform module, agree on hunk ownership before
+staging. Check both the staged and unstaged diffs; a path-limited commit of
+the working file includes the other owner's unstaged hunks.

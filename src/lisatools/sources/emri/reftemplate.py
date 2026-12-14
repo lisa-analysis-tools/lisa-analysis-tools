@@ -10,6 +10,8 @@ that it has the reference's harmonics.
 
 from __future__ import annotations
 
+from functools import partial
+
 import numpy as np
 
 from ...reftemplate import HeterodynedTemplate, segment_grid
@@ -35,8 +37,11 @@ class EMRICarrierTracks:
             first row that has harmonics).
     """
 
-    def __init__(self, source, expected_mkn=None):
+    def __init__(self, source, expected_mkn=None, *, native_kernel=None):
         self.source, xp = source, source.xp
+        self._eval_envelope = source.eval_envelope
+        if native_kernel is not None and hasattr(source, "native_eval_envelope"):
+            self._eval_envelope = partial(source.native_eval_envelope, kernel=native_kernel)
         rows, mkn = source.component_row, source.component_mkn
         if expected_mkn is None:
             expected_mkn = mkn[rows == rows[0]] if rows.size else np.zeros((0, 3), np.int64)
@@ -55,7 +60,8 @@ class EMRICarrierTracks:
         index = np.flatnonzero(self.ok[rows]).reshape(self._ok_rows.size, self.num_components)
         self._index = xp.asarray(index)
         # s: the direction of each carrier between the ends of its track span
-        carrier = source.eval_envelope(np.array([-np.inf, np.inf]))[2]
+        self._last = (None, None)
+        carrier = self._evaluate(np.array([-np.inf, np.inf]))[2]
         self._sign = xp.where(carrier[:, 1] < carrier[:, 0], -1.0, 1.0)[:, None, None]
         self._last = (None, None)  # (t, source.eval_envelope(t)) of the last call
 
@@ -90,7 +96,7 @@ class EMRICarrierTracks:
         """The source's ``eval_envelope(t)``, kept for a next call with the same object ``t``:
         the core asks the envelope and the carrier at the same nodes in turn."""
         if self._last[0] is not t:
-            self._last = (t, self.source.eval_envelope(t))
+            self._last = (t, self._eval_envelope(t))
         return self._last[1]
 
     def _rows(self, values, dtype):
@@ -112,6 +118,7 @@ def emri_heterodyned_template(
     overlap=1,
     window=None,
     pin_fallback_modes=False,
+    correction_backend="auto",
 ) -> HeterodynedTemplate:
     """:class:`HeterodynedTemplate` of a sparse EMRI ``waveform``, corrected by segment tables.
 
@@ -138,6 +145,8 @@ def emri_heterodyned_template(
             full band on an 8 d source with a Tukey window of alpha = 0.5; calibrated on that one
             source, not for other windows (the boxcar of ``tukey_alpha = 0`` included).
         precision: As :class:`SegmentTables`.
+        correction_backend: `"auto"`, `"array"`, `"native"` or `"jax"`.
+            Selects the correction implementation on the waveform's external tracks.
         overlap: Of :func:`segment_grid`. The waveform makes the contiguous grid only: with
             ``overlap > 1`` a ``fallback`` must produce the overlapping grid (used as given), and
             ``window`` is required.
@@ -187,10 +196,24 @@ def emri_heterodyned_template(
         fallback = waveform  # already on the data grid
     elif overlap == 1:
         fallback = _on_data_grid(fallback, grid, xp)
-    correction = SegmentTables(grid, tail=tail, n_side=n_side, precision=precision, xp=xp)
+    options = dict(tail=tail, n_side=n_side, precision=precision, xp=xp)
+    if correction_backend == "jax":
+        from ...jax.reftemplate.corrections import JaxSegmentTables
+        from ...jax.reftemplate.emri import response_waveform
+        from ...jax.reftemplate.tracks import JaxEMRICarrierTracks
+
+        correction = JaxSegmentTables(grid, **options)
+        tracks_of = _ReferenceModeTracks(response_waveform(waveform), JaxEMRICarrierTracks)
+    else:
+        from ...reftemplate._native import resolve_kernel
+
+        kernel = resolve_kernel(waveform, correction_backend, "reftemplate_segment_tables")
+        correction = SegmentTables(grid, native_kernel=kernel, **options)
+        nodes_kernel = resolve_kernel(waveform, correction_backend, "reftemplate_emri_nodes")
+        tracks_of = _ReferenceModeTracks(waveform, partial(EMRICarrierTracks, native_kernel=nodes_kernel))
     return _EMRIHeterodynedTemplate(
         fallback,
-        _ReferenceModeTracks(waveform),
+        tracks_of,
         correction,
         max_drift=max_drift,
         pin_fallback_modes=pin_fallback_modes,
@@ -250,14 +273,15 @@ class _ReferenceModeTracks:
     reference's harmonics ``mkn`` (against its own while ``mkn`` is None). A call changes
     neither: the template's reference step sets both."""
 
-    def __init__(self, waveform):
+    def __init__(self, waveform, carrier_tracks=EMRICarrierTracks):
         self.waveform = waveform
+        self.carrier_tracks = carrier_tracks
         self.modes = self.mkn = None
 
     def __call__(self, params, nodes, **kwargs):
         kwargs = _few_keywords(params, kwargs)
         source = self.waveform._track_source(*params, **{**kwargs, "mode_selection": self.modes})[0]
-        return EMRICarrierTracks(source, self.mkn)
+        return self.carrier_tracks(source, self.mkn)
 
     def _modes_of(self, params, kwargs):
         """FEW's modes of row 0 of ``params``: one ``few_holder`` call, as the source makes it."""

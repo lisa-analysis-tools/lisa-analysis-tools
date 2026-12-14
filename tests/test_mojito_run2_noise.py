@@ -15,7 +15,8 @@ from lisatools.utils.utility import windowfun
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "validation"))
 import mojito_run2_noise as noise
-from scripts.mbh.direct_stft_run2 import segment_inner
+import mojito_sources as sources
+from heterodyned_templates import make_inner
 
 sys.path.pop(0)
 
@@ -36,6 +37,42 @@ def orbit():
         LINKS=[12, 23, 31, 13, 32, 21],
         get_light_travel_times=lambda t, links: 8.29 + links * 0.001 + (t - 1e8) * 1e-8,
     )
+
+
+@pytest.mark.parametrize("phase", [0, 1])
+def test_brick_filter_context_keeps_decimation_phase(tmp_path, monkeypatch, phase):
+    """The first analysed sample can be the odd input sample of a decimation pair."""
+    import h5py
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts/validation"))
+    import emri_run2_brick as brick
+
+    index = np.arange(120)
+    origin, input_dt = 100.25, 2.5
+    with h5py.File(path := tmp_path / "source.h5", "w") as file:
+        file.attrs["laser_frequency"] = 2.0
+        file.create_group("tdis/sampling").attrs.update(t0=origin, size=index.size, dt=input_dt)
+        for ch, name in enumerate(("X2", "Y2", "Z2")):
+            file[f"tdis/{name}"] = 2.0 * (index + 100 * ch)
+
+    class Decimate:
+        def __init__(self, times, data, fs, verbose):
+            self.times, self.data = times, data
+
+        def process(self, **filters):
+            self.times, self.data = self.times[::2], self.data[:, ::2]
+
+    monkeypatch.setattr(brick, "BaseProcessingStep", Decimate)
+    settings = brick.DataSection.model_validate(brick.read_yaml(brick.RUN2_YAML)["data"])
+    first = 40 + phase
+    start = origin + first * input_dt
+    grid = SegmentGrid(start, 5.0, np.array([0, 8]), 8, np.ones(8), 0, 5)
+    source = SimpleNamespace(brick=path, t0=start, t_end=start + 80)
+    expected = first + 2 * np.arange(16) + 100 * np.arange(3)[:, None]
+    target = grid.transform(expected.reshape(3, 2, 8))
+    for left_seconds in (0, 20, 200):
+        actual = brick.brick_pixels(source, grid, settings, 0, left_days=left_seconds / 86400)
+        np.testing.assert_array_equal(actual, target)
 
 
 def _power(f):
@@ -93,7 +130,7 @@ def test_source_local_weights_against_engine_inputs(grid, orbit):
     h[:, 1, -2] = [1j, 2.0, 0.5 - 1j]
     h_bin = h[:, 1, -2]
     expected = 4 * settings.df * np.vdot(h_bin, inv[:, :, 1, -2] @ h_bin).real
-    assert segment_inner(h, h, weights).sum() == pytest.approx(expected, rel=1e-10)
+    assert make_inner(weights)(h, h) == pytest.approx(expected, rel=1e-10)
     assert expected > 0
 
 
@@ -143,22 +180,22 @@ def test_rejects_mismatched_comparison_grids(grid, orbit):
         noise.run2_noise_weights(grid, orbit, input_dt=2.5)
 
 
-def test_span_reader_passes_nominal_length_and_frame(monkeypatch):
+def test_orbits_uses_configured_armlength_only_on_request(monkeypatch):
     import lisatools.detector
-    import mojito_run2_orbits as reader
 
-    class Probe:
-        def __init__(self, filename, **kwargs):
+    class TestL1:
+        def __init__(self, brick, **kwargs):
             self.kwargs = kwargs
 
         def _ensure_configured(self):
             pass
 
-    monkeypatch.setattr(lisatools.detector, "L1Orbits", Probe)
-    monkeypatch.setattr(reader, "_root", lambda _: "root")
-    monkeypatch.setattr(reader, "_brick", lambda *_: "brick")
+    monkeypatch.setattr(lisatools.detector, "L1Orbits", TestL1)
+    monkeypatch.setattr(sources, "_root", lambda _: "root")
+    monkeypatch.setattr(sources, "_brick", lambda *_: "brick")
+    assert sources.orbits().kwargs == dict(force_backend="cpu", frame="icrs")
     arm = noise.run2_armlength()
     assert arm == 2493162305.42235
-    assert reader.orbits(armlength=arm, force_backend="cuda12x").kwargs == dict(
-        armlength=arm, frame="icrs", force_backend="cuda12x"
+    assert sources.orbits(force_backend="cuda12x", armlength=arm).kwargs == dict(
+        force_backend="cuda12x", frame="icrs", armlength=arm
     )

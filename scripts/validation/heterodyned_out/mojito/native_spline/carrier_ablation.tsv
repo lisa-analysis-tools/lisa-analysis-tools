@@ -1,0 +1,31 @@
+case	direction	scale	stride	prop_full_knots	prop_coarse_knots	method	mesh	err_vs_full	mismatch_vs_full	err_vs_hermite4
+S2_mbh19	reference	0	2	2861	1462	normal_thinned	thinned_union	0.0	0.0	0.0
+S2_mbh19	reference	0	2	2861	1462	full_env_full_carrier	full_union	0.0	0.0	0.0
+S2_mbh19	reference	0	2	2861	1462	coarse_env_coarse_carrier	full_union	0.0	0.0	0.0
+S2_mbh19	reference	0	2	2861	1462	full_env_coarse_carrier	full_union	0.0	0.0	0.0
+S2_mbh19	reference	0	2	2861	1462	coarse_env_full_carrier	full_union	0.0	0.0	0.0
+S2_mbh19	reference	0	8	2861	412	normal_thinned	thinned_union	0.0	0.0	0.0
+S2_mbh19	reference	0	8	2861	412	full_env_full_carrier	full_union	0.0	0.0	0.0
+S2_mbh19	reference	0	8	2861	412	coarse_env_coarse_carrier	full_union	0.0	0.0	0.0
+S2_mbh19	reference	0	8	2861	412	full_env_coarse_carrier	full_union	0.0	0.0	0.0
+S2_mbh19	reference	0	8	2861	412	coarse_env_full_carrier	full_union	0.0	0.0	0.0
+S2_mbh19	random 0	1	2	2861	1462	normal_thinned	thinned_union	0.1067578736013332	5.095965784078726e-10	0.10675787360206129
+S2_mbh19	random 0	1	2	2861	1462	full_env_full_carrier	full_union	1.4044871184185705e-10	8.744225588764329e-28	0.0
+S2_mbh19	random 0	1	2	2861	1462	coarse_env_coarse_carrier	full_union	0.10675787360051206	5.095965783998117e-10	0.10675787360124003
+S2_mbh19	random 0	1	2	2861	1462	full_env_coarse_carrier	full_union	1.674852118923871e-07	1.254032312242169e-21	1.6747946393437282e-07
+S2_mbh19	random 0	1	2	2861	1462	coarse_env_full_carrier	full_union	0.10675787477965021	5.095965896988935e-10	0.10675787478037825
+S2_mbh19	random 0	1	8	2861	412	normal_thinned	thinned_union	0.16907721542816445	1.278169866967715e-09	0.16907721542653553
+S2_mbh19	random 0	1	8	2861	412	full_env_full_carrier	full_union	1.4044871184185705e-10	8.744225588764329e-28	0.0
+S2_mbh19	random 0	1	8	2861	412	coarse_env_coarse_carrier	full_union	0.16907721535506764	1.278169865860975e-09	0.16907721535343861
+S2_mbh19	random 0	1	8	2861	412	full_env_coarse_carrier	full_union	6.724560041240294e-05	2.02165793362489e-16	6.724557437715281e-05
+S2_mbh19	random 0	1	8	2861	412	coarse_env_full_carrier	full_union	0.16907905254922673	1.278197699967082e-09	0.16907905254760794
+S2_mbh19	random 0	10	2	2861	1462	normal_thinned	thinned_union	0.12763697775699478	7.261150018737024e-10	0.12763697768340365
+S2_mbh19	random 0	10	2	2861	1462	full_env_full_carrier	full_union	1.91117945026413e-08	1.6269296327595516e-23	0.0
+S2_mbh19	random 0	10	2	2861	1462	coarse_env_coarse_carrier	full_union	0.12763697818674807	7.261150068018003e-10	0.1276369781131582
+S2_mbh19	random 0	10	2	2861	1462	full_env_coarse_carrier	full_union	1.0532484366625003e-06	4.750867862806577e-20	1.0532714058791527e-06
+S2_mbh19	random 0	10	2	2861	1462	coarse_env_full_carrier	full_union	0.12763697089879986	7.261149328697946e-10	0.12763697082522196
+S2_mbh19	random 0	10	8	2861	412	normal_thinned	thinned_union	0.19216450703014618	1.6458532488613165e-09	0.19216450712503128
+S2_mbh19	random 0	10	8	2861	412	full_env_full_carrier	full_union	1.91117945026413e-08	1.6269296327595516e-23	0.0
+S2_mbh19	random 0	10	8	2861	412	coarse_env_coarse_carrier	full_union	0.19216467652941646	1.6458561464633845e-09	0.1921646766243223
+S2_mbh19	random 0	10	8	2861	412	full_env_coarse_carrier	full_union	0.0003805422454709219	6.215400319623246e-15	0.00038054343793940886
+S2_mbh19	random 0	10	8	2861	412	coarse_env_full_carrier	full_union	0.1921616727307463	1.645797381109822e-09	0.1921616728232212

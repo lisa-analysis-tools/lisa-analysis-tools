@@ -202,19 +202,23 @@ class HeterodynedTemplate:
             parameter a scalar or ``(B,)`` and each extra ``(B, ...)`` (start frequencies,
             times). It must put every batch on one fixed grid: the same template tail whatever
             the rows, and extras that do not depend on the row (heterodyned rows take the
-            reference's). In a mixed batch it is called on the other rows only, with ``**kwargs``
-            unchanged.
+            reference's). In a mixed batch it is called on the other rows only.
         tracks_of: ``tracks_of(params, nodes, **kwargs) -> CarrierTracks`` of the rows of
             ``params`` (a tuple); ``nodes=None`` asks for tracks that answer at any time.
         correction: A :class:`Correction` backend.
         max_drift: Largest drift of a heterodyned row [rad].
+        row_keywords: Names of keyword parameters that follow the same row selection as
+            positional parameters. All other keyword arguments are shared across rows.
     """
 
-    def __init__(self, fallback, tracks_of, correction: Correction, max_drift: float = 0.6):
+    def __init__(
+        self, fallback, tracks_of, correction: Correction, max_drift: float = 0.6, *, row_keywords=()
+    ):
         self._generator = fallback
         self.tracks_of = tracks_of
         self.correction = correction
         self.max_drift = float(max_drift)
+        self._row_keywords = frozenset(row_keywords)
         self._reference = None  # fallback output of the reference: (h0, *extras), one row
         self.last_heterodyned = np.zeros(0, dtype=bool)
         self.last_drift = np.zeros(0)
@@ -247,8 +251,13 @@ class HeterodynedTemplate:
         """The templates of ``params``: the same tuple as ``fallback(*params, **kwargs)``."""
         if self._reference is None:
             raise RuntimeError("HeterodynedTemplate: call set_reference before asking templates.")
-        num = max(int(np.size(p)) for p in params)
+        row_keys = self._row_keywords.intersection(kwargs)
+        num = max((int(np.size(p)) for p in params), default=1)
         tracks = self.tracks_of(params, self.correction.nodes, **kwargs)
+        # A keyword can supply the batch when all positional arguments are shared.
+        # An inactive keyword (e.g. MBHB ref_freq with a time reference) adds no rows.
+        if num == 1 and tracks.num_rows != 1 and row_keys:
+            num = max(int(np.size(kwargs[k])) for k in row_keys)
         values = self.correction.relative_envelope(tracks)
         drift = self.correction.drift(values)
         if drift.size != num:
@@ -271,6 +280,8 @@ class HeterodynedTemplate:
             return self._generator(*params, **kwargs)
         if others.size == 0:
             return heterodyned
+        for key in row_keys:
+            kwargs[key] = _take(kwargs[key], others, num)
         fallback = self._generator(*(_take(p, others, num) for p in params), **kwargs)
         return tuple(_merge(a, b, rows, others) for a, b in zip(heterodyned, fallback))
 

@@ -405,6 +405,8 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
     Args:
         *args: As :class:`EMRITDIWaveform`; ``stft_dt`` is required.
         n_side: Bins kept beyond half a harmonic's sweep, each side.
+        linear_envelope: Include the signed response-amplitude spline derivative in each
+            track's midpoint expansion. Default False keeps the constant-amplitude transform.
         cubic_tol: Largest phase [rad] the linear chirp may leave out at a segment edge before
             the segment is filled from the exact time series.
         max_half_width: Largest band half-width [bins] of a track segment (``None``: no cap).
@@ -425,12 +427,13 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
 
     def __init__(self, *args: Any, n_side: int = 30, cubic_tol: float = 0.03,
                  max_half_width: Optional[int] = None, sparse_dt: float = 43200.0,
-                 stop_taper: float = 120.0, fallback_via_polarizations: bool = False,
+                 stop_taper: float = 120.0, fallback_via_polarizations: bool = False, linear_envelope: bool = False,
                  **kwargs: Any):
         super().__init__(*args, **kwargs)
         if self.analysis_domain != "STFT":
             raise ValueError("EMRISparseSTFTWaveform needs an STFT analysis domain (stft_dt).")
         self.n_side = int(n_side)
+        self.linear_envelope = bool(linear_envelope)
         self.cubic_tol = float(cubic_tol)
         self.max_half_width = max_half_width
         self.sparse_dt = float(sparse_dt)
@@ -445,7 +448,7 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
     def kwargs(self):
         out = super().kwargs
         out.update(n_side=self.n_side, cubic_tol=self.cubic_tol, max_half_width=self.max_half_width,
-                   sparse_dt=self.sparse_dt, stop_taper=self.stop_taper,
+                   sparse_dt=self.sparse_dt, stop_taper=self.stop_taper, linear_envelope=self.linear_envelope,
                    fallback_via_polarizations=self.fallback_via_polarizations)
         return out
 
@@ -473,13 +476,28 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             hi = int(np.searchsorted(freqs, self.freq_max, side="right"))
             self._accumulator = STFTTrackAccumulator(
                 stft_dt, float(freqs[lo]), hi - lo, self.tukey_alpha, window_samples=self.nperseg,
-                force_backend=self.force_backend)
+                force_backend=self.force_backend, linear_envelope=self.linear_envelope)
             t_lo = float(self.data_t0)
             self._sparse_response = EMRISparseResponse(
                 self.waveform.waveform_generator, orbits=self.orbits, tdi_config=self.tdi_config,
                 t_start=float(self.waveform_t0), t_window=(t_lo, t_lo + num_seg * stft_dt),
                 data_dt=self.dt, sparse_dt=self.sparse_dt, force_backend=self.force_backend)
         return self._sparse_response, self._accumulator
+
+    def with_jax(self):
+        """Return a sparse STFT waveform with JAX delayed response and Fresnel projection.
+
+        The copy shares the external FEW generator, observing geometry and owner
+        array module. It keeps its own response, accumulator and segment diagnostics.
+        """
+        from copy import copy
+        from ...jax.reftemplate.emri import response_waveform
+
+        waveform = response_waveform(self)
+        waveform._accumulator = copy(waveform._accumulator)
+        waveform._accumulator.implementation = "jax"
+        waveform.last_segment_mode = None
+        return waveform
 
     def _production_samples(self, m1, m2, traj_first, traj_last):
         """``(n_signal, n_prod)`` of production's polarizations of one template.
@@ -529,7 +547,7 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             n_pad += 1
         return n_signal, n_signal + n_pad
 
-    def _fallback_channels(self, item, t, n_signal, n_prod):
+    def _fallback_channels(self, item, t, n_signal, n_prod, *, mode_sum=None):
         """Production channels ``(nch, len(t))`` of one template at the data samples ``t``.
 
         The holder's modes are summed into h+, hx (:func:`.sparse_tracks.polarizations_from_item`:
@@ -553,6 +571,9 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         from ..windowed_response import response_margins, response_on_window, window_input_range
         from .sparse_tracks import kernel_item, polarizations_from_item
 
+        if mode_sum is None:
+            mode_sum = polarizations_from_item
+
         xp = self.xp
         dt, t0 = float(self.dt), float(self.data_t0)
         t = xp.asarray(t, dtype=xp.float64).reshape(-1)
@@ -567,13 +588,28 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             order = xp.argsort(j, kind="stable")
             j = j[order]
             _, runs = _sample_runs(j, left + fwd + 1, xp)
-        span = (float(self.waveform_t0), int(n_prod))
+        w0 = float(self.waveform_t0)
+        input_at_data_start = int(np.rint((t0 - w0) / dt))
+        shift = t0 - w0 - input_at_data_start * dt
+        # A half-sample tie can round oppositely at a subwindow's origin.
+        # Its detector labels still lie on the same lattice but it can return
+        # one too few/many at the right boundary. Supply one of production's
+        # right-padding zeros and crop on the full-series detector indices.
+        max_time = max(abs(t0), abs(w0), abs(w0 + n_prod * dt))
+        half_tie = abs(abs(shift) - dt / 2) <= 2 * np.spacing(max_time)
+        discard = int(self.buffer_time / self.response.dt) if half_tie else left
+        span = (w0, int(n_prod) + int(half_tie))
         t_end = (int(n_signal) - 1) * dt         # FEW clock of production's last summed sample
         item = kernel_item(item, xp)             # once: every window reuses these arrays
         _psi, lam, beta = item[1]
         for a, b, j_lo, j_hi in runs:
             t_out = t0 + np.arange(j_lo, j_hi + 1) * dt
             k0, n_in, n_zero = window_input_range(self, span, t_out[0], t_out[-1])
+            if half_tie and n_in and discard > left:
+                # The reciprocal sampling frequency can round on the other
+                # side of a buffer-length integer from the data cadence.
+                extra = min(k0, discard - left)
+                k0, n_in, n_zero = k0 - extra, n_in + extra, n_zero + extra
             n_sum = min(n_in, int(n_signal) - k0)    # summed samples of the window (then padding)
             if n_in == 0 or n_sum <= n_zero:
                 continue                             # reads only zeros: production is 0 there
@@ -581,11 +617,15 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
             hc = xp.zeros(n_in, dtype=xp.float64)
             # production's FEW clock: input sample k at k dt
             t_few = xp.arange(k0 + n_zero, k0 + n_sum, dtype=xp.float64) * dt
-            hp[n_zero:n_sum], hc[n_zero:n_sum] = polarizations_from_item(
+            hp[n_zero:n_sum], hc[n_zero:n_sum] = mode_sum(
                 item, t_few, t_end=t_end, xp=xp, backend=self.backend)
             run = response_on_window(self, span, k0, hp, hc, lam, beta, t_out)
             # every sample takes the value at its own index (equal indices: the same value)
-            out[:, slice(a, b) if order is None else order[a:b]] = run[:, j[a:b] - j_lo]
+            take = run[:, j[a:b] - j_lo]
+            if half_tie:
+                k = j[a:b] + input_at_data_start
+                take = xp.where((k >= discard) & (k < n_prod) & (j[a:b] >= 0), take, 0.0)
+            out[:, slice(a, b) if order is None else order[a:b]] = take
         return out
 
     def _track_source(self, *args, ra=None, dec=None, **kwargs):
@@ -637,8 +677,18 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
                 return self._fallback_channels(items[row], t, *samples[row])
 
         source = EMRITrackSource(response, items, holders, stop_taper=self.stop_taper,
-                                 channels_fn=channels_fn)
+                                 channels_fn=channels_fn, detector_start=self._detector_start())
         return source, num, batched
+
+    def _detector_start(self):
+        """Earliest representation of production's first live sample on our two detector clocks."""
+        dt = float(self.dt)
+        origin_index = -int(np.rint((self.data_t0 - self.waveform_t0) / dt))
+        first = origin_index + int(self.buffer_time / self.response.dt)
+        # Grid.times uses the global index; the direct STFT adds the offset
+        # within a segment to its start. Accept both labels of this exact sample
+        # while continuing to evaluate genuinely off-grid times continuously.
+        return min(float(self.data_t0) + first * dt, self._sample_times(first))
 
     def _sample_times(self, j):
         """Times [s] of the data samples ``j``, as the template's dense segments compute them
@@ -661,7 +711,8 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         segment_start = self._sample_times(np.arange(num_seg) * self.nperseg)
         template, info = stft_templates_from_tracks(
             source, accumulator, segment_start, self.dt, n_side=self.n_side, cubic_tol=self.cubic_tol,
-            max_half_width=self.max_half_width, window=self.stft_window, return_info=True)
+            max_half_width=self.max_half_width, window=self.stft_window, return_info=True,
+            with_amp_derivative=self.linear_envelope)
         self.last_segment_mode = info["mode"]
         start_freqs = xp.full(num, accumulator.f_min)
         start_times = xp.full(num, float(self.data_t0))
@@ -673,9 +724,8 @@ class EMRISparseSTFTWaveform(EMRITDIWaveform):
         The exact time series that fills the template's dense segments
         (:meth:`EMRITrackSource.td_channels`: production's sum-then-respond with
         ``fallback_via_polarizations``, the TDI-on-the-fly kernel with ``stop_taper`` otherwise),
-        evaluated on every data sample of the segments the signal touches. Unlike
-        :meth:`EMRITDIWaveform.compute_tdi_channels` it has no sample outside the data and does
-        not zero the first ``buffer_time`` after ``waveform_t0``. ``get_td_signals`` and the
+        evaluated on the data samples of the segments the signal touches, with the same
+        detector-start buffer as :meth:`EMRITDIWaveform.compute_tdi_channels`. ``get_td_signals`` and the
         time-series outputs of ``get_signals_for_residuals`` go through here.
 
         The windowed FFT of these channels is the template of :meth:`__call__` in its dense

@@ -1,9 +1,66 @@
-# Heterodyned templates: what must move to C++ / CUDA / JAX
+# Native and JAX waveform paths
 
-The heterodyned templates (`lisatools.reftemplate`, the adapters `sources/emri/reftemplate.py` and
-`sources/bbh/reftemplate.py`, and the track and node-grid changes to `TDTDIOnFlyWaveformBase` in
-`sources/waveformbase.py`) are array-library code: NumPy and SciPy, written so that CuPy can run
-it, and validated on a CPU only. This file lists each piece that a production run would need in
+Use `correction_backend="native"`, `"jax"` or `"array"` on the EMRI and MBHB factories to select the implementation explicitly. For MBHBs, `method` and `response_grid` independently select the approximation. A change in execution backend should reproduce the same physical proposal, reference and placement. A change in response grid can change the physical error.
+
+| Operation | Integration checkout | Still managed by the caller or array library |
+|---|---|---|
+| Delayed EMRI response and tracks | The native delayed-response kernel uses the FEW holder. The compiled node evaluator reads the amplitude, residual and carrier coefficients. JAX consumes FEW's returned knots, evaluates delayed tracks and reconstructs the exact channels. | FEW trajectory and amplitudes, mode selection, data geometry, output spline fitting and fallback routing. |
+| EMRI segment corrections | `lat_reftemplate.cu` accumulates table terms in component order. The exact branch batches windowed FFTs within a memory budget. JAX implements moment-table, correction and exact-transform operations. | Reference classification, table layout, calls to the exact source and full-grid placement. |
+| Direct EMRI STFT | `lat_stft_track_sum.cu` evaluates Fresnel bands and sums overlapping harmonics in input order. The waveform's `with_jax()` copy uses the JAX delayed response and band-limited Fresnel projector. Exact windows use the selected mode sum and response. | FEW generation, cubic fitting, segment classification and exact-window scheduling. JAX reads the maximum bandwidth to size the compiled frequency tile. |
+| Delayed MBHB response | The opt-in native factory can send unlike spline layouts through `lat_ragged_tdi.cu` in one batch. The JAX factory evaluates the delayed response on padded detector-time grids with true-length masks. | PhenomTHM generation, preparation of the original spline layouts, support, zero anchors and fallback. The full/intermediate Hermite adapter currently builds one proposal fit per row. |
+| MBHB sparse-ratio correction | Native reconstruction evaluates the reference spline operators' coefficients and projects the sum of terms onto the dense reference. The aligned STFT batches FFTs. JAX has its own ratio/difference reconstruction. | Reference-grid design, some fits and array operations, row selection and irregular-grid placement. |
+| MBHB intermediate/full-knot correction | `lat_mbh_hermite.cu` builds endpoint coefficients, derivatives and phase bounds once per occupied subcell, then projects accepted subcells onto the cached carrier. For an exact phase sample or a sample belonging to only one waveform, the native evaluator evaluates the original cubics on that waveform's clock. JAX handles both sample paths and the windowed FFT in `native_delta`. | Python visits proposals, segments and modes. CuPy keeps the spline coefficients and samples on device, constructs occupied cells, selects support and sums modes. For each mode in a segment with common-clock samples, Python reads the peak phase bound and guarded sample count together before projection. It also checks row validity and schedules the segment FFT. The endpoint and exact kernels share each fit's contiguous coefficient cache. |
+| Reference-free MBHB STFT | On the direct branch, `family_backend="native"` or `"jax"` evaluates the individual cubics, mixes their carriers and adds members in order inside bounded tiles. Short FFTs use the device FFT library. | Cell planning, transform grouping and retries still belong to the executor. The branch lists the remaining operations in `docs/direct_stft/porting.md`. |
+
+The local acceptance runs use CPU builds. GPU numerical parity, stream ordering, working memory and end-to-end throughput require execution on the box. The two branches expose different algorithms and can be measured separately. [GPU commands](gpu-validation.md) · [JAX boundary](jax.md) · [Consolidation plan](consolidation.md)
+
+For production-response comparisons, include two operations in the MBHB proposal
+timings. Passing the configured `buffer_time` computes the first and last detector
+sample from PhenomTHM's uniform clock, once per binary. The merger-grid refinement
+selects the extra detector labels, reads two endpoint indices per binary to the host
+and merges the selected knots before fitting the response. Record these costs and
+the number of delayed evaluations when comparing native, thinned and custom grids.
+Any compiled version must retain the exact detector sample labels for each binary,
+including rows evaluated inside a heterogeneous batch. [Response measurements](response-parity.md)
+
+## Finite-cadence MBHB merger
+
+`merger_response="production"` selects the bounded receiver in
+`sources/bbh/merger_response.py`. The external Phenom generator supplies the
+modes. The wrapper recovers each row's original uniform strain clock, including
+half-tick rounding, then evaluates the polarizations over the merger and its
+required delay history. With `merger_backend="array"` it calls the configured
+pyResponseTDI receiver on NumPy or CuPy. With `merger_backend="jax"` it uses
+the discrete JAX response. Both return summed XYZ on integer detector indices.
+
+The full- and intermediate-knot Hermite paths sample each touched segment and
+replace its merger samples before transforming the difference. Native/array
+corrections use the waveform's array module on those segments. JAX carries
+the replacement, reference subtraction and FFT through `native_delta`.
+Unpaired detector samples and vacated segments use the full reference. Each
+overlapping segment needs its own window on the shared corrected samples.
+
+On source 19, the CPU JAX and compiled finite receivers returned identical
+detector labels and merger sample ranges at the reference and the mixed 1×
+proposal. Their full-window differences had Run 2 norms of 2.20e-8 and
+2.64e-8, respectively.
+[CPU receiver comparisons](../../scripts/validation/response_parity/production_merger/device-row-19.jsonl)
+
+The remaining host work includes row scheduling, reading support bounds and
+receiver label checks. Measure these alongside mode generation, the receiver,
+Hermite interpolation and segment transforms before deciding whether to fuse
+them. The GPU runner checks the actual receiver as well as the correction.
+The benchmark times the configured dense production waveform on the same rows
+and records the fallback fraction. [GPU checks and timing](gpu-validation.md)
+
+## Original array implementation and measured costs
+
+The following inventory records the array implementation used to select the port targets. References to work remaining and measurements in this section describe that earlier revision.
+
+The original heterodyned templates used NumPy/CuPy for most per-proposal work in `lisatools.reftemplate`,
+the source adapters and `TDTDIOnFlyWaveformBase`. The MBHB full-knot and intermediate methods
+already share a compiled binary64 Hermite and carrier projector. Its CPU mirror ran on the
+Mojito catalogue. CUDA validation and timing are open. This inventory lists the remaining work in
 native code, following the backend hierarchy of `CLAUDE.md`: a CUDA kernel first, its CPU mirror
 from the same `.cu` source (equal to this NumPy code to machine precision), then a JAX version
 written in JAX idioms that matches the C++ on inner products.
@@ -31,6 +88,7 @@ EMRI at the defaults, `n_side` 60 and an 18 h tail; MBHB at `a = 2`).
 | `reftemplate/grid.py`: `SegmentGrid.place` | per call (every MBHB fallback output, MBHB `to_domain`, a custom EMRI fallback) | Host check of contiguity, `xp.nonzero` (a size known only on the device: a sync on CuPy, not jittable in JAX), allocation of the full `(B, nch, NT, NF)` grid. | Array code on CuPy; static-shape `dynamic_update_slice` per row in JAX. | P2 |
 | `reftemplate/dense_tracks.py`: `DenseTracks._prepare`, `_anchor`, `_local_peak`, `_at_samples`, `_NodeSpline.__init__`, `_native_level` | per reference | SciPy `CubicSpline(x, eye(n))` for the node-to-coefficient operator, `maximum_filter1d` and `np.interp` on the host; the reference's tracks at every sample of its span. | Fine as array code; in JAX the same not-a-knot operator from `jax/response/spline.py` (`fit_cubic_spline`). | P3 |
 | `sources/bbh/reftemplate.py`: `MBHCarrierTracks` | per reference | Host SciPy splines of the carriers and mode amplitudes (for the marching grid); the envelope and carrier at every sample through the output splines, with the times tiled to `(num_sub, 2 nch, M)`. | Array code; evaluate without the tiled temporary. | P3 |
+| `reftemplate/dense_tracks.py`: `_refined` | per reference | Reads the sampled complex envelope back one component and channel at a time, then estimates its derivative and local amplitude scale to insert nodes. The new nodes raise the cost of the per-proposal response and spline setup, while the dense sample count is unchanged. | Keep setup in array code until GPU profiles show its cost. A device version can use array gradients, scans and a compact node list. For JAX use a fixed node cap with a mask. | P3 |
 | `reftemplate/core.py`: `HeterodynedTemplate.__call__`, `set_reference`, `_reference_tracks`, `_heterodyned`, `fallback`; `_finite_rows`, `_take`, `_merge` | per call | Row selection on the host, one fallback call on the refused rows (a refused row has already built its tracks at the nodes, then the fallback builds its own), `h0 + delta`, one `isfinite` reduction over the heterodyned templates read back to the host, extras repeated, merge by fancy indexing. | Array code on CuPy; in JAX masks and fixed shapes (list c). | P3 |
 | `sources/emri/reftemplate.py`: `emri_heterodyned_template`, `_ReferenceModeTracks` (`__call__`, `_modes_of`), `_EMRIHeterodynedTemplate`, `_PinnedFallback`, `_on_data_grid`; `sources/bbh/reftemplate.py`: `mbh_heterodyned_template` (inner `on_grid`, `tracks_of`); `sources/bbh/waveform.py`: `PhenomTHMTDIOnFlyWaveform._hold_first_phase` | per call or per reference | Wrappers and small elementwise steps; `_modes_of` makes one extra FEW call per reference. | Array code. | P3 |
 
@@ -40,7 +98,7 @@ EMRI at the defaults, `n_side` 60 and an 18 h tail; MBHB at `a = 2`).
 - The sparse EMRI response: `EMRISparseResponse.tracks_by_grid_length` runs the dense on-the-fly kernel of `cutils/lat_spline_tdi_waveform.{hh,cu}`; its output splines are fitted by GBT `CubicSplineInterpolant`, while their evaluation in `SplinedTDIOutput` is array code (the `eval_envelope` row of the table).
 - The EMRI exact series: `polarizations_from_item` (`cutils/lat_emri_mode_sum.{hh,cu}`) and the production response on windows (`sources/windowed_response.py`, `pyResponseTDI`, `cutils/LISAResponse.{cu,hh}`), or `EMRISparseResponse.td_channels` (dense on-the-fly kernel). The trunk has never been built with `nvcc`.
 - The MBHB modes from phentax (JAX); the response at the caller's nodes from `TDTDIonTheFly` (`cutils/lat_spline_tdi_waveform.{hh,cu}`, `cutils/lat_tdi_on_the_fly.{hh,cu}`); GBT splines for the input and, for the reference, the output (`TDTDIOutput.tdi_envelope_spl`, `phase_ref_spl`).
-- `response/tdionfly.py: TDIonTheFly.__call__` (not changed in this work): its NumPy/CuPy branch builds the inner `TDIOutput` with the default `fill_splines=True`, so every call fits three GBT splines (`tdi_amp`, `tdi_phase`, `phase_ref`) that `from_tdi_output(..., fill_splines=return_spline)` then discards, also on the proposal path; `TDTDIonTheFly.from_tdi_output` adds an `xp.allclose` of the times (a device read). A one-line fix, not a port.
+- `response/tdionfly.py: TDIonTheFly.__call__`: its temporary output no longer fits splines that are thrown away (fixed on 2026-12-05; before, three GBT splines were fitted and discarded on every call, the proposal path included; no measurable change on the CPU, the gain is three kernel launches and a pool flush per call on a GPU, unmeasured; upstream `dev` still has the old code). Still wasteful in the same path, not ported and not fixed: the STFT path fits its output splines twice per call (`sources/waveformbase.py`, the anchor step); `TDTDIonTheFly.from_tdi_output` runs an `xp.allclose` of the times (a device read) on every call; `wave_gen` rebuilds its wrappers on every access; `__call__` copies `params` and `t_arr`; gpubackendtools flushes the CuPy memory pool on every spline evaluation.
 - FFTs: `xp.fft.rfft` (pocketfft on the CPU, cuFFT under CuPy) in `TDWaveformBase.fft` and `SegmentGrid.transform`.
 
 ## (b) Code paths that exist but never ran with CuPy or JAX
@@ -49,7 +107,7 @@ EMRI at the defaults, `n_side` 60 and an 18 h tail; MBHB at `a = 2`).
 - The EMRI adapter on a GPU (`EMRICarrierTracks`, `EMRITrackSource.eval_envelope`, the sparse response on CUDA).
 - The new branches of `TDTDIOnFlyWaveformBase`: caller nodes (`evaluation_times`, `fill_splines=False`, `inside`), batches built in parts (`OnFlyTracks.parts`, `_join_tracks`, `evaluate_tdi_tracks` on parts) and `node_grid`: NumPy on the CPU only; the JAX branch of `TDIonTheFly.__call__` was never reached through `build_tdi_tracks`.
 - `segment_grid(overlap > 1)` with a real source (synthetic tests only); `SegmentGrid.place` refuses overlapping grids.
-- The `--mojito` loader of `scripts/validation/heterodyned_templates.py` (untested: the data disk was not mounted).
+- The refined grid has run on CPU. Exercise the CuPy reference setup and proposal correction together, including the node mask and per-source batch parity.
 
 ## (c) Open design points a port must settle
 
@@ -65,3 +123,23 @@ EMRI at the defaults, `n_side` 60 and an 18 h tail; MBHB at `a = 2`).
 - **Validation of each port.** The CPU mirror against this NumPy code to machine precision in the direct paths; JAX against the C++ on `<d|h>` and `<h|h>`; every batch row against its single call.
 
 The direct STFT MBHB template (`src/lisatools/direct_stft/`, branch `feat-mbh-direct-stft`) has its own inventory, `docs/direct_stft/porting.md` on that branch, and is not listed here.
+
+## MBHB response-grid experiments before the port
+
+The following measurements and design notes describe the pre-port knot-density
+experiments. The opening table lists the current native and JAX operations.
+
+The CPU probes compare three choices at the same physical proposals. The current sparse correction calls the response at reference nodes. A local patch additionally builds the proposal's full native response and evaluates it on selected complete STFT segments. The full-knot Hermite correction uses the native response throughout the data window. The measurements cover four catalogue sources and two in-window onset controls. [Matched results and limitations](../../scripts/validation/heterodyned_out/mojito/native_spline/README.md)
+
+| Port target | Existing implementation and work to measure |
+|---|---|
+| Delayed response at knots | `TDTDIOnFlyWaveformBase._build_rows` pads the proposal's modes and calls `TDTDIonTheFly`. Its `TDSplineTDIWaveformWrap` dispatches the CPU loop or CUDA kernel `td_spline_run_wave_tdi_kernel` through `td_spline_run_wave_tdi_wrap` in `cutils/lat_spline_tdi_waveform.cu`, using the delay and combination logic of `LISATDIonTheFly`. Count actual detector-response evaluations per mode, layout launches and GBT spline fits. Preserve the singleton PhenomTHM intrinsic result for each row. |
+| Hermite polynomial and reference carrier | `cutils/lat_mbh_hermite.cu` evaluates the complex cubic and projects it onto the cached reference carrier in one pass per mode. Full and intermediate grids share this double-precision CPU/CUDA implementation. `native_heterodyne._project` selects the backend function when present and otherwise uses the array expression. A fresh CPU build passed the numerical tests and the Mojito fixture. The CUDA build, stream tests and timings still require a GPU. |
+| Remaining native-knot work | `sources/bbh/native_heterodyne.py` constructs the knot union, finds occupied subcells, evaluates endpoint coefficients and checks the relative phase on NumPy/CuPy. The exact support and phase-guard branches, fixed-order mode sum and per-segment transform also remain in array code. Profile their allocations, scalar synchronizations and time per proposal before fusing operations or batching FFTs. The independent binary64 numerical oracle is `mbh_native_hermite.py:segment_samples`. |
+| Segment patch and transform | The local patch uses `TDTDIOutput.eval_tdi` on each row's own lattice and `SegmentGrid.transform` for the windowed, band-cropped FFT. The port can share intrinsic and response preparation, cache reference samples, batch selected complete segments, then use a batched FFT. Preserve data-epoch placement and the unpatched sparse pixels. Copying fallback pixels into the same segments provides the oracle for this choice of segments. |
+
+**Native gates.** The opt-in `NativeHermiteTemplate` uses four subdivisions, checks ordered mode identity, spline validity, common sampled support and finite corrections, and routes rejected rows to the same waveform. The standalone probe measures the weighted error independently. A JAX implementation still needs static-shape or bucketed knot unions, guard masks and a projection with the same phase convention and precision.
+
+**Intermediate response grids.** Use the proposal's `node_grid` hook in `get_evaluation_times` to sweep response counts between the sparse and native grids. Keep both support endpoints, the detector-time shift and the two STFT zero anchors that the wrapper adds on its own grid. The separate `evaluation_times` hook clips caller nodes to support and does not add those anchors. Subdividing a Hermite interval only evaluates existing polynomials and their derivatives. Each new response knot in the grid sweep incurs a delayed TDI evaluation and changes the fitted coefficients. Keep a separate waveform with the original native grid as the validation fallback so the comparison target stays fixed.
+
+**Acceptance before choosing a grid.** At identical offsets, compare each candidate with both the full-knot correction and an independently generated fallback. Measure absolute error in the windowed Run 2 XYZ norm at 1× and 10×. Count accepted proposals above 0.1, fallback fraction and cost, including mixed directions, moving starts and merger/ringdown. Calibrate any proposed held-out-node or refinement gate against the fallback on the remaining catalogue and onset controls. Check zero-offset pixels, independent reconstruction, unequal-clock and moving-support samples, and strict singleton/reordered mixed-batch parity. Compare the CPU mirror and CUDA at both correction precisions, then measure synchronized end-to-end proposal time and memory at realistic batch sizes with the same acceptance policy. The CPU probe timings do not select a production knot count or device backend.

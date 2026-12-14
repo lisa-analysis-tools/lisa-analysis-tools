@@ -54,6 +54,31 @@ class TrackSumTest(unittest.TestCase):
         z = np.array([[[1.0]]])
         return self.get(self.acc(alpha)(amp * z, phase * z, f * z, fdot * z, **kw))[0, 0, 0]
 
+    def test_ordered_overlapping_bands(self):
+        rng = np.random.default_rng(128)
+        # Two rows with ragged, interleaved components. Different band starts exercise
+        # ownership at the 128-bin lane boundary as well as accumulation into nonzero pixels.
+        n = 97
+        rows = (np.arange(n) % 3 == 0).astype(np.int32)
+        shape = (n, 2, 3)
+        tracks = (rng.normal(size=shape), rng.uniform(-5, 5, shape),
+                  DF * rng.uniform(130, 170, shape), rng.uniform(-1e-10, 1e-10, shape))
+        widths = rng.integers(10, 145, (n, 3), dtype=np.int32)
+        widths[::7, 0] = -1
+        acc = self.acc(0.1, num_freqs=203)
+
+        def run(keep, row):
+            out = acc.xp.full((int(row.max()) + 1, 2, 3, 203), 0.25 - 0.5j)
+            result = acc(*(a[keep] for a in tracks), component_row=row,
+                         half_width=widths[keep], out=out)
+            return self.get(result).view(np.uint64)
+
+        singles = np.concatenate([run(rows == r, rows[rows == r] * 0) for r in (0, 1)])
+        self.assertTrue(np.all(np.any(singles[0] != singles[1], axis=-1)))
+        for _ in range(3):
+            np.testing.assert_array_equal(run(slice(None), rows), singles)
+            np.testing.assert_array_equal(run(slice(None), 1 - rows)[::-1], singles)
+
     def test_single_chirp(self):
         par = (1.3, 0.7, 3.0e-3 + 0.37 * DF, 4e-10)
         x = chirp(*par)
@@ -176,6 +201,99 @@ class TrackSumTest(unittest.TestCase):
         self.assertLess(rel(with_slope, ref), 2e-4)
         with self.assertRaises(ValueError):
             self.acc(0.3)(*args, slope=slope * z)
+
+    def test_round_before_cropping_track_band(self):
+        z = np.ones((1, 1, 1))
+        lo, n = 10, 4
+        for width in (0, 2):
+            for center in (lo-width-.25, lo+n-1+width+.25):
+                args = (z, z, center*DF*z, 0*z)
+                full = self.get(self.acc(.3)(*args, half_width=[[width]]))
+                crop = self.get(self.acc(.3, f_min=lo*DF, num_freqs=n)(*args, half_width=[[width]]))
+                self.assertGreater(np.abs(full[..., lo:lo+n]).max(), 0.)
+                np.testing.assert_allclose(crop, full[..., lo:lo+n], rtol=1e-10, atol=1e-10)
+
+    def test_explicit_half_width_overflow(self):
+        z = np.ones((1, 1, 1))
+        with self.assertRaisesRegex(ValueError, "half_width"):
+            self.acc(.3)(z, z, 12*DF*z, 0*z, half_width=[[2**31]])
+
+    def test_explicit_width_conversion(self):
+        z = np.ones((1, 1, 1))
+        acc = self.acc(0.0, num_freqs=5)
+
+        def project(width):
+            return self.get(acc(z, z, 2 * DF * z, 0 * z, half_width=width))
+
+        for dtype in (np.uint32, np.float32):
+            np.testing.assert_array_equal(project(np.array([[1]], dtype)), project([[1]]))
+            with self.assertRaisesRegex(ValueError, "half_width"):
+                project(np.array([[2**31]], dtype))
+        np.testing.assert_array_equal(project(np.array([[2**31 - 1]], np.uint32)), project([[5]]))
+        below_limit = np.nextafter(np.float32(2**31), np.float32(0))
+        np.testing.assert_array_equal(project([[below_limit]]), project([[5]]))
+        np.testing.assert_array_equal(project(np.array([[-(2**40)]], np.int64)), project([[-1]]))
+        np.testing.assert_array_equal(project([[-0.5]]), project([[-1]]))
+        for width in (np.nan, np.inf, -np.inf):
+            with self.assertRaisesRegex(ValueError, "half_width"):
+                project([[width]])
+
+    def test_generated_float32_width_saturates(self):
+        xp = self.acc(0.0).xp
+        fdot = xp.asarray([[[1.0, 0.5, 0.0]]], dtype=xp.float32)
+        with np.errstate(invalid="raise"):
+            widths = track_half_width(fdot, 65536.0, 0, xp=xp)
+        self.assertEqual(widths.dtype, np.int32)
+        np.testing.assert_array_equal(self.get(widths), [[2**31 - 1, 2**30, 0]])
+
+    def test_component_row_conversion(self):
+        z = np.ones((1, 1, 1))
+        acc = self.acc(0.0, num_freqs=5)
+        args = (z, z, 2 * DF * z, 0 * z)
+        gold = self.get(acc(*args, component_row=[1], num_rows=2))
+        for dtype in (np.uint32, np.float32):
+            np.testing.assert_array_equal(self.get(acc(*args, component_row=np.array([1], dtype))), gold)
+        for rows in (np.array([2**32], dtype=np.uint64), np.array([-(2**32)], dtype=np.int64),
+                     np.array([2**31], dtype=np.float32), [0.5], [np.nan]):
+            with self.assertRaisesRegex(ValueError, "component_row"):
+                acc(*args, component_row=rows, num_rows=2)
+        # A representable label can imply a row count beyond the native ABI.
+        with self.assertRaisesRegex(ValueError, "num_rows"):
+            acc(*(v[..., :0] for v in args), component_row=np.array([2**31-1], dtype=np.int32))
+
+    def test_off_grid_half_bin_uses_local_origin(self):
+        acc = STFTTrackAccumulator(8., 1/32, 4, force_backend=self.backend)
+        tie = acc.f_min + 1.5 * acc.df
+        f = np.array([np.nextafter(tie, 0.), tie, np.nextafter(tie, np.inf)])[None, None, :]
+        z = np.ones_like(f)
+        out = self.get(acc(z, 0*z, f, 0*z, half_width=[[0, 0, 0]]))
+        np.testing.assert_array_equal(np.abs(out[0, 0]).argmax(axis=-1), [1, 2, 2])
+        np.testing.assert_array_equal(np.count_nonzero(out[0, 0], axis=-1), [1, 1, 1])
+
+    def test_half_bin_tie_uses_absolute_fft_grid(self):
+        z = np.ones((1, 1, 1))
+        outputs = []
+        for fmin in (0., .1):
+            acc = STFTTrackAccumulator(10., fmin, 5, force_backend=self.backend)
+            outputs.append(self.get(acc(z, z, .25*z, 0*z, half_width=[[0]])))
+        self.assertNotEqual(outputs[0][0, 0, 0, 3], 0.)
+        np.testing.assert_array_equal(outputs[1][..., :4], outputs[0][..., 1:])
+
+    def test_weak_chirp_across_fresnel_seam(self):
+        # Endpoints at 1.6 +/- 2.9e-8. Subtracting two different approximations
+        # to their primitives corrupts both the integral and its first moment.
+        length = 4096.
+        f = float.fromhex("0x1.8e10d3a69204cp-37")
+        d = 1e-22
+        acc = STFTTrackAccumulator(length, 0., 1, linear_envelope=True, force_backend=self.backend)
+        z = np.ones((1, 1, 1))
+        nodes, weights = np.polynomial.legendre.leggauss(20)
+        tau = nodes*length/2
+        phasor = np.exp(1j*np.pi*(2*f*tau + d*tau**2))
+        for slope in (0., 1e-5):
+            reference = (weights @ ((1 + slope*tau)*phasor))*length/2
+            actual = self.get(acc(z, z*0, z*f, z*d, slope=z*slope, half_width=[[0]], scale=1.)).item()
+            np.testing.assert_allclose(actual, reference, rtol=0, atol=1e-12*length)
 
     def test_cubic_phase_error(self):
         t = (np.arange(6) + 0.5) * T_SEG
@@ -360,9 +478,16 @@ class TemplateDriverTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             stft_templates_from_tracks(src, acc, np.arange(3) * T_SEG, 4 * DT)   # band above Nyquist
 
+    def test_component_row_checked_before_classification(self):
+        src = ToySource(t_end=5 * T_SEG)
+        src.component_row[0] = 2**32
+        acc = STFTTrackAccumulator(T_SEG, 0.0, NF, self.ALPHA, force_backend=self.backend)
+        with self.assertRaisesRegex(ValueError, "component_row"):
+            stft_templates_from_tracks(src, acc, np.arange(3) * T_SEG, DT)
+
 
 def _gpu_backend():
-    for name in ("cuda12x", "cuda11x"):
+    for name in ("cuda13x", "cuda12x", "cuda11x"):
         try:
             be = lisatools.get_backend(name)
             be.xp.zeros(1)
@@ -375,6 +500,32 @@ def _gpu_backend():
 @unittest.skipIf(_gpu_backend() is None, "no usable GPU backend")
 class TrackSumGPUTest(TrackSumTest):
     backend = _gpu_backend()
+
+    def test_output_device(self):
+        acc = self.acc(0.1, num_freqs=4)
+        z = np.ones((1, 1, 1))
+        with self.assertRaisesRegex(ValueError, "current CUDA device"):
+            acc(z, z, z, z, out=np.zeros((1, 1, 1, 4), dtype=np.complex128))
+        if acc.xp.cuda.runtime.getDeviceCount() > 1:
+            with acc.xp.cuda.Device((acc.xp.cuda.runtime.getDevice() + 1)
+                                    % acc.xp.cuda.runtime.getDeviceCount()):
+                foreign = acc.xp.zeros((1, 1, 1, 4), dtype=acc.xp.complex128)
+            with self.assertRaisesRegex(ValueError, "current CUDA device"):
+                acc(z, z, z, z, out=foreign)
+
+    def test_accumulation_on_nonblocking_stream(self):
+        acc = self.acc(0.1, num_freqs=203)
+        xp = acc.xp
+        rng = np.random.default_rng(42)
+        shape = (33, 2, 4)
+        args = (rng.normal(size=shape), rng.normal(size=shape),
+                DF * rng.uniform(97, 103, shape), rng.uniform(-1e-10, 1e-10, shape))
+        expected = acc(*args, n_side=33, out=xp.full((1, 2, 4, 203), 1.0j)).get()
+        with xp.cuda.Stream(non_blocking=True):
+            out = xp.zeros((1, 2, 4, 203), dtype=xp.complex128)
+            out += 1.0j
+            got = acc(*(xp.asarray(a) for a in args), out=out, n_side=33)
+            np.testing.assert_array_equal(got.get().view(np.uint64), expected.view(np.uint64))
 
     def test_matches_cpu(self):
         rng = np.random.default_rng(11)

@@ -265,6 +265,21 @@ class HeterodynedTemplateTest(unittest.TestCase):
         for got, want in zip(self.het(*(list(p) for p in self.batch)), expected):
             np.testing.assert_array_equal(got, want)
 
+    def test_keywords_are_shared_unless_declared_per_row(self):
+        modes = [(2, 2, 0), (3, 3, 0), (4, 4, 0)]  # one list shared by the three proposals
+        frequencies = np.array([0.1, 0.2, 0.3])
+
+        def fallback(*params, mode_selection, start_freq):
+            self.assertIs(mode_selection, modes)
+            self.assertIs(start_freq, frequencies)
+            return self.fallback(*params)
+
+        het = HeterodynedTemplate(fallback, _tracks_of, self.backend)
+        kw = dict(mode_selection=modes, start_freq=frequencies)
+        het.set_reference(*self.theta0, **kw)
+        het(*self.batch, **kw)
+        np.testing.assert_array_equal(het.last_heterodyned, [True, False, True])
+
     def test_extras_keep_their_shape(self):  # per-row extras need not be 1-D
         def paired(*params, **kwargs):
             template, start_freqs, start_times = self.fallback(*params)

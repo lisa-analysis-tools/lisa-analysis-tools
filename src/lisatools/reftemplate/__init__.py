@@ -11,7 +11,7 @@ tracks, MBHBs); :func:`marching_grid` / :func:`marching_node_grid` build node gr
 from .core import Correction, HeterodynedTemplate, NodeValues
 from .dense_tracks import DenseTracks
 from .grid import SegmentGrid, segment_grid
-from .marching import marching_grid, marching_node_grid
+from .marching import NativeKnotGrid, marching_grid, marching_node_grid
 from .segment_tables import SegmentTables
 from .tracks import CarrierTracks, NodeTracks
 
@@ -25,6 +25,7 @@ __all__ = [
     "HeterodynedTemplate",
     "SegmentTables",
     "DenseTracks",
+    "NativeKnotGrid",
     "marching_grid",
     "marching_node_grid",
 ]

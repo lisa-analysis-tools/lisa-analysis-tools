@@ -106,6 +106,8 @@ def parse_args():
     out.add_argument("--save-npz", action="store_true", help="also save both templates")
     out.add_argument("--no-show", action="store_true", help="only save the figures")
     args = p.parse_args()
+    if args.repeat < 0:
+        p.error("--repeat must be nonnegative")
 
     preset = PRESETS[args.preset]
     for name in PARAM_NAMES:
@@ -151,16 +153,18 @@ def build_waveforms(args):
 
 
 def timed(fn, params, kwargs, repeat):
-    """First call (setup + warm-up), then the best of ``repeat`` calls."""
-    t = time.perf_counter()
-    out = fn(*params, **kwargs)
-    first = time.perf_counter() - t
-    best = np.inf
-    for _ in range(repeat):
+    """Measure completed work, including kernels on the waveform's auxiliary streams."""
+    cuda = getattr(fn.xp, "cuda", None)
+    elapsed = []
+    for _ in range(1 + repeat):
+        if cuda is not None:
+            cuda.runtime.deviceSynchronize()
         t = time.perf_counter()
         out = fn(*params, **kwargs)
-        best = min(best, time.perf_counter() - t)
-    return out, first, (best if repeat > 0 else first)
+        if cuda is not None:
+            cuda.runtime.deviceSynchronize()
+        elapsed.append(time.perf_counter() - t)
+    return out, elapsed[0], min(elapsed[1:], default=elapsed[0])
 
 
 def on_common_grid(out_dense, out_sparse, data_t0, stft_dt, df):

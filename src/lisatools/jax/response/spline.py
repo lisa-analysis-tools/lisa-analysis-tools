@@ -16,15 +16,17 @@ from __future__ import annotations
 from typing import Tuple
 
 import jax
+jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 
 
-def fit_cubic_spline(x: jnp.ndarray, y: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+def fit_cubic_spline(x: jnp.ndarray, y: jnp.ndarray, *, length=None) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Fit one not-a-knot cubic spline.
 
     Args:
         x: Increasing nodes, shape ``(n,)`` with ``n >= 4``.
         y: Values at the nodes, shape ``(n,)``.
+        length: Number of active leading knots on a padded grid (at least four).
 
     Returns:
         ``(c1, c2, c3)``, each ``(n,)``: the coefficients of interval ``i`` about ``x[i]``;
@@ -33,23 +35,31 @@ def fit_cubic_spline(x: jnp.ndarray, y: jnp.ndarray) -> Tuple[jnp.ndarray, jnp.n
     n = x.shape[0]
     if n < 4:
         raise ValueError(f"A not-a-knot cubic spline needs at least 4 nodes; got {n}.")
-    dx = jnp.diff(x)
+    last = n - 1 if length is None else length - 1
+    dx = jnp.where(jnp.arange(n - 1) < last, jnp.diff(x), 1.0)
     slope = jnp.diff(y) / dx
 
     # Tridiagonal system for the first derivative at the nodes (the scipy.CubicSpline one).
     span_start = x[2] - x[0]
-    span_end = x[-1] - x[-3]
+    span_end = x[last] - x[last - 2]
     zero = jnp.zeros(1, dtype=dx.dtype)
     lower = jnp.concatenate([zero, dx[1:], span_end[None]])
     diag = jnp.concatenate([dx[1:2], 2.0 * (dx[:-1] + dx[1:]), dx[-2:-1]])
     upper = jnp.concatenate([span_start[None], dx[:-1], zero])
     rhs_start = ((dx[0] + 2.0 * span_start) * dx[1] * slope[0] + dx[0] ** 2 * slope[1]) / span_start
     rhs_end = (
-        dx[-1] ** 2 * slope[-2] + (2.0 * span_end + dx[-1]) * dx[-2] * slope[-1]
+        dx[last-1] ** 2 * slope[last-2] + (2.0 * span_end + dx[last-1]) * dx[last-2] * slope[last-1]
     ) / span_end
     rhs = jnp.concatenate(
         [rhs_start[None], 3.0 * (dx[1:] * slope[:-1] + dx[:-1] * slope[1:]), rhs_end[None]]
     )
+    if length is not None:
+        # Impose the true not-a-knot endpoint, then decouple the padding as identity rows.
+        used = jnp.arange(n) <= last
+        lower = jnp.where(used, lower.at[last].set(span_end), 0.)
+        diag = jnp.where(used, diag.at[last].set(dx[last-2]), 1.)
+        upper = jnp.where(jnp.arange(n) < last, upper, 0.)
+        rhs = jnp.where(used, rhs.at[last].set(rhs_end), 0.)
     deriv = jax.lax.linalg.tridiagonal_solve(lower, diag, upper, rhs[:, None])[:, 0]
 
     t = (deriv[:-1] + deriv[1:] - 2.0 * slope) / dx

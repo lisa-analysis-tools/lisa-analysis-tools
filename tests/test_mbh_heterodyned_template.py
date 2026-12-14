@@ -160,20 +160,83 @@ class MBHHeterodynedTemplateTest(unittest.TestCase):
         self.assertIs(call.kwargs["fill_splines"], False)
         nodes = call.kwargs["evaluation_times"]
         np.testing.assert_array_equal(nodes, self.het.correction.nodes)
-        self.assertLess(np.size(nodes), 400)
+        self.assertLess(np.size(nodes), 500)  # 343 (141 marching), of 15316 phentax nodes
+
+    def test_grid_is_refined_where_the_envelope_varies_fast(self):
+        """The default grid is the marching grid plus sample times where the reference's TDI
+        envelope varies fast relative to itself. This fixture has no near-null (no envelope dips
+        below 30 % near the merger): the extra nodes go to the last hours before the merger, and
+        a later arrival is followed more closely than on the marching grid alone."""
+        marching = mbh_heterodyned_template(self.wf, refine=None)
+        marching.set_reference(*THETA)
+        refined, given = self.het.correction.nodes, marching.correction.nodes
+        extra = np.setdiff1d(refined, given)
+        self.assertTrue(np.isin(given, refined).all())
+        self.assertTrue(np.isin(extra, self.het.correction.times).all())
+        self.assertGreater(extra.size, 50)  # 202
+        merger = T0 + t_merge
+        self.assertTrue((np.abs(extra - merger) < 6 * 3600.0).all())  # -5.3 h to +17 min
+        late = _changed(t_merge=t_merge + 1.0)
+        own = self.het.fallback(*late)[0]
+        errors = [_relative(het(*late)[0], own, own - self.h0) for het in (self.het, marching)]
+        self.assertTrue(self.het.last_heterodyned.all() and marching.last_heterodyned.all())
+        self.assertLess(errors[0], min(1e-4, errors[1] / 3))  # 2.4e-5 against 1.5e-4
+
+    def test_batch_mode_samples_equal_single_calls(self):
+        # Compare each row on its own valid samples, before the TDI or heterodyne.
+        proposals = (NEAR, FAR)
+        starts = np.array([2e-4, 2.1e-4])
+        single = [
+            self.wf.get_amp_phase(*(np.atleast_1d(p) for p in row), start_freq=f)
+            for row, f in zip(proposals, starts)
+        ]
+        self.assertNotEqual(single[0][0].shape[-1], single[1][0].shape[-1])
+        for order in ([0, 1], [1, 0]):
+            columns = (np.array(p) for p in zip(*(proposals[i] for i in order)))
+            batch = self.wf.get_amp_phase(
+                *columns, start_freq=starts[order], ref_freq=None, synchronize=True,
+                t_min=np.array([-1000.0, -2000.0]), unused_option=True,
+            )
+            for b, i in enumerate(order):
+                n = single[i][0].shape[-1]
+                for field, joined, own in zip(("time", "amplitude", "phase"), batch, single[i]):
+                    with self.subTest(order=order, row=i, field=field):
+                        self.assertTrue(np.array_equal(joined[b, ..., -n:], own[0]))
+
+    def test_same_layout_with_shared_sky_keywords(self):
+        # Only distance varies. Both binaries should use a single response part.
+        sky = dict(zip(("inclination", "psi", "ra", "dec", "merger_time"), NEAR[6:]))
+        nodes = dict(evaluation_times=self.het.correction.nodes, fill_splines=False)
+        singles = []
+        for distance in (dist, dist * 1.002):
+            single = self.wf.build_tdi_tracks(*NEAR[:4], distance, NEAR[5], **sky, **nodes)
+            singles.append(single.output)
+        for order in ([0, 1], [1, 0]):
+            distances = np.array([dist, dist * 1.002])[order]
+            tracks = self.wf.build_tdi_tracks(*NEAR[:4], distances, NEAR[5], **sky, **nodes)
+            self.assertIsNone(tracks.parts)
+            for b, i in enumerate(order):
+                modes = slice(b * tracks.num_modes, (b + 1) * tracks.num_modes)
+                for field in ("x", "tdi_amp", "tdi_phase", "phase_ref"):
+                    with self.subTest(order=order, row=i, field=field):
+                        actual = getattr(tracks.output, field)[modes]
+                        self.assertTrue(np.array_equal(actual, getattr(singles[i], field)))
 
     def test_batch_mixes_heterodyned_and_fallback_rows(self):
-        near, far = self.het(*NEAR)[0][0], self.het.fallback(*FAR)[0][0]
-        for first in ("NEAR", "FAR"):
-            with self.subTest(first=first):
-                order, rows = ((NEAR, FAR), (0, 1)) if first == "NEAR" else ((FAR, NEAR), (1, 0))
-                out = self.het(*(np.array(column) for column in zip(*order)))
-                np.testing.assert_array_equal(self.het.last_heterodyned, np.array(rows) == 0)
-                np.testing.assert_array_equal(out[2], [self.wf.data_t0] * 2)
-                # NEAR's row: phentax's batched modes differ from a single call's in the last bits
-                # (mixing rows or modes would be of order one); FAR's row: the fallback on it alone
-                self.assertLess(_relative(out[0][rows[0]], near, self.h0[0]), 1e-8)
-                np.testing.assert_array_equal(out[0][rows[1]], far)
+        # Two accepted rows exercise the batched correction, two rejected rows the batched fallback.
+        proposals = (NEAR, _changed(dist=dist * 1.002), FAR, LATE)
+        use_heterodyne = np.array([True, True, False, False])
+        single = [self.het(*row) for row in proposals]
+        ignored = dict(t_min=-1000.0, unused_option=True)
+        self.assertTrue(np.array_equal(self.het(*NEAR, **ignored)[0], single[0][0]))
+        for order in ([0, 2, 1, 3], [3, 1, 2, 0]):
+            columns = (np.array(p) for p in zip(*(proposals[i] for i in order)))
+            batch = self.het(*columns, start_freq=2e-4, synchronize=True, **ignored)
+            np.testing.assert_array_equal(self.het.last_heterodyned, use_heterodyne[order])
+            for b, i in enumerate(order):
+                for field, joined, own in zip(("template", "start_freq", "start_time"), batch, single[i]):
+                    with self.subTest(order=order, row=i, field=field):
+                        self.assertTrue(np.array_equal(joined[b], own[0]))
 
     def test_face_on_reference(self):
         """inc = 0: 7 of the 8 modes vanish (amplitude 0, phase 0 or pi in phentax), so 21 of

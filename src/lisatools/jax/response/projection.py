@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import Tuple
 
 import jax
+jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
@@ -106,7 +107,7 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
                       source: JaxAmpPhaseSource,
                       orbits: OrbitsWrapJAX,
                       tdi_config: TDIConfigWrapJAX,
-                      k: jnp.ndarray, u: jnp.ndarray, v: jnp.ndarray
+                      k: jnp.ndarray, u: jnp.ndarray, v: jnp.ndarray, *, strain_difference=None
                       ) -> jnp.ndarray:
     """Project the source onto LISA arms and form the TDI variables at ``t``.
 
@@ -130,6 +131,8 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         k: Sky vector from :func:`get_sky_vectors`.
         u: Sky vector from :func:`get_sky_vectors`.
         v: Sky vector from :func:`get_sky_vectors`.
+        strain_difference: Optional complex analytic strain difference at emission and
+            reception, including intrinsic amplitudes and the harmonic sum if requested.
 
     Returns:
         complex128 array of shape ``S + (num_channels,)``.
@@ -157,7 +160,7 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         return rotated(0.0), rotated(jnp.pi / 2.0)
 
     # Light travel time of every link at t, (6,) + S.
-    ltt = jnp.moveaxis(orbits.get_ltt_all(t), -1, 0)
+    ltt = jnp.moveaxis(jnp.where(orbits.in_ltt_table(t)[..., None], orbits.get_ltt_all(t), 0.0), -1, 0)
 
     def add_unit(carry, unit):
         acc, ok = carry
@@ -172,7 +175,8 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         L = orbits.interp_ltt(time_rec, unit_base)
         time_em = time_rec - L
         x_rec = orbits.interp_pos(time_rec, rec_inds[unit_base])
-        x_em = orbits.interp_pos(time_em, em_inds[unit_base])
+        x_em = jnp.where(orbits.in_sc_table(time_em)[..., None],
+                         orbits.interp_pos(time_em, em_inds[unit_base]), 0.0)
         n = x_rec - x_em
         n = n / jnp.sqrt(_dot3(n, n))[..., None]
 
@@ -184,12 +188,17 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         delay_em = time_em - _dot3(k, x_em) * C_INV
         xi_p, xi_c = xi_projections(u, v, n)
 
-        (hp_rec_r, hc_rec_r), (hp_rec_i, hc_rec_i) = polarizations(delay_rec)
-        (hp_em_r, hc_em_r), (hp_em_i, hc_em_i) = polarizations(delay_em)
-        large_real = (hp_em_r - hp_rec_r) * xi_p + (hc_em_r - hc_rec_r) * xi_c
-        large_imag = (hp_em_i - hp_rec_i) * xi_p + (hc_em_i - hc_rec_i) * xi_c
-
-        contrib = (unit_sign * pre_factor) * (large_real + 1j * large_imag)
+        if strain_difference is None:
+            (hp_rec_r, hc_rec_r), (hp_rec_i, hc_rec_i) = polarizations(delay_rec)
+            (hp_em_r, hc_em_r), (hp_em_i, hc_em_i) = polarizations(delay_em)
+            large_real = (hp_em_r - hp_rec_r) * xi_p + (hc_em_r - hc_rec_r) * xi_c
+            large_imag = (hp_em_i - hp_rec_i) * xi_p + (hc_em_i - hc_rec_i) * xi_c
+            contrib = (unit_sign * pre_factor) * (large_real + 1j * large_imag)
+        else:
+            ap = -(1 + cosi * cosi) * cos2psi + 2j * cosi * sin2psi
+            ac = -(1 + cosi * cosi) * sin2psi - 2j * cosi * cos2psi
+            gain = (unit_sign * pre_factor) * (xi_p * ap + xi_c * ac)
+            contrib = gain * strain_difference(delay_em, delay_rec)
         contrib = jnp.where(singular, 0.0, contrib)
         return (acc.at[unit_channel].add(contrib), ok), None
 
