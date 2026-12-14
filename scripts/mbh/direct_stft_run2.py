@@ -135,9 +135,21 @@ def place(result, grid, xp, *, whole_grid=False):
     return asnumpy(grid.place(pixels, starts, xp=xp)[0])
 
 
+ONFLY_BUFFERS = ("historical", "production", "defaults")
+
+
 def generators(src, orbit, preset, block, backend, scale, onfly_buffer="historical"):
+    """Return the production pyResponse model and the on-the-fly model.
+
+    ``onfly_buffer`` selects the on-the-fly configuration. ``"historical"`` drops the
+    production buffer and ``"production"`` keeps it; both pin the recorded on-the-fly
+    merger with the response at the waveform epoch. ``"defaults"`` keeps the buffer and
+    leaves the merger and response epoch to the waveform defaults.
+    """
     from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform, PhenomTHMTDIWaveform
 
+    if onfly_buffer not in ONFLY_BUFFERS:
+        raise ValueError("onfly_buffer must be 'historical', 'production' or 'defaults'")
     if block["waveform"]["class"] != "PhenomTHMTDIWaveform" or block["time_reference"] != "mojito":
         raise ValueError("Expected the configured Run 2 MBHB pyResponse model and Mojito epoch")
     duration = src.num * src.dt
@@ -157,6 +169,8 @@ def generators(src, orbit, preset, block, backend, scale, onfly_buffer="historic
     full = PhenomTHMTDIWaveform(**kwargs)
     if onfly_buffer == "historical":
         kwargs.pop("buffer_time", None)
+    if onfly_buffer != "defaults":
+        kwargs.update(merger_response="onfly", response_epoch=None)
     for key in ("order", "run_async"):
         kwargs.pop(key, None)  # pyResponse options
     kwargs["waveform_kwargs"] = dict(
@@ -221,7 +235,7 @@ def run_row(index, args, xp, sync, emit):
     if tracks.xp is not xp:
         raise ValueError("On-the-fly track arrays are on a different backend")
     support = getattr(tracks, "sample_support", None)
-    if args.onfly_buffer == "production" and support is None:
+    if args.onfly_buffer != "historical" and support is None:
         raise ValueError(
             "The configured production buffer produced no detector-time sample support"
         )
@@ -360,9 +374,10 @@ def main():
     )
     parser.add_argument(
         "--onfly-buffer",
-        choices=("historical", "production"),
+        choices=ONFLY_BUFFERS,
         default="historical",
-        help="forward the configured production buffer to the on-the-fly waveform",
+        help="historical: recorded on-the-fly settings without the buffer; production: the same "
+        "with the configured production buffer; defaults: the buffer and the waveform defaults",
     )
     parser.add_argument("--scale", type=float, default=12)
     parser.add_argument("--repeat", type=int, default=2)

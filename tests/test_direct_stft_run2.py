@@ -199,7 +199,14 @@ def test_run2_block_builds_real_td_settings_and_preserves_physical_parameters(mo
     _, configured = run.generators(
         src, orbit, run.load_stft_preset(), block, "cpu", 12, "production"
     )
+    assert onfly["merger_response"] == "onfly" and onfly["response_epoch"] is None
+    assert configured["merger_response"] == "onfly" and configured["response_epoch"] is None
     assert configured["buffer_time"] == full["buffer_time"]
+    _, new = run.generators(src, orbit, run.load_stft_preset(), block, "cpu", 12, "defaults")
+    assert new["buffer_time"] == full["buffer_time"]
+    assert "merger_response" not in new and "response_epoch" not in new
+    with pytest.raises(ValueError, match="onfly_buffer"):
+        run.generators(src, orbit, run.load_stft_preset(), block, "cpu", 12, "typo")
 
 
 def test_refuses_real_pixels_and_missing_array_labels():

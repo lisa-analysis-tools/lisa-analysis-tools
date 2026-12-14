@@ -344,7 +344,8 @@ class FallbackTest(unittest.TestCase):
 class PhentaxTest(unittest.TestCase):
     """The adapter on ``PhenomTHMTDIOnFlyWaveform`` (its production tracks, zero anchors included)
     against the waveform's own dense template, per segment, for the prototype's default system,
-    and a batch of two different binaries against each alone.
+    and a batch of two different binaries against each alone (within tolerance, and bit for bit
+    on the recorded on-the-fly configuration).
 
     HEAVY (phentax + JAX, 30 days at 5 s): not run by the team. From the worktree root::
 
@@ -387,6 +388,8 @@ class PhentaxTest(unittest.TestCase):
             freq_min=5e-5,
             freq_max=5e-2,
             force_backend="cpu",
+            merger_response="onfly",
+            response_epoch=None,
         )
         cls.adapter = MBHDirectSTFT(cls.wf, TOL)
         cls.grid = cls.adapter.grid
@@ -416,10 +419,24 @@ class PhentaxTest(unittest.TestCase):
             with self.subTest(binary=i):
                 dense, _ = self._dense(theta)
                 self.assertLessEqual(segment_errors(batch[i : i + 1], dense).max(), TOL)
-                # phentax's batched modes differ from a single call's in the last bits, which may
-                # move a band edge by a bin: the two templates are each within tol of the dense one
+                # kept as the tolerance statement; bit identity is asserted in the next test
                 alone = self.adapter(*theta)[0]
                 self.assertLessEqual(segment_errors(batch[i : i + 1], alone).max(), 2 * TOL)
+
+    def test_historical_batch_rows_are_bit_identical_to_alone(self):
+        thetas = (self.THETA, self.OTHER)
+        columns = tuple(np.array(column) for column in zip(*thetas))
+        tracks = self.adapter.tracks(*columns)
+        batch = self.adapter(*columns)[0]
+        for i, theta in enumerate(thetas):
+            with self.subTest(binary=i):
+                own = self.adapter.tracks(*theta)
+                rows = np.flatnonzero(np.asarray(tracks.row) == i)
+                n = own.knots.shape[-1]          # a shorter part is padded at its start
+                np.testing.assert_array_equal(tracks.knots[rows][..., -n:], own.knots)
+                for joined, single in zip((*tracks.envelope, *tracks.phase), (*own.envelope, *own.phase)):
+                    np.testing.assert_array_equal(joined[rows][..., -single.shape[-1]:], single)
+                np.testing.assert_array_equal(batch[i], self.adapter(*theta)[0][0])
 
 
 if __name__ == "__main__":
