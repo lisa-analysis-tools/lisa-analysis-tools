@@ -66,12 +66,13 @@ TEMPLATES_PER_KERNEL = {
 #: Functions that are not kernels are listed from this many registers on.
 CALLEE_REGISTER_FLOOR = 129
 
+# * Both windows' tiles hold the same arena, so the periodic one stands for both.
 DFFR_TEMPLATE_PROBE = """#include <cstdio>
 #include "gb_dffr.hh"
 #include "lat_dffr_kernels.hh"
 int main() {
-  std::printf("16 %zu\\n", DFFRTile<GBDFFRSource, 16>::table_bytes());
-  std::printf("32 %zu\\n", DFFRTile<GBDFFRSource, 32>::table_bytes());
+  std::printf("16 %zu\\n", DFFRTile<GBDFFRSource, 16, false>::table_bytes());
+  std::printf("32 %zu\\n", DFFRTile<GBDFFRSource, 32, false>::table_bytes());
   return 0;
 }
 """
@@ -107,6 +108,19 @@ int main() {
 }
 """
 FSTAT_KERNEL = "dffr_get_fstat_kernel"
+# * The arena of the time-node tile depends on the layout: degree + 1 nodes and a node band of
+# * 2 n + 1 + 2 g + 2 bins, here 16 side bins and one guard bin (37 bins), at 16 rows per pass.
+TIME_NODES_PROBE = """#include <cstdio>
+#include "gb_dffr.hh"
+#include "lat_dffr_chebyshev_nodes.hh"
+int main() {
+  for (int degree = 8; degree <= 12; degree += 2)
+    std::printf("%d %zu\\n", degree, DFFRTimeNodeArena<GBDFFRSource, 16>(degree + 1, 37).total);
+  return 0;
+}
+"""
+#: Degree of the time-node arena in the kernel table.
+TIME_NODES_TABLE_DEGREE = 8
 
 
 def recorded_command(build_dir, ninja, target, toolkit=None):
@@ -280,6 +294,24 @@ def dffr_fisher_bytes(build_dir, ninja, arch, work_dir, objects, toolkit=None):
     }
 
 
+def dffr_time_nodes_bytes(build_dir, ninja, arch, work_dir, objects, toolkit=None):
+    """{degree: dynamic shared bytes of the time-node tile}, or {} for a tree without it."""
+    printed = run_probe(
+        build_dir,
+        ninja,
+        arch,
+        work_dir,
+        objects,
+        toolkit,
+        "dffr_time_nodes_bytes",
+        TIME_NODES_PROBE,
+        required=False,
+    )
+    if printed is None:
+        return {}
+    return {int(degree): int(size) for degree, size in (line.split() for line in printed.splitlines())}
+
+
 def demangle(names):
     plain = subprocess.run(["c++filt"], input="\n".join(names), capture_output=True, text=True)
     return plain.stdout.splitlines()
@@ -288,8 +320,14 @@ def demangle(names):
 def label(plain):
     """Kernel name with its DFFR variant, e.g. 'stft_get_ll_kernel (DFFR, 32 rows)'."""
     base = re.sub(r"[<(].*", "", plain.removeprefix("void ")).strip()
-    rows = re.search(r"DFFRTile<\w+, (\d+)>", plain) or re.search(
-        r"^void dffr_\w+<\w+, (\d+)>", plain
+    # ? The tiles take the window as a third argument since 2026-11-16.
+    nodes = re.search(r"DFFRTimeNodeTile<\w+, (\d+)(?:, \w+)?>", plain) or re.search(
+        r"^void dffr_time_nodes_\w+<\w+, (\d+)", plain
+    )
+    if nodes is not None:
+        return f"{base} (DFFR time nodes, {nodes.group(1)} rows)"
+    rows = re.search(r"DFFRTile<\w+, (\d+)(?:, \w+)?>", plain) or re.search(
+        r"^void dffr_\w+<\w+, (\d+)", plain
     )
     if rows is None:
         return base
@@ -355,6 +393,7 @@ def module_report(
     template_bytes = dffr_template_bytes(build_dir, ninja, arch, work_dir, objects, toolkit)
     fisher_bytes = dffr_fisher_bytes(build_dir, ninja, arch, work_dir, objects, toolkit)
     fstat_bytes = dffr_fstat_bytes(build_dir, ninja, arch, work_dir, objects, toolkit)
+    time_nodes_bytes = dffr_time_nodes_bytes(build_dir, ninja, arch, work_dir, objects, toolkit)
 
     kernels, callees = {}, {}
     names = list(resources)
@@ -372,6 +411,8 @@ def module_report(
                 )
             elif base == FSTAT_KERNEL:
                 stats["dynamic_shared"] = fstat_bytes.get(int(rows.group(1)), 0) if rows else 0
+            elif "time nodes" in kernel:
+                stats["dynamic_shared"] = time_nodes_bytes.get(TIME_NODES_TABLE_DEGREE, 0)
             else:
                 per_template = template_bytes.get(int(rows.group(1)), 0) if rows else 0
                 stats["dynamic_shared"] = TEMPLATES_PER_KERNEL.get(base, 1) * per_template
