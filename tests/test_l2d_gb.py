@@ -388,6 +388,15 @@ class GBBuildTest(_GBConfig):
         self.assertEqual(seed.shape, (2, 1, 8))
         self.assertTrue(np.isfinite(setup.priors["gb"].logpdf(seed[:, 0])).all())
 
+    def test_time_nodes_reach_the_stft_computation(self):
+        # * The stft block's time-node keys reach the arguments of STFTGBComputations; off unless given.
+        _, build = self.build({"stft": {"time_node_degree": "auto", "time_node_panel_days": 128.0},
+                               "search": gb_search()})
+        arguments = build.setup.stft.computation_kwargs
+        self.assertEqual((arguments["time_node_degree"], arguments["time_node_panel_days"]), ("auto", 128.0))
+        _, build_off = self.build({"search": gb_search()})
+        self.assertIsNone(build_off.setup.stft.computation_kwargs["time_node_degree"])
+
     def test_t_ref_reaches_the_stft_computation_and_the_metadata(self):
         # * The epoch of the sampled parameters: the mojito reference time unless the block's t_ref sets another.
         from lisatools.globalfit import recipe

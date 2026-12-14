@@ -60,6 +60,8 @@ STFT_COMPUTATION_KWARGS = dict(
     linear_envelope=True,
     response="dffr",
     first_order_delays=True,
+    time_node_degree=None,
+    time_node_panel_days=96.0,
 )
 
 
