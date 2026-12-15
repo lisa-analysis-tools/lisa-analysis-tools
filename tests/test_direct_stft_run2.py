@@ -1,6 +1,7 @@
 """Runner controls with injected generators and no catalogue or waveform allocation."""
 
 import json
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -207,6 +208,38 @@ def test_run2_block_builds_real_td_settings_and_preserves_physical_parameters(mo
     assert "merger_response" not in new and "response_epoch" not in new
     with pytest.raises(ValueError, match="onfly_buffer"):
         run.generators(src, orbit, run.load_stft_preset(), block, "cpu", 12, "typo")
+
+
+@pytest.mark.parametrize(
+    "buffer, cache, refused",
+    [
+        ("defaults", True, True),
+        ("defaults", False, False),
+        ("production", True, False),
+        ("historical", True, False),
+    ],
+)
+def test_defaults_buffer_is_refused_with_the_integration_cache(
+    monkeypatch, capsys, tmp_path, buffer, cache, refused
+):
+    # --repeat 0 stops an accepted combination at the next argument check, before any backend,
+    # catalogue or waveform is touched.
+    argv = ["direct_stft_run2.py", "--onfly-buffer", buffer, "--repeat", "0"]
+    argv += ["--out", str(tmp_path / "out.jsonl")]
+    if cache:
+        argv += ["--integration-cache", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as stop:
+        run.main()
+    assert stop.value.code == 2
+    stderr = capsys.readouterr().err
+    message = stderr[stderr.index(": error: ") :]  # without the usage lines, which name every flag
+    if refused:
+        assert "--onfly-buffer defaults" in message and "--integration-cache" in message
+        assert "invalid repeat" not in message
+    else:
+        assert "invalid repeat" in message and "--integration-cache" not in message
+    assert not (tmp_path / "out.jsonl").exists()
 
 
 def test_refuses_real_pixels_and_missing_array_labels():

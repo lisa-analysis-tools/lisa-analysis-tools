@@ -143,8 +143,8 @@ def generators(src, orbit, preset, block, backend, scale, onfly_buffer="historic
 
     ``onfly_buffer`` selects the on-the-fly configuration. ``"historical"`` drops the
     production buffer and ``"production"`` keeps it; both pin the recorded on-the-fly
-    merger with the response at the waveform epoch. ``"defaults"`` keeps the buffer and
-    leaves the merger and response epoch to the waveform defaults.
+    merger on the absolute response clock (``response_epoch=None``). ``"defaults"`` keeps
+    the buffer and leaves the merger and response epoch to the waveform defaults.
     """
     from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform, PhenomTHMTDIWaveform
 
@@ -383,6 +383,12 @@ def main():
     parser.add_argument("--repeat", type=int, default=2)
     parser.add_argument("--out", type=Path, required=True, help="fresh JSONL path")
     args = parser.parse_args()
+    if args.onfly_buffer == "defaults" and args.integration_cache is not None:
+        parser.error(
+            "--onfly-buffer defaults cannot be combined with --integration-cache: under the "
+            "waveform's default bounded (production) merger there are no on-the-fly tracks "
+            "for the integration cache's node checks"
+        )
     if len(set(args.family_backend)) != len(args.family_backend):
         parser.error("--family-backend must name each sampler only once")
     args.family_backend.sort(key=lambda name: name != "array")

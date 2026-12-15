@@ -1,6 +1,6 @@
 # MBHB direct STFT controls
 
-For the opt-in 5 s merger receiver, see the [bounded direct STFT usage and source 3/19 measurements](bounded-response.md).
+The bounded merger receiver, the waveform default since 2026-12-15, steps at the data `dt` (see the [bounded direct STFT usage and source 3/19 measurements](bounded-response.md)); this driver keeps `--onfly-buffer historical` as its default and reaches the waveform defaults with `--onfly-buffer defaults`, which it refuses together with `--integration-cache`.
 
 Run from the direct worktree. Use a fresh JSONL output outside the archive. One process owns the waveform slot at a time. The first command exercises a complete source at the default planner depth. The second runs the 18 source, tolerance and depth combinations, reusing the reference waveforms and covariance for each source.
 

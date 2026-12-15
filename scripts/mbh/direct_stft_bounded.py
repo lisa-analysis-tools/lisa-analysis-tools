@@ -86,7 +86,8 @@ def run(row, emit, *, backend="cpu", merger_backend="array", family_backend="nat
     orbit_options = dict(armlength=data["orbits"]["armlength"])
     orbit = orbits(os.environ["MOJITO_DATA_PATH"], span, force_backend=backend, **orbit_options)
     production, original = generators(src, orbit, preset, block, backend, 12, "production")
-    # The recorded bounded configuration: production merger, response at the waveform epoch.
+    # The recorded bounded configuration: production merger, absolute response clock
+    # (response_epoch=None).
     settings = {**original.kwargs, "merger_response": "production", "response_epoch": None}
     settings["waveform_kwargs"]["coarse_graining_scale_factor"] = 12
     bounded = type(original)(**settings)

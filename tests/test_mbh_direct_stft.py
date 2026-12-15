@@ -341,6 +341,17 @@ class FallbackTest(unittest.TestCase):
         self.assertIsNone(adapter.last_stats)
         self.assertIsNone(type(adapter).response_epoch.fset)
 
+    def test_bound_copy_starts_without_the_adapters_stats(self):
+        adapter = MBHDirectSTFT(EpochWaveform(), TOL, stats=True)
+        adapter(*EPOCH_THETA)
+        before = adapter.last_stats
+        self.assertIsNotNone(before)
+        bound = adapter.with_response_epoch(86400.0)
+        self.assertIsNone(bound.last_stats)  # not the adapter's statistics, copied over
+        bound(*EPOCH_THETA)
+        self.assertIsNotNone(bound.last_stats)
+        self.assertIs(adapter.last_stats, before)  # the bound call leaves the adapter's alone
+
     def test_fallback_shares_the_reference_day(self):
         waveform = EpochWaveform()
         adapter = MBHDirectSTFT(waveform, TOL)

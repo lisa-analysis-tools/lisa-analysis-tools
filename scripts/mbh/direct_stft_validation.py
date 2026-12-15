@@ -211,8 +211,8 @@ def synthetic_cases(alpha, grid_names):
 def stft_waveform(segment_days, alpha, backend="cpu", **kwargs):
     """The prototype's on-the-fly MBHB waveform in the STFT domain (zero anchors at the ends of
     the tracks): 30 days at 5 s, segments of ``segment_days``, Tukey ``alpha``, band ``[F_MIN,
-    F_MAX]``, with the recorded on-the-fly merger and the response at the waveform epoch.
-    HEAVY (phentax, JAX)."""
+    F_MAX]``, with the recorded on-the-fly merger on the absolute response clock
+    (``response_epoch=None``). HEAVY (phentax, JAX)."""
     sys.modules.setdefault("scienceplots", None)
     from lisatools.detector import EqualArmlengthOrbits
     from lisatools.domains import TDSettings
