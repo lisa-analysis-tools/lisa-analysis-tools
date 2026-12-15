@@ -29,17 +29,55 @@ largest squared-error contribution still came from the merger day. The
 largest disagreement in a predicted change was 0.494 at 1× (source 19) and
 3.728 at 10× (source 3).
 
-The optional CPU waveform with `merger_response="production"` computes the
-delayed links at production cadence near merger. Against configured production
+The bounded merger, `merger_response="production"`, computes the delayed links
+at production cadence near merger: the finite receiver of order `merger_order`
+(default 20) at the data `dt`, with no 5 s restriction. It is now the waveform's
+default, together with `response_epoch="merger_day"`; opt out with
+`merger_response="onfly"` and `response_epoch=None`. It requires `buffer_time`
+(the pyResponse buffer); without it the constructor raises "PhenomTHMTDIOnFlyWaveform
+defaults to merger_response='production', which needs the production buffer: pass
+buffer_time=<the pyResponse buffer_time in seconds>, or opt out with
+merger_response='onfly'." The measurements below ran it on the CPU on the ordinary
+clock (`response_epoch=None`). Against configured production
 it reduced the absolute error for all 20 reference waveforms and all 40 mixed
 proposals. The reference median was 0.0187, with a range of 0.00248–0.531.
 The median disagreement in the predicted change was 0.0196 at 1× and 0.0227
 at 10×. Source 19 had the largest change errors, 0.472 and 0.493. Source 8
 was the one change comparison that increased, from 0.01304 to 0.01341 at 1×.
-The full-knot Hermite correction can use this same waveform for its reference,
-proposals and fallback. The direct STFT and reduced-knot implementations still
-use the ordinary on-the-fly response.
+The full-knot Hermite correction, the template default (`method="native_hermite"`),
+uses this same waveform for its reference, proposals and fallback, all on the
+reference's merger day. A `NativeKnotGrid` thins only the correction fits; the
+reference template and fallback keep all their knots and the bounded receiver.
+`method="sparse"` needs `merger_response="onfly"`: the
+bounded merger refuses the raw tracks (`build_tdi_tracks`, `evaluate_tdi_tracks`).
+The direct STFT still uses the ordinary on-the-fly response.
 [Bounded merger results, including the independent injection joins](../../scripts/validation/response_parity/production_merger/README.md)
+
+At a second cadence, 2.5 s (the stored data's own, not decimated), the defaults were
+compared with dense production built at 2.5 s on sources 19 and 17, at the reference and
+the same 1× and 10× proposals. The constructor accepted the 15,000 s buffer; the order-20
+receiver needs 2,052.5 s at 2.5 s. The Run 2 noise helper is tied to the 5 s cadence and
+its decimation filters, so the weights are the Run 2 XYZ sensitivity at 2.5 s with no
+filter response at all (no 1e-5 Hz highpass, 0.1 Hz lowpass or decimation filter) and no
+alias term (the `psd.yaml` injection, zero foreground). Both
+objects use the same weights: the numbers compare the defaults with the opted-out object
+(`merger_response="onfly"`, `response_epoch=None`), not with the 5 s values above in
+absolute value. Each cell gives defaults / opted out.
+
+| Source | Reference | 1× change | 10× change |
+|---:|---:|---:|---:|
+| 19 | 0.3424 / 0.5644 | 0.003424 / 0.4940 | 0.03153 / 0.5168 |
+| 17 | 0.02037 / 0.1116 | 0.002083 / 0.1254 | 0.002772 / 0.1553 |
+
+The defaults have the lower error at every point, both before the merger and on the
+merger day. Before the merger, source 19 gives 0.3159 / 0.5415 at the reference and
+0.03149 / 0.5024 in the 10× change. On the merger day it gives 0.1321 / 0.1592 and
+0.001576 / 0.1212. The 10× change error of the defaults stays below 0.1 on both sources.
+By `/usr/bin/time -l` wall clock, imports included, source 19 took 48.2 s with a peak RSS
+of 4.24 GB, and source 17 took 99.2 s with 8.39 GB and a peak memory footprint of 11.8 GB.
+The receipts' `elapsed_s` are 44.8 s and 95.0 s.
+[Second-cadence receipts](../../scripts/validation/response_parity/mbhb_output_results/cadence-2p5s/row-19.jsonl)
+· [Source 17](../../scripts/validation/response_parity/mbhb_output_results/cadence-2p5s/row-17.jsonl)
 
 ## What this measures for a heterodyne
 
@@ -139,7 +177,9 @@ response by 512. The 47-day reference differences became 0.00573 on source 2
 and 0.00655 on source 3. At the two mixed proposals the worst absolute
 difference was 0.00659. The worst error in a predicted change was 0.00922.
 Each proposal used its own incident modes and physical clock. The local
-receiver processed fewer than 4,000 incident samples per source.
+receiver processed fewer than 4,000 incident samples per source. These runs used
+the configured 5 s data; the waveform has no 5 s restriction: the receiver runs at
+the data `dt` with order `merger_order` (default 20).
 
 Increasing the detector cadence tests a different physical question. With
 the production exterior held fixed, the filtered high-cadence merger on
@@ -155,7 +195,13 @@ fixed and moved the response's internal time origin near merger. The
 fit-versus-direct difference fell from 0.5494 to 0.3392. This identifies
 absolute-clock precision as one contributor. The larger share of the
 original fit error was in the inspiral, on days 28–33. The public catalogue
-uses the original absolute clock.
+used the original absolute clock. The waveform's default is now
+`response_epoch="merger_day"`: each row's origin is
+`rint((waveform_t0 + merger_time) / 86400) * 86400`, the day boundary nearest
+its own merger. `waveform_t0` alone would not do: Run 2 sets it to
+97729089.327664 s for every source, 92-713 days before the mergers. A
+heterodyned template keeps its reference's day for every proposal and the
+fallback. `response_epoch=None` restores the absolute clock.
 [Fixed-knot clock and output-density controls](../../scripts/validation/response_parity/row19-output-fit.md)
 
 ## What changed for the eight EMRI references

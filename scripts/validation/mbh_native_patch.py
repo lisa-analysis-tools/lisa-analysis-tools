@@ -154,7 +154,7 @@ def run(args, emit):
     def norm(x):
         return h.norm(inner, x)
 
-    het = mbh_heterodyned_template(wf)
+    het = mbh_heterodyned_template(wf, method="sparse")
     het.set_reference(*theta0)
     h0 = het(*theta0)[0][0]
     tic = perf_counter()

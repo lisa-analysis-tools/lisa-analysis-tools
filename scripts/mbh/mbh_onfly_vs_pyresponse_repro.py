@@ -156,7 +156,8 @@ def build(args):
         )
     onfly_wk = {**BASE_PHENTAX, **json.loads(args.phentax_kw)}
     B = PhenomTHMTDIOnFlyWaveform(
-        waveform_kwargs=onfly_wk, Tobs=tobs, **common, **json.loads(args.onfly_kw)
+        waveform_kwargs=onfly_wk, Tobs=tobs, **common,
+        **{"merger_response": "onfly", "response_epoch": None, **json.loads(args.onfly_kw)},
     )
     return td, A, B
 

@@ -430,7 +430,7 @@ def run(args, emit, xp, sync, backend):
         if name == "full_fallback":
             # Use the independent waveform on the same analysis grid as the correction.
             adapter = None
-            options = {}
+            options = dict(method="sparse")
             if args.merger_response == "production":
                 options = dict(method="native_hermite", correction_backend=args.correction_backend)
             call = mbh_heterodyned_template(wf, **options).fallback
@@ -438,7 +438,7 @@ def run(args, emit, xp, sync, backend):
             adapter = None
             call = placed_production(wf, src, args, xp)
         else:
-            options = {} if name == "sparse" else dict(method="native_hermite")
+            options = dict(method="sparse") if name == "sparse" else dict(method="native_hermite")
             options["correction_backend"] = args.correction_backend
             if name == "stride":
                 options["response_grid"] = NativeKnotGrid(

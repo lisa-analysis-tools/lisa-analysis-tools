@@ -134,7 +134,8 @@ def test_sparse_proposal_with_moving_gate_uses_its_configured_fallback():
         field = np.full((1, 3, 2, 5), float(np.asarray(offset).item()), dtype=complex)
         return field, np.array([0.]), np.array([0.])
 
-    het = mbh_heterodyned_template(wf, fallback=fallback, correction_backend="array", refine=None)
+    het = mbh_heterodyned_template(wf, method="sparse", fallback=fallback,
+                                   correction_backend="array", refine=None)
     het.correction.node_grid = lambda ref: np.linspace(1., 6., 6)
     het.set_reference(0.)
     result = het(.25)

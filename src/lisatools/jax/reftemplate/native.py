@@ -254,7 +254,7 @@ class JaxNativeHermiteTemplate(NativeHermiteTemplate):
                 edge_patch = ref_patch if ref.full_reference is None else _pack_patch(ref.full_reference[0])
                 self._reference_patches = ref_patch, edge_patch
         except Exception:
-            self._reference = None
+            self._clear_reference()
             raise
 
     def _correct(self, params, kwargs):

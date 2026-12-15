@@ -31,7 +31,7 @@ def run(row, records, cache, emit, bounded_all=False):
     local = type(ordinary)(**options)
     assert local.response_epoch == local.kwargs["response_epoch"] == epoch
     assert local.waveform.coarse_graining_scale_factor == local.kwargs["waveform_kwargs"]["coarse_graining_scale_factor"] == setup["onfly_scale"]
-    bounded = type(ordinary)(**options, merger_response="production") if bounded_all or row in (17, 19) else None
+    bounded = type(ordinary)(**{**options, "merger_response": "production"}) if bounded_all or row in (17, 19) else None
     if bounded is not None:
         assert bounded.response_epoch == epoch and bounded.merger_backend == "array"
     _, steps = archived_steps(f"S2_mbh{row}")

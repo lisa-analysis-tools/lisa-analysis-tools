@@ -113,7 +113,7 @@ def main():
         waveform_kwargs={**rep.BASE_PHENTAX, "coarse_grain": True}, Tobs=args.data_days * DAY, waveform_t0=T0,
         data_td_settings=td, tdi_generation="2nd generation", tdi_channels="XYZ", sampling_frequency=1.0 / DT,
         orbits=EqualArmlengthOrbits(force_backend="cpu"), start_freq=args.start_freq, use_reference_time=True,
-        force_backend="cpu")
+        force_backend="cpu", merger_response="onfly", response_epoch=None)
     theta0 = np.array([args.m1, args.m2, args.s1z, args.s2z, args.dist, 0.7, 1.0, 0.4, 1.3, -0.35,
                        args.tmerge_days * DAY])
     times = T0 + np.arange(N) * DT

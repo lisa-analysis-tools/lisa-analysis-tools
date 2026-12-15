@@ -4,8 +4,21 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ...response.directresponse import C_inv
 from ...utils.constants import MTSUN_SI
 from ...utils.typing import NDArrayLike
+
+
+def minimum_receiver_buffer(orbits, dt: float, order: int) -> float:
+    """Smallest ``buffer_time`` [s] the order-``order`` pyResponse receiver accepts at ``dt``.
+
+    The receiver's own call-time condition (:meth:`pyResponseTDI.get_projections`):
+    ``int(t_buffer / dt) - 2 * (int(100 * fs) + 4 * order) >= int(R_max * C_inv) + 4 * order``,
+    with ``R_max`` the largest spacecraft radius of ``orbits.x_base``, computed as it does.
+    """
+    x_base = orbits.x_base
+    radius_max = float((np.sum(x_base * x_base, axis=-1) ** (1 / 2)).max())
+    return (int(radius_max * C_inv) + 12 * order + 2 * int(100.0 * (1.0 / dt))) * dt
 
 
 def source_rows(waveform, args, kwargs):

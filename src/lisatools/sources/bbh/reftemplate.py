@@ -17,10 +17,70 @@ from scipy.interpolate import CubicSpline
 from ...reftemplate import HeterodynedTemplate, NodeTracks, segment_grid
 from ...reftemplate.dense_tracks import DenseTracks
 from ...reftemplate.marching import NativeKnotGrid, marching_grid
+from ...response.local_clock import MERGER_DAY, merger_day_origin
 from ...utils.utility import asnumpy, get_array_module
 from .native_heterodyne import NativeHermiteTemplate
 
 __all__ = ["MBHCarrierTracks", "mbh_heterodyned_template"]
+
+
+class _ReferenceClock:
+    """The tracks, full reference and generator of a heterodyned template, on the reference's day.
+
+    For a ``waveform`` with ``response_epoch="merger_day"``, :meth:`set` binds each of the three
+    objects given whose own setting is ``"merger_day"`` to the day boundary nearest the
+    reference's merger (a :meth:`with_response_epoch` copy), so the reference, every proposal
+    and the fallback share one response clock. Any other object is kept as given; the objects
+    given are never changed. Until the first :meth:`set`, and after :meth:`reset`, the
+    attributes are the objects given.
+    """
+
+    def __init__(self, waveform, tracks, full, generator):
+        self._waveform = waveform
+        self._given = (tracks, full, generator)
+        self.reset()
+
+    def reset(self) -> None:
+        """Back to the objects given: a merger-day object puts each row on its own day."""
+        self.tracks, self.full, self.generator = self._given
+
+    def set(self, params, kwargs) -> None:
+        """Bind to the merger day of the reference ``params, kwargs`` (one template)."""
+        if getattr(self._waveform, "response_epoch", None) != MERGER_DAY:
+            return
+        merger_time = kwargs.get("merger_time")
+        if merger_time is None:
+            merger_time = params[-1]
+        origins = merger_day_origin(self._waveform.waveform_t0, merger_time)
+        if origins.size != 1:
+            raise ValueError("The reference must be one template")
+        origin = float(origins[0])
+        self.tracks, self.full, self.generator = (
+            obj.with_response_epoch(origin)
+            if getattr(obj, "response_epoch", None) == MERGER_DAY
+            else obj
+            for obj in self._given
+        )
+
+
+class _ReferenceDayTemplate(HeterodynedTemplate):
+    """:class:`HeterodynedTemplate` whose tracks and fallback follow the reference's merger day
+    (:class:`_ReferenceClock`). A failed :meth:`set_reference` leaves no reference and the
+    clock reset."""
+
+    def __init__(self, clock, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._reference_clock = clock
+
+    def set_reference(self, *params, **kwargs) -> None:
+        # No reference until this one is accepted (the core's own failures leave it None too).
+        self._reference = None
+        try:
+            self._reference_clock.set(params, kwargs)
+            super().set_reference(*params, **kwargs)
+        except BaseException:
+            self._reference_clock.reset()
+            raise
 
 
 class MBHCarrierTracks:
@@ -88,33 +148,53 @@ class MBHCarrierTracks:
         return self._span
 
 
+class _SparseDefault:
+    """The default ``value`` of an option of ``method="sparse"`` only, when the caller gives none.
+
+    Not ``None``: ``refine=None`` is itself a sparse setting (no refinement).
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+    def __repr__(self) -> str:
+        return repr(self.value)
+
+
 def mbh_heterodyned_template(
     waveform,
     *,
-    method="sparse",
+    method="native_hermite",
     response_grid=None,
     fallback=None,
-    max_drift=0.6,
-    a=2.0,
-    refine=0.1,
-    lo=0.005,
-    edge_margin=300.0,
-    precision="single",
+    max_drift=_SparseDefault(0.6),
+    a=_SparseDefault(2.0),
+    refine=_SparseDefault(0.1),
+    lo=_SparseDefault(0.005),
+    edge_margin=_SparseDefault(300.0),
+    precision=_SparseDefault("single"),
     correction_backend="auto",
 ) -> HeterodynedTemplate | NativeHermiteTemplate:
-    """:class:`HeterodynedTemplate` of an on-the-fly MBH ``waveform`` with an STFT target.
+    """Heterodyned template of an on-the-fly MBH ``waveform`` with an STFT target: a
+    :class:`NativeHermiteTemplate` (default) or a :class:`HeterodynedTemplate` (``"sparse"``).
 
-    The default correction is :class:`DenseTracks` on the reference's samples, with nodes marched along
+    The sparse correction is :class:`DenseTracks` on the reference's samples, with nodes marched along
     its mode carriers and refined where the reference's TDI envelope dips (``refine``: the
     (3,3) and (4,4) modes of light binaries cross the TDI-2 near-null at ``f ~ 1 / (4L)`` before
     the merger); a proposal's response runs on those nodes only. Every template, from the
     correction or the fallback, is put on the full data STFT grid (``start_times = data_t0``).
+    With ``response_epoch="merger_day"``, every ``set_reference`` binds copies of the waveform,
+    its correction tracks and the fallback to the day boundary nearest the reference's merger,
+    so the reference, every proposal and the fallback share one response clock (the objects
+    given are not changed; before the first reference each fallback row uses its own day).
 
     Args:
         waveform: A ``TDTDIOnFlyWaveformBase`` (``PhenomTHMTDIOnFlyWaveform``): the tracks.
-        method: ``"sparse"`` (default) or ``"native_hermite"``. The latter uses PhenomTHM's
+        method: ``"native_hermite"`` (default) or ``"sparse"``. The former uses PhenomTHM's
             own anchored TDI output splines on NumPy or CuPy, four Hermite subdivisions
-            per union interval and double precision. On unmatched samples this experimental
+            per union interval and double precision. On unmatched samples this default
             method subtracts the full reference or adds the proposal from its configured
             correction grid, each on its own clock. In each occupied subcell it bounds total
             relative phase variation by the width times a Bernstein bound on the absolute phase rate.
@@ -123,12 +203,12 @@ def mbh_heterodyned_template(
             Incompatible ordered modes, unusable tracks, disjoint sampled support and nonfinite
             corrections send the row to the waveform. Noise-weighted waveform error is measured
             separately. ``max_drift, a, refine, lo, edge_margin, precision``
-            configure the sparse method only.
-        For ``merger_response="production"``, native Hermite samples the summed XYZ
-        change on each segment touched by either merger window. A ``NativeKnotGrid``
-        may thin the correction fits; the reference template and fallback keep all
-        their knots and apply the same finite-cadence receiver.
-
+            configure the sparse method only: giving any of them with ``"native_hermite"``
+            raises ``ValueError``. ``merger_response="production"`` (the
+            waveform's default) requires native Hermite, which samples the summed XYZ
+            change on each segment touched by either merger window. A ``NativeKnotGrid``
+            may thin the correction fits; the reference template and fallback keep all
+            their knots and apply the same finite-cadence receiver.
         response_grid: Optional node selector for ``method="native_hermite"``. For example,
             ``NativeKnotGrid(4, edge_seconds=3600)`` retains every fourth intrinsic knot
             and the full first and last hour. The reference correction and each proposal
@@ -158,8 +238,10 @@ def mbh_heterodyned_template(
             fitted knots. The waveform continues to own the external generator and fallback.
 
     Raises:
-        ValueError: if the waveform's analysis domain is not STFT, or if ``fallback`` has the
-            settings of a waveform and its STFT grid is not the waveform's.
+        ValueError: if the waveform's analysis domain is not STFT, if ``fallback`` has the
+            settings of a waveform and its STFT grid is not the waveform's, or if any of
+            ``max_drift, a, refine, lo, edge_margin, precision`` is given with
+            ``method="native_hermite"``.
         AttributeError: if ``fallback`` has some of those settings but not all.
     """
     if waveform.analysis_domain != "STFT":
@@ -168,6 +250,19 @@ def mbh_heterodyned_template(
         )
     if method not in ("sparse", "native_hermite"):
         raise ValueError(f"Unknown MBHB heterodyne method {method!r}")
+    sparse_options = dict(
+        max_drift=max_drift, a=a, refine=refine, lo=lo, edge_margin=edge_margin, precision=precision
+    )
+    given = [name for name, v in sparse_options.items() if not isinstance(v, _SparseDefault)]
+    if method == "native_hermite" and given:
+        raise ValueError(
+            "Options that apply only to method='sparse' were given with "
+            f"method='native_hermite': {', '.join(given)}"
+        )
+    max_drift, a, refine, lo, edge_margin, precision = (
+        value.value if isinstance(value, _SparseDefault) else value
+        for value in sparse_options.values()
+    )
     if response_grid is not None and (method != "native_hermite" or not callable(response_grid)):
         raise ValueError("response_grid must be a callable for method='native_hermite'")
     if method == "native_hermite" and fallback is not None and fallback is not waveform:
@@ -183,12 +278,6 @@ def mbh_heterodyned_template(
     generator = waveform if fallback is None else fallback
     if fallback is not None:
         _check_same_grid(fallback, grid)
-
-    def on_grid(*params, **kwargs):
-        template, start_freqs, start_times = generator(*params, **kwargs)
-        data_start = xp.full(template.shape[0], grid.t0)
-        return grid.place(template, start_times, xp=xp), start_freqs, data_start
-
     row_keywords = ("inclination", "psi", "ra", "dec", "merger_time", "start_freq", "ref_freq")
     if getattr(waveform, "buffer_time", None) is not None:
         row_keywords += ("t_min",)
@@ -201,10 +290,20 @@ def mbh_heterodyned_template(
         from ...response.ragged_tdi import with_ragged_response
 
         tracks_waveform = with_ragged_response(waveform)
+    full_reference = None
+    if response_grid is not None:  # method == "native_hermite", checked above
+        tracks_waveform = copy(tracks_waveform)
+        tracks_waveform.node_grid = response_grid
+        full_reference = waveform
+    # The reference, every proposal and the fallback share the reference's merger day.
+    clock = _ReferenceClock(waveform, tracks_waveform, full_reference, generator)
+
+    def on_grid(*params, **kwargs):
+        template, start_freqs, start_times = clock.generator(*params, **kwargs)
+        data_start = xp.full(template.shape[0], grid.t0)
+        return grid.place(template, start_times, xp=xp), start_freqs, data_start
+
     if method == "native_hermite":
-        if response_grid is not None:
-            tracks_waveform = copy(tracks_waveform)
-            tracks_waveform.node_grid = response_grid
         template_type = NativeHermiteTemplate
         if correction_backend == "jax":
             from ...jax.reftemplate.native import JaxNativeHermiteTemplate
@@ -215,8 +314,9 @@ def mbh_heterodyned_template(
             grid,
             on_grid,
             row_keywords,
-            full_reference_waveform=waveform if response_grid is not None else None,
+            full_reference_waveform=full_reference,
             correction_backend="array" if correction_backend == "jax" else correction_backend,
+            reference_clock=clock,
         )
 
     aligned_transform = None
@@ -262,8 +362,8 @@ def mbh_heterodyned_template(
 
     def tracks_of(params, nodes, **kwargs):
         if nodes is None:
-            return MBHCarrierTracks(tracks_waveform.build_tdi_tracks(*params, **kwargs))
-        tracks = tracks_waveform.build_tdi_tracks(
+            return MBHCarrierTracks(clock.tracks.build_tdi_tracks(*params, **kwargs))
+        tracks = clock.tracks.build_tdi_tracks(
             *params, evaluation_times=nodes, fill_splines=False, **kwargs
         )
         return node_tracks(tracks, nodes)
@@ -284,8 +384,8 @@ def mbh_heterodyned_template(
         xp=xp,
         **options,
     )
-    return HeterodynedTemplate(
-        on_grid, tracks_of, correction, max_drift=max_drift,
+    return _ReferenceDayTemplate(
+        clock, on_grid, tracks_of, correction, max_drift=max_drift,
         row_keywords=row_keywords,
     )
 

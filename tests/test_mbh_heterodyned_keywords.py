@@ -29,7 +29,7 @@ class MBHKeywordTest(unittest.TestCase):
             self.calls.append(kw)
             return generate(*offsets(params, kw))
 
-        self.het = mbh_heterodyned_template(wf, fallback=fallback)
+        self.het = mbh_heterodyned_template(wf, method="sparse", fallback=fallback)
         self.het.tracks_of = lambda params, nodes, **kw: _chirps(offsets(params, kw))
         tail = generate(0.0, 0.0, 0.0)[0].shape[1:]
         self.het.correction = _LinearBackend(tail)

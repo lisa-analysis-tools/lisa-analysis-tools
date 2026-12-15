@@ -110,7 +110,7 @@ def measure(emit):
     for k in ("order", "buffer_time", "run_async"):
         opts.pop(k)
     opts["waveform_kwargs"] = dict(opts["waveform_kwargs"], coarse_grain=True, coarse_graining_scale_factor=12)
-    wf = PhenomTHMTDIOnFlyWaveform(node_grid=IntrinsicNodes(), **opts)
+    wf = PhenomTHMTDIOnFlyWaveform(node_grid=IntrinsicNodes(), **{**opts, "merger_response": "onfly", "response_epoch": None})
     binary = Path(find_spec("lisatools_backend_cpu.pycppdetector").origin)
     emit(dict(kind="setup", row=19, head=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
               binary_sha256=sha256(binary.read_bytes()).hexdigest(), production=prod, grid=preset.metadata(grid),
@@ -156,7 +156,7 @@ def measure(emit):
     for scale, step in ((24, 0.1), (12, 5.0)):
         changed = dict(opts, waveform_delta_t=step,
                        waveform_kwargs=dict(opts["waveform_kwargs"], coarse_graining_scale_factor=scale))
-        variant = PhenomTHMTDIOnFlyWaveform(**changed).get_amp_phase(*theta)
+        variant = PhenomTHMTDIOnFlyWaveform(**{**changed, "merger_response": "onfly", "response_epoch": None}).get_amp_phase(*theta)
         p_variant = apply(full, pt, *polarizations(variant, pt[0], theta[7].item()))
         compare(f"production_response_scale{scale}_step{step}_vs_production", p_variant,
                 knot_count=variant[0].size)

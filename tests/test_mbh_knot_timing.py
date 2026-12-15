@@ -284,8 +284,8 @@ def test_cli_near_native_grid_and_complete_jsonl(monkeypatch, tmp_path, binding,
         with pytest.raises(SystemExit, match="Weighted error budget exceeded"):
             timing.main()
     assert factories == [
-        {},
-        dict(correction_backend=backend),
+        dict(method="sparse"),
+        dict(correction_backend=backend, method="sparse"),
         dict(correction_backend=backend, method="native_hermite",
              response_grid=NativeKnotGrid(8, 3600, keep=7)),
         dict(correction_backend=backend, method="native_hermite"),
