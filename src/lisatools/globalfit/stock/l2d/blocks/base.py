@@ -31,7 +31,7 @@ ENGINE_WAVEFORM_KWARGS = frozenset({
 MOVE_MODULES = ("eryn.moves", "lisatools.sampling.moves.skymodehop")
 # filled by the block builder (e.g. MBHBlock.filled_move_kwargs); the YAML gives only `which` and the weight
 ENGINE_MOVE_KWARGS = {"SkyMove": frozenset({"ind_map", "coord_frame", "to_lisa_frame", "from_lisa_frame"})}
-ENGINE_PRIOR_KWARGS = frozenset({"observation_time",})  # filled from GeneralSetup
+ENGINE_PRIOR_KWARGS = frozenset({"observation_time", "orbits", "reference_time"})  # filled from GeneralSetup
 
 # flow: classes and the arguments the builder fills (make_flow_move); eryn.flows imports torch only for
 # the torch classes, on lookup
@@ -168,7 +168,7 @@ class AdaptiveRepeatsSpec(_Spec):
 
 class TemperingSpec(_Spec):
     ntemps: PositiveInt | None = None  # None -> sampler.ntemps
-    ratio: float = Field(default=1.2, gt=1.0)  # geometric ladder: betas = ratio ** -arange(ntemps)
+    ratio: float | None = Field(default=1.2, gt=1.0)  # geometric ladder: betas = ratio ** -arange(ntemps)
     # the hottest rung's temperature: its beta becomes 1 / Tmax, the other rungs stay ratio ** -k
     Tmax: float | None = Field(default=None, gt=1.0)
     # the ladder itself, coldest first (strictly decreasing, in (0, 1]); replaces ntemps, ratio and Tmax
@@ -809,7 +809,7 @@ class SourceBlock(MoveBlock):
             nleaves_min=nleaves,
             ndim=info["ndim"],
             num_prop_repeats=self.num_prop_repeats,
-            betas=make_betas(self.tempering, ctx.cfg.sampler.ntemps),
+            betas=make_betas(self.tempering, ctx.cfg.sampler.ntemps, ndim=info["ndim"]),
             inner_moves=make_inner_moves(self, self.filled_move_kwargs(ctx, info)),
             injection=injection,
             search_interface=search_interface,
@@ -855,7 +855,7 @@ def resolve_td_generator(block: SourceBlock, ctx: BuildContext) -> TDGenerator |
     return td._replace(init_kwargs={**deepcopy(td.init_kwargs), **engine})
 
 
-def make_betas(tempering: TemperingSpec | None, default_ntemps: int):
+def make_betas(tempering: TemperingSpec | None, default_ntemps: int, ndim: int) -> np.ndarray | None:
     import numpy as np
 
     if tempering is None:
@@ -863,9 +863,13 @@ def make_betas(tempering: TemperingSpec | None, default_ntemps: int):
     if tempering.betas is not None:
         return np.asarray(tempering.betas, dtype=float)
     ntemps = tempering.ntemps or default_ntemps
-    betas = 1.0 / tempering.ratio ** np.arange(ntemps)
-    if tempering.Tmax is not None:
-        betas[-1] = 1.0 / tempering.Tmax
+    if tempering.ratio is None:
+        from eryn.moves.tempering import make_ladder
+        betas = make_ladder(ndim=ndim, ntemps=ntemps, Tmax=tempering.Tmax)
+    else:
+        betas = 1.0 / tempering.ratio ** np.arange(ntemps)
+        if tempering.Tmax is not None:
+            betas[-1] = 1.0 / tempering.Tmax
     return betas
 
 def make_search_interface(block: BlockBase, info: dict[str, Any], defaults: dict[str, Any] | None = None):
@@ -1012,7 +1016,7 @@ def make_priors(block: BlockBase, general, reference_time: float | None=None) ->
         # the source observation time is defined wrt the reference time, so 
         # in the prior we have to account for the time shift between the reference time and the data start
         shift = 0.0 if reference_time is None else general.data_t0 - reference_time
-        engine = {"observation_time": general.Tobs + shift}
+        engine = {"observation_time": general.Tobs + shift, "orbits": general.orbits, "reference_time": reference_time}
         accepted = accepted_kwargs(factory)
 
         kwargs = deepcopy(block.priors.kwargs)
