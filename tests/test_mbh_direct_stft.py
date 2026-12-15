@@ -304,7 +304,7 @@ class FallbackTest(unittest.TestCase):
         waveform = FakeWaveform()
         adapter = MBHDirectSTFT(waveform)
         _check_same_grid(adapter, segment_grid(waveform))
-        het = mbh_heterodyned_template(waveform, fallback=adapter)
+        het = mbh_heterodyned_template(waveform, fallback=adapter, method="sparse")
         template, _, start_times = het.fallback(*SYSTEMS, [0, 1])
         np.testing.assert_array_equal(template, adapter(*SYSTEMS, [0, 1])[0])
         np.testing.assert_array_equal(start_times, [T0] * 2)
@@ -316,7 +316,7 @@ class FallbackTest(unittest.TestCase):
             (FakeWaveform(tukey_alpha=0.2), "window"),
         ):
             with self.subTest(words=words), self.assertRaisesRegex(ValueError, words):
-                mbh_heterodyned_template(waveform, fallback=adapter)
+                mbh_heterodyned_template(waveform, fallback=adapter, method="sparse")
 
     def test_an_adapter_on_another_grid_is_refused(self):
         """Its ``analysis_domain`` names the cause; ``segment_grid`` and the factory refuse it
@@ -333,11 +333,11 @@ class FallbackTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "own grid.*" + cause):
                     segment_grid(adapter)
                 with self.assertRaisesRegex(ValueError, "own grid.*" + cause):
-                    mbh_heterodyned_template(waveform, fallback=adapter)
+                    mbh_heterodyned_template(waveform, fallback=adapter, method="sparse")
         # the waveform's own window, given explicitly, is the waveform's grid
         same = MBHDirectSTFT(waveform, window=tukey(NPERSEG, 0.1, xp=np))
         self.assertEqual(same.analysis_domain, "STFT")
-        mbh_heterodyned_template(waveform, fallback=same)
+        mbh_heterodyned_template(waveform, fallback=same, method="sparse")
 
 
 @unittest.skipUnless(phentax_available, "phentax not available")
