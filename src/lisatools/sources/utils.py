@@ -1047,6 +1047,12 @@ def to_lisa_frame(t: float | np.ndarray,
     dec_or_beta = np.atleast_1d(dec_or_beta)
     psi = np.atleast_1d(psi)
 
+    input_shape = t.shape
+    t = t.flatten()
+    ra_or_lambda = ra_or_lambda.flatten()
+    dec_or_beta = dec_or_beta.flatten()
+    psi = psi.flatten()
+
     t_abs = t_ref + t
     centroid_position, x_lisa, y_lisa, z_lisa = _get_orbital_quantities(orbits, t_abs)
     
@@ -1079,7 +1085,7 @@ def to_lisa_frame(t: float | np.ndarray,
     v_lisa = np.cross(k, u_lisa)
     psi_lisa = np.arctan2(_dot(p, v_lisa), _dot(p, u_lisa)) % (2 * np.pi)
 
-    return output_fun(t_lisa - t_ref), output_fun(lambd_lisa), output_fun(beta_lisa), output_fun(psi_lisa)
+    return output_fun((t_lisa - t_ref).reshape(input_shape)), output_fun(lambd_lisa.reshape(input_shape)), output_fun(beta_lisa.reshape(input_shape)), output_fun(psi_lisa.reshape(input_shape))
 
 def from_lisa_frame(t_lisa: float | np.ndarray,
                     lambd_lisa: float | np.ndarray,
@@ -1116,6 +1122,12 @@ def from_lisa_frame(t_lisa: float | np.ndarray,
     lambd_lisa = np.atleast_1d(lambd_lisa)
     beta_lisa = np.atleast_1d(beta_lisa)
     psi_lisa = np.atleast_1d(psi_lisa)
+
+    input_shape = t_lisa.shape
+    t_lisa = t_lisa.flatten()
+    lambd_lisa = lambd_lisa.flatten()
+    beta_lisa = beta_lisa.flatten()
+    psi_lisa = psi_lisa.flatten()
     
     t_lisa_abs = t_ref + t_lisa
     t_approx = t_lisa_abs
@@ -1166,4 +1178,4 @@ def from_lisa_frame(t_lisa: float | np.ndarray,
     v = np.cross(k, u)
     psi = np.arctan2(_dot(p, v), _dot(p, u)) % (2 * np.pi)
 
-    return output_fun(t), output_fun(ra_or_lambda), output_fun(dec_or_beta), output_fun(psi)
+    return output_fun(t.reshape(input_shape)), output_fun(ra_or_lambda.reshape(input_shape)), output_fun(dec_or_beta.reshape(input_shape)), output_fun(psi.reshape(input_shape))
