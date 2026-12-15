@@ -11,6 +11,8 @@ and its negative-m partner (one frequency track, up to its sign) form a family.
 
 from __future__ import annotations
 
+from copy import copy
+
 import numpy as np
 
 from ...direct_stft import CubicTracks, direct_stft
@@ -32,23 +34,31 @@ class MBHDirectSTFT:
     error used by a likelihood depends on the source and covariance. Set ``tol=0``
     for full-cadence evaluation.
 
-    With ``waveform.merger_response="production"``, the cached tracks also carry each
-    binary's local, tapered summed XYZ on its 5 s detector clock and waveform device. Every window
-    intersecting that block is transformed at full cadence; overlapping windows
-    share one corrected sample series. Other windows use the chosen tolerance.
+    With ``waveform.merger_response="production"`` (the waveform's default), the cached tracks
+    also carry each binary's local, tapered summed XYZ on the detector data clock (the waveform's
+    ``dt``) and waveform device; each binary is built alone, on the response clock the waveform
+    gives it. Every window intersecting that block is transformed at full cadence; overlapping
+    windows share one corrected sample series. Other windows use the chosen tolerance.
 
     It carries the settings ``segment_grid`` reads, taken from the waveform, so that as the
     ``fallback=`` of :func:`~lisatools.sources.bbh.reftemplate.mbh_heterodyned_template` its grid
-    is checked. It can be that fallback on the waveform's own grid only: on another one
-    (``overlap > 1`` or another window), which those settings cannot describe, its
-    ``analysis_domain`` is not ``"STFT"`` but says why, so ``segment_grid`` and the fallback check
-    refuse it with a ``ValueError``.
+    is checked. It can be that fallback only with ``method="sparse"`` and a waveform whose
+    ``merger_response`` is not ``"production"`` (the default ``method="native_hermite"`` takes no
+    fallback but the waveform itself, and a production-merger waveform requires that method), and
+    only on the waveform's own grid: on another one (``overlap > 1`` or another window), which
+    those settings cannot describe, its ``analysis_domain`` is not ``"STFT"`` but says why, so
+    ``segment_grid`` and the fallback check refuse it with a ``ValueError``. As that fallback of a
+    waveform with ``response_epoch="merger_day"`` it follows the reference's merger day: each
+    ``set_reference`` binds a :meth:`with_response_epoch` copy to the day boundary nearest the
+    reference's merger, and the template calls that copy. The copy keeps its own
+    :attr:`last_stats`; the adapter given is not changed.
 
     Args:
         waveform: A ``TDTDIOnFlyWaveformBase`` with an STFT target and phentax's mode lists
-            (``PhenomTHMTDIOnFlyWaveform``). Read: ``build_tdi_tracks``, the settings
-            ``segment_grid`` reads, and ``waveform.waveform``'s ``ells, mms, negative_ls,
-            negative_mms``.
+            (``PhenomTHMTDIOnFlyWaveform``). Read: ``build_tdi_tracks`` (``_production_tracks``
+            under the bounded merger), the settings ``segment_grid`` reads, and
+            ``waveform.waveform``'s ``ells, mms, negative_ls, negative_mms``; for
+            :meth:`with_response_epoch`, its ``with_response_epoch``.
         tol: Tolerance of :func:`~lisatools.direct_stft.direct_stft`: per segment, the relative L2
             difference from the dense template over channels and kept bins.
         overlap, window: Of the grid (:func:`~lisatools.reftemplate.segment_grid`); the defaults
@@ -64,7 +74,8 @@ class MBHDirectSTFT:
         grid: The :class:`~lisatools.reftemplate.SegmentGrid` of the templates.
         mode_family: ``(num_modes,)`` host int64, the family label of each mode.
         last_stats: With ``stats=True``, the ``stats`` of
-            :func:`~lisatools.direct_stft.direct_stft` in the last call; else None.
+            :func:`~lisatools.direct_stft.direct_stft` in the last call of this object; else None.
+        response_epoch: The waveform's response clock setting (read-only).
         analysis_domain: ``"STFT"`` on the waveform's own grid, else why the adapter is not.
         nperseg, domain_settings, dt, data_t0, tukey_alpha, freq_min, freq_max: The waveform's,
             read at construction.
@@ -105,6 +116,20 @@ class MBHDirectSTFT:
         self.freq_min, self.freq_max = waveform.freq_min, waveform.freq_max
         self.mode_family = _mode_families(waveform.waveform)
         self.last_stats = None
+
+    @property
+    def response_epoch(self):
+        """The waveform's ``response_epoch`` (``"merger_day"``, a fixed origin in absolute
+        seconds or ``None``); ``None`` for a waveform without one."""
+        return getattr(self.waveform, "response_epoch", None)
+
+    def with_response_epoch(self, setting) -> MBHDirectSTFT:
+        """A shallow copy on ``self.waveform.with_response_epoch(setting)``: grid, tolerance and
+        every other setting shared, its own :attr:`last_stats` (``None`` until it is called)."""
+        bound = copy(self)
+        bound.waveform = self.waveform.with_response_epoch(setting)
+        bound.last_stats = None
+        return bound
 
     def tracks(self, *params, **kwargs) -> CubicTracks:
         """The :class:`~lisatools.direct_stft.CubicTracks` of ``waveform.build_tdi_tracks(*params,

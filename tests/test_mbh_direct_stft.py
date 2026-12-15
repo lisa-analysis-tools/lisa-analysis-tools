@@ -7,8 +7,9 @@ parts). Checked: the template against ``grid.transform`` of the fake's own dense
 coefficients handed to the core are the output splines' own; the fallback contract (shapes,
 ``start_freqs``, ``start_times``); rows built in parts equal each row alone, bitwise; the families
 from the mode list; the grid check of ``mbh_heterodyned_template``, and its refusal of an adapter on
-another grid. With phentax (:class:`PhentaxTest`, heavy): the adapter against the waveform's own
-dense template.
+another grid; the adapter re-bound to the reference's merger day as the fallback, and refused by
+the default template. With phentax (:class:`PhentaxTest`, heavy): the adapter against the
+waveform's own dense template, on the recorded configuration and under the defaults.
 """
 
 from __future__ import annotations
@@ -16,14 +17,17 @@ from __future__ import annotations
 import types
 import unittest
 import warnings
+from copy import copy
 from dataclasses import replace
+from unittest import mock
 
 import numpy as np
 from scipy.signal.windows import hann
 from scipy.special import expit
 
 from lisatools.direct_stft import evaluate, knot_summary, plan_cells
-from lisatools.reftemplate import segment_grid
+from lisatools.reftemplate import HeterodynedTemplate, segment_grid
+from lisatools.response.local_clock import merger_day_origin
 from lisatools.response.tdionfly import TDTDIOutput
 from lisatools.sources.bbh.direct_stft import MBHDirectSTFT
 from lisatools.sources.bbh.reftemplate import (
@@ -288,9 +292,77 @@ class ModeFamiliesTest(unittest.TestCase):
             adapter.tracks(*SYSTEMS, [0, 0])
 
 
+class EpochWaveform(FakeWaveform):
+    """A :class:`FakeWaveform` on the merger-day response clock of the defaults, with the merger
+    time last as on the on-the-fly waveform (where ``_ReferenceClock`` reads it):
+    ``build_tdi_tracks(t_start, layout, t_merge)``. Every call for tracks appends its
+    ``response_epoch`` to :attr:`seen`, a list shared by the copies of
+    :meth:`with_response_epoch`."""
+
+    response_epoch = "merger_day"
+    waveform_t0 = T0
+
+    def __init__(self, **knobs):
+        super().__init__(**knobs)
+        self.seen = []
+
+    def with_response_epoch(self, setting):
+        bound = copy(self)
+        bound.response_epoch = setting
+        return bound
+
+    def build_tdi_tracks(self, t_start, layout, t_merge):
+        self.seen.append(self.response_epoch)
+        return super().build_tdi_tracks(t_merge, t_start, layout)
+
+
+#: One binary of :class:`EpochWaveform`: the first of ``SYSTEMS``, layout 0.
+EPOCH_THETA = (SYSTEMS[1][0], 0, SYSTEMS[0][0])
+
+
 class FallbackTest(unittest.TestCase):
     """As the ``fallback=`` of ``mbh_heterodyned_template``: checked, and only on the waveform's
-    own grid."""
+    own grid; on the merger-day clock, bound to the reference's day; refused by the default
+    (``native_hermite``) template."""
+
+    def test_adapter_follows_the_waveform_epoch(self):
+        waveform = EpochWaveform()
+        adapter = MBHDirectSTFT(waveform, TOL, stats=True)
+        self.assertEqual(adapter.response_epoch, "merger_day")
+        bound = adapter.with_response_epoch(86400.0)
+        self.assertIsNot(bound, adapter)
+        self.assertEqual(bound.waveform.response_epoch, 86400.0)
+        self.assertIs(adapter.waveform, waveform)
+        self.assertIs(bound.grid, adapter.grid)
+        self.assertEqual(bound.tol, adapter.tol)
+        bound(*EPOCH_THETA)
+        self.assertEqual(waveform.seen, [86400.0])  # the tracks of the bound waveform
+        self.assertGreater(bound.last_stats["cells"], 0)  # its own statistics (stats=True)
+        self.assertIsNone(adapter.last_stats)
+        self.assertIsNone(type(adapter).response_epoch.fset)
+
+    def test_fallback_shares_the_reference_day(self):
+        waveform = EpochWaveform()
+        adapter = MBHDirectSTFT(waveform, TOL)
+        het = mbh_heterodyned_template(waveform, method="sparse", fallback=adapter)
+        theta = EPOCH_THETA
+        other = (*theta[:-1], theta[-1] + DAY)  # its merger a day later
+        with mock.patch.object(HeterodynedTemplate, "set_reference"):  # the clock only
+            het.set_reference(*theta)
+        waveform.seen.clear()
+        het.fallback(*other)
+        expected = float(merger_day_origin(waveform.waveform_t0, np.array([theta[-1]]))[0])
+        own = float(merger_day_origin(waveform.waveform_t0, np.array([other[-1]]))[0])
+        self.assertNotEqual(own, expected)  # the row's own day is another one
+        self.assertTrue(waveform.seen)
+        self.assertEqual(set(waveform.seen), {expected})
+        self.assertEqual(adapter.response_epoch, "merger_day")  # the caller's adapter unchanged
+
+    def test_default_template_refuses_a_separate_fallback(self):
+        waveform = EpochWaveform()
+        adapter = MBHDirectSTFT(waveform, TOL)
+        with self.assertRaisesRegex(ValueError, "native_hermite requires the same waveform"):
+            mbh_heterodyned_template(waveform, fallback=adapter)
 
     def test_carries_every_setting_segment_grid_reads(self):
         adapter = MBHDirectSTFT(FakeWaveform())
@@ -345,9 +417,12 @@ class PhentaxTest(unittest.TestCase):
     """The adapter on ``PhenomTHMTDIOnFlyWaveform`` (its production tracks, zero anchors included)
     against the waveform's own dense template, per segment, for the prototype's default system,
     and a batch of two different binaries against each alone (within tolerance, and bit for bit
-    on the recorded on-the-fly configuration).
+    on the recorded on-the-fly configuration). Under the waveform's defaults (bounded merger,
+    merger-day clock): against that waveform's dense template, each default changing the
+    template, and batch rows whose mergers fall on two days bit for bit against each alone.
 
-    HEAVY (phentax + JAX, 30 days at 5 s): not run by the team. From the worktree root::
+    HEAVY (phentax + JAX, 30 days at 5 s, two waveforms): not run by the team. From the worktree
+    root::
 
         .claude/pyoverlay/py -m pytest tests/test_mbh_direct_stft.py -q -k PhentaxTest
     """
@@ -364,44 +439,51 @@ class PhentaxTest(unittest.TestCase):
         from lisatools.domains import TDSettings
         from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
 
-        # the prototype's settings, with the STFT target of tests/test_mbh_heterodyned_template
-        cls.wf = PhenomTHMTDIOnFlyWaveform(
-            waveform_kwargs=dict(
-                higher_modes=[21, 33, 44],
-                include_negative_modes=True,
-                t_low_fit=True,
-                coarse_grain=True,
-                atol=1e-12,
-                rtol=1e-12,
-            ),
-            Tobs=30 * DAY,
-            waveform_t0=T0,
-            data_td_settings=TDSettings(int(30 * DAY / DT), DT, t0=T0, force_backend="cpu"),
-            tdi_generation="2nd generation",
-            tdi_channels="XYZ",
-            sampling_frequency=1.0 / DT,
-            orbits=EqualArmlengthOrbits(force_backend="cpu"),
-            start_freq=2e-4,
-            use_reference_time=True,
-            stft_dt=DAY,
-            tukey_alpha=0.1,
-            freq_min=5e-5,
-            freq_max=5e-2,
-            force_backend="cpu",
-            merger_response="onfly",
-            response_epoch=None,
-        )
+        def waveform(**settings):
+            # the prototype's settings, with the STFT target of tests/test_mbh_heterodyned_template
+            return PhenomTHMTDIOnFlyWaveform(
+                waveform_kwargs=dict(
+                    higher_modes=[21, 33, 44],
+                    include_negative_modes=True,
+                    t_low_fit=True,
+                    coarse_grain=True,
+                    atol=1e-12,
+                    rtol=1e-12,
+                ),
+                Tobs=30 * DAY,
+                waveform_t0=T0,
+                data_td_settings=TDSettings(int(30 * DAY / DT), DT, t0=T0, force_backend="cpu"),
+                tdi_generation="2nd generation",
+                tdi_channels="XYZ",
+                sampling_frequency=1.0 / DT,
+                orbits=EqualArmlengthOrbits(force_backend="cpu"),
+                start_freq=2e-4,
+                use_reference_time=True,
+                stft_dt=DAY,
+                tukey_alpha=0.1,
+                freq_min=5e-5,
+                freq_max=5e-2,
+                force_backend="cpu",
+                **settings,
+            )
+
+        # the recorded on-the-fly configuration, and the defaults (bounded merger, merger day)
+        cls.wf = waveform(merger_response="onfly", response_epoch=None)
         cls.adapter = MBHDirectSTFT(cls.wf, TOL)
         cls.grid = cls.adapter.grid
+        cls.default_wf = waveform(buffer_time=15000.0)
+        cls.default_adapter = MBHDirectSTFT(cls.default_wf, TOL)
 
     @classmethod
     def tearDownClass(cls):
-        del cls.wf, cls.adapter, cls.grid
+        del cls.wf, cls.adapter, cls.grid, cls.default_wf, cls.default_adapter
 
-    def _dense(self, theta):
-        """The waveform's own template on the data grid, and its ``start_freqs``."""
-        template, start_freqs, start_times = self.wf(*theta)
-        return self.grid.place(template, start_times), start_freqs
+    def _dense(self, theta, adapter=None):
+        """The template of ``adapter``'s waveform (default: the recorded configuration) on its
+        data grid, and its ``start_freqs``."""
+        adapter = self.adapter if adapter is None else adapter
+        template, start_freqs, start_times = adapter.waveform(*theta)
+        return adapter.grid.place(template, start_times), start_freqs
 
     def test_default_system_against_the_dense_template(self):
         template, start_freqs, start_times = self.adapter(*self.THETA)
@@ -437,6 +519,45 @@ class PhentaxTest(unittest.TestCase):
                 for joined, single in zip((*tracks.envelope, *tracks.phase), (*own.envelope, *own.phase)):
                     np.testing.assert_array_equal(joined[rows][..., -single.shape[-1]:], single)
                 np.testing.assert_array_equal(batch[i], self.adapter(*theta)[0][0])
+
+    def test_constructed_defaults(self):
+        self.assertEqual(self.default_wf.merger_response, "production")
+        self.assertEqual(self.default_wf.response_epoch, "merger_day")
+        self.assertEqual(self.default_adapter.response_epoch, "merger_day")
+
+    def test_defaults_against_the_dense_template(self):
+        template, start_freqs, start_times = self.default_adapter(*self.THETA)
+        dense, dense_freqs = self._dense(self.THETA, self.default_adapter)
+        errors = segment_errors(template, dense)
+        self.assertLessEqual(errors.max(), TOL)
+        self.assertGreater(np.count_nonzero(errors), 5)  # segments really compared
+        np.testing.assert_array_equal(start_freqs, dense_freqs)
+        np.testing.assert_array_equal(start_times, [self.default_wf.data_t0])
+
+    def test_each_default_changes_the_direct_template(self):
+        gold = self.default_adapter(*self.THETA)[0]
+        historical = self.adapter(*self.THETA)[0]
+        self.assertGreater(np.abs(historical - gold).max(), 0)
+        absolute = type(self.default_wf)(**{**self.default_wf.kwargs, "response_epoch": None})
+        self.assertGreater(np.abs(MBHDirectSTFT(absolute, TOL)(*self.THETA)[0] - gold).max(), 0)
+        del absolute
+        origin = float(self.default_wf._response_origins(np.array([self.THETA[-1]]), 1)[0])
+        fixed = MBHDirectSTFT(self.default_wf.with_response_epoch(origin), TOL)
+        np.testing.assert_array_equal(fixed(*self.THETA)[0], gold)
+
+    def test_default_batch_rows_are_bit_identical_across_two_origins(self):
+        day0 = np.floor((T0 + 20 * DAY) / DAY) * DAY
+        half = day0 + 0.5 * DAY - T0  # [s after T0]: the mergers 60 s either side of it
+        rows = ((*self.THETA[:-1], half - 60.0), (*self.OTHER[:-1], half + 60.0))
+        origins = self.default_wf._response_origins(np.array([half - 60.0, half + 60.0]), 2)
+        self.assertEqual(origins.tolist(), [day0, day0 + 86400.0])
+        alone = [self.default_adapter(*row)[0][0] for row in rows]
+        for order in ([0, 1], [1, 0]):
+            with self.subTest(order=order):
+                columns = tuple(np.array(column) for column in zip(*(rows[i] for i in order)))
+                batch = self.default_adapter(*columns)[0]
+                for i, row in enumerate(order):
+                    np.testing.assert_array_equal(batch[i], alone[row])
 
 
 if __name__ == "__main__":
