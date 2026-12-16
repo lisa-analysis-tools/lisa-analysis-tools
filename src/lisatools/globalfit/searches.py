@@ -22,7 +22,7 @@ if typing.TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-GMM_KWARGS = dict(weight_concentration_prior_type='dirichlet_process', covariance_type='full', n_init=5, warm_start=True)
+GMM_KWARGS = dict(weight_concentration_prior_type='dirichlet_process', covariance_type='full', n_init=5, warm_start=True, init_params='k-means++')
 
 def pad_ladder(betas: typing.Optional[np.ndarray | list[float]], ntemps: int) -> np.ndarray:
     """A branch's (subset) ladder padded with its last rung to ``ntemps``; ``None`` -> no scaling (all ones).
@@ -36,6 +36,56 @@ def pad_ladder(betas: typing.Optional[np.ndarray | list[float]], ntemps: int) ->
     if len(betas) > ntemps:
         raise ValueError(f"the branch ladder has {len(betas)} rungs, more than the sampler's {ntemps}.")
     return np.concatenate([betas, np.full(ntemps - len(betas), betas[-1])])
+
+
+def resample_outside_prior(points: np.ndarray,
+                           redraw: typing.Callable[[np.ndarray], np.ndarray],
+                           prior,
+                           parameters_searched: np.ndarray,
+                           max_resample_tries: int,
+                           describe: typing.Optional[typing.Callable[[np.ndarray], str]] = None) -> int:
+    """Redraw, in place, the rows of ``points`` that fall outside the support of ``prior``.
+
+    Parameters
+    ----------
+    points : np.ndarray
+        Shape (num_points, num_dim), full points in the sampling basis; modified in place.
+    redraw : callable
+        ``redraw(bad)`` takes the boolean mask of the rows outside the prior and returns their new values in the
+        searched parameters, shape (bad.sum(), len(parameters_searched)).
+    prior
+        Anything with a ``logpdf`` over full points (a ``ProbDistContainer``): ``-inf`` / NaN marks outside.
+    parameters_searched : np.ndarray
+        Indices of the parameters ``redraw`` returns; the others keep their values.
+    max_resample_tries : int
+        Resample passes allowed before giving up.
+    describe : callable, optional
+        ``describe(bad)`` returns context (which leaf, temperature, center, ...) for the error message.
+
+    Returns
+    -------
+    int
+        Number of resample passes needed (0 if every point was already inside).
+
+    Raises
+    ------
+    RuntimeError
+        If points are still outside the prior after ``max_resample_tries`` passes.
+    """
+    bad = ~np.isfinite(prior.logpdf(points))
+    tries = 0
+    while bad.any():
+        if tries >= max_resample_tries:
+            context = f"{describe(bad)}: " if describe is not None else ""
+            raise RuntimeError(
+                f"{context}{int(bad.sum())}/{len(points)} walkers still outside prior support "
+                f"after {max_resample_tries} resample passes. "
+                f"Last resampled points (showing up to 10): {points[bad][:10].tolist()}"
+            )
+        points[np.ix_(bad, parameters_searched)] = redraw(bad)
+        bad = ~np.isfinite(prior.logpdf(points))
+        tries += 1
+    return tries
 
 
 def seed_from_search_interfaces(curr: CurrentInfoGlobalFit, state: GFState, interfaces: dict,
@@ -121,7 +171,7 @@ class BaseSearchInterface(ABC):
             (e.g. ``curr.source_info["mbh"].periodic``). Starting points are wrapped into ``[0, period)``
             after the transform to the sampling basis.
         max_resample_tries : int, optional
-            Resample passes for walkers drawn outside the prior around a point value. Default 50.
+            Resample passes for walkers drawn outside the prior, around a point value or from a distribution. Default 50.
         fallback_spread : float or np.ndarray, optional
             With ``spread="info_matrix"``: the numeric spread (same forms as ``spread``) of a source whose
             information matrix cannot be computed, e.g. a starting point on the edge of the prior. Such a source
@@ -136,7 +186,7 @@ class BaseSearchInterface(ABC):
         self.fallback_spread = fallback_spread
         self.leaf_priors = leaf_priors
         self.fallback_leaves = []  # leaves seeded with fallback_spread at the last info_matrix_covariances
-        self.resample_passes = None  # (num_temps, num_leaves) resample passes of the last draw_from_point_value
+        self.resample_passes = None  # (num_temps, num_leaves) resample passes of the last draw
         self.max_resample_tries = int(max_resample_tries)
         self.search_path = search_path
         self.spread = spread
@@ -751,17 +801,40 @@ class BaseSearchInterface(ABC):
         """
         from sklearn.mixture import BayesianGaussianMixture
 
+        class CustomBayesianGaussianMixture:
+            def __init__(self, *args, **kwargs):
+                self.gmm = BayesianGaussianMixture(*args, **kwargs)
+
+            def rvs(self, size: tuple[int, ...]):
+                """Draw random samples from the fitted GMM."""
+                # flatten the size tuple to a single integer for the number of samples
+                num_samples = int(np.prod(size))
+                # * sample() comes back grouped by component: shuffle so the walkers do not get them in order
+                samples = np.random.permutation(self.gmm.sample(num_samples)[0])
+                # reshape the samples to the desired size
+                num_features = samples.shape[1]
+                return samples.reshape((*size, num_features))
+
+            def fit(self, X: np.ndarray):
+                """Fit the GMM to the data."""
+                self.gmm.fit(X)
+                # * the fit stays seeded, but sample() rebuilds its RNG from an int random_state on every call and
+                # * would return the same points each time (a redraw of walkers outside the prior could never move
+                # * them): draw from numpy's global stream, as draw_from_point_value does
+                self.gmm.random_state = None
+
         num_leaves, num_samples, num_dim = samples.shape
         gmm_models = []
         for leaf in range(num_leaves):
             logger.info(f"Fitting GMM to samples of leaf {leaf} with shape {samples[leaf].shape}")
-            gmm = BayesianGaussianMixture(n_components=8, random_state=42, **GMM_KWARGS)
+            gmm = CustomBayesianGaussianMixture(n_components=8, random_state=42, **GMM_KWARGS)
             gmm.fit(samples[leaf])
             logger.info(f"GMM fitted")
 
             gmm_models.append(gmm)
 
         return gmm_models if num_leaves > 1 else gmm_models[0]
+
 
     def draw_from_point_value(self,
                             starting_points: np.ndarray,
@@ -895,28 +968,21 @@ class BaseSearchInterface(ABC):
                 draws_tmp = leaf_prior.rvs(size=(num_walkers,))
                 draws_tmp[:, parameters_searched] = draws
 
-                bad = ~np.isfinite(leaf_prior.logpdf(draws_tmp))
-                tries = 0
-                while bad.any():
-                    if tries >= max_resample_tries:
-                        n_bad = int(bad.sum())
-                        bad_modes = np.unique(labels[bad])
-                        # * a leaf with one mode is reported as one point per source always was
-                        of_modes = f" (modes {rows[bad_modes].tolist()})" if len(rows) > 1 else ""
-                        bad_centers = centers[bad_modes] if len(rows) > 1 else centers[0]
-                        raise RuntimeError(
-                            f"scatter_around_injection: leaf={leaf} temp={t}: "
-                            f"{n_bad}/{num_walkers} walkers{of_modes} still outside prior support "
-                            f"after {max_resample_tries} resample passes. "
-                            f"Injection sampling-basis params = {bad_centers.tolist()}. "
-                            f"Likely the injection sits on / outside a prior edge, or "
-                            f"the scatter is too wide for the prior range."
-                            f"Last resampled points (showing up to 10): {draws_tmp[bad][:10].tolist()}"
-                        )
-                    draws_tmp[np.ix_(bad, parameters_searched)] = scatter(bad)
-                    bad = ~np.isfinite(leaf_prior.logpdf(draws_tmp))
-                    tries += 1
-                self.resample_passes[t, leaf] = tries
+                def describe(bad):
+                    bad_modes = np.unique(labels[bad])
+                    # * a leaf with one mode is reported as one point per source always was
+                    of_modes = f" (modes {rows[bad_modes].tolist()})" if len(rows) > 1 else ""
+                    bad_centers = centers[bad_modes] if len(rows) > 1 else centers[0]
+                    return (
+                        f"draw_from_point_value: leaf={leaf} temp={t}{of_modes}, "
+                        f"injection sampling-basis params = {bad_centers.tolist()}. "
+                        f"Likely the injection sits on / outside a prior edge, or "
+                        f"the scatter is too wide for the prior range"
+                    )
+
+                self.resample_passes[t, leaf] = resample_outside_prior(
+                    draws_tmp, scatter, leaf_prior, parameters_searched, max_resample_tries, describe
+                )
 
                 coords[t, :, leaf] = draws_tmp
         return coords
@@ -927,9 +993,15 @@ class BaseSearchInterface(ABC):
                         betas: np.ndarray | list[float],
                         priors: ProbDistContainer,
                         num_leaves_max: typing.Optional[int] = None,
+                        max_resample_tries: typing.Optional[int] = 50,
                         ) -> np.ndarray:
         """
-        Draws samples from the prior distribution for each leaf and temperature.
+        Draws samples from a distribution for each leaf and temperature, redrawing those outside the prior.
+
+        A fitted distribution (e.g. the GMM of the ``samples`` search) can reach past the prior support: walkers
+        drawn there are redrawn from the same distribution until they are inside the prior of their leaf
+        (``leaf_priors[leaf]`` if given, else the branch prior). The passes needed are kept in
+        ``resample_passes``, shape (num_temps, num_leaves).
 
         Parameters
         ----------
@@ -944,6 +1016,8 @@ class BaseSearchInterface(ABC):
             Number of leaves to draw samples for.
         priors : ProbDistContainer
             The container holding the prior distributions for each branch.
+        max_resample_tries : int, optional
+            Maximum number of resampling passes for walkers that fall outside the prior support.
 
         Returns
         -------
@@ -976,8 +1050,36 @@ class BaseSearchInterface(ABC):
 
             coords[:, :, :, parameters_searched] = distribution.rvs(size=(num_temps, num_walkers, num_leaves))
 
-        return coords        
-            
+        # * The distribution is fitted on the samples as the transform returns them, e.g. a LISA-frame alpha in
+        # * (-pi, pi]: wrap the draws into [0, period) before the prior check, or a whole mode stays outside.
+        coords[..., parameters_searched] = self.wrap_periodic(coords[..., parameters_searched])
+
+        branch_prior = priors[self.branch_name]
+        if self.leaf_priors is not None and len(self.leaf_priors) != num_leaves:
+            raise ValueError(
+                f"leaf_priors holds {len(self.leaf_priors)} priors for the {num_leaves} leaves of {self.branch_name}"
+            )
+
+        self.resample_passes = np.zeros((num_temps, num_leaves), dtype=int)
+        for leaf in range(num_leaves):
+            leaf_prior = branch_prior if self.leaf_priors is None else self.leaf_priors[leaf]
+            leaf_distribution = distribution[leaf] if isinstance(distribution, list) else distribution
+
+            def redraw(bad):
+                return self.wrap_periodic(leaf_distribution.rvs(size=(int(bad.sum()),)))
+
+            for t in range(num_temps):
+                # * coords[t, :, leaf] is a view: the redraws land in coords
+                self.resample_passes[t, leaf] = resample_outside_prior(
+                    coords[t, :, leaf], redraw, leaf_prior, parameters_searched, max_resample_tries,
+                    describe=lambda bad: (
+                        f"draw_from_distribution: {self.branch_name} leaf={leaf} temp={t}. "
+                        f"Likely the distribution reaches well past the prior range"
+                    ),
+                )
+
+        return coords
+
 
     def generate_initial_draws(self,
                                curr: CurrentInfoGlobalFit,
@@ -1017,8 +1119,8 @@ class BaseSearchInterface(ABC):
                 num_walkers=num_walkers,
                 betas=betas,
                 distribution=distribution,
-                num_leaves_max=num_leaves_max,  
-                **kwargs
+                num_leaves_max=num_leaves_max,
+                **{"max_resample_tries": self.max_resample_tries, **kwargs},
             )
 
         else:
