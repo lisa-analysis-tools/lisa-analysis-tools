@@ -561,8 +561,9 @@ def setup_emri(ctx, args):
     options = dict(fallback=dense, max_drift=args.max_drift)
     given = {"tail": args.tail, "n_side": args.n_side}
     options.update({key: value for key, value in given.items() if value is not None})
-    if args.pin_fallback_modes:
-        options["pin_fallback_modes"] = True
+    # always explicit: the tables without --pin-fallback-modes were made unpinned (the factory's
+    # default before 2026-12-16), and the rows below read the setting from args
+    options["pin_fallback_modes"] = bool(args.pin_fallback_modes)
     ctx.make = partial(emri_heterodyned_template, ctx.wf, **options)  # make(precision=...)
 
 

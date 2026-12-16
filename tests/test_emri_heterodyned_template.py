@@ -11,6 +11,7 @@ the calls before it: plain calls of the waveform are the reference values.
 """
 
 import gc
+import inspect
 import types
 import unittest
 from unittest import mock
@@ -97,7 +98,9 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
             raise unittest.SkipTest(f"FEW unavailable: {exc}")
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
 
-        cls.het = emri_heterodyned_template(cls.wf)
+        # free fallback selection, the default before 2026-12-16: the tests on cls.het compare the
+        # fallback with the plain waveform call
+        cls.het = emri_heterodyned_template(cls.wf, pin_fallback_modes=False)
         cls.het.set_reference(*PAR, **KW)
         modes = cls.het.tracks_of.modes
         # the waveform's own template of NEAR with the reference's modes, and two templates'
@@ -146,7 +149,7 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         """Complex64 tables and coefficients add far less than the tables' own error."""
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
 
-        het64 = emri_heterodyned_template(self.wf, precision="double")
+        het64 = emri_heterodyned_template(self.wf, precision="double", pin_fallback_modes=False)
         het64.set_reference(*PAR, **KW)
         out64 = het64(*NEAR, **KW)[0]
         self.assertTrue(het64.last_heterodyned[0])
@@ -302,6 +305,25 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         self.assertTrue(het.last_heterodyned[0])
         np.testing.assert_array_equal(out, het.fallback(*PAR, **KW)[0])
 
+    def test_default_pins_the_fallback_modes(self):
+        """Without the keyword the template pins (the default since 2026-12-16): the reference's
+        template is made with the reference's modes and is the pinned fallback's, bit for bit."""
+        from lisatools.sources.emri.reftemplate import emri_heterodyned_template
+        from lisatools.sources.emri.waveform import EMRISparseSTFTWaveform
+
+        default = inspect.signature(emri_heterodyned_template).parameters["pin_fallback_modes"]
+        self.assertIs(default.default, True)
+        call = EMRISparseSTFTWaveform.__call__
+        het = emri_heterodyned_template(self.wf)
+        self.assertTrue(het.pin_fallback_modes)
+        with mock.patch.object(EMRISparseSTFTWaveform, "__call__", autospec=True, side_effect=call):
+            het.set_reference(*PAR, **KW)
+            (made_reference,) = EMRISparseSTFTWaveform.__call__.call_args_list
+        self.assertEqual(made_reference.kwargs["mode_selection"], het.tracks_of.modes)
+        out = het(*PAR, **KW)[0]
+        self.assertTrue(het.last_heterodyned[0])
+        np.testing.assert_array_equal(out, het.fallback(*PAR, **KW)[0])
+
     def test_pinned_fallback_does_not_jump(self):
         """A proposal whose free selection differs from the reference's (SHIFTED drops one): with
         the option, its heterodyned and fallback templates differ by the small near-proposal
@@ -325,7 +347,7 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
 
         alpha, self.wf.tukey_alpha = self.wf.tukey_alpha, 0.0
         try:
-            het = emri_heterodyned_template(self.wf)
+            het = emri_heterodyned_template(self.wf, pin_fallback_modes=False)  # vs the free call
             np.testing.assert_array_equal(het.correction.grid.window, np.ones(self.wf.nperseg))
             het.set_reference(*PAR, **KW)
             out = het(*PAR, **KW)[0]

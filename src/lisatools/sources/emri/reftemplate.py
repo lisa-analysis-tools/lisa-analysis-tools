@@ -117,7 +117,7 @@ def emri_heterodyned_template(
     precision="single",
     overlap=1,
     window=None,
-    pin_fallback_modes=False,
+    pin_fallback_modes=True,
     correction_backend="auto",
 ) -> HeterodynedTemplate:
     """:class:`HeterodynedTemplate` of a sparse EMRI ``waveform``, corrected by segment tables.
@@ -160,7 +160,10 @@ def emri_heterodyned_template(
             harmonics (O(1) in ``sqrt(<d|d>)`` measured), and ``het(*theta0)`` is
             ``het.fallback(*theta0)`` bit for bit. A caller's ``mode_selection`` chooses the
             reference's list and is replaced by it afterwards, as for the tracks; a custom
-            ``fallback`` must accept that keyword.
+            ``fallback`` must accept that keyword. On by default (since 2026-12-16): a row that
+            falls back then does not jump when the selected harmonics change. Pass
+            ``pin_fallback_modes=False`` for the free selection (the fallback picks its own
+            harmonics per proposal, the default before 2026-12-16).
 
     Raises:
         ValueError: if ``waveform`` is not an :class:`EMRISparseSTFTWaveform`, if ``overlap > 1``
