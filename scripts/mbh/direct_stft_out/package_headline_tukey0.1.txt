@@ -1,0 +1,33 @@
+HEADLINE: lisatools.direct_stft against dense_stft, cache + synthetic (Tukey alpha 0.1); CPU, NumPy, local machine; the per-grid files package_<system>__<grid>.txt hold the full tables
+  worst seg = the worst (row, segment), its relative L2 next to tol (w / tol), over the pairs whose dense norm is at least FLOOR = 1e-13 of their row's largest; evals, FFT: fractions of dense; ' !' = above tol; t [s] after one untimed call, summed over the calls of chunks of segments (each adds a call's set-up)
+  system               grid                 sqrt<h|h> |   tol depth |  rel all worst seg w / tol sqrt<d|d> |   evals    FFT rounds | t dense t direct calls
+  mbh_1e6_5e5_tm20     tukey0.1_1d_contig       189.5 | 1e-04     0 |  4.6e-07   1.8e-05    0.18   1.1e-04 |  0.1688  0.634      2 |    1.29     0.27     2
+  mbh_1e6_5e5_tm20     tukey0.1_1d_contig       189.5 | 1e-05     0 |  4.8e-08   2.5e-06    0.25   6.7e-06 |  0.1990  0.949      2 |    1.29     0.33     2
+  mbh_1e6_5e5_tm20     tukey0.1_7d_contig        1797 | 1e-04     0 |  1.8e-16   1.8e-16    0.00   5.3e-13 |  0.9948  1.733      1 |    1.18     1.21     2
+  mbh_1e6_5e5_tm20     tukey0.1_7d_contig        1797 | 1e-05     0 |  1.8e-16   1.8e-16    0.00   5.3e-13 |  1.0092  1.867      1 |    1.18     1.35     2
+  mbh_1e6_5e5_tm20     hann_1d_hop4              1759 | 1e-04     0 |  7.8e-09   1.6e-05    0.16   7.3e-05 |  0.0808  0.322      2 |    4.84     0.49     8
+  mbh_1e6_5e5_tm20     hann_1d_hop4              1759 | 1e-05     0 |  1.5e-09   2.5e-06    0.25   1.3e-05 |  0.0917  0.390      2 |    4.84     0.57     8
+  mbh_1e6_5e5_tm19.6   tukey0.1_1d_contig        1785 | 1e-04     0 |  1.6e-08   1.9e-05    0.19   1.5e-04 |  0.0943  0.466      2 |    1.02     0.16     2
+  mbh_1e6_5e5_tm19.6   tukey0.1_1d_contig        1785 | 1e-05     0 |  1.1e-09   3.2e-06    0.32   8.3e-06 |  0.1320  0.782      2 |    1.02     0.23     2
+  mbh_1e6_5e5_tm19.6   tukey0.1_7d_contig        1788 | 1e-04     0 |  4.0e-10   3.2e-06    0.03   4.5e-06 |  0.3294  1.180      3 |    2.28     0.84     3
+  mbh_1e6_5e5_tm19.6   tukey0.1_7d_contig        1788 | 1e-05     0 |  2.4e-10   1.9e-06    0.19   2.9e-06 |  0.3397  1.279      2 |    2.28     0.97     3
+  mbh_1e6_5e5_tm19.6   hann_1d_hop4              1750 | 1e-04     0 |  8.8e-09   1.9e-05    0.19   9.3e-05 |  0.0890  0.264      2 |    5.86     0.71     8
+  mbh_1e6_5e5_tm19.6   hann_1d_hop4              1750 | 1e-05     0 |  1.4e-09   2.7e-06    0.27   1.5e-05 |  0.0955  0.321      2 |    5.86     0.74     8
+  mbh_3e5_1.5e5_tm20   tukey0.1_1d_contig       279.1 | 1e-04     0 |  5.1e-07   1.5e-05    0.15   1.9e-04 |  0.0766  0.324      2 |    2.15     0.33     3
+  mbh_3e5_1.5e5_tm20   tukey0.1_1d_contig       279.1 | 1e-05     0 |  4.9e-08   2.5e-06    0.25   1.5e-05 |  0.1005  0.515      2 |    2.15     0.44     3
+  mbh_3e5_1.5e5_tm20   tukey0.1_7d_contig       669.5 | 1e-04     0 |  2.7e-09   6.9e-06    0.07   2.0e-05 |  0.2910  0.373      3 |    1.87     0.76     3
+  mbh_3e5_1.5e5_tm20   tukey0.1_7d_contig       669.5 | 1e-05     0 |  7.3e-10   2.0e-06    0.20   5.5e-06 |  0.2925  0.385      2 |    1.87     0.74     3
+  mbh_3e5_1.5e5_tm20   hann_1d_hop4             655.4 | 1e-04     0 |  1.6e-08   1.8e-05    0.18   1.2e-04 |  0.0362  0.101      2 |    8.33     0.94    12
+  mbh_3e5_1.5e5_tm20   hann_1d_hop4             655.4 | 1e-05     0 |  3.7e-09   2.1e-06    0.21   2.4e-05 |  0.0419  0.147      2 |    8.33     0.95    12
+  synthetic_light      tukey0.1_1d_contig   6.456e+24 | 1e-04     0 |  2.7e-07   1.5e-05    0.15   1.3e+18 |  0.1862  0.475      2 |    0.24     0.07     1
+  synthetic_light      tukey0.1_1d_contig   6.456e+24 | 1e-05     0 |  3.1e-08   1.9e-06    0.19   1.0e+17 |  0.2416  0.697      2 |    0.24     0.08     1
+  synthetic_light      tukey0.1_4d_contig   6.456e+24 | 1e-04     0 |  0.0e+00   0.0e+00    0.00   0.0e+00 |  0.6131  1.000      0 |    0.32     0.22     1
+  synthetic_light      tukey0.1_4d_contig   6.456e+24 | 1e-05     0 |  0.0e+00   0.0e+00    0.00   0.0e+00 |  0.6131  1.000      0 |    0.32     0.22     1
+  synthetic_light      hann_1d_hop4         5.522e+24 | 1e-04     0 |  2.4e-07   2.4e-05    0.24   1.3e+18 |  0.2050  0.380      2 |    1.04     0.23     2
+  synthetic_light      hann_1d_hop4         5.522e+24 | 1e-05     0 |  3.0e-08   1.7e-06    0.17   1.4e+17 |  0.2108  0.404      2 |    1.04     0.24     2
+  synthetic_null       tukey0.1_1d_contig   7.289e+24 | 1e-04     0 |  3.8e-07   1.5e-05    0.15   2.6e+18 |  0.1841  0.467      2 |    0.25     0.06     1
+  synthetic_null       tukey0.1_1d_contig   7.289e+24 | 1e-05     0 |  4.1e-08   2.1e-06    0.21   1.8e+17 |  0.2211  0.615      2 |    0.25     0.08     1
+  synthetic_null       tukey0.1_4d_contig   7.289e+24 | 1e-04     0 |  0.0e+00   0.0e+00    0.00   0.0e+00 |  0.6131  1.000      0 |    0.31     0.24     1
+  synthetic_null       tukey0.1_4d_contig   7.289e+24 | 1e-05     0 |  0.0e+00   0.0e+00    0.00   0.0e+00 |  0.6131  1.000      0 |    0.31     0.24     1
+  synthetic_null       hann_1d_hop4          6.24e+24 | 1e-04     0 |  2.1e-07   1.5e-05    0.15   1.3e+18 |  0.2004  0.362      2 |    0.83     0.21     2
+  synthetic_null       hann_1d_hop4          6.24e+24 | 1e-05     0 |  3.5e-08   2.6e-06    0.26   2.2e+17 |  0.2080  0.392      2 |    0.83     0.23     2

@@ -27,6 +27,41 @@ Latent batch bugs beyond the crash (correct only coincidentally at N=1):
 ## Review
 (to fill after verification)
 
+## Team 3 bounded STFT executor
+
+- [x] Tile spline evaluation inside full-cadence and decimated cells, including oversized
+      families. Tile FFT buffers and first-round reference storage. Forward the budget from MBH.
+- [x] Check singleton and reordered CPU batches, actual evaluation and FFT shapes, retries,
+      reference storage and the pre-change executor. Prepare strict CuPy checks for the box.
+
+### Review
+
+The bounded test file passed 13 CPU cases at 404 MB peak RSS. Two native CUDA cases require
+CuPy on the box. Six selected executor regressions and the hand-counted statistics test passed
+in separate processes. The measured allocation and the single-transform, reference, planner
+and output memory terms are in `docs/direct_stft/porting.md`.
+
+## Bounded production-clock direct MBHB STFT
+
+- [x] Bring the scoped e0371f04 physical replay and its required clock/mode hooks into this branch.
+- [x] Carry row-specific corrected samples through cached direct and dense transforms, sharing samples across overlapping windows.
+- [x] Check overlap, support edges, mixed and reordered singletons, and sources 3 and 19 against independent dense bounded waveforms under the serial lock.
+- [x] Record measurements, scope and local revisions.
+
+### Review
+
+31 focused CPU tests passed. The two 47-day physical controls and their measured residuals are archived in `docs/direct_stft/bounded-response.md`.
+
+## Portable bounded receiver on direct
+
+- [x] Carry Ohm's tested f85ebfb8 receiver, required stream and owner hooks by exact source.
+- [x] Keep bounded samples/FFTs on the owner and test shared detector samples in overlapping windows.
+- [x] Exercise the CPU portable path, provide a strict physical CUDA driver with provenance, and document the box commands and limits.
+
+### Review
+
+The three portable receiver tests and eight direct CPU tests passed. The full source 3 JAX receiver/native-family run matched its cached public outputs and reordered fields. Both 47-day CPU controls and the CUDA box commands are in `docs/direct_stft/bounded-response.md`. This host has no GPU.
+
 ## Mojito correction parity
 
 - [x] Gate backend residuals in individual pixels and in the Run 2 weighted norm.

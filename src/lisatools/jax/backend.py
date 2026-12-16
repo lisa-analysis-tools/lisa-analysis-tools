@@ -106,6 +106,7 @@ def _jax_methods_loader() -> LISAToolsBackendMethods:
         reftemplate_dense_reconstruct=None,
         reftemplate_emri_nodes=None,
         mbh_ragged_tdi=None,
+        mbh_direct_family_track=None,
         LISAResponseWrap=LISAResponseWrapJAX,
         LISAResponse=LISAResponseWrapJAX,              # JAX side: same class
         TDIConfigWrap=TDIConfigWrapJAX,

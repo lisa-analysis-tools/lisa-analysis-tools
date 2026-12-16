@@ -1,0 +1,223 @@
+# Direct STFT: what would move from the array library to C++ / CUDA / JAX
+
+The array implementation is the default validation oracle. `MBHDirectSTFT`, `direct_stft`,
+`dense_stft` and `transform_cells` accept `family_backend="native"` for ordered family samples.
+The input tracks select the compiled CPU mirror (NumPy) or CUDA kernel (CuPy). The
+`family_backend="jax"` selector loads the separate JAX sampler.
+
+The native executor packs one contiguous copy of the envelope and carrier coefficients on first
+use in each transform. The packed buffers retain `K * n * (64 * nch + 32)` bytes for complex128 envelopes
+and float64 phases, in addition to the original cubics and any temporary layout conversions. Every tile and retry shares these arrays.
+Each query searches the member's original knots, evaluates its cubics, applies conjugation and
+heterodyning, and carries the ordered channel sums across member tiles. The existing `max_pairs`
+budget applies to each launch. CUDA enqueues on CuPy's current stream. The caller follows CuPy's
+usual event ordering when producing or consuming arrays on another stream.
+
+The compiled CPU mirror has synthetic differential and strict mixed-row coverage. The strict
+device suite below checks graph replay, nondefault streams, support and row identity against a
+rebuilt CUDA extension. CUDA execution and real catalogue acceptance require separate runs.
+
+Columns
+- **Runs:** per grid (once per `(SegmentGrid, tol)`, cached), per template call (once per batch), per row
+  (work proportional to the number of batch rows), per cell (work proportional to the number of cells).
+- **Priority:** 1 = in the hot path of every template and worth a kernel if the GPU timing justifies the
+  method at all; 2 = hot path but cheap, port together with a neighbour; 3 = set-up, leave in Python.
+
+## Pieces added by this work
+
+| Piece (file: function) | Runs | What it does | Slow or host-bound today because | Native target (CUDA + CPU mirror; JAX) | Resembles | Priority | Task |
+|---|---|---|---|---|---|---|---|
+| `direct_stft/margins.py: window_margin` | per grid | leakage half-width [bins] of the grid's window at `tol`, from the window's rfft zero-padded 8 times; `window.size` when none below N/4 (forces full cadence); cached by (SHA-1 of the window bytes, size, `tol`, `pad`) | host NumPy by design: one rfft of 8 N points and one hash, once per (grid, tol) | none: stays in Python, returns a scalar for the planner | none found | 3 | 2 |
+| `direct_stft/margins.py: design_crossfade` (+ `_tail_start`) | per grid (per `tol`) | scans Kaiser `beta` = 2..39, for each the leakage of a crossfade pair (rfft of 131072 points), keeps the smallest `g`; builds the read-only 65537-point crossfade table; `lru_cache`. `_tail_start`: first rfft bin whose two-sided tail is at most `tol**2` (None at `tol <= 0` or in the upper half of the range) | host by design: a Python loop over 38 `beta`, 38 FFTs, SciPy `kaiser` (about 0.05 s once per `tol`) | none: stays in Python; the caller moves the table to the device once | none found | 3 | 2 |
+| `direct_stft/margins.py: crossfade` | per cell (every sample of a crossfaded cell) | the crossfade at `u` by linear lookup in the uniform table (clip, floor, two gathers, lerp); the cell left of a boundary takes `1 - cf(u)` at the same `u` | `xp` code, no loop, but one launch and one temporary per elementwise step on CuPy; copies the 0.5 MB table to the device on every call if the caller did not move it once | absorbed into the cell evaluation (Task 3 `_transform_decimated` / `_full_cadence`): weight `window * cf` computed per sample in the evaluation kernel, table in global memory; JAX: the same gather inside the jitted evaluation | none found | 2 | 2 |
+| `direct_stft/margins.py: crossfade_margin` | per cell (planner) | margin [bins] of a cell's crossfades, `ceil(min(g N / (2 h), N))`, clamped in floating point before the int cast (`g` may be `inf`); 0 where `h = 0` | `xp` code, no loop; a few elementwise launches | absorbed into the planner (Tasks 4-5 `plan`) | none found | 2 | 2 |
+| `direct_stft/margins.py: decimation_ladder` (+ `divisors`) | per grid | the usable `(D, M = N / D)`: divisors of `nperseg`, greedy thinning (`M >= min_length`, `M <= N / ratio`, consecutive `M` at least `ratio` apart), always ending with `(1, N)`; one warning when no decimation exists | host by design: a Python loop over the divisors (at most about 100), `warnings.warn` | none: stays in Python; the caller moves `(D, M)` (about 20 entries) to the device once | none found | 3 | 2 |
+| `direct_stft/margins.py: pick` | per cell (planner) | for each needed band width, the `(D, M)` of the shortest ladder FFT with `M >= need` (`D = 1` when none fits): one `searchsorted`, a clip, two gathers | `xp` code, no loop; copies the small ladder to the device on every call if the caller did not move it once | absorbed into the planner (Tasks 4-5 `plan`): the ladder in constant or shared memory, a search per cell | none found | 2 | 2 |
+| `direct_stft/tracks.py: cubic_tracks` | per template call (sources that hold node values; the MBHB adapter passes its splines' coefficients instead) | not-a-knot fit of `[Re c; Im c; phi]` node values, one `CubicSplineInterpolant` call on the CPU backend; refuses fewer than 4 knots or non-increasing knots; moves the coefficients to `xp` | host by design: `asnumpy` of the inputs, NumPy checks, CPU fit, copy to the device | the fit is native already (`CubicSplineInterpolant` with a CUDA backend could fit on the device: only `force_backend="cpu"` keeps it on the host) | `gpubackendtools.interpolate.CubicSplineInterpolant` (its fit, called as is) | 3 | 1 |
+| `direct_stft/tracks.py: evaluate` (+ `_horner`) | per cell (every sample a cell evaluates; called once per FFT-length group and per check round) | for flat `(component, t)` queries: one `searchsorted` over all components' knots (offset by `k * width`, relative to each component's first knot), a one-step exact correction of the interval with the knots themselves (batch independence), gathers of 4 coefficients, Horner for the `nch` envelopes and the carrier; zero envelope outside the knots, carrier held at its end | `xp` code, no loop, no read-back; on CuPy about 30 launches and (M, nch) temporaries per call, and the (K, n) key array built once per `CubicTracks` (cached) | Family sampling uses the compiled per-member binary search and Horner evaluation in `lat_direct_family.cu` when selected. Standalone `evaluate` uses the array implementation. | `gpubackendtools.interpolate.CubicSplineInterpolant.__call__` / `searchsorted2d_vec` (Python source opened: the same row-offset search, gather and cubic, without the exact correction); its native evaluation kernel not opened | 1 | 1 |
+| `direct_stft/tracks.py: knot_summary` (+ `_families`, `_slopes`) | per template call | families = distinct (row, label) pairs (`unique`, a sort, a members table); per component the sign (`-phi'` weighted by the largest `|c|` at each knot) and per knot the frequency range (carrier slope `c1` + envelope rotation where `|c| > 1e-3 max`); per family at the knots `nu_lo, nu_hi, amp, damp` (gather over the members), the active span (first / last interval where a term of the envelope cubic exceeds `SPAN_FLOOR` of the member's largest `|c|`) and the edges (first / last non-zero knot) | `xp` code, no loop over components or families; three scalar read-backs (`label.min`, `label.max`, largest family size) to allocate, one `bool` read-back for the shared-knots check; the span reads 4 (K, nch, n - 1) coefficient arrays | CUDA: one block per family over its knots (members are few), the sign as a reduction per component; JAX: the same array code, with the family count and size as static arguments | none found | 2 | 1 |
+| `direct_stft/tracks.py: _sparse_table`, `range_min`, `range_max` (+ `_knots_within`, `knot_summary(max_span=)`) | per template call (tables: 4 of `(L, F, n)`, `L = floor(log2 n) + 1`, or capped); per cell and per finest tree node (queries) | sparse tables of the running min / max of `nu_lo`, `nu_hi`, `amp`, `damp` over knot ranges `[i, i + 2^j)`; a query `[i0, i1)` is two gathers at level `floor(log2(i1 - i0))`; an empty range gives `+inf` (min) / `-inf` (max). With `max_span` (`direct_stft` passes the segment's duration) the levels stop at what a query over that time needs: `_knots_within`, the most knots such a query brackets (`interval(knots + span) - i`, one `searchsorted` over all families, max + 3) | tables: a host loop over the `L` levels (about 12), memory `4 L F n` float64 (about 0.8 GB for 400 families x 5000 knots); the cap saves 2 of 13 levels on the cached MBHB tracks with 1-day segments, 1 with 7-day ones (the knots crowd near the merger), one scalar read-back (`_knots_within`); float32 rounded outward (`nu_lo`, `amp` down, `nu_hi`, `damp` up) would halve it, not built; queries: `xp` code, no loop | CUDA: the table build as one kernel per level (or a segmented scan), queries fused into the planner; JAX: `lax.scan` over the levels, queries as gathers | none found | 2 | 1, 5 |
+| `direct_stft/plan.py: CellTable` (`take`, `concatenate`; moved from `stft.py` in Task 4, the planner returns it) | per template call | the flat table of cells: 9 int64 `xp` arrays `row, family, segment, a, e, h_l, h_r, D, j_c` (scalars broadcast to the length of `row`); `take` gathers every field by a mask or indices; `concatenate` joins tables in order | `xp` code; a boolean-mask `take` reads the selected count back on CuPy | CUDA: a struct of device arrays; JAX: a pytree of arrays (ragged counts: padded with a mask, static size) | none found | 2 | 3, 4 |
+| `direct_stft/stft.py: transform_cells` (+ `_check`, `_evaluations`) | per template call | the executor's driver: checks the table (9 rules; skipped with `validate=False`, the planner's tables), allocates or takes `out (R, nch, NT, NF)`, decimated cells (`_transform_decimated`, `_accumulate`), then full-cadence cells (`_full_cadence`); counters (0-d device integers) and per-cell energies in `info` | `_check` reads back 9 bools when it runs; nothing else (the counters stay on the device) | stays a host driver; `_check` dropped or fused into the planner | none found | 3 | 3 |
+| `direct_stft/margins.py: plan_constants` (+ `_grid_arrays`, `_device`; all the per-(grid, tol) pieces moved from `plan.py` to `margins.py` in Task 4) | per grid (per `tol` and device) | `PlanConstants` of a (grid, tol): `window_margin`, crossfade `g` and table, ladder `(D, M)`, computed on the host and copied to `xp` once; `_grid_arrays`: the device copies of the grid's `window` and `start`, once per grid and device. Both in one weak cache keyed by the grid; `_device` is the (module, current GPU) key, the one NumPy / CuPy difference of `plan.py` | host by design (see the three constant rows above); copies to the device once | none: stays in Python, hands device arrays to the kernels | none found | 3 | 4 |
+| `direct_stft/tracks.py: KnotSummary.interval` (+ `_locate`, `_offset_keys`, `num_members`; `evaluate` now calls `_locate`) | per cell (planner: two queries per cell) | the knot interval of each (family, time), any shape: the time clipped to the family's knots, then `evaluate`'s search (offset keys of all families, one `searchsorted`, one exact correcting comparison on each side: independent of the other families); keys built once per summary (cached) | `xp` code, no loop, no read-back | CUDA: a binary search in the family's own knots, inside the planner kernel; JAX: `vmap` of `jnp.searchsorted` | none found (the search of `evaluate`, see its row) | 2 | 4 |
+| `direct_stft/plan.py: plan_cells` (+ `live_pairs`, `_spans`, `_ladder_fit`, `full_depth`, `_first_time`) | per template call | the plan: live (family, segment) pairs (`nonzero` of the overlap of every segment with every family's active span), each pair's span = the segment's samples inside the span plus one on each side; depth 0: one cell per span; default depth 1: up to two cells per span; deeper (`max_depth="full"`: `full_depth = floor(log2(nperseg / min_cell))`; an integer clamped to it): the leaves of its tree (`_partition`). Then per cell with its own extent and crossfades: ranges (`_ranges`) and band, `(D, M)`, forced and dropped (`_fit`); drops cells that could be decimated whose band is outside the grid's band (both sides of the fold), and on request (`info=`) reports their distinct (row, segment) pairs and the host iterations over tree levels (1 at depth 0); otherwise full cadence by `_full_cadence_rule`; `j_c = (lo + hi + 1) // 2`, the band's upper middle. `live_pairs` also serves `dense_stft` | read-backs: live pairs, leaves (depth > 0), kept cells, and the `unique` of the dropped pairs only with `info=`; temporaries `(F, NT)` for the overlap test | CUDA: one thread per (family, segment) with a compaction (scan) of the live / kept ones, the settling fused into one kernel per cell; JAX: fixed-size masks over `(F, NT)` | none found | 2 | 4, 5, 8 |
+| `direct_stft/plan.py: _fit` (+ `_ranges`, `_hard_edge`; was `_cell_band`) | per cell and per tree node (planner) | for pieces of any `[a, e)` and crossfades, given the range quantities over the knots they read (`_ranges`: the knots that bracket `[ta, tb]` by `KnotSummary.interval`, range min / max of `nu_lo, nu_hi, amp, damp`; for tree nodes, combined from finer nodes): `dnu = ln(1/tol) max damp / max amp / 2 pi` (guarded at `amp = 0`), margin `K` = largest of the crossfades' (`crossfade_margin`) and, where the piece touches a segment edge, the window's; band `[floor((nu_lo - dnu) T - K), ceil((nu_hi + dnu) T + K)]` in float64 (may be unbounded); `(D, M)` from the ladder; `decimable` (not only `D <= 2`, no hard edge, `amp > 0`) and `dropped` (decimable, band outside the grid's). `_hard_edge`: the piece overlaps an end zone of the track whose edge envelope exceeds `tol` of the piece's largest; the zone runs from the span's end over `max(2, ceil(2 reach ln(tol) / ln(SPAN_FLOOR)))` knots into the track, `reach` the knots the spline rings outside it (a heuristic, guarded by the check) | `xp` code, no loop, no read-back; about 50 elementwise launches and 8 gathers per call on CuPy, once for the cells and once per tree level | CUDA: fused into the planner kernels (per cell; per node of a level); JAX: the same jitted | none found | 2 | 4, 5 |
+| `direct_stft/plan.py: _partition` (+ `_Tree`, `_node_costs`, `_Piece`) | per template call at depth > 0 | Query the knot range over each dyadic node and its maximum taper extent. Cost the sparse and full-cadence options, select leaves in two buffer-fee passes and balance the tree. | One cost pass over levels with array shapes (spans, nodes at level). | CUDA kernel per tree level, or JAX unrolled static levels. | | 1 | 5 |
+| `direct_stft/plan.py: _select` | per template call (depth > 0), twice | bottom-up over the levels: a node's cost `0` (skipped), its evaluations decimated + `fft_weight nch M` or at full cadence + the fee, the cheaper (full cadence only if not decimable); `best = min(cost, best of its two halves)`, the node kept on a tie; top-down: the leaf of each finest node is its first kept ancestor (one gather per level), with whether that leaf is at full cadence | two host loops over the levels (`depth + 1` each), no read-back; `(P, 2^l)` temporaries | CUDA: one thread per span walking its tree (bottom-up in shared memory: 2^9 nodes at depth 8), or one kernel per level; JAX: a `lax.scan` per direction | none found | 2 | 5 |
+| `direct_stft/plan.py: _balance` | per template call (depth > 0) | 2:1 balance on the per-finest-node leaf level `(P, 2^depth)`: a leaf whose neighbour is two or more levels finer is replaced by its two halves; the leaf's finest nodes flag it by one indexed write of `True` into one slot per tree node (`(P 2^(depth + 1) + 1,)`, the last a dump), gathered back; `depth` passes | a host loop of `depth` passes, no read-back (a pass that changes nothing costs the same); duplicate-index writes of `True` on CuPy never run here | CUDA: one thread per span (a sweep over its leaves, at most depth passes in registers / shared memory); JAX: `lax.fori_loop` over passes | none found | 2 | 5 |
+| `direct_stft/plan.py: _leaves` | per template call (depth > 0) | the leaves as cells: each finest node that begins a non-empty leaf (one `nonzero` over `(P, 2^depth)`), its bounds from the leaf level, pair-major in sample order; crossfade widths spanning half the shorter of two neighbours in the same span, 0 at the span's ends | one read-back (the number of cells) | CUDA: a compaction (scan) over the finest nodes; JAX: a padded static size with a mask | none found | 2 | 5 |
+| `direct_stft/plan.py: _full_cadence_rule` (+ `full_cadence_pairs`) | per cell (planner and every check round) | which cells go to full cadence: the forced ones, and those for which `ext * members + fee <= ceil(ext / D) * members + fft_weight * nch * M`; the buffer fee `fft_weight * nch * N / 2` charged on a first pass, not on a second one for the (row, segment) pairs with a buffer (marked by one indexed write into an `(R NT + 1,)` bool array, the last entry a dump: no read-back) | `xp` code, a fixed host loop of two passes; duplicate-index writes of the same value (`True`) on CuPy never run here | CUDA: two passes of one thread per cell with a per-pair flag array (plain stores of 1); JAX: `.at[].max` / `.set` | none found | 2 | 4 |
+| `direct_stft/plan.py: escalate` | per check round (failed cells) | new `D` of the cells that failed the check: `pick(ladder, 2 M)` (same `j_c`), full cadence when that `D <= 2` (`_ladder_fit`, the planner's rule), when `forced` (the caller's: pairs with nothing on the kept bins), or when `_full_cadence_rule` finds it cheaper given the pairs that have a buffer | `xp` code, no read-back | CUDA: one thread per failed cell, with the planner kernel's cost rule; JAX: the same | none found | 2 | 4 |
+| `direct_stft/stft.py: direct_stft` (+ `_checked_round`, `_dense`, `_finish`, `_stage`) | per template | The first round retains folded spectra for complete (row, segment) keys until it has their reference energies. Later rounds stream spectra against those references. Accepted cells accumulate in FFT-length and table order. | One failure count per round, plus the tile boundaries below. Optional stage timings synchronize the device. | Host driver over planner, tile and FFT kernels | none found | 3 | 4, 6, 8 |
+| `direct_stft/_tiling.py: Workspace` | per executor call | Tile equal-width FFTs, padded member slots and sample ranges. For first-pass spectra, pack complete keys by cumulative FFT length. | When grouping is needed, read back a pair of prefix arrays once. Each column holds the last cell and cumulative FFT points of a key. | Host scheduling over sorted device arrays | none found | 2 | 6 |
+| `direct_stft/stft.py: _sample_tiles` (+ `_extent`, `_sample_indices`, `_samples`) | per FFT batch | Flatten ragged active extents with a prefix sum and a search for the current range of sample indices. | One sample-count read-back per FFT tile. | Device scan and batched search | none found | 1 | 3, 6 |
+| `direct_stft/stft.py: _family_track` (+ `_cupy.sum_members`) | per evaluation tile | Evaluate padded member slots, apply the heterodyne and conjugation in real arithmetic, and sum in component order. A family wider than the budget carries its partial sum across member tiles. | Bounded gathers and trigonometric operations. CuPy uses a serial member sum per sample/channel. | Implemented in `lat_direct_family.cu` and bound as `mbh_direct_family_track`, one writer per query. | none found | 1 | 3, 6 |
+| `direct_stft/stft.py: _transform_decimated` (+ `_by_decimation`, `_fade`, `_offsets`) | per FFT tile | Gather active samples, apply window and crossfades, fill the zero-padded input, FFT by length, compute per-cell energies and fold onto kept bins. | Distinct lengths and counts leave the device once per table tile. | Batched FFT with evaluation and fold kernels | none found | 1 | 3, 6 |
+| `direct_stft/stft.py: _accumulate` (+ `_add_at`, `_cupy.add_at`) | per tile | Indexed addition including the previous output value. On CuPy, sort by destination and original position, then give one thread each run of contributions. The same operation serves real buffers and reference energies. | CuPy sorts the broadcast indices and values for a tile. Long runs at the same bin serialize. | Ordered segmented reduction seeded by the previous value | none found | 1 | 3, 6 |
+| `direct_stft/stft.py: _full_cadence` (+ `_rfft_band`) | per full-cadence buffer tile | Sort cells by (row, segment) and their table index, fill the real buffers in sample tiles, window, rFFT and write the kept bins. Every live pair transforms once. | One unique-key count and one transfer of FFT tile ends, then one sample-count read-back per tile. | Batched cuFFT R2C and ordered accumulation | none found | 1 | 3, 6, 8 |
+| `direct_stft/stft.py: dense_stft` (+ `_dense_cells`) | per template | One full-segment cell per active family/segment. Uses the same tiled evaluator and real FFTs as the direct full-cadence path. | One live-pair compaction in the planner, plus the full-cadence tile operations. | Dense reference | none found | 3 | 3, 6, 8 |
+| `sources/bbh/direct_stft.py: MBHDirectSTFT.tracks` (+ `_coefficients`, `_pad_start`) | per template call | `build_tdi_tracks`, then per part of the batch (or the whole batch) the knots and coefficient arrays of the output splines as they are (`tdi_envelope_spl`'s `[Re c; Im c]` curves joined into complex `c`; `phase_ref_spl`'s), a shorter part's components padded at their start to the common knot count (`xp.pad`: first knot and carrier coefficients repeated, envelope zero), concatenated and put in batch order (one gather); `row`, `family` from the mode labels | a host loop over the parts (one per layout: in a typical MCMC batch one per binary, since the pad points depend on the sky); a host `argsort` of the parts' rows, copied to the device, and two more small host-to-device copies (`row`, `family`, `(S,)` each); three copies of the coefficients (padding, concatenation, gather) besides the complex envelope | none if the response kernel wrote one batch's output splines in the `CubicTracks` layout (complex envelope, common knot count): this becomes a view. Until then CUDA: one gather kernel per part; JAX: the same array code | none found | 2 | 7 |
+| `sources/bbh/direct_stft.py: MBHDirectSTFT.__call__` | per template call | `tracks`, then `direct_stft(tracks, grid, tol, max_depth=..., max_pairs=..., stats=...)`; `start_freqs = bin_lo / (nperseg dt)` and `start_times = grid.t0` as `(B,)` arrays (`xp.full`); with `stats=True` keeps `last_stats` | nothing of its own; with `stats=True` (opt-in, off by default) the device is synchronised around each stage of `direct_stft` and its counters read back once (see its row) | stays a host driver | none found | 3 | 7 |
+| `sources/bbh/direct_stft.py: MBHDirectSTFT.__init__` (+ `_mode_families`) | once per adapter | the grid (`segment_grid` with `overlap`, `window`) and the waveform's own, compared (`start`, `window`) to tell whether the adapter can stand in for the waveform; the settings `segment_grid` reads copied from the waveform, `analysis_domain` `"STFT"` on the waveform's own grid and otherwise a string naming the cause (so `segment_grid` refuses it); a family label per mode: `unique` of `(l, abs(m))` over phentax's mode lists | host NumPy by design, once | none: stays in Python | none found | 3 | 7 |
+
+## Existing native pieces this work relies on
+
+| Piece | Used for | Note |
+|---|---|---|
+| `gpubackendtools.interpolate.CubicSplineInterpolant` (native, CPU + CUDA) | the not-a-knot coefficients of the tracks (built by the on-the-fly response, or by `cubic_tracks`) | only the coefficients are used; its evaluation call is NOT used (it flushes the CuPy memory pool on every call) |
+| `TDTDIonTheFly` / `lat_spline_tdi_waveform.{hh,cu}` (native, through `build_tdi_tracks`) | the sparse TDI tracks the MBHB adapter consumes | unchanged by this work |
+| `xp.fft` (pocketfft on NumPy, cuFFT on CuPy) | the batched complex FFTs per length and the batched real FFT of the full-cadence buffers | a native port would call cuFFT / the CPU FFT directly with cached plans |
+| CuPy `ElementwiseKernel` | Ordered member sums and indexed additions in `_cupy.py` | Compiled on first device use. Verify on the box with the strict native gate. |
+
+## Paths never run on a GPU or with JAX
+
+- The small CUDA gate checks bitwise singleton/reordered identity and colliding complex additions on a strided output.
+- Also CuPy-only and never run (Task 4): `margins._device` (`xp.cuda.runtime.getDevice()`),
+  `stft._synchronize` (`xp.cuda.get_current_stream().synchronize()`), and the duplicate-index write of
+  `True` in `plan.full_cadence_pairs` (same value at every duplicate, so any order gives the same result),
+  ordered indexed addition of a scalar (`_add_at(number, pair, 1.0)` in `direct_stft`), and
+  `take_along_axis` on complex128 in `stft._fold`.
+- Also CuPy-only and never run (Task 5, the partition in `plan.py`): the duplicate-index writes of `True`
+  in `_partition` (the buffered (row, segment) pairs) and `_balance` (one flag per tree node), `2**level`
+  and `index >> (depth - level)` with int64 array exponents and shifts (`_Tree.bound`, `_select`,
+  `_balance`, `_leaves`), `searchsorted` with a 2-D query array (`KnotSummary.interval` on `(P, 2^depth)`
+  nodes; also `tracks._knots_within`), `xp.broadcast_to` of the family column.
+- All of `lisatools.direct_stft` and `lisatools.sources.bbh.direct_stft` on CuPy (no GPU on the development
+  machine). First run: `tests/test_direct_stft_gpu.py` and `scripts/mbh/direct_stft_benchmark.py
+  --backend cuda` (see "First run on the box").
+- The JAX family sampler has CPU coverage. The strict device suite includes its GPU parity check.
+- Exercised by the Task 8 scripts and gate, never run on a GPU (the scripts add no package code, so no row
+  above; their own array code, the batch stacking and the inner products, is set-up that stays in Python):
+  - `tests/test_direct_stft_gpu.py`: `stft._add_at` on CuPy with complex128 values and a tuple of
+    broadcast indices, with float64 values, with a scalar value (first, on its own); `dense_stft`,
+    `transform_cells` on a mixed table and `direct_stft` at 1e-4 on CuPy against NumPy; batch
+    independence on the device. Dry-run once with NumPy standing in for CuPy (all pass); never run
+    against CuPy.
+  - `direct_stft_benchmark.py --backend cuda`: `lisatools.get_backend` of the first of `cuda13x`,
+    `cuda12x`, `cuda11x` that loads, else plain `import cupy` (`--source cache`); the cached batch moved
+    to the device (`xp.asarray` of host-fitted coefficients); the whole core on CuPy with and without
+    `stats` (`stft._stage` / `_synchronize` around each stage part); `cupy.cuda.Device().synchronize()`
+    before every timestamp; the error reductions on the device; the memory pool's `total_bytes` and
+    `free_all_blocks`; `getDeviceProperties`.
+  - `direct_stft_benchmark.py --source waveform` (heavy, run nowhere yet): `MBHDirectSTFT.tracks` and
+    `__call__` on a CUDA waveform; the production dense path on CUDA, whole and by stage
+    (`build_tdi_tracks`, `evaluate_tdi_tracks`, `build_common_grid`, `transform_to_domain` at
+    `fft_batch_size` 1 and the batch: `TDWaveformBase.fft`'s batched branch); `SegmentGrid.place(xp=cupy)`.
+  - `direct_stft_validation.py --from-waveform` (heavy, CPU, run nowhere yet; a waveform with
+    `stft_dt` of 7 days has not been built by anyone yet).
+
+## First run on the box
+
+From the direct worktree root, use the box environment with its matching CuPy and CUDA backend.
+Run each command in sequence. The strict runner executes one pytest file per process and rejects
+a missing device, skipped test or empty selection. Set `INTEGRATION_ROOT` to the absolute path of
+the integration checkout if the box uses a different worktree layout. The benchmark's header gives the backend
+(a lisatools CUDA backend, or plain CuPy for `--source cache` when none loads), the device, the library
+versions, the commit (`git describe --always --dirty`) and the machine as `--host-label` names it (the
+scripts never read the host name: their tables are committed).
+
+### Executor memory
+
+`max_pairs` defaults to 262,144. The evaluation limit counts padded member slots. Each
+FFT batch holds at most `max(max_pairs, transform_length)` input samples per channel.
+On the first round, references require all folded spectra for a (row, segment) before acceptance.
+For a largest such key of `S` complex FFT points per channel, retained values and bin indices
+take up to `max(max_pairs, S) * (16 * nch + 8)` bytes plus tile metadata. Later rounds stream.
+The result takes `16 * R * nch * NT * NF` bytes. Tracks, planner and cell tables, FFT/sort
+scratch and memory held by the backend's allocator have separate costs.
+
+On NumPy with three channels and three members, a dense synthetic run grew from 73,728 to
+294,912 evaluations. Using `tracemalloc` around the executor with a prebuilt summary, peaks
+were 3.45 and 3.48 MB at `max_pairs=8192`, and 27.63 and 110.09 MB at `None` (about 373 bytes
+per additional pair). The larger run peaked at 98.14 MB with the default. Device allocations
+and process RSS use different accounting. The box benchmark prints the device pool size.
+The estimates in the older commands below predate tiling.
+
+```bash
+set -e -o pipefail
+BOX="<box name>"                             # how the tables and headers name the machine
+INTEGRATION_ROOT="${INTEGRATION_ROOT:-$(git -C ../../.. rev-parse --show-toplevel)}"
+python "$INTEGRATION_ROOT/scripts/validation/waveform_gpu_checks.py" --suite direct 2>&1 | tee gate.txt
+# 2. the benchmark from the cached knots (light)
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --repeat 5 --host-label "$BOX" \
+    2>&1 | tee bench_cache.txt               # 3 systems x 3 grids; about 6 GB (lighter system, Hann)
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --repeat 5 --batch 8 --host-label "$BOX" \
+    --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig 2>&1 | tee bench_batch8.txt   # about 9 GB
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --repeat 5 --grids tukey0.1_1d_contig \
+    --batch mbh_1e6_5e5_tm20 mbh_1e6_5e5_tm19.6 mbh_3e5_1.5e5_tm20 --host-label "$BOX" \
+    2>&1 | tee bench_distinct.txt            # distinct systems in one batch; about 4 GB
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --repeat 5 --tol 1e-4 1e-5 \
+    --max-depth 0 full --host-label "$BOX" 2>&1 | tee bench_tols.txt   # about 6 GB
+# 3. heavy (phentax + JAX): the adapter, the production dense path whole and by stage
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --source waveform --batch 4 --repeat 5 \
+    --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig --host-label "$BOX" \
+    2>&1 | tee bench_waveform_gpu.txt        # about 5 GB, plus what JAX takes
+python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cpu --source waveform --batch 4 --repeat 3 \
+    --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig --host-label "$BOX" \
+    2>&1 | tee bench_waveform_cpu.txt        # the same on the box's CPU (host memory)
+python scripts/mbh/direct_stft_validation.py --from-waveform --out direct_stft_box \
+    --host-label "$BOX" 2>&1 | tee validation_waveform.txt  # CPU; laptop: 7.3 GB host, 3 min
+nvidia-smi -L 2>&1 | tee gpu.txt
+```
+
+Send back: every `.txt` file above and the directory `direct_stft_box/`.
+
+## Host steps of one template call (the Python that a native driver would absorb)
+
+Filled in as the tasks land: loops over the distinct FFT lengths, over the tree levels, over the check
+rounds; scalar read-backs used to allocate.
+
+- `knot_summary` (Task 1): read-backs `int(label.min())`, `int(label.max())` (family keys) and
+  `int(rank.max())` (members table width), one `bool` for the shared-knots check; a host loop over the
+  `floor(log2 n) + 1` levels of each of the 4 sparse tables.
+- `evaluate` (Task 1): none (the key width stays a 0-d device array).
+- `cubic_tracks` (Task 1, only when a source fits node values): the whole fit on the host, `int(row.max())`
+  when `num_rows` is not given.
+- Host -> device copies (Tasks 3, 4): the grid's `window` and `start` once per grid and GPU
+  (`margins._grid_arrays`); the crossfade table and the ladder once per `(grid, tol)` and GPU
+  (`margins.plan_constants`, which also computes the window margin, the crossfade and the ladder on the
+  host then); `transform_cells` takes the table as given (`xp.asarray` is then free).
+- `plan_cells` (Task 4): two read-backs (the number of live (family, segment) pairs, `nonzero` in
+  `live_pairs`; the number of kept cells, `nonzero`), a third with `info=` (`unique` of the dropped pairs);
+  a fixed host loop of two passes in `_full_cadence_rule`, without read-back. No loop over rows,
+  families, segments or cells.
+- At depth `d > 0`, `tree_levels` counts `6 d + 5` host iterations. Costing the
+  nodes takes `d + 1` levels. Each of two fee passes visits `2 (d + 1)` levels.
+  Balancing takes `d` passes. Leaf compaction then reads back the leaf count.
+- For the first FFT of eligible whole spans, `_window_fit` gathers a cached
+  tone guard and complex spectral reconstruction errors. It uses an ordered sum by row and segment and a count
+  of decimated cells. Lookup temporaries scale with cells times ladder lengths.
+  The host prepares one table per distinct window and stride ladder. Each
+  device receives a packed copy per grid. Full-cadence leaf unions use a stable
+  family/segment/sample sort and one run-start compaction before evaluation.
+- `knot_summary(tracks, max_span=)` (Task 5, as `direct_stft` calls it): one more read-back, the longest
+  knot range a query within `max_span` brackets (`_knots_within`), which caps the range tables' levels.
+- The terminal check keeps one accepted outer energy per planned cell. It gathers
+  completed output segments in workspace-bounded tiles to compare the accepted
+  energy against their coherent sum, including full-cadence contributions.
+  A failing key is recomputed densely once. Stats count the full additional
+  member samples and real FFTs, including earlier discarded evaluations.
+- Each check round reads back the failure count. First-pass FFT tiles group complete
+  row/segment keys using one transfer of their cell ends and cumulative FFT lengths.
+  Subsequent rounds can check each FFT tile immediately. Sorting within keys keeps
+  reference-energy additions in their original order.
+- In each tile, `_by_decimation` reads back distinct lengths and counts. Each FFT batch
+  reads one total sample count from the cumulative cell extents. A host loop advances
+  over bounded sample tiles, and over member tiles when one family exceeds the limit.
+  `host_steps["chunks"]` counts calls to spline evaluation, including padded slots.
+- Full cadence reads the live cells, unique buffer keys, tile boundaries and each buffer
+  tile's sample count. FFT buffers are released after their spectra have been written.
+- Optional table validation reads nine booleans. Optional timings synchronize the device
+  before and after each timed stage. The NumPy/CuPy numerical counters retain their units.
+- `MBHDirectSTFT` (Task 7), per call: a host loop over the parts of `build_tdi_tracks` (one per layout;
+  per binary in a typical MCMC batch), three small host-to-device copies (the `argsort` of their rows,
+  `row`, `family`), then `direct_stft`; only with `stats=True` (opt-in) the device synchronised around
+  each stage and the counters read back at the end. The mode family labels are computed once, at
+  construction.
+- What the benchmark prints of these (Task 8): the distinct FFT lengths (`sorted(stats["fft_points"])`)
+  and `stats["host_steps"]`: the iterations of the loops over FFT lengths (summed over the rounds), the
+  check rounds and `tree_levels` (from `plan_cells(info=)`: the host iterations over tree levels, 1 at depth
+  0, `6 d + 5` at depth `d`; 0 on the dense path). The read-backs are not counted; they are the ones listed
+  above.

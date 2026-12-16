@@ -748,7 +748,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         """
         if getattr(self, "merger_response", "onfly") == "production":
             raise ValueError("The production merger response is defined on summed XYZ. "
-                             "Use the waveform or its full native_hermite template for corrected output.")
+                             "Use the waveform, its full native_hermite template or MBHDirectSTFT for corrected output.")
         if inclination is None:
             *args, inclination, psi, ra, dec, merger_time = args
         tracks = super().build_tdi_tracks(*args, inclination=inclination, psi=psi, ra=ra,

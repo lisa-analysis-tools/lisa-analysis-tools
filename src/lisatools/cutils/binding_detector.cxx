@@ -70,6 +70,7 @@ void response_part(nb::module_ &m);
 void mbh_hermite_part(nb::module_ &m);
 void reftemplate_part(nb::module_ &m);
 void ragged_tdi_part(nb::module_ &m);
+void direct_family_part(nb::module_ &m);
 
 // ============================================================================
 // OrbitsWrap method implementations
@@ -1132,6 +1133,7 @@ NB_MODULE(pycppdetector, m) {
     mbh_hermite_part(m);
     reftemplate_part(m);
     ragged_tdi_part(m);
+    direct_family_part(m);
     // 2026-06 domains consolidation: STFT/FD domain wraps (STFTDomainWrap,
     // FDDomainForStftWrap, STFTFresnelWrap) from binding_domains.hpp.
     domains_part(m);
