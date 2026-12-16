@@ -2099,11 +2099,18 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
     def _finish_response_rows(self, tdi_spline, evaluation_times, num_modes, mode_times,
                               input_amplitudes, inside, own_nodes):
         num_sub = input_amplitudes.shape[0]
-        # step 5.5: extend TDI spline domain to safely taper the signal to zero.
-        # STFT boundary snapping in `get_dense_times` can expand the domain by thousands of
-        # seconds. Anchoring the spline's immediate edges at zero ensures that out-of-bounds
-        # evaluation flawlessly returns 0.0 without causing massive polynomial extrapolation ringing.
-        # todo check this. I've stopped looking at TOF for the moment
+        # step 5.5 (STFT, own nodes only: caller-supplied evaluation_times get none): zero anchors,
+        # envelope 0 one dt outside the first and last node, phases held. Added so that the dense
+        # grid, which get_dense_times snaps back to a segment boundary, reads 0 beyond the nodes,
+        # not an extrapolated spline; TDTDIOutput.eval_tdi now does that with or without them.
+        # Keep them: native_hermite (sources/bbh/native_heterodyne.py) rejects tracks without them.
+        # Cost (scripts/mbh/direct_stft_onset_probe.py, tables in direct_stft_out/): the start
+        # anchor makes the cubic overshoot in the first node interval, 3.4-16x the larger end value
+        # (at most 2.6x without the anchors), and that interval then holds up to 0.94 of its STFT
+        # segment's energy in one mode; the end anchor is negligible. The production merger (the
+        # MBHB default) drops that interval: its sample support starts buffer_time after the source
+        # start (_production_support, sources/bbh/waveform.py); merger_response="onfly" without
+        # buffer_time keeps it. EMRI never comes here: pyResponse or its own sparse STFT tracks.
         if self.analysis_domain == "STFT" and own_nodes:
             anchor_time_end = tdi_spline.x[:, -1:] + self.dt  # (num_sub, 1)
             anchor_time_start = tdi_spline.x[:, 0:1] - self.dt
