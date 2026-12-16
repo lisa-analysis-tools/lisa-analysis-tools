@@ -74,7 +74,7 @@ _STAGES = (
 def direct_stft(
     tracks: CubicTracks,
     grid: SegmentGrid,
-    tol=1e-4,
+    tol=1e-5,
     *,
     max_depth=None,
     max_pairs=DEFAULT_MAX_PAIRS,
@@ -109,7 +109,11 @@ def direct_stft(
         tracks: The components (they set ``xp``).
         grid: The STFT grid.
         tol: That tolerance. The heuristics are calibrated for ``TOL_FLOOR <= tol <= 1e-2``;
-            ``tol < TOL_FLOOR`` (zero included) returns :func:`dense_stft`.
+            ``tol < TOL_FLOOR`` (zero included) returns :func:`dense_stft`. Default ``1e-5``
+            (since 2026-12-16; ``1e-4`` before): at ``1e-4``, Run 2 sources 7, 10 and 13 lose
+            9.64, 1.01 and 0.023 log-likelihood units against the dense template of the same
+            tracks; at ``1e-5`` the weighted residuals of all three fall below 0.007 (a loss
+            below 2e-5; ``docs/direct_stft/weighted-fac6446c.md``).
         max_depth: Levels of the partition of a (row, family, segment)'s span into cells
             (:func:`~lisatools.direct_stft.plan.plan_cells`): ``"full"`` for the full depth
             (``plan.full_depth``); an integer, clamped to it; 0, one cell per span; None,

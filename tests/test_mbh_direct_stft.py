@@ -14,6 +14,7 @@ waveform's own dense template, on the recorded configuration and under the defau
 
 from __future__ import annotations
 
+import inspect
 import types
 import unittest
 import warnings
@@ -290,6 +291,20 @@ class ModeFamiliesTest(unittest.TestCase):
         adapter = MBHDirectSTFT(FakeWaveform(modes=modes))
         with self.assertRaisesRegex(ValueError, "modes"):
             adapter.tracks(*SYSTEMS, [0, 0])
+
+
+class DefaultToleranceTest(unittest.TestCase):
+    def test_default_tol_is_1e_5(self):
+        """The default tolerance (1e-5 since 2026-12-16; 1e-4 before) is the one a template call
+        gives direct_stft."""
+        from lisatools.sources.bbh import direct_stft as module
+
+        self.assertEqual(inspect.signature(MBHDirectSTFT).parameters["tol"].default, 1e-5)
+        adapter = MBHDirectSTFT(FakeWaveform())
+        self.assertEqual(adapter.tol, 1e-5)
+        with mock.patch.object(module, "direct_stft", wraps=module.direct_stft) as transform:
+            adapter(*SYSTEMS, [0, 0])
+        self.assertEqual(transform.call_args.args[2], 1e-5)
 
 
 class EpochWaveform(FakeWaveform):

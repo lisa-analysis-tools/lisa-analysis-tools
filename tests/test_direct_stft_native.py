@@ -62,7 +62,8 @@ def test_native_tile_budget_and_cache(monkeypatch):
 
     monkeypatch.setattr(stft, "prepare_family_track", counted)
     stats = {}
-    stft.direct_stft(tracks, grid, stats=stats, max_pairs=97, family_backend="native")
+    # tol 1e-4, the default before 2026-12-16, with which this fixture retries cells
+    stft.direct_stft(tracks, grid, 1e-4, stats=stats, max_pairs=97, family_backend="native")
     assert len(packed) == 1
     assert 0 < max(sizes) <= 97
     assert len(sizes) == stats["host_steps"]["chunks"]

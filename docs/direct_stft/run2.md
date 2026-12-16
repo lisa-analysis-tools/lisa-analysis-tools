@@ -4,6 +4,8 @@ The bounded merger receiver, the waveform default since 2026-12-15, steps at the
 
 Run from the direct worktree. Use a fresh JSONL output outside the archive. One process owns the waveform slot at a time. The first command exercises a complete source at the default planner depth. The second runs the 18 source, tolerance and depth combinations, reusing the reference waveforms and covariance for each source.
 
+**Default tolerance, 2026-12-16.** `direct_stft` and `MBHDirectSTFT` now default to `tol=1e-5` (`1e-4` before): at `1e-4`, Run 2 sources 7, 10 and 13 lose 9.64, 1.01 and 0.023 log-likelihood units, at `1e-5` their weighted residuals all fall below 0.007 ([weighted-error diagnostics](weighted-fac6446c.md)). The commands below pass `--tols` explicitly and reproduce the recorded controls unchanged.
+
 ```sh
 .claude/pyoverlay/py scripts/mbh/direct_stft_run2.py --rows 15 --tols 1e-4 --depths 1 --repeat 1 --out /tmp/mbh-direct-smoke.jsonl
 .claude/pyoverlay/py scripts/mbh/direct_stft_run2.py --rows 0 15 18 --depths 0 1 full --tols 1e-4 1e-5 --out /tmp/mbh-direct-controls.jsonl

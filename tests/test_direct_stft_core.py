@@ -14,6 +14,7 @@ the energy a cell puts on the kept bins; the counters, exactly on a small case a
 
 from __future__ import annotations
 
+import inspect
 import itertools
 import unittest
 import warnings
@@ -314,6 +315,17 @@ def _events(name, nodes):
     merges = (5.3 * DAY,) if single else T_MERGE
     hard = name != "onset and null"
     return [[merges[row]] + ([starts[row]] if hard else []) for row in range(nodes.num_rows)]
+
+
+class DefaultToleranceTest(unittest.TestCase):
+    def test_default_tol_is_1e_5(self):
+        """The default tolerance is 1e-5 (since 2026-12-16; 1e-4 before): a call without ``tol``
+        is the explicit 1e-5 call bit for bit, every segment within 1e-5 of the dense template."""
+        self.assertEqual(inspect.signature(direct_stft).parameters["tol"].default, 1e-5)
+        tracks, grid = _fit(merger_tracks()), GRIDS["tukey"]
+        got = direct_stft(tracks, grid)
+        np.testing.assert_array_equal(got, direct_stft(tracks, grid, 1e-5))
+        self.assertLessEqual(segment_errors(got, dense_by_rows(tracks, grid)).max(), 1e-5)
 
 
 class CostTest(unittest.TestCase):

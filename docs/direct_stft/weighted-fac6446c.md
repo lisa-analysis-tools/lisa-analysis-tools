@@ -54,6 +54,8 @@ For noiseless data equal to the dense same-track template at fixed parameters an
 
 - Row 13 loses 0.022807 log-likelihood units at the default setting. Replacing segment 34 alone reduces this to 1.5555e-08.
 
+"The default setting" here is `tol=1e-4`, the default when recorded. On 2026-12-16 the default of `direct_stft` and `MBHDirectSTFT` became `1e-5` on this evidence.
+
 On row 7 the default direct result is closer to pyResponse than the dense on-the-fly result is. Tightening to `1e-5` reduces the same-track error to 9.21e-5 and returns the pyResponse residual to the production baseline of 4.7984. On row 10 the last segment agrees exactly with the same-track reference at `1e-5`. At `1e-6` its relative L2 is smaller than at the default setting, but its nonzero weighted error raises the total above the `1e-5` result. This illustrates how the tolerance and weighted residual can order two plans differently.
 
 ## Reproduction

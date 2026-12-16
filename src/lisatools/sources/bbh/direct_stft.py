@@ -60,7 +60,11 @@ class MBHDirectSTFT:
             ``waveform.waveform``'s ``ells, mms, negative_ls, negative_mms``; for
             :meth:`with_response_epoch`, its ``with_response_epoch``.
         tol: Tolerance of :func:`~lisatools.direct_stft.direct_stft`: per segment, the relative L2
-            difference from the dense template over channels and kept bins.
+            difference from the dense template over channels and kept bins. Default ``1e-5``
+            (since 2026-12-16; ``1e-4`` before): at ``1e-4``, Run 2 sources 7, 10 and 13 lose
+            9.64, 1.01 and 0.023 log-likelihood units against the dense template of the same
+            tracks; at ``1e-5`` the weighted residuals of all three fall below 0.007 (a loss
+            below 2e-5; ``docs/direct_stft/weighted-fac6446c.md``).
         overlap, window: Of the grid (:func:`~lisatools.reftemplate.segment_grid`); the defaults
             give the waveform's own STFT grid.
         max_depth: Maximum partition depth. The default allows one split per active span.
@@ -84,7 +88,7 @@ class MBHDirectSTFT:
     def __init__(
         self,
         waveform,
-        tol=1e-4,
+        tol=1e-5,
         *,
         overlap=1,
         window=None,
