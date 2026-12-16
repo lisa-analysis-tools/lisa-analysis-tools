@@ -57,8 +57,9 @@ recipe:
 
 Branches the list leaves out run after the listed ones, in the blocks' (file-name) order; listed blocks without
 moves (galfor, unseeded or disabled blocks) are skipped. An unknown or repeated name fails at load. Only the moves'
-order changes: the state's branches, and so the backend, keep the file-name order, so a restart may change it. A
-recipe file builds its own `JointPEMoves` and keeps the blocks' order.
+order changes: the state's branches, and so the backend, keep the file-name order, so `branch_order` may be changed
+on a restart (a resumed run that does not set it takes the default). A recipe file builds its own `JointPEMoves`
+and keeps the blocks' order.
 
 ### Per-stage settings of a block's PE move (`blocks/<block>.yaml`)
 

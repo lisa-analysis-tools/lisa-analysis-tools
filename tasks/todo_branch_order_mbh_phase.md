@@ -19,7 +19,8 @@ Plan: `~/.claude/plans/lazy-giggling-breeze.md` (approved 2026-12-16).
 - **Order:** `StockRecipe.add_steps` orders the moves once (`StockRecipe.ordered`).
   - The search list, `JointPEMoves` and `attribute_targets` all follow that order.
   - The state and backend keep the file-name order.
-  - The engine runs eryn with `track_moves=False`, so a restart is safe (it may change the order).
+  - The engine runs eryn with `track_moves=False`, so `branch_order` may change on a restart. A resumed run
+    without it takes the default.
 - **Tests updated for the new default (mbh before gb):**
   - `test_l2d_recipe` (alternating, several-blocks);
   - `test_l2d_stages::test_turns_and_settings_together`.
@@ -33,5 +34,6 @@ Plan: `~/.claude/plans/lazy-giggling-breeze.md` (approved 2026-12-16).
   - The mapped phase gives strain rel. diff 4e-15 – 4e-13 over 3 sources.
   - The control (old phase kept) and a flipped sign both give O(1).
   - 1e5 samples take 0.02 s after compile (CPU).
+- `test_mbhb_phase` pins its numerics to JAX's CPU device (lesson 2026-12-02: no work on shared cards).
 - **Correction to the plan:** the stock basis' `t_c` is SSB/ICRS (only SkyMove hops in the LISA frame), so it is
   the waveform's `merger_time` directly. The docstring says so.

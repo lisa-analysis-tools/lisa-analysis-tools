@@ -2,7 +2,8 @@
 
 The check is on the strain: the waveform the lisatools PhenomTHM wrapper builds from the coalescence phase
 (``use_coalescence_time=True``) must equal the one it builds, with ``use_coalescence_time=False``, from the phase
-the utility gives at ``waveform_t0``. Runs on JAX's default device; ``JAX_PLATFORMS=cpu`` keeps it off the GPUs.
+the utility gives at ``waveform_t0``. The numerics run on JAX's CPU device whatever cards are visible (no GPU
+memory is preallocated); the test is about the phase, not the card.
 """
 
 import os
@@ -36,6 +37,9 @@ WAVEFORM_KWARGS = {"higher_modes": "all", "include_negative_modes": True}
 class MBHBPhaseAtTimeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import jax
+
+        cls.enterClassContext(jax.default_device(jax.devices("cpu")[0]))
         # one wrapper per convention: phentax jits per instance
         cls.waves = {
             coalescence: PhenomTHMWaveformBase(
