@@ -77,6 +77,8 @@ The receipts are `catalogue/row-00.jsonl` to `catalogue/row-19.jsonl`. Rows 0–
 
 The local clock combined with the bounded production-cadence merger (variant d) has the lowest full error of the four variants on every source at all three points. Its median error is 0.0047 at the reference, 0.00052 for the 1× change and 0.0019 for the 10× change. The largest values are all on source 19: 0.342, 0.0034 and 0.032. Source 19 at the reference is the only value above 0.1. No source exceeds 0.1 in either proposal change.
 
+2026-12-11: variant d is now the constructor default of `PhenomTHMTDIOnFlyWaveform` (`merger_response="production"` with `response_epoch="merger_day"`, the day boundary nearest each row's merger); in this note "the default merger" still means the earlier default, `merger_response="onfly"`.
+
 Each of the two options removes one part of the error, and neither removes the other part:
 
 - The bounded merger removes the merger-day error. With the default merger, the merger days alone exceed 0.1 at the reference on 11 sources with either clock. The largest error is 14.01, on source 3.
@@ -199,3 +201,23 @@ From the integration checkout, use the Run 2 CPU environment and the shared wave
 - Run `scripts/validation/response_parity/mbhb_output_changes.py --index 19 --out row-19.jsonl` and repeat for 17. This crosses both clocks with four output densities. The driver records SHA-256 digests of the intrinsic arrays, absolute knot labels, full detector grid and production pixels.
 - Run `scripts/validation/response_parity/mbhb_output_catalogue.py --index N --reference-cache DIR --out catalogue/row-NN.jsonl` for the public constructor, original density and the three physical parameter points. The optional cache directory contains the frozen `response-N.npz` reference arrays. The driver verifies each reference's pixels and weights and every production proposal against the separate archived survey. The frozen ordinary comparisons supply the baseline across the catalogue.
 - Run `python3 scripts/validation/response_parity/mbhb_output_audit.py RESULTS` to check all 20 receipts. It also checks the native-density public pixels for 17 and 19 against the independently instrumented diagnostic at all three parameter points.
+- Run the defaults spot check below for 19 and repeat for 17. `DIRECT` is the checkout of the direct-STFT branch (the script's default records directory is `.claude/worktrees/mbh-direct-stft/docs/direct_stft/catalogue-fac6446c`), and `MOJITO_DATA_PATH` points at the 2.5-second Mojito light data:
+
+  ```sh
+  MOJITO_DATA_PATH=/Volumes/as_storage/mojito/mojito_light_2p5s JAX_PLATFORMS=cpu JAX_ENABLE_X64=true \
+    python scripts/validation/response_parity/mbhb_default_spotcheck.py --index 19 \
+    --records DIRECT/docs/direct_stft/catalogue-fac6446c \
+    --frozen scripts/validation/response_parity/mbhb_output_results/combined/row-19.jsonl \
+    --out row-19.jsonl
+  ```
+
+## Defaults spot check
+
+`PhenomTHMTDIOnFlyWaveform` now defaults to the bounded merger (`merger_response="production"`, `merger_backend="array"`, order 20) and the merger-day clock (`response_epoch="merger_day"`). `scripts/validation/response_parity/mbhb_default_spotcheck.py` (command under Replay) rebuilds each row's waveform from its kwargs with those four settings (`merger_response`, `merger_backend`, `merger_order`, `response_epoch`) dropped, so the defaults apply. It compares the pixels with the frozen bounded-local receipts at the reference and the 1× and 10× proposals. The pinned check fixes the default waveform to the frozen origin (`with_response_epoch`) and must match at every scale. The default check leaves the clock on each proposal's own merger day and must match at the reference and wherever that day's origin is the frozen one. Elsewhere the script records the weighted difference between the two clocks instead of checking it. In both rows, every proposal's own origin is the reference's, so every check applied and no difference was recorded.
+
+| Row | Origin (s) | Reference | 1× | 10× | Pinned / default | Wall time, peak RSS |
+|---|---:|---|---|---|---|---|
+| 19 | 132796800 | `95458660` | `31dc2c7c` | `0d6e07ee` | equal / equal at all three | 36.1 s, 2,723,971,072 B |
+| 17 | 148348800 | `eb331e54` | `239ad1c3` | `c6b29a2f` | equal / equal at all three | 40.9 s, 5,703,696,384 B (receipt: 5,495,685,120 B) |
+
+Both runs exited with status 0 (`passed: true`) at head `583517e7`, with `binary_sha256` `720139e9…`, the same binary as the frozen receipts. The digests above are the bounded-local pixel digests of `combined/` and are matched in full. The wall time and peak RSS come from `/usr/bin/time -l`. The receipts' `peak_rss_bytes` is the script's in-process `ru_maxrss`: equal to the `time -l` value on row 19, 5,495,685,120 B on row 17.

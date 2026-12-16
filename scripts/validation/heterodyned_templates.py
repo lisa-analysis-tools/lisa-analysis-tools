@@ -450,7 +450,8 @@ def mbh_waveforms(t0, dt, num, waveform_t0, node_a=None, start_freq=2e-4, tobs=N
     phentax = {**rep.BASE_PHENTAX, "coarse_grain": True}
     node_grid = None if node_a is None else marching_node_grid(a=node_a)
     onfly = PhenomTHMTDIOnFlyWaveform(
-        waveform_kwargs=phentax, start_freq=start_freq, node_grid=node_grid, **kw
+        waveform_kwargs=phentax, start_freq=start_freq, node_grid=node_grid, **kw,
+        merger_response="onfly", response_epoch=None,
     )
     kw.update(order=30, buffer_time=15_000, start_freq=1e-5)
     dense = rep.RampedOnsetReference(waveform_kwargs=dict(rep.BASE_PHENTAX), **kw)
@@ -581,7 +582,7 @@ def setup_mbh(ctx, args):
         ctx.theta0 = [float(v) for v in src.theta]
         ctx.t0, ctx.dt, ctx.wf_t0 = float(ctx.td.t0), float(ctx.td.dt), float(src.ref_epoch)
         ctx.grid, ctx.h_dense = segment_grid(ctx.wf), None
-        options = dict(fallback=None, a=args.a, max_drift=args.max_drift, **grid_options)
+        options = dict(method="sparse", fallback=None, a=args.a, max_drift=args.max_drift, **grid_options)
         ctx.make = partial(
             mbh_heterodyned_template, ctx.wf, edge_margin=args.edge_margin, **options
         )
@@ -602,7 +603,7 @@ def setup_mbh(ctx, args):
         ctx.h_dense, fallback = None, dense
     del dense, dense_grid
     gc.collect()
-    options = dict(fallback=fallback, a=args.a, max_drift=args.max_drift, **grid_options)
+    options = dict(method="sparse", fallback=fallback, a=args.a, max_drift=args.max_drift, **grid_options)
     ctx.make = partial(mbh_heterodyned_template, ctx.wf, edge_margin=args.edge_margin, **options)
 
 

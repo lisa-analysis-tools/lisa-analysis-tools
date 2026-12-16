@@ -45,6 +45,7 @@ def _phentax_onfly_stft(dt=5.0, stft_dt=3600.0):
         use_reference_time=True,
         stft_dt=stft_dt,
         force_backend="cpu",
+        merger_response="onfly",  # a track-API fixture: the bounded merger refuses raw tracks
     )
 
 

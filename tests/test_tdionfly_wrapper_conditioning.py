@@ -16,11 +16,14 @@ import numpy as np
 
 from lisatools.detector import EqualArmlengthOrbits
 from lisatools.domains import TDSettings
+from lisatools.sources.bbh.merger_response import minimum_receiver_buffer
 from lisatools.sources.bbh.waveform import (
     PhenomTHMTDIOnFlyWaveform,
     PhenomTHMWaveformBase,
+    _check_uniform_step,
     phentax_available,
 )
+from lisatools.response.directresponse import C_inv
 from lisatools.response.tdionfly import TDIonTheFly, TDIOutput, TDTDIonTheFly
 from lisatools.sources.waveformbase import TDTDIOnFlyWaveformBase
 
@@ -43,6 +46,20 @@ def _stub(dt=5.0, **kwargs):
         orbits=EqualArmlengthOrbits(force_backend="cpu"),
         force_backend="cpu",
         **kwargs,
+    )
+
+
+def _phentax_settings(dt=5.0, **changes):
+    """The phentax adapter on its default merger settings, for checks raised before phentax runs."""
+    td = TDSettings(1000, dt, t0=T0, force_backend="cpu")
+    return PhenomTHMTDIOnFlyWaveform(
+        waveform_kwargs={},
+        Tobs=1e6,
+        waveform_t0=T0,
+        data_td_settings=td,
+        orbits=EqualArmlengthOrbits(force_backend="cpu"),
+        force_backend="cpu",
+        **changes,
     )
 
 
@@ -113,6 +130,45 @@ class OnTheFlyWrapperTest(unittest.TestCase):
                 force_backend="cpu",
             )
 
+    def test_default_needs_the_production_buffer(self):
+        for changes in ({}, dict(buffer_time=0)):
+            with self.subTest(**changes):
+                with self.assertRaisesRegex(ValueError, r"buffer_time=.*merger_response='onfly'"):
+                    _phentax_settings(**changes)
+
+    def test_receiver_buffer_is_checked_at_construction(self):
+        orbits = EqualArmlengthOrbits(force_backend="cpu")
+        x_base = orbits.x_base
+        light_radius = int(float((np.sum(x_base * x_base, axis=-1) ** (1 / 2)).max()) * C_inv)
+        m = minimum_receiver_buffer(orbits, 5.0, 20)
+        self.assertEqual(m, (light_radius + 280) * 5.0)
+        self.assertEqual(minimum_receiver_buffer(orbits, 5.0, 10), m - 600.0)
+        self.assertEqual(minimum_receiver_buffer(orbits, 2.5, 20), (light_radius + 320) * 2.5)
+        for dt in (5.0, 2.5):
+            minimum = minimum_receiver_buffer(orbits, dt, 20)
+            with self.subTest(dt=dt):
+                with self.assertRaisesRegex(ValueError, "buffer_time") as raised:
+                    _phentax_settings(dt=dt, buffer_time=minimum - dt)
+                self.assertIn(str(minimum), str(raised.exception))
+
+    def test_settings_are_validated(self):
+        with self.assertRaisesRegex(ValueError, "response_epoch"):
+            _phentax_settings(buffer_time=1e4, response_epoch="auto")
+        for order in (0, 2.5, True):
+            with self.subTest(merger_order=order):
+                with self.assertRaisesRegex(ValueError, "merger_order"):
+                    _phentax_settings(buffer_time=1e4, merger_order=order)
+        with self.assertRaisesRegex(
+            ValueError, "merger_backend='jax' requires merger_response='production'"
+        ):
+            _phentax_settings(merger_response="onfly", merger_backend="jax")
+
+    def test_uniform_step_check(self):
+        _check_uniform_step(5.0, 5.0)
+        _check_uniform_step(2.5 * (1 + 1e-12), 2.5)
+        with self.assertRaisesRegex(ValueError, "uniform step"):
+            _check_uniform_step(5.0 * (1 + 1e-6), 5.0)
+
 
 def _phentax_onfly(dt=5.0):
     """The harness's on-the-fly MBH wrapper (30 days of data, coarse-grained phentax)."""
@@ -134,6 +190,7 @@ def _phentax_onfly(dt=5.0):
         start_freq=1e-3,
         use_reference_time=True,
         force_backend="cpu",
+        merger_response="onfly",  # a track-API fixture: the bounded merger refuses raw tracks
     )
 
 

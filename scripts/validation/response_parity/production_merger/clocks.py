@@ -86,7 +86,7 @@ def run(rows, records, old_root, old_revision, new_revision, emit):
             raise ValueError("Unexpected final revision")
         opts = original.kwargs
         opts["waveform_kwargs"]["coarse_graining_scale_factor"] = setup["onfly_scale"]
-        wf = type(original)(**opts, merger_response="production")
+        wf = type(original)(**{**opts, "merger_response": "production"})
         _, sigma = archived_steps(f"S2_mbh{i}")
         for _, scale, v in [("reference", 0, src.theta), *selected_trials(src.theta, sigma, ["random 0"], [1, 10])]:
             args = tuple(np.asarray([x]) for x in v)

@@ -94,7 +94,7 @@ def prepare(record, row, *, production_buffer=False):
     for key in ("order", "run_async"):
         kwargs.pop(key)
     kwargs["waveform_kwargs"] = dict(kwargs["waveform_kwargs"], coarse_grain=True, coarse_graining_scale_factor=12)
-    onfly = bbh.PhenomTHMTDIOnFlyWaveform(**kwargs)
+    onfly = bbh.PhenomTHMTDIOnFlyWaveform(**{**kwargs, "merger_response": "onfly", "response_epoch": None})
     grid = preset.checked_grid(full)
     geometry = preset.metadata(grid)
     weights, noise = preset.noise_weights(grid, orbit, input_dt=src.dt)

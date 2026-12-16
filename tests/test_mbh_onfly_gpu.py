@@ -81,7 +81,7 @@ def _onfly(backend, coarse_grain, start_freq):
     td, common = _settings(backend)
     wave = PhenomTHMTDIOnFlyWaveform(
         waveform_kwargs={**PHENTAX, "coarse_grain": coarse_grain}, Tobs=30 * DAY, start_freq=start_freq,
-        **common,
+        merger_response="onfly", **common,
     )
     return td, wave
 

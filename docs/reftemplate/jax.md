@@ -44,6 +44,13 @@ original right margin. Mode count, compatible row count, TDI configuration, buck
 precision can each select a different compilation. Generator
 calls, proposal selection, refits and fallback routing are Python entry points.
 
+The MBHB response adapter compiles one trace per distinct merger-day origin
+(`response_epoch="merger_day"`, the waveform's default), because the orbit
+tables' origins are static pytree data. The origins share one device copy of
+the tables, but no trace is evicted: each new origin costs a recompile and
+about 11–18 MB (measured on the CPU), so a global fit with many MBHB sources
+pays one trace per source day.
+
 ## Validation
 
 Run from the integration checkout with the checkout's CPU/CUDA extensions,

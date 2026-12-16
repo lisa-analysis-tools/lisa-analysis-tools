@@ -8,6 +8,7 @@ import pytest
 
 from lisatools.sources.bbh import merger_response as mr
 from lisatools.reftemplate import NativeKnotGrid, segment_grid
+from lisatools.sources.bbh.native_heterodyne import NativeHermiteTemplate
 from lisatools.sources.bbh.reftemplate import mbh_heterodyned_template
 from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
 from tests.test_mbh_native_heterodyne import Waveform, exact
@@ -278,8 +279,10 @@ def test_bounded_intermediate_changes_use_full_reference_and_fallback(backend):
 
 def test_incompatible_track_consumers_fail_explicitly():
     wf = FakeMerger()
+    # The default method is native_hermite: it builds on the bounded merger with full knots.
+    assert isinstance(mbh_heterodyned_template(wf), NativeHermiteTemplate)
     for options in (
-        {},
+        dict(method="sparse"),
         dict(method="native_hermite", response_grid=lambda *a: None),
     ):
         with pytest.raises(ValueError, match="full-knot"):

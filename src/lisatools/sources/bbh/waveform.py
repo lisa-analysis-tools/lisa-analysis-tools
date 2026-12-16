@@ -522,6 +522,16 @@ class PhenomTHMTDIWaveform(TDPyResponseWaveformBase, PhenomTHMWaveformBase):
         )
 
 
+def _check_uniform_step(step_s: float, dt: float) -> None:
+    """The bounded merger replays the receiver on Phentax's uniform clock, which must step by the
+    data ``dt``: raise if its step ``step_s`` [s] differs from ``dt`` [s] beyond rounding."""
+    if abs(step_s - dt) > 1e-9 * dt:
+        raise ValueError(
+            f"Phentax's uniform step {step_s!r} s differs from the data dt={dt!r} s "
+            "of the bounded merger response"
+        )
+
+
 class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
     """
     Generate PhenomTHM waveforms with the TDI LISA Response, on the fly.
@@ -542,6 +552,11 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
     to condition the spline at the first live samples. Explicit detector times and custom marching
     grids use their own requested nodes.
 
+    Defaults: the bounded merger response (``merger_response="production"``, order
+    ``merger_order=20``, at the data ``dt``) and the merger-day response clock
+    (``response_epoch="merger_day"``). The bounded merger needs ``buffer_time``, so pass it.
+    Opt out with ``merger_response="onfly"`` and ``response_epoch=None``.
+
     Args:
         waveform_delta_t: Keyword-only. ``delta_t`` [s] passed to phentax for the mode amplitudes and
             phases. It is the node spacing of a uniform grid. With ``coarse_grain=True`` it is only
@@ -550,19 +565,34 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             data cadence, the 33/44 ringdown of a 3e5 Msun binary (~0.1 Hz) aliases in the per-mode
             phase unwrap. ``None`` (default) gives 0.1 s with coarse graining (the post-merger step
             is then the mass-scaled ``C``) and the data ``dt`` without it.
-        merger_response: With ``"production"``, replay the order-20 finite response on the
-            physical 5 s strain clock near merger. Blend summed XYZ through a raised
-            cosine from 256 to 512 total-mass times. Requires a configured buffer.
-            The default ``"onfly"`` uses the ordinary output splines.
+        merger_response: ``"production"`` (default) replays the finite pyResponse receiver of
+            order ``merger_order`` near merger, on the source's own uniform Phentax clock at
+            the data ``dt``, and blends summed XYZ into the output splines through a raised
+            cosine from 256 to 512 total-mass times. It needs ``buffer_time``. The raw track
+            APIs (``build_tdi_tracks``, ``evaluate_tdi_tracks``) refuse it. ``"onfly"`` opts
+            out: the ordinary output splines everywhere.
 
         merger_backend: Bounded response implementation. "array" uses the waveform's
             compiled CPU or CUDA receiver. "jax" fits the incident polarizations,
             evaluates the discrete receiver and blends XYZ in x64 JAX on that device.
             The on-fly tracks and public transform use the waveform's array backend.
 
-        buffer_time: Pass the production pyResponse buffer in seconds to retain
-            its output samples on the detector data clock. With ``None`` (the
-            default) the output spans the original detector-shifted mode fits.
+        merger_order: Lagrange interpolation order of the bounded merger receiver, a
+            positive ``int`` (default 20).
+
+        buffer_time: The production pyResponse buffer in seconds. Required by default: with
+            ``merger_response="production"`` the constructor raises without it, or when it
+            is shorter than the receiver accepts at this ``dt`` and ``merger_order``
+            (:func:`~lisatools.sources.bbh.merger_response.minimum_receiver_buffer`). It
+            retains the pyResponse output samples on the detector data clock. With
+            ``merger_response="onfly"`` it is optional: ``None`` gives output spanning the
+            original detector-shifted mode fits.
+
+        response_epoch: Origin of the delayed-response clock (see
+            :class:`~lisatools.sources.waveformbase.TDTDIOnFlyWaveformBase`). Default
+            ``"merger_day"``: each parameter row's day boundary nearest its own merger.
+            ``None`` opts out (the ordinary absolute clock). A finite float fixes one origin
+            in absolute seconds.
 
     """
 
@@ -577,8 +607,10 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         *args: Any,
         waveform_delta_t: Optional[float] = None,
         buffer_time: Optional[float] = None,
-        merger_response: str = "onfly",
+        merger_response: str = "production",
         merger_backend: str = "array",
+        merger_order: int = 20,
+        response_epoch: float | str | None = "merger_day",
         **kwargs: Any,
     ) -> None:
 
@@ -592,13 +624,20 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         if merger_response not in ("onfly", "production"):
             raise ValueError("merger_response must be 'onfly' or 'production'")
         if merger_response == "production" and not buffer_time:
-            raise ValueError("merger_response='production' requires a positive production buffer_time")
+            raise ValueError(
+                "PhenomTHMTDIOnFlyWaveform defaults to merger_response='production', which needs "
+                "the production buffer: pass buffer_time=<the pyResponse buffer_time in seconds>, "
+                "or opt out with merger_response='onfly'."
+            )
         if merger_backend not in ("array", "jax"):
             raise ValueError("merger_backend must be 'array' or 'jax'")
         if merger_backend == "jax" and merger_response != "production":
             raise ValueError("merger_backend='jax' requires merger_response='production'")
+        if isinstance(merger_order, bool) or not isinstance(merger_order, int) or merger_order < 1:
+            raise ValueError(f"merger_order must be a positive int, got {merger_order!r}")
         self.merger_backend = merger_backend
         self.merger_response = merger_response
+        self.merger_order = merger_order
         self.buffer_time = buffer_time
         self._canonical_sample_clock = buffer_time is not None
         self.waveform_delta_t = waveform_delta_t
@@ -607,16 +646,24 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             self,
             *args,
             zero_inclination=True,
+            response_epoch=response_epoch,
             **kwargs,
         )
 
         context = nullcontext()
         if merger_response == "production":
             import jax
-            from .merger_response import merger_device
+            from .merger_response import merger_device, minimum_receiver_buffer
 
-            if self.dt != 5.0:
-                raise ValueError("merger_response='production' requires dt=5 s")
+            # The receiver's own condition on its buffer at this dt and order: its first
+            # projected sample must clear the light travel time and the interpolation stencils.
+            minimum = minimum_receiver_buffer(self.orbits, self.dt, merger_order)
+            if int(buffer_time / self.dt) * self.dt < minimum:
+                raise ValueError(
+                    f"buffer_time={buffer_time} s is too short for the order-{merger_order} "
+                    f"bounded merger receiver at dt={self.dt} s: it needs buffer_time >= "
+                    f"{minimum} s"
+                )
             self._merger_device = merger_device(self.xp)
             context = jax.default_device(self._merger_device)
 
@@ -638,7 +685,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
                 if merger_backend == "jax":
                     settings["force_backend"] = "jax"
                 self._merger_receiver = TDPyResponseWaveformBase(
-                    **settings, order=20, buffer_time=buffer_time
+                    **settings, order=self.merger_order, buffer_time=buffer_time
                 )
 
         if buffer_time is not None:
@@ -660,11 +707,15 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         args = [xp.broadcast_to(xp.asarray(v), (rows,)) for v in intrinsic]
         clocks = []
         limits = []
+        steps = []
         for i in range(rows):
             ref = {k: v[i:i + 1] if np.size(v) > 1 else v for k, v in reference.items()}
             params, *_ = self._uniform_clock.initial_processing(
                 *(self._to_jax(v[i:i + 1]) for v in args), delta_t=self.dt, T=self.dt, **ref
             )
+            # Phentax's uniform step of this row [s], read to the host once after the loop.
+            row_step = phentax.waveform.mass_to_second(params.Mdelta_t, params.total_mass)
+            steps.append(jnp.ravel(row_step))
             # The uniform grid counts backwards from Mt_end with t >= Mt_min.
             # Check the adjacent candidate in the same mass units as Phentax.
             last = jnp.floor((params.Mt_end - params.Mt_min) / params.Mdelta_t).astype(jnp.int64) + 1
@@ -676,6 +727,8 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             if with_clock:
                 limits.append((params, last))
             clocks.append(jnp.stack((seconds, last), axis=-1))
+        for step in np.asarray(jnp.concatenate(steps), dtype=np.float64):
+            _check_uniform_step(float(step), self.dt)
         clock = self._from_jax(jnp.concatenate(clocks))
         ssb_first = clock[:, 0] + xp.asarray(merger_time) + self.waveform_t0
         start = -xp.rint((self.data_t0 - ssb_first) / self.dt).astype(xp.int64)
@@ -751,19 +804,19 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         phenom_kwargs = self.phenom_kwargs  # get the PhenomTHM-specific kwargs
         wrapper_kwargs = self.wrapper_kwargs # get the TD TDI wrapper-specific kwargs
 
-        merger = getattr(self, "merger_response", "onfly")
-        if (merger == "production" or self.response_epoch is not None) and self.waveform.coarse_grain:
+        if self.waveform.coarse_grain:
             phenom_kwargs["waveform_kwargs"]["coarse_graining_scale_factor"] = (
                 self.waveform.coarse_graining_scale_factor
             )
         return {
             **phenom_kwargs,
             **wrapper_kwargs,
-            **({"response_epoch": self.response_epoch} if self.response_epoch is not None else {}),
+            "response_epoch": self.response_epoch,  # the setting ("merger_day"), not an origin
             "waveform_delta_t": self.waveform_delta_t,
             "buffer_time": self.buffer_time,
-            **({"merger_response": merger, "merger_backend": self.merger_backend}
-               if merger == "production" else {}),
+            "merger_response": self.merger_response,
+            "merger_backend": self.merger_backend,
+            "merger_order": self.merger_order,
         }
 
     @property

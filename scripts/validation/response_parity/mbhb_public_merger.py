@@ -29,7 +29,7 @@ def run(index, record, emit):
     )
     settings = original.kwargs
     settings["waveform_kwargs"]["coarse_graining_scale_factor"] = setup["onfly_scale"]
-    public = type(original)(**settings, merger_response="production")
+    public = type(original)(**{**settings, "merger_response": "production"})
     assert (
         public.waveform.coarse_graining_scale_factor
         == original.waveform.coarse_graining_scale_factor
