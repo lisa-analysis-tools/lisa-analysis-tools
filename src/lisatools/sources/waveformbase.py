@@ -2106,13 +2106,13 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         # with or without them. Keep them: native_hermite (sources/bbh/native_heterodyne.py)
         # rejects tracks without them. Cost (scripts/mbh/direct_stft_onset_probe.py, tables in
         # direct_stft_out/): the start anchor makes the cubic overshoot in the first node interval,
-        # 3.4-16x the larger of its two node values (at most 2.6x without the anchors), and that
-        # interval then holds up to 0.94 of its STFT segment's energy in one mode; the end anchor
-        # is negligible. The production merger (the MBHB default) drops that interval when
-        # buffer_time exceeds the detector delay (up to ~500 s) plus the first node gap (up to
-        # 784 s in the probes): its sample support starts buffer_time after the source start
-        # (_production_support, sources/bbh/waveform.py). minimum_receiver_buffer meets that for
-        # dt >= 2.5 s (~2050 s at 2.5 s), not necessarily at dt = 1 s (~940 s).
+        # 3.4-16x the larger of its two node values for onsets inside the data (at most 2.6x
+        # without the anchors), and that interval then holds up to 0.94 of its STFT segment's
+        # energy in one mode; the end anchor is negligible. The production merger (MBHB default)
+        # drops that interval when buffer_time exceeds the detector delay (up to ~500 s) plus the
+        # first node gap (up to ~960 s in the probes): its sample support starts buffer_time after
+        # the source start (_production_support, sources/bbh/waveform.py). minimum_receiver_buffer
+        # meets that for dt >= 2.5 s (~2050 s at 2.5 s), not necessarily at dt = 1 s (~940 s).
         # merger_response="onfly" without buffer_time keeps the overshoot. EMRI never comes here.
         if self.analysis_domain == "STFT" and own_nodes:
             anchor_time_end = tdi_spline.x[:, -1:] + self.dt  # (num_sub, 1)
