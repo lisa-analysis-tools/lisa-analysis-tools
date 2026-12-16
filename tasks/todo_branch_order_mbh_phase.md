@@ -1,0 +1,37 @@
+# Branch order in the stock recipe + MBHB phase at any time
+
+Plan: `~/.claude/plans/lazy-giggling-breeze.md` (approved 2026-12-16).
+
+- [x] `StockRecipe(branch_order=...)`: default mbh, gb, emri, sobbh, psd; validated at construction; `add_steps`
+      orders the moves once (listed first, the rest after in config order)
+- [x] `StockRecipeTest`: update the order-dependent expectations; add default / custom / partial / invalid tests;
+      load-time rejection in `RecipeSchemaTest`
+- [x] docs: `branch_order` in `docs/globalfit/recipe_stages/README.md`
+- [x] `sources/utils.py::mbhb_phase_at_time` (phentax internals, lazy imports, cached jit(vmap))
+- [x] `tests/test_mbhb_phase.py`: strain equality through `PhenomTHMWaveformBase.get_reference_quantities` in
+      both modes, HM on; round trip; broadcasting
+- [x] verify: per-file test runs through the finder wrapper (worktree `lisatools`), baseline comparison, real
+      folder `load_run` with a good and a misspelled `branch_order`
+- [x] commit + push branch
+
+## Review
+
+- **Order:** `StockRecipe.add_steps` orders the moves once (`StockRecipe.ordered`).
+  - The search list, `JointPEMoves` and `attribute_targets` all follow that order.
+  - The state and backend keep the file-name order.
+  - The engine runs eryn with `track_moves=False`, so a restart is safe (it may change the order).
+- **Tests updated for the new default (mbh before gb):**
+  - `test_l2d_recipe` (alternating, several-blocks);
+  - `test_l2d_stages::test_turns_and_settings_together`.
+  - Each l2d file was run per file, baseline (main checkout) vs worktree.
+  - The 10 pre-existing failures are identical on both sides: `make_betas` TypeError in blocks/gb/galfor, and
+    ports dry runs.
+- **Real folder:** a copy of `mojito_input/mbh_gmm_search`.
+  - With `branch_order: [psd, mbh]` it loads.
+  - With `[psd, mbhb]` it fails at load with "['mbhb'] are not block types".
+- **Phase:** through `PhenomTHMWaveformBase.get_reference_quantities`, both conventions, HM on.
+  - The mapped phase gives strain rel. diff 4e-15 – 4e-13 over 3 sources.
+  - The control (old phase kept) and a flipped sign both give O(1).
+  - 1e5 samples take 0.02 s after compile (CPU).
+- **Correction to the plan:** the stock basis' `t_c` is SSB/ICRS (only SkyMove hops in the LISA frame), so it is
+  the waveform's `merger_time` directly. The docstring says so.

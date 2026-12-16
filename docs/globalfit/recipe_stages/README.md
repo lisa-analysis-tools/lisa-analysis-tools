@@ -44,6 +44,22 @@ recipe:
 stage, `pe`. A stage is a recipe step, and its name is stored in the backend, so a restart resumes the stage it
 stopped in.
 
+### The branch order (`global.yaml`)
+
+Each combined move runs the branches' moves one after the other, in `branch_order` (block types):
+
+```yaml
+recipe:
+  class: StockRecipe
+  kwargs:
+    branch_order: [mbh, gb, emri, sobbh, psd]   # the default
+```
+
+Branches the list leaves out run after the listed ones, in the blocks' (file-name) order; listed blocks without
+moves (galfor, unseeded or disabled blocks) are skipped. An unknown or repeated name fails at load. Only the moves'
+order changes: the state's branches, and so the backend, keep the file-name order, so a restart may change it. A
+recipe file builds its own `JointPEMoves` and keeps the blocks' order.
+
 ### Per-stage settings of a block's PE move (`blocks/<block>.yaml`)
 
 Unchanged: special PE moves take `num_prop_repeats`, `inner_move_weights` and `flow_weight` per stage.

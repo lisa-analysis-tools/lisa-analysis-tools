@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 import numpy as np
 
+from .blocks import BUILDERS
 from .blocks.base import GENERIC_MOVES, MoveBlock, SourceBlock, make_proposal_priors
 from .blocks.gb import GBBlock, gb_move_kwargs
 from .blocks.utility import check_kwargs, find_class
@@ -137,11 +138,22 @@ class StockRecipe:
     between them are the blocks' ``stages`` settings (proposal repeats, inner-move weights) and the shares of the
     moves that take turns with a branch's PE move (the gb ``extra_moves``). Default: one stage, ``pe``.
     ``burn_in_iterations: N`` is short for ``[{name: burn-in, iterations: N}, {name: pe}]``.
+
+    ``branch_order``: the order in which each combined move runs the branches' moves (block types; default
+    ``DEFAULT_BRANCH_ORDER``). Branches it leaves out run after the listed ones, in the blocks' order; listed
+    names without moves (galfor, unseeded or disabled blocks) are skipped. The state's branches keep the blocks'
+    order.
     """
 
     RESERVED = ("psd search",)  # step names the recipe uses itself
+    DEFAULT_BRANCH_ORDER = ("mbh", "gb", "emri", "sobbh", "psd")
 
-    def __init__(self, stages: list[dict[str, Any]] | None = None, burn_in_iterations: int | None = None):
+    def __init__(
+        self,
+        stages: list[dict[str, Any]] | None = None,
+        burn_in_iterations: int | None = None,
+        branch_order: list[str] | None = None,
+    ):
         if burn_in_iterations is not None:
             if not _positive_int(burn_in_iterations):
                 raise ValueError(f"burn_in_iterations must be a positive integer, not {burn_in_iterations!r}.")
@@ -149,6 +161,24 @@ class StockRecipe:
                 raise ValueError("give stages or burn_in_iterations, not both (burn-in is a stage).")
             stages = [{"name": "burn-in", "iterations": burn_in_iterations}, {"name": "pe"}]
         self.stages = self._checked(stages if stages is not None else [{"name": "pe"}])
+        order = self.DEFAULT_BRANCH_ORDER if branch_order is None else branch_order
+        self.branch_order = self._checked_order(order)
+
+    @staticmethod
+    def _checked_order(branch_order) -> tuple[str, ...]:
+        if not isinstance(branch_order, (list, tuple)) or not all(isinstance(name, str) for name in branch_order):
+            raise ValueError(f"branch_order must be a list of block types, not {branch_order!r}.")
+        unknown = [name for name in branch_order if name not in BUILDERS]
+        if unknown:
+            raise ValueError(f"branch_order: {unknown} are not block types {list(BUILDERS)}.")
+        if len(set(branch_order)) != len(branch_order):
+            raise ValueError(f"branch_order names a block twice: {list(branch_order)}.")
+        return tuple(branch_order)
+
+    def ordered(self, moves: dict[str, BranchMoves]) -> dict[str, BranchMoves]:
+        """``moves`` in ``branch_order``, the branches it leaves out after, in their given order."""
+        rank = {name: i for i, name in enumerate(self.branch_order)}
+        return dict(sorted(moves.items(), key=lambda item: rank.get(item[0], len(rank))))
 
     @classmethod
     def _checked(cls, stages) -> list[dict[str, Any]]:
@@ -209,6 +239,8 @@ class StockRecipe:
         adaptive = adaptive or {}
         controllers = {branch: RepeatController(branch, **kwargs) for branch, (kwargs, _fixed) in adaptive.items()}
 
+        moves = self.ordered(moves)
+        logger.info(f"Branch order in the combined moves: {list(moves)}")
         search = [m for branch in moves.values() for m in branch.search]
         pe = [m for branch in moves.values() for m in branch.pe]
         if not pe:

@@ -213,6 +213,24 @@ class RecipeSchemaTest(_Recipe):
                     recipe={"class": "StockRecipe", "kwargs": {"burn_in_iterations": value}},
                 )
 
+    def test_branch_order_is_checked_at_load(self):
+        spec = self.config({}, {"class": "StockRecipe", "kwargs": {"branch_order": ["psd", "mbh"]}}).recipe
+        self.assertEqual(spec.kwargs, {"branch_order": ["psd", "mbh"]})
+        cases = {
+            "mbhb": "['mbhb'] are not block types",
+            "mbh mbh": "names a block twice",
+        }
+        for names, msg in cases.items():
+            with self.subTest(branch_order=names):
+                self.assertRunError(
+                    "value_error", "recipe.class", msg=msg,
+                    recipe={"class": "StockRecipe", "kwargs": {"branch_order": names.split()}},
+                )
+        self.assertRunError(
+            "value_error", "recipe.class", msg="must be a list of block types",
+            recipe={"class": "StockRecipe", "kwargs": {"branch_order": "mbh"}},
+        )
+
     def test_recipe_file(self):
         path = self.write("def setup_recipe(recipe, engine_info, curr, acs, priors, state):\n    pass\n")
         spec = self.config({}, {"file": path.name}).recipe  # relative to the run folder
@@ -556,9 +574,9 @@ class StockRecipeTest(unittest.TestCase):
         self.assertIsInstance(pe["adjust"], gf_recipe.PERecipeStep)
         np.testing.assert_allclose(pe["adjust"].weights, [0.95, 0.05])
         prior_combined, refit_combined = pe["adjust"].moves
-        # each choice with every other branch's PE moves, in the branches' order
-        self.assertEqual(prior_combined.moves, ["gb prior", "mbh pe", "psd pe"])
-        self.assertEqual(refit_combined.moves, ["gb refit", "mbh pe", "psd pe"])
+        # each choice with every other branch's PE moves, in the default branch order (mbh, gb, ..., psd)
+        self.assertEqual(prior_combined.moves, ["mbh pe", "gb prior", "psd pe"])
+        self.assertEqual(refit_combined.moves, ["mbh pe", "gb refit", "psd pe"])
         self.assertFalse(refit_combined.share_temperature_control)
         # the burn-in step takes the burn-in shares, the move without a PE share among them, and the same combined
         # moves as the PE step for the choices in both
@@ -566,7 +584,7 @@ class StockRecipeTest(unittest.TestCase):
         np.testing.assert_allclose(burn_in["adjust"].weights, [0.3, 0.5, 0.2])
         self.assertIs(burn_in["adjust"].moves[0], prior_combined)
         self.assertIs(burn_in["adjust"].moves[1], refit_combined)
-        self.assertEqual(burn_in["adjust"].moves[2].moves, ["gb jump", "mbh pe", "psd pe"])
+        self.assertEqual(burn_in["adjust"].moves[2].moves, ["mbh pe", "gb jump", "psd pe"])
 
     def test_stages_carry_the_turns_and_the_move_settings(self):
         alternatives = (Alternative("gb fstat", 0.1, {"warm": 0.0, "hot": 0.4}),)
@@ -594,8 +612,40 @@ class StockRecipeTest(unittest.TestCase):
             "mbh": BranchMoves([], ["c"], (Alternative("d", 0.5),)),
         }
         (pe,) = self.steps(moves)
+        self.assertEqual([m.moves for m in pe["adjust"].moves], [["c", "a"], ["c", "b"], ["d", "a"], ["d", "b"]])
+        np.testing.assert_allclose(pe["adjust"].weights, [0.375, 0.125, 0.375, 0.125])
+        # in the blocks' order with the order given
+        (pe,) = self.steps(moves, branch_order=["gb", "mbh"])
         self.assertEqual([m.moves for m in pe["adjust"].moves], [["a", "c"], ["a", "d"], ["b", "c"], ["b", "d"]])
         np.testing.assert_allclose(pe["adjust"].weights, [0.375, 0.375, 0.125, 0.125])
+
+    def test_default_branch_order(self):
+        # as load_run gives them: the blocks in file-name order
+        moves = {name: BranchMoves([], [f"{name} pe"]) for name in ("emri", "gb", "mbh", "psd", "sobbh")}
+        (pe,) = self.steps(moves)
+        (combined,) = pe["adjust"].moves
+        self.assertEqual(combined.moves, ["mbh pe", "gb pe", "emri pe", "sobbh pe", "psd pe"])
+
+    def test_given_branch_order(self):
+        moves = {name: BranchMoves([], [f"{name} pe"]) for name in ("emri", "gb", "mbh", "psd", "sobbh")}
+        (pe,) = self.steps(moves, branch_order=["psd", "sobbh", "emri", "gb", "mbh"])
+        self.assertEqual(pe["adjust"].moves[0].moves, ["psd pe", "sobbh pe", "emri pe", "gb pe", "mbh pe"])
+        # the branches left out run after the listed ones, in the blocks' order
+        (pe,) = self.steps(moves, branch_order=["psd", "gb"])
+        self.assertEqual(pe["adjust"].moves[0].moves, ["psd pe", "gb pe", "emri pe", "mbh pe", "sobbh pe"])
+        # a listed branch without moves (galfor, an unseeded block) is skipped
+        (pe,) = self.steps({"psd": moves["psd"], "mbh": moves["mbh"]}, branch_order=["galfor", "psd", "emri", "mbh"])
+        self.assertEqual(pe["adjust"].moves[0].moves, ["psd pe", "mbh pe"])
+
+    def test_branch_order_errors(self):
+        for order, msg in (
+            (["mbh", "gbb"], r"\['gbb'\] are not block types"),
+            (["mbh", "psd", "mbh"], "names a block twice"),
+            ("mbh", "must be a list of block types"),
+            ([1, 2], "must be a list of block types"),
+        ):
+            with self.subTest(order=order), self.assertRaisesRegex(ValueError, msg):
+                StockRecipe(branch_order=order)
 
     def test_nothing_to_sample(self):
         with self.assertRaisesRegex(ValueError, "nothing to sample"):
