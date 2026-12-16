@@ -208,7 +208,7 @@ From the integration checkout, use the Run 2 CPU environment and the shared wave
     python scripts/validation/response_parity/mbhb_default_spotcheck.py --index 19 \
     --records DIRECT/docs/direct_stft/catalogue-fac6446c \
     --frozen scripts/validation/response_parity/mbhb_output_results/combined/row-19.jsonl \
-    --out scripts/validation/response_parity/mbhb_output_results/defaults/row-19.jsonl
+    --out row-19.jsonl
   ```
 
 ## Defaults spot check
