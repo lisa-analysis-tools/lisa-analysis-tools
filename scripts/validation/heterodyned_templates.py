@@ -557,7 +557,8 @@ def setup_emri(ctx, args):
         ctx.wf = emri_waveform(kind, t0, dt, num)
     ctx.names, ctx.scan, ctx.theta0 = list(cmp.PARAM_NAMES), EMRI_SCAN, theta0
     ctx.grid = segment_grid(ctx.wf)
-    # only the options given: a run without flags measures the factory's defaults
+    # tail and n_side only when given (a run without them measures the factory's defaults);
+    # pin_fallback_modes is always forwarded, see below
     options = dict(fallback=dense, max_drift=args.max_drift)
     given = {"tail": args.tail, "n_side": args.n_side}
     options.update({key: value for key, value in given.items() if value is not None})

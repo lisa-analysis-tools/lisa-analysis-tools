@@ -112,7 +112,7 @@ Each family can evaluate only the fitted response knots it receives. For a finit
 
 ## Measured Run 2 controls at `fac6446c`
 
-Across the full 20-row catalogue, rows 7, 10 and 13 exceeded a default weighted error of 0.1 against on-the-fly. The separate diagnostic reports tighter-tolerance measurements and the residual after replacing the last scored segment with its dense pixels. [Weighted-error diagnostics](weighted-fac6446c.md)
+Across the full 20-row catalogue, rows 7, 10 and 13 exceeded a default weighted error (at `tol=1e-4`, the default when recorded) of 0.1 against on-the-fly. The separate diagnostic reports tighter-tolerance measurements and the residual after replacing the last scored segment with its dense pixels. [Weighted-error diagnostics](weighted-fac6446c.md)
 
 All 18 array comparisons passed on the pinned CPU checkout. The largest error across the frozen transform and placed adapter checks was 0.69901 times nominal on row 18 at depth 0 and `1e-5`. Every empty same-track reference segment was exactly zero. The archive combines 15 additional controls with the three catalogue runs at depth 1 and `1e-4`. Those three also measured the native CPU sampler. Each comparison used the same array dense oracle, one synchronized repeat after warm-up, and `max_pairs=262144`. The archive identifies the five input streams by SHA-256 and includes the per-segment measurements and scored edges. [Full measured matrix (JSONL)](run2-cpu-fac6446c.jsonl)
 

@@ -229,6 +229,7 @@ class _EMRIHeterodynedTemplate(HeterodynedTemplate):
     (its harmonics come with its tracks). With ``pin_fallback_modes`` the fallback takes those
     modes from the reference's own template on."""
 
+    # the policy's default is the factory's (emri_heterodyned_template: True), not this one
     def __init__(self, fallback, tracks_of, correction, *, pin_fallback_modes=False, **kwargs):
         self._pin = _PinnedFallback(fallback, tracks_of)
         self.pin_fallback_modes = bool(pin_fallback_modes)

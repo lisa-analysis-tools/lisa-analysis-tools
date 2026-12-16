@@ -150,14 +150,13 @@ def test_direct_batch_identity(backend):
         pytest.skip("requires a CUDA device")
     host, grid = _tones()
     stats = {}
-    # tol 1e-4, the default before 2026-12-16, with which this fixture retries cells
-    full = stft.direct_stft(_on_backend(host, xp), grid, 1e-4, max_pairs=None, stats=stats)
+    full = stft.direct_stft(_on_backend(host, xp), grid, max_pairs=None, stats=stats)
     assert stats["fft_points"] and stats["full_buffers"] and stats["redone"]
     assert xp.any(full[0]) and xp.any(full[1]) and not xp.any(full[2])
     for rows in ([0], [1], [2], [2, 1, 0], [0, 1, 2]):
         batch = _on_backend(_select(host, rows), xp)
         for limit in (73, 3500, None):
-            got = stft.direct_stft(batch, grid, 1e-4, max_pairs=limit)
+            got = stft.direct_stft(batch, grid, max_pairs=limit)
             # Compare the native bit patterns, including signed zeros. Only the bool leaves CUDA.
             assert xp.array_equal(got.view(xp.uint64), full[xp.asarray(rows)].view(xp.uint64)), (
                 rows,
