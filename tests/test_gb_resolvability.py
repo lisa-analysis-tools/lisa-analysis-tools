@@ -2,19 +2,24 @@
 
 The source prior is pi_0 w(rho) / Z(C), with the Hill weight w = rho^k / (rho^k + rho_50^k) of the optimal SNR at the
 walker's noise and Z the mean of w under pi_0 over the full prior. These tests check the weight, its closed-form mean
-over a log-uniform amplitude and the value checks of the settings.
+over a log-uniform amplitude, the value checks of the settings, and ln Z per walker and its draws
+(GBResolvability).
 """
 
 import unittest
+from unittest import mock
 
 import numpy as np
 from scipy.special import log_expit
 
 from lisatools.globalfit.moves.gbspecialmove import (
+    GBResolvability,
     GBResolvabilitySettings,
     log_resolvability,
     resolvability_amplitude_mean,
 )
+
+from .test_gbspecial_flow_stft import NTEMPS, NWALKERS, _have_gbgpu_stft, build_fixture
 
 # Amplitude range of the production GB prior (erebor-priors mojitolight): ln A uniform on [10^-23.5, 10^-20]
 LOG_AMP_MIN, LOG_AMP_MAX = np.log(10**-23.5), np.log(10**-20.0)
@@ -97,6 +102,151 @@ class SettingsTest(unittest.TestCase):
             with self.subTest(**{key: repr(value) for key, value in bad.items()}):
                 with self.assertRaises(ValueError):
                     GBResolvabilitySettings(**bad)
+
+
+@unittest.skipUnless(_have_gbgpu_stft(), "requires gbgpu.gbcomps.STFTGBComputations")
+class NormalisationTest(unittest.TestCase):
+    """ln Z per walker (GBResolvability) on the small STFT fixture of ``test_gbspecial_flow_stft`` (CPU).
+
+    The fixture's sources have an SNR of 9 to 180, so rho_50 = 40 puts Z well inside (0, 1).
+    """
+
+    SNR_50 = 40.0
+
+    def settings(self, **changes):
+        return GBResolvabilitySettings(**{
+            "enabled": True, "snr_50": self.SNR_50, "z_pilot_draws_per_band": 50, "z_num_draws": 400, **changes})
+
+    def make_move(self, fixture, resolvability=None):
+        from lisatools.globalfit.moves.gbspecialmove import GBSpecialRJPriorMove
+
+        move = GBSpecialRJPriorMove(
+            *fixture["move_args"], is_rj_prop=True, name="rj_resolvability", resolvability=resolvability,
+            **{**fixture["move_kwargs"], "rj_proposal_distribution": fixture["priors"]},
+        )
+        move.temperature_control = fixture["temperature_control"]
+        move.time = 0
+        # * set by propose; update reads it
+        move.nwalkers, move.ntemps = NWALKERS, NTEMPS
+        return move
+
+    def test_restart_gives_the_same_values(self):
+        fixture = build_fixture()
+        move = self.make_move(fixture)
+        first, second = GBResolvability(self.settings()), GBResolvability(self.settings())
+        first.update(move, fixture["model"])
+        second.update(move, fixture["model"])
+        np.testing.assert_array_equal(first.draws_phys, second.draws_phys)
+        np.testing.assert_array_equal(first.log_z, second.log_z)
+        self.assertEqual(first.log_z.shape, (NWALKERS,))
+        self.assertTrue(np.all((first.log_z < 0.0) & (first.log_z > np.log(1e-3))))
+
+    def test_draws_leave_the_run_stream_alone(self):
+        fixture = build_fixture()
+        before = np.random.get_state()
+        GBResolvability(self.settings()).build_draws(
+            fixture["priors"]["gb"], fixture["transform"], fixture["band_edges"])
+        after = np.random.get_state()
+        np.testing.assert_array_equal(before[1], after[1])
+        self.assertEqual(before[2], after[2])
+
+    def test_matches_a_band_by_band_sum(self):
+        # * Recompute ln Z without the tiling: per walker, per band, at three times the draws' amplitude.
+        fixture = build_fixture()
+        move = self.make_move(fixture)
+        resolvability = GBResolvability(self.settings())
+        resolvability.update(move, fixture["model"])
+        engine, scale = move._likelihood_engine, 3.0
+        bands = np.unique(resolvability.draw_bands)
+        expected = np.zeros(NWALKERS)
+        for walker in range(NWALKERS):
+            for share, band in zip(resolvability.band_shares, bands):
+                params = resolvability.draws_phys[resolvability.draw_bands == band].copy()
+                params[:, 0] *= scale
+                rows = np.full(params.shape[0], walker, dtype=np.int32)
+                engine.get_ll(fixture["acs"], params, data_index=rows, noise_index=rows, N_vals=None,
+                              waveform_kwargs=move.waveform_kwargs)
+                log_unit_snr2 = np.log(engine.h_h_out.real) - 2.0 * (resolvability.log_amp_ref + np.log(scale))
+                expected[walker] += share * np.mean(resolvability_amplitude_mean(
+                    log_unit_snr2, resolvability.settings, *resolvability.log_amp_bounds))
+        np.testing.assert_allclose(resolvability.log_z, np.log(expected), rtol=0.0, atol=1e-10)
+
+    def test_follows_each_walkers_noise(self):
+        # * Scaling the inverse covariance of one walker by s moves its ln rho_1^2 by ln s and leaves the others.
+        fixture = build_fixture()
+        move = self.make_move(fixture)
+        resolvability = GBResolvability(self.settings())
+        resolvability.update(move, fixture["model"])
+        before_snr2, before_log_z = resolvability.log_unit_snr2.copy(), resolvability.log_z.copy()
+        walker, scale = 1, 0.25
+        fixture["acs"].linear_psd_arr[0].reshape(NWALKERS, -1)[walker] *= scale
+        resolvability.update(move, fixture["model"])
+        shift = np.zeros((NWALKERS, 1))
+        shift[walker] = np.log(scale)
+        np.testing.assert_allclose(resolvability.log_unit_snr2, before_snr2 + shift, rtol=0.0, atol=1e-9)
+        others = np.arange(NWALKERS) != walker
+        np.testing.assert_array_equal(resolvability.log_z[others], before_log_z[others])
+        self.assertLess(resolvability.log_z[walker], before_log_z[walker])
+
+    def test_error_estimate_covers_more_draws(self):
+        fixture = build_fixture()
+        move = self.make_move(fixture)
+        few, many = GBResolvability(self.settings()), GBResolvability(self.settings(z_num_draws=6000))
+        few.update(move, fixture["model"])
+        many.update(move, fixture["model"])
+        combined = np.sqrt(few.log_z_error**2 + many.log_z_error**2)
+        self.assertTrue(np.all(few.log_z_error > many.log_z_error))
+        self.assertTrue(np.all(np.abs(few.log_z - many.log_z) < 4.0 * combined), (few.log_z - many.log_z) / combined)
+
+    def test_allocation_follows_the_pilot_spread(self):
+        # * The counts are the Neyman counts of the pilot: n_c ~ p_c s_c, with the floor.
+        fixture = build_fixture()
+        move = self.make_move(fixture)
+        resolvability = GBResolvability(self.settings())
+        resolvability.update(move, fixture["model"])
+        pilot = GBResolvability(self.settings())
+        pilot.build_draws(fixture["priors"]["gb"], fixture["transform"], fixture["band_edges"])
+        pilot_snr2, _ = pilot._score(move, fixture["model"], [0])
+        _, variances = pilot.band_statistics(
+            resolvability_amplitude_mean(pilot_snr2, pilot.settings, *pilot.log_amp_bounds))
+        weights = pilot.band_shares * np.sqrt(variances[0])
+        np.testing.assert_array_equal(resolvability.band_counts, pilot.neyman_counts(np.sqrt(variances[0])))
+        self.assertEqual(int(np.argmax(resolvability.band_counts)), int(np.argmax(weights)))
+        self.assertLessEqual(abs(int(resolvability.band_counts.sum()) - 400), 2 * weights.size)
+
+    def test_allocation_file_keeps_the_draws(self):
+        import tempfile
+
+        fixture = build_fixture()
+        move = self.make_move(fixture)
+        with tempfile.TemporaryDirectory() as folder:
+            path = f"{folder}/artifacts/resolvability_z_allocation.npz"
+            first = GBResolvability(self.settings(z_allocation_file=path))
+            first.update(move, fixture["model"])
+            self.assertIn("written to", first.allocation_source)
+            # * The restart: a new object reads the counts, makes no pilot, and rebuilds the same draws.
+            second = GBResolvability(self.settings(z_allocation_file=path))
+            with mock.patch.object(GBResolvability, "_score", wraps=second._score) as scored:
+                second.update(move, fixture["model"])
+            self.assertEqual(scored.call_count, 1)
+            self.assertIn("read from", second.allocation_source)
+            np.testing.assert_array_equal(first.draws_phys, second.draws_phys)
+            np.testing.assert_array_equal(first.log_z, second.log_z)
+            # * A file made with other settings is refused.
+            with self.assertRaises(ValueError):
+                GBResolvability(self.settings(z_allocation_file=path, z_num_draws=500)).update(move, fixture["model"])
+
+    def test_propose_updates_only_when_enabled(self):
+        fixture = build_fixture()
+        enabled, disabled = GBResolvability(self.settings()), GBResolvability(self.settings(enabled=False))
+        for resolvability, expected_updates in ((enabled, 1), (disabled, 0)):
+            move = self.make_move(fixture, resolvability)
+            move.propose(fixture["model"], fixture["state"])
+            self.assertEqual(resolvability.num_updates, expected_updates)
+
+    def test_move_takes_only_the_shared_object(self):
+        with self.assertRaises(TypeError):
+            self.make_move(build_fixture(), resolvability=self.settings())
 
 
 if __name__ == "__main__":

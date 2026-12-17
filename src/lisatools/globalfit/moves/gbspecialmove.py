@@ -101,6 +101,7 @@ __all__ = [
     "GBSigHetSettings",
     "GBLeafCapSettings",
     "GBResolvabilitySettings",
+    "GBResolvability",
     "GBFStatRJMove",
     "GBFStatSettings",
 ]
@@ -450,6 +451,252 @@ def resolvability_amplitude_mean(log_unit_snr2, settings: GBResolvabilitySetting
     return (upper - lower) / (settings.slope * (log_amp_max - log_amp_min))
 
 
+class GBResolvability:
+    """The resolvability prior of a run: its settings and ln Z per walker, one object shared by the run's GB moves.
+
+    Z(C_w) = sum_c p_c Z_c(C_w) is the mean of w under the full source prior at the noise C_w of walker w. p_c is the
+    prior mass of band c (the prior is uniform in f0) and Z_c the mean, over the band's draws, of the closed form of
+    :func:`resolvability_amplitude_mean` at each draw's unit-amplitude SNR. The draws are fixed at the first update, so
+    ln Z is a smooth function of the noise.
+
+    The first update shares ``z_num_draws`` draws over the bands by Neyman allocation (:meth:`allocate`): a pilot at
+    walker 0's noise gives each band's spread of w, and band c takes n_c ~ p_c s_c draws. The counts go to
+    ``z_allocation_file``, so that a restart rebuilds the same draws. :meth:`update` runs at the start of every propose:
+    h_h of every draw at each walker's noise, from the move's engine on the run's container (each walker on its own
+    card), then ln Z and its Monte Carlo standard error per walker.
+    """
+
+    # Rows of one engine call: a block of draws times the walkers scored
+    ROWS_PER_CALL = 1 << 17
+    # Settings that the allocation file echoes; a file made with other values is refused
+    ALLOCATION_SETTINGS = ("z_pilot_draws_per_band", "z_num_draws", "z_min_draws_per_band", "z_seed")
+
+    def __init__(self, settings: GBResolvabilitySettings):
+        if not isinstance(settings, GBResolvabilitySettings):
+            raise TypeError(f"GBResolvability takes GBResolvabilitySettings, not {type(settings).__name__}")
+        self.settings = settings
+        # Bands with prior mass (indices into the band edges) and that mass p_c, normalised over the bands
+        self.used_bands = None
+        self.band_shares = None
+        # Draws, filled by build_draws: physical rows at the reference amplitude (numpy), in band order, with the
+        # band of each draw, the draws per used band and the first draw of each, and the bounds and reference of ln A
+        self.draws_phys = None
+        self.draw_bands = None
+        self.band_counts = None
+        self.band_starts = None
+        self.log_amp_bounds = None
+        self.log_amp_ref = None
+        # Where the counts came from (the pilot or the file), for the log
+        self.allocation_source = None
+        # ln Z and its Monte Carlo standard error per walker (numpy), and ln rho_1^2 of the draws per walker
+        self.log_z = None
+        self.log_z_error = None
+        self.log_unit_snr2 = None
+        # Timing of the updates (s), the first one with the allocation
+        self.num_updates = 0
+        self.seconds_total = 0.0
+        self.seconds_last = 0.0
+        self.seconds_allocation = 0.0
+
+    @property
+    def enabled(self) -> bool:
+        return self.settings.enabled
+
+    @staticmethod
+    def _uniform_column_bounds(prior, column, name):
+        """(minimum, maximum) of the one-column prior of ``column``, after checking that its density is flat."""
+        bounds = FStatSearchBase.one_column_bounds(prior, column)
+        if bounds is None:
+            raise ValueError(f"the resolvability prior needs a one-column prior on {name}")
+        dist = next(dist for columns, dist in prior.priors if np.asarray(columns).reshape(-1).tolist() == [column])
+        probe_logpdf = np.asarray(asnumpy(dist.logpdf(np.linspace(*bounds, 5)[1:-1])), dtype=float)
+        if not np.allclose(probe_logpdf, probe_logpdf[0], rtol=0.0, atol=1e-12):
+            raise ValueError(f"the resolvability prior needs a prior uniform in {name}")
+        return float(bounds[0]), float(bounds[1])
+
+    def _band_layout(self, prior, band_edges_hz):
+        """The bands with prior mass, their mass p_c, the f0 bounds of each, the joint (f0, fdot) prior and ln A."""
+        joints = [dist for _columns, dist in prior.priors if hasattr(dist, "get_fdot_bounds")]
+        joint = FStatSearchBase.joint_f0_fdot_prior(prior) if joints else None
+        # ! The closed form over ln A and the band masses p_c hold for priors uniform in ln A and in f0 only.
+        log_amp_bounds = self._uniform_column_bounds(prior, FStatSearchBase.COL_LN_AMP, "ln A")
+        if joint is None:
+            f0_min, f0_max = self._uniform_column_bounds(prior, FStatSearchBase.COL_F0, "f0")
+        else:
+            f0_min, f0_max = float(joint.f0_min), float(joint.f0_max)
+        edges_mhz = 1e3 * np.asarray(asnumpy(band_edges_hz), dtype=np.float64)
+        shares = GBSplitMergeCellsMixin.band_shares(edges_mhz, f0_min, f0_max)
+        used_bands = np.flatnonzero(shares > 0.0)
+        covered = float(shares.sum())
+        # ? Sources live in the bands only, so the prior is taken over the part of its f0 range that they cover.
+        if abs(covered - 1.0) > 1e-6:
+            logger.warning(f"resolvability: the bands cover {covered:.6f} of the prior's f0 range")
+        self.used_bands = used_bands
+        self.band_shares = shares[used_bands] / covered
+        self.log_amp_bounds = log_amp_bounds
+        self.log_amp_ref = 0.5 * (log_amp_bounds[0] + log_amp_bounds[1])
+        low_mhz = np.maximum(edges_mhz[used_bands], f0_min)
+        high_mhz = np.minimum(edges_mhz[used_bands + 1], f0_max)
+        return joint, low_mhz, high_mhz
+
+    def build_draws(self, prior, transform, band_edges_hz, counts=None, seed=None):
+        """Fix the draws: ``counts[c]`` in the c-th band with prior mass (default ``z_pilot_draws_per_band`` each),
+        from the run prior restricted to the band.
+
+        As :meth:`FStatSearchBase.band_start`: every column from ``prior``, then f0 uniform in the band and, with a
+        joint (f0, fdot) prior, fdot uniform between its bounds at that f0 (otherwise fdot keeps its own prior draw).
+        ln A is set to the middle of its range; the closed form takes the integral over ln A. NumPy's global generator
+        runs on ``seed`` (default ``z_seed``) and is restored afterwards, so the run's own random stream does not
+        change.
+        """
+        settings = self.settings
+        joint, low_mhz, high_mhz = self._band_layout(prior, band_edges_hz)
+        if counts is None:
+            counts = np.full(self.used_bands.size, settings.z_pilot_draws_per_band, dtype=np.int64)
+        counts = np.asarray(counts, dtype=np.int64)
+        if counts.shape != self.used_bands.shape or counts.min() < 2:
+            raise ValueError(f"resolvability: {counts.size} band counts (2 or more each) for {self.used_bands.size} "
+                             "bands with prior mass")
+        band_rows = np.repeat(np.arange(self.used_bands.size), counts)
+        saved_state = np.random.get_state()
+        try:
+            np.random.seed(settings.z_seed if seed is None else seed)
+            draws = np.array(asnumpy(prior.rvs(size=band_rows.size)), dtype=np.float64).reshape(band_rows.size, -1)
+            draws[:, FStatSearchBase.COL_F0] = np.random.uniform(low_mhz[band_rows], high_mhz[band_rows])
+            if joint is not None:
+                fdot_low, fdot_high = joint.get_fdot_bounds(draws[:, FStatSearchBase.COL_F0])
+                draws[:, FStatSearchBase.COL_FDOT] = np.random.uniform(asnumpy(fdot_low), asnumpy(fdot_high))
+        finally:
+            np.random.set_state(saved_state)
+        draws[:, FStatSearchBase.COL_LN_AMP] = self.log_amp_ref
+        self.draws_phys = np.ascontiguousarray(np.asarray(asnumpy(transform.both_transforms(draws)), dtype=np.float64))
+        self.draw_bands = self.used_bands[band_rows]
+        self.band_counts = counts
+        self.band_starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+
+    def band_statistics(self, values):
+        """Mean and unbiased variance of ``values`` (rows, draws) over the draws of each band: two (rows, bands)."""
+        means = np.add.reduceat(values, self.band_starts, axis=1) / self.band_counts
+        deviations = values - np.repeat(means, self.band_counts, axis=1)
+        variances = np.add.reduceat(deviations**2, self.band_starts, axis=1) / (self.band_counts - 1)
+        return means, variances
+
+    def neyman_counts(self, band_spread):
+        """Draws per band with prior mass for the spreads ``band_spread`` of w: n_c ~ p_c s_c of ``z_num_draws``, at
+        least ``z_min_draws_per_band``. Equal to the masses where no band has a spread."""
+        settings = self.settings
+        weights = self.band_shares * np.asarray(band_spread, dtype=np.float64)
+        if not weights.sum() > 0.0:
+            weights = self.band_shares
+        counts = np.rint(settings.z_num_draws * weights / weights.sum()).astype(np.int64)
+        return np.maximum(counts, settings.z_min_draws_per_band)
+
+    def _score(self, move, model, walkers):
+        """ln rho_1^2 of every draw at the noise of each of ``walkers``, (walkers, draws) numpy, and the number of
+        rows that the engine could not score (they count as h_h = 0, so w = 0)."""
+        holder = model.analysis_container_arr
+        engine, xp = move._likelihood_engine, move.xp
+        walkers = np.asarray(walkers, dtype=np.int32)
+        num_draws = self.draws_phys.shape[0]
+        log_unit_snr2 = np.empty((walkers.size, num_draws))
+        dropped = 0
+        block = max(1, self.ROWS_PER_CALL // walkers.size)
+        for start in range(0, num_draws, block):
+            stop = min(start + block, num_draws)
+            # * Rows walker-major: each call holds every walker, so every card of the container takes part.
+            params = xp.asarray(np.tile(self.draws_phys[start:stop], (walkers.size, 1)))
+            rows = xp.asarray(np.repeat(walkers, stop - start))
+            engine.get_ll(holder, params, data_index=rows, noise_index=rows, N_vals=None,
+                          waveform_kwargs=move.waveform_kwargs)
+            h_h = np.asarray(asnumpy(engine.h_h_out.real), dtype=np.float64).reshape(walkers.size, stop - start)
+            kept = getattr(engine, "kept_out", None)
+            if kept is not None:
+                kept = np.asarray(asnumpy(kept), dtype=bool).reshape(walkers.size, stop - start)
+                dropped += int((~kept).sum())
+                h_h = np.where(kept, h_h, 0.0)
+            log_unit_snr2[:, start:stop] = np.log(np.maximum(h_h, 1e-300)) - 2.0 * self.log_amp_ref
+            del params, rows
+        return log_unit_snr2, dropped
+
+    def allocate(self, move, model):
+        """Fix the draws of the run: the counts per band from ``z_allocation_file`` when it exists, otherwise from a
+        pilot of ``z_pilot_draws_per_band`` per band at walker 0's noise (written to the file). The kept draws take
+        ``z_seed + 1``, so that they are independent of the pilot that placed them."""
+        settings = self.settings
+        prior, transform, band_edges = move.priors["gb"], move.parameter_transforms, move.band_edges
+        path = settings.z_allocation_file
+        if path is not None and os.path.exists(path):
+            self._band_layout(prior, band_edges)
+            with np.load(path) as stored:
+                stored = {name: stored[name] for name in stored.files}
+            echoed = {name: int(stored[name]) for name in self.ALLOCATION_SETTINGS}
+            expected = {name: int(getattr(settings, name)) for name in self.ALLOCATION_SETTINGS}
+            if (echoed != expected or not np.array_equal(stored["used_bands"], self.used_bands)
+                    or not np.allclose(stored["band_shares"], self.band_shares, rtol=1e-12, atol=0.0)):
+                raise ValueError(
+                    f"resolvability: the allocation file {path} was made for other bands or settings ({echoed}); "
+                    "remove it to make a new pilot")
+            counts = stored["band_counts"]
+            self.allocation_source = f"read from {path}"
+        else:
+            self.build_draws(prior, transform, band_edges)
+            pilot_snr2, _ = self._score(move, model, [0])
+            _, pilot_variances = self.band_statistics(
+                resolvability_amplitude_mean(pilot_snr2, settings, *self.log_amp_bounds))
+            counts = self.neyman_counts(np.sqrt(pilot_variances[0]))
+            self.allocation_source = f"pilot of {settings.z_pilot_draws_per_band} per band at walker 0's noise"
+            if path is not None:
+                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+                # * Written whole, then renamed, so that a crash leaves no half file for the restart to read.
+                with open(path + ".tmp", "wb") as handle:
+                    np.savez(handle, band_counts=counts, used_bands=self.used_bands, band_shares=self.band_shares,
+                             **{name: getattr(settings, name) for name in self.ALLOCATION_SETTINGS})
+                os.replace(path + ".tmp", path)
+                self.allocation_source += f", written to {path}"
+        self.build_draws(prior, transform, band_edges, counts=counts, seed=settings.z_seed + 1)
+        logger.info(
+            f"resolvability: {int(counts.sum())} fixed draws for Z in {counts.size} bands, {int(counts.min())} to "
+            f"{int(counts.max())} per band (Neyman allocation, {self.allocation_source})"
+        )
+
+    def update(self, move, model):
+        """ln Z and its Monte Carlo standard error per walker at the walkers' current noise.
+
+        Every walker scores the same draws with ``move._likelihood_engine`` on ``model.analysis_container_arr``; only
+        h_h is used. A draw the engine cannot score (outside the grid) counts as w = 0, with a warning.
+        """
+        time_start = time.perf_counter()
+        if self.draws_phys is None:
+            self.allocate(move, model)
+            self.seconds_allocation = time.perf_counter() - time_start
+        settings = self.settings
+        num_walkers = int(move.nwalkers)
+        log_unit_snr2, dropped = self._score(move, model, np.arange(num_walkers))
+        if dropped:
+            logger.warning(f"{move.name}: resolvability: the engine could not score {dropped} draw rows; they count as w = 0")
+
+        # * Stratified mean: Z = sum_c p_c mean_c, with variance sum_c p_c^2 var_c / n_c per walker.
+        band_means, band_variances = self.band_statistics(
+            resolvability_amplitude_mean(log_unit_snr2, settings, *self.log_amp_bounds))
+        normalisation = band_means @ self.band_shares
+        variance = (band_variances / self.band_counts) @ self.band_shares**2
+        self.log_unit_snr2 = log_unit_snr2
+        self.log_z = np.log(normalisation)
+        self.log_z_error = np.sqrt(variance) / normalisation
+
+        self.seconds_last = time.perf_counter() - time_start
+        self.seconds_total += self.seconds_last
+        self.num_updates += 1
+        logger.info(
+            f"{move.name}: resolvability ln Z over {num_walkers} walkers: {self.log_z.min():.5f} to "
+            f"{self.log_z.max():.5f}, Monte Carlo error up to {self.log_z_error.max():.1e}; "
+            f"{self.draws_phys.shape[0]} draws, {self.seconds_last:.2f} s"
+            + (f" (with the allocation, {self.seconds_allocation:.2f} s)" if self.num_updates == 1 else "")
+            + f" (mean {self.seconds_total / self.num_updates:.2f} s over {self.num_updates})"
+        )
+        return self.log_z
+
+
 def sweep_tempering_rows(values, betas, log_uniforms, bands, walkers, source_counts,
                          walker_totals, nleaves_max, log_factorial):
     """Swap decisions of the tempering loop, made on the host from each grid row's value table.
@@ -685,6 +932,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sighet_settings: Optional[GBSigHetSettings] = None,
         leaf_cap_settings: Optional[GBLeafCapSettings] = None,
         stft_store_windows=None,
+        resolvability: Optional[GBResolvability] = None,
         **kwargs,
     ):
         LISAToolsParallelModule.__init__(self, force_backend=force_backend)
@@ -759,6 +1007,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             if sighet_settings is not None
             else GBSigHetSettings()
         )
+
+        # * One object per run, shared by its GB moves (not copied): it holds the draws and ln Z of every propose.
+        if resolvability is not None and not isinstance(resolvability, GBResolvability):
+            raise TypeError(f"resolvability must be a GBResolvability, not {type(resolvability).__name__}")
+        self.resolvability = resolvability
 
         self.priors = priors
         self.gb = gb
@@ -3860,6 +4113,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # assert np.all(start_diffs < 2.0)
         num_active_leaves = new_state.branches["gb"].inds[0].sum(axis=-1) # cold chain only
         logger.info(f"Number of active leaves before proposal: {num_active_leaves}")
+
+        # * ln Z of the resolvability prior at each walker's noise, fixed for this propose. Before the pool flush
+        # * below, which frees the step's arrays before the buffers are sized.
+        if self.resolvability is not None and self.resolvability.enabled:
+            with tm.span("resolvability_z"):
+                self.resolvability.update(self, model)
 
         # ! Every budget of this propose must see the copies of the parent noise rows that the
         # ! buffers read on several devices, so they are made before the first budget reading.
