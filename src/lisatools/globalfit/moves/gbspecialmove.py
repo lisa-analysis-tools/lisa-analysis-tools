@@ -5690,8 +5690,8 @@ class GBFStatSettings:
     """Settings of :class:`GBFStatRJMove`: its search of the bands, the search's schedule and what a search writes.
 
     The defaults are the reviewed values, from the study on a benchmark group of 11 bands near 2.83 mHz
-    (``docs/gb/fstat_move/results.md``); the gate's target and the searched walker come from the gate test of the
-    accumulated union in the sampling-example harness (2026-12-16).
+    (``docs/gb/fstat_move/results.md``); the searched walker comes from the gate test of the accumulated union in the
+    sampling-example harness (2026-12-16), the gate's target from two band runs at the targets 6.5 and 5.5 (2026-12-17).
     """
 
     # Walkers of each band's sampler, in both stages
@@ -5706,9 +5706,9 @@ class GBFStatSettings:
     betas_2: tuple[float, ...] = tuple(float(1.2**-power) for power in range(11)) + (0.1,)
     burn_2: int = 400
     nsteps_2: int = 500
-    # The gate's effective-SNR target on the searched walker's noise (cut on the largest stored sqrt(2F): 7.09 at
+    # The gate's effective-SNR target on the searched walker's noise (cut on the largest stored sqrt(2F): 6.18 at
     # 32 walkers x 300 steps)
-    snr_eff_threshold: float = 6.5
+    snr_eff_threshold: float = 5.5
     # The foreground's inflation of the noise PSD below shutoff_high_frequency_threshold: the target there is
     # snr_eff_threshold / sqrt(galfor_inflation_factor); 1 keeps one target in every band
     galfor_inflation_factor: float = 1.0

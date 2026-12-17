@@ -57,7 +57,7 @@ The move takes one dataclass, `fstat_settings` (a `GBFStatSettings`; None takes 
 | `nwalkers` | 32 | walkers of each search sampler |
 | `betas_1`, `burn_1`, `nsteps_1` | [1, 0.5, 0.25, 0.12, 0.05, 0], 500, 300 | stage 1: start ladder (Eryn adapts it), burn-in, stored steps |
 | `betas_2`, `burn_2`, `nsteps_2` | $1.2^{-k}$ for $k = 0, \ldots, 10$ and 0.1, 400, 500 | stage 2: 12 temperatures with $T = 10$ on top, burn-in, stored steps |
-| `snr_eff_threshold` | 6.5 | the gate's effective-SNR target on the searched walker's noise |
+| `snr_eff_threshold` | 5.5 | the gate's effective-SNR target on the searched walker's noise |
 | `galfor_inflation_factor` | 1.0 | the foreground's inflation of the noise PSD; the target below the foreground's upper edge is `snr_eff_threshold` / sqrt of it, so 1 keeps one target in every band |
 | `shutoff_high_frequency_threshold` | 6e-3 Hz | the foreground's upper edge; bands wholly above it can be shut off |
 | `shutoff_low_frequency_threshold` | 6e-4 Hz | bands wholly below it can be shut off |

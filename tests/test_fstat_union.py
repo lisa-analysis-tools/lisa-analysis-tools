@@ -39,7 +39,7 @@ class GateDefaultsTest(unittest.TestCase):
     def test_defaults_and_value_rules(self):
         settings = GBFStatSettings()
         self.assertEqual((settings.snr_eff_threshold, settings.galfor_inflation_factor, settings.search_walker),
-                         (6.5, 1.0, "random"))
+                         (5.5, 1.0, "random"))
         GBFStatSettings(search_walker="max_ll")
         with self.assertRaisesRegex(ValueError, "search_walker must be one of"):
             GBFStatSettings(search_walker="maxll")
@@ -52,9 +52,9 @@ class GateDefaultsTest(unittest.TestCase):
         _detected, thresholds, targets = GBFStatRJMove.detection_gate(
             snr, np.array([3e-3, 8e-3]), settings.snr_eff_threshold, settings.shutoff_high_frequency_threshold,
             settings.galfor_inflation_factor)
-        np.testing.assert_allclose(targets, [6.5, 6.5])
-        # * sqrt(6.5^2 + 8 - drop), drop = chi2(4) median of the smallest of 9600: 0.024
-        np.testing.assert_allclose(thresholds, [7.087, 7.087], atol=1e-3)
+        np.testing.assert_allclose(targets, [5.5, 5.5])
+        # * sqrt(5.5^2 + 8 - drop), drop = chi2(4) median of the smallest of 9600: 0.024
+        np.testing.assert_allclose(thresholds, [6.183, 6.183], atol=1e-3)
 
 
 class FStatUnionTest(unittest.TestCase):
