@@ -101,6 +101,10 @@ class Run2EMRISignSplitTest(unittest.TestCase):
     class (``mojito_input/mojito_run_2/blocks/emri.yaml``: ``mojitolight.EMRIPrior``, no kwargs),
     then ``get_transforms()`` (``blocks/base.py``). Run 2 is right for the retrograde rows only
     because this transform decouples the spin sign; these tests pin that.
+
+    Non-zero spins only: ``decouple_spin_sign`` gives ``xI0 = np.sign(0) = 0.0`` for ``a = 0``,
+    so the agreement with the helper (``xI0 = cos(InclinationAngle) = +-1``) assumes a non-zero
+    catalogue spin (``SPINS``; the Mojito-lite spins are 0.26 to 0.998).
     """
 
     @classmethod
@@ -115,10 +119,29 @@ class Run2EMRISignSplitTest(unittest.TestCase):
         cls.transform = prior.get_transforms()
         cls.out_basis = list(prior.get_output_basis())
 
+    def transformed(self, entries):
+        """One ``both_transforms`` call on the stacked recipe seeds of ``entries``."""
+        seeds = np.stack([emri_catalogue_to_sampling_basis(e) for e in entries])
+        return np.asarray(self.transform.both_transforms(seeds))
+
     def coords(self, entry):
-        seed = emri_catalogue_to_sampling_basis(entry)
-        out = np.asarray(self.transform.both_transforms(seed[None, :]))[0]
+        out = self.transformed([entry])[0]
         return {name: out[i] for i, name in enumerate(self.out_basis)}
+
+    def test_mixed_sign_batch_equals_single_rows(self):
+        # Run 2 transforms all leaves at once with mixed spin signs: each row must be the same
+        # alone or in the batch.
+        signs = ((RETROGRADE, -1.0), (PROGRADE, 1.0))
+        cases = [(spin, inc, xI0) for spin in SPINS for inc, xI0 in signs]
+        entries = [_entry(spin, inc) for spin, inc, _ in cases]
+        batch = self.transformed(entries)
+        self.assertEqual(batch.shape, (len(cases), len(self.out_basis)))
+        a, xi = self.out_basis.index("a"), self.out_basis.index("xI0")
+        for i, (spin, inc, xI0) in enumerate(cases):
+            single = self.transformed([entries[i]])[0]
+            self.assertTrue(np.array_equal(batch[i], single), (spin, inc))
+            self.assertEqual(batch[i][a], spin, (spin, inc))
+            self.assertEqual(batch[i][xi], xI0, (spin, inc))
 
     def test_retrograde_and_prograde_seeds_reach_FEW_unsigned(self):
         for spin in SPINS:
