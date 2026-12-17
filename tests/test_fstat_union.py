@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from lisatools.globalfit.moves.gbspecialmove import FStatUnion, GBFStatRJMove, GBFStatSettings
+from lisatools.globalfit.moves.gbspecialmove import FStatSearchMemory, FStatUnion, GBFStatRJMove, GBFStatSettings
 from lisatools.sampling.prior import FullGaussianMixtureModel
 
 BIN_MHZ = 1e3 / (713 * 86400.0)  # 1 / Tobs in mHz for 713 days
@@ -32,7 +32,7 @@ def make_fit(band_id, f0_mhz, num_components=2, search_number=0, walker=0, offse
     return dict(weights=weights, means=means, covs=covs,
                 invcovs=np.linalg.inv(covs), dets=np.linalg.det(covs), mins=mins, maxs=maxs, band_id=band_id,
                 low_mhz=f0_mhz - 20 * BIN_MHZ, high_mhz=f0_mhz + 20 * BIN_MHZ, search_number=search_number,
-                walker=walker)
+                walker=walker, largest_snr=7.5, threshold=7.09)
 
 
 class GateDefaultsTest(unittest.TestCase):
@@ -166,11 +166,13 @@ class FStatUnionTest(unittest.TestCase):
         search = dict(
             bands=dict(ids=np.array([1, 2, 3, 4]), active=np.array([True, False, True, True]),
                        low_mhz=np.array([2.9, 3.0, 3.1, 3.2]), high_mhz=np.array([3.0, 3.1, 3.2, 3.3])),
-            gate=dict(detected=np.array([True, False, True])),
+            gate=dict(detected=np.array([True, False, True]), thresholds=np.array([7.1, 7.2, 7.3]),
+                      snr=np.arange(3 * 6, dtype=float).reshape(3, 2, 3)),
             mixtures=dict(usable=np.array([True, False]), components=components),
             num_proposals=12, walker=5)
         (made,) = FStatUnion.fits_of_search(search)
         self.assertEqual((made["band_id"], made["low_mhz"], made["search_number"], made["walker"]), (1, 2.9, 12, 5))
+        self.assertEqual((made["largest_snr"], made["threshold"]), (5.0, 7.1))
         np.testing.assert_array_equal(made["covs"], fit["covs"])
 
 
@@ -250,12 +252,63 @@ class MoveUnionTest(unittest.TestCase):
         search = dict(status="fitted", num_proposals=0, walker=2,
                       bands=dict(ids=np.array([5]), active=np.array([True]), low_mhz=np.array([2.99]),
                                  high_mhz=np.array([3.01])),
-                      gate=dict(detected=np.array([True])),
+                      gate=dict(detected=np.array([True]), thresholds=np.array([7.09]), snr=np.full((1, 2, 2), 8.0)),
                       mixtures=dict(usable=np.array([True]), components=[[fit[part]] for part in FStatUnion.PARTS]))
         self.run_search(move, search)
         self.run_search(move, search)
         self.assertEqual((move.fstat_union.num_fits, move.fstat_union.num_groups), (2, 1))
         self.assertEqual(move.calls.count("union proposal"), 2)
+
+    def test_the_memory_mirrors_the_union(self):
+        memory = FStatSearchMemory()
+        memory.bind(np.array([2.9, 3.05, 3.2]), BIN_MHZ, np.array([0.01, 0.01]))
+        move = self.stand_in()
+        move.fstat_search_memory = memory
+        # * band 0 holds two groups: one of two fits, one of one fit; a search that finds nothing changes nothing
+        move.fstat_union.add_fits([make_fit(0, 3.0, 2), make_fit(0, 3.0, 3), make_fit(0, 3.0 + 3 * BIN_MHZ, 1)])
+        GBFStatRJMove._write_fit_to_memory(move, dict(status="no_detection", num_proposals=1))
+        self.assertEqual(memory.version, 0)
+        GBFStatRJMove._write_fit_to_memory(move, dict(status="fitted", num_proposals=2))
+        stored = memory.fits(kind=memory.KIND_RESIDUAL)
+        np.testing.assert_allclose([fit.share for fit in stored], [0.25, 0.25, 0.5])
+        mixture = memory.combined(0, {memory.KIND_RESIDUAL: 1.0})
+        # * the components follow the fits: 2 + 3 + 1; each group gets half of the band's weight
+        np.testing.assert_allclose([mixture["weights"][:5].sum(), mixture["weights"][5:].sum()], [0.5, 0.5])
+        # * a later search replaces the memory's fits by the grown union
+        move.fstat_union.add_fits([make_fit(0, 3.0 + 3 * BIN_MHZ, 1)])
+        GBFStatRJMove._write_fit_to_memory(move, dict(status="fitted", num_proposals=3))
+        np.testing.assert_allclose([fit.share for fit in memory.fits(kind=memory.KIND_RESIDUAL)], [0.25] * 4)
+
+    def test_the_memory_weighs_peaks_as_the_union(self):
+        memory = FStatSearchMemory()
+        memory.bind(np.array([2.9, 3.05, 3.2]), BIN_MHZ, np.array([0.01, 0.01]))
+        move = self.stand_in()
+        move.fstat_search_memory = memory
+        move.fstat_union.add_fits([make_fit(0, 3.0, offsets_bins=[0.0, 4.0], weights=[0.9, 0.1]),
+                                   make_fit(0, 3.0, offsets_bins=[4.0], weights=[1.0])])
+        GBFStatRJMove._write_fit_to_memory(move, dict(status="fitted", num_proposals=1))
+        mixture = memory.combined(0, {memory.KIND_RESIDUAL: 1.0})
+        np.testing.assert_allclose(mixture["weights"], np.concatenate(move.fstat_union.component_weights()))
+
+
+class SearchMemoryShareTest(unittest.TestCase):
+    def test_shares_weigh_the_fits_of_a_kind_and_survive_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "memory.npz")
+            memory = FStatSearchMemory(path)
+            layout = (np.array([2.9, 3.05, 3.2]), BIN_MHZ, np.array([0.01, 0.01]))
+            memory.bind(*layout)
+            fits = [make_fit(0, 3.0, 1), make_fit(0, 3.0, 1)]
+            descriptions = [{key: fit[key] for key in ("weights", "means", "covs", "mins", "maxs", "low_mhz",
+                                                        "high_mhz")} for fit in fits]
+            descriptions[0]["share"] = 3.0
+            memory.set_fits(memory.KIND_RESIDUAL, descriptions)
+            np.testing.assert_allclose(memory.combined(0, {memory.KIND_RESIDUAL: 1.0})["weights"], [0.75, 0.25])
+            loaded = FStatSearchMemory(path, resume=True)
+            loaded.bind(*layout)
+            self.assertEqual([fit.share for fit in loaded.fits()], [3.0, 1.0])
+            with self.assertRaisesRegex(ValueError, "share of a fit must be positive"):
+                memory.set_fits(memory.KIND_RESIDUAL, [{**descriptions[1], "share": 0.0}])
 
 
 if __name__ == "__main__":

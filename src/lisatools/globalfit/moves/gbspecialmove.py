@@ -5060,7 +5060,7 @@ FIT_COLUMNS = 8
 # What a fit description (a dict handed to set_fits or add_fits) must hold, and what it may hold with its default
 _REQUIRED_FIT_ENTRIES = ("weights", "means", "covs", "mins", "maxs", "low_mhz", "high_mhz")
 _OPTIONAL_FIT_ENTRIES = {"search_number": 0, "pass_number": 0, "walker": 0, "largest_snr": float("nan"),
-                         "threshold": float("nan")}
+                         "threshold": float("nan"), "share": 1.0}
 
 
 def _read_only(array):
@@ -5076,7 +5076,8 @@ class SearchFit:
     ``means`` (components, 8) and ``covs`` (components, 8, 8) are in the unit box of the searched range, y = 2 (x - min)
     / (max - min) - 1 per column, with the box corners ``mins`` and ``maxs`` (8,) in sampling units; ``weights``
     (components,) sum to one. ``largest_snr`` is the largest sqrt(2F) of the search's first stage and ``threshold`` the
-    gate's threshold on it. The arrays are read-only. Fits compare by field, not by ``==``.
+    gate's threshold on it. ``share`` is the fit's weight relative to the other fits of its kind in its band (1 for
+    all: equal). The arrays are read-only. Fits compare by field, not by ``==``.
     """
 
     kind: str
@@ -5093,6 +5094,7 @@ class SearchFit:
     covs: np.ndarray
     mins: np.ndarray
     maxs: np.ndarray
+    share: float = 1.0
 
 
 class FStatSearchMemory:
@@ -5239,9 +5241,8 @@ class FStatSearchMemory:
     def set_fits(self, kind, fits):
         """Set all fits of one kind in one change: remove every stored fit of the kind and store the given list.
 
-        The search move sets the kind "residual" this way after every search that gives it a new proposal, one fit per
-        usable band and an empty list when every band is shut off, so that the memory mirrors the latest search: a band
-        that passed in an earlier search and not in this one drops out.
+        The search move sets the kind "residual" this way after every search that adds to its union, every fit of the
+        union with its group's share, so that the memory mirrors the union (:class:`FStatUnion`).
 
         Args:
             kind: One of ``KINDS``.
@@ -5249,7 +5250,9 @@ class FStatSearchMemory:
                 ``means`` (components, 8) and ``covs`` (components, 8, 8) in the unit box; ``mins`` and ``maxs`` (8,),
                 the corners of that box in sampling units, with maxs above mins; ``low_mhz`` and ``high_mhz``, the
                 searched range, whose middle gives the band of the fit; and optionally ``search_number``,
-                ``pass_number``, ``walker``, ``largest_snr`` and ``threshold``, what the search reports about itself.
+                ``pass_number``, ``walker``, ``largest_snr`` and ``threshold``, what the search reports about itself,
+                and ``share``, the fit's weight relative to the other fits of its kind in its band (positive, 1 by
+                default).
 
         The version grows by one and the file is written once when anything changed; nothing changes when the kind had
         no fit and the list is empty. Returns True when the memory took the list and False when it is fixed. Every
@@ -5354,8 +5357,9 @@ class FStatSearchMemory:
         Args:
             band: The band.
             weights_by_kind: A dict from kind to the weight of that kind, in the order the components are to follow. The
-                weight of a kind is shared equally among the fits of that kind in the band, and a kind without a fit
-                gives its weight to the others: the shares are divided by their total.
+                weight of a kind is shared among the fits of that kind in the band in proportion to their ``share``
+                (equally when all are 1), and a kind without a fit gives its weight to the others: the shares are
+                divided by their total.
 
         Returns a dict with ``weights`` (components,), ``means`` (components, 8), ``covs`` (components, 8, 8), ``mins``
         and ``maxs`` (8,), the components of the kinds in the order of the dict and, within a kind, in the order the fits
@@ -5372,7 +5376,8 @@ class FStatSearchMemory:
             if weight == 0.0 or not of_kind:
                 continue
             chosen += of_kind
-            shares += [weight / len(of_kind)] * len(of_kind)
+            kind_total = sum(fit.share for fit in of_kind)
+            shares += [weight * fit.share / kind_total for fit in of_kind]
         if not chosen:
             return None
         total = sum(shares)
@@ -5559,11 +5564,14 @@ class FStatSearchMemory:
             raise ValueError("the box of a fit needs maxs above mins in every column")
         if not (self._layout["band_edges_mhz"][0] <= low_mhz < high_mhz <= self._layout["band_edges_mhz"][-1]):
             raise ValueError(f"the searched range {low_mhz} to {high_mhz} mHz is empty or outside the layout")
+        share = float(entries["share"])
+        if not (np.isfinite(share) and share > 0.0):
+            raise ValueError(f"the share of a fit must be positive and finite, not {share}")
         band = int(self.band_of(0.5 * (low_mhz + high_mhz)))
         return SearchFit(kind=kind, band=band, low_mhz=float(low_mhz), high_mhz=float(high_mhz),
                          search_number=int(entries["search_number"]), pass_number=int(entries["pass_number"]),
                          walker=int(entries["walker"]), largest_snr=float(entries["largest_snr"]),
-                         threshold=float(entries["threshold"]),
+                         threshold=float(entries["threshold"]), share=share,
                          **{name: _read_only(array) for name, array in
                             zip(("weights", "means", "covs", "mins", "maxs"), arrays)})
 
@@ -5598,6 +5606,7 @@ class FStatSearchMemory:
             "fit_walkers": np.array([fit.walker for fit in fits], dtype=np.int64),
             "fit_largest_snr": np.array([fit.largest_snr for fit in fits], dtype=np.float64),
             "fit_thresholds": np.array([fit.threshold for fit in fits], dtype=np.float64),
+            "fit_shares": np.array([fit.share for fit in fits], dtype=np.float64),
             "fit_component_counts": np.array([fit.weights.size for fit in fits], dtype=np.int64),
             "fit_mins": np.array([fit.mins for fit in fits], dtype=np.float64).reshape(len(fits), FIT_COLUMNS),
             "fit_maxs": np.array([fit.maxs for fit in fits], dtype=np.float64).reshape(len(fits), FIT_COLUMNS),
@@ -5644,6 +5653,8 @@ class FStatSearchMemory:
         if counts.shape != self._counts.shape:
             raise ValueError(f"{self.path} holds {counts.size} counts, the layout has {self._counts.size} bins")
         fits = []
+        # * a file written before the shares existed has none: every fit had the same share then
+        shares = arrays.get("fit_shares", np.ones(arrays["fit_kinds"].size))
         for index in range(arrays["fit_kinds"].size):
             count = int(arrays["fit_component_counts"][index])
             fits.append(SearchFit(
@@ -5651,7 +5662,7 @@ class FStatSearchMemory:
                 low_mhz=float(arrays["fit_low_mhz"][index]), high_mhz=float(arrays["fit_high_mhz"][index]),
                 search_number=int(arrays["fit_search_numbers"][index]), pass_number=int(arrays["fit_pass_numbers"][index]),
                 walker=int(arrays["fit_walkers"][index]), largest_snr=float(arrays["fit_largest_snr"][index]),
-                threshold=float(arrays["fit_thresholds"][index]),
+                threshold=float(arrays["fit_thresholds"][index]), share=float(shares[index]),
                 weights=_read_only(arrays["fit_weights"][index, :count].copy()),
                 means=_read_only(arrays["fit_means"][index, :count].copy()),
                 covs=_read_only(arrays["fit_covs"][index, :count].copy()),
@@ -6989,7 +7000,7 @@ class FStatUnion:
     # A fit's seven component parts, in the order of FullGaussianMixtureModel's arguments
     PARTS = ("weights", "means", "covs", "invcovs", "dets", "mins", "maxs")
     # A fit's numbers saved as floats
-    FLOAT_KEYS = ("low_mhz", "high_mhz")
+    FLOAT_KEYS = ("low_mhz", "high_mhz", "largest_snr", "threshold")
     # The bin width of a restarted run is computed again, so two widths agree when they agree to this
     BIN_RELATIVE_TOLERANCE = 1e-12
     # The format of the file, stored in it (2: a group per component; 1 had one per fit)
@@ -6999,7 +7010,8 @@ class FStatUnion:
         self.path = None if path is None else os.fspath(path)
         self.resume = bool(resume)
         self._bin_mhz = None
-        # one dict per fit: the seven parts (host arrays), the group of each component, its band, search number and walker
+        # one dict per fit: the seven parts (host arrays), the group of each component, its band, search number, walker
+        # and gate numbers
         self._fits = []
         # one (band id, f0 in mHz) per group
         self._anchors = []
@@ -7077,10 +7089,12 @@ class FStatUnion:
     def fits_of_search(cls, search):
         """One fit for each usable band of a search that fitted, in the order of the mixture's components (the rule of
         :meth:`FStatResidualSearch.fit_descriptions`): the seven parts as host arrays, the band's id and edges in mHz,
-        the propose of the move and the walker the search ran on."""
+        the propose of the move, the walker the search ran on, and the band's largest stage-1 sqrt(2F) with the gate's
+        threshold on it."""
         bands, gate, mixtures = search["bands"], search["gate"], search["mixtures"]
         searched = np.flatnonzero(bands["active"])
         usable = np.flatnonzero(gate["detected"])[mixtures["usable"]]
+        largest = np.asarray(asnumpy(gate["snr"])).reshape(len(searched), -1).max(axis=1)
         fits = []
         for order, position in enumerate(usable):
             band = searched[position]
@@ -7089,7 +7103,8 @@ class FStatUnion:
             fit["mins"], fit["maxs"] = np.ravel(fit["mins"]), np.ravel(fit["maxs"])
             fit.update(band_id=int(bands["ids"][band]), low_mhz=float(bands["low_mhz"][band]),
                        high_mhz=float(bands["high_mhz"][band]), search_number=int(search["num_proposals"]),
-                       walker=int(search["walker"]))
+                       walker=int(search["walker"]), largest_snr=float(largest[position]),
+                       threshold=float(asnumpy(gate["thresholds"])[position]))
             fits.append(fit)
         return fits
 
@@ -7151,6 +7166,16 @@ class FStatUnion:
         # * FullGaussianMixtureModel divides every weight by the number of fits
         parts[0] = [weights * len(self._fits) for weights in self.component_weights()]
         return parts
+
+    def descriptions(self):
+        """Every fit as a description for :meth:`FStatSearchMemory.set_fits`: its components' weights in the union,
+        scaled to one, with their sum as the fit's share, so that the fits of a band weigh in the memory as they do in
+        the union."""
+        return [dict(weights=weights / np.sum(weights), means=fit["means"], covs=fit["covs"], mins=fit["mins"],
+                     maxs=fit["maxs"], low_mhz=fit["low_mhz"], high_mhz=fit["high_mhz"],
+                     search_number=fit["search_number"], walker=fit["walker"], largest_snr=fit["largest_snr"],
+                     threshold=fit["threshold"], share=float(np.sum(weights)))
+                for fit, weights in zip(self._fits, self.component_weights())]
 
     def freeze(self):
         """Fix the union for the rest of the run and save the flag; asking again does nothing."""
@@ -7257,10 +7282,9 @@ class GBFStatRJMove(FStatSearchBase, GBSpecialBase):
     ``save_search_records`` asks for one. The columns, the constants and the math of the search are class attributes
     of the move as well (:class:`FStatSearchBase`).
 
-    Given a search memory, the move also writes the fit of each search into it, for the split and merge move to read:
-    one fit of the kind "residual" for each usable band after a search that fitted, the empty list after a search with
-    no band to search, and nothing after a search that found nothing. The memory holds the latest search alone, and a
-    fixed memory refuses the list without a change to the move.
+    Given a search memory, the move also mirrors its union in it, for the split and merge move to read: after every
+    search that added to the union, every fit of the union as a fit of the kind "residual", with the share that gives
+    each source group of a band the same weight. A fixed memory refuses the list without a change to the move.
 
     Args:
         *args: :class:`GBSpecialBase`'s arguments.
@@ -7465,43 +7489,30 @@ class GBFStatRJMove(FStatSearchBase, GBSpecialBase):
     # ==================================================================================================================
 
     def _write_fit_to_memory(self, search):
-        """Mirror this search in the memory's fits of the kind "residual" (:meth:`FStatSearchMemory.set_fits`).
+        """Mirror the union in the memory's fits of the kind "residual" (:meth:`FStatSearchMemory.set_fits`), for the
+        split and merge to read.
 
-        After a search that fitted the memory gets one fit for each usable band (:meth:`_fit_descriptions`); after one
-        with no band to search it gets the empty list, so that it drops what the move no longer has; after one that
-        found nothing it gets no call, as the move's own proposal stays too. A fixed memory refuses the list and the
-        move goes on as before. A description that the memory's check refuses (:meth:`FStatSearchMemory.screen_fits`)
-        is left out with one warning and does not stop the run: the other fits are set, and the band of the refused
-        one drops out of the memory as a band that no longer passes. Called by :meth:`_search` after the search's log
-        and record are written.
+        After a search that added to the union the memory gets every fit of the union with its group's share
+        (:meth:`FStatUnion.descriptions`); after any other search the union, and so the memory, stays as it was. A
+        fixed memory refuses the list and the move goes on as before. A description that the memory's check refuses
+        (:meth:`FStatSearchMemory.screen_fits`) is left out with a warning and does not stop the run: the other fits are
+        set. Called by :meth:`_search` after the search's log and record are written.
         """
-        status = search["status"]
-        memory = self.fstat_search_memory
-        if status == "fitted":
-            descriptions = self._fit_descriptions(search)
-            fits, refused = memory.screen_fits(memory.KIND_RESIDUAL, descriptions)
-            for position, reason in refused:
-                logger.warning(
-                    "[GB_SEARCH_MEMORY %s] propose %d: the fit of the band %.6f to %.6f mHz is refused by the memory "
-                    "and left out: %s", self.name, search["num_proposals"], descriptions[position]["low_mhz"],
-                    descriptions[position]["high_mhz"], reason)
-        elif status == "no_range":
-            fits = []
-        else:
+        if search["status"] != "fitted":
             return
+        memory = self.fstat_search_memory
+        descriptions = self.fstat_union.descriptions()
+        fits, refused = memory.screen_fits(memory.KIND_RESIDUAL, descriptions)
+        for position, reason in refused:
+            logger.warning(
+                "[GB_SEARCH_MEMORY %s] propose %d: the union's fit of the band %.6f to %.6f mHz is refused by the memory "
+                "and left out: %s", self.name, search["num_proposals"], descriptions[position]["low_mhz"],
+                descriptions[position]["high_mhz"], reason)
         stored = memory.set_fits(memory.KIND_RESIDUAL, fits)
         logger.info(
             "[GB_SEARCH_MEMORY %s] propose %d: %s", self.name, search["num_proposals"],
-            f"fits of the residual: {len(fits)} set, version {memory.version}" if stored
-            else f"the memory is fixed, fits of the residual: {len(fits)} not stored")
-
-    def _fit_descriptions(self, search):
-        """One fit description for each usable band of a search that fitted, in the order of the mixture's components,
-        as :meth:`FStatSearchMemory.set_fits` takes it: the band's edges in mHz as the searched range, the mixture's
-        weights, means, covariances and box as host arrays, the propose of the move and the walker the search ran on,
-        and the largest sqrt(2F) of the band's first stage with the gate's threshold on it. The rule is that of
-        :meth:`FStatResidualSearch.fit_descriptions`."""
-        return FStatResidualSearch.fit_descriptions(search)
+            f"fits of the union: {len(fits)} set, version {memory.version}" if stored
+            else f"the memory is fixed, fits of the union: {len(fits)} not stored")
 
 
 # ======================================================================================================================

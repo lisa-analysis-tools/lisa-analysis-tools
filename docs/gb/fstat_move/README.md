@@ -92,13 +92,14 @@ extra_moves:
 ## The search memory
 
 The keyword `fstat_search_memory` (default None) hands the move an `FStatSearchMemory`, a host data holder in which the
-F-statistic moves of a run share the Gaussian mixtures of their searches. After a search that fitted, this move sets one
-fit per usable band as the memory's fits on the residual, replacing the earlier ones (the empty list after a search with
-no band to search; a fixed memory refuses the list and the move goes on as before). The split and merge
+F-statistic moves of a run share the Gaussian mixtures of their searches. After a search that added to its union, this
+move sets every fit of the union as the memory's fits on the residual, with its components' weights in the union and
+their sum as the fit's share, so that the source groups of a band weigh there as in the union (a fixed memory refuses
+the list and the move goes on as before). The split and merge
 (`GBFStatSplitMergeRJMove`, also an `extra_moves` class of the GB block) takes the same keyword in place of record files
 and builds its search part from the memory at construction and at the start of each propose in which the memory's
-version changed: per band one mixture, with two thirds of the weight on the fit on the residual and one third shared per
-fit among the other fits (a band without a fit of one side gives its weight to the other). A band whose covariance
+version changed: per band one mixture, with two thirds of the weight on the fits on the residual, shared by their
+shares, and one third shared per fit among the other fits (a band without a fit of one side gives its weight to the other). A band whose covariance
 cannot be factored is left without a search part, with a warning. Its `apply_settings(fix_search_part=True)` brings the
 part up to the memory's version and fixes the memory, which then takes no new fit. That call must be made on every GB
 move that has the method when the kept iterations start. In the L2D YAML a stage attribute makes it
