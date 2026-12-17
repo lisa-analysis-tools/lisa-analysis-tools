@@ -15,6 +15,29 @@ Device policy: the edge walk is a sequential scalar recurrence (edge ``b + 1``
 depends on edge ``b``), so it always runs on the host. The builder takes an
 ``xp`` argument and moves the finished edge array once, so a GPU run holds its
 edges on the device and :meth:`GBBandStructure.assign` never transfers.
+
+The f0 margin: an in-model step may take a source past an edge of its band by
+``STFT_F0_LIMIT_FRACTION`` of the band width, so the f0 limits of adjacent
+bands overlap. Bands of the same parity are updated together and lie one band
+apart, so the room for a wider margin is set by where such a pair meets:
+
+* their f0 limits touch at a margin of ``W[b + 1] / (W[b] + W[b + 2])``, which
+  is 1/2 for bands of equal width ``W``;
+* the worst-case signals of two sources at those limits touch earlier, at about
+  ``(1 - 1/k) / 2``: 0.375 for ``k = 4``. The signal reaches beyond ``f0`` by the
+  Doppler swing to one side, the drift at the prior's fdot bound over the
+  record, and half the window and sideband floor.
+
+Where the width grows from band to band, the room is smaller. For the layout of
+713 days from 0.1 mHz (1733 bands) the two values are 0.50 and 0.36 to 0.375
+below 10 mHz, 0.45 and 0.33 near 14 mHz, 0.41 and 0.30 for bands 1728 and 1730,
+and 0.29 and 0.22 for the highest interior pair, bands 1729 and 1731 (the width
+grows there by a factor 2.9 from one band to the next). The worst-case signals
+of that pair therefore overlap at the present margin of 1/4.
+
+Open: whether to widen the margin, and whether the highest bands need a margin
+of their own. The question came from an excess of ``f0`` next to band edges that
+the moves show with the likelihood off; its cause is not established.
 """
 
 from __future__ import annotations
@@ -369,6 +392,9 @@ def stft_band_structure(domain_settings: STFTSettings, alpha: float, *,
 # ======================================================================
 # Store windows: the pixel window a band cell reserves
 # ======================================================================
+# ? Open: a wider margin, or one per band. The highest pair of same-parity bands has less room than 1/4
+# ? for its worst-case signals; the numbers are in the module docstring ("The f0 margin").
+#: Share of a band's width by which an in-model step may take a source's ``f0`` past each band edge.
 STFT_F0_LIMIT_FRACTION = 1/4
 #: Bands whose lower edge is below this frequency are Tier 1, the others Tier 2.
 STFT_TIER_SPLIT_HZ = 1.0e-2

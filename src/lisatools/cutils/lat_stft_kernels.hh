@@ -81,6 +81,14 @@
 #endif
 #endif
 
+// * For the bodies of the get_ll and fill_global kernels, which a kernel without and one with a register bound share:
+// * inlined into each, so that each gets its own register allocation.
+#ifdef __CUDACC__
+#define STFT_KERNEL_BODY_INLINE __forceinline__
+#else
+#define STFT_KERNEL_BODY_INLINE inline
+#endif
+
 // ---------------------------------------------------------------------------
 // Device copies of the four host structs every STFT launch reads, one set per device. The objects
 // never change after construction, so a launch uploads a struct only when its bytes differ from the
@@ -815,7 +823,7 @@ static CUDA_DEVICE unsigned char* stft_tile_arena(unsigned char* host_arena)
     return stft_tile_dynamic_shared;
 }
 
-// A launch gets 48 kB of dynamic shared memory; a tile that needs more raises the kernel's limit,
+// A launch gets 48 kB of shared memory by default; a tile that needs more raises the kernel's limit,
 // within what the current device allows a block: cudaDevAttrMaxSharedMemoryPerBlockOptin, 163 kB on
 // an A100 and 227 kB on an H100, static shared memory included. The two DFFR tables of swap_ll
 // (64.8 kB at 32 rows) then fit 2 blocks per SM on an A100 and 3 on an H100.
@@ -826,13 +834,15 @@ template <class KernelT>
 inline void stft_prepare_dynamic_shared(KernelT kernel, size_t dynamic_bytes)
 {
     constexpr size_t default_limit = 48 * 1024;
-    if (dynamic_bytes <= default_limit)
+    // ! The 48 kB hold for static and dynamic shared memory together: a launch just below them in
+    // ! dynamic memory alone still fails with "invalid argument" unless the limit is raised.
+    cudaFuncAttributes attributes;
+    gpuErrchk(cudaFuncGetAttributes(&attributes, kernel));
+    if (dynamic_bytes + attributes.sharedSizeBytes <= default_limit)
         return;
     int device = 0, optin_limit = 0;
     gpuErrchk(cudaGetDevice(&device));
     gpuErrchk(cudaDeviceGetAttribute(&optin_limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
-    cudaFuncAttributes attributes;
-    gpuErrchk(cudaFuncGetAttributes(&attributes, kernel));
     if (dynamic_bytes + attributes.sharedSizeBytes > static_cast<size_t>(optin_limit))
         throw std::runtime_error("stft tile launch: " + std::to_string(dynamic_bytes) +
                                  " bytes of dynamic and " +
@@ -840,8 +850,11 @@ inline void stft_prepare_dynamic_shared(KernelT kernel, size_t dynamic_bytes)
                                  " bytes of static shared memory exceed the " +
                                  std::to_string(optin_limit) + " bytes a block gets on device " +
                                  std::to_string(device) + ".");
+    // ? Never below the default: a later launch of this kernel that fits the default returns above
+    // ? without a call.
+    const size_t dynamic_limit = (dynamic_bytes > default_limit) ? dynamic_bytes : default_limit;
     gpuErrchk(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                   static_cast<int>(dynamic_bytes)));
+                                   static_cast<int>(dynamic_limit)));
 }
 #else
 inline unsigned char* stft_tile_arena(unsigned char* host_arena)
@@ -960,8 +973,8 @@ CUDA_DEVICE void stft_eval_block_ll(
 // get_ll : (d|h) and (h|h) per binary.
 // ===========================================================================
 template <class TileT>
-CUDA_KERNEL
-void stft_get_ll_kernel(
+CUDA_DEVICE STFT_KERNEL_BODY_INLINE
+void stft_get_ll_blocks(
     cmplx* d_h_out, cmplx* h_h_out,
     typename TileT::Inputs inputs, STFTDomain* stft,
     double* params_all, int* data_index_all, int* noise_index_all,
@@ -1007,6 +1020,36 @@ void stft_get_ll_kernel(
         CUDA_SYNC_THREADS;
     }
 }
+
+template <class TileT>
+CUDA_KERNEL
+void stft_get_ll_kernel(
+    cmplx* d_h_out, cmplx* h_h_out,
+    typename TileT::Inputs inputs, STFTDomain* stft,
+    double* params_all, int* data_index_all, int* noise_index_all,
+    int num_bin, int nparams, int n_side_bins,
+    int* start_freq_inds, unsigned char* host_arena)
+{
+    stft_get_ll_blocks<TileT>(d_h_out, h_h_out, inputs, stft, params_all, data_index_all, noise_index_all,
+                              num_bin, nparams, n_side_bins, start_freq_inds, host_arena);
+}
+
+#ifdef __CUDACC__
+// * stft_get_ll_kernel with the register bound of a tile that asks for one (TileT::min_blocks_per_sm blocks of
+// * NUM_THREADS_HERE threads per SM); the other tiles keep the kernel without a bound.
+template <class TileT>
+CUDA_KERNEL
+void __launch_bounds__(NUM_THREADS_HERE, TileT::min_blocks_per_sm) stft_get_ll_bounded_kernel(
+    cmplx* d_h_out, cmplx* h_h_out,
+    typename TileT::Inputs inputs, STFTDomain* stft,
+    double* params_all, int* data_index_all, int* noise_index_all,
+    int num_bin, int nparams, int n_side_bins,
+    int* start_freq_inds, unsigned char* host_arena)
+{
+    stft_get_ll_blocks<TileT>(d_h_out, h_h_out, inputs, stft, params_all, data_index_all, noise_index_all,
+                              num_bin, nparams, n_side_bins, start_freq_inds, host_arena);
+}
+#endif
 
 template <class TileT>
 inline void stft_get_ll_launch(
@@ -1066,8 +1109,8 @@ inline void stft_get_ll_impl(
 // is the implemented path.
 // ===========================================================================
 template <class TileT>
-CUDA_KERNEL
-void stft_fill_global_kernel(
+CUDA_DEVICE STFT_KERNEL_BODY_INLINE
+void stft_fill_global_blocks(
     cmplx* template_fill,
     typename TileT::Inputs inputs, STFTDomain* stft,
     double* params_all, int* data_index_all, double* factors_all,
@@ -1148,6 +1191,35 @@ void stft_fill_global_kernel(
         CUDA_SYNC_THREADS;
     }
 }
+
+template <class TileT>
+CUDA_KERNEL
+void stft_fill_global_kernel(
+    cmplx* template_fill,
+    typename TileT::Inputs inputs, STFTDomain* stft,
+    double* params_all, int* data_index_all, double* factors_all,
+    int num_bin, int nparams, int n_side_bins, bool active_band,
+    int* start_freq_inds, unsigned char* host_arena)
+{
+    stft_fill_global_blocks<TileT>(template_fill, inputs, stft, params_all, data_index_all, factors_all,
+                                   num_bin, nparams, n_side_bins, active_band, start_freq_inds, host_arena);
+}
+
+#ifdef __CUDACC__
+// * stft_fill_global_kernel with the register bound of a tile that asks for one, as stft_get_ll_bounded_kernel.
+template <class TileT>
+CUDA_KERNEL
+void __launch_bounds__(NUM_THREADS_HERE, TileT::min_blocks_per_sm) stft_fill_global_bounded_kernel(
+    cmplx* template_fill,
+    typename TileT::Inputs inputs, STFTDomain* stft,
+    double* params_all, int* data_index_all, double* factors_all,
+    int num_bin, int nparams, int n_side_bins, bool active_band,
+    int* start_freq_inds, unsigned char* host_arena)
+{
+    stft_fill_global_blocks<TileT>(template_fill, inputs, stft, params_all, data_index_all, factors_all,
+                                   num_bin, nparams, n_side_bins, active_band, start_freq_inds, host_arena);
+}
+#endif
 
 template <class TileT>
 inline void stft_fill_global_launch(

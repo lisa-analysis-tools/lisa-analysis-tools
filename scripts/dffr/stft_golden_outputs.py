@@ -165,9 +165,10 @@ def evaluate(fixture, with_swap=True):
     if comp.response == "dffr":
         # ? One chirp model: the TDI track would repeat the default Fisher.
         del fisher_variants["fisher_tdi_track"]
+    # ? The captures predate the analytic DFFR Fisher matrix, so the gates check the stencil.
     for key, options in fisher_variants.items():
         outputs[key] = comp.information_matrix(
-            fisher_params, noise_index=fisher_cells, start_freq_inds=starts, **options
+            fisher_params, noise_index=fisher_cells, start_freq_inds=starts, estimator="stencil", **options
         )
     if is_production:
         outputs["fisher_envelope"] = comp.information_matrix(
@@ -175,6 +176,7 @@ def evaluate(fixture, with_swap=True):
             noise_index=fisher_cells,
             start_freq_inds=starts,
             linear_envelope=True,
+            estimator="stencil",
         )
 
     fixtures.synchronize(backend)

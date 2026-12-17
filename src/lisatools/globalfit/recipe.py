@@ -57,7 +57,8 @@ from .moves.gbspecialmove import (
     GBFStatSplitMergeRJMove,
     GBSpecialRJPriorMove,
     GBSpecialRJRefitMove,
-    GBSpecialBase
+    GBSpecialBase,
+    align_time_node_limit,
 )
 # from .moves.gbspecialstretch import GBSpecialBase
 
@@ -1830,13 +1831,15 @@ def setup_gb_waveform(
         gb_info.gb_stft_comp = STFTGBComputations(
             stft_comps=acs.cpp_splits[0],
             T=gb_info.Tobs,
-            t_ref=MOJITO_REFERENCE_TIME,
+            t_ref=gb_info.waveform.t_ref,
             orbits=general_info.gpu_orbits,
             tdi_config=tdi_config,
             force_backend=general_info.force_backend,
             window_alpha=general_info.window_alpha,
             **stft_settings.computation_kwargs,
         )
+        # * Before any template is evaluated: the start subtraction and the moves then share one time-node limit.
+        align_time_node_limit(gb_info.gb_stft_comp, getattr(gb_info, "band_edges", None), name="gb setup")
 
     return gb
 
@@ -2169,8 +2172,9 @@ def prepare_gb_moves(
         gb_stft_comp=getattr(gb_info, "gb_stft_comp", None),
         orbits=getattr(gb_info, "orbits", None),
         tdi_config=getattr(gb_info, "tdi_config", None),
-        # ? The moves use t_ref for the FD computation only.
-        t_ref=float(gb_info.waveform.t0 or 0.0),
+        # ! The moves use t_ref for the FD computation only, which must also get the data start (its t_start) before FD
+        # ! GB setups return: without it the template starts at t_ref.
+        t_ref=gb_info.waveform.t_ref,
         ntemps=ntemps,
         stft_store_windows=gb_info.stft_store_windows,
     )

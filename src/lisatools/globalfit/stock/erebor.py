@@ -35,6 +35,7 @@ from ..engine import Settings, Setup, GeneralSetup
 from ..moves.gbbandstructure import stft_band_structure
 from ..moves.gbdebug import GBDebugSettings
 from ..loginfo import init_logger
+from ..recipe import MOJITO_REFERENCE_TIME
 from ereborpriors.priors import F0FdotPrior
 from ..searches import MBHBSearchInterface, GBSearchInterface, EMRISearchInterface, SOBHBSearchInterface, NoiseSearchInterface, GalacticForegroundSearchInterface
 
@@ -52,7 +53,7 @@ GB_POSITIONAL_COLUMNS = ("f0", "fdot", "phi0", "cos_iota", "psi", "alpha", "sin_
 class GBWaveformSettings:
     """The GBGPU arguments: its constructor arguments and its waveform call arguments.
 
-    The run chooses the first four fields; :meth:`GBSettings.from_general_setup` fills the others
+    The run chooses the first five fields; :meth:`GBSettings.from_general_setup` fills the others
     from the run's :class:`GeneralSetup`.
     """
 
@@ -61,7 +62,9 @@ class GBWaveformSettings:
     tdi_channel_setup: str = "XYZ"
     tdi2: bool = True
     use_c_implementation: bool = True
-    # * Filled from the GeneralSetup.
+    # * Reference epoch [s] of the sampled f0, fdot and phi0: the t_ref of STFTGBComputations.
+    t_ref: float = MOJITO_REFERENCE_TIME
+    # * Filled from the GeneralSetup. t0 is the data start, where GBGPU starts the spacecraft positions, not t_ref.
     dt: Optional[float] = None
     T: Optional[float] = None
     start_freq_ind: Optional[int] = None
@@ -106,6 +109,10 @@ class GBSTFTSettings:
     first_order_delays: bool = True
     use_midpoint: bool = True
     linear_envelope: bool = True
+    # * Time nodes of the DFFR response: None runs the direct response, an integer the degree of the interpolant on
+    # * panels of at most time_node_panel_days, "auto" the calibrated layout of each source's f0 on the card.
+    time_node_degree: Optional[typing.Union[int, str]] = None
+    time_node_panel_days: float = 96.0
     # DFFR does not read it; the TDI-on-the-fly response does.
     freq_from_tdi_phase: bool = True
     # Forwarded to stft_band_structure (k_safety_factor, q, floor_correction, convention).
@@ -124,6 +131,8 @@ class GBSTFTSettings:
             linear_envelope=self.linear_envelope,
             response=self.response,
             first_order_delays=self.first_order_delays,
+            time_node_degree=self.time_node_degree,
+            time_node_panel_days=self.time_node_panel_days,
         )
 
 
@@ -451,9 +460,9 @@ class GBSetup(Setup, GBSettings):
             waveform_model_config=dict(
                 init_kwargs=init_kwargs, runtime_kwargs=self.waveform.waveform_kwargs
             ),
-            # both GBGPU's t0, the data start
+            # * t_0 is the data start, t_init the epoch of the sampled parameters
             t_0=data_t0 if data_t0 is not None else self.waveform.t0,
-            t_init=self.waveform.t0,
+            t_init=self.waveform.t_ref,
         )
 
     def prior_f0_range_hz(self) -> tuple[float, float]:

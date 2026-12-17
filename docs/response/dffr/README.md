@@ -7,6 +7,11 @@ both packages on the branch `feat-dffr` in October 2026, in steps that each kept
 response bit-identical, and then validated against the standalone package, a time-domain truth,
 the Mojito-light data and the galactic-binary block of the global fit.
 
+In December 2026 DFFR gained two speed-ups, both on the same branch: time nodes, which evaluate the
+windowed transforms at a few node segments per panel and interpolate them in time (`get_ll`,
+`fill_global`, the two-template F-statistic and the Fisher matrix; off by default), and an analytic
+Fisher matrix, which replaces the finite differences of the templates as the default estimator.
+
 | Document | Content |
 | --- | --- |
 | `README.md` | What DFFR computes and gains, how it is built in, how to select it, which settings matter, and which choices are tuned to an A100. |
@@ -50,6 +55,10 @@ Measured on one full A100 and on the CPU of SURF Spider; the details and the con
 | Posteriors of the global fit, 56 binaries, equal iterations | the same within the sampling noise of the chains: widths within 1 % at the median, means within 0.24σ |
 | Agreement with the standalone package on identical inputs | bit-identical templates on the CPU; inner products within 6.3e-15 of their peaks |
 | The existing response after the integration | every output bit-identical on the CPU, within 1.2e-16 of its peak for the atomic `fill` on the GPU; timings within the run-to-run noise |
+| Time nodes (8x96) against the direct DFFR response on the A100 (a year of one-day segments, 16 side bins, 10 000 sources) | `get_ll` 1.81 times faster (59.3 ms instead of 107.4), `fill_global` 2.12 times (43.8 ms instead of 93.0), the two-template F-statistic 1.62 times (118.6 ms instead of 192.4) |
+| Time nodes against the direct response on likelihood surfaces against a time-domain truth (16 sources, ESA orbits, SNR 100 and 1000, 16 and 60 side bins) | ln L within 1.5e-6 of the direct response within 2σ at SNR 100 (1.6e-5 at SNR 1000); the same peaks and widths as the direct response |
+| Analytic Fisher matrix against the finite differences on the A100 (a year, 12 side bins, the 8 parameters of the global fit, 10 000 sources) | 42.3 µs per source instead of 271.7 (6.4 times faster), 26.7 µs with time nodes (10.2 times) |
+| Analytic Fisher matrix against the finite differences, 27 sources, two orbit files, two noise models | entries within 5e-6 to 7e-6 at the median and 4e-5 at most of sqrt(F_ii F_jj), the rounding error of the finite differences; with time nodes within 1.5e-7 of the analytic matrix without them |
 
 ## Where the pieces live
 
@@ -58,14 +67,15 @@ Measured on one full A100 and on the CPU of SURF Spider; the details and the con
 | LAT | `cutils/Detector.{hpp,cu}` | Five-point derivatives of the orbit tables (`get_velocity`, `get_acceleration`, `get_ltt_rate`, `get_ltt_acceleration`, a step of whole cells closest to 2000 s) and `Orbits::get_kinematics_table`, which fills the source-independent kinematics table at the segment midpoints. The existing response takes its spacecraft acceleration from `get_acceleration`. |
 | LAT | `cutils/binding_detector.{hpp,cxx}` | `KinematicsTableWrap`, the table over arrays owned by Python; a required field of `LISAToolsBackendMethods`, which every downstream loader must pass (GBGPU does; BBHx needs the one line). |
 | LAT | `domaincomputation.py` | `STFTComputationGroup.cpp_kinematics(cpp_orbits)` builds the table on the group's device on first use and keeps it, one per orbits object; `kinematics_fields` returns its arrays. |
-| LAT | `cutils/lat_fresnel.hh` | The Fresnel integrals, their auxiliary functions and the derivatives of these, with DFFR's numerics, shared by `STFTFresnel` and DFFR. The header records its branches, their accuracy and its assumptions. |
+| LAT | `cutils/lat_fresnel.hh` | The Fresnel integrals, their auxiliary functions and the derivatives of these, with DFFR's numerics, shared by `STFTFresnel` and DFFR, and the moments M0 to M3 of a windowed segment from a series in the chirp rate about the segment midpoint (`lat_accumulate_midpoint_moments`), which the analytic Fisher matrix uses. The header records its branches, their accuracy and its assumptions. |
 | LAT | `cutils/lat_stft_kernels.hh` | The likelihood kernels, written against a tile of pixels so that both responses feed the same consumers (next section). `ColumnTile` feeds them the existing response; `StftBandBinMap` and the launch path above 48 kB of shared memory serve DFFR. The Fisher kernel of the existing response keeps its own loop. |
-| LAT | `cutils/lat_dffr_kernels.hh` | DFFR settings, the source-model contract, the windowed transform, the closed-form TDI weights of both generations, the segment table, `DFFRTile`, the DFFR Fisher matrix, and the two-template F-statistic of a galactic binary. The header records the definitions, conventions, accuracy and assumptions. |
-| LAT | `response/tdiconfig.py` | `TDIConfig.generation`: 1 or 2 for the stock combinations, `None` otherwise. |
+| LAT | `cutils/lat_dffr_kernels.hh` | DFFR settings, the source-model contract, the windowed transform, the closed-form TDI weights of both generations, the segment table, `DFFRTile`, the finite-difference DFFR Fisher matrix, and the two-template F-statistic of a galactic binary. The header records the definitions, conventions, accuracy and assumptions. |
+| LAT | `cutils/lat_dffr_chebyshev_nodes.hh` | The time nodes. A generic part forms the node layout of an axis of uniform points from four numbers (Chebyshev points of the second kind per panel, moved to the nearest point; barycentric and leading-coefficient weights), which the kernels form where they need them. The DFFR part holds the time-node tile for `get_ll` and `fill_global`, the node kernel, the two-template F-statistic with time nodes and a diagnostic of the panel decisions. |
+| LAT | `cutils/lat_dffr_analytic_fisher.hh`, `cutils/lat_dffr_dual.hh` | The analytic Fisher matrix: forward-mode dual numbers through the segment build, the table and pixel kernels, and the moments M0 to M3 at the node segments with time nodes. || LAT | `response/tdiconfig.py` | `TDIConfig.generation`: 1 or 2 for the stock combinations, `None` otherwise. |
 | LAT | `globalfit/recipe.py` | The optional keys `response` and `first_order_delays` of `gb_stft_kwargs`. |
 | GBGPU | `cutils/gb_physics.hh` | The GB phase, frequency and amplitude formulas, shared by `GBTDIonTheFly` and the DFFR source model. |
 | GBGPU | `cutils/gb_dffr.{hh,cu}` | `GBDFFRSource`, the galactic-binary source model of DFFR, with the list of parameters that leave the reception states unchanged, and the DFFR entry points, bound as the `gb_dffr_*` methods of `GBComputationGroupWrap` next to the `gb_stft_*` methods of the existing response. Nothing DFFR enters `gb_tdi_on_the_fly.{hh,cu}`. |
-| GBGPU | `gbcomps.py` | The `response` flag of `STFTGBComputations`, the DFFR settings, the checks at construction and the dispatch of the six likelihood methods and of `information_matrix`. |
+| GBGPU | `gbcomps.py` | The `response` flag of `STFTGBComputations`, the DFFR settings, the checks at construction and the dispatch of the six likelihood methods and of `information_matrix`; the time-node settings with the calibrated classes of `"auto"` (`_TIME_NODE_AUTO`), and the sizes of the per-call buffers of the node sums and of the Fisher tables. |
 
 ## How it is built in
 
@@ -121,8 +131,53 @@ envelope, the delays and the window starts; the entry point launches
 window that the settings hold (`DFFR_WINDOW_DISPATCH`). The window settings come from the bound
 `STFTFresnel`, the grid and data from `STFTDomain`.
 
-**The Fisher matrix.** `dffr_information_matrix_kernel` is a kernel of its own with the estimator
-of the existing response: four-point central differences of the template (two-point with
+**The analytic Fisher matrix.** For DFFR, `information_matrix` returns the analytic matrix by
+default (`estimator=None`, or `"analytic"`). Every derivative of a pixel comes from one formula,
+
+    dX_c = sum_s O [d(P W0_cs) K_s + d(P W1_cs) M1_s + P W0_cs dK_s + P W1_cs dM1_s],
+    dK_s = 2 pi i M1_s df_s + i pi M2_s da_s,   dM1_s = 2 pi i M2_s df_s + i pi M3_s da_s,
+
+with the derivatives of the per-segment tables (the reference phasors P, the TDI weights W, the
+effective frequency f_s and chirp rate a_s of each reception state s) from forward-mode dual numbers
+carried through the segment build (`lat_dffr_dual.hh`), and the moments M0 to M3 of the windowed
+segment from a series in the chirp rate about the segment midpoint, with 4, 6 or 8 terms by the
+source's largest x = π |a_s| (T/2)². The series is used up to x = 1.2
+(`LAT_MIDPOINT_SERIES_LIMIT`), and its accuracy falls with x:
+
+| x | Error of the moments (8 terms, of the largest moment) | Chirp rate on one-day segments |
+| ---: | ---: | ---: |
+| 0.06 | rounding (1e-15) | 1.0e-11 Hz/s |
+| 0.2 | 2e-12 | 3.4e-11 Hz/s |
+| 0.6 | 1e-8 | 1.0e-10 Hz/s |
+| 1.2 | 3e-6 | 2.0e-10 Hz/s |
+| 2 | 2e-4 (not used) | 3.4e-10 Hz/s |
+| 4 | 6e-2 (not used) | 6.8e-10 Hz/s |
+
+**Where the analytic matrix fails.** Beyond x = 1.2 the call raises `ValueError` and gives no
+matrix; only `estimator="stencil"` serves such a source. On one-day segments this needs a chirp
+rate above 2.0e-10 Hz/s. The GB prior stays below it: its lower ḟ bound gives x = 1.17 at 30 mHz
+(0.59 at 26.35 mHz), and a gravitational-wave chirp at 30 mHz gives x = 0.02. Longer segments
+move the limit down with the square of their length (5.1e-11 Hz/s on two-day segments), where the
+lower ḟ bound of the prior passes it above 23 mHz. Between x = 0.2 and 1.2 the matrix is no
+longer at rounding level: its entries move by up to 2e-7 of sqrt(F_ii F_jj) at x = 1.1 (measured
+on six-hour segments), well below the rounding of the finite differences at their default steps
+(5e-6 at the median), which a proposal covariance tolerates. The amplitude and the
+initial phase need no tables: their derivatives are h / A and -i h exactly. The parameters in
+`inds` with a step above zero are active, a step of zero or less freezes a parameter, as for the
+finite differences; the steps set nothing else. Two kernels run per chunk of sources: a table
+kernel (one block per source and pass) writes compact tables to a device buffer, about 0.82 MB per
+source on a year of one-day segments, and pixel kernels, one per term count of the series, read
+each pass into shared memory and contract the derivatives with the inverse CSD. The buffer is taken
+per call, at most `_DFFR_ANALYTIC_TABLE_BYTES` (4 GiB), and a larger batch runs in chunks; each
+chunk boundary costs up to the time of one source's block, so on 713 days the 4 GiB run within 2.4 %
+of one chunk for 10 000 sources, where 1 GiB cost 16 %. The GB move computes its Fisher matrices
+while its band buffers hold the device, so the tables come out of the memory those buffers leave
+free (8 GiB, `STFT_BATCH_HEADROOM_BYTES`). The C++
+matrix agrees with a Python reference of the same formula to 5.4e-15 of sqrt(F_ii F_jj) on the CPU
+and 3.3e-10 on the GPU (fused multiply-adds).
+
+**The finite-difference Fisher matrix.** `estimator="stencil"` gives the estimator of the existing
+response, which stays the reference: four-point central differences of the template (two-point with
 `easy_central_difference`) over the parameters in `inds` at the steps of
 `_information_matrix_steps`, a step of zero or less freezing a parameter, and the four templates
 of one derivative sharing the union of their bands. The parameters that change no reception state
@@ -144,7 +199,44 @@ Fisher matrix's build that reads the states of T+, and a pixel evaluates its win
 both. The kernel contracts the five products itself, in the term order of the swap, rather than
 through `add_ip_swap_contrib`, whose registers would bind it to two blocks per SM. N and M equal
 those assembled from `get_swap_ll_stft(T+, Tx)` bit for bit on the CPU and to rounding on the GPU.
-The method returns N and M in the layout of `get_fstat_ll_stft`, and 2F.
+The method returns N and M in the layout of `get_fstat_ll_stft`, and 2F. One body,
+`dffr_fstat_blocks`, serves this kernel and the time-node kernel (`dffr_time_nodes_fstat_kernel`):
+a pixel source says where the windowed sums of a pixel come from (evaluated directly, or
+interpolated from the node sums of its panel) and where a thread keeps its running products.
+
+**Time nodes.** Within a panel of consecutive segments the windowed sums K_s and M1_s of a reception
+state change only through its carrier and chirp, slowly over months. With time nodes on, a node
+stage evaluates them exactly at degree + 1 node segments per panel (the Chebyshev points of the
+second kind of the panel, moved to the nearest segment) over the node band, the union of the bands
+of the node segments widened by one guard bin on each side. Every segment of the panel takes K_s
+and M1_s from the nodes with barycentric weights; its reference phasors, its origin phasor and its
+eighteen TDI weights stay its own, and at a node segment the pixel equals the direct pixel bit for
+bit. A panel takes its nodes only where the leading Chebyshev coefficient of its channels stays
+below 1e-6 of their largest value at the nodes (`_TIME_NODE_TOLERANCE`) and its node band fits the
+reserved 2 n_side_bins + 5 bins; otherwise, and for pixels outside the node band, the kernel
+evaluates the direct pixel in the same launch. The decision depends on the source alone, so a
+source gets the same values in any batch. Panels hold whole passes of 16 segments, at most
+`time_node_panel_days` long; the last panel takes the rest.
+
+The node stage is a kernel of its own, one block per source and panel. It writes the node sums of
+a chunk of sources to a device buffer, and the consumer kernel reads them one panel at a time into
+shared memory. The buffer takes 125 kB per source on a year of one-day segments (degree 8, 16 side
+bins) and 250 kB on 713 days. A call takes at most `_TIME_NODE_SCRATCH_BYTES` (2 GiB) and runs a
+larger batch in chunks; at 713 days that costs at most 1.1 % against one chunk for the whole batch
+(100 000 sources, A100), and below about 4000 sources per chunk the cost grows (`results.md`). The
+band buffers of the GB move leave 8 GiB of the device free for these per-call buffers, the Fisher
+tables among them, and the transients around them (`STFT_BATCH_HEADROOM_BYTES` in
+`globalfit/moves/gbbands.py`). Every
+per-call buffer comes from CuPy's memory pool. The consumer kernels form the barycentric weights of
+each pass themselves: a table of the weights per call, from a CUDA memory pool of its own, was 3 % to
+4 % faster, but the CUDA driver takes such a pool's idle memory back when an ordinary allocation
+fails on a full device, and the next call then failed in a global-fit run (2026-12-12).
+
+The consumers are `get_ll_stft`, `fill_global_stft`, `get_fstat_terms_stft` (the node sums of T+
+serve Tx, since ψ changes no reception state) and the analytic Fisher matrix, which interpolates M0
+to M3 at the node segments in shared memory, M3 in single precision. The swap likelihood, the
+gradients, the four-filter F-statistic and the finite-difference Fisher matrix stay on the direct
+tile.
 
 ## How to select it
 
@@ -169,6 +261,44 @@ arguments.
 | `linear_envelope` | `True` | Must equal the `linear_envelope` of the bound computation group, `True` by default as well since the review of this effort; the group's value is the one the kernels use (the amplitude and antenna slopes within a segment). An explicit mismatch raises `ValueError`. |
 | `linear_envelope` of the gradients and the Fisher | `RESPONSE_DEFAULT` | The group's setting for DFFR, `False` for the existing response, as before. The existing response turns the envelope off in its derivatives because its slope comes from its TDI stencil, whose rounding would enter the differences; DFFR's slopes are closed forms, and with the envelope on its finite-difference noise in f0, ḟ, f̈, φ0, λ and β is unchanged. `True`, `False` and `None` apply to both responses. |
 | steps of the gradients (`param_eps=None`) | the shared table of `_GBGradEpsMixin`, for DFFR with f0 and ḟ times 10 and every other step times 3 (`_DFFR_GRADIENT_STEP_FACTORS`) | Measured on the eight validation sources at SNR 100 (2026-10-24, `global_fit_dev/plans/gradients/dffr_derivative_checks.md`): the shared table leaves 7.1e-5 of the 1σ score in the f0 component and 2.3e-3 in the Fisher metric at 20 mHz, these steps, with the division below, 4.3e-6 and 5.2e-5, a decade inside every plateau. The gradient kernels of both responses divide by the distance of the two shifted parameter values they used (`lat_stft_kernels.hh`, since 2026-10-24), since the shift f0 ± 2e-14 Hz rounds to the nearest double, 3.5e-18 Hz apart at 20 mHz, and that rounding was the whole f0 error of the shared table. The Fisher steps are unchanged. |
+
+The time nodes and the Fisher estimator have settings of their own:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `time_node_degree` | `None` | `None` runs the direct response. An integer from 1 is the degree of the interpolant, degree + 1 nodes per panel. `"auto"` takes the calibrated layout of each source's f0 on the current device (below); a call then runs one launch per class. |
+| `time_node_panel_days` | `96.0` | The longest panel in days for an integer degree, rounded down to whole passes of 16 segments. |
+| `time_node_f0_limit` | `None` | For `"auto"` only: a source at or above this f0 [Hz] takes the direct response. `None` is the standard, 10 mHz (`_TIME_NODE_AUTO_F0_LIMIT`); `math.inf` lifts the limit. `set_time_node_f0_limit` replaces it on a built comp. |
+| `time_nodes` of a call | `None` | `None` keeps the comp's setting, `False` runs the direct response for this call. Taken by `get_ll_stft`, `fill_global_stft`, `get_fstat_terms_stft` and `information_matrix`. |
+| `estimator` of `information_matrix` | `None` | `"analytic"` for DFFR and `"stencil"` for the existing response; `"stencil"` gives the finite differences for DFFR as well. |
+
+In a global-fit run, the GB block's `stft` mapping (`GBSTFTSettings` in `globalfit/stock/erebor.py`)
+takes `time_node_degree` and `time_node_panel_days`; the time nodes stay off unless it names them,
+for example `stft: {time_node_degree: auto}`.
+
+The classes of `"auto"` (`_TIME_NODE_AUTO`) were calibrated on 2026-12-09 on a year of one-day
+segments, 16 side bins and the Mojito L1 orbits, with `get_ll` at 10 000 sources: per class the
+fastest layout that keeps its panels on the nodes, with one step of margin at each bound. On an
+A100: 8x128 below 10 mHz, 8x96 from 10 to 25 mHz and 8x64 above. On an H100: 10x192, 8x96 and
+12x128. A single layout trades the share of panels on the nodes, which falls with frequency,
+against its cost: 8x96 keeps every panel below 20 mHz on the nodes, but only 0.58 to 0.83 of them
+at 30 mHz and 0.12 to 0.25 at 40 mHz. On the surface sources, the two at the lower ḟ bound of the
+GB prior at 20 mHz fall back to the direct response in every panel, the two at the upper bound in
+up to a quarter; at 0.5 mHz both bounds keep the nodes. The H100 classes have not been re-timed on
+the kernels of 2026-12-11.
+
+Since 2026-12-13 `"auto"` uses these classes below `time_node_f0_limit` only, 10 mHz as the
+standard, and the direct response from there on. This is a temporary rule. The classes above
+10 mHz were calibrated on slow chirps and at 10 000 sources per call. The lower ḟ bound of the GB
+prior moves the carrier by half a bin within 64 days at 11.2 mHz and within 4 days at 19 mHz, so
+its fast chirps keep no panel there. The cells of the GB move above 10 mHz hold a few sources per
+call, where the kernel time is that of one block and every class of a call adds a launch: a pick
+round of the widest band took 1.53 s with the classes against 1.09 s with the direct response
+(two A100s, 713 days). A global-fit run replaces the limit by its highest band edge at or below
+it, so that no band lies across it (`align_time_node_limit` in `globalfit/moves/gbspecialmove.py`).
+`setup_gb_waveform` does so where it builds the comp, before the sources of the start state are
+subtracted, so that the subtraction, the moves and the search share one limit. Every GB move
+repeats the call and warns when a width class of its cells holds bands on both sides.
 
 The floor on the local chirp rate of a reception state is not a setting: DFFR applies
 `STFT_FDOT_FLOOR`, 1e-22 Hz/s, the sign-preserving floor of the existing response, which changes
@@ -255,6 +385,15 @@ opt-in). These choices follow from it and may change on another device:
   by up to 1 % through spills and changes rounding; it is left out. Device link-time optimisation
   would give the DFFR two-template kernels a third block, but needs `libnvvm` next to nvlink, which
   the pip toolkit does not provide.
+- Time nodes: at degree 8 and 16 side bins the time-node `get_ll` keeps 3 blocks per SM (164
+  linked registers, and the shared memory of a panel's node sums). Degree 9 and more costs a block
+  per SM on the A100 (164 kB of shared memory per SM), not on the H100 (228 kB), which is why the
+  H100 classes take higher degrees.
+- The analytic Fisher matrix: 32 segment rows per pass (`_DFFR_ANALYTIC_ROWS_PER_PASS`), 16 with
+  time nodes (`_DFFR_ANALYTIC_NODE_ROWS_PER_PASS`), so that a panel's node sums fit next to the
+  tables of a pass: 81.5 kB per block at degree 8 and 12 side bins, two blocks per SM. With M3 in
+  double precision a block took 88.7 kB, one block per SM. At 16 side bins the node path runs one
+  block per SM.
 - One block per source: a batch needs about 430 sources to occupy the A100 at 4 blocks per SM (530
   on an H100 with 132 SMs); below that a call costs about as much as for one source.
 - The launch path takes the shared-memory limit from the device

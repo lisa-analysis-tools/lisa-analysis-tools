@@ -4,8 +4,9 @@ The checks behind the Direct Fast Fresnel Response (DFFR) in `STFTGBComputations
 the existing response was kept unchanged while DFFR was built in, how DFFR agrees with the
 standalone package and with the existing response, how both compare with a time-domain truth and
 with the Mojito-light data, what they do in the galactic-binary block of the global fit, and what
-DFFR costs on the CPU and on an A100. `README.md` describes the response; the commands that
-reproduce each check are at the end.
+DFFR costs on the CPU and on an A100. The section before the commands holds the checks of the
+time nodes and the analytic Fisher matrix of December 2026. `README.md` describes the response;
+the commands that reproduce each check are at the end.
 
 Conventions:
 
@@ -491,7 +492,10 @@ template holds 32 segment rows of 1012 bytes, the source constants and the setti
 The two-template DFFR kernels take 65 344 bytes of dynamic shared memory at 32 rows, above the
 48 kB a launch gets by default; the launch path raises a kernel's limit within the device's opt-in
 limit (163 kB per block on the A100, 227 kB on the H100). The H100 numbers come from compiling the
-module for sm_90 with nvcc; no H100 timing was made.
+module for sm_90 with nvcc; no H100 timing was made. The 48 kB hold for static and dynamic shared
+memory together. Until 2026-12-12 the launch path compared the dynamic part alone, so a tile
+between 48 kB minus its static memory and 48 kB failed at launch (seen with time nodes of degree
+10 at 12 side bins on the H100: 48 896 bytes dynamic and 1 328 static); it now counts both.
 
 ## Unit tests
 
@@ -598,6 +602,147 @@ name):
   gradient) gain the least. In the galactic-binary block of the global fit of item 5, whose
   in-model likelihood evaluations and Fisher matrices took 306 s of a 1019 s iteration with
   DFFR, the saving is about 15 s per iteration.
+
+## Time nodes and the analytic Fisher matrix (December 2026)
+
+Conditions, unless a paragraph says otherwise: one A100 80 GB PCIe (gpu03 of Azzurra), CUDA
+toolkit 13; LAT 05233ec1 and GBGPU 34fb1e9 on `feat-dffr` with the changes of 2026-12-09 to
+2026-12-11; the production fixture `l1_tdi2_envelope` of `stft_fixtures.py` (Mojito L1 orbits, TDI
+2, linear envelope, symmetric window), a year of one-day segments, 16 side bins for the likelihood
+and 12 for the Fisher matrix, `first_order_delays=True`. Timings are medians over three rounds
+that interleave the variants, with a spread below 1.5 %. The record of every step, the options
+tried and dropped and their scripts is kept in the author's work folder
+(`global_fit_dev/plans/dffr_gb_time_nodes/` and `global_fit_dev/results/dffr_gb_time_nodes/`).
+
+### Speed of the time nodes
+
+`stft_benchmarks.py --time-nodes 8x96` against the direct response, in ms per call:
+
+| Method | Batch 1 | 10 | 100 | 1000 | 10 000 | 30 000 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `get_ll_stft`, direct / 8x96 | 1.757 / 1.336 | 2.770 / 1.359 | 2.794 / 1.566 | 12.27 / 7.17 | 107.4 / 59.3 | |
+| speed-up | 1.31 | 2.04 | 1.78 | 1.71 | 1.81 | |
+| `fill_global_stft`, direct / 8x96 | 1.455 / 0.918 | 2.333 / 0.912 | 2.351 / 1.062 | 10.62 / 5.00 | 93.0 / 43.8 | |
+| speed-up | 1.58 | 2.56 | 2.21 | 2.12 | 2.12 | |
+| `get_fstat_terms_stft`, direct / 8x96 | | | | | 192.4 / 118.6 | 574.0 / 354.7 |
+| speed-up | | | | | 1.62 | 1.62 |
+
+- At 100 000 sources the time per source stays that of 10 000 (`get_ll` 5.65 µs with the whole
+  batch in one chunk, 5.67 µs in chunks of the 2 GiB buffer; measured with the per-call weight
+  table of the last item below, 3 % to 4 % faster than the kernels now).
+- An H100 NVL (2026-12-09, the kernels before the layout moved into them, 10 000 sources): `get_ll`
+  1.98 and `fill_global` 2.46 times faster than direct; both responses run about 1.5 times faster
+  than on the A100.
+- Of the layouts timed from 4x32 to 15x192, 8x96 is the fastest at 1000 and 10 000 sources. A
+  degree of 9 or more costs a block per SM on the A100 (shared memory of the node sums); 4x32 and
+  4x48 fall back in most panels from 10 mHz and are slower than direct.
+- Since 2026-12-11 the kernels form the layout from its four numbers and the barycentric weights of
+  each pass themselves: the time nodes take 2.2 % to 6.4 % more time than on 2026-12-09 from 1000
+  sources on, and up to 7.1 % at 1 to 100; the direct response is unchanged within 0.6 %. A table
+  of the weights per call, from a CUDA memory pool of its own, won back 3 % to 4 % but was removed
+  after a global-fit run failed on it (2026-12-12): when an ordinary allocation fails on a full
+  device, the CUDA driver takes the idle memory of such a pool back, despite its release threshold,
+  and the pool's next allocation fails.
+
+### Accuracy of the time nodes
+
+Likelihood surfaces of the direct response and of the time nodes against time-domain truths
+(`time_nodes_surfaces.py`, 2026-12-09): 16 sources, the eight validation sources of this document
+and a ladder at 3, 10, 20 and 30 mHz with GW-driven ḟ at two sky positions; ESA orbits; a year
+of one-day segments; 1-D and 2-D scans of the 8 sampled parameters; layouts 4x96 to 12x96.
+For 8x96, the largest over the 16 sources:
+
+| SNR, side bins | \|ln L(8x96) - ln L(direct)\| within 2σ | Peak offset from the truth, direct and 8x96 | Width over σ |
+| --- | --- | --- | --- |
+| 100, 16 | 1.5e-6 | 0.014σ | 0.9999 to 1.0001 |
+| 100, 60 | 1.5e-6 | 0.014σ | 0.9999 to 1.0001 |
+| 1000, 16 | 1.6e-5 | 0.140σ | 0.9999 to 1.0001 |
+| 1000, 60 | 1.6e-5 | 0.140σ | 0.9999 to 1.0001 |
+
+- The time nodes give the peaks and widths of the direct response to the printed digits; the
+  peak offsets are those of the response itself.
+- 12 of the 16 sources keep every panel on the nodes. At 20 mHz the two sources at the lower ḟ
+  bound of the GB prior fall back to the direct response in every panel and one at the upper bound
+  in a quarter of them; one source at 30 mHz keeps half.
+- Against the direct response, the templates of sources whose panels stay on the nodes differ by
+  1e-7 to 5e-7 of their peak with ESA orbits and 2e-6 to 9e-6 with Mojito L1 orbits, for every
+  layout from 4x32 to 15x192: the interpolation does not follow the bends of the interpolated
+  orbit tables between the nodes, which the direct response takes segment by segment.
+
+### Per-call device buffers
+
+The time nodes keep the node sums of a chunk of sources in a device buffer between the node kernel
+and the consumer kernel (125 kB per source on a year, 250 kB on 713 days, at degree 8 and 16 side
+bins), and the analytic Fisher matrix its derivative tables between the table kernel and the pixel
+kernels (0.85 MB per source on a year, 1.62 MB on 713 days). A smaller buffer runs a batch in more
+chunks. Time against one chunk for the whole batch, on 713 days (100 000 sources for the time
+nodes, 10 000 for the Fisher matrix):
+
+| Cap | Node sums: sources per chunk | `get_ll` | `fill_global` | F-statistic | Fisher tables: sources per chunk | without nodes | with nodes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 256 MiB | 1048 | 1.121 | 1.076 | 1.089 | 161 | 2.124 | 1.886 |
+| 512 MiB | 2097 | 1.026 | 1.036 | 1.017 | 322 | 1.241 | 1.198 |
+| 1 GiB | 4195 | 1.005 | 1.012 | 1.021 | 645 | 1.169 | 1.161 |
+| 2 GiB | 8391 | 1.006 | 1.011 | 1.009 | 1290 | 1.062 | 1.050 |
+| 4 GiB | 16 783 | 1.003 | 1.008 | 1.006 | 2581 | 1.024 | 1.022 |
+
+- A chunk ends with its slowest blocks, one block per source, while the rest of the card waits.
+  Each chunk boundary therefore costs up to the time one block needs for one source: 0.1 to 4.4 ms
+  for the likelihood kernels, 1.9 to 17 ms for the Fisher matrix, whose blocks run longest. The
+  cost follows the sources per chunk, not the bytes: the year shows the same cost at the caps of
+  half the size. Below one wave of resident blocks per chunk (324 likelihood blocks or 216 Fisher
+  blocks on the A100) a call takes 3 to 100 times as long.
+- The caps are sized for two years of data: `_TIME_NODE_SCRATCH_BYTES` 2 GiB and
+  `_DFFR_ANALYTIC_TABLE_BYTES` 4 GiB. The GB move's band buffers leave 8 GiB of the device free
+  for both and the transients around them (`STFT_BATCH_HEADROOM_BYTES`): the move computes its
+  Fisher matrices while the buffers hold the device, and a run with 4 GiB of headroom failed with
+  out of memory at a Fisher call (2026-12-12).
+
+### The analytic Fisher matrix
+
+- Against a Python reference of the same formula (dual-number tables, the midpoint series with M3;
+  21 sources from 0.1 to 30 mHz, equal-arm orbits, identity inverse covariance): 5.4e-15 of
+  sqrt(F_ii F_jj) on the CPU and 3.3e-10 on the GPU, where fused multiply-adds round the tables
+  otherwise. With time nodes, against the Python reference of the node path: 1.5e-14 on the CPU.
+- The midpoint series of the moments against quadrature at 25 digits (8 terms, a Tukey-windowed
+  one-day segment, error over the largest moment, M0 to M3): rounding up to x = 0.06, 2e-12 at
+  x = 0.2, 4e-10 at 0.39, 1e-8 at 0.6, 3e-6 at 1.2, 2e-4 at 2 and 6e-2 at 4. The matrix is given
+  up to x = 1.2 and refused beyond; the GB prior reaches x = 1.17 on one-day segments (lower ḟ
+  bound at 30 mHz). The matrix itself, against four-point differences of the templates at large
+  steps on six days of six-hour segments: at the floor of those differences (2e-8 to 4e-8 of
+  sqrt(F_ii F_jj)) up to x = 0.73, and 2e-7 at x = 1.1 and 1.17.
+- Against the finite differences (27 sources of the DFFR scripts, ESA and Mojito L1 orbits,
+  instrument and identity noise, covariances in mpmath): entries within 5e-6 to 7e-6 at the median
+  and 4e-5 at most of sqrt(F_ii F_jj). The distance is the rounding of the finite differences,
+  whose φ0, λ and β derivatives err by 3e-4 to 2e-3; at four times their steps they move 2 to 4
+  times closer to the analytic matrix. Covariances differ by up to 1.5e-2 only for the sources at
+  ι = 0.5, whose matrices have a condition number of 1e5 along φ0 and ψ; the analytic covariance
+  stays within 3e-8 of its reference there.
+- With time nodes against without (same sources): entries within 8e-10 at the median with ESA
+  orbits, 5e-9 with Mojito L1 orbits, and 1.5e-7 at most. Over the 10 000 sources of the timing
+  fixture: median 4.4e-9, 99.9 % within 1.1e-7, and one entry of one source at 2.7e-6, where the
+  derivative of a moment weight, d(P W1)/dβ, is 1e6 times its median in one segment and multiplies
+  the ordinary interpolation error of M1.
+- Speed, 10 000 sources, µs per source: finite differences 272.6; analytic matrix 42.3 (6.4 times
+  faster); analytic matrix with time nodes 26.7 (10.2 times). The path from the first analytic
+  kernel: every tangent in one dual number 273.4; one dual variant per derivative direction 172.5;
+  shared Taylor shifts and 4, 6 or 8 terms of the series 81.8; table and pixel kernels apart 49.8;
+  one pixel kernel per term count 45.2; time nodes 36.7; a table build split by link and channel,
+  with the directions that move no reception state copied, 34.5; M3 node sums in single precision,
+  which bring the pixel kernel with nodes from one to two blocks per SM (81.5 kB of shared memory
+  per block instead of 88.7), 26.7.
+
+### Tests and golden outputs
+
+- GBGPU: `test_stft_gb_dffr_analytic_fisher.py` 16 of 16, `test_stft_gb_dffr_time_nodes.py` 62 of
+  62 and `test_stft_gb_dffr.py` 82 of 87, on the A100 and on an H100 NVL. The 5 failures are GPU
+  gradient tests (`get_ll_grad` and `swap_ll_grad` against host differences) that failed before
+  this work.
+- The golden outputs of `run_dffr.sh golden`, which hold no time nodes, against the captures of
+  2026-12-09 before this work: the CPU 245 of 245 arrays bit-identical; the GPU the
+  TDI-on-the-fly arrays bit-identical but for `fill`, and 19 of 50 (ESA) and 13 of 25 (L1) DFFR
+  arrays within 1.9e-14 relative, from how nvcc contracts the arithmetic of the shared device
+  functions after the analytic Fisher work.
 
 ## Reproducing the checks
 

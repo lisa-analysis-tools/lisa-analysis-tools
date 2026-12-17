@@ -133,10 +133,10 @@ waveform:
   kwargs: {}
     # arguments of GBGPU (those not listed are filled in by the builder); none is set: to set one, remove the {} above
     # and the # of its line
-    # t0: null
     # flip_ref_phase: false
   runtime_kwargs:  # -> Settings.waveform_kwargs
     # arguments of GBWaveformSettings (those not listed are filled in by the builder)
+    t_ref: 97729089.327664  # MOJITO_REFERENCE_TIME: the epoch [s] of the sampled f0, fdot and phi0
     oversample: 4
     tdi_channel_setup: XYZ  # The STFT computation in build_gb_moves is fixed to XYZ, second-generation TDI.
     tdi2: true
