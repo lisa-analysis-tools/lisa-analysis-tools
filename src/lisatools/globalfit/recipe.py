@@ -1740,6 +1740,25 @@ def default_fstat_settings(fstat_settings, artifacts_file_dir: str):
 
 # * The search memory's file in the run's artifacts folder: one name at every start, so that a restart finds it
 FSTAT_SEARCH_MEMORY_FILE = "fstat_search_memory.npz"
+# * The resolvability prior's counts of Z draws per band in the run's artifacts folder, for the same reason
+RESOLVABILITY_ALLOCATION_FILE = "resolvability_z_allocation.npz"
+
+
+def make_gb_resolvability(resolvability_settings, artifacts_file_dir: str):
+    """The one resolvability prior object that every GB move of a run carries (:class:`GBResolvability`), or None
+    when ``resolvability_settings`` is None or switched off. Its allocation file goes to the run's artifacts folder
+    when the settings name none, so that a restart keeps the draws of Z."""
+    from .moves.gbspecialmove import GBResolvability
+
+    if resolvability_settings is None or not resolvability_settings.enabled:
+        return None
+    if resolvability_settings.z_allocation_file is None:
+        resolvability_settings = dataclasses.replace(
+            resolvability_settings,
+            z_allocation_file=os.path.join(artifacts_file_dir, RESOLVABILITY_ALLOCATION_FILE),
+        )
+    logger.info(f"Resolvability prior of the GB moves: {resolvability_settings}")
+    return GBResolvability(resolvability_settings)
 
 
 def run_resumes(curr: CurrentInfoGlobalFit) -> bool:
@@ -2259,6 +2278,10 @@ def build_gb_moves(
         ),
         leaf_cap_settings=move_settings.leaf_cap_settings,
         sighet_settings=move_settings.sighet_settings,
+        # * One object for every GB move built here, so that they share the prior and its Z.
+        resolvability=make_gb_resolvability(
+            move_settings.resolvability_settings, general_info.artifacts_file_dir
+        ),
         num_band_preload=move_settings.num_band_preload,
         num_bands_preload_temp=move_settings.num_bands_preload_temp,
     )

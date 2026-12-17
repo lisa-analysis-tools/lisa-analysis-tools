@@ -43,6 +43,7 @@ if typing.TYPE_CHECKING:
     from ..moves.gbspecialmove import GBLeafCapSettings, GBSigHetSettings
     from ..moves.gbspecialmove import GBFStatSettings
     from ..moves.gbspecialmove import GBFStatSplitMergeSettings
+    from ..moves.gbspecialmove import GBResolvabilitySettings
 
 
 # * The GB code reads the sampling columns by position: the amplitude (ln A) first, then these.
@@ -164,6 +165,9 @@ class GBMoveSettings:
     fstat_settings: Optional[GBFStatSettings] = None
     # Read by the rj_fstat_split_merge move only; None takes its defaults.
     fstat_split_merge_settings: Optional[GBFStatSplitMergeSettings] = None
+    # The resolvability prior of every GB move of the run: one shared object, so that all moves target one posterior.
+    # None (or enabled False) leaves it out.
+    resolvability_settings: Optional[GBResolvabilitySettings] = None
 
 
 @dataclasses.dataclass

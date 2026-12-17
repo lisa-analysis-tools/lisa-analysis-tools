@@ -36,11 +36,13 @@ GB_SPECIAL_MOVE_FILLED = frozenset({
     "waveform_kwargs", "parameter_transforms", "provide_betas", "skip_supp_names_update", "random_seed",
     "force_backend", "nfriends", "temperature_control", "gb_wdm_comp", "gb_fd_comp", "gb_stft_comp", "orbits",
     "tdi_config", "t_ref", "ntemps", "stft_store_windows", "rj_proposal_distribution", "num_repeat_proposals",
-    "name", "fstat_search_memory",
+    "name", "fstat_search_memory", "resolvability",
 })
 # GBWaveformSettings and GBSTFTSettings fields the builder fills from the GeneralSetup
 GB_WAVEFORM_FILLED = frozenset({"dt", "T", "start_freq_ind", "window", "window_alpha", "orbits", "t0", "force_backend"})
 GB_STFT_FILLED = frozenset({"domain_settings", "band_alpha"})
+# Module of the GB moves and their settings dataclasses
+GB_SPECIAL_MOVE_MODULE = "lisatools.globalfit.moves.gbspecialmove"
 # pe_move and extra_moves kwargs the YAML gives as mappings, and the dataclass each one becomes
 GB_MOVE_DATACLASSES = {
     "debug_settings": ("lisatools.globalfit.moves.gbdebug", "GBDebugSettings"),
@@ -129,6 +131,20 @@ class GBBlock(SourceBlock):
     # * share of each stage's iterations and pe_move in the rest. Their kwargs go over the pe_move's, so the moves share
     # * the in-model knobs unless an entry sets its own.
     extra_moves: dict[str, ExtraMoveSpec] = Field(default_factory=dict)
+    # * The resolvability prior (GBResolvabilitySettings fields) of every GB move of the block: one setting for the
+    # * block, so that the pe_move and the extra moves target one posterior. Empty: the prior is off.
+    resolvability: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _resolvability_is_valid(self):
+        if self.resolvability:
+            settings_class = find_class("GBResolvabilitySettings", (GB_SPECIAL_MOVE_MODULE,))
+            check_kwargs(self.resolvability, settings_class, frozenset())
+            try:
+                block_resolvability_settings(self)
+            except (TypeError, ValueError) as err:  # pydantic reports only ValueError as a config error
+                raise ValueError(f"resolvability: {err}") from err
+        return self
 
     @model_validator(mode="after")
     def _extra_moves_fit_the_block(self):
@@ -218,6 +234,7 @@ class GBBlock(SourceBlock):
         move_fields = {settings_field.name for settings_field in dataclasses.fields(GBMoveSettings)}
         moves = GBMoveSettings(
             num_repeat_proposals=self.num_prop_repeats,
+            resolvability_settings=block_resolvability_settings(self),
             **{name: value for name, value in gb_move_kwargs(self).items() if name in move_fields},
         )
         search_interface = make_search_interface(self, info, defaults=GB_SEARCH_DEFAULTS)
@@ -250,6 +267,13 @@ def gb_move_kwargs(block: GBBlock, kwargs: dict[str, Any] | None = None) -> dict
         if isinstance(kwargs.get(name), dict):
             kwargs[name] = find_class(class_name, (module,))(**kwargs[name])
     return kwargs
+
+
+def block_resolvability_settings(block: GBBlock):
+    """The block's ``resolvability`` mapping as ``GBResolvabilitySettings``, or None when it is empty."""
+    if not block.resolvability:
+        return None
+    return find_class("GBResolvabilitySettings", (GB_SPECIAL_MOVE_MODULE,))(**deepcopy(block.resolvability))
 
 
 def reads_search_memory(class_name: str, kwargs: dict[str, Any]) -> bool:

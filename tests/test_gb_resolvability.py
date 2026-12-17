@@ -2,10 +2,11 @@
 
 The source prior is pi_0 w(rho) / Z(C), with the Hill weight w = rho^k / (rho^k + rho_50^k) of the optimal SNR at the
 walker's noise and Z the mean of w under pi_0 over the full prior. These tests check the weight, its closed-form mean
-over a log-uniform amplitude, the value checks of the settings, ln Z per walker and its draws (GBResolvability),
-and the terms in the moves.
+over a log-uniform amplitude, the value checks of the settings, ln Z per walker and its draws (GBResolvability), the
+terms in the moves, and the block-level setting of the run configuration.
 """
 
+import os
 import unittest
 from unittest import mock
 
@@ -20,6 +21,7 @@ from lisatools.globalfit.moves.gbspecialmove import (
 )
 
 from .test_gbspecial_flow_stft import NTEMPS, NWALKERS, _have_gbgpu_stft, build_fixture
+from .test_l2d_gb import _GBConfig
 
 # Amplitude range of the production GB prior (erebor-priors mojitolight): ln A uniform on [10^-23.5, 10^-20]
 LOG_AMP_MIN, LOG_AMP_MAX = np.log(10**-23.5), np.log(10**-20.0)
@@ -439,6 +441,37 @@ class MoveTermsTest(unittest.TestCase):
         move.TEMPERING_CROSS_TERMS = False
         with self.assertRaises(NotImplementedError):
             self.seeded_propose(move, fixture)
+
+
+class BlockSettingTest(_GBConfig):
+    """The block-level ``resolvability`` mapping of the gb block, and the one object the builders make from it."""
+
+    def test_mapping_becomes_the_settings(self):
+        from lisatools.globalfit.stock.l2d.blocks.gb import block_resolvability_settings
+
+        block = self.config({"resolvability": {"enabled": True, "snr_50": 4.0}}).blocks["gb"]
+        self.assertEqual(block_resolvability_settings(block), GBResolvabilitySettings(enabled=True, snr_50=4.0))
+        self.assertIsNone(block_resolvability_settings(self.config().blocks["gb"]))
+
+    def test_mapping_is_checked_at_load(self):
+        self.assertConfigError("does not accept", {"resolvability": {"snr50": 4.0}})
+        self.assertConfigError("resolvability: ", {"resolvability": {"enabled": True, "slope": -1.0}})
+
+    def test_moves_cannot_set_their_own(self):
+        pe_move = {"class": "GBSpecialRJPriorMove", "kwargs": {"resolvability": None}}
+        self.assertConfigError("filled in by the builder", {"pe_move": pe_move})
+
+    def test_builder_object(self):
+        from lisatools.globalfit.recipe import RESOLVABILITY_ALLOCATION_FILE, make_gb_resolvability
+
+        artifacts = os.path.join(str(self.run_dir), "run_artifacts")
+        self.assertIsNone(make_gb_resolvability(None, artifacts))
+        self.assertIsNone(make_gb_resolvability(GBResolvabilitySettings(), artifacts))
+        made = make_gb_resolvability(GBResolvabilitySettings(enabled=True), artifacts)
+        self.assertIsInstance(made, GBResolvability)
+        self.assertEqual(made.settings.z_allocation_file, os.path.join(artifacts, RESOLVABILITY_ALLOCATION_FILE))
+        own = make_gb_resolvability(GBResolvabilitySettings(enabled=True, z_allocation_file="own.npz"), artifacts)
+        self.assertEqual(own.settings.z_allocation_file, "own.npz")
 
 
 if __name__ == "__main__":
