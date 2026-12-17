@@ -309,6 +309,64 @@ init kwargs. The main process keeps its replicas for the bookkeeping waveforms.
       far: the flow moves on (their trainer process next to the card workers), adaptive repeats, stage
       changes after the workers started, EMRI and MBH both in workers mode next to the GB, SOBBH and
       PSD blocks, seven cards (card 0 memory, finding 1; host memory for `request_memory`).
+- [ ] **10. Workers read the residuals and noise in place (CUDA IPC; agreed with the user 2026-12-17).**
+      Why: in the user's one-card gmm run (12 walkers, 713 x 8631 grid) the worker's copies are 13.2 GiB of
+      its 34.6 GiB, and the noise copy takes ~14 s at the start of every MBH propose.
+      Design (`cardsnapshot.py` only; the moves and the snapshot's three calls stay):
+      - On a card, every load sends a fresh export of the main process's array: the CUDA IPC handle of
+        the allocation that holds it (cupy's pool carves arrays out of larger allocations, so the base
+        comes from `cuMemGetAddressRange`), the offset, shape, dtype and the card's PCI bus id; taken under
+        the split's device after a device synchronize (the native kernels may still be writing).
+      - The worker opens the handle, wraps the range as a cupy array and keeps the opened pointer on its
+        `CardWorkspace`; the driver counts opens per process (probe, card 6: second open returns the same
+        pointer, one close per open), so noise and residuals in one allocation, or two snapshots of the
+        same container, need no table of our own. A residual reload closes the previous mapping first;
+        release drops the group, then the arrays, then closes.
+      - The host path (no card) keeps the copies through shared memory: there the worker's arrays are a
+        snapshot, on a card they are the main process's own (`load_residuals` still syncs the cards and
+        sends the data terms; `mark_stale` / `require_current` keep the order).
+      - The transport is a tag in the spec, so the copy path can never write into a mapped array.
+      - The pinned-buffer release after uploads goes (no uploads on a card any more).
+      - The worker's own check of the card's PCI bus was dropped again: the pool already compares the bus
+        ids of every worker at start-up (`verify_devices`, which nobody turns off).
+      Checks (card 6, free, 2026-12-17):
+      - [x] CPU tests unchanged: test_cardsnapshot, test_emri_move_workers, test_cardworkers,
+            test_emri_special_move, test_l2d_recipe: 101 OK (4 skipped: the card tests).
+      - [x] GPU tests in `tests/test_cardsnapshot.py` (`CARDWORKERS_TEST_GPU=<device>`): the worker equals
+            the main process with both arrays in one allocation at an offset and leaves the main arrays
+            unchanged; an in-place residual change is seen after `load_residuals`; two snapshots of one
+            container, 3 x (load_noise, 2 x load_residuals, release), each release keeps the other
+            scoring and the pool held after release is the same every block. Mutation check: a close that
+            unmaps the allocation entirely makes the last test fail (the worker dies on the next read).
+      - [x] `snapshot_gpu_check.py` (6 walkers, 713 x 8631 grid), committed code against IPC: three leaves
+            identical to the main process in both; noise 13.77 s -> 0.26 s; residuals per leaf 5.85, 0.94,
+            0.35 s -> 0.02-0.04 s; worker pool while loaded 20.05 -> 13.44 GiB (the arrays are 6.60 GiB);
+            after release 7.50 GiB in both.
+      - [x] `move_path_gpu_check.py` emri and mbh: likelihoods and bookkeeping templates identical to the main
+            process; pool held after release as with the committed code (EMRI 7.50, MBH 1.84 GiB; the
+            1.36 noted before for MBH is the pool's in-use figure).
+      - [ ] Export with the main process on two cards (the raw driver call under the split's device):
+            needs two free cards; not run (cards 0-5 held by other users' jobs, 7 by the user's run).
+      - [x] Cut-down runs (`make_run_check.py ... --modes workers`, one card, 6 walkers, 2 sources), MBH and
+            EMRI, each with the resume check: rebuilt = stored for all 6 walkers, difference 0.0 in both.
+            Workers mode active (one worker; noise 0.17 / 0.27 s, residuals 0.02 s per leaf). Peak card
+            memory of the worker: MBH 7.87 GiB, EMRI 14.08 GiB; host segments at most 0.14 / 1.65 GiB
+            (the bookkeeping templates only).
+            The same MBH run on the committed code, monitored (`run_monitor.py`, peaks over the run):
+            | | committed (copies) | IPC |
+            |---|---|---|
+            | worker, card | 14.47 GiB | 7.87 GiB |
+            | card in all | 30.72 GiB | 24.15 GiB |
+            | main process, card | 17.13 GiB | 17.13 GiB |
+            | worker, host resident | 15.93 GiB | 6.10 GiB |
+            | main process, host resident | 14.66 GiB | 9.71 GiB |
+            | shared-memory segments | 4.95 GiB | 0.14 GiB |
+            | noise load / first residual load | 12.2 s / 5.8 s | 0.17 s / 0.02 s |
+            The card saving is the size of the arrays (6.6 GiB for 6 walkers, 1.1 GiB per walker at this
+            grid), so 13.2 GiB per card in the user's 12-walker one-card run (by scaling, not measured).
+            Host memory of an EMRI worker in `move_path_gpu_check.py emri`: 11.78 GiB with IPC, 11.40 GiB
+            with the committed code, so removing the pinned-buffer release costs nothing there (no uploads
+            on a card any more); the 5.0 / 6.7 GiB recorded in step 4 predates later changes, not checked.
 
 ### What SOBBH would need (not done)
 
