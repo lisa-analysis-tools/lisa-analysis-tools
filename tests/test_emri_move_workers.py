@@ -1,7 +1,7 @@
 """``parallel="workers"`` of the EMRI move against its threaded path, on CPU with a stand-in generator.
 
-The move's two likelihood paths (threads in the main process, one worker process per split) are driven
-through ``EMRISpecialMove._compute_like_chunk`` over the stub container of
+The move's likelihood paths (serial and threads in the main process, one worker process per split) are
+driven through ``_compute_like_chunk`` over the stub container of
 ``test_aca_cpp_likelihood_backend`` and the real C++ STFT kernel. The generator is a deterministic
 stand-in for the EMRI waveform (one source per call, scalar floats in), so no waveform package is needed.
 """
@@ -319,8 +319,8 @@ class EMRIMoveWorkersTest(unittest.TestCase):
 
         self.assertTrue(EMRISpecialMove.SUPPORTS_WORKERS)
         self.assertTrue(TDMBHSpecialMove.SUPPORTS_WORKERS)
-        self.assertIs(EMRISpecialMove.worker_templates(None), single_source_templates)
-        self.assertIs(TDMBHSpecialMove.worker_templates(None), batched_templates)
+        self.assertIs(EMRISpecialMove.templates_for_split, single_source_templates)
+        self.assertIs(TDMBHSpecialMove.templates_for_split, batched_templates)
         for unsupported in (
             MultiGPUResidualAddRemoveMove,
             SOBBHSpecialMove,
@@ -330,8 +330,8 @@ class EMRIMoveWorkersTest(unittest.TestCase):
             with self.assertRaises(NotImplementedError):
                 move._start_workers()
 
-    def test_batched_move_in_workers_matches_the_kernel_and_the_per_source_move(self):
-        """The base class's workers path (one generator call per split), as the MBH move uses it."""
+    def test_batched_move_matches_the_kernel_and_the_per_source_move(self):
+        """The base class's batched templates (one generator call per split), as the MBH move uses them."""
         from lisatools.globalfit.moves.mbhspecialmove import TDMBHSpecialMove
 
         move = make_move("workers", self.host, TDMBHSpecialMove, FakeBatchedGenerator)
@@ -353,6 +353,9 @@ class EMRIMoveWorkersTest(unittest.TestCase):
             )
         np.testing.assert_array_equal(workers, reference)
         self.assertGreater(np.ptp(workers), 0.0)
+        for parallel in ("serial", "threads"):  # the same templates function in the main process
+            batched = make_move(parallel, self.host, TDMBHSpecialMove, FakeBatchedGenerator)
+            np.testing.assert_array_equal(batched._compute_like_chunk(self.coords, self.data_index), reference)
 
         # and the per-source move on the same rows: one source per call, stacked, gives the same numbers
         per_source = make_move("serial", self.host)._compute_like_chunk(

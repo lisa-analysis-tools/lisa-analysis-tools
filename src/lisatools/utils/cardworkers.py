@@ -173,10 +173,16 @@ def build_from_recipe(cls, kwargs_recipe: dict):
     return cls(**from_recipe(kwargs_recipe))
 
 
-def _resident_bytes() -> int:
-    """Resident memory of this process now (the peak in ``getrusage`` survives ``exec``, so it shows the parent's)."""
-    with open("/proc/self/statm") as f:
-        return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+def _resident_bytes() -> Optional[int]:
+    """Resident memory of this process now, or ``None`` where there is no ``/proc`` (macOS).
+
+    Not ``getrusage``: the peak it reports survives ``exec``, so in a fresh worker it shows the parent's.
+    """
+    try:
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except OSError:
+        return None
 
 
 def _describe(exc: BaseException) -> tuple:
@@ -380,9 +386,10 @@ class CardWorkerPool:
             raise
         atexit.register(self.close)
         for index, info in enumerate(self.worker_info):
+            resident = info["resident_bytes"]
             logger.info(
-                f"{self._label(index)} ready: pid {info['pid']}, {_ENV}={info['visible']!r}, "
-                f"resident memory {info['resident_bytes'] / 2**30:.2f} GiB"
+                f"{self._label(index)} ready: pid {info['pid']}, {_ENV}={info['visible']!r}, resident memory "
+                + ("unknown" if resident is None else f"{resident / 2**30:.2f} GiB")
             )
 
     # ---- properties ----

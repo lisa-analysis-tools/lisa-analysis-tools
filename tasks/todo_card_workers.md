@@ -274,6 +274,8 @@ init kwargs. The main process keeps its replicas for the bookkeeping waveforms.
         extension point is `worker_templates()`, which returns the module-level function that turns a
         split's rows into the kernel's arguments (`batched_templates` by default,
         `single_source_templates` for EMRI). `TDMBHSpecialMove` needs no code of its own.
+        (2026-12-07, review finding 5: now the class attribute `templates_for_split`, used by the threaded
+        path too; the EMRI override is gone.)
       - Support stays opt-in per move (`SUPPORTS_WORKERS`): the machinery is shared, but a move
         declares it only after its generator was checked in a worker (rebuilt from recorded arguments,
         identical output). True for EMRI and TD MBH; SOBBH and the bare base class refuse.
@@ -307,6 +309,69 @@ init kwargs. The main process keeps its replicas for the bookkeeping waveforms.
       far: the flow moves on (their trainer process next to the card workers), adaptive repeats, stage
       changes after the workers started, EMRI and MBH both in workers mode next to the GB, SOBBH and
       PSD blocks, seven cards (card 0 memory, finding 1; host memory for `request_memory`).
+- [ ] **10. Workers read the residuals and noise in place (CUDA IPC; agreed with the user 2026-12-17).**
+      Why: in the user's one-card gmm run (12 walkers, 713 x 8631 grid) the worker's copies are 13.2 GiB of
+      its 34.6 GiB, and the noise copy takes ~14 s at the start of every MBH propose.
+      Design (`cardsnapshot.py` only; the moves and the snapshot's three calls stay):
+      - On a card, every load sends a fresh export of the main process's array: the CUDA IPC handle of
+        the allocation that holds it (cupy's pool carves arrays out of larger allocations, so the base
+        comes from `cuMemGetAddressRange`), the offset, shape, dtype and the card's PCI bus id; taken under
+        the split's device after a device synchronize (the native kernels may still be writing).
+      - The worker opens the handle, wraps the range as a cupy array and keeps the opened pointer on its
+        `CardWorkspace`; the driver counts opens per process (probe, card 6: second open returns the same
+        pointer, one close per open), so noise and residuals in one allocation, or two snapshots of the
+        same container, need no table of our own. A residual reload closes the previous mapping first;
+        release drops the group, then the arrays, then closes.
+      - The host path (no card) keeps the copies through shared memory: there the worker's arrays are a
+        snapshot, on a card they are the main process's own (`load_residuals` still syncs the cards and
+        sends the data terms; `mark_stale` / `require_current` keep the order).
+      - The transport is a tag in the spec, so the copy path can never write into a mapped array.
+      - The pinned-buffer release after uploads goes (no uploads on a card any more).
+      - The worker's own check of the card's PCI bus was dropped again: the pool already compares the bus
+        ids of every worker at start-up (`verify_devices`, which nobody turns off).
+      Checks (card 6, free, 2026-12-17):
+      - [x] CPU tests unchanged: test_cardsnapshot, test_emri_move_workers, test_cardworkers,
+            test_emri_special_move, test_l2d_recipe: 101 OK (4 skipped: the card tests).
+      - [x] GPU tests in `tests/test_cardsnapshot.py` (`CARDWORKERS_TEST_GPU=<device>`): the worker equals
+            the main process with both arrays in one allocation at an offset and leaves the main arrays
+            unchanged; an in-place residual change is seen after `load_residuals`; two snapshots of one
+            container, 3 x (load_noise, 2 x load_residuals, release), each release keeps the other
+            scoring and the pool held after release is the same every block. Mutation check: a close that
+            unmaps the allocation entirely makes the last test fail (the worker dies on the next read).
+      - [x] `snapshot_gpu_check.py` (6 walkers, 713 x 8631 grid), committed code against IPC: three leaves
+            identical to the main process in both; noise 13.77 s -> 0.26 s; residuals per leaf 5.85, 0.94,
+            0.35 s -> 0.02-0.04 s; worker pool while loaded 20.05 -> 13.44 GiB (the arrays are 6.60 GiB);
+            after release 7.50 GiB in both.
+      - [x] `move_path_gpu_check.py` emri and mbh: likelihoods and bookkeeping templates identical to the main
+            process; pool held after release as with the committed code (EMRI 7.50, MBH 1.84 GiB; the
+            1.36 noted before for MBH is the pool's in-use figure).
+      - [x] Export with the main process on two cards (cards 6 and 7, next to the user's run, with their
+            leave; ~0.9 GiB added on card 7, 5 min limit): one split per card, one worker per card, the stub
+            container (its strategy without the noise model, since the stub orbits cannot be copied to a
+            second card). Both cards' arrays exported while device 0 is current, which stays current;
+            workers identical to the main process on both cards; main arrays unchanged; an in-place change on
+            the second card seen after the reload, the first card's results unchanged; three blocks, pool
+            held after release the same. Script: `gf_dev/card_workers/snapshot_two_cards_check.py`.
+      - [x] Cut-down runs (`make_run_check.py ... --modes workers`, one card, 6 walkers, 2 sources), MBH and
+            EMRI, each with the resume check: rebuilt = stored for all 6 walkers, difference 0.0 in both.
+            Workers mode active (one worker; noise 0.17 / 0.27 s, residuals 0.02 s per leaf). Peak card
+            memory of the worker: MBH 7.87 GiB, EMRI 14.08 GiB; host segments at most 0.14 / 1.65 GiB
+            (the bookkeeping templates only).
+            The same MBH run on the committed code, monitored (`run_monitor.py`, peaks over the run):
+            | | committed (copies) | IPC |
+            |---|---|---|
+            | worker, card | 14.47 GiB | 7.87 GiB |
+            | card in all | 30.72 GiB | 24.15 GiB |
+            | main process, card | 17.13 GiB | 17.13 GiB |
+            | worker, host resident | 15.93 GiB | 6.10 GiB |
+            | main process, host resident | 14.66 GiB | 9.71 GiB |
+            | shared-memory segments | 4.95 GiB | 0.14 GiB |
+            | noise load / first residual load | 12.2 s / 5.8 s | 0.17 s / 0.02 s |
+            The card saving is the size of the arrays (6.6 GiB for 6 walkers, 1.1 GiB per walker at this
+            grid), so 13.2 GiB per card in the user's 12-walker one-card run (by scaling, not measured).
+            Host memory of an EMRI worker in `move_path_gpu_check.py emri`: 11.78 GiB with IPC, 11.40 GiB
+            with the committed code, so removing the pinned-buffer release costs nothing there (no uploads
+            on a card any more); the 5.0 / 6.7 GiB recorded in step 4 predates later changes, not checked.
 
 ### What SOBBH would need (not done)
 
@@ -469,11 +534,11 @@ Ten findings. State after the fixes (all uncommitted on top of 6d2b0d9a):
 | 2 | `load_noise` put every card's noise in host memory at once (7 x 4.95 GiB) | fixed |
 | 3 | Clearing FEW's stored integrator error could silently stop working | fixed |
 | 4 | The mode was held in three fields (`_parallel`, `_run_threaded`, class default) | fixed |
-| 5 | Two ways to make per-source templates (EMRI override for threads, hook for workers) | deferred, see below |
+| 5 | Two ways to make per-source templates (EMRI override for threads, hook for workers) | done 2026-12-07: one templates function for threads and workers, see below |
 | 6 | Settings sent as hand-made (class, args, kwargs) triples in four places | fixed |
 | 7 | The `propose` wrapper's load/release was untested; one test set a private flag | fixed |
-| 8 | `noise_index` always equals `data_index` in the worker call | open (small) |
-| 9 | The `/proc` read at worker start-up fails on macOS | open (small) |
+| 8 | `noise_index` always equals `data_index` in the worker call | kept as it is (the user's decision, 2026-12-07) |
+| 9 | The `/proc` read at worker start-up fails on macOS | fixed 2026-12-07 |
 | 10 | 1,151 lines of one-off scripts in `gf_dev/card_workers/` | done 2026-12-07: reusable checks kept, README added, 15 scripts removed |
 
 What the fixes are:
@@ -497,10 +562,32 @@ What the fixes are:
   one-leaf stub of the parent `propose`, for a normal return and for an exception; it fails without the
   noise load and without the release. The missing-noise test now uses `pool.drop`.
 
-**5 is deferred on purpose.** The EMRI `_compute_like_chunk` override is not only a second way to make
-templates: it also skips the base class's emptying of the memory pool after each chunk. Folding it into
-the base path changes the threaded path that the multi-card comparison uses as its baseline, and needs a
-decision on that emptying. After the baseline is measured.
+**5 was deferred until the multi-card baseline, then done (2026-12-07).** The EMRI `_compute_like_chunk`
+override was not only a second way to make templates: it also skipped the base class's emptying of the
+memory pool after each chunk. Now:
+- `MultiGPUResidualAddRemoveMove.templates_for_split` (class attribute, `batched_templates` by default,
+  `single_source_templates` for EMRI) is the one function that turns a split's rows into the kernel's
+  arguments, in the threads (base `_compute_like_chunk`) and in the workers (`_worker_likelihood`). The EMRI
+  override, `_emri_signal_op` and the `worker_templates()` method are gone; the threaded path hands the
+  generators host rows, as the EMRI override did (`prepare_inputs` stays for `get_waveforms_here`).
+- The emptying keeps each move's behaviour: `EMPTY_POOL_PER_CHUNK` (True in the base class, so the MBH
+  move still empties after each chunk; False for EMRI). The question whether MBH needs it stays open: one
+  line to flip; the workers never empty per chunk and held their memory in the three-card runs.
+- The threaded path keeps its two fan-outs (templates, then kernel) and the main thread's synchronize.
+- Checked: `threads_path_gpu_check.py` on one card with the real generators (EMRI 12 rows,
+  `batch_size_per_gpu` 5; MBH 36 rows, no batching), before and after: likelihoods identical bit for bit,
+  same time per call (EMRI 2.94 / 2.93 s, MBH 0.56 / 0.55 s), same pool memory. CPU tests: the batched
+  base path is now also tested in serial and threads mode.
+
+**9:** `_resident_bytes()` returns `None` without `/proc`; the ready line then says "unknown". Tested with a
+worker whose start-up cannot read `/proc`.
+
+**Found on the way (2026-12-07):** `snapshot_gpu_check.py` sets `CUDA_VISIBLE_DEVICES` from its own first
+argument when imported, and `move_path_gpu_check.py emri|mbh <card>` imported `MainSide` from it (since
+25fa7f5a), which overwrote the variable with `'emri'`/`'mbh'`. That tool still worked (its runs on
+2026-12-02 and 2026-12-07 are fine): the lisatools imports before it start CUDA with the right card, in the
+main process and in each worker, which re-imports the script. A new script that imported `MainSide` first
+saw no card. `MainSide` now lives in `emri_common.py`, which sets nothing.
 
 Checked after the fixes: 14 test modules on CPU (340 tests; the same two errors in `test_l2d_ports`
 that the unchanged main checkout gave on 2026-12-01), and `move_path_gpu_check.py emri 7` and `mbh 7`

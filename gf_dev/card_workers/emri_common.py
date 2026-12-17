@@ -70,6 +70,15 @@ class OneCardHost:
         self.acs = np.asarray([_StubAC() for _ in range(num)], dtype=object)
 
 
+class MainSide(OneCardHost):
+    """The attributes ``CardSnapshot`` reads from a container, for one card of the main process."""
+
+    num_splits, domain_group_kwargs = 1, {}
+
+    def cpp_split(self, i):
+        return self.group
+
+
 def make_group(data, invC, d_d, device=0):
     """The per-card likelihood workspace over ``data`` and ``invC``, with the data terms ``d_d`` given."""
     import cupy as cp

@@ -1,5 +1,5 @@
 """Step 2 on a card: ``CardSnapshot`` with a run-sized residual and noise, EMRI likelihoods from the worker
-against the main process, transfer times and what the worker holds after release.
+against the main process, load times, and what the worker's pool holds while loaded and after release.
 
     PYTHONPATH=gf_dev/card_workers/wt_site python gf_dev/card_workers/snapshot_gpu_check.py [physical card, default 7]
 """
@@ -23,13 +23,10 @@ from lisatools.utils.cardworkers import CardWorkerPool
 NUM = 6
 
 
-class MainSide(sc.OneCardHost):
-    """The attributes ``CardSnapshot`` reads from a container, for one card of the main process."""
+def op_pool_bytes(ctx):
+    import cupy
 
-    num_splits, domain_group_kwargs = 1, {}
-
-    def cpp_split(self, i):
-        return self.group
+    return int(cupy.get_default_memory_pool().total_bytes())
 
 
 def op_like(ctx, rows, data_index):
@@ -54,7 +51,7 @@ def main():
             invC[:, i, i] = 1e40 * (1.0 + rng.random((NUM, sc.NT, sc.NF_ACTIVE)))
         from lisatools.domaincomputation import STFTComputationGroup
 
-        acs = MainSide(sc.make_settings(), data, invC, NUM, device=gpu)
+        acs = sc.MainSide(sc.make_settings(), data, invC, NUM, device=gpu)
         acs.group = STFTComputationGroup(acs, split_index=0, tdi_type="XYZ", force_backend="cuda12x")
         acs.group.d_d = cp.asarray(np.linspace(1.0, 2.0, NUM) * 1e3)
         gen = sc.make_generator()
@@ -74,6 +71,9 @@ def main():
                 print(f"leaf {leaf}: identical to the main process: {np.array_equal(ll_worker, ll_main)}  {ll_worker[:3]}", flush=True)
             print(f"noise ({invC.nbytes / 2**30:.2f} GiB) loaded in {t_noise:.2f} s; residuals ({data.nbytes / 2**30:.2f} GiB) "
                   f"per leaf in {', '.join(f'{t:.2f}' for t in times)} s")
+            (loaded,) = pool.run(op_pool_bytes)
+            print(f"worker pool while loaded: {loaded / 2**30:.2f} GiB (the residuals and noise are "
+                  f"{(data.nbytes + invC.nbytes) / 2**30:.2f} GiB, read in place on a card)")
             print(f"worker pool held after release: {snapshot.release()[0] / 2**30:.2f} GiB")
         finally:
             pool.close()

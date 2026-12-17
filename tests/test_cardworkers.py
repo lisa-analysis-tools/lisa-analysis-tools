@@ -82,6 +82,16 @@ def op_has(ctx, name):
     return name in ctx.objects
 
 
+def init_without_proc(ctx):
+    """Start-up as on a system without ``/proc`` (macOS): the worker cannot read its resident memory."""
+    from lisatools.utils import cardworkers
+
+    def no_proc(path, *args, **kwargs):
+        raise FileNotFoundError(path)
+
+    cardworkers.open = no_proc  # found before the built-in by the module's own functions
+
+
 class VisibleDeviceTest(unittest.TestCase):
     def test_plain_id_when_parent_unset(self):
         self.assertEqual(visible_device_for(5, None), "5")
@@ -252,6 +262,16 @@ class CardWorkerPoolFailureTest(unittest.TestCase):
         with self.assertRaises(CardWorkerError) as raised:
             CardWorkerPool(num_workers=2, initializer=op_die)
         self.assertIn("before its start-up", str(raised.exception))
+
+    def test_worker_starts_without_proc(self):
+        with self.assertLogs("lisatools.utils.cardworkers", "INFO") as logs:
+            pool = CardWorkerPool(num_workers=1, initializer=init_without_proc)
+        try:
+            self.assertIsNone(pool.worker_info[0]["resident_bytes"])
+            self.assertIn("resident memory unknown", "\n".join(logs.output))
+            self.assertEqual(pool.run(op_identity, [(3,)]), [(0, None, (3,), {})])
+        finally:
+            pool.close()
 
     def test_close_is_idempotent_and_refuses_work(self):
         pool = CardWorkerPool(num_workers=1, initializer=None)
