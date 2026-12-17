@@ -345,8 +345,13 @@ init kwargs. The main process keeps its replicas for the bookkeeping waveforms.
       - [x] `move_path_gpu_check.py` emri and mbh: likelihoods and bookkeeping templates identical to the main
             process; pool held after release as with the committed code (EMRI 7.50, MBH 1.84 GiB; the
             1.36 noted before for MBH is the pool's in-use figure).
-      - [ ] Export with the main process on two cards (the raw driver call under the split's device):
-            needs two free cards; not run (cards 0-5 held by other users' jobs, 7 by the user's run).
+      - [x] Export with the main process on two cards (cards 6 and 7, next to the user's run, with their
+            leave; ~0.9 GiB added on card 7, 5 min limit): one split per card, one worker per card, the stub
+            container (its strategy without the noise model, since the stub orbits cannot be copied to a
+            second card). Both cards' arrays exported while device 0 is current, which stays current;
+            workers identical to the main process on both cards; main arrays unchanged; an in-place change on
+            the second card seen after the reload, the first card's results unchanged; three blocks, pool
+            held after release the same. Script: `gf_dev/card_workers/snapshot_two_cards_check.py`.
       - [x] Cut-down runs (`make_run_check.py ... --modes workers`, one card, 6 walkers, 2 sources), MBH and
             EMRI, each with the resume check: rebuilt = stored for all 6 walkers, difference 0.0 in both.
             Workers mode active (one worker; noise 0.17 / 0.27 s, residuals 0.02 s per leaf). Peak card
