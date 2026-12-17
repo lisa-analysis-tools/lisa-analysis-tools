@@ -17,14 +17,40 @@ move), from November 2026.
 | setting | value | why |
 | --- | --- | --- |
 | gate statistic | the largest stored cold $\sqrt{2F}$ | it lies within 0.26 of the one-peak model in the 9 bands an injected source explains, while the median lies 0.2 to 1.6 below: the cold walkers sit on several peaks of $F$ without mixing. The FD rule (the minimum above 8) passed 1 of 11 bands |
-| `snr_eff_threshold` | 7.5 | the posterior odds of one more source (global $f_0$ prior) break even at a stage-1 maximum near 8.0, an effective SNR of 7.5; no noise-only band favours a birth, but the unresolved galaxy makes peaks up to 7.7 |
-| `galfor_inflation_factor` | 1.3 | the median of $(\rho_\mathrm{pop}/\rho_\mathrm{search})^2$ over the group's sources is 1.28 (1.25 to 1.34) |
-| thresholds | 7.16 below 6 mHz, 8.01 above | the gate's formula for both targets at 300 stored steps of 32 walkers |
+| `snr_eff_threshold` | 5.5 (7.5 until 2026-12-16) | 7.5: the posterior odds of one more source (global $f_0$ prior) break even at a stage-1 maximum near 8.0, an effective SNR of 7.5; no noise-only band favours a birth, but the unresolved galaxy makes peaks up to 7.7. 6.5: the gate test of the accumulated union in the sampling-example harness (one band at 2.49 to 3.24 mHz, the union collected over 300 sweeps and then frozen). 5.5: of two band runs at the targets 6.5 and 5.5, the lower one holds more catalogue sources, see the band runs below |
+| `galfor_inflation_factor` | 1.0 (1.3 until 2026-12-16) | 1.3: the median of $(\rho_\mathrm{pop}/\rho_\mathrm{search})^2$ over the group's sources is 1.28 (1.25 to 1.34). 1.0: the harness's gate test ran its target on noise that holds the foreground, without a lower target below 6 mHz |
+| thresholds | 6.18 in every band (7.09 at the target 6.5; 7.16 below 6 mHz and 8.01 above with the values until 2026-12-16) | the gate's formula at 300 stored steps of 32 walkers |
+| `search_walker` | `"random"` | under the union rule the walker drawn uniformly and the one with the highest likelihood gave the same true-source counts in the harness; the max-likelihood walker with the replace rule ran away from the others |
 | stage 1 | 6 temperatures, 500 + 300 steps | the search takes 783 s against 3656 s with 24 temperatures, and the maxima repeat within 0.06; a burn-in of 250 or 100 stored steps lost 10 and 6 of 72 passing bands (all near the threshold) and gained none |
 | stage 2 | 12 temperatures with $T = 10$, 400 + 500 steps | shorter chains kept only 8 to 38 % of the proposal's effective sample size (ESS), while stage 2 takes 6 to 16 % of a search |
 | proposal basis | $\theta_\pm$ with $\lambda$ periodic, the four copies drawn | 17.4 times the summed ESS of the FD move's six-column mixture with uniform phases, the gain coming from the phases; a proposal drawn with $\psi$ below $\pi$ and the same density at $\psi + \pi$ would be biased |
 | number of components | production's BIC choice | it reaches 77 to 86 % of the best summed ESS of a scan; a held-out selection fitted the chains better but gave less ESS |
 | `search_interval` | 1, a search at every propose of the move | end to end, at propose 500 a cold walker holds 52 % of the 70 injected sources the start candidates missed, against 48 and 47 % in two runs with a search at every fifth propose, at 183 s against 144 s per propose; per hour the two are level up to about 10 h, and at about 20 h every propose leads by 3 to 4 points, 1.5 times the scatter between the two runs |
+
+### The gate's target in two band runs
+
+Two runs that differ only in `snr_eff_threshold` (6.5 and 5.5), from 2026-12-17: the Mojito data between 2.983 and
+3.123 mHz over 714 days, with the catalogue sources outside the sampled $f_0$ range (2.993 to 3.110 mHz) subtracted;
+8 walkers on one H100; the resolvability prior on; the start from the galaxy search's candidates in the range; every
+iteration in the burn-in, with the prior move, the F-statistic move and the split and merge drawn at 0.1, 0.5 and 0.4.
+The catalogue holds 588 sources in the sampled range, 304 of them in the list of the iterative subtraction (SNR
+above 7).
+
+Each leaf of a walker falls in one class. *Listed*: it matches a source of that list one to one, with an overlap of at
+least 0.75. *Faint*: it matches another catalogue source. *Blend*: neither, but at least half of it is true signal.
+*Noise*: none of these. The means over 4 walkers:
+
+| iteration | target | leaves | listed | faint | blend | noise |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100 | 6.5 | 329.2 | 251.8 | 11.5 | 51.2 | 14.8 |
+| 100 | 5.5 | 356.5 | 261.2 | 20.8 | 54.2 | 20.2 |
+| 110 | 6.5 | 330.0 | 251.0 | 14.5 | 49.5 | 15.0 |
+| 110 | 5.5 | 358.8 | 260.5 | 20.5 | 53.0 | 24.8 |
+
+The lower target holds 9 to 10 more listed sources and 6 to 9 more faint ones, and 5 to 10 more noise leaves. Of its 27
+to 29 extra leaves, 80 % are true signal at iteration 100 and 66 % at iteration 110. Both runs were still in the
+burn-in, with the number of leaves still rising (by 0.8 and 2.3 from iteration 100 to 110). The default is the lower
+target.
 
 ## Checks of the port
 
