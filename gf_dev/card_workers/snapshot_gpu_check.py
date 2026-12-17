@@ -23,15 +23,6 @@ from lisatools.utils.cardworkers import CardWorkerPool
 NUM = 6
 
 
-class MainSide(sc.OneCardHost):
-    """The attributes ``CardSnapshot`` reads from a container, for one card of the main process."""
-
-    num_splits, domain_group_kwargs = 1, {}
-
-    def cpp_split(self, i):
-        return self.group
-
-
 def op_like(ctx, rows, data_index):
     out = sc.likelihoods(ctx.objects["generator"], ctx.objects["likelihood"].group, rows, data_index)
     sc.drop_few_last_error()
@@ -54,7 +45,7 @@ def main():
             invC[:, i, i] = 1e40 * (1.0 + rng.random((NUM, sc.NT, sc.NF_ACTIVE)))
         from lisatools.domaincomputation import STFTComputationGroup
 
-        acs = MainSide(sc.make_settings(), data, invC, NUM, device=gpu)
+        acs = sc.MainSide(sc.make_settings(), data, invC, NUM, device=gpu)
         acs.group = STFTComputationGroup(acs, split_index=0, tdi_type="XYZ", force_backend="cuda12x")
         acs.group.d_d = cp.asarray(np.linspace(1.0, 2.0, NUM) * 1e3)
         gen = sc.make_generator()

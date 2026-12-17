@@ -38,7 +38,6 @@ from lisatools.utils.cardsnapshot import (
     templates_segment_name,
 )
 from lisatools.utils.cardworkers import CardWorkerPool, as_recipe, build_from_recipe
-from snapshot_gpu_check import MainSide
 
 WALKERS = 6  # containers on the card
 
@@ -105,7 +104,7 @@ def main():
         invC = cp.zeros((WALKERS, sc.NCH, sc.NCH, sc.NT, sc.NF_ACTIVE), dtype=cp.complex128)
         for i in range(sc.NCH):
             invC[:, i, i] = 1e40 * (1.0 + rng.random((WALKERS, sc.NT, sc.NF_ACTIVE)))
-        acs = MainSide(sc.make_settings(), data, invC, WALKERS, device=gpu)
+        acs = sc.MainSide(sc.make_settings(), data, invC, WALKERS, device=gpu)
         acs.group = STFTComputationGroup(acs, split_index=0, tdi_type="XYZ", force_backend="cuda12x")
         acs.group.d_d = cp.asarray(np.linspace(1.0, 2.0, WALKERS) * 1e3)
         gen = spec.make_generator()
