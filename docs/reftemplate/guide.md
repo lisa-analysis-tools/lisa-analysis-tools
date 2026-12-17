@@ -91,6 +91,13 @@ template, start_freqs, start_times = het(*[[v, v] for v in theta0])
   takes the reference's harmonic list, as the heterodyned rows do. Otherwise it selects its own, and
   where it differs (4 of 15 proposals at one step, 36 d source) its template is `err` 0.6-2.7 away.
   Since 2026-12-16 this is the default; `pin_fallback_modes=False` gives the free selection.
+  Since 2026-12-17 the reference's list is selected at `reference_threshold_factor = 0.01` times the
+  `set_reference` call's `mode_selection_threshold` (its keyword, else FEW's call default): on 30
+  Run 2 proposals it always held the proposal's own list and beat the free selection on 30/30
+  (median error ratio 0.099), see `scripts/validation/emri_run2_results/mode_margin/README.md`. It
+  costs on CPU 2.6x the harmonics, 1.6x the fast-path call, up to 2.75x the reference setup and up
+  to 354 MB of reference tables (GPU unmeasured); `reference_threshold_factor=1` keeps the call's
+  own list.
 - MBHB: the default is the on-the-fly waveform, run on the reference's merger day once a reference
   is set; `fallback=` takes the dense `PhenomTHMTDIWaveform` on the same STFT grid, with
   `method="sparse"` and `merger_response="onfly"` (native Hermite accepts only `fallback=None`
