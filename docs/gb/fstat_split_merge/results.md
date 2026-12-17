@@ -25,6 +25,7 @@ harness and with local unit tests, outside this repository; the runs from 8 mHz 
 | `ANTENNA_FLOOR` | 1 per rad$^2$ | the analytic width lies within a factor of 3 of the Fisher proposal's at every tested source for floors of 0.5 to 200, and at synthetic sources on the ecliptic plane for 0.5 to 5; 1 lies closest |
 | `RHO_REF`, `RIDGE_FRACTION` | 4.5, 1e-3 | set by hand, not scanned |
 | seed grid of the searches | 192 sky points, 5 values of $\dot f$ | it finds the source in 16 of 18 window searches at 62 s each; no grid finds 12 of 18 at 34 s, and 768 points with 21 values find 6 of 6 at 309 s |
+| windows per call of the searches | as many as the device memory holds, at most 640; 32 bytes per padded entry of the seed ranking, 2048 bytes per stage row | one call of 640 windows takes 13.2 s per window against 15.7 s in calls of 40; the seed ranking takes 18 to 28 bytes per padded entry, and a stage 0.42 GiB whatever its rows, which the headroom of the budget covers (see the windows per call below) |
 
 ## Checks
 
@@ -81,3 +82,41 @@ the split and merge takes 241 s in the kept iterations, against 192 s for the pr
 3.5 h for the two searches (132 windows, 397 fits; the seed grids 48 percent, the two stages 25 and 27 percent); after
 it the move searches a few windows per propose until the search part is fixed. On the two bands the move's own step
 takes 26 s per iteration against 2.2 s for the prior move's, of which the kernel calls take 32 percent.
+
+## Windows per call
+
+The searches ran in calls of 40 windows until 2026-12-16, the size of the first production test. The probes below
+time other sizes on one H100: the kind raw data on one walker of a full-band Mojito run (2410 windows), each size on
+the same windows.
+
+| windows | $f_0$ of the windows | windows per call | seconds per window | fits | device memory above the start |
+| --- | --- | --- | --- | --- | --- |
+| the first 160 | 0.35 to 1.17 mHz | 160 | 9.71 | 174 | 1.44 GiB |
+| | | 80 | 9.93 | 170 | 0.63 GiB |
+| | | 40 | 11.00 | 169 | 0.28 GiB |
+| the first 640 | 0.35 to 1.98 mHz | 640 | 13.15 | 1095 | 5.58 GiB |
+| | | 320 | 13.68 | 1095 | 2.90 GiB |
+| | | 40 | 15.70 | 1096 | 0.27 GiB |
+
+One call of 640 windows is 16 % faster per window than calls of 40, and calls of 320 are 13 % faster; on the first 160
+windows the gains are 12 % (one call) and 10 % (calls of 80). The number of fits differs by at most 5 between the
+sizes.
+
+The seed ranking pads every window of a call to the call's largest seed grid, and the grids grow with the frequency.
+The card check therefore took the last 120 of the 2410 windows (8.20 to 20.38 mHz, seed grids of 72 960 to 1 325 568
+entries) on two A100s, with first guesses of the two constants: 48 bytes per padded entry and 4096 bytes per stage
+row. At the real budget of 61.1 GiB per card the rule puts all 120 in one call. With the budget forced down to
+2.91 GiB it gives calls of 113 and 7 windows, and the search ran with them in 2901 s. The peaks of each phase above
+its start:
+
+| phase | peak | size |
+| --- | --- | --- |
+| seed ranking | 0.82 GiB | 49.2 million padded entries: 18 bytes per entry |
+| stage 1 and stage 2 | 0.42 GiB | the same for 192 to 43 392 rows |
+| mixture fit | 0.87 GiB | it sizes its own chunks from the free memory |
+
+The unit test of the seed ranking on a card gives 28 bytes per padded entry at 7.5 million padded entries. The
+constants were set from these peaks: 32 bytes per padded entry, above both measured values, and 2048 bytes per stage
+row. A stage does not grow with its rows at these sizes, so its fixed 0.42 GiB comes out of the headroom and the bytes
+per row are an allowance on top. The search has not run on a card with the final constants; they change only how
+many windows a call takes, which the unit tests cover.

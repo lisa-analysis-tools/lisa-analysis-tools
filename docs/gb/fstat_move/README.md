@@ -112,7 +112,11 @@ While the memory is not fixed (the burn-in), the split and merge also makes the 
 before the search part is rebuilt. It takes the walker with the highest likelihood and the sources
 of that walker's cold chain in the interior bands. Around each source it opens a window of plus and minus the reach
 window W of the source's band (half the own-source width at the band's centre), cut at the band's edges; windows of one
-band that overlap become one. The windows go to `FStatResidualSearch` in calls of up to 40. In each window the first
+band that overlap become one. The windows go to `FStatResidualSearch` in calls that the device memory holds, at most
+640 windows each: the seed ranking pads every window of a call to the call's largest seed grid, so a call takes as many
+consecutive windows as their padded ranking and their stage rows fit the free memory of the cards less the band
+buffers' headroom (`FStatResidualSearch.call_window_counts`). The cap bounds what a stopped search loses, since the
+fits of the residual plus sources are saved after each call. In each window the first
 stage starts from the best rows of a seed grid that is scored on the input of the search: f0 nodes one bin apart, five
 fdot values two drift bins apart on the line of constant mid-span frequency through each source, and 192 sky points. The
 two stages, the gate and the mixture fit then run as in this move. A window that passes the gate has the best row of its
