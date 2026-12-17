@@ -41,7 +41,7 @@ python gf_dev/card_workers/summarize_runs.py <scratch>/emri threads workers
 |---|---|
 | `move_path_gpu_check.py emri\|mbh <card>` | a move's worker path against the same generator in the main process: likelihoods and bookkeeping templates bit for bit, timings, what a worker holds after release |
 | `threads_path_gpu_check.py emri\|mbh <card> save\|compare <file>` | the move's own threaded `compute_like` (production batching): keeps its likelihoods, or compares them bit for bit with kept ones, e.g. before and after a change; times and pool memory |
-| `snapshot_gpu_check.py <card>` | `CardSnapshot` with run-sized residual and noise; EMRI likelihoods from a worker |
+| `snapshot_gpu_check.py <card>` | `CardSnapshot` with run-sized residual and noise; EMRI likelihoods from a worker against the main process over three leaves, load times, the worker's pool while loaded and after release |
 | `mbh_fft_batch.py` | the MBH generator with `fft_batch_size` 8 and 12: identical outputs, when the call returns |
 | `emri_common.py`, `mbh_common.py` | the run's generators and stored coordinates (`emri_coords.npy`, `mbh_coords.npy`) |
 
