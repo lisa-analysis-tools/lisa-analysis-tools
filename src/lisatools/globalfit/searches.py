@@ -23,6 +23,7 @@ if typing.TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 GMM_KWARGS = dict(weight_concentration_prior_type='dirichlet_process', covariance_type='full', n_init=5, warm_start=True, init_params='k-means++')
+GMM_MAX_SAMPLES = 5000
 
 def pad_ladder(betas: typing.Optional[np.ndarray | list[float]], ntemps: int) -> np.ndarray:
     """A branch's (subset) ladder padded with its last rung to ``ntemps``; ``None`` -> no scaling (all ones).
@@ -828,7 +829,7 @@ class BaseSearchInterface(ABC):
         for leaf in range(num_leaves):
             logger.info(f"Fitting GMM to samples of leaf {leaf} with shape {samples[leaf].shape}")
             gmm = CustomBayesianGaussianMixture(n_components=8, random_state=42, **GMM_KWARGS)
-            gmm.fit(samples[leaf])
+            gmm.fit(samples[leaf][:GMM_MAX_SAMPLES])
             logger.info(f"GMM fitted")
 
             gmm_models.append(gmm)
