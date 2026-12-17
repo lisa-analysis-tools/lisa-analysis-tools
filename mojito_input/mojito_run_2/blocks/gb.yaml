@@ -199,7 +199,7 @@ extra_moves:
       # pe_move's value where pe_move sets it, the default shown otherwise
       fstat_settings:  # The search's settings; None takes the defaults of :class:`GBFStatSettings`.
         # arguments of GBFStatSettings
-        # Proposes of the move from one search to the next; between searches the latest proposal stays
+        # Proposes of the move from one search to the next; between searches the union's proposal stays
         search_interval: 1
         # What each search saves to output_dir: "none", "summary" (per-band values, the mixtures, the times) or "full"
         # (also the chains, megabytes per search on tens of bands)
@@ -217,17 +217,21 @@ extra_moves:
         # betas_2: [1.0, 0.8333333333333334, 0.6944444444444445, 0.5787037037037037, 0.4822530864197532, 0.40187757201646096, 0.3348979766803842, 0.2790816472336535, 0.2325680393613779, 0.19380669946781492, 0.1615055828898458, 0.1]
         # burn_2: 400
         # nsteps_2: 500
-        # The gate's effective-SNR target on the settled noise, where a birth under the global f0 prior breaks even
-        # snr_eff_threshold: 7.5
-        # The foreground's inflation of the noise PSD below shutoff_high_frequency_threshold, which lowers a source's
-        # effective SNR by its square root: the median over the population
-        # galfor_inflation_factor: 1.3
+        # The gate's effective-SNR target on the searched walker's noise (cut on the largest stored sqrt(2F): 7.09 at
+        # 32 walkers x 300 steps)
+        # snr_eff_threshold: 6.5
+        # The foreground's inflation of the noise PSD below shutoff_high_frequency_threshold: the target there is
+        # snr_eff_threshold / sqrt(galfor_inflation_factor); 1 keeps one target in every band
+        # galfor_inflation_factor: 1.0
         # Two separate shutoffs (Hz): a band wholly above the high threshold or wholly below the low threshold is shut
         # off after shutoff_band_iteration searches in a row without a detection; None turns that shutoff off. The
         # gate also reads the high threshold as the foreground's upper edge, below which its target is lower (None: no
         # band below)
         # shutoff_high_frequency_threshold: 0.006
         # shutoff_low_frequency_threshold: 0.0006
+        # The cold walker whose residual a search reads: "random" (drawn uniformly at each search) or "max_ll" (the
+        # highest likelihood)
+        # search_walker: random
         # Eryn's progress bar for each stage's band samplers: one bar of its burn-in and stored steps over all bands
         # progress: true
         # Folder of the search log (fstat_search.log) and of the saved records; the recipe builders fill
@@ -296,8 +300,12 @@ extra_moves:
     weight: 0.2
     # recipe stage name (recipe.kwargs.stages) -> the share in that stage; left-out stages take weight
     stage_weights: {burn-in: 0.4}
-    # recipe stage name -> what the stage sets on this move alone (the block's `stages` set every move of the block)
-    stages: {}
+    # recipe stage name -> what the stage sets on this move alone (the block's `stages` set every move of the block).
+    # The union of the searches' fits collects in burn-in and tune and freezes when the kept iterations start; the
+    # stock recipe refuses the move without this.
+    stages:
+      pe:
+        attributes: {apply_settings: {fix_search_part: true}}
   split_merge:
     class: GBFStatSplitMergeRJMove
     kwargs: {}

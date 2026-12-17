@@ -353,6 +353,17 @@ def stage_move_attributes(cfg: RunConfig, stage: str, order: list[str] | None = 
     return out
 
 
+def fixes_move_search_part(cfg: RunConfig, name: str, key: str, stage: str, order: list[str]) -> bool:
+    """Whether the stage attributes in force in ``stage`` call ``apply_settings(fix_search_part=True)`` on the extra
+    move ``key`` of block ``name``: through the block's ``stages`` (every move of the block) or the move's own."""
+    attributes = stage_move_attributes(cfg, stage, order)
+    for target in (name, f"{name}.{key}"):
+        value = attributes.get(target, {}).get("apply_settings")
+        if isinstance(value, dict) and value.get("fix_search_part") is True:
+            return True
+    return False
+
+
 def fixes_search_part(cfg: RunConfig, name: str, stage: str, order: list[str]) -> bool:
     """Whether the block's stage attributes in force in ``stage`` call ``apply_settings(fix_search_part=True)`` on
     its moves (the block's ``stages``, or those of an ``extra_moves`` entry)."""
@@ -640,7 +651,7 @@ def gb_moves(block, cls, ctx: RecipeContext, engine_info, curr, acs, priors, sta
     holds the split and merge without record files, one search memory is made for it and for the search move."""
     from lisatools.globalfit.moves.gbdebug import GBDebugSettings
     from lisatools.globalfit.recipe import (
-        default_gb_debug_settings, make_fstat_search_memory, make_gb_resolvability,
+        default_gb_debug_settings, make_fstat_search_memory, make_fstat_union, make_gb_resolvability,
     )
 
     from .blocks.gb import reads_search_memory
@@ -682,6 +693,20 @@ def gb_moves(block, cls, ctx: RecipeContext, engine_info, curr, acs, priors, sta
         for class_name, move_kwargs in moves_kwargs:
             if class_name == "GBFStatRJMove" or reads_search_memory(class_name, move_kwargs):
                 move_kwargs["fstat_search_memory"] = memory
+    fstat_keys = [key for key, spec in block.extra_moves.items() if spec.class_name == "GBFStatRJMove"]
+    if fstat_keys and not hasattr(ctx.cfg.recipe, "file"):
+        # * the union collects in the stages before the last and freezes when the last (the kept iterations) starts
+        order = make_stock_recipe(ctx.cfg.recipe.class_name, ctx.cfg.recipe.kwargs).stage_names
+        for key in fstat_keys:
+            if len(order) < 2 or not fixes_move_search_part(ctx.cfg, block.type, key, order[-1], order):
+                raise ValueError(
+                    f"the {block.type} extra move {key!r} (GBFStatRJMove) collects its F-statistic union in the "
+                    "burn-in and tuning stages and must freeze it when the kept iterations start. The stock recipe "
+                    "needs a stage before the last (recipe stages, or burn_in_iterations), and by the last stage "
+                    f"({order[-1]!r}): stages: {{{order[-1]}: {{attributes: {{apply_settings: "
+                    "{fix_search_part: true}}}}} (on the block, or on the extra move); or use a recipe file whose "
+                    "step of the kept iterations calls apply_settings(fix_search_part=True) on the move."
+                )
     move = cls(
         *parts.args,
         **parts.kwargs,
@@ -710,6 +735,7 @@ def gb_moves(block, cls, ctx: RecipeContext, engine_info, curr, acs, priors, sta
             extra_kwargs["fstat_settings"] = default_fstat_settings(
                 extra_kwargs.get("fstat_settings"), curr.general_info.artifacts_file_dir
             )
+            extra_kwargs["fstat_union"] = make_fstat_union(curr, key)
         # * the same band machinery as the pe_move, so the moves share the GB ladder
         extra = find_class(spec.class_name, (entry.module,))(
             *parts.args,

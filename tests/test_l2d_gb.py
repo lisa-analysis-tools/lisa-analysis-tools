@@ -145,7 +145,9 @@ class GBSchemaTest(_GBConfig):
         self.assertEqual(kwargs["debug_settings"], GBDebugSettings(mem_probe=True))
 
     def test_stage_attributes_of_the_block_and_of_one_extra_move(self):
-        from lisatools.globalfit.stock.l2d.build_recipe import fixes_search_part, stage_move_attributes
+        from lisatools.globalfit.stock.l2d.build_recipe import (
+            fixes_move_search_part, fixes_search_part, stage_move_attributes,
+        )
 
         extra = {"class": "GBFStatRJMove", "weight": 0.1}
         fix = {"apply_settings": {"fix_search_part": True}}
@@ -172,6 +174,11 @@ class GBSchemaTest(_GBConfig):
         block_level = self.config({**seeded, "stages": {"pe": {"attributes": fix}}}, burn_in=True)
         self.assertTrue(fixes_search_part(block_level, "gb", "pe", order))
         self.assertFalse(fixes_search_part(self.config(seeded, burn_in=True), "gb", "pe", order))
+        # * per move: the move's own stages or the block's, not another extra move's
+        self.assertFalse(fixes_move_search_part(cfg, "gb", "fstat", "pe", order))
+        self.assertTrue(fixes_move_search_part(cfg, "gb", "second", "pe", order))
+        self.assertFalse(fixes_move_search_part(cfg, "gb", "second", "burn-in", order))
+        self.assertTrue(fixes_move_search_part(block_level, "gb", "fstat", "pe", order))
 
         for stages, message in (
             ({"later": {"attributes": {"a": 1}}}, "extra_moves x stages ['later'] are not recipe"),

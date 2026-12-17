@@ -5670,6 +5670,8 @@ class FStatSearchMemory:
 
 # The levels of GBFStatSettings.save_search_records
 FSTAT_RECORD_LEVELS = ("none", "summary", "full")
+# The rules that pick the cold walker whose residual a search of GBFStatRJMove reads
+FSTAT_SEARCH_WALKERS = ("random", "max_ll")
 
 
 @dataclass
@@ -5677,7 +5679,8 @@ class GBFStatSettings:
     """Settings of :class:`GBFStatRJMove`: its search of the bands, the search's schedule and what a search writes.
 
     The defaults are the reviewed values, from the study on a benchmark group of 11 bands near 2.83 mHz
-    (``docs/gb/fstat_move/results.md``).
+    (``docs/gb/fstat_move/results.md``); the gate's target and the searched walker come from the gate test of the
+    accumulated union in the sampling-example harness (2026-12-16).
     """
 
     # Walkers of each band's sampler, in both stages
@@ -5692,11 +5695,12 @@ class GBFStatSettings:
     betas_2: tuple[float, ...] = tuple(float(1.2**-power) for power in range(11)) + (0.1,)
     burn_2: int = 400
     nsteps_2: int = 500
-    # The gate's effective-SNR target on the settled noise, where a birth under the global f0 prior breaks even
-    snr_eff_threshold: float = 7.5
-    # The foreground's inflation of the noise PSD below shutoff_high_frequency_threshold, which lowers a source's
-    # effective SNR by its square root: the median over the population
-    galfor_inflation_factor: float = 1.3
+    # The gate's effective-SNR target on the searched walker's noise (cut on the largest stored sqrt(2F): 7.09 at
+    # 32 walkers x 300 steps)
+    snr_eff_threshold: float = 6.5
+    # The foreground's inflation of the noise PSD below shutoff_high_frequency_threshold: the target there is
+    # snr_eff_threshold / sqrt(galfor_inflation_factor); 1 keeps one target in every band
+    galfor_inflation_factor: float = 1.0
     # Two separate shutoffs (Hz): a band wholly above the high threshold or wholly below the low threshold is shut off
     # after shutoff_band_iteration searches in a row without a detection; None turns that shutoff off. The gate also
     # reads the high threshold as the foreground's upper edge, below which its target is lower (None: no band below)
@@ -5704,8 +5708,11 @@ class GBFStatSettings:
     shutoff_low_frequency_threshold: Optional[float] = 6e-4
     # Searches in a row without a detection after which a band in a shutoff range is shut off
     shutoff_band_iteration: int = 2
-    # Proposes of the move from one search to the next; between searches the latest proposal stays
+    # Proposes of the move from one search to the next; between searches the union's proposal stays
     search_interval: int = 1
+    # The cold walker whose residual a search reads: "random" (drawn uniformly at each search) or "max_ll" (the
+    # highest likelihood)
+    search_walker: str = "random"
     # Eryn's progress bar for each stage's band samplers: one bar of its burn-in and stored steps over all bands
     progress: bool = True
     # What each search saves to output_dir: "none", "summary" (per-band values, the mixtures, the times) or "full"
@@ -5724,6 +5731,14 @@ class GBFStatSettings:
             raise ValueError(
                 f"fstat_settings: save_search_records must be one of {list(FSTAT_RECORD_LEVELS)}, not "
                 f"{self.save_search_records!r}"
+            )
+        if self.search_walker not in FSTAT_SEARCH_WALKERS:
+            raise ValueError(
+                f"fstat_settings: search_walker must be one of {list(FSTAT_SEARCH_WALKERS)}, not {self.search_walker!r}"
+            )
+        if not float(self.galfor_inflation_factor) > 0.0:
+            raise ValueError(
+                f"fstat_settings: galfor_inflation_factor must be positive, not {self.galfor_inflation_factor}"
             )
         low_edge, high_edge = self.shutoff_low_frequency_threshold, self.shutoff_high_frequency_threshold
         if low_edge is not None and high_edge is not None and not float(low_edge) < float(high_edge):
@@ -6946,31 +6961,314 @@ class FStatResidualSearch(FStatSearchBase, LISAToolsParallelModule):
         self._next_record += 1
 
 
+class FStatUnion:
+    """The accumulated union of the band fits of every search of :class:`GBFStatRJMove`, whose mixture is the move's RJ
+    proposal.
+
+    Every fit of a usable band is kept; nothing is replaced or removed. A band holds many sources, so one fit can span
+    several f0 peaks: the fit's components, sorted by f0, are cut into peaks where two neighbours lie more than
+    ``GROUP_HALF_WIDTH_BINS`` bins (1 / Tobs) apart. Peaks of the same band whose f0 lies within that width of a group's
+    anchor form one source group: a peak joins the nearest such group, or starts one with its own f0 as the anchor.
+
+    A group's weight is the mean, over the fits that hold it, of the peak's share of its fit, so a side peak that took
+    a small part of a chain stays small. Each fit inside a group has the same share of it, and inside a peak the fitted
+    component weights apply. With one peak per fit every group has the same weight. :meth:`freeze` fixes the union for
+    the rest of the run, so that the kept steps have a fixed proposal.
+
+    The union is bound to the run's bin width once (:meth:`bind`); it saves itself after every change.
+
+    Args:
+        path: The file the union saves itself to and loads at the bind; None keeps it in memory only.
+        resume: True for a run that resumes: the bind then loads the file when it exists. False for a run that starts
+            fresh: the bind then raises ValueError when the file exists, so that a file left by an earlier run in the
+            same folder cannot seed a new run.
+    """
+
+    # Largest f0 gap (bins of 1 / Tobs) inside a peak of a fit, and half width of the window around a group's anchor
+    GROUP_HALF_WIDTH_BINS = 0.5
+    # A fit's seven component parts, in the order of FullGaussianMixtureModel's arguments
+    PARTS = ("weights", "means", "covs", "invcovs", "dets", "mins", "maxs")
+    # A fit's numbers saved as floats
+    FLOAT_KEYS = ("low_mhz", "high_mhz")
+    # The bin width of a restarted run is computed again, so two widths agree when they agree to this
+    BIN_RELATIVE_TOLERANCE = 1e-12
+    # The format of the file, stored in it (2: a group per component; 1 had one per fit)
+    FILE_FORMAT = 2
+
+    def __init__(self, path=None, resume=False):
+        self.path = None if path is None else os.fspath(path)
+        self.resume = bool(resume)
+        self._bin_mhz = None
+        # one dict per fit: the seven parts (host arrays), the group of each component, its band, search number and walker
+        self._fits = []
+        # one (band id, f0 in mHz) per group
+        self._anchors = []
+        self._frozen = False
+
+    def bind(self, bin_mhz):
+        """Bind the union to the run's bin width (1 / Tobs in mHz) and load the file when the run resumes.
+
+        A second bind with the same width does nothing. Raises ValueError for a width that is not positive, a second
+        bind or a file with another width, a file of a run that does not resume, and a file that cannot be read.
+        """
+        bin_mhz = float(bin_mhz)
+        if not np.isfinite(bin_mhz) or bin_mhz <= 0.0:
+            raise ValueError(f"the union's bin width must be positive, not {bin_mhz}")
+        if self._bin_mhz is not None:
+            self._require_same_bin(bin_mhz, "this bind")
+            return
+        file_exists = self.path is not None and os.path.exists(self.path)
+        if file_exists and not self.resume:
+            raise ValueError(f"the F-statistic union file {self.path} exists, but this run does not resume: remove "
+                             "the file, use another folder, or bind a union made with resume=True")
+        self._bin_mhz = bin_mhz
+        if file_exists:
+            try:
+                self._load()
+            except Exception:
+                self._bin_mhz = None
+                raise
+
+    @property
+    def is_bound(self):
+        return self._bin_mhz is not None
+
+    @property
+    def frozen(self):
+        """True after :meth:`freeze`: the union takes no new fit. The flag is saved."""
+        return self._frozen
+
+    @property
+    def num_fits(self):
+        return len(self._fits)
+
+    @property
+    def num_groups(self):
+        return len(self._anchors)
+
+    @property
+    def num_components(self):
+        return int(sum(len(fit["weights"]) for fit in self._fits))
+
+    def summary(self):
+        """The union's size, for the log."""
+        return (f"{self.num_fits} fits in {self.num_groups} groups, {self.num_components} components"
+                + (", frozen" if self._frozen else ""))
+
+    @staticmethod
+    def component_f0_mhz(fit):
+        """The f0 (mHz) of each component's mean, mapped back from the fit's box."""
+        mins, maxs = np.ravel(fit["mins"]), np.ravel(fit["maxs"])
+        column = FStatSearchBase.COL_F0
+        return mins[column] + (fit["means"][:, column] + 1.0) * 0.5 * (maxs[column] - mins[column])
+
+    @classmethod
+    def peaks(cls, fit, largest_gap_mhz):
+        """The f0 peaks of a fit, low to high: for each, its component indices and their weighted mean f0 (mHz)."""
+        f0 = cls.component_f0_mhz(fit)
+        order = np.argsort(f0, kind="stable")
+        cuts = np.flatnonzero(np.diff(f0[order]) > largest_gap_mhz) + 1
+        # * a component of weight zero takes part in the cut; a peak of such components alone has their plain mean
+        return [(members, float(np.average(f0[members], weights=fit["weights"][members])
+                                if np.sum(fit["weights"][members]) > 0.0 else np.mean(f0[members])))
+                for members in np.split(order, cuts)]
+
+    @classmethod
+    def fits_of_search(cls, search):
+        """One fit for each usable band of a search that fitted, in the order of the mixture's components (the rule of
+        :meth:`FStatResidualSearch.fit_descriptions`): the seven parts as host arrays, the band's id and edges in mHz,
+        the propose of the move and the walker the search ran on."""
+        bands, gate, mixtures = search["bands"], search["gate"], search["mixtures"]
+        searched = np.flatnonzero(bands["active"])
+        usable = np.flatnonzero(gate["detected"])[mixtures["usable"]]
+        fits = []
+        for order, position in enumerate(usable):
+            band = searched[position]
+            fit = {part: np.array(asnumpy(values[order]), dtype=np.float64)
+                   for part, values in zip(cls.PARTS, mixtures["components"])}
+            fit["mins"], fit["maxs"] = np.ravel(fit["mins"]), np.ravel(fit["maxs"])
+            fit.update(band_id=int(bands["ids"][band]), low_mhz=float(bands["low_mhz"][band]),
+                       high_mhz=float(bands["high_mhz"][band]), search_number=int(search["num_proposals"]),
+                       walker=int(search["walker"]))
+            fits.append(fit)
+        return fits
+
+    def add_fits(self, fits):
+        """Add the fits of one search (dicts as :meth:`fits_of_search` makes them) and save. Returns the number of
+        groups they started. Raises ValueError when the union is frozen or not bound."""
+        self._require_bound()
+        if self._frozen:
+            raise ValueError("the F-statistic union is frozen and takes no new fit")
+        half_width = self.GROUP_HALF_WIDTH_BINS * self._bin_mhz
+        new_groups = 0
+        groups_of_band = {}
+        for group, (band, _f0) in enumerate(self._anchors):
+            groups_of_band.setdefault(band, []).append(group)
+        for fit in fits:
+            fit = dict(fit)
+            fit["component_groups"] = np.empty(len(fit["weights"]), dtype=np.int64)
+            candidates = groups_of_band.setdefault(fit["band_id"], [])
+            for members, f0_mhz in self.peaks(fit, half_width):
+                distances = [abs(self._anchors[group][1] - f0_mhz) for group in candidates]
+                if distances and min(distances) <= half_width:
+                    fit["component_groups"][members] = candidates[int(np.argmin(distances))]
+                else:
+                    fit["component_groups"][members] = len(self._anchors)
+                    candidates.append(len(self._anchors))
+                    self._anchors.append((fit["band_id"], f0_mhz))
+                    new_groups += 1
+            self._fits.append(fit)
+        if fits:
+            self._save()
+        return new_groups
+
+    def component_weights(self):
+        """The weight of every component in the union's mixture, one array per fit; all of them sum to one."""
+        total_share, fits_per_group = np.zeros(len(self._anchors)), np.zeros(len(self._anchors))
+        own_weights, peak_shares = [], []
+        for fit in self._fits:
+            own = fit["weights"] / np.sum(fit["weights"])
+            groups, position = np.unique(fit["component_groups"], return_inverse=True)
+            share = np.bincount(position, weights=own)
+            total_share[groups] += share
+            fits_per_group[groups] += share > 0.0
+            own_weights.append(own)
+            peak_shares.append(share[position])
+        # * A component's weight is (the group's mean share) x (1 / the group's fits) x (its part of the fit's peak);
+        # * the groups' mean shares are divided by their sum.
+        mean_share = total_share / np.maximum(fits_per_group, 1.0)
+        per_fit = mean_share / np.sum(mean_share) / np.maximum(fits_per_group, 1.0)
+        # ! a peak of components of weight zero holds no share, and its components keep weight zero
+        return [per_fit[fit["component_groups"]] * np.divide(own, share, out=np.zeros_like(own), where=share > 0.0)
+                for fit, own, share in zip(self._fits, own_weights, peak_shares)]
+
+    def components(self):
+        """The seven component lists of every fit for :class:`FullGaussianMixtureModel`, with the union's weights, or
+        None while the union is empty."""
+        if not self._fits:
+            return None
+        parts = [[fit[part] for fit in self._fits] for part in self.PARTS]
+        # * FullGaussianMixtureModel divides every weight by the number of fits
+        parts[0] = [weights * len(self._fits) for weights in self.component_weights()]
+        return parts
+
+    def freeze(self):
+        """Fix the union for the rest of the run and save the flag; asking again does nothing."""
+        if not self._frozen:
+            self._frozen = True
+            self._save()
+
+    # ==================================================================================================================
+    # The file
+    # ==================================================================================================================
+
+    def _require_bound(self):
+        if self._bin_mhz is None:
+            raise ValueError("the F-statistic union is not bound to a bin width; call bind() first")
+
+    def _require_same_bin(self, bin_mhz, what):
+        if not np.isclose(bin_mhz, self._bin_mhz, rtol=self.BIN_RELATIVE_TOLERANCE, atol=0.0):
+            raise ValueError(f"{what} has the bin width {bin_mhz} mHz, the union {self._bin_mhz} mHz")
+
+    def _state_arrays(self):
+        """The state as arrays: the parts padded over the fits to the largest component count."""
+        num_fits = len(self._fits)
+        counts = np.array([len(fit["weights"]) for fit in self._fits], dtype=np.int64)
+        largest = int(counts.max(initial=0))
+        ndim = len(self._fits[0]["mins"]) if self._fits else 0
+        arrays = dict(file_format=self.FILE_FORMAT, bin_mhz=self._bin_mhz, frozen=self._frozen,
+                      component_counts=counts)
+        for part in self.PARTS:
+            if part in ("mins", "maxs"):
+                arrays[part] = np.array([fit[part] for fit in self._fits]).reshape(num_fits, ndim)
+                continue
+            shape = self._fits[0][part].shape[1:] if self._fits else ()
+            padded = np.zeros((num_fits, largest) + shape)
+            for index, fit in enumerate(self._fits):
+                padded[index, : counts[index]] = fit[part]
+            arrays[part] = padded
+        # * -1 pads the groups: 0 is a group
+        arrays["component_groups"] = np.full((num_fits, largest), -1, dtype=np.int64)
+        for index, fit in enumerate(self._fits):
+            arrays["component_groups"][index, : counts[index]] = fit["component_groups"]
+        for key in ("band_id", "search_number", "walker"):
+            arrays[key] = np.array([fit[key] for fit in self._fits], dtype=np.int64)
+        for key in self.FLOAT_KEYS:
+            arrays[key] = np.array([fit[key] for fit in self._fits], dtype=np.float64)
+        arrays["anchor_band_id"] = np.array([band for band, _f0 in self._anchors], dtype=np.int64)
+        arrays["anchor_f0_mhz"] = np.array([f0 for _band, f0 in self._anchors], dtype=np.float64)
+        return arrays
+
+    def _save(self):
+        """Write the state to ``path`` under a temporary name and rename it over the file, so that a reader or a crash
+        never sees half a file. Does nothing without a path."""
+        if self.path is None:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        temporary = self.path + ".tmp"
+        with open(temporary, "wb") as handle:
+            np.savez_compressed(handle, **self._state_arrays())
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, self.path)
+
+    def _load(self):
+        """Read the file into the state. Raises ValueError for a file that cannot be read, of another format or made for
+        another bin width; the state is changed only when the whole file is valid."""
+        try:
+            with np.load(self.path, allow_pickle=False) as stored:
+                arrays = {key: stored[key] for key in stored.files}
+        except Exception as error:
+            raise ValueError(f"cannot read the F-statistic union file {self.path}: {error}") from error
+        if int(arrays.get("file_format", -1)) != self.FILE_FORMAT:
+            raise ValueError(f"{self.path} has file format {arrays.get('file_format')}, expected {self.FILE_FORMAT}")
+        self._require_same_bin(float(arrays["bin_mhz"]), f"the file {self.path}")
+        fits = []
+        for index, count in enumerate(arrays["component_counts"]):
+            fit = {part: arrays[part][index].copy() if part in ("mins", "maxs") else arrays[part][index, :count].copy()
+                   for part in self.PARTS}
+            fit["component_groups"] = arrays["component_groups"][index, :count].copy()
+            fit.update({key: int(arrays[key][index]) for key in ("band_id", "search_number", "walker")})
+            fit.update({key: float(arrays[key][index]) for key in self.FLOAT_KEYS})
+            fits.append(fit)
+        self._fits = fits
+        self._anchors = [(int(band), float(f0)) for band, f0 in zip(arrays["anchor_band_id"], arrays["anchor_f0_mhz"])]
+        self._frozen = bool(arrays["frozen"])
+
+
 class GBFStatRJMove(FStatSearchBase, GBSpecialBase):
     """Reversible-jump GB move whose births come from an F-statistic search of the bands, on the STFT/DFFR response.
 
     It keeps production's pass (band sorter, cells, scan, in-model repeats, tempering, write-back). :meth:`setup`
-    searches when the schedule of ``search_interval`` says so, and the search's mixture becomes the RJ proposal. A
-    search runs on the residual of the max-likelihood walker, in every interior band that is not shut off, in the steps
-    of :class:`FStatResidualSearch`: the F-statistic over f0, fdot and the sky (stage 1), the gate on its maximum, the
-    full likelihood over every column of the passing bands (stage 2) and one Gaussian mixture per passing band over
-    theta+- = 2 psi +- phi0 with theta+-, lam periodic, which becomes the RJ proposal (:class:`FStatPhaseProposal`).
+    searches when the schedule of ``search_interval`` says so. A search runs on the residual of one cold walker (the
+    setting ``search_walker``: drawn uniformly, or the one with the highest likelihood), in every interior band that is
+    not shut off, in the steps of :class:`FStatResidualSearch`: the F-statistic over f0, fdot and the sky (stage 1),
+    the gate on its maximum, the full likelihood over every column of the passing bands (stage 2) and one Gaussian
+    mixture per passing band over theta+- = 2 psi +- phi0 with theta+-, lam periodic. The fits go to the union of every
+    search (:class:`FStatUnion`), whose mixture is the RJ proposal (:class:`FStatPhaseProposal`): a fit stays in it
+    when later searches no longer pass its band, so that the walkers that still lack its source keep access to it.
 
-    The move keeps the schedule, the choice of the bands with the history that shuts them off, and the proposal. The
+    :meth:`apply_settings` freezes the union at the start of the kept steps: from then on the move searches no more
+    and its proposal is fixed, so the kept samples come from an exact Metropolis-Hastings kernel. The union saves
+    itself, so that a restart keeps its fits and the freeze.
+
+    The move keeps the schedule, the choice of the bands with the history that shuts them off, and the union. The
     search writes one line to the run log and a block to ``fstat_search.log``, and saves its record when
     ``save_search_records`` asks for one. The columns, the constants and the math of the search are class attributes
     of the move as well (:class:`FStatSearchBase`).
 
     Given a search memory, the move also writes the fit of each search into it, for the split and merge move to read:
     one fit of the kind "residual" for each usable band after a search that fitted, the empty list after a search with
-    no band to search, and nothing after a search that found nothing. The move's own proposal stays the fit of its
-    latest search alone, and a fixed memory refuses the list without a change to the move.
+    no band to search, and nothing after a search that found nothing. The memory holds the latest search alone, and a
+    fixed memory refuses the list without a change to the move.
 
     Args:
         *args: :class:`GBSpecialBase`'s arguments.
         fstat_settings: The search's settings; None takes the defaults of :class:`GBFStatSettings`.
         fstat_search_memory: The search memory that takes the fit of each search (:class:`FStatSearchMemory`), which the
             split and merge move binds; None writes nothing. The recipe builders hand it over.
+        fstat_union: The union of the searches' fits (:class:`FStatUnion`), which the move binds to its bin width; None
+            keeps one in memory only. The recipe builders hand over one that saves itself in the run's artifacts.
         **kwargs: :class:`GBSpecialBase`'s keyword arguments.
     """
 
@@ -6978,7 +7276,8 @@ class GBFStatRJMove(FStatSearchBase, GBSpecialBase):
     fstat_search_memory = None
 
     def __init__(self, *args, fstat_settings: Optional[GBFStatSettings] = None,
-                 fstat_search_memory: Optional[FStatSearchMemory] = None, **kwargs):
+                 fstat_search_memory: Optional[FStatSearchMemory] = None,
+                 fstat_union: Optional[FStatUnion] = None, **kwargs):
         # * always an RJ move: its proposal only arrives with the first search, after construction
         super().__init__(*args, **{**kwargs, "is_rj_prop": True})
         self.fstat_settings = deepcopy(fstat_settings) if fstat_settings is not None else GBFStatSettings()
@@ -7005,6 +7304,16 @@ class GBFStatRJMove(FStatSearchBase, GBSpecialBase):
                 f"{type(fstat_search_memory).__name__}"
             )
         self.fstat_search_memory = fstat_search_memory
+        if fstat_union is not None and not isinstance(fstat_union, FStatUnion):
+            raise TypeError(
+                f"{type(self).__name__}: fstat_union must be an FStatUnion or None, not {type(fstat_union).__name__}"
+            )
+        self.fstat_union = fstat_union if fstat_union is not None else FStatUnion()
+        # * the bin of the STFT span, as the split and merge's _coherent_bin_mhz; a resumed run loads its union here
+        basis = self._basis_settings
+        self.fstat_union.bind(1e3 / (float(basis.NT) * float(basis.dt)))
+        if self.fstat_union.num_fits:
+            logger.info("[GB_FSTAT_UNION %s] loaded: %s", self.name, self.fstat_union.summary())
         # the search of this move, built at the first search (see residual_search)
         self._residual_search = None
 
@@ -7020,16 +7329,22 @@ class GBFStatRJMove(FStatSearchBase, GBSpecialBase):
         return self._residual_search
 
     def setup(self, model, branches):
-        """Search when this propose is due, else keep the proposal of the latest search.
+        """Search when this propose is due, else keep the union's proposal; a frozen union searches no more.
 
         The search runs at the move's proposes 0, M, 2M and so on, with M the setting ``search_interval`` (1: at every
         propose). ``num_proposals`` counts the move's earlier proposes (``propose()`` raises it after ``setup()``). A
         move without a proposal searches whatever the schedule, since ``propose()`` skips the whole propose of an RJ
-        move that has none: after a restart, which keeps no proposal, or after searches that found nothing.
+        move that has none: after searches that found nothing. After a restart the proposal is built again from the
+        union that the move loaded.
         """
+        union = self.fstat_union
+        if self.rj_proposal_distribution is None and union.num_fits:
+            self._use_union_proposal()
+        if union.frozen:
+            return
         interval = int(self.fstat_settings.search_interval)
         if self.num_proposals % interval != 0 and self.rj_proposal_distribution is not None:
-            logger.info("[GB_FSTAT_SEARCH %s] propose %d: no search (interval %d); the latest proposal stays",
+            logger.info("[GB_FSTAT_SEARCH %s] propose %d: no search (interval %d); the union's proposal stays",
                         self.name, self.num_proposals, interval)
             return
         self._search(model, branches)
@@ -7039,28 +7354,33 @@ class GBFStatRJMove(FStatSearchBase, GBSpecialBase):
     # ==================================================================================================================
 
     def _search(self, model, branches):
-        """One search of the max-likelihood walker's residual (:meth:`FStatResidualSearch.run`), then the history row
-        and the proposal of this move, then the logs and the record (:meth:`FStatResidualSearch.finish`) and, with a
-        memory, the fit in it (:meth:`_write_fit_to_memory`)."""
+        """One search of a cold walker's residual (:meth:`_search_walker`, :meth:`FStatResidualSearch.run`), then the
+        history row, the union and the proposal of this move, then the logs and the record
+        (:meth:`FStatResidualSearch.finish`) and, with a memory, the fit in it (:meth:`_write_fit_to_memory`)."""
         time_start = time.perf_counter()
         holder = model.analysis_container_arr
-        walker = int(np.argmax(asnumpy(holder.likelihood())))
+        walker = self._search_walker(model, holder)
         search = self.residual_search.run(holder, walker, self._search_bands(),
                                           engine=self._likelihood_engine, periodic=self.periodic)
         search["num_proposals"] = int(self.num_proposals)
         status = search["status"]
+        union = self.fstat_union
         if "gate" in search:
             self._record_found_bands(search["bands"], search["gate"])
-        if status == "no_range":
+        if status == "no_range" and union.num_fits:
+            outcome = f"every band is shut off; the union stays the proposal ({union.summary()})"
+        elif status == "no_range":
             self.rj_proposal_distribution = self.gpu_priors if self.backend.uses_cupy else self.priors
-            outcome = "every band is shut off; the prior is the proposal"
+            outcome = "every band is shut off and the union is empty; the prior is the proposal"
         elif status == "no_detection":
-            outcome = "no band passes; the latest proposal stays"
+            outcome = f"no band passes; the union stays the proposal ({union.summary()})"
         elif status == "no_usable_fit":
-            outcome = "no passing band has a usable stage-2 chain; the latest proposal stays"
+            outcome = f"no passing band has a usable stage-2 chain; the union stays the proposal ({union.summary()})"
         else:
-            self.rj_proposal_distribution = {"gb": self._proposal_from_fit(search["mixtures"]["components"])}
-            outcome = f"{int(search['mixtures']['usable'].sum())} bands in the proposal"
+            new_groups = union.add_fits(FStatUnion.fits_of_search(search))
+            self._use_union_proposal()
+            outcome = (f"{int(search['mixtures']['usable'].sum())} bands added to the union, {new_groups} new groups "
+                       f"({union.summary()})")
         self.residual_search.finish(search, time_start, outcome, warn=status == "no_usable_fit")
         if self.fstat_search_memory is not None:
             self._write_fit_to_memory(search)
@@ -7102,6 +7422,43 @@ class GBFStatRJMove(FStatSearchBase, GBSpecialBase):
         :class:`FStatPhaseProposal`."""
         mixture = FullGaussianMixtureModel(*components, use_cupy=self.backend.uses_cupy, periodic=self.GMM_PERIODIC)
         return FStatPhaseProposal(mixture)
+
+    def _use_union_proposal(self):
+        """Make the union's mixture, with its group weights, the RJ proposal."""
+        self.rj_proposal_distribution = {"gb": self._proposal_from_fit(self.fstat_union.components())}
+
+    def _search_walker(self, model, holder):
+        """The cold walker whose residual this search reads (one row of ``holder`` per cold walker): drawn uniformly
+        with the sampler's random state for ``search_walker = "random"``, the highest likelihood for "max_ll"."""
+        log_like = asnumpy(holder.likelihood())
+        if self.fstat_settings.search_walker == "max_ll":
+            return int(np.argmax(log_like))
+        return int(getattr(model, "random", np.random).randint(len(log_like)))
+
+    def apply_settings(self, *, fix_search_part: Optional[bool] = None) -> None:
+        """Change the move's settings at a recipe step, in the form of the split and merge's ``apply_settings``:
+        keyword arguments only, and None keeps the current value.
+
+        ``fix_search_part=True`` freezes the union (:meth:`FStatUnion.freeze`): from then on the move searches no more
+        and its proposal stays; asking again does nothing more. ``fix_search_part=False`` asks to release a frozen
+        union, which raises ValueError: the freeze holds for the rest of the run.
+        """
+        if fix_search_part is None:
+            return
+        if not isinstance(fix_search_part, (bool, np.bool_)):
+            raise ValueError(f"{self.name}: fix_search_part must be True, False or None, not {fix_search_part!r}")
+        union = self.fstat_union
+        if not fix_search_part:
+            if union.frozen:
+                raise ValueError(f"{self.name}: a frozen F-statistic union cannot be released")
+            return
+        if union.frozen:
+            return
+        union.freeze()
+        logger.info("[GB_FSTAT_UNION %s] frozen at propose %d: %s", self.name, self.num_proposals, union.summary())
+        if not union.num_fits:
+            logger.warning("[GB_FSTAT_UNION %s] the union is frozen empty: no F-statistic fit for the rest of the run",
+                           self.name)
 
     # ==================================================================================================================
     # The search memory: the fit of each search, for the split and merge
@@ -8428,7 +8785,7 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         """Make the searches that the memory still needs, at the start of a propose while the
         memory is not fixed.
 
-        The walker is the one the search move takes, the one with the highest likelihood in the
+        The walker is the one with the highest likelihood in the
         container, and its sources are those of its cold chain in the interior bands
         (:meth:`_walker_sources`). The searches run on the residual of that walker, in windows
         around sources (:meth:`FStatResidualSearch.source_windows`), in two kinds

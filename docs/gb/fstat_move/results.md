@@ -17,9 +17,10 @@ move), from November 2026.
 | setting | value | why |
 | --- | --- | --- |
 | gate statistic | the largest stored cold $\sqrt{2F}$ | it lies within 0.26 of the one-peak model in the 9 bands an injected source explains, while the median lies 0.2 to 1.6 below: the cold walkers sit on several peaks of $F$ without mixing. The FD rule (the minimum above 8) passed 1 of 11 bands |
-| `snr_eff_threshold` | 7.5 | the posterior odds of one more source (global $f_0$ prior) break even at a stage-1 maximum near 8.0, an effective SNR of 7.5; no noise-only band favours a birth, but the unresolved galaxy makes peaks up to 7.7 |
-| `galfor_inflation_factor` | 1.3 | the median of $(\rho_\mathrm{pop}/\rho_\mathrm{search})^2$ over the group's sources is 1.28 (1.25 to 1.34) |
-| thresholds | 7.16 below 6 mHz, 8.01 above | the gate's formula for both targets at 300 stored steps of 32 walkers |
+| `snr_eff_threshold` | 6.5 (7.5 until 2026-12-16) | 7.5: the posterior odds of one more source (global $f_0$ prior) break even at a stage-1 maximum near 8.0, an effective SNR of 7.5; no noise-only band favours a birth, but the unresolved galaxy makes peaks up to 7.7. 6.5: the gate test of the accumulated union in the sampling-example harness (one band at 2.49 to 3.24 mHz, the union collected over 300 sweeps and then frozen) |
+| `galfor_inflation_factor` | 1.0 (1.3 until 2026-12-16) | 1.3: the median of $(\rho_\mathrm{pop}/\rho_\mathrm{search})^2$ over the group's sources is 1.28 (1.25 to 1.34). 1.0: the harness's gate test ran its target on noise that holds the foreground, without a lower target below 6 mHz |
+| thresholds | 7.09 in every band (7.16 below 6 mHz and 8.01 above with the old values) | the gate's formula at 300 stored steps of 32 walkers |
+| `search_walker` | `"random"` | under the union rule the walker drawn uniformly and the one with the highest likelihood gave the same true-source counts in the harness; the max-likelihood walker with the replace rule ran away from the others |
 | stage 1 | 6 temperatures, 500 + 300 steps | the search takes 783 s against 3656 s with 24 temperatures, and the maxima repeat within 0.06; a burn-in of 250 or 100 stored steps lost 10 and 6 of 72 passing bands (all near the threshold) and gained none |
 | stage 2 | 12 temperatures with $T = 10$, 400 + 500 steps | shorter chains kept only 8 to 38 % of the proposal's effective sample size (ESS), while stage 2 takes 6 to 16 % of a search |
 | proposal basis | $\theta_\pm$ with $\lambda$ periodic, the four copies drawn | 17.4 times the summed ESS of the FD move's six-column mixture with uniform phases, the gain coming from the phases; a proposal drawn with $\psi$ below $\pi$ and the same density at $\psi + \pi$ would be biased |

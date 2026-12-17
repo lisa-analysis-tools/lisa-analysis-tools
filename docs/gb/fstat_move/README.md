@@ -5,13 +5,15 @@ whose births come from a search of the data. It runs beside the prior RJ move (`
 the whole prior, and proposes sources where its search found them. It runs on the STFT domain with the DFFR response
 only and replaces the FD serial search (`GBSpecialRJSerialSearchMCMC` stays as an alias). The search itself is a class
 of its own in the same file, `FStatResidualSearch`, which the move builds for itself from its settings at its first
-search; the move keeps the schedule, the choice of the bands and the proposal. The evidence behind its
+search; the move keeps the schedule, the choice of the bands and the union of the searches' fits, whose mixture is
+its proposal. The evidence behind its
 settings and the checks of the port are in [`results.md`](results.md). Author: Coen Rondeel.
 
 ## How it works
 
-A search (`FStatResidualSearch.run`) runs in the move's `setup()`, on the residual of the walker with the highest
-likelihood, in every interior band that is not shut off.
+A search (`FStatResidualSearch.run`) runs in the move's `setup()`, on the residual of one cold walker
+(`search_walker`: drawn uniformly at each search, or the one with the highest likelihood), in every interior band that
+is not shut off.
 
 1. **Stage 1.** The F-statistic $F = \tfrac12 N^\top M^{-1} N$ maximizes the likelihood over the four amplitude
    parameters ($A$, $\iota$, $\psi$, $\phi_0$) analytically. $N$ and $M$ come from two templates per row
@@ -25,13 +27,25 @@ likelihood, in every interior band that is not shut off.
    wholly below `shutoff_low_frequency_threshold`; a threshold of None turns its shutoff off.
 3. **Stage 2.** From the F-statistic maximizers at stage 1's last state, one sampler per passing band samples all eight
    columns with the full likelihood.
-4. **The proposal.** One Gaussian mixture per passing band, fitted to the stage-2 cold chain, is the RJ birth proposal
-   (`FStatPhaseProposal`). The template is the same at four copies of $(\phi_0, \psi)$ in $[0, 2\pi)^2$, so the mixture
-   takes $\theta_\pm = 2\psi \pm \phi_0$, equal at all four copies, in place of the phases, with $\theta_\pm$ and
-   $\lambda$ periodic. A draw takes each copy with probability 1/4, and the density of a row is the mixture's density
-   at its $\theta_\pm$.
+4. **The fits.** One Gaussian mixture per passing band is fitted to the stage-2 cold chain. The template is the same
+   at four copies of $(\phi_0, \psi)$ in $[0, 2\pi)^2$, so the mixture takes $\theta_\pm = 2\psi \pm \phi_0$, equal at
+   all four copies, in place of the phases, with $\theta_\pm$ and $\lambda$ periodic.
+5. **The union.** Every fit goes to the union of all searches (`FStatUnion`); nothing is replaced or removed, so a
+   walker that still lacks a source keeps access to its fit after the searched walker took it in. A band holds many
+   sources, so a fit can span several $f_0$ peaks: its components are cut into peaks at gaps above half a bin
+   ($1/T_\mathrm{obs}$), and peaks of the same band within half a bin of a group's anchor form one source group. A
+   group's weight is the mean share its peak has in the fits that hold it (the same for every group when each fit has
+   one peak), and each fit inside a group has the same share of it. The union's mixture is the RJ birth proposal
+   (`FStatPhaseProposal`): a draw takes each phase copy with probability 1/4, and the density of a row is the mixture's
+   density at its $\theta_\pm$.
+6. **The freeze.** `apply_settings(fix_search_part=True)` freezes the union when the kept iterations start: the move
+   then searches no more and its proposal is fixed, so the kept samples come from an exact Metropolis-Hastings kernel.
+   The stock recipe refuses the move unless a stage comes before the last and the last stage sets
+   `stages: {<last>: {attributes: {apply_settings: {fix_search_part: true}}}}` on the block or on the extra move. The
+   union saves itself to `fstat_union_<move key>.npz` in the run's artifacts, so a restart keeps its fits and the
+   freeze. When every band is shut off the union stays the proposal.
 
-With `search_interval` M above 1 the move searches at every M-th of its proposes and keeps the latest proposal in
+With `search_interval` M above 1 the move searches at every M-th of its proposes and keeps the union's proposal in
 between; a move without a proposal searches at once.
 
 ## Settings
@@ -43,12 +57,13 @@ The move takes one dataclass, `fstat_settings` (a `GBFStatSettings`; None takes 
 | `nwalkers` | 32 | walkers of each search sampler |
 | `betas_1`, `burn_1`, `nsteps_1` | [1, 0.5, 0.25, 0.12, 0.05, 0], 500, 300 | stage 1: start ladder (Eryn adapts it), burn-in, stored steps |
 | `betas_2`, `burn_2`, `nsteps_2` | $1.2^{-k}$ for $k = 0, \ldots, 10$ and 0.1, 400, 500 | stage 2: 12 temperatures with $T = 10$ on top, burn-in, stored steps |
-| `snr_eff_threshold` | 7.5 | the gate's effective-SNR target |
-| `galfor_inflation_factor` | 1.3 | the foreground's inflation of the noise PSD |
+| `snr_eff_threshold` | 6.5 | the gate's effective-SNR target on the searched walker's noise |
+| `galfor_inflation_factor` | 1.0 | the foreground's inflation of the noise PSD; the target below the foreground's upper edge is `snr_eff_threshold` / sqrt of it, so 1 keeps one target in every band |
 | `shutoff_high_frequency_threshold` | 6e-3 Hz | the foreground's upper edge; bands wholly above it can be shut off |
 | `shutoff_low_frequency_threshold` | 6e-4 Hz | bands wholly below it can be shut off |
 | `shutoff_band_iteration` | 2 | searches without a detection before a band in a shutoff range is shut off |
 | `search_interval` | 1 | proposes of the move from one search to the next |
+| `search_walker` | `"random"` | the cold walker a search reads: `"random"` (drawn uniformly) or `"max_ll"` (highest likelihood) |
 | `progress` | True | Eryn's progress bar for each search stage |
 | `save_search_records` | `"none"` | what each search saves: `"none"`, `"summary"` or `"full"` |
 | `output_dir` | None | folder of the search log and the records; the recipe builders set `<run>_artifacts/fstat_search/` |
@@ -93,7 +108,7 @@ call in its step of the kept iterations. The builders make one memory per run, i
 `<run>_artifacts/fstat_search_memory.npz`, and load it when the run resumes.
 
 While the memory is not fixed (the burn-in), the split and merge also makes the searches that fill it, in its `setup()`
-before the search part is rebuilt. It takes the walker with the highest likelihood, as this move does, and the sources
+before the search part is rebuilt. It takes the walker with the highest likelihood and the sources
 of that walker's cold chain in the interior bands. Around each source it opens a window of plus and minus the reach
 window W of the source's band (half the own-source width at the band's centre), cut at the band's edges; windows of one
 band that overlap become one. The windows go to `FStatResidualSearch` in calls of up to 40. In each window the first

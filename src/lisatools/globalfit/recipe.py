@@ -1791,6 +1791,23 @@ def make_fstat_search_memory(curr: CurrentInfoGlobalFit):
     return FStatSearchMemory(path, resume=resume)
 
 
+def make_fstat_union(curr: CurrentInfoGlobalFit, move_key: str):
+    """The union of the fits of one F-statistic RJ move (:class:`FStatUnion`): it saves itself to
+    ``fstat_union_<move_key>.npz`` in the run's artifacts folder and loads that file when the run resumes (a file that
+    is missing then gives a warning and an empty union). The move binds it to its bin width."""
+    from .moves.gbspecialmove import FStatUnion
+
+    path = os.path.join(curr.general_info.artifacts_file_dir, f"fstat_union_{move_key}.npz")
+    resume = run_resumes(curr)
+    logger.info(f"F-statistic union of the move {move_key}: {path}, the run resumes: {resume}")
+    if resume and not os.path.exists(path):
+        logger.warning(
+            f"The run resumes, but the F-statistic union file {path} does not exist: the union starts empty, so the "
+            "fits of the searches before the restart are lost."
+        )
+    return FStatUnion(path, resume=resume)
+
+
 def setup_gb_waveform(
     curr: CurrentInfoGlobalFit,
     acs: AnalysisContainerArray,
@@ -2385,6 +2402,7 @@ def build_gb_moves(
                 run_swaps=False,
                 name="rj_fstat_mcmc_search",
                 fstat_search_memory=search_memory,
+                fstat_union=make_fstat_union(curr, name),
                 phase_maximize=False,
                 ranks_needed=0,
                 num_stationary_fim_steps=fim_interval,
@@ -2425,6 +2443,7 @@ def build_gb_moves(
                 run_swaps=True,
                 name="rj_fstat_mcmc",
                 fstat_search_memory=search_memory,
+                fstat_union=make_fstat_union(curr, name),
                 phase_maximize=False,
                 ranks_needed=0,
                 num_stationary_fim_steps=fim_interval,
