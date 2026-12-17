@@ -6175,8 +6175,15 @@ class FStatResidualSearch(FStatSearchBase, LISAToolsParallelModule):
     GOLDEN_ANGLE = np.pi * (3.0 - np.sqrt(5.0))
     # A window that passes the gate has its best row taken out and is searched again, at most this many times in all
     MAX_PASSES = 4
-    # * Windows of one call: the size that has run in production (40 bands in one call, 7680 rows per call in stage 1)
-    WINDOWS_PER_CALL = 40
+    # * Windows of one call: as many as the device memory holds (call_window_counts), at most MAX_WINDOWS_PER_CALL. The
+    # * cap bounds what a stopped search loses, since the kind "residual plus sources" saves its fits after each call.
+    MAX_WINDOWS_PER_CALL = 640
+    # Device bytes per padded entry of the seed ranking (select_seeds_of_windows): the scores, the partitioned copy for
+    # * the pool's thresholds and the masks. Measured on an A100: 18 to 28 bytes for arrays above 7 million entries.
+    SEED_RANK_BYTES_PER_ENTRY = 32
+    # Device bytes per stage row: Eryn's state, the waveform rows and the outputs. A stage's fixed buffers (0.42 GiB on
+    # * an A100, whatever the rows) come out of the budget's headroom.
+    SEARCH_ROW_BYTES = 2048
 
     def __init__(self, fstat_settings: Optional[GBFStatSettings] = None, *, priors, parameter_transforms,
                  phase_maximize=False, waveform_kwargs=None, name="fstat search", force_backend=None):
@@ -6409,6 +6416,62 @@ class FStatResidualSearch(FStatSearchBase, LISAToolsParallelModule):
             results.append((rows, {"chirp_index": chirp_index, "sky_index": sky_index,
                                    "fstat": window_scores[chirp_index, sky_index] if count else np.zeros(0)}))
         return results
+
+    # ==================================================================================================================
+    # The windows of each call, from the device memory
+    # ==================================================================================================================
+
+    @classmethod
+    def seed_grid_entries(cls, source_rows, window_low_mhz, window_high_mhz, reach_bins, epoch_fraction,
+                          observation_seconds, prior_container):
+        """Entries (chirp points x sky points) of the seed grid of each window, as :meth:`seed_grid` makes them.
+
+        ``source_rows`` holds one array of sampling rows per window, the other arrays one value per window. The grid
+        of a window depends on its sources and its range only, so every pass of a call has the same sizes.
+        """
+        entries = np.zeros(len(source_rows), dtype=np.int64)
+        for window, rows in enumerate(source_rows):
+            grid = cls.seed_grid(rows, window_low_mhz[window], window_high_mhz[window], reach_bins[window],
+                                 epoch_fraction, observation_seconds, prior_container)
+            entries[window] = grid.n_chirp * grid.n_sky
+        return entries
+
+    def stage_rows_per_window(self):
+        """Rows of one window in the larger of the two stages: walkers times temperatures."""
+        settings = self.fstat_settings
+        return int(settings.nwalkers) * max(len(settings.betas_1), len(settings.betas_2))
+
+    @classmethod
+    def call_window_bytes(cls, largest_entries, rows_per_window):
+        """Device bytes that one window of a call takes when the call's largest seed grid has ``largest_entries``
+        entries: its padded share of the seed ranking and its stage rows."""
+        return int(largest_entries) * cls.SEED_RANK_BYTES_PER_ENTRY + int(rows_per_window) * cls.SEARCH_ROW_BYTES
+
+    @classmethod
+    def call_window_counts(cls, grid_entries, rows_per_window, budget_bytes):
+        """The number of windows of each call, in the order of the windows.
+
+        Each call takes the most consecutive windows that fit ``budget_bytes``, at least one and at most
+        ``MAX_WINDOWS_PER_CALL``. The seed ranking pads every window of a call to the call's largest grid, so a call of
+        n windows needs n times :meth:`call_window_bytes` of its largest grid. ``grid_entries`` holds the entries of
+        each window's seed grid (:meth:`seed_grid_entries`). The counts sum to the number of windows.
+        """
+        counts, first, num_windows = [], 0, len(grid_entries)
+        while first < num_windows:
+            count, largest = 1, int(grid_entries[first])
+            while first + count < num_windows and count < cls.MAX_WINDOWS_PER_CALL:
+                widest = max(largest, int(grid_entries[first + count]))
+                if (count + 1) * cls.call_window_bytes(widest, rows_per_window) > budget_bytes:
+                    break
+                count, largest = count + 1, widest
+            counts.append(count)
+            first += count
+        return counts
+
+    def reserve_search_holder(self, holder, walker):
+        """Build and fill the search holder before a memory budget is read, so that the budget sees its rows on every
+        card. On one card there is none and nothing happens; the holder is filled again at each search."""
+        self._search_owners(holder, walker)
 
     # ==================================================================================================================
     # The search, in its steps
@@ -8869,7 +8932,8 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
 
         ``sources`` are the sampling rows of the walker's interior sources and ``num_made`` the
         number of windows before the memory's limit chose among them. The windows go to the search
-        in calls of ``WINDOWS_PER_CALL``, each through :meth:`FStatResidualSearch.run_passes`. A
+        in calls that the device memory holds (:meth:`_call_window_counts`), each through
+        :meth:`FStatResidualSearch.run_passes`. A
         call that raises is skipped with a warning (:meth:`_warn_skipped_call`): nothing of it is
         registered or stored. For the kind "residual plus sources" each call that ran registers
         its windows and adds its fits to the memory at once (:meth:`_register_call`), so that a
@@ -8899,8 +8963,10 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
         with search.restored_residual(holder, walker) as likelihoods:
             search.add_sources_back(holder, walker, sources[members >= 0],
                                     engine=self._likelihood_engine)
-            for first in range(0, num_windows, search.WINDOWS_PER_CALL):
-                chosen = slice(first, first + search.WINDOWS_PER_CALL)
+            call_ends = np.cumsum(self._call_window_counts(kind, holder, walker, windows, window_rows,
+                                                           reach_bins))
+            for first, last in zip(np.concatenate([[0], call_ends[:-1]]), call_ends):
+                chosen = slice(int(first), int(last))
                 call = {name: values[chosen] for name, values in windows.items()}
                 seeds = SeedStartInputs(window_rows[chosen], reach_bins[chosen],
                                         self._epoch_fraction, self._observation_seconds)
@@ -8935,6 +9001,43 @@ class GBFStatSplitMergeRJMove(GBSplitMergeCellsMixin, GBSpecialBase):
             time.perf_counter() - time_start,
             likelihoods["likelihood_before"], likelihoods["likelihood_after"],
             likelihoods["likelihood_difference"])
+
+    def _call_window_counts(self, kind, holder, walker, windows, window_rows, reach_bins):
+        """The number of windows of each call of a kind (:meth:`FStatResidualSearch.call_window_counts`), with the log
+        line of the cut.
+
+        The budget is the smallest free device memory over the holder's cards less the band buffers' headroom
+        (``stft_batch_budget_bytes``), read once the walker's residual is in place and the search holder is filled, so
+        that it sees both. The mixture fit sizes its own chunks from the memory it finds free.
+        """
+        search = self.residual_search
+        if len(window_rows) == 0:
+            return []
+        time_start = time.perf_counter()
+        entries = search.seed_grid_entries(
+            window_rows, windows["low_mhz"], windows["high_mhz"], reach_bins, self._epoch_fraction,
+            self._observation_seconds, search.priors["gb"])
+        grid_seconds = time.perf_counter() - time_start
+        search.reserve_search_holder(holder, walker)
+        budget_bytes = stft_batch_budget_bytes(free_device_bytes(self.xp, getattr(holder, "gpus", None)))
+        rows_per_window = search.stage_rows_per_window()
+        counts = search.call_window_counts(entries, rows_per_window, budget_bytes)
+        # * The need of each call, to log the largest
+        ends = np.cumsum(counts)
+        needs = [count * search.call_window_bytes(entries[last - count:last].max(), rows_per_window)
+                 for count, last in zip(counts, ends)]
+        largest = int(np.argmax(needs))
+        largest_grid = int(entries[ends[largest] - counts[largest]:ends[largest]].max())
+        gib = 2**30
+        logger.info(
+            "[%s %s] kind %s: %d windows in %d calls of %d to %d windows (cap %d), from a budget of %.2f GiB per "
+            "card; the largest need is %.2f GiB (seed ranking %.2f, stage rows %.2f) for %d windows; seed grids of %d "
+            "to %d entries, sized in %.1f s", self.LOG_TAG, self.name, kind, len(entries), len(counts), min(counts),
+            max(counts), search.MAX_WINDOWS_PER_CALL, budget_bytes / gib, needs[largest] / gib,
+            counts[largest] * largest_grid * search.SEED_RANK_BYTES_PER_ENTRY / gib,
+            counts[largest] * rows_per_window * search.SEARCH_ROW_BYTES / gib, counts[largest],
+            int(entries.min()), int(entries.max()), grid_seconds)
+        return counts
 
     def _screen_fits(self, kind, fits):
         """The fit descriptions that the memory accepts, with one warning for each it refuses.
