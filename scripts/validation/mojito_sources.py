@@ -78,8 +78,9 @@ MBH_PHENTAX = dict(
     rtol=1e-12,
 )
 #: EMRI rows whose ``InclinationAngle`` is pi take x0 = -1 (retrograde): rows 0 and 3 match the
-#: data with -1 (noise mismatch 6.8e-4, 1.0e-2) and not with +1 (1.000, 0.961), the global fit's
-#: ``emri_catalogue_to_waveform_basis`` value
+#: data with -1 (noise mismatch 6.8e-4, 1.0e-2) and not with +1 (1.000, 0.961). The global fit's
+#: ``emri_catalogue_to_waveform_basis`` gives the same x0 (``cos(InclinationAngle)``); False
+#: takes +1 for every row
 EMRI_X0_FROM_INCLINATION = True
 #: FEW mode-selection threshold of the validation (pass it to every EMRI call)
 EMRI_MODE_THRESHOLD = 1e-3
@@ -241,7 +242,7 @@ def load_source(path=None, kind="mbh", index=0, *, window=None, merger_catalogue
         window: ``(start, length)`` [s from the file start]; ``None``: the module's defaults.
         merger_catalogue: MBHB ``"fixed"`` (the loader's catalogue) or ``"original"``.
         x0: EMRI ``x0``; ``None``: -1 where ``InclinationAngle`` is pi, else +1
-            (``EMRI_X0_FROM_INCLINATION``; the global fit's conversion uses +1 everywhere).
+            (``EMRI_X0_FROM_INCLINATION``; the global fit's conversion gives the same x0).
 
     EMRI parameters: ``emri_catalogue_to_waveform_basis`` gives
     ``[m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Phi_phi0, Phi_theta0, Phi_r0]`` with

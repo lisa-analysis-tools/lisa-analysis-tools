@@ -177,11 +177,23 @@ def emri_catalogue_to_waveform_basis(entry: dict) -> np.ndarray:
     (``qS = pi/2 - ecliptic latitude``, ``phiS = ecliptic longitude``,
     converted from the catalogue ICRS RA/Dec) together with the RAW catalogue
     spin angles (``qK``/``phiK`` NOT converted — ecliptic-converting the spin
-    produced the spurious 1.49x amplitude) and ``xI0 = +1``:
-    FastKerrEccentricEquatorialFlux is an equatorial model, and the catalogue
-    "InclinationAngle" is the VIEWING inclination, which FEW derives
-    internally from the qS/qK sky+spin geometry rather than taking it as an
-    intrinsic input.
+    produced the spurious 1.49x amplitude).
+
+    Spin and inclination: FastKerrEccentricEquatorialFlux is an equatorial
+    model, and the catalogue ``InclinationAngle`` is the orbit's inclination
+    (0 prograde, pi retrograde), not a viewing angle. The row carries the
+    catalogue spin magnitude ``a = PrimarySpinParameter`` with
+    ``xI0 = cos(InclinationAngle)`` (+1 or -1) and the raw ``qK``, ``phiK``,
+    ``Phi_phi0``. FEW maps ``xI0 = -1`` internally to a signed spin together
+    with its own flips of ``qK``, ``phiK`` and ``Phi_phi0``
+    (``few/waveform/waveform.py:318-323``), so a negative spin with
+    ``xI0 = +1`` and the raw angles is NOT equivalent: it is the mirrored
+    system. This is the form ``lisatools.globalfit.searches`` unpacks and the
+    form Run 2's branch transform sends FEW; the retrograde Mojito rows 0 and
+    3 match the data only in this form (noise mismatch 6.8e-4 and 1.0e-2,
+    against 1.000 and 0.961 with ``xI0 = +1``). ``xI0`` differs between rows,
+    so a caller that fixes ``xI0`` once for a whole branch cannot hold
+    prograde and retrograde sources together.
 
     Pair with a ``get_emri_response_wrapper(special_frame=True)`` generator so
     the sky is converted back ecliptic -> ICRS for ``frame="icrs"`` orbits.
@@ -206,10 +218,10 @@ def emri_catalogue_to_waveform_basis(entry: dict) -> np.ndarray:
         [
             entry["PrimaryMassSSBFrame"],  # M
             entry["SecondaryMassSSBFrame"],  # mu
-            entry["PrimarySpinParameter"],  # a
+            entry["PrimarySpinParameter"],  # a (catalogue magnitude, unsigned)
             entry["SemiLatusRectum"],  # p0
             entry["Eccentricity"],  # e0
-            1.0,  # xI0 (equatorial prograde)
+            float(np.cos(entry["InclinationAngle"])),  # xI0 (+1 prograde, -1 retrograde)
             entry["LuminosityDistance"] / 1e3,  # dist (Mpc -> Gpc)
             float(np.pi / 2 - beta_S),  # qS (ecliptic polar)
             float(lam_S) % (2 * np.pi),  # phiS (ecliptic longitude)

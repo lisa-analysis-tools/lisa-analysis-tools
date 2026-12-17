@@ -14,9 +14,11 @@ SPECIAL EMRI frame (validated 2026-06-19; canonical implementation in
 - FEW gets ECLIPTIC-POLAR sky angles (``qS = pi/2 - ecliptic latitude``,
   ``phiS = ecliptic longitude``, converted from the catalogue ICRS
   RA/Dec) together with the RAW catalogue spin angles (``qK``/``phiK``
-  NOT converted) and ``xI0 = +1`` (equatorial prograde — the catalogue
-  "InclinationAngle" is the viewing inclination, which FEW derives
-  internally).
+  NOT converted), the catalogue spin magnitude and
+  ``xI0 = cos(InclinationAngle)`` (+1 prograde, -1 retrograde: the
+  catalogue "InclinationAngle" is the orbit's inclination, 0 or pi for
+  this equatorial model). The MCMC holds that ``xI0`` fixed at the
+  source's own value.
 - The response runs against ``frame="icrs"`` orbits, so the sky is
   converted ecliptic -> ICRS per call (``convert_to_ra_dec=True`` via
   ``_EMRISpecialFrameWrap`` inside ``get_emri_response_wrapper``).
@@ -147,7 +149,7 @@ if __name__ == "__main__":
     injection = DataResidualArray(TDSignal(injection_wave, td_set).transform(wdm_set))
 
     # --- SPECIAL-frame injection parameters in FEW order ------------------------
-    # (ecliptic-polar sky + RAW file spin + xI0=+1; see the stock converter)
+    # (ecliptic-polar sky + RAW file spin + xI0=cos(InclinationAngle); see the stock converter)
     wf_params = emri_catalogue_to_waveform_basis(binary_params)
 
     # --- REF-anchored response, aligned onto the data grid -----------------------
