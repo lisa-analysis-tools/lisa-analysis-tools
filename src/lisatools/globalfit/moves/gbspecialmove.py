@@ -1520,14 +1520,22 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             sizes["num_slots"] = self._proposal_num_slots(cell_width)
         self._run_band_unit_pass(*unit, phase="in_model", **sizes)
 
-    def _free_device_pools(self) -> None:
+    def _free_device_pools(self, collect: bool = True) -> None:
         """Give the free pool blocks of every device of the move back to it; nothing to do on the CPU.
 
         ``mempool.free_all_blocks`` acts on the current device alone, which leaves the blocks of a finished buffer
-        in the pools of the other devices.
+        in the pools of the other devices. ``collect=False`` skips the garbage collection that also frees the arrays
+        of reference cycles, for the calls inside the pick rounds.
         """
-        if self.backend.uses_cupy:
-            free_device_bytes(self.xp, getattr(self.gb, "gpus", None))
+        if not self.backend.uses_cupy:
+            return
+        gpus = getattr(self.gb, "gpus", None)
+        if collect:
+            free_device_bytes(self.xp, gpus)
+            return
+        for gpu in gpus if gpus else [self.xp.cuda.runtime.getDevice()]:
+            with self.xp.cuda.Device(int(gpu)):
+                self.mempool.free_all_blocks()
 
     def _cells_on_walker_cards(self, acs) -> bool:
         """Whether the STFT cells of this move sit on their walkers' cards (``CELLS_ON_WALKER_CARD``).
@@ -2148,14 +2156,14 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             lower, upper = self._prior_box(coords, cell_f0_lims)
             jacobian, point, clipped = self._sampling_jacobian(coords, lower, upper)
         with _tspan(timer, "fisher_matrix"):
-            info_phys = self._information_matrix_phys(
+            info_phys = asnumpy(self._information_matrix_phys(
                 model,
                 self.transform_fn.both_transforms(point, xp=xp),
                 band_sorter.walker_inds[ids],
-            )
+            ))
         with _tspan(timer, "fisher_mempool"):
-            self.mempool.free_all_blocks()
-        info_sampling = info_phys * jacobian[:, :, None] * jacobian[:, None, :]
+            self._free_device_pools(collect=False)
+        info_sampling = xp.asarray(info_phys) * jacobian[:, :, None] * jacobian[:, None, :]
         return info_sampling, upper - lower, clipped
 
     def _ensure_fim_store(self, branch):
