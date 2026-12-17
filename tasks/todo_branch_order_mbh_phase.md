@@ -37,3 +37,19 @@ Plan: `~/.claude/plans/lazy-giggling-breeze.md` (approved 2026-12-16).
 - `test_mbhb_phase` pins its numerics to JAX's CPU device (lesson 2026-12-02: no work on shared cards).
 - **Correction to the plan:** the stock basis' `t_c` is SSB/ICRS (only SkyMove hops in the LISA frame), so it is
   the waveform's `merger_time` directly. The docstring says so.
+
+## Follow-up (2026-12-17): the MBHB phase at t_init in the postprocessing
+- [x] `PhenomTHMWaveformBase.phase_at_coalescence(kwargs)`: the one gate (missing kwargs take the class default)
+- [x] `SubmissionWriter._mbh_output_corrections`: coalescence phase to the phase at `t_init` (`mbhb_phase_at_time`),
+      write-only, NaN samples kept, one call per leaf
+- [x] `MBHBlock.metadata_comment`: says the written phase is at `t_init` for coalescence-phase runs
+- [x] tests: strain through the written phase, no-op cases, gate defaults, block comment
+- [x] trial merge with `gmm_search` (LISA-frame sampling) and the touched tests on the merged tree
+
+Review:
+- `coalescence_time` reaches the corrections as the prior's transform output, in both prior frames.
+  - It is SSB, seconds from `t_init`: with `frame: lisa`, ereborpriors' `from_lisa_frame` is part of that
+    transform.
+- The target epoch is `t_init` (`waveform_t0`), what `use_coalescence_time: false` runs write.
+- `test_submission_writer::test_unregistered_branch_does_not_block_the_others` fails before and after
+  (`KeyError: 'sobh'`), so it is pre-existing.

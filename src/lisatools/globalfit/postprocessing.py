@@ -1546,7 +1546,44 @@ class SubmissionWriter(BackendConsumer):
         """Output corrections of ``branch`` that depend on this run (next to ``_OUTPUT_CORRECTIONS_REGISTRY``)."""
         if branch == "sobbh":
             return self._sobbh_output_corrections()
+        if branch == "mbh":
+            return self._mbh_output_corrections()
         return {}
+
+    def _mbh_output_corrections(self) -> OutputCorrections:
+        """Move the MBHB phase from the coalescence to ``t_init`` when the run sampled the coalescence phase.
+
+        With ``use_coalescence_time`` the PhenomTHM waveform takes ``phi_ref`` at the merger (phentax
+        ``t_ref = 0``); L3C's ``phase_at_reference_time`` is the phase at ``t_init`` (``waveform_t0``), what runs
+        without it sample. Each sample is moved with phentax's own phase evolution (``mbhb_phase_at_time``):
+        ``coalescence_time`` is the waveform's merger time, in seconds from ``t_init``.
+        """
+        from ..sources.bbh import waveform as bbh_waveform
+        from ..sources.utils import mbhb_phase_at_time
+
+        metadata = self.curr.source_metadata["mbh"]
+        config = metadata.waveform_model_config or {}
+        cls = getattr(bbh_waveform, metadata.waveform_model, None)
+        if not (
+            isinstance(cls, type)
+            and issubclass(cls, bbh_waveform.PhenomTHMWaveformBase)
+            and cls.phase_at_coalescence(config)
+        ):
+            logger.info(f"MBHB phase written as sampled ({metadata.waveform_model} does not take the coalescence phase)")
+            return {}
+
+        names = tuple(_MBH_PARAM_INFO[key].l3c_name for key in ("m1", "m2", "s1z", "s2z", "phi_ref", "t_c"))
+
+        def to_t_init(m1, m2, s1, s2, phase, t_c):
+            # unused samples are NaN: a placeholder keeps one call (and one compile) per leaf length
+            finite = np.all(np.isfinite([m1, m2, s1, s2, phase, t_c]), axis=0)
+            inputs = [np.where(finite, x, fill) for x, fill in zip((m1, m2, s1, s2, phase, t_c), (2.0, 1.0, 0, 0, 0, 0))]
+            m1_, m2_, s1_, s2_, phase_, t_c_ = inputs
+            phi_ref = mbhb_phase_at_time(m1_, m2_, s1_, s2_, phase_, t_ref=t_c_, t=0.0, merger_time=t_c_)
+            return m1, m2, s1, s2, np.where(finite, phi_ref, np.nan), t_c
+
+        logger.info("MBHB phase is moved from the coalescence to t_init (use_coalescence_time)")
+        return {names: to_t_init}
 
     def _sobbh_output_corrections(self) -> OutputCorrections:
         """Evolve the SOBBH frequency and phase from the data start to the catalogue reference epoch.

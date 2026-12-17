@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from copy import deepcopy
 from typing import Any, Optional, Tuple, TYPE_CHECKING
 
@@ -167,6 +168,20 @@ class PhenomTHMWaveformBase(JaxBase):
         self.ref_freq = jnp.asarray(ref_freq) if ref_freq is not None else None
         self.use_reference_time = use_reference_time
         self.ref_time = jnp.asarray(0.0)  if use_coalescence_time else None
+
+    @classmethod
+    def phase_at_coalescence(cls, kwargs: dict) -> bool:
+        """Whether this class built with ``kwargs`` takes the coalescence phase (phentax ``t_ref = 0``).
+
+        True with ``use_reference_time`` and ``use_coalescence_time``, each missing one taking this class's default;
+        otherwise the phase is at ``-merger_time`` (``waveform_t0``) or at a reference frequency.
+        """
+        params = inspect.signature(cls).parameters
+
+        def value(name: str) -> bool:
+            return bool(kwargs.get(name, params[name].default))
+
+        return value("use_reference_time") and value("use_coalescence_time")
 
     @property
     def phenom_kwargs(self) -> dict:
