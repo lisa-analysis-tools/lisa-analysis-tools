@@ -100,6 +100,7 @@ __all__ = [
     "SeqPickStrategy",
     "GBSigHetSettings",
     "GBLeafCapSettings",
+    "GBResolvabilitySettings",
     "GBFStatRJMove",
     "GBFStatSettings",
 ]
@@ -379,6 +380,74 @@ class GBLeafCapSettings:
     @property
     def enabled(self) -> bool:
         return self.start is not None
+
+
+@dataclass
+class GBResolvabilitySettings:
+    """Settings of the resolvability prior of the GB moves.
+
+    The source prior becomes pi_0(theta) w(rho) / Z(C): the Hill weight w = rho^k / (rho^k + rho_50^k) of the optimal
+    SNR rho at the walker's noise C, normalised by Z(C), the mean of w under pi_0 over the full prior. The moves add
+    its terms to their acceptance ratios only; the Eryn prior and the stored log prior leave it out.
+    """
+
+    enabled: bool = False
+    # Optimal SNR where the weight is 1/2
+    snr_50: float = 3.5
+    # Hill slope k: the weight goes from 0.1 to 0.9 between rho_50 / 9^(1/k) and rho_50 9^(1/k)
+    slope: float = 10.0
+    # ln Z in births, deaths, splits, merges and swaps; False leaves it out, which multiplies the prior on the number
+    # of sources by Z^n
+    normalise: bool = True
+    # Fixed prior draws for Z, shared over the bands by Neyman allocation: a pilot of z_pilot_draws_per_band draws per
+    # band, scored at walker 0's noise at the first propose, gives each band's spread s_c of w; then band c takes
+    # n_c ~ p_c s_c of the z_num_draws draws, at least z_min_draws_per_band (2 at least, for the band's variance)
+    z_pilot_draws_per_band: int = 50
+    z_num_draws: int = 20000
+    z_min_draws_per_band: int = 2
+    # Seed of the draws (the pilot's; the kept draws take z_seed + 1), so that a restart rebuilds the same draws
+    z_seed: int = 20261214
+    # File of the counts per band; a restart reads it and so keeps the draws. The recipe builders fill it in the run's
+    # artifacts; None keeps the counts in memory, and a restart then makes a new pilot.
+    z_allocation_file: Optional[str] = None
+
+    def __post_init__(self):
+        for name in ("enabled", "normalise"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"resolvability_settings: {name} must be True or False, not {getattr(self, name)!r}")
+        for name in ("snr_50", "slope"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not float(value) > 0.0 or not np.isfinite(float(value)):
+                raise ValueError(f"resolvability_settings: {name} must be a positive number, not {value!r}")
+        for name, smallest in (("z_pilot_draws_per_band", 2), ("z_num_draws", 2), ("z_min_draws_per_band", 2),
+                               ("z_seed", 0)):
+            value = getattr(self, name)
+            if isinstance(value, bool) or int(value) != value or value < smallest:
+                raise ValueError(f"resolvability_settings: {name} must be an integer >= {smallest}, not {value!r}")
+
+
+def log_resolvability(h_h, settings: GBResolvabilitySettings, xp=np):
+    """ln w of sources with squared optimal SNR ``h_h`` (numpy or cupy, any shape).
+
+    ln w = -ln(1 + (rho_50 / rho)^k), formed with logaddexp so that it stays finite for any h_h >= 0: a faint source
+    gets a large but finite penalty, a bright one a value near 0.
+    """
+    # ? h_h of a template the kernel dropped is 0: the floor keeps its ln w finite, and the move rejects it anyway
+    log_snr = 0.5 * xp.log(xp.maximum(h_h, 1e-300))
+    return -xp.logaddexp(0.0, -settings.slope * (log_snr - np.log(settings.snr_50)))
+
+
+def resolvability_amplitude_mean(log_unit_snr2, settings: GBResolvabilitySettings, log_amp_min, log_amp_max):
+    """Mean of w over ln A, uniform on [log_amp_min, log_amp_max], for sources whose unit-amplitude SNR is rho_1.
+
+    ``log_unit_snr2`` is ln rho_1^2 (numpy, any shape). Since rho = A rho_1, the integral has the closed form
+    [softplus(k (ln A_max + x)) - softplus(k (ln A_min + x))] / (k (ln A_max - ln A_min)), x = ln(rho_1 / rho_50).
+    The mean of this over the draws of a band is that band's Z_c; Z = sum_c p_c Z_c over the prior mass p_c of each band.
+    """
+    log_ratio = 0.5 * np.asarray(log_unit_snr2, dtype=np.float64) - np.log(settings.snr_50)
+    upper = np.logaddexp(0.0, settings.slope * (log_amp_max + log_ratio))
+    lower = np.logaddexp(0.0, settings.slope * (log_amp_min + log_ratio))
+    return (upper - lower) / (settings.slope * (log_amp_max - log_amp_min))
 
 
 def sweep_tempering_rows(values, betas, log_uniforms, bands, walkers, source_counts,
