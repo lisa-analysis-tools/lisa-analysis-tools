@@ -150,7 +150,8 @@ class RecipeStepTest(unittest.TestCase):
         np.testing.assert_allclose(move.move_weights, [0.25, 0.25, 0.5])
 
     def test_turns_and_settings_together(self):
-        # a gb move taking turns in pe only: warm keeps one combined move, pe two, both carrying the mbh move
+        # a gb move taking turns in pe only: warm keeps one combined move, pe two, both carrying the mbh move (run
+        # first, the default branch order)
         from lisatools.globalfit.moves import GFCombineMove
 
         move, sampler = fake_move(), FakeSampler()
@@ -163,13 +164,13 @@ class RecipeStepTest(unittest.TestCase):
         recipe.setup_first_recipe_step(0, None, sampler)
         (warm,) = sampler.moves
         self.assertIsInstance(warm, GFCombineMove)
-        self.assertEqual(warm.sub_moves, [gb_prior, move])
+        self.assertEqual(warm.sub_moves, [move, gb_prior])
         self.assertEqual(move.num_repeats, 50)
 
         self.run_recipe(recipe, sampler, until=3)
         self.assertEqual(recipe.current_recipe_step["name"], "pe")
         self.assertIs(sampler.moves[0], warm)
-        self.assertEqual(sampler.moves[1].sub_moves, [gb_fstat, move])
+        self.assertEqual(sampler.moves[1].sub_moves, [move, gb_fstat])
         np.testing.assert_allclose(sampler.weights, [0.75, 0.25])
         self.assertEqual(move.num_repeats, 10)  # the settings reach the move inside both combined moves
         np.testing.assert_allclose(move.move_weights, [0.25, 0.25, 0.5])
