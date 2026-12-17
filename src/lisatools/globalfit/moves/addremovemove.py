@@ -1325,7 +1325,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
     pad_out_of_prior: whether to pad proposed sources that are out of the prior bounds to avoid JIT compilation issues. If True, proposed sources that are out of the prior bounds will be replaced with the first in-prior point. 
     run_async: whether to run the waveform generation and likelihood computation asynchronously for each GPU. If True, the synchronization will happen on the python side after the kernel calls. 
     run_threaded: whether to run the waveform generation and likelihood computation in separate threads for each GPU.
-    parallel: ``"serial"``, ``"threads"`` or ``"workers"``; replaces ``run_threaded`` (``None``: threads if ``run_threaded`` else serial). With ``"workers"`` the proposals' likelihoods, and the templates of the sources added to or taken out of the residuals, are computed by one worker process per GPU (``dcga.worker_pool``, shared by all blocks) against a snapshot of the residuals taken before each leaf. Only moves with ``SUPPORTS_WORKERS`` accept it (EMRISpecialMove, TDMBHSpecialMove). Cost measured on three GPUs for one block: about 8-10 GiB more per GPU and 5-7 GiB of host memory per worker while the block proposes.
+    parallel: ``"serial"``, ``"threads"`` or ``"workers"``; replaces ``run_threaded`` (``None``: threads if ``run_threaded`` else serial). With ``"workers"`` the proposals' likelihoods, and the templates of the sources added to or taken out of the residuals, are computed by one worker process per GPU (``dcga.worker_pool``, shared by all blocks), which reads the main process's residuals and noise on its GPU in place (CUDA IPC). Only moves with ``SUPPORTS_WORKERS`` accept it (EMRISpecialMove, TDMBHSpecialMove). Cost measured on three GPUs for one block, when the workers still copied the residuals and noise: about 8-10 GiB more per GPU, of which those copies (about 1.1 GiB per walker on the GPU at the run's grid) are gone now, and 5-7 GiB of host memory per worker while the block proposes.
     waveform_like_method: name of the method of the waveform generator class to use for generating the waveforms for likelihood computation. If None, will use the same method as waveform_gen_method.
     """
     def __init__(
@@ -1405,7 +1405,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
     #: Whether the threaded path empties every card's memory pool after each chunk of rows
     #: (``batch_size_per_gpu``), to return the templates' memory to the card.
     EMPTY_POOL_PER_CHUNK = True
-    #: this branch's residual and noise copies in the workers; ``None`` unless ``parallel="workers"``
+    #: this branch's residuals and noise in the workers; ``None`` unless ``parallel="workers"``
     _snapshot = None
 
     @property
@@ -1623,7 +1623,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
             self.acs.free_gpu_memory()
 
         if self.parallel == "workers":
-            self._snapshot.mark_stale()  # the workers' copy no longer matches: reloaded in setup_likelihood_here
+            self._snapshot.mark_stale()  # the workers' data terms no longer match: reloaded in setup_likelihood_here
 
         data_index = np.arange(coords.shape[0])
         positions_per_split, _, _ = self.acs.unpack_indices(data_index)
@@ -1724,7 +1724,8 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         Set up the likelihood computation. In the general case, this means computing the :math:\\langle d | d \\rangle term.
 
         With ``parallel="workers"`` the residuals, which now hold everything but the leaf being updated and
-        stay as they are until its repeats are done, are also copied to the workers with those terms.
+        stay as they are until its repeats are done, are also handed to the workers with those terms (on a GPU
+        they read the main process's arrays in place).
         """
 
         self.acs.compute_d_d_terms()
