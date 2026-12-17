@@ -87,6 +87,10 @@ def run(args, emit):
             correction_backend=args.correction_backend,
             direct_track_backend=args.track_backend if args.method == "direct" else None,
             linear_envelope=getattr(args, "linear_envelope", False) if args.method == "direct" else None,
+            reference_threshold_factor=(
+                args.reference_threshold_factor if args.method == "heterodyne" else None
+            ),
+            num_reference_modes=len(adapter.tracks_of.modes) if adapter is not None else None,
             setup_s=perf_counter() - start,
             index=src.index,
             backend=args.backend,
