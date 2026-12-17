@@ -197,6 +197,14 @@ def correction_options(factory, backend):
     raise ValueError(f"The legacy array package cannot run correction backend {backend!r}")
 
 
+def reference_list_options(factory):
+    """The receipts predate the 2026-12-17 margin on the reference's harmonic list: keep the
+    call's own list. The frozen oracle has neither the margin nor the keyword."""
+    if "reference_threshold_factor" in inspect.signature(factory).parameters:
+        return {"reference_threshold_factor": 1}
+    return {}
+
+
 def implementation(het, options):
     corr = het.correction
     if not options:
@@ -255,7 +263,7 @@ def compare_phase(args, src, wf, grid, rows, kw, sync, meta, emit):
             tic = perf_counter()
             het = emri_heterodyned_template(
                 wf, n_side=side, tail=tail, precision="single", pin_fallback_modes=True,
-                reference_threshold_factor=1,  # the receipts predate the 2026-12-17 margin
+                **reference_list_options(emri_heterodyned_template),
                 **options,
             )
             corr = het.correction

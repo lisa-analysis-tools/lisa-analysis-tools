@@ -83,6 +83,10 @@ template, start_freqs, start_times = het(*[[v, v] for v in theta0])
 
 `h0` is the fallback's template at the reference and `dh` is exactly zero there: `het(*theta0)` is
 `het.fallback(*theta0)` bit for bit. `set_reference` raises if the reference fails its own rule.
+For EMRI, since 2026-12-17, `h0` is always the fallback's template on the reference's harmonic
+list (`mode_selection=tracks_of.modes`), as the correction is relative to it; the identity then
+holds with `pin_fallback_modes=True` (the default), and with `pin_fallback_modes=False` only at
+`reference_threshold_factor=1`. A custom EMRI `fallback=` must accept `mode_selection` either way.
 
 - EMRI: the default is the waveform. With `cubic_tol=-1` every segment comes from the exact time
   series; with the sparse fill (`cubic_tol > 0`) the fallback's own fill error is frozen at the

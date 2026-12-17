@@ -160,12 +160,14 @@ def emri_heterodyned_template(
             falls back does not jump with a change of the selected harmonics (O(1) in
             ``sqrt(<d|d>)`` measured), and ``het(*theta0)`` is ``het.fallback(*theta0)`` bit for
             bit. A caller's ``mode_selection`` chooses the reference's list and is replaced by it
-            afterwards, as for the tracks; a custom ``fallback`` must accept that keyword. On by
-            default (since 2026-12-16). Pass ``pin_fallback_modes=False`` for the free selection
-            (the fallback picks its own harmonics per proposal, the default before 2026-12-16).
-            Either way the reference's own template ``h0`` is made with the reference's modes
-            (since 2026-12-17): the correction is relative to it, so it carries the tracks'
-            harmonics.
+            afterwards, as for the tracks. On by default (since 2026-12-16). Pass
+            ``pin_fallback_modes=False`` for the free selection (the fallback picks its own
+            harmonics per proposal, the default before 2026-12-16). Either way the reference's
+            own template ``h0`` is made with the reference's modes (since 2026-12-17): the
+            correction is relative to it, so it carries the tracks' harmonics. A custom
+            ``fallback`` must therefore accept ``mode_selection`` with or without pinning; and
+            unpinned, ``het(*theta0)`` is ``het.fallback(*theta0)`` only at
+            ``reference_threshold_factor=1``.
         reference_threshold_factor: The reference's FEW modes are selected at this factor times
             the ``mode_selection_threshold`` of the :meth:`set_reference` call (the caller's
             keyword, else the FEW call's own default, read from the generator); a
@@ -367,18 +369,22 @@ def _few_keywords(params, kwargs) -> dict:
 
 def _few_call_threshold(few_gen):
     """The ``mode_selection_threshold`` of a FEW call that does not give one: the default of the
-    generator's ``_generate_waveform``, to which its ``__call__`` forwards its keywords (FEW's own
-    value, not a copy of it; ``None`` there means the mode selector's)."""
+    generator's ``__call__``, else (a ``__call__`` that forwards ``**kwargs``, as
+    ``FastKerrEccentricEquatorialFlux``'s) of its ``_generate_waveform`` (FEW's own value, not a
+    copy of it; ``None`` there means the mode selector's)."""
     from inspect import signature
 
-    try:
-        parameter = signature(few_gen._generate_waveform).parameters["mode_selection_threshold"]
-    except (AttributeError, KeyError) as exc:
-        raise ValueError(
-            f"Cannot read FEW's default mode_selection_threshold of {type(few_gen).__name__}: "
-            "pass mode_selection_threshold to set_reference, or reference_threshold_factor=1."
-        ) from exc
-    return parameter.default
+    for name in ("__call__", "_generate_waveform"):
+        method = getattr(few_gen, name, None)
+        if method is None:
+            continue
+        parameter = signature(method).parameters.get("mode_selection_threshold")
+        if parameter is not None:
+            return parameter.default
+    raise ValueError(
+        f"Cannot read FEW's default mode_selection_threshold of {type(few_gen).__name__}: "
+        "pass mode_selection_threshold to set_reference, or reference_threshold_factor=1."
+    )
 
 
 def _on_data_grid(generator, grid, xp):

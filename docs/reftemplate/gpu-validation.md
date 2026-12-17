@@ -125,6 +125,11 @@ python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --meth
     --batches 1 4 8 16 --repeat 3 --out emri0-dense.jsonl
 ```
 
+The heterodyne command above times the reference's list at the run's own threshold
+(`--reference-threshold-factor 1`, the default of the driver). To time the factory's default
+margin (0.01, since 2026-12-17), add `--reference-threshold-factor 0.01`, e.g.
+`python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method heterodyne --correction-backend native --reference-threshold-factor 0.01 --batches 1 4 8 16 --repeat 3 --out emri0-native-margin.jsonl`.
+
 Run each physical comparison in a fresh process. The source 0 correction uses pinned harmonics, single-precision tables and an exact day. Both MBHB runs use binary64 Hermite corrections on the same shifted S4 source 18 proposal. Check the weighted and pixel differences across implementations, then inspect `within_physical_budget` for the separate MBHB comparison against full fallback.
 
 ```sh

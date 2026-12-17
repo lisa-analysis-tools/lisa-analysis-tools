@@ -149,6 +149,20 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
                 for row, name in enumerate(names):
                     np.testing.assert_array_equal(out[row], single[name], err_msg=name)
 
+    def test_batch_at_the_defaults(self):
+        """At the factory's defaults (pinned, the 0.01 margin), every row of a batch, heterodyned
+        or not, is its single call bit for bit."""
+        from lisatools.sources.emri.reftemplate import emri_heterodyned_template
+
+        het = emri_heterodyned_template(self.wf)
+        het.set_reference(*PAR, **KW)
+        rows = dict(near=NEAR, far=FAR)
+        single = {name: het(*params, **KW)[0][0] for name, params in rows.items()}
+        out = het(*_batch(NEAR, FAR), **KW)[0]
+        np.testing.assert_array_equal(het.last_heterodyned, [True, False])
+        for row, name in enumerate(rows):
+            np.testing.assert_array_equal(out[row], single[name], err_msg=name)
+
     def test_single_precision(self):
         """Complex64 tables and coefficients add far less than the tables' own error."""
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
@@ -538,7 +552,7 @@ class EMRIReferenceStepTest(unittest.TestCase):
         """The reference's FEW call is made at the factor times the call's threshold, else times
         FEW's call default (read from the generator; None there: its mode selector's); the
         factor 1 and an explicit mode_selection leave the keywords alone."""
-        from lisatools.sources.emri.reftemplate import _ReferenceModeTracks
+        from lisatools.sources.emri.reftemplate import _few_call_threshold, _ReferenceModeTracks
 
         seen = []  # keywords of every FEW call
 
@@ -570,6 +584,14 @@ class EMRIReferenceStepTest(unittest.TestCase):
         thresholds = [kwargs.get("mode_selection_threshold") for kwargs in seen]
         self.assertEqual(thresholds[:3], [0.01 * 3e-3, 0.01 * 1e-4, 0.5 * 7e-3])
         self.assertEqual(seen[3:], [kwargs for kwargs, _ in calls[3:]])
+
+        class Callable(Generator):  # a __call__ with the keyword comes first
+            def __call__(self, *args, mode_selection_threshold=2e-3, **kwargs):
+                raise AssertionError("not called")
+
+        self.assertEqual(_few_call_threshold(Callable()), 2e-3)
+        with self.assertRaises(ValueError):
+            _few_call_threshold(types.SimpleNamespace())
 
     def test_failed_reference_leaves_nothing(self):
         self.het.set_reference(*self.params(0))
