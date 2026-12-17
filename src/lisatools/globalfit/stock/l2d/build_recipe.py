@@ -639,7 +639,9 @@ def gb_moves(block, cls, ctx: RecipeContext, engine_info, curr, acs, priors, sta
     (``prepare_gb_moves``, which also subtracted the start sources and set the band temperatures). When the block
     holds the split and merge without record files, one search memory is made for it and for the search move."""
     from lisatools.globalfit.moves.gbdebug import GBDebugSettings
-    from lisatools.globalfit.recipe import default_gb_debug_settings, make_fstat_search_memory
+    from lisatools.globalfit.recipe import (
+        default_gb_debug_settings, make_fstat_search_memory, make_gb_resolvability,
+    )
 
     from .blocks.gb import reads_search_memory
 
@@ -649,10 +651,16 @@ def gb_moves(block, cls, ctx: RecipeContext, engine_info, curr, acs, priors, sta
     kwargs["debug_settings"] = default_gb_debug_settings(
         kwargs.get("debug_settings") or GBDebugSettings(), curr.general_info.artifacts_file_dir
     )
+    # * One resolvability prior object for the pe_move and every extra move: the block's setting, which the setup holds.
+    resolvability = make_gb_resolvability(
+        curr.source_info[block.type].moves.resolvability_settings, curr.general_info.artifacts_file_dir
+    )
+    kwargs["resolvability"] = resolvability
     # * The extra moves take the pe_move's knobs (its in-model proposals among them) with their own on top. Their kwargs
     # * are made before any move is built, since the search memory depends on them.
     extras_kwargs = {
-        key: gb_move_kwargs(block, {**block.pe_move.kwargs, **spec.kwargs}) for key, spec in block.extra_moves.items()
+        key: {**gb_move_kwargs(block, {**block.pe_move.kwargs, **spec.kwargs}), "resolvability": resolvability}
+        for key, spec in block.extra_moves.items()
     }
     moves_kwargs = [(block.pe_move.class_name, kwargs)] + [
         (spec.class_name, extras_kwargs[key]) for key, spec in block.extra_moves.items()

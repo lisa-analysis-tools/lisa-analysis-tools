@@ -23,8 +23,11 @@ PERIODIC = {3: TWO_PI, 5: TWO_PI, 6: TWO_PI}
 F0_COLUMN = 1
 # FullGaussianMixtureModel's culling limit in the mapped basis.
 CULL_LIMIT = 10.0
-# Images per side of the brute-force sum: far more than the model's ring of 12 conditional standard deviations needs.
+# Images per side of the brute-force sum: far more than the model's rings need.
 BRUTE_FORCE_BLOCK = 7
+# * The model's cuts at which a left-out term lies below exp(-12^2 / 2) of its component's peak: the density is then
+# * the brute-force sum to rounding, at every point the culling window keeps.
+EXACT_CUTS = 12.0
 
 
 def gpu_available() -> bool:
@@ -138,9 +141,40 @@ class PeriodicMixtureDensityTest(unittest.TestCase):
             self.assertTrue(np.all((draws[:, column] >= 0.0) & (draws[:, column] <= period)))
 
     def test_density_matches_brute_force_image_sum(self):
-        values = np.asarray(self.model.logpdf(self.points.copy()))
+        from lisatools.sampling.prior import FullGaussianMixtureModel
+
+        with mock.patch.object(FullGaussianMixtureModel, "PERIODIC_K_SIGMA", EXACT_CUTS), mock.patch.object(
+            FullGaussianMixtureModel, "PERIODIC_F0_K_SIGMA", EXACT_CUTS
+        ):
+            values = np.asarray(model_from_domains(self.domains).logpdf(self.points.copy()))
         reference = brute_force_logpdf(self.points, self.domains, PERIODIC)
         assert_densities_agree(self, values, reference, "CPU")
+
+    def test_default_cuts_bound_the_density_error(self):
+        """At the default cuts a left-out term lies below exp(-8^2 / 2) of its component's peak: the density differs
+        from the full sum by at most 1e-12 of the largest density, and ln q by 1e-10 where q is within e^-5 of it.
+        Deeper in the tails ln q may move by more, and a point beyond every component's f0 window gets -inf."""
+        values = np.asarray(self.model.logpdf(self.points.copy()))
+        reference = brute_force_logpdf(self.points, self.domains, PERIODIC)
+        self.assertTrue(np.all(np.isneginf(values[np.isneginf(reference)])), "a point outside the culling is finite")
+        peak = np.max(reference)
+        density_error = np.abs(np.exp(values - peak) - np.exp(reference - peak))
+        self.assertLess(density_error.max(), 1e-12, "density error against the largest density")
+        near_peak = reference >= peak - 5.0
+        self.assertLess(np.max(np.abs(values[near_peak] - reference[near_peak])), 1e-10, "ln q near the peak")
+
+    def test_blocks_groups_and_chunks_leave_the_density_unchanged(self):
+        """Odd blocks, groups of two components and chunks of a few image terms give the density of the defaults."""
+        from lisatools.sampling.prior import FullGaussianMixtureModel
+
+        reference = np.asarray(self.model.logpdf(self.points.copy()))
+        # * at 7 points per block this budget allows groups of 2 components and chunks of 16 image terms
+        tiny_budget = 8 * FullGaussianMixtureModel.PERIODIC_PAIR_DOUBLES * 7 * 2
+        with mock.patch.object(FullGaussianMixtureModel, "PERIODIC_BLOCK_ROWS", 7), mock.patch.object(
+            FullGaussianMixtureModel, "PERIODIC_BLOCK_BYTES", tiny_budget
+        ):
+            values = np.asarray(self.model.logpdf(self.points.copy()))
+        assert_densities_agree(self, values, reference, "small blocks, groups and chunks")
 
     def test_density_is_periodic_in_each_periodic_column(self):
         values = np.asarray(self.model.logpdf(self.points.copy()))

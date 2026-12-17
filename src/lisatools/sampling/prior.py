@@ -607,11 +607,23 @@ class FullGaussianMixtureModel(LISAToolsParallelModule):
             compiled 6-column kernel and the xp mirror as they are.
     """
 
-    # * The image sum of a periodic density leaves out only terms below exp(-12^2 / 2) of the nearest image's.
-    PERIODIC_K_SIGMA = 12.0
-    # * Rows per vectorized block of the image sum, fewer when a block's image array would pass 256 MiB.
-    PERIODIC_BLOCK_ROWS = 8192
+    # * Each component of a periodic density sums the images within this many of its own conditional standard
+    # * deviations of the nearest one; a term left out lies below exp(-8^2 / 2) of the component's peak.
+    PERIODIC_K_SIGMA = 8.0
+    # * A component adds only to points within this many of its own f0 standard deviations (and inside its
+    # * sub-domain's culling window); a term left out lies below exp(-8^2 / 2) of its peak.
+    PERIODIC_F0_K_SIGMA = 8.0
+    # * Points per block of the image sum: sorted by f0, a block meets only the components near it. Larger blocks mean
+    # * fewer passes but more terms that the f0 windows mask out; on a GPU the passes cost more (A100 timing,
+    # * 2026-12-15: 64 best on the CPU, 1024 on the card).
+    PERIODIC_BLOCK_ROWS = 64
+    PERIODIC_BLOCK_ROWS_GPU = 1024
+    # * Bound of a block's work arrays: its components go in groups of (components x points) arrays, and its image
+    # * terms in chunks of (terms x points) arrays, each below this many bytes.
     PERIODIC_BLOCK_BYTES = 2**28
+    # * Upper estimate of the doubles alive at once per (component, point) pair of a group, temporaries included
+    # * (about 45 for 8 columns).
+    PERIODIC_PAIR_DOUBLES = 48
 
     def __init__(
         self,
@@ -858,8 +870,14 @@ class FullGaussianMixtureModel(LISAToolsParallelModule):
         return out
 
     def _prepare_periodic_density(self, limit):
-        """Per sub-domain: each component's Gaussian split into the non-periodic columns and the periodic ones given
-        them, the period lattice in the mapped basis, the ring of images to sum, and the f0 window of the culling."""
+        """Per component, in its sub-domain's mapped basis: its Gaussian split into the non-periodic columns and the
+        periodic ones given them, its own ring of period images, and its f0 window.
+
+        The ring holds the images within PERIODIC_K_SIGMA of the component's own conditional widths. Whitening is
+        linear, so each image's whitened offset is computed here once; at a point, an image then costs one dot product.
+        The f0 window is the component's mean f0 plus or minus PERIODIC_F0_K_SIGMA of its own f0 standard deviation,
+        inside its sub-domain's culling window. Components of all sub-domains are evaluated together.
+        """
         xp = cp if self.use_cupy else np
         periodic = sorted(self.periodic)
         others = [column for column in range(self.ndim) if column not in self.periodic]
@@ -868,102 +886,138 @@ class FullGaussianMixtureModel(LISAToolsParallelModule):
         weights, means, covs, log_det_J = (
             asnumpy(value) for value in (self.weights, self.means, self.covs, self.log_det_J)
         )
-        mins, maxs = asnumpy(self.mins), asnumpy(self.maxs)
+        # * each component carries its sub-domain's box
+        mins, maxs = asnumpy(self.mins)[indexing], asnumpy(self.maxs)[indexing]
+        scale = 2.0 / (maxs - mins)
+        # one period of each periodic column in the mapped basis
+        steps = scale[:, periodic] * periods
+
+        cov_others = covs[:, others][:, :, others]
+        cov_cross = covs[:, periodic][:, :, others]
+        regression = np.linalg.solve(cov_others, cov_cross.transpose(0, 2, 1)).transpose(0, 2, 1)
+        conditional = covs[:, periodic][:, :, periodic] - regression @ cov_cross.transpose(0, 2, 1)
+        chol_others = np.linalg.cholesky(cov_others)
+        chol_conditional = np.linalg.cholesky(conditional)
+        whiten_others = np.linalg.inv(chol_others)
+        whiten_periodic = np.linalg.inv(chol_conditional)
+        log_det = 2.0 * (
+            np.log(np.diagonal(chol_others, axis1=1, axis2=2)).sum(axis=1)
+            + np.log(np.diagonal(chol_conditional, axis1=1, axis2=2)).sum(axis=1)
+        )
+        constants = np.log(weights) - 0.5 * self.ndim * np.log(2.0 * np.pi) - 0.5 * log_det + log_det_J
+
+        # * images within PERIODIC_K_SIGMA conditional standard deviations, plus the rounding to the nearest; the
+        # * components that share a reach share the ring's integer offsets
+        conditional_widths = np.sqrt(np.diagonal(conditional, axis1=1, axis2=2))
+        reach = np.ceil(self.PERIODIC_K_SIGMA * conditional_widths / steps + 0.5).astype(int)
+        white_rings = [None] * len(weights)
+        for reach_row in np.unique(reach, axis=0):
+            members = np.flatnonzero(np.all(reach == reach_row, axis=1))
+            grids = np.meshgrid(*[np.arange(-per_side, per_side + 1) for per_side in reach_row], indexing="ij")
+            ring = np.stack([grid.ravel() for grid in grids], axis=1).astype(float)
+            shifts = ring[None] * steps[members, None, :]
+            for member, white_ring in zip(members, shifts @ whiten_periodic[members].transpose(0, 2, 1)):
+                white_rings[member] = white_ring
+        term_counts = np.array([len(white_ring) for white_ring in white_rings])
+        term_offsets = np.concatenate(white_rings)
+
+        centre = mins[:, 1] + (means[:, 1] + 1.0) / scale[:, 1]
+        width = np.sqrt(covs[:, 1, 1]) / scale[:, 1]
+        f0_low = np.maximum(centre - self.PERIODIC_F0_K_SIGMA * width,
+                            self.map_back_frequency(-limit, mins[:, 1], maxs[:, 1]))
+        f0_high = np.minimum(centre + self.PERIODIC_F0_K_SIGMA * width,
+                             self.map_back_frequency(+limit, mins[:, 1], maxs[:, 1]))
+
         self._periodic_columns = xp.asarray(periodic)
         self._other_columns = xp.asarray(others)
-        self._periodic_domains = []
-        for domain in range(mins.shape[0]):
-            components = np.flatnonzero(indexing == domain)
-            scale = 2.0 / (maxs[domain] - mins[domain])
-            # one period of each periodic column in the mapped basis
-            steps = scale[periodic] * periods
-            count, dims = len(components), len(periodic)
-            whiten_others = np.empty((count, len(others), len(others)))
-            regression = np.empty((count, dims, len(others)))
-            whiten_periodic = np.empty((count, dims, dims))
-            constants = np.empty(count)
-            reach = np.ones(dims, dtype=int)
-            for row, component in enumerate(components):
-                cov = covs[component]
-                cov_others = cov[np.ix_(others, others)]
-                cov_cross = cov[np.ix_(periodic, others)]
-                regression[row] = np.linalg.solve(cov_others, cov_cross.T).T
-                conditional = cov[np.ix_(periodic, periodic)] - regression[row] @ cov_cross.T
-                chol_others = np.linalg.cholesky(cov_others)
-                chol_conditional = np.linalg.cholesky(conditional)
-                whiten_others[row] = np.linalg.inv(chol_others)
-                whiten_periodic[row] = np.linalg.inv(chol_conditional)
-                log_det = 2.0 * (np.log(np.diag(chol_others)).sum() + np.log(np.diag(chol_conditional)).sum())
-                constants[row] = (
-                    np.log(weights[component]) - 0.5 * self.ndim * np.log(2.0 * np.pi) - 0.5 * log_det
-                    + log_det_J[component]
-                )
-                # images within PERIODIC_K_SIGMA conditional standard deviations, plus the rounding to the nearest
-                reach = np.maximum(
-                    reach, np.ceil(self.PERIODIC_K_SIGMA * np.sqrt(np.diag(conditional)) / steps + 0.5).astype(int)
-                )
-            grids = np.meshgrid(*[np.arange(-per_side, per_side + 1) for per_side in reach], indexing="ij")
-            ring = np.stack([grid.ravel() for grid in grids], axis=1)
-            bytes_per_row = 8 * count * len(ring) * dims
-            self._periodic_domains.append(
-                dict(
-                    mins=xp.asarray(mins[domain]),
-                    scale=xp.asarray(scale),
-                    means=xp.asarray(means[components]),
-                    whiten_others=xp.asarray(whiten_others),
-                    regression=xp.asarray(regression),
-                    whiten_periodic=xp.asarray(whiten_periodic),
-                    constants=xp.asarray(constants),
-                    steps=xp.asarray(steps),
-                    ring=xp.asarray(ring, dtype=float),
-                    block_rows=int(max(1, min(self.PERIODIC_BLOCK_ROWS, self.PERIODIC_BLOCK_BYTES // bytes_per_row))),
-                )
-            )
-        # * the f0 window of each sub-domain holds the rows the culling keeps for its components
-        self._periodic_f0_low = xp.asarray(self.map_back_frequency(-limit, mins[:, 1], maxs[:, 1]))
-        self._periodic_f0_high = xp.asarray(self.map_back_frequency(+limit, mins[:, 1], maxs[:, 1]))
+        self._periodic_parts = {
+            name: xp.asarray(value)
+            for name, value in dict(
+                mins=mins, scale=scale, means=means, steps=steps, whiten_others=whiten_others,
+                regression=regression, whiten_periodic=whiten_periodic, constants=constants, f0_low=f0_low,
+                f0_high=f0_high, term_offsets=term_offsets, term_offsets_squared=np.sum(term_offsets**2, axis=1),
+            ).items()
+        }
+        # * the block selection runs on the host
+        self._periodic_term_start = np.concatenate([[0], np.cumsum(term_counts)])
+        self._periodic_f0_low_host, self._periodic_f0_high_host = f0_low, f0_high
 
     def _logpdf_periodic(self, x):
-        """The density of the wrapped draws, sub-domain by sub-domain on the rows of its f0 window."""
+        """The density of the wrapped draws: the points sorted by f0, in blocks of PERIODIC_BLOCK_ROWS points
+        (PERIODIC_BLOCK_ROWS_GPU on a GPU), each summed over the components whose f0 window it meets, in groups whose
+        work arrays stay below PERIODIC_BLOCK_BYTES. A point outside every component's window gets -inf."""
         xp = cp if self.use_cupy else np
-        x = xp.asarray(x)
-        out = xp.full(x.shape[0], -xp.inf)
-        order = xp.argsort(x[:, 1])
-        f0_sorted = x[order, 1]
-        starts = asnumpy(xp.searchsorted(f0_sorted, self._periodic_f0_low, side="left"))
-        ends = asnumpy(xp.searchsorted(f0_sorted, self._periodic_f0_high, side="right"))
-        for domain, start, end in zip(self._periodic_domains, starts, ends):
-            if end > start:
-                rows = order[start:end]
-                out[rows] = xp.logaddexp(out[rows], self._periodic_domain_logpdf(domain, x[rows], xp))
+        points = xp.asarray(x)
+        out = xp.full(points.shape[0], -xp.inf)
+        order = xp.argsort(points[:, 1])
+        f0_sorted = asnumpy(points[order, 1])
+        block_rows = self.PERIODIC_BLOCK_ROWS_GPU if self.use_cupy else self.PERIODIC_BLOCK_ROWS
+        # ! argsort puts NaN last; those rows stay -inf and must not widen a block's f0 range
+        num_finite = int(np.sum(np.isfinite(f0_sorted)))
+        for start in range(0, num_finite, block_rows):
+            stop = min(start + block_rows, num_finite)
+            components = np.flatnonzero(
+                (self._periodic_f0_low_host <= f0_sorted[stop - 1]) & (self._periodic_f0_high_host >= f0_sorted[start])
+            )
+            if len(components) == 0:
+                continue
+            rows = order[start:stop]
+            group_size = int(max(1, self.PERIODIC_BLOCK_BYTES // (8 * self.PERIODIC_PAIR_DOUBLES * (stop - start))))
+            values = self._periodic_block_logpdf(points[rows], components[:group_size], xp)
+            for first in range(group_size, len(components), group_size):
+                group = components[first : first + group_size]
+                values = xp.logaddexp(values, self._periodic_block_logpdf(points[rows], group, xp))
+            out[rows] = values
         return out
 
-    def _periodic_domain_logpdf(self, domain, rows, xp):
-        """ln q of one sub-domain at ``rows``: per component the Gaussian of the non-periodic columns times the
-        conditional Gaussian of the periodic ones, the latter summed over the ring of images around the lattice point
-        nearest to the row's conditional mean."""
-        mapped = (rows - domain["mins"]) * domain["scale"] - 1.0
-        values = xp.empty(rows.shape[0])
-        block_rows = domain["block_rows"]
-        for start in range(0, rows.shape[0], block_rows):
-            delta = mapped[start : start + block_rows, None, :] - domain["means"][None]
-            delta_others = delta[..., self._other_columns]
-            white = xp.einsum("kij,bkj->bki", domain["whiten_others"], delta_others)
-            terms = domain["constants"][None, :, None] - 0.5 * xp.sum(white * white, axis=-1)[..., None]
-            residual = delta[..., self._periodic_columns] - xp.einsum(
-                "kij,bkj->bki", domain["regression"], delta_others
-            )
-            nearest = xp.rint(-residual / domain["steps"])
-            shifted = residual[:, :, None, :] + (nearest[:, :, None, :] + domain["ring"][None, None]) * domain["steps"]
-            white_periodic = xp.einsum("kij,bkrj->bkri", domain["whiten_periodic"], shifted)
-            terms = (terms - 0.5 * xp.sum(white_periodic * white_periodic, axis=-1)).reshape(delta.shape[0], -1)
-            peak = xp.max(terms, axis=1)
-            peak_safe = xp.where(xp.isfinite(peak), peak, 0.0)
-            with np.errstate(divide="ignore"):
-                values[start : start + block_rows] = (
-                    xp.log(xp.sum(xp.exp(terms - peak_safe[:, None]), axis=1)) + peak_safe
-                )
-        return values
+    def _periodic_block_logpdf(self, points, components, xp):
+        """ln q at ``points`` from ``components`` (host indices): per component the Gaussian of the non-periodic
+        columns times the conditional Gaussian of the periodic ones, the latter summed over the component's ring of
+        images around the lattice point nearest to the point's conditional mean."""
+        parts = self._periodic_parts
+        index = xp.asarray(components)
+        delta = (points[None] - parts["mins"][index, None]) * parts["scale"][index, None] - 1.0
+        delta = delta - parts["means"][index, None]
+        delta_others = delta[..., self._other_columns]
+        white_others = xp.matmul(delta_others, parts["whiten_others"][index].transpose(0, 2, 1))
+        residual = delta[..., self._periodic_columns] - xp.matmul(
+            delta_others, parts["regression"][index].transpose(0, 2, 1)
+        )
+        steps = parts["steps"][index, None]
+        residual = residual + xp.rint(-residual / steps) * steps
+        white_nearest = xp.matmul(residual, parts["whiten_periodic"][index].transpose(0, 2, 1))
+        base = parts["constants"][index, None] - 0.5 * (
+            xp.sum(white_others**2, axis=-1) + xp.sum(white_nearest**2, axis=-1)
+        )
+        inside = (points[None, :, 1] >= parts["f0_low"][index, None]) & (
+            points[None, :, 1] <= parts["f0_high"][index, None]
+        )
+        base = xp.where(inside, base, -xp.inf)
+        # * only white_nearest and base enter the image terms; the rest goes back to the pool before the chunks
+        del delta, delta_others, white_others, residual, steps, inside
+
+        # * an image's whitened residual is white_nearest + offset: |.|^2 = |white_nearest|^2 + 2 white_nearest.offset
+        # * + |offset|^2, of which the first part is in base
+        starts = self._periodic_term_start[components]
+        counts = self._periodic_term_start[components + 1] - starts
+        owner = np.repeat(np.arange(len(components)), counts)
+        terms = np.repeat(starts - np.cumsum(counts) + counts, counts) + np.arange(int(counts.sum()))
+        num_points = points.shape[0]
+        chunk = int(max(1, self.PERIODIC_BLOCK_BYTES // (8 * num_points * (len(self.periodic) + 3))))
+        peak = xp.full(num_points, -xp.inf)
+        total = xp.zeros(num_points)
+        for first in range(0, len(terms), chunk):
+            chunk_owner = xp.asarray(owner[first : first + chunk])
+            chunk_terms = xp.asarray(terms[first : first + chunk])
+            cross = xp.matmul(white_nearest[chunk_owner], parts["term_offsets"][chunk_terms, :, None])[..., 0]
+            values = base[chunk_owner] - cross - 0.5 * parts["term_offsets_squared"][chunk_terms, None]
+            # * running log-sum-exp over the chunks
+            new_peak = xp.maximum(peak, xp.max(values, axis=0))
+            safe_peak = xp.where(xp.isfinite(new_peak), new_peak, 0.0)
+            total = total * xp.exp(peak - safe_peak) + xp.sum(xp.exp(values - safe_peak[None]), axis=0)
+            peak = new_peak
+        with np.errstate(divide="ignore"):
+            return xp.where(xp.isfinite(peak), xp.log(total) + peak, -xp.inf)
 
     def map_input(self, x, mins, maxs):
         """Map physical coordinates into the :math:`[-1, 1]^d` box."""

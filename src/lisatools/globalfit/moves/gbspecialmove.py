@@ -100,6 +100,8 @@ __all__ = [
     "SeqPickStrategy",
     "GBSigHetSettings",
     "GBLeafCapSettings",
+    "GBResolvabilitySettings",
+    "GBResolvability",
     "GBFStatRJMove",
     "GBFStatSettings",
 ]
@@ -381,8 +383,329 @@ class GBLeafCapSettings:
         return self.start is not None
 
 
+@dataclass
+class GBResolvabilitySettings:
+    """Settings of the resolvability prior of the GB moves.
+
+    The source prior becomes pi_0(theta) w(rho) / Z(C): the Hill weight w = rho^k / (rho^k + rho_50^k) of the optimal
+    SNR rho at the walker's noise C, normalised by Z(C), the mean of w under pi_0 over the full prior. The moves add
+    its terms to their acceptance ratios only; the Eryn prior and the stored log prior leave it out.
+    """
+
+    enabled: bool = False
+    # Optimal SNR where the weight is 1/2
+    snr_50: float = 3.5
+    # Hill slope k: the weight goes from 0.1 to 0.9 between rho_50 / 9^(1/k) and rho_50 9^(1/k)
+    slope: float = 10.0
+    # ln Z in births, deaths, splits, merges and swaps; False leaves it out, which multiplies the prior on the number
+    # of sources by Z^n
+    normalise: bool = True
+    # Fixed prior draws for Z, shared over the bands by Neyman allocation: a pilot of z_pilot_draws_per_band draws per
+    # band, scored at walker 0's noise at the first propose, gives each band's spread s_c of w; then band c takes
+    # n_c ~ p_c s_c of the z_num_draws draws, at least z_min_draws_per_band (2 at least, for the band's variance)
+    z_pilot_draws_per_band: int = 50
+    z_num_draws: int = 20000
+    z_min_draws_per_band: int = 2
+    # Seed of the draws (the pilot's; the kept draws take z_seed + 1), so that a restart rebuilds the same draws
+    z_seed: int = 20261214
+    # File of the counts per band; a restart reads it and so keeps the draws. The recipe builders fill it in the run's
+    # artifacts; None keeps the counts in memory, and a restart then makes a new pilot.
+    z_allocation_file: Optional[str] = None
+
+    def __post_init__(self):
+        for name in ("enabled", "normalise"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"resolvability_settings: {name} must be True or False, not {getattr(self, name)!r}")
+        for name in ("snr_50", "slope"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not float(value) > 0.0 or not np.isfinite(float(value)):
+                raise ValueError(f"resolvability_settings: {name} must be a positive number, not {value!r}")
+        for name, smallest in (("z_pilot_draws_per_band", 2), ("z_num_draws", 2), ("z_min_draws_per_band", 2),
+                               ("z_seed", 0)):
+            value = getattr(self, name)
+            if isinstance(value, bool) or int(value) != value or value < smallest:
+                raise ValueError(f"resolvability_settings: {name} must be an integer >= {smallest}, not {value!r}")
+
+
+def log_resolvability(h_h, settings: GBResolvabilitySettings, xp=np):
+    """ln w of sources with squared optimal SNR ``h_h`` (numpy or cupy, any shape).
+
+    ln w = -ln(1 + (rho_50 / rho)^k), formed with logaddexp so that it stays finite for any h_h >= 0: a faint source
+    gets a large but finite penalty, a bright one a value near 0.
+    """
+    # ? h_h of a template the kernel dropped is 0: the floor keeps its ln w finite, and the move rejects it anyway
+    log_snr = 0.5 * xp.log(xp.maximum(h_h, 1e-300))
+    return -xp.logaddexp(0.0, -settings.slope * (log_snr - np.log(settings.snr_50)))
+
+
+def resolvability_amplitude_mean(log_unit_snr2, settings: GBResolvabilitySettings, log_amp_min, log_amp_max):
+    """Mean of w over ln A, uniform on [log_amp_min, log_amp_max], for sources whose unit-amplitude SNR is rho_1.
+
+    ``log_unit_snr2`` is ln rho_1^2 (numpy, any shape). Since rho = A rho_1, the integral has the closed form
+    [softplus(k (ln A_max + x)) - softplus(k (ln A_min + x))] / (k (ln A_max - ln A_min)), x = ln(rho_1 / rho_50).
+    The mean of this over the draws of a band is that band's Z_c; Z = sum_c p_c Z_c over the prior mass p_c of each band.
+    """
+    log_ratio = 0.5 * np.asarray(log_unit_snr2, dtype=np.float64) - np.log(settings.snr_50)
+    upper = np.logaddexp(0.0, settings.slope * (log_amp_max + log_ratio))
+    lower = np.logaddexp(0.0, settings.slope * (log_amp_min + log_ratio))
+    return (upper - lower) / (settings.slope * (log_amp_max - log_amp_min))
+
+
+class GBResolvability:
+    """The resolvability prior of a run: its settings and ln Z per walker, one object shared by the run's GB moves.
+
+    Z(C_w) = sum_c p_c Z_c(C_w) is the mean of w under the full source prior at the noise C_w of walker w. p_c is the
+    prior mass of band c (the prior is uniform in f0) and Z_c the mean, over the band's draws, of the closed form of
+    :func:`resolvability_amplitude_mean` at each draw's unit-amplitude SNR. The draws are fixed at the first update, so
+    ln Z is a smooth function of the noise.
+
+    The first update shares ``z_num_draws`` draws over the bands by Neyman allocation (:meth:`allocate`): a pilot at
+    walker 0's noise gives each band's spread of w, and band c takes n_c ~ p_c s_c draws. The counts go to
+    ``z_allocation_file``, so that a restart rebuilds the same draws. :meth:`update` runs at the start of every propose:
+    h_h of every draw at each walker's noise, from the move's engine on the run's container (each walker on its own
+    card), then ln Z and its Monte Carlo standard error per walker.
+    """
+
+    # Rows of one engine call: a block of draws times the walkers scored
+    ROWS_PER_CALL = 1 << 17
+    # Settings that the allocation file echoes; a file made with other values is refused
+    ALLOCATION_SETTINGS = ("z_pilot_draws_per_band", "z_num_draws", "z_min_draws_per_band", "z_seed")
+
+    def __init__(self, settings: GBResolvabilitySettings):
+        if not isinstance(settings, GBResolvabilitySettings):
+            raise TypeError(f"GBResolvability takes GBResolvabilitySettings, not {type(settings).__name__}")
+        self.settings = settings
+        # Bands with prior mass (indices into the band edges) and that mass p_c, normalised over the bands
+        self.used_bands = None
+        self.band_shares = None
+        # Draws, filled by build_draws: physical rows at the reference amplitude (numpy), in band order, with the
+        # band of each draw, the draws per used band and the first draw of each, and the bounds and reference of ln A
+        self.draws_phys = None
+        self.draw_bands = None
+        self.band_counts = None
+        self.band_starts = None
+        self.log_amp_bounds = None
+        self.log_amp_ref = None
+        # Where the counts came from (the pilot or the file), for the log
+        self.allocation_source = None
+        # ln Z and its Monte Carlo standard error per walker (numpy), and ln rho_1^2 of the draws per walker
+        self.log_z = None
+        self.log_z_error = None
+        self.log_unit_snr2 = None
+        # Timing of the updates (s), the first one with the allocation
+        self.num_updates = 0
+        self.seconds_total = 0.0
+        self.seconds_last = 0.0
+        self.seconds_allocation = 0.0
+
+    @property
+    def enabled(self) -> bool:
+        return self.settings.enabled
+
+    @staticmethod
+    def _uniform_column_bounds(prior, column, name):
+        """(minimum, maximum) of the one-column prior of ``column``, after checking that its density is flat."""
+        bounds = FStatSearchBase.one_column_bounds(prior, column)
+        if bounds is None:
+            raise ValueError(f"the resolvability prior needs a one-column prior on {name}")
+        dist = next(dist for columns, dist in prior.priors if np.asarray(columns).reshape(-1).tolist() == [column])
+        probe_logpdf = np.asarray(asnumpy(dist.logpdf(np.linspace(*bounds, 5)[1:-1])), dtype=float)
+        if not np.allclose(probe_logpdf, probe_logpdf[0], rtol=0.0, atol=1e-12):
+            raise ValueError(f"the resolvability prior needs a prior uniform in {name}")
+        return float(bounds[0]), float(bounds[1])
+
+    def _band_layout(self, prior, band_edges_hz):
+        """The bands with prior mass, their mass p_c, the f0 bounds of each, the joint (f0, fdot) prior and ln A."""
+        joints = [dist for _columns, dist in prior.priors if hasattr(dist, "get_fdot_bounds")]
+        joint = FStatSearchBase.joint_f0_fdot_prior(prior) if joints else None
+        # ! The closed form over ln A and the band masses p_c hold for priors uniform in ln A and in f0 only.
+        log_amp_bounds = self._uniform_column_bounds(prior, FStatSearchBase.COL_LN_AMP, "ln A")
+        if joint is None:
+            f0_min, f0_max = self._uniform_column_bounds(prior, FStatSearchBase.COL_F0, "f0")
+        else:
+            f0_min, f0_max = float(joint.f0_min), float(joint.f0_max)
+        edges_mhz = 1e3 * np.asarray(asnumpy(band_edges_hz), dtype=np.float64)
+        shares = GBSplitMergeCellsMixin.band_shares(edges_mhz, f0_min, f0_max)
+        used_bands = np.flatnonzero(shares > 0.0)
+        covered = float(shares.sum())
+        # ? Sources live in the bands only, so the prior is taken over the part of its f0 range that they cover.
+        if abs(covered - 1.0) > 1e-6:
+            logger.warning(f"resolvability: the bands cover {covered:.6f} of the prior's f0 range")
+        self.used_bands = used_bands
+        self.band_shares = shares[used_bands] / covered
+        self.log_amp_bounds = log_amp_bounds
+        self.log_amp_ref = 0.5 * (log_amp_bounds[0] + log_amp_bounds[1])
+        low_mhz = np.maximum(edges_mhz[used_bands], f0_min)
+        high_mhz = np.minimum(edges_mhz[used_bands + 1], f0_max)
+        return joint, low_mhz, high_mhz
+
+    def build_draws(self, prior, transform, band_edges_hz, counts=None, seed=None):
+        """Fix the draws: ``counts[c]`` in the c-th band with prior mass (default ``z_pilot_draws_per_band`` each),
+        from the run prior restricted to the band.
+
+        As :meth:`FStatSearchBase.band_start`: every column from ``prior``, then f0 uniform in the band and, with a
+        joint (f0, fdot) prior, fdot uniform between its bounds at that f0 (otherwise fdot keeps its own prior draw).
+        ln A is set to the middle of its range; the closed form takes the integral over ln A. NumPy's global generator
+        runs on ``seed`` (default ``z_seed``) and is restored afterwards, so the run's own random stream does not
+        change.
+        """
+        settings = self.settings
+        joint, low_mhz, high_mhz = self._band_layout(prior, band_edges_hz)
+        if counts is None:
+            counts = np.full(self.used_bands.size, settings.z_pilot_draws_per_band, dtype=np.int64)
+        counts = np.asarray(counts, dtype=np.int64)
+        if counts.shape != self.used_bands.shape or counts.min() < 2:
+            raise ValueError(f"resolvability: {counts.size} band counts (2 or more each) for {self.used_bands.size} "
+                             "bands with prior mass")
+        band_rows = np.repeat(np.arange(self.used_bands.size), counts)
+        saved_state = np.random.get_state()
+        try:
+            np.random.seed(settings.z_seed if seed is None else seed)
+            draws = np.array(asnumpy(prior.rvs(size=band_rows.size)), dtype=np.float64).reshape(band_rows.size, -1)
+            draws[:, FStatSearchBase.COL_F0] = np.random.uniform(low_mhz[band_rows], high_mhz[band_rows])
+            if joint is not None:
+                fdot_low, fdot_high = joint.get_fdot_bounds(draws[:, FStatSearchBase.COL_F0])
+                draws[:, FStatSearchBase.COL_FDOT] = np.random.uniform(asnumpy(fdot_low), asnumpy(fdot_high))
+        finally:
+            np.random.set_state(saved_state)
+        draws[:, FStatSearchBase.COL_LN_AMP] = self.log_amp_ref
+        self.draws_phys = np.ascontiguousarray(np.asarray(asnumpy(transform.both_transforms(draws)), dtype=np.float64))
+        self.draw_bands = self.used_bands[band_rows]
+        self.band_counts = counts
+        self.band_starts = np.concatenate([[0], np.cumsum(counts)[:-1]])
+
+    def band_statistics(self, values):
+        """Mean and unbiased variance of ``values`` (rows, draws) over the draws of each band: two (rows, bands)."""
+        means = np.add.reduceat(values, self.band_starts, axis=1) / self.band_counts
+        deviations = values - np.repeat(means, self.band_counts, axis=1)
+        variances = np.add.reduceat(deviations**2, self.band_starts, axis=1) / (self.band_counts - 1)
+        return means, variances
+
+    def neyman_counts(self, band_spread):
+        """Draws per band with prior mass for the spreads ``band_spread`` of w: n_c ~ p_c s_c of ``z_num_draws``, at
+        least ``z_min_draws_per_band``. Equal to the masses where no band has a spread."""
+        settings = self.settings
+        weights = self.band_shares * np.asarray(band_spread, dtype=np.float64)
+        if not weights.sum() > 0.0:
+            weights = self.band_shares
+        counts = np.rint(settings.z_num_draws * weights / weights.sum()).astype(np.int64)
+        return np.maximum(counts, settings.z_min_draws_per_band)
+
+    def _score(self, move, model, walkers):
+        """ln rho_1^2 of every draw at the noise of each of ``walkers``, (walkers, draws) numpy, and the number of
+        rows that the engine could not score (they count as h_h = 0, so w = 0)."""
+        holder = model.analysis_container_arr
+        engine, xp = move._likelihood_engine, move.xp
+        walkers = np.asarray(walkers, dtype=np.int32)
+        num_draws = self.draws_phys.shape[0]
+        log_unit_snr2 = np.empty((walkers.size, num_draws))
+        dropped = 0
+        block = max(1, self.ROWS_PER_CALL // walkers.size)
+        for start in range(0, num_draws, block):
+            stop = min(start + block, num_draws)
+            # * Rows walker-major: each call holds every walker, so every card of the container takes part.
+            params = xp.asarray(np.tile(self.draws_phys[start:stop], (walkers.size, 1)))
+            rows = xp.asarray(np.repeat(walkers, stop - start))
+            engine.get_ll(holder, params, data_index=rows, noise_index=rows, N_vals=None,
+                          waveform_kwargs=move.waveform_kwargs)
+            h_h = np.asarray(asnumpy(engine.h_h_out.real), dtype=np.float64).reshape(walkers.size, stop - start)
+            kept = getattr(engine, "kept_out", None)
+            if kept is not None:
+                kept = np.asarray(asnumpy(kept), dtype=bool).reshape(walkers.size, stop - start)
+                dropped += int((~kept).sum())
+                h_h = np.where(kept, h_h, 0.0)
+            log_unit_snr2[:, start:stop] = np.log(np.maximum(h_h, 1e-300)) - 2.0 * self.log_amp_ref
+            del params, rows
+        return log_unit_snr2, dropped
+
+    def allocate(self, move, model):
+        """Fix the draws of the run: the counts per band from ``z_allocation_file`` when it exists, otherwise from a
+        pilot of ``z_pilot_draws_per_band`` per band at walker 0's noise (written to the file). The kept draws take
+        ``z_seed + 1``, so that they are independent of the pilot that placed them."""
+        settings = self.settings
+        prior, transform, band_edges = move.priors["gb"], move.parameter_transforms, move.band_edges
+        path = settings.z_allocation_file
+        if path is not None and os.path.exists(path):
+            self._band_layout(prior, band_edges)
+            with np.load(path) as stored:
+                stored = {name: stored[name] for name in stored.files}
+            echoed = {name: int(stored[name]) for name in self.ALLOCATION_SETTINGS}
+            expected = {name: int(getattr(settings, name)) for name in self.ALLOCATION_SETTINGS}
+            if (echoed != expected or not np.array_equal(stored["used_bands"], self.used_bands)
+                    or not np.allclose(stored["band_shares"], self.band_shares, rtol=1e-12, atol=0.0)):
+                raise ValueError(
+                    f"resolvability: the allocation file {path} was made for other bands or settings ({echoed}); "
+                    "remove it to make a new pilot")
+            counts = stored["band_counts"]
+            self.allocation_source = f"read from {path}"
+        else:
+            self.build_draws(prior, transform, band_edges)
+            pilot_snr2, _ = self._score(move, model, [0])
+            _, pilot_variances = self.band_statistics(
+                resolvability_amplitude_mean(pilot_snr2, settings, *self.log_amp_bounds))
+            counts = self.neyman_counts(np.sqrt(pilot_variances[0]))
+            self.allocation_source = f"pilot of {settings.z_pilot_draws_per_band} per band at walker 0's noise"
+            if path is not None:
+                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+                # * Written whole, then renamed, so that a crash leaves no half file for the restart to read.
+                with open(path + ".tmp", "wb") as handle:
+                    np.savez(handle, band_counts=counts, used_bands=self.used_bands, band_shares=self.band_shares,
+                             **{name: getattr(settings, name) for name in self.ALLOCATION_SETTINGS})
+                os.replace(path + ".tmp", path)
+                self.allocation_source += f", written to {path}"
+        self.build_draws(prior, transform, band_edges, counts=counts, seed=settings.z_seed + 1)
+        logger.info(
+            f"resolvability: {int(counts.sum())} fixed draws for Z in {counts.size} bands, {int(counts.min())} to "
+            f"{int(counts.max())} per band (Neyman allocation, {self.allocation_source})"
+        )
+
+    def update(self, move, model):
+        """ln Z and its Monte Carlo standard error per walker at the walkers' current noise.
+
+        Every walker scores the same draws with ``move._likelihood_engine`` on ``model.analysis_container_arr``; only
+        h_h is used. A draw the engine cannot score (outside the grid) counts as w = 0, with a warning.
+        """
+        time_start = time.perf_counter()
+        if self.draws_phys is None:
+            self.allocate(move, model)
+            self.seconds_allocation = time.perf_counter() - time_start
+        settings = self.settings
+        num_walkers = int(move.nwalkers)
+        log_unit_snr2, dropped = self._score(move, model, np.arange(num_walkers))
+        if dropped:
+            logger.warning(f"{move.name}: resolvability: the engine could not score {dropped} draw rows; they count as w = 0")
+
+        # * Stratified mean: Z = sum_c p_c mean_c, with variance sum_c p_c^2 var_c / n_c per walker.
+        band_means, band_variances = self.band_statistics(
+            resolvability_amplitude_mean(log_unit_snr2, settings, *self.log_amp_bounds))
+        normalisation = band_means @ self.band_shares
+        variance = (band_variances / self.band_counts) @ self.band_shares**2
+        self.log_unit_snr2 = log_unit_snr2
+        self.log_z = np.log(normalisation)
+        self.log_z_error = np.sqrt(variance) / normalisation
+
+        self.seconds_last = time.perf_counter() - time_start
+        self.seconds_total += self.seconds_last
+        self.num_updates += 1
+        logger.info(
+            f"{move.name}: resolvability ln Z over {num_walkers} walkers: {self.log_z.min():.5f} to "
+            f"{self.log_z.max():.5f}, Monte Carlo error up to {self.log_z_error.max():.1e}; "
+            f"{self.draws_phys.shape[0]} draws, {self.seconds_last:.2f} s"
+            + (f" (with the allocation, {self.seconds_allocation:.2f} s)" if self.num_updates == 1 else "")
+            + f" (mean {self.seconds_total / self.num_updates:.2f} s over {self.num_updates})"
+        )
+        return self.log_z
+
+
+def resolvability_active(move) -> bool:
+    """True when ``move`` carries an enabled resolvability prior. Read with getattr: harnesses borrow GB methods onto
+    stand-ins without the attribute."""
+    resolvability = getattr(move, "resolvability", None)
+    return resolvability is not None and resolvability.enabled
+
+
 def sweep_tempering_rows(values, betas, log_uniforms, bands, walkers, source_counts,
-                         walker_totals, nleaves_max, log_factorial):
+                         walker_totals, nleaves_max, log_factorial, res_prior_values=None):
     """Swap decisions of the tempering loop, made on the host from each grid row's value table.
 
     Row ``r`` holds one cell of band ``bands[r]`` per temperature: column ``t`` is walker
@@ -398,6 +721,10 @@ def sweep_tempering_rows(values, betas, log_uniforms, bands, walkers, source_cou
     in place on acceptance); a swap that gives a walker more than ``nleaves_max`` sources is refused;
     ``log_uniforms[r, t - 1]`` is the log of the uniform draw. A template keeps moving down the
     ladder when the next pair accepts it again.
+
+    ``res_prior_values[r, t, j]`` (optional, the resolvability prior) is the sum of ln w - ln Z of the
+    sources of column ``j`` at the noise of column ``t``; it enters untempered. A template of column
+    ``j`` reaches the columns ``t <= j + 1`` only, so only those entries are read.
 
     Returns:
         ``template_column[r, t]``, the column whose template ends at column ``t``, and
@@ -416,6 +743,11 @@ def sweep_tempering_rows(values, betas, log_uniforms, bands, walkers, source_cou
                 betas[rows, hot] * (values[rows, hot, from_cold] - values[rows, hot, from_hot])
                 + betas[rows, cold] * (values[rows, cold, from_hot] - values[rows, cold, from_cold])
             )
+            if res_prior_values is not None:
+                paccept = paccept + (
+                    res_prior_values[rows, hot, from_cold] - res_prior_values[rows, hot, from_hot]
+                    + res_prior_values[rows, cold, from_hot] - res_prior_values[rows, cold, from_cold]
+                )
             hot_walkers = walkers[rows, hot]
             cold_walkers = walkers[rows, cold]
             sources_hot = source_counts[rows, from_hot]
@@ -616,6 +948,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sighet_settings: Optional[GBSigHetSettings] = None,
         leaf_cap_settings: Optional[GBLeafCapSettings] = None,
         stft_store_windows=None,
+        resolvability: Optional[GBResolvability] = None,
         **kwargs,
     ):
         LISAToolsParallelModule.__init__(self, force_backend=force_backend)
@@ -690,6 +1023,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             if sighet_settings is not None
             else GBSigHetSettings()
         )
+
+        # * One object per run, shared by its GB moves (not copied): it holds the draws and ln Z of every propose.
+        if resolvability is not None and not isinstance(resolvability, GBResolvability):
+            raise TypeError(f"resolvability must be a GBResolvability, not {type(resolvability).__name__}")
+        self.resolvability = resolvability
 
         self.priors = priors
         self.gb = gb
@@ -1758,6 +2096,19 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             ),
         }
 
+    def _resolvability_log_terms(self, h_h, walker_inds, normalise=True):
+        """ln w - ln Z of sources with squared optimal SNR ``h_h`` in cells of the walkers ``walker_inds`` (xp arrays).
+
+        ln Z is that of the walker's noise at the start of this propose; ``normalise=False`` or the setting
+        ``normalise`` off leaves it out (an in-model move, where it cancels).
+        """
+        xp = self.xp
+        settings = self.resolvability.settings
+        log_res_terms = log_resolvability(h_h, settings, xp)
+        if normalise and settings.normalise:
+            log_res_terms = log_res_terms - xp.asarray(self.resolvability.log_z)[walker_inds]
+        return log_res_terms
+
     def _run_rj_step(self, model, band_sorter, buffer_obj, band_temps, picked,
                      ll_change_log, prop_counts, acc_counts, round_i, scheduler):
         """Birth/death proposal for each picked source (vectorized over cells).
@@ -1887,6 +2238,16 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 buffer_obj, params, alive, slots, N_vals, delta_ll, keep,
                 picked, round_i, scheduler,
             )
+
+        # * Resolvability prior: the source prior is pi_0 w / Z, so a birth adds ln w - ln Z to its prior value and a
+        # * death takes it away. A birth outside the prior keeps -inf.
+        if resolvability_active(self):
+            # ! The weight replaces the hard clamp; both on would cut the faint sources twice.
+            if buffer_obj.opt_snr_rej_samp_limit > 0.0:
+                raise ValueError(f"{self.name}: the resolvability prior and the SNR clamp of the births are both on")
+            log_res_terms = self._resolvability_log_terms(h_h, walker_idx)
+            curr_logp = xp.where(alive, curr_logp, curr_logp + log_res_terms)
+            prev_logp = xp.where(alive, prev_logp + log_res_terms, prev_logp)
 
         beta = band_temps[picked["band_inds"], picked["temp_inds"]]
         factors = band_sorter.factors[ids]
@@ -2542,6 +2903,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # from which they were just removed.
         ll_ref = buffer_obj.get_add_ll(curr, slots, slots, N_vals)
         curr_prior = self.xp.asarray(self.gpu_priors["gb"].logpdf(curr))
+        # * Resolvability prior: ln w rides with each source's prior value (ln Z cancels in an in-model move).
+        res_prior_on = resolvability_active(self)
+        if res_prior_on:
+            curr_prior = curr_prior + self._resolvability_log_terms(buffer_obj.h_h_out.real, None, normalise=False)
 
         # Exact-ll anchor cross-check: when GB_SIGHET_ANCHOR_CHECK=1,
         # evaluate the reference point under the exact likelihood to measure
@@ -2630,6 +2995,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                         N_vals[keep_rows] if N_vals is not None else None,
                         phase_maximize=self.phase_maximize,
                     )
+                if res_prior_on:
+                    new_logp[keep_rows] += self._resolvability_log_terms(
+                        buffer_obj.h_h_out.real, None, normalise=False)
                 if self.phase_maximize and buffer_obj.phase_angle is not None:
                     new[keep_rows, 3] = new[keep_rows, 3] - buffer_obj.phase_angle
                     new[keep_rows] = self.periodic.wrap(
@@ -2689,6 +3057,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     ll_ref[far] = buffer_obj.get_add_ll(
                         curr[far], slots[far], slots[far], N_vals[far] if N_vals is not None else None
                     )
+                    # * The new reference's h_h, so that the current ln w and the proposals' share one likelihood.
+                    if res_prior_on:
+                        curr_prior[far] = self.xp.asarray(self.gpu_priors["gb"].logpdf(curr[far])) + (
+                            self._resolvability_log_terms(buffer_obj.h_h_out.real, None, normalise=False))
                     ref_track[far] = curr[far]
                     # Re-anchor the trust-region cache with the refreshed
                     # references (refresh is rare; full recompute is cheap).
@@ -2917,6 +3289,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             getattr(self, "_basis_settings", None), STFTSettings
         ):
             return self._run_tempering_cross_terms(model, state, band_sorter, band_temps)
+        # ! The swap terms of the resolvability prior exist in the cross-term swaps only.
+        if resolvability_active(self):
+            raise NotImplementedError(
+                f"{self.name}: the resolvability prior needs the cross-term swaps (STFT, TEMPERING_CROSS_TERMS)")
         ll_change_log_temp = self.xp.zeros((self.ntemps, self.nwalkers, self.num_bands))
 
         band_swaps_accepted = self.xp.zeros((len(self.band_edges) - 1, self.ntemps - 1), dtype=int)
@@ -3118,6 +3494,61 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         return ll_change_sum_temp, band_swaps_accepted, band_swaps_proposed
 
+    # Rows of one get_ll call in the resolvability terms of the swaps: (source, destination column) pairs
+    RES_PRIOR_PAIRS_PER_CALL = 1 << 17
+
+    def _tempering_res_prior_table(self, band_sorter, buffer_obj, chunk_slots, chunk_specials, chunk_walkers):
+        """Resolvability terms of a chunk of grid rows for the swap sweep: ``table[r, t, j]`` is the sum over the live
+        sources of column ``j`` of ln w at the noise of column ``t``, minus their number times ln Z of column ``t``'s
+        walker (numpy).
+
+        A template of column ``j`` reaches the columns ``t <= j + 1`` only (:func:`sweep_tempering_rows`), so only those
+        entries are computed; the others are NaN. h_h of a source at column ``t`` comes from ``buffer_obj.get_ll`` with
+        that column's slot as the noise: the cells of a row share their band, so their grid window and card.
+        """
+        xp = self.xp
+        settings = self.resolvability.settings
+        num_rows, ntemps = chunk_slots.shape
+        cells_flat = xp.asarray(chunk_specials.reshape(-1))
+        # * The live sources of the chunk's cells, and the cell (row * ntemps + column) of each.
+        source_ids = xp.flatnonzero(band_sorter.inds & xp.isin(band_sorter.special_band_inds, cells_flat))
+        sums = xp.zeros(num_rows * ntemps * ntemps)
+        counts = xp.zeros(num_rows * ntemps)
+        if source_ids.size:
+            order = xp.argsort(cells_flat)
+            cell_of_source = order[xp.searchsorted(cells_flat[order], band_sorter.special_band_inds[source_ids])]
+            column_of_source = cell_of_source % ntemps
+            # * Every (source, destination column t <= j + 1) pair. CuPy's repeat takes no array of counts, so the
+            # * pairs come from the running count instead.
+            reach = xp.minimum(column_of_source + 2, ntemps)
+            reach_ends = xp.cumsum(reach)
+            pair_index = xp.arange(int(reach_ends[-1]))
+            pair_source = xp.searchsorted(reach_ends, pair_index, side="right")
+            pair_column = pair_index - (reach_ends - reach)[pair_source]
+            pair_row = cell_of_source[pair_source] // ntemps
+            pair_slots = xp.asarray(chunk_slots)[pair_row, pair_column]
+            pair_params = band_sorter.coords[source_ids][pair_source]
+            pair_N_vals = (
+                band_sorter.band_N_vals[band_sorter.band_inds[source_ids][pair_source]]
+                if band_sorter.band_N_vals is not None else None
+            )
+            log_res_pairs = xp.empty(pair_source.size)
+            for start in range(0, int(pair_source.size), self.RES_PRIOR_PAIRS_PER_CALL):
+                part = slice(start, start + self.RES_PRIOR_PAIRS_PER_CALL)
+                buffer_obj.get_ll(pair_params[part], pair_slots[part], pair_slots[part],
+                                  None if pair_N_vals is None else pair_N_vals[part])
+                log_res_pairs[part] = log_resolvability(buffer_obj.h_h_out.real, settings, xp)
+            flat = (pair_row * ntemps + pair_column) * ntemps + column_of_source[pair_source]
+            sums = xp.bincount(flat, weights=log_res_pairs, minlength=sums.size).astype(xp.float64)
+            counts = xp.bincount(cell_of_source, minlength=counts.size).astype(xp.float64)
+        table = sums.reshape(num_rows, ntemps, ntemps)
+        if settings.normalise:
+            log_z = xp.asarray(self.resolvability.log_z)[xp.asarray(chunk_walkers)]
+            table = table - log_z[:, :, None] * counts.reshape(num_rows, 1, ntemps)
+        columns = np.arange(ntemps)
+        reachable = xp.asarray(columns[:, None] <= columns[None, :] + 1)
+        return asnumpy(xp.where(reachable[None], table, np.nan))
+
     def _run_tempering_cross_terms(self, model, state, band_sorter, band_temps):
         """The swaps of :meth:`run_tempering`, decided from the cross terms of each grid row (STFT).
 
@@ -3161,6 +3592,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ).reshape(ntemps, nwalkers)
         log_factorial = gammaln(np.arange(nleaves_max + 1) + 1.0)
         betas_all = asnumpy(band_temps)
+        # * Resolvability prior: its swap terms, and per cold walker the sum of ln w - ln Z of its sources (log line).
+        res_prior_on = resolvability_active(self)
+        res_prior_cold = np.zeros(nwalkers) if res_prior_on else None
 
         # Swaps pair walkers of one parent split (one group on one device). A buffer with one split
         # takes every group's rows; one with a split per group takes each group's rows on its device.
@@ -3234,6 +3668,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 row_group = group_of_walker[row_walkers[:, 0]]
                 queues = [np.flatnonzero(row_group == split) for split in range(num_buffer_splits)]
             values = np.empty((num_rows, ntemps, ntemps))
+            res_prior_values = np.full((num_rows, ntemps, ntemps), np.nan) if res_prior_on else None
             # * The rows of a pass are all scored before the sweep, so their order does not matter.
             cell_widths = [None] if class_widths is None else np.unique(class_widths[row_bands]).tolist()
             for cell_width in cell_widths:
@@ -3307,6 +3742,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     with _tspan(timer, "temper_swap_score"):
                         cross, template, _ = buffer_obj.cross_terms(chunk_slots, window_lo, window_hi)
                     values[chunk_rows] = cross - 0.5 * template
+                    if res_prior_on:
+                        with _tspan(timer, "temper_resolvability"):
+                            res_prior_values[chunk_rows] = self._tempering_res_prior_table(
+                                band_sorter, buffer_obj, chunk_slots, row_specials[chunk_rows],
+                                row_walkers[chunk_rows],
+                            )
                     if window_totals is not None:
                         with _tspan(timer, "temper_verify_window"):
                             self._check_tempering_band_window(
@@ -3319,7 +3760,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 template_column, accepted = sweep_tempering_rows(
                     values, betas_all[row_bands], log_uniforms, row_bands, row_walkers,
                     source_counts, walker_alive, nleaves_max, log_factorial,
+                    res_prior_values=res_prior_values,
                 )
+                if res_prior_on and num_rows:
+                    # * Column 0 at its own noise: the cold cells as they were before the swaps.
+                    np.add.at(res_prior_cold, row_walkers[:, 0], res_prior_values[:, 0, 0])
                 # Every row proposes each temperature pair once.
                 np.add.at(band_swaps_proposed, row_bands, 1)
                 np.add.at(band_swaps_accepted, row_bands, accepted.astype(int))
@@ -3363,6 +3808,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 "the band windows" if band_window else "the whole cells",
                 window_totals["rows"], window_totals["rows_outside"], window_totals["max_energy"],
                 window_totals["max_swap_change"],
+            )
+
+        if res_prior_on:
+            logger.info(
+                f"{self.name}: resolvability sum of ln w - ln Z over the cold chain's sources, per walker: "
+                f"{res_prior_cold.min():.3f} to {res_prior_cold.max():.3f} (median {np.median(res_prior_cold):.3f})"
             )
 
         band_swaps_accepted = xp.asarray(band_swaps_accepted)
@@ -3791,6 +4242,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # assert np.all(start_diffs < 2.0)
         num_active_leaves = new_state.branches["gb"].inds[0].sum(axis=-1) # cold chain only
         logger.info(f"Number of active leaves before proposal: {num_active_leaves}")
+
+        # * ln Z of the resolvability prior at each walker's noise, fixed for this propose. Before the pool flush
+        # * below, which frees the step's arrays before the buffers are sized.
+        if self.resolvability is not None and self.resolvability.enabled:
+            with tm.span("resolvability_z"):
+                self.resolvability.update(self, model)
 
         # ! Every budget of this propose must see the copies of the parent noise rows that the
         # ! buffers read on several devices, so they are made before the first budget reading.
@@ -7151,16 +7608,27 @@ class GBSplitMergeCellsMixin:
         split = proposal["split"][rows]
         old_primary, middle = proposal["old_primary"][rows], proposal["middle"][rows]
         removal = buffer_obj.get_removal_ll(old_primary, slots, slots, N_vals)
+        primary_h_h = buffer_obj.h_h_out.real.copy()
         buffer_obj.remove_sources_from_band_buffer(old_primary, slots, N_vals)
         # Child a of a split enters the residual and the partner of a merge leaves it, so one call scores both
         buffer_obj.get_ll(middle, slots, slots, N_vals)
-        inner_d_h, inner_h_h = buffer_obj.d_h_out.real, buffer_obj.h_h_out.real
+        inner_d_h, inner_h_h = buffer_obj.d_h_out.real.copy(), buffer_obj.h_h_out.real.copy()
         middle_change = xp.where(
             buffer_obj.kept_out, xp.where(split, inner_d_h, -inner_d_h) - 0.5 * inner_h_h, -1e300)
         for add, kind in ((True, split), (False, ~split)):
             self._fill_cells(buffer_obj, add, middle[kind], slots[kind], None if N_vals is None else N_vals[kind])
         last_change = buffer_obj.get_add_ll(proposal["last"][rows], slots, slots, N_vals)
         delta_ll[rows] = removal + middle_change + last_change
+        # * Resolvability prior: ln w_a + ln w_b - ln w_p - ln Z for a split (primary p, middle a, last b) and
+        # * ln w_merged - ln w_p - ln w_partner + ln Z for a merge (middle the partner, last the merged source).
+        if resolvability_active(self):
+            walkers = picked["walker_inds"][rows]
+            log_res_last = self._resolvability_log_terms(buffer_obj.h_h_out.real, walkers, normalise=False)
+            log_res_primary = self._resolvability_log_terms(primary_h_h, walkers, normalise=False)
+            log_res_middle = self._resolvability_log_terms(inner_h_h, walkers)
+            log_res_change = xp.zeros(len(picked["ids"]))
+            log_res_change[rows] = log_res_last - log_res_primary + xp.where(split, log_res_middle, -log_res_middle)
+            proposal["log_resolvability"] = log_res_change
         return delta_ll
 
     def _decide(self, band_temps, picked, proposal, delta_ll, num_slots):
@@ -7177,6 +7645,8 @@ class GBSplitMergeCellsMixin:
         rank[order] = xp.arange(num_cells) - first[group]
         split = proposal["split"]
         sign = xp.where(split, 1.0, -1.0)
+        # * Set by _likelihood_changes when the resolvability prior is on; untempered, like the other prior terms.
+        log_res_change = proposal.get("log_resolvability")
         accepted = xp.zeros(num_cells, dtype=bool)
         for position in range(int(rank.max()) + 1):
             rows = xp.flatnonzero((rank == position) & proposal["ok"])
@@ -7188,6 +7658,8 @@ class GBSplitMergeCellsMixin:
                 num_alive_walker=xp.where(split[rows], k_now, k_now - 1), num_slots=num_slots, xp=xp,
                 **{name: proposal[name][rows] for name in self.TERM_NAMES})
             log_alpha = beta[rows] * delta_ll[rows] + sign[rows] * (terms + proposal["log_primary_ratio"][rows])
+            if log_res_change is not None:
+                log_alpha = log_alpha + log_res_change[rows]
             take = rows[(log_alpha >= log_u[rows]) & xp.isfinite(log_alpha) & (delta_ll[rows] > -1e299)]
             accepted[take] = True
             self._k_walker[walker_cell[take]] += xp.where(split[take], 1, -1)

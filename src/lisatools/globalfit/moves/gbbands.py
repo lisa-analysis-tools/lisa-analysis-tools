@@ -3237,6 +3237,11 @@ class BandSorter(LISAToolsParallelModule):
                     ]:
                         continue
 
+                    # ! Arrays per band (band_N_vals, band_edges) and per (temperature, walker, leaf) (orig_inds) are
+                    # ! copied whole: a first length that equals the number of sources by chance must not subset them.
+                    elif key in ("band_N_vals", "band_edges", "orig_inds"):
+                        set_value = dc(value)
+
                     elif (
                         isinstance(value, self.xp.ndarray)
                         and value.shape[0] == _band_sorter.num_sources
