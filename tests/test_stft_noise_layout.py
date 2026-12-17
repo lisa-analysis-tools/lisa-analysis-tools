@@ -53,6 +53,14 @@ FISHER_VARIANTS = {
 }
 
 
+def fisher_options(options, response):
+    """The keywords of one Fisher variant for a response."""
+    # * The two-point stencil belongs to the stencil estimator; the default of DFFR is the analytic one.
+    if response == "dffr" and options.get("easy_central_difference"):
+        return dict(options, estimator="stencil")
+    return options
+
+
 def _fixture_modules():
     """The fixture and golden-output modules, or None when gbgpu's STFT computations are missing."""
     try:
@@ -310,7 +318,8 @@ class _NoiseLayoutCases:
                 )
                 params = fixture.params[sources]
                 cells = xp.asarray(fixture.cells[sources])
-                for key, options in FISHER_VARIANTS.items():
+                for key, variant in FISHER_VARIANTS.items():
+                    options = fisher_options(variant, response)
                     # * The window starts must not matter: full-grid noise rows start at bin 0.
                     with_full_noise = comp.information_matrix(
                         params, holder=full_noise, noise_index=cells,
@@ -418,7 +427,8 @@ class _NoiseLayoutCases:
                 _, full_grid = full_grid_group(self.fixtures, fixture, rows, self.BACKEND)
                 sources = self.golden.first_sources(fixture.cells, self.golden.NUM_FISHER_SOURCES)
                 cells = comp.xp.asarray(fixture.cells[sources])
-                for key, options in FISHER_VARIANTS.items():
+                for key, variant in FISHER_VARIANTS.items():
+                    options = fisher_options(variant, response)
                     np.testing.assert_array_equal(
                         self.fixtures.to_host(comp.information_matrix(
                             fixture.params[sources], holder=array, noise_index=cells, **options)),
