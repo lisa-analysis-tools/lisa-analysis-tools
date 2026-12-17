@@ -274,6 +274,8 @@ init kwargs. The main process keeps its replicas for the bookkeeping waveforms.
         extension point is `worker_templates()`, which returns the module-level function that turns a
         split's rows into the kernel's arguments (`batched_templates` by default,
         `single_source_templates` for EMRI). `TDMBHSpecialMove` needs no code of its own.
+        (2026-12-07, review finding 5: now the class attribute `templates_for_split`, used by the threaded
+        path too; the EMRI override is gone.)
       - Support stays opt-in per move (`SUPPORTS_WORKERS`): the machinery is shared, but a move
         declares it only after its generator was checked in a worker (rebuilt from recorded arguments,
         identical output). True for EMRI and TD MBH; SOBBH and the bare base class refuse.
@@ -469,11 +471,11 @@ Ten findings. State after the fixes (all uncommitted on top of 6d2b0d9a):
 | 2 | `load_noise` put every card's noise in host memory at once (7 x 4.95 GiB) | fixed |
 | 3 | Clearing FEW's stored integrator error could silently stop working | fixed |
 | 4 | The mode was held in three fields (`_parallel`, `_run_threaded`, class default) | fixed |
-| 5 | Two ways to make per-source templates (EMRI override for threads, hook for workers) | deferred, see below |
+| 5 | Two ways to make per-source templates (EMRI override for threads, hook for workers) | done 2026-12-07: one templates function for threads and workers, see below |
 | 6 | Settings sent as hand-made (class, args, kwargs) triples in four places | fixed |
 | 7 | The `propose` wrapper's load/release was untested; one test set a private flag | fixed |
-| 8 | `noise_index` always equals `data_index` in the worker call | open (small) |
-| 9 | The `/proc` read at worker start-up fails on macOS | open (small) |
+| 8 | `noise_index` always equals `data_index` in the worker call | kept as it is (the user's decision, 2026-12-07) |
+| 9 | The `/proc` read at worker start-up fails on macOS | fixed 2026-12-07 |
 | 10 | 1,151 lines of one-off scripts in `gf_dev/card_workers/` | done 2026-12-07: reusable checks kept, README added, 15 scripts removed |
 
 What the fixes are:
@@ -497,10 +499,32 @@ What the fixes are:
   one-leaf stub of the parent `propose`, for a normal return and for an exception; it fails without the
   noise load and without the release. The missing-noise test now uses `pool.drop`.
 
-**5 is deferred on purpose.** The EMRI `_compute_like_chunk` override is not only a second way to make
-templates: it also skips the base class's emptying of the memory pool after each chunk. Folding it into
-the base path changes the threaded path that the multi-card comparison uses as its baseline, and needs a
-decision on that emptying. After the baseline is measured.
+**5 was deferred until the multi-card baseline, then done (2026-12-07).** The EMRI `_compute_like_chunk`
+override was not only a second way to make templates: it also skipped the base class's emptying of the
+memory pool after each chunk. Now:
+- `MultiGPUResidualAddRemoveMove.templates_for_split` (class attribute, `batched_templates` by default,
+  `single_source_templates` for EMRI) is the one function that turns a split's rows into the kernel's
+  arguments, in the threads (base `_compute_like_chunk`) and in the workers (`_worker_likelihood`). The EMRI
+  override, `_emri_signal_op` and the `worker_templates()` method are gone; the threaded path hands the
+  generators host rows, as the EMRI override did (`prepare_inputs` stays for `get_waveforms_here`).
+- The emptying keeps each move's behaviour: `EMPTY_POOL_PER_CHUNK` (True in the base class, so the MBH
+  move still empties after each chunk; False for EMRI). The question whether MBH needs it stays open: one
+  line to flip; the workers never empty per chunk and held their memory in the three-card runs.
+- The threaded path keeps its two fan-outs (templates, then kernel) and the main thread's synchronize.
+- Checked: `threads_path_gpu_check.py` on one card with the real generators (EMRI 12 rows,
+  `batch_size_per_gpu` 5; MBH 36 rows, no batching), before and after: likelihoods identical bit for bit,
+  same time per call (EMRI 2.94 / 2.93 s, MBH 0.56 / 0.55 s), same pool memory. CPU tests: the batched
+  base path is now also tested in serial and threads mode.
+
+**9:** `_resident_bytes()` returns `None` without `/proc`; the ready line then says "unknown". Tested with a
+worker whose start-up cannot read `/proc`.
+
+**Found on the way (2026-12-07):** `snapshot_gpu_check.py` sets `CUDA_VISIBLE_DEVICES` from its own first
+argument when imported, and `move_path_gpu_check.py emri|mbh <card>` imported `MainSide` from it (since
+25fa7f5a), which overwrote the variable with `'emri'`/`'mbh'`. That tool still worked (its runs on
+2026-12-02 and 2026-12-07 are fine): the lisatools imports before it start CUDA with the right card, in the
+main process and in each worker, which re-imports the script. A new script that imported `MainSide` first
+saw no card. `MainSide` now lives in `emri_common.py`, which sets nothing.
 
 Checked after the fixes: 14 test modules on CPU (340 tests; the same two errors in `test_l2d_ports`
 that the unchanged main checkout gave on 2026-12-01), and `move_path_gpu_check.py emri 7` and `mbh 7`
