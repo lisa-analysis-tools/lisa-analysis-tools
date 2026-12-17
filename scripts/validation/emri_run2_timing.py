@@ -71,7 +71,8 @@ def run(args, emit):
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
 
         adapter = emri_heterodyned_template(
-            wf, correction_backend=args.correction_backend, pin_fallback_modes=True
+            wf, correction_backend=args.correction_backend, pin_fallback_modes=True,
+            reference_threshold_factor=1,  # its recorded timings predate the 2026-12-17 margin
         )
         adapter.set_reference(*src.theta, **kw)
     elif args.method == "direct":

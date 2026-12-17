@@ -565,6 +565,9 @@ def setup_emri(ctx, args):
     # always explicit: the tables without --pin-fallback-modes were made unpinned (the factory's
     # default before 2026-12-16), and the rows below read the setting from args
     options["pin_fallback_modes"] = bool(args.pin_fallback_modes)
+    # the recorded tables (mojito_batch.py runs this harness) predate the 2026-12-17 margin on
+    # the reference's harmonic list: the reference keeps the call's own list
+    options["reference_threshold_factor"] = 1
     ctx.make = partial(emri_heterodyned_template, ctx.wf, **options)  # make(precision=...)
 
 

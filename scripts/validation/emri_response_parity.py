@@ -24,7 +24,8 @@ def check_heterodyne(args, wf, grid, sync, kw, meta, weights, emit):
     wf.fallback_via_polarizations = True
     side, tail = sweep.POLICIES[0]
     het = emri_heterodyned_template(
-        wf, n_side=side, tail=tail, pin_fallback_modes=True, correction_backend="array"
+        wf, n_side=side, tail=tail, pin_fallback_modes=True, correction_backend="array",
+        reference_threshold_factor=1,  # its recorded results predate the 2026-12-17 margin
     )
     het.correction.max_elements = 2**20
     tic = perf_counter()

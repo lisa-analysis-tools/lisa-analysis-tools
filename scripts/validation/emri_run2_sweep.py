@@ -254,7 +254,9 @@ def compare_phase(args, src, wf, grid, rows, kw, sync, meta, emit):
             sync()
             tic = perf_counter()
             het = emri_heterodyned_template(
-                wf, n_side=side, tail=tail, precision="single", pin_fallback_modes=True, **options
+                wf, n_side=side, tail=tail, precision="single", pin_fallback_modes=True,
+                reference_threshold_factor=1,  # the receipts predate the 2026-12-17 margin
+                **options,
             )
             corr = het.correction
             corr.max_elements = args.max_elements

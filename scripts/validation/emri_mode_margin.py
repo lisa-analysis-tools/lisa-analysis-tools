@@ -12,7 +12,9 @@ Every template is scored with the driver's weighted error norm against the contr
 all-exact fill (``cubic_tol=-1``) with free FEW selection at ``t_c = t_p / 1000``, ``t_p`` being
 the sweep's runtime ``mode_selection_threshold``. Scored: the all-exact fill with free selection
 at ``t_p``; the all-exact fill pinned to the reference's list selected at ``r``; and
-``emri_heterodyned_template(wf)`` (factory defaults, pinned) whose reference is set with
+``emri_heterodyned_template(wf, reference_threshold_factor=1)`` (so that ``r`` is not scaled
+again by the margin default of 2026-12-17; factory defaults otherwise, pinned) whose reference is
+set with
 ``mode_selection_threshold=r``; for ``r`` in ``t_p``, ``t_p / 10``, ``t_p / 100``. Singletons only.
 """
 
@@ -149,7 +151,9 @@ def run(args, emit):
         reference_thresholds=thresholds,
         waveform=dict(cubic_tol=wf.cubic_tol, linear_envelope=wf.linear_envelope,
                       fallback_via_polarizations=wf.fallback_via_polarizations, n_side=wf.n_side),
-        heterodyne_factory="emri_heterodyned_template(wf) with its defaults",
+        heterodyne_factory=(
+            "emri_heterodyned_template(wf, reference_threshold_factor=1), its other defaults"
+        ),
         picks=[dict(label=label, direction=d, scale=s) for label, (d, s) in picks],
         convergence=list(args.convergence),
         setup_s=perf_counter() - tic0,
@@ -182,7 +186,8 @@ def run(args, emit):
     for name, r in thresholds.items():
         sync()
         tic = perf_counter()
-        het = emri_heterodyned_template(wf)
+        # factor 1: the reference's list is the one selected at r (the default would scale r)
+        het = emri_heterodyned_template(wf, reference_threshold_factor=1)
         factory_s = perf_counter() - tic
         het.set_reference(*theta0, **{**kw, KEY: r})
         sync((het._reference, het.correction.tables))

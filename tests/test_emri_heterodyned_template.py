@@ -99,8 +99,12 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
 
         # free fallback selection, the default before 2026-12-16: the tests on cls.het compare the
-        # fallback with the plain waveform call
-        cls.het = emri_heterodyned_template(cls.wf, pin_fallback_modes=False)
+        # fallback with the plain waveform call. Factor 1 (the list before 2026-12-17): unpinned,
+        # the reference's template is the free fallback's, at the call's own list, and the near
+        # proposal holds only when the tracks have that list too (1.0 relative error at 0.01)
+        cls.het = emri_heterodyned_template(
+            cls.wf, pin_fallback_modes=False, reference_threshold_factor=1
+        )
         cls.het.set_reference(*PAR, **KW)
         modes = cls.het.tracks_of.modes
         # the waveform's own template of NEAR with the reference's modes, and two templates'
@@ -149,7 +153,9 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         """Complex64 tables and coefficients add far less than the tables' own error."""
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
 
-        het64 = emri_heterodyned_template(self.wf, precision="double", pin_fallback_modes=False)
+        het64 = emri_heterodyned_template(  # cls.het's settings, in double precision
+            self.wf, precision="double", pin_fallback_modes=False, reference_threshold_factor=1
+        )
         het64.set_reference(*PAR, **KW)
         out64 = het64(*NEAR, **KW)[0]
         self.assertTrue(het64.last_heterodyned[0])
@@ -324,6 +330,42 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         self.assertTrue(het.last_heterodyned[0])
         np.testing.assert_array_equal(out, het.fallback(*PAR, **KW)[0])
 
+    def test_default_reference_list_has_a_margin(self):
+        """By default (since 2026-12-17) the reference's FEW modes are those FEW selects at 1/100
+        of the call's threshold, a list that holds the call's own; reference_threshold_factor=1
+        gives the call's own list exactly, and an explicit mode_selection is used as given. The
+        threshold read when the call gives none is the one FEW applies."""
+        from lisatools.sources.emri.reftemplate import (
+            _few_call_threshold,
+            emri_heterodyned_template,
+        )
+
+        parameter = inspect.signature(emri_heterodyned_template).parameters
+        self.assertEqual(parameter["reference_threshold_factor"].default, 0.01)
+        tracks_of = self.het.tracks_of
+        own = tracks_of._modes_of(PAR, KW)  # one FEW call, as before 2026-12-17
+        scaled = {**KW, "mode_selection_threshold": 0.01 * KW["mode_selection_threshold"]}
+        margin = tracks_of._modes_of(PAR, scaled)
+        het = emri_heterodyned_template(self.wf)
+        het.set_reference(*PAR, **KW)
+        self.assertEqual(het.tracks_of.modes, margin)
+        self.assertLess(set(own), set(margin))
+        het.set_reference(*PAR, **KW, mode_selection=own)
+        self.assertEqual(het.tracks_of.modes, own)
+        one = emri_heterodyned_template(self.wf, reference_threshold_factor=1)
+        one.set_reference(*PAR, **KW)
+        self.assertEqual(one.tracks_of.modes, own)
+        default = _few_call_threshold(self.wf._sparse_setup()[0].few_gen)
+        explicit = tracks_of._modes_of(PAR, {"mode_selection_threshold": default})
+        self.assertEqual(tracks_of._modes_of(PAR, {}), explicit)
+
+    def test_reference_threshold_factor_is_checked(self):
+        from lisatools.sources.emri.reftemplate import emri_heterodyned_template
+
+        for factor in (0, 0.0, -0.01, 1.01, 100.0, float("nan")):
+            with self.subTest(factor=factor), self.assertRaises(ValueError):
+                emri_heterodyned_template(self.wf, reference_threshold_factor=factor)
+
     def test_pinned_fallback_does_not_jump(self):
         """A proposal whose free selection differs from the reference's (SHIFTED drops one): with
         the option, its heterodyned and fallback templates differ by the small near-proposal
@@ -468,6 +510,43 @@ class EMRIReferenceStepTest(unittest.TestCase):
         self.assertEqual(tracks_of.modes, self.modes)
         np.testing.assert_array_equal(tracks_of.mkn, HARMONICS)
         np.testing.assert_array_equal(other.ok, [False])
+
+    def test_reference_threshold_of_the_factor(self):
+        """The reference's FEW call is made at the factor times the call's threshold, else times
+        FEW's call default (read from the generator; None there: its mode selector's); the
+        factor 1 and an explicit mode_selection leave the keywords alone."""
+        from lisatools.sources.emri.reftemplate import _ReferenceModeTracks
+
+        seen = []  # keywords of every FEW call
+
+        class Generator:
+            mode_selector = types.SimpleNamespace(mode_selection_threshold=7e-3)
+
+            def _generate_waveform(self, *args, mode_selection_threshold=3e-3, **kwargs):
+                raise AssertionError("not called")
+
+        def few_holder(few_args, **kwargs):
+            seen.append(kwargs)
+            m, k, n = np.array(HARMONICS).T
+            return types.SimpleNamespace(ls=np.full(m.size, 2), ms=m, ks=k, ns=n)
+
+        response = types.SimpleNamespace(few_holder=few_holder, few_gen=Generator())
+        waveform = types.SimpleNamespace(
+            convert_sky_coords=lambda ra, dec: (ra, dec), _sparse_setup=lambda: (response,)
+        )
+        tracks_of = _ReferenceModeTracks(waveform)
+        calls = [
+            ({}, 0.01),
+            ({"mode_selection_threshold": 1e-4}, 0.01),
+            ({"mode_selection_threshold": None}, 0.5),
+            ({"mode_selection_threshold": 1e-4}, 1.0),
+            ({"mode_selection_threshold": 1e-4, "mode_selection": self.modes}, 0.01),
+        ]
+        for kwargs, factor in calls:
+            self.assertEqual(tracks_of._modes_of(self.params(0), kwargs, factor), self.modes)
+        thresholds = [kwargs.get("mode_selection_threshold") for kwargs in seen]
+        self.assertEqual(thresholds[:3], [0.01 * 3e-3, 0.01 * 1e-4, 0.5 * 7e-3])
+        self.assertEqual(seen[3:], [kwargs for kwargs, _ in calls[3:]])
 
     def test_failed_reference_leaves_nothing(self):
         self.het.set_reference(*self.params(0))

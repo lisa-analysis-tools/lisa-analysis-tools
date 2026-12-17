@@ -55,6 +55,7 @@ def emri_fixture(args, xp):
         n_side=60,
         pin_fallback_modes=True,
         precision="single",
+        reference_threshold_factor=1,  # its recorded results predate the 2026-12-17 margin
     )
     return (
         factory,

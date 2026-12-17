@@ -119,6 +119,7 @@ def emri_heterodyned_template(
     window=None,
     pin_fallback_modes=True,
     correction_backend="auto",
+    reference_threshold_factor: float = 0.01,
 ) -> HeterodynedTemplate:
     """:class:`HeterodynedTemplate` of a sparse EMRI ``waveform``, corrected by segment tables.
 
@@ -164,11 +165,28 @@ def emri_heterodyned_template(
             falls back then does not jump when the selected harmonics change. Pass
             ``pin_fallback_modes=False`` for the free selection (the fallback picks its own
             harmonics per proposal, the default before 2026-12-16).
+        reference_threshold_factor: The reference's FEW modes are selected at this factor times
+            the ``mode_selection_threshold`` of the :meth:`set_reference` call (the caller's
+            keyword, else the FEW call's own default, read from the generator); a
+            ``mode_selection`` given to :meth:`set_reference` is used as given. Proposals and the
+            pinned fallback are built with the reference's modes; with
+            ``pin_fallback_modes=False`` the fallback keeps the call's own threshold, so the
+            reference's own template lacks the margin's harmonics and the heterodyned rows are
+            wrong unless the factor is 1 (relative error 1.0 on a near proposal of the test
+            source at 0.01): pass ``reference_threshold_factor=1`` with it. Default 0.01
+            (since 2026-12-17): over 30 Run 2 proposals the list at 1/100 of the run's threshold
+            always held the proposal's own list and gave a smaller error than the free selection
+            on 30/30 (median ratio 0.099; at 1/10, 2/30 were still worse), see
+            ``scripts/validation/emri_run2_results/mode_margin/README.md``. The cost on CPU:
+            2.6x the harmonics, 1.6x the fast-path call, up to 2.75x the reference setup and up
+            to 354 MB of reference tables (GPU unmeasured). Pass ``reference_threshold_factor=1``
+            for the call's own list (the default before 2026-12-17).
 
     Raises:
         ValueError: if ``waveform`` is not an :class:`EMRISparseSTFTWaveform`, if ``overlap > 1``
-            comes without a ``fallback`` or a ``window``, or if a ``window`` other than the
-            waveform's comes without a ``fallback``.
+            comes without a ``fallback`` or a ``window``, if a ``window`` other than the
+            waveform's comes without a ``fallback``, or if ``reference_threshold_factor`` is not
+            in ``(0, 1]``.
     """
     from .waveform import EMRISparseSTFTWaveform  # imports FEW: not at this module's import
 
@@ -220,17 +238,34 @@ def emri_heterodyned_template(
         correction,
         max_drift=max_drift,
         pin_fallback_modes=pin_fallback_modes,
+        reference_threshold_factor=reference_threshold_factor,
     )
 
 
 class _EMRIHeterodynedTemplate(HeterodynedTemplate):
     """:class:`HeterodynedTemplate` of :func:`emri_heterodyned_template`, with an explicit
-    reference step: :meth:`set_reference` fixes the reference's FEW modes, then sets the reference
-    (its harmonics come with its tracks). With ``pin_fallback_modes`` the fallback takes those
-    modes from the reference's own template on."""
+    reference step: :meth:`set_reference` fixes the reference's FEW modes (at
+    ``reference_threshold_factor`` times the call's threshold), then sets the reference (its
+    harmonics come with its tracks). With ``pin_fallback_modes`` the fallback takes those modes
+    from the reference's own template on."""
 
-    # the policy's default is the factory's (emri_heterodyned_template: True), not this one
-    def __init__(self, fallback, tracks_of, correction, *, pin_fallback_modes=False, **kwargs):
+    # the policies' defaults are the factory's (emri_heterodyned_template: True, 0.01), not these
+    def __init__(
+        self,
+        fallback,
+        tracks_of,
+        correction,
+        *,
+        pin_fallback_modes=False,
+        reference_threshold_factor=1.0,
+        **kwargs,
+    ):
+        factor = float(reference_threshold_factor)
+        if not 0.0 < factor <= 1.0:
+            raise ValueError(
+                f"reference_threshold_factor must be in (0, 1], got {reference_threshold_factor!r}."
+            )
+        self.reference_threshold_factor = factor
         self._pin = _PinnedFallback(fallback, tracks_of)
         self.pin_fallback_modes = bool(pin_fallback_modes)
         super().__init__(self._pin, tracks_of, correction, **kwargs)
@@ -241,7 +276,9 @@ class _EMRIHeterodynedTemplate(HeterodynedTemplate):
         self._reference = None  # first, as the base does: _modes_of may already raise
         self._forget_modes()
         try:
-            self.tracks_of.modes = self.tracks_of._modes_of(params, kwargs)
+            self.tracks_of.modes = self.tracks_of._modes_of(
+                params, kwargs, self.reference_threshold_factor
+            )
             self._pin.pinned = self.pin_fallback_modes
             super().set_reference(*params, **kwargs)
         except Exception:
@@ -287,15 +324,26 @@ class _ReferenceModeTracks:
         source = self.waveform._track_source(*params, **{**kwargs, "mode_selection": self.modes})[0]
         return self.carrier_tracks(source, self.mkn)
 
-    def _modes_of(self, params, kwargs):
-        """FEW's modes of row 0 of ``params``: one ``few_holder`` call, as the source makes it."""
+    def _modes_of(self, params, kwargs, threshold_factor=1.0):
+        """FEW's modes of row 0 of ``params``: one ``few_holder`` call, as the source makes it,
+        at ``threshold_factor`` times the call's ``mode_selection_threshold`` (an explicit
+        ``mode_selection`` is used as given)."""
         kwargs = _few_keywords(params, kwargs)
         wf = self.waveform
+        response = wf._sparse_setup()[0]
+        if threshold_factor != 1.0 and kwargs.get("mode_selection") is None:
+            if "mode_selection_threshold" in kwargs:
+                threshold = kwargs["mode_selection_threshold"]
+            else:
+                threshold = _few_call_threshold(response.few_gen)
+            if threshold is None:  # FEW then takes its mode selector's own
+                threshold = response.few_gen.mode_selector.mode_selection_threshold
+            kwargs["mode_selection_threshold"] = threshold_factor * threshold
         m1, m2, a, p0, e0, x0, dist, qK, phiK, Pp, Pt, Pr, ra, dec = (
             float(asnumpy(p).ravel()[0]) for p in params
         )
         qS, phiS = wf.convert_sky_coords(ra, dec)
-        holder = wf._sparse_setup()[0].few_holder(
+        holder = response.few_holder(
             (m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Pp, Pt, Pr), **kwargs
         )
         modes = zip(holder.ls, holder.ms, holder.ks, holder.ns)
@@ -313,6 +361,22 @@ def _few_keywords(params, kwargs) -> dict:
             f"keywords {sky_keywords}."
         )
     return {key: value for key, value in kwargs.items() if key != "merger_time"}
+
+
+def _few_call_threshold(few_gen):
+    """The ``mode_selection_threshold`` of a FEW call that does not give one: the default of the
+    generator's ``_generate_waveform``, to which its ``__call__`` forwards its keywords (FEW's own
+    value, not a copy of it; ``None`` there means the mode selector's)."""
+    from inspect import signature
+
+    try:
+        parameter = signature(few_gen._generate_waveform).parameters["mode_selection_threshold"]
+    except (AttributeError, KeyError) as exc:
+        raise ValueError(
+            f"Cannot read FEW's default mode_selection_threshold of {type(few_gen).__name__}: "
+            "pass mode_selection_threshold to set_reference, or reference_threshold_factor=1."
+        ) from exc
+    return parameter.default
 
 
 def _on_data_grid(generator, grid, xp):
