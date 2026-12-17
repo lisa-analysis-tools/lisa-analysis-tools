@@ -927,9 +927,10 @@ def mbhb_phase_at_time(
         chi1, chi2: aligned spins.
         phi_ref: the phase (rad) at ``t_ref``.
         t_ref, t: times (s) of the given and of the wanted phase, on the clock of ``merger_time``.
-        merger_time: time (s) of the 22-mode amplitude peak: the waveform's ``merger_time``, which is the stock
-            basis' ``t_c`` (SSB, from the block's ``waveform_t0``). Default 0: ``t`` and ``t_ref`` are measured
-            from the peak, as in phentax.
+        merger_time: time (s) of the 22-mode amplitude peak: the waveform's ``merger_time`` (SSB, from the block's
+            ``waveform_t0``), the ``t_c`` the prior's transform outputs. Not the raw chain column: with
+            ``frame: lisa`` priors that is the LISA-frame time. Default 0: ``t`` and ``t_ref`` are measured from
+            the peak, as in phentax.
 
     Returns:
         The phase at ``t`` in ``[0, 2 pi)``; arguments broadcast (numpy or cupy in, numpy out, a float for

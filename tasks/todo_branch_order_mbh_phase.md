@@ -35,8 +35,11 @@ Plan: `~/.claude/plans/lazy-giggling-breeze.md` (approved 2026-12-16).
   - The control (old phase kept) and a flipped sign both give O(1).
   - 1e5 samples take 0.02 s after compile (CPU).
 - `test_mbhb_phase` pins its numerics to JAX's CPU device (lesson 2026-12-02: no work on shared cards).
-- **Correction to the plan:** the stock basis' `t_c` is SSB/ICRS (only SkyMove hops in the LISA frame), so it is
-  the waveform's `merger_time` directly. The docstring says so.
+- **Time frame of `merger_time`:** it is the waveform's value, the `t_c` the prior's transform outputs (SSB).
+  - With `frame: ssb` priors that is the raw chain column.
+  - With `frame: lisa` priors (`gmm_search` 8d9abda4) the raw column is LISA-frame and only the transform output is
+    SSB.
+  - The docstring says so.
 
 ## Follow-up (2026-12-17): the MBHB phase at t_init in the postprocessing
 - [x] `PhenomTHMWaveformBase.phase_at_coalescence(kwargs)`: the one gate (missing kwargs take the class default)
