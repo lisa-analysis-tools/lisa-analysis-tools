@@ -155,25 +155,24 @@ def emri_heterodyned_template(
             (default: the waveform's ``stft_window``): the window of whatever makes ``h0``. With
             ``overlap > 1``, the window of the fallback that makes the overlapping grid; another
             window than the waveform's needs a ``fallback`` that uses it.
-        pin_fallback_modes: Call the fallback with the reference's FEW modes
-            (``mode_selection=tracks_of.modes``), as the tracks are built, from the reference's
-            own template on: a row that falls back does not jump with a change of the selected
-            harmonics (O(1) in ``sqrt(<d|d>)`` measured), and ``het(*theta0)`` is
-            ``het.fallback(*theta0)`` bit for bit. A caller's ``mode_selection`` chooses the
-            reference's list and is replaced by it afterwards, as for the tracks; a custom
-            ``fallback`` must accept that keyword. On by default (since 2026-12-16): a row that
-            falls back then does not jump when the selected harmonics change. Pass
-            ``pin_fallback_modes=False`` for the free selection (the fallback picks its own
-            harmonics per proposal, the default before 2026-12-16).
+        pin_fallback_modes: Call the fallback, for the rows that fall back, with the reference's
+            FEW modes (``mode_selection=tracks_of.modes``), as the tracks are built: a row that
+            falls back does not jump with a change of the selected harmonics (O(1) in
+            ``sqrt(<d|d>)`` measured), and ``het(*theta0)`` is ``het.fallback(*theta0)`` bit for
+            bit. A caller's ``mode_selection`` chooses the reference's list and is replaced by it
+            afterwards, as for the tracks; a custom ``fallback`` must accept that keyword. On by
+            default (since 2026-12-16). Pass ``pin_fallback_modes=False`` for the free selection
+            (the fallback picks its own harmonics per proposal, the default before 2026-12-16).
+            Either way the reference's own template ``h0`` is made with the reference's modes
+            (since 2026-12-17): the correction is relative to it, so it carries the tracks'
+            harmonics.
         reference_threshold_factor: The reference's FEW modes are selected at this factor times
             the ``mode_selection_threshold`` of the :meth:`set_reference` call (the caller's
             keyword, else the FEW call's own default, read from the generator); a
-            ``mode_selection`` given to :meth:`set_reference` is used as given. Proposals and the
-            pinned fallback are built with the reference's modes; with
-            ``pin_fallback_modes=False`` the fallback keeps the call's own threshold, so the
-            reference's own template lacks the margin's harmonics and the heterodyned rows are
-            wrong unless the factor is 1 (relative error 1.0 on a near proposal of the test
-            source at 0.01): pass ``reference_threshold_factor=1`` with it. Default 0.01
+            ``mode_selection`` given to :meth:`set_reference` is used as given. The reference's
+            own template, the proposals and the pinned fallback are built with the reference's
+            modes; with ``pin_fallback_modes=False`` the rows that fall back keep the call's own
+            threshold. Default 0.01
             (since 2026-12-17): over 30 Run 2 proposals the list at 1/100 of the run's threshold
             always held the proposal's own list and gave a smaller error than the free selection
             on 30/30 (median ratio 0.099; at 1/10, 2/30 were still worse), see
@@ -246,8 +245,8 @@ class _EMRIHeterodynedTemplate(HeterodynedTemplate):
     """:class:`HeterodynedTemplate` of :func:`emri_heterodyned_template`, with an explicit
     reference step: :meth:`set_reference` fixes the reference's FEW modes (at
     ``reference_threshold_factor`` times the call's threshold), then sets the reference (its
-    harmonics come with its tracks). With ``pin_fallback_modes`` the fallback takes those modes
-    from the reference's own template on."""
+    harmonics come with its tracks). The reference's own template is made with those modes; with
+    ``pin_fallback_modes`` the rows that fall back take them too."""
 
     # the policies' defaults are the factory's (emri_heterodyned_template: True, 0.01), not these
     def __init__(
@@ -272,15 +271,18 @@ class _EMRIHeterodynedTemplate(HeterodynedTemplate):
 
     def set_reference(self, *params, **kwargs):
         """As :meth:`HeterodynedTemplate.set_reference`, the reference's FEW modes fixed first; on
-        any error no reference, no modes, no harmonics and nothing pinned are left."""
+        any error no reference, no modes, no harmonics and nothing pinned are left. The
+        reference's own template is made with the reference's modes whatever the policy: the
+        correction is relative to it, so it must carry the tracks' harmonics."""
         self._reference = None  # first, as the base does: _modes_of may already raise
         self._forget_modes()
         try:
             self.tracks_of.modes = self.tracks_of._modes_of(
                 params, kwargs, self.reference_threshold_factor
             )
-            self._pin.pinned = self.pin_fallback_modes
+            self._pin.pinned = True  # the base's first call: the reference's own template
             super().set_reference(*params, **kwargs)
+            self._pin.pinned = self.pin_fallback_modes  # the rows that fall back
         except Exception:
             self._forget_modes()
             raise

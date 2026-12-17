@@ -99,9 +99,9 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
 
         # free fallback selection, the default before 2026-12-16: the tests on cls.het compare the
-        # fallback with the plain waveform call. Factor 1 (the list before 2026-12-17): unpinned,
-        # the reference's template is the free fallback's, at the call's own list, and the near
-        # proposal holds only when the tracks have that list too (1.0 relative error at 0.01)
+        # fallback with the plain waveform call. Factor 1 (the list before 2026-12-17): the
+        # reference's template (made with the reference's list) is compared with the free call's
+        # cls.h0, which has that list only at factor 1
         cls.het = emri_heterodyned_template(
             cls.wf, pin_fallback_modes=False, reference_threshold_factor=1
         )
@@ -359,6 +359,26 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
         explicit = tracks_of._modes_of(PAR, {"mode_selection_threshold": default})
         self.assertEqual(tracks_of._modes_of(PAR, {}), explicit)
 
+    def test_unpinned_margin_near_proposal(self):
+        """Unpinned, with the default margin: the reference's own template is made with the
+        reference's list (the correction is relative to it), so the near proposal of
+        test_near_proposal matches the fallback on that list within the same tolerance (with h0
+        at the call's own list it was off by 1.0); a refused row keeps the free selection."""
+        from lisatools.sources.emri.reftemplate import emri_heterodyned_template
+
+        het = emri_heterodyned_template(self.wf, pin_fallback_modes=False)
+        het.set_reference(*PAR, **KW)
+        modes = het.tracks_of.modes
+        h0 = self.wf(*PAR, **KW, mode_selection=modes)[0]
+        np.testing.assert_array_equal(het(*PAR, **KW)[0], h0)
+        own = self.wf(*NEAR, **KW, mode_selection=modes)[0]
+        out = het(*NEAR, **KW)[0]
+        self.assertTrue(het.last_heterodyned[0])
+        self.assertLess(_relative(out, own, own - h0), 1e-2)
+        out = het(*FAR, **KW)[0]
+        self.assertFalse(het.last_heterodyned[0])
+        np.testing.assert_array_equal(out, self.wf(*FAR, **KW)[0])
+
     def test_reference_threshold_factor_is_checked(self):
         from lisatools.sources.emri.reftemplate import emri_heterodyned_template
 
@@ -389,7 +409,10 @@ class EMRIHeterodynedTemplateTest(unittest.TestCase):
 
         alpha, self.wf.tukey_alpha = self.wf.tukey_alpha, 0.0
         try:
-            het = emri_heterodyned_template(self.wf, pin_fallback_modes=False)  # vs the free call
+            # vs the free call, whose list the reference's template has only at factor 1
+            het = emri_heterodyned_template(
+                self.wf, pin_fallback_modes=False, reference_threshold_factor=1
+            )
             np.testing.assert_array_equal(het.correction.grid.window, np.ones(self.wf.nperseg))
             het.set_reference(*PAR, **KW)
             out = het(*PAR, **KW)[0]
