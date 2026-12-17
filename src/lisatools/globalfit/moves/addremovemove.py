@@ -1229,12 +1229,11 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
 def batched_templates(generator, like_method: str, like_kwargs: dict, coords_split: np.ndarray) -> tuple:
     """One split's rows as the likelihood kernel's arguments, from a single batched call of ``generator``.
 
-    What ``make_args_tuple`` and the per-split waveform call do in the threaded path, for the process that
-    owns the generator: one device array per parameter (each its own buffer, as JAX needs), then
+    One array per parameter on the current device (each its own buffer, as JAX needs), then
     ``generator.<like_method>(*arrays, **like_kwargs)``, which returns
     ``(template_vals, start_freqs[, start_times])``.
 
-    This is the default of :meth:`MultiGPUResidualAddRemoveMove.worker_templates`. A move whose generator
+    This is the default of :attr:`MultiGPUResidualAddRemoveMove.templates_for_split`. A move whose generator
     cannot take a batch supplies a function with the same signature (the EMRI move's per-source loop).
     """
     array = generator.xp.array
@@ -1399,6 +1398,13 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
     #: move opts in once its generator has been checked in a worker (rebuilt from its recorded arguments,
     #: same output). A move that needs more than templates + the shared kernel overrides the workers path.
     SUPPORTS_WORKERS = False
+    #: The function that turns one split's rows into the likelihood kernel's arguments with the split's
+    #: generator, in the threads and in the workers alike. Module level: the workers get it by name. The
+    #: default makes one batched call per split; the EMRI move generates the sources one at a time.
+    templates_for_split = staticmethod(batched_templates)
+    #: Whether the threaded path empties every card's memory pool after each chunk of rows
+    #: (``batch_size_per_gpu``), to return the templates' memory to the card.
+    EMPTY_POOL_PER_CHUNK = True
     #: this branch's residual and noise copies in the workers; ``None`` unless ``parallel="workers"``
     _snapshot = None
 
@@ -1435,15 +1441,6 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         pool.build(self.worker_generator_name, build_from_recipe, [recipe] * pool.num_workers)
         self._snapshot = CardSnapshot(pool, self.acs, name=self.branch_name)
 
-    def worker_templates(self):
-        """The function with which a worker turns one split's rows into the likelihood kernel's arguments.
-
-        Module level (it is sent to the workers by name), with the signature of :func:`batched_templates`,
-        the default: one generator call for the whole split. The workers' twin of overriding
-        :meth:`_compute_like_chunk` for the threaded path.
-        """
-        return batched_templates
-
     def _compute_like_chunk_in_workers(self, coords_in: np.ndarray, data_index: np.ndarray) -> np.ndarray:
         """:meth:`_compute_like_chunk` with ``parallel="workers"``: likelihoods in the order of the rows.
 
@@ -1460,7 +1457,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
                 (
                     self.worker_generator_name,
                     self._snapshot.name,
-                    self.worker_templates(),
+                    self.templates_for_split,
                     self.waveform_like_method,
                     self.waveform_like_kwargs,
                     coords_per_split[i],
@@ -1483,6 +1480,8 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
             logger.warning(
                 f"Non-finite likelihoods encountered: {likelihoods}. This could be a sign of numerical issues."
             )
+            if DEBUG_MODE:
+                breakpoint()
         return np.where(np.isfinite(likelihoods), likelihoods, -1e300)
 
     def propose(self, model, state):
@@ -1757,28 +1756,32 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
     def _compute_like_chunk(self, coords_in: np.ndarray, data_index: np.ndarray) -> np.ndarray:
         """Single-pass likelihood for one (already-sized) batch of rows.
 
-        This is the original :meth:`compute_like` body: every row in
-        ``coords_in`` is generated and scored across the devices in one pass.
-        :meth:`compute_like` calls it once per per-GPU sub-batch.
+        Every split turns its rows (host values) into templates with :attr:`templates_for_split` on its own
+        generator replica, the splits concurrently with ``run_threaded``; then the batched kernel scores them
+        against the split's residuals. :meth:`compute_like` calls it once per per-GPU sub-batch.
 
-        With ``parallel="workers"`` the same work is done by the worker processes
+        With ``parallel="workers"`` the worker processes run the same templates function
         (:meth:`_compute_like_chunk_in_workers`).
         """
-
         if self.parallel == "workers":
             return self._compute_like_chunk_in_workers(coords_in, data_index)
 
-        positions_per_split, data_intra_index_per_split, waveform_args_per_split = self.prepare_inputs(coords_in, data_index)
+        positions_per_split, data_intra_index_per_split, _ = self.acs.unpack_indices(data_index)
+        coords_per_split = self.acs.unpack_coords(positions_per_split, coords_in, keep_tuple=False)
+        # the kernel reads the routing index on the split's device; the rows go to the generators as they are
+        (data_intra_index_per_split,) = self.acs.place_on_device(items=(data_intra_index_per_split,))
 
-        waveform_like_operations = [getattr(waveform_gen, self.waveform_like_method) for waveform_gen in self.waveform_generators]
+        def templates(coords_split: np.ndarray, split: int):
+            return self.templates_for_split(
+                self.waveform_generators[split], self.waveform_like_method, self.waveform_like_kwargs, coords_split
+            )
 
         likelihood_args_per_split = self.acs._loop_operation(
-            operation=waveform_like_operations,
-            operation_args_per_split=waveform_args_per_split,
-            operation_kwargs=self.waveform_like_kwargs,
+            operation=templates,
+            operation_args_per_split=[(coords_per_split[i], i) for i in range(self.acs.num_splits)],
             positions_per_split=positions_per_split,
             run_threaded=self.run_threaded,
-        ) 
+        )
 
         if not self.run_async:
             self.acs.synchronize()
@@ -1792,20 +1795,9 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
             run_threaded=self.run_threaded,
         )
 
-        # Release GPU arrays before freeing the pool.
-        # waveform_args_per_split / data_intra_index_per_split are small coord arrays
-        # from place_on_device/make_args_tuple; likelihood_args_per_split holds the
-        # large template arrays.  All must be dereferenced before free_all_blocks() so
-        # those blocks are actually returned to CUDA rather than staying "owned" in the pool.
-        del likelihood_args_per_split, waveform_args_per_split, data_intra_index_per_split
-        
-        self.free_gpu_memory()
+        # the templates' blocks go back to the pool, for the next chunk or (EMPTY_POOL_PER_CHUNK) to the card
+        del likelihood_args_per_split, data_intra_index_per_split
+        if self.EMPTY_POOL_PER_CHUNK:
+            self.free_gpu_memory()
 
-        if np.any(~np.isfinite(likelihoods)):
-                logger.warning(f"Non-finite likelihoods encountered: {likelihoods}. This could be a sign of numerical issues.")
-                if DEBUG_MODE:
-                    breakpoint()
-
-        likelihoods = np.where(np.isfinite(likelihoods), likelihoods, -1e300)
-
-        return likelihoods
+        return self._finite_or_floor(likelihoods)

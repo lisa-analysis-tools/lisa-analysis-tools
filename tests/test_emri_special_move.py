@@ -1,9 +1,9 @@
 """Equivalence tests for :class:`EMRISpecialMove`'s per-source likelihood path.
 
 EMRI waveforms are per-source / scalar-float, so :class:`EMRISpecialMove`
-overrides :meth:`_compute_like_chunk` to generate sources one at a time (numpy
-floats) and concatenate the single-source templates into the batched array the
-C++ likelihood consumes. These tests drive that production override against the
+generates the sources one at a time (numpy floats, ``single_source_templates``)
+and concatenates the single-source templates into the batched array the C++
+likelihood consumes. These tests drive the move's ``compute_like`` against the
 **real C++ FD / STFT kernels** (via the ``_ACSHost`` fixture from
 ``test_aca_cpp_likelihood_backend``) and assert it reproduces the existing
 **batched** forwarder (``cpp_template_likelihood``) elementwise.
