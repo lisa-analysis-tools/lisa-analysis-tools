@@ -1144,6 +1144,9 @@ void GalacticGrid::free_gpu()
 #endif
     arms = nullptr;
     use_orbit_response = false;
+    delete[] arm_scales;
+    arm_scales = nullptr;
+    use_arm_scales = false;
     initialized = false;
 }
 
@@ -1161,6 +1164,44 @@ void GalacticGrid::set_detector_arms(const double *arms_in, int N_times_in)
 #endif
     N_arms_times = N_times_in;
     use_orbit_response = true;
+}
+
+void GalacticGrid::set_arm_scales(const double *scales_in, int N_times_in)
+{
+    size_t n = (size_t)N_times_in * 3;
+    delete[] arm_scales;
+    arm_scales = new double[n];
+#ifdef __CUDACC__
+    gpuErrchk(cudaMemcpy(arm_scales, scales_in, n * sizeof(double), cudaMemcpyDeviceToHost));
+#else
+    std::memcpy(arm_scales, scales_in, n * sizeof(double));
+#endif
+    N_scale_times = N_times_in;
+    use_arm_scales = true;
+}
+
+void GalacticGrid::apply_arm_scales(int N_times)
+{
+    if (N_scale_times != N_times)
+        throw std::invalid_argument("arm scales were set for " + std::to_string(N_scale_times) +
+                                    " times, initialize() got " + std::to_string(N_times));
+    // channel pair of each R_avg entry, layout [XX, XY, XZ, YY, YZ, ZZ]
+    static const int ch_i[6] = {0, 0, 0, 1, 1, 2};
+    static const int ch_j[6] = {0, 1, 2, 1, 2, 2};
+    size_t n = (size_t)N_times * 6;
+#ifdef __CUDACC__
+    double *h_R = new double[n];
+    gpuErrchk(cudaMemcpy(h_R, R_avg, n * sizeof(double), cudaMemcpyDeviceToHost));
+#else
+    double *h_R = R_avg;
+#endif
+    for (int t = 0; t < N_times; t++)
+        for (int k = 0; k < 6; k++)
+            h_R[(size_t)t * 6 + k] *= arm_scales[(size_t)t * 3 + ch_i[k]] * arm_scales[(size_t)t * 3 + ch_j[k]];
+#ifdef __CUDACC__
+    gpuErrchk(cudaMemcpy(R_avg, h_R, n * sizeof(double), cudaMemcpyHostToDevice));
+    delete[] h_R;
+#endif
 }
 
 void GalacticGrid::compute_sky_weights(double R_d, double z_d, double f_b, double r_b)
@@ -1221,6 +1262,7 @@ void GalacticGrid::compute_sky_average(const double *d_times, int N_times)
             R_avg, weights, lam_ecl, beta_ecl, d_times,
             alpha0, beta0, t0, N_times, N_sky);
 #endif
+    if (use_arm_scales) apply_arm_scales(N_times);
 }
 
 void GalacticGrid::initialize(double R_d, double z_d,

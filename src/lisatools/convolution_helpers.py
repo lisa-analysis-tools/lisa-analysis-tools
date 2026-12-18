@@ -202,7 +202,8 @@ def _require_compiled(backend, name: str):
     return fn
 
 
-def _fused_ll_compiled(backend, bases, coeffs, data, data_index, gal_conv, gal_ratios, spl, num_freqs, num_times):
+def _fused_ll_compiled(backend, bases, coeffs, data, data_index, gal_conv, gal_ratios, spl, num_freqs, num_times,
+                       extra=None):
     """``XYZSensitivityMatrix::psd_likelihood_basis_wrap`` (``PSD.cu``, CPU and GPU)."""
     xp = backend.xp
     num_psds, n_basis = coeffs.shape
@@ -217,6 +218,15 @@ def _fused_ll_compiled(backend, bases, coeffs, data, data_index, gal_conv, gal_r
             True, gal_conv, gal_ratios, int(gal_conv.shape[-1]), gal_conv.strides[0] // es,
             0 if gal_conv.shape[1] == 1 else gal_conv.strides[1] // es,
         )
+    extra_args = (False, empty, 0, 0, 0)
+    if extra is not None:  # (num_psds, 1 or num_times, 9, n_extra), unit stride in f
+        es = extra.itemsize
+        if extra.strides[-1] != es or extra.strides[-2] != extra.shape[-1] * es:
+            extra = xp.ascontiguousarray(extra)
+        extra_args = (
+            True, extra, int(extra.shape[-1]), extra.strides[0] // es,
+            0 if extra.shape[1] == 1 else extra.strides[1] // es,
+        )
     spl_args = (False, empty, 0, 0, 0)
     if spl is not None:
         es = spl.itemsize
@@ -224,7 +234,7 @@ def _fused_ll_compiled(backend, bases, coeffs, data, data_index, gal_conv, gal_r
     bases = [xp.ascontiguousarray(B) for B in bases]  # no-op for get_instrument_bases
     out = xp.empty(num_psds, dtype=xp.float64)
     _require_compiled(backend, "psd_likelihood_basis_wrap")(
-        out, data, data_index, coeffs, *bases, *gal_args, *spl_args,
+        out, data, data_index, coeffs, *bases, *gal_args, *extra_args, *spl_args,
         xp.ascontiguousarray(backend.dips_mask, dtype=bool).reshape(-1),
         float(backend.basis_settings.differential_component),
         num_freqs, num_times, num_psds, data.size // (3 * total), n_basis,
@@ -234,7 +244,7 @@ def _fused_ll_compiled(backend, bases, coeffs, data, data_index, gal_conv, gal_r
 
 def fused_log_like(
     backend, data, data_index, coeffs, gal_conv=None, gal_ratios=None, spline_weights=None,
-    bases=None,
+    bases=None, extra_cov=None,
 ):
     """Log-likelihood per PSD from the instrument bases (+ galaxy rows, + spline weights).
 
@@ -264,6 +274,10 @@ def fused_log_like(
             ``10**spline`` (row 0 OMS, row 1 TM; any strides, no copy), applied to the
             bases of noise type ``b // n_noise_par``. Per frequency only (as the C++).
         bases: override the bases (default: :func:`get_instrument_bases`, convolved).
+        extra_cov: optional additive covariance ``(num_psds, 1 or num_times, 9, n_extra)``
+            float64 on the active columns ``[0, n_extra)``, rows ``00, 11, 22, Re 01, Im 01,
+            Re 02, Im 02, Re 12, Im 12`` (``ExtraCovariance.hh``); e.g. the window-convolved
+            SGWB of :mod:`lisatools.sgwb_convolution`.
 
     Returns:
         ``(num_psds,)`` float64 on the backend's array module.
@@ -272,12 +286,30 @@ def fused_log_like(
      num_freqs, num_times) = _fused_prepare(
         backend, data, data_index, coeffs, gal_conv, gal_ratios, spline_weights, bases
     )
+    if extra_cov is not None:
+        extra_cov = backend.xp.asarray(extra_cov, dtype=backend.xp.float64)
+        if (extra_cov.ndim != 4 or extra_cov.shape[0] != coeffs.shape[0] or extra_cov.shape[1] not in (1, num_times)
+                or extra_cov.shape[2] != 9 or extra_cov.shape[3] > num_freqs):
+            raise ValueError(f"extra_cov must be (num_psds, 1 or num_times, 9, <= num_freqs); got {extra_cov.shape}")
     return _fused_ll_compiled(
-        backend, bases, coeffs, data, data_index, gal_conv, gal_ratios, spl, num_freqs, num_times
+        backend, bases, coeffs, data, data_index, gal_conv, gal_ratios, spl, num_freqs, num_times,
+        extra=extra_cov,
     )
 
 
 # --- exact galactic foreground ---
+
+
+def window_kernel_halfwidth(backend, kernel_tol: float) -> int:
+    """Smallest ``K`` such that the two-sided tail mass of ``backend.window_kernel`` (real,
+    even) beyond ``|m| > K`` is ``<= kernel_tol`` of its total."""
+    kern = backend.window_kernel
+    nf_full = int(kern.shape[0]) // 2 + 1
+    half = _gal_host(kern[:nf_full]).astype(np.float64)
+    tot = float(_gal_host(kern).sum())
+    above = np.cumsum(half[::-1])[::-1]  # above[m] = sum_{j >= m} half[j]
+    tail = 2.0 * np.concatenate([above[1:], [0.0]]) / tot  # mass beyond |m| > K
+    return int(np.argmax(tail <= kernel_tol))
 
 
 def get_galaxy_setup(backend, galaxy_fmax=None, kernel_tol=None, tail_tol=None, batch_size=None):
@@ -359,12 +391,7 @@ def get_galaxy_setup(backend, galaxy_fmax=None, kernel_tol=None, tail_tol=None, 
         raise ValueError("total_terms != num_times * nf_active: unsupported row layout")
     f_arr = xp.asarray(backend.f_arr, dtype=xp.float64)
 
-    # kernel truncation from the two-sided tail mass (kernel is real and even)
-    half = _gal_host(kern[:nf_full]).astype(np.float64)
-    tot = float(_gal_host(kern).sum())
-    above = np.cumsum(half[::-1])[::-1]  # above[m] = sum_{j >= m} half[j]
-    tail = 2.0 * np.concatenate([above[1:], [0.0]]) / tot  # mass beyond |m| > K
-    K = int(np.argmax(tail <= kernel_tol))
+    K = window_kernel_halfwidth(backend, kernel_tol)
 
     # fiducial galaxy-only evaluation: ratios R_k / R_00 (and R_00(t) / R_00(t0))
     n_fid = min(n_active, 256)

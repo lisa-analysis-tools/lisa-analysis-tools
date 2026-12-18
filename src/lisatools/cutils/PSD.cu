@@ -1,4 +1,5 @@
 #include "PSD.hpp"
+#include "ExtraCovariance.hh"
 #include "gbt_global.h"
 #include "stdio.h"
 
@@ -1425,6 +1426,7 @@ void XYZSensitivityMatrix::get_galactic_row_arr(
  * Per PSD p and bin idx = t_idx * num_freqs + f_idx (time-major, as the data):
  *   c_k = sum_b coeffs[p, b] * w_b(p, f_idx) * B_k[b, idx]
  *         + gal_ratios[t_idx, k'] * gal_conv[p, t_idx, f_idx]     (f_idx < n_gal)
+ *         + extra_k[p, t_idx, f_idx]                               (f_idx < n_extra, ExtraCovariance.hh)
  * with k in (00, 11, 22, 01, 02, 12), k' the matching position in the gal_R_avg layout
  * (00, 01, 02, 11, 12, 22), real galactic cross terms, and w_b the spline weight of
  * noise type b / n_noise_par (1 without spline weights). Then exactly the algebra of
@@ -1443,6 +1445,7 @@ CUDA_KERNEL void psd_likelihood_basis_kernel(
     double *B00, double *B11, double *B22, cmplx *B01, cmplx *B02, cmplx *B12,
     double *gal_conv, int n_gal, long long gal_psd_stride, long long gal_t_stride,
     double *gal_ratios,
+    double *extra, int n_extra, long long extra_psd_stride, long long extra_t_stride,
     double *spl, long long spl_psd_stride, long long spl_noise_stride, long long spl_f_stride,
     bool *dips_mask, double differential_component,
     int num_freqs, int num_times, int num_psds, int num_blocks_tf)
@@ -1466,6 +1469,7 @@ CUDA_KERNEL void psd_likelihood_basis_kernel(
 #endif
   const long long total = (long long)num_times * num_freqs;
   const bool has_gal = (gal_conv != nullptr) && (n_gal > 0);
+  const bool has_extra = (extra != nullptr) && (n_extra > 0);
   const bool has_spl = (spl != nullptr);
 
   long long start_idx, incr_idx;
@@ -1517,6 +1521,9 @@ CUDA_KERNEL void psd_likelihood_basis_kernel(
         c12 += cmplx(r[4] * g, 0.0);
         c22 += r[5] * g;
       }
+      if (has_extra && f_idx < n_extra)
+        add_extra_covariance(extra + psd_i * extra_psd_stride + t_idx * extra_t_stride + f_idx, n_extra,
+                             c00, c11, c22, c01, c02, c12);
 
       double i00, i11, i22, det;
       cmplx i01, i02, i12;
@@ -1561,6 +1568,7 @@ void XYZSensitivityMatrix::psd_likelihood_basis_wrap(
     double *B00, double *B11, double *B22, cmplx *B01, cmplx *B02, cmplx *B12,
     double *gal_conv, int n_gal, long long gal_psd_stride, long long gal_t_stride,
     double *gal_ratios,
+    double *extra, int n_extra, long long extra_psd_stride, long long extra_t_stride,
     double *spline_weights, long long spl_psd_stride, long long spl_noise_stride,
     long long spl_f_stride,
     bool *dips_mask, double differential_component,
@@ -1570,6 +1578,8 @@ void XYZSensitivityMatrix::psd_likelihood_basis_wrap(
     throw std::invalid_argument("psd_likelihood_basis: spline weights need n_basis == 2 * n_noise_par");
   if (gal_conv != nullptr && n_gal > 0 && (gal_ratios == nullptr || n_gal > num_freqs))
     throw std::invalid_argument("psd_likelihood_basis: galaxy rows need gal_ratios and n_gal <= num_freqs");
+  if (extra != nullptr && n_extra > num_freqs)
+    throw std::invalid_argument("psd_likelihood_basis: n_extra > num_freqs");
   if (num_psds <= 0) return;
 #ifdef __CUDACC__
   long long total = (long long)num_times * num_freqs;
@@ -1590,6 +1600,7 @@ void XYZSensitivityMatrix::psd_likelihood_basis_wrap(
       like_contrib, data, data_index_all, coeffs, n_basis, n_noise_par,
       B00, B11, B22, B01, B02, B12,
       gal_conv, n_gal, gal_psd_stride, gal_t_stride, gal_ratios,
+      extra, n_extra, extra_psd_stride, extra_t_stride,
       spline_weights, spl_psd_stride, spl_noise_stride, spl_f_stride,
       dips_mask, differential_component, num_freqs, num_times, num_psds, num_blocks);
   gpuErrchk(cudaGetLastError());
@@ -1610,6 +1621,7 @@ void XYZSensitivityMatrix::psd_likelihood_basis_wrap(
       like_contrib_final, data, data_index_all, coeffs, n_basis, n_noise_par,
       B00, B11, B22, B01, B02, B12,
       gal_conv, n_gal, gal_psd_stride, gal_t_stride, gal_ratios,
+      extra, n_extra, extra_psd_stride, extra_t_stride,
       spline_weights, spl_psd_stride, spl_noise_stride, spl_f_stride,
       dips_mask, differential_component, num_freqs, num_times, num_psds, 1);
 #endif

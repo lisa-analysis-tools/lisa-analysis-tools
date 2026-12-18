@@ -50,6 +50,7 @@ from .utils.constants import *
 from .utils.parallelbase import LISAToolsParallelModule
 from . import convolution_helpers
 from .convolution_helpers import WINDOW_CONVOLUTION_MODES
+from .sgwb_response import IsotropicSGWBResponse
 from .utils.utility import AET, get_array_module
 
 if TYPE_CHECKING:
@@ -2275,6 +2276,15 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             zero in the exact window convolution (checked per call against a rigorous
             bound; falls back to the full band with a warning). ``None`` (default):
             whole band.
+        sgwb_kwargs: Isotropic SGWB with the full finite-arm response
+            (:mod:`lisatools.sgwb_convolution`), e.g.
+            ``dict(stochastic_fn=PowerLawSGWB)``; its parameters are passed per walker as
+            ``compute_log_like(..., sgwb_params_all=...)``. Optional keys: ``stochastic_kwargs``
+            (template keywords, e.g. ``dict(fref=1e-3)``), ``rank_tol``
+            (low-rank tolerance, default 1e-10), ``psd_batch``, ``row_batch`` and the
+            :class:`~lisatools.sgwb_response.IsotropicSGWBResponse` keywords. Requires
+            ``convolve_window=True`` with the fast window convolution (``"exact"`` mode
+            without splines, or ``"factorized"``). ``None`` (default): no SGWB.
         device_galactic_grids: Map from device to its galactic grid, handed on by
             :attr:`kwargs` so that a backend and its copies hold one grid per device.
             Leave it out for a new backend.
@@ -2303,6 +2313,7 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
         psd_batch_size: Optional[int] = None,
         window_convolution_mode: str = "exact",
         galaxy_fmax: Optional[float] = None,
+        sgwb_kwargs: Optional[dict] = None,
         device_galactic_grids: Optional[dict] = None,
     ):
         LISAToolsParallelModule.__init__(self, force_backend=force_backend)
@@ -2343,6 +2354,9 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             )
         self.window_convolution_mode = window_convolution_mode
         self.galaxy_fmax = galaxy_fmax
+        if sgwb_kwargs is not None and "stochastic_fn" not in sgwb_kwargs:
+            raise ValueError("sgwb_kwargs needs 'stochastic_fn' (the SGWB spectral template).")
+        self.sgwb_kwargs = sgwb_kwargs
 
         self.window_values = window_values
         self.convolve_window = convolve_window
@@ -2393,6 +2407,7 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             "psd_batch_size": self.psd_batch_size,
             "window_convolution_mode": self.window_convolution_mode,
             "galaxy_fmax": self.galaxy_fmax,
+            "sgwb_kwargs": self.sgwb_kwargs,
             "device_galactic_grids": self.device_galactic_grids,
         }
 
@@ -2928,6 +2943,13 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
                 each segment time. ``"analytic"``: closed-form trigonometric polynomials for the
                 rigid cartwheel constellation, with phases ``alpha0, beta0`` fitted to the orbit
                 arms (:meth:`_fit_cartwheel_phases`). The two agree to O(e) for realistic orbits.
+
+        For either ``response``, ``R_IJ(t)`` is multiplied by ``s_I(t) s_J(t)``, the arm-length factors
+        of the TDI channels from the orbit light travel times (:meth:`_arm_length_scales`). The
+        response itself uses one arm length in the TDI transfer function, which alone gives
+        ``X + Y + Z = 0`` exactly; with unequal arms the foreground has a small null-channel
+        component (about 1e-5 of the power for 0.5-1% arm differences), comparable to the instrument
+        noise in that channel at low frequency. The factors are 1 for equal-arm orbits.
         """
         if los_center_half_width is None:
             los_center_half_width = 5.0 * r_b if f_b > 0.0 else 0.0
@@ -3045,6 +3067,9 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             arms:         Optional (N_times, 3, 3) arm unit vectors u12, u13, u23 (ecliptic) at
                           ``times``; if given, the detector-tensor response is used
                           (see :meth:`_orbit_arms`), otherwise the analytic formulas.
+
+        For either response, R_avg[t, IJ] is multiplied by s_I(t) s_J(t), the arm-length factors of
+        the TDI channels at ``times`` (see :meth:`_arm_length_scales`).
         """
         GalWrap = self.backend.GalacticGridWrap
 
@@ -3068,6 +3093,10 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             self._galactic_grid.set_detector_arms_wrap(
                 self.xp.ascontiguousarray(self.xp.asarray(arms, dtype=self.xp.float64).ravel()), len(times)
             )
+
+        # arm-length factors of the TDI channels: R_avg[t, IJ] -> s_I(t) s_J(t) R_avg[t, IJ]
+        arm_scales = self.xp.asarray(self._arm_length_scales(times), dtype=self.xp.float64)
+        self._galactic_grid.set_arm_scales_wrap(self.xp.ascontiguousarray(arm_scales.ravel()), len(times))
 
         self._galactic_grid.initialize_wrap(
             self.xp.asarray(times),
@@ -3093,6 +3122,44 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             pos = icrs_to_ecliptic(pos)
         unit = lambda v: v / np.linalg.norm(v, axis=-1, keepdims=True)
         return np.stack([unit(pos[:, 1] - pos[:, 0]), unit(pos[:, 2] - pos[:, 0]), unit(pos[:, 2] - pos[:, 1])], axis=1)
+
+    def _arm_length_scales(self, times: np.ndarray) -> np.ndarray:
+        """Arm-length factors ``s_X, s_Y, s_Z`` of the TDI channels at ``times``.
+
+        In the long-wavelength limit the Michelson combination built on the arms ``(a, b)`` responds
+        to ``h_a - h_b`` with an amplitude proportional to ``L_a L_b`` (TDI 1.5) or
+        ``L_a L_b (L_a + L_b)`` (TDI 2.0), where ``L`` is the arm light travel time (mean of the two
+        directions). The galaxy transfer function (``galaxy_common_tdi_factor``) uses the single
+        reference length ``L_ref = orbits.armlength / c`` for all channels, i.e. ``L_ref^2`` or
+        ``2 L_ref^3``. The factors are the ratio of the two:
+
+            s_X = L_12 L_13 (L_12 + L_13) / (2 L_ref^3)      (TDI 2.0; arms 23, 12 for Y and 13, 23 for Z)
+            s_X = L_12 L_13 / L_ref^2                        (TDI 1.5)
+
+        They are frequency independent (long-wavelength limit, like the response itself) and equal
+        to 1 for equal arms of length ``orbits.armlength``.
+
+        Args:
+            times: (N_times,) times [s].
+
+        Returns:
+            (N_times, 3) array (time, channel), on the host.
+        """
+        oxp = self.orbits.xp
+        t = oxp.asarray(np.asarray(asnumpy(times), dtype=np.float64))
+        links = list(self.orbits.LINKS)
+        ltts = asnumpy(self.orbits.get_light_travel_times(
+            oxp.repeat(t, len(links)), oxp.tile(oxp.asarray(links), len(t))
+        )).reshape(len(t), len(links))
+        arm = lambda a, b: 0.5 * (ltts[:, links.index(10 * a + b)] + ltts[:, links.index(10 * b + a)])
+        L12, L23, L13 = arm(1, 2), arm(2, 3), arm(1, 3)
+        L_ref = float(self.orbits.armlength) / C_SI
+        pairs = ((L12, L13), (L23, L12), (L13, L23))  # arms of X, Y, Z
+        if self.tdi_generation == 2:
+            s = [La * Lb * (La + Lb) / (2.0 * L_ref ** 3) for La, Lb in pairs]
+        else:
+            s = [La * Lb / L_ref ** 2 for La, Lb in pairs]
+        return np.stack(s, axis=1)
 
     @staticmethod
     def _cartwheel_arms(alpha: np.ndarray, beta0: float) -> np.ndarray:
@@ -3700,6 +3767,7 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
         knots_amplitude_all: NDArrayLike = None,
         convolve_window: Optional[bool] = None,
         run_async: bool = False,
+        sgwb_params_all: NDArrayLike = None,
     ) -> NDArrayLike:
         """
         Compute log-likelihood using the c++ backend.
@@ -3720,6 +3788,8 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
                 per walker (never shared). Shape (2, num_psds, num_knots), axis 0 = (ISI/OMS, test-mass).
             knots_amplitude_all: Amplitudes of spline knots for noise modeling. Shape (2, num_psds, num_knots)
             run_async: Whether to run the CUDA computation asynchronously. Default is False.
+            sgwb_params_all: SGWB template parameters per walker, shape (num_psds, ndim)
+                (needs ``sgwb_kwargs``); ``None``: no SGWB term.
 
         With ``psd_batch_size`` set, the PSDs are processed in chunks of at most that many
         (one backend call each, identical results).
@@ -3742,6 +3812,10 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
 
         n_par = self.n_noise_par
         num_psds = len(Soms_in_all) // n_par
+        if sgwb_params_all is not None:
+            if self.sgwb_kwargs is None:
+                raise ValueError("sgwb_params_all given but the backend has no sgwb_kwargs.")
+            sgwb_params_all = asnumpy(xp.asarray(sgwb_params_all, dtype=xp.float64)).reshape(num_psds, -1)
 
         log_like_out = xp.zeros(shape=(num_psds,), dtype=xp.float64)
 
@@ -3758,7 +3832,7 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
         if bs is None or bs >= num_psds:
             self._log_like_batch(
                 log_like_out, data_in_all, data_index_all, Soms_in_all, Sa_in_all, *galfor,
-                knots_position_all, knots_amplitude_all, convolve_window, run_async,
+                knots_position_all, knots_amplitude_all, convolve_window, run_async, sgwb_params_all,
             )
             return log_like_out
 
@@ -3795,6 +3869,7 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
                 *knots,
                 convolve_window,
                 run_async,
+                None if sgwb_params_all is None else sgwb_params_all[s:e],
             )
         return log_like_out
 
@@ -3868,13 +3943,25 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
 
     def _log_like_batch(
         self, log_like_out, data, data_index, Soms, Sa, Amp, alpha, f_1, kn, f_2,
-        knots_position, knots_amplitude, convolve_window, run_async,
+        knots_position, knots_amplitude, convolve_window, run_async, sgwb_params=None,
     ):
         """One ``psd_likelihood_wrap`` call for ``len(log_like_out)`` PSDs; writes into
         ``log_like_out`` (contiguous). Arguments are sanitized 1D arrays, see
         :meth:`compute_log_like`."""
         xp = self.xp
         num_psds = len(log_like_out)
+
+        if sgwb_params is not None:
+            if not (convolve_window and self._fast_window_convolution()):
+                raise NotImplementedError(
+                    "the SGWB term needs convolve_window=True with the fast window convolution "
+                    "(window_convolution_mode 'exact' without splines, or 'factorized')."
+                )
+            self._log_like_batch_sgwb(
+                log_like_out, data, data_index, Soms, Sa, Amp, alpha, f_1, kn, f_2,
+                knots_position, knots_amplitude, sgwb_params,
+            )
+            return
 
         if convolve_window and self._fast_window_convolution():
             n_par = self.n_noise_par
@@ -3954,6 +4041,33 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             convolve_window,
             run_async
         )
+
+    def _log_like_batch_sgwb(
+        self, log_like_out, data, data_index, Soms, Sa, Amp, alpha, f_1, kn, f_2,
+        knots_position, knots_amplitude, sgwb_params,
+    ):
+        """Fused likelihood with the window-convolved SGWB (:mod:`lisatools.sgwb_convolution`),
+        in walker chunks of ``psd_batch`` (each holds its full (t, f) SGWB covariance)."""
+        from . import sgwb_convolution
+
+        xp = self.xp
+        num_psds = len(log_like_out)
+        n_par = self.n_noise_par
+        st = sgwb_convolution.get_sgwb_setup(self)
+        coeffs = convolution_helpers.basis_coeffs(
+            self, Soms.reshape(num_psds, n_par) if n_par > 1 else Soms,
+            Sa.reshape(num_psds, n_par) if n_par > 1 else Sa,
+        )
+        gal_conv, gal_ratios = self._window_galaxy_rows(Amp, alpha, f_1, kn, f_2)
+        spl = self._window_spline_weights(knots_position, knots_amplitude)
+        for s in range(0, num_psds, st["psd_batch"]):
+            e = min(s + st["psd_batch"], num_psds)
+            log_like_out[s:e] = convolution_helpers.fused_log_like(
+                self, data, data_index[s:e], coeffs[s:e],
+                gal_conv=None if gal_conv is None else gal_conv[s:e], gal_ratios=gal_ratios,
+                spline_weights=None if spl is None else spl[s:e],
+                extra_cov=sgwb_convolution.sgwb_extra_cov(self, sgwb_params[s:e], st),
+            )
 
     def smooth_sensitivity_matrix(
         self,
@@ -4404,9 +4518,14 @@ class SGWB(SeparableComponent):
     ``C_XY = -1/2 C_XX``. Pass a ``modulation`` for an anisotropic / time-varying
     background.
 
-    This uses the analytic equal-arm response (the equal-arm limit of GLASS's
-    precomputed ``sgwb_response_xyz2.dat``); a tabulated unequal-arm response is
-    a possible later enhancement.
+    By default this uses the analytic equal-arm response (the equal-arm limit of
+    GLASS's precomputed ``sgwb_response_xyz2.dat``). Pass ``response`` (an
+    :class:`~lisatools.sgwb_response.IsotropicSGWBResponse`) for the full
+    finite-arm response from the orbits, without the long-wavelength
+    approximation: the covariance is then ``R_IJ(f, t) * Sgw(f)`` with the
+    complex per-element kernel ``R_IJ`` (FD and STFT domains), and ``Sgw`` the
+    PSD of each polarization (the convention of the templates in
+    :mod:`lisatools.stochastic`).
 
     Args:
         sgwb_params: Parameters for ``stochastic_fn`` — e.g.
@@ -4421,6 +4540,10 @@ class SGWB(SeparableComponent):
             callable ``t_arr -> (nch, nch, Ntime)``.
         tdi_generation: 1 or 2 (used to pick the X-channel sensitivity used to
             extract the SGWB magnitude).
+        response: Optional :class:`~lisatools.sgwb_response.IsotropicSGWBResponse`
+            (full finite-arm response). It caches its kernel per settings object,
+            so share one instance across SGWB components with different
+            parameters. Not combinable with ``modulation``.
     """
 
     name = "sgwb"
@@ -4431,17 +4554,32 @@ class SGWB(SeparableComponent):
         stochastic_fn,
         modulation: Optional[object] = None,
         tdi_generation: int = 2,
+        response: Optional[IsotropicSGWBResponse] = None,
     ):
         if tdi_generation not in _XYZ_ELEMENT_SENS:
             raise ValueError(f"tdi_generation must be 1 or 2, got {tdi_generation!r}.")
+        if response is not None:
+            if modulation is not None:
+                raise ValueError("SGWB: pass either a full `response` or a `modulation`, not both.")
+            if response.tdi_generation != tdi_generation:
+                raise ValueError(
+                    f"SGWB: response is TDI {response.tdi_generation}, component is TDI {tdi_generation}."
+                )
         self.sgwb_params = tuple(sgwb_params)
         self._modulation = modulation
         self.tdi_generation = tdi_generation
         self.stochastic_fn = check_stochastic(stochastic_fn)
+        self.response = response
 
     def base_covariance(self, settings: domains.DomainSettingsBase) -> np.ndarray:
         xp = settings.xp
         nch = self.nchannels
+        if self.response is not None:
+            # full response: complex per-element kernel times the spectrum (f is the last basis axis)
+            R = self.response.covariance_kernel(settings)
+            # templates are numpy-only (np.where); Sgw is 1-D, so evaluate on the host
+            Sgw = xp.asarray(self.stochastic_fn.get_Sh(asnumpy(settings.f_arr), *self.sgwb_params))
+            return R * xp.nan_to_num(Sgw, nan=0.0)  # f = 0: the templates return NaN
         Xsens = _XYZ_ELEMENT_SENS[self.tdi_generation][0]
         # SGWB magnitude in the domain basis: stochastic contribution only
         # (no instrument term), folded through the same domain dispatch.
@@ -4462,6 +4600,9 @@ class SGWB(SeparableComponent):
     def time_modulation(self, settings: domains.DomainSettingsBase):
         xp = settings.xp
         nch = self.nchannels
+
+        if self.response is not None:
+            return None  # the per-element structure is in the kernel
 
         if self._modulation is None:
             # isotropic / stationary limit: diag = 1, off-diag = -1/2 (constant)
