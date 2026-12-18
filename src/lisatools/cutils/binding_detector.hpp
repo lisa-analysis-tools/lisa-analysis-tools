@@ -235,6 +235,16 @@ public:
             return_pointer_and_check_length(arms, std::string("arms"), N_times * 9, 1), N_times);
     }
 
+    /**
+     * Arm-length factors s_X, s_Y, s_Z of the TDI channels (call before initialize_wrap):
+     * R_avg[t, IJ] is multiplied by s_I(t) s_J(t). scales: (N_times, 3).
+     */
+    void set_arm_scales_wrap(array_type<double> scales, int N_times)
+    {
+        gal_grid->set_arm_scales(
+            return_pointer_and_check_length(scales, std::string("scales"), N_times * 3, 1), N_times);
+    }
+
     /** Return device pointer to R_avg (N_times * 6 doubles). */
     double* get_R_avg_ptr() { return gal_grid->R_avg; }
 

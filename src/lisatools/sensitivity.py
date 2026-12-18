@@ -2850,6 +2850,8 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
                 - los_center_sub: Number of pieces of the refined interval (optional, default 4)
                 - response: ``"orbits"`` (default) for the detector-tensor response built from the
                   orbit arms, or ``"analytic"`` for the legacy closed-form galaxy_XX..ZZ formulas
+                - arm_length_scaling: bool (optional, default False). Multiply the response by the
+                  arm-length factors of the TDI channels (see :meth:`_arm_length_scales`)
                 - galactic_grid: Optional pre-computed galactic grid object (e.g., from another instance) to reuse
         """
         required_keys = ["R_d", "z_d", "t0"]
@@ -2877,6 +2879,8 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             raise ValueError(f"Galactic grid parameter r_b must be > 0, got {kwargs['r_b']}.")
         if kwargs.get("response", "orbits") not in ("orbits", "analytic"):
             raise ValueError(f"Galactic grid parameter response must be 'orbits' or 'analytic', got {kwargs['response']!r}.")
+        if not isinstance(kwargs.get("arm_length_scaling", False), (bool, np.bool_)):
+            raise ValueError("Galactic grid parameter arm_length_scaling must be a bool.")
 
     def _setup_galactic_grid(
             self,
@@ -2891,6 +2895,7 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             los_center_half_width: Optional[float] = None,
             los_center_sub: int = 4,
             response: str = "orbits",
+            arm_length_scaling: bool = False,
         ) -> None:
         """
         Compute the fixed galactic sky geometry if not provided, and attach it to the sensitivity backend.
@@ -2920,6 +2925,14 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
                 each segment time. ``"analytic"``: closed-form trigonometric polynomials for the
                 rigid cartwheel constellation, with phases ``alpha0, beta0`` fitted to the orbit
                 arms (:meth:`_fit_cartwheel_phases`). The two agree to O(e) for realistic orbits.
+            arm_length_scaling: If True, multiply ``R_IJ(t)`` by ``s_I(t) s_J(t)``, the arm-length
+                factors of the TDI channels from the orbit light travel times
+                (:meth:`_arm_length_scales`), for either ``response``. Both responses use one arm
+                length in the TDI transfer function, so ``X + Y + Z = 0`` exactly; with unequal arms
+                the simulated foreground has a small null-channel component (about 1e-5 of the power
+                for 0.5-1% arm differences), comparable to the instrument noise in that channel at
+                low frequency. Use it for data generated with unequal arms; leave it off (default,
+                bit-identical to before) for foregrounds generated with an equal-arm response.
         """
         if los_center_half_width is None:
             los_center_half_width = 5.0 * r_b if f_b > 0.0 else 0.0
@@ -2980,6 +2993,7 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
                 f_b=float(f_b),
                 r_b=float(r_b),
                 arms=self._orbit_arms(_t_arr) if response == "orbits" else None,
+                arm_scales=self._arm_length_scales(_t_arr) if arm_length_scaling else None,
             )
 
             # logger.info("Galactic grid initialized.")
@@ -3006,6 +3020,7 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
         f_b: float = 0.0,
         r_b: float = 0.5,
         arms: Optional[np.ndarray] = None,
+        arm_scales: Optional[np.ndarray] = None,
     ) -> None:
         """
         Build the GalacticGridWrap, compute fixed sky weights and R_avg, and
@@ -3033,6 +3048,9 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             arms:         Optional (N_times, 3, 3) arm unit vectors u12, u13, u23 (ecliptic) at
                           ``times``; if given, the detector-tensor response is used
                           (see :meth:`_orbit_arms`), otherwise the analytic formulas.
+            arm_scales:   Optional (N_times, 3) arm-length factors s_X, s_Y, s_Z at ``times``
+                          (see :meth:`_arm_length_scales`); if given, R_avg[t, IJ] is multiplied by
+                          s_I(t) s_J(t), for either response.
         """
         GalWrap = self.backend.GalacticGridWrap
 
@@ -3056,6 +3074,12 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             self._galactic_grid.set_detector_arms_wrap(
                 self.xp.ascontiguousarray(self.xp.asarray(arms, dtype=self.xp.float64).ravel()), len(times)
             )
+
+        if arm_scales is not None:
+            arm_scales = self.xp.asarray(arm_scales, dtype=self.xp.float64)
+            if arm_scales.shape != (len(times), 3):
+                raise ValueError(f"arm_scales must have shape ({len(times)}, 3), got {arm_scales.shape}.")
+            self._galactic_grid.set_arm_scales_wrap(self.xp.ascontiguousarray(arm_scales.ravel()), len(times))
 
         self._galactic_grid.initialize_wrap(
             self.xp.asarray(times),
@@ -3081,6 +3105,44 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             pos = icrs_to_ecliptic(pos)
         unit = lambda v: v / np.linalg.norm(v, axis=-1, keepdims=True)
         return np.stack([unit(pos[:, 1] - pos[:, 0]), unit(pos[:, 2] - pos[:, 0]), unit(pos[:, 2] - pos[:, 1])], axis=1)
+
+    def _arm_length_scales(self, times: np.ndarray) -> np.ndarray:
+        """Arm-length factors ``s_X, s_Y, s_Z`` of the TDI channels at ``times``.
+
+        In the long-wavelength limit the Michelson combination built on the arms ``(a, b)`` responds
+        to ``h_a - h_b`` with an amplitude proportional to ``L_a L_b`` (TDI 1.5) or
+        ``L_a L_b (L_a + L_b)`` (TDI 2.0), where ``L`` is the arm light travel time (mean of the two
+        directions). The galaxy transfer function (``galaxy_common_tdi_factor``) uses the single
+        reference length ``L_ref = orbits.armlength / c`` for all channels, i.e. ``L_ref^2`` or
+        ``2 L_ref^3``. The factors are the ratio of the two:
+
+            s_X = L_12 L_13 (L_12 + L_13) / (2 L_ref^3)      (TDI 2.0; arms 23, 12 for Y and 13, 23 for Z)
+            s_X = L_12 L_13 / L_ref^2                        (TDI 1.5)
+
+        They are frequency independent (long-wavelength limit, like the response itself) and equal
+        to 1 for equal arms of length ``orbits.armlength``.
+
+        Args:
+            times: (N_times,) times [s].
+
+        Returns:
+            (N_times, 3) array (time, channel), on the host.
+        """
+        oxp = self.orbits.xp
+        t = oxp.asarray(np.asarray(asnumpy(times), dtype=np.float64))
+        links = list(self.orbits.LINKS)
+        ltts = asnumpy(self.orbits.get_light_travel_times(
+            oxp.repeat(t, len(links)), oxp.tile(oxp.asarray(links), len(t))
+        )).reshape(len(t), len(links))
+        arm = lambda a, b: 0.5 * (ltts[:, links.index(10 * a + b)] + ltts[:, links.index(10 * b + a)])
+        L12, L23, L13 = arm(1, 2), arm(2, 3), arm(1, 3)
+        L_ref = float(self.orbits.armlength) / C_SI
+        pairs = ((L12, L13), (L23, L12), (L13, L23))  # arms of X, Y, Z
+        if self.tdi_generation == 2:
+            s = [La * Lb * (La + Lb) / (2.0 * L_ref ** 3) for La, Lb in pairs]
+        else:
+            s = [La * Lb / L_ref ** 2 for La, Lb in pairs]
+        return np.stack(s, axis=1)
 
     @staticmethod
     def _cartwheel_arms(alpha: np.ndarray, beta0: float) -> np.ndarray:

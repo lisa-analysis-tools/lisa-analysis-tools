@@ -113,6 +113,14 @@ struct GalacticGrid {
     int N_arms_times = 0;
     bool use_orbit_response = false;
 
+    // ---- Optional arm-length factors of the TDI channels — (N_times, 3): s_X, s_Y, s_Z (host) ----
+    // When set (set_arm_scales), R_avg[t, IJ] is multiplied by s_I(t) s_J(t) after the sky
+    // average. This restores the unequal-arm amplitude of each Michelson combination, which the
+    // single-arm-length transfer function drops (X + Y + Z is no longer identically zero).
+    double *arm_scales = nullptr;
+    int N_scale_times = 0;
+    bool use_arm_scales = false;
+
     // ---- Sky weights — (N_sky,), computed once from R_d, z_d (and f_b, r_b) ----
     double *weights;
 
@@ -163,6 +171,23 @@ struct GalacticGrid {
      *                 at the same times as passed to initialize(). Copied.
      */
     void set_detector_arms(const double *arms_in, int N_times_in);
+
+    /**
+     * Arm-length factors of the TDI channels, applied to R_avg after the sky average:
+     * R_avg[t, IJ] -> s_I(t) s_J(t) R_avg[t, IJ] (both the orbit and the closed-form response).
+     *
+     * In the long-wavelength limit the Michelson combination of the arms (a, b) scales with the
+     * arm light travel times as L_a L_b (TDI 1.5) or L_a L_b (L_a + L_b) (TDI 2.0), while the
+     * galaxy transfer function uses one reference length for all channels. s_I is the ratio of
+     * the two (see XYZSensitivityBackend._arm_length_scales). With equal arms s = 1.
+     *
+     * @param scales_in  (N_times_in, 3) factors s_X, s_Y, s_Z at the times passed to initialize()
+     *                   (device array on the GPU build). Copied.
+     */
+    void set_arm_scales(const double *scales_in, int N_times_in);
+
+    /** Multiply R_avg by the arm-length factors (called by compute_sky_average). */
+    void apply_arm_scales(int N_times);
 
     // ------------------------------------------------------------------
     // Step 2a: compute normalized sky weights (called by initialize)

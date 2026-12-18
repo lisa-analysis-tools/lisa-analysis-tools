@@ -658,6 +658,10 @@ void detector_part(nb::module_ &m) {
          nb::arg("arms"), nb::arg("N_times"),
          "Use the detector-tensor response from the orbit arms (N_times, 3, 3: u12, u13, u23,\n"
          "ecliptic) instead of the analytic formulas. Call before initialize_wrap().")
+    .def("set_arm_scales_wrap", &GalacticGridWrap::set_arm_scales_wrap,
+         nb::arg("scales"), nb::arg("N_times"),
+         "Arm-length factors s_X, s_Y, s_Z of the TDI channels (N_times, 3): R_avg[t, IJ] is\n"
+         "multiplied by s_I(t) s_J(t). Call before initialize_wrap().")
     .def("compute_gal_covariance_wrap", &GalacticGridWrap::compute_gal_covariance_wrap,
          nb::arg("freqs"),
          nb::arg("Amp"), nb::arg("alpha"),
