@@ -208,19 +208,24 @@ def jacobian_directions(coordinates, point, rel_step=1e-6):
     return np.linalg.inv(jacobian)
 
 
-def compare_with_samples(cov, samples):
-    """How a covariance compares with posterior samples.
+def compare_covariances(cov, reference):
+    """How a covariance compares with a reference one.
 
-    Returns ``(sigma_ratio, lowest, highest)``: the ratio of the standard deviations per parameter (matrix over
-    samples) and the smallest and largest variance ratio over all directions of parameter space (1 and 1 for a
-    perfect match; the samples' own noise and non-Gaussianity keep them from being exactly 1).
+    Returns ``(sigma_ratio, lowest, highest)``: the ratio of the standard deviations per parameter (``cov`` over
+    ``reference``) and the smallest and largest variance ratio over all directions of parameter space (1 and 1 for
+    equal matrices).
     """
-    sample_cov = np.cov(samples, rowvar=False)
-    sigma = np.sqrt(np.diag(sample_cov))
-    values, vectors = np.linalg.eigh(sample_cov / np.outer(sigma, sigma))
-    whiten = (vectors / np.sqrt(values)).T / sigma  # whiten @ sample_cov @ whiten.T = identity
+    sigma = np.sqrt(np.diag(reference))
+    values, vectors = np.linalg.eigh(reference / np.outer(sigma, sigma))
+    whiten = (vectors / np.sqrt(values)).T / sigma  # whiten @ reference @ whiten.T = identity
     ratios = np.linalg.eigvalsh(whiten @ cov @ whiten.T)
     return np.sqrt(np.diag(cov)) / sigma, float(ratios[0]), float(ratios[-1])
+
+
+def compare_with_samples(cov, samples):
+    """:func:`compare_covariances` against the covariance of posterior samples (their own noise and
+    non-Gaussianity keep the ratios from being exactly 1)."""
+    return compare_covariances(cov, np.cov(samples, rowvar=False))
 
 
 # ------------------------------------------------------------------------------------------------ EMRI
@@ -311,6 +316,9 @@ def run_emri_test(
         def report(number, result):
             output[f"cov_{key}_pass{number}"] = result["cov"]
             np.savez(f"{save_prefix}_results.npz", **output)
+            if number > 1:
+                _, lowest, highest = compare_covariances(result["cov"], output[f"cov_{key}_pass{number - 1}"])
+                logger.info("%s, pass %d: variance ratio to pass %d from %.3f to %.3f", label, number, number - 1, lowest, highest)
             sigma_ratio, lowest, highest = compare_with_samples(result["cov"], samples)
             logger.info(
                 "%s, pass %d: smallest eigenvalue in its directions %.2e, change between the two steps %.1e, "
@@ -352,6 +360,13 @@ def run_emri_test(
             report=show("measured quantities", "measured"), **common,
         )
         output["cov_measured"], output["cov_measured_refined"] = measured[0]["cov"], measured[-1]["cov"]
+        # the check that does not involve the chain: two unrelated sets of starting directions, one matrix
+        _, lowest, highest = compare_covariances(output["cov_refined"], output["cov_measured_refined"])
+        output["agreement"] = np.array([lowest, highest])
+        logger.info(
+            "plain axes refined against measured quantities refined: variance ratio from %.3f to %.3f "
+            "(1 and 1: the result does not depend on the starting directions)", lowest, highest,
+        )
 
     np.savez(f"{save_prefix}_results.npz", **output)
     logger.info("covariances saved to %s_results.npz (%d waveforms in total)", save_prefix, calls[0])

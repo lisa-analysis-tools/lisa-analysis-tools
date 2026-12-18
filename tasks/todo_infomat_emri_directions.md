@@ -28,4 +28,8 @@ Checked on CPU only, against the lisatools of the main checkout (the one the ven
   directions. First half of the chain against the second: variance ratios 0.837 to 1.132 (the resolution of any
   comparison with this chain).
 
-Not checked: any real EMRI waveform. Whether the refined matrix matches the chain is what the card run shows.
+- The runner logs, besides the comparison with the chain, each pass against the previous one and the two routes
+  against each other. In the rehearsal the two routes agree to 1.0000 to 1.0000.
+
+Not checked: any real EMRI waveform; the runner's main block (it only compiles, its calls were rehearsed through
+`run_emri_test`); `WAVEFORM_KWARGS` reaching the EMRI waveform (read in `waveformbase.py`, not run). Whether the refined matrix matches the chain is what the card run shows.

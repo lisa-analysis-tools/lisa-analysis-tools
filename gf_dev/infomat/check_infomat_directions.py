@@ -204,6 +204,9 @@ def rehearsal(phase_noise=1e-4):
         print(f"rehearsal, phase error {phase_noise:.0e} rad: {key} variance ratio to the chain {low:.4f} to {high:.4f}")
         if key.endswith("refined"):
             assert 0.98 < low and high < 1.02, (key, low, high)
+    low, high = out["agreement"]
+    print(f"rehearsal: the two routes against each other {low:.4f} to {high:.4f}")
+    assert 0.98 < low and high < 1.02, (low, high)
     print("rehearsal: OK")
 
 
