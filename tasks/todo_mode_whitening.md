@@ -532,17 +532,19 @@ target that has most of its mass on the cut between them.
 
 ## Review
 
-Written 2026-12-18, after Tasks 1, 2, 4, 5, 6 and 7. Tasks 3, 8 and 9 (the runs) were not executed: user
-decision, see the top of this file.
+Written 2026-12-18, after Tasks 1, 2, 4, 5, 6 and 7 and a review of both branches. Tasks 3, 8 and 9 (the
+runs) were not executed: user decision, see the top of this file.
 
 ### What exists
 
-| Repository | Branch (not pushed, not merged) | Commits |
+| Repository | Branch (not pushed, not merged) | What it holds |
 |---|---|---|
-| Eryn | `feat-mode-whitening`, off `l2d-dev` | `modes.py`; `MultimodalWhiteningTransform`; the mode branch of `ZukoFlow`; the exactness gate, the trainer tests and the user guide |
-| lisa-analysis-tools | `feat-mode-whitening`, off `gmm_search` | design and plan; the repaired inner-acceptance tests; per-source flow statistics in the log |
+| Eryn | `feat-mode-whitening`, off `l2d-dev` | `eryn/flows/modes.py`; `MultimodalWhiteningTransform`; the mode branch of `ZukoFlow`; tests; user guide |
+| lisa-analysis-tools | `feat-mode-whitening`, off `gmm_search` | design and plan; per-source flow statistics in the run log; tests |
 
-To use it in a run, in the block's YAML:
+To use it in a run, four edits of the block's YAML (checked on a scratch copy of `mojito_input/mbh_gmm_search`
+with the config loader: it loads with all four; `shared` or `gaussian` left in are refused at load; the
+`adapt_cov` attribute left in is refused when the recipe is built, before sampling starts):
 
 ```yaml
 flow:
@@ -550,12 +552,19 @@ flow:
   gaussian: null
   data_transform:
     class: MultimodalWhiteningTransform
-    kwargs: {periodic_in_cholesky: true}   # no `shared`: the modes are per source by construction
+    kwargs: {periodic_in_cholesky: true}   # remove `shared`: the class has no such argument
+  trainer:
+    refit_transform_every: 1               # already set; needed: the modes must follow the chain
+stages:
+  pe:
+    attributes: {'moves[-1].executor.tune': {max_buffer_samples: null, train_every: 10}}   # without 'moves[-1].adapt_cov'
 ```
+
+Start in a new output folder: a flow checkpoint written with another transform is now refused at start.
 
 ### What the run log says
 
-Per iteration and source, from `lisatools.globalfit.moves.addremovemove`:
+Per iteration, from `lisatools.globalfit.moves.addremovemove` (numbers made up, to show the format):
 
 ```
 mbh flow move source 12: accepted 31/1150 with a mode (0.0270), without a mode 50/1200
@@ -563,12 +572,11 @@ mbh flow move void draws per temperature: 0.004 0.011 0.030 ...
 mbh flow move walkers without a mode per temperature: 0.012 0.020 0.150 ...
 ```
 
-The numbers above are made up, to show the format. The first line is the cold chain of one source; the two
-others are shares over all sources, per temperature. The last one was added during execution: hot walkers
-roam, so more of them sit in a cell without a mode, where the flow cannot move them (its proposals for them
-are computed and rejected).
+The first line is the cold chain of one source: accepted proposals among the walkers the flow can move, and
+the walkers it cannot move because they sit in a cell without a mode. The two others are shares over all
+sources, per temperature: draws that left their mode (rejected, by construction), and walkers without a mode.
 
-and, each time new flow weights are loaded:
+Each time new flow weights are loaded:
 
 ```
 mbh flow fit v7 source 12: modes [3100, 2650] far [12, 3] no mode 238 cuts {6: 1, 7: 3, 8: 1, 9: 1}
@@ -579,19 +587,28 @@ iteration, for an offline look at the modes (`gf_dev/mode_whitening/check_table.
 
 ### Checks
 
-- Eryn: `pytest tests -k "flow or whitening"`, slow tests included: 360 passed in 21 minutes (299 were there
-  before). New: 28 mode-finder tests, 16 transform tests, 11
-  flow tests, 4 exactness tests, 2 trainer tests (inline and process).
-- lisa-analysis-tools: `tests/test_flowstats.py` (7), `tests/test_addremove_flow_logging.py` (5),
-  `tests/test_addremove_inner_acceptance.py` (7; 1 of 7 passed before), `tests/test_l2d_stages.py` (62 and 57
-  subtests): all pass. The rest of the lisatools suite was not run (it needs the GPUs).
+- Eryn, `pytest tests -k "flow or whitening"`, slow tests included: 360 passed before the review; after it the
+  fast part again (359 passed, the count now includes 8 tests added in the review) and the slow exactness
+  gate again. The other Eryn tests: 174 passed, 1 skipped.
+- lisa-analysis-tools, six files (`test_flowstats`, `test_addremove_flow_logging`, `test_addremove_flow_step`,
+  `test_addremove_inner_acceptance`, `test_addremove_expose_invariant`, `test_l2d_stages`): 99 passed, 2 failed.
+  The two failures (`test_fancy_swap_value_is_a_gate_not_a_cadence`, `test_fancy_swap_single_repeat_still_fires`)
+  are not from this branch: they disagree with `_fancy_swap_now` as it stands on `gmm_search`, and were hidden
+  because the whole file failed in the constructor before (17 of 17). The rest of the lisatools suite was not
+  run (it needs the GPUs).
 - The saved cold rows of the live run (36 iterations, 20 sources): rows per cell and modes at the default
   `min_rows` equal the spec's table on all 20 sources.
 - Exactness, over seeds (offset of the share of the chain left of the cut from its target value):
   correct code -0.018 to +0.010 (five seeds); draws that left their mode scored where they landed: -0.088 to
   -0.093; mode weights left out: +0.106, +0.123; a void draw given zero density: 96% of the chain ends in a
   cell without a mode.
-- Cost of a fit of the transform: 0.14 s for 6000 rows of 11 columns, 1.4 s for 200000 rows, per source.
+- Modes separated in a periodic column, one of them on the wrap, draws sixteen times wider: the density
+  integrates to 0.491 and the share of valid draws is 0.492 (0.355 without the sum over wrapped images).
+- The accept step of the add/remove move, on the CPU with a real flow move on the new transform and a flat
+  likelihood: a walker without a mode is never moved, a void draw is never accepted, the statistics match.
+- Cost: fitting the transform takes 0.14 s for 6000 rows of 11 columns and 1.4 s for 200000 rows, per source.
+  A proposal call (9 temperatures, 11 walkers, the run's network, 4 CPU threads) takes 0.5 s with plain
+  whitening, 0.7 s with two modes, 1.0 s with four.
 
 ### What differs from the plan, and why
 
@@ -610,8 +627,15 @@ iteration, for an offline look at the modes (`gf_dev/mode_whitening/check_table.
    bounds were set from the scatter over seeds and hold at about four standard deviations.
 5. The import shim is the one already in `gf_dev/card_workers/wt_site`, not a copy. `wt_env.sh` also limits
    the CPU threads (torch took all 256 cores of the shared machine by default).
-6. `tests/test_addremove_inner_acceptance.py` failed at the base commit (6 of 7: it built the move with
-   `priors=None`); repaired in its own commit because it is the regression check of the file changed here.
+6. Two test files of the add/remove move failed at the base commit because they built the move with
+   `priors=None` (`test_addremove_inner_acceptance.py` 6 of 7, `test_addremove_expose_invariant.py` 17 of 17);
+   both now pass a prior. They are the regression checks of the file changed here.
+7. Added in the review (not in the plan):
+   - the log line with the walkers without a mode per temperature;
+   - the executors refuse a checkpoint whose data transform is of another class than the configured one
+     (it used to replace the configured transform silently, for the whole run);
+   - a clear error when a transform that is not refitted leaves no row to train on;
+   - `flow_buffer_dump_dir` creates its folder.
 
 ### Not done, and what the first run should look at
 
@@ -621,7 +645,16 @@ iteration, for an offline look at the modes (`gf_dev/mode_whitening/check_table.
   0.01 with a full buffer, modes are not what limits the flow.
 - The gap rule has not seen the trainer's real feed (thinned snapshots of 12 or 22 walkers). The `flow fit`
   lines show it: a single-mode source that reports cuts, or many rows without a mode, is the thing to look for.
+- Two modes closer than about 12 of their widths (centre to centre, a few thousand rows) are one mode for
+  the gap rule. That is by design (`trim: 5`); lower `trim` in the transform's kwargs if the fit lines show
+  merged modes.
 - A void draw still costs a likelihood evaluation in the add/remove move (it is rejected afterwards). Skipping
   those would save the void share of the flow move's waveforms, mostly on hot chains. Not done: it changes the
   accept step.
-- `FlowNUTSMove` cannot use this transform (no gradient of a piecewise density).
+- One network pass per mode per proposal call (the cost above). One pass over all walkers with per-walker maps
+  would remove it. Not done.
+- `FlowNUTSMove` cannot use this transform (no gradient of a piecewise density). `FlowGaussianMove` with it
+  (a flow on part of the columns) is untested. The Eryn docs were not built.
+- Before merging this branch into a checkout that holds the untracked copies of
+  `tasks/design_mode_whitening.md` and `tasks/todo_mode_whitening.md` (the main lisatools checkout does):
+  remove those two files first, git refuses to merge over untracked files.
