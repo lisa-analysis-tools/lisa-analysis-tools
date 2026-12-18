@@ -14,6 +14,7 @@ Some drivers default to the configuration of their recorded receipts rather than
 ## Parity suites, corrections and EMRI paths
 
 Run the parity suite first. It runs each selection in a fresh process and fails on a skipped or empty selection. Its `direct` suite, in the reference-free MBHB section below, covers the direct STFT device tests. An explicit native Hermite run needs all three bindings: `mbh_hermite_cells`, `mbh_hermite_project` and `mbh_hermite_signal`.
+The `native` suite also runs the heterodyned EMRI template with the dense `EMRITDIWaveform` as its pinned fallback (`tests/test_emri_dense_fallback.py::DenseFallbackCUDATest`: FEW sums the tracks' harmonics, and the reference and a mixed batch match their single calls bit for bit); it builds two FEW generators on the device.
 
 ```sh
 python scripts/validation/waveform_gpu_checks.py --suite native

@@ -20,6 +20,7 @@ CASES = {
         ("tests/test_mbh_merger_device.py::test_cuda_full_receiver[array]",),
         ("tests/test_reftemplate_fft.py::test_native_segment_delta_includes_exact_segments[cuda]",),
         ("tests/test_emri_device_paths_gpu.py::DevicePathsGPUTest",),
+        ("tests/test_emri_dense_fallback.py::DenseFallbackCUDATest",),
         ("tests/test_emri_mode_sum_kernel.py::ModeSumGPUTest",),
         ("tests/test_mbh_hermite_project.py::test_cuda_current_stream",),
         ("tests/test_mbh_hermite_phase_guard.py", "-k", "cuda"),
