@@ -136,11 +136,22 @@ class _DenseFallbackChecks:
     def tearDownClass(cls):
         _release(cls, "het", "few", "dense", "wf")
 
+    def _assert_on_backend(self, out):
+        """Both waveforms use the class's backend and the dense fallback returns its arrays:
+        NumPy on ``cpu``, device arrays (with ``.get``) on CUDA. The CUDA class cannot pass on
+        the host."""
+        on_device = self.backend != "cpu"
+        self.assertEqual(self.wf.xp is not np, on_device)
+        self.assertEqual(self.dense.xp is not np, on_device)
+        self.assertEqual(hasattr(out, "get"), on_device)
+
     def test_dense_call_is_reproducible(self):
         """The precondition of the bit-for-bit checks: two identical calls give the same bits,
         for the pinned dense fallback and for the sparse waveform's exact time series on the last
         segment (kept exact within the tables' tail). Both go through the TDI response."""
         first = self.het.fallback(*PAR, **KW)[0]
+        self._assert_on_backend(first)
+        self.assertTrue(_host(first).any())
         np.testing.assert_array_equal(_host(first), _host(self.het.fallback(*PAR, **KW)[0]))
         source = self.wf._track_source(*PAR, **KW, mode_selection=self.het.tracks_of.modes)[0]
         nper, num = self.wf.nperseg, int(self.wf.domain_settings.N)
