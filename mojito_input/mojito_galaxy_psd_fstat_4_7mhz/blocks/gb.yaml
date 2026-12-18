@@ -30,6 +30,11 @@ extra_moves:
     weight: 0.9999
     kwargs:
       fstat_settings: {shutoff_band_iteration: 1000000000, save_search_records: full}
+    # ! The union of the search fits must be frozen when the kept steps start: the stock recipe refuses the move
+    # ! without this call. The burn-in spans the whole run (global.yaml), so pe starts only if the run is extended.
+    stages:
+      pe:
+        attributes: {apply_settings: {fix_search_part: true}}
 search:
   search_type: point_estimate  # the candidates file, a catalogue table: one point per source
   # ! The galaxy search's candidates strictly inside the sampled f0 range: the point_estimate search has no f0 filter, and a
@@ -44,3 +49,5 @@ search:
 links:
   waveform_model_code_link: https://github.com/Erebor-L2D/GBGPU/tree/cd1l-run0
   prior_model_code_link: https://github.com/Erebor-L2D/erebor-priors/blob/fb65c565aea06c62a41ddbe95bb6b40a1a9c04b6/src/ereborpriors/stock/mojitolight/gb.py
+# The resolvability prior of every GB move, Neyman allocation with its defaults (docs/gb/resolvability_prior)
+resolvability: {enabled: true}

@@ -85,4 +85,9 @@ metadata:
   noise_model_code_link: https://github.com/Erebor-L2D
   comment: "Test band of the F-statistic RJ move: mojito_galaxy_psd_v1 on 4 to 7 mHz with the F-statistic move as the GB RJ move, no band shut off, every search record saved."
 
-# recipe: absent -> StockRecipe (the psd+galfor search, then joint PE until run.num_iterations)
+# * The stock recipe (the psd+galfor search, then the joint PE) with a burn-in as long as the run: the F-statistic
+# * move searches and adds to its union at every propose until run.num_iterations. Its union is frozen in pe
+# * (blocks/gb.yaml), a stage that starts only if num_iterations is raised.
+recipe:
+  class: StockRecipe
+  kwargs: {burn_in_iterations: 400}
