@@ -19,8 +19,8 @@
 # OUT/run-info.txt, OUT/commands.txt.
 # Exit: 0 every step completed (the budget is gated by compare.py); 2 usage or environment; 3 a
 # crash (a receipt without its terminal record); 4 the direct driver's enforced checks failed (its
-# receipt is kept); 5 refused (the lock is held or another heavy python process runs). 3 and 4 stop
-# the loop.
+# receipt is kept); 5 refused (the lock is held or another heavy python process of this user runs).
+# 3 and 4 stop the loop.
 PROG=$(basename "$0")
 DRY_RUN=0
 BACKEND=${BACKEND:-cuda12x}

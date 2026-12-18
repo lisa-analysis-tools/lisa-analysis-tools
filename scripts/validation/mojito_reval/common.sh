@@ -81,11 +81,11 @@ preflight() {  # tree, data and interpreter checks; fatal for a real run, warnin
     [ "$DRY_RUN" = 1 ] || exit 2
 }
 
-ps_list() {  # pid, elapsed time, RSS [KiB], command name only
-    if [ "$(uname -s)" = Darwin ]; then ps -axo pid,etime,rss,comm; else ps -eo pid,etime,rss,comm; fi
+ps_list() {  # this user's processes: pid, elapsed time, RSS [KiB], command name only (macOS and Linux)
+    ps -U "$(id -u)" -o pid,etime,rss,comm
 }
 
-heavy_python() {  # python processes above 1 GiB RSS; none of ours runs between steps
+heavy_python() {  # this user's python processes above 1 GiB RSS; none of the run's own is alive between steps
     ps_list | awk 'NR > 1 && $3 > 1048576 {
         c = $0; sub(/^ *[0-9]+ +[^ ]+ +[0-9]+ +/, "", c); n = c; sub(/.*\//, "", n)
         if (n ~ /^[Pp]ython/) print }'

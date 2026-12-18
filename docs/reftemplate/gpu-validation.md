@@ -2,7 +2,14 @@
 
 Run everything from this checkout, with its Python environment. It contains the corrected and direct EMRI paths, the corrected MBHB paths and the reference-free MBHB STFT. Build it using the box's usual dependency setup and CUDA architecture, as an editable install so that `lisatools` is the checkout's `src` (the re-validation scripts refuse any other). Pass `--config-settings=cmake.define.LISATOOLS_WITH_GPU=ON` to the project's pip build so a missing CUDA toolkit fails at configure time. Set `MOJITO_DATA_PATH` to the dataset root containing `catalogues`, `data` and `spacecraft`. The timing drivers write new result files.
 
-Some drivers default to the configuration of their recorded receipts rather than to the library defaults. The EMRI and reference-free MBHB commands below pass the library default where the driver has a flag for it, and keep the recorded configuration as an explicit comparison run with its own output name. The MBHB knot-timing commands keep the on-the-fly configuration of their receipts (`merger_response="onfly"` and the absolute response clock, pinned by `mojito_sources.mbh_waveform`); their bounded runs select the production merger explicitly.
+Some drivers default to the configuration of their recorded receipts rather than to the library defaults. Each block below says which one it runs:
+
+- The [Mojito re-validation](#mojito-re-validation-28-sources) runs the direct EMRI and the reference-free MBHB templates at the full library defaults.
+- The EMRI timing and direct-parity commands pass the library defaults their drivers have flags for (`--reference-threshold-factor 0.01`, `--linear-envelope`) and keep the recorded configuration as comparison runs with their own output names. Their direct EMRI keeps `fallback_via_polarizations=True` (no flag; the library default is False).
+- The reference-free MBHB commands pass `--onfly-buffer defaults`.
+- The EMRI sweep pilot and brick commands reproduce the recorded Run 2 sweep recipe. They do not run at the library defaults.
+- Both runs of the synthetic plunge fixture pass `--fallback-via-polarizations`, the fixture's recorded fill (the library default is False). Only their projections differ.
+- The MBHB knot-timing commands keep the on-the-fly configuration of their receipts (`merger_response="onfly"` and the absolute response clock, pinned by `mojito_sources.mbh_waveform`); their bounded runs select the production merger explicitly.
 
 ## Parity suites, corrections and EMRI paths
 
@@ -100,6 +107,8 @@ and retain the samples for the benchmark PID. The CuPy pool reservation in the
 timing output excludes allocations made by JAX and other native libraries.
 
 For EMRIs, run dense and compare as separate processes. The scratch archive holds dense pixels for exactly that source, backend and proposal list. Keep the two JSONL outputs. Repeat for indices 0 through 7. The `pilot` covers the reference and the same mixed direction at both scales across the band/tail choices. The `remaining` coverage adds the other proposal directions at the default policy and needs its own archive.
+
+This block and the brick command below reproduce the recorded Run 2 sweep recipe, as archived at 04ea049f. They are not at the library defaults. The compare phase scores a direct candidate at `cubic_tol=0.03`, with `fallback_via_polarizations=True` and the constant-amplitude transform (no `--linear-envelope`). It scores the candidate beside exact-fill controls (`cubic_tol=-1`) with pinned modes, and keeps the heterodyned reference's harmonic list at factor 1. The brick command scores that direct candidate. For the direct EMRI at the library defaults, use the [Mojito re-validation](#mojito-re-validation-28-sources).
 
 ```sh
 python scripts/validation/emri_run2_sweep.py --backend cuda12x --index 0 --coverage pilot \
@@ -265,6 +274,18 @@ noise-weighted error at most 0.1, MBHB `within_tol` at `tol=1e-5`, and the EMRI 
 checks. It exits nonzero on a failure. It also prints each error minus its CPU receipt value
 without a tolerance. On CUDA the bitwise comparisons with the CPU archive (extension hash, dense
 and control pixels) are reported, not enforced; the scripts' README gives the classification.
-A crashed source stops a script (exit 3); rerun the remaining sources into a new directory and
-pass both directories to `compare.py` separately. The source 3 `n_side` band study of the CPU run
-is not part of this census.
+It fails if any of the 28 sources is missing; `--allow-partial` lists the missing ones instead.
+A crashed source stops a script (exit 3), and a step refused by the guard stops it with exit 5.
+Rerun the crashed or refused source and the ones after it into a new directory, then give both
+directories in one call. `compare.py` merges them per source:
+
+```sh
+scripts/validation/mojito_reval/run_emri.sh --backend cuda12x --python python --out "$out/emri-rerun" 5 6 7
+python scripts/validation/mojito_reval/compare.py --mbh "$out/mbh" \
+    --emri "$out/emri" --emri "$out/emri-rerun" | tee "$out/compare.md"
+```
+
+The copy of a source that holds its terminal record is used, and a crashed copy is listed as
+not used. A source finished in both directories, passing or failing, is refused: a rerun does not
+replace a finished receipt. The source 3 `n_side` band study of the CPU run is not part of this
+census.

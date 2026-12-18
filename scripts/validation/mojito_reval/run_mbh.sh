@@ -15,7 +15,7 @@
 # Needs MOJITO_DATA_PATH. Writes OUT/row-RR.jsonl, OUT/logs/, OUT/run-info.txt, OUT/commands.txt.
 # Exit: 0 every driver exited 0; 1 a driver exited 1 (within_tol failed: a finding, the loop goes
 # on); 2 usage or environment; 3 a crash (a receipt without "complete": the loop stops); 5 refused
-# (the lock is held or another heavy python process runs).
+# (the lock is held or another heavy python process of this user runs).
 PROG=$(basename "$0")
 DRY_RUN=0
 BACKEND=${BACKEND:-cuda12x}
