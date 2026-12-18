@@ -61,7 +61,9 @@ Earlier notes: `tasks/todo_infomat_emri_directions.md`.
       source 7, the run's settings (threshold 1e-3, the run's noise built as the engine builds it), 651 waveforms,
       about 6 minutes. Log `gf_dev/infomat/emri_directions_run.log`.
       - Plain axes (pass 1): smallest eigenvalue 6.5e-6, variance ratio to the chain 0.001 to 1.359; sigma of
-        `p0` at 0.07 and of `log_m1` at 0.21 of the chain's. This is what `spread: info_matrix` gave before.
+        `p0` at 0.07 and of `log_m1` at 0.21 of the chain's. (The dev library's plain axes, with unit-distance
+        steps. The generator's own plain route, with its step ladder, was not run on the real EMRI: see "Not
+        checked".)
       - Refined, pass 3: smallest eigenvalue 0.328, step change 7.4%, variance ratio to the chain 0.526 to 1.355,
         sigma of every parameter within 0.82 to 1.10 of the chain's (the low ones: `d_L` 0.82, `cos_qK` 0.86).
       - Measured-quantities directions, pass 2: smallest eigenvalue 0.518, step change 10%, 0.528 to 1.353.
@@ -122,8 +124,8 @@ Earlier notes: `tasks/todo_infomat_emri_directions.md`.
       - Seeds: 4 temperatures x 60 walkers, none outside the prior. Waveform distance from the search point,
         with the waveform as the likelihood calls it: median 11.98, 11.69, 12.31, 11.14 (largest 33).
       - Covariance against the chain: variance ratio 0.487 to 1.576, sigma of every parameter within 0.98 to
-        1.09. The search point here is the catalogue value, up to 2.6 chain sigmas from the chain mean, so this
-        is a looser comparison than step 1's.
+        1.09. Wider than step 1's 0.53 to 1.36. The search point here is the catalogue value, up to 2.6 chain
+        sigmas from the chain mean; whether that offset is the cause was not separated.
       - The same matrix without the keywords (threshold 1e-3), from the plain axes: 148 s, 3 passes, smallest
         eigenvalue 0.854, step change 12.7%, variance ratio to the chain 0.404 to 1.338, sigma within 0.84 to
         1.09 (`d_L` 0.86, `cos_qK` 0.84). It works, and is the worse of the two.
@@ -155,8 +157,8 @@ With `fallback_spread` a failure of the matrix is a WARNING in the log followed 
 4. **The gate's marks were missed and the work went on.** Reason: the purpose of the gate was met (step 2:
    seeds at 12.6 against 12.9 for the chain and 8452 for the present spread), the cause of the disagreement
    between the routes was found (threshold 1e-3), and the residue at 1e-5 is part non-Gaussian posterior, part
-   unexplained (the 1.33 intrinsic direction). If wrong: the seeds are up to 15% too wide along one intrinsic
-   direction and 25% too narrow along one extrinsic direction; the sampler corrects both.
+   unexplained (the 1.33 intrinsic direction). If wrong: in the worst directions the seeds have 0.70 to 1.26 of
+   the chain's sigma (step 4's variance ratios 0.487 and 1.576); the sampler corrects both.
 5. Step 2 measures the waveform distance from the reference point (the log-likelihood drop without noise), not
    the likelihood on the data, and adds a plain-axes set and chain samples as references.
 6. The step scan replaced the `dev` comparison of step 1: it varies the threshold alone.
@@ -174,25 +176,65 @@ With `fallback_spread` a failure of the matrix is a WARNING in the log followed 
 
 ## Not checked
 
+- **The generator's plain route (step ladder) on the real EMRI, which is what `spread: info_matrix` does for an
+  EMRI without `refine_passes`.** The script is ready (`dev_emri_plain_route.py`, about 8 minutes: both mode
+  thresholds, covariance against the chain and the refined one, distance of 60 draws). Not run: when it was
+  written, card 3 had been taken by three jobs of another user (since 18:22 on 2026-12-18) and no card was
+  free. What stands in for it: the dev library's plain axes on the real EMRI (step 1, a different step choice)
+  and the generator's plain route on the toy (`test_the_plain_route_fails_on_this_toy`).
+  `cd gf_dev/infomat && CUDA_VISIBLE_DEVICES=<card> python wt_python.py dev_emri_plain_route.py <scratch dir>`
 - No sampling run from these seeds (acceptance, burn-in length). Rides on a run of the user's.
 - One source (7), one noise realisation. `point_estimate` searches and several EMRIs: unit tests only.
 - Temperatures: the EMRI block of the test run has a one-rung ladder, so every beta was 1 on the real waveform.
   `betas` with passes is covered by unit tests on the toy.
 - The cap ran on the real EMRI and capped nothing; that it shortens a direction where needed is tested on toys.
-- The dev library `gf_dev/infomat/infomat_directions.py` still has its own copy of the functions that are now
-  in `lisatools.diagnostic` (the gate ran on it). Not merged.
 
-## Side effect to know about
+## The launcher does not reach spawned processes
 
 `wt_python.py` puts the worktree's `lisatools` first in the process it starts, not in the processes that one
-spawns: `tests.test_emri_move_workers` starts card workers, which imported `lisatools` from the main checkout
-and rewrote five `__pycache__/*.pyc` files there (`cardsnapshot`, `cardworkers`, `skymodehop`, `emrispecialmove`,
-`addremovemove`; their sources were newer than the caches). No source file in the main checkout was written.
+spawns (checked directly: parent `.../worktrees/emri-infomat-seeding/src/lisatools`, spawned child
+`lisa-analysis-tools/src/lisatools`).
+
+- Side effect on 2026-12-18: `tests.test_emri_move_workers` starts card workers, which imported `lisatools` from
+  the main checkout and rewrote five `__pycache__/*.pyc` files there (`cardsnapshot`, `cardworkers`,
+  `skymodehop`, `emrispecialmove`, `addremovemove`; their sources were newer than the caches). No source file
+  in the main checkout was written.
+- For a sampling run: a run that spawns (flow trainer, card workers) cannot use this branch through the
+  launcher. The branch has to be the checkout the venv imports from. Commit `713918cf` is a copy of the main
+  checkout's uncommitted `diagnostic.py` change, so git refuses to merge or check out this branch there until
+  that change is committed or set aside.
+- The seeding checks of steps 1, 2 and 4 spawn nothing; the schema and the search interface that accepted the
+  new settings in step 4 were the worktree's.
+
+## Scope of the new settings
+
+The search interface (`searches.py`, `info_matrix_covariances`) is the only caller of the generator in `src/`;
+no move calls it. `refine_passes` and `waveform_kwargs` therefore act on the seeding alone.
+
+## Deferred (not fixed)
+
+- Nothing warns on a large `step_change`: 12.7% at threshold 1e-3 passed with a log line only.
+- `_refined` re-raises only a `ValueError` with the leaf and the point; any other exception of the directions
+  functions reaches the search interface as it is (which catches everything and names the source).
+- `gf_dev/infomat/infomat_directions.py` duplicates what is now in `lisatools.diagnostic`.
 
 ## Review
 
-Self-review, 2026-12-18. The goal is met on the one source it could be tested on: an EMRI block with
-`spread: info_matrix` and `refine_passes` seeds its walkers at the waveform distance of posterior samples (12
-against 8452 for the per-parameter spread), through the same path a run takes, in under 5 minutes for the
-source. Without `refine_passes` nothing changes (all earlier tests pass unchanged). Open for the user: a sampling
-run from these seeds, and whether `waveform_kwargs` should stay.
+Self-review, 2026-12-18. The goal is met on the one source it could be tested on. An EMRI block with
+`spread: info_matrix` and `refine_passes` seeds its walkers at a median waveform distance of 12 from their
+centre, in both tests: 12.6 around the maximum-likelihood sample with the dev helper (step 2), 12.0 around the
+catalogue point through the path a run takes (step 4, under 5 minutes for the source). Chain samples sit at
+12.9 from the maximum-likelihood sample; the present per-parameter spread, measured the same way as step 2, at
+8452.
+
+Without `refine_passes` and `waveform_kwargs` the covariances are unchanged. What did change for everyone:
+`last` has the new key `refine` (`None` on the plain route) and the block's `info_matrix` section two new
+fields; four existing tests were edited for that (`test_last_holds_the_diagnostics`, `test_settings_fields`,
+`test_bad_settings`, `test_dump_reloads_the_keys`).
+
+Evidence: the logs and result files are in `gf_dev/infomat/` of the worktree, untracked (`*.log` is ignored by
+git): `emri_directions_run.log`, `emri_seed_distance_run.log`, `emri_step_scan_run.log`,
+`emri_yaml_seeding.log` and the `.npz` next to each. The scratch configuration of step 4 is in the session's
+temporary folder and is rewritten by the script.
+
+Open for the user: a sampling run from these seeds; the plain-route baseline; whether `waveform_kwargs` stays.
