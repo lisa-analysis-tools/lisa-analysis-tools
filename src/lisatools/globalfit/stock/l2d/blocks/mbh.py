@@ -110,8 +110,8 @@ class MBHBlock(SourceBlock):
             to_lisa, from_lisa = make_sky_wrappers(ctx.general.orbits, self.waveform_t0(ctx), ind_map)
             return {
                 "SkyMove": dict(
-                    ind_map=ind_map, coord_frame="icrs", to_lisa_frame=to_lisa, from_lisa_frame=from_lisa
+                    ind_map=ind_map, coord_frame="icrs", to_lisa_frame=to_lisa, from_lisa_frame=from_lisa, wrap_psi=False
                 )
             }
         else:
-            return {"SkyMove": dict(ind_map=ind_map, coord_frame="lisa")}
+            return {"SkyMove": dict(ind_map=ind_map, coord_frame="lisa", wrap_psi=False)}
