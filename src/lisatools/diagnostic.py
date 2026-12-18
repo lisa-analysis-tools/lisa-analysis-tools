@@ -694,7 +694,10 @@ def _stencil_problem(
             log_prior = np.asarray(log_prior.get() if hasattr(log_prior, "get") else log_prior, dtype=float)
             if not np.all(np.isfinite(log_prior)):
                 return "outside the prior"
-        values = points if parameter_transforms is None else parameter_transforms.both_transforms(points)
+        try:
+            values = points if parameter_transforms is None else parameter_transforms.both_transforms(points)
+        except Exception as error:
+            return f"the parameter transform raised ({type(error).__name__}: {error})"
         try:
             finite = np.all(np.isfinite(np.asarray(values, dtype=float)))
         except (TypeError, ValueError):  # a None among the waveform parameters
