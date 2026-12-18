@@ -47,6 +47,7 @@ from ...analysiscontainer import AnalysisContainerArray
 from ...domaincomputation import DomainComputationGroupArray
 from ...domains import DomainBase, DomainBaseArray
 from ...utils.utility import asnumpy
+from .flowstats import FlowStats, fit_summary_lines
 from .globalfitmove import GlobalFitMove
 from .multigpumove import MultiGPUMoveBase
 
@@ -202,6 +203,8 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
 
         self.flow_burnin = int(flow_burnin)
         self._iterations = 0  # calls to propose, for flow_burnin
+        self._flow_stats = FlowStats(self.ntemps)  # this iteration's flow-move counts per source, for the log
+        self._flow_fit_logged = {}  # id(flow move) -> loaded version whose fit summary was logged
         self._has_flow = np.array([self._contains_flow(move) for move in self.moves])
         if self.flow_burnin > 0 and self._has_flow.all():
             raise ValueError(
@@ -256,6 +259,29 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
             return self.move_weights
         weights = np.where(self._has_flow, 0.0, self.move_weights)
         return weights / weights.sum()
+
+    # --- what the flow moves do, for the log --- #
+    #: Folder where every iteration's rows handed to the flow trainer are saved as
+    #: ``<branch>_buffer_<iteration>.npy``, shape ``(nleaves, n_snapshots, nwalkers, ndim)``; ``None``: not saved.
+    #: Settable from a stage's ``attributes``.
+    flow_buffer_dump_dir = None
+
+    def _dump_flow_buffer(self, ring_buffer: dict) -> None:
+        """Save the rows handed to the flow trainer in this iteration, if :attr:`flow_buffer_dump_dir` is set."""
+        if self.flow_buffer_dump_dir is None or not ring_buffer:
+            return
+        path = os.path.join(self.flow_buffer_dump_dir, f"{self.branch_name}_buffer_{self._iterations:05d}.npy")
+        np.save(path, np.stack([ring_buffer[leaf] for leaf in sorted(ring_buffer)]))
+
+    def _log_flow_fit(self, move) -> None:
+        """Log the fit summary of ``move``'s data transform, once per loaded flow version (if it has one)."""
+        summary = getattr(move.flow.data_transform, "fit_summary", None)
+        version = move._loaded_version
+        if not summary or self._flow_fit_logged.get(id(move)) == version:
+            return
+        self._flow_fit_logged[id(move)] = version
+        for line in fit_summary_lines(self.branch_name, version, summary):
+            logger.info(line)
 
     # --- inner autocorrelation time (the recipe's RepeatController sets the repeats from it) --- #
     record_inner_chain = False  # keep every repeat's cold-chain coordinates of the leaf being updated
@@ -665,6 +691,7 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
 
             if _is_flow(move):
                 logger.info(f"Flow move version: {move._loaded_version}")
+                self._log_flow_fit(move)
 
 
 
@@ -821,6 +848,8 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
             lnpdiff = factors + logP - prev_logP_here
 
             keep = lnpdiff > np.log(model.random.rand(self.ntemps, nwalkers_here))
+            if _is_flow(move):
+                self._flow_stats.add(leaf, factors, keep)
 
             temp_inds_update = temp_inds_here[keep.flatten()]
             walker_inds_update = walker_inds_here[keep.flatten()]
@@ -870,6 +899,7 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         self._dbg_step += 1
         draw_weights = self._draw_weights()  # flow moves are left out during flow_burnin
         self._iterations += 1
+        self._flow_stats.reset()
 
         # snapshot the cold-chain counters so the end-of-step log reports this
         # step's acceptance rather than the cumulative fraction since launch
@@ -1114,9 +1144,12 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
 
         # udpate at the end
         logger.info(f"{self.branch_name} proposal complete - all leaves processed ({time.time() - tic:.1f}s total)")
+        for line in self._flow_stats.lines(self.branch_name):
+            logger.info(line)
 
         # the trainer is fed from the first iteration, so the flow is trained by the end of flow_burnin
         if flow_move_available:
+            self._dump_flow_buffer(ring_buffer)
             for move in self._proposing_moves:
                 if _is_flow(move):
                     # full rows per walker: the flow move flattens them for its trainer, and a
