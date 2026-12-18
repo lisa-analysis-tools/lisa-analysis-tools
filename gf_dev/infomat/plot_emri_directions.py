@@ -1,6 +1,6 @@
 """Chain of the EMRI with covariances and seed walkers on top, as offsets from the point. No card needed.
 
-    CUDA_VISIBLE_DEVICES= python plot_emri_directions.py [emri_directions_results.npz]
+    CUDA_VISIBLE_DEVICES= python plot_emri_directions.py [emri_directions_run_results.npz]
 
 With the results file of dev_infomat_emri_directions.py: the plain-axes matrix, the refined one and the
 measured-quantities one as ellipses, and walkers drawn from the refined one as dots.

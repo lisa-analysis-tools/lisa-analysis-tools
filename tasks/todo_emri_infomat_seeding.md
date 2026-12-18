@@ -47,7 +47,8 @@ Earlier notes: `tasks/todo_infomat_emri_directions.md`.
   `covariance(beta M, prior_precision)` agrees with the same computation done in the directions' coordinates to
   3e-9 in every direction, at beta 1, 1e-2 and 1e-4, also with 1e-3 noise on `info_u`. 200000 draws from that
   covariance give variance ratios 0.983 to 1.010. So the generator needs another way to obtain `M`; prior
-  precision, temperatures and the distance cap can stay as they are.
+  precision and temperatures can stay as they are (measured). The distance cap also takes `M` and the prior
+  precision in the sampling basis (`_cap`, read only): it should not need a change either, which step 3 tests.
 - The prior precision is not negligible for every parameter: the narrowest prior is 16 posterior sigmas wide, and
   it lowers one variance by 0.6% at beta 1 (to 0.64 at beta 1e-2, to 0.017 at beta 1e-4, where the prior rules).
 - `reg_covar=1e-10` of `9e5134ef` is an argument of the mixture fit of a `samples` search. A point seeding draws
@@ -57,16 +58,25 @@ Earlier notes: `tasks/todo_infomat_emri_directions.md`.
 ## Plan
 
 - [ ] **Step 1, the gate: the directions test on the real waveform (one card).** `dev_infomat_emri_directions.py`
-      for source 7, about 525 to 700 waveforms. Needs a card: the script takes card 3 by index; under the
-      visible-cards rule the worktree copy gets `CUDA_VISIBLE_DEVICES` set before the imports and index 0.
-      Read-out, in this order:
-      - the two routes against each other and each pass against the previous one (no chain involved): proposed
-        pass mark 0.9 to 1.1;
-      - the refined matrix against the chain: proposed pass mark 0.7 to 1.4 (the chain resolves 0.84 to 1.13
-        between its halves, and is not exactly Gaussian);
-      - if the routes agree but miss the chain: rerun with the run's sensitivity kwargs and
-        `mode_selection_threshold: 1e-3` (`WAVEFORM_KWARGS`), which the dev script does not use;
-      - if the routes disagree or the step change stays at percent level: `err=1e-10` in the trajectory.
+      for source 7, about 525 to 700 waveforms per configuration. Needs a card: the dev script takes card 3 by
+      index; under the visible-cards rule the worktree copy gets `CUDA_VISIBLE_DEVICES` set before the imports and
+      index 0.
+      - [x] The runner takes the run's settings by default (`run`): sensitivity kwargs `tdi_generation 2,
+            mask_percentage 0, smoothing_sigma 0, average_transfer_functions, convolve_window` and
+            `mode_selection_threshold: 1e-3`. These made the chain, and the seeding of a run calls the waveform
+            (`SignalGen`, the block's `runtime_kwargs`) and the noise the same way. The defaults of
+            `dev_infomat_emri.py` (mask 0.05, smoothing 1, no averaging, no window convolution, threshold 1e-5)
+            are the comparison (`dev`). The user's script is not edited. Compiled and the kwargs checked against
+            the class signature on CPU; not run.
+      - [ ] `run` first. Read-out, in this order:
+            - the two routes against each other and each pass against the previous one (no chain involved):
+              proposed pass mark 0.9 to 1.1;
+            - the refined matrix against the chain: proposed pass mark 0.7 to 1.4 (the chain resolves 0.84 to 1.13
+              between its halves, and is not exactly Gaussian);
+            - if the routes disagree or the step change stays at percent level, the waveform is not smooth at the
+              one-sigma scale. Two suspects, neither checked so far: the mode set changing between stencil points
+              at threshold 1e-3 (compare with `dev`, threshold 1e-5), and the trajectory (`err=1e-10`).
+      - [ ] `dev` as the comparison, if `run` leaves a question.
 - [ ] **Step 2: the seeds on the real likelihood (same card session, about 120 waveforms).** 60 walkers from the
       refined covariance and 60 from the run's spread, log-likelihood of each below the maximum of the chain.
       This is the number the goal is about; so far there is only the Gaussian distance to the chain (11.8 against
@@ -79,6 +89,9 @@ Earlier notes: `tasks/todo_infomat_emri_directions.md`.
         from `refine` and maps it to the sampling basis; prior precision, `betas`, cap and `last` are untouched.
         The directions of a leaf are cached like its steps and are the starting directions of its next call. Not
         offered with `in_proposal_basis` (the proposal stays out of scope).
+      - The stencils of `refine` are kept inside the prior through `_PriorSupport`, as the generator's other
+        route does. The dev `Directions.inside_prior` asks `prior.logpdf` directly, without wrapping the periodic
+        columns: a point near the edge of a periodic parameter would lose its stencils.
       - `InfoMatrixSpec.refine_passes` in `stock/l2d/blocks/base.py`, so the YAML reads
         `info_matrix: {refine_passes: 3, distance_cap: 1.0}`.
       - Tests: the generator on the toy with and without passes, `betas` and prior precision with passes, the cap
