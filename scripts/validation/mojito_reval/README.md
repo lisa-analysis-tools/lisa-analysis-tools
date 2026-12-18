@@ -18,7 +18,10 @@ material stays the provenance and is never written to:
 ## Running
 
 From the checkout, with a Python whose `lisatools` is this checkout's `src` (editable install;
-both scripts refuse another one) and `MOJITO_DATA_PATH` set to the dataset root:
+both scripts refuse another one) and `MOJITO_DATA_PATH` set to the root of the `mojito_light_2p5s`
+release, the CPU run's dataset (the drivers do not check the release). The EMRI script needs FEW's
+data files present: it turns downloads off unless `FEW_FILE_ALLOW_DOWNLOAD` is set, and passes
+`FEW_FILE_EXTRA_PATHS` through.
 
 ```sh
 set -o pipefail  # compare.py's exit status through tee
@@ -35,13 +38,15 @@ directory must be absent or empty and outside the two receipt folders; there is 
 the remaining sources into a fresh directory and pass both directories to `compare.py` (below).
 Both scripts take one machine-wide lock (`$TMPDIR/lisatools-reval-heavy.lock`, override with
 `REVAL_LOCK`) and refuse to start a step while another Python process of the same user above
-1 GiB RSS runs (other users' processes are not counted). GPU runs export `JAX_PLATFORMS=cuda
+1 GiB RSS runs (other users' processes are not counted), or when the process list cannot be read.
+GPU runs export `JAX_PLATFORMS=cuda
 JAX_ENABLE_X64=true` (the CPU run: `cpu`), `XLA_PYTHON_CLIENT_PREALLOCATE=false` and one BLAS/OpenMP
 thread, as the CPU scripts did. The source 3 `n_side` band study of the CPU run is not included.
 
 Each output directory holds the receipts (`row-RR.jsonl`; `dense<i>.jsonl`, `direct<i>.jsonl`,
 `brick<i>.jsonl`), `logs/` (with peak memory from `time(1)` where available), `run-info.txt`
-(commit, interpreter, environment) and `commands.txt`. The EMRI `cache/` holds the dense pixels
+(commit, interpreter, environment, and the GPUs from `nvidia-smi` where it exists) and
+`commands.txt`. The EMRI `cache/` holds the dense pixels
 (about 45 MB per source) and the direct reference pixels the brick step reads.
 
 ## Gate
@@ -74,7 +79,9 @@ compare one copy only. All merged sources of a family must come from one backend
 
 `compare.py` also prints, for every error, this run minus the CPU receipt (native and JAX samplers
 against the CPU `array` receipt) and the largest absolute difference per error. These differences
-are reported only: no GPU-versus-CPU tolerance has been set.
+are reported only: no GPU-versus-CPU tolerance has been set. It also reports, without gating,
+whether each source's inputs equal the CPU receipt's (MBHB source grid and noise; EMRI brick file,
+origin, start and segments): on another Mojito release every difference is a data difference.
 
 ## Check classification
 

@@ -1,12 +1,12 @@
 # GPU waveform validation
 
-Run everything from this checkout, with its Python environment. It contains the corrected and direct EMRI paths, the corrected MBHB paths and the reference-free MBHB STFT. Build it using the box's usual dependency setup and CUDA architecture, as an editable install so that `lisatools` is the checkout's `src` (the re-validation scripts refuse any other). Pass `--config-settings=cmake.define.LISATOOLS_WITH_GPU=ON` to the project's pip build so a missing CUDA toolkit fails at configure time. Set `MOJITO_DATA_PATH` to the dataset root containing `catalogues`, `data` and `spacecraft`. The timing drivers write new result files.
+Run everything from this checkout, with its Python environment. It contains the corrected and direct EMRI paths, the corrected MBHB paths and the reference-free MBHB STFT. Build it using the box's usual dependency setup and CUDA architecture, as an editable install so that `lisatools` is the checkout's `src` (the re-validation scripts refuse any other). Pass `--config-settings=cmake.define.LISATOOLS_WITH_GPU=ON` to the project's pip build so a missing CUDA toolkit fails at configure time. The EMRI paths need FEW (`fastemriwaveforms`) with its CUDA 12 plugin (`fastemriwaveforms-cuda12x`) and its data files. Without them the `native` suite's dense-fallback selection skips, which fails the suite, and `run_emri.sh` crashes at source 0 (exit 3). `run_emri.sh` turns FEW downloads off (`FEW_FILE_ALLOW_DOWNLOAD=0` unless set), so fetch the files first or set `FEW_FILE_EXTRA_PATHS` to the directory that holds them. Set `MOJITO_DATA_PATH` to the root of the `mojito_light_2p5s` release (2.5 s input cadence), the dataset of the 2026-12-17 CPU re-validation receipts, containing `catalogues`, `data` and `spacecraft`. The drivers do not check the release: on other data every difference from a CPU receipt is a data difference. The timing drivers write new result files.
 
 Some drivers default to the configuration of their recorded receipts rather than to the library defaults. Each block below says which one it runs:
 
 - The [Mojito re-validation](#mojito-re-validation-28-sources) runs the direct EMRI and the reference-free MBHB templates at the full library defaults.
 - The EMRI timing and direct-parity commands pass the library defaults their drivers have flags for (`--reference-threshold-factor 0.01`, `--linear-envelope`) and keep the recorded configuration as comparison runs with their own output names. Their direct EMRI keeps `fallback_via_polarizations=True` (no flag; the library default is False).
-- The reference-free MBHB commands pass `--onfly-buffer defaults`.
+- In the reference-free MBHB section, `direct_stft_run2.py` passes `--onfly-buffer defaults`; `direct_stft_bounded.py` keeps its recorded production merger on the absolute response clock (`response_epoch=None`), and `direct_stft_benchmark.py` has no such option.
 - The EMRI sweep pilot and brick commands reproduce the recorded Run 2 sweep recipe. They do not run at the library defaults.
 - Both runs of the synthetic plunge fixture pass `--fallback-via-polarizations`, the fixture's recorded fill (the library default is False). Only their projections differ.
 - The MBHB knot-timing commands keep the on-the-fly configuration of their receipts (`merger_response="onfly"` and the absolute response clock, pinned by `mojito_sources.mbh_waveform`); their bounded runs select the production merger explicitly.
@@ -14,7 +14,7 @@ Some drivers default to the configuration of their recorded receipts rather than
 ## Parity suites, corrections and EMRI paths
 
 Run the parity suite first. It runs each selection in a fresh process and fails on a skipped or empty selection. Its `direct` suite, in the reference-free MBHB section below, covers the direct STFT device tests. An explicit native Hermite run needs all three bindings: `mbh_hermite_cells`, `mbh_hermite_project` and `mbh_hermite_signal`.
-The `native` suite also runs the heterodyned EMRI template with the dense `EMRITDIWaveform` as its pinned fallback (`tests/test_emri_dense_fallback.py::DenseFallbackCUDATest`: FEW sums the tracks' harmonics, and the reference and a mixed batch match their single calls bit for bit); it builds two FEW generators on the device and runs last.
+The `native` suite also runs the heterodyned EMRI template with the dense `EMRITDIWaveform` as its pinned fallback (`tests/test_emri_dense_fallback.py::DenseFallbackCUDATest`: FEW sums the tracks' harmonics, and the reference and a mixed batch match their single calls bit for bit); it builds two FEW generators on the device and runs last. It needs FEW's CUDA 12 plugin and data files: without them it skips, and the suite fails.
 If its `test_dense_call_is_reproducible` fails, the device TDI response (it sums with `atomicAdd`) is not reproducible, a library finding that contradicts the reference identity of [the guide](guide.md#choosing-the-fallback) on the GPU, not the pin; otherwise look at the dense FEW stepper's history, then at the batch tracks and the correction kernel.
 
 ```sh
@@ -85,7 +85,10 @@ On the source 19 mixed 1× proposal the warmed CPU production template took
 norm. A correction can save time against the bounded waveform and still cost
 more than dense production on this hardware. [Matched dense CPU timing](../../scripts/validation/response_parity/production_merger/dense-timing-row-19.jsonl)
 
+The loop runs in a subshell, so its exports and its `exit 1` stay out of your shell.
+
 ```sh
+(
 export JAX_PLATFORMS=cuda JAX_ENABLE_X64=true
 for source in 3 19; do
     for impl in native jax; do
@@ -98,6 +101,7 @@ for source in 3 19; do
             --out "mbhb-$source-$impl-bounded.jsonl" || exit 1
     done
 done
+)
 ```
 
 For each trial list and batch size, divide the dense `pyresponse` median by
@@ -213,9 +217,10 @@ python scripts/emri/compare_sparse_stft_vs_dense.py --preset plunging --backend 
 
 ## Reference-free MBHB STFT
 
-Run the following in the same environment.
+Run the following in the same environment. The subshell keeps `set -e` and the exports out of your shell, and so out of the Mojito re-validation below.
 
 ```sh
+(
 set -e
 export JAX_PLATFORMS=cuda JAX_ENABLE_X64=true
 python scripts/validation/waveform_gpu_checks.py --suite direct
@@ -228,9 +233,11 @@ for sampler in array native jax; do
             --batch "$b" --repeat 3 --require-measured --out "mbhb-direct-$sampler-b$b.jsonl"
     done
 done
+)
 ```
 
 The Run 2 comparison evaluates all three samplers against the same dense array oracle.
+An exit 1 from `direct_stft_run2.py` is a `within_tol` finding with a complete receipt, not a crash. `set -e` stops the block there, so run the benchmark loop on its own afterwards.
 `--onfly-buffer defaults` builds the on-the-fly model at the waveform defaults (production
 buffer, bounded merger, merger-day response clock). Keep the flag: the driver's own default is
 still `historical`, the recorded configuration without the buffer.
@@ -259,17 +266,34 @@ script runs the CPU command per source (`direct_stft_run2.py --onfly-buffer defa
 1e-4 --depths 1 --scale 12 --repeat 1`), scoring the `array`, `native` and `jax` samplers in one
 process. The EMRI script runs the dense production cache, the direct template at the library
 defaults and the stored L1 injection for each source. Each script runs one heavy process at a
-time and needs a fresh output directory. Check the commands first with `--dry-run`.
+time and needs a fresh output directory. Both read `MOJITO_DATA_PATH`, which must name the
+`mojito_light_2p5s` release; `compare.py` reports whether each source's grid, noise and brick
+equal the CPU receipt's. Check the commands first:
+
+```sh
+out=$HOME/mojito-reval-$(git rev-parse --short=8 HEAD)
+scripts/validation/mojito_reval/run_mbh.sh --dry-run --backend cuda12x --python python --out "$out/mbh"
+scripts/validation/mojito_reval/run_emri.sh --dry-run --backend cuda12x --python python --out "$out/emri"
+```
+
+Then run the census inside `tmux` or `screen`: if the SSH session drops, the hangup kills the
+running Python step and the script stops.
 
 ```sh
 set -o pipefail
 out=$HOME/mojito-reval-$(git rev-parse --short=8 HEAD)
-scripts/validation/mojito_reval/run_mbh.sh --dry-run --backend cuda12x --python python --out "$out/mbh"
 scripts/validation/mojito_reval/run_mbh.sh --backend cuda12x --python python --out "$out/mbh"
 scripts/validation/mojito_reval/run_emri.sh --backend cuda12x --python python --out "$out/emri"
 python scripts/validation/mojito_reval/compare.py --mbh "$out/mbh" --emri "$out/emri" \
     | tee "$out/compare.md"
 ```
+
+`run_mbh.sh` exits 1 when a row has a `within_tol` finding; its receipts are complete and the
+loop has gone on to the next rows. Each MBHB process loads all its samplers before it opens its
+receipt, so a sampler that cannot load (the native kernel or the JAX port) leaves row 0 without
+a complete record and the script stops with exit 3. Rerun with `--samplers array` (the CPU
+census's sampler) or `--samplers "array jax"` into a fresh directory, and give `compare.py` only
+that directory.
 
 `compare.py` applies the CPU run's gate against the dense reference of the same backend:
 noise-weighted error at most 0.1, MBHB `within_tol` at `tol=1e-5`, and the EMRI driver's enforced
@@ -278,8 +302,11 @@ without a tolerance. On CUDA the bitwise comparisons with the CPU archive (exten
 and control pixels) are reported, not enforced; the scripts' README gives the classification.
 It fails if any of the 28 sources is missing; `--allow-partial` lists the missing ones instead.
 A crashed source stops a script (exit 3), and a step refused by the guard stops it with exit 5.
-Rerun the crashed or refused source and the ones after it into a new directory, then give both
-directories in one call. `compare.py` merges them per source:
+An EMRI source whose enforced checks failed stops `run_emri.sh` with exit 4 and keeps its receipt.
+After exit 3 or 5, rerun the stopped source and the ones after it into a new directory; after
+exit 4, rerun only the later sources. Then give the directories in one call; `compare.py` merges
+them per source. Give it only directories that hold receipts: a directory without any fails the
+merge with "no receipts in DIR". For example, after EMRI source 5 crashed:
 
 ```sh
 scripts/validation/mojito_reval/run_emri.sh --backend cuda12x --python python --out "$out/emri-rerun" 5 6 7

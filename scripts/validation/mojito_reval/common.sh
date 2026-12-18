@@ -86,7 +86,9 @@ ps_list() {  # this user's processes: pid, elapsed time, RSS [KiB], command name
 }
 
 heavy_python() {  # this user's python processes above 1 GiB RSS; none of the run's own is alive between steps
-    ps_list | awk 'NR > 1 && $3 > 1048576 {
+    local list  # fails, rather than reporting none, when the process list cannot be read
+    list=$(ps_list) || return 1
+    printf '%s\n' "$list" | awk 'NR > 1 && $3 > 1048576 {
         c = $0; sub(/^ *[0-9]+ +[^ ]+ +[0-9]+ +/, "", c); n = c; sub(/.*\//, "", n)
         if (n ~ /^[Pp]ython/) print }'
 }
@@ -115,7 +117,7 @@ show() {  # print a command as a copyable shell line
 step() {  # step NAME LOG CMD... ; returns the command's exit code; refuses beside a heavy python
     local name=$1 log=$2 busy start rc
     shift 2
-    busy=$(heavy_python)
+    busy=$(heavy_python) || { echo "$name: refused, cannot list processes (ps -U)"; exit 5; }
     [ -z "$busy" ] || { echo "$name: refused, a heavy python process is running:"; echo "$busy"; exit 5; }
     show "$@" >>"$OUT/commands.txt"
     start=$(date +%s)
@@ -144,6 +146,9 @@ start_run() {  # start_run VAR...: lock, output folders and the provenance heade
             value=$(printenv "$var") || value="<unset>"
             echo "env $var=$value"
         done
+        if command -v nvidia-smi >/dev/null 2>&1; then  # the GPUs (index, name, driver)
+            nvidia-smi --query-gpu=index,name,driver_version --format=csv,noheader 2>&1 | sed 's/^/gpu: /'
+        fi
     } >"$OUT/run-info.txt"
     : >"$OUT/commands.txt"
 }

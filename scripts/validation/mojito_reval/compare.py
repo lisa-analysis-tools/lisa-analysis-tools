@@ -27,7 +27,10 @@ Terminal copies of one source in two directories are refused (a gate failure, ``
 or not): a rerun never replaces a finished receipt, passing or failing; compare one copy only.
 
 Each error is shown with its difference from the CPU receipt (this run minus CPU; native and JAX
-samplers against the CPU array receipt). The differences are reported, never gated.
+samplers against the CPU array receipt). The differences are reported, never gated, and so is
+whether each source's inputs equal the CPU receipt's (MBHB source grid and noise; EMRI brick file,
+origin, start and segments): the CPU run read the ``mojito_light_2p5s`` release, and on other data
+every difference from the CPU receipts is a data difference.
 """
 
 import argparse
@@ -138,6 +141,32 @@ def one_backend(family, backends, failures):
         failures.append(f"{family}: mixed backends {sorted(known)} in one census")
 
 
+def input_diffs(entries):
+    """Over (name, this run's dict, the CPU receipt's dict): ``name (no record)`` when either is
+    missing, else ``name.key`` for every key whose value differs."""
+    out = []
+    for name, new, old in entries:
+        if new is None or old is None:
+            out.append(f"{name} (no record)")
+        else:
+            out.extend(f"{name}.{k}" for k in sorted(set(new) | set(old)) if new.get(k) != old.get(k))
+    return out
+
+
+def pick(record, keys):
+    return None if record is None else {k: record.get(k) for k in keys}
+
+
+def report_inputs(family, what, inputs):
+    """Whether each source ran on the CPU run's data: reported, never gated (a different Mojito
+    release makes every difference from the CPU receipts a data difference)."""
+    differing = {where: d for where, d in inputs.items() if d}
+    print(f"\n{family} inputs ({what}) vs the CPU receipts, reported only: "
+          f"{len(inputs) - len(differing)} of {len(inputs)} sources equal.")
+    for where, d in differing.items():
+        print(f"- {where}: {', '.join(d)}")
+
+
 # ------------------------------------------------------------------------------------------------
 # MBHB
 # ------------------------------------------------------------------------------------------------
@@ -147,6 +176,15 @@ def mbh_receipts(d):
 
 def mbh_terminal(row, path):
     return first(records(path), "complete") is not None
+
+
+def vs_array_l2(comparison):
+    """Worst-segment L2 of a native or JAX sampler against the array sampler (adapter and core),
+    part of its ``within_tol``; None for the array sampler."""
+    vs = comparison.get("vs_array_direct") or {}
+    return max((m["worst_segment_l2"] for m in vs.values()), default=None)
+
+
 def mbh_metrics(comparison, baseline):
     dv = comparison["direct_vs"]
     same, core = dv["same_tracks_dense"], comparison["core_vs_dense"]
@@ -174,16 +212,22 @@ def compare_mbh(dirs, cpu_dir, allow_partial, deltas, failures):
     print(f"backend {sorted({str(r.get('requested_backend')) for r in runs})}, commit "
           f"{sorted({str(r.get('commit'))[:8] for r in runs})}, CPU receipts {cpu_dir}\n")
     print("Cells: this run (this run - CPU array receipt at the same tol). Gate at tol 1e-5: "
-          "within_tol and err vs same-track dense <= 0.1.\n")
-    print("| row | sampler | tol | within_tol (CPU) | err vs same-track dense | worst-seg L2 | direct vs py "
-          "| on-the-fly vs py | mm vs py | evals/dense (CPU) | pyResponse pixels = CPU | gate |")
-    print("|---" * 12 + "|")
+          "within_tol and err vs same-track dense <= 0.1. within_tol: exact empty segments and every "
+          "worst-segment L2 <= tol, over core, same-track dense and on-the-fly (worst-seg L2) and, for "
+          "native and JAX, the array sampler (vs array; - for array).\n")
+    print("| row | sampler | tol | within_tol (CPU) | err vs same-track dense | worst-seg L2 | vs array "
+          "| direct vs py | on-the-fly vs py | mm vs py | evals/dense (CPU) | pyResponse pixels = CPU | gate |")
+    print("|---" * 13 + "|")
+    inputs = {}
     for path, run in zip(files, runs):
         recs = records(path)
         row = int(path.stem.split("-")[1])
         base, done = first(recs, "baseline"), first(recs, "complete")
         cpu = records(cpu_dir / path.name)
         cpu_base = first(cpu, "baseline")
+        src, cpu_src = first(recs, "source"), first(cpu, "source")
+        inputs[f"row {row}"] = input_diffs((name, (src or {}).get(name), (cpu_src or {}).get(name))
+                                           for name in ("grid", "noise"))
         cpu_by_tol = {r["tol"]: r for r in cpu if r.get("kind") == "comparison" and r["family_backend"] == "array"}
         if done is None:
             failures.append(f"MBHB row {row}: no complete record (crash or still running)")
@@ -216,11 +260,13 @@ def compare_mbh(dirs, cpu_dir, allow_partial, deltas, failures):
             print(f"| {row} | {sampler} | {tol:g} | {r['within_tol']} ({c['within_tol'] if c else 'n/a'}) "
                   f"| {cell(m['err vs same-track dense'], mc.get('err vs same-track dense'))} "
                   f"| {cell(m['worst-segment L2'], mc.get('worst-segment L2'))} "
+                  f"| {'-' if vs_array_l2(r) is None else num(vs_array_l2(r))} "
                   f"| {cell(m['direct err vs pyResponse'], mc.get('direct err vs pyResponse'))} "
                   f"| {cell(m['on-the-fly err vs pyResponse'], mc.get('on-the-fly err vs pyResponse'))} "
                   f"| {cell(m['direct mismatch vs pyResponse'], mc.get('direct mismatch vs pyResponse'))} "
                   f"| {r['evaluation_fraction']:.4f} ({num(c['evaluation_fraction'] if c else None)}) "
                   f"| {same_pixels} | {gate} |")
+    report_inputs("MBHB", "source grid and noise", inputs)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -270,7 +316,7 @@ def compare_emri(dirs, cpu_dir, allow_partial, deltas, failures):
                    allow_partial, failures)
     if not chosen:
         return
-    backends = []
+    backends, inputs = [], {}
     print(f"CPU receipts {cpu_dir}. Cells: this run (this run - CPU receipt). Gate: every default "
           f"err <= {BUDGET}, enforced checks hold, receipts complete. Check columns: passed/run.\n")
     print("| src | backend | default err, scale 0 / 1 / 10 | budget_ok | enforced checks | CPU-archive checks "
@@ -284,6 +330,13 @@ def compare_emri(dirs, cpu_dir, allow_partial, deltas, failures):
         dense_setup = first(dense, "setup") or {}
         backend = (setup or {}).get("backend", dense_setup.get("backend"))
         backends.append(backend)
+        cpu_dense_setup = first(records(cpu_dir / f"dense{i}.jsonl"), "setup")
+        inputs[f"src {i}"] = input_diffs([
+            ("dense setup", pick(dense_setup or None, ("brick", "origin_after_ref_s")),
+             pick(cpu_dense_setup, ("brick", "origin_after_ref_s"))),
+            ("brick", pick(brick[0] if brick else None, ("brick", "t0", "segments")),
+             pick(cpu_brick[0] if cpu_brick else None, ("brick", "t0", "segments"))),
+        ])
         policy = policy_of(backend)
         bad = []
         if first(dense, "complete") is None:
@@ -346,6 +399,7 @@ def compare_emri(dirs, cpu_dir, allow_partial, deltas, failures):
               f"| {same_pixels}/{len(defaults)} | {'FAIL' if bad else 'PASS'} |")
         if done is not None and done.get("reported"):
             print(f"|  | reported only: {'; '.join(done['reported'])} |")
+    report_inputs("EMRI", "dense setup brick and origin_after_ref_s; brick record brick, t0, segments", inputs)
     one_backend("EMRI", backends, failures)
 
 
