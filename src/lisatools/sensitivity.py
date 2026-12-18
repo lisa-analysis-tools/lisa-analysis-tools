@@ -2276,7 +2276,6 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             zero in the exact window convolution (checked per call against a rigorous
             bound; falls back to the full band with a warning). ``None`` (default):
             whole band.
-<<<<<<< HEAD
         sgwb_kwargs: Isotropic SGWB with the full finite-arm response
             (:mod:`lisatools.sgwb_convolution`), e.g.
             ``dict(stochastic_fn=PowerLawSGWB)``; its parameters are passed per walker as
@@ -2286,11 +2285,9 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             :class:`~lisatools.sgwb_response.IsotropicSGWBResponse` keywords. Requires
             ``convolve_window=True`` with the fast window convolution (``"exact"`` mode
             without splines, or ``"factorized"``). ``None`` (default): no SGWB.
-=======
         device_galactic_grids: Map from device to its galactic grid, handed on by
             :attr:`kwargs` so that a backend and its copies hold one grid per device.
             Leave it out for a new backend.
->>>>>>> origin/l2d-dev
     """
 
     def __init__(
@@ -2316,11 +2313,8 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
         psd_batch_size: Optional[int] = None,
         window_convolution_mode: str = "exact",
         galaxy_fmax: Optional[float] = None,
-<<<<<<< HEAD
         sgwb_kwargs: Optional[dict] = None,
-=======
         device_galactic_grids: Optional[dict] = None,
->>>>>>> origin/l2d-dev
     ):
         LISAToolsParallelModule.__init__(self, force_backend=force_backend)
         if noise_symmetry not in NOISE_SYMMETRIES:
@@ -2413,11 +2407,8 @@ class XYZSensitivityBackend(LISAToolsParallelModule, SensitivityMatrixBase):
             "psd_batch_size": self.psd_batch_size,
             "window_convolution_mode": self.window_convolution_mode,
             "galaxy_fmax": self.galaxy_fmax,
-<<<<<<< HEAD
             "sgwb_kwargs": self.sgwb_kwargs,
-=======
             "device_galactic_grids": self.device_galactic_grids,
->>>>>>> origin/l2d-dev
         }
 
     @property

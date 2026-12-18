@@ -333,7 +333,6 @@ class CompositeSensitivityMatrixTest(unittest.TestCase):
         np.testing.assert_allclose(composite.sens_mat, expected)
 
 
-<<<<<<< HEAD
 class IsotropicSGWBResponseTest(unittest.TestCase):
     """Full finite-arm isotropic SGWB response (:mod:`lisatools.sgwb_response`), equal-arm orbits on the CPU."""
 
@@ -387,7 +386,8 @@ class IsotropicSGWBResponseTest(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(composite.detC)))
         with self.assertRaises(ValueError):
             SGWB(sgwb_params=(-12.0, 0.0), stochastic_fn=PowerLawSGWB, response=resp, modulation=np.eye(3))
-=======
+
+
 class SharedGalacticGridTest(unittest.TestCase):
     """A backend and the copies made from its kwargs hold one galactic grid per device.
 
@@ -472,4 +472,3 @@ class SharedGalacticGridTest(unittest.TestCase):
             second_copy = type(source)(**kwargs_second_device)
         self.assertIsNot(first_copy._galactic_grid, source._galactic_grid)
         self.assertIs(second_copy._galactic_grid, first_copy._galactic_grid)
->>>>>>> origin/l2d-dev
