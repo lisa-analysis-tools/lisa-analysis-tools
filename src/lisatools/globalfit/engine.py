@@ -143,6 +143,10 @@ class Settings:
     # loops or ``subtract_initial_signal`` calls needed in the settings
     # file's recipe.
     signal_gen: Optional[Callable] = None
+    # Per-branch information-matrix covariance generator
+    # (``lisatools.globalfit.infomatrix.InfoMatrixGenerator``), read by the
+    # branch's search interface for the starting scatter. ``None``: not used.
+    info_matrix_gen: Optional[Any] = None
 
 
 # Type alias: a user-supplied domain spec is either a fully constructed
@@ -208,6 +212,11 @@ class GeneralSettings(Settings):
     global_fit_contact: Optional[str] = None
     global_fit_code_link: Optional[str] = None
     submission_parent_folder: Optional[str] = None
+    # branches whose posteriors are not written at the end of the run; produce them later with
+    # scripts/postprocess_submission.py (psd/galfor defer the whole stochastic component)
+    defer_posteriors: list[str] = dataclasses.field(default_factory=list)
+    # walkers the submission's residuals file holds, the first ones of the cold chain (None: all of them)
+    residual_walkers: Optional[int] = None
     input_data_link: Optional[str] = None
     input_reference: Optional[str] = None
     noise_model: Optional[str] = None
@@ -302,7 +311,9 @@ class GeneralSetup(Setup, GeneralSettings):
     def init_orbit_information(self):
         """Construct orbit objects, defaulting to :class:`EqualArmlengthOrbits`."""
         if self.orbits is None:
-            self.orbits = EqualArmlengthOrbits()
+            # * orbits is the host copy: without force_backend the default backend is the first GPU one when there is
+            # * a GPU, and a cpu run then pairs cupy orbits with a numpy sensitivity.
+            self.orbits = EqualArmlengthOrbits(force_backend="cpu")
             self.gpu_orbits = EqualArmlengthOrbits(force_backend=self.force_backend)
         else:
             if self.gpu_orbits is None and self.force_backend == self.gpu_backend:
@@ -366,6 +377,13 @@ class GeneralSetup(Setup, GeneralSettings):
                 psd_params=np.array([15e-12, 3e-15]),
                 galfor_params=None,
             )
+        else:
+            # the sensitivity backend slices these as arrays (psd_params[..., :n]); a YAML config gives lists
+            self.fixed_psd_kwargs = {
+                key: np.asarray(value, dtype=float) if key in ("psd_params", "galfor_params") and value is not None
+                else value
+                for key, value in self.fixed_psd_kwargs.items()
+            }
 
         self.logger.info(f"Using fixed PSD kwargs: {self.fixed_psd_kwargs}")
 
@@ -527,6 +545,7 @@ class GeneralSetup(Setup, GeneralSettings):
             self.sensitivity_backend = backend_cls(
                 orbits=self.gpu_orbits if self.force_backend == self.gpu_backend else self.orbits,
                 settings=domain_settings,
+                data_td_settings=self.data_td_settings,
                 force_backend=self.force_backend,
                 window_values=window if self.normalize_window else None,
                 filters_response=filters_response,
@@ -579,6 +598,9 @@ class GlobalFitSettings:
     source_metadata: typing.Dict[str, dataclasses.dataclass] = dataclasses.field(
         default_factory=dict
     )
+    # build the residuals from the state through each branch's Settings.signal_gen when the analysis
+    # containers are assembled (run.py build_acs); off -> the recipe subtracts its own initial signals
+    rebuild_residuals: bool = False
 
 
 @dataclasses.dataclass

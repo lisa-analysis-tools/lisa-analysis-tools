@@ -40,7 +40,9 @@ from lisatools.utils.constants import YRSID_SI
 from tests.test_l2d_blocks import cpu_raw, error_keys
 from tests.test_l2d_load_settings import FakeL1
 
-REFERENCE_TIME = 97729089.327664  # MOJITO_REFERENCE_TIME
+# The start of the fake data (FakeL1 starts at t = 0): the builder gives the priors an observation time of
+# Tobs + (data start - reference time), which must stay positive for the t_c prior.
+REFERENCE_TIME = 0.0
 EMRI_WAVEFORM_MODULE = "lisatools.sources.emri.waveform"
 
 MBH_BLOCK = {
@@ -175,6 +177,17 @@ def with_waveform_kwargs(block, **extra):
     return {**block, "waveform": waveform}
 
 
+class WaveformMetadataTest(unittest.TestCase):
+    def test_config_is_a_copy_of_its_own(self):
+        # the waveform is built from init_kwargs after the metadata is made, and may write into its nested dicts
+        init_kwargs = {"waveform_kwargs": {"inspiral_kwargs": {"err": 1e-8}}, "order": 25, "orbits": object(),
+                       "settings": object(), "data_td_settings": object()}
+        config = blocks_base.waveform_metadata_config(init_kwargs, "mojito")
+        init_kwargs["waveform_kwargs"]["inspiral_kwargs"]["func"] = dict  # as few does with its trajectory class
+        self.assertEqual(config["waveform_kwargs"], {"inspiral_kwargs": {"err": 1e-8}})
+        self.assertEqual(sorted(config), ["force_backend", "order", "time_reference", "waveform_kwargs"])
+
+
 class SourceSchemaTest(_Sources):
     def test_blocks_load(self):
         cfg = self.config({"mbh": MBH_BLOCK, "emri": EMRI_BLOCK})
@@ -264,6 +277,29 @@ class SourceSchemaTest(_Sources):
             blocks={"mbh": {**MBH_BLOCK, "tempering": {"ntemps": too_many}}},
         )
 
+    def test_direct_betas_schema(self):
+        sampler_ntemps = self.config({}).sampler.ntemps
+        tempering = self.config({"mbh": {**MBH_BLOCK, "tempering": {"betas": [1.0, 0.5]}}}).blocks["mbh"].tempering
+        self.assertEqual((tempering.betas, tempering.rungs), ([1.0, 0.5], 2))
+        # a snapshot writes every field out (ratio at its default, ntemps and Tmax None) and reloads
+        self.assertEqual(type(tempering).model_validate(tempering.model_dump()), tempering)
+        for betas, msg in (
+            (list(0.5 ** np.arange(sampler_ntemps + 1)), "length of tempering.betas"),
+            ([], "strictly decreasing list from 1.0"),
+            ([1.0, 1.0], "strictly decreasing list from 1.0"),
+            ([0.5, 1.0], "strictly decreasing list from 1.0"),
+            ([1.5, 0.5], "strictly decreasing list from 1.0"),
+            ([1.0, 0.0], "strictly decreasing list from 1.0"),
+            ([0.9, 0.5], "strictly decreasing list from 1.0"),  # the cold chain would sample at T = 1.11
+        ):
+            with self.subTest(betas=betas), self.assertRaises(ValidationError) as ctx:
+                self.config({"mbh": {**MBH_BLOCK, "tempering": {"betas": betas}}})
+            self.assertIn(msg, str(ctx.exception))
+        for extra in ({"ntemps": 2}, {"ratio": 1.5}, {"Tmax": 10.0}):
+            with self.subTest(extra=extra), self.assertRaises(ValidationError) as ctx:
+                self.config({"mbh": {**MBH_BLOCK, "tempering": {"betas": [1.0, 0.5], **extra}}})
+            self.assertIn("gives the ladder itself", str(ctx.exception))
+
     def test_disabled_blocks_skip_the_run_checks(self):
         cfg = self.config(mbh_block(enabled=False), reference_time=None, source_ids={}, source_types=["noise"])
         self.assertFalse(cfg.blocks["mbh"].enabled)
@@ -333,6 +369,11 @@ class MBHBuildTest(_Built):
     def test_subset_ladder(self):
         _, built = self.build({"mbh": {**MBH_BLOCK, "tempering": {"ntemps": 3, "ratio": 2.0}}})
         np.testing.assert_allclose(built["mbh"].setup.betas, [1.0, 0.5, 0.25])
+
+    def test_direct_betas(self):
+        # the ladder as given, also a subset of the sampler's temperatures (padded in the state by pad_ladder)
+        _, built = self.build({"mbh": {**MBH_BLOCK, "tempering": {"betas": [1.0, 0.3, 0.01]}}})
+        np.testing.assert_array_equal(built["mbh"].setup.betas, [1.0, 0.3, 0.01])
 
     def test_waveform_init_kwargs_get_the_engine_values(self):
         _, built = self.build({"mbh": MBH_BLOCK})
@@ -423,6 +464,13 @@ class SourceSearchSchemaTest(_Sources):
         block = {**MBH_BLOCK, "search": {"search_type": "catalog"}}
         self.assertConfigError("value_error", "blocks.mbh.mbh.search", msg="needs spread", blocks={"mbh": block})
 
+    def test_catalog_reads_no_search_path(self):
+        # * catalog is the injection catalogue: a file given with it would be ignored, so it is refused at load
+        block = {**MBH_BLOCK, "search": {"search_type": "catalog", "search_path": ".", "spread": 1e-3}}
+        self.assertConfigError(
+            "value_error", "blocks.mbh.mbh.search", msg="seeds from the injection catalogue", blocks={"mbh": block}
+        )
+
     def test_distribution_search_is_not_available_yet(self):
         block = {**MBH_BLOCK, "search": {"search_type": "distribution", "search_path": "."}}
         self.assertConfigError(
@@ -435,10 +483,54 @@ class SourceSearchSchemaTest(_Sources):
 
 
 class SourceSearchBuildTest(_Built):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # a catalog search reads the catalogue when the block is built (the diagnostic plots' truths)
+        cls.general.catalogue = {"MBHB": {18: MBH_CATALOGUE_ENTRY}}
+
+    def test_catalog_truths_are_set_at_build(self):
+        # set here and not while seeding, so a restart (which does not seed) keeps them
+        _, built = self.build({"mbh": mbh_with_search()})
+        setup = built["mbh"].setup
+        curr = types.SimpleNamespace(general_info=types.SimpleNamespace(catalogue={"MBHB": {18: MBH_CATALOGUE_ENTRY}}))
+        np.testing.assert_array_equal(setup.injection, setup.search_interface.get_catalog_values(curr))
+
+    def test_a_yaml_injection_wins_over_the_catalog(self):
+        cfg = self.config({"mbh": mbh_with_search()})
+        basis = cfg.blocks["mbh"].parse_prior_information(self.general)["basis"]
+        injection = {name: 0.5 for name in basis}
+        _, built = self.build({"mbh": {**mbh_with_search(), "injection": injection}})
+        np.testing.assert_array_equal(built["mbh"].setup.injection, [0.5] * len(basis))
+
     def test_no_search_means_no_interface(self):
         _, built = self.build({"mbh": MBH_BLOCK, "emri": EMRI_BLOCK})
         self.assertIsNone(built["mbh"].setup.search_interface)
         self.assertIsNone(built["emri"].setup.search_interface)
+
+    def test_seeded_blocks_register_a_signal_gen(self):
+        # the engine rebuilds the seeded branches' residuals from the state through it (rebuild_residuals)
+        from lisatools.globalfit.stock.l2d.generators import SignalGen, WaveformHandle
+        from lisatools.sources.bbh.waveform import PhenomTHMTDIWaveform
+
+        _, built = self.build({"mbh": mbh_with_search(), "emri": EMRI_BLOCK})
+        gen = built["mbh"].setup.signal_gen
+        self.assertIsInstance(gen, SignalGen)
+        self.assertEqual(gen.method, "get_signals_for_residuals")
+        self.assertIs(gen.transform, built["mbh"].setup.transform)
+        self.assertIsInstance(gen.source, WaveformHandle)
+        self.assertIs(gen.source.waveform_class, PhenomTHMTDIWaveform)
+        self.assertIs(gen.source.init_kwargs, built["mbh"].setup.initialize_kwargs)  # copied together by the engine
+        self.assertFalse(gen.source.built)  # built on the first call, after the engine's deep copy
+        self.assertIsNone(built["emri"].setup.signal_gen)  # no search: the branch starts empty
+        self.assertFalse(gen.supports_batch)  # not batched: one call per walker (SourceBlock.BATCHED_SIGNAL_GEN)
+
+    def test_emri_signal_gen_is_called_per_walker(self):
+        point = self.run_dir / "emri_point.npy"
+        np.save(point, np.zeros(1))  # read only when the run seeds
+        search = {"search_type": "point_estimate", "search_path": str(point), "spread": 1e-3}
+        _, built = self.build({"emri": {**EMRI_BLOCK, "search": search}})
+        self.assertFalse(built["emri"].setup.signal_gen.supports_batch)
 
     def test_mbh_interface(self):
         from lisatools.globalfit.searches import MBHBSearchInterface
@@ -462,7 +554,11 @@ class SourceSearchBuildTest(_Built):
     def test_emri_interface(self):
         from lisatools.globalfit.searches import EMRISearchInterface
 
-        block = {**EMRI_BLOCK, "search": {"search_type": "catalog", "spread": 1e-3}}
+        # the stand-in prior's 3-column basis cannot take the 14 catalogue values: the YAML truths skip the catalogue
+        block = {
+            **EMRI_BLOCK, "search": {"search_type": "catalog", "spread": 1e-3},
+            "injection": {"log_m1": 13.0, "m2": 10.0, "phiK": 1.0},
+        }
         _, built = self.build({"emri": block})
         iface = built["emri"].setup.search_interface
         self.assertIsInstance(iface, EMRISearchInterface)
@@ -472,18 +568,18 @@ class SourceSearchBuildTest(_Built):
 
     def test_catalogue_seeds_through_the_prior_inverse_transform(self):
         # The MBH catalogue holds physical values; the interface must bring them to the sampling basis of
-        # MBHBPrior (ln M, ln q, d_L in Gpc, cos iota, sin delta, ...), where q = m1 / m2.
+        # MBHBPrior (ln M, q, d_L in Gpc, cos iota, sin delta, ...), where q = m1 / m2.
         _, built = self.build({"mbh": mbh_with_search()})
         setup = built["mbh"].setup
         iface = setup.search_interface
         curr = types.SimpleNamespace(general_info=types.SimpleNamespace(catalogue={"MBHB": {18: MBH_CATALOGUE_ENTRY}}))
 
         seed = iface.get_catalog_values(curr)
-        e = MBH_CATALOGUE_ENTRY
+        entry = MBH_CATALOGUE_ENTRY
         expected = [
-            np.log(1e6), np.log(4.0), e["PrimarySpinCompZ"], e["SecondarySpinCompZ"], 20.0,
-            e["PhaseReferenceSourceFrame"], np.cos(e["InclinationAngle"]), e["PolarisationAngle"],
-            e["RightAscension"], np.sin(e["Declination"]), e["TimeCoalescencePhenomTPHMSSBFrame"],
+            np.log(1e6), 4.0, entry["PrimarySpinCompZ"], entry["SecondarySpinCompZ"], 20.0,
+            entry["PhaseReferenceSourceFrame"], np.cos(entry["InclinationAngle"]), entry["PolarisationAngle"],
+            entry["RightAscension"], np.sin(entry["Declination"]), entry["TimeCoalescencePhenomTPHMSSBFrame"],
         ]
         np.testing.assert_allclose(seed, [expected], rtol=1e-12)
         self.assertTrue(np.isfinite(setup.priors["mbh"].logpdf(seed)).all())
@@ -519,7 +615,8 @@ class SkyWiringTest(unittest.TestCase):
 
     def test_wrappers_round_trip_and_touch_only_the_sky_columns(self):
         ind_map = sky_ind_map(self.BASIS, MBHBlock.SKY_BASIS)
-        to_lisa, from_lisa = make_sky_wrappers(EqualArmlengthOrbits(), REFERENCE_TIME, ind_map)
+        # * the host orbits, as MBHBlock passes them (ctx.general.orbits): the coords are numpy
+        to_lisa, from_lisa = make_sky_wrappers(EqualArmlengthOrbits(force_backend="cpu"), REFERENCE_TIME, ind_map)
 
         rng = np.random.default_rng(3)
         n = 50
@@ -555,8 +652,8 @@ class MBHTransformTest(unittest.TestCase):
         samples = prior.rvs(size=(200,))
         out = transform.transform_base_parameters(samples)
 
-        logM, logq, s1z, s2z, d_L, phi_ref, cos_iota, psi, alpha, sin_delta, t_c = samples.T
-        M, Q = np.exp(logM), np.exp(logq)  # Q = m1/m2 >= 1
+        logM, Q, s1z, s2z, d_L, phi_ref, cos_iota, psi, alpha, sin_delta, t_c = samples.T
+        M = np.exp(logM)  # Q = m1/m2 >= 1, sampled uniformly
         m2 = M / (1 + Q)  # reference `mT_Q`
         m1 = Q * m2
         expected = np.column_stack([

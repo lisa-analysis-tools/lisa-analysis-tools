@@ -10,10 +10,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict,PositiveInt, PositiveFloat, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict,PositiveInt, PositiveFloat, Field, PrivateAttr, field_validator, model_validator, Discriminator, Tag
 
 from typing import Annotated
-from pydantic import BeforeValidator, AfterValidator, ValidationInfo, Discriminator, Tag
 
 from lisatools.utils.constants import YRSID_SI
 
@@ -72,6 +71,8 @@ class RunSection(_Section):
     num_iterations: PositiveInt = 500
     backup_iter: PositiveInt = 5
     submission_dir: RunPath | None = None
+    defer_posteriors: list[str] = []  # branches post-processed later by scripts/postprocess_submission.py
+    residual_walkers: PositiveInt | None = None  # walkers the submission's residuals file holds, the first ones; null: all
 
 
 class SamplerSection(_Section):
@@ -84,7 +85,7 @@ class ComputeSection(_Section):
     backend: Literal["cpu", "cuda11x", "cuda12x", "cuda13x"] = "cpu"
     head_rank: int = 1
     main_rank: int = 0
-    flow_gpu: int | None = None  # where every flow trainer runs; never a sampling GPU (None on cpu -> "cpu")
+    flow_gpu: int | None = None  # where every flow trainer runs; never a sampling GPU (None -> the cpu)
 
     @model_validator(mode="after")
     def _cpu_means_no_gpus(self):
@@ -99,15 +100,42 @@ class ComputeSection(_Section):
     @model_validator(mode="after")
     def _validate_gpus(self):
         if self.gpus is not None:
-            import jax
-            jax.config.update("jax_cuda_visible_devices", ",".join(str(gpu) for gpu in self.gpus))
-
-            if len(self.gpus) != len(jax.devices("gpu")):
+            visible = _jax_gpus(self.gpus)
+            if len(self.gpus) != len(visible):
                 raise ValueError(
-                    f"gpus {self.gpus} does not match the GPUs JAX sees: {jax.devices('gpu')}. "
+                    f"gpus {self.gpus} does not match the GPUs JAX sees: {visible}. "
                     "Check CUDA_VISIBLE_DEVICES or jax_cuda_visible_devices."
                 )
         return self
+
+
+def _jax_gpus(gpus: list[int]) -> list:
+    """Pin JAX to ``gpus`` and return the GPU devices it then sees.
+
+    The pin is process-wide and takes effect only before JAX starts its GPU backend: afterwards JAX keeps the
+    devices it started with (e.g. every card, each with its memory preallocated), which the count check reports.
+    """
+    import jax
+    import os
+    os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"  # avoid preallocating every card's memory
+    jax.config.update("jax_cuda_visible_devices", ",".join(str(gpu) for gpu in gpus))
+    
+    return _keeping_current_device(lambda: jax.devices("gpu"))
+
+
+def _keeping_current_device(call):
+    """``call()``, with the CUDA device that was current before it made current again after it."""
+    try:
+        import cupy
+    except ImportError:
+        return call()
+    # ! JAX's device discovery leaves the last card current on this thread: the general setup that follows would
+    # ! build its data, orbit table and sensitivity arrays on that card instead of on gpus[0].
+    device = cupy.cuda.runtime.getDevice()
+    try:
+        return call()
+    finally:
+        cupy.cuda.runtime.setDevice(device)
 
 class BlockConfig(BaseModel):
     """One source/noise block. Type-specific fields are validated in a later step."""
@@ -133,6 +161,13 @@ class DownsampleSpec(_Section):
     """Resample to fs=1/dt with dt taken from the data section."""
 
     window: tuple[str, float] = ("kaiser", 31.0)
+
+class AafilterSpec(_Section):
+    """Anti-aliasing filter for downsampling."""
+    attenuation: float = 186.2 # [dB]
+    freq1: float = 0.09432 # [Hz]
+    freq2: float = 0.20585 # [Hz]
+    fs: float = 4.0 # [Hz]
 
 class L1OrbitsSpec(_Section):
     """Orbits read from the mojito L1 data folder (``lisatools.detector.L1Orbits``)."""
@@ -174,9 +209,14 @@ class DataSection(_Section):
     dt: Duration                      # seconds: `dt: 5.0` or `dt: 5 s`
     highpass: FilterSpec | None = None
     lowpass: FilterSpec | None = None
+    aafilter: AafilterSpec | Literal["mojito"] | None = "mojito" # attenuation, freq1, freq2, fs; used only for the downsampling done by L01
     downsample: DownsampleSpec | None = None
     trim: TrimSpec | None = None
     alias_correction: bool = True  # whether to apply the alias correction to the data (default: True)
+    # keep a time-domain residual (one shared CPU AnalysisContainer, walker 0) next to the analysis-domain
+    # ones; the seeded signals are subtracted from it through the blocks' TD generators (td_waveform)
+    keep_td: bool = False
+
 
     @model_validator(mode="after")
     def _orbits_match_loader(self):
@@ -193,6 +233,16 @@ class DataSection(_Section):
             raise ValueError(
                 "filtering without data.trim makes process() trim 100 h from each end; set data.trim."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_aafilter(self):
+        if self.aafilter is None:
+            return self
+        if isinstance(self.aafilter, str):
+            if self.aafilter != "mojito":
+                raise ValueError(f"data.aafilter: unknown string {self.aafilter!r}; use a dict or 'mojito'.")
+            self.aafilter = AafilterSpec()  # mojito's default values
         return self
 
 # --- Domain section --- #
@@ -226,6 +276,12 @@ WindowType = Literal[
     "blackman-harris", "bh92", "nuttall", "nuttall3", "nuttall3a", "nuttall3b",
     "nuttall4", "nuttall4a", "nuttall4b", "nuttall4c",
 ]
+
+
+# The fraction of its span a window's taper may take, for the types that read alpha = taper / span as a taper
+# (utility.windowfun): tukey asserts 0 < alpha < 1, planck tapers both ends by alpha. The others ignore it or read it
+# as a shape parameter (kaiser's beta).
+WINDOW_TAPER_LIMITS = {"tukey": 1.0, "planck": 0.5}
 
 
 class WindowSection(_Section):
@@ -309,12 +365,15 @@ class RecipeFile(_Section):
 
     file: RunPath
     function: str = "setup_recipe"
+    # whether the function takes the ``l2d`` RecipeContext (the blocks' moves and stage settings), read at load
+    _takes_l2d: bool = PrivateAttr(default=False)
 
     @model_validator(mode="after")
     def _function_fits(self):
         from .build_recipe import load_recipe_function
 
-        load_recipe_function(self.file, self.function)
+        fn = load_recipe_function(self.file, self.function)
+        self._takes_l2d = "l2d" in inspect.signature(fn).parameters
         return self
 
 
@@ -360,6 +419,52 @@ class RunConfig(_Section):
                 )
         return self
 
+    @property
+    def taper_duration(self) -> float:
+        """The window taper in seconds: ``window.taper_duration``, or ``1 / domain.min_freq`` when ``auto``."""
+        taper = self.window.taper_duration
+        return 1.0 / self.domain.min_freq if taper == "auto" else float(taper)
+
+    @model_validator(mode="after")
+    def _window_fits_the_domain(self):
+        """The taper must fit the span the window covers (GeneralSetup: alpha = taper / span).
+
+        STFT: the span is one segment, a whole number of data.dt steps, so the check is exact. FD: the span is the
+        preprocessed data, at most data.Tobs (trimming shortens it), so only taper < limit * Tobs is checked here.
+        """
+        if self.domain.type == "stft":
+            steps = self.domain.segment_duration / self.data.dt
+            if abs(steps - round(steps)) > 1e-10 * steps:
+                raise ValueError(
+                    f"domain.segment_duration ({self.domain.segment_duration} s) must be a whole number of "
+                    f"data.dt ({self.data.dt} s)."
+                )
+            span, what = float(self.domain.segment_duration), "an stft segment"
+        else:
+            span, what = float(self.data.Tobs), "the data (data.Tobs)"
+        limit = WINDOW_TAPER_LIMITS.get(self.window.type)
+        if limit is not None and not self.taper_duration < limit * span:
+            source = "auto = 1/domain.min_freq" if self.window.taper_duration == "auto" else "window.taper_duration"
+            raise ValueError(
+                f"the {self.window.type} taper ({source} = {self.taper_duration:g} s) must be below {limit:g} of "
+                f"{what} ({span:g} s): lengthen the segment or give a shorter window.taper_duration."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _extra_moves_fit_the_domain(self):
+        """An extra move the block's table marks ``stft_only`` needs an STFT domain (the block cannot see it)."""
+        for name, block in self.blocks.items():
+            if not block.enabled:
+                continue
+            for key, spec in (getattr(block, "extra_moves", None) or {}).items():
+                if block.EXTRA_MOVES[spec.class_name].stft_only and self.domain.type != "stft":
+                    raise ValueError(
+                        f"block {name!r}: extra_moves {key} ({spec.class_name}) runs on an stft domain only, not "
+                        f"{self.domain.type}."
+                    )
+        return self
+
     @model_validator(mode="after")
     def _blocks_fit_the_run(self):
         """Check the blocks against the data section (reference time, source ids and types)."""
@@ -372,26 +477,82 @@ class RunConfig(_Section):
                 continue
             # a ladder may use a subset of the sampler's temperatures, never more (galfor has none: the psd move's)
             tempering = getattr(block, "tempering", None)
-            ntemps = None if tempering is None else tempering.ntemps
+            ntemps = None if tempering is None else tempering.rungs  # len(betas) or ntemps
+            what = "the length of tempering.betas" if tempering is not None and tempering.betas else "tempering.ntemps"
             if ntemps is not None and ntemps > self.sampler.ntemps:
                 raise ValueError(
-                    f"block {name!r}: tempering.ntemps ({ntemps}) is above sampler.ntemps ({self.sampler.ntemps})."
+                    f"block {name!r}: {what} ({ntemps}) is above sampler.ntemps ({self.sampler.ntemps})."
                 )
             if ntemps is not None and block.FULL_LADDER and ntemps != self.sampler.ntemps:
                 raise ValueError(
-                    f"block {name!r}: its ladder spans every temperature; tempering.ntemps ({ntemps}) "
+                    f"block {name!r}: its ladder spans every temperature; {what} ({ntemps}) "
                     f"must equal sampler.ntemps ({self.sampler.ntemps}) or be left out."
                 )
+            if tempering is not None and tempering.Tmax is not None:
+                # * The ladder must keep decreasing, with the cold chain at beta 1.
+                rungs = ntemps or self.sampler.ntemps
+                second_hottest = tempering.ratio ** (rungs - 2) if rungs >= 2 else None
+                if second_hottest is None or tempering.Tmax <= second_hottest:
+                    raise ValueError(
+                        f"block {name!r}: tempering.Tmax ({tempering.Tmax}) needs at least two rungs and must be "
+                        f"above the second-hottest rung's temperature, ratio ** (ntemps - 2) = {second_hottest}."
+                    )
             if block.NEEDS_REFERENCE_TIME and data.reference_time is None:
                 raise ValueError(f"block {name!r} needs data.reference_time (absolute SSB time, in seconds).")
             if isinstance(block, SourceBlock):
-                if block.flow is not None and self.compute.backend != "cpu" and self.compute.flow_gpu is None:
-                    raise ValueError(f"block {name!r} has a flow: set compute.flow_gpu, the GPU its trainer runs on.")
                 key = block.SOURCE_IDS_KEY
                 if key not in source_types:
                     raise ValueError(f"block {name!r} needs {key!r} in data.source_types.")
                 if block.nleaves == "auto" and not data.source_ids.get(key):
                     raise ValueError(f"block {name!r}: nleaves: auto needs data.source_ids[{key!r}].")
+        return self
+
+    @model_validator(mode="after")
+    def _block_stages_are_recipe_stages(self):
+        """A block's ``stages`` keys, and the ``stage_weights`` keys of its ``extra_moves``, must be stages of the
+        stock recipe.
+
+        A recipe file decides its own steps, so their names are checked once it has run
+        (``build_recipe.check_recipe_uses_the_blocks``); here, it must at least take ``l2d``, the only way it gets
+        the blocks' extra moves and stage settings.
+        """
+        if not isinstance(self.recipe, StockRecipeSpec):
+            uses = sorted(
+                f"{name}.{key}" for name, block in self.blocks.items() if block.enabled
+                for key in ("stages", "extra_moves", "adaptive_repeats") if getattr(block, key, None)
+            )
+            if uses and not self.recipe._takes_l2d:
+                raise ValueError(
+                    f"{uses} are set, but the recipe function {self.recipe.function} takes no l2d argument, so it "
+                    "never gets them: add l2d to its parameters and build the steps from l2d.block_moves "
+                    "(build_recipe.JointPEMoves), l2d.move_settings and l2d.adaptive_repeats."
+                )
+            return self
+        from .build_recipe import make_stock_recipe  # local: build_recipe is the runtime side
+
+        names = make_stock_recipe(self.recipe.class_name, self.recipe.kwargs).stage_names
+        for name, block in self.blocks.items():
+            if not block.enabled:
+                continue
+            named = {"stages": set(getattr(block, "stages", None) or ())}
+            for key, spec in (getattr(block, "extra_moves", None) or {}).items():
+                named[f"extra_moves {key} stage_weights"] = set(spec.stage_weights)
+                named[f"extra_moves {key} stages"] = set(spec.stages)
+            for where, stages in named.items():
+                unknown = sorted(stages - set(names))
+                if unknown:
+                    raise ValueError(f"block {name!r}: {where} {unknown} are not recipe stages {names}.")
+            if getattr(block, "adaptive_repeats", None) is not None:
+                # tuned in the stages before the last that leave num_prop_repeats to it
+                tuning = [
+                    stage for stage in names[:-1]
+                    if stage not in block.stages or block.stages[stage].num_prop_repeats is None
+                ]
+                if not tuning:
+                    raise ValueError(
+                        f"block {name!r}: adaptive_repeats tunes the repeats in the stages before the last "
+                        f"({names[-1]!r}) that set no num_prop_repeats of their own; there is none in {names}."
+                    )
         return self
 
     @model_validator(mode="after")
@@ -414,10 +575,14 @@ class RunConfig(_Section):
         return self
 
 
-def load_run(path: str | Path) -> RunConfig:
+def load_run(path: str | Path, overrides: dict[str, dict] | None = None) -> RunConfig:
     """Load a run folder (``global.yaml`` + ``blocks/*.yaml``) or a single resolved config file.
 
     Relative paths inside are relative to that folder (for a file: the folder it sits in).
+
+    ``overrides`` replaces values of the file before it is validated, as ``{section: {key: value}}``: what a
+    script changes for its own run of the config (the post-processing cards, which the JAX pin of
+    ``compute.gpus`` must be the first to see).
     """
     path = Path(path).absolute()
     if path.is_dir():
@@ -429,6 +594,8 @@ def load_run(path: str | Path) -> RunConfig:
     else:
         raw = read_yaml(path)
         run_dir = path.parent
+    for section, values in (overrides or {}).items():
+        raw[section] = {**(raw.get(section) or {}), **values}
     return RunConfig.model_validate(raw, context={"run_dir": run_dir})
 
 

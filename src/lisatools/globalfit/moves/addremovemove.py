@@ -30,6 +30,9 @@ try:
 except ImportError:
     flow_move_available = False
 
+    class ConditionalFlowMove:  # placeholder so isinstance checks are simply False
+        pass
+
 from eryn.moves import CombineMove, Move, StretchMove, TemperatureControl, RedBlueMove
 from eryn.prior import ProbDistContainer
 from eryn.utils.transform import TransformContainer
@@ -74,15 +77,13 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         inner_moves: list of moves and their corresponding weights to be used for proposing new sources for the leaf.
             Each repeat draws one entry by weight. A :class:`eryn.moves.CombineMove` entry runs its sub-moves in
             order, each with its own accept/reject (deterministic-scan Gibbs within the repeat).
-            A move's ``gibbs_sampling_setup`` restricts it to a subset of the parameters: one
-            ``(branch_name, mask)`` split with a boolean ``mask`` of shape ``(nleaves_max, ndim)``; the leaf's
-            row is used. Stretch-type moves propose on the full vector with ``gibbs_ndim`` = the number of
-            masked columns and the other columns are put back; a flow move only ever sees the masked columns
-            (its flow has ``dims`` = that number, and it is trained on those columns only). Other moves
-            cannot be masked.
+            Every inner move proposes on all parameters of the leaf, so none may set a
+            ``gibbs_sampling_setup``. To split parameters between proposals, do it inside one move,
+            e.g. :class:`eryn.moves.FlowGaussianMove` (a flow on some columns, a Gaussian walk on the rest;
+            it is given the full ring-buffer rows and trains its flow on its own columns).
         Tmax: maximum temperature for the temperature control.
         betas_all: array of betas for all leaves and temperatures. Shape is (nleaves_max, ntemps). If None, betas will be initialized as in TemperatureControl.
-        permute_every: gate for the walker-permuting (fancy) temperature swap: ``> 0`` enables it -- it fires exactly ONCE per leaf visit, on the final in-model repeat -- and ``<= 0`` disables it entirely (``{BRANCH}_PERMUTE_EVERY`` env override). The numeric value is no longer a cadence.
+        permute_every: gate for the walker-permuting (fancy) temperature swap: if bool, True enables, False disables. Fired once per leaf visit, on the final repeat. If int, > 0 is the cadence (in repeats) for the swap, <= 0 disables. Env override for a running config: ``{BRANCH_NAME}_PERMUTE_EVERY``.
         pad_out_of_prior: whether to pad proposed sources that are out of the prior bounds to avoid JIT compilation issues. If True, proposed sources that are out of the prior bounds will be replaced with the first in-prior point.
         flow_buffer_thin: keep only every ``flow_buffer_thin``-th repeat's cold-chain snapshot
             (plus the final one) in the ring buffer submitted to the flow trainer. Appending
@@ -113,7 +114,7 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         inner_moves: list,
         Tmax: float = np.inf,
         betas_all: np.ndarray = None,
-        permute_every: int = 20,
+        permute_every: int | bool = 20,
         pad_out_of_prior: bool = False,
         flow_buffer_thin: int = 5,
         flow_burnin: int = 20,
@@ -146,7 +147,7 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         for inner_move in self._proposing_moves:
             inner_move.accepted = np.zeros((self.ntemps, self.nwalkers))
             inner_move.num_proposals = 0
-            self._column_mask(inner_move)  # validate the Gibbs setups now, not mid-run
+            self._check_no_gibbs_setup(inner_move)
 
         self.temperature_controls = [None for _ in range(self.nleaves_max)]
         for i in range(self.nleaves_max):
@@ -170,9 +171,16 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         # walker-permuting swap once per leaf visit (on the final repeat),
         # <= 0 disables it. Env override for a running config.
         _p = self.branch_name.upper()
-        self.permute_every = int(
-            os.environ.get(f"{_p}_PERMUTE_EVERY", permute_every)
-        )
+        env_permute_every = os.environ.get(f"{_p}_PERMUTE_EVERY", None)
+        if env_permute_every is not None:
+            if env_permute_every.lower() in ("true", "1"):
+                permute_every = True
+            elif env_permute_every.lower() in ("false", "0"):
+                permute_every = False
+        
+        assert isinstance(permute_every, (int, bool)), f"{_p}_PERMUTE_EVERY must be int or bool, got {type(permute_every)}"
+        
+        self.permute_every = permute_every
 
         # Expose-invariant check (``_verify_entry_vs_acs``): "1" warn (default),
         # "strict" raise, "0" off. ``_CHECK_LL_EVERY`` thins its cost.
@@ -249,32 +257,81 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         weights = np.where(self._has_flow, 0.0, self.move_weights)
         return weights / weights.sum()
 
-    def _column_mask(self, move) -> np.ndarray | None:
-        """``move``'s parameter mask, shape ``(nleaves_max, ndim)``, from its ``gibbs_sampling_setup``; None: all."""
-        setup = getattr(move, "gibbs_sampling_setup", None)
-        if setup is None:
-            return None
-        name = type(move).__name__
-        # eryn normalises the setup to a list of splits: a branch name, a (branch, mask) tuple, or a list of
-        # such tuples (from a dict)
-        if len(setup) != 1 or (isinstance(setup[0], list) and len(setup[0]) != 1):
-            raise ValueError(f"{name}: an inner move takes a single gibbs_sampling_setup split, got {setup}.")
-        split = setup[0][0] if isinstance(setup[0], list) else setup[0]
-        branch, mask = (split, None) if isinstance(split, str) else split
-        if branch != self.branch_name:
-            raise ValueError(f"{name}: gibbs_sampling_setup names branch {branch!r}, this move is {self.branch_name!r}.")
-        if mask is None:
-            return None
-        mask = np.asarray(mask, dtype=bool)
-        if mask.shape != (self.nleaves_max, self.ndim):
-            raise ValueError(f"{name}: gibbs mask shape {mask.shape}, expected {(self.nleaves_max, self.ndim)}.")
-        if _is_flow(move):
-            dims = getattr(move.flow, "dims", None)
-            if dims is not None and np.any(mask.sum(axis=1) != dims):
-                raise ValueError(f"{name}: every gibbs mask row must select flow.dims = {dims} columns.")
-        elif not isinstance(move, RedBlueMove):
-            raise ValueError(f"{name}: only stretch-type (RedBlueMove) and flow moves can take a gibbs mask here.")
-        return mask
+    # --- inner autocorrelation time (the recipe's RepeatController sets the repeats from it) --- #
+    record_inner_chain = False  # keep every repeat's cold-chain coordinates of the leaf being updated
+    inner_window = 20  # calls to propose whose chain is kept
+    _inner_chains = None  # leaf -> deque of its last visits' cold chains, each [num_repeats, nwalkers, ndim]
+    _inner_calls = 0  # calls to propose since reset_inner_act
+
+    def reset_inner_act(self, keep_chain: bool = False) -> None:
+        """Start counting the calls again; unless ``keep_chain``, forget the recorded chain too."""
+        self._inner_calls = 0
+        if not keep_chain:
+            self._inner_chains = {}
+
+    def _add_inner_visit(self, leaf: int, chain: np.ndarray) -> None:
+        """Add one visit of ``leaf``, its cold chain ``[num_repeats, nwalkers, ndim]``, to the leaf's chain."""
+        from collections import deque
+
+        if self._inner_chains is None:
+            self._inner_chains = {}
+        visits = self._inner_chains.get(leaf)
+        if visits is None or visits.maxlen != self.inner_window:
+            visits = self._inner_chains[leaf] = deque(visits or (), maxlen=self.inner_window)
+        visits.append(chain)
+
+    def inner_act(self) -> tuple[float, int]:
+        """``(tau, ncalls)``: the integrated ACT of the cold chain in units of proposal repeats, and the calls to
+        ``propose`` since :meth:`reset_inner_act`. The largest over the leaves and their parameters.
+
+        Each leaf's chain is its last :attr:`inner_window` visits put end to end, so the ACT does not have to fit
+        in one call; between two visits the other blocks move, as they do in the stored chain. NaN when that
+        chain is too short to resolve the ACT of some leaf (under about five ACTs).
+
+        The walker-permuting swap needs no special handling: it only randomises which walkers are paired across
+        the rungs, so what a cold slot gets from it is a proper transition.
+        """
+        from lisatools.sampling.utility import branch_periods, variogram, variogram_act
+
+        if not self._inner_chains:
+            return np.nan, self._inner_calls
+        periods = branch_periods(getattr(self, "_periodic", None), self.branch_name)
+        taus = [variogram_act(variogram(np.concatenate(list(v)), periods)) for v in self._inner_chains.values()]
+        return (np.nan if np.isnan(taus).any() else float(max(taus))), self._inner_calls
+
+    def apply_settings(self, num_repeats: int | None = None, weights=None) -> None:
+        """Change the proposals per leaf visit and the inner-move weights (e.g. at a recipe step).
+
+        ``weights`` follows ``self.moves`` (unnormalised, >= 0, positive sum); ``None`` keeps the current value.
+        A zero weight switches a move off; during ``flow_burnin`` some move without a flow must keep a weight.
+        """
+        if num_repeats is not None:
+            if isinstance(num_repeats, bool) or int(num_repeats) != num_repeats or num_repeats < 1:
+                raise ValueError(f"{self.branch_name}: num_repeats must be a positive integer, not {num_repeats!r}.")
+            self.num_repeats = int(num_repeats)
+        if weights is None:
+            return
+        weights = np.asarray(weights, dtype=float)
+        if weights.shape != (len(self.moves),):
+            raise ValueError(f"{self.branch_name}: {len(self.moves)} inner moves, got weights {weights.tolist()}.")
+        if (weights < 0).any() or not np.isfinite(weights).all() or weights.sum() <= 0:
+            raise ValueError(f"{self.branch_name}: weights must be finite, >= 0 and not all 0; got {weights.tolist()}.")
+        if self._iterations < self.flow_burnin and self._has_flow.any() and weights[~self._has_flow].sum() <= 0:
+            raise ValueError(
+                f"{self.branch_name}: during flow_burnin ({self.flow_burnin} iterations) a move without a flow "
+                f"needs a weight; got {weights.tolist()}."
+            )
+        self.move_weights = weights / weights.sum()
+
+    @staticmethod
+    def _check_no_gibbs_setup(move):
+        """Inner moves propose on every parameter of the leaf: reject a ``gibbs_sampling_setup``."""
+        if getattr(move, "gibbs_sampling_setup", None) is not None:
+            raise ValueError(
+                f"{type(move).__name__}: inner moves of the add/remove move propose on every parameter and"
+                " cannot take a gibbs_sampling_setup; split the parameters inside one move instead"
+                " (e.g. eryn.moves.FlowGaussianMove)."
+            )
 
     def _validate_prior(self, prior: ProbDistContainer | list[ProbDistContainer]):
         """Check that the prior is compatible with the branch's coordinates.
@@ -522,14 +579,11 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
     def _fancy_swap_now(self, repeat):
         """Whether the walker-permuting (fancy) temperature swap fires now.
 
-        It fires exactly ONCE per leaf visit, on the FINAL in-model repeat:
+        if ``permute_every`` is a boolean, the swap fires on the final in-model repeat.
+        If ``permute_every`` is an integer, the swap fires every ``permute_every`` repeats.
+        It fires exactly ONCE per leaf visit:
         the in-model stretch repeats run undisturbed, then the ensemble
         permutes across the ladder before the updated sources fold back.
-        :attr:`permute_every` is a pure gate -- ``> 0`` enables, ``<= 0``
-        disables -- not a cadence. The old ``repeat % permute_every`` trigger
-        made the swap unreachable at stock settings (``num_repeats=10`` vs
-        ``permute_every=20`` -> it never fired in any production run) and
-        raised ``ZeroDivisionError`` at ``permute_every == 0``.
 
         Args:
             repeat: index of the current in-model repeat.
@@ -537,7 +591,10 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         Returns:
             ``True`` if the swap should permute walkers on this repeat.
         """
-        return self.permute_every > 0 and repeat == self.num_repeats - 1
+        if isinstance(self.permute_every, bool):
+            return self.permute_every and repeat == self.num_repeats - 1
+        
+        return self.permute_every > 0 and repeat > 0 and (repeat % self.permute_every == 0 or repeat == self.num_repeats - 1)
 
     def _verify_entry_vs_acs(self, prev_logl, cold_ref, leaf):
         """The expose invariant: the cold-chain ``prev_logl`` scored against the
@@ -667,11 +724,6 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         move_name = move.__class__.__name__
         accepted = np.zeros((ntemps_full, self.nwalkers), dtype=bool)
 
-        mask = self._column_mask(move)
-        cols = None if mask is None else mask[leaf]
-        if cols is not None and not cols.any():
-            return accepted  # nothing for this move to propose on this leaf
-
         if _is_flow(move):
             move.active_condition = leaf
             # Temperature-scaled base (see ConditionalFlowMove.active_betas):
@@ -707,33 +759,13 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
             s = {self.branch_name: sets[split]}
             c = {self.branch_name: sets[:split] + sets[split + 1 :]}
 
-            # Get the move-specific proposal. A masked stretch-type move proposes on the full vector with the
-            # Gibbs dimension; a masked flow only sees its own columns. Either way, only the masked columns
-            # change.
+            # Get the move-specific proposal (on every parameter of the leaf)
             if isinstance(move, RedBlueMove):
-                gibbs = {} if cols is None else {"gibbs_ndim": int(cols.sum())}
-                # StretchMove's periodic lift ratio counts only the columns in its Gibbs split (``_inds_run``,
-                # normally set by its own Gibbs iterator, which never runs here); ``s`` holds one leaf
-                masked_lift = cols is not None and hasattr(move, "_inds_run")
-                if masked_lift:
-                    move._inds_run = {self.branch_name: cols[None, :]}
-                try:
-                    q, factors = move.get_proposal(s, c, model.random, **gibbs)
-                finally:
-                    if masked_lift:
-                        move._inds_run = {}
-
-            elif cols is not None:
-                q, factors = move.get_proposal({self.branch_name: s[self.branch_name][..., cols]}, model.random)
-
+                q, factors = move.get_proposal(s, c, model.random)
             else:
                 q, factors = move.get_proposal(s, model.random)
 
-            new_points = q[self.branch_name].reshape((self.ntemps, nwalkers_here, -1))
-            if cols is not None:
-                proposed = new_points[..., cols] if isinstance(move, RedBlueMove) else new_points
-                new_points = old_points.copy()
-                new_points[..., cols] = proposed
+            new_points = q[self.branch_name].reshape((self.ntemps, nwalkers_here, ndim))
 
             # Compute prior of the proposed position
             # new_inds_prior is adjusted if product-space is used
@@ -808,14 +840,14 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
             prev_logp[(temp_inds_update, walker_inds_update)] = logp[keep].flatten()
             prev_logP[(temp_inds_update, walker_inds_update)] = logP[keep].flatten()
 
-            if _is_flow(move):
+            # if _is_flow(move):
                 # log debug information for flow move
-                logger.debug(f"Flow move {move_name} accepted {np.sum(keep)} out of {len(keep.flatten())} proposals for leaf {leaf}.")
+                # logger.debug(f"Flow move {move_name} accepted {np.sum(keep)} out of {len(keep.flatten())} proposals for leaf {leaf}.")
 
-                logger.debug(f"MH factors: {factors.flatten()}")
-                logger.debug(f"prev_logP: {prev_logP_here.flatten()}")
-                logger.debug(f"logP: {logP.flatten()}")
-                logger.debug(f"lnpdiff: {lnpdiff.flatten()}")
+                # logger.debug(f"MH factors: {factors.flatten()}")
+                # logger.debug(f"prev_logP: {prev_logP_here.flatten()}")
+                # logger.debug(f"logP: {logP.flatten()}")
+                # logger.debug(f"lnpdiff: {lnpdiff.flatten()}")
 
         return accepted
 
@@ -839,6 +871,13 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         draw_weights = self._draw_weights()  # flow moves are left out during flow_burnin
         self._iterations += 1
 
+        # snapshot the cold-chain counters so the end-of-step log reports this
+        # step's acceptance rather than the cumulative fraction since launch
+        acc_start = {
+            id(m): (np.array(m.accepted[0], copy=True), m.num_proposals) for m in self._proposing_moves
+        }
+        self_acc_start = (np.array(self.accepted[0], copy=True), self.num_proposals)
+
         if not np.any(state.branches[self.branch_name].inds):
             ntemps, nwalkers = state.branches[self.branch_name].shape[:2]
             _accepted = np.zeros((ntemps, nwalkers), dtype=bool)
@@ -858,9 +897,13 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
 
         ring_buffer = dict() # prepare a ring buffer to store the proposed points to be submitted to an eventual flow proposal.
 
+        if self.record_inner_chain:
+            self._inner_calls += 1
+
         for leaf in leaves_random_order:
 
             leaf_buffer = []
+            inner_chain = []  # the cold chain of every repeat (record_inner_chain)
             # guard against leaves with False
             assert np.all(
                 state.branches[self.branch_name].inds[0, 0, leaf]
@@ -1030,6 +1073,9 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
                     self.branch_name
                 ][:, :, 0]
 
+                if self.record_inner_chain:
+                    inner_chain.append(new_state.branches_coords[self.branch_name][0, :, leaf].copy())
+
                 # Thin the flow-trainer feed: only every flow_buffer_thin-th
                 # snapshot (and always the last) is kept, so the submitted
                 # rows are semi-independent instead of near-duplicate runs
@@ -1043,7 +1089,10 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
                     )
 
             # ll_tmp1 = -1/2 * 4 * self.df * xp.sum(data_residuals[:2].conj() * data_residuals[:2] / psd[:2], axis=(0, 2)).get()
-            ring_buffer[leaf] = np.array(leaf_buffer).reshape(-1, ndim)
+            # (n_snapshots, nwalkers, ndim): the walker axis lets a FlowGaussianMove estimate within-mode spreads
+            ring_buffer[leaf] = np.array(leaf_buffer)
+            if inner_chain:
+                self._add_inner_visit(int(leaf), np.array(inner_chain))
             # add back cold chain sources
             _free_pool()
 
@@ -1070,12 +1119,9 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         if flow_move_available:
             for move in self._proposing_moves:
                 if _is_flow(move):
-                    # a masked flow is trained on its own columns only
-                    mask = self._column_mask(move)
-                    batch = ring_buffer if mask is None else {
-                        leaf: rows[:, mask[leaf]] for leaf, rows in ring_buffer.items()
-                    }
-                    move.submit_by_leaf(batch)
+                    # full rows per walker: the flow move flattens them for its trainer, and a
+                    # FlowGaussianMove slices its flow columns and adapts its Gaussian itself
+                    move.submit_by_leaf(ring_buffer)
                     logger.info("Current repeats submitted to flow move")
         # new_state.log_like[(temp_inds_update, walker_inds_update)] = logl.flatten()
         # new_state.log_prior[(temp_inds_update, walker_inds_update)] = logp.flatten()
@@ -1125,13 +1171,29 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
 
         self.free_gpu_memory()
 
+        def _step_fraction(accepted, num_proposals, start):
+            acc0, n0 = start
+            if num_proposals < n0 or np.shape(acc0) != np.shape(accepted[0]):  # re-seeded mid-step
+                acc0, n0 = 0.0, 0
+            n = num_proposals - n0
+            return float(np.mean((accepted[0] - acc0) / n)) if n > 0 else -1.0
+
+        step_fractions = dict(zip(self._moves_names, [_step_fraction(m.accepted, m.num_proposals, acc_start[id(m)]) for m in self._proposing_moves]))
+        logger.info(
+            f"{self.branch_name} inner moves acceptance fractions (this step, cold chain): "
+            f"{step_fractions}. elapsed: {time.time() - tic:.1f}s"
+        )
+
+        # logger.info(
+        #     f"{self.branch_name} mean accepted fraction (this step, cold chain): "
+        #     f"{_step_fraction(self.accepted, self.num_proposals, self_acc_start):.4f}"
+        # )
+
         logger.debug(
-            "inner moves acceptance fractions: "
-            # f"{ {m.__class__.__name__: (float(np.mean(m.acceptance_fraction[0])) if m.num_proposals else -1.0) for m in self._proposing_moves} }. "
+            "Cumulative inner moves acceptance fractions: "
             f"{dict(zip(self._moves_names, [float(np.mean(m.acceptance_fraction[0])) if m.num_proposals else -1.0 for m in self._proposing_moves]))}. "
             f"elapsed: {time.time() - tic}"
         )
-        logger.debug(f"mean accepted fraction: {np.mean(self.accepted[0] / self.num_proposals)}. elapsed: {time.time() - tic}")
 
 
 
@@ -1182,7 +1244,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
     inner_moves: list of moves and their corresponding weights to be used for proposing new sources for each leaf.
     Tmax: maximum temperature for the temperature control.
     betas_all: array of betas for all leaves and temperatures. Shape is (nleaves_max, ntemps). If None, betas will be initialized as in TemperatureControl.
-    permute_every: gate for the walker-permuting (fancy) temperature swap: ``> 0`` enables it -- once per leaf visit, on the final in-model repeat -- ``<= 0`` disables it. Not a cadence.
+    permute_every:  gate for the walker-permuting (fancy) temperature swap: if bool, True enables, False disables. Fired once per leaf visit, on the final repeat. If int, > 0 is the cadence (in repeats) for the swap, <= 0 disables. Env override for a running config: ``{BRANCH_NAME}_PERMUTE_EVERY``.
     pad_out_of_prior: whether to pad proposed sources that are out of the prior bounds to avoid JIT compilation issues. If True, proposed sources that are out of the prior bounds will be replaced with the first in-prior point. 
     run_async: whether to run the waveform generation and likelihood computation asynchronously for each GPU. If True, the synchronization will happen on the python side after the kernel calls. 
     run_threaded: whether to run the waveform generation and likelihood computation in separate threads for each GPU.
@@ -1203,7 +1265,7 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
         inner_moves: list,
         Tmax: float = np.inf,
         betas_all: np.ndarray = None,
-        permute_every: int = 20,
+        permute_every: int | bool = 20,
         pad_out_of_prior: bool = False,
         run_async: bool = False,
         run_threaded: bool = False,
@@ -1285,6 +1347,14 @@ class MultiGPUResidualAddRemoveMove(ResidualAddOneRemoveOneMove, MultiGPUMoveBas
                 self._waveform_generators.append(
                     self.waveform_gen.__class__(**init_kwargs)
                 )
+
+    def release_original_waveform_gen(self):
+        """Let go of the waveform the replicas were made from: the move keeps the replica of the first split in
+        its place. The proposals use the replicas only, so nothing they compute changes; the original would
+        otherwise stay on the main device next to that device's replica."""
+        replica = self._waveform_generators[0]
+        self.waveform_gen = replica
+        return replica
 
     def free_gpu_memory(self):
         self.acs.free_gpu_memory()

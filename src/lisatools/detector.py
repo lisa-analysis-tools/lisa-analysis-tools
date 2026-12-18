@@ -24,7 +24,6 @@ try:
     import jax.numpy as jnp
 
     jax.config.update("jax_enable_x64", True)
-    os.environ["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
     jax_here = True
 except (ModuleNotFoundError, ImportError):
     jax = None
@@ -190,6 +189,23 @@ class Orbits(LISAToolsParallelModule, ABC):
             t_arr=t_arr, dt=dt, linear_interp_setup=linear_interp_setup
         )
         LISAToolsParallelModule.__init__(self, force_backend=force_backend)
+
+    def __deepcopy__(self, memo):
+        """A distinct object that shares the arrays of a configured orbit.
+
+        :func:`copy_orbits` says why that is correct. Deep copies of a settings tree and each
+        computation's private copy would otherwise put one more table on the device, 1.26 GiB for
+        a Mojito L1 orbit. An unconfigured orbit holds no device arrays and is copied in full.
+        """
+        if self.configured:
+            duplicate = shallow_copy(self)
+            memo[id(self)] = duplicate
+            return duplicate
+        duplicate = self.__class__.__new__(self.__class__)
+        memo[id(self)] = duplicate
+        for name, value in self.__dict__.items():
+            duplicate.__dict__[name] = deepcopy(value, memo)
+        return duplicate
 
     @property
     def frame(self) -> str:

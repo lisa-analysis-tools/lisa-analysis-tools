@@ -38,7 +38,6 @@ def _domain_factory(domain):
 def _processor_init_kwargs(cfg: RunConfig) -> dict:
     orbits = cfg.data.orbits
     orbits_kwargs = orbits.model_dump(exclude={"type"}, exclude_none=True)
-    # orbits_kwargs["force_backend"] = "cpu"
     return dict(
         L1_folder=str(cfg.data.path),
         source_types=list(cfg.data.source_types),
@@ -63,6 +62,7 @@ def _preprocess_kwargs(cfg: RunConfig) -> dict:
         downsample_kwargs=downsample,
         trim_kwargs=dump(data.trim),
         Tobs=data.Tobs,
+        upstream_aafilter_kwargs=dump(data.aafilter),
         alias_correction=data.alias_correction,
     )
 
@@ -76,13 +76,14 @@ def make_general_settings(cfg: RunConfig) -> GeneralSettings:
     _pre_config(cfg)  
 
     run, window, meta = cfg.run, cfg.window, cfg.metadata
-    taper = 1.0 / cfg.domain.min_freq if window.taper_duration == "auto" else window.taper_duration
 
     return GeneralSettings(
         # run
         base_file_name=run.name,
         file_store_dir=os.path.join(str(run.output_dir), ""),  # engine concatenates paths
         submission_parent_folder=None if run.submission_dir is None else str(run.submission_dir),
+        defer_posteriors=list(run.defer_posteriors),
+        residual_walkers=run.residual_walkers,
         random_seed=run.seed,
         num_iterations=run.num_iterations,
         backup_iter=run.backup_iter,
@@ -99,7 +100,7 @@ def make_general_settings(cfg: RunConfig) -> GeneralSettings:
         preprocess_kwargs=_preprocess_kwargs(cfg),
         domain_settings=_domain_factory(cfg.domain),
         window_type=window.type,
-        window_taper_duration=taper,
+        window_taper_duration=cfg.taper_duration,
         normalize_window=window.normalize,
         # sensitivity
         sensitivity_backend_class=_sensitivity_class(cfg.sensitivity.class_name),
@@ -145,6 +146,8 @@ def build_curr_info(cfg: RunConfig):
         rank_info=make_rank_info(cfg),
         setup_function=make_setup_function(cfg, builds),
         source_metadata={name: build.metadata for name, build in builds.items()},
+        # the residuals are built from the (seeded) state through the blocks' Settings.signal_gen
+        rebuild_residuals=True,
     )
     return CurrentInfoGlobalFit(settings)
 

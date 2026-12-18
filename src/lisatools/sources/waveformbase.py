@@ -35,6 +35,7 @@ from ..domains import (
     get_stft_settings,
     pad_td_signal,
     place_td_signal_on_grid,
+    td_grid_offset,
 )
 from ..utils.parallelbase import LISAToolsParallelModule
 from ..utils.typing import NDArrayLike, ArrayModule
@@ -251,7 +252,8 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             # ``domain_settings.t_arr[::nperseg]`` without materializing the
             # full N-sample time array on every access.
             ds = self.domain_settings
-            return ds.t0 + ds.xp.arange(0, ds.N, self.nperseg) * ds.dt
+            # on the waveform's array module: the data settings may live on another backend
+            return ds.t0 + self.xp.arange(0, ds.N, self.nperseg) * ds.dt
         else:
             return None
 
@@ -341,6 +343,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 big_dt=self.nperseg * self.dt,
                 min_freq=self.freq_min,
                 max_freq=self.freq_max,
+                dt=self.dt,  # the data's sample step: not measured from the time stamps
                 force_backend=self.force_backend,
             )
         elif self.analysis_domain == "FD":
@@ -355,6 +358,11 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
 
         raise NotImplementedError(f"Unsupported analysis domain: {self.analysis_domain}")
 
+    #: ``(times shape, left_edges, max_grid_length)`` of the common grid of the times a subclass is about to
+    #: return from ``compute_tdi_channels``, worked out before its kernels are queued; used once by
+    #: :meth:`build_common_grid`.
+    _common_grid_hint = None
+
     def find_bin_edges(
         self, times: NDArrayLike
     ) -> Tuple[NDArrayLike, NDArrayLike]:
@@ -368,18 +376,30 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             Tuple of (left_edges, grid_length) where left_edges are the edges of the bins containing the times, and grid_length is the number of bins spanned by the times.
         """
         times = self.xp.atleast_2d(times)
+        if times.shape[-1] == 0:
+            # no sample inside the data (the sources end before data_t0): the first segment, with nothing in it
+            times = self.xp.full((times.shape[0], 1), self.data_t0, dtype=float)
 
         start_times = times[:, 0]
         end_times = times[:, -1]
 
         if self.analysis_domain == "STFT":
-            # Use integer STFT-segment indices from stft_t_arr.  digitize caps
-            # right_edges_i at len(stft_t_arr)=NT so each source's individual
-            # grid_length is naturally bounded to the data end.
-            left_edges_i = self.xp.digitize(start_times, self.stft_t_arr)
-            right_edges_i = self.xp.digitize(end_times, self.stft_t_arr)
-            left_edges = self.stft_t_arr[left_edges_i - 1]
-            grid_length = (right_edges_i - left_edges_i + 1) * self.nperseg
+            # Segment of the first and last stamp, counted in samples from data_t0 (the stamps sit on the
+            # data grid) and clipped to the data's segments. A source that starts before data_t0, by whole
+            # samples (a batch is cut at the earliest start of its rows) or by the last bit of a float,
+            # belongs to the first segment: build_common_grid drops its samples before that edge. Comparing
+            # the float stamps with the segment edges instead gives index -1 there, i.e. the last segment.
+            stft_t_arr = self.stft_t_arr
+            last_segment = stft_t_arr.shape[0] - 1
+
+            def segment_of(stamps):
+                samples = self.xp.rint((stamps - self.data_t0) / self.dt).astype(int)
+                return self.xp.clip(samples // self.nperseg, 0, last_segment)
+
+            left_segments = segment_of(start_times)
+            right_segments = segment_of(end_times)
+            left_edges = stft_t_arr[left_segments]
+            grid_length = (right_segments - left_segments + 1) * self.nperseg
             
         elif self.analysis_domain == "FD":
             left_edges = self.xp.full(shape=start_times.shape, fill_value=self.data_t0)
@@ -410,9 +430,16 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             channels = channels[None, :, :]  # add a batch dimension
             times = times[None, :]
 
-        left_edges, grid_length = self.find_bin_edges(times)
+        # The grid a subclass found before it queued its kernels (``_common_grid_hint``), if it is of these
+        # times: finding it here reads the longest grid length back from the device, which waits for those
+        # kernels.
+        hint, self._common_grid_hint = self._common_grid_hint, None
+        if hint is not None and hint[0] == times.shape:
+            _, left_edges, max_grid_length = hint
+        else:
+            left_edges, grid_length = self.find_bin_edges(times)
+            max_grid_length = int(grid_length.max())
         num_bin = left_edges.shape[0]
-        max_grid_length = int(grid_length.max())
 
         # STFT per-source safety mask: #todo not really sure we need this, will come back later
         safe_samples_per_source = None
@@ -511,6 +538,12 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             output_domain = self.analysis_domain.upper()
             use_default_domain = True
 
+        if times_in.shape[-1] == 0:
+            # no sample of the signal is inside the data (it ends before data_t0): one zero sample at the data
+            # start, which the branches below pad as any other short signal
+            times_in = self.xp.asarray([self.data_t0], dtype=float)
+            signal_in = self.xp.zeros(signal_in.shape[:-1] + (1,), dtype=signal_in.dtype)
+
         t0_here = times_in[0]
         dt_here = self.dt #float(times_in[2] - times_in[0])
 
@@ -566,7 +599,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 out_settings = self.get_output_settings(padded_times)
             else:
                 out_settings = get_stft_settings(
-                    padded_times, **domain_kwargs, force_backend=self.force_backend
+                    padded_times, **{"dt": dt_here, **domain_kwargs}, force_backend=self.force_backend
                 )
 
             nperseg = out_settings.get_nperseg(dt_here)
@@ -649,18 +682,21 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
 
             signal_fd[start:end] = self.xp.fft.rfft(signal_in[start:end], axis=-1) * self.dt
 
-        freqs = self.xp.fft.rfftfreq(n, d=self.dt)
+        # The frequency bounds are found on the host: they depend on n and dt alone, and a device scalar used
+        # as a slice bound is read back, which waits for everything queued on the device (the response
+        # kernels of this call). Same arithmetic as cupy.fft.rfftfreq, so the values are bit-identical.
+        freqs = np.arange(0, n // 2 + 1, dtype=np.float64) / (n * self.dt)
 
         #keep = (freqs >= self.freq_min) & (freqs <= self.freq_max)
 
         # Find the integer indices corresponding to the frequency bounds
-        start_idx = self.xp.searchsorted(freqs, self.freq_min)
-        end_idx = self.xp.searchsorted(freqs, self.freq_max, side='right')
+        start_idx = int(np.searchsorted(freqs, self.freq_min))
+        end_idx = int(np.searchsorted(freqs, self.freq_max, side='right'))
 
         # Slicing creates a view, avoiding the copy
         signal_out = signal_fd[..., start_idx:end_idx]
 
-        start_freqs = self.xp.full(shape=num_binaries, fill_value=freqs[start_idx])
+        start_freqs = self.xp.full(shape=num_binaries, fill_value=float(freqs[start_idx]))
 
         return signal_out, start_freqs
         # signal_out = signal_fd[..., keep] #try to avoid this copy
@@ -702,15 +738,23 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         arguments or as the last N positional arguments; ``compute_tdi_channels``
         on each subclass is responsible for peeling them off ``*args``.
         """
+        self._common_grid_hint = None  # only a hint made by this call is used
         times, channels = self.compute_tdi_channels(*args, **kwargs)
         left_edges, padded = self.build_common_grid(times, channels)
         return self.transform_to_domain(left_edges, padded)
 
-    def get_signals_for_residuals(self, *args, **kwargs) -> DomainBaseArray:
+    def get_signals_for_residuals(self, *args, output_domain: str | None = None, domain_kwargs: dict | None = None, **kwargs) -> DomainBaseArray:
         """Generate per-source domain-wrapped signals for residual operations.
 
         Sky/response parameters may be supplied either as explicit keyword
         arguments or as the last N positional arguments.
+
+        Args:
+            *args: Positional arguments for the waveform generation.
+            **kwargs: Keyword arguments for the waveform generation.
+            output_domain: Optional string specifying the target domain for the output signals. If None, defaults to the waveform's analysis domain.
+            domain_kwargs: Optional dictionary of additional keyword arguments for the domain settings constructor. If None, the domain settings will be derived from the input times and the chosen output domain.
+        
 
         Returns:
             :class:`DomainBaseArray` of per-source signals, or a single domain
@@ -719,10 +763,67 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         times, channels = self.compute_tdi_channels(*args, **kwargs)
         if times.ndim == 2:
             return DomainBaseArray([
-                self._td_to_output_domain(times_in=times[i], signal_in=channels[i])
+                self._td_to_output_domain(times_in=times[i], signal_in=channels[i], output_domain=output_domain, domain_kwargs=domain_kwargs)
                 for i in range(channels.shape[0])
             ])
-        return self._td_to_output_domain(times_in=times, signal_in=channels)
+        return self._td_to_output_domain(times_in=times, signal_in=channels, output_domain=output_domain, domain_kwargs=domain_kwargs)
+
+    def get_td_signals(
+        self, *args, td_settings: TDSettings | None = None, **kwargs
+    ) -> TDSignal | DomainBaseArray:
+        """Per-source TDI signals in the time domain, unwindowed, on the data sampling grid.
+
+        Args:
+            *args: Waveform arguments, as for :meth:`get_signals_for_residuals`.
+            td_settings: ``None`` keeps each source's own time span, clipped to the data span.
+                A :class:`TDSettings` (the data grid or a sub-span of it, same ``dt``) places every
+                source on that grid.
+            **kwargs: Keyword arguments for the waveform generation.
+
+        Returns:
+            A :class:`TDSignal`, or a :class:`DomainBaseArray` of them for a batch.
+
+        Raises:
+            ValueError: if the sources' samples, or ``td_settings``, are not on the
+                ``data_t0 + k * dt`` grid.
+        """
+        if td_settings is not None:
+            if not np.isclose(td_settings.dt, self.dt):
+                raise ValueError(f"td_settings.dt={td_settings.dt} differs from the data dt={self.dt}.")
+            td_grid_offset(td_settings.t0, self.data_t0, self.dt)
+
+        times, channels = self.compute_tdi_channels(*args, **kwargs)
+        if times.ndim == 2:
+            return DomainBaseArray([
+                self._td_signal_on_grid(times[i], channels[i], td_settings) for i in range(channels.shape[0])
+            ])
+        return self._td_signal_on_grid(times, channels, td_settings)
+
+    def _td_signal_on_grid(
+        self, times: NDArrayLike, channels: NDArrayLike, td_settings: TDSettings | None
+    ) -> TDSignal:
+        """One source's ``(times, channels)`` as a :class:`TDSignal` on its span or on ``td_settings``."""
+        data = self.domain_settings
+        n = times.shape[-1]
+        k0 = td_grid_offset(times[0], data.t0, data.dt)
+        if td_grid_offset(times[-1], data.t0, data.dt) != k0 + n - 1:
+            raise ValueError("get_td_signals needs samples uniformly spaced by the data dt.")
+
+        if td_settings is None:
+            # the source's own span, clipped to the data (no overlap: left as is; add_signal skips it)
+            start, end = max(k0, 0), min(k0 + n, data.N)
+            if start >= end:
+                start, end = k0, k0 + n
+            td_settings = TDSettings(
+                N=end - start, dt=data.dt, t0=data.t0 + start * data.dt, force_backend=self.force_backend
+            )
+        k_out = td_grid_offset(td_settings.t0, data.t0, data.dt)
+
+        out = self.xp.zeros(channels.shape[:-1] + (td_settings.N,), dtype=channels.dtype)
+        lo, hi = max(k0, k_out), min(k0 + n, k_out + td_settings.N)
+        if lo < hi:
+            out[..., lo - k_out:hi - k_out] = channels[..., lo - k0:hi - k0]
+        return TDSignal(out, TDSettings(*td_settings.args, t0=td_settings.t0, force_backend=self.force_backend))
 
 
 class TDPyResponseWaveformBase(TDWaveformBase):
@@ -822,7 +923,9 @@ class TDPyResponseWaveformBase(TDWaveformBase):
 
         Returns:
             Tuple of (times_batch, h_plus_batch, h_cross_batch),
-            each of shape (Nbatch, Ntimes).
+            each of shape (Nbatch, Ntimes), optionally followed by ``num_pad``
+            (shape (Nbatch,)): the number of leading padding samples of each
+            source (see :meth:`_apply_response`).
 
         """
         raise NotImplementedError(
@@ -838,8 +941,15 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         ra: float | NDArrayLike,
         dec: float | NDArrayLike,
         merger_time: float | NDArrayLike,
+        num_pad: NDArrayLike | None = None,
     ) -> Tuple[NDArrayLike, NDArrayLike]:
         """Apply the TDI response to a batch of sources.
+
+        Every source's output depends only on its own parameters, never on its
+        batch companions: the response edge zeroing (``buffer_time``) and the
+        pre-``data_t0`` cut are applied per source, relative to that source's own
+        first valid sample, so a source gives the same template alone, in a pair
+        or inside any batch (up to the zero-filled extent of the shared array).
 
         Args:
             t_arr: Time array relative to zero, shape (Ntimes,) or (Nbatch, Ntimes).
@@ -848,9 +958,15 @@ class TDPyResponseWaveformBase(TDWaveformBase):
             ra: Right ascension in radians, float or shape (Nbatch,).
             dec: Declination in radians, float or shape (Nbatch,).
             merger_time: Time of merger in seconds (relative to waveform_t0), float or shape (Nbatch,).
+            num_pad: Optional number of leading padding samples per source, shape (Nbatch,).
+                When sources of different lengths are stacked into a common array (see
+                :meth:`PhenomTHMWaveformBase.trim_and_shift_times`), source ``b``'s own
+                waveform starts at index ``num_pad[b]``. ``None`` means no padding (every
+                source starts at index 0).
 
         Returns:
             Tuple of (times_batch, channels_batch) where times_batch is the time array after shifting and padding with shape (Nbatch, Ntimes), and channels_batch is the TDI response with shape (Nbatch, num_channels, num_times).
+            For a scalar (single-source) call the batch axis is dropped: (Ntimes,) and (num_channels, Ntimes).
         """
         single_source = isinstance(ra, float)
 
@@ -924,14 +1040,14 @@ class TDPyResponseWaveformBase(TDWaveformBase):
             self._orbit_t_extrema = _extrema
         _orbit_t_min, _orbit_t_max, _ltt_t_min, _ltt_t_max = _extrema
 
-        _t0_arr = shifted_t_arr[:, 0]
-        _t_last_arr = shifted_t_arr[:, -1]
-        _t0_min = float(_t0_arr.min())
-        _t0_max = float(_t0_arr.max())
-        _t_last_min = float(_t_last_arr.min())
-        _t_last_max = float(_t_last_arr.max())
-
         if DEBUG_MODE:
+            _t0_arr = shifted_t_arr[:, 0]
+            _t_last_arr = shifted_t_arr[:, -1]
+            _t0_min = float(_t0_arr.min())
+            _t0_max = float(_t0_arr.max())
+            _t_last_min = float(_t_last_arr.min())
+            _t_last_max = float(_t_last_arr.max())
+            
             _has_nan = bool(
                 self.xp.isnan(strain).any() or self.xp.isnan(shifted_t_arr).any()
             )
@@ -957,15 +1073,15 @@ class TDPyResponseWaveformBase(TDWaveformBase):
                     f"(nan={_has_nan}, inf={_has_inf}, merger_time={merger_time}, t0=[{_t0_min}, {_t0_max}])."
                 )
 
-        if _orbit_t_min is not None and (
-            _t0_min < _orbit_t_min or _t_last_max > _orbit_t_max
-        ):
-            raise ValueError(
-                f"_apply_response: requested time window [{_t0_min:.6e}, {_t_last_max:.6e}] "
-                f"falls outside orbit sc_t range [{_orbit_t_min:.6e}, {_orbit_t_max:.6e}]. "
-                f"This would cause the response CUDA kernel to read out-of-bounds. "
-                f"merger_time={merger_time}, t_arr[0]={float(t_arr[:, 0].min()):.6e}."
-            )
+            if _orbit_t_min is not None and (
+                _t0_min < _orbit_t_min or _t_last_max > _orbit_t_max
+            ):
+                raise ValueError(
+                    f"_apply_response: requested time window [{_t0_min:.6e}, {_t_last_max:.6e}] "
+                    f"falls outside orbit sc_t range [{_orbit_t_min:.6e}, {_orbit_t_max:.6e}]. "
+                    f"This would cause the response CUDA kernel to read out-of-bounds. "
+                    f"merger_time={merger_time}, t_arr[0]={float(t_arr[:, 0].min()):.6e}."
+                )
 
         # Sub-dt grid alignment: the response builds an internal time array
         #     t_arr = arange(N) * dt + (t0 + t0_shift_to_data)
@@ -979,6 +1095,34 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         # |t0_shift_to_data| is now in (-dt/2, dt/2], satisfying
         # pyResponseTDI's assert(|t0_shift_to_data| < dt).
 
+        first_label = shifted_t_arr[:, 0] + t0_shift_to_data
+        start_inds = self.xp.maximum(
+            0, self.xp.rint((self.data_t0 - first_label) / self.dt).astype(int)
+        )
+        # Per-source leading-sample trim collapsed to ONE shared cut. Use the MIN
+        # across sources, not the max: the max over-trims every source whose own
+        # start_ind is smaller, silently discarding valid in-window signal from
+        # later-starting sources in a heterogeneous batch. The min drops only
+        # samples that are before data_t0 for *every* source; any per-source
+        # remainder before data_t0 is zeroed below (as the single-source trim
+        # would have removed it). For a single source min == max.
+        start_ind = int(start_inds.min())
+
+        # The common grid of the times returned below, found here, before the response kernels are queued:
+        # afterwards the read-back of its longest length would wait for them (see build_common_grid). The
+        # first and last returned labels are shifted_t_arr[:, start_ind] and the last one before the buffer.
+        # No hint when nothing is returned (every source ends before data_t0): there is no first label, and
+        # build_common_grid finds the grid of the empty times itself.
+        n_times_out = shifted_t_arr.shape[1] - num_buffer_ponts - start_ind
+        if self.analysis_domain in ("STFT", "FD") and n_times_out > 0:
+            end_labels = self.xp.stack(
+                (shifted_t_arr[:, start_ind], shifted_t_arr[:, -num_buffer_ponts - 1]), axis=1
+            ) + t0_shift_to_data[:, None]
+            left_edges_hint, grid_length_hint = self.find_bin_edges(end_labels)
+            # 2-D shape: build_common_grid adds the batch axis of a single source before it compares
+            times_shape = (shifted_t_arr.shape[0], n_times_out)
+            self._common_grid_hint = (times_shape, left_edges_hint, int(grid_length_hint.max()))
+
         # pyResponseTDI's batched API (array lam/beta/t0 + run_async +
         # t0_shift_to_data) is fully implemented — call it directly.
         self.response.get_projections(
@@ -987,12 +1131,16 @@ class TDPyResponseWaveformBase(TDWaveformBase):
             t0_shift_to_data=t0_shift_to_data,
         )
 
-        tdis = self.xp.array(self.response.get_tdi_delays(run_async=self.run_async)) # (Nbatch, num_channels, Ntimes) if batched else (num_channels, Ntimes)
-        if len(tdis.shape) == 3:
+        # get_tdi_delays returns one entry per channel, each (Ntimes,) for a batch
+        # of one and (Nbatch, Ntimes) otherwise. Normalise to (Nbatch, num_channels,
+        # Ntimes) so a batch of size 1 goes through exactly the same path as B > 1.
+        tdis = self.xp.array(self.response.get_tdi_delays(run_async=self.run_async))
+        if tdis.ndim == 2:
+            tdis = tdis[None, :, :]
+        else:
             tdis = tdis.transpose(1, 0, 2)
 
-        tdis = tdis[..., :-num_buffer_ponts] # remove the padded points
-        tdis[..., :num_buffer_ponts] = 0.0  # zero out the corrupted points at the start
+        tdis = tdis[..., :-num_buffer_ponts]  # remove the right-padded points
         shifted_t_arr = shifted_t_arr[:, :-num_buffer_ponts]
 
         # Apply the sub-dt shift to the time labels so they describe what the
@@ -1009,30 +1157,34 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         # e^{-i 2*pi f dt} phase ramp in FD; fired ~1% of evaluations when data_t0
         # is off-grid). The rint() below already absorbs the sub-ULP residual, so
         # the modulo step is dropped entirely.
-        start_inds = self.xp.maximum(
-            0, self.xp.rint((self.data_t0 - shifted_t_arr[:, 0]) / self.dt).astype(int)
-        )
-        # Per-source leading-sample trim collapsed to ONE shared cut. Use the MIN
-        # across sources, not the max: the max over-trims every source whose own
-        # start_ind is smaller, silently discarding valid in-window signal from
-        # later-starting sources in a heterogeneous batch. The min drops only
-        # samples that are before data_t0 for *every* source; any per-source
-        # remainder before data_t0 is handled downstream (build_common_grid masks
-        # negative grid indices; the residual path re-aligns per source). For a
-        # single source min == max, so that path is unchanged.
-        start_ind = int(start_inds.min())
+
+        # Per-source edge zeroing. The response kernels only fill output samples
+        # >= tdi_start_ind (= num_buffer_ponts) of the shared array: earlier samples
+        # would need delayed/interpolated strain from before the start of the input
+        # array. That garbage region is batch-common, but each source's own waveform
+        # starts at its own first valid sample ``num_pad[b]``. Zero the first
+        # ``buffer_time`` *of each source's own waveform* (plus its leading padding),
+        # and everything before data_t0 for that source (what the single-source trim
+        # removes), so the output never depends on the batch companions' lengths.
+        batch_size, _, n_out = tdis.shape
+        if num_pad is None:
+            first_valid = self.xp.zeros(batch_size, dtype=int)
+        else:
+            first_valid = self.xp.asarray(num_pad).astype(int).reshape(batch_size)
+        zero_until = self.xp.maximum(first_valid + num_buffer_ponts, start_inds)
+        keep = self.xp.arange(n_out)[None, :] >= zero_until[:, None]  # (Nbatch, Ntimes)
+        # In place: ``tdis`` is a view of the fresh array built from the response
+        # output above (output buffers are zero-initialised, so no NaN * 0).
+        tdis *= keep[:, None, :]
 
         if start_ind > 0:
             shifted_t_arr = shifted_t_arr[:, start_ind:]
             tdis = tdis[..., start_ind:]
-        
-        # now remove the extra time dimensions if we only had one source (to be consistent with the single-source path)
+
+        # scalar (single-source) call: drop the batch axis -> (Ntimes,), (num_channels, Ntimes)
         if single_source:
             shifted_t_arr = shifted_t_arr[0]
-            if tdis.ndim == 3:
-                # legacy-response fallback keeps a batch axis; squeeze to the
-                # (num_channels, Ntimes) single-source contract.
-                tdis = tdis[0]
+            tdis = tdis[0]
 
         # if _saved_device is not None and _saved_device != _response_device_id:
         #     self.xp.cuda.runtime.setDevice(_saved_device)
@@ -1069,9 +1221,14 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         batching natively), then optionally projects all signals onto a common STFT
         grid when ``self.force_uniform_stft`` is True.
         """
-        times_batch, hplus_batch, hcross_batch = self.wave_gen_batch(*args, ra, dec, merger_time, **kwargs)
+        # wave_gen_batch returns (times, h_plus, h_cross) or, when the sources were
+        # left-padded to a common length, (times, h_plus, h_cross, num_pad).
+        times_batch, hplus_batch, hcross_batch, *rest = self.wave_gen_batch(*args, ra, dec, merger_time, **kwargs)
+        num_pad = rest[0] if rest else None
 
-        return self._apply_response(times_batch, hplus_batch, hcross_batch, ra, dec, merger_time)
+        return self._apply_response(
+            times_batch, hplus_batch, hcross_batch, ra, dec, merger_time, num_pad=num_pad
+        )
 
     def compute_tdi_channels(
         self,

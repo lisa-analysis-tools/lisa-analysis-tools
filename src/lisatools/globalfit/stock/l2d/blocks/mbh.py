@@ -65,6 +65,7 @@ class MBHBlock(SourceBlock):
     SETTINGS_NAME: ClassVar[str] = "MBHSettings"
     SETUP_NAME: ClassVar[str] = "MBHSetup"
     SEARCH_INTERFACE: ClassVar[str] = "MBHBSearchInterface"
+    TD_WAVEFORM_METHOD: ClassVar[str | None] = "get_td_signals"
     PE_MOVES: ClassVar[dict[str, PEMove]] = {
         "TDMBHSpecialMove": PEMove(SPECIAL_MOVES, SPECIAL_SOURCE_MOVE_FILLED),
         "MBHMoveBuilder": PEMove(GENERIC_MOVES, GENERIC_SOURCE_MOVE_FILLED, forwards_to=RESIDUAL_MOVE),
@@ -87,7 +88,7 @@ class MBHBlock(SourceBlock):
         if not any(move.class_name == "SkyMove" for move in self.inner_moves or []):
             return {}
         ind_map = sky_ind_map(info["basis"], self.SKY_BASIS)
-        to_lisa, from_lisa = make_sky_wrappers(ctx.general.orbits, ctx.cfg.data.reference_time, ind_map)
+        to_lisa, from_lisa = make_sky_wrappers(ctx.general.orbits, self.waveform_t0(ctx), ind_map)
         return {
             "SkyMove": dict(
                 ind_map=ind_map, coord_frame="icrs", to_lisa_frame=to_lisa, from_lisa_frame=from_lisa

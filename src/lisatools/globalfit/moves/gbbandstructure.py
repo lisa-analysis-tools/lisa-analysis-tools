@@ -15,6 +15,29 @@ Device policy: the edge walk is a sequential scalar recurrence (edge ``b + 1``
 depends on edge ``b``), so it always runs on the host. The builder takes an
 ``xp`` argument and moves the finished edge array once, so a GPU run holds its
 edges on the device and :meth:`GBBandStructure.assign` never transfers.
+
+The f0 margin: an in-model step may take a source past an edge of its band by
+``STFT_F0_LIMIT_FRACTION`` of the band width, so the f0 limits of adjacent
+bands overlap. Bands of the same parity are updated together and lie one band
+apart, so the room for a wider margin is set by where such a pair meets:
+
+* their f0 limits touch at a margin of ``W[b + 1] / (W[b] + W[b + 2])``, which
+  is 1/2 for bands of equal width ``W``;
+* the worst-case signals of two sources at those limits touch earlier, at about
+  ``(1 - 1/k) / 2``: 0.375 for ``k = 4``. The signal reaches beyond ``f0`` by the
+  Doppler swing to one side, the drift at the prior's fdot bound over the
+  record, and half the window and sideband floor.
+
+Where the width grows from band to band, the room is smaller. For the layout of
+713 days from 0.1 mHz (1733 bands) the two values are 0.50 and 0.36 to 0.375
+below 10 mHz, 0.45 and 0.33 near 14 mHz, 0.41 and 0.30 for bands 1728 and 1730,
+and 0.29 and 0.22 for the highest interior pair, bands 1729 and 1731 (the width
+grows there by a factor 2.9 from one band to the next). The worst-case signals
+of that pair therefore overlap at the present margin of 1/4.
+
+Open: whether to widen the margin, and whether the highest bands need a margin
+of their own. The question came from an excess of ``f0`` next to band edges that
+the moves show with the likelihood off; its cause is not established.
 """
 
 from __future__ import annotations
@@ -36,6 +59,7 @@ __all__ = [
     "STFT_F0_LIMIT_FRACTION",
     "STFT_TIER_SPLIT_HZ",
     "gb_band_structure",
+    "plot_band_layout",
     "stft_band_structure",
     "stft_band_width_hz",
     "stft_reach_hz",
@@ -48,11 +72,15 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 # Fitted mass-transfer constants
-_MT_AMPLITUDE_HZ_PER_S = 1.0e-20
+_MT_AMPLITUDE_HZ_PER_S = 2.0e-20
 _MT_PIVOT_HZ = 4.0e-4
 _MT_SLOPE = 16.0 / 3.0
 #: Above this no stably mass-transferring binary exists (weak tidal coupling)
 _MT_CUTOFF_HZ = 0.08283142425665438
+#: Chirp mass at which radiation reaction reaches the mojito prior's positive fdot bound
+#: (``get_fdot_mojito``: 3e-21 Hz/s at 0.1 mHz, slope 11/3, so 1.69201 Msun at every frequency),
+#: rounded up so the envelope covers the prior.
+_RADIATION_MC_MAX_MSUN = 1.6921
 
 # Fitted correction on the combined sideband-plus-window floor at 99% containment over (alpha, Tobs).
 _FC_ALPHA = np.array([0.0, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0])
@@ -131,7 +159,7 @@ def tukey_floor_bins(q: float = 0.99, alpha: float = 0.11574,
 def worst_case_fdot_hz_per_s(
     f0_hz,
     MT_fmax: Optional[float] = _MT_CUTOFF_HZ,
-    Mc_max_msun: float = 1.4
+    Mc_max_msun: float = _RADIATION_MC_MAX_MSUN
 ) -> np.ndarray:
     """Largest ``|fdot|`` either population branch allows, in Hz/s."""
     f0_hz = np.asarray(f0_hz, dtype=float)
@@ -364,9 +392,15 @@ def stft_band_structure(domain_settings: STFTSettings, alpha: float, *,
 # ======================================================================
 # Store windows: the pixel window a band cell reserves
 # ======================================================================
+# ? Open: a wider margin, or one per band. The highest pair of same-parity bands has less room than 1/4
+# ? for its worst-case signals; the numbers are in the module docstring ("The f0 margin").
+#: Share of a band's width by which an in-model step may take a source's ``f0`` past each band edge.
 STFT_F0_LIMIT_FRACTION = 1/4
 #: Bands whose lower edge is below this frequency are Tier 1, the others Tier 2.
 STFT_TIER_SPLIT_HZ = 1.0e-2
+#: Smallest cell width of a width class, in bins. The 89 full-band bands that would form a 32-bin
+#: class take 2.5 % more memory per cell here, and the schedulers run one class fewer.
+STFT_MIN_CLASS_WIDTH = 64
 
 
 def stft_reach_hz(f0_hz, tobs_s: float, epoch_offset_s: float = 0.0):
@@ -390,7 +424,7 @@ def stft_reach_hz(f0_hz, tobs_s: float, epoch_offset_s: float = 0.0):
 def stft_store_windows(structure: GBBandStructure,
                        domain_settings: STFTSettings, *,
                        n_side_bins: int, epoch_offset_s: float,
-                       guard_low: int = 5, guard_high: int = 3,
+                       guard_bins: int = 3,
                        f0_limit_fraction: float = STFT_F0_LIMIT_FRACTION) -> tuple:
     """Inclusive ``(j_lo, j_hi)`` grid bins each band cell must hold.
 
@@ -401,9 +435,10 @@ def stft_store_windows(structure: GBBandStructure,
     Rounded strictly OUTWARD, so a source's worst-case reach can never fall
     outside the pixels its own band cell owns.
 
-    The guard absorbs error in the reach model, not window leakage. It is
-    larger below 1 mHz because the carrier track spikes near antenna-pattern
-    nulls there.
+    The guard absorbs error in the reach model, not window leakage, and is the
+    same at every frequency: the reach bounds the kinematic carrier that DFFR
+    uses. A carrier taken from the TDI phase can spike past it near
+    antenna-pattern nulls.
 
     ``n_side_bins`` and ``epoch_offset_s`` have no default, so a window cannot drift from the
     comp's stencil or its ``t_ref``. The f0 range is the band widened by ``f0_limit_fraction``
@@ -423,9 +458,7 @@ def stft_store_windows(structure: GBBandStructure,
     reach_hz = np.maximum(stft_reach_hz(f0_lo_hz, structure.tobs_s, epoch_offset_s),
                           stft_reach_hz(f0_hi_hz, structure.tobs_s, epoch_offset_s))
 
-    guard = np.where(band_lo_hz < 1.0e-3, guard_low, guard_high)
-
-    pad_hz = (n_side_bins + guard) * structure.grid_df_hz
+    pad_hz = (n_side_bins + guard_bins) * structure.grid_df_hz
 
     j_lo = np.floor((f0_lo_hz - reach_hz - pad_hz - f_grid_min_hz)
                     / structure.grid_df_hz)
@@ -455,6 +488,29 @@ class STFTStoreWindows:
     def buffer_width(self) -> int:
         """Width of every band buffer until the schedulers split by tier."""
         return int(max(self.tier_width.values()))
+
+    @property
+    def class_width(self) -> np.ndarray:
+        """Cell width of each band's width class: the smallest power of two that holds its window.
+
+        At least ``STFT_MIN_CLASS_WIDTH`` and at most the grid.
+        """
+        own_width = self.j_hi - self.j_lo + 1
+        power_of_two = 2 ** np.ceil(np.log2(own_width)).astype(np.int64)
+        return np.minimum(np.maximum(power_of_two, STFT_MIN_CLASS_WIDTH), self.n_grid_bins)
+
+    @property
+    def noise_bins(self) -> int:
+        """Active bins, from bin 0, that hold every interior cell, for its class width and for ``buffer_width``.
+
+        A cell starts where :meth:`window_starts` puts it, so the noise rows of the cells may stop here.
+        """
+        bands = np.arange(1, self.j_lo.size - 1) if self.j_lo.size >= 3 else np.arange(self.j_lo.size)
+        cell_ends = [
+            np.clip(self.j_lo[bands], 0, self.n_grid_bins - width) + width
+            for width in (self.class_width[bands], self.buffer_width)
+        ]
+        return int(min(self.n_grid_bins, max(int(np.max(ends)) for ends in cell_ends)))
 
     def window_starts(self, band_inds, width: int) -> np.ndarray:
         """First active bin of the window of each cell in ``band_inds``, for ``width``-bin cells."""
@@ -487,6 +543,44 @@ def stft_store_window_layout(structure: GBBandStructure,
     return STFTStoreWindows(j_lo=j_lo, j_hi=j_hi, tier=tier, tier_width=tier_width,
                             n_grid_bins=int(domain_settings.NF_active),
                             n_side_bins=int(n_side_bins))
+
+
+def plot_band_layout(structure: GBBandStructure, store_windows: STFTStoreWindows,
+                     source_f0_hz, filename: str) -> None:
+    """Save each band's width, store window, cell width and number of sources against frequency.
+
+    The widths are in pixels of the STFT frequency grid; ``source_f0_hz`` holds the f0 of the
+    sources to count, for example one walker's.
+    """
+    import matplotlib.pyplot as plt
+
+    edges_hz = asnumpy(structure.edges_hz)
+    band_inds = np.searchsorted(edges_hz, np.asarray(asnumpy(source_f0_hz), dtype=float), side="right") - 1
+    in_bands = (band_inds >= 0) & (band_inds < structure.n_bands)
+    sources_per_band = np.bincount(band_inds[in_bands], minlength=structure.n_bands)
+
+    figure, (width_axes, source_axes) = plt.subplots(
+        2, 1, sharex=True, height_ratios=(2, 1), figsize=(8.0, 6.0), layout="constrained"
+    )
+    # * Windows and cells of the interior bands only: the moves never build cells for the two guard bands.
+    interior = slice(1, -1) if structure.n_bands >= 3 else slice(None)
+    interior_edges_hz = edges_hz[1:-1] if structure.n_bands >= 3 else edges_hz
+    widths = (
+        ("band width", edges_hz, np.diff(edges_hz) / structure.grid_df_hz, "#2a78d6"),
+        ("store window", interior_edges_hz, (store_windows.j_hi - store_windows.j_lo + 1)[interior], "#eb6834"),
+        ("cell (width class)", interior_edges_hz, store_windows.class_width[interior], "#1baf7a"),
+    )
+    # ? baseline None: no drop to zero at the ends, which a log axis cannot show.
+    for label, stair_edges_hz, values, color in widths:
+        width_axes.stairs(values, stair_edges_hz, baseline=None, color=color, linewidth=1.2, label=label)
+    width_axes.set(xscale="log", yscale="log", ylabel="width [STFT bins]")
+    width_axes.legend(frameon=False)
+    source_axes.stairs(sources_per_band, edges_hz, color="#52514e", linewidth=1.2)
+    source_axes.set(xlabel="frequency [Hz]", ylabel="sources per band", xlim=(edges_hz[0], edges_hz[-1]))
+    for axes in (width_axes, source_axes):
+        axes.grid(color="#e1e0d9", linewidth=0.5)
+    figure.savefig(filename, dpi=150)
+    plt.close(figure)
 
 
 # ======================================================================

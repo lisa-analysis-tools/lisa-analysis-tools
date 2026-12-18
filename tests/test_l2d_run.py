@@ -109,6 +109,13 @@ class BuildCurrInfoTest(_Run):
         # the engine works on a deep copy; the setup function is kept by reference
         self.assertIs(curr.current_info.setup_function, settings.setup_function)
 
+    def test_residual_walkers_are_on_the_general_info_the_run_reads(self):
+        # GlobalFit reads curr.general_info.residual_walkers when it writes the submission at the end of a run
+        self.assertIsNone(build_curr_info(load_run(write_run_folder(self.root / "all"))).general_info.residual_walkers)
+        run = {**cpu_raw()["run"], "residual_walkers": 2}
+        curr = build_curr_info(load_run(write_run_folder(self.root / "two", run=run)))
+        self.assertEqual(curr.general_info.residual_walkers, 2)
+
     def test_disabled_blocks_are_left_out(self):
         cfg = load_run(write_run_folder(self.root / "run", psd={"type": "psd", "priors": NOISE_PRIOR, "enabled": False}))
         self.assertEqual(build_curr_info(cfg).branch_names, [])

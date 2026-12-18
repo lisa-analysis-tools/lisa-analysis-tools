@@ -41,9 +41,10 @@ from lisatools.globalfit.stock.l2d.io import load_run
 from lisatools.globalfit.stock.l2d.load_settings import build_curr_info
 from lisatools.utils.constants import YRSID_SI
 
+from tests.test_l2d_io import stand_in_jax_gpu_pin
 from tests.test_l2d_load_settings import FakeL1
 from tests.test_l2d_run import fake_mpi4py, load_script
-from tests.test_l2d_sources import EMRI_WAVEFORM_MODULE, make_fake_emri_waveform_module
+from tests.test_l2d_sources import EMRI_WAVEFORM_MODULE, MBH_CATALOGUE_ENTRY, make_fake_emri_waveform_module
 
 INTERFACE = Path(__file__).resolve().parents[1] / "gf_dev" / "interface"
 EMRI_MBH_PSD = INTERFACE / "emri_mbh_psd"
@@ -108,14 +109,39 @@ def on_cpu(folder: Path, root: Path) -> Path:
     return run
 
 
+# An EMRI catalogue entry in the mojito columns (physical values; only the diagnostic plots' truths read them)
+EMRI_CATALOGUE_ENTRY = dict(
+    PrimaryMassSSBFrame=1e6, SecondaryMassSSBFrame=10.0, PrimarySpinParameter=0.9, SemiLatusRectum=12.0,
+    Eccentricity=0.3, InclinationAngle=0.5, LuminosityDistance=1000.0, PolarAnglePrimarySpin=1.0,
+    AzimuthalAnglePrimarySpin=2.0, AzimuthalPhase=0.5, PolarPhase=1.5, RadialPhase=2.5, RightAscension=2.0,
+    Declination=0.3,
+)
+
+
+class FakeL1WithCatalogue(FakeL1):
+    """FakeL1 with the catalogue a real L1 folder holds for the requested source ids: the blocks' catalog searches
+    read it when the run is built (``catalog_truths``)."""
+
+    ENTRIES = {"mbhb": ("MBHB", MBH_CATALOGUE_ENTRY), "emri": ("EMRI", EMRI_CATALOGUE_ENTRY)}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        source_ids = FakeL1.received["source_ids"]
+        self.catalogue = {
+            key: {int(i): dict(entry) for i in source_ids[name]}
+            for name, (key, entry) in self.ENTRIES.items() if name in source_ids
+        }
+
+
 class _Port(unittest.TestCase):
     def setUp(self):
+        stand_in_jax_gpu_pin(self)  # the folders are written for GPUs (compute.gpus); on_cpu copies switch to cpu
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         for patcher in (
             mock.patch.dict(_sys.modules, {EMRI_WAVEFORM_MODULE: make_fake_emri_waveform_module()}),
-            mock.patch.dict(load_settings.LOADERS, {"mojito_l1": FakeL1}),
+            mock.patch.dict(load_settings.LOADERS, {"mojito_l1": FakeL1WithCatalogue}),
             mock.patch.dict(_sys.modules, fake_mpi4py(rank=0)),
         ):
             patcher.start()
@@ -208,6 +234,76 @@ class EmriMbhPsdTest(_Port):
         g = curr.general_info
         self.assertEqual((g.start_freq, g.end_freq, g.random_seed), (1e-4, 2.9e-2, 103209))
         self.assertEqual(g.window_taper_duration, 1 / 1e-4)
+
+    def test_flow_on_a_parameter_subset_builds_a_flow_gaussian_move(self):
+        from types import SimpleNamespace
+
+        from eryn.moves import ConditionalFlowMove, FlowGaussianMove
+
+        from lisatools.globalfit.stock.l2d.blocks.base import BuildContext, make_flow_move
+
+        run = on_cpu(EMRI_MBH_PSD, self.root)
+        mbh_yaml = run / "blocks" / "mbh.yaml"
+        raw = yaml.safe_load(mbh_yaml.read_text())
+        params = ["logM", "q", "s1z", "s2z", "d_L", "phi_ref", "t_c"]
+        raw["flow"].update(parameters=params, gaussian={"adapt_cov": True, "mode": "am"})
+        mbh_yaml.write_text(yaml.safe_dump(raw, sort_keys=False))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cfg = load_run(run)
+
+        # the flow move alone (the full build needs the data backend): a basis holding the flow's names
+        basis = ["logM", "q", "s1z", "s2z", "d_L", "t_c", "phi_ref", "cos_i", "lam", "sin_beta", "psi"]
+        info = {"basis": basis, "periodic": {"mbh": {"phi_ref": 2 * np.pi, "lam": 2 * np.pi}}}
+        ctx = BuildContext(cfg=cfg, general=SimpleNamespace(artifacts_file_dir=str(self.root)))
+        move = make_flow_move(cfg.blocks["mbh"], ctx, info, nleaves=6)
+
+        self.assertIsInstance(move, FlowGaussianMove)
+        np.testing.assert_array_equal(move.flow_params, np.isin(basis, params))
+        self.assertEqual(move.flow.dims, len(params))
+        flow_names = [n for n in basis if n in params]  # the flow's columns are in basis order
+        self.assertEqual(move.flow.data_transform.periodic, {flow_names.index("phi_ref"): (0.0, 2 * np.pi)})
+        self.assertTrue(move.adapt_cov)
+        self.assertEqual(move.flow_prob, 0.5)  # random choice of half by default
+        self.assertIsNone(move.gibbs_sampling_setup)
+        self.assertIn("worker_device", move.executor_init_kwargs)
+
+        # the flow on every parameter stays a plain ConditionalFlowMove
+        move = make_flow_move(cfg.blocks["emri"], ctx, {"basis": basis, "periodic": None}, nleaves=2)
+        self.assertIs(type(move), ConditionalFlowMove)
+        self.assertEqual(move.flow.dims, len(basis))
+
+    def test_flow_trainer_runs_on_the_cpu_without_flow_gpu(self):
+        from types import SimpleNamespace
+
+        from lisatools.globalfit.stock.l2d.blocks.base import BuildContext, make_flow_move
+
+        # the port as written (cuda backend), less compute.flow_gpu
+        run = self.root / EMRI_MBH_PSD.name
+        shutil.copytree(EMRI_MBH_PSD, run, ignore=shutil.ignore_patterns("out"))
+        raw = yaml.safe_load((run / "global.yaml").read_text())
+        del raw["compute"]["flow_gpu"]
+        (run / "global.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            cfg = load_run(run)
+        self.assertNotEqual(cfg.compute.backend, "cpu")
+        self.assertIsNone(cfg.compute.flow_gpu)
+
+        basis = ["logM", "logq", "s1z", "s2z", "d_L", "t_c", "phi_ref", "cos_i", "lam", "sin_beta", "psi"]
+        ctx = BuildContext(cfg=cfg, general=SimpleNamespace(artifacts_file_dir=str(self.root)))
+        move = make_flow_move(cfg.blocks["mbh"], ctx, {"basis": basis, "periodic": None}, nleaves=6)
+        self.assertEqual(move.executor_init_kwargs["worker_device"], "cpu")
+
+    def test_flow_gaussian_needs_parameters(self):
+        from pydantic import ValidationError
+
+        from lisatools.globalfit.stock.l2d.blocks.base import FlowSpec
+
+        with self.assertRaisesRegex(ValidationError, "give parameters too"):
+            FlowSpec(weight=1.0, model={"class": "ZukoFlow"}, gaussian={"adapt_cov": True})
+        with self.assertRaisesRegex(ValidationError, "filled in by the builder"):
+            FlowSpec(weight=1.0, parameters=["a"], model={"class": "ZukoFlow"}, gaussian={"flow_params": [True]})
 
 
 if __name__ == "__main__":
