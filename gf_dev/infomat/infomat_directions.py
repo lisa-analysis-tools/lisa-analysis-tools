@@ -371,3 +371,86 @@ def run_emri_test(
     np.savez(f"{save_prefix}_results.npz", **output)
     logger.info("covariances saved to %s_results.npz (%d waveforms in total)", save_prefix, calls[0])
     return output
+
+
+# ------------------------------------------------------------------------------------------------ seeds
+def draw_inside_prior(rng, mean, cov, prior, size, max_tries=50):
+    """``size`` Gaussian draws around ``mean``; those outside the support of ``prior`` are drawn again, as the
+    seeding of a run does. Returns the draws and the number of passes that had to redraw."""
+    from lisatools.globalfit.infomatrix import _PriorSupport
+
+    support = _PriorSupport(prior)  # wraps the periodic columns before asking the prior
+    draws = rng.multivariate_normal(mean, cov, size=size)
+    for passes in range(max_tries + 1):
+        log_prior = support.logpdf(draws)
+        log_prior = log_prior.get() if hasattr(log_prior, "get") else log_prior
+        outside = ~np.isfinite(np.asarray(log_prior, dtype=float))
+        if not outside.any():
+            return draws, passes
+        if passes < max_tries:
+            draws[outside] = rng.multivariate_normal(mean, cov, size=int(outside.sum()))
+    raise RuntimeError(f"{int(outside.sum())} of {size} draws are still outside the prior after {max_tries} redraws.")
+
+
+def run_emri_seed_test(
+    wave_gen, container, prior, samples, point, covariances, inner_product_kwargs, basis_settings,
+    num_walkers=60, waveform_kwargs=None, seed=0, save_path=None,
+):
+    """Waveform distance of seed walkers from ``point``, on the waveform of ``wave_gen``.
+
+    ``d2 = <h(x) - h(point) | h(x) - h(point)>``. Without noise the log-likelihood of ``x`` is ``d2 / 2`` below
+    that of ``point``; the ``d2`` of the samples of a Gaussian posterior centred on ``point`` follow a chi-square
+    with ``ndim`` degrees of freedom (median 11.3 for 12).
+
+    Seeds: for every ``label: covariance`` of ``covariances``, ``num_walkers`` Gaussian draws around ``point``,
+    drawn again when outside the prior; and, as the reference (label ``chain``), ``num_walkers`` of ``samples``.
+
+    Returns:
+        dict with ``distances`` (label -> ``d2`` per walker; infinite where the waveform fails), ``seeds``
+        (label -> points) and ``redraw_passes`` (label -> passes that had to redraw; the drawn sets only).
+        With ``save_path`` the distances and seeds are saved there after each set.
+    """
+    from lisatools.diagnostic import _place_on_grid, inner_product
+
+    rng = np.random.default_rng(seed)
+    waveform_kwargs = waveform_kwargs or {}
+    point = np.asarray(point, dtype=float)
+
+    def signal(x):
+        physical = container.both_transforms(np.asarray(x, dtype=float)[None, :])[0]
+        return _place_on_grid(wave_gen.get_signals_for_residuals(*physical, **waveform_kwargs), basis_settings)
+
+    reference = signal(point)
+
+    def distance(x):
+        try:
+            h = signal(x)
+            difference = h.settings.associated_class(h.arr - reference.arr, h.settings)
+            d2 = inner_product(difference, difference, **inner_product_kwargs)
+            d2 = float(d2.get() if hasattr(d2, "get") else d2)
+        except Exception as error:  # a seed outside the domain of the transform or of the waveform
+            logger.info("seed %s has no waveform: %s: %s", np.asarray(x).tolist(), type(error).__name__, error)
+            return np.inf
+        return d2 if np.isfinite(d2) else np.inf
+
+    seeds, redraw_passes = {}, {}
+    for label, cov in covariances.items():
+        seeds[label], redraw_passes[label] = draw_inside_prior(rng, point, cov, prior, num_walkers)
+    seeds["chain"] = np.asarray(samples, dtype=float)[rng.choice(len(samples), size=num_walkers, replace=False)]
+
+    distances, saved = {}, {"point": point}
+    for label, points in seeds.items():
+        start = time.perf_counter()
+        distances[label] = np.array([distance(x) for x in points])
+        finite = distances[label][np.isfinite(distances[label])]
+        low, median, high = np.percentile(finite, [16, 50, 84]) if len(finite) else (np.nan,) * 3
+        logger.info(
+            "seeds %s: waveform distance median %.4g (16%% to 84%%: %.4g to %.4g, largest %.4g), %d of %d without "
+            "a waveform, %d redraw passes, %.0f s",
+            label, median, low, high, finite.max() if len(finite) else np.nan, len(points) - len(finite),
+            len(points), redraw_passes.get(label, 0), time.perf_counter() - start,
+        )
+        saved[f"distance_{label}"], saved[f"seeds_{label}"] = distances[label], points
+        if save_path is not None:
+            np.savez(save_path, **saved)
+    return dict(distances=distances, seeds=seeds, redraw_passes=redraw_passes)

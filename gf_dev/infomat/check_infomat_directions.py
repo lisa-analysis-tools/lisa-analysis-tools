@@ -207,6 +207,22 @@ def rehearsal(phase_noise=1e-4):
     low, high = out["agreement"]
     print(f"rehearsal: the two routes against each other {low:.4f} to {high:.4f}")
     assert 0.98 < low and high < 1.02, (low, high)
+
+    # seed walkers on the stand-in: its waveform distance is the chi-square of the chain covariance, so the seeds
+    # of the refined matrix and the chain samples sit at the median of a chi-square with 12 degrees of freedom
+    # (11.3), and the diagonal spread of the run that made the chain far outside
+    run_spread = np.array([1e-6] * 5 + [1e-3] * 7)
+    seeds = idir.run_emri_seed_test(
+        StandIn(), container, prior, samples, out["point"],
+        {"refined": out["cov_refined"], "run_spread": np.diag(run_spread**2)}, dict(psd=psd), settings,
+    )
+    for label, distance in seeds["distances"].items():
+        print(f"rehearsal, seeds: {label}: median waveform distance {np.median(distance):.3g}")
+    assert 8.0 < np.median(seeds["distances"]["refined"]) < 15.0, np.median(seeds["distances"]["refined"])
+    # the chain is not centred on its max-likelihood sample: its distances are larger by that offset
+    assert 8.0 < np.median(seeds["distances"]["chain"]) < 20.0, np.median(seeds["distances"]["chain"])
+    assert np.median(seeds["distances"]["run_spread"]) > 1e3, np.median(seeds["distances"]["run_spread"])
+    assert set(seeds["redraw_passes"]) == {"refined", "run_spread"}
     print("rehearsal: OK")
 
 
