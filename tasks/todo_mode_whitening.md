@@ -588,7 +588,7 @@ iteration, for an offline look at the modes (`gf_dev/mode_whitening/check_table.
 ### Checks
 
 - Eryn, `pytest tests -k "flow or whitening"`, slow tests included: 360 passed before the review; after it the
-  fast part again (359 passed, the count now includes 8 tests added in the review) and the slow exactness
+  fast part again (359 passed, 9 of them added in the review; one more was added after and run with its file) and the slow exactness
   gate again. The other Eryn tests: 174 passed, 1 skipped.
 - lisa-analysis-tools, six files (`test_flowstats`, `test_addremove_flow_logging`, `test_addremove_flow_step`,
   `test_addremove_inner_acceptance`, `test_addremove_expose_invariant`, `test_l2d_stages`): 99 passed, 2 failed.
