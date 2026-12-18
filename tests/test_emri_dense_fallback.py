@@ -13,9 +13,15 @@ records after a call (``ls, ms, ks, ns`` of its spherical-harmonic generator) is
 call's own. Each FEW generator holds a few GB while alive: the classes release theirs.
 
 - :class:`DenseFallbackTest`: CPU, every check.
-- :class:`DenseFallbackCUDATest`: the harmonic set, the reference identity and the mixed batch on
-  the first usable CUDA backend; skipped without one. On the GPU box (``waveform_gpu_checks.py
-  --suite native``) it must pass, not skip.
+- :class:`DenseFallbackCUDATest`: the reproducibility precondition, the harmonic set, the reference
+  identity and the mixed batch on the first usable CUDA backend; skipped without one. On the GPU
+  box (``waveform_gpu_checks.py --suite native``) it must pass, not skip.
+
+If a bit-for-bit check fails, look first at ``test_dense_call_is_reproducible``: the dense calls
+and the sparse waveform's exact segments go through the TDI response, which on the GPU sums its
+terms with ``atomicAdd``; a failure there is a device response that is not reproducible (a library
+finding against the reference identity, not the pin). Then at the dense FEW stepper's history (not
+reset for a custom fallback), then at the batch tracks and the correction kernel.
 """
 
 import unittest
@@ -129,6 +135,19 @@ class _DenseFallbackChecks:
     @classmethod
     def tearDownClass(cls):
         _release(cls, "het", "few", "dense", "wf")
+
+    def test_dense_call_is_reproducible(self):
+        """The precondition of the bit-for-bit checks: two identical calls give the same bits,
+        for the pinned dense fallback and for the sparse waveform's exact time series on the last
+        segment (kept exact within the tables' tail). Both go through the TDI response."""
+        first = self.het.fallback(*PAR, **KW)[0]
+        np.testing.assert_array_equal(_host(first), _host(self.het.fallback(*PAR, **KW)[0]))
+        source = self.wf._track_source(*PAR, **KW, mode_selection=self.het.tracks_of.modes)[0]
+        nper, num = self.wf.nperseg, int(self.wf.domain_settings.N)
+        t = self.wf.xp.asarray(self.wf._sample_times(np.arange(num - nper, num)))
+        exact = _host(source.td_channels(0, t))
+        self.assertTrue(exact.any())
+        np.testing.assert_array_equal(exact, _host(source.td_channels(0, t)))
 
     def test_dense_fallback_sums_the_track_harmonics(self):
         """Pinned, the harmonics FEW sums for the dense fallback (its recorded modes and their -m
