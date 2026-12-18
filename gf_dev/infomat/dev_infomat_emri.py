@@ -2,6 +2,8 @@ import ctypes, os
 # Turn off transparent huge pages for this process and its children: no stalls compacting memory on this fragmented node
 assert ctypes.CDLL(None, use_errno=True).prctl(41, 1, 0, 0, 0) == 0   # 41 = PR_SET_THP_DISABLE
 os.environ["NUMPY_MADVISE_HUGEPAGE"] = "0"                            # numpy: don't ask for huge pages for big arrays
+# Only this card is visible to cupy and JAX (must be set before either is imported); it is then device 0
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "3")
 
 import numpy as np
 import matplotlib.pyplot as plt
@@ -15,7 +17,7 @@ logging.basicConfig(level=logging.INFO)
 
 backend = "cuda12x"
 import cupy as cp
-gpus = [3]
+gpus = [0]
 cp.cuda.runtime.setDevice(gpus[0])
 # Restrict JAX to only see the target GPU — must be set before JAX backend init
 import jax
