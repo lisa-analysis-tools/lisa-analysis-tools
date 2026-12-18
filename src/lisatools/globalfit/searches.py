@@ -22,7 +22,7 @@ if typing.TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-GMM_KWARGS = dict(weight_concentration_prior_type='dirichlet_process', covariance_type='full', n_init=5, warm_start=True, init_params='k-means++')
+GMM_KWARGS = dict(weight_concentration_prior_type='dirichlet_process', covariance_type='full', n_init=5, warm_start=True, init_params='k-means++', reg_covar=1e-10)
 GMM_MAX_SAMPLES = 5000
 
 def pad_ladder(betas: typing.Optional[np.ndarray | list[float]], ntemps: int) -> np.ndarray:
