@@ -245,16 +245,15 @@ The bounded family-sampling port targets `tracks.evaluate` and ordered member ac
 
 ## CUDA acceptance
 
-Run from the direct checkout with its installed Python. The integration checkout supplies the strict test runner. For separately located checkouts, set `INTEGRATION_ROOT` to its absolute path. The suite runs one pytest file per process and exits nonzero for a missing device, empty selection, skip or failure.
+Run from the trunk checkout with its installed Python; the strict test runner is in the same checkout. The suite runs one pytest file per process and exits nonzero for a missing device, empty selection, skip or failure. The Run 2 command passes `--onfly-buffer defaults`, the waveform defaults; the driver's own default is the recorded `historical` configuration.
 
 ```sh
 set -e
-INTEGRATION_ROOT="${INTEGRATION_ROOT:-$(git -C ../../.. rev-parse --show-toplevel)}"
-python "$INTEGRATION_ROOT/scripts/validation/waveform_gpu_checks.py" --suite direct
+python scripts/validation/waveform_gpu_checks.py --suite direct
 for batch in 1 4 8 16; do
     python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda12x --batch "$batch" --systems mbh_1e6_5e5_tm20 --grids tukey0.1_1d_contig --max-depth 0 1 full --tol 1e-4 1e-5 --core-max-pairs 262144 --repeat 5 --out "/tmp/mbh-bench-b${batch}.jsonl"
 done
-python scripts/mbh/direct_stft_run2.py --backend cuda12x --rows 0 15 18 --repeat 3 --out /tmp/mbh-direct-cuda.jsonl
+python scripts/mbh/direct_stft_run2.py --backend cuda12x --rows 0 15 18 --onfly-buffer defaults --repeat 3 --out /tmp/mbh-direct-cuda.jsonl
 ```
 
 `--require-measured` finishes the case loop and exits nonzero if any case lacks a measurement or the loop produced zero cases. An OOM keeps its JSONL status of `out_of_memory`. Read `within_tol` separately for accuracy. Each invocation accepts one numeric batch size and requires a fresh output path.

@@ -1,7 +1,7 @@
 """Run waveform parity checks on the GPU box. Each test file gets its own process.
 
 Run from the checkout being tested with its installed Python interpreter.
-The direct STFT worktree can invoke this script by absolute path.
+The ``direct`` suite covers the reference-free MBHB STFT of the same checkout.
 """
 import argparse
 from pathlib import Path

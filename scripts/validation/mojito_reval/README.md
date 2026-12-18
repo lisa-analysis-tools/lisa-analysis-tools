@@ -21,6 +21,7 @@ From the checkout, with a Python whose `lisatools` is this checkout's `src` (edi
 both scripts refuse another one) and `MOJITO_DATA_PATH` set to the dataset root:
 
 ```sh
+set -o pipefail  # compare.py's exit status through tee
 out=$HOME/mojito-reval-$(git rev-parse --short=8 HEAD)
 scripts/validation/mojito_reval/run_mbh.sh --backend cuda12x --python python --out "$out/mbh"
 scripts/validation/mojito_reval/run_emri.sh --backend cuda12x --python python --out "$out/emri"

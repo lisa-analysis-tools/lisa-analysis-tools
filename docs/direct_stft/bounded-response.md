@@ -59,7 +59,7 @@ To reproduce the archived driver and exact pixel hashes, use direct revision `cb
 
 ## CUDA box verification
 
-Run from the direct checkout with its editable package or its `src` first on `PYTHONPATH`. Use the direct CPU and CUDA LAT/GBT builds, Phentax, BBHx, the configured pyResponse implementation, CuPy and matching CUDA/x64 JAX. Set `PYTHON`, `WAVEFORM_LOCK_RUNNER` and `MOJITO_DATA_PATH` for the box. Select the CUDA backend built for that installation. These shell commands use one file or physical case per locked process.
+Run from the trunk checkout with its editable package or its `src` first on `PYTHONPATH`. Use its CPU and CUDA LAT/GBT builds, Phentax, BBHx, the configured pyResponse implementation, CuPy and matching CUDA/x64 JAX. Set `PYTHON`, `WAVEFORM_LOCK_RUNNER` and `MOJITO_DATA_PATH` for the box. Select the CUDA backend built for that installation. These shell commands use one file or physical case per locked process.
 
 ```sh
 set -eu

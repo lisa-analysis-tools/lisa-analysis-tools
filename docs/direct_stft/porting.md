@@ -109,10 +109,9 @@ Columns
 
 ## First run on the box
 
-From the direct worktree root, use the box environment with its matching CuPy and CUDA backend.
+From the trunk checkout root, use the box environment with its matching CuPy and CUDA backend.
 Run each command in sequence. The strict runner executes one pytest file per process and rejects
-a missing device, skipped test or empty selection. Set `INTEGRATION_ROOT` to the absolute path of
-the integration checkout if the box uses a different worktree layout. The benchmark's header gives the backend
+a missing device, skipped test or empty selection. The benchmark's header gives the backend
 (a lisatools CUDA backend, or plain CuPy for `--source cache` when none loads), the device, the library
 versions, the commit (`git describe --always --dirty`) and the machine as `--host-label` names it (the
 scripts never read the host name: their tables are committed).
@@ -137,8 +136,7 @@ The estimates in the older commands below predate tiling.
 ```bash
 set -e -o pipefail
 BOX="<box name>"                             # how the tables and headers name the machine
-INTEGRATION_ROOT="${INTEGRATION_ROOT:-$(git -C ../../.. rev-parse --show-toplevel)}"
-python "$INTEGRATION_ROOT/scripts/validation/waveform_gpu_checks.py" --suite direct 2>&1 | tee gate.txt
+python scripts/validation/waveform_gpu_checks.py --suite direct 2>&1 | tee gate.txt
 # 2. the benchmark from the cached knots (light)
 python scripts/mbh/direct_stft_benchmark.py --require-measured --backend cuda --repeat 5 --host-label "$BOX" \
     2>&1 | tee bench_cache.txt               # 3 systems x 3 grids; about 6 GB (lighter system, Hann)

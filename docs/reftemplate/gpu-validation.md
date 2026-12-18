@@ -1,10 +1,12 @@
 # GPU waveform validation
 
-Use the Python environment for the checkout being measured. The integration branch contains the corrected and direct EMRI paths and the corrected MBHB paths. The reference-free MBHB STFT is on `feat-mbh-direct-stft`. Build each in its own environment using the box's usual dependency setup and CUDA architecture. Pass `--config-settings=cmake.define.LISATOOLS_WITH_GPU=ON` to the project's pip build so a missing CUDA toolkit fails at configure time. Set `MOJITO_DATA_PATH` to the dataset root containing `catalogues`, `data` and `spacecraft`. The timing drivers write new result files.
+Run everything from this checkout, with its Python environment. It contains the corrected and direct EMRI paths, the corrected MBHB paths and the reference-free MBHB STFT. Build it using the box's usual dependency setup and CUDA architecture, as an editable install so that `lisatools` is the checkout's `src` (the re-validation scripts refuse any other). Pass `--config-settings=cmake.define.LISATOOLS_WITH_GPU=ON` to the project's pip build so a missing CUDA toolkit fails at configure time. Set `MOJITO_DATA_PATH` to the dataset root containing `catalogues`, `data` and `spacecraft`. The timing drivers write new result files.
 
-## Integration checkout
+Some drivers default to the configuration of their recorded receipts rather than to the library defaults. The EMRI and reference-free MBHB commands below pass the library default where the driver has a flag for it, and keep the recorded configuration as an explicit comparison run with its own output name. The MBHB knot-timing commands keep the on-the-fly configuration of their receipts (`merger_response="onfly"` and the absolute response clock, pinned by `mojito_sources.mbh_waveform`); their bounded runs select the production merger explicitly.
 
-Run the parity suite first. It runs each selection in a fresh process and fails on a skipped or empty selection. Use the same strict runner from the direct checkout for that branch's device tests. An explicit native Hermite run needs all three bindings: `mbh_hermite_cells`, `mbh_hermite_project` and `mbh_hermite_signal`.
+## Parity suites, corrections and EMRI paths
+
+Run the parity suite first. It runs each selection in a fresh process and fails on a skipped or empty selection. Its `direct` suite, in the reference-free MBHB section below, covers the direct STFT device tests. An explicit native Hermite run needs all three bindings: `mbh_hermite_cells`, `mbh_hermite_project` and `mbh_hermite_signal`.
 
 ```sh
 python scripts/validation/waveform_gpu_checks.py --suite native
@@ -116,19 +118,37 @@ Run one EMRI timing method per process. All three use the same six mixed proposa
 
 ```sh
 python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method heterodyne \
-    --correction-backend native --batches 1 4 8 16 --repeat 3 --out emri0-native.jsonl
+    --correction-backend native --reference-threshold-factor 0.01 \
+    --batches 1 4 8 16 --repeat 3 --out emri0-native.jsonl
 python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method direct \
-    --batches 1 4 8 16 --repeat 3 --out emri0-direct.jsonl
+    --linear-envelope --batches 1 4 8 16 --repeat 3 --out emri0-direct.jsonl
 JAX_PLATFORMS=cuda python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 \
-    --method direct --track-backend jax --batches 1 4 8 16 --repeat 3 --out emri0-direct-jax.jsonl
+    --method direct --track-backend jax --linear-envelope \
+    --batches 1 4 8 16 --repeat 3 --out emri0-direct-jax.jsonl
 python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method dense \
     --batches 1 4 8 16 --repeat 3 --out emri0-dense.jsonl
 ```
 
-The heterodyne command above times the reference's list at the run's own threshold
-(`--reference-threshold-factor 1`, the default of the driver). To time the factory's default
-margin (0.01, since 2026-12-17), add `--reference-threshold-factor 0.01`, e.g.
-`python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method heterodyne --correction-backend native --reference-threshold-factor 0.01 --batches 1 4 8 16 --repeat 3 --out emri0-native-margin.jsonl`.
+These are the library defaults the driver can reach: the heterodyned reference's harmonic list
+at the factory's margin (`--reference-threshold-factor 0.01`, the default since 2026-12-17) and
+the direct transform with the signed first Fresnel moment (`--linear-envelope`, the waveform's
+default `linear_envelope=True` since `172e6ae7`). Without these flags the driver keeps the
+configuration of the recorded timings: the reference's list at the run's own threshold
+(factor 1) and `linear_envelope=False`, passed explicitly. The direct runs still use
+`fallback_via_polarizations=True` from the recorded sweep (the library default is False; the
+driver has no flag for it); the [Mojito re-validation](#mojito-re-validation-28-sources) runs the
+direct EMRI at the full library defaults. For the comparison with the recorded timings, run:
+
+```sh
+python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method heterodyne \
+    --correction-backend native --reference-threshold-factor 1 \
+    --batches 1 4 8 16 --repeat 3 --out emri0-native-recorded-list.jsonl
+python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 --method direct \
+    --batches 1 4 8 16 --repeat 3 --out emri0-direct-constant-amplitude.jsonl
+JAX_PLATFORMS=cuda python scripts/validation/emri_run2_timing.py --backend cuda12x --index 0 \
+    --method direct --track-backend jax \
+    --batches 1 4 8 16 --repeat 3 --out emri0-direct-jax-constant-amplitude.jsonl
+```
 
 Run each physical comparison in a fresh process. The source 0 correction uses pinned harmonics, single-precision tables and an exact day. Both MBHB runs use binary64 Hermite corrections on the same shifted S4 source 18 proposal. Check the weighted and pixel differences across implementations, then inspect `within_physical_budget` for the separate MBHB comparison against full fallback.
 
@@ -140,9 +160,9 @@ JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/correction_back
 JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/correction_backend_parity.py \
     --backend cuda12x --source mbhb --mbhb-grid full --out gpu-parity-mbhb-full.jsonl
 JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/emri_direct_backend_parity.py \
-    --backend cuda12x --index 0 --out gpu-parity-direct-emri0.jsonl
+    --backend cuda12x --index 0 --linear-envelope --out gpu-parity-direct-emri0.jsonl
 JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/emri_direct_backend_parity.py \
-    --backend cuda12x --index 5 --out gpu-parity-direct-emri5.jsonl
+    --backend cuda12x --index 5 --linear-envelope --out gpu-parity-direct-emri5.jsonl
 ```
 
 With the production detector-start buffer, the standalone direct EMRI reference
@@ -152,33 +172,43 @@ The driver compares native and JAX
 singletons, then checks each backend's pixels, labels and segment classifications
 against its own singletons in both batch orders.
 
-Repeat the two `emri_direct_backend_parity.py` commands and `--method direct`
-timings with `--linear-envelope` and fresh output filenames to exercise the
-signed first Fresnel moment. Since `172e6ae7` that moment is the waveform's
-default (`linear_envelope=True`), so these runs check the default path; the
-drivers pass `linear_envelope=False` explicitly without the flag, so the commands
-above keep the recorded constant-amplitude transform. The dense and heterodyned
-benchmarks above provide the independent costs on the same inputs.
+The two `emri_direct_backend_parity.py` commands pass `--linear-envelope`, the
+waveform's default signed first Fresnel moment (`linear_envelope=True` since
+`172e6ae7`). Without the flag the driver passes `linear_envelope=False`
+explicitly, the constant-amplitude transform of the recorded receipts. Like the
+timings, the driver keeps `fallback_via_polarizations=True`. Run the
+constant-amplitude comparison too, with its own output names:
 
-For the historic synthetic plunge fixture, the dense and sparse timers synchronize the device at both ends of each call. Its optional analytic A/E/T statistic is specific to that fixture.
+```sh
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/emri_direct_backend_parity.py \
+    --backend cuda12x --index 0 --out gpu-parity-direct-emri0-constant-amplitude.jsonl
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=true python scripts/validation/emri_direct_backend_parity.py \
+    --backend cuda12x --index 5 --out gpu-parity-direct-emri5-constant-amplitude.jsonl
+```
+
+The dense and heterodyned benchmarks above provide the independent costs on the
+same inputs.
+
+For the historic synthetic plunge fixture, the dense and sparse timers synchronize the device at both ends of each call. Its optional analytic A/E/T statistic is specific to that fixture. The first command uses the default projection (`--linear-envelope`); the second keeps the constant-amplitude transform of the fixture's recorded runs. The script overwrites the figures in its output directory, so each run names its own.
 
 ```sh
 python scripts/emri/compare_sparse_stft_vs_dense.py --preset plunging --backend cuda12x \
-    --fallback-via-polarizations --repeat 3 --no-show
+    --fallback-via-polarizations --linear-envelope --repeat 3 --no-show \
+    --outdir emri_sparse_vs_dense_plunging
+python scripts/emri/compare_sparse_stft_vs_dense.py --preset plunging --backend cuda12x \
+    --fallback-via-polarizations --repeat 3 --no-show \
+    --outdir emri_sparse_vs_dense_plunging_constant_amplitude
 ```
 
-Add `--linear-envelope` to this command for the default projection; without it the
-script keeps the constant-amplitude transform of its recorded runs.
+## Reference-free MBHB STFT
 
-## Direct MBHB checkout
-
-From the direct checkout, invoke the parity runner by its path in the integration checkout, using the Python that imports this checkout's `lisatools.direct_stft`. Run the following in the same environment.
+Run the following in the same environment.
 
 ```sh
 set -e
 export JAX_PLATFORMS=cuda JAX_ENABLE_X64=true
-python "$INTEGRATION_CHECKOUT/scripts/validation/waveform_gpu_checks.py" --suite direct
-python scripts/mbh/direct_stft_run2.py --backend cuda12x --rows 0 15 18 \
+python scripts/validation/waveform_gpu_checks.py --suite direct
+python scripts/mbh/direct_stft_run2.py --backend cuda12x --rows 0 15 18 --onfly-buffer defaults \
     --family-backend array native jax --tols 1e-4 1e-5 --depths 0 1 full --out mbhb-direct.jsonl
 for sampler in array native jax; do
     for b in 1 4 8 16; do
@@ -190,16 +220,51 @@ done
 ```
 
 The Run 2 comparison evaluates all three samplers against the same dense array oracle.
+`--onfly-buffer defaults` builds the on-the-fly model at the waveform defaults (production
+buffer, bounded merger, merger-day response clock). Keep the flag: the driver's own default is
+still `historical`, the recorded configuration without the buffer.
 The benchmark accepts one numeric batch size per call. Keep each JSONL so an
 out-of-memory case and the measurements that completed can both be inspected.
 
-On the direct branch run `scripts/mbh/direct_stft_bounded.py` for Run 2
+Run `scripts/mbh/direct_stft_bounded.py` for Run 2
 sources 3 and 19 as well. Choose `--merger-backend array --family-backend native`
 and repeat with `--merger-backend jax --family-backend jax`. Supply
 `--backend cuda12x --row N --out NEW_FILE` each time. This exercises the
 finite receiver, direct transform and dense control together. The
 `--suite direct` command above includes the overlapping-window and receiver
-device tests. See `docs/direct_stft/bounded-response.md` in that checkout
+device tests. See [the bounded direct STFT notes](../direct_stft/bounded-response.md)
 for prerequisites and the corresponding CPU receipts.
 
 Compare warmed end-to-end proposal time at matched errors, including any exact or fallback work. Record device and software versions, reference setup cost, peak device memory and fraction of rows using each method alongside wall time. CPU timings alone cannot select the production algorithm.
+
+## Mojito re-validation (28 sources)
+
+On 2026-12-17 all 20 MBHB and 8 EMRI Mojito sources passed on the CPU at the library defaults
+([MBHB receipts](../direct_stft/reval-2026-12-17-d6c92db8/README.md),
+[EMRI receipts](../../scripts/validation/emri_run2_results/reval-2026-12-17-d6c92db8/README.md)).
+Rerun the same census on the GPU with the scripts in
+[`scripts/validation/mojito_reval/`](../../scripts/validation/mojito_reval/README.md). The MBHB
+script runs the CPU command per source (`direct_stft_run2.py --onfly-buffer defaults --tols 1e-5
+1e-4 --depths 1 --scale 12 --repeat 1`), scoring the `array`, `native` and `jax` samplers in one
+process. The EMRI script runs the dense production cache, the direct template at the library
+defaults and the stored L1 injection for each source. Each script runs one heavy process at a
+time and needs a fresh output directory. Check the commands first with `--dry-run`.
+
+```sh
+set -o pipefail
+out=$HOME/mojito-reval-$(git rev-parse --short=8 HEAD)
+scripts/validation/mojito_reval/run_mbh.sh --dry-run --backend cuda12x --python python --out "$out/mbh"
+scripts/validation/mojito_reval/run_mbh.sh --backend cuda12x --python python --out "$out/mbh"
+scripts/validation/mojito_reval/run_emri.sh --backend cuda12x --python python --out "$out/emri"
+python scripts/validation/mojito_reval/compare.py --mbh "$out/mbh" --emri "$out/emri" \
+    | tee "$out/compare.md"
+```
+
+`compare.py` applies the CPU run's gate against the dense reference of the same backend:
+noise-weighted error at most 0.1, MBHB `within_tol` at `tol=1e-5`, and the EMRI driver's enforced
+checks. It exits nonzero on a failure. It also prints each error minus its CPU receipt value
+without a tolerance. On CUDA the bitwise comparisons with the CPU archive (extension hash, dense
+and control pixels) are reported, not enforced; the scripts' README gives the classification.
+A crashed source stops a script (exit 3); rerun the remaining sources into a new directory and
+pass both directories to `compare.py` separately. The source 3 `n_side` band study of the CPU run
+is not part of this census.
