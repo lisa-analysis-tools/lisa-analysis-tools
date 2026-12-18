@@ -233,7 +233,7 @@ def main():
 
         emit(dict(
             kind="setup", git_head=head, setup_s=setup_s, band_only=band_only,
-            backend=args.backend, extension_module=extension_module, check_policy=policy,
+            extension_module=extension_module, check_policy=policy,  # backend: in meta
             package_path=lisatools.__file__, **hashes,
             archived_hashes_equal=hashes_equal, archived_setup_revision=archived_setup["revision"],
             driver_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),

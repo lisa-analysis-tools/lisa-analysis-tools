@@ -7,7 +7,8 @@ ROOT=$(cd "$HERE/../../.." && pwd -P)
 RECEIPTS="$ROOT/docs/direct_stft/reval-2026-12-17-d6c92db8
 $ROOT/scripts/validation/emri_run2_results/reval-2026-12-17-d6c92db8"
 # one heavy re-validation run per machine, shared by both scripts
-LOCK=${REVAL_LOCK:-${TMPDIR:-/tmp}/lisatools-reval-heavy.lock}
+LOCK_DIR=${TMPDIR:-/tmp}
+LOCK=${REVAL_LOCK:-${LOCK_DIR%/}/lisatools-reval-heavy.lock}
 LOCK=${LOCK%/}
 
 die() { echo "$PROG: $*" >&2; exit 2; }
