@@ -136,9 +136,7 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         channel = int(tdi_config.channels[unit_i])
         sign = float(tdi_config.tdi_signs[unit_i])
 
-        # Sum of LTTs of all combination links applied as delays before
-        # the base-link projection. Matches TDIonTheFly.cu:3737-3756 --
-        # each LTT is evaluated at the original ``t``, not chained.
+        # Walk the ordered chain backwards in time, as in TDIConfig::retarded_time.
         total_delay = jnp.zeros_like(t)
         for sub_i in range(unit_length):
             ci = unit_start + sub_i
@@ -147,11 +145,10 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
                 # ``-11`` is the C++ sentinel for "no delay in this slot".
                 continue
             total_delay = total_delay + orbits.get_light_travel_time(
-                t, comb_link
+                t - total_delay, comb_link
             )
 
-        time_eval = t - total_delay
-        time_rec = time_eval
+        time_rec = t - total_delay
 
         # Base-link LTT and the receiver/emitter spacecraft for ``base_link``.
         L = orbits.get_light_travel_time(time_rec, base_link)

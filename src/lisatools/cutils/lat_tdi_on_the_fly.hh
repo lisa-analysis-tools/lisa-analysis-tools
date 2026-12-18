@@ -75,6 +75,8 @@ struct OrbitsSplineCache
     double *pos_c1;
     double *pos_c2;
     double *pos_c3;
+
+    CUDA_DEVICE double get_light_travel_time(double t, int link) const;
 };
 
 class LISATDIonTheFly{

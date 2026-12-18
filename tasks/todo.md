@@ -26,3 +26,39 @@ Latent batch bugs beyond the crash (correct only coincidentally at N=1):
 
 ## Review
 (to fill after verification)
+
+## 2026-12-18 · Recursive TDI delays on l2d-dev
+
+For every signed term, walk links_for_delay in the given order, evaluating each
+light travel time at the time reached by the previous link. Preserve the empty
+chain, the base-link geometry, and the public API. The CPU and CUDA kernels
+share the same native logic. Mirror it in the JAX projection.
+
+- [x] Isolate codex/recursive-tdi at 68b9d05c and inspect the four paths.
+- [x] Build a private CPU backend and check the existing response tests.
+- [x] Demonstrate failing tests for flexing arms, reversed order and stock XYZ.
+- [x] Update direct, spline and cached native paths plus JAX and document order.
+- [x] Rebuild and compare with independent nested timing and projection references.
+- [x] Check the wider response suite, available backends and the final diff.
+
+### Review
+
+Built the CPU module with CMake in a separate build directory. Used a temporary
+jaxlib 0.8.3 wheel from the local cache and disabled unrelated pytest plugin
+autoload. The existing installation and original checkout are unchanged.
+
+- The original code failed all seven initial comparisons, including a pair of
+  reversed chains on the same link. The final tests exercise both generations
+  and that commutator on the direct, spline and JAX paths.
+- On the 13 mHz unit-amplitude ESA example, the largest absolute XYZ error
+  against the independent reference was 3.12e-13 or less. CPU and JAX squared
+  norms agreed within 5.6e-15 relative for both generations.
+- A separate native check with a linear light-time cache and seven delays
+  reduced the complex response error from 1.64e-5 to zero at double precision.
+  A direct link ramp also verified chain lengths 0, 1, 2 and 7.
+- pytest on test_tdi_delays, test_batched_response, test_quintic_response,
+  test_response_alignment, test_response_lagrange_prefactor, test_orbits and
+  test_orbit_kinematics passed 34 tests and 9 subtests. All 17 skips required
+  CUDA, unavailable on this host. The diff passed git diff --check.
+- Rebuild any downstream extension that compiles its own copy of the native
+  on-the-fly source before using these changes there.

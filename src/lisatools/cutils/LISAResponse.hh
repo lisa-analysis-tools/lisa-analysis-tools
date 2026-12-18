@@ -32,6 +32,24 @@ class TDIConfig{
     int num_units;
     int num_channels;
 
+    // Walk the light path in configuration order, starting at reception.
+    // Accumulate short intervals separately to avoid rounding a large absolute
+    // timestamp after every subtraction. Each lookup uses the retarded time.
+    template <typename OrbitData>
+    CUDA_DEVICE double retarded_time(double t, int unit, OrbitData& orbits) const
+    {
+        const int start = unit_starts[unit];
+        const int length = unit_lengths[unit];
+        double elapsed = 0.0;
+        for (int i = 0; i < length; ++i)
+        {
+            const int link = tdi_link_combinations[start + i];
+            if (link != -11)  // empty delay chain
+                elapsed += orbits.get_light_travel_time(t - elapsed, link);
+        }
+        return t - elapsed;
+    }
+
     CUDA_CALLABLE_MEMBER 
     TDIConfig(int *unit_starts_, int *unit_lengths_, int *tdi_base_link_, int *tdi_link_combinations_, double *tdi_signs_in_, int *channels_, int num_units_, int num_channels_)
     {
