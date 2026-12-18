@@ -99,7 +99,7 @@ Earlier notes: `tasks/todo_infomat_emri_directions.md`.
         with directions still correlated; `last["refine"]`. Calls with `in_proposal_basis` keep the plain
         route. `InfoMatrixSpec.refine_passes` and `.waveform_kwargs`; the search interface logs the passes in
         place of the steps. 22 new tests.
-      - Tests on CPU: the 7 modules of step 0 plus the new one, 268 tests, the same 4 errors as before. All 25
+      - Tests on CPU: the 6 modules of step 0 plus the new one, 268 tests, the same 4 errors as before. All 25
         modules that touch the schema, the search interfaces or the matrix: 725 tests, 15 failing, **all 15
         also failing on the bare base `9e5134ef`** (run there in a temporary worktree, removed afterwards):
         8 x `make_betas() missing 1 required positional argument: 'ndim'` (`test_l2d_blocks.PSDBuildTest` x3,
