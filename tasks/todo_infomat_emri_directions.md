@@ -33,3 +33,14 @@ Checked on CPU only, against the lisatools of the main checkout (the one the ven
 
 Not checked: any real EMRI waveform; the runner's main block (it only compiles, its calls were rehearsed through
 `run_emri_test`); `WAVEFORM_KWARGS` reaching the EMRI waveform (read in `waveformbase.py`, not run). Whether the refined matrix matches the chain is what the card run shows.
+
+## Follow-up 2026-12-18: a figure, and seeding walkers from the matrix
+
+- [x] `gf_dev/infomat/plot_emri_directions.py`: chain, covariances and seed walkers, from the saved results or,
+      without them, from the chain's own covariance (best case). CPU only.
+- [x] Draw numerics: `np.random.multivariate_normal` on the raw covariance (eigenvalue ratio 2.3e-16), as
+      `draw_from_point_value` calls it, gives variance ratios 0.979 to 1.01 over 100000 draws. No change needed.
+- [x] Walkers against the chain (chi2 with the chain covariance, 11.3 expected): 11.8 for a Gaussian with the
+      chain's covariance at the max-likelihood sample, 1.9e5 for the run's diagonal spread (1e-6 and 1e-3).
+- [ ] After the card run: seed with the refined covariance as a 2-D `spread`, or wire the refined directions into
+      `InfoMatrixGenerator` so that `spread: "info_matrix"` works for the EMRI. Not started; waits for the run.
