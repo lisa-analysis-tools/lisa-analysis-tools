@@ -67,6 +67,14 @@ def test_dump_writes_the_rows_of_every_source_in_order(tmp_path):
     np.testing.assert_array_equal(dumped[1], 1.0)
 
 
+def test_dump_creates_its_folder(tmp_path):
+    move = _build_move()
+    move.flow_buffer_dump_dir = str(tmp_path / "not" / "there" / "yet")
+    move._iterations = 3
+    move._dump_flow_buffer({0: np.zeros((2, NWALKERS, NDIM))})
+    assert (tmp_path / "not" / "there" / "yet" / "gb_buffer_00003.npy").exists()
+
+
 def test_fit_summary_is_logged_once_per_loaded_version(caplog):
     move = _build_move()
     flow_move = _flow_move(3)

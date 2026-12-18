@@ -270,6 +270,7 @@ class ResidualAddOneRemoveOneMove(GlobalFitMove, StretchMove, Move):
         """Save the rows handed to the flow trainer in this iteration, if :attr:`flow_buffer_dump_dir` is set."""
         if self.flow_buffer_dump_dir is None or not ring_buffer:
             return
+        os.makedirs(self.flow_buffer_dump_dir, exist_ok=True)
         path = os.path.join(self.flow_buffer_dump_dir, f"{self.branch_name}_buffer_{self._iterations:05d}.npy")
         np.save(path, np.stack([ring_buffer[leaf] for leaf in sorted(ring_buffer)]))
 
