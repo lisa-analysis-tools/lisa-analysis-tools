@@ -7,3 +7,5 @@ export WT_ERYN=/data/asantini/globalfit/erebor_org_setup/Eryn/.claude/worktrees/
 export PY=/data/asantini/globalfit/erebor_org_setup/.venv/bin/python
 export DEV=/data/asantini/globalfit/erebor_org_setup/gf_dev/mode_whitening
 export PYTHONPATH=$WT_LAT/gf_dev/card_workers/wt_site:$WT_ERYN/src
+# shared machine with 256 cores: torch and numpy would take all of them for networks of a few thousand weights
+export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 NUMEXPR_NUM_THREADS=4

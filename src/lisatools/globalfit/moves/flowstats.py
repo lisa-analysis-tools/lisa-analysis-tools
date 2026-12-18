@@ -16,7 +16,8 @@ class FlowStats:
     """Flow-move counts of one sampler iteration.
 
     Per source, on the cold chain (row 0): the proposals, those whose walker has no mode, and the accepted ones.
-    Per temperature, over all sources: the share of void draws.
+    Per temperature, over all sources: the share of void draws, and the share of walkers without a mode (hot
+    walkers roam, so more of them sit where the flow has no mode and cannot move them).
 
     A walker without a mode whose draw is also void gives a ``NaN`` factor and is counted as a void draw, so the
     count of walkers without a mode is a lower bound.
@@ -33,6 +34,7 @@ class FlowStats:
         """Forget every count."""
         self._sources: dict[int, dict[str, int]] = {}
         self._void = np.zeros(self.ntemps, dtype=int)
+        self._no_mode = np.zeros(self.ntemps, dtype=int)
         self._draws = np.zeros(self.ntemps, dtype=int)
 
     def add(self, leaf: int, factors: np.ndarray, keep: np.ndarray) -> None:
@@ -49,16 +51,24 @@ class FlowStats:
         counts["cold_no_mode"] += int(np.isneginf(factors[0]).sum())
         counts["cold_accepted"] += int(keep[0].sum())
         self._void += np.isnan(factors).sum(axis=1)
+        self._no_mode += np.isneginf(factors).sum(axis=1)
         self._draws += factors.shape[1]
 
     def summary(self) -> dict:
-        """``{"sources": {leaf: counts}, "void_share": (ntemps,)}``, sources in increasing order."""
+        """``{"sources": {leaf: counts}, "void_share": (ntemps,), "no_mode_share": (ntemps,)}``.
+
+        Sources come in increasing order.
+        """
         with np.errstate(invalid="ignore"):
-            void_share = self._void / self._draws
-        return {"sources": {leaf: dict(self._sources[leaf]) for leaf in sorted(self._sources)}, "void_share": void_share}
+            void_share, no_mode_share = self._void / self._draws, self._no_mode / self._draws
+        return {
+            "sources": {leaf: dict(self._sources[leaf]) for leaf in sorted(self._sources)},
+            "void_share": void_share,
+            "no_mode_share": no_mode_share,
+        }
 
     def lines(self, branch: str) -> list[str]:
-        """One line per source, then the void draws per temperature; nothing if no flow step was added."""
+        """One line per source, then two lines per temperature; nothing if no flow step was added."""
         summary = self.summary()
         if not summary["sources"]:
             return []
@@ -70,9 +80,8 @@ class FlowStats:
                 f"{branch} flow move source {leaf}: accepted {c['cold_accepted']}/{with_mode} with a mode"
                 f" ({rate:.4f}), without a mode {c['cold_no_mode']}/{c['cold_proposed']}"
             )
-        out.append(
-            f"{branch} flow move void draws per temperature: " + " ".join(f"{v:.3f}" for v in summary["void_share"])
-        )
+        for what, key in (("void draws", "void_share"), ("walkers without a mode", "no_mode_share")):
+            out.append(f"{branch} flow move {what} per temperature: " + " ".join(f"{v:.3f}" for v in summary[key]))
         return out
 
 

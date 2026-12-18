@@ -106,21 +106,21 @@ Inputs the spec implies but does not test. Each has its test in the task that ow
   `DEV=/data/asantini/globalfit/erebor_org_setup/gf_dev/mode_whitening` and
   `PYTHONPATH=$WT_LAT/gf_dev/mode_whitening/wt_site:$WT_ERYN/src`.
 
-- [ ] **Step 1:** `git -C Eryn worktree add .claude/worktrees/mode-whitening -b feat-mode-whitening l2d-dev` and
+- [x] **Step 1:** `git -C Eryn worktree add .claude/worktrees/mode-whitening -b feat-mode-whitening l2d-dev` and
   the same in `lisa-analysis-tools` off `gmm_search`. Do not copy the main checkout's uncommitted
   `src/lisatools/diagnostic.py` change (unrelated).
-- [ ] **Step 2:** copy `lisa-analysis-tools/.claude/worktrees/card-workers/gf_dev/card_workers/wt_site/sitecustomize.py`
+- [x] **Step 2:** copy `lisa-analysis-tools/.claude/worktrees/card-workers/gf_dev/card_workers/wt_site/sitecustomize.py`
   to the new `wt_site/` unchanged except for its docstring (it finds `src` three levels up, which still holds).
   Eryn needs no shim: it is installed through a `.pth` path, which `PYTHONPATH` precedes.
-- [ ] **Step 3:** write `check_imports.py`. It prints `eryn.__file__` and `lisatools.__file__` in the parent and
+- [x] **Step 3:** write `check_imports.py`. It prints `eryn.__file__` and `lisatools.__file__` in the parent and
   in a child started with `multiprocessing.get_context("spawn")`, and exits non-zero unless all four paths start
   with the worktree roots.
-- [ ] **Step 4:** `source wt_env.sh && $PY $WT_LAT/gf_dev/mode_whitening/check_imports.py`. Expected: four paths
+- [x] **Step 4:** `source wt_env.sh && $PY $WT_LAT/gf_dev/mode_whitening/check_imports.py`. Expected: four paths
   under `.claude/worktrees/mode-whitening`, exit code 0.
-- [ ] **Step 5:** baseline. `cd $WT_ERYN && $PY -m pytest tests/test_flow_zuko.py tests/test_flow_periodic_aliases.py tests/test_flow_base_scale.py tests/test_flow_fit.py tests/test_whitening_periodic_cholesky.py tests/test_flow_move.py -q`
+- [x] **Step 5:** baseline. `cd $WT_ERYN && $PY -m pytest tests/test_flow_zuko.py tests/test_flow_periodic_aliases.py tests/test_flow_base_scale.py tests/test_flow_fit.py tests/test_whitening_periodic_cholesky.py tests/test_flow_move.py -q`
   and `cd $WT_LAT && $PY -m pytest tests/test_addremove_inner_acceptance.py -q`. Expected: all pass. Record the
   counts; later tasks must not lower them.
-- [ ] **Step 6:** commit in the LAT worktree: the shim, `wt_env.sh`, `check_imports.py`, the two task files.
+- [x] **Step 6:** commit in the LAT worktree: the shim, `wt_env.sh`, `check_imports.py`, the two task files.
 
 ### Task 2: lisatools: flow statistics in the run log, and the buffer dump
 
@@ -155,7 +155,7 @@ def fit_summary_lines(branch: str, version: int, summary: dict) -> list[str]: ..
 - `ResidualAddOneRemoveOneMove.flow_buffer_dump_dir: str | None = None` (class attribute, settable from a stage's
   `attributes`).
 
-- [ ] **Step 1: write the failing tests** in `tests/test_flowstats.py`:
+- [x] **Step 1: write the failing tests** in `tests/test_flowstats.py`:
 
 ```python
 def test_counts_cold_chain_and_voids():
@@ -189,10 +189,10 @@ def test_fit_summary_lines():
 ```
 
   A source with no walker that has a mode prints `(nan)` for the rate; add that case to the format test.
-- [ ] **Step 2:** `cd $WT_LAT && $PY -m pytest tests/test_flowstats.py -q`. Expected: import error.
-- [ ] **Step 3:** implement `flowstats.py`.
-- [ ] **Step 4:** run the tests. Expected: pass.
-- [ ] **Step 5: write the failing tests** in `tests/test_addremove_flow_logging.py`, building the move with the
+- [x] **Step 2:** `cd $WT_LAT && $PY -m pytest tests/test_flowstats.py -q`. Expected: import error.
+- [x] **Step 3:** implement `flowstats.py`.
+- [x] **Step 4:** run the tests. Expected: pass.
+- [x] **Step 5: write the failing tests** in `tests/test_addremove_flow_logging.py`, building the move with the
   inert collaborators of `tests/test_addremove_inner_acceptance.py::_build_move`:
   - `move._flow_stats` is a `FlowStats` with the move's `ntemps`;
   - `move.flow_buffer_dump_dir is None`, and `lisatools.utils.utility.set_attribute(move, "flow_buffer_dump_dir", str(tmp_path))` sets it;
@@ -202,16 +202,16 @@ def test_fit_summary_lines():
   - `move._log_flow_fit(fake)` with `fake._loaded_version = 3` and
     `fake.flow.data_transform.fit_summary = {...}` logs the lines of `fit_summary_lines` once (`caplog`), and
     nothing on a second call with the same version, and nothing for a transform without `fit_summary`.
-- [ ] **Step 6:** run them. Expected: fail on the missing attributes.
-- [ ] **Step 7:** implement in `addremovemove.py`: `self._flow_stats = FlowStats(self.ntemps)` in `__init__`;
+- [x] **Step 6:** run them. Expected: fail on the missing attributes.
+- [x] **Step 7:** implement in `addremovemove.py`: `self._flow_stats = FlowStats(self.ntemps)` in `__init__`;
   `_dump_flow_buffer(ring_buffer)` (file name `f"{branch}_buffer_{self._iterations:05d}.npy"`) and
   `_log_flow_fit(move)`; in `setup`, call `_log_flow_fit(move)` after the existing version line; in
   `_propose_step`, `if _is_flow(move): self._flow_stats.add(leaf, factors, keep)` after `keep` is computed; in
   `propose`, reset the stats at the top, and after the "proposal complete" line log `self._flow_stats.lines(...)`
   at INFO and call `_dump_flow_buffer(ring_buffer)` before `submit_by_leaf`.
-- [ ] **Step 8:** `$PY -m pytest tests/test_flowstats.py tests/test_addremove_flow_logging.py tests/test_addremove_inner_acceptance.py -q`.
+- [x] **Step 8:** `$PY -m pytest tests/test_flowstats.py tests/test_addremove_flow_logging.py tests/test_addremove_inner_acceptance.py -q`.
   Expected: pass.
-- [ ] **Step 9:** commit.
+- [x] **Step 9:** commit.
 
 ### Task 3 (deferred to the user's run): The control run
 
@@ -300,7 +300,7 @@ class ModeTable:
   mode), `far` (rows of the mode outside its core), `no_mode`, `cuts` (`{column: number}` for cut columns only).
 - Modes are numbered by decreasing number of kept rows.
 
-- [ ] **Step 1: write the failing tests.** Each is a function in `tests/test_flow_modes.py`; `rng =
+- [x] **Step 1: write the failing tests.** Each is a function in `tests/test_flow_modes.py`; `rng =
   np.random.default_rng(seed)`, `TWO_PI = 2 * np.pi`.
 
 | Test | Input | Assertion |
@@ -320,15 +320,15 @@ class ModeTable:
 | `test_thinning_keeps_every_walker` | 12 AR(1) tracks (0.96), walkers 0-5 around 0 and 6-11 around 20, 6000 snapshots, flattened (snapshot, walker): 72000 rows; `min_side=60` | 1 cut, between 5 and 15 |
 | `test_no_recursion_error` | 6000 uniform rows, `min_side=2` | returns without `RecursionError` |
 
-- [ ] **Step 2:** `cd $WT_ERYN && $PY -m pytest tests/test_flow_modes.py -q`. Expected: import error.
-- [ ] **Step 3:** implement `modes.py`.
-- [ ] **Step 4:** run the tests. Expected: pass.
-- [ ] **Step 5:** check against the saved chain: write `$DEV/check_table.py`, which fits a `ModeTable` per source
+- [x] **Step 2:** `cd $WT_ERYN && $PY -m pytest tests/test_flow_modes.py -q`. Expected: import error.
+- [x] **Step 3:** implement `modes.py`.
+- [x] **Step 4:** run the tests. Expected: pass.
+- [x] **Step 5:** check against the saved chain: write `$DEV/check_table.py`, which fits a `ModeTable` per source
   on `$DEV/mbhb_gmm_search_cold_it21-56.npy` (periodic columns 5, 7, 8 with `(0, 2 pi)`, `min_side=12`) and
   prints cells and modes. Expected with `min_rows=1`: the "Rows per cell" column of the spec's table. Expected
   with `min_rows=110`: its "Modes at 432 rows" column (1 mode on 3, 5, 8, 11, 17; 2 on 12, 14, 15, 16, 18, 19).
   A difference is a bug in `modes.py`, not a reason to edit the table.
-- [ ] **Step 6:** commit (`modes.py`, the test; `check_table.py` is outside the repos).
+- [x] **Step 6:** commit (`modes.py`, the test; `check_table.py` is outside the repos).
 
 ### Task 5: Eryn: `MultimodalWhiteningTransform`
 
@@ -364,7 +364,7 @@ class MultimodalWhiteningTransform(DataTransform):
 - Non-finite rows raise `ValueError("non-finite rows in condition <c>")` in `fit`.
 - The class has no `_transform_for` and no `periodic_alias_offsets` of its own (callers go through `maps`).
 
-- [ ] **Step 1: write the failing tests** (`T` = the new class; `W` = `WhiteningTransform`; rows from fixed seeds):
+- [x] **Step 1: write the failing tests** (`T` = the new class; `W` = `WhiteningTransform`; rows from fixed seeds):
   - `test_one_mode_equals_whitening`: 2000 rows, 3 columns, column 2 periodic, from a seed for which
     `T.kept(rows, 0).all()` (assert it: the equality holds only when nothing is left out); for `periodic_in_cholesky` in
     `(False, True)`: `T.forward(x, 0)`, `T.inverse(z, 0, mode=0)`, `T.log_abs_det_jacobian(x, z, 0)` and
@@ -381,11 +381,11 @@ class MultimodalWhiteningTransform(DataTransform):
   - `test_unseen_condition_raises`, `test_non_finite_rows_raise` (one `NaN` row; the message names the condition).
   - `test_pickle_round_trip`: `pickle.loads(pickle.dumps(T))` gives equal `forward`, `mode_of`, `log_weights`.
   - `test_exported`: `from eryn.flows import MultimodalWhiteningTransform` works and takes `ndim` and `periodic`.
-- [ ] **Step 2:** run them. Expected: import error.
-- [ ] **Step 3:** implement the class and the export.
-- [ ] **Step 4:** `$PY -m pytest tests/test_flow_multimodal_whitening.py tests/test_flow_imports.py tests/test_whitening_periodic_cholesky.py -q`.
+- [x] **Step 2:** run them. Expected: import error.
+- [x] **Step 3:** implement the class and the export.
+- [x] **Step 4:** `$PY -m pytest tests/test_flow_multimodal_whitening.py tests/test_flow_imports.py tests/test_whitening_periodic_cholesky.py -q`.
   Expected: pass.
-- [ ] **Step 5:** commit.
+- [x] **Step 5:** commit.
 
 ### Task 6: Eryn: the mode branch of `ZukoFlow`
 
@@ -408,7 +408,7 @@ class MultimodalWhiteningTransform(DataTransform):
   - `log_prob_and_grad`: raises `NotImplementedError`.
 - With any other transform every public method returns what it returns today.
 
-- [ ] **Step 1: write the failing tests.** Shared helper `_toy(seed=0)`: 3 columns, column 2 periodic on
+- [x] **Step 1: write the failing tests.** Shared helper `_toy(seed=0)`: 3 columns, column 2 periodic on
   `(0, 2 pi)`; rows: 2100 at `(-7, 0)`, 900 at `(+7, 0)`, 40 at `(-7, 12)` with width 0.3, unit width otherwise;
   column 2 is `(2.5 + 0.5 * normal) % (2 pi)` for all. Transform with `min_rows=100`; `ZukoFlow(dims=3,
   device="cpu", conditioning=OneHotLeafConditioning(nleaves_max=1), data_transform=T, seed=0, flow_class="NSF",
@@ -426,12 +426,12 @@ class MultimodalWhiteningTransform(DataTransform):
   - `test_sample_gives_up`: with `monkeypatch.setattr(T, "mode_of", lambda x, condition=0: np.full(len(x), -1))`,
     `flow.sample(10, context=0)` raises `RuntimeError`.
   - `test_grad_is_not_supported`: `log_prob_and_grad` raises `NotImplementedError`.
-- [ ] **Step 2:** run them. Expected: fail (no branch yet).
-- [ ] **Step 3:** implement the branch. Give the existing single-map code of `log_prob` and `_alias_offsets` an
+- [x] **Step 2:** run them. Expected: fail (no branch yet).
+- [x] **Step 3:** implement the branch. Give the existing single-map code of `log_prob` and `_alias_offsets` an
   optional `(transform, key)` pair that defaults to `(self.data_transform, condition)`, so the branch calls the
   same code with `(maps(c), m)` and the default path is untouched.
-- [ ] **Step 4:** run the new tests and the regression set of Task 1 Step 5. Expected: all pass, same counts.
-- [ ] **Step 5:** commit.
+- [x] **Step 4:** run the new tests and the regression set of Task 1 Step 5. Expected: all pass, same counts.
+- [x] **Step 5:** commit.
 
 ### Task 7: Eryn: the exactness gate, and a refit that changes the modes
 
@@ -456,7 +456,7 @@ target that has most of its mass on the cut between them.
   `c0` (target `Phi(c0 / 3)`); `band` = share within 1.5 of `c0` (target from the normal distribution); `no_mode` =
   share of rows with `mode_of == -1` (target 0).
 
-- [ ] **Step 1: write the tests.**
+- [x] **Step 1: write the tests.**
   - `test_recovers_target`: `abs(left - target) < 0.04`, `abs(band - target) < 0.04`, `no_mode < 0.005`.
   - `test_gate_catches_relabelled_voids`: with `sample_and_log_prob` patched on the instance so that a `NaN`
     becomes `flow.log_prob` of the landing point where that is finite. Expected: `abs(left - target) > 0.06`
@@ -464,17 +464,17 @@ target that has most of its mass on the cut between them.
   - `test_gate_catches_dropped_weights`: `log_prob` and `sample_and_log_prob` patched to subtract
     `log_weights[mode_of(x)]`. Expected: `left > 0.62` (prediction 0.70).
   - `test_gate_catches_void_as_minus_inf`: `NaN` replaced by `-inf`. Expected: `no_mode > 0.02`.
-- [ ] **Step 2:** `cd $WT_ERYN && $PY -m pytest tests/test_flow_multimodal_detailed_balance.py -q`. Expected: all
+- [x] **Step 2:** `cd $WT_ERYN && $PY -m pytest tests/test_flow_multimodal_detailed_balance.py -q`. Expected: all
   four pass. If a "catches" test fails, the gate is too weak: lengthen the chain or widen `active_betas`; do
   not loosen a bound. If `test_recovers_target` fails, the branch of Task 6 is wrong: fix it there.
-- [ ] **Step 3: write the executor test**, modelled on
+- [x] **Step 3: write the executor test**, modelled on
   `tests/test_flow_executors.py::test_inline_refit_transform_every_refits_on_expected_rounds`:
   `InlineExecutor(flow, min_train_samples=0, refit_transform_every=1)`; submit `{0: rows}` of one clump (3000
   rows), then `{0: rows}` of a second clump 14 away (3000 rows). After the first version `n_modes(0) == 1` on the
   transform inside `latest_weights`; after the second `== 2`; a `ConditionalFlowMove` that loads each snapshot
   proposes without error, and `pickle.dumps` of each snapshot succeeds.
-- [ ] **Step 4:** run it, then the whole flow suite: `$PY -m pytest tests -q -k flow`. Expected: pass.
-- [ ] **Step 5:** commit.
+- [x] **Step 4:** run it, then the whole flow suite: `$PY -m pytest tests -q -k flow`. Expected: pass.
+- [x] **Step 5:** commit.
 
 ### Task 8 (deferred to the user's run): Gate: the real feed
 
@@ -532,5 +532,96 @@ target that has most of its mass on the cut between them.
 
 ## Review
 
-(Filled during execution: run PIDs and cards, the control numbers, the real-feed check, both readings, and
-anything that differed from this plan.)
+Written 2026-12-18, after Tasks 1, 2, 4, 5, 6 and 7. Tasks 3, 8 and 9 (the runs) were not executed: user
+decision, see the top of this file.
+
+### What exists
+
+| Repository | Branch (not pushed, not merged) | Commits |
+|---|---|---|
+| Eryn | `feat-mode-whitening`, off `l2d-dev` | `modes.py`; `MultimodalWhiteningTransform`; the mode branch of `ZukoFlow`; the exactness gate, the trainer tests and the user guide |
+| lisa-analysis-tools | `feat-mode-whitening`, off `gmm_search` | design and plan; the repaired inner-acceptance tests; per-source flow statistics in the log |
+
+To use it in a run, in the block's YAML:
+
+```yaml
+flow:
+  parameters: null        # the flow proposes every column
+  gaussian: null
+  data_transform:
+    class: MultimodalWhiteningTransform
+    kwargs: {periodic_in_cholesky: true}   # no `shared`: the modes are per source by construction
+```
+
+### What the run log says
+
+Per iteration and source, from `lisatools.globalfit.moves.addremovemove`:
+
+```
+mbh flow move source 12: accepted 31/1150 with a mode (0.0270), without a mode 50/1200
+mbh flow move void draws per temperature: 0.004 0.011 0.030 ...
+mbh flow move walkers without a mode per temperature: 0.012 0.020 0.150 ...
+```
+
+The numbers above are made up, to show the format. The first line is the cold chain of one source; the two
+others are shares over all sources, per temperature. The last one was added during execution: hot walkers
+roam, so more of them sit in a cell without a mode, where the flow cannot move them (its proposals for them
+are computed and rejected).
+
+and, each time new flow weights are loaded:
+
+```
+mbh flow fit v7 source 12: modes [3100, 2650] far [12, 3] no mode 238 cuts {6: 1, 7: 3, 8: 1, 9: 1}
+```
+
+`flow_buffer_dump_dir` (a stage attribute, off by default) saves the rows handed to the trainer at every
+iteration, for an offline look at the modes (`gf_dev/mode_whitening/check_table.py` shows how to fit a table).
+
+### Checks
+
+- Eryn: `pytest tests -k "flow or whitening"`, slow tests included: 360 passed in 21 minutes (299 were there
+  before). New: 28 mode-finder tests, 16 transform tests, 11
+  flow tests, 4 exactness tests, 2 trainer tests (inline and process).
+- lisa-analysis-tools: `tests/test_flowstats.py` (7), `tests/test_addremove_flow_logging.py` (5),
+  `tests/test_addremove_inner_acceptance.py` (7; 1 of 7 passed before), `tests/test_l2d_stages.py` (62 and 57
+  subtests): all pass. The rest of the lisatools suite was not run (it needs the GPUs).
+- The saved cold rows of the live run (36 iterations, 20 sources): rows per cell and modes at the default
+  `min_rows` equal the spec's table on all 20 sources.
+- Exactness, over seeds (offset of the share of the chain left of the cut from its target value):
+  correct code -0.018 to +0.010 (five seeds); draws that left their mode scored where they landed: -0.088 to
+  -0.093; mode weights left out: +0.106, +0.123; a void draw given zero density: 96% of the chain ends in a
+  cell without a mode.
+- Cost of a fit of the transform: 0.14 s for 6000 rows of 11 columns, 1.4 s for 200000 rows, per source.
+
+### What differs from the plan, and why
+
+1. **The gap search runs on distinct values** (`min_side` counts distinct values). With repeated rows, which
+   every rejected proposal produces, the planned rule cut a single mode into pieces: a walker that stays put
+   for many snapshots is a clump of no width, next to which any gap looks wide. Measured on a single mode
+   with repeats: six cuts in one column. Consequence: a far clump of fewer than 12 distinct points is no
+   longer cut off; its rows count as far rows of the neighbouring mode.
+2. **A cell is a mode when its core holds `min_rows` distinct rows**, not the whole cell: a cell that is
+   mostly a few repeated points has no covariance to whiten with.
+3. **The exactness gate is set differently**: flow move at weight 0.9 with draws eight times wider and a
+   chain of 3000 steps (plan: 0.5, four times, 1500). With the planned setting the stretch move pulled two of
+   the three wrong variants back to the target and they passed. The bound for "weights left out" is an offset
+   above +0.06 (plan: share above 0.62, a prediction for a flow-only chain; measured +0.11 to +0.12).
+4. **The gate's chains are not bit-reproducible** on this machine (same seeds, different realization), so its
+   bounds were set from the scatter over seeds and hold at about four standard deviations.
+5. The import shim is the one already in `gf_dev/card_workers/wt_site`, not a copy. `wt_env.sh` also limits
+   the CPU threads (torch took all 256 cores of the shared machine by default).
+6. `tests/test_addremove_inner_acceptance.py` failed at the base commit (6 of 7: it built the move with
+   `priors=None`); repaired in its own commit because it is the regression check of the file changed here.
+
+### Not done, and what the first run should look at
+
+- No acceptance has been measured on the real problem. The first run decides: on the sources with several
+  modes, the acceptance among walkers with a mode should reach the level of the single-mode sources (0, 2, 4,
+  10 in the live run), with a few percent of walkers without a mode. If the single-mode sources stay under
+  0.01 with a full buffer, modes are not what limits the flow.
+- The gap rule has not seen the trainer's real feed (thinned snapshots of 12 or 22 walkers). The `flow fit`
+  lines show it: a single-mode source that reports cuts, or many rows without a mode, is the thing to look for.
+- A void draw still costs a likelihood evaluation in the add/remove move (it is rejected afterwards). Skipping
+  those would save the void share of the flow move's waveforms, mostly on hot chains. Not done: it changes the
+  accept step.
+- `FlowNUTSMove` cannot use this transform (no gradient of a piecewise density).

@@ -15,6 +15,7 @@ def test_counts_cold_chain_and_voids():
     s = stats.summary()
     assert s["sources"][5] == {"cold_proposed": 8, "cold_no_mode": 2, "cold_accepted": 2}
     np.testing.assert_allclose(s["void_share"], [0.25, 0.5])
+    np.testing.assert_allclose(s["no_mode_share"], [0.25, 0.0])
 
 
 def test_sources_are_counted_separately_and_listed_in_order():
@@ -33,7 +34,18 @@ def test_lines_have_the_documented_format():
     assert stats.lines("mbh") == [
         "mbh flow move source 5: accepted 1/1 with a mode (1.0000), without a mode 1/2",
         "mbh flow move void draws per temperature: 0.000 0.500",
+        "mbh flow move walkers without a mode per temperature: 0.500 0.000",
     ]
+
+
+def test_hot_walkers_without_a_mode_are_reported():
+    # hot walkers roam: the share the flow cannot move, per temperature, over all sources
+    stats = FlowStats(ntemps=3)
+    factors = np.array([[0.0, 0.0, 0.0, 0.0], [-np.inf, 0.0, 0.0, 0.0], [-np.inf, -np.inf, -np.inf, np.nan]])
+    stats.add(0, factors, np.zeros((3, 4), dtype=bool))
+    stats.add(1, np.zeros((3, 4)), np.zeros((3, 4), dtype=bool))
+    np.testing.assert_allclose(stats.summary()["no_mode_share"], [0.0, 0.125, 0.375])
+    assert stats.lines("mbh")[-1] == "mbh flow move walkers without a mode per temperature: 0.000 0.125 0.375"
 
 
 def test_rate_is_nan_when_no_walker_has_a_mode():
