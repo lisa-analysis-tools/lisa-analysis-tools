@@ -28,6 +28,11 @@ if TYPE_CHECKING:
     except (ImportError, ModuleNotFoundError):
         TransformContainer = Any # type: ignore
 
+# :func:`info_matrix_along_directions`
+UNIT_DISTANCE_ITERATIONS = 12  # iterations of the search for the step of unit waveform distance
+DIRECTION_STEP_HALVINGS = 60  # halvings of a derivative step whose stencil does not fit
+
+
 def inner_product(
     sig1: np.ndarray | list | DataResidualArray,
     sig2: np.ndarray | list | DataResidualArray,
@@ -1064,6 +1069,239 @@ def covariance(
         returns.append(dh)
 
     return returns
+
+
+class _Directions:
+    """``u -> point + directions u``, ahead of the transform to the waveform's parameters and of the prior.
+
+    Stands in for ``parameter_transforms`` and for ``prior`` in :func:`info_matrix` and
+    :func:`_stencil_problem`, which then work with respect to ``u``.
+    """
+
+    def __init__(self, point, directions, parameter_transforms=None, prior=None):
+        self.point, self.directions = point, directions
+        self.parameter_transforms, self.prior = parameter_transforms, prior
+
+    def to_params(self, u):
+        return self.point + np.atleast_2d(u) @ self.directions.T
+
+    def both_transforms(self, u, **kwargs):
+        params = self.to_params(u)
+        if self.parameter_transforms is None:
+            return params
+        return self.parameter_transforms.both_transforms(params, **kwargs)
+
+    def logpdf(self, u):
+        return self.prior.logpdf(self.to_params(u))
+
+
+def _unit_distance_step(
+    waveform_model: callable, lin: _Directions, index: int, start: float, inner_product_kwargs: dict, **kwargs: dict
+) -> float:
+    """Step along direction ``index`` of ``lin`` that moves the waveform by one unit of distance.
+
+    Fixed point of ``step -> 1 / sqrt(<h_u|h_u>)``, with the two-point derivative ``h_u`` at ``step``. A step
+    far too long (waveforms out of phase) shrinks by about the SNR per iteration; a step below the resolution
+    of the waveform (identical stencil points) grows; in between the map returns the answer at once. A step
+    whose stencil leaves the prior, has no finite waveform parameters or no waveform is shortened.
+    """
+    zero = np.zeros(lin.directions.shape[1])
+    prior = lin if lin.prior is not None else None
+    step = float(start)
+    for _ in range(UNIT_DISTANCE_ITERATIONS):
+        problem = _stencil_problem(step, zero, index, False, lin, prior)
+        norm = None
+        if problem is None:
+            try:
+                norm = float(
+                    info_matrix(
+                        np.array([step]), waveform_model, zero, deriv_inds=[index], more_accurate=False,
+                        inner_product_kwargs=inner_product_kwargs, parameter_transforms=lin, **kwargs,
+                    )[0, 0]
+                )
+            except Exception as error:  # a step this long leaves the domain of the waveform
+                problem = f"the waveform raised ({type(error).__name__}: {error})"
+        if norm is None:
+            step /= 10.0
+        elif not np.isfinite(norm) or norm <= 0.0:
+            problem = "the stencil points give the same waveform, or one that is not finite"
+            step *= 100.0
+        else:
+            new = 1.0 / np.sqrt(norm)
+            if abs(np.log(new / step)) < np.log(2.0):
+                return new
+            problem = "the step is still changing"
+            step = new
+    raise ValueError(
+        f"No step of unit waveform distance was found along direction {index} (last step {step:.3g}: {problem})."
+    )
+
+
+def info_matrix_along_directions(
+    waveform_model: callable,
+    params: np.ndarray | list,
+    directions: np.ndarray,
+    parameter_transforms: Optional[TransformContainer] = None,
+    prior: Any = None,
+    inner_product_kwargs: Optional[dict] = None,
+    starts: Optional[np.ndarray | list] = None,
+    steps: Tuple[float, ...] = (1.0, 3.0),
+    more_accurate: bool = True,
+    **kwargs: dict,
+) -> dict:
+    """Information matrix at ``params`` with the derivatives taken along chosen directions.
+
+    With ``x = params + D u`` the waveform derivatives are taken with respect to ``u``, the matrix is inverted
+    there and mapped back, ``cov_x = D cov_u D^T``. In exact arithmetic every invertible ``D`` gives the same
+    matrix. With derivatives that carry an error it matters: along the plain axes of a strongly correlated
+    basis the weak direction is a near-cancellation between large derivatives, while along directions in
+    which the parameters are nearly uncorrelated every derivative is measured directly (see
+    :func:`refine_info_matrix`, which finds such directions).
+
+    Every direction is first scaled to unit waveform distance (``<h_u|h_u> = 1``), so the derivative steps
+    are a few of those units for every source and every direction and need no ladder.
+
+    Args:
+        waveform_model: Waveform generator with signature ``(*params, **waveform_kwargs)``, as for
+            :func:`info_matrix`.
+        params: Source parameters, all of them varied.
+        directions: ``(ndim, ndim)`` array ``D``, one direction per column, of any length.
+        parameter_transforms: Transform from the basis of ``params`` to the waveform's parameters.
+        prior: Object with ``logpdf(points)`` in the basis of ``params``. The stencils are kept inside its
+            support (as for :func:`estimate_eps`).
+        inner_product_kwargs: Keyword arguments of the inner product (e.g. ``psd``).
+        starts: First guess of the unit-distance step along each direction. Default 1: the columns are
+            already about one unit long.
+        steps: Derivative steps in units of waveform distance. The matrix of the last one is returned; the
+            others only measure how much the result depends on the step.
+        more_accurate: Five-point stencil for the derivatives (three-point if ``False``).
+        **kwargs: Passed to :func:`dh_dlambda` (e.g. ``basis_settings``, ``waveform_kwargs``).
+
+    Returns:
+        dict with ``info`` (the information matrix in the basis of ``params``), ``cov`` (its inverse),
+        ``directions`` (the columns of ``D`` scaled to unit distance), ``info_u`` (the matrix along them),
+        ``smallest_eigenvalue`` (of ``info_u`` scaled to unit diagonal: 1 means uncorrelated directions, and
+        relative derivative errors well below its square root are harmless) and ``step_change`` (largest
+        relative change of a standard deviation between the first and the last of ``steps``; NaN with one).
+
+    Raises:
+        ValueError: If ``params`` is outside the prior, or if along a direction no step of unit waveform
+            distance or no derivative step fits (e.g. the prior ends at ``params`` itself).
+    """
+    params = np.asarray(params, dtype=float)
+    ndim = len(params)
+    directions = np.asarray(directions, dtype=float)
+    if directions.shape != (ndim, ndim):
+        raise ValueError(f"directions has shape {directions.shape}; {ndim} parameters need ({ndim}, {ndim}).")
+    inner_product_kwargs = inner_product_kwargs or {}
+    starts = np.ones(ndim) if starts is None else np.asarray(starts, dtype=float)
+    zero = np.zeros(ndim)
+
+    lin = _Directions(params, directions, parameter_transforms, prior)
+    if prior is not None:
+        log_prior = lin.logpdf(zero[None, :])
+        log_prior = log_prior.get() if hasattr(log_prior, "get") else log_prior
+        if not np.all(np.isfinite(np.asarray(log_prior, dtype=float))):
+            raise ValueError(f"The point {params.tolist()} is outside the prior.")
+    scale = np.array(
+        [_unit_distance_step(waveform_model, lin, i, starts[i], inner_product_kwargs, **kwargs) for i in range(ndim)]
+    )
+    lin = _Directions(params, directions * scale, parameter_transforms, prior)
+    lin_prior = lin if prior is not None else None
+
+    covs = []
+    for step in steps:
+        eps = np.full(ndim, float(step))
+        for i in range(ndim):
+            for _ in range(DIRECTION_STEP_HALVINGS):
+                problem = _stencil_problem(eps[i], zero, i, more_accurate, lin, lin_prior)
+                if problem is None:
+                    break
+                eps[i] /= 2.0
+            else:
+                raise ValueError(f"No derivative step fits along direction {i} at {params.tolist()}: {problem}.")
+        info_u = info_matrix(
+            eps, waveform_model, zero, inner_product_kwargs=inner_product_kwargs, parameter_transforms=lin,
+            more_accurate=more_accurate, **kwargs,
+        )
+        covs.append(lin.directions @ covariance(info_mat=info_u, precision=True) @ lin.directions.T)
+
+    # the matrix in the basis of params: the rows of D are scaled first (they carry the units of the
+    # parameters), so that the inverse is as well conditioned as the directions are
+    rows = np.sqrt(np.sum(lin.directions**2, axis=1))
+    inverse = np.linalg.inv(lin.directions / rows[:, None]) / rows[None, :]
+    info = inverse.T @ info_u @ inverse
+
+    diag = np.sqrt(np.diag(info_u))
+    sigmas = [np.sqrt(np.diag(cov)) for cov in covs]
+    return dict(
+        info=0.5 * (info + info.T),
+        cov=covs[-1],
+        directions=lin.directions,
+        info_u=info_u,
+        smallest_eigenvalue=float(np.linalg.eigvalsh(info_u / np.outer(diag, diag))[0]),
+        step_change=float(np.max(np.abs(sigmas[0] / sigmas[-1] - 1.0))) if len(covs) > 1 else np.nan,
+    )
+
+
+def _principal_directions(result: dict) -> np.ndarray:
+    """Principal axes of the covariance of ``result`` (of :func:`info_matrix_along_directions`), each one
+    standard deviation long. Taken from ``info_u``, which is well scaled, not from the covariance in the basis
+    of the point."""
+    diag = np.sqrt(np.diag(result["info_u"]))
+    values, vectors = np.linalg.eigh(result["info_u"] / np.outer(diag, diag))
+    values = np.clip(values, 1e-14, None)
+    return (result["directions"] / diag) @ vectors / np.sqrt(values)
+
+
+def refine_info_matrix(
+    waveform_model: callable,
+    params: np.ndarray | list,
+    directions: Optional[np.ndarray] = None,
+    starts: Optional[np.ndarray | list] = None,
+    passes: int = 3,
+    target: float = 0.1,
+    report: Optional[callable] = None,
+    **kwargs: dict,
+) -> List[dict]:
+    """Information matrix along directions found by the matrix itself.
+
+    Each pass computes the matrix along the current directions (:func:`info_matrix_along_directions`) and
+    takes the principal axes of the result as the next directions. It stops when the smallest eigenvalue of
+    the unit-diagonal matrix along the directions exceeds ``target`` (they are then close to uncorrelated), or
+    after ``passes``. Nothing about the source is needed: the first pass is the matrix along the plain axes.
+
+    Args:
+        waveform_model: Waveform generator, as for :func:`info_matrix`.
+        params: Source parameters, all of them varied.
+        directions: Starting directions, one per column. Default: the plain axes of ``params``.
+        starts: First guess of the unit-distance steps of the starting directions. Default for the plain axes:
+            ``1e-7 * max(|params|, 1)``.
+        passes: Largest number of passes.
+        target: Smallest eigenvalue at which the directions count as uncorrelated.
+        report: Called as ``report(pass number from 1, result)`` after each pass.
+        **kwargs: Passed to :func:`info_matrix_along_directions` (``parameter_transforms``, ``prior``,
+            ``inner_product_kwargs``, ``steps``, ``more_accurate``, ``basis_settings``, ...).
+
+    Returns:
+        The results of :func:`info_matrix_along_directions`, one per pass. The last one is the answer; its
+        ``directions`` are good starting directions for a nearby point.
+    """
+    params = np.asarray(params, dtype=float)
+    if directions is None:
+        directions = np.eye(len(params))
+        if starts is None:
+            starts = 1e-7 * np.maximum(np.abs(params), 1.0)
+    results = []
+    for number in range(1, passes + 1):
+        result = info_matrix_along_directions(waveform_model, params, directions, starts=starts, **kwargs)
+        results.append(result)
+        if report is not None:
+            report(number, result)
+        if result["smallest_eigenvalue"] > target:
+            break
+        directions, starts = _principal_directions(result), None
+    return results
 
 
 def plot_covariance_corner(
