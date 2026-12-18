@@ -33,7 +33,7 @@ while [ $# -gt 0 ]; do
         --backend) [ $# -ge 2 ] || { echo "$PROG: $1 needs a value" >&2; exit 2; }; BACKEND=$2; shift ;;
         --python) [ $# -ge 2 ] || { echo "$PROG: $1 needs a value" >&2; exit 2; }; PYTHON=$2; shift ;;
         --out) [ $# -ge 2 ] || { echo "$PROG: $1 needs a value" >&2; exit 2; }; OUT=$2; shift ;;
-        -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; SOURCES+=("$@"); break ;;
         -*) echo "$PROG: unknown option $1" >&2; exit 2 ;;
         *) SOURCES+=("$1") ;;

@@ -115,9 +115,9 @@ show() {  # print a command as a copyable shell line
 step() {  # step NAME LOG CMD... ; returns the command's exit code; refuses beside a heavy python
     local name=$1 log=$2 busy start rc
     shift 2
-    show "$@" >>"$OUT/commands.txt"
     busy=$(heavy_python)
     [ -z "$busy" ] || { echo "$name: refused, a heavy python process is running:"; echo "$busy"; exit 5; }
+    show "$@" >>"$OUT/commands.txt"
     start=$(date +%s)
     "${TIMER[@]}" "$@" >"$log" 2>&1
     rc=$?

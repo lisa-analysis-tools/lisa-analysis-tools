@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
         --python) [ $# -ge 2 ] || { echo "$PROG: $1 needs a value" >&2; exit 2; }; PYTHON=$2; shift ;;
         --samplers) [ $# -ge 2 ] || { echo "$PROG: $1 needs a value" >&2; exit 2; }; SAMPLERS=$2; shift ;;
         --out) [ $# -ge 2 ] || { echo "$PROG: $1 needs a value" >&2; exit 2; }; OUT=$2; shift ;;
-        -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         --) shift; SOURCES+=("$@"); break ;;
         -*) echo "$PROG: unknown option $1" >&2; exit 2 ;;
         *) SOURCES+=("$1") ;;
