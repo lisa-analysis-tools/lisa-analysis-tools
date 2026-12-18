@@ -328,3 +328,58 @@ class CompositeSensitivityMatrixTest(unittest.TestCase):
             + new_sgwb.covariance(self.settings)
         )
         np.testing.assert_allclose(composite.sens_mat, expected)
+
+
+class IsotropicSGWBResponseTest(unittest.TestCase):
+    """Full finite-arm isotropic SGWB response (:mod:`lisatools.sgwb_response`), equal-arm orbits on the CPU."""
+
+    @classmethod
+    def setUpClass(cls):
+        from lisatools.sgwb_response import IsotropicSGWBResponse
+
+        cls.orbits = lisa.EqualArmlengthOrbits(force_backend="cpu")
+        tb = np.asarray(cls.orbits.t_base)
+        cls.t_mid = float(tb.min() + 0.5 * (tb.max() - tb.min()))
+        cls.Response = IsotropicSGWBResponse
+
+    def test_sky_grid_weights(self):
+        """Quadrature weights sum to 1 and integrate the second moments of the direction exactly."""
+        from lisatools.sgwb_response import isotropic_sky_grid
+
+        dirs, w = isotropic_sky_grid(8, 16)
+        self.assertAlmostEqual(w.sum(), 1.0, places=14)
+        np.testing.assert_allclose(np.einsum("p,pi,pj->ij", w, dirs, dirs), np.eye(3) / 3, atol=1e-14)
+
+    def test_long_wavelength_limit(self):
+        """R_XX -> 6/5 16 x^2 sin^2 x sin^2 2x (TDI 2), 6/5 4 x^2 sin^2 x (TDI 1.5); R_XY -> -R_XX / 2."""
+        f = np.array([1e-4, 3e-4])
+        L = float(self.orbits.get_light_travel_times(np.array([self.t_mid]), 12)[0])
+        x = 2 * np.pi * f * L
+        for gen, T in ((2, 16 * x**2 * np.sin(x) ** 2 * np.sin(2 * x) ** 2), (1, 4 * x**2 * np.sin(x) ** 2)):
+            R = self.Response(self.orbits, tdi_generation=gen, n_theta=8, n_phi=16).compute(f, np.array([self.t_mid]))
+            np.testing.assert_allclose(R[0, 0, 0].real / (1.2 * T), 1.0, rtol=1e-3)
+            np.testing.assert_allclose(R[0, 1, 0].real / R[0, 0, 0].real, -0.5, rtol=1e-4)
+
+    def test_hermitian_psd_and_rotation_invariance(self):
+        """Hermitian, positive semi-definite, and constant in time for equal arms (isotropic sky)."""
+        f = np.logspace(-3, -1, 20)
+        t = self.t_mid + np.array([0.0, 60.0, 150.0]) * 86400
+        R = self.Response(self.orbits, n_theta=12, n_phi=24).compute(f, t)  # (3, 3, NT, NF)
+        np.testing.assert_allclose(R, R.conj().transpose(1, 0, 2, 3), atol=1e-15 * np.abs(R).max())
+        eig = np.linalg.eigvalsh(R.transpose(2, 3, 0, 1))
+        self.assertGreater(eig[..., 0].min(), -1e-12 * eig[..., -1].max())
+        np.testing.assert_allclose(R[0, 0].real, np.broadcast_to(R[0, 0, :1].real, R[0, 0].shape), rtol=1e-6)
+
+    def test_sgwb_component_full_response(self):
+        """SGWB(response=...) gives R * Sgw on FD settings and enters a composite matrix."""
+        settings = FDSettings(N=256, df=4e-4, min_freq=4e-4, max_freq=0.1, force_backend="cpu")
+        resp = self.Response(self.orbits, n_theta=8, n_phi=16, fd_times=[self.t_mid])
+        sgwb = SGWB(sgwb_params=(-12.0, 0.0), stochastic_fn=PowerLawSGWB, response=resp)
+        C = sgwb.covariance(settings)
+        f = np.asarray(settings.f_arr)
+        expected = resp.compute(f, np.array([self.t_mid]))[:, :, 0] * np.nan_to_num(PowerLawSGWB.get_Sh(f, -12.0, 0.0))
+        np.testing.assert_allclose(C, expected, rtol=1e-12, atol=0)
+        composite = CompositeSensitivityMatrix(settings, [InstrumentNoise(tdi_generation=2, model="sangria_v2"), sgwb])
+        self.assertTrue(np.all(np.isfinite(composite.detC)))
+        with self.assertRaises(ValueError):
+            SGWB(sgwb_params=(-12.0, 0.0), stochastic_fn=PowerLawSGWB, response=resp, modulation=np.eye(3))

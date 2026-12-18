@@ -234,6 +234,7 @@ public:
     // psd_likelihood_basis_kernel. Per PSD p and bin idx = t * num_freqs + f:
     //   c_k = sum_b coeffs[p * n_basis + b] * w_b(p, f) * B_k[b * total + idx]
     //       + gal_ratios[t * 6 + k'] * gal_conv[p * gal_psd_stride + t * gal_t_stride + f]  (f < n_gal)
+    //       + extra_k(p, t, f)  (f < n_extra; 9 real rows per (p, t), layout in ExtraCovariance.hh)
     // w_b = spline_weights[p * spl_psd_stride + (b / n_noise_par) * spl_noise_stride
     //                      + f * spl_f_stride] (strides in elements) or 1 when nullptr.
     // gal_conv == nullptr or n_gal == 0: no galaxy. data: (num_data, 3, total) blocks.
@@ -242,6 +243,7 @@ public:
         double *B00, double *B11, double *B22, cmplx *B01, cmplx *B02, cmplx *B12,
         double *gal_conv, int n_gal, long long gal_psd_stride, long long gal_t_stride,
         double *gal_ratios,
+        double *extra, int n_extra, long long extra_psd_stride, long long extra_t_stride,
         double *spline_weights, long long spl_psd_stride, long long spl_noise_stride,
         long long spl_f_stride,
         bool *dips_mask, double differential_component,

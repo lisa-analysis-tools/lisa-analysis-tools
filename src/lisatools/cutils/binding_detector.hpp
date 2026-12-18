@@ -339,6 +339,8 @@ public:
         array_type<std::complex<double>> B12,
         bool use_galaxy, array_type<double> gal_conv, array_type<double> gal_ratios,
         int n_gal, long long gal_psd_stride, long long gal_t_stride,
+        bool use_extra, array_type<double> extra_cov,
+        int n_extra, long long extra_psd_stride, long long extra_t_stride,
         bool use_spline_weights, array_type<double> spline_weights,
         long long spl_psd_stride, long long spl_noise_stride, long long spl_f_stride,
         array_type<bool> dips_mask, double differential_component,

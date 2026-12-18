@@ -235,6 +235,8 @@ void XYZSensitivityMatrixWrap::psd_likelihood_basis_wrap(
     array_type<std::complex<double>> B12,
     bool use_galaxy, array_type<double> gal_conv, array_type<double> gal_ratios,
     int n_gal, long long gal_psd_stride, long long gal_t_stride,
+    bool use_extra, array_type<double> extra_cov,
+    int n_extra, long long extra_psd_stride, long long extra_t_stride,
     bool use_spline_weights, array_type<double> spline_weights,
     long long spl_psd_stride, long long spl_noise_stride, long long spl_f_stride,
     array_type<bool> dips_mask, double differential_component,
@@ -256,6 +258,14 @@ void XYZSensitivityMatrixWrap::psd_likelihood_basis_wrap(
     }
     if (use_spline_weights)
         _spl = return_pointer_and_check_length(spline_weights, "spline_weights", num_freqs, 2 * num_psds);
+    // extra_cov: element strides (psd, time; 0 = same block for all times), 9 rows of n_extra
+    double *_extra = nullptr;
+    if (use_extra && n_extra > 0)
+    {
+        if (n_extra > num_freqs)
+            throw std::invalid_argument("psd_likelihood_basis_wrap: n_extra > num_freqs");
+        _extra = return_pointer_no_check(extra_cov);
+    }
 
     typedef gcmplx::complex<double> gc;
     sensitivity_matrix->psd_likelihood_basis_wrap(
@@ -271,6 +281,7 @@ void XYZSensitivityMatrixWrap::psd_likelihood_basis_wrap(
         reinterpret_cast<gc*>(return_pointer_and_check_length(B02, "B02", total_tf_pairs, n_basis)),
         reinterpret_cast<gc*>(return_pointer_and_check_length(B12, "B12", total_tf_pairs, n_basis)),
         _gal_conv, (_gal_conv == nullptr) ? 0 : n_gal, gal_psd_stride, gal_t_stride, _gal_ratios,
+        _extra, (_extra == nullptr) ? 0 : n_extra, extra_psd_stride, extra_t_stride,
         _spl, spl_psd_stride, spl_noise_stride, spl_f_stride,
         return_pointer_and_check_length(dips_mask, "dips_mask", total_tf_pairs, 1),
         differential_component, num_freqs, num_times, num_psds, run_async);
@@ -693,6 +704,8 @@ void detector_part(nb::module_ &m) {
          nb::arg("B00"), nb::arg("B11"), nb::arg("B22"), nb::arg("B01"), nb::arg("B02"), nb::arg("B12"),
          nb::arg("use_galaxy"), nb::arg("gal_conv"), nb::arg("gal_ratios"),
          nb::arg("n_gal"), nb::arg("gal_psd_stride"), nb::arg("gal_t_stride"),
+         nb::arg("use_extra"), nb::arg("extra_cov"),
+         nb::arg("n_extra"), nb::arg("extra_psd_stride"), nb::arg("extra_t_stride"),
          nb::arg("use_spline_weights"), nb::arg("spline_weights"),
          nb::arg("spl_psd_stride"), nb::arg("spl_noise_stride"), nb::arg("spl_f_stride"),
          nb::arg("dips_mask"), nb::arg("differential_component"),
@@ -702,10 +715,13 @@ void detector_part(nb::module_ &m) {
          nb::call_guard<nb::gil_scoped_release>(),
          "Log-likelihood per PSD with the covariance assembled from precomputed bases:\n"
          "c_k = sum_b coeffs[p, b] w_b(p, f) B_k[b, t * nf + f] + gal_ratios[t, k'] gal_conv[p, t, f]\n"
-         "(f < n_gal), then the psd_likelihood_wrap algebra. B* (n_basis, num_times * num_freqs)\n"
+         "(f < n_gal) + extra_cov[p, t, k, f] (f < n_extra), then the psd_likelihood_wrap algebra.\n"
+         "B* (n_basis, num_times * num_freqs)\n"
          "contiguous, coeffs (num_psds, n_basis), data (num_data, 3, num_times * num_freqs).\n"
          "gal_conv: element strides (psd, time; 0 = same row for all times), unit stride in f;\n"
          "gal_ratios (num_times, 6) in the gal_R_avg order [00, 01, 02, 11, 12, 22].\n"
+         "extra_cov: element strides (psd, time; 0 = same block for all times); per (p, t) 9 rows of\n"
+         "n_extra: 00, 11, 22, Re 01, Im 01, Re 02, Im 02, Re 12, Im 12 (ExtraCovariance.hh).\n"
          "spline_weights: (num_psds, 2, num_freqs) multiplicative weights (row b / n_noise_par)\n"
          "addressed through the given element strides. Unused optional arrays may be empty.")
     .def("get_galactic_row_wrap", &XYZSensitivityMatrixWrap::get_galactic_row_wrap,
