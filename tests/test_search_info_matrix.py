@@ -248,6 +248,21 @@ class CovariancesTest(SearchInfoMatrixCase):
             self.assertIn("1 directions capped", line)
             self.assertIn("smallest extent 0.0625", line)
 
+    def test_log_line_reports_the_refinement(self):
+        """In place of the derivative steps, which the refined route does not have."""
+        report = dict(eps=np.empty(0), refine=dict(passes=3, smallest_eigenvalue=0.328, step_change=0.074))
+        for line in self.source_log_lines(CapReportGenerator(self.prior, report=report)):
+            self.assertIn("3 passes", line)
+            self.assertIn("smallest eigenvalue 0.328", line)
+            self.assertIn("step change 0.074", line)
+            self.assertNotIn("steps [", line)
+
+    def test_log_line_without_a_refinement_keeps_the_steps(self):
+        for report in (None, dict(refine=None)):
+            for line in self.source_log_lines(CapReportGenerator(self.prior, report=report)):
+                self.assertIn("steps [", line)
+                self.assertNotIn("passes", line)
+
     def test_log_line_without_a_cap_report(self):
         for line in self.source_log_lines(CapReportGenerator(self.prior)):
             self.assertNotIn("capped", line)

@@ -754,9 +754,18 @@ class BaseSearchInterface(ABC):
             extents = last.get("extents")
             if extents is not None and np.size(extents) > 0:
                 cap_report += f", smallest extent {float(np.min(np.asarray(extents, dtype=float))):.3g}"
+            # * The refined route has no derivative steps: its passes are reported in their place.
+            refine = last.get("refine")
+            if refine:
+                route = (
+                    f"{refine['passes']} passes, smallest eigenvalue {refine['smallest_eigenvalue']:.3g}, "
+                    f"step change {refine['step_change']:.3g}"
+                )
+            else:
+                route = f"steps {np.asarray(last.get('eps', [])).tolist()}"
             logger.info(
                 f"Information-matrix covariance of {self.branch_name} {source}: "
-                f"{last.get('time', float('nan')):.2f} s, steps {np.asarray(last.get('eps', [])).tolist()}, "
+                f"{last.get('time', float('nan')):.2f} s, {route}, "
                 f"condition number {last.get('condition', float('nan')):.3e}{cap_report}"
             )
 

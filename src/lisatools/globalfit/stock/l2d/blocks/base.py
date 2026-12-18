@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal, NamedTuple, Annotated, TYPE_CHECKING, List
 import numpy as np
 from pydantic import (
-    BaseModel, ConfigDict, Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator, Discriminator, Tag,
+    BaseModel, ConfigDict, Field, NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, model_validator,
+    Discriminator, Tag,
     field_validator,
 )
 
@@ -258,6 +259,14 @@ class InfoMatrixSpec(_Spec):
     # cap of the starting scatter: each principal axis of the scatter is shortened until one sigma along it
     # changes the waveform by at most this <dh|dh>; None -> no cap
     distance_cap: PositiveFloat | None = None
+    # largest number of passes of the refined route, for sources whose parameters are strongly correlated (EMRIs):
+    # the derivatives are taken along directions the matrix finds itself (the principal axes of the pass before)
+    # and `steps` / `eps_every` are not used; 0 -> the plain route, derivatives along the parameters
+    refine_passes: NonNegativeInt = 0
+    # keyword arguments added to every waveform call of the information matrix, over the block's runtime_kwargs
+    # (e.g. a lower mode_selection_threshold: derivatives need a smoother waveform than the likelihood does);
+    # None -> the waveform as the likelihood calls it
+    waveform_kwargs: dict[str, Any] | None = None
 
 
 class SearchSpec(_Spec):
