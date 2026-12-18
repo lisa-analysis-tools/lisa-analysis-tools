@@ -542,9 +542,11 @@ runs) were not executed: user decision, see the top of this file.
 | Eryn | `feat-mode-whitening`, off `l2d-dev` | `eryn/flows/modes.py`; `MultimodalWhiteningTransform`; the mode branch of `ZukoFlow`; tests; user guide |
 | lisa-analysis-tools | `feat-mode-whitening`, off `gmm_search` | design and plan; per-source flow statistics in the run log; tests |
 
-To use it in a run, four edits of the block's YAML (checked on a scratch copy of `mojito_input/mbh_gmm_search`
-with the config loader: it loads with all four; `shared` or `gaussian` left in are refused at load; the
-`adapt_cov` attribute left in is refused when the recipe is built, before sampling starts):
+To use it in a run, four edits of the block's YAML. Checked on a scratch copy of `mojito_input/mbh_gmm_search`
+with the config loader (its card-count check switched off, so no GPU was touched): it loads with all four;
+`shared` or `gaussian` left in are refused at load. The `adapt_cov` attribute left in passes the loader; the
+recipe build checks stage attributes before sampling (`apply_move_attributes(dry_run=True)`), and
+`set_attribute` refuses that path on a `ConditionalFlowMove`. I ran the latter on its own, not a whole build.
 
 ```yaml
 flow:
@@ -560,7 +562,10 @@ stages:
     attributes: {'moves[-1].executor.tune': {max_buffer_samples: null, train_every: 10}}   # without 'moves[-1].adapt_cov'
 ```
 
-Start in a new output folder: a flow checkpoint written with another transform is now refused at start.
+Start in a new output folder: a flow checkpoint written with another transform class is now refused at
+start. A checkpoint of the same class is resumed **with the settings it was written with**: after a restart
+in the same folder, a changed `trim`, `min_rows` or `min_side` has no effect (measured: a refit after a resume
+used `trim 5` with `trim 3` configured). That is how flow checkpoints already worked for plain whitening.
 
 ### What the run log says
 
@@ -587,9 +592,9 @@ iteration, for an offline look at the modes (`gf_dev/mode_whitening/check_table.
 
 ### Checks
 
-- Eryn, `pytest tests -k "flow or whitening"`, slow tests included: 360 passed before the review; after it the
-  fast part again (359 passed, 9 of them added in the review; one more was added after and run with its file) and the slow exactness
-  gate again. The other Eryn tests: 174 passed, 1 skipped.
+- Eryn, `pytest tests -k "flow or whitening"`, slow tests included: 360 passed before the review. At the last
+  source change: the fast part (360 passed, 10 of them added in the review) and the slow exactness gate with
+  the existing detailed-balance test (5 passed). The other Eryn tests: 174 passed, 1 skipped.
 - lisa-analysis-tools, six files (`test_flowstats`, `test_addremove_flow_logging`, `test_addremove_flow_step`,
   `test_addremove_inner_acceptance`, `test_addremove_expose_invariant`, `test_l2d_stages`): 99 passed, 2 failed.
   The two failures (`test_fancy_swap_value_is_a_gate_not_a_cadence`, `test_fancy_swap_single_repeat_still_fires`)
@@ -644,7 +649,9 @@ iteration, for an offline look at the modes (`gf_dev/mode_whitening/check_table.
   10 in the live run), with a few percent of walkers without a mode. If the single-mode sources stay under
   0.01 with a full buffer, modes are not what limits the flow.
 - The gap rule has not seen the trainer's real feed (thinned snapshots of 12 or 22 walkers). The `flow fit`
-  lines show it: a single-mode source that reports cuts, or many rows without a mode, is the thing to look for.
+  lines show it. Three things to look for: a single-mode source that reports cuts; many rows without a mode;
+  a source whose number of modes changes from one fit to the next (two clumps near the threshold are one
+  mode in one buffer and two in the next, and the flow then relearns that source each time).
 - Two modes closer than about 12 of their widths (centre to centre, a few thousand rows) are one mode for
   the gap rule. That is by design (`trim: 5`); lower `trim` in the transform's kwargs if the fit lines show
   merged modes.
