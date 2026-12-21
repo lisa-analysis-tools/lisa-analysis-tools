@@ -336,8 +336,8 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
             int base_link = tdi_config.tdi_base_link[unit_i];
             int base_link_index = orbits.get_link_ind(base_link);
             int channel = tdi_config.channels[unit_i];
-            double sign = tdi_config.tdi_signs_in[unit_i];
-            delay = tdi_config.retarded_time(t, unit_i, orbits);
+            const auto term = tdi_config.delayed_term(t, unit_i, orbits);
+            delay = term.time;
 
             // at i = 0, delay ind should be at TDI_buffer = total_buffer - projection_buffer
 
@@ -383,7 +383,7 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
             // printf("bef: %d %d %d\n", channel, i, unit_i);
             interp_single(&link_delayed_out, input, half_point_count, integer_delay, fraction, A_arr, deps, E_arr, start_input_ind);
 
-            link_delayed_out *= sign;
+            link_delayed_out *= term.weight;
 
             // if ((channel == 0) && (unit_i == 2) & (i > 237790)){
 

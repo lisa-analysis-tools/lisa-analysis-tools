@@ -32,8 +32,14 @@ def reference_xyz(orbits, config):
 
         for unit in config.tdi_combinations:
             tr = TIMES.copy()
+            weight = np.full_like(tr, unit["sign"])
             for link in unit["links_for_delay"]:
-                tr -= orbits.get_light_travel_times(tr, rotate(link))
+                # Differentiate the independent tabulated delay at the current reception time.
+                link = rotate(link)
+                i = np.searchsorted(orbits.ltt_t, tr, side="right") - 1
+                values = orbits.ltt[:, orbits.LINKS.index(link)]
+                weight *= 1 - (values[i + 1] - values[i]) / (orbits.ltt_t[i + 1] - orbits.ltt_t[i])
+                tr -= orbits.get_light_travel_times(tr, link)
             base = rotate(unit["link"])
             te = tr - orbits.get_light_travel_times(tr, base)
             xr = orbits.get_pos(tr, base // 10)
@@ -44,7 +50,7 @@ def reference_xyz(orbits, config):
             hp_rec = -np.exp(-1j * OMEGA * (tr + xr[:, 0] / C_SI))
             hp_em = -np.exp(-1j * OMEGA * (te + xe[:, 0] / C_SI))
             factor = 0.5 * (n[:, 1] ** 2 - n[:, 2] ** 2) / (1 + n[:, 0])
-            xyz[channel] += unit["sign"] * factor * (hp_em - hp_rec)
+            xyz[channel] += weight * factor * (hp_em - hp_rec)
     return xyz
 
 
@@ -56,24 +62,78 @@ class TestOrderedDelays(unittest.TestCase):
         )
 
     def test_direct_xyz(self):
+        self._check_direct("cpu", self.orbits)
+
+    def test_cuda_xyz(self):
+        import lisatools
+
+        names = ("cuda13x", "cuda12x", "cuda11x")
+        backend = next((name for name in names if lisatools.has_backend(name)), None)
+        if backend is None:
+            self.skipTest("CUDA backend unavailable")
+        orbits = ESAOrbits(
+            t_arr=np.arange(0.0, 10001.0, 1000.0), linear_interp_setup=False, force_backend=backend
+        )
+        self._check_direct(backend, orbits)
+        self._check_spline(backend, orbits)
+
+    def _check_direct(self, backend, orbits):
         grid = np.arange(8192.0)
-        wave = -np.cos(OMEGA * grid).astype(complex)
+        wave = orbits.xp.asarray(-np.cos(OMEGA * grid).astype(complex))
         for tdi in COMBINATIONS:
             with self.subTest(tdi=tdi):
-                config = TDIConfig(tdi, force_backend="cpu")
+                config = TDIConfig(tdi, force_backend=backend)
                 response = pyResponseTDI(
-                    1.0, len(grid), tdi=config, orbits=self.orbits, force_backend="cpu"
+                    1.0, len(grid), tdi=config, orbits=orbits, force_backend=backend
                 )
                 response.get_projections(wave, 0.0, 0.0, t_buffer=2000.0)
-                actual = np.asarray(response.get_tdi_delays())[:, TIMES.astype(int)]
+                actual = orbits.xp.stack(response.get_tdi_delays())[:, TIMES.astype(int)]
+                if backend != "cpu":
+                    actual = actual.get()
                 expected = reference_xyz(self.orbits, config).real
                 np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-12)
 
+    def test_doppler_at_retarded_knot(self):
+        """A flat input isolates the weight, including a change of slope during the walk."""
+        from lisatools.detector import copy_orbits
+
+        orbits = copy_orbits(self.orbits)
+        args = list(orbits.pycppdetector_args)
+        grid = orbits.ltt_t - 4000.0
+        table = np.full((len(grid), 6), 8.0)
+        table[:, orbits.LINKS.index(13)] += 0.0005 * grid
+        table[:, orbits.LINKS.index(31)] += 0.001 * np.abs(grid)
+        table[:, orbits.LINKS.index(12)] -= 0.0002 * grid  # base link only
+        args[7] = table.ravel()
+        orbits.pycppdetector_args = args
+        clock = np.arange(8192.0)
+        for chain, expected in [
+            ([], np.ones(2)),
+            ([13, 31], (1 - 0.0005) * np.array([1.001, 0.999])),
+        ]:
+            with self.subTest(chain=chain):
+                config = TDIConfig(
+                    [{"link": 12, "links_for_delay": chain, "sign": -1}], force_backend="cpu"
+                )
+                response = pyResponseTDI(
+                    1.0, len(clock), tdi=config, orbits=orbits, force_backend="cpu"
+                )
+                response.tdi_start_ind = 2000
+                links = np.ones((6, len(clock)))
+                x, y, z = response.get_tdi_delays(t_arr=clock, y_gw=links)
+                np.testing.assert_allclose(x[[4004, 4012]], -expected, rtol=0, atol=2e-14)
+                # Y traverses 21 and 12, while both Z links are static.
+                np.testing.assert_allclose(y[4004], -1.0002 if chain else -1, rtol=0, atol=2e-14)
+                np.testing.assert_allclose(z[4004], -1, rtol=0, atol=2e-14)
+
     def test_spline_xyz(self):
+        self._check_spline("cpu", self.orbits)
+
+    def _check_spline(self, backend, orbits):
         knots = np.arange(0.0, 8193.0, 64.0)[None, :]
         for tdi in COMBINATIONS:
             with self.subTest(tdi=tdi):
-                config = TDIConfig(tdi, force_backend="cpu")
+                config = TDIConfig(tdi, force_backend=backend)
                 model = TDTDIonTheFly(
                     TIMES,
                     np.ones_like(knots),
@@ -82,14 +142,39 @@ class TestOrderedDelays(unittest.TestCase):
                     sampling_frequency=1.0,
                     num_sub=1,
                     tdi_config=config,
-                    orbits=self.orbits,
-                    force_backend="cpu",
+                    orbits=orbits,
+                    force_backend=backend,
                 )
                 result = model(*ANGLES)
-                actual = np.vstack((result.X, result.Y, result.Z))
+                actual = orbits.xp.vstack((result.X, result.Y, result.Z))
+                if backend != "cpu":
+                    actual = actual.get()
                 np.testing.assert_allclose(
                     actual, reference_xyz(self.orbits, config), rtol=0, atol=2e-12
                 )
+
+    def test_jax_distinct_grids(self):
+        """The interpolated light time and its derivative use the LTT grid on L1 orbits."""
+        try:
+            import jax
+        except ImportError:
+            self.skipTest("JAX is optional")
+        import jax.numpy as jnp
+
+        from lisatools.jax.orbits import OrbitsWrapJAX
+
+        args = list(self.orbits.pycppdetector_args)
+        args[3:6] = [4000.0, 2.5, 3]
+        args[7] = np.repeat([8.0, 8.125, 7.875], 6)
+        with jax.enable_x64(True):
+            orbits = OrbitsWrapJAX(*args)
+            times = jnp.array([4001.25, 4002.5, 4005.0])
+            lookup = jax.jit(lambda t: orbits.get_light_travel_time_and_rate(t, 12))
+            (delay, rate), (tangent, _) = jax.jvp(lookup, (times,), (jnp.ones_like(times),))
+            np.testing.assert_allclose(delay, [8.0625, 8.125, 7.875])
+            np.testing.assert_allclose(rate, [0.05, -0.1, -0.1])
+            np.testing.assert_allclose(tangent, rate)
+            self.assertEqual(float(orbits.get_light_travel_time(4002.5, 12)), 8.125)
 
     def test_jax_xyz(self):
         try:

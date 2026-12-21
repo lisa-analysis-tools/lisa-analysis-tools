@@ -62,3 +62,31 @@ autoload. The existing installation and original checkout are unchanged.
   CUDA, unavailable on this host. The diff passed git diff --check.
 - Rebuild any downstream extension that compiles its own copy of the native
   on-the-fly source before using these changes there.
+
+## Doppler weights on codex/recursive-tdi
+
+Keep this patch based on cc897fb5. For frequency data a delay maps y(t) to
+(1 - dL/dt) y(t - L(t)), with L in seconds. Accumulate that product at
+successive reception times. Leave empty chains and the base projection alone.
+
+- [x] Check the branch's direct, on-the-fly, cached, JAX and frequency-domain consumers.
+- [x] Add failing independent flexing-arm tests including a slope change inside a chain.
+- [x] Reuse the two linear samples or cubic coefficients for both time and slope in one lookup.
+- [x] Mirror weighting on this branch's JAX path and use midpoint rates for DFFR delay phasors.
+- [x] Rebuild and verify CPU, JAX, cached and midpoint outputs, check source 19 and record limitations.
+
+### Review
+
+The unweighted code failed the independent XYZ checks on both generations and
+the changing-slope link test. The CMake CPU build passed 43 focused tests and
+21 subtests. All 18 skips required CUDA, which is unavailable here. The JAX
+wrapper now reads separate spacecraft and light-time grids in native order.
+CPU and JAX tone squared norms differed by at most 5.4e-15 relative. Separate
+native checks of the cubic seven-link chain and the first-order DFFR derivative
+gave absolute errors below 5e-15 and 1.3e-14 respectively.
+
+The six saved source 19 projections at a 30 microhertz start reproduced the
+optimized prototype exactly. Against Mojito, the full XYZ one-day STFT gave
+3.43202e-9 mismatch and 0.2872474 residual SNR. This checks the direct delay
+stage using existing projected links. The feature-only dense EMRI and JAX
+direct frontends were not brought into this branch.

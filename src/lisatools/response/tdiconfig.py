@@ -74,8 +74,10 @@ class TDIConfig(FastLISAResponseParallelModule):
             :code:`'links_for_delay'` (`list`) are the link indexes as a list used for delays
             applied to the link projections. Starting at the output time, traverse
             the list from left to right. Each light travel time is evaluated at
-            the time reached after the preceding delays. An empty list leaves
-            the projection undelayed.
+            the time reached after the preceding delays. For fractional frequency
+            each delay also multiplies the term by ``1 - dL/dt`` at that same time,
+            with L in seconds. An empty list leaves the projection unchanged.
+            The base link itself contributes no additional delay weight.
             ``'sign'`` is the sign in front of the contribution to the TDI observable. It takes the value of `+1` or `-1`.
             ``type`` is either ``"delay"`` or ``"advance"``. It is optional and defaults to ``"delay"``.
             (default: ``"1st generation"``)

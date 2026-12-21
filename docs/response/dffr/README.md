@@ -32,6 +32,12 @@ the 2nd generation combinations with the light travel times carried to first ord
 segment. The cost per frequency bin does not depend on the sampling rate of an underlying time
 series. The theory is in the standalone package (last section).
 
+For fractional-frequency data each delay phasor includes a factor
+`1 - dL/dt`, with the light travel time L in seconds. DFFR uses the arm
+rate at the segment midpoint. With `first_order_delays` enabled, the
+first moment also includes the derivative of this factor, `-d²L/dt²`.
+The time-domain response evaluates the rate at each successive retarded time.
+
 ## What it gains
 
 Measured on one full A100 and on the CPU of SURF Spider; the details and the conditions are in

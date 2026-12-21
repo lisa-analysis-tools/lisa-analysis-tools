@@ -132,3 +132,9 @@ untested thing"; they reverted the waveform code to the remote version. Rule: an
 however well it tests on one card, goes in a worktree first, also when the user's own related edit sits uncommitted
 in the main checkout (copy their diff into the worktree instead). The main checkout is what the next submission
 runs. An offer I made ("in a worktree") stays binding when the user says "yes".
+
+## Keep fixes on their original base
+
+When a fix has already been merged into a feature branch, check the original
+fix commit and worktree before editing. Keep follow-up fixes intended for
+l2d-dev on codex/recursive-tdi, independent of the EMRI integration worktree.

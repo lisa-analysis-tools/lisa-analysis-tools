@@ -32,22 +32,30 @@ class TDIConfig{
     int num_units;
     int num_channels;
 
-    // Walk the light path in configuration order, starting at reception.
-    // Accumulate short intervals separately to avoid rounding a large absolute
-    // timestamp after every subtraction. Each lookup uses the retarded time.
+    struct DelayedTerm {
+        double time;
+        double weight;
+    };
+
+    // A frequency measurement transforms with d(t - L(t))/dt. Carry the
+    // signed product through the same ordered walk as the retarded time.
+    // The base projection is already a one-way frequency measurement.
     template <typename OrbitData>
-    CUDA_DEVICE double retarded_time(double t, int unit, OrbitData& orbits) const
+    CUDA_DEVICE DelayedTerm delayed_term(double t, int unit, OrbitData& orbits) const
     {
         const int start = unit_starts[unit];
         const int length = unit_lengths[unit];
-        double elapsed = 0.0;
+        double weight = tdi_signs_in[unit];
+        double elapsed = 0.0;  // keep short delays separate from the absolute epoch
         for (int i = 0; i < length; ++i)
         {
             const int link = tdi_link_combinations[start + i];
-            if (link != -11)  // empty delay chain
-                elapsed += orbits.get_light_travel_time(t - elapsed, link);
+            if (link == -11) continue;
+            const auto delay = orbits.get_light_travel_time_and_rate(t - elapsed, link);
+            elapsed += delay.value;
+            weight *= 1.0 - delay.rate;
         }
-        return t - elapsed;
+        return {t - elapsed, weight};
     }
 
     CUDA_CALLABLE_MEMBER 
