@@ -37,6 +37,7 @@ from ..domains import (
     place_td_signal_on_grid,
     td_grid_offset,
 )
+from ..utils.constants import C_SI
 from ..utils.parallelbase import LISAToolsParallelModule
 from ..utils.typing import NDArrayLike, ArrayModule
 from ..utils.utility import tukey
@@ -1258,7 +1259,6 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         return self._call_single(*args, ra=ra, dec=dec, merger_time=merger_time, **kwargs)
 
 
-
 class TDTDIOnFlyWaveformBase(TDWaveformBase):
     """
     Base class for a time domain waveform that computes the LISA response with the "tdi on the fly" method.
@@ -1278,7 +1278,7 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         data_td_settings: TDSettings,
         tdi_generation: str = "2nd generation",
         tdi_channels: str = "XYZ",
-        sampling_frequency: float = 0.4,
+        sampling_frequency: float | None = None,
         orbits: Orbits = None,
         tukey_alpha: float = 0.01,
         stft_dt: float = None,
@@ -1293,6 +1293,18 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         if tdi_channels != "XYZ":
             raise NotImplementedError(
                 "Only XYZ channels are supported for TDI on-the-fly waveforms for now."
+            )
+
+        # The on-the-fly kernel evaluates the response at the evaluation times themselves and
+        # never reads this rate (TDTDIonTheFly overrides its dt from them). It is pinned to the
+        # data rate anyway, as in TDPyResponseWaveformBase, so the two wrappers accept the same
+        # settings and wrapper_kwargs never records a rate the data do not have.
+        if sampling_frequency is None:
+            sampling_frequency = 1.0 / data_td_settings.dt
+        elif not np.isclose(sampling_frequency * data_td_settings.dt, 1.0, rtol=0.0, atol=1e-12):
+            raise ValueError(
+                f"sampling_frequency={sampling_frequency} must be 1 / data dt = "
+                f"{1.0 / data_td_settings.dt} (or None to derive it from data_td_settings)."
             )
 
         super().__init__(
@@ -1327,8 +1339,12 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
     @property
     def max_length(self) -> int:
         """
-        maximum number of evaluation time points that can be stored in a gpu register.
-        These may not be enough in some regions of the parameter space
+        Legacy cap on the number of evaluation times, no longer applied by this base class.
+
+        The spline-TDI kernels place their per-sample scratch (``21 * N`` bytes per block) in
+        tiers: default dynamic shared memory, opt-in shared memory, then per-block global memory
+        (``spline_tdi_prepare_scratch``), so one call takes an evaluation grid of any length and
+        :meth:`get_evaluation_times` keeps the whole signal.
         """
         return 2_000
 
@@ -1373,21 +1389,28 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         param = self.xp.asarray(param)
         return self.xp.repeat(param, num_modes)
 
-    def get_tdi_buffers(self, delta_t: np.ndarray) -> Tuple[int, int, float, float]:
+    def get_tdi_buffers(
+        self, delta_t: np.ndarray, buffer_time: float | None = None
+    ) -> Tuple[int, int, float, float]:
         """
-        Get the number of buffer points to add at the beginning and end of the time array based on the TDI buffer time and the maximum time step in the input time array.
+        Get the number of buffer points to add at the beginning and end of the time array based on the TDI buffer time and the time steps at the edges of the input time array.
+
+        The point counts are rounded up, so the buffers span at least ``buffer_time`` on each side.
 
         Args:
             delta_t (Array): Array of time steps between consecutive time points, shape (num_binaries * num_modes, num_times - 1).
+            buffer_time: Time each buffer must span, in seconds. Defaults to ``tdi_buffer_time``.
         Returns:
             Tuple of (start_buffer, end_buffer, left_dt, right_dt) in number of points and time steps.
         """
+        if buffer_time is None:
+            buffer_time = self.tdi_buffer_time
 
         left_dt = self.xp.min(delta_t[:, 0])
         right_dt = self.xp.min(delta_t[:, -1])
 
-        start_buffer = max(int(self.tdi_buffer_time / left_dt), 1)
-        end_buffer = max(int(self.tdi_buffer_time / right_dt), 1)
+        start_buffer = max(int(np.ceil(float(buffer_time / left_dt))), 1)
+        end_buffer = max(int(np.ceil(float(buffer_time / right_dt))), 1)
 
         return start_buffer, end_buffer, left_dt, right_dt
 
@@ -1396,21 +1419,29 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         input_times: NDArrayLike,
         input_amplitudes: NDArrayLike,
         input_phases: NDArrayLike,
+        buffer_time: float | None = None,
     ) -> Tuple[NDArrayLike, NDArrayLike, NDArrayLike]:
         """
-        Add a 500 s buffer at both sides to make sure that we can compute tdi on the times we are actually interested in.
+        Extend the amplitude/phase input by ``buffer_time`` (default ``tdi_buffer_time``) on both
+        sides, so the response can read the waveform at every delay it needs for any evaluation
+        time inside the generated span.
+
+        Outside the generated span there is no signal: the amplitude is padded with zeros (as the
+        reference pads h+/hx) and the phase continues linearly with the edge slope, so the phase
+        spline has no kink at the edges.
 
         Args:
             input_times (Array): input time array, shape (num_binaries * num_modes, num_times)
             input_amplitudes (Array): input amplitude array, shape (num_binaries * num_modes, num_times)
             input_phases (Array): input phase array, shape (num_binaries * num_modes, num_times)
+            buffer_time: Time each pad must span, in seconds. Defaults to ``tdi_buffer_time``.
 
         Returns:
             Padded time, amplitude and phase arrays with shape (num_binaries * num_modes, num_times + 2 * buffer_length).
         """
         delta_t = self.xp.diff(input_times, axis=-1)
 
-        pad_length_left, pad_length_right, left_dt, right_dt = self.get_tdi_buffers(delta_t)
+        pad_length_left, pad_length_right, left_dt, right_dt = self.get_tdi_buffers(delta_t, buffer_time)
 
         padded_times = self.xp.concatenate(
             [
@@ -1422,10 +1453,18 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         )
 
         padded_amplitudes = self.xp.pad(
-            input_amplitudes, ((0, 0), (pad_length_left, pad_length_right)), mode="edge"
+            input_amplitudes, ((0, 0), (pad_length_left, pad_length_right)), mode="constant"
         )
-        padded_phases = self.xp.pad(
-            input_phases, ((0, 0), (pad_length_left, pad_length_right)), mode="edge"
+        slope_left = (input_phases[:, 1:2] - input_phases[:, 0:1]) / delta_t[:, 0:1]
+        slope_right = (input_phases[:, -1:] - input_phases[:, -2:-1]) / delta_t[:, -1:]
+        padded_phases = self.xp.concatenate(
+            [
+                input_phases[:, 0:1] + slope_left * (padded_times[:, :pad_length_left] - input_times[:, 0:1]),
+                input_phases,
+                input_phases[:, -1:]
+                + slope_right * (padded_times[:, padded_times.shape[-1] - pad_length_right :] - input_times[:, -1:]),
+            ],
+            axis=-1,
         )
 
         return padded_times, padded_amplitudes, padded_phases
@@ -1434,21 +1473,42 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         """
         Get the time array on which to evaluate the TDI on-the-fly response. By default, this uses the same as the input time array from the amplitude and phase generation, but subclasses can override this method to define a different evaluation grid if needed (e.g. a regular grid).
 
+        The grid covers the whole generated span (SSB frame); :meth:`compute_tdi_channels` then
+        shifts it into the detector frame (:meth:`detector_frame_delay`) and pads the input so
+        every delayed read stays inside the input splines. Its length is not bounded:
+        the kernel's tiered scratch takes any number of evaluation times.
+
         Args:
             input_times (Array): times used for amp/phase generation, shape (num_binaries  * num_modes, num_times)
 
         Returns:
             evaluation times of shape (num_binaries * num_modes, num_eval_times).
         """
-        delta_t = self.xp.diff(input_times, axis=-1)
+        return input_times
 
-        start_buffer, end_buffer, _, _ = self.get_tdi_buffers(delta_t)
+    def detector_frame_delay(
+        self, ra: NDArrayLike, dec: NDArrayLike, merger_time: NDArrayLike
+    ) -> NDArrayLike:
+        """SSB-to-spacecraft-1 arrival delay ``k . x_1(t_merger) / c`` of each source, in seconds.
 
-        in_times = input_times[:, start_buffer:-end_buffer]
-        # evaluation_times = self.xp.concatenate([in_times[:, :1], in_times[:, -self.max_length :]], axis=-1)
-        evaluation_times = in_times[:, -self.max_length :]
+        Uses the same propagation vector as the on-the-fly response
+        (``LISATDIonTheFly::get_sky_vectors``, sky in the orbits frame): a plane wave reaches
+        spacecraft 1 at detector time ``t`` with the SSB-frame phase of ``t - k . x_1 / c``.
 
-        return evaluation_times
+        Args:
+            ra: Right ascension (orbits-frame longitude), shape (Nbatch,).
+            dec: Declination (orbits-frame latitude), shape (Nbatch,).
+            merger_time: Merger time relative to ``waveform_t0``, shape (Nbatch,).
+
+        Returns:
+            Delay per source, shape (Nbatch,), on ``self.xp``.
+        """
+
+        xp = self.xp
+        t_merger = xp.asarray(merger_time, dtype=float) + self.waveform_t0
+        x1 = self.orbits.get_pos(xp.atleast_1d(t_merger), 1).reshape(-1, 3)
+        k = -xp.stack([xp.cos(dec) * xp.cos(ra), xp.cos(dec) * xp.sin(ra), xp.sin(dec)], axis=-1)
+        return xp.sum(k * x1, axis=-1) / C_SI
 
     def get_dense_times(self, eval_times: NDArrayLike) -> NDArrayLike:
         """
@@ -1500,120 +1560,89 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         if inclination is None:
             *args, inclination, psi, ra, dec, merger_time = args
 
-        # Ensure all inputs are at least 1-D for batch processing
-        args = tuple(self.xp.atleast_1d(self.xp.asarray(a)) for a in args)
-        inclination = self.xp.atleast_1d(self.xp.asarray(inclination))
-        psi = self.xp.atleast_1d(self.xp.asarray(psi))
-        ra = self.xp.atleast_1d(self.xp.asarray(ra))
-        dec = self.xp.atleast_1d(self.xp.asarray(dec))
-        merger_time = self.xp.atleast_1d(self.xp.asarray(merger_time))
+        # Broadcast scalar sky coordinates and frequency overrides before splitting
+        # ragged binary clocks. Each native projection still batches all its modes.
+        xp = self.xp
+        params = (*args, inclination, psi, ra, dec, merger_time)
+        keys = [k for k in ("ref_freq", "start_freq") if kwargs.get(k) is not None]
+        values = (*params, *(kwargs[k] for k in keys))
+        inputs = xp.broadcast_arrays(*(xp.atleast_1d(xp.asarray(v, dtype=float)) for v in values))
+        if inputs[0].ndim != 1 or not inputs[0].size:
+            raise ValueError("Expected scalar or one-dimensional binary parameters")
+        rows = []
+        for i in range(inputs[0].size):
+            row = [v[i : i + 1] for v in inputs]
+            options = {**kwargs, **dict(zip(keys, row[len(params) :]))}
+            rows.append(self._response_row(*row[: len(params)], **options))
 
-        # step 1: generate the amplitude and phase arrays for each mode of each source:
-        input_times, input_amplitudes, input_phases = self.get_amp_phase(
-            *args, inclination, psi, ra, dec, merger_time, **kwargs
+        if len(rows) == 1:
+            t, xyz = rows[0]
+            return t[None, :], xyz[None, :, :]
+        length = max(t.size for t, _ in rows)
+        starts = self.xp.stack([t[0] for t, _ in rows])
+        times = starts[:, None] + self.dt * self.xp.arange(length)
+        channels = self.xp.zeros((len(rows), self.tdi_config.nchannels, length))
+        for i, (_, xyz) in enumerate(rows):
+            channels[i, :, : xyz.shape[-1]] = xyz
+        return times, channels
+
+    def _response_grid(self, times, delay, params, options):
+        """Detector nodes, local clock origin and optional inclusive sample bounds."""
+        return self.get_evaluation_times(times) + delay, 0.0, None
+
+    def _finish_response(self, times, signal, generator, params, delay, epoch, support):
+        """Apply the source-specific detector sample bounds after summing modes."""
+        if support is None:
+            return signal
+        valid = (times >= support[0]) & (times <= support[1])
+        return self.xp.where(valid, signal, 0.0)
+
+    def _response_row(self, *params, **options):
+        xp = self.xp
+        inclination, psi, ra, dec, merger = params[-5:]
+        times, amp, phase = self.get_amp_phase(*params, **options)
+        amp, phase = self.process_amp_phase(amp, phase)
+        modes = amp.shape[1]
+        times = times + merger[:, None] + self.waveform_t0
+        delay = self.detector_frame_delay(ra, dec, merger)
+        nodes, epoch, support = self._response_grid(times, delay, params, options)
+        if times.shape[0] == 1:
+            times = xp.repeat(times, modes, axis=0)
+
+        # The arrival shift sets the detector grid. A separate input pad
+        # allows every link to read at its own retarded spacecraft time.
+        knots, a, p = self.pad(
+            times - epoch,
+            amp[0],
+            phase[0],
+            buffer_time=self.tdi_buffer_time + abs(float(delay[0])),
         )
-
-        input_amplitudes, input_phases = self.process_amp_phase(input_amplitudes, input_phases)
-
-        input_times = (
-            input_times + merger_time[:, None] + self.waveform_t0
-        )  # add the waveform t0 to get the absolute time for the TDI response generation
-
-        num_binaries, num_modes = input_amplitudes.shape[:2]
-        num_sub = num_binaries * num_modes
-
-        if len(input_times.shape) == 2 and (input_times.shape[0] == num_binaries):
-            input_times = self.xp.repeat(input_times, num_modes, axis=0)
-        assert input_times.shape[0] == num_sub, "Time array mismatch"
-
-        input_amplitudes = input_amplitudes.reshape(num_sub, -1)
-        input_phases = input_phases.reshape(num_sub, -1)
-        input_times = input_times.reshape(num_sub, -1)
-
-        # step 2: Define the time array on which we are gonna evaluate the respone. it will be taken from the non padded one.
-        evaluation_times = self.get_evaluation_times(input_times)
-
-        # now padd with 500 seconds on each side
-        padded_times, padded_amplitudes, padded_phases = self.pad(
-            input_times, input_amplitudes, input_phases
-        )
-
-        tdi_generator = TDTDIonTheFly(
-            evaluation_times,
-            padded_amplitudes,
-            padded_phases,
-            sampling_frequency=self.sampling_frequency,
-            num_sub=num_sub,
-            t_input=padded_times,
-            tdi_config=self.tdi_config,
-            orbits=self.orbits,
-            force_backend=self.force_backend,
-        )
-
-        # step 3: locate and repeat the sky parameters, polarization and inclination
+        with np.errstate(divide="ignore", invalid="ignore"):
+            # GBT probes log spacing even on signed local time coordinates.
+            generator = TDTDIonTheFly(
+                nodes - epoch,
+                a,
+                p,
+                t_input=knots,
+                _orbit_epoch=epoch,
+                sampling_frequency=self.sampling_frequency,
+                num_sub=modes,
+                tdi_config=self.tdi_config,
+                orbits=self.orbits,
+                force_backend=self.force_backend,
+            )
         if self.zero_inclination:
-            inclination_in = self.xp.zeros(num_sub)
+            inclination = xp.zeros_like(inclination)
+        sky = [self.stack_parameter(v, modes) for v in (inclination, psi, ra, dec)]
+        dense = self.get_dense_times(nodes)
+        common = nodes.shape[0] == 1
+        result = generator(*sky, return_spline=not common)
+        if common:
+            # Fit the envelope on detector labels after projecting on the local clock.
+            result.x = xp.repeat(nodes, modes, axis=0)
+            signal = result._sum_on_grid(dense[0])
         else:
-            inclination_in = self.stack_parameter(inclination, num_modes)
-        psi_in = self.stack_parameter(psi, num_modes)
-        ra_in = self.stack_parameter(ra, num_modes)
-        dec_in = self.stack_parameter(dec, num_modes)
-
-        # step 4: generate the TDI on-the-fly response for each source and mode
-        tdi_spline = tdi_generator(inclination_in, psi_in, ra_in, dec_in, return_spline=True)
-
-        # step 5: get the desired dense time array on which to evaluate the response
-        dense_times = self.get_dense_times(
-            evaluation_times
-        )  # shape nbinaries * num_modes, num_times
-
-        # step 5.5: extend TDI spline domain to safely taper the signal to zero.
-        # STFT boundary snapping in `get_dense_times` can expand the domain by thousands of
-        # seconds. Anchoring the spline's immediate edges at zero ensures that out-of-bounds
-        # evaluation flawlessly returns 0.0 without causing massive polynomial extrapolation ringing.
-        # todo check this. I've stopped looking at TOF for the moment
-        if self.analysis_domain == "STFT":
-            anchor_time_end = tdi_spline.x[:, -1:] + self.dt  # (num_sub, 1)
-            anchor_time_start = tdi_spline.x[:, 0:1] - self.dt
-
-            tdi_spline.x = self.xp.concatenate(
-                [anchor_time_start, tdi_spline.x, anchor_time_end], axis=-1
-            )
-            tdi_spline.tdi_amp = self.xp.concatenate(
-                [
-                    self.xp.zeros((num_sub, self.tdi_config.nchannels, 1)),
-                    tdi_spline._tdi_amp,
-                    self.xp.zeros((num_sub, self.tdi_config.nchannels, 1)),
-                ],
-                axis=-1,
-            )
-            tdi_spline.tdi_phase = self.xp.concatenate(
-                [
-                    tdi_spline._tdi_phase[:, :, 0:1],
-                    tdi_spline._tdi_phase,
-                    tdi_spline._tdi_phase[:, :, -1:],
-                ],
-                axis=-1,
-            )
-            tdi_spline.phase_ref = self.xp.concatenate(
-                [
-                    tdi_spline._phase_ref[:, 0:1],
-                    tdi_spline._phase_ref,
-                    tdi_spline._phase_ref[:, -1:],
-                ],
-                axis=-1,
-            )
-
-        # step 6: evaluate the TDI response on the dense time array
-        tdi_out_raw = tdi_spline.eval_tdi(dense_times, error_out_of_bounds=False)
-
-        tdi_out = tdi_out_raw.reshape(num_binaries, num_modes, self.tdi_config.nchannels, -1)
-
-        tdi_channels = self.xp.sum(
-            tdi_out, axis=1
-        )  # sum over modes to get the total response for each binary
-        dense_times = dense_times.reshape(num_binaries, num_modes, -1)[
-            :, 0
-        ]  # reshape and take the time array from the first mode (all modes share the same time array)
-
-        return dense_times, tdi_channels
+            signal = result.eval_tdi(dense - epoch, error_out_of_bounds=False).sum(axis=0)
+        return dense[0], self._finish_response(
+            dense[0], signal, generator, params, delay, epoch, support
+        )

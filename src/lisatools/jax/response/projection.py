@@ -158,8 +158,8 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         sc_r = int(orbits.sc_r[bli])
         sc_e = int(orbits.sc_e[bli])
 
-        x_rec = orbits.get_pos(time_rec, sc_r)
-        x_em = orbits.get_pos(time_em, sc_e)
+        x_rec = orbits.response_position(time_rec, sc_r)
+        x_em = orbits.response_position(time_em, sc_e)
         n = x_rec - x_em
         n = n / jnp.linalg.norm(n, axis=-1, keepdims=True)
 
@@ -203,7 +203,7 @@ def get_phase_ref(t: jnp.ndarray, params: jnp.ndarray,
     ``t - k . x_rec(t, sc=1) * C_inv``.
     """
     k, _, _ = get_sky_vectors(params, source)
-    x_rec = orbits.get_pos(t, 1)  # spacecraft 1
+    x_rec = orbits.response_position(t, 1)  # spacecraft 1
     k_dot_x_rec = jnp.sum(k * x_rec, axis=-1)
     t_sc = t - k_dot_x_rec * C_INV
     return source.phase(t_sc, params)

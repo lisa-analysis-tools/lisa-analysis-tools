@@ -1,0 +1,174 @@
+"""Sparse mode projection on local epochs and nonuniform detector clocks."""
+
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from lisatools.detector import ESAOrbits, copy_orbits
+from lisatools.domains import TDSettings
+from lisatools.response.tdiconfig import TDIConfig
+from lisatools.response.tdionfly import TDTDIonTheFly, TDTDIOutput
+from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
+from lisatools.sources.waveformbase import TDTDIOnFlyWaveformBase
+
+
+class DenseEvaluationTest(unittest.TestCase):
+    def test_summed_response_and_disjoint_queries(self):
+        x = 1.3e8 + np.arange(120) ** 1.2
+        t = np.linspace(x[0] - 50, x[-1] + 50, 90001)
+        rng = np.random.default_rng(42)
+        amp, phase = rng.normal(size=(2, 3, 3, len(x)))
+        carrier = rng.normal(size=(3, len(x)))
+        out = TDTDIOutput(np.tile(x, (3, 1)), amp, phase, carrier, force_backend="cpu")
+        expected = np.zeros((3, len(t)))
+        live = (x[0] <= t) & (t <= x[-1])
+        expected[:, live] = out.eval_tdi(t[live]).sum(axis=0)
+        np.testing.assert_allclose(out._sum_on_grid(t), expected, atol=1e-12, rtol=1e-12)
+        disjoint = np.vstack((t[:5] - 1e6, x[:5], t[-5:] + 1e6))
+        got = out.eval_tdi(disjoint, error_out_of_bounds=False)
+        np.testing.assert_array_equal(got[[0, 2]], 0.0)
+        np.testing.assert_array_equal(got[1], out.eval_tdi(x[:5])[1])
+        with self.assertRaises(ValueError):
+            out.eval_tdi(disjoint)
+
+
+class LocalProjectionTest(unittest.TestCase):
+    def _project(self, backend, count):
+        orbit = ESAOrbits(
+            t_arr=np.arange(0.0, 10001.0, 1000.0), linear_interp_setup=False, force_backend=backend
+        )
+        xp = orbit.xp
+        original = list(orbit.pycppdetector_args)
+        # Keep the two orbit tables on distinct absolute clocks.
+        original[3] -= 200.0
+        orbit.pycppdetector_args = original
+        knots = xp.arange(0.0, 8193.0, 64.0)
+        times = xp.linspace(4200.0, 4600.0, count)
+        config = TDIConfig("2nd generation", force_backend=backend)
+
+        def evaluate(epoch):
+            shifted = copy_orbits(orbit)
+            args = list(original)
+            args[0] += epoch
+            args[3] += epoch
+            shifted.pycppdetector_args = args
+            wave = TDTDIonTheFly(
+                times,
+                xp.ones_like(knots),
+                0.03 * knots,
+                t_input=knots,
+                sampling_frequency=1.0,
+                num_sub=1,
+                orbits=shifted,
+                tdi_config=config,
+                force_backend=backend,
+                _orbit_epoch=epoch,
+            )
+            result = wave(0.2, 0.3, 0.4, 0.5)
+            self.assertEqual(shifted.pycppdetector_args[0], args[0])
+            self.assertEqual(shifted.pycppdetector_args[3], args[3])
+            xyz = xp.vstack([result.X, result.Y, result.Z])
+            return xyz if backend == "cpu" else xyz.get()
+
+        result = evaluate(132796800.0)
+        self.assertTrue(np.isfinite(result).all())
+        self.assertGreater(np.linalg.norm(result[:, :10]), 0.0)
+        np.testing.assert_allclose(result, evaluate(0.0), rtol=0, atol=1e-13)
+        return result
+
+    def test_large_grid(self):
+        self._project("cpu", 12001)
+
+    def test_cuda_scratch_sizes(self):
+        import lisatools
+
+        backend = next(
+            (f"cuda{v}x" for v in (13, 12, 11) if lisatools.has_backend(f"cuda{v}x")), None
+        )
+        if backend is None:
+            self.skipTest("CUDA backend unavailable")
+        # Small, close to the default shared limit, and larger than device shared memory.
+        for n in (257, 2339, 12001):
+            with self.subTest(n=n):
+                np.testing.assert_allclose(
+                    self._project(backend, n), self._project("cpu", n), rtol=1e-9, atol=2e-12
+                )
+
+
+class SyntheticMBH(PhenomTHMTDIOnFlyWaveform):
+    """Use the production response with synthetic modes, independent of Phentax."""
+
+    def __init__(self):
+        td = TDSettings(7000, 2.5, t0=0.25, force_backend="cpu")
+        orbit = ESAOrbits(
+            t_arr=np.arange(0.0, 30001.0, 500.0), linear_interp_setup=False, force_backend="cpu"
+        )
+        TDTDIOnFlyWaveformBase.__init__(
+            self,
+            waveform_t0=0.0,
+            data_td_settings=td,
+            orbits=orbit,
+            zero_inclination=True,
+            stft_dt=500.0,
+            force_backend="cpu",
+        )
+        self.buffer_time = None
+        self.merger_response = "onfly"
+
+    def get_amp_phase(self, m1, m2, *args, **kwargs):
+        times = np.arange(-6000.0, 3000.0, 13.0)[None, :]
+        phase = times[:, None, :] * np.array([0.004, 0.007])[None, :, None]
+        return times, np.ones_like(phase), phase
+
+
+class MergerGridTest(unittest.TestCase):
+    def test_detector_sampling_and_batch_support(self):
+        wave = SyntheticMBH()
+        params = [np.array([v]) for v in (1e5, 2e5, 0.3, 1.2, 0.5, -0.2, 8000.0)]
+        t, _, _ = wave.get_amp_phase(*params)
+        delay = np.array([412.6])
+        nodes, _, _ = wave._response_grid(t + 8000.0, delay, params, {})
+        self.assertTrue(np.all(np.diff(nodes) > 0))
+        expected = np.arange(7500.25, 9300.0, 2.5)
+        self.assertTrue(np.isin(expected, nodes[0]).all())
+        self.assertEqual(nodes[0, 0], t[0, 0] + 8000.0 + delay[0])
+        with patch.object(wave, "_sample_support", return_value=(6000.25, 9000.25)):
+            times, xyz = wave.compute_tdi_channels(*params)
+            outside = (times[0] < 6000.25) | (times[0] > 9000.25)
+            np.testing.assert_array_equal(xyz[0, :, outside], 0.0)
+            self.assertGreater(np.linalg.norm(xyz[0, :, ~outside]), 0.0)
+            params[-1] = np.array([8000.0, 12000.0])
+            batch_t, batch_xyz = wave.compute_tdi_channels(*params)
+            np.testing.assert_array_equal(batch_t[0, : times.size], times[0])
+            np.testing.assert_allclose(batch_xyz[0, :, : times.size], xyz[0], rtol=0, atol=1e-13)
+
+    def test_bounded_merger_matches_incident_polarizations(self):
+        from lisatools.sources.waveformbase import TDPyResponseWaveformBase
+        from lisatools.utils.constants import MTSUN_SI
+
+        wave = SyntheticMBH()
+        wave.merger_response = "production"
+        wave.buffer_time = 3000.0
+        params = [np.array([v]) for v in (1e5, 2e5, 0.3, 1.2, 0.5, -0.2, 8000.0)]
+        ra, dec, merger = params[-3:]
+        incident = np.arange(-6000.0, 3000.0, wave.dt)
+        # Uniform analytic polarizations, independent of the sparse projection.
+        strain = np.exp(2j * params[-4]) * (np.exp(-0.004j * incident) + np.exp(-0.007j * incident))
+        opts = wave.wrapper_kwargs
+        opts.pop("zero_inclination")
+        receiver = TDPyResponseWaveformBase(**opts, order=30, buffer_time=wave.buffer_time)
+        grid, ref = receiver._apply_response(incident, strain.real, strain.imag, ra, dec, merger)
+        support = (grid[0, 0] + wave.buffer_time, grid[0, -1], incident[0] + merger[0])
+        with patch.object(wave, "_sample_support", return_value=support):
+            t, xyz = wave.compute_tdi_channels(*params)
+            wave.merger_response = "onfly"
+            _, sparse = wave.compute_tdi_channels(*params)
+        peak = merger + wave.detector_frame_delay(ra, dec, merger)
+        mass = (params[0] + params[1]) * MTSUN_SI
+        core = np.abs(t[0] - peak) < 256 * mass
+        self.assertTrue(core.any())
+        indices = np.rint((t[0, core] - grid[0, 0]) / wave.dt).astype(int)
+        np.testing.assert_allclose(xyz[0][:, core], ref[0][:, indices], atol=2e-12, rtol=0)
+        outside = np.abs(t[0] - peak) > 512 * mass
+        np.testing.assert_array_equal(xyz[0][:, outside], sparse[0][:, outside])

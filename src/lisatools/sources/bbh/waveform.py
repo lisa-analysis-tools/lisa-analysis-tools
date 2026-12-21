@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
+from copy import copy, deepcopy
 from typing import Any, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
@@ -16,6 +16,7 @@ from ...domains import DomainSettingsBase
 from ...utils.constants import *
 from ...utils.typing import NDArrayLike
 from ...jax.jaxbase import JaxBase
+from ...response.tdionfly import signed_amplitude_through_nulls
 from ..waveformbase import SNRWaveform, TDPyResponseWaveformBase, TDTDIOnFlyWaveformBase
 
 try:
@@ -249,6 +250,28 @@ class PhenomTHMWaveformBase(JaxBase):
         rj = xp.arange(num_points)
         offset = rj[None, :] - xp.asarray(num_pad, dtype=int)[:, None]
         x = xp.clip(offset / float(taper_length), 0.0, 1.0)
+        return 0.5 * (1.0 - xp.cos(xp.pi * x))
+
+    @staticmethod
+    def _leading_onset_ramp_in_time(times: NDArrayLike, num_pad: NDArrayLike, taper_time: float, xp: ArrayModule) -> NDArrayLike:
+        """
+        Time-based version of :meth:`_leading_onset_ramp`, for non-uniform (coarse-grained) time grids.
+
+        The ramp rises over ``taper_time`` seconds from each source's first valid sample, whatever
+        the sample spacing. On a uniform grid of spacing ``dt`` it equals
+        ``_leading_onset_ramp(..., taper_length=taper_time / dt)``.
+
+        Args:
+            times: Time arrays, shape (Nbatch, num_points).
+            num_pad: Number of initial points that are invalid, shape (Nbatch,).
+            taper_time: Duration of the taper in seconds.
+            xp: Array module (numpy or cupy).
+
+        Returns:
+            Ramp array of shape (Nbatch, num_points).
+        """
+        first_valid = times[xp.arange(times.shape[0]), xp.asarray(num_pad, dtype=int)]
+        x = xp.clip((times - first_valid[:, None]) / float(taper_time), 0.0, 1.0)
         return 0.5 * (1.0 - xp.cos(xp.pi * x))
 
     def get_reference_quantities(self,
@@ -496,7 +519,25 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
 
     This class inherits from :class:`TDTDIOnFlyWaveformBase`, which means that it generates the waveform sparsely and evaluate the tdi delays on splined versions of each mode's amplitude and phase.
 
+    The response always runs with zero inclination: phentax's strain components
+    :math:`h_{lm}\\,{}_{-2}Y_{lm}(\\iota, \\pi/2 - \\phi_{\\rm ref})` already carry the
+    inclination, and the on-the-fly response would otherwise apply the quadrupole factors
+    :math:`(1+\\cos^2\\iota)/2` and :math:`\\cos\\iota` a second time.
+
     Args:
+        merger_response: The default "production" projects the splined modes as
+            polarizations at the data cadence within 512 total-mass times of
+            detector merger. "onfly" uses the mode response throughout.
+        buffer_time: Detector seconds discarded from the start of the corresponding
+            uniform waveform, as in the direct response. Defaults to 10,000 s.
+            Use None with "onfly" to retain the full detector-shifted fit.
+        waveform_delta_t: Keyword-only. ``delta_t`` [s] passed to phentax for the mode amplitudes and
+            phases. It is the node spacing of a uniform grid. With ``coarse_grain=True`` it is only
+            the floor on the post-merger step (phentax uses ``max(C, delta_t)``). The nodes are
+            splined, so they must resolve the waveform itself, not the data: when it equals a 5 s
+            data cadence, the 33/44 ringdown of a 3e5 Msun binary (~0.1 Hz) aliases in the per-mode
+            phase unwrap. ``None`` (default) gives 0.1 s with coarse graining (the post-merger step
+            is then the mass-scaled ``C``) and the data ``dt`` without it.
 
     """
 
@@ -509,14 +550,47 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         use_reference_time: bool = True,
         use_coalescence_time: bool = False,
         *args: Any,
+        waveform_delta_t: Optional[float] = None,
+        buffer_time: Optional[float] = 10000.0,
+        merger_response: str = "production",
         **kwargs: Any,
     ) -> None:
+
+        if not kwargs.pop("zero_inclination", True):
+            raise ValueError(
+                "PhenomTHMTDIOnFlyWaveform needs zero_inclination=True: phentax's mode amplitudes "
+                "already include the spin-weighted spherical harmonics of the inclination."
+            )
+        if buffer_time is not None and (not np.isfinite(buffer_time) or buffer_time < 0):
+            raise ValueError("buffer_time must be finite and nonnegative")
+        if merger_response not in ("onfly", "production"):
+            raise ValueError("merger_response must be 'onfly' or 'production'")
+        if merger_response == "production" and not buffer_time:
+            raise ValueError("Production merger sampling requires a positive buffer_time")
+        if waveform_delta_t is not None and (
+            not np.isfinite(waveform_delta_t) or waveform_delta_t <= 0
+        ):
+            raise ValueError("waveform_delta_t must be finite and positive")
+        self.merger_response = merger_response
+        self.buffer_time = buffer_time
+        self.waveform_delta_t = waveform_delta_t
 
         TDTDIOnFlyWaveformBase.__init__(
             self,
             *args,
+            zero_inclination=True,
             **kwargs,
         )
+
+        if merger_response == "production":
+            from .merger_response import minimum_receiver_buffer
+
+            minimum = minimum_receiver_buffer(self.orbits, self.dt)
+            if int(buffer_time / self.dt) < minimum:
+                raise ValueError(
+                    f"Production merger needs buffer_time >= {minimum * self.dt} s "
+                    f"at dt={self.dt} s. Use merger_response='onfly' for mode-only projection."
+                )
 
         PhenomTHMWaveformBase.__init__(
             self,
@@ -532,14 +606,126 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
     def kwargs(self) -> dict:
         """Dictionary of waveform settings used to initialize the waveform, for reproducibility and debugging."""
 
-        phenom_kwargs = self.phenom_kwargs  # get the PhenomTHM-specific kwargs
-        wrapper_kwargs = self.wrapper_kwargs # get the TD TDI wrapper-specific kwargs
+        phenom_kwargs = self.phenom_kwargs
+        phenom_kwargs["waveform_kwargs"][
+            "coarse_graining_scale_factor"
+        ] = self.waveform.coarse_graining_scale_factor
+        wrapper_kwargs = self.wrapper_kwargs  # get the TD TDI wrapper-specific kwargs
 
         return {
             **phenom_kwargs,
             **wrapper_kwargs,
+            "waveform_delta_t": self.waveform_delta_t,
+            "buffer_time": self.buffer_time,
+            "merger_response": self.merger_response,
         }
-        
+
+    def _sample_support(self, params, options):
+        """Match the direct detector grid using one Phentax clock point, without strain."""
+        if self.buffer_time is None:
+            return None
+        merger = params[-1]
+        reference = self.get_reference_quantities(
+            merger, start_freq=options.get("start_freq"), ref_freq=options.get("ref_freq")
+        )
+        clock = copy(self.waveform)
+        clock.coarse_grain = False
+        state, *_ = clock.initial_processing(
+            *(self._to_jax(x) for x in params[:8]), delta_t=self.dt, T=self.dt, **reference
+        )
+        # The uniform trajectory counts backwards from Mt_end. Compare the
+        # adjacent candidate in mass units, including a possible duration cap.
+        span = (state.Mt_end - state.Mt_min) / state.Mdelta_t
+        last = jnp.minimum(
+            jnp.floor(span).astype(jnp.int64) + 1, int(np.ceil(clock.T / self.dt)) - 1
+        )
+        last -= (state.Mt_end - last * state.Mdelta_t) < state.Mt_min
+        first = state.Mt_end - last * state.Mdelta_t
+        start = phentax.waveform.mass_to_second(first[:, None], state.total_mass)[:, 0]
+        bounds = self._from_jax(jnp.stack([start, last], axis=-1))[0]
+        ssb = bounds[0] + merger[0] + self.waveform_t0
+        index = self.xp.rint((ssb - self.data_t0) / self.dt)
+        lo = self.xp.maximum(0, index + int(self.buffer_time / self.dt))
+        return self.data_t0 + lo * self.dt, self.data_t0 + (index + bounds[1]) * self.dt, ssb
+
+    def _response_grid(self, times, delay, params, options):
+        """Resolve the merger on detector ticks while keeping the inspiral sparse."""
+        xp = self.xp
+        merger = params[-1][0] + self.waveform_t0
+        epoch = float(xp.rint(merger / 86400.0)) * 86400.0
+        peak = merger + delay[0]
+        half = 512 * (params[0][0] + params[1][0]) * MTSUN_SI + self.tdi_buffer_time
+        nodes = self.get_evaluation_times(times)[0] + delay[0]
+        lo = xp.maximum(peak - half, nodes[0])
+        hi = xp.minimum(peak + half, nodes[-1])
+        first = int(xp.ceil((lo - self.data_t0) / self.dt))
+        last = int(xp.floor((hi - self.data_t0) / self.dt))
+        if last - first >= 3:
+            ticks = self.data_t0 + self.dt * xp.arange(first, last + 1)
+            # Replace the interior nodes. Keeping both grids can introduce
+            # nearly coincident knots and ill-conditioned cubic intervals.
+            left = nodes[nodes < ticks[0] - 0.25 * self.dt]
+            right = nodes[nodes > ticks[-1] + 0.25 * self.dt]
+            nodes = xp.concatenate((left, ticks, right))
+        return nodes[None, :], epoch, self._sample_support(params, options)
+
+    def _finish_response(self, times, signal, generator, params, delay, epoch, support):
+        signal = super()._finish_response(times, signal, generator, params, delay, epoch, support)
+        if self.merger_response == "production":
+            from .merger_response import project_merger
+
+            project_merger(self, times, signal, generator, params, delay, epoch, support)
+        return signal
+
+    @property
+    def phentax_delta_t(self) -> float:
+        """``delta_t`` [s] handed to phentax (see ``waveform_delta_t``)."""
+        if self.waveform_delta_t is not None:
+            return self.waveform_delta_t
+        return 0.1 if self.waveform.coarse_grain else self.dt
+
+    @property
+    def mode_m(self) -> NDArrayLike:
+        """Signed azimuthal number ``m`` of each output mode, in phentax's order.
+
+        The ``m >= 0`` modes (``waveform.mms``, the 22 mode first), then the ``m < 0`` partners
+        when ``include_negative_modes`` is on (``waveform.negative_mms``).
+        """
+        ells, mms = np.asarray(self.waveform.ells), np.asarray(self.waveform.mms)
+        if ells[0] != 2 or mms[0] != 2:
+            raise ValueError(f"phentax's first mode must be the 22 mode, got ({ells[0]}, {mms[0]})")
+        m = np.concatenate([mms, np.asarray(self.waveform.negative_mms)]).astype(float)
+        return self.xp.asarray(m)
+
+    @staticmethod
+    def _sign_through_amplitude_zeros(
+        amp: NDArrayLike, phase: NDArrayLike, m: NDArrayLike, xp: ArrayModule
+    ) -> Tuple[NDArrayLike, NDArrayLike]:
+        """Turn each step of pi at a zero of a mode amplitude into a sign change of the amplitude.
+
+        Phentax returns ``(|A|, unwrap(arg))`` per mode, so where a mode amplitude passes through
+        zero (the (2, 1) mode near merger for some mass ratios and spins) the amplitude has a kink
+        and the phase a step of pi, which the on-the-fly splines ring on. The phase minus its
+        carrier ``(m / 2) phi_22`` moves slowly, so the step stands out there and
+        :func:`~lisatools.response.tdionfly.signed_amplitude_through_nulls` decides it. The complex
+        mode ``amp exp(i phase)`` is unchanged at every node, and a mode without a zero is
+        returned bit for bit.
+
+        Args:
+            amp: Mode amplitudes, shape (Nbatch, num_modes, num_points).
+            phase: Mode phases, same shape; mode 0 is the 22 mode.
+            m: Signed ``m`` per mode, shape (num_modes,).
+            xp: Array module (numpy or cupy).
+
+        Returns:
+            ``(amp, phase)`` of the same shapes.
+        """
+        carrier = (xp.asarray(m) / 2.0)[None, :, None] * phase[:, :1, :]
+        residual = phase - carrier
+        amp_signed, residual_signed = signed_amplitude_through_nulls(amp, residual, xp=xp)
+        # residual - residual_signed is pi times the flips so far (exactly 0 without a flip)
+        return amp_signed, phase - (residual - residual_signed)
+
     def get_amp_phase(
         self,
         m1: NDArrayLike,
@@ -582,7 +768,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         Returns:
             times, mode amplitudes and mode phases
         """
-        
+
         reference_kwargs = self.get_reference_quantities(merger_time=merger_time, start_freq=start_freq, ref_freq=ref_freq)
 
         times, mask, amplitude, phase = self.waveform.compute_strain_components_amp_phase(
@@ -594,10 +780,10 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             self._to_jax(phi_ref),
             self._to_jax(inclination),
             self._to_jax(psi),
-            delta_t=self.dt,
+            delta_t=self.phentax_delta_t,
             **reference_kwargs
         )
-        #amplitude.block_until_ready()  # ensure all outputs are ready before moving to self.xp
+        # amplitude.block_until_ready()  # ensure all outputs are ready before moving to self.xp
 
         times = self._from_jax(times, do_synchronize=synchronize)
         mask = self._from_jax(mask, do_synchronize=synchronize)
@@ -609,10 +795,56 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         num_keep = times_out.shape[-1]
 
         num_pad = num_keep - mask.sum(axis=1).astype(int)  # (Nbatch,)
-        taper_length = int(self.tdi_buffer_time * 5 / self.dt)
-        ramp = self._leading_onset_ramp(num_points=num_keep, num_pad=num_pad, taper_length=taper_length, xp=self.xp)  # (Nbatch, num_keep)
+        # Same taper duration as the reference's taper_length samples at the data dt, but defined
+        # in time: with coarse graining the grid is far sparser than dt at the start, and a
+        # sample-count ramp would stretch over hours.
+        taper_time = int(self.tdi_buffer_time * 5 / self.dt) * self.dt
+        ramp = self._leading_onset_ramp_in_time(times_out, num_pad, taper_time, xp=self.xp)  # (Nbatch, num_keep)
 
-        return times_out, amplitude[..., -num_keep:] * ramp, phase[..., -num_keep:] * ramp # should we also apply the ramp to the phase? 
+        # The onset ramp tapers the strain, i.e. each mode's amplitude (the reference applies it
+        # to h+/hx); multiplying it into the phase would bend the frequency over the ramp.
+        amplitude = amplitude[..., -num_keep:] * ramp[:, None, :]
+        phase = self._extend_phase_into_padding(times_out, phase[..., -num_keep:], num_pad, xp=self.xp)
+
+        # a zero of a mode amplitude reaches the splines as a sign change, not as a step of pi
+        amplitude, phase = self._sign_through_amplitude_zeros(amplitude, phase, self.mode_m, xp=self.xp)
+
+        return times_out, amplitude, phase
+
+    @staticmethod
+    def _extend_phase_into_padding(
+        times: NDArrayLike, phase: NDArrayLike, num_pad: NDArrayLike, xp: ArrayModule
+    ) -> NDArrayLike:
+        """
+        Continue each source's mode phases linearly into its leading batch padding.
+
+        Sources shorter than the longest in a batch are left-padded (see :meth:`trim_and_shift_times`)
+        where phentax's mask leaves the phase at 0 or pi. The amplitude there is zero, but the
+        jump to the first valid phase within one padding step makes the phase spline overshoot
+        over the first valid intervals, where the amplitude is not zero, and puts spurious
+        high-frequency strain at the onset. A linear continuation with the first valid slope
+        keeps the spline smooth, so a source gives the same template alone or in a batch.
+
+        Args:
+            times: Time arrays, shape (Nbatch, num_points).
+            phase: Mode phases, shape (Nbatch, num_modes, num_points).
+            num_pad: Number of leading padding points per source, shape (Nbatch,).
+            xp: Array module (numpy or cupy).
+
+        Returns:
+            Phases of the same shape, with the padding entries replaced.
+        """
+        num_points = times.shape[-1]
+        rows = xp.arange(times.shape[0])
+        first = xp.asarray(num_pad, dtype=int)
+        second = xp.minimum(first + 1, num_points - 1)
+        t_first = times[rows, first]
+        phase_first = phase[rows, :, first]  # (Nbatch, num_modes)
+        step = times[rows, second] - t_first  # 0 only for a source with a single valid sample
+        slope = (phase[rows, :, second] - phase_first) / xp.where(step > 0, step, 1.0)[:, None]
+        continued = phase_first[:, :, None] + slope[:, :, None] * (times - t_first[:, None])[:, None, :]
+        is_pad = (xp.arange(num_points)[None, :] < first[:, None])[:, None, :]
+        return xp.where(is_pad, continued, phase)
 
     def process_amp_phase(
         self, amp: NDArrayLike, phase: NDArrayLike
