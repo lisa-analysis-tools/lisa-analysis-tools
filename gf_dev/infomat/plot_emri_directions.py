@@ -5,7 +5,10 @@
 With the results file of dev_infomat_emri_directions.py: the plain-axes matrix, the refined one and the
 measured-quantities one as ellipses, and walkers drawn from the refined one as dots.
 
-Without it: the covariance of the chain itself around the max-likelihood sample. That is what a correct information
+With the results file of dev_emri_yaml_seeding.py (emri_yaml_seeding.npz): the covariance the run's seeding
+computed at the search point, and the walkers it seeded (coldest temperature) as dots.
+
+Without a file: the covariance of the chain itself around the max-likelihood sample. That is what a correct information
 matrix gives when the posterior is Gaussian, so the figure shows the best case of seeding from a matrix at one point.
 
 In both cases the crosses are walkers drawn with the diagonal spread of the run that made the chain. Each set of
@@ -85,6 +88,10 @@ if __name__ == "__main__":
         point = samples[int(np.argmax(logl))]
         covariances = {"covariance of the chain, at the max-likelihood sample": chain_cov}
         prefix = "emri_seeds_best_case"
+    elif "seeds" in results:
+        point = results["point"]
+        covariances = {"information matrix, as the run seeds": results["cov"]}
+        prefix = os.path.splitext(os.path.basename(sys.argv[1]))[0] + "_seeds"
     else:
         point = results["point"]
         labels = dict(
@@ -96,8 +103,12 @@ if __name__ == "__main__":
     seed_label, seed_cov = [(label, cov) for label, cov in covariances.items() if "plain" not in label][0]
 
     rng = np.random.default_rng(0)
+    if results is not None and "seeds" in results:
+        first = (f"{results['seeds'].shape[1]} walkers seeded by the run", results["seeds"][0], "o", "C0")
+    else:
+        first = (f"{NUM_WALKERS} walkers from: {seed_label}", rng.multivariate_normal(point, seed_cov, size=NUM_WALKERS, method="svd"), "o", "C0")
     walker_sets = [
-        (f"{NUM_WALKERS} walkers from: {seed_label}", rng.multivariate_normal(point, seed_cov, size=NUM_WALKERS, method="svd"), "o", "C0"),
+        first,
         (f"{NUM_WALKERS} walkers from the run's spread", point + RUN_SPREAD * rng.standard_normal((NUM_WALKERS, len(point))), "x", "C1"),
     ]
 
