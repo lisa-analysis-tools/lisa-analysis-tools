@@ -39,6 +39,36 @@
 #define NLINKS 6
 #endif
 
+// A sparse response spline cannot resolve the velocity jumps of a piecewise
+// linear trajectory. Use centered Hermite slopes at the existing position knots.
+// Light times (including Doppler rates) retain their separate, linear grid.
+static CUDA_DEVICE inline Vec response_position(Orbits *o, double t, int sc, int i)
+{
+    if (i < 0 || o->sc_N < 2)
+        return Vec(0., 0., 0.);
+    // The final sample has no right neighbour. Use the last interval there.
+    if (i == o->sc_N - 1) --i;
+    const int stride = 3 * o->nspacecraft;
+    const double *base = o->x_arr + i * stride + 3 * (sc - 1);
+    const double u = (t - (o->sc_t0 + i * o->sc_dt)) / o->sc_dt;
+    double xyz[3];
+    for (int j = 0; j < 3; ++j) {
+        const double *x = base + j;
+        const double step = x[stride] - x[0];
+        // One-sided slopes at the table boundaries also cover two-point grids.
+        const double left = i > 0 ? 0.5 * (x[stride] - x[-stride]) : step;
+        const double right = i + 2 < o->sc_N ? 0.5 * (x[2 * stride] - x[0]) : step;
+        xyz[j] = x[0] + u * (left + u * ((3 * step - 2 * left - right)
+                                      + u * (left + right - 2 * step)));
+    }
+    return Vec(xyz[0], xyz[1], xyz[2]);
+}
+
+static CUDA_DEVICE inline Vec response_position(Orbits *o, double t, int sc)
+{
+    return response_position(o, t, sc, o->get_window(t, o->sc_t0, o->sc_dt, o->sc_N));
+}
+
 // ---------------------------------------------------------------
 // OrbitsSplineCache evaluation helpers
 // (was TDIonTheFly.cu:1679-1731 -- the producer side
@@ -271,8 +301,8 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
         sc_e = link_Space_craft_em[base_link_index];
 
         
-        x_rec = orbits->get_pos(time_rec, sc_r);
-        x_em = orbits->get_pos(time_em, sc_e);
+        x_rec = response_position(orbits, time_rec, sc_r, window);
+        x_em = response_position(orbits, time_em, sc_e);
         n = x_rec - x_em; // # TODO: check if this right
         norm = sqrt(n.dot(n));
         n = n / norm;
@@ -1198,7 +1228,7 @@ double LISATDIonTheFly::get_phase_ref(double t, double *params, int bin_i)
     
     get_sky_vectors(&k, &u, &v, params);
     // reference phase is at spacecraft 1
-    Vec x_rec = orbits->get_pos(t, 1);
+    Vec x_rec = response_position(orbits, t, 1);
     double k_dot_x_rec = k.dot(x_rec);
     double t_sc = t - k_dot_x_rec * C_inv;
     double phase_ref = get_phase(t_sc, params, bin_i);

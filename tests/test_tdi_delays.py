@@ -21,8 +21,20 @@ COMMUTATOR = [
 COMBINATIONS = ("1st generation", "2nd generation", COMMUTATOR)
 
 
-def reference_xyz(orbits, config):
+def reference_xyz(orbits, config, *, sparse=False):
     """Apply the ordered delays, then evaluate the analytic one-way response."""
+    position = orbits.get_pos
+    if sparse:
+        # Independent Hermite reference for the interior of the sparse orbit grid.
+        from scipy.interpolate import CubicHermiteSpline
+
+        t0, dt, size, *args = orbits.pycppdetector_args
+        x = np.asarray(args[5]).reshape(size, 3, 3)
+        spline = CubicHermiteSpline(t0 + dt * np.arange(size), x, np.gradient(x, dt, axis=0))
+
+        def position(t, sc):
+            return spline(t)[:, sc - 1]
+
     xyz = np.zeros((3, len(TIMES)), dtype=complex)
     for channel in range(3):
 
@@ -42,8 +54,8 @@ def reference_xyz(orbits, config):
                 tr -= orbits.get_light_travel_times(tr, link)
             base = rotate(unit["link"])
             te = tr - orbits.get_light_travel_times(tr, base)
-            xr = orbits.get_pos(tr, base // 10)
-            xe = orbits.get_pos(te, base % 10)
+            xr = position(tr, base // 10)
+            xe = position(te, base % 10)
             n = xr - xe
             n /= np.linalg.norm(n, axis=1, keepdims=True)
             # k = -x, u = -y, v = z. Only h+ contributes for these angles.
@@ -150,7 +162,7 @@ class TestOrderedDelays(unittest.TestCase):
                 if backend != "cpu":
                     actual = actual.get()
                 np.testing.assert_allclose(
-                    actual, reference_xyz(self.orbits, config), rtol=0, atol=2e-12
+                    actual, reference_xyz(self.orbits, config, sparse=True), rtol=0, atol=2e-12
                 )
 
     def test_jax_distinct_grids(self):
@@ -201,12 +213,30 @@ class TestOrderedDelays(unittest.TestCase):
             source = Tone()
             params = jnp.array(ANGLES)
             sky = get_sky_vectors(params, source)
-            orbits = OrbitsWrapJAX(*self.orbits.pycppdetector_args)
+            args = list(self.orbits.pycppdetector_args)
+            epoch = 132796800.0
+            args[0] += epoch
+            args[3] += epoch
+            orbits = OrbitsWrapJAX(*args, epoch=epoch)
             for tdi in COMBINATIONS:
                 with self.subTest(tdi=tdi):
                     config = TDIConfig(tdi, force_backend="cpu")
                     wrapped = TDIConfigWrapJAX(*config.pytdiconfig_args)
                     actual = get_tdi_Xf_single(TIMES, params, source, orbits, wrapped, *sky)
+                    if isinstance(tdi, str):
+                        knots = np.arange(0.0, 8193.0, 64.0)[None, :]
+                        model = TDTDIonTheFly(
+                            TIMES, np.ones_like(knots), OMEGA * knots, t_input=knots,
+                            sampling_frequency=1.0, num_sub=1, tdi_config=config,
+                            orbits=self.orbits, force_backend="cpu",
+                        )
+                        raw = model(*ANGLES)
+                        native = np.vstack([raw.X, raw.Y, raw.Z])
+                        auto = np.vdot(native, native).real
+                        np.testing.assert_allclose(
+                            [np.vdot(actual.T, actual.T).real, np.vdot(actual.T, native).real],
+                            [auto, auto], rtol=1e-12, atol=0,
+                        )
                     np.testing.assert_allclose(
-                        actual.T, reference_xyz(self.orbits, config), rtol=0, atol=2e-12
+                        actual.T, reference_xyz(self.orbits, config, sparse=True), rtol=0, atol=2e-12
                     )

@@ -10,7 +10,10 @@ need are:
 * ``get_light_travel_time(t, link) -> double`` -- LTT for ``link`` at
   ``t``.
 
-Both use linear interpolation on a uniform grid -- identical to the
+Sparse TDI uses ``response_position`` for a continuous velocity at interior
+knots. A response-local epoch can shift both input table origins while
+preserving their separate sample spacings. The public position and LTT
+accessors use linear interpolation on a uniform grid, matching the
 C++ ``linear_interp_setup=True`` configuration. The methods are pure
 functions of ``t`` so they JIT/grad cleanly.
 
@@ -73,11 +76,13 @@ class OrbitsWrapJAX:
         sc_r,
         sc_e,
         armlength: float,
+        *,
+        epoch: float = 0.0,
     ):
-        self.ltt_t0 = float(ltt_t0)
+        self.ltt_t0 = float(ltt_t0) - epoch
         self.ltt_dt = float(ltt_dt)
         self.ltt_N = int(ltt_N)
-        self.sc_t0 = float(sc_t0)
+        self.sc_t0 = float(sc_t0) - epoch
         self.sc_dt = float(sc_dt)
         self.sc_N = int(sc_N)
         self.armlength = float(armlength)
@@ -143,6 +148,23 @@ class OrbitsWrapJAX:
         return self._linear_interp_scalar(
             t, self.sc_t0, self.sc_dt, self.sc_N, self.x[:, sc_idx, :]
         )
+
+    def response_position(self, t: jnp.ndarray, sc: int) -> jnp.ndarray:
+        """Hermite positions for sparse TDI, with one-sided slopes at the endpoints."""
+
+        t = jnp.asarray(t)
+        x = self.x[:, int(sc) - 1]
+        window = ((t - self.sc_t0) / self.sc_dt).astype(jnp.int32)
+        i = jnp.clip(window, 0, self.sc_N - 2)
+        u = ((t - (self.sc_t0 + i * self.sc_dt)) / self.sc_dt)[..., None]
+        step = x[i + 1] - x[i]
+        left = jnp.where((i > 0)[..., None], 0.5 * (x[i + 1] - x[i - 1]), step)
+        right = jnp.where((i + 2 < self.sc_N)[..., None], 0.5 * (x[i + 2] - x[i]), step)
+        value = x[i] + u * (
+            left + u * (3 * step - 2 * left - right + u * (left + right - 2 * step))
+        )
+        valid = (window >= 0) & (window < self.sc_N) & (self.sc_N >= 2)
+        return jnp.where(valid[..., None], value, 0.0)
 
     def get_light_travel_time_and_rate(self, t: jnp.ndarray, link_code: int):
         """Return L and dL/dt from the same interval on the light-time grid."""
