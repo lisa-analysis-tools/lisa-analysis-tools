@@ -587,6 +587,14 @@ Each time new flow weights are loaded:
 mbh flow fit v7 source 12: modes [3100, 2650] far [12, 3] no mode 238 cuts {6: 1, 7: 3, 8: 1, 9: 1}
 ```
 
+While a source has too few rows for any cell to be a mode (110 distinct rows by default), it is whitened with
+one map on all its rows, as by plain whitening, and its line ends with what the gap rule found (added
+2026-12-21, after the first lines of a real run could not tell "one clump" from "gaps, cells too small"):
+
+```
+mbh flow fit v3 source 12: modes [154] far [0] no mode 0 cuts {} (no cell is a mode yet: one map; cuts found {9: 1})
+```
+
 `flow_buffer_dump_dir` (a stage attribute, off by default) saves the rows handed to the trainer at every
 iteration, for an offline look at the modes (`gf_dev/mode_whitening/check_table.py` shows how to fit a table).
 

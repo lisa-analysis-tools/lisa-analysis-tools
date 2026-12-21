@@ -86,9 +86,19 @@ class FlowStats:
 
 
 def fit_summary_lines(branch: str, version: int, summary: dict) -> list[str]:
-    """One line per source of a data transform's ``fit_summary`` (see ``eryn.flows.modes.ModeTable.summary``)."""
-    return [
-        f"{branch} flow fit v{version} source {source}: modes {s['modes']} far {s['far']}"
-        f" no mode {s['no_mode']} cuts {s['cuts']}"
-        for source, s in sorted(summary.items())
-    ]
+    """One line per source of a data transform's ``fit_summary`` (see ``eryn.flows.modes.ModeTable.summary``).
+
+    A source where no cell holds enough rows for a mode is whitened with one map on all its rows; its line says
+    so, with the cuts the gap rule found (none: one clump, or too few distinct rows; some: cells still too small).
+    """
+    lines = []
+    for source, s in sorted(summary.items()):
+        line = (
+            f"{branch} flow fit v{version} source {source}: modes {s['modes']} far {s['far']}"
+            f" no mode {s['no_mode']} cuts {s['cuts']}"
+        )
+        if s.get("fallback"):
+            found = f"; cuts found {s['cuts_found']}" if "cuts_found" in s else ""
+            line += f" (no cell is a mode yet: one map{found})"
+        lines.append(line)
+    return lines
