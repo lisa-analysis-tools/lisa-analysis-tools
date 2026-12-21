@@ -10,7 +10,9 @@
 #include "Detector.hpp"
 #include "lat_tdi_on_the_fly.hh"
 
+#include <algorithm>
 #include <new>
+#include <vector>
 
 // One thread owns one detector time. It shares the interval search across
 // modes and the carrier sin/cos across channels, writing only the final sum.
@@ -181,94 +183,80 @@ double TDSplineTDIWaveform::get_phase(double t, double *params, int spline_i)
 // ---------------------------------------------------------------
 // td_spline kernel + wrap (was TDIonTheFly.cu:9707-9774)
 // ---------------------------------------------------------------
+// Each binary keeps its own orbit epoch, spline lengths and output buffers.
+// The x dimension indexes modes, y indexes binaries. No padding of clocks
+// (which would alter the fits at the ends of the shorter signals).
 #ifdef __CUDACC__
 CUDA_KERNEL
-void td_spline_run_wave_tdi_kernel(TDSplineTDIWaveform *tdi_on_fly, int buffer_length, char *global_buffer, cmplx *tdi_channels_arr,
-    double *tdi_amp, double *tdi_phase, double *phi_ref,
-    double *params, double *t_arr, int N, int num_bin, int n_params, int nchannels)
+void td_spline_run_wave_tdi_kernel(TDSplineJob *jobs, int buffer_length, char *global_buffer)
 {
+    TDSplineJob &job = jobs[blockIdx.y];
+    if (blockIdx.x >= job.modes) return;
     extern CUDA_SHARED double shared_mem[];
-    // Scratch selection: dynamic shared when the host launched with it
-    // (global_buffer == nullptr), otherwise this block's slice of the global
-    // scratch. run_wave_tdi grid-strides bin_i by gridDim.x, so the blockIdx.x
-    // slice is private to this block across all its bins.
-    void *buffer = (global_buffer != nullptr)
-        ? (void*)(global_buffer + (size_t)blockIdx.x * spline_tdi_scratch_stride(buffer_length))
-        : (void*)shared_mem;
-    tdi_on_fly->run_wave_tdi(buffer, buffer_length, tdi_channels_arr, tdi_amp, tdi_phase, phi_ref,
-        params, t_arr, N, num_bin, n_params, nchannels);
-}
+    const size_t block = (size_t)blockIdx.y * gridDim.x + blockIdx.x;
+    void *buffer = global_buffer
+        ? (void *)(global_buffer + block * spline_tdi_scratch_stride(buffer_length))
+        : (void *)shared_mem;
 
-// Construct the polymorphic wave object IN device memory (placement new) so its
-// vtable is the DEVICE vtable. A host-`new`'d object cudaMemcpy'd to the device
-// carries a HOST vtable pointer; the first virtual get_amp/get_phase call in the
-// kernel then dereferences host memory -> illegal access on GPU (silent on CPU,
-// which never leaves host). The member pointers are the already-device-mirrored
-// d_orbits / d_tdi_config / d_amp_spline / d_phase_spline.
-CUDA_KERNEL
-void td_spline_construct_kernel(TDSplineTDIWaveform *obj, Orbits *orbits, TDIConfig *tdi_config,
-    CubicSpline *amp_spline, CubicSpline *phase_spline)
-{
-    new (obj) TDSplineTDIWaveform(orbits, tdi_config, amp_spline, phase_spline);
+    // Construct the polymorphic object on the device for a device vtable.
+    // A block owns one mode and reuses the same object for all delayed reads.
+    __shared__ __align__(16) unsigned char storage[sizeof(TDSplineTDIWaveform)];
+    auto *wave = reinterpret_cast<TDSplineTDIWaveform *>(storage);
+    if (threadIdx.x == 0) {
+        new (wave) TDSplineTDIWaveform(&job.orbits, &job.config, &job.amp, &job.phase);
+        wave->N_store = job.n;
+    }
+    __syncthreads();
+    const int mode = blockIdx.x;
+    const size_t offset = (size_t)mode * job.n;
+    const size_t channel = offset * job.channels;
+    wave->get_tdi(buffer, buffer_length, job.xyz + channel, job.out_amp + channel,
+        job.out_phase + channel, job.ref + offset, job.params + mode * job.n_params,
+        job.times + offset, job.n, mode, job.channels);
 }
 #endif
 
-void td_spline_run_wave_tdi_wrap(TDSplineTDIWaveform *tdi_on_fly, cmplx *tdi_channels_arr,
-    double *tdi_amp, double *tdi_phase, double *phi_ref,
-    double *params, double *t_arr, int N, int num_bin, int n_params, int nchannels)
+void td_spline_run_batch(TDSplineJob *jobs, int count, uintptr_t stream)
 {
+    if (!count) return;
+    int modes = 0, bytes = 0;
+    for (int i = 0; i < count; ++i) {
+        modes = std::max(modes, jobs[i].modes);
+        bytes = std::max(bytes, jobs[i].scratch);
+    }
 #ifdef __CUDACC__
-    Orbits *d_orbits;
-    gpuErrchk(cudaMalloc(&d_orbits, sizeof(Orbits)));
-    gpuErrchk(cudaMemcpy(d_orbits, tdi_on_fly->orbits, sizeof(Orbits), cudaMemcpyHostToDevice));
-
-    TDIConfig *d_tdi_config;
-    gpuErrchk(cudaMalloc(&d_tdi_config, sizeof(TDIConfig)));
-    gpuErrchk(cudaMemcpy(d_tdi_config, tdi_on_fly->tdi_config, sizeof(TDIConfig), cudaMemcpyHostToDevice));
-
-    CubicSpline *d_amp_spline;
-    gpuErrchk(cudaMalloc(&d_amp_spline, sizeof(CubicSpline)));
-    gpuErrchk(cudaMemcpy(d_amp_spline, tdi_on_fly->amp_spline, sizeof(CubicSpline), cudaMemcpyHostToDevice));
-
-    CubicSpline *d_phase_spline;
-    gpuErrchk(cudaMalloc(&d_phase_spline, sizeof(CubicSpline)));
-    gpuErrchk(cudaMemcpy(d_phase_spline, tdi_on_fly->phase_spline, sizeof(CubicSpline), cudaMemcpyHostToDevice));
-
-    // Build the wave object on the device (device vtable) rather than host-new +
-    // cudaMemcpy (which would copy a host vtable pointer).
-    TDSplineTDIWaveform *d_wave_here;
-    gpuErrchk(cudaMalloc(&d_wave_here, sizeof(TDSplineTDIWaveform)));
-    td_spline_construct_kernel<<<1, 1>>>(d_wave_here, d_orbits, d_tdi_config, d_amp_spline, d_phase_spline);
+    auto queue = reinterpret_cast<cudaStream_t>(stream);
+    TDSplineJob *device_jobs;
+    gpuErrchk(cudaMalloc(&device_jobs, count * sizeof(TDSplineJob)));
+    gpuErrchk(cudaMemcpyAsync(device_jobs, jobs, count * sizeof(TDSplineJob), cudaMemcpyHostToDevice, queue));
+    char *scratch = nullptr;
+    size_t shared = spline_tdi_prepare_scratch(
+        (const void *)td_spline_run_wave_tdi_kernel, bytes, modes * count, &scratch);
+    td_spline_run_wave_tdi_kernel<<<dim3(modes, count), NUM_THREADS_HERE, shared, queue>>>(
+        device_jobs, bytes, scratch);
     gpuErrchk(cudaGetLastError());
-
-    int buffer_length = tdi_on_fly->get_td_spline_buffer_size(N);
-
-    char *d_scratch = nullptr;
-    size_t shared_bytes = spline_tdi_prepare_scratch(
-        (const void *)td_spline_run_wave_tdi_kernel, buffer_length, num_bin, &d_scratch);
-
-    td_spline_run_wave_tdi_kernel<<<num_bin, NUM_THREADS_HERE, shared_bytes>>>(
-        d_wave_here, buffer_length, d_scratch, tdi_channels_arr, tdi_amp, tdi_phase, phi_ref,
-        params, t_arr, N, num_bin, n_params, nchannels);
-
-    gpuErrchk(cudaGetLastError());
-    gpuErrchk(cudaDeviceSynchronize());
-    if (d_scratch != nullptr) gpuErrchk(cudaFree(d_scratch));
-
-    gpuErrchk(cudaFree(d_orbits));
-    gpuErrchk(cudaFree(d_tdi_config));
-    gpuErrchk(cudaFree(d_amp_spline));
-    gpuErrchk(cudaFree(d_phase_spline));
-    gpuErrchk(cudaFree(d_wave_here));
+    gpuErrchk(cudaStreamSynchronize(queue));
+    if (scratch) gpuErrchk(cudaFree(scratch));
+    gpuErrchk(cudaFree(device_jobs));
 #else
-
-    // make buffer 
-    int buffer_length = tdi_on_fly->get_td_spline_buffer_size(N);
-    char *buffer = new char[buffer_length];
-    tdi_on_fly->run_wave_tdi((void*)buffer, buffer_length, tdi_channels_arr, tdi_amp, tdi_phase, phi_ref,
-        params, t_arr, N, num_bin, n_params, nchannels);
-    delete[] buffer;
+    std::vector<char> buffer(bytes);
+    for (int i = 0; i < count; ++i) {
+        auto &job = jobs[i];
+        TDSplineTDIWaveform wave(&job.orbits, &job.config, &job.amp, &job.phase);
+        wave.run_wave_tdi(buffer.data(), bytes, job.xyz, job.out_amp, job.out_phase,
+            job.ref, job.params, job.times, job.n, job.modes, job.n_params, job.channels);
+    }
 #endif
+}
+
+void td_spline_run_wave_tdi_wrap(TDSplineTDIWaveform *wave, cmplx *xyz,
+    double *out_amp, double *out_phase, double *ref,
+    double *params, double *times, int n, int modes, int n_params, int channels)
+{
+    TDSplineJob job{*wave->orbits, *wave->tdi_config, *wave->amp_spline, *wave->phase_spline,
+        xyz, out_amp, out_phase, ref, params, times, n, modes, n_params, channels,
+        wave->get_td_spline_buffer_size(n)};
+    td_spline_run_batch(&job, 1, 0);
 }
 
 // ---------------------------------------------------------------

@@ -291,6 +291,35 @@ class TDTDIonTheFly(TDIonTheFly):
         
         # import time
         # time.sleep(1.0)
+    @staticmethod
+    def project_batch(requests):
+        """Project independent (generator, sky) pairs in one ragged native launch.
+
+        Every generator owns its spline and orbit views until the launch completes.
+        Modes share a detector clock within a binary, never across binaries.
+        """
+        buffers, results = [], []
+        for gen, sky in requests:
+            xp = gen.xp
+            modes, count, channels = gen.num_sub, gen.N, gen.tdi_config.nchannels
+            shape = (modes, channels, count)
+            xyz = xp.zeros(modes * channels * count, dtype=xp.complex128)
+            amp, phase = xp.zeros(shape), xp.zeros(shape)
+            ref = xp.zeros((modes, count))
+            params = xp.ascontiguousarray(xp.stack(sky, axis=1), dtype=xp.float64)
+            buffers.append((
+                gen.wave_gen, xyz, amp.ravel(), phase.ravel(), ref.ravel(),
+                params.ravel(), xp.ascontiguousarray(gen.t_arr, dtype=xp.float64).ravel(),
+            ))
+            results.append(TDTDIOutput(
+                gen.t_arr, amp, phase, ref, fill_splines=False,
+                force_backend=gen.backend.name.split("_")[-1],
+            ))
+        if buffers:
+            stream = 0 if xp is np else xp.cuda.get_current_stream().ptr
+            requests[0][0].backend.TDSplineTDIWaveformWrap.run_batch(buffers, stream)
+        return results
+
     @property
     def wave_gen(self) -> callable:
         self.cpp_amp = self.backend.CubicSplineWrap(*self.amp.cpp_class_args)
@@ -530,7 +559,8 @@ class TDTDIOutput(TDIOutput):
             times = self.xp.where(valid, times, self.x[:, :1])
         t_env = self.xp.repeat(times[:, None, :], 2 * nchannels, axis=1)
         env = self.tdi_envelope_spl(t_env, **kwargs)
-        phase_ref = self.phase_ref_spl(times, **kwargs)[:, None, :]
+        carrier = self.phase_ref_spl if self.fill_splines else self.build_spline(self.x, self.phase_ref)
+        phase_ref = carrier(times, **kwargs)[:, None, :]
         signal = env[:, :nchannels] * self.xp.cos(phase_ref) + env[:, nchannels:] * self.xp.sin(
             phase_ref
         )

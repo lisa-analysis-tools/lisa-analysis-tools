@@ -67,10 +67,19 @@ class TDSplineTDIWaveform : public LISATDIonTheFly{
     double get_phase(double t, double *params, int spline_i);
 };
 
-// Host launcher: pulls Orbits/TDIConfig/CubicSpline structs onto the
-// device, configures the device-side TDSplineTDIWaveform, runs the
-// per-bin kernel, frees the temporary device-side mirrors. CPU branch
-// runs the same path on a heap buffer.
+// A shallow mirror of the immutable geometry and splines. All array
+// pointers remain owned by the caller for the duration of the launch.
+struct TDSplineJob {
+    Orbits orbits;
+    TDIConfig config;
+    CubicSpline amp, phase;
+    cmplx *xyz;
+    double *out_amp, *out_phase, *ref, *params, *times;
+    int n, modes, n_params, channels, scratch;
+};
+
+void td_spline_run_batch(TDSplineJob *jobs, int count, uintptr_t stream);
+
 void td_spline_run_wave_tdi_wrap(TDSplineTDIWaveform *tdi_on_fly, cmplx *tdi_channels_arr,
     double *tdi_amp, double *tdi_phase, double *phi_ref,
     double *params, double *t_arr, int N, int num_bin, int n_params, int nchannels);

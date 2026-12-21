@@ -320,6 +320,7 @@ void response_part(nb::module_ &m) {
 #endif
     .def(nb::init<OrbitsWrap *, TDIConfigWrap *, CubicSplineWrap *, CubicSplineWrap *>(),
          nb::arg("orbits"), nb::arg("tdi_config"), nb::arg("amp_spline"), nb::arg("phase_spline"))
+    .def_static("run_batch", &TDSplineTDIWaveformWrap::run_batch)
     .def_static("sum_modes", &TDSplineTDIWaveformWrap::sum_modes,
         nb::arg("out").noconvert(), nb::arg("times"), nb::arg("nodes"),
         nb::arg("phase"), nb::arg("p1"), nb::arg("p2"), nb::arg("p3"),

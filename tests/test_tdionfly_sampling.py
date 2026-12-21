@@ -133,10 +133,10 @@ class LocalProjectionTest(unittest.TestCase):
 class SyntheticMBH(PhenomTHMTDIOnFlyWaveform):
     """Use the production response with synthetic modes, independent of Phentax."""
 
-    def __init__(self):
-        td = TDSettings(7000, 2.5, t0=0.25, force_backend="cpu")
+    def __init__(self, backend="cpu"):
+        td = TDSettings(7000, 2.5, t0=0.25, force_backend=backend)
         orbit = ESAOrbits(
-            t_arr=np.arange(0.0, 30001.0, 500.0), linear_interp_setup=False, force_backend="cpu"
+            t_arr=np.arange(0.0, 30001.0, 500.0), linear_interp_setup=False, force_backend=backend
         )
         TDTDIOnFlyWaveformBase.__init__(
             self,
@@ -145,24 +145,72 @@ class SyntheticMBH(PhenomTHMTDIOnFlyWaveform):
             orbits=orbit,
             zero_inclination=True,
             stft_dt=500.0,
-            force_backend="cpu",
+            force_backend=backend,
         )
         self.buffer_time = None
         self.merger_response = "onfly"
 
     def get_amp_phase(self, m1, m2, *args, **kwargs):
-        times = np.arange(-6000.0, 3000.0, 13.0)[None, :]
-        phase = times[:, None, :] * np.array([0.004, 0.007])[None, :, None]
-        return times, np.ones_like(phase), phase
+        times = self.xp.arange(-6000.0, 3000.0, 13.0)[None, :]
+        phase = times[:, None, :] * self.xp.array([0.004, 0.007])[None, :, None]
+        return times, self.xp.ones_like(phase), phase
 
 
 class MergerGridTest(unittest.TestCase):
+    def _check_ragged(self, backend):
+        wave = SyntheticMBH(backend)
+        xp = wave.xp
+        params = xp.asarray([
+            [1e5, 2e5, 0.3, 1.2, 0.5, -0.2, 8000.0],
+            [4e6, 3e6, 0.5, 0.1, 1.2, 0.7, 12250.0],
+        ])
+        with patch.object(TDTDIonTheFly, "project_batch", wraps=TDTDIonTheFly.project_batch) as run:
+            times, xyz = wave.compute_tdi_channels(*params.T)
+            run.assert_called_once()
+            requests = run.call_args.args[0]
+            self.assertEqual(len(requests), 2)
+            self.assertNotEqual(requests[0][0].N, requests[1][0].N)
+        for i in range(2):
+            t, expected = wave.compute_tdi_channels(*params[i])
+            xp.testing.assert_array_equal(times[i, : t.size], t[0])
+            xp.testing.assert_allclose(xyz[i, :, : t.size], expected[0], atol=2e-12, rtol=2e-12)
+            self.assertFalse(bool(xp.any(xyz[i, :, t.size:])))
+
+    def test_phentax_padding_excluded_before_fitting(self):
+        # The shorter source has intentionally unusable leading knots.
+        wave = object.__new__(PhenomTHMTDIOnFlyWaveform)
+        times = np.arange(16.0).reshape(2, 8)
+        times[0, :3] = np.nan
+        amp = times[:, None, :] + 1
+        phase = -amp
+        inputs = (times, amp, phase, np.array([3, 0]))
+        with patch.object(PhenomTHMTDIOnFlyWaveform, "get_amp_phase", return_value=inputs) as gen:
+            rows = list(wave._mode_rows([np.array([1.0, 2.0])], {}))
+            gen.assert_called_once()
+            self.assertTrue(gen.call_args.kwargs["_return_padding"])
+        for i, first in enumerate((3, 0)):
+            for out, source in zip(rows[i], inputs[:3]):
+                np.testing.assert_array_equal(out, source[i : i + 1, ..., first:])
+
+    def test_ragged_batch(self):
+        self._check_ragged("cpu")
+
+    def test_ragged_cuda(self):
+        import lisatools
+
+        for version in (13, 12, 11):
+            backend = f"cuda{version}x"
+            if lisatools.has_backend(backend):
+                self._check_ragged(backend)
+                return
+        self.skipTest("CUDA backend unavailable")
+
     def test_detector_sampling_and_batch_support(self):
         wave = SyntheticMBH()
         params = [np.array([v]) for v in (1e5, 2e5, 0.3, 1.2, 0.5, -0.2, 8000.0)]
         t, _, _ = wave.get_amp_phase(*params)
         delay = np.array([412.6])
-        nodes, _, _ = wave._response_grid(t + 8000.0, delay, params, {})
+        nodes, _ = wave._response_grid(t + 8000.0, delay, params)
         self.assertTrue(np.all(np.diff(nodes) > 0))
         expected = np.arange(7500.25, 9300.0, 2.5)
         self.assertTrue(np.isin(expected, nodes[0]).all())

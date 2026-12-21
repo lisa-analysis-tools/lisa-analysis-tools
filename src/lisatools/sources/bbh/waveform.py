@@ -642,13 +642,13 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         last -= (state.Mt_end - last * state.Mdelta_t) < state.Mt_min
         first = state.Mt_end - last * state.Mdelta_t
         start = phentax.waveform.mass_to_second(first[:, None], state.total_mass)[:, 0]
-        bounds = self._from_jax(jnp.stack([start, last], axis=-1))[0]
-        ssb = bounds[0] + merger[0] + self.waveform_t0
+        bounds = self._from_jax(jnp.stack([start, last], axis=-1))
+        ssb = bounds[:, 0] + merger + self.waveform_t0
         index = self.xp.rint((ssb - self.data_t0) / self.dt)
         lo = self.xp.maximum(0, index + int(self.buffer_time / self.dt))
-        return self.data_t0 + lo * self.dt, self.data_t0 + (index + bounds[1]) * self.dt, ssb
+        return self.data_t0 + lo * self.dt, self.data_t0 + (index + bounds[:, 1]) * self.dt, ssb
 
-    def _response_grid(self, times, delay, params, options):
+    def _response_grid(self, times, delay, params):
         """Resolve the merger on detector ticks while keeping the inspiral sparse."""
         xp = self.xp
         merger = params[-1][0] + self.waveform_t0
@@ -667,7 +667,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             left = nodes[nodes < ticks[0] - 0.25 * self.dt]
             right = nodes[nodes > ticks[-1] + 0.25 * self.dt]
             nodes = xp.concatenate((left, ticks, right))
-        return nodes[None, :], epoch, self._sample_support(params, options)
+        return nodes[None, :], epoch
 
     def _finish_response(self, times, signal, generator, params, delay, epoch, support):
         signal = super()._finish_response(times, signal, generator, params, delay, epoch, support)
@@ -726,6 +726,21 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         # residual - residual_signed is pi times the flips so far (exactly 0 without a flip)
         return amp_signed, phase - (residual - residual_signed)
 
+    def _mode_rows(self, params, options):
+        # A custom mode provider need not implement Phentax's padding metadata.
+        if type(self).get_amp_phase is not PhenomTHMTDIOnFlyWaveform.get_amp_phase:
+            yield from super()._mode_rows(params, options)
+            return
+        times, amp, phase, pad = self.get_amp_phase(*params, **options, _return_padding=True)
+        for i, first in enumerate([0] if pad.size == 1 else pad.tolist()):
+            # Fit only the physical knots, as in an isolated call. Artificial
+            # leading samples change the cubic boundary condition.
+            yield (
+                times[i : i + 1, first:],
+                amp[i : i + 1, :, first:],
+                phase[i : i + 1, :, first:],
+            )
+
     def get_amp_phase(
         self,
         m1: NDArrayLike,
@@ -742,8 +757,9 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         ref_freq: NDArrayLike = None,
         start_freq: NDArrayLike = None,
         synchronize: bool = False,
+        _return_padding: bool = False,
         **kwargs,
-    ) -> Tuple[NDArrayLike, NDArrayLike, NDArrayLike]:
+    ) -> tuple[NDArrayLike, ...]:
         """
         Get the waveform modes' amplitude and phase, already including the spherical harmonic contributions.
 
@@ -809,6 +825,8 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         # a zero of a mode amplitude reaches the splines as a sign change, not as a step of pi
         amplitude, phase = self._sign_through_amplitude_zeros(amplitude, phase, self.mode_m, xp=self.xp)
 
+        if _return_padding:
+            return times_out, amplitude, phase, num_pad
         return times_out, amplitude, phase
 
     @staticmethod
