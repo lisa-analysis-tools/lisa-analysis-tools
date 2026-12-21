@@ -114,6 +114,36 @@ class TDSplineTDIWaveformWrap : public LISATDIonTheFlyWrap {
         );
     }
 
+    // Arrays are flattened in mode, quadrature/channel, knot order.
+    static void sum_modes(array_type<double> out, array_type<double> times,
+        array_type<double> nodes, array_type<double> phase, array_type<double> p1,
+        array_type<double> p2, array_type<double> p3, array_type<double> env,
+        array_type<double> e1, array_type<double> e2, array_type<double> e3,
+        uintptr_t stream)
+    {
+        const size_t n = nodes.size(), count = times.size();
+        if (n < 2 || phase.ndim() != 2 || phase.shape(1) != n || !phase.shape(0)
+            || out.ndim() != 2 || out.shape(1) != count || !out.shape(0) || out.shape(0) > 3)
+            throw std::invalid_argument("Invalid dense TDI grid or channel shape");
+        const size_t modes = phase.shape(0), channels = out.shape(0);
+        auto checked = [&](array_type<double> a, size_t length) {
+            if (a.size() != length || a.device_id() != out.device_id())
+                throw std::invalid_argument("Incompatible dense TDI array");
+            size_t stride = 1;
+            for (size_t i = a.ndim(); i-- > 0;) {
+                if (a.size() && a.shape(i) > 1 && a.stride(i) != (int64_t)stride)
+                    throw std::invalid_argument("Dense TDI expects contiguous arrays");
+                stride *= a.shape(i);
+            }
+            return a.data();
+        };
+        const size_t np = phase.size(), ne = np * 2 * channels;
+        sum_td_modes(checked(out, count * channels), checked(times, count), checked(nodes, n),
+            {checked(phase, np), checked(p1, np), checked(p2, np), checked(p3, np)},
+            {checked(env, ne), checked(e1, ne), checked(e2, ne), checked(e3, ne)},
+            count, n, modes, channels, stream);
+    }
+
     inline int get_buffer_size(int N){return waveform->get_td_spline_buffer_size(N);}
 };
 

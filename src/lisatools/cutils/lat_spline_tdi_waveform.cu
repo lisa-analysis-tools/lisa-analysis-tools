@@ -12,6 +12,58 @@
 
 #include <new>
 
+// One thread owns one detector time. It shares the interval search across
+// modes and the carrier sin/cos across channels, writing only the final sum.
+CUDA_KERNEL
+void sum_td_modes_kernel(double *out, const double *times, const double *nodes,
+    TDPolynomial phase, TDPolynomial envelope, size_t count, size_t knots,
+    size_t modes, size_t channels)
+{
+#ifdef __CUDACC__
+    size_t start = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    size_t stride = (size_t)gridDim.x * blockDim.x;
+#else
+    size_t start = 0, stride = 1;
+#endif
+    for (size_t j = start; j < count; j += stride) {
+        const double t = times[j];
+        double sum[3] = {};
+        if (t >= nodes[0] && t <= nodes[knots - 1]) {
+            size_t lo = 0, hi = knots - 1;
+            while (hi - lo > 1) {
+                size_t mid = (lo + hi) / 2;
+                if (nodes[mid] <= t) lo = mid;
+                else hi = mid;
+            }
+            const double dx = t - nodes[lo];
+            for (size_t m = 0; m < modes; ++m) {
+                const double angle = phase.eval(m * knots + lo, dx);
+                const double c = cos(angle), s = sin(angle);
+                for (size_t k = 0; k < channels; ++k) {
+                    const size_t real = (2 * m * channels + k) * knots + lo;
+                    sum[k] += envelope.eval(real, dx) * c
+                            + envelope.eval(real + channels * knots, dx) * s;
+                }
+            }
+        }
+        for (size_t k = 0; k < channels; ++k) out[k * count + j] = sum[k];
+    }
+}
+
+void sum_td_modes(double *out, const double *times, const double *nodes,
+    TDPolynomial phase, TDPolynomial envelope, size_t count, size_t knots,
+    size_t modes, size_t channels, uintptr_t stream)
+{
+    if (!count) return;
+#ifdef __CUDACC__
+    sum_td_modes_kernel<<<(count + 255) / 256, 256, 0, reinterpret_cast<cudaStream_t>(stream)>>>(
+        out, times, nodes, phase, envelope, count, knots, modes, channels);
+    gpuErrchk(cudaGetLastError());
+#else
+    sum_td_modes_kernel(out, times, nodes, phase, envelope, count, knots, modes, channels);
+#endif
+}
+
 #ifdef __CUDACC__
 #define NUM_THREADS_HERE 128
 #else

@@ -32,6 +32,40 @@ class DenseEvaluationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             out.eval_tdi(disjoint)
 
+    def _check_dense(self, backend):
+        import lisatools
+
+        xp = lisatools.get_backend(backend).xp
+        rng = np.random.default_rng(42)
+        nodes = 1.3e8 + np.arange(53) ** 1.2
+        times = np.r_[nodes, nodes[:-1] + 0.1, nodes[0] - 1, nodes[-1] + 1]
+        for modes, channels in [(1, 2), (8, 3)]:
+            x = np.tile(nodes, (modes, 1))
+            amp, phase = rng.normal(size=(2, modes, channels, len(nodes)))
+            ref = rng.normal(size=x.shape)
+            cpu = TDTDIOutput(x, amp, phase, ref, force_backend="cpu")
+            target = TDTDIOutput(
+                *map(xp.asarray, (x, amp, phase, ref)), fill_splines=False, force_backend=backend
+            )
+            expected = cpu.eval_tdi(times, error_out_of_bounds=False).sum(axis=0)
+            got = target._sum_on_grid(xp.asarray(times)[::-1])
+            actual = got if xp is np else got.get()
+            np.testing.assert_allclose(actual, expected[:, ::-1], atol=2e-12, rtol=2e-12)
+            self.assertEqual(target._sum_on_grid(xp.empty(0)).shape, (channels, 0))
+
+    def test_native_dense(self):
+        self._check_dense("cpu")
+
+    def test_cuda_dense(self):
+        import lisatools
+
+        for version in (13, 12, 11):
+            backend = f"cuda{version}x"
+            if lisatools.has_backend(backend):
+                self._check_dense(backend)
+                return
+        self.skipTest("CUDA backend unavailable")
+
 
 class LocalProjectionTest(unittest.TestCase):
     def _project(self, backend, count):

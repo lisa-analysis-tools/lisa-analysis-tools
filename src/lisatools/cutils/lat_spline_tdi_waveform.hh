@@ -30,6 +30,20 @@
 #define FDSplineTDIWaveform FDSplineTDIWaveformCPU
 #endif
 
+#include <cstdint>
+
+struct TDPolynomial {
+    const double *y, *c1, *c2, *c3;
+    CUDA_CALLABLE_MEMBER
+    double eval(size_t i, double dx) const {
+        return ((c3[i] * dx + c2[i]) * dx + c1[i]) * dx + y[i];
+    }
+};
+
+void sum_td_modes(double *out, const double *times, const double *nodes,
+    TDPolynomial phase, TDPolynomial envelope, size_t count, size_t knots,
+    size_t modes, size_t channels, uintptr_t stream);
+
 class TDSplineTDIWaveform : public LISATDIonTheFly{
   public:
     CubicSpline *amp_spline;

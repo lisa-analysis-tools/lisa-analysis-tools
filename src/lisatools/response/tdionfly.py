@@ -537,33 +537,28 @@ class TDTDIOutput(TDIOutput):
         return signal if valid is None else self.xp.where(valid[:, None], signal, 0.0)
 
     def _sum_on_grid(self, times):
-        """Sum modes on one detector clock shared by all rows of this output.
-
-        Search once per sample for all modes, both quadratures and all channels.
-        Bound the dense temporaries independently of the observation length.
-        """
+        """Evaluate modes sharing a detector grid in one native pass."""
         xp = self.xp
-        nodes = self.x[0]
+        if times.ndim != 1:
+            raise ValueError("Expected one detector clock for all modes")
         carrier = self.build_spline(self.x, self.phase_ref)
         envelope = self.tdi_envelope_spl
-        channels = self.tdi_amp.shape[1]
-        out = xp.empty((channels, times.size), dtype=self.tdi_amp.dtype)
-        block = max(1, 2**20 // (self.num_bin * 2 * channels))
-        for start in range(0, times.size, block):
-            t = times[start : start + block]
-            i = xp.clip(xp.searchsorted(nodes, t, side="right") - 1, 0, nodes.size - 2)
-            valid = (t >= nodes[0]) & (t <= nodes[-1])
-            dx = xp.where(valid, t - nodes[i], 0.0)
+        out = xp.empty((self.tdi_amp.shape[1], times.size), dtype=xp.float64)
 
-            def evaluate(spline):
-                y = spline.c3[..., i] * dx + spline.c2[..., i]
-                y = y * dx + spline.c1[..., i]
-                return y * dx + spline.y[..., i]
+        def coefficients(spline):
+            return tuple(
+                xp.ascontiguousarray(a, dtype=xp.float64)
+                for a in (spline.y, spline.c1, spline.c2, spline.c3)
+            )
 
-            phase = evaluate(carrier)[:, None, :]
-            env = evaluate(envelope)
-            signal = env[:, :channels] * xp.cos(phase) + env[:, channels:] * xp.sin(phase)
-            out[:, start : start + block] = xp.where(valid, signal.sum(axis=0), 0.0)
+        self.backend.TDSplineTDIWaveformWrap.sum_modes(
+            out,
+            xp.ascontiguousarray(times, dtype=xp.float64),
+            xp.ascontiguousarray(self.x[0], dtype=xp.float64),
+            *coefficients(carrier),
+            *coefficients(envelope),
+            0 if xp is np else xp.cuda.get_current_stream().ptr,
+        )
         return out
 
     @property

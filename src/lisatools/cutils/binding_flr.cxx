@@ -320,6 +320,10 @@ void response_part(nb::module_ &m) {
 #endif
     .def(nb::init<OrbitsWrap *, TDIConfigWrap *, CubicSplineWrap *, CubicSplineWrap *>(),
          nb::arg("orbits"), nb::arg("tdi_config"), nb::arg("amp_spline"), nb::arg("phase_spline"))
+    .def_static("sum_modes", &TDSplineTDIWaveformWrap::sum_modes,
+        nb::arg("out").noconvert(), nb::arg("times"), nb::arg("nodes"),
+        nb::arg("phase"), nb::arg("p1"), nb::arg("p2"), nb::arg("p3"),
+        nb::arg("env"), nb::arg("e1"), nb::arg("e2"), nb::arg("e3"), nb::arg("stream"))
     .def("run_wave_tdi_wrap", &TDSplineTDIWaveformWrap::run_wave_tdi_wrap, "Preform TDI combinations.")
     .def("get_buffer_size", &TDSplineTDIWaveformWrap::get_buffer_size, "Get needed buffer size.")
     .def_rw("orbits", &TDSplineTDIWaveformWrap::orbits)
