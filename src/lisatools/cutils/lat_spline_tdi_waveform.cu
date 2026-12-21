@@ -10,8 +10,6 @@
 #include "Detector.hpp"
 #include "lat_tdi_on_the_fly.hh"
 
-#include <cstdlib>
-#include <cstring>
 #include <new>
 
 #ifdef __CUDACC__
@@ -42,99 +40,34 @@ __host__ __device__ inline size_t spline_tdi_scratch_stride(int buffer_length)
     return ((size_t)buffer_length + 255) & ~(size_t)255;
 }
 
-// LISATOOLS_VERBOSE=1 (any non-empty, non-"0" value): print the shared-vs-
-// global launch decision per call. Read once via a function-local static so
-// there is no wrap/Python signature change and it works from every entry
-// point. Matches the project's env-var debug-knob convention (GB_DEBUG=1).
-static bool spline_tdi_verbose()
+// The device limit includes static block storage (CUB, links and parameters).
+// Account for it even below 48 KiB, where a near-limit request can still fail.
+static size_t spline_tdi_prepare_scratch(const void *kernel_func,
+    int buffer_length, int num_bin, char **d_scratch_out)
 {
-    static const bool v = [] {
-        const char *e = std::getenv("LISATOOLS_VERBOSE");
-        return e != nullptr && e[0] != '\0' && std::strcmp(e, "0") != 0;
-    }();
-    return v;
-}
-
-// Max dynamic shared bytes `kernel_func` may opt into on the CURRENT device:
-// the opt-in ceiling minus the kernel's static shared footprint (params_here,
-// link arrays, cub::BlockScan TempStorage). This is the shared-vs-global
-// decision boundary that also guarantees the cudaFuncSetAttribute below is a
-// legal value. Queried per call -- cheap next to the per-call cudaMallocs in
-// these wraps, and correct per-device under multi-GPU runs.
-static size_t spline_tdi_max_dynamic_shared(const void *kernel_func)
-{
-    int device = 0;
-    gpuErrchk(cudaGetDevice(&device));
-    int optin_max = 0;
-    gpuErrchk(cudaDeviceGetAttribute(&optin_max,
-        cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+    const size_t shared_bytes = (size_t)buffer_length;
+    *d_scratch_out = nullptr;
     cudaFuncAttributes attrs;
     gpuErrchk(cudaFuncGetAttributes(&attrs, kernel_func));
-    return (size_t)optin_max - attrs.sharedSizeBytes;
-}
-
-// Shared scratch-placement decision for the td_spline/fd_spline kernels: keep
-// dynamic shared memory when it fits (default 48 KB, or the device opt-in
-// ceiling after cudaFuncSetAttribute), otherwise allocate a per-block global
-// scratch. Mirrors + completes the GB fix (gb_tdi_on_the_fly.cu, commit
-// 3cbdcf0), which opts in but has no fallback above the device ceiling.
-//
-// Returns the dynamic-shared byte count to launch with; 0 means "use the
-// global fallback" and *d_scratch_out is set to the freshly cudaMalloc'd
-// per-block scratch (caller frees after the launch), else *d_scratch_out is
-// nullptr. `kernel_func` is passed only to cudaFunc{Get,Set}Attribute -- the
-// actual <<<>>> launch stays on the concrete kernel name in each wrap (the
-// codebase's established pattern; see gb_run_wave_tdi_kernel). `tag` names the
-// kernel in verbose output ("td_spline" / "fd_spline").
-static size_t spline_tdi_prepare_scratch(const char *tag, const void *kernel_func,
-    int buffer_length, int N, int num_bin, char **d_scratch_out)
-{
-    const size_t DEFAULT_DYN_SMEM = 48 * 1024;  // default per-block cap, sm_70+
-    size_t shared_bytes = (size_t)buffer_length;
-    *d_scratch_out = nullptr;
-
-    if (shared_bytes <= DEFAULT_DYN_SMEM)
-    {
-        // Legacy fast path: dynamic shared, no opt-in (bit-for-bit unchanged).
-        if (spline_tdi_verbose())
-            fprintf(stderr, "lisatools %s TDI-on-the-fly: N=%d, scratch=%d B "
-                "<= 48 KB default; dynamic shared memory, no opt-in.\n",
-                tag, N, buffer_length);
+    if (shared_bytes + attrs.sharedSizeBytes <= 48 * 1024)
         return shared_bytes;
-    }
 
-    const size_t ceiling = spline_tdi_max_dynamic_shared(kernel_func);
-    if (shared_bytes <= ceiling)
+    int device = 0, optin_max = 0;
+    gpuErrchk(cudaGetDevice(&device));
+    gpuErrchk(cudaDeviceGetAttribute(&optin_max,
+        cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+    if (shared_bytes + attrs.sharedSizeBytes <= (size_t)optin_max)
     {
-        // Fast path: opt in to the larger per-block shared cap.
-        if (spline_tdi_verbose())
-            fprintf(stderr, "lisatools %s TDI-on-the-fly: N=%d, scratch=%d B "
-                "> 48 KB default; cudaFuncSetAttribute opt-in "
-                "(device ceiling %zu B), still dynamic shared memory.\n",
-                tag, N, buffer_length, ceiling);
+        // Use the full legal ceiling so concurrent calls cannot lower the
+        // per-kernel limit between another caller's opt-in and its launch.
+        const int ceiling = optin_max - (int)attrs.sharedSizeBytes;
         gpuErrchk(cudaFuncSetAttribute(kernel_func,
-            cudaFuncAttributeMaxDynamicSharedMemorySize, (int)shared_bytes));
+            cudaFuncAttributeMaxDynamicSharedMemorySize, ceiling));
         return shared_bytes;
     }
 
-    // Slow path: per-block global scratch. One-time notice even without
-    // VERBOSE; every-call detail with it.
+    // Each block gets a separate, aligned slice of global memory.
     const size_t stride = spline_tdi_scratch_stride(buffer_length);
-    static bool warned = false;
-    if (spline_tdi_verbose() || !warned)
-    {
-        fprintf(stderr, "lisatools %s TDI-on-the-fly: N=%d, scratch=%d B "
-            "exceeds device dynamic-shared ceiling (%zu B); global-memory "
-            "scratch fallback (%zu B = num_bin %d x %zu B/block; slower).\n",
-            tag, N, buffer_length, ceiling,
-            (size_t)num_bin * stride, num_bin, stride);
-        warned = true;
-    }
-    // Footprint = num_bin x roundup(21*N, 256) -- one slice per block, smaller
-    // than the 3*N*num_bin-double tdi_amp/tdi_phase arrays this call already
-    // fills. If it ever bites, cap the grid at min(num_bin, max_blocks) and
-    // allocate one slice per launched block: run_wave_tdi already grid-strides
-    // bin_i by gridDim.x, so a grid smaller than num_bin is supported as-is.
     gpuErrchk(cudaMalloc(d_scratch_out, (size_t)num_bin * stride));
     return 0;
 }
@@ -202,7 +135,7 @@ void td_spline_run_wave_tdi_kernel(TDSplineTDIWaveform *tdi_on_fly, int buffer_l
     double *tdi_amp, double *tdi_phase, double *phi_ref,
     double *params, double *t_arr, int N, int num_bin, int n_params, int nchannels)
 {
-    extern CUDA_SHARED char shared_mem[];
+    extern CUDA_SHARED double shared_mem[];
     // Scratch selection: dynamic shared when the host launched with it
     // (global_buffer == nullptr), otherwise this block's slice of the global
     // scratch. run_wave_tdi grid-strides bin_i by gridDim.x, so the blockIdx.x
@@ -234,41 +167,40 @@ void td_spline_run_wave_tdi_wrap(TDSplineTDIWaveform *tdi_on_fly, cmplx *tdi_cha
 {
 #ifdef __CUDACC__
     Orbits *d_orbits;
-    cudaMalloc(&d_orbits, sizeof(Orbits));
+    gpuErrchk(cudaMalloc(&d_orbits, sizeof(Orbits)));
     gpuErrchk(cudaMemcpy(d_orbits, tdi_on_fly->orbits, sizeof(Orbits), cudaMemcpyHostToDevice));
 
     TDIConfig *d_tdi_config;
-    cudaMalloc(&d_tdi_config, sizeof(TDIConfig));
+    gpuErrchk(cudaMalloc(&d_tdi_config, sizeof(TDIConfig)));
     gpuErrchk(cudaMemcpy(d_tdi_config, tdi_on_fly->tdi_config, sizeof(TDIConfig), cudaMemcpyHostToDevice));
 
     CubicSpline *d_amp_spline;
-    cudaMalloc(&d_amp_spline, sizeof(CubicSpline));
+    gpuErrchk(cudaMalloc(&d_amp_spline, sizeof(CubicSpline)));
     gpuErrchk(cudaMemcpy(d_amp_spline, tdi_on_fly->amp_spline, sizeof(CubicSpline), cudaMemcpyHostToDevice));
 
     CubicSpline *d_phase_spline;
-    cudaMalloc(&d_phase_spline, sizeof(CubicSpline));
+    gpuErrchk(cudaMalloc(&d_phase_spline, sizeof(CubicSpline)));
     gpuErrchk(cudaMemcpy(d_phase_spline, tdi_on_fly->phase_spline, sizeof(CubicSpline), cudaMemcpyHostToDevice));
 
     // Build the wave object on the device (device vtable) rather than host-new +
     // cudaMemcpy (which would copy a host vtable pointer).
     TDSplineTDIWaveform *d_wave_here;
-    cudaMalloc(&d_wave_here, sizeof(TDSplineTDIWaveform));
+    gpuErrchk(cudaMalloc(&d_wave_here, sizeof(TDSplineTDIWaveform)));
     td_spline_construct_kernel<<<1, 1>>>(d_wave_here, d_orbits, d_tdi_config, d_amp_spline, d_phase_spline);
-    cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
 
     int buffer_length = tdi_on_fly->get_td_spline_buffer_size(N);
 
     char *d_scratch = nullptr;
-    size_t shared_bytes = spline_tdi_prepare_scratch("td_spline",
-        (const void *)td_spline_run_wave_tdi_kernel, buffer_length, N, num_bin, &d_scratch);
+    size_t shared_bytes = spline_tdi_prepare_scratch(
+        (const void *)td_spline_run_wave_tdi_kernel, buffer_length, num_bin, &d_scratch);
 
     td_spline_run_wave_tdi_kernel<<<num_bin, NUM_THREADS_HERE, shared_bytes>>>(
         d_wave_here, buffer_length, d_scratch, tdi_channels_arr, tdi_amp, tdi_phase, phi_ref,
         params, t_arr, N, num_bin, n_params, nchannels);
 
-    cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
+    gpuErrchk(cudaDeviceSynchronize());
     if (d_scratch != nullptr) gpuErrchk(cudaFree(d_scratch));
 
     gpuErrchk(cudaFree(d_orbits));
@@ -366,7 +298,7 @@ void fd_spline_run_wave_tdi_kernel(FDSplineTDIWaveform *tdi_on_fly, int buffer_l
     double *tdi_amp, double *tdi_phase, double *phi_ref,
     double *params, double *t_arr, int N, int num_bin, int n_params, int nchannels)
 {
-    extern CUDA_SHARED char shared_mem[];
+    extern CUDA_SHARED double shared_mem[];
     // See td_spline_run_wave_tdi_kernel: shared when launched with it,
     // otherwise this block's private slice of the global scratch.
     void *buffer = (global_buffer != nullptr)
@@ -393,39 +325,38 @@ void fd_spline_run_wave_tdi_wrap(FDSplineTDIWaveform *tdi_on_fly, cmplx *tdi_cha
 {
 #ifdef __CUDACC__
     Orbits *d_orbits;
-    cudaMalloc(&d_orbits, sizeof(Orbits));
+    gpuErrchk(cudaMalloc(&d_orbits, sizeof(Orbits)));
     gpuErrchk(cudaMemcpy(d_orbits, tdi_on_fly->orbits, sizeof(Orbits), cudaMemcpyHostToDevice));
 
     TDIConfig *d_tdi_config;
-    cudaMalloc(&d_tdi_config, sizeof(TDIConfig));
+    gpuErrchk(cudaMalloc(&d_tdi_config, sizeof(TDIConfig)));
     gpuErrchk(cudaMemcpy(d_tdi_config, tdi_on_fly->tdi_config, sizeof(TDIConfig), cudaMemcpyHostToDevice));
 
     CubicSpline *d_amp_spline;
-    cudaMalloc(&d_amp_spline, sizeof(CubicSpline));
+    gpuErrchk(cudaMalloc(&d_amp_spline, sizeof(CubicSpline)));
     gpuErrchk(cudaMemcpy(d_amp_spline, tdi_on_fly->amp_spline, sizeof(CubicSpline), cudaMemcpyHostToDevice));
 
     CubicSpline *d_freq_spline;
-    cudaMalloc(&d_freq_spline, sizeof(CubicSpline));
+    gpuErrchk(cudaMalloc(&d_freq_spline, sizeof(CubicSpline)));
     gpuErrchk(cudaMemcpy(d_freq_spline, tdi_on_fly->freq_spline, sizeof(CubicSpline), cudaMemcpyHostToDevice));
 
     FDSplineTDIWaveform *d_wave_here;
-    cudaMalloc(&d_wave_here, sizeof(FDSplineTDIWaveform));
+    gpuErrchk(cudaMalloc(&d_wave_here, sizeof(FDSplineTDIWaveform)));
     fd_spline_construct_kernel<<<1, 1>>>(d_wave_here, d_orbits, d_tdi_config, d_amp_spline, d_freq_spline);
-    cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
 
     int buffer_length = tdi_on_fly->get_fd_spline_buffer_size(N);
 
     char *d_scratch = nullptr;
-    size_t shared_bytes = spline_tdi_prepare_scratch("fd_spline",
-        (const void *)fd_spline_run_wave_tdi_kernel, buffer_length, N, num_bin, &d_scratch);
+    size_t shared_bytes = spline_tdi_prepare_scratch(
+        (const void *)fd_spline_run_wave_tdi_kernel, buffer_length, num_bin, &d_scratch);
 
     fd_spline_run_wave_tdi_kernel<<<num_bin, NUM_THREADS_HERE, shared_bytes>>>(
         d_wave_here, buffer_length, d_scratch, tdi_channels_arr, tdi_amp, tdi_phase, phi_ref,
         params, t_arr, N, num_bin, n_params, nchannels);
 
-    cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
+    gpuErrchk(cudaDeviceSynchronize());
     if (d_scratch != nullptr) gpuErrchk(cudaFree(d_scratch));
 
     gpuErrchk(cudaFree(d_orbits));
