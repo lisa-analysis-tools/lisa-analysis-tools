@@ -1,12 +1,7 @@
 """signed_amplitude_through_nulls: a pi step of the phase becomes a sign change of the amplitude.
 
-The helper is shared by the EMRI sparse response (nulls of the TDI response) and the MBH on-the-fly
-adapter (zeros of a mode amplitude).
+The MBHB adapter uses this for zeros of a mode amplitude.
 """
-
-import sys as _sys
-
-_sys.modules["scienceplots"] = None
 
 import unittest
 
@@ -43,13 +38,6 @@ class SignedAmplitudeThroughNullsTest(unittest.TestCase):
         amp, phase = tdionfly.signed_amplitude_through_nulls(amp_in, phase_in)
         np.testing.assert_array_equal(amp, amp_in)
         np.testing.assert_array_equal(np.isnan(phase), np.isnan(phase_in))
-
-    def test_emri_module_reexports_the_core_helper(self):
-        try:
-            from lisatools.sources.emri import sparse_tracks
-        except Exception as e:  # the EMRI package needs FEW
-            self.skipTest(f"sparse_tracks not importable: {e}")
-        self.assertIs(sparse_tracks.signed_amplitude_through_nulls, tdionfly.signed_amplitude_through_nulls)
 
 
 if __name__ == "__main__":

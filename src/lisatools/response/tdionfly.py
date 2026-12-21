@@ -5,7 +5,7 @@ import warnings
 from typing import Tuple
 from copy import deepcopy
 from gpubackendtools import wrapper
-        
+
 import time
 import h5py
 from .directresponse import ecliptic_to_icrs, warn_deprecated_frame_conversion
@@ -23,7 +23,7 @@ from lisatools.detector import EqualArmlengthOrbits, Orbits
 from lisatools.utils.utility import AET
 from lisatools.utils.constants import C_SI, YRSID_SI
 from gpubackendtools import wrapper
-            
+
 from .parallelbase import FastLISAResponseParallelModule
 from .tdiconfig import TDIConfig
 
@@ -140,7 +140,13 @@ class TDIonTheFly(FastLISAResponseParallelModule):
         self._orbits = deepcopy(orbits)
 
         # pycppdetector_args triggers lazy configuration if needed.
-        self.cpp_orbits = self.backend.OrbitsWrap(*self._orbits.pycppdetector_args)
+        args = list(self._orbits.pycppdetector_args)
+        # Rebase only the private native view. The spacecraft and light-time
+        # tables have independent origins and share the original device buffers.
+        epoch = getattr(self, "_orbit_epoch", 0.0)
+        args[0] = args[0] - epoch
+        args[3] = args[3] - epoch
+        self.cpp_orbits = self.backend.OrbitsWrap(*args)
     
     @property
     def citation(self):
@@ -182,7 +188,9 @@ class TDIonTheFly(FastLISAResponseParallelModule):
             self.t_arr, 
             tdi_amp.reshape(reshape_shape), 
             tdi_phase.reshape(reshape_shape), 
-            phase_ref.reshape(self.t_arr.shape)
+            phase_ref.reshape(self.t_arr.shape),
+            fill_splines=False,
+            force_backend=self.backend.name.split("_")[-1],
         ), fill_splines=return_spline)
     
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> FDTDIOutput:
@@ -200,8 +208,10 @@ class TDTDIonTheFly(TDIonTheFly):
         phase: np.ndarray | CubicSpline_scipy | CubicSpline,
         *args, 
         t_input: Optional[np.ndarray] = None, 
+        _orbit_epoch: float = 0.0,
         **kwargs
-    ): 
+    ):
+        self._orbit_epoch = float(_orbit_epoch)
         super().__init__(*args, **kwargs)
 
         self.phase_input = phase
@@ -215,15 +225,14 @@ class TDTDIonTheFly(TDIonTheFly):
                 assert isinstance(phase, cp.ndarray) and isinstance(t, cp.ndarray)
                 assert t_input is not None and isinstance(t_input, cp.ndarray)
             
-            self.spline_length = len(phase)
-
-            t_input = self.xp.atleast_2d(self.xp.asarray(t_input))
-            
-            if t_input.shape[0] == 1:
-                t_input = self.xp.repeat(t_input, amp.shape[0], axis=0)
-
             amp = self.xp.atleast_2d(self.xp.asarray(amp))
             phase = self.xp.atleast_2d(self.xp.asarray(phase))
+            self.spline_length = phase.shape[-1]
+            t_input = self.xp.atleast_2d(self.xp.asarray(t_input))
+            if t_input.shape[0] == 1 and self.num_sub > 1:
+                t_input = self.xp.broadcast_to(t_input, (self.num_sub, t_input.shape[-1]))
+            if amp.shape != phase.shape or amp.shape != t_input.shape or len(amp) != self.num_sub:
+                raise ValueError("Expected one time, amplitude and phase series per mode")
 
             # TODO: improve when gbt is fixed up
             amp = CubicSplineInterpolant(t_input.copy(), amp, force_backend=self.backend.name.split("_")[-1])
@@ -290,9 +299,9 @@ class TDTDIonTheFly(TDIonTheFly):
         return self._wave_gen
     
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> FDTDIOutput:
-        assert self.xp.allclose(tdi_output.x, self.t_arr)
         return TDTDIOutput(
-            tdi_output.x, tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref, fill_splines=fill_splines
+            tdi_output.x, tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref,
+            fill_splines=fill_splines, force_backend=self.backend.name.split("_")[-1],
         )
 
 
@@ -471,7 +480,7 @@ class TDIOutput(FastLISAResponseParallelModule):
     
     def eval_tdi(self, x_new: np.ndarray, **kwargs) -> np.ndarray:
         raise NotImplementedError
-    
+
 class TDTDIOutput(TDIOutput):
 
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> TDTDIOutput:
@@ -511,22 +520,57 @@ class TDTDIOutput(TDIOutput):
         equals ``tdi_amp * cos(tdi_phase + phase_ref)`` exactly.
         """
         nchannels = self.tdi_amp.shape[-2]
-        if t_new.ndim == 1:
-            t_env = self.xp.tile(t_new, (self.num_bin, 2 * nchannels, 1))
-            t_ref = self.xp.tile(t_new, (self.num_bin, 1))
-        else:
-            t_env = self.xp.repeat(t_new[:, None, :], 2 * nchannels, axis=1)
-            t_ref = t_new
-
+        times = (
+            self.xp.broadcast_to(t_new, (self.num_bin, t_new.size)) if t_new.ndim == 1 else t_new
+        )
+        valid = None
+        if not kwargs.pop("error_out_of_bounds", True):
+            # A batched search can enter a neighbouring curve for disjoint grids.
+            valid = (times >= self.x[:, :1]) & (times <= self.x[:, -1:])
+            times = self.xp.where(valid, times, self.x[:, :1])
+        t_env = self.xp.repeat(times[:, None, :], 2 * nchannels, axis=1)
         env = self.tdi_envelope_spl(t_env, **kwargs)
-        phase_ref = self.phase_ref_spl(t_ref, **kwargs)[:, None, :]
-        return env[:, :nchannels] * self.xp.cos(phase_ref) + env[:, nchannels:] * self.xp.sin(phase_ref)
+        phase_ref = self.phase_ref_spl(times, **kwargs)[:, None, :]
+        signal = env[:, :nchannels] * self.xp.cos(phase_ref) + env[:, nchannels:] * self.xp.sin(
+            phase_ref
+        )
+        return signal if valid is None else self.xp.where(valid[:, None], signal, 0.0)
+
+    def _sum_on_grid(self, times):
+        """Sum modes on one detector clock shared by all rows of this output.
+
+        Search once per sample for all modes, both quadratures and all channels.
+        Bound the dense temporaries independently of the observation length.
+        """
+        xp = self.xp
+        nodes = self.x[0]
+        carrier = self.build_spline(self.x, self.phase_ref)
+        envelope = self.tdi_envelope_spl
+        channels = self.tdi_amp.shape[1]
+        out = xp.empty((channels, times.size), dtype=self.tdi_amp.dtype)
+        block = max(1, 2**20 // (self.num_bin * 2 * channels))
+        for start in range(0, times.size, block):
+            t = times[start : start + block]
+            i = xp.clip(xp.searchsorted(nodes, t, side="right") - 1, 0, nodes.size - 2)
+            valid = (t >= nodes[0]) & (t <= nodes[-1])
+            dx = xp.where(valid, t - nodes[i], 0.0)
+
+            def evaluate(spline):
+                y = spline.c3[..., i] * dx + spline.c2[..., i]
+                y = y * dx + spline.c1[..., i]
+                return y * dx + spline.y[..., i]
+
+            phase = evaluate(carrier)[:, None, :]
+            env = evaluate(envelope)
+            signal = env[:, :channels] * xp.cos(phase) + env[:, channels:] * xp.sin(phase)
+            out[:, start : start + block] = xp.where(valid, signal.sum(axis=0), 0.0)
+        return out
 
     @property
     def t_arr(self) -> np.ndarray:
         return self.x
 
-    
+
 class FDTDIOutput(TDIOutput):
     def eval_tdi(self, f_new: np.ndarray, **kwargs) -> np.ndarray:
         tdi_amp_new, tdi_phase_new, phase_ref_new = self.eval_spline_vals(f_new, **kwargs)
@@ -643,7 +687,7 @@ class FDTDIonTheFly(TDIonTheFly):
         return FDTDIOutput(
             self.freq(tdi_output.x), tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref, fill_splines=fill_splines, force_backend=tdi_output.backend.name.split("_")[-1]
         )
-    
+
 
 class GBFDTDIonTheFly(FastLISAResponseParallelModule):
     # Phase 3L.7k: needs gbgpu_<flavor> backend (carries GBTDIonTheFlyWrap).
@@ -808,7 +852,6 @@ class GBTDIonTheFly(TDIonTheFly):
         self._wave_gen = wave_gen
     
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> FDTDIOutput:
-        assert self.xp.allclose(tdi_output.x, self.t_arr)
         return TDTDIOutput(
             tdi_output.x, tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref, fill_splines=fill_splines, force_backend=tdi_output.backend.name.split("_")[-1]
         )
@@ -926,7 +969,6 @@ class SOBBHTDIonTheFly(TDIonTheFly):
         return self._wave_gen
 
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> FDTDIOutput:
-        assert self.xp.allclose(tdi_output.x, self.t_arr)
         return TDTDIOutput(
             tdi_output.x, tdi_output.tdi_amp, tdi_output.tdi_phase, tdi_output.phase_ref, fill_splines=fill_splines, force_backend=tdi_output.backend.name.split("_")[-1]
         )

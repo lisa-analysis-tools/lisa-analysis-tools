@@ -41,8 +41,12 @@ class TDEnvelopeEvalTest(unittest.TestCase):
         amp = np.abs(env)
         phase = np.unwrap(-np.angle(env), axis=-1)
         self.out = TDTDIOutput(
-            self.x[None, :], amp[None], phase[None], _carrier(self.x)[None, :],
-            fill_splines=True, force_backend="cpu",
+            self.x[None, :],
+            amp[None],
+            phase[None],
+            _carrier(self.x)[None, :],
+            fill_splines=True,
+            force_backend="cpu",
         )
 
     def test_exact_at_nodes(self):
