@@ -225,6 +225,68 @@ class MergerGridTest(unittest.TestCase):
             np.testing.assert_array_equal(batch_t[0, : times.size], times[0])
             np.testing.assert_allclose(batch_xyz[0, :, : times.size], xyz[0], rtol=0, atol=1e-13)
 
+    def _check_merger_reuse(self, backend):
+        from lisatools.sources.bbh.merger_response import _receiver
+
+        wave = SyntheticMBH(backend)
+        xp = wave.xp
+        wave.buffer_time = 3000.0
+        wave.merger_response = "production"
+        params = xp.asarray([
+            [1e5, 2e5, 0.3, 1.2, 0.5, -0.2, 8000.125],
+            [2e5, 3e5, 0.1, 0.7, 0.3, 0.4, 12000.75],
+        ])
+
+        def support(values, options):
+            merger = values[-1]
+            return merger - 3000, merger + values[0] / 100, merger - 6000
+
+        receiver = _receiver(wave)
+        with patch.object(wave, "_sample_support", side_effect=support):
+            with patch.object(receiver, "_apply_response", wraps=receiver._apply_response) as apply:
+                times, xyz = wave.compute_tdi_channels(*params.T)
+                apply.assert_called_once()
+                self.assertEqual(apply.call_args.args[0].shape[0], 2)
+            for i in (1, 0):
+                t, ref = wave.compute_tdi_channels(*params[i])
+                xp.testing.assert_array_equal(times[i, : t.size], t[0])
+                xp.testing.assert_allclose(xyz[i, :, : t.size], ref[0], atol=2e-12, rtol=2e-12)
+                self.assertIs(_receiver(wave), receiver)
+        self.assertIsNone(receiver._common_grid_hint)
+        wave.buffer_time += wave.dt
+        changed = _receiver(wave)
+        self.assertIsNot(changed, receiver)
+        wave.orbits.pycppdetector_args = list(wave.orbits.pycppdetector_args)
+        self.assertIsNot(_receiver(wave), changed)
+
+    def test_merger_group_padding(self):
+        from lisatools.sources.bbh.merger_response import _Crop, _groups
+
+        wave = SyntheticMBH()
+        wave.buffer_time = 3000.0
+
+        def crop(index, size, origin):
+            return _Crop(index, 0, 100, 1.0, 0.0, origin, origin, 0, size)
+
+        # The third crop fits individually. Padding it to the longest crop
+        # would exceed the 30,000 s orbit coverage.
+        crops = [crop(0, 3000, 8000), crop(1, 2000, 9000), crop(2, 1800, 21000), crop(3, 500, 5000)]
+        groups = [[c.index for c in group] for group in _groups(wave, crops)]
+        self.assertEqual(groups, [[0, 1], [2], [3]])
+
+    def test_merger_reuse(self):
+        self._check_merger_reuse("cpu")
+
+    def test_merger_reuse_cuda(self):
+        import lisatools
+
+        for version in (13, 12, 11):
+            backend = f"cuda{version}x"
+            if lisatools.has_backend(backend):
+                self._check_merger_reuse(backend)
+                return
+        self.skipTest("CUDA backend unavailable")
+
     def test_bounded_merger_matches_incident_polarizations(self):
         from lisatools.sources.waveformbase import TDPyResponseWaveformBase
         from lisatools.utils.constants import MTSUN_SI

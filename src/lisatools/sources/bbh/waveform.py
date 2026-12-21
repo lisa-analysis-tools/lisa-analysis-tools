@@ -652,14 +652,19 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         """Resolve the merger on detector ticks while keeping the inspiral sparse."""
         xp = self.xp
         merger = params[-1][0] + self.waveform_t0
-        epoch = float(xp.rint(merger / 86400.0)) * 86400.0
         peak = merger + delay[0]
         half = 512 * (params[0][0] + params[1][0]) * MTSUN_SI + self.tdi_buffer_time
         nodes = self.get_evaluation_times(times)[0] + delay[0]
         lo = xp.maximum(peak - half, nodes[0])
         hi = xp.minimum(peak + half, nodes[-1])
-        first = int(xp.ceil((lo - self.data_t0) / self.dt))
-        last = int(xp.floor((hi - self.data_t0) / self.dt))
+        # These three values drive Python slicing. Transfer them together.
+        bounds = xp.stack((
+            xp.rint(merger / 86400.0),
+            xp.ceil((lo - self.data_t0) / self.dt),
+            xp.floor((hi - self.data_t0) / self.dt),
+        ))
+        day, first, last = map(int, bounds.tolist())
+        epoch = day * 86400.0
         if last - first >= 3:
             ticks = self.data_t0 + self.dt * xp.arange(first, last + 1)
             # Replace the interior nodes. Keeping both grids can introduce
@@ -669,13 +674,11 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             nodes = xp.concatenate((left, ticks, right))
         return nodes[None, :], epoch
 
-    def _finish_response(self, times, signal, generator, params, delay, epoch, support):
-        signal = super()._finish_response(times, signal, generator, params, delay, epoch, support)
+    def _finish_response(self, rows, channels):
         if self.merger_response == "production":
-            from .merger_response import project_merger
+            from .merger_response import project_mergers
 
-            project_merger(self, times, signal, generator, params, delay, epoch, support)
-        return signal
+            project_mergers(self, rows, channels)
 
     @property
     def phentax_delta_t(self) -> float:

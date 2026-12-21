@@ -943,6 +943,8 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         dec: float | NDArrayLike,
         merger_time: float | NDArrayLike,
         num_pad: NDArrayLike | None = None,
+        *,
+        need_grid_hint: bool = True,
     ) -> Tuple[NDArrayLike, NDArrayLike]:
         """Apply the TDI response to a batch of sources.
 
@@ -964,6 +966,9 @@ class TDPyResponseWaveformBase(TDWaveformBase):
                 :meth:`PhenomTHMWaveformBase.trim_and_shift_times`), source ``b``'s own
                 waveform starts at index ``num_pad[b]``. ``None`` means no padding (every
                 source starts at index 0).
+
+            need_grid_hint: Cache transform dimensions for a subsequent common-grid
+                transform. Disable for a local projection consumed directly in time.
 
         Returns:
             Tuple of (times_batch, channels_batch) where times_batch is the time array after shifting and padding with shape (Nbatch, Ntimes), and channels_batch is the TDI response with shape (Nbatch, num_channels, num_times).
@@ -1115,7 +1120,7 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         # No hint when nothing is returned (every source ends before data_t0): there is no first label, and
         # build_common_grid finds the grid of the empty times itself.
         n_times_out = shifted_t_arr.shape[1] - num_buffer_ponts - start_ind
-        if self.analysis_domain in ("STFT", "FD") and n_times_out > 0:
+        if need_grid_hint and self.analysis_domain in ("STFT", "FD") and n_times_out > 0:
             end_labels = self.xp.stack(
                 (shifted_t_arr[:, start_ind], shifted_t_arr[:, -num_buffer_ponts - 1]), axis=1
             ) + t0_shift_to_data[:, None]
@@ -1603,16 +1608,20 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
             times = starts[:, None] + self.dt * xp.arange(length)
             channels = xp.zeros((batch, self.tdi_config.nchannels, length))
         for i, (result, item) in enumerate(zip(results, prepared)):
-            generator, _, dense, nodes, row, delay, epoch, support = item
+            generator, _, dense, nodes, _, _, epoch, support = item
             if nodes.shape[0] == 1:
                 result.x = xp.repeat(nodes, generator.num_sub, axis=0)
                 signal = result._sum_on_grid(dense)
             else:
                 signal = result.eval_tdi(dense - epoch, error_out_of_bounds=False).sum(axis=0)
-            signal = self._finish_response(dense, signal, generator, row, delay, epoch, support)
+            if support is not None:
+                valid = (dense >= support[0]) & (dense <= support[1])
+                signal = xp.where(valid, signal, 0.0)
             if batch == 1:
-                return dense[None, :], signal[None, :, :]
-            channels[i, :, : dense.size] = signal
+                times, channels = dense[None, :], signal[None, :, :]
+            else:
+                channels[i, :, : dense.size] = signal
+        self._finish_response(prepared, channels)
         return times, channels
 
     def _mode_rows(self, params, options):
@@ -1633,12 +1642,8 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
         """Detector nodes and local clock origin."""
         return self.get_evaluation_times(times) + delay, 0.0
 
-    def _finish_response(self, times, signal, generator, params, delay, epoch, support):
-        """Apply the source-specific detector sample bounds after summing modes."""
-        if support is None:
-            return signal
-        valid = (times >= support[0]) & (times <= support[1])
-        return self.xp.where(valid, signal, 0.0)
+    def _finish_response(self, rows, channels):
+        """Optional source-specific corrections to the summed detector signals."""
 
     def _prepare_response(self, params, modes_input, delay, support):
         xp = self.xp
