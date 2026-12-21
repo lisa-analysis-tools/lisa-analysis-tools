@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
+from copy import copy, deepcopy
 from typing import Any, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
@@ -525,6 +525,12 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
     :math:`(1+\\cos^2\\iota)/2` and :math:`\\cos\\iota` a second time.
 
     Args:
+        merger_response: The default "production" projects the splined modes as
+            polarizations at the data cadence within 512 total-mass times of
+            detector merger. "onfly" uses the mode response throughout.
+        buffer_time: Detector seconds discarded from the start of the corresponding
+            uniform waveform, as in the direct response. Defaults to 10,000 s.
+            Use None with "onfly" to retain the full detector-shifted fit.
         waveform_delta_t: Keyword-only. ``delta_t`` [s] passed to phentax for the mode amplitudes and
             phases. It is the node spacing of a uniform grid. With ``coarse_grain=True`` it is only
             the floor on the post-merger step (phentax uses ``max(C, delta_t)``). The nodes are
@@ -545,6 +551,8 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         use_coalescence_time: bool = False,
         *args: Any,
         waveform_delta_t: Optional[float] = None,
+        buffer_time: Optional[float] = 10000.0,
+        merger_response: str = "production",
         **kwargs: Any,
     ) -> None:
 
@@ -553,6 +561,18 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
                 "PhenomTHMTDIOnFlyWaveform needs zero_inclination=True: phentax's mode amplitudes "
                 "already include the spin-weighted spherical harmonics of the inclination."
             )
+        if buffer_time is not None and (not np.isfinite(buffer_time) or buffer_time < 0):
+            raise ValueError("buffer_time must be finite and nonnegative")
+        if merger_response not in ("onfly", "production"):
+            raise ValueError("merger_response must be 'onfly' or 'production'")
+        if merger_response == "production" and not buffer_time:
+            raise ValueError("Production merger sampling requires a positive buffer_time")
+        if waveform_delta_t is not None and (
+            not np.isfinite(waveform_delta_t) or waveform_delta_t <= 0
+        ):
+            raise ValueError("waveform_delta_t must be finite and positive")
+        self.merger_response = merger_response
+        self.buffer_time = buffer_time
         self.waveform_delta_t = waveform_delta_t
 
         TDTDIOnFlyWaveformBase.__init__(
@@ -561,6 +581,16 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             zero_inclination=True,
             **kwargs,
         )
+
+        if merger_response == "production":
+            from .merger_response import minimum_receiver_buffer
+
+            minimum = minimum_receiver_buffer(self.orbits, self.dt)
+            if int(buffer_time / self.dt) < minimum:
+                raise ValueError(
+                    f"Production merger needs buffer_time >= {minimum * self.dt} s "
+                    f"at dt={self.dt} s. Use merger_response='onfly' for mode-only projection."
+                )
 
         PhenomTHMWaveformBase.__init__(
             self,
@@ -576,14 +606,76 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
     def kwargs(self) -> dict:
         """Dictionary of waveform settings used to initialize the waveform, for reproducibility and debugging."""
 
-        phenom_kwargs = self.phenom_kwargs  # get the PhenomTHM-specific kwargs
-        wrapper_kwargs = self.wrapper_kwargs # get the TD TDI wrapper-specific kwargs
+        phenom_kwargs = self.phenom_kwargs
+        phenom_kwargs["waveform_kwargs"][
+            "coarse_graining_scale_factor"
+        ] = self.waveform.coarse_graining_scale_factor
+        wrapper_kwargs = self.wrapper_kwargs  # get the TD TDI wrapper-specific kwargs
 
         return {
             **phenom_kwargs,
             **wrapper_kwargs,
             "waveform_delta_t": self.waveform_delta_t,
+            "buffer_time": self.buffer_time,
+            "merger_response": self.merger_response,
         }
+
+    def _sample_support(self, params, options):
+        """Match the direct detector grid using one Phentax clock point, without strain."""
+        if self.buffer_time is None:
+            return None
+        merger = params[-1]
+        reference = self.get_reference_quantities(
+            merger, start_freq=options.get("start_freq"), ref_freq=options.get("ref_freq")
+        )
+        clock = copy(self.waveform)
+        clock.coarse_grain = False
+        state, *_ = clock.initial_processing(
+            *(self._to_jax(x) for x in params[:8]), delta_t=self.dt, T=self.dt, **reference
+        )
+        # The uniform trajectory counts backwards from Mt_end. Compare the
+        # adjacent candidate in mass units, including a possible duration cap.
+        span = (state.Mt_end - state.Mt_min) / state.Mdelta_t
+        last = jnp.minimum(
+            jnp.floor(span).astype(jnp.int64) + 1, int(np.ceil(clock.T / self.dt)) - 1
+        )
+        last -= (state.Mt_end - last * state.Mdelta_t) < state.Mt_min
+        first = state.Mt_end - last * state.Mdelta_t
+        start = phentax.waveform.mass_to_second(first[:, None], state.total_mass)[:, 0]
+        bounds = self._from_jax(jnp.stack([start, last], axis=-1))[0]
+        ssb = bounds[0] + merger[0] + self.waveform_t0
+        index = self.xp.rint((ssb - self.data_t0) / self.dt)
+        lo = self.xp.maximum(0, index + int(self.buffer_time / self.dt))
+        return self.data_t0 + lo * self.dt, self.data_t0 + (index + bounds[1]) * self.dt, ssb
+
+    def _response_grid(self, times, delay, params, options):
+        """Resolve the merger on detector ticks while keeping the inspiral sparse."""
+        xp = self.xp
+        merger = params[-1][0] + self.waveform_t0
+        epoch = float(xp.rint(merger / 86400.0)) * 86400.0
+        peak = merger + delay[0]
+        half = 512 * (params[0][0] + params[1][0]) * MTSUN_SI + self.tdi_buffer_time
+        nodes = self.get_evaluation_times(times)[0] + delay[0]
+        lo = xp.maximum(peak - half, nodes[0])
+        hi = xp.minimum(peak + half, nodes[-1])
+        first = int(xp.ceil((lo - self.data_t0) / self.dt))
+        last = int(xp.floor((hi - self.data_t0) / self.dt))
+        if last - first >= 3:
+            ticks = self.data_t0 + self.dt * xp.arange(first, last + 1)
+            # Replace the interior nodes. Keeping both grids can introduce
+            # nearly coincident knots and ill-conditioned cubic intervals.
+            left = nodes[nodes < ticks[0] - 0.25 * self.dt]
+            right = nodes[nodes > ticks[-1] + 0.25 * self.dt]
+            nodes = xp.concatenate((left, ticks, right))
+        return nodes[None, :], epoch, self._sample_support(params, options)
+
+    def _finish_response(self, times, signal, generator, params, delay, epoch, support):
+        signal = super()._finish_response(times, signal, generator, params, delay, epoch, support)
+        if self.merger_response == "production":
+            from .merger_response import project_merger
+
+            project_merger(self, times, signal, generator, params, delay, epoch, support)
+        return signal
 
     @property
     def phentax_delta_t(self) -> float:
@@ -676,7 +768,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         Returns:
             times, mode amplitudes and mode phases
         """
-        
+
         reference_kwargs = self.get_reference_quantities(merger_time=merger_time, start_freq=start_freq, ref_freq=ref_freq)
 
         times, mask, amplitude, phase = self.waveform.compute_strain_components_amp_phase(
@@ -691,7 +783,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             delta_t=self.phentax_delta_t,
             **reference_kwargs
         )
-        #amplitude.block_until_ready()  # ensure all outputs are ready before moving to self.xp
+        # amplitude.block_until_ready()  # ensure all outputs are ready before moving to self.xp
 
         times = self._from_jax(times, do_synchronize=synchronize)
         mask = self._from_jax(mask, do_synchronize=synchronize)
