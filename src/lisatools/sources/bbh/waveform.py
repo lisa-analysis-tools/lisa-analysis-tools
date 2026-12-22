@@ -525,6 +525,9 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
     :math:`(1+\\cos^2\\iota)/2` and :math:`\\cos\\iota` a second time.
 
     Args:
+        order: Lagrange interpolation order for the production merger receiver.
+        run_async: Forward asynchronous execution to the merger projection and
+            delay kernels. The sparse mode projection still synchronizes its stream.
         merger_response: The default "production" projects the splined modes as
             polarizations at the data cadence within 512 total-mass times of
             detector merger. "onfly" uses the mode response throughout.
@@ -553,6 +556,8 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         waveform_delta_t: Optional[float] = None,
         buffer_time: Optional[float] = 10000.0,
         merger_response: str = "production",
+        order: int = 30,
+        run_async: bool = False,
         **kwargs: Any,
     ) -> None:
 
@@ -571,6 +576,17 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             not np.isfinite(waveform_delta_t) or waveform_delta_t <= 0
         ):
             raise ValueError("waveform_delta_t must be finite and positive")
+        # pyResponseTDI builds its interpolation table from factorials 0..39.
+        if (
+            isinstance(order, bool)
+            or not isinstance(order, (int, np.integer))
+            or not 1 <= order <= 40
+        ):
+            raise ValueError("order must be an integer from 1 to 40")
+        if not isinstance(run_async, (bool, np.bool_)):
+            raise ValueError("run_async must be a boolean")
+        self.order = int(order)
+        self.run_async = bool(run_async)
         self.merger_response = merger_response
         self.buffer_time = buffer_time
         self.waveform_delta_t = waveform_delta_t
@@ -585,7 +601,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         if merger_response == "production":
             from .merger_response import minimum_receiver_buffer
 
-            minimum = minimum_receiver_buffer(self.orbits, self.dt)
+            minimum = minimum_receiver_buffer(self.orbits, self.dt, self.order)
             if int(buffer_time / self.dt) < minimum:
                 raise ValueError(
                     f"Production merger needs buffer_time >= {minimum * self.dt} s "
@@ -618,7 +634,18 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             "waveform_delta_t": self.waveform_delta_t,
             "buffer_time": self.buffer_time,
             "merger_response": self.merger_response,
+            "order": self.order,
+            "run_async": self.run_async,
         }
+
+    def _domain_channels(self, *args, **kwargs):
+        # The low-level mode response always includes a batch axis. Cold-chain
+        # updates pass scalar coordinates and expect one signal. A one-element
+        # vector is still a batch, including for the stock SignalGen adapter.
+        times, channels = self.compute_tdi_channels(*args, **kwargs)
+        if times.shape[0] == 1 and all(np.ndim(v) == 0 for v in (*args, *kwargs.values())):
+            return times[0], channels[0]
+        return times, channels
 
     def _sample_support(self, params, options):
         """Match the direct detector grid using one Phentax clock point, without strain."""

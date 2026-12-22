@@ -7,14 +7,12 @@ import numpy as np
 from ...utils.constants import C_SI, MTSUN_SI
 from ..waveformbase import TDPyResponseWaveformBase
 
-MERGER_ORDER = 30
 
-
-def minimum_receiver_buffer(orbits, dt):
+def minimum_receiver_buffer(orbits, dt, order):
     """Minimum history in samples required by pyResponseTDI.get_projections."""
     x = orbits.x_base
     radius = float((np.sum(x * x, axis=-1) ** 0.5).max())
-    return int(radius / C_SI) + 12 * MERGER_ORDER + 2 * int(100.0 / dt)
+    return int(radius / C_SI) + 12 * order + 2 * int(100.0 / dt)
 
 
 def _receiver(wave):
@@ -29,6 +27,8 @@ def _receiver(wave):
         wave.tdi_generation,
         wave.tdi_channels,
         wave.buffer_time,
+        wave.order,
+        wave.run_async,
         id(wave.domain_settings),
     )
     # Reconfiguring an orbit replaces its argument list, even if the Python
@@ -39,7 +39,7 @@ def _receiver(wave):
         settings = wave.wrapper_kwargs
         settings.pop("zero_inclination")
         receiver = TDPyResponseWaveformBase(
-            **settings, order=MERGER_ORDER, buffer_time=wave.buffer_time
+            **settings, order=wave.order, run_async=wave.run_async, buffer_time=wave.buffer_time
         )
         wave._merger_receiver = cache = (key, tables, receiver)
     return cache[2]

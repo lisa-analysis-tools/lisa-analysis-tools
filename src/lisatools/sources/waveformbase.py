@@ -744,7 +744,17 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         left_edges, padded = self.build_common_grid(times, channels)
         return self.transform_to_domain(left_edges, padded)
 
-    def get_signals_for_residuals(self, *args, output_domain: str | None = None, domain_kwargs: dict | None = None, **kwargs) -> DomainBaseArray:
+    def _domain_channels(self, *args, **kwargs):
+        """Return one channel set for a single source or a stack for a batch."""
+        return self.compute_tdi_channels(*args, **kwargs)
+
+    def get_signals_for_residuals(
+        self,
+        *args,
+        output_domain: str | None = None,
+        domain_kwargs: dict | None = None,
+        **kwargs,
+    ) -> DomainBase | DomainBaseArray:
         """Generate per-source domain-wrapped signals for residual operations.
 
         Sky/response parameters may be supplied either as explicit keyword
@@ -761,7 +771,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             :class:`DomainBaseArray` of per-source signals, or a single domain
             signal when ``times`` is 1-D (single-source path).
         """
-        times, channels = self.compute_tdi_channels(*args, **kwargs)
+        times, channels = self._domain_channels(*args, **kwargs)
         if times.ndim == 2:
             return DomainBaseArray([
                 self._td_to_output_domain(times_in=times[i], signal_in=channels[i], output_domain=output_domain, domain_kwargs=domain_kwargs)
@@ -793,7 +803,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 raise ValueError(f"td_settings.dt={td_settings.dt} differs from the data dt={self.dt}.")
             td_grid_offset(td_settings.t0, self.data_t0, self.dt)
 
-        times, channels = self.compute_tdi_channels(*args, **kwargs)
+        times, channels = self._domain_channels(*args, **kwargs)
         if times.ndim == 2:
             return DomainBaseArray([
                 self._td_signal_on_grid(times[i], channels[i], td_settings) for i in range(channels.shape[0])

@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 
 from lisatools.detector import ESAOrbits, copy_orbits
-from lisatools.domains import TDSettings
+from lisatools.domains import DomainBaseArray, STFTSignal, TDSettings, TDSignal
 from lisatools.response.tdiconfig import TDIConfig
 from lisatools.response.tdionfly import TDTDIonTheFly, TDTDIOutput
 from lisatools.sources.bbh.waveform import PhenomTHMTDIOnFlyWaveform
@@ -147,6 +147,8 @@ class SyntheticMBH(PhenomTHMTDIOnFlyWaveform):
             stft_dt=500.0,
             force_backend=backend,
         )
+        self.order = 30
+        self.run_async = False
         self.buffer_time = None
         self.merger_response = "onfly"
 
@@ -205,6 +207,32 @@ class MergerGridTest(unittest.TestCase):
                 return
         self.skipTest("CUDA backend unavailable")
 
+    def test_scalar_residual_and_explicit_batch_of_one(self):
+        wave = SyntheticMBH()
+        p = np.array([1e5, 2e5, 0.3, 1.2, 0.5, -0.2, 8000.0])
+        for method, cls in (
+            (wave.get_signals_for_residuals, STFTSignal),
+            (wave.get_td_signals, TDSignal),
+        ):
+            with self.subTest(method=method.__name__):
+                single = method(*p)
+                self.assertIsInstance(single, cls)
+                batch = method(*p[:, None])
+                self.assertIsInstance(batch, DomainBaseArray)
+                self.assertEqual(len(batch), 1)
+                np.testing.assert_array_equal(single.arr, batch[0].arr)
+                residual = batch[0].add_signal(single, sign=-1, copy=True)
+                np.testing.assert_array_equal(residual.arr, 0.0)
+                residual.add_signal(single)
+                np.testing.assert_array_equal(residual.arr, single.arr)
+        # Broadcast scalar masses with a vector sky or frequency override.
+        sky = dict(inclination=p[2], psi=p[3], ra=p[4], dec=p[5], merger_time=p[6])
+        self.assertIsInstance(wave.get_signals_for_residuals(*p[:2], **sky), STFTSignal)
+        explicit = wave.get_signals_for_residuals(*p[:2], **sky, start_freq=np.array([5e-5]))
+        self.assertIsInstance(explicit, DomainBaseArray)
+        sky["ra"] = np.array([0.5, 0.4])
+        self.assertEqual(len(wave.get_signals_for_residuals(*p[:2], **sky)), 2)
+
     def test_detector_sampling_and_batch_support(self):
         wave = SyntheticMBH()
         params = [np.array([v]) for v in (1e5, 2e5, 0.3, 1.2, 0.5, -0.2, 8000.0)]
@@ -253,6 +281,25 @@ class MergerGridTest(unittest.TestCase):
                 xp.testing.assert_allclose(xyz[i, :, : t.size], ref[0], atol=2e-12, rtol=2e-12)
                 self.assertIs(_receiver(wave), receiver)
         self.assertIsNone(receiver._common_grid_hint)
+        wave.order = 20
+        reordered = _receiver(wave)
+        self.assertIsNot(reordered, receiver)
+        self.assertEqual(reordered.response.order, 20)
+        wave.run_async = True
+        receiver = _receiver(wave)
+        self.assertIsNot(receiver, reordered)
+        self.assertTrue(receiver.run_async)
+        response = receiver.response
+        with (
+            patch.object(wave, "_sample_support", side_effect=support),
+            patch.object(response, "get_projections", wraps=response.get_projections) as project,
+            patch.object(response, "get_tdi_delays", wraps=response.get_tdi_delays) as delays,
+        ):
+            signal = wave.get_signals_for_residuals(*params[0])
+            self.assertIsInstance(signal, STFTSignal)
+            for call in (project, delays):
+                call.assert_called_once()
+                self.assertIs(call.call_args.kwargs["run_async"], True)
         wave.buffer_time += wave.dt
         changed = _receiver(wave)
         self.assertIsNot(changed, receiver)

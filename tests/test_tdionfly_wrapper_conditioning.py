@@ -173,6 +173,21 @@ class ModeZeroTest(unittest.TestCase):
             force_backend="cpu",
         )
         self.assertEqual(wave.merger_response, "production")
+        self.assertEqual(wave.kwargs["order"], 30)
+        self.assertFalse(wave.kwargs["run_async"])
+        options = dict(wave.kwargs, order=20, run_async=True)
+        replica = type(wave)(**options)
+        self.assertEqual(replica.kwargs["order"], 20)
+        self.assertTrue(replica.kwargs["run_async"])
+        for bad in (dict(order=0), dict(order=41), dict(order=2.5), dict(run_async="false")):
+            with self.assertRaises(ValueError):
+                type(wave)(**{**options, **bad})
+        from lisatools.sources.bbh.merger_response import minimum_receiver_buffer
+
+        minimum = minimum_receiver_buffer(wave.orbits, wave.dt, 20)
+        type(wave)(**{**options, "buffer_time": minimum * wave.dt})
+        with self.assertRaisesRegex(ValueError, "buffer_time"):
+            type(wave)(**{**options, "buffer_time": minimum * wave.dt, "order": 30})
         self.assertEqual(wave.kwargs["buffer_time"], 10000.0)
         self.assertEqual(
             wave.kwargs["waveform_kwargs"]["coarse_graining_scale_factor"],
