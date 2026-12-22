@@ -10,7 +10,10 @@ need are:
 * ``get_light_travel_time(t, link) -> double`` -- LTT for ``link`` at
   ``t``.
 
-Both use linear interpolation on a uniform grid -- identical to the
+Sparse TDI uses ``response_position`` for a continuous velocity at interior
+knots. A response-local epoch can shift both input table origins while
+preserving their separate sample spacings. The public position and LTT
+accessors use linear interpolation on a uniform grid, matching the
 C++ ``linear_interp_setup=True`` configuration. The methods are pure
 functions of ``t`` so they JIT/grad cleanly.
 
@@ -54,18 +57,18 @@ class OrbitsWrapJAX:
     """Pure-JAX analog of the C++ ``OrbitsWrap`` class.
 
     Accepts the same 13-element tuple as ``OrbitsWrap(*pycppdetector_args)``:
-        (ltt_t0, ltt_dt, ltt_N, sc_t0, sc_dt, sc_N,
+        (sc_t0, sc_dt, sc_N, ltt_t0, ltt_dt, ltt_N,
          n_flat, ltt_flat, x_flat, links, sc_r, sc_e, armlength)
     """
 
     def __init__(
         self,
-        ltt_t0: float,
-        ltt_dt: float,
-        ltt_N: int,
         sc_t0: float,
         sc_dt: float,
         sc_N: int,
+        ltt_t0: float,
+        ltt_dt: float,
+        ltt_N: int,
         n_flat,
         ltt_flat,
         x_flat,
@@ -73,11 +76,13 @@ class OrbitsWrapJAX:
         sc_r,
         sc_e,
         armlength: float,
+        *,
+        epoch: float = 0.0,
     ):
-        self.ltt_t0 = float(ltt_t0)
+        self.ltt_t0 = float(ltt_t0) - epoch
         self.ltt_dt = float(ltt_dt)
         self.ltt_N = int(ltt_N)
-        self.sc_t0 = float(sc_t0)
+        self.sc_t0 = float(sc_t0) - epoch
         self.sc_dt = float(sc_dt)
         self.sc_N = int(sc_N)
         self.armlength = float(armlength)
@@ -144,18 +149,45 @@ class OrbitsWrapJAX:
             t, self.sc_t0, self.sc_dt, self.sc_N, self.x[:, sc_idx, :]
         )
 
+    def response_position(self, t: jnp.ndarray, sc: int) -> jnp.ndarray:
+        """Hermite positions for sparse TDI, with one-sided slopes at the endpoints."""
+
+        t = jnp.asarray(t)
+        x = self.x[:, int(sc) - 1]
+        window = ((t - self.sc_t0) / self.sc_dt).astype(jnp.int32)
+        i = jnp.clip(window, 0, self.sc_N - 2)
+        u = ((t - (self.sc_t0 + i * self.sc_dt)) / self.sc_dt)[..., None]
+        step = x[i + 1] - x[i]
+        left = jnp.where((i > 0)[..., None], 0.5 * (x[i + 1] - x[i - 1]), step)
+        right = jnp.where((i + 2 < self.sc_N)[..., None], 0.5 * (x[i + 2] - x[i]), step)
+        value = x[i] + u * (
+            left + u * (3 * step - 2 * left - right + u * (left + right - 2 * step))
+        )
+        valid = (window >= 0) & (window < self.sc_N) & (self.sc_N >= 2)
+        return jnp.where(valid[..., None], value, 0.0)
+
+    def get_light_travel_time_and_rate(self, t: jnp.ndarray, link_code: int):
+        """Return L and dL/dt from the same interval on the light-time grid."""
+        li = self.get_link_ind(link_code)
+        t = jnp.asarray(t)
+        dt = self.ltt_dt
+        window = ((t - self.ltt_t0) / dt).astype(jnp.int32)
+        valid = (window >= 0) & (window < self.ltt_N) & (self.ltt_N >= 2)
+        i = jnp.clip(window, 0, self.ltt_N - 2)
+        down = self.ltt[i, li]
+        rate = (self.ltt[i + 1, li] - down) / dt
+        value = down + rate * (t - (self.ltt_t0 + dt * i))
+        return jnp.where(valid, value, 0.0), jnp.where(valid, rate, 0.0)
+
     def get_light_travel_time(self, t: jnp.ndarray, link_code: int) -> jnp.ndarray:
         """Light travel time along ``link_code`` at time(s) ``t``."""
-        li = self.get_link_ind(link_code)
-        return self._linear_interp_scalar(
-            t, self.ltt_t0, self.ltt_dt, self.ltt_N, self.ltt[:, li]
-        )
+        return self.get_light_travel_time_and_rate(t, link_code)[0]
 
     def get_n(self, t: jnp.ndarray, link_code: int) -> jnp.ndarray:
         """Arm normal vector (3,) at time(s) ``t`` for ``link_code``."""
         li = self.get_link_ind(link_code)
         return self._linear_interp_scalar(
-            t, self.ltt_t0, self.ltt_dt, self.ltt_N, self.n[:, li, :]
+            t, self.sc_t0, self.sc_dt, self.sc_N, self.n[:, li, :]
         )
 
     # ---- bulk variants for jit/vmap convenience ----

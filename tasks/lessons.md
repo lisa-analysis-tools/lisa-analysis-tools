@@ -155,3 +155,9 @@ well under the free memory I read first; never accumulate results in a loop; hel
 stopped in a `finally`; every run has a hard `timeout`; any process that may import JAX sets the preallocation flag
 itself. Check who else is on the card before each run, not once per session.
 
+
+## Keep fixes on their original base
+
+When a fix has already been merged into a feature branch, check the original
+fix commit and worktree before editing. Keep follow-up fixes intended for
+l2d-dev on codex/recursive-tdi, independent of the EMRI integration worktree.

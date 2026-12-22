@@ -333,32 +333,11 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
         t = t_arr[i] + t0_arr[batch_ind];
         for (int unit_i = start1; unit_i < tdi_config.num_units; unit_i += increment1)
         {
-            int unit_start = tdi_config.unit_starts[unit_i];
-            int unit_length = tdi_config.unit_lengths[unit_i];
             int base_link = tdi_config.tdi_base_link[unit_i];
             int base_link_index = orbits.get_link_ind(base_link);
             int channel = tdi_config.channels[unit_i];
-            double sign = tdi_config.tdi_signs_in[unit_i];
-            delay = t;
-            for (int sub_i = 0; sub_i < unit_length; sub_i += 1)
-            {
-                int combination_index = unit_start + sub_i;
-                int combination_link = tdi_config.tdi_link_combinations[combination_index];
-                int combination_link_index;
-                if (combination_link == -11)
-                {
-                    combination_link_index = -1;
-                }
-                else
-                {
-                    combination_link_index = orbits.get_link_ind(combination_link);
-                }
-
-                if (combination_link != -11)
-                {
-                    delay -= orbits.get_light_travel_time(t, combination_link);
-                }
-            }
+            const auto term = tdi_config.delayed_term(t, unit_i, orbits);
+            delay = term.time;
 
             // at i = 0, delay ind should be at TDI_buffer = total_buffer - projection_buffer
 
@@ -404,7 +383,7 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
             // printf("bef: %d %d %d\n", channel, i, unit_i);
             interp_single(&link_delayed_out, input, half_point_count, integer_delay, fraction, A_arr, deps, E_arr, start_input_ind);
 
-            link_delayed_out *= sign;
+            link_delayed_out *= term.weight;
 
             // if ((channel == 0) && (unit_i == 2) & (i > 237790)){
 

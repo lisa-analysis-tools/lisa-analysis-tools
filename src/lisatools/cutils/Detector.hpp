@@ -154,6 +154,12 @@ struct KinematicsTable {
   }
 };
 
+// Both quantities come from the same interpolation interval. L is in seconds.
+struct LightTravelTime {
+  double value;
+  double rate;
+};
+
 class Orbits {
  public:
   double sc_t0;
@@ -210,6 +216,7 @@ class Orbits {
                                  int ndim, int pos);
   CUDA_DEVICE int get_link_ind(int link);
   CUDA_DEVICE int get_sc_ind(int sc);
+  CUDA_DEVICE LightTravelTime get_light_travel_time_and_rate(double t, int link);
   CUDA_DEVICE double get_light_travel_time(double t, int link);
   CUDA_DEVICE Vec get_pos(double t, int sc);
   CUDA_DEVICE void get_normal_unit_vec_ptr(Vec* vec, double t, int link);

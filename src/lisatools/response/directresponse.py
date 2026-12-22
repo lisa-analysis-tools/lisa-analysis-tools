@@ -788,7 +788,7 @@ class pyResponseTDI(FastLISAResponseParallelModule):
         """
         # y_gw entered directly -> always a single source.
         if y_gw is not None:
-            assert y_gw.shape == (len(self.orbits.LINKS), self.num_pts)
+            assert y_gw.shape == (len(self.response_orbits.LINKS), self.num_pts)
             self.batch_size = 1
             self.t0_arr = self.xp.zeros(1, dtype=self.xp.float64)
             self.t0_shift_arr = self.xp.zeros(1, dtype=self.xp.float64)

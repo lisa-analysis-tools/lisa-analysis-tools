@@ -39,6 +39,36 @@
 #define NLINKS 6
 #endif
 
+// A sparse response spline cannot resolve the velocity jumps of a piecewise
+// linear trajectory. Use centered Hermite slopes at the existing position knots.
+// Light times (including Doppler rates) retain their separate, linear grid.
+static CUDA_DEVICE inline Vec response_position(Orbits *o, double t, int sc, int i)
+{
+    if (i < 0 || o->sc_N < 2)
+        return Vec(0., 0., 0.);
+    // The final sample has no right neighbour. Use the last interval there.
+    if (i == o->sc_N - 1) --i;
+    const int stride = 3 * o->nspacecraft;
+    const double *base = o->x_arr + i * stride + 3 * (sc - 1);
+    const double u = (t - (o->sc_t0 + i * o->sc_dt)) / o->sc_dt;
+    double xyz[3];
+    for (int j = 0; j < 3; ++j) {
+        const double *x = base + j;
+        const double step = x[stride] - x[0];
+        // One-sided slopes at the table boundaries also cover two-point grids.
+        const double left = i > 0 ? 0.5 * (x[stride] - x[-stride]) : step;
+        const double right = i + 2 < o->sc_N ? 0.5 * (x[2 * stride] - x[0]) : step;
+        xyz[j] = x[0] + u * (left + u * ((3 * step - 2 * left - right)
+                                      + u * (left + right - 2 * step)));
+    }
+    return Vec(xyz[0], xyz[1], xyz[2]);
+}
+
+static CUDA_DEVICE inline Vec response_position(Orbits *o, double t, int sc)
+{
+    return response_position(o, t, sc, o->get_window(t, o->sc_t0, o->sc_dt, o->sc_N));
+}
+
 // ---------------------------------------------------------------
 // OrbitsSplineCache evaluation helpers
 // (was TDIonTheFly.cu:1679-1731 -- the producer side
@@ -73,17 +103,21 @@ inline int _orbit_cache_link_index(int link)
 }
 
 CUDA_DEVICE
-inline double cache_get_light_travel_time(const OrbitsSplineCache *c,
-                                           double t, int link)
+LightTravelTime OrbitsSplineCache::get_light_travel_time_and_rate(double t, int link) const
 {
     const int link_i = _orbit_cache_link_index(link);
-    const int seg    = _orbit_cache_seg(c, t);
-    const int p      = link_i * c->N_cp + seg;
-    const double dx  = t - c->t_cp[seg];
-    return c->ltt_y[p]
-         + c->ltt_c1[p] * dx
-         + c->ltt_c2[p] * dx * dx
-         + c->ltt_c3[p] * dx * dx * dx;
+    const int seg    = _orbit_cache_seg(this, t);
+    const int p      = link_i * N_cp + seg;
+    const double dx  = t - t_cp[seg];
+    const double c1 = ltt_c1[p], c2 = ltt_c2[p], c3 = ltt_c3[p];
+    return {ltt_y[p] + dx * (c1 + dx * (c2 + dx * c3)),
+            c1 + dx * (2.0 * c2 + dx * (3.0 * c3))};
+}
+
+CUDA_DEVICE
+double OrbitsSplineCache::get_light_travel_time(double t, int link) const
+{
+    return get_light_travel_time_and_rate(t, link).value;
 }
 
 CUDA_DEVICE
@@ -229,8 +263,7 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
     tdi_channel[1] = 0.0;
     tdi_channel[2] = 0.0;
     int sc_r, sc_e;
-    double total_delay;
-    double time_eval, time_rec, time_em;
+    double time_rec, time_em;
     double norm;
     cmplx tmp_channel_output[3];
     tmp_channel_output[0] = 0.0;
@@ -240,37 +273,11 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
     bool is_okay = true;
     for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
     {
-        int unit_start = tdi_config->unit_starts[unit_i];
-        int unit_length = tdi_config->unit_lengths[unit_i];
         int base_link = tdi_config->tdi_base_link[unit_i];
         int base_link_index = orbits->get_link_ind(base_link);
         int channel = tdi_config->channels[unit_i];
-        double sign = tdi_config->tdi_signs_in[unit_i];
-
-        total_delay = 0.0;
-        for (int sub_i = 0; sub_i < unit_length; sub_i += 1)
-        {
-            
-            int combination_index = unit_start + sub_i;
-            int combination_link = tdi_config->tdi_link_combinations[combination_index];
-            // int combination_link_index;
-            // if (combination_link == -11)
-            // {
-            //     combination_link_index = -1;
-            // }
-            // else
-            // {
-            //     combination_link_index = orbits->get_link_ind(combination_link);
-            // }
-
-            if (combination_link != -11)
-            {
-                total_delay += orbits->get_light_travel_time(t, combination_link);
-            }
-        }
-        
-        time_eval = t - total_delay;
-        time_rec = time_eval;
+        const auto term = tdi_config->delayed_term(t, unit_i, *orbits);
+        time_rec = term.time;
 
         window = orbits->get_window(time_rec, orbits->ltt_t0, orbits->ltt_dt, orbits->ltt_N);
         if (window == -1)
@@ -279,21 +286,7 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
             is_okay = false;
             break;
         }
-        window = orbits->get_window(time_eval, orbits->ltt_t0, orbits->ltt_dt, orbits->ltt_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
         window = orbits->get_window(time_rec, orbits->sc_t0, orbits->sc_dt, orbits->sc_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        window = orbits->get_window(time_eval, orbits->sc_t0, orbits->sc_dt, orbits->sc_N);
         if (window == -1)
         {
             // out of bounds
@@ -308,8 +301,8 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
         sc_e = link_Space_craft_em[base_link_index];
 
         
-        x_rec = orbits->get_pos(time_rec, sc_r);
-        x_em = orbits->get_pos(time_em, sc_e);
+        x_rec = response_position(orbits, time_rec, sc_r, window);
+        x_em = response_position(orbits, time_em, sc_e);
         n = x_rec - x_em; // # TODO: check if this right
         norm = sqrt(n.dot(n));
         n = n / norm;
@@ -345,7 +338,7 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
         get_hp_hc(&hp_del_em, &hc_del_em, delay_em, params, phase_change, bin_i);
         
         large_factor_imag = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
-        tmp_channel_output[channel] += sign * pre_factor * (large_factor_real + I * large_factor_imag);
+        tmp_channel_output[channel] += term.weight * pre_factor * (large_factor_real + I * large_factor_imag);
     }
     if (is_okay)
     {
@@ -388,8 +381,7 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
     tdi_channel[1] = 0.0;
     tdi_channel[2] = 0.0;
     int sc_r, sc_e;
-    double total_delay;
-    double time_eval, time_rec, time_em;
+    double time_rec, time_em;
     double norm;
     cmplx tmp_channel_output[3];
     tmp_channel_output[0] = 0.0;
@@ -397,26 +389,11 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
     tmp_channel_output[2] = 0.0;
     for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
     {
-        int unit_start  = tdi_config->unit_starts[unit_i];
-        int unit_length = tdi_config->unit_lengths[unit_i];
         int base_link   = tdi_config->tdi_base_link[unit_i];
         int base_link_index = _orbit_cache_link_index(base_link);
         int channel     = tdi_config->channels[unit_i];
-        double sign     = tdi_config->tdi_signs_in[unit_i];
-
-        total_delay = 0.0;
-        for (int sub_i = 0; sub_i < unit_length; sub_i += 1)
-        {
-            int combination_index = unit_start + sub_i;
-            int combination_link  = tdi_config->tdi_link_combinations[combination_index];
-            if (combination_link != -11)
-            {
-                total_delay += cache_get_light_travel_time(cache, t, combination_link);
-            }
-        }
-
-        time_eval = t - total_delay;
-        time_rec  = time_eval;
+        const auto term = tdi_config->delayed_term(t, unit_i, *cache);
+        time_rec = term.time;
 
         // Bounds checks against orbits' raw global tables are not needed:
         // by construction the cache is built from t-values inside the
@@ -424,7 +401,7 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
         // bounds. Compare to the original which sets is_okay=false on
         // get_window == -1.
 
-        L       = cache_get_light_travel_time(cache, time_rec, base_link);
+        L       = cache->get_light_travel_time(time_rec, base_link);
         time_em = time_rec - L;
 
         sc_r = link_Space_craft_rec[base_link_index];
@@ -461,7 +438,7 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
         get_hp_hc(&hp_del_em,  &hc_del_em,  delay_em,  params, phase_change, bin_i);
         large_factor_imag = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
 
-        tmp_channel_output[channel] += sign * pre_factor * (large_factor_real + I * large_factor_imag);
+        tmp_channel_output[channel] += term.weight * pre_factor * (large_factor_real + I * large_factor_imag);
     }
     for (int channel = 0; channel < 3; channel += 1)
     {
@@ -1251,7 +1228,7 @@ double LISATDIonTheFly::get_phase_ref(double t, double *params, int bin_i)
     
     get_sky_vectors(&k, &u, &v, params);
     // reference phase is at spacecraft 1
-    Vec x_rec = orbits->get_pos(t, 1);
+    Vec x_rec = response_position(orbits, t, 1);
     double k_dot_x_rec = k.dot(x_rec);
     double t_sc = t - k_dot_x_rec * C_inv;
     double phase_ref = get_phase(t_sc, params, bin_i);
