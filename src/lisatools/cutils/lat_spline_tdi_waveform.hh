@@ -12,8 +12,9 @@
 //   lisa-on-gpu/src/fastlisaresponse/cutils/TDIonTheFly.cu:9659-9774
 //                                                          :9841-9986
 // to LISAanalysistools. lat_spline_tdi_waveform.cu compiles the method
-// bodies + the kernel/wrap host launchers; lisa-on-gpu's CMakeLists
-// copy-compiles it in-place via the LISAResponse.cu pattern.
+// bodies + the kernel/wrap host launchers. LAT's own CPU (.cxx copy) and
+// GPU static libs are the only compilers of this TU -- lisa-on-gpu retired
+// its cutils/ copy-compile at Phase 3L.7n (2026-06-04).
 
 #include "gbt_global.h"
 #include "Detector.hpp"        // Orbits, Vec
@@ -28,6 +29,20 @@
 #define TDSplineTDIWaveform TDSplineTDIWaveformCPU
 #define FDSplineTDIWaveform FDSplineTDIWaveformCPU
 #endif
+
+#include <cstdint>
+
+struct TDPolynomial {
+    const double *y, *c1, *c2, *c3;
+    CUDA_CALLABLE_MEMBER
+    double eval(size_t i, double dx) const {
+        return ((c3[i] * dx + c2[i]) * dx + c1[i]) * dx + y[i];
+    }
+};
+
+void sum_td_modes(double *out, const double *times, const double *nodes,
+    TDPolynomial phase, TDPolynomial envelope, size_t count, size_t knots,
+    size_t modes, size_t channels, uintptr_t stream);
 
 class TDSplineTDIWaveform : public LISATDIonTheFly{
   public:
@@ -52,10 +67,19 @@ class TDSplineTDIWaveform : public LISATDIonTheFly{
     double get_phase(double t, double *params, int spline_i);
 };
 
-// Host launcher: pulls Orbits/TDIConfig/CubicSpline structs onto the
-// device, configures the device-side TDSplineTDIWaveform, runs the
-// per-bin kernel, frees the temporary device-side mirrors. CPU branch
-// runs the same path on a heap buffer.
+// A shallow mirror of the immutable geometry and splines. All array
+// pointers remain owned by the caller for the duration of the launch.
+struct TDSplineJob {
+    Orbits orbits;
+    TDIConfig config;
+    CubicSpline amp, phase;
+    cmplx *xyz;
+    double *out_amp, *out_phase, *ref, *params, *times;
+    int n, modes, n_params, channels, scratch;
+};
+
+void td_spline_run_batch(TDSplineJob *jobs, int count, uintptr_t stream);
+
 void td_spline_run_wave_tdi_wrap(TDSplineTDIWaveform *tdi_on_fly, cmplx *tdi_channels_arr,
     double *tdi_amp, double *tdi_phase, double *phi_ref,
     double *params, double *t_arr, int N, int num_bin, int n_params, int nchannels);

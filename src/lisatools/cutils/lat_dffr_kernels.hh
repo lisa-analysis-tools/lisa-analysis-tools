@@ -926,13 +926,15 @@ inline DFFRTDIChainExpansion dffr_make_chain_expansion(const KinematicsTable &ki
   const int table_slot = link_index * kinematics.num_time_segments + segment_index;
   const double light_travel_time = kinematics.light_travel_time[table_slot];
   const cmplx phasor = dffr_polar_unit(-DFFR_TWO_PI * carrier_frequency * light_travel_time);
-  // * Carrier offset of the delayed copy: the breathing arm and the chirp across the delay.
-  const double delay_offset = -(carrier_frequency * kinematics.light_travel_time_rate[table_slot] +
-                                delay_chirp * light_travel_time);
+  // Differentiate the full frequency-delay factor (1 - L') exp(-2 pi i f L).
+  const double rate = kinematics.light_travel_time_rate[table_slot];
+  const double doppler = 1.0 - rate;
+  const double delay_offset = -(carrier_frequency * rate + delay_chirp * light_travel_time);
   DFFRTDIChainExpansion jet;
-  jet.value = phasor;
-  jet.rate = dffr_mul(cmplx(0.0, DFFR_TWO_PI * delay_offset), phasor);
-  jet.weighted = light_travel_time * phasor;
+  jet.value = doppler * phasor;
+  jet.rate = dffr_mul(cmplx(-kinematics.light_travel_time_acceleration[table_slot],
+                            DFFR_TWO_PI * delay_offset * doppler), phasor);
+  jet.weighted = light_travel_time * jet.value;
   return jet;
 }
 
@@ -1249,9 +1251,9 @@ CUDA_DEVICE inline void dffr_build_rows(const StorageT &storage, const DFFRSetti
 
     cmplx delay_phasor[DFFR_NUM_LINKS];
     for (int link_index = 0; link_index < DFFR_NUM_LINKS; link_index += 1) {
-      const double light_travel_time =
-          kinematics.light_travel_time[link_index * kinematics.num_time_segments + segment_index];
-      delay_phasor[link_index] =
+      const int slot = link_index * kinematics.num_time_segments + segment_index;
+      const double light_travel_time = kinematics.light_travel_time[slot];
+      delay_phasor[link_index] = (1.0 - kinematics.light_travel_time_rate[slot]) *
           dffr_polar_unit(-DFFR_TWO_PI * carrier_frequency * light_travel_time);
     }
     dffr_store_channel_weights(storage, variant, row, delay_phasor, settings.first_order_delays,

@@ -134,11 +134,9 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         unit_length = int(tdi_config.unit_lengths[unit_i])
         base_link = int(tdi_config.tdi_base_links[unit_i])
         channel = int(tdi_config.channels[unit_i])
-        sign = float(tdi_config.tdi_signs[unit_i])
+        weight = float(tdi_config.tdi_signs[unit_i])
 
-        # Sum of LTTs of all combination links applied as delays before
-        # the base-link projection. Matches TDIonTheFly.cu:3737-3756 --
-        # each LTT is evaluated at the original ``t``, not chained.
+        # Accumulate the signed frequency weight at the same epochs as TDIConfig::delayed_term.
         total_delay = jnp.zeros_like(t)
         for sub_i in range(unit_length):
             ci = unit_start + sub_i
@@ -146,12 +144,11 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
             if comb_link == -11:
                 # ``-11`` is the C++ sentinel for "no delay in this slot".
                 continue
-            total_delay = total_delay + orbits.get_light_travel_time(
-                t, comb_link
-            )
+            delay, rate = orbits.get_light_travel_time_and_rate(t - total_delay, comb_link)
+            total_delay = total_delay + delay
+            weight = weight * (1.0 - rate)
 
-        time_eval = t - total_delay
-        time_rec = time_eval
+        time_rec = t - total_delay
 
         # Base-link LTT and the receiver/emitter spacecraft for ``base_link``.
         L = orbits.get_light_travel_time(time_rec, base_link)
@@ -161,8 +158,8 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         sc_r = int(orbits.sc_r[bli])
         sc_e = int(orbits.sc_e[bli])
 
-        x_rec = orbits.get_pos(time_rec, sc_r)
-        x_em = orbits.get_pos(time_em, sc_e)
+        x_rec = orbits.response_position(time_rec, sc_r)
+        x_em = orbits.response_position(time_em, sc_e)
         n = x_rec - x_em
         n = n / jnp.linalg.norm(n, axis=-1, keepdims=True)
 
@@ -187,7 +184,7 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         hp_em_i, hc_em_i = get_hp_hc(delay_em, params, source, jnp.pi / 2.0)
         large_imag = (hp_em_i - hp_rec_i) * xi_p + (hc_em_i - hc_rec_i) * xi_c
 
-        contrib = sign * pre_factor * (large_real + 1j * large_imag)
+        contrib = weight * pre_factor * (large_real + 1j * large_imag)
         accum_per_channel[channel] = accum_per_channel[channel] + contrib
 
     return jnp.stack(accum_per_channel, axis=-1)
@@ -206,7 +203,7 @@ def get_phase_ref(t: jnp.ndarray, params: jnp.ndarray,
     ``t - k . x_rec(t, sc=1) * C_inv``.
     """
     k, _, _ = get_sky_vectors(params, source)
-    x_rec = orbits.get_pos(t, 1)  # spacecraft 1
+    x_rec = orbits.response_position(t, 1)  # spacecraft 1
     k_dot_x_rec = jnp.sum(k * x_rec, axis=-1)
     t_sc = t - k_dot_x_rec * C_INV
     return source.phase(t_sc, params)

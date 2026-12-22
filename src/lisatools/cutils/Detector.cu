@@ -132,22 +132,20 @@ Vec Orbits::get_normal_unit_vec(double t, int link) {
 }
 
 CUDA_DEVICE
-double Orbits::get_light_travel_time(double t, int link) {
+LightTravelTime Orbits::get_light_travel_time_and_rate(double t, int link) {
   int window = get_window(t, ltt_t0, ltt_dt, ltt_N);
-  if (window == -1) {
-    // out of bounds
-    return 0.0;
-  }
+  if (window == -1 || ltt_N < 2) return {0.0, 0.0};
+  // At the last node use the last interval, never read beyond the table.
+  if (window == ltt_N - 1) --window;
+  const int i = window * nlinks + get_link_ind(link);
+  const double down = ltt_arr[i];
+  const double rate = (ltt_arr[i + nlinks] - down) / ltt_dt;
+  return {rate * (t - (ltt_t0 + ltt_dt * window)) + down, rate};
+}
 
-  int link_ind = get_link_ind(link);
-  int up_ind = (window + 1) * (nlinks + link_ind);
-  int down_ind = window * (nlinks + link_ind);
-
-  // x (pos = 0), ndim = 1
-  double ltt_out =
-      interpolate(t, ltt_arr, ltt_t0, ltt_dt, window, nlinks, link_ind, 1, 0);
-
-  return ltt_out;
+CUDA_DEVICE
+double Orbits::get_light_travel_time(double t, int link) {
+  return get_light_travel_time_and_rate(t, link).value;
 }
 
 CUDA_DEVICE

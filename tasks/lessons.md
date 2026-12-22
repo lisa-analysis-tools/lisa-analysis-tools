@@ -175,3 +175,9 @@ as source-specific labels in lisatools. A flow proposal stays a sampler of the w
 - Rule: when a change needs a long run to be judged, plan the code, the tests and the log lines that make the
   run readable, and ask whether the run can ride on one the user already plans. Do not schedule long GPU
   runs of my own as plan tasks.
+
+## Keep fixes on their original base
+
+When a fix has already been merged into a feature branch, check the original
+fix commit and worktree before editing. Keep follow-up fixes intended for
+l2d-dev on codex/recursive-tdi, independent of the EMRI integration worktree.
