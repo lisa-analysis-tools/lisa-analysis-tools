@@ -155,3 +155,23 @@ well under the free memory I read first; never accumulate results in a loop; hel
 stopped in a `finally`; every run has a hard `timeout`; any process that may import JAX sets the preallocation flag
 itself. Check who else is on the card before each run, not once per session.
 
+## 2026-12-18 - ask what was already run; flow fixes are general and keep the full posterior
+
+For the MBH flow I recommended, as a first step, the flow on all columns with one whitening per source, and as the
+fix a label read from the MBHB sky lattice with proposals kept inside the walker's current image. The user had
+already run the first (extremely poor; no log of it was left, so the run logs could not tell me) and rejected the
+second: a fix written for one source type is not general, and a flow that only proposes inside one mode is not a
+sample of the full posterior. The chain agreed on generality: the fixed lattice cut connected structure on 3 of 20
+sources, which a search for empty gaps in each column left whole.
+Rules: before recommending something that is a config switch away, ask whether it has been run; a missing log is
+not evidence that it has not. A change to the flow goes in Eryn as a general mechanism (here: the whitening), not
+as source-specific labels in lisatools. A flow proposal stays a sampler of the whole posterior of its condition.
+
+## 2026-12-18 - offer a validation run, do not plan it as my task
+
+- I put two 20-30 hour GPU runs into the implementation plan of the mode-aware whitening. The user: "I would
+  skip the runs. I am planning a new run to test other gmm tweaks, so running this can be part of that run as
+  well. Focus on the implementation."
+- Rule: when a change needs a long run to be judged, plan the code, the tests and the log lines that make the
+  run readable, and ask whether the run can ride on one the user already plans. Do not schedule long GPU
+  runs of my own as plan tasks.
