@@ -291,6 +291,35 @@ class TDTDIonTheFly(TDIonTheFly):
         
         # import time
         # time.sleep(1.0)
+    @staticmethod
+    def project_batch(requests):
+        """Project independent (generator, sky) pairs in one ragged native launch.
+
+        Every generator owns its spline and orbit views until the launch completes.
+        Modes share a detector clock within a binary, never across binaries.
+        """
+        buffers, results = [], []
+        for gen, sky in requests:
+            xp = gen.xp
+            modes, count, channels = gen.num_sub, gen.N, gen.tdi_config.nchannels
+            shape = (modes, channels, count)
+            xyz = xp.zeros(modes * channels * count, dtype=xp.complex128)
+            amp, phase = xp.zeros(shape), xp.zeros(shape)
+            ref = xp.zeros((modes, count))
+            params = xp.ascontiguousarray(xp.stack(sky, axis=1), dtype=xp.float64)
+            buffers.append((
+                gen.wave_gen, xyz, amp.ravel(), phase.ravel(), ref.ravel(),
+                params.ravel(), xp.ascontiguousarray(gen.t_arr, dtype=xp.float64).ravel(),
+            ))
+            results.append(TDTDIOutput(
+                gen.t_arr, amp, phase, ref, fill_splines=False,
+                force_backend=gen.backend.name.split("_")[-1],
+            ))
+        if buffers:
+            stream = 0 if xp is np else xp.cuda.get_current_stream().ptr
+            requests[0][0].backend.TDSplineTDIWaveformWrap.run_batch(buffers, stream)
+        return results
+
     @property
     def wave_gen(self) -> callable:
         self.cpp_amp = self.backend.CubicSplineWrap(*self.amp.cpp_class_args)
@@ -530,40 +559,36 @@ class TDTDIOutput(TDIOutput):
             times = self.xp.where(valid, times, self.x[:, :1])
         t_env = self.xp.repeat(times[:, None, :], 2 * nchannels, axis=1)
         env = self.tdi_envelope_spl(t_env, **kwargs)
-        phase_ref = self.phase_ref_spl(times, **kwargs)[:, None, :]
+        carrier = self.phase_ref_spl if self.fill_splines else self.build_spline(self.x, self.phase_ref)
+        phase_ref = carrier(times, **kwargs)[:, None, :]
         signal = env[:, :nchannels] * self.xp.cos(phase_ref) + env[:, nchannels:] * self.xp.sin(
             phase_ref
         )
         return signal if valid is None else self.xp.where(valid[:, None], signal, 0.0)
 
     def _sum_on_grid(self, times):
-        """Sum modes on one detector clock shared by all rows of this output.
-
-        Search once per sample for all modes, both quadratures and all channels.
-        Bound the dense temporaries independently of the observation length.
-        """
+        """Evaluate modes sharing a detector grid in one native pass."""
         xp = self.xp
-        nodes = self.x[0]
+        if times.ndim != 1:
+            raise ValueError("Expected one detector clock for all modes")
         carrier = self.build_spline(self.x, self.phase_ref)
         envelope = self.tdi_envelope_spl
-        channels = self.tdi_amp.shape[1]
-        out = xp.empty((channels, times.size), dtype=self.tdi_amp.dtype)
-        block = max(1, 2**20 // (self.num_bin * 2 * channels))
-        for start in range(0, times.size, block):
-            t = times[start : start + block]
-            i = xp.clip(xp.searchsorted(nodes, t, side="right") - 1, 0, nodes.size - 2)
-            valid = (t >= nodes[0]) & (t <= nodes[-1])
-            dx = xp.where(valid, t - nodes[i], 0.0)
+        out = xp.empty((self.tdi_amp.shape[1], times.size), dtype=xp.float64)
 
-            def evaluate(spline):
-                y = spline.c3[..., i] * dx + spline.c2[..., i]
-                y = y * dx + spline.c1[..., i]
-                return y * dx + spline.y[..., i]
+        def coefficients(spline):
+            return tuple(
+                xp.ascontiguousarray(a, dtype=xp.float64)
+                for a in (spline.y, spline.c1, spline.c2, spline.c3)
+            )
 
-            phase = evaluate(carrier)[:, None, :]
-            env = evaluate(envelope)
-            signal = env[:, :channels] * xp.cos(phase) + env[:, channels:] * xp.sin(phase)
-            out[:, start : start + block] = xp.where(valid, signal.sum(axis=0), 0.0)
+        self.backend.TDSplineTDIWaveformWrap.sum_modes(
+            out,
+            xp.ascontiguousarray(times, dtype=xp.float64),
+            xp.ascontiguousarray(self.x[0], dtype=xp.float64),
+            *coefficients(carrier),
+            *coefficients(envelope),
+            0 if xp is np else xp.cuda.get_current_stream().ptr,
+        )
         return out
 
     @property
