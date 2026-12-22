@@ -1,11 +1,12 @@
 """TDI on the fly: the on-the-fly wrapper's input conditioning.
 
 Sampling rate follows the data, the evaluation grid is the whole input, the pad has zero
-amplitude and linear phase, the phentax adapter runs at zero inclination, and the onset
-ramp / batch-padding phase are well conditioned.
+amplitude and linear phase, the phentax adapter runs at zero inclination, the onset
+ramp / batch-padding phase are well conditioned, and the support clock is compiled once.
 """
 
 import unittest
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -209,6 +210,79 @@ class ModeZeroTest(unittest.TestCase):
         heavy = p(1e6, 5e5, 0.3, -0.2, 3e4, 0.7, 1.0, 0.4, 1.3, -0.35, 20 * day)
         _, amp, _ = wave.get_amp_phase(*heavy, start_freq=2e-4)
         self.assertTrue(np.all(np.asarray(amp) >= 0.0))
+
+
+@contextmanager
+def _compilations():
+    """Names of the functions JAX compiles inside the block."""
+    from jax import monitoring
+
+    names = []
+
+    def record(event, duration, fun_name=None, **kwargs):
+        if event == "/jax/core/compile/backend_compile_duration":
+            names.append(fun_name)
+
+    monitoring.register_event_duration_secs_listener(record)
+    try:
+        yield names
+    finally:
+        monitoring.unregister_event_duration_listener(record)
+
+
+def _phentax_backend():
+    """The CUDA backend when there is one (JAX then computes on the card as well), else the CPU."""
+    import lisatools
+
+    for version in (13, 12, 11):
+        if lisatools.has_backend(f"cuda{version}x"):
+            return f"cuda{version}x"
+    return "cpu"
+
+
+@unittest.skipUnless(phentax_available, "phentax not available")
+class SupportClockTest(unittest.TestCase):
+    """Phentax compiles its methods per waveform object: the uniform clock of the support is one object."""
+
+    @classmethod
+    def setUpClass(cls):
+        day, backend = 86400.0, _phentax_backend()
+        wave = PhenomTHMTDIOnFlyWaveform(
+            waveform_kwargs=dict(coarse_grain=True),
+            Tobs=30 * day,
+            waveform_t0=T0,
+            data_td_settings=TDSettings(518400, 5.0, t0=T0, force_backend=backend),
+            tdi_generation="2nd generation",
+            tdi_channels="XYZ",
+            sampling_frequency=0.2,
+            orbits=EqualArmlengthOrbits(force_backend=backend),
+            start_freq=1e-3,
+            use_reference_time=True,
+            force_backend=backend,
+        )
+        p = lambda *x: [wave.xp.atleast_1d(wave.xp.asarray(float(v))) for v in x]
+        host = lambda a: a.get() if hasattr(a, "get") else np.asarray(a)
+        first = p(4e5, 3e5, 0.3, -0.2, 3e4, 0.7, 1.0, 1.1, 4.0, 0.9, 20 * day)
+        sources = (
+            first,
+            p(5e5, 2e5, 0.1, 0.4, 5e4, 2.0, 0.4, 0.2, 1.3, -0.35, 21 * day),
+            p(3e5, 2.5e5, -0.5, 0.0, 1e4, 0.1, 2.0, 2.9, 5.5, 0.2, 19 * day),
+            first,
+        )
+        cls.compiled, cls.supports = [], []
+        for source in sources:
+            with _compilations() as names:
+                support = wave._sample_support(source, {})
+            cls.compiled.append(names)
+            cls.supports.append([host(v) for v in support])
+
+    def test_only_the_first_call_compiles(self):
+        self.assertTrue(self.compiled[0])  # the counter sees the compilations of a new waveform
+        self.assertEqual(self.compiled[1:], [[], [], []])
+
+    def test_a_repeated_source_gets_the_same_support(self):
+        for first, again in zip(self.supports[0], self.supports[3]):
+            np.testing.assert_array_equal(first, again)
 
 
 if __name__ == "__main__":

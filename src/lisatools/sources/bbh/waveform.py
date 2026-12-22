@@ -662,6 +662,19 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
             return times[0], channels[0]
         return times, channels
 
+    def _support_clock(self):
+        """Uniform-grid twin of the Phentax waveform, built once.
+
+        Phentax compiles its methods per waveform object: a twin made on every call
+        would be compiled on every call.
+        """
+        cached = getattr(self, "_clock", None)
+        if cached is None or cached[0] is not self.waveform:
+            clock = copy(self.waveform)
+            clock.coarse_grain = False
+            self._clock = cached = (self.waveform, clock)
+        return cached[1]
+
     def _sample_support(self, params, options):
         """Match the direct detector grid using one Phentax clock point, without strain."""
         if self.buffer_time is None:
@@ -670,8 +683,7 @@ class PhenomTHMTDIOnFlyWaveform(TDTDIOnFlyWaveformBase, PhenomTHMWaveformBase):
         reference = self.get_reference_quantities(
             merger, start_freq=options.get("start_freq"), ref_freq=options.get("ref_freq")
         )
-        clock = copy(self.waveform)
-        clock.coarse_grain = False
+        clock = self._support_clock()
         state, *_ = clock.initial_processing(
             *(self._to_jax(x) for x in params[:8]), delta_t=self.dt, T=self.dt, **reference
         )
