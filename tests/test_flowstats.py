@@ -68,3 +68,17 @@ def test_fit_summary_lines():
     assert fit_summary_lines("mbh", 7, summary) == [
         "mbh flow fit v7 source 3: modes [300, 150] far [2, 0] no mode 48 cuts {8: 1, 9: 1}"
     ]
+
+
+def test_fit_line_says_when_a_source_has_one_map_for_want_of_rows():
+    # no cell holds enough rows yet: one map on all rows, as plain whitening. The line says so, with the cuts found
+    summary = {
+        7: {"rows": 154, "modes": [154], "far": [0], "no_mode": 0, "cuts": {}, "fallback": True, "cuts_found": {9: 1}},
+        8: {"rows": 154, "modes": [154], "far": [0], "no_mode": 0, "cuts": {}, "fallback": False, "cuts_found": {}},
+        9: {"rows": 154, "modes": [154], "far": [0], "no_mode": 0, "cuts": {}, "fallback": True},  # an older Eryn
+    }
+    assert fit_summary_lines("mbh", 3, summary) == [
+        "mbh flow fit v3 source 7: modes [154] far [0] no mode 0 cuts {} (no cell is a mode yet: one map; cuts found {9: 1})",
+        "mbh flow fit v3 source 8: modes [154] far [0] no mode 0 cuts {}",
+        "mbh flow fit v3 source 9: modes [154] far [0] no mode 0 cuts {} (no cell is a mode yet: one map)",
+    ]
