@@ -305,7 +305,19 @@ What was measured before any change (CPU; scripts and logs in the session's temp
       of steps 1 to 5 and what was not checked). No figures. No index lists the markdown docs, so nothing else
       was edited. The README names `gf_dev/infomat/write_emri_seed_samples.py`: if the dev files are left out of
       the merge, that sentence goes too.
-- [ ] **Merge into `l2d-dev`**: not started; waits on the merge route and on whether the dev files go along.
+      The YAML of the README was loaded through the run schema on the CPU backend (`load_run`, nothing built):
+      the `info_matrix` block loads; `search_type: samples` with a folder loads; `samples` next to
+      `spread: info_matrix`, `fallback_spread` or an `info_matrix` section is refused. With per-source priors
+      (`proposal_priors`) a folder with fewer files than priors raises (`leaf_priors holds ...`), without them
+      it warns.
+- [ ] **Merge into `l2d-dev`**: not started; waits on the user's decisions. Read-only trial merges
+      (`git merge-tree`) on 2026-12-23 at `f84a3735`: clean into `origin/l2d-dev` (`5a39ebb7`; the local
+      `l2d-dev` is 40 commits behind it) and into `run-mode-whitening` (`32fe49e6`). The branch is 92 commits
+      ahead of `origin/l2d-dev`: 71 of `gmm_search` (19 not on `origin/gmm_search`) and 21 of this work. Of
+      this work's files only `blocks/base.py` also changed on `l2d-dev`. On the merged tree the search
+      interface is still the generator's only caller. Open: the route (the branch as it is, or `gmm_search`
+      first), whether `gf_dev/infomat/` (6 scripts with absolute paths) and `tasks/` go along, whether it also
+      goes into `run-mode-whitening`, and the one-source `samples` change for every source type.
 
 Rulings of this step:
 
