@@ -64,6 +64,6 @@ inner_moves: null  # None -> the Setup's default (StretchMove)
 # num_prop_repeats per stage: its own attribute is num_repeats). The galfor parameters ride on this move.
 stages:
   burn-in:
-    attributes: {num_repeats: 500}
+    attributes: {num_repeats: 1000}
   tune:
-    attributes: {num_repeats: 500}
+    attributes: {num_repeats: 1000}

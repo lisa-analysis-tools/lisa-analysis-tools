@@ -30,7 +30,7 @@ search:  # None -> no search interface (see SearchSpec)
   search_type: point_estimate
   # samples / point estimates: a file or a folder (one file per source), each a .npy of physical values or an
   # .h5/.hdf5 catalogue table (one root dataset per catalogue column); catalog reads the injection catalogue, no file
-  search_path: /data/asantini/globalfit/erebor_org_setup/search_results/sobbh/search_seed_parameters_raw.npy
+  search_path: /data/asantini/globalfit/erebor_org_setup/search_results/run2v2/sobbh/search_seed_parameters_raw.npy
   parameters_searched: all  # names in the prior's input (sampling) basis
   # scalar, per-parameter (1-D), full covariance (2-D) or one covariance per leaf (3-D)
   spread: info_matrix  
@@ -59,6 +59,7 @@ pe_move:  # the branch's PE move (special or generic family) and its knobs; each
     run_async: true
     # whether to run the waveform generation and likelihood computation in separate threads for each GPU.
     run_threaded: true
+    parallel: workers  # how to parallelize the move: workers / gpus / threads
     randomize_split: true  # Randomly shuffle walkers between sub-ensembles.
     tc_min_days: 60
     # batch_size_per_gpu: null
@@ -87,8 +88,8 @@ pe_move:  # the branch's PE move (special or generic family) and its knobs; each
 # default is 24 rungs, which cannot seed a state with fewer temperatures.
 tempering:
   ntemps: null  # None -> sampler.ntemps
-  ratio: 1.2  # geometric ladder: betas = ratio ** -arange(ntemps)
-  Tmax: null  # the hottest rung's temperature: its beta becomes 1 / Tmax, the other rungs stay ratio ** -k
+  ratio: null  # geometric ladder: betas = ratio ** -arange(ntemps)
+  Tmax: 10  # the hottest rung's temperature: its beta becomes 1 / Tmax, the other rungs stay ratio ** -k
   betas: null  # the ladder itself, coldest first (strictly decreasing, in (0, 1]); replaces ntemps, ratio and Tmax
 
 nleaves: 5  # source blocks override: "auto" -> len(data.source_ids[SOURCE_IDS_KEY])
@@ -143,8 +144,8 @@ flow:  # added to the inner moves at flow.weight
     kwargs:
       # arguments of ZukoFlow (those not listed are filled in by the builder)
       flow_class: NSF  # Flow architecture.
-      transforms: 8
-      hidden_features: [128, 128, 128, 128]
+      transforms: 4
+      hidden_features: [32, 32, 32]  # hidden layer sizes of the flow's neural networks
       bins: 8
       # Maximum ``|k|`` per periodic dimension used when summing the coords density over periodic aliases.
       # periodic_aliases: 1
@@ -163,6 +164,7 @@ flow:  # added to the inner moves at flow.weight
     max_buffer_samples: 4000  # Per-condition ring-buffer cap in the worker.
     # Drift valve for the data transform: ``None`` (default) fits it once and freezes it; an integer ``K`` re-fits it
     # every ``K``-th worker round.
+    restart_network_every: 4
     refit_transform_every: 1
     torch_num_threads: 2  # ``torch.set_num_threads`` in the worker.
     # When ``True`` (requires ``diagnostics_dir`` and the optional ``corner`` package), each diagnostics round also
@@ -209,8 +211,8 @@ stages:   # recipe stage name -> the PE move's settings in that stage (special p
 
 # the proposal repeats follow the inner autocorrelation time (special pe_moves with inner_act; see the spec)
 adaptive_repeats:
-  min: 100
-  max: 2000
+  min: 50
+  max: 1000
   per_act: 2.0  # inner ACTs per iteration
   every: 10  # iterations of the block's move between updates
   window: 20  # iterations of the block's move the ACT is measured over
