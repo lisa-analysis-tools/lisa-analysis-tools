@@ -123,7 +123,7 @@ tempering:  # The reference ladder: ratio 1.2, with the hottest rung at T = 1e4.
   Tmax: 10  # the hottest rung's temperature: its beta becomes 1 / Tmax, the other rungs stay ratio ** -k
   betas: null  # the ladder itself, coldest first (strictly decreasing, in (0, 1]); replaces ntemps, ratio and Tmax
 
-nleaves: 9000  # the most sources at once (nleaves_max); the least is 0 # TODO TO BE CONFIRMED
+nleaves: 9500  # the most sources at once (nleaves_max); the least is 0
 
 num_prop_repeats: 50  # the move's num_repeat_proposals
 
@@ -199,6 +199,9 @@ stft:  # GBSTFTSettings knobs
 # Moves that take turns with pe_move, keyed by a name that names the move ("gb <name> move"). Each runs in its share
 # of each stage's iterations and pe_move in the rest. Their kwargs go over the pe_move's, so the moves share the
 # in-model knobs unless an entry sets its own.
+# ! WARNING: input location after a restart or crash. The fstat move's union (fstat_union_fstat.npz) and the search
+# ! memory that both moves share (fstat_search_memory.npz) are read from <run.output_dir>/<run.name>_artifacts/; a
+# ! restart that does not find them there starts both empty and loses the searches made before it.
 extra_moves:
   fstat:
     class: GBFStatRJMove
@@ -415,7 +418,9 @@ resolvability:
   z_pilot_draws_per_band: 50
   z_num_draws: 20000
   z_min_draws_per_band: 2
+  # ! WARNING: input location after a restart or crash. A restart rebuilds the same Z draws only from the same z_seed
+  # ! and the counts file below; without the file it draws a new pilot at the restart's noise, so Z changes mid-run.
   z_seed: 19990329  # seed of the pilot; the kept draws take z_seed + 1, so a restart rebuilds the same draws
   # File of the draw counts per band, which a restart reads to keep the draws. null: the builder puts it in the run's
-  # artifacts folder (resolvability_z_allocation.npz)
+  # artifacts folder (resolvability_z_allocation.npz), set by run.name and run.output_dir in global.yaml
   z_allocation_file: null
