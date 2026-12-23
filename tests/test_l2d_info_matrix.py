@@ -93,10 +93,17 @@ class InfoMatrixSchemaTest(_Recipe):
     def test_settings_fields(self):
         block = self.config(mbh(search=INFO_SEARCH, info_matrix={})).blocks["mbh"]
         self.assertEqual(
-            block.info_matrix.model_dump(), dict(more_accurate=True, steps=None, eps_every=None, distance_cap=None),
+            block.info_matrix.model_dump(),
+            dict(
+                more_accurate=True, steps=None, eps_every=None, distance_cap=None, refine_passes=0,
+                waveform_kwargs=None,
+            ),
         )
         steps = [[1e-3, 1e-4], [1e-5, 1e-6]]
-        given = dict(more_accurate=False, steps=steps, eps_every=3, distance_cap=0.5)
+        given = dict(
+            more_accurate=False, steps=steps, eps_every=3, distance_cap=0.5, refine_passes=3,
+            waveform_kwargs={"mode_selection_threshold": 1e-5},
+        )
         block = self.config(mbh(search=INFO_SEARCH, info_matrix=given)).blocks["mbh"]
         self.assertEqual(block.info_matrix.model_dump(), given)
 
@@ -107,6 +114,10 @@ class InfoMatrixSchemaTest(_Recipe):
         )
         self.assertRunError(
             "greater_than", f"{loc}.eps_every", blocks=mbh(search=INFO_SEARCH, info_matrix={"eps_every": 0})
+        )
+        self.assertRunError(
+            "greater_than_equal", f"{loc}.refine_passes",
+            blocks=mbh(search=INFO_SEARCH, info_matrix={"refine_passes": -1}),
         )
         for cap in (0, 0.0, -1.0):
             with self.subTest(distance_cap=cap):
@@ -163,6 +174,18 @@ class InfoMatrixSchemaTest(_Recipe):
             blocks=mbh(search={"search_type": "catalog", "spread": SPREAD, "fallback_spread": SPREAD}),
         )
 
+    def test_multimodal_loads_with_a_point_estimate_search(self):
+        points = self.run_dir / "mbh_modes.npy"
+        np.save(points, np.ones((2, 3, 11)))
+        search = {"search_type": "point_estimate", "search_path": str(points), "spread": SPREAD}
+        self.assertTrue(self.config(mbh(search={**search, "multimodal": True})).blocks["mbh"].search.multimodal)
+        self.assertFalse(self.config(mbh(search=search)).blocks["mbh"].search.multimodal)
+        for other in ({"search_type": "catalog", "spread": SPREAD}, {**search, "search_type": "samples"}):
+            self.assertRunError(
+                "value_error", "blocks.mbh.mbh.search", msg="multimodal seeds around several points per source",
+                blocks=mbh(search={**other, "multimodal": True}),
+            )
+
     def test_psd_takes_no_information_matrix(self):
         point = self.run_dir / "psd_point.npy"
         np.save(point, np.array([1.5e-11, 3e-15]))
@@ -181,7 +204,10 @@ class InfoMatrixSchemaTest(_Recipe):
         )
 
     def test_dump_reloads_the_keys(self):
-        info_matrix = {"more_accurate": False, "steps": [1e-3, 1e-5], "eps_every": 4, "distance_cap": 1.5}
+        info_matrix = {
+            "more_accurate": False, "steps": [1e-3, 1e-5], "eps_every": 4, "distance_cap": 1.5, "refine_passes": 2,
+            "waveform_kwargs": {"mode_selection_threshold": 1e-5},
+        }
         cfg = self.config(mbh(search=INFO_SEARCH, info_matrix=info_matrix))
         again = load_run(dump_run(cfg, self.run_dir / "resolved" / "run.yaml"))
         block = again.blocks["mbh"]
@@ -252,6 +278,15 @@ class InfoMatrixBuildTest(_Built):
         _, built = self.build(mbh(search=INFO_SEARCH))
         self.assertIsNone(built["mbh"].setup.search_interface.fallback_spread)
 
+    def test_multimodal_reaches_the_interface(self):
+        points = self.run_dir / "mbh_modes.npy"
+        np.save(points, np.ones((2, 3, 11)))
+        search = {"search_type": "point_estimate", "search_path": str(points), "spread": SPREAD}
+        _, built = self.build(mbh(search={**search, "multimodal": True}))
+        self.assertTrue(built["mbh"].setup.search_interface.multimodal)
+        _, built = self.build(mbh(search=search))
+        self.assertFalse(built["mbh"].setup.search_interface.multimodal)
+
     def test_per_leaf_priors_reach_the_interface_and_the_generator(self):
         from lisatools.globalfit.stock.l2d.blocks import base
 
@@ -304,6 +339,21 @@ class InfoMatrixBuildTest(_Built):
         self.assertIsInstance(setup.info_matrix_gen, InfoMatrixGenerator)
         self.assertEqual(setup.info_matrix_gen.eps_every, 2)
         self.assertIs(setup.info_matrix_gen.prior, setup.priors["emri"])
+
+    def test_refine_passes_and_waveform_kwargs_reach_the_generator(self):
+        point = self.run_dir / "emri_point.npy"
+        np.save(point, np.zeros(1))  # read only when the run seeds
+        search = {"search_type": "point_estimate", "search_path": str(point), "spread": "info_matrix"}
+        info_matrix = {"refine_passes": 3, "waveform_kwargs": {"mode_selection_threshold": 1e-5}}
+        _, built = self.build({"emri": {**EMRI_BLOCK, "search": search, "info_matrix": info_matrix}})
+        gen = built["emri"].setup.info_matrix_gen
+        self.assertEqual(gen.refine_passes, 3)
+        self.assertEqual(gen.waveform_kwargs, {"mode_selection_threshold": 1e-5})
+
+    def test_plain_route_by_default(self):
+        _, built = self.build(mbh(search=INFO_SEARCH))
+        gen = built["mbh"].setup.info_matrix_gen
+        self.assertEqual((gen.refine_passes, gen.waveform_kwargs), (0, {}))
 
     def test_search_interface_gets_the_string(self):
         _, built = self.build(mbh(search=INFO_SEARCH, info_matrix={"eps_every": 3}))

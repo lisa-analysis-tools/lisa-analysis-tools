@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal, NamedTuple, Annotated, TYPE_CHECKING, List
 import numpy as np
 from pydantic import (
-    BaseModel, ConfigDict, Field, NonNegativeFloat, PositiveFloat, PositiveInt, model_validator, Discriminator, Tag,
+    BaseModel, ConfigDict, Field, NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, model_validator,
+    Discriminator, Tag,
     field_validator,
 )
 
@@ -31,7 +32,7 @@ ENGINE_WAVEFORM_KWARGS = frozenset({
 MOVE_MODULES = ("eryn.moves", "lisatools.sampling.moves.skymodehop")
 # filled by the block builder (e.g. MBHBlock.filled_move_kwargs); the YAML gives only `which` and the weight
 ENGINE_MOVE_KWARGS = {"SkyMove": frozenset({"ind_map", "coord_frame", "to_lisa_frame", "from_lisa_frame"})}
-ENGINE_PRIOR_KWARGS = frozenset({"observation_time",})  # filled from GeneralSetup
+ENGINE_PRIOR_KWARGS = frozenset({"observation_time", "orbits", "reference_time"})  # filled from GeneralSetup
 
 # flow: classes and the arguments the builder fills (make_flow_move); eryn.flows imports torch only for
 # the torch classes, on lookup
@@ -168,7 +169,7 @@ class AdaptiveRepeatsSpec(_Spec):
 
 class TemperingSpec(_Spec):
     ntemps: PositiveInt | None = None  # None -> sampler.ntemps
-    ratio: float = Field(default=1.2, gt=1.0)  # geometric ladder: betas = ratio ** -arange(ntemps)
+    ratio: float | None = Field(default=1.2, gt=1.0)  # geometric ladder: betas = ratio ** -arange(ntemps)
     # the hottest rung's temperature: its beta becomes 1 / Tmax, the other rungs stay ratio ** -k
     Tmax: float | None = Field(default=None, gt=1.0)
     # the ladder itself, coldest first (strictly decreasing, in (0, 1]); replaces ntemps, ratio and Tmax
@@ -258,6 +259,14 @@ class InfoMatrixSpec(_Spec):
     # cap of the starting scatter: each principal axis of the scatter is shortened until one sigma along it
     # changes the waveform by at most this <dh|dh>; None -> no cap
     distance_cap: PositiveFloat | None = None
+    # largest number of passes of the refined route, for sources whose parameters are strongly correlated (EMRIs):
+    # the derivatives are taken along directions the matrix finds itself (the principal axes of the pass before)
+    # and `steps` / `eps_every` are not used; 0 -> the plain route, derivatives along the parameters
+    refine_passes: NonNegativeInt = 0
+    # keyword arguments added to every waveform call of the information matrix, over the block's runtime_kwargs
+    # (e.g. a lower mode_selection_threshold: derivatives need a smoother waveform than the likelihood does);
+    # None -> the waveform as the likelihood calls it
+    waveform_kwargs: dict[str, Any] | None = None
 
 
 class SearchSpec(_Spec):
@@ -269,7 +278,8 @@ class SearchSpec(_Spec):
     psd/galfor. The psd max-likelihood search runs whatever the seeding. ``spread`` scatters the walkers
     around a point: numbers, or ``info_matrix`` for the covariance from the information matrix at each
     source's point (mbh, emri, sobbh; a ``catalog`` or ``point_estimate`` search over all parameters, with the
-    block's ``info_matrix`` settings). ``kwargs`` are the interface
+    block's ``info_matrix`` settings). ``multimodal`` (a ``point_estimate`` search) seeds each source around
+    several points, the modes of its posterior, with equal shares of the walkers. ``kwargs`` are the interface
     class's own arguments (e.g. ``evolve_to_data_start`` of the GB interface), checked against that class
     at load.
     """
@@ -287,6 +297,9 @@ class SearchSpec(_Spec):
     # with spread "info_matrix": the numeric spread (same forms as spread) of a source whose information matrix
     # cannot be computed (e.g. a search point on the edge of the prior); None -> such a source stops the run
     fallback_spread: float | list[float] | list[list[float]] | list[list[list[float]]] | None = None
+    # point_estimate only: several points per source, one per mode of its posterior (a file per source holds
+    # (num_modes, num_dim) rows; sources may have different numbers); the walkers are split evenly over the modes
+    multimodal: bool = False
     is_eryn_backend: bool = False  # search results are an eryn backend, already in the sampling basis
     max_resample_tries: PositiveInt = 50  # redraws of walkers that land outside the prior around a point value
     kwargs: dict[str, Any] = Field(default_factory=dict)  # the interface class's own arguments
@@ -302,6 +315,11 @@ class SearchSpec(_Spec):
             )
         if self.search_type in ("catalog", "point_estimate") and self.spread is None:
             raise ValueError(f"search_type {self.search_type!r} needs spread.")
+        if self.multimodal and self.search_type != "point_estimate":
+            raise ValueError(
+                f"multimodal seeds around several points per source: it needs search_type point_estimate, not "
+                f"{self.search_type!r}."
+            )
         if self.spread == "info_matrix":
             if self.search_type not in ("catalog", "point_estimate"):
                 raise ValueError(
@@ -800,7 +818,7 @@ class SourceBlock(MoveBlock):
             nleaves_min=nleaves,
             ndim=info["ndim"],
             num_prop_repeats=self.num_prop_repeats,
-            betas=make_betas(self.tempering, ctx.cfg.sampler.ntemps),
+            betas=make_betas(self.tempering, ctx.cfg.sampler.ntemps, ndim=info["ndim"]),
             inner_moves=make_inner_moves(self, self.filled_move_kwargs(ctx, info)),
             injection=injection,
             search_interface=search_interface,
@@ -846,7 +864,7 @@ def resolve_td_generator(block: SourceBlock, ctx: BuildContext) -> TDGenerator |
     return td._replace(init_kwargs={**deepcopy(td.init_kwargs), **engine})
 
 
-def make_betas(tempering: TemperingSpec | None, default_ntemps: int):
+def make_betas(tempering: TemperingSpec | None, default_ntemps: int, ndim: int) -> np.ndarray | None:
     import numpy as np
 
     if tempering is None:
@@ -854,9 +872,13 @@ def make_betas(tempering: TemperingSpec | None, default_ntemps: int):
     if tempering.betas is not None:
         return np.asarray(tempering.betas, dtype=float)
     ntemps = tempering.ntemps or default_ntemps
-    betas = 1.0 / tempering.ratio ** np.arange(ntemps)
-    if tempering.Tmax is not None:
-        betas[-1] = 1.0 / tempering.Tmax
+    if tempering.ratio is None:
+        from eryn.moves.tempering import make_ladder
+        betas = make_ladder(ndim=ndim, ntemps=ntemps, Tmax=tempering.Tmax)
+    else:
+        betas = 1.0 / tempering.ratio ** np.arange(ntemps)
+        if tempering.Tmax is not None:
+            betas[-1] = 1.0 / tempering.Tmax
     return betas
 
 def make_search_interface(block: BlockBase, info: dict[str, Any], defaults: dict[str, Any] | None = None):
@@ -884,6 +906,7 @@ def make_search_interface(block: BlockBase, info: dict[str, Any], defaults: dict
         # "info_matrix" as it is: the interface computes the covariances when it seeds
         spread=spec.spread if spec.spread is None or isinstance(spec.spread, str) else np.asarray(spec.spread, dtype=float),
         fallback_spread=None if spec.fallback_spread is None else np.asarray(spec.fallback_spread, dtype=float),
+        multimodal=spec.multimodal,
         is_eryn_backend=spec.is_eryn_backend,
         periodic=info["periodic"],
         max_resample_tries=spec.max_resample_tries,
@@ -1002,7 +1025,7 @@ def make_priors(block: BlockBase, general, reference_time: float | None=None) ->
         # the source observation time is defined wrt the reference time, so 
         # in the prior we have to account for the time shift between the reference time and the data start
         shift = 0.0 if reference_time is None else general.data_t0 - reference_time
-        engine = {"observation_time": general.Tobs + shift}
+        engine = {"observation_time": general.Tobs + shift, "orbits": general.orbits, "reference_time": reference_time}
         accepted = accepted_kwargs(factory)
 
         kwargs = deepcopy(block.priors.kwargs)

@@ -132,3 +132,52 @@ untested thing"; they reverted the waveform code to the remote version. Rule: an
 however well it tests on one card, goes in a worktree first, also when the user's own related edit sits uncommitted
 in the main checkout (copy their diff into the worktree instead). The main checkout is what the next submission
 runs. An offer I made ("in a worktree") stays binding when the user says "yes".
+
+## 2026-12-02 - restrict the visible cards, do not just pick a device
+
+While the production run held cards 0-6 I ran two check scripts that selected card 7 with
+`cupy.cuda.Device(7)` but left every card visible. JAX initialises every visible card and builds constants on
+its default device (card 0), and cupy returns to device 0 when a device context ends, so those processes touched
+a production card. Rule: any script I run next to a production job sets `CUDA_VISIBLE_DEVICES` to the card I am
+allowed, in the script itself and before cupy or JAX are imported, and addresses it as device 0. A device id
+argument alone is never enough. Comparisons between a process that sees every card and one that sees a single
+card are not valid either.
+
+## 2026-12-02 - a test on a shared card needs a memory bound and a time limit
+
+A scratch script of mine kept 300 FFT results alive (62 GiB) on card 7 while another user's job and another
+session's job of the same user were running there, then hung for ten minutes on the resulting error because a
+helper thread was never stopped. The other session's job died with an out-of-memory error at that time and had to
+be restarted. Earlier the same day two scripts let JAX start before `XLA_PYTHON_CLIENT_PREALLOCATE=false` was set,
+which reserved most of the card's free memory for a few seconds.
+Rules for anything I run on a card that is not mine alone: work out the peak allocation before running and keep it
+well under the free memory I read first; never accumulate results in a loop; helper threads are daemons and are
+stopped in a `finally`; every run has a hard `timeout`; any process that may import JAX sets the preallocation flag
+itself. Check who else is on the card before each run, not once per session.
+
+## 2026-12-18 - ask what was already run; flow fixes are general and keep the full posterior
+
+For the MBH flow I recommended, as a first step, the flow on all columns with one whitening per source, and as the
+fix a label read from the MBHB sky lattice with proposals kept inside the walker's current image. The user had
+already run the first (extremely poor; no log of it was left, so the run logs could not tell me) and rejected the
+second: a fix written for one source type is not general, and a flow that only proposes inside one mode is not a
+sample of the full posterior. The chain agreed on generality: the fixed lattice cut connected structure on 3 of 20
+sources, which a search for empty gaps in each column left whole.
+Rules: before recommending something that is a config switch away, ask whether it has been run; a missing log is
+not evidence that it has not. A change to the flow goes in Eryn as a general mechanism (here: the whitening), not
+as source-specific labels in lisatools. A flow proposal stays a sampler of the whole posterior of its condition.
+
+## 2026-12-18 - offer a validation run, do not plan it as my task
+
+- I put two 20-30 hour GPU runs into the implementation plan of the mode-aware whitening. The user: "I would
+  skip the runs. I am planning a new run to test other gmm tweaks, so running this can be part of that run as
+  well. Focus on the implementation."
+- Rule: when a change needs a long run to be judged, plan the code, the tests and the log lines that make the
+  run readable, and ask whether the run can ride on one the user already plans. Do not schedule long GPU
+  runs of my own as plan tasks.
+
+## Keep fixes on their original base
+
+When a fix has already been merged into a feature branch, check the original
+fix commit and worktree before editing. Keep follow-up fixes intended for
+l2d-dev on codex/recursive-tdi, independent of the EMRI integration worktree.

@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from eryn.moves import StretchMove
+from eryn.prior import ProbDistContainer, uniform_dist
 
 from lisatools.globalfit.moves.addremovemove import ResidualAddOneRemoveOneMove
 
@@ -23,8 +24,9 @@ NTEMPS, NWALKERS, NLEAVES, NDIM = 4, 6, 2, 3
 def _build_move(num_repeats=10, permute_every=20, branch_name="gb"):
     """Construct the move with inert collaborators.
 
-    ``__init__`` only stores ``acs`` / ``transform_fn`` / ``priors`` and builds
-    one TemperatureControl per leaf, so none of them need to be real here.
+    ``__init__`` only stores ``acs`` / ``transform_fn`` and builds one
+    TemperatureControl per leaf, so they need not be real here; the prior must
+    have the branch's dimension.
     """
     return ResidualAddOneRemoveOneMove(
         branch_name=branch_name,
@@ -35,7 +37,7 @@ def _build_move(num_repeats=10, permute_every=20, branch_name="gb"):
         acs=None,
         num_repeats=num_repeats,
         transform_fn=None,
-        priors=None,
+        priors={branch_name: ProbDistContainer({i: uniform_dist(0.0, 1.0) for i in range(NDIM)})},
         inner_moves=[StretchMove()],
         permute_every=permute_every,
     )

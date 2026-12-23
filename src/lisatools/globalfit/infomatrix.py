@@ -18,13 +18,18 @@ import numpy as np
 from eryn.utils import TransformContainer
 
 from .. import domains
-from ..diagnostic import _place_on_grid, covariance, estimate_eps, info_matrix, inner_product
+from ..diagnostic import (
+    _place_on_grid, _stencil_problem, covariance, estimate_eps, info_matrix, inner_product, refine_info_matrix,
+)
 
 # the waveform-distance cap of :class:`InfoMatrixGenerator`
 CAP_TOLERANCE = 1.5  # a direction within ``CAP_TOLERANCE * distance_cap`` at one sigma is left alone
 CAP_FLOOR = 1e-4  # smallest extent a capped direction can get
 CAP_HALVINGS = 8  # bisection steps in log(extent) between the floor and 1
 CAP_EDGE_HALVINGS = 30  # bisection steps for the last point inside the prior along an axis
+# ``refine_passes``: the directions count as uncorrelated once the smallest eigenvalue of the matrix along them,
+# scaled to unit diagonal, exceeds this
+REFINE_TARGET = 0.1
 
 
 def _to_host(arr) -> np.ndarray:
@@ -152,7 +157,9 @@ class InfoMatrixGenerator:
       part: ``len(ladder)`` derivatives per parameter), with the number of calls since they were
       estimated. ``leaf=None`` is a leaf like any other. The ladder steps whose stencil leaves the support
       of ``prior`` are skipped (near a parameter edge the transform to the waveform parameters gives NaN,
-      which can crash a GPU waveform instead of raising).
+      which can crash a GPU waveform instead of raising). A call that reuses the cached steps tests them
+      at its own point in the same way: a parameter whose cached step leaves the prior there gets a step
+      estimated at that point, for that call only; the cache is not changed.
 
     The waveform, the PSD and the grid are call arguments and are never stored: they differ between the
     starting scatter and the proposal (and between calls of the proposal). The object therefore survives
@@ -178,6 +185,16 @@ class InfoMatrixGenerator:
     where it meets it. The covariances then come from the capped information matrix (see :meth:`_cap`).
     Calls without the flag, and every call of a generator without ``distance_cap``, are not capped.
 
+    **Refined directions.** Where the parameters are strongly correlated (an EMRI), a weak direction of ``M`` is
+    a near-cancellation between large derivatives along the parameters, and no step of a ladder gives them
+    accurately enough. With ``refine_passes``, ``M`` is taken along directions the matrix finds itself
+    (:func:`lisatools.diagnostic.refine_info_matrix`): the first pass uses the parameters' own axes, each next
+    pass the principal axes of the one before, until the directions are close to uncorrelated or the passes are
+    spent (then with a warning). Each direction is scaled to unit waveform distance, so no step ladder is
+    needed: ``steps`` and ``eps_every`` are not used. The directions of a leaf are cached and start its next
+    call, which then usually takes one pass. Everything after ``M`` (prior precision, ``betas``, the cap) is
+    the same. Calls with ``in_proposal_basis`` take the plain route whatever ``refine_passes`` is.
+
     Args:
         prior: Prior of the branch in the basis of ``point``: an object with
             ``rvs(size=n) -> (n, ndim)`` array (e.g. an eryn ``ProbDistContainer``) and, for the skipped
@@ -187,24 +204,35 @@ class InfoMatrixGenerator:
         steps: Step ladder(s) passed to :func:`~lisatools.diagnostic.estimate_eps`.
         eps_every: Re-estimate the steps of a leaf once they have been used for this many calls
             (``eps_every=2``: estimated on calls 1, 3, 5, ... of that leaf). ``None``: estimate once per
-            leaf and never again (until :meth:`clear`).
+            leaf and never again (until :meth:`clear`). A call that estimates only the steps that leave
+            the prior at its point (see above) counts as a call that used the cached steps.
         num_prior_draws: Number of prior draws for the prior precision.
         seed: Seed of those draws.
         proposal_basis: :class:`ProposalBasis` of the calls with ``in_proposal_basis=True``. ``None``: there
             is none and those calls raise.
         distance_cap: Target waveform distance ``<dh|dh>`` at one sigma of the calls with ``cap=True``.
             ``None``: there is no cap, whatever the call asks.
+        refine_passes: Largest number of passes of the refined directions (see above). 0: the plain route,
+            derivatives along the parameters with the steps of the ladder.
+        waveform_kwargs: Keyword arguments added to every waveform call (derivatives and cap), e.g. a lower
+            mode threshold than the likelihood uses: derivatives need a smoother waveform than the
+            likelihood does.
 
     Attributes:
         last: Diagnostics of the last successful call (empty before it): ``leaf``, ``basis`` (name of the
             proposal basis, ``None`` for the sampling basis), ``point`` (in that basis), ``eps``
-            (steps used), ``estimated`` (whether the steps were estimated in that call),
+            (steps used in that call, also those estimated for it alone), ``estimated`` (whether the
+            cached steps of the leaf were estimated in that call),
             ``info_matrix`` (``M``), ``condition`` (largest / smallest eigenvalue of
             ``M + diag(prior_precision)`` scaled to unit diagonal), ``time`` (seconds) and, of the
             distance cap, ``extents`` (the fraction ``r_k`` of its one sigma each principal axis keeps, in
             ascending order of the eigenvalues; all ones when the cap did not run), ``capped`` (number of
             ``r_k < 1``) and ``cap_waveforms`` (waveform calls the cap spent). ``info_matrix`` and
-            ``condition`` are those of the matrix before the cap.
+            ``condition`` are those of the matrix before the cap. ``refine`` is ``None`` on the plain route;
+            on the refined one it holds ``passes`` (taken in that call), ``smallest_eigenvalue`` (of the
+            matrix along the last directions, scaled to unit diagonal) and ``step_change`` (largest relative
+            change of a standard deviation between two derivative steps), ``eps`` is empty and
+            ``estimated`` tells whether the leaf started from the plain axes.
     """
 
     def __init__(
@@ -217,10 +245,16 @@ class InfoMatrixGenerator:
         seed: Optional[int] = 0,
         proposal_basis: Optional[ProposalBasis] = None,
         distance_cap: Optional[float] = None,
+        refine_passes: int = 0,
+        waveform_kwargs: Optional[dict] = None,
     ):
         if distance_cap is not None and not distance_cap > 0.0:
             raise ValueError(f"InfoMatrixGenerator: distance_cap must be positive or None; got {distance_cap}.")
+        if refine_passes < 0:
+            raise ValueError(f"InfoMatrixGenerator: refine_passes must not be negative; got {refine_passes}.")
         self.distance_cap = distance_cap
+        self.refine_passes = refine_passes
+        self.waveform_kwargs = dict(waveform_kwargs or {})
         self.prior = prior
         self.more_accurate = more_accurate
         self.steps = steps
@@ -233,6 +267,8 @@ class InfoMatrixGenerator:
         # leaf -> [steps, number of calls since they were estimated]; one cache per basis
         self._steps_cache: dict = {}
         self._steps_cache_proposal: dict = {}
+        # leaf -> directions of its last refined matrix (sampling basis)
+        self._directions_cache: dict = {}
         self.last: dict = {}
 
     @staticmethod
@@ -303,11 +339,12 @@ class InfoMatrixGenerator:
         return self._prior_precisions[key]
 
     def clear(self, leaf: Optional[Hashable] = None) -> None:
-        """Drop the cached steps of ``leaf`` (in both bases); of all leaves when called without argument.
+        """Drop the cached steps (in both bases) and directions of ``leaf``; of all leaves when called without
+        argument.
 
-        (So the steps cached under the key ``None`` are dropped with all the others.)
+        (So what is cached under the key ``None`` is dropped with all the others.)
         """
-        for cache in (self._steps_cache, self._steps_cache_proposal):
+        for cache in (self._steps_cache, self._steps_cache_proposal, self._directions_cache):
             if leaf is None:
                 cache.clear()
             else:
@@ -349,12 +386,17 @@ class InfoMatrixGenerator:
 
         Raises:
             ValueError: If the steps cannot be estimated or the information matrix is not finite. The
-                message names the leaf and the point; no steps are cached for that call. Also if
+                message names the leaf and the point; no steps are cached for that call. This includes a
+                call with cached steps whose stencil leaves the prior at ``point`` and for which no step
+                fits there (e.g. ``point`` outside the prior); the waveform is then not called. Also if
                 ``in_proposal_basis`` is asked of a generator without ``proposal_basis``, and if the
-                cap cannot evaluate the waveform at ``point``.
+                cap cannot evaluate the waveform at ``point``. With ``refine_passes``: if ``point`` is
+                outside the prior, or if along a direction no step fits inside it.
         """
         start = time.perf_counter()
         point = np.array(_to_host(point), dtype=float)
+        if self.waveform_kwargs:
+            waveform = partial(waveform, **self.waveform_kwargs)
 
         if in_proposal_basis:
             basis = self.proposal_basis
@@ -388,30 +430,49 @@ class InfoMatrixGenerator:
         if parameter_transforms is not None:
             kwargs["parameter_transforms"] = parameter_transforms
 
-        cached = steps_cache.get(leaf)
-        estimated = cached is None or (self.eps_every is not None and cached[1] >= self.eps_every)
-        if estimated:
+        refine = None
+        if self.refine_passes and basis is None:
+            info, refine, estimated = self._refined(point, waveform, leaf, kwargs)
+            eps = np.zeros(0)
+        else:
+            cached = steps_cache.get(leaf)
+            estimated = cached is None or (self.eps_every is not None and cached[1] >= self.eps_every)
             try:
                 support = _PriorSupport(self.prior_of(leaf), basis)
-                eps = estimate_eps(waveform, point, steps=self.steps, prior=support, **kwargs)
+                if estimated:
+                    eps = estimate_eps(waveform, point, steps=self.steps, prior=support, **kwargs)
+                else:
+                    # the cached steps are from another point: a step whose stencil leaves the prior here is
+                    # estimated again for this call only (written back, edge steps would shrink the leaf's steps)
+                    eps = cached[0].copy()
+                    redo = [
+                        i
+                        for i, step in enumerate(eps)
+                        if _stencil_problem(
+                            step, point, i, self.more_accurate, kwargs.get("parameter_transforms"), support
+                        )
+                    ]
+                    if redo:
+                        steps = self.steps
+                        if steps is not None and np.ndim(steps[0]) != 0:
+                            steps = [steps[i] for i in redo]
+                        eps[redo] = estimate_eps(waveform, point, deriv_inds=redo, steps=steps, prior=support, **kwargs)
             except ValueError as error:
                 raise ValueError(
                     f"InfoMatrixGenerator: the steps of leaf {leaf} could not be estimated at point "
                     f"{point.tolist()}: {error}"
                 ) from error
-        else:
-            eps = cached[0]
 
-        info = info_matrix(eps, waveform, point, **kwargs)
-        if not np.all(np.isfinite(info)):
-            raise ValueError(
-                f"InfoMatrixGenerator: the information matrix of leaf {leaf} is not finite at point "
-                f"{point.tolist()} (steps {np.asarray(eps).tolist()}):\n{info}"
-            )
+            info = info_matrix(eps, waveform, point, **kwargs)
+            if not np.all(np.isfinite(info)):
+                raise ValueError(
+                    f"InfoMatrixGenerator: the information matrix of leaf {leaf} is not finite at point "
+                    f"{point.tolist()} (steps {np.asarray(eps).tolist()}):\n{info}"
+                )
 
-        if estimated:
-            cached = steps_cache[leaf] = [eps, 0]
-        cached[1] += 1
+            if estimated:
+                cached = steps_cache[leaf] = [eps, 0]
+            cached[1] += 1
 
         capped_info, extents, cap_waveforms = info, np.ones(len(point)), 0
         if cap and self.distance_cap is not None:
@@ -446,8 +507,51 @@ class InfoMatrixGenerator:
             extents=extents,
             capped=int(np.sum(extents < 1.0)),
             cap_waveforms=cap_waveforms,
+            refine=refine,
         )
         return cov
+
+    def _refined(self, point: np.ndarray, waveform: Callable, leaf: Optional[Hashable], kwargs: dict) -> tuple:
+        """Information matrix along refined directions (see the class), in the sampling basis.
+
+        Starts from the directions of the leaf's last call, from the plain axes without one.
+
+        Args:
+            point: Point in the sampling basis.
+            waveform: The caller's waveform (with ``waveform_kwargs``).
+            leaf: Leaf of the call.
+            kwargs: Arguments shared with the plain route (inner product, stencil, grid, transform).
+
+        Returns:
+            ``(information matrix, the ``refine`` entry of ``last``, whether the leaf started from the plain axes)``.
+
+        Raises:
+            ValueError: If the refinement fails or the matrix is not finite, naming the leaf and the point.
+        """
+        directions = self._directions_cache.get(leaf)
+        try:
+            result = refine_info_matrix(
+                waveform, point, directions=directions, passes=self.refine_passes, target=REFINE_TARGET,
+                prior=_PriorSupport(self.prior_of(leaf)), **kwargs,
+            )
+            passes, result = len(result), result[-1]
+            if not np.all(np.isfinite(result["info"])):
+                raise ValueError(f"the matrix is not finite:\n{result['info']}")
+        except ValueError as error:
+            raise ValueError(
+                f"InfoMatrixGenerator: the information matrix of leaf {leaf} could not be refined at point "
+                f"{point.tolist()}: {error}"
+            ) from error
+        smallest = float(result["smallest_eigenvalue"])
+        if not smallest > REFINE_TARGET:
+            warnings.warn(
+                f"InfoMatrixGenerator: leaf {leaf}: after {passes} passes the directions of the information matrix "
+                f"are still correlated (smallest eigenvalue {smallest:.2e}, wanted above {REFINE_TARGET}): its "
+                "weak directions may be wrong. More refine_passes may help."
+            )
+        self._directions_cache[leaf] = result["directions"]
+        refine = dict(passes=passes, smallest_eigenvalue=smallest, step_change=float(result["step_change"]))
+        return result["info"], refine, directions is None
 
     def _cap(
         self,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import Any, List, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
@@ -13,7 +14,7 @@ from ..detector import LISAModel
 from ..diagnostic import snr as snr_func
 from ..sensitivity import A1TDISens, Sensitivity
 from ..utils.constants import *
-from ..utils.utility import get_array_module
+from ..utils.utility import asnumpy, get_array_module
 from .waveformbase import AETTDIWaveform, SNRWaveform
 
 if TYPE_CHECKING:
@@ -873,6 +874,79 @@ def sobhb_evolve_frequency_phase(
     return f_end, phi_end
 
 
+@functools.lru_cache(maxsize=1)
+def _mbhb_phase_shift():
+    """``jit(vmap(...))`` of ``[imr_phase_22(tau) - imr_phase_22(tau_ref)] / 2`` per source (phentax internals)."""
+    try:
+        import jax
+        from phentax.core.internals import _compute_waveform_params
+        from phentax.core.phase import compute_phase_coeffs_22, imr_phase  # phentax.core.phase enables x64
+        from phentax.utils.utility import second_to_mass
+    except ImportError as err:
+        raise ImportError("mbhb_phase_at_time requires phentax (and jax).") from err
+
+    def shift(m1, m2, chi1, chi2, tau_ref, tau):
+        # * t_min and t_ref are given, so no t(f) root solve is used; f_min and f_ref are placeholders
+        params = _compute_waveform_params(
+            m1, m2, chi1, chi2, 1.0, 0.0, 0.0, 0.0, 1e-4, 1e-4, t_min=tau_ref, t_ref=tau_ref
+        )
+        params, coeffs = compute_phase_coeffs_22(params)
+
+        def phase_22(tau_s):
+            return imr_phase(second_to_mass(tau_s, params.total_mass), params.eta, coeffs)
+
+        return 0.5 * (phase_22(tau) - phase_22(tau_ref))
+
+    return jax.jit(jax.vmap(shift))
+
+
+def mbhb_phase_at_time(
+        m1: float,
+        m2: float,
+        chi1: float,
+        chi2: float,
+        phi_ref: float,
+        t_ref: float,
+        t: float,
+        merger_time: float = 0.0,
+    ):
+    """Reference phase of a phentax ``IMRPhenomTHM`` MBHB at time ``t``, from its reference phase at ``t_ref``.
+
+    phentax writes the phase of mode ``(l, m)`` as ``imr_phase_lm(t) - (m / 2) imr_phase_22(t_ref)`` and enters
+    ``phi_ref`` through ``Y_lm(iota, pi / 2 - phi_ref)``, so the strain depends on ``(phi_ref, t_ref)`` only
+    through ``phi_ref - imr_phase_22(t_ref) / 2``. The waveform with ``phi_ref`` at ``t_ref`` is then the one with
+    ``phi_ref + [imr_phase_22(t) - imr_phase_22(t_ref)] / 2`` at ``t``, higher modes included.
+
+    Use it to map the coalescence phase (``PhenomTHM*Waveform(use_coalescence_time=True)``, phentax ``t_ref = 0``)
+    to the phase at the block's ``waveform_t0`` (``use_coalescence_time=False``, phentax ``t_ref = -merger_time``)::
+
+        phi_0 = mbhb_phase_at_time(m1, m2, chi1, chi2, phi_c, t_ref=t_c, t=0.0, merger_time=t_c)
+
+    Args:
+        m1, m2: component masses (Msun), as the waveform takes them (in the stock basis, from ``logM, Q``).
+        chi1, chi2: aligned spins.
+        phi_ref: the phase (rad) at ``t_ref``.
+        t_ref, t: times (s) of the given and of the wanted phase, on the clock of ``merger_time``.
+        merger_time: time (s) of the 22-mode amplitude peak: the waveform's ``merger_time`` (SSB, from the block's
+            ``waveform_t0``), the ``t_c`` the prior's transform outputs. Not the raw chain column: with
+            ``frame: lisa`` priors that is the LISA-frame time. Default 0: ``t`` and ``t_ref`` are measured from
+            the peak, as in phentax.
+
+    Returns:
+        The phase at ``t`` in ``[0, 2 pi)``; arguments broadcast (numpy or cupy in, numpy out, a float for
+        all-scalar input). Runs on JAX's default device.
+    """
+    args = (m1, m2, chi1, chi2, phi_ref, t_ref, t, merger_time)
+    m1, m2, chi1, chi2, phi_ref, t_ref, t, merger_time = np.broadcast_arrays(
+        *(np.asarray(asnumpy(a), dtype=np.float64) for a in args)
+    )
+    shape = m1.shape
+    flat = [a.ravel() for a in (m1, m2, chi1, chi2, t_ref - merger_time, t - merger_time)]
+    shift = np.asarray(_mbhb_phase_shift()(*flat)).reshape(shape)
+    phi = np.mod(phi_ref + shift, 2 * np.pi)
+    return float(phi) if phi.ndim == 0 else phi
+
+
 def psi_rotation_icrs_to_ecliptic(lam_ecl, beta_ecl):
     """Polarization-basis rotation ``chi`` such that ``psi_ecl = psi_icrs - chi``.
 
@@ -1047,6 +1121,12 @@ def to_lisa_frame(t: float | np.ndarray,
     dec_or_beta = np.atleast_1d(dec_or_beta)
     psi = np.atleast_1d(psi)
 
+    input_shape = t.shape
+    t = t.flatten()
+    ra_or_lambda = ra_or_lambda.flatten()
+    dec_or_beta = dec_or_beta.flatten()
+    psi = psi.flatten()
+
     t_abs = t_ref + t
     centroid_position, x_lisa, y_lisa, z_lisa = _get_orbital_quantities(orbits, t_abs)
     
@@ -1079,7 +1159,7 @@ def to_lisa_frame(t: float | np.ndarray,
     v_lisa = np.cross(k, u_lisa)
     psi_lisa = np.arctan2(_dot(p, v_lisa), _dot(p, u_lisa)) % (2 * np.pi)
 
-    return output_fun(t_lisa - t_ref), output_fun(lambd_lisa), output_fun(beta_lisa), output_fun(psi_lisa)
+    return output_fun((t_lisa - t_ref).reshape(input_shape)), output_fun(lambd_lisa.reshape(input_shape)), output_fun(beta_lisa.reshape(input_shape)), output_fun(psi_lisa.reshape(input_shape))
 
 def from_lisa_frame(t_lisa: float | np.ndarray,
                     lambd_lisa: float | np.ndarray,
@@ -1116,6 +1196,12 @@ def from_lisa_frame(t_lisa: float | np.ndarray,
     lambd_lisa = np.atleast_1d(lambd_lisa)
     beta_lisa = np.atleast_1d(beta_lisa)
     psi_lisa = np.atleast_1d(psi_lisa)
+
+    input_shape = t_lisa.shape
+    t_lisa = t_lisa.flatten()
+    lambd_lisa = lambd_lisa.flatten()
+    beta_lisa = beta_lisa.flatten()
+    psi_lisa = psi_lisa.flatten()
     
     t_lisa_abs = t_ref + t_lisa
     t_approx = t_lisa_abs
@@ -1166,4 +1252,4 @@ def from_lisa_frame(t_lisa: float | np.ndarray,
     v = np.cross(k, u)
     psi = np.arctan2(_dot(p, v), _dot(p, u)) % (2 * np.pi)
 
-    return output_fun(t), output_fun(ra_or_lambda), output_fun(dec_or_beta), output_fun(psi)
+    return output_fun(t.reshape(input_shape)), output_fun(ra_or_lambda.reshape(input_shape)), output_fun(dec_or_beta.reshape(input_shape)), output_fun(psi.reshape(input_shape))

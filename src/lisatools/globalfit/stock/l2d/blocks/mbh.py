@@ -10,6 +10,7 @@ from .base import (
     GENERIC_MOVES, GENERIC_SOURCE_MOVE_FILLED, RESIDUAL_MOVE, SPECIAL_MOVES, SPECIAL_SOURCE_MOVE_FILLED,
     BuildContext, ClassSpec, PEMove, SourceBlock,
 )
+from .utility import find_class
 
 
 def sky_ind_map(basis: list[str], names: dict[str, str]) -> dict[str, int]:
@@ -71,6 +72,22 @@ class MBHBlock(SourceBlock):
         "MBHMoveBuilder": PEMove(GENERIC_MOVES, GENERIC_SOURCE_MOVE_FILLED, forwards_to=RESIDUAL_MOVE),
     }
 
+    def metadata_comment(self, ctx: BuildContext) -> str:
+        """The epoch comment, plus how the postprocessing writes the phase of a run that samples the coalescence
+        phase (``SubmissionWriter._mbh_output_corrections``)."""
+        from lisatools.sources.bbh.waveform import PhenomTHMWaveformBase
+
+        comment = super().metadata_comment(ctx)
+        cls = find_class(self.waveform.class_name, self.WAVEFORM_MODULES)
+        if not (issubclass(cls, PhenomTHMWaveformBase) and cls.phase_at_coalescence(self.waveform.kwargs)):
+            return comment
+        return comment + (
+            " The sampled phase is the coalescence phase (use_coalescence_time). In the postprocessing, each "
+            "posterior sample's phase is moved with the phentax phase evolution of its own masses and spins from the "
+            "coalescence to t_init, so the written phase_at_reference_time is the phase at t_init (the waveform "
+            "takes it with use_coalescence_time false)."
+        )
+
     pe_move: ClassSpec = Field(default_factory=lambda: ClassSpec.model_validate({
         "class": "TDMBHSpecialMove",
         "kwargs": dict(
@@ -88,9 +105,13 @@ class MBHBlock(SourceBlock):
         if not any(move.class_name == "SkyMove" for move in self.inner_moves or []):
             return {}
         ind_map = sky_ind_map(info["basis"], self.SKY_BASIS)
-        to_lisa, from_lisa = make_sky_wrappers(ctx.general.orbits, self.waveform_t0(ctx), ind_map)
-        return {
-            "SkyMove": dict(
-                ind_map=ind_map, coord_frame="icrs", to_lisa_frame=to_lisa, from_lisa_frame=from_lisa
-            )
-        }
+
+        if self.priors.kwargs.get("frame", "ssb") == "ssb":
+            to_lisa, from_lisa = make_sky_wrappers(ctx.general.orbits, self.waveform_t0(ctx), ind_map)
+            return {
+                "SkyMove": dict(
+                    ind_map=ind_map, coord_frame="icrs", to_lisa_frame=to_lisa, from_lisa_frame=from_lisa, wrap_psi=False
+                )
+            }
+        else:
+            return {"SkyMove": dict(ind_map=ind_map, coord_frame="lisa", wrap_psi=False)}

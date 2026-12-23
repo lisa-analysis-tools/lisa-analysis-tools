@@ -2,6 +2,7 @@
 
 import copy
 import unittest
+import warnings
 
 import numpy as np
 from eryn.priors import ProbDistContainer, UniformDistribution
@@ -12,6 +13,7 @@ from lisatools.globalfit.infomatrix import (
     PROPOSAL_BASES, InfoMatrixGenerator, ProposalBasis, _PriorSupport, chirp_basis,
 )
 from tests.test_diagnostic_info_matrix import DF, N_FREQ, make_setup, wave_packet
+from tests.test_diagnostic_info_matrix_directions import Toy, variance_ratios
 
 NDIM = 4
 LADDER = 10  # default ladder length of estimate_eps
@@ -176,9 +178,10 @@ class InfoMatrixGeneratorTest(unittest.TestCase):
             set(last),
             {
                 "leaf", "basis", "point", "eps", "estimated", "info_matrix", "condition", "time",
-                "extents", "capped", "cap_waveforms",
+                "extents", "capped", "cap_waveforms", "refine",
             },
         )
+        self.assertIsNone(last["refine"])
         np.testing.assert_array_equal(last["extents"], np.ones(NDIM))
         self.assertEqual((last["capped"], last["cap_waveforms"]), (0, 0))
         self.assertIsNone(last["basis"])
@@ -194,6 +197,20 @@ class InfoMatrixGeneratorTest(unittest.TestCase):
         eigenvalues = np.linalg.eigvalsh(regularised / np.outer(d, d))
         np.testing.assert_allclose(last["condition"], eigenvalues[-1] / eigenvalues[0], rtol=1e-10)
         self.assertGreaterEqual(last["condition"], 1.0)
+
+    def test_waveform_kwargs_reach_every_waveform_call(self):
+        """Also the calls of the distance cap."""
+        seen = []
+
+        def waveform(*params, **kwargs):
+            seen.append(kwargs)
+            return self.waveform(*params)
+
+        gen = InfoMatrixGenerator(make_prior(), waveform_kwargs=dict(threshold=1e-5), distance_cap=1.0)
+        self.call(gen=gen, waveform=waveform, cap=True)
+        self.assertGreater(gen.last["cap_waveforms"], 0)
+        self.assertEqual(len(seen), self.waveform.calls)
+        self.assertTrue(all(kwargs == dict(threshold=1e-5) for kwargs in seen))
 
     def test_point_as_a_list_and_parameter_transforms(self):
         from eryn.utils import TransformContainer
@@ -264,6 +281,62 @@ class PriorSupportTest(InfoMatrixGeneratorTest):
         point[1] = BOUNDS[1][1] - 1e-13  # no step of the ladder fits between the point and the edge
         with self.assertWarns(UserWarning), self.assertRaisesRegex(ValueError, "leaf None.*Parameter 1"):
             self.call(point=point)
+
+    def recorded(self, seen):
+        def waveform(*params):
+            seen.append(np.array(params))
+            return self.waveform(*params)
+
+        return waveform
+
+    def test_reused_steps_stay_inside_the_prior_and_leave_the_cache_alone(self):
+        cov = self.call(leaf=0)
+        cached = self.gen.last["eps"].copy()
+        point = self.point.copy()
+        point[0] = BOUNDS[0][1] - 1.5 * cached[0]  # inside the prior, closer than two cached steps to its edge
+        seen = []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            edge_cov = self.call(point=point, waveform=self.recorded(seen), leaf=0)
+        low, high = np.array(BOUNDS).T
+        self.assertTrue(np.all((low <= np.array(seen)) & (np.array(seen) <= high)))
+        self.assertIn("parameter 0: skipping the steps", " ".join(str(w.message) for w in caught))
+        self.assertTrue(np.all(np.isfinite(edge_cov)))
+        self.assertFalse(self.gen.last["estimated"])
+        self.assertLess(self.gen.last["eps"][0], cached[0])
+        np.testing.assert_array_equal(self.gen.last["eps"][1:], cached[1:])
+        # the cache is unchanged: back at the first point, the same steps and the same covariance
+        before = self.waveform.calls
+        np.testing.assert_array_equal(self.call(leaf=0), cov)
+        self.assertEqual(self.waveform.calls - before, INFO_CALLS)
+        np.testing.assert_array_equal(self.gen.last["eps"], cached)
+
+    def test_reused_steps_at_a_point_outside_the_prior_raise(self):
+        self.call(leaf=0)
+        point = self.point.copy()
+        point[0] = 5.0
+        seen = []
+        with self.assertWarns(UserWarning), self.assertRaisesRegex(ValueError, "steps of leaf 0 could not be estimated"):
+            self.call(point=point, waveform=self.recorded(seen), leaf=0)
+        self.assertEqual(seen, [])
+        self.assertEqual(self.calls_of(leaf=0), INFO_CALLS)
+
+    def test_reused_steps_with_one_ladder_per_parameter(self):
+        ladders = [np.logspace(-7, -3, 5), 3 * np.logspace(-9, -4, 6), np.logspace(-6, -2, 5), np.logspace(-5, -1, 5)]
+        self.gen = InfoMatrixGenerator(make_prior(), steps=ladders)
+        self.call(leaf=0)
+        cached = self.gen.last["eps"].copy()
+        point = self.point.copy()
+        point[1] = BOUNDS[1][1] - 1.5 * cached[1]  # f0 next to its upper edge: the ladder of parameter 1
+        seen = []
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.call(point=point, waveform=self.recorded(seen), leaf=0)
+        self.assertTrue(all(f0 <= BOUNDS[1][1] for f0 in np.array(seen)[:, 1]))
+        self.assertIn("parameter 1: skipping the steps", " ".join(str(w.message) for w in caught))
+        self.assertIn(self.gen.last["eps"][1], ladders[1])
+        self.assertLess(self.gen.last["eps"][1], cached[1])
+        np.testing.assert_array_equal(self.gen.last["eps"][[0, 2, 3]], cached[[0, 2, 3]])
 
     def test_periodic_columns_are_wrapped(self):
         class Periodic:  # the two methods of the erebor priors that the support reads
@@ -459,6 +532,45 @@ class ProposalBasisGeneratorTest(InfoMatrixGeneratorTest):
             atol=2e-4,
         )
 
+    def test_reused_steps_in_the_proposal_basis_stay_inside_the_prior(self):
+        cov = self.call(leaf=0, in_proposal_basis=True)
+        cached = self.gen.last["eps"].copy()
+        point = self.point.copy()
+        point[3] = BOUNDS[3][1] - 1.5 * cached[3]  # the toy basis leaves tc alone
+        seen = []
+
+        def waveform(*params):
+            seen.append(np.array(params))
+            return self.waveform(*params)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            edge_cov = self.call(point=point, waveform=waveform, leaf=0, in_proposal_basis=True)
+        self.assertTrue(all(tc <= BOUNDS[3][1] for tc in np.array(seen)[:, 3]))
+        self.assertTrue(np.all(np.isfinite(edge_cov)))
+        self.assertFalse(self.gen.last["estimated"])
+        self.assertEqual(self.calls_of(leaf=0, in_proposal_basis=True), INFO_CALLS)
+        np.testing.assert_array_equal(self.call(leaf=0, in_proposal_basis=True), cov)
+
+    def test_waveform_kwargs_reach_the_waveform_in_the_proposal_basis(self):
+        seen = []
+
+        def waveform(*params, **kwargs):
+            seen.append(kwargs)
+            return self.waveform(*params)
+
+        gen = InfoMatrixGenerator(make_prior(), proposal_basis=self.basis, waveform_kwargs=dict(threshold=1e-5))
+        self.call(gen=gen, waveform=waveform, in_proposal_basis=True)
+        self.assertTrue(seen)
+        self.assertTrue(all(kwargs == dict(threshold=1e-5) for kwargs in seen))
+
+    def test_refine_passes_leave_the_proposal_basis_on_the_plain_route(self):
+        refined = InfoMatrixGenerator(make_prior(), proposal_basis=self.basis, refine_passes=3)
+        np.testing.assert_array_equal(
+            self.call(gen=refined, in_proposal_basis=True), self.call(in_proposal_basis=True)
+        )
+        self.assertIsNone(refined.last["refine"])
+
     def test_proposal_basis_call_without_a_basis_raises(self):
         with self.assertRaisesRegex(ValueError, "proposal_basis"):
             self.call(gen=self.plain, in_proposal_basis=True)
@@ -472,6 +584,138 @@ class ProposalBasisGeneratorTest(InfoMatrixGeneratorTest):
         before = self.waveform.calls
         np.testing.assert_array_equal(self.call(gen=clone, leaf=1, in_proposal_basis=True), cov)
         self.assertEqual(self.waveform.calls - before, INFO_CALLS)
+
+
+class RefinedGeneratorTest(unittest.TestCase):
+    """``refine_passes``: the matrix along directions the generator finds itself, on a toy whose weak direction
+    is a near-cancellation along the plain axes (see ``Toy``)."""
+
+    def setUp(self):
+        self.toy = Toy()
+        # wide: the prior precision changes no variance by more than a part in a thousand
+        self.prior = ProbDistContainer(
+            {i: UniformDistribution(-100.0 * s, 100.0 * s) for i, s in enumerate(self.toy.sigma)}
+        )
+        self.gen = InfoMatrixGenerator(self.prior, refine_passes=4)
+
+    def call(self, gen=None, toy=None, **kwargs):
+        gen = self.gen if gen is None else gen
+        toy = self.toy if toy is None else toy
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return gen(toy.point, toy.waveform, toy.psd, toy.settings, **kwargs)
+
+    def calls_of(self, **kwargs):
+        before = len(self.toy.calls)
+        self.call(**kwargs)
+        return len(self.toy.calls) - before
+
+    def test_the_plain_route_fails_on_this_toy(self):
+        low, high = variance_ratios(self.call(gen=InfoMatrixGenerator(self.prior)), self.toy.truth)
+        self.assertFalse(0.9 < low and high < 1.1, (low, high))
+
+    def test_refine_passes_recover_the_covariance(self):
+        low, high = variance_ratios(self.call(), self.toy.truth)
+        self.assertGreater(low, 0.97)
+        self.assertLess(high, 1.03)
+
+    def test_the_matrix_reported_is_the_one_inverted(self):
+        cov = self.call()
+        info = self.gen.last["info_matrix"]
+        np.testing.assert_allclose(info, info.T, rtol=1e-12)
+        np.testing.assert_array_equal(cov, covariance(info_mat=info, prior_precision=self.gen.prior_precision))
+
+    def test_betas_give_one_matrix_each(self):
+        betas = np.array([1.0, 0.25, 0.0])
+        covs = self.call(betas=betas)
+        info, precision = self.gen.last["info_matrix"], self.gen.prior_precision
+        self.assertEqual(covs.shape, (3, 4, 4))
+        for cov, beta in zip(covs, betas):
+            np.testing.assert_array_equal(cov, covariance(info_mat=beta * info, prior_precision=precision))
+        np.testing.assert_allclose(covs[2], np.diag(1.0 / precision), rtol=1e-10)
+
+    def test_last_reports_the_refinement(self):
+        self.call(leaf=1)
+        last = self.gen.last
+        self.assertEqual(set(last["refine"]), {"passes", "smallest_eigenvalue", "step_change"})
+        self.assertGreaterEqual(last["refine"]["passes"], 2)
+        self.assertLessEqual(last["refine"]["passes"], 4)
+        self.assertGreater(last["refine"]["smallest_eigenvalue"], 0.1)
+        self.assertLess(last["refine"]["step_change"], 0.05)
+        self.assertEqual(last["eps"].shape, (0,))
+        self.assertIs(last["estimated"], True)
+        self.assertEqual(last["leaf"], 1)
+
+    def test_the_directions_of_a_leaf_start_its_next_call(self):
+        first = self.calls_of(leaf=0)
+        self.assertGreater(self.gen.last["refine"]["passes"], 1)
+        again = self.calls_of(leaf=0)
+        self.assertEqual(self.gen.last["refine"]["passes"], 1)
+        self.assertIs(self.gen.last["estimated"], False)
+        self.assertLess(again, first)
+        low, high = variance_ratios(self.call(leaf=0), self.toy.truth)
+        self.assertGreater(low, 0.97)
+        self.assertLess(high, 1.03)
+        # another leaf starts from the plain axes, and so does this one once cleared
+        self.calls_of(leaf=1)
+        self.assertGreater(self.gen.last["refine"]["passes"], 1)
+        self.gen.clear(0)
+        self.calls_of(leaf=0)
+        self.assertGreater(self.gen.last["refine"]["passes"], 1)
+
+    def test_deep_copy_keeps_the_directions(self):
+        self.call(leaf=2)
+        clone = copy.deepcopy(self.gen)
+        self.call(gen=clone, leaf=2)
+        self.assertEqual(clone.last["refine"]["passes"], 1)
+
+    def test_the_cap_runs_on_the_refined_matrix(self):
+        """The toy is linear over one sigma: the cap measures every axis and shortens none."""
+        capped = InfoMatrixGenerator(self.prior, refine_passes=4, distance_cap=1.0)
+        cov = self.call(gen=capped, cap=True)
+        self.assertEqual(capped.last["cap_waveforms"], 1 + 2 * 4)
+        np.testing.assert_array_equal(capped.last["extents"], np.ones(4))
+        low, high = variance_ratios(cov, self.toy.truth)
+        self.assertGreater(low, 0.97)
+        self.assertLess(high, 1.03)
+
+    def test_waveform_kwargs_reach_every_waveform_call(self):
+        seen = []
+
+        def waveform(*params, **kwargs):
+            seen.append(kwargs)
+            return self.toy.waveform(*params)
+
+        gen = InfoMatrixGenerator(self.prior, refine_passes=2, waveform_kwargs=dict(threshold=1e-5), distance_cap=1.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            gen(self.toy.point, waveform, self.toy.psd, self.toy.settings, cap=True)
+        self.assertEqual(len(seen), len(self.toy.calls))
+        self.assertTrue(all(kwargs == dict(threshold=1e-5) for kwargs in seen))
+
+    def test_a_point_outside_the_prior_raises_naming_the_leaf(self):
+        outside = self.toy.point + 200.0 * self.toy.sigma
+        with self.assertRaisesRegex(ValueError, "leaf 7"):
+            self.gen(outside, self.toy.waveform, self.toy.psd, self.toy.settings, leaf=7)
+        self.assertEqual(self.toy.calls, [])
+        self.assertEqual(self.gen.last, {})
+
+    def test_warns_when_the_passes_do_not_reach_the_target(self):
+        """One pass is the plain axes, which leave this toy's directions strongly correlated."""
+        gen = InfoMatrixGenerator(self.prior, refine_passes=1)
+        with self.assertWarnsRegex(UserWarning, "leaf 3.*still correlated"):
+            gen(self.toy.point, self.toy.waveform, self.toy.psd, self.toy.settings, leaf=3)
+        self.assertLess(gen.last["refine"]["smallest_eigenvalue"], 0.1)
+
+    def test_no_warning_when_the_target_is_reached(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.gen(self.toy.point, self.toy.waveform, self.toy.psd, self.toy.settings)
+        self.assertEqual([str(w.message) for w in caught if "still correlated" in str(w.message)], [])
+
+    def test_refine_passes_must_not_be_negative(self):
+        with self.assertRaisesRegex(ValueError, "refine_passes"):
+            InfoMatrixGenerator(self.prior, refine_passes=-1)
 
 
 class RecordingWaveform:
@@ -686,7 +930,7 @@ class DistanceCapTest(unittest.TestCase):
         single = InfoMatrixGenerator(uniform_prior(narrow), steps=self.STEPS)
         np.testing.assert_array_equal(narrow_cov, single(point, waveform, self.psd, self.settings, leaf=1))
         # the derivative steps stay inside the leaf's own prior: a point outside it has none
-        # (a fresh generator: the steps of a leaf are estimated, and checked, once)
+        # (a fresh generator, so that the steps of the leaf are estimated at that point)
         fresh = InfoMatrixGenerator([uniform_prior(bounds), uniform_prior(narrow)], steps=self.STEPS)
         with self.assertWarns(UserWarning), self.assertRaisesRegex(ValueError, "leaf 1"):
             fresh(np.array([2.0, -1.3]), waveform, self.psd, self.settings, leaf=1)

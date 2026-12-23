@@ -32,6 +32,32 @@ class TDIConfig{
     int num_units;
     int num_channels;
 
+    struct DelayedTerm {
+        double time;
+        double weight;
+    };
+
+    // A frequency measurement transforms with d(t - L(t))/dt. Carry the
+    // signed product through the same ordered walk as the retarded time.
+    // The base projection is already a one-way frequency measurement.
+    template <typename OrbitData>
+    CUDA_DEVICE DelayedTerm delayed_term(double t, int unit, OrbitData& orbits) const
+    {
+        const int start = unit_starts[unit];
+        const int length = unit_lengths[unit];
+        double weight = tdi_signs_in[unit];
+        double elapsed = 0.0;  // keep short delays separate from the absolute epoch
+        for (int i = 0; i < length; ++i)
+        {
+            const int link = tdi_link_combinations[start + i];
+            if (link == -11) continue;
+            const auto delay = orbits.get_light_travel_time_and_rate(t - elapsed, link);
+            elapsed += delay.value;
+            weight *= 1.0 - delay.rate;
+        }
+        return {t - elapsed, weight};
+    }
+
     CUDA_CALLABLE_MEMBER 
     TDIConfig(int *unit_starts_, int *unit_lengths_, int *tdi_base_link_, int *tdi_link_combinations_, double *tdi_signs_in_, int *channels_, int num_units_, int num_channels_)
     {

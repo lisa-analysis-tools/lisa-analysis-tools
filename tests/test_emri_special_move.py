@@ -1,9 +1,9 @@
 """Equivalence tests for :class:`EMRISpecialMove`'s per-source likelihood path.
 
 EMRI waveforms are per-source / scalar-float, so :class:`EMRISpecialMove`
-overrides :meth:`_compute_like_chunk` to generate sources one at a time (numpy
-floats) and concatenate the single-source templates into the batched array the
-C++ likelihood consumes. These tests drive that production override against the
+generates the sources one at a time (numpy floats, ``single_source_templates``)
+and concatenates the single-source templates into the batched array the C++
+likelihood consumes. These tests drive the move's ``compute_like`` against the
 **real C++ FD / STFT kernels** (via the ``_ACSHost`` fixture from
 ``test_aca_cpp_likelihood_backend``) and assert it reproduces the existing
 **batched** forwarder (``cpp_template_likelihood``) elementwise.
@@ -53,20 +53,23 @@ class _FakeEMRIGen:
 
 
 def _make_move(host, gen, batch_size_per_gpu, run_threaded):
-    """Production EMRISpecialMove bound to the host fixture (attributes set directly).
+    """Production EMRISpecialMove bound to the host fixture.
 
-    Bypasses ``__init__`` because ``_ACSHost`` carries its own ``.acs`` attribute
-    that the constructor's DCGA-unwrap would misread; we only need the handful of
-    attributes the per-source likelihood path touches.
+    Bypasses the move's own ``__init__`` because ``_ACSHost`` carries its own
+    ``.acs`` attribute that the constructor's DCGA-unwrap would misread; only the
+    multi-GPU base initializer runs, plus the handful of attributes the
+    per-source likelihood path touches.
     """
+    from lisatools.globalfit.moves.multigpumove import MultiGPUMoveBase
+
     m = EMRISpecialMove.__new__(EMRISpecialMove)
-    m.acs = host
+    MultiGPUMoveBase.__init__(
+        m, acs=host, run_async=False, run_threaded=run_threaded,
+        batch_size_per_gpu=batch_size_per_gpu,
+    )
     m._waveform_generators = [gen for _ in range(host.num_splits)]
     m.waveform_like_method = "__call__"
     m.waveform_like_kwargs = {}
-    m._run_async = False
-    m._run_threaded = run_threaded
-    m.batch_size_per_gpu = batch_size_per_gpu
     return m
 
 
@@ -169,14 +172,15 @@ class TestEMRIColdChainBookkeeping(unittest.TestCase):
     def _run(self, run_threaded, move_cls=EMRISpecialMove, num_entries=7, num_splits=3):
         host = _FakeBookkeepingHost(num_entries, num_splits)
         log = []
+        from lisatools.globalfit.moves.multigpumove import MultiGPUMoveBase
+
         move = move_cls.__new__(move_cls)
-        move.acs = host
+        MultiGPUMoveBase.__init__(move, acs=host, run_threaded=run_threaded)
         move._waveform_generators = [
             _FakeBookkeepingGen(i, log) for i in range(num_splits)
         ]
         move.waveform_gen_method = "__call__"
         move.waveform_gen_kwargs = {}
-        move._run_threaded = run_threaded
         coords = np.arange(num_entries, dtype=float).reshape(-1, 1)
 
         move._apply_cold_chain_sources(coords, sign=+1)

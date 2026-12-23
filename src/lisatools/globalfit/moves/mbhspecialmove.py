@@ -117,6 +117,10 @@ class TDMBHSpecialMove(MultiGPUResidualAddRemoveMove):
     """
     
     """
+
+    #: the batched workers path of the base class, as is: one generator call per split and the shared kernel
+    SUPPORTS_WORKERS = True
+
     def __init__(
         self, 
         dcga: DomainComputationGroupArray,

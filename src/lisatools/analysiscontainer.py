@@ -14,8 +14,6 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union, T
 
 import matplotlib.pyplot as plt
 import numpy as np
-from eryn.utils import TransformContainer
-
 from .domains import DomainBase, DomainBaseArray, DomainSettingsBase
 
 from . import domains
@@ -40,6 +38,10 @@ from .utils.device import limit_fft_plan_cache
 
 if TYPE_CHECKING:
     from .domaincomputation import DomainComputationGroupArray
+    try:
+        from eryn.utils import TransformContainer
+    except (ImportError, ModuleNotFoundError):
+        TransformContainer = Any # type: ignore
 
 SignalGenSpec = Union[Callable, Mapping[str, Callable]]
 
@@ -1763,6 +1765,7 @@ class AnalysisContainerArray:
     ) -> None:
         self.run_threaded = bool(run_threaded)
         self._thread_pool = None
+        self._worker_pool = None
 
         # Lazily-built per-split C++ likelihood state. ``_cpp_splits`` are the
         # per-split strategy workspaces (built on first access to
@@ -2487,6 +2490,22 @@ class AnalysisContainerArray:
                 initializer=initializer,
             )
         return self._thread_pool
+
+    @property
+    def worker_pool(self):
+        """Lazy pool of worker processes, one per split, each on its split's card.
+
+        The process twin of :attr:`thread_pool` (see :mod:`lisatools.utils.cardworkers`), shared by every
+        move that runs with ``parallel="workers"``. Made on first use, in the process that samples.
+        """
+        if self._worker_pool is None:
+            from .utils.cardworkers import CardWorkerPool
+
+            if self.gpus is None:
+                self._worker_pool = CardWorkerPool(num_workers=self.num_splits)
+            else:
+                self._worker_pool = CardWorkerPool(gpus=[int(g) for g in self.gpus])
+        return self._worker_pool
 
     # ------------------------------------------------------------------
     # C++ likelihood coordinator (absorbed from DomainComputationGroupArray)

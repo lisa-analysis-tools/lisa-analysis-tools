@@ -1422,9 +1422,9 @@ CUDA_DEVICE inline void dffr_build_rows(const StorageT &storage, const DFFRSetti
 
     Complex delay_phasor[DFFR_NUM_LINKS];
     for (int link_index = 0; link_index < DFFR_NUM_LINKS; link_index += 1) {
-      const double light_travel_time =
-          kinematics.light_travel_time[link_index * kinematics.num_time_segments + segment_index];
-      delay_phasor[link_index] =
+      const int slot = link_index * kinematics.num_time_segments + segment_index;
+      const double light_travel_time = kinematics.light_travel_time[slot];
+      delay_phasor[link_index] = (1.0 - kinematics.light_travel_time_rate[slot]) *
           dffr_polar_unit(-DFFR_TWO_PI * carrier_frequency * light_travel_time);
     }
     dffr_store_channel_weights(storage, variant, row, delay_phasor, settings.first_order_delays,

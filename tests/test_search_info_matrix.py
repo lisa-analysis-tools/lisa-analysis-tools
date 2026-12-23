@@ -248,6 +248,21 @@ class CovariancesTest(SearchInfoMatrixCase):
             self.assertIn("1 directions capped", line)
             self.assertIn("smallest extent 0.0625", line)
 
+    def test_log_line_reports_the_refinement(self):
+        """In place of the derivative steps, which the refined route does not have."""
+        report = dict(eps=np.empty(0), refine=dict(passes=3, smallest_eigenvalue=0.328, step_change=0.074))
+        for line in self.source_log_lines(CapReportGenerator(self.prior, report=report)):
+            self.assertIn("3 passes", line)
+            self.assertIn("smallest eigenvalue 0.328", line)
+            self.assertIn("step change 0.074", line)
+            self.assertNotIn("steps [", line)
+
+    def test_log_line_without_a_refinement_keeps_the_steps(self):
+        for report in (None, dict(refine=None)):
+            for line in self.source_log_lines(CapReportGenerator(self.prior, report=report)):
+                self.assertIn("steps [", line)
+                self.assertNotIn("passes", line)
+
     def test_log_line_without_a_cap_report(self):
         for line in self.source_log_lines(CapReportGenerator(self.prior)):
             self.assertNotIn("capped", line)
@@ -484,6 +499,119 @@ class LeafPriorsTest(SearchInfoMatrixCase):
         interface = self.make_interface(spread=np.array([1e-3, 0.05]), leaf_priors=[tiles[1], tiles[1]])
         with self.assertRaisesRegex(RuntimeError, "leaf=0.*outside prior support"):
             self.draw(interface, spread=(1e-3, 0.05))  # the first point (amp 1.5) is not in the second tile
+
+
+class DistributionResampleTest(SearchInfoMatrixCase):
+    """``draw_from_distribution``: walkers a fitted distribution puts outside the prior are redrawn from it."""
+
+    def spilling_samples(self, seed=5):
+        """Samples of two sources whose amplitude spreads past the lower prior edge 0.5."""
+        rng = np.random.default_rng(seed)
+        centers = np.array([[0.55, 3.0], [0.6, 1.0]])
+        return centers[:, None] + rng.normal(size=(2, 400, NDIM)) * np.array([0.1, 0.3])
+
+    def test_fitted_gmm_draws_are_redrawn_inside_the_prior(self):
+        interface = self.make_interface(search_type="samples", spread=None)
+        gmms = interface.fit_gmm_to_samples(self.spilling_samples())
+        np.random.seed(3)
+        draws = interface.draw_from_distribution(
+            num_walkers=200, distribution=gmms, betas=np.array([1.0, 0.5]), priors=self.priors
+        )
+        self.assertEqual(draws.shape, (2, 200, 2, NDIM))
+        self.assertTrue(self.inside_prior(draws))
+        self.assertEqual(interface.resample_passes.shape, (2, 2))
+        self.assertTrue(np.all(interface.resample_passes > 0))
+
+    def test_periodic_draws_are_wrapped_into_the_prior(self):
+        # * phase samples around -2.2 (a frame transform's (-pi, pi] output): every draw sits outside [0, 2 pi)
+        # * until wrapped, and redraws alone could never bring it inside
+        rng = np.random.default_rng(7)
+        samples = np.array([1.5, -2.2]) + rng.normal(size=(1, 400, NDIM)) * np.array([0.05, 0.05])
+        interface = self.make_interface(search_type="samples", spread=None, max_resample_tries=3)
+        gmm = interface.fit_gmm_to_samples(samples)
+        np.random.seed(3)
+        draws = interface.draw_from_distribution(
+            num_walkers=100, distribution=[gmm], betas=np.array([1.0, 0.5]), priors=self.priors
+        )
+        self.assertTrue(self.inside_prior(draws))
+        # * wrapped onto the same mode, not clipped onto an edge
+        self.assertAlmostEqual(np.median(draws[..., 1]), 2 * np.pi - 2.2, delta=0.05)
+
+    def test_fitted_gmm_draws_change_between_calls(self):
+        # * an int random_state would make every redraw repeat the same points
+        interface = self.make_interface(search_type="samples", spread=None)
+        gmm = interface.fit_gmm_to_samples(self.spilling_samples()[:1])
+        self.assertFalse(np.array_equal(gmm.rvs(size=(50,)), gmm.rvs(size=(50,))))
+
+    def test_distribution_outside_the_prior_exhausts_the_redraws(self):
+        class Outside:
+            @staticmethod
+            def rvs(size):
+                return np.full((*size, NDIM), -1.0)
+
+        interface = self.make_interface(search_type="samples", spread=None, max_resample_tries=3)
+        with self.assertRaisesRegex(RuntimeError, "draw_from_distribution: toy leaf=0 temp=0.*after 3 resample"):
+            interface.draw_from_distribution(
+                num_walkers=10, distribution=[Outside()], betas=np.array([1.0]), priors=self.priors,
+                max_resample_tries=3,
+            )
+
+
+class MixtureScaleTest(SearchInfoMatrixCase):
+    """``fit_gmm_to_samples``: the mixture keeps the spread of the samples whatever the size of the parameters."""
+
+    # * spreads of an EMRI posterior: an eccentricity, a mass, a distance
+    SIGMAS = np.array([2.0e-7, 5.0e-5, 0.1])
+    CENTER = np.array([0.3, 30.0, 4.0])
+
+    def cloud(self, num_samples=3000, seed=11):
+        """One Gaussian with the EMRI-like spreads and strongly correlated parameters."""
+        correlation = np.array([[1.0, 0.95, 0.3], [0.95, 1.0, 0.2], [0.3, 0.2, 1.0]])
+        covariance = correlation * np.outer(self.SIGMAS, self.SIGMAS)
+        rng = np.random.default_rng(seed)
+        return self.CENTER + rng.multivariate_normal(np.zeros(3), covariance, size=num_samples, method="svd")
+
+    def fit_and_draw(self, samples, num_draws=4000):
+        interface = self.make_interface(search_type="samples", spread=None)
+        gmm = interface.fit_gmm_to_samples(samples[np.newaxis])
+        np.random.seed(3)
+        return gmm.rvs(size=(num_draws,))
+
+    @staticmethod
+    def variance_ratios(draws, samples):
+        """Variance of the draws over that of the samples, along each principal direction of the samples."""
+        sigma = samples.std(axis=0)
+        values, vectors = np.linalg.eigh(np.cov(samples / sigma, rowvar=False))
+        projected = ((draws - samples.mean(axis=0)) / sigma) @ vectors
+        return projected.var(axis=0) / values
+
+    def test_narrow_correlated_cloud_keeps_its_spread(self):
+        samples = self.cloud()
+        ratios = self.variance_ratios(self.fit_and_draw(samples), samples)
+        self.assertTrue(np.all((ratios > 0.8) & (ratios < 1.25)), ratios)
+
+    def test_separated_modes_keep_their_weights_and_widths(self):
+        # * two modes of the last parameter, 10 widths apart, with 70% and 30% of the samples. Not further apart:
+        # * the priors of the mixture add (variance of all the samples + (mode mean - overall mean)^2) / rows of
+        # * the mode to the variance of each mode, scaled or not: 8% for the smaller mode here, 70% at 30 widths.
+        samples = self.cloud()
+        second = np.arange(len(samples)) >= int(0.7 * len(samples))
+        samples[second, 2] += 1.0
+        draws = self.fit_and_draw(samples)
+        in_second = draws[:, 2] > self.CENTER[2] + 0.5
+        self.assertAlmostEqual(in_second.mean(), 0.3, delta=0.03)
+        for mode, drawn in ((~second, ~in_second), (second, in_second)):
+            ratios = self.variance_ratios(draws[drawn], samples[mode])
+            self.assertTrue(np.all((ratios > 0.8) & (ratios < 1.25)), ratios)
+
+    def test_parameter_with_a_single_value_is_kept(self):
+        samples = self.cloud()
+        samples[:, 1] = 30.0
+        draws = self.fit_and_draw(samples)
+        self.assertTrue(np.all(np.isfinite(draws)))
+        np.testing.assert_allclose(draws[:, 1], 30.0, atol=1e-3)
+        ratios = draws[:, [0, 2]].std(axis=0) / samples[:, [0, 2]].std(axis=0)
+        self.assertTrue(np.all((ratios > 0.9) & (ratios < 1.1)), ratios)
 
 
 class EndToEndTest(SearchInfoMatrixCase):

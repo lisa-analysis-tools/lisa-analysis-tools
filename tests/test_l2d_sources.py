@@ -196,6 +196,14 @@ class SourceSchemaTest(_Sources):
         self.assertEqual(cfg.blocks["emri"].waveform.runtime_kwargs, {"mode_selection_threshold": 1e-4})
         self.assertEqual(cfg.data.reference_time, REFERENCE_TIME)
 
+    def test_mbh_metadata_comment_says_how_the_phase_is_written(self):
+        plain = self.config({"mbh": MBH_BLOCK}).blocks["mbh"].metadata_comment(None)
+        waveform = {**MBH_BLOCK["waveform"], "kwargs": {**MBH_BLOCK["waveform"]["kwargs"], "use_coalescence_time": True}}
+        coalescence = self.config({"mbh": {**MBH_BLOCK, "waveform": waveform}}).blocks["mbh"].metadata_comment(None)
+        self.assertNotIn("coalescence", plain)
+        self.assertTrue(coalescence.startswith(plain))
+        self.assertIn("the written phase_at_reference_time is the phase at t_init", coalescence)
+
     def test_unknown_waveform_class(self):
         block = {**MBH_BLOCK, "waveform": {"class": "Nope", "kwargs": {}}}
         self.assertConfigError("value_error", "blocks.mbh.mbh", msg="no class 'Nope'", blocks={"mbh": block})

@@ -66,7 +66,7 @@ class SkyMove(MHMove):
 
     _ALLOWED_FRAMES = ("lisa", "ssb_ecliptic", "icrs")
 
-    def __init__(self, ind_map=None, which="both", coord_frame="lisa", frame_t0=0.0, to_lisa_frame: Optional[callable] = None, from_lisa_frame: Optional[callable] = None, **kwargs):
+    def __init__(self, ind_map=None, which="both", coord_frame="lisa", frame_t0=0.0, to_lisa_frame: Optional[callable] = None, from_lisa_frame: Optional[callable] = None, wrap_psi: bool = True, **kwargs):
 
         if ind_map is None:
             ind_map = dict(cosinc=6, lam=7, sinbeta=8, psi=9, t_ref=10)
@@ -97,6 +97,8 @@ class SkyMove(MHMove):
 
         self.to_lisa_frame = to_lisa_frame if to_lisa_frame is not None else self._to_lisa_frame
         self.from_lisa_frame = from_lisa_frame if from_lisa_frame is not None else self._from_lisa_frame
+        self.psi_period = np.pi if wrap_psi else 2 * np.pi
+
         super(SkyMove, self).__init__(**kwargs)
 
     # ------------------------------------------------------------------
@@ -144,7 +146,7 @@ class SkyMove(MHMove):
 
         temp[:, self.ind_map["lam"]] = lam_L % (2 * np.pi)
         temp[:, self.ind_map["sinbeta"]] = np.sin(beta_L)
-        temp[:, self.ind_map["psi"]] = psi_L % np.pi
+        temp[:, self.ind_map["psi"]] = psi_L % self.psi_period
         temp[:, self.ind_map["t_ref"]] = t_L
         return temp
 
@@ -173,7 +175,7 @@ class SkyMove(MHMove):
 
         temp[:, self.ind_map["lam"]] = lam % (2 * np.pi)
         temp[:, self.ind_map["sinbeta"]] = np.sin(beta)
-        temp[:, self.ind_map["psi"]] = psi % np.pi
+        temp[:, self.ind_map["psi"]] = psi % self.psi_period
         temp[:, self.ind_map["t_ref"]] = t_ref
         return temp
 
@@ -199,7 +201,7 @@ class SkyMove(MHMove):
 
         temp[:, self.ind_map["sinbeta"]] *= -1
         temp[:, self.ind_map["cosinc"]] *= -1
-        temp[:, self.ind_map["psi"]] = np.pi - temp[:, self.ind_map["psi"]]
+        temp[:, self.ind_map["psi"]] = self.psi_period - temp[:, self.ind_map["psi"]]
 
         return temp
 
@@ -225,7 +227,7 @@ class SkyMove(MHMove):
         temp[:, self.ind_map["psi"]] += move_amount
         temp[:, self.ind_map["lam"]] += move_amount
 
-        temp[:, self.ind_map["psi"]] %= np.pi
+        temp[:, self.ind_map["psi"]] %= self.psi_period
         temp[:, self.ind_map["lam"]] %= 2 * np.pi
 
         return temp
