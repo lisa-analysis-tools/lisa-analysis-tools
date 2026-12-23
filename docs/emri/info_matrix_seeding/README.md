@@ -17,8 +17,9 @@ $M$ plus the prior precision. For an EMRI the parameters are strongly correlated
 a near-cancellation between large derivatives along the parameters, and it comes out right only if the relative
 error of those derivatives is well below the square root of the smallest eigenvalue of $M$ scaled to unit
 diagonal. On the test source that eigenvalue is 6.5e-6, so the derivatives would have to be good to better than
-2.5e-3, which no finite-difference step of a ladder reaches. The matrix along the parameters gives a `p0` sigma at
-0.07 of the posterior's.
+2.5e-3. Taken along the parameters with steps of unit waveform distance, the matrix gives a `p0` sigma at 0.07 of
+the posterior's. (The generator's route without `refine_passes`, with its ladder of steps, was not run on the
+real waveform; on the toy of the unit tests it fails in the same way.)
 
 ## How it works
 
@@ -55,7 +56,7 @@ diagonal. On the test source that eigenvalue is 6.5e-6, so the derivatives would
 search:
   search_type: catalog            # or point_estimate
   spread: info_matrix
-  fallback_spread: [1e-6, 1e-6, 1e-6, 1e-6, 1e-6, 1e-3, 1e-3, 1e-3, 1e-3, 1e-3, 1e-3, 1e-3]
+  fallback_spread: [1.0e-06, 1.0e-06, 1.0e-06, 1.0e-06, 1.0e-06, 1.0e-03, 1.0e-03, 1.0e-03, 1.0e-03, 1.0e-03, 1.0e-03, 1.0e-03]
 info_matrix:
   refine_passes: 5
   distance_cap: 1.0
@@ -117,9 +118,10 @@ seeded through a `samples` search and the catalogue ones get a file drawn from t
    gf.search_interfaces()["emri"].write_seed_samples(curr, priors, "emri_seeds")
    ```
 
-   `build_curr_info` writes into the folders of the configuration it is given, so use a copy with
-   `run.output_dir` and `run.submission_dir` moved. `gf_dev/infomat/write_emri_seed_samples.py` does this for a
-   run YAML and then reads the folder back as a run would.
+   `build_curr_info` writes into the folders of the configuration it is given and rewrites the prior files it
+   names. Give it a copy with `run.output_dir` and `run.submission_dir` moved and `priors.output_file: null` in
+   every block, never the saved configuration of a run. `gf_dev/infomat/write_emri_seed_samples.py` makes that
+   copy from a run YAML, writes the files and reads the folder back as a run would.
 2. **The files.** `emri_000_source_7.npy`, `emri_001_source_12.npy`, ...: the leaf number first, then the
    catalogue id. Each is a float64 array of shape (rows, 14) with the columns
    `m1, m2, a, p0, e0, xI0, d_L, qK, phiK, Phi_phi0, Phi_theta0, Phi_r0, alpha, delta` (`d_L` in Gpc), at the
@@ -129,7 +131,9 @@ seeded through a `samples` search and the catalogue ones get a file drawn from t
 3. **Replace.** The samples of a real search of a source take the place of its file, with the same columns and
    **the same file name**: a `samples` search reads the files of a folder in the order of their names, and that
    order decides the leaf.
-4. **Run.**
+4. **Run.** The `samples` search replaces the whole `search` section, and the block's `info_matrix` section
+   comes out: the configuration is refused with `spread: info_matrix`, `fallback_spread` or an `info_matrix`
+   section next to `search_type: samples`.
 
    ```yaml
    search:
@@ -145,8 +149,9 @@ What a `samples` search does with the folder:
 - The smallest file sets the number of rows used for every source (the others are subsampled to it), and the fit
   takes the first 5000 of them.
 - One mixture serves all temperatures: the hot walkers are not drawn wider, unlike with `spread: info_matrix`.
-- One file seeds one leaf. A folder with fewer files than the block has sources leaves the other leaves off,
-  with a warning.
+- One file seeds one leaf. A folder with fewer files than the block has leaves keeps the other leaves off,
+  with a warning. A block with per-source priors (`proposal_priors`) needs one file per prior, in their order,
+  and raises otherwise.
 
 The writer refuses a folder that already holds sample files (it would overwrite a real search put there, or
 leave a stale file to be read as a source) and writes nothing when a source was drawn with `fallback_spread`.

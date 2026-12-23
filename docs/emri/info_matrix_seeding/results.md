@@ -88,14 +88,16 @@ and `GlobalFit.load_info`, around the catalogue values:
 
 ## Sample files
 
-On CPU, with the EMRI transform and the covariance of the table above.
+On CPU, with the EMRI transform and the covariance of the table above. The distances of this section are not
+waveform distances: they are the squared distance of a walker from the mean of the file's rows, in units of the
+covariance of those rows (median over 60 walkers; 11.3 for a Gaussian in 12 parameters).
 
 | check | result |
 | --- | --- |
 | a written file read back by a `samples` search | exact, 2.9e-15 of the samples' spread (5000 rows of 14 columns) |
-| walkers drawn by the `samples` search, mixture fitted on raw samples | distance 2.2e7 from the file's cloud |
+| walkers drawn by the `samples` search, mixture fitted on raw samples | 2.2e7 |
 | the same, mixture fitted on scaled samples | 12.0 (the file's own rows: 11.3) |
-| a folder with that file and the chain as the file of a second source | 11.0 and 11.1 |
+| a folder with that file and the chain as the file of a second source | 11.0 and 11.1 (own rows: 11.3 and 11.1) |
 
 The raw fit failed because its regularisation, 1e-10, is added to the variances: the inflation of each sigma
 followed $\sqrt{1 + 10^{-10} / \sigma^2}$, 47 for `e0`. With the chain as the samples it gave 1.9e7.
@@ -117,10 +119,11 @@ The fit is shared with the MBHB and GB `samples` seeding, so it was checked on t
 - Not caused by the scaling, and not changed: the priors of the mixture add (variance of all the samples +
   (mode mean - overall mean)$^2$) / rows of the mode to the variance of each mode. On a toy with a mode of 900
   rows the fitted variance is 1.077 times the sampled one at 10 widths apart (predicted 1.080) and 1.703 at 30
-  (predicted 1.709). On the MBHB samples the widest parameter of a mode is 4 times too wide for the median
-  source, and up to about 50 times for sources with four or more modes (259 times for one parameter of the
-  source with 8 modes, in the scaled fit). It falls with the rows per mode; the fit takes the first 5000 rows of
-  a file that holds 125000 per source.
+  (predicted 1.709). The MBHB samples are consistent with it, though the formula was checked on the toy only:
+  with the raw and with the scaled fit, the widest parameter of a mode is 4 times too wide for the median
+  source and about 50 times for three of the 20 (259 times for one parameter of the source with 8 modes, in
+  the scaled fit). The excess falls with the rows per mode; the fit takes the first 5000 rows of a file that
+  holds 125000 per source.
 
 ## Tests
 
@@ -133,6 +136,8 @@ The fit is shared with the MBHB and GB `samples` seeding, so it was checked on t
 
 - A sampling run from these seeds (acceptance, length of the burn-in).
 - The generator's route without `refine_passes` (ladder of steps) on the real waveform.
+- The settings of the README were loaded through the run schema (CPU backend); the `samples` block was built by
+  hand on CPU, not started as a run.
 - The writer of the sample files through a run's own seeding on a card, and several EMRIs at once: the files were
   written from a saved covariance on CPU.
 - More than one source and one noise realisation; `point_estimate` searches; temperatures other than 1 on the
