@@ -811,14 +811,20 @@ class BaseSearchInterface(ABC):
                 # flatten the size tuple to a single integer for the number of samples
                 num_samples = int(np.prod(size))
                 # * sample() comes back grouped by component: shuffle so the walkers do not get them in order
-                samples = np.random.permutation(self.gmm.sample(num_samples)[0])
+                samples = np.random.permutation(self.gmm.sample(num_samples)[0]) * self.scale + self.shift
                 # reshape the samples to the desired size
                 num_features = samples.shape[1]
                 return samples.reshape((*size, num_features))
 
             def fit(self, X: np.ndarray):
-                """Fit the GMM to the data."""
-                self.gmm.fit(X)
+                """Fit the GMM to the data, each parameter scaled to zero mean and unit spread."""
+                # * reg_covar is added to the variances of the fit: on the raw samples it swamps every parameter whose
+                # * spread is below its square root (1e-5; an EMRI eccentricity has 2e-7). The map is linear, so the
+                # * mixture of the scaled samples is a mixture of the raw ones, with the same modes and weights.
+                self.shift = X.mean(axis=0)
+                spread = X.std(axis=0)
+                self.scale = np.where(spread > 0, spread, 1.0)  # a parameter with a single value stays as it is
+                self.gmm.fit((X - self.shift) / self.scale)
                 # * the fit stays seeded, but sample() rebuilds its RNG from an int random_state on every call and
                 # * would return the same points each time (a redraw of walkers outside the prior could never move
                 # * them): draw from numpy's global stream, as draw_from_point_value does
