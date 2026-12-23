@@ -24,6 +24,11 @@ logger = logging.getLogger(__name__)
 
 GMM_KWARGS = dict(weight_concentration_prior_type='dirichlet_process', covariance_type='full', n_init=5, warm_start=True, init_params='k-means++', reg_covar=1e-10)
 GMM_MAX_SAMPLES = 5000
+HDF5_EXTENSIONS = ("h5", "hdf5")  # the galaxy search writes gb_candidates.hdf5
+SAMPLE_FILE_EXTENSIONS = ("npy", *HDF5_EXTENSIONS)  # the files of a folder that read_samples_from_file reads
+# write_seed_samples: the largest error of file -> sampling basis that passes without a warning, in units of the
+# spread of the written samples
+ROUND_TRIP_TOLERANCE = 1e-2
 
 def pad_ladder(betas: typing.Optional[np.ndarray | list[float]], ntemps: int) -> np.ndarray:
     """A branch's (subset) ladder padded with its last rung to ``ntemps``; ``None`` -> no scaling (all ones).
@@ -431,8 +436,8 @@ class BaseSearchInterface(ABC):
         if not os.path.exists(self.search_path):
             raise FileNotFoundError("Search path does not exist.")
 
-        hdf5_extensions = ("h5", "hdf5")  # the galaxy search writes gb_candidates.hdf5
-        supported_extensions = ["npy", *hdf5_extensions]
+        hdf5_extensions = HDF5_EXTENSIONS
+        supported_extensions = list(SAMPLE_FILE_EXTENSIONS)
 
         def stack_sources(all_samples, source_label):
             if self.search_type == "point_estimate":
@@ -754,9 +759,18 @@ class BaseSearchInterface(ABC):
             extents = last.get("extents")
             if extents is not None and np.size(extents) > 0:
                 cap_report += f", smallest extent {float(np.min(np.asarray(extents, dtype=float))):.3g}"
+            # * The refined route has no derivative steps: its passes are reported in their place.
+            refine = last.get("refine")
+            if refine:
+                route = (
+                    f"{refine['passes']} passes, smallest eigenvalue {refine['smallest_eigenvalue']:.3g}, "
+                    f"step change {refine['step_change']:.3g}"
+                )
+            else:
+                route = f"steps {np.asarray(last.get('eps', [])).tolist()}"
             logger.info(
                 f"Information-matrix covariance of {self.branch_name} {source}: "
-                f"{last.get('time', float('nan')):.2f} s, steps {np.asarray(last.get('eps', [])).tolist()}, "
+                f"{last.get('time', float('nan')):.2f} s, {route}, "
                 f"condition number {last.get('condition', float('nan')):.3e}{cap_report}"
             )
 
@@ -1121,6 +1135,16 @@ class BaseSearchInterface(ABC):
                 # check if the search path leads to samples or a distribution weight file
                 samples = self.read_samples_from_file(curr)
                 distribution = self.fit_gmm_to_samples(samples)
+                # * one mixture per source of the search, also for a single source: a lone mixture would be drawn
+                # * from for every leaf of the branch
+                if not isinstance(distribution, list):
+                    distribution = [distribution]
+                if num_leaves_max is not None and len(distribution) < num_leaves_max:
+                    logger.warning(
+                        f"The samples search of {self.branch_name} holds {len(distribution)} source"
+                        f"{'s' if len(distribution) > 1 else ''} for {num_leaves_max} leaves: the other leaves "
+                        "stay off"
+                    )
 
             return self.search_methods_map[self.search_type](
                 num_walkers=num_walkers,
@@ -1161,6 +1185,119 @@ class BaseSearchInterface(ABC):
                 betas=betas,
                 **{"max_resample_tries": self.max_resample_tries, **kwargs},
             )
+
+    def write_seed_samples(self, curr: CurrentInfoGlobalFit, priors: ProbDistContainer, directory: str,
+                           num_samples: int = GMM_MAX_SAMPLES) -> list[str]:
+        """
+        Writes the walkers this interface seeds with as sample files, one per source, for a ``samples`` search.
+
+        For a ``catalog`` or ``point_estimate`` search. ``num_samples`` walkers per source are drawn as the cold
+        chain of a run is seeded (:meth:`generate_initial_draws` at beta 1: around the point of the source, with
+        ``spread``, so with the information-matrix covariance for ``spread="info_matrix"``, redrawn inside the
+        prior), taken to the waveform basis with the forward transform and saved as
+        ``<directory>/<branch>_<leaf>[_source_<catalogue id>].npy``, shape (num_samples, transform.ndim_full).
+
+        A ``samples`` search with ``search_path=directory`` reads the files back in leaf order (the file names
+        sort in it). The file of a source can then be replaced by the samples of a real search of that source,
+        with the same columns.
+
+        Parameters
+        ----------
+        curr : CurrentInfoGlobalFit
+            The current information holder for the global fit (see :meth:`generate_initial_draws`).
+        priors : ProbDistContainer
+            The priors, by branch name: the walkers are redrawn until they are inside.
+        directory : str
+            Folder of the files; created if missing. It must hold no file a ``samples`` search would read.
+        num_samples : int, optional
+            Rows per file. Default: as many as the mixture of a ``samples`` search is fitted on.
+
+        Returns
+        -------
+        list[str]
+            The paths of the files, in leaf order.
+
+        Raises
+        ------
+        ValueError
+            If the search has no points (``prior``, ``samples``), has no transform or covers a subset of the
+            sampling basis; if ``directory`` already holds sample files; if a source was seeded with
+            ``fallback_spread`` (its file would not hold what the others do); if the forward transform gives
+            non-finite values. Nothing is written in any of these cases.
+        """
+        if self.search_type not in ("catalog", "point_estimate"):
+            raise ValueError(
+                f"write_seed_samples writes the walkers scattered around the points of a catalog or point_estimate "
+                f"search; the search of branch {self.branch_name} is '{self.search_type}'"
+            )
+        if self.transform is None or len(self.parameters_searched) != len(self.sampling_basis):
+            raise ValueError(
+                f"write_seed_samples of branch {self.branch_name} needs a transform and every sampling parameter "
+                "searched: a file holds whole rows of the waveform basis"
+            )
+        present = []
+        if os.path.isdir(directory):
+            present = sorted(name for name in os.listdir(directory) if name.split(".")[-1] in SAMPLE_FILE_EXTENSIONS)
+        if present:
+            raise ValueError(
+                f"{directory} already holds sample files ({present}), which a samples search would read as sources: "
+                "give an empty folder"
+            )
+
+        # * (num_samples, num_leaves, num_dim): the cold chain of the seeding
+        draws = self.generate_initial_draws(curr=curr, num_walkers=int(num_samples), betas=np.ones(1), priors=priors)[0]
+        if isinstance(self.spread, str) and self.fallback_leaves:
+            raise ValueError(
+                f"The information matrix of branch {self.branch_name} failed for the sources {self.fallback_leaves}, "
+                "which were drawn with fallback_spread: no file is written. Their files would not hold what the "
+                "others do."
+            )
+        labels = None
+        if self.search_type == "catalog":
+            labels = sorted(getattr(curr.general_info, "catalogue", {}).get(self.catalog_source_name, {}).keys())
+            labels = labels if len(labels) == draws.shape[1] else None  # the catalogue was read from elsewhere
+        subset_inds = self.get_subset_inds(curr=curr, priors=priors)
+        if subset_inds is not None:
+            draws = draws[:, subset_inds]
+            labels = None if labels is None else [labels[index] for index in subset_inds]
+
+        num_leaves = draws.shape[1]
+        width = max(3, len(str(num_leaves - 1)))
+        files = []
+        for leaf in range(num_leaves):
+            walkers = draws[:, leaf]
+            rows = np.asarray(self.transform.both_transforms(walkers), dtype=float)
+            if not np.all(np.isfinite(rows)):
+                raise ValueError(
+                    f"The forward transform of branch {self.branch_name} gives non-finite values for source {leaf}: "
+                    "no file is written"
+                )
+            # * what a samples search reads back from the file, against what was drawn
+            error = self.transform_to_sampling_basis(rows) - walkers
+            for ind, period in (self.periodic or {}).items():
+                error[:, ind] = (error[:, ind] + period / 2) % period - period / 2
+            spread = walkers.std(axis=0)
+            error = float(np.max(np.abs(error) / np.where(spread > 0, spread, 1.0)))
+            name = f"{self.branch_name}_{leaf:0{width}d}"
+            if labels is not None:
+                name += f"_source_{labels[leaf]}"
+            files.append((os.path.join(directory, f"{name}.npy"), rows, error))
+
+        os.makedirs(directory, exist_ok=True)
+        for path, rows, error in files:
+            np.save(path, rows)
+            report = (
+                f"Wrote {rows.shape[0]} seed samples of {self.branch_name} to {path} "
+                f"(round trip to the sampling basis within {error:.1e} of their spread)"
+            )
+            if error > ROUND_TRIP_TOLERANCE:
+                logger.warning(
+                    f"{report}: the round trip is not exact, a samples search will not read these walkers back as "
+                    "they were drawn"
+                )
+            else:
+                logger.info(report)
+        return [path for path, _, _ in files]
 
     def get_subset_inds(self, curr: CurrentInfoGlobalFit, **kwargs) -> typing.Optional[np.ndarray]:
         """
