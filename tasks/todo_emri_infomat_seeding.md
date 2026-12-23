@@ -268,8 +268,49 @@ What was measured before any change (CPU; scripts and logs in the session's temp
         them, SSB-frame sampling basis; every source has 2 to 8 separated modes above 5%): weight put in the wrong
         mode, median over the sources 1.6% as it was, 1.2% scaled (largest 8.9% and 9.8%); width of the draws over
         width of the samples inside each mode, median 1.04 and 1.03.
-- [ ] **Writer of the sample files.**
-- [ ] **Real EMRI through the writer** (needs a card: ask first).
+- [x] **Writer of the sample files**: `BaseSearchInterface.write_seed_samples(curr, priors, directory,
+      num_samples=5000)`. For a `catalog` or `point_estimate` search it draws the walkers the cold chain of a run
+      is seeded with (`generate_initial_draws` at beta 1: the same covariance, cap and redraws inside the prior as
+      `spread: info_matrix`), takes them to the waveform basis with the forward transform and saves one float64
+      file per source, `<branch>_<leaf>[_source_<catalogue id>].npy`. The leaf number comes first and is
+      zero-padded, so the order a `samples` search reads the files in is the leaf order.
+      - It logs, per file, the largest error of file -> sampling basis in units of the samples' spread, as a
+        warning above 1e-2.
+      - Nothing is written if the folder already holds sample files (a later run would overwrite a real search
+        put there, or read a stale file as a source), if a source was drawn with `fallback_spread`, or if the
+        forward transform gives non-finite values.
+      - Reader: a `samples` search now fits one mixture per source also for a single source, so one file seeds
+        one leaf (before, a lone mixture was drawn from for every leaf of the branch), and warns when it holds
+        fewer sources than the branch has leaves.
+      - Tests first, `tests/test_search_seed_samples.py` (12): all failed without the method; the reader test
+        failed on its own before the reader change. 26 modules: 744 tests, the same 15 failing names.
+      - Script `gf_dev/infomat/write_emri_seed_samples.py`: run YAML and folder in, files out, then the folder is
+        read back as a run would and the distance of 60 walkers from each file's cloud is printed.
+      - Real EMRI transform on CPU, with the covariance the card run of step 4 saved (`--saved`): 5000 x 14 file,
+        round trip 2.9e-15 of the spread, walkers at median distance 12.0 from the file's cloud (its own rows
+        11.3; 12 parameters). With the real chain added as the file of a second source: 11.0 and 11.1.
+- [ ] **Real EMRI through the writer on a card** (the run's own seeding, about 5 minutes): not run. On
+      2026-12-23 all eight cards held jobs of other users.
+      `cd gf_dev/infomat && CUDA_VISIBLE_DEVICES=<card> python wt_python.py write_emri_seed_samples.py <run_config.yaml> <folder>`
+
+Rulings of this step:
+
+- A missing file warns instead of raising (the plan said "raises"). A branch with a variable number of leaves
+  holds fewer sources than leaves by design, and the interface cannot tell the two cases apart. Cost if wrong: a
+  run with one EMRI less, with one warning line in its log.
+- Angles are not written unwrapped (the plan said so): the seeding redraws walkers outside the prior instead of
+  wrapping them, so no walker crosses a periodic edge and there is nothing to unwrap. A source next to an edge
+  gets a one-sided cloud, as it does today with `spread: info_matrix`.
+- The file name starts with the leaf number, the source id follows (the plan said "zero-padded source id"):
+  the order then holds whatever the ids are. Cost if wrong: none for the order; the name is longer.
+
+What a real search file must respect when it replaces one of these:
+
+- The same columns and units (`d_L` in Gpc), at the block's `time_reference`; any name that sorts in the same
+  place.
+- The smallest file sets the number of rows used for every source (the others are subsampled to it), and the
+  mixture is fitted on the first 5000 of them.
+- One mixture serves all temperatures: the hot walkers are not drawn wider, unlike `spread: info_matrix`.
 
 Found on the way, not changed (the same with and without the scaling):
 
