@@ -337,7 +337,17 @@ What was measured before any change (CPU; scripts and logs in the session's temp
         the cosine. `convert_emri_start.py` converts columns 0 and 11 only. Asked the user.
       - For the run that reads the files: the scaled mixture (`204da1ea`) is not in `run-mode-whitening`, which
         the venv imports. Its two code files apply there without a conflict (trial `git merge-tree`); the
-        ledger file of that commit does not exist there. Waits on the user.
+        ledger file of that commit does not exist there. Prepared for the user to fast-forward (asked "how do
+        I merge the fix in run-mode-whitening?"): branch `fix-samples-mixture-scale` (worktree
+        `.claude/worktrees/samples-mixture-scale`), `run-mode-whitening` plus one commit, `9bcecbf1`. There the
+        three new tests fail before the source change and pass after; the seven modules of the samples search
+        (203 tests) fail in the same 7 tests before and after (3 `test_l2d_blocks.PSDBuildTest`, 3
+        `test_load_info_seeding.RebuildTest`,
+        `test_gb_search_interface.GBCandidatesSeedTest.test_samples_need_several_points_per_source`). The main
+        checkout was not touched.
+      - The user submitted the writer to condor themselves (job 214527 on lakshmi, target
+        `search_results/emri/fim_samples`); source 0: 224 s, 3 passes, smallest eigenvalue 0.786, one
+        direction capped.
       - Not run: the matrices themselves (no free card). Sources 0 to 6 have never been through the matrix on
         the real waveform; a source whose matrix fails stops the script before any file is written.
       `cd gf_dev/infomat && CUDA_VISIBLE_DEVICES=<card> python wt_python.py write_emri_seed_samples.py
