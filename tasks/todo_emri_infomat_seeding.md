@@ -299,6 +299,13 @@ What was measured before any change (CPU; scripts and logs in the session's temp
 - [ ] **Real EMRI through the writer on a card** (the run's own seeding, about 5 minutes): not run. On
       2026-12-23 all eight cards held jobs of other users.
       `cd gf_dev/infomat && CUDA_VISIBLE_DEVICES=<card> python wt_python.py write_emri_seed_samples.py <run_config.yaml> <folder>`
+- [x] **Docs** (asked 2026-12-21, location and "text only" confirmed 2026-12-23): `docs/emri/info_matrix_seeding/`,
+      `README.md` (why the matrix along the parameters fails, how the directions, the scaling, the passes and the
+      map back work, settings, the log line, the sample-file workflow, limits, code) and `results.md` (the numbers
+      of steps 1 to 5 and what was not checked). No figures. No index lists the markdown docs, so nothing else
+      was edited. The README names `gf_dev/infomat/write_emri_seed_samples.py`: if the dev files are left out of
+      the merge, that sentence goes too.
+- [ ] **Merge into `l2d-dev`**: not started; waits on the merge route and on whether the dev files go along.
 
 Rulings of this step:
 
