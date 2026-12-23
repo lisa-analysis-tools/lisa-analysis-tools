@@ -264,10 +264,17 @@ What was measured before any change (CPU; scripts and logs in the session's temp
       - 25 modules that touch the search interfaces, the mixture, the matrix or the schema: 732 tests, 15 failing,
         the same 15 names as before the change (all failing on the base `9e5134ef` too).
       - Source 7, same settings: chi2 of the draws 11.2 (information-matrix cloud), 11.0 (real chain).
-      - Multimodal MBHB samples (the 20 sources of `search_samples_combined.npy`, first 5000 rows as the code takes
-        them, SSB-frame sampling basis; every source has 2 to 8 separated modes above 5%): weight put in the wrong
-        mode, median over the sources 1.6% as it was, 1.2% scaled (largest 8.9% and 9.8%); width of the draws over
-        width of the samples inside each mode, median 1.04 and 1.03.
+      - The map is linear, so the mixture of the scaled samples is the mixture of the raw ones: with the same
+        start (random responsibilities) and `reg_covar` 0, the raw and the scaled fit agree to 1e-9 in weights,
+        means and covariances. The two parts that depend on the scale are `reg_covar` and the k-means++ start,
+        so with the package's settings the fits are close, not equal.
+      - Multimodal MBHB samples: the 20 sources of `search_samples_combined.npy`, first 5000 rows as the code
+        takes them, in the sampling basis of the runs (sky in the LISA frame, orbits built on CPU). Every source
+        has 2 to 8 separated modes above 5%. Weight put in the wrong mode, median over the sources: 1.7% and 1.3%
+        raw (fit seeds 42 and 43), 1.0% scaled; largest 20.8%, 19.5%, 16.4%. Width of the draws over width of the
+        samples inside a mode, median 1.03, 1.02, 1.02. Per source, the misplaced weight changes by 0.49 points
+        (median) between the two raw seeds and by 0.16 from raw to scaled: the scaling is inside the seed scatter.
+        In the SSB-frame basis (one seed): 1.6% raw, 1.2% scaled.
 - [x] **Writer of the sample files**: `BaseSearchInterface.write_seed_samples(curr, priors, directory,
       num_samples=5000)`. For a `catalog` or `point_estimate` search it draws the walkers the cold chain of a run
       is seeded with (`generate_initial_draws` at beta 1: the same covariance, cap and redraws inside the prior as
@@ -314,8 +321,12 @@ What a real search file must respect when it replaces one of these:
 
 Found on the way, not changed (the same with and without the scaling):
 
-- The mixture widens a mode along the parameters that separate it from the others: its covariance prior is the
-  covariance of all the samples. Toy: 7% at 10 widths apart, 70% at 30. Real MBHB samples: the widest parameter of
-  a mode is 3 times too wide for the median source, tens of times for sources 10, 11, 12, 15 and 19.
-- `GMM_MAX_SAMPLES` takes the first 5000 rows of a file, not a random 5000.
-- Sources 15 and 19 have 7 and 8 modes above 5%; the mixture has 8 components.
+- The mixture widens every mode: its priors (the sklearn defaults, set from all the samples) add
+  (variance of all the samples + (mode mean - overall mean)^2) / rows of the mode to the variance of the mode.
+  Checked on a toy, smaller mode of 900 rows: variance 1.077 times the sampled one at 10 widths apart (predicted
+  1.080), 1.703 at 30 (predicted 1.709), raw and scaled alike. It falls with the rows per mode.
+- Real MBHB samples (LISA frame): the widest parameter of a mode is 4 times too wide for the median source (3.5
+  scaled), about 50 times for sources 11, 12 and 19, and 259 times for source 19 in the scaled fit (8 modes for 8
+  components). Sources 5, 12, 18 and 19 have 5% to 21% of the weight in the wrong mode, raw or scaled.
+- `GMM_MAX_SAMPLES` takes the first 5000 rows of a file, not a random 5000; the MBHB search file has 125000 rows
+  per source.

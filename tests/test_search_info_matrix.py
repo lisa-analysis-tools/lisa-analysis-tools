@@ -592,8 +592,8 @@ class MixtureScaleTest(SearchInfoMatrixCase):
 
     def test_separated_modes_keep_their_weights_and_widths(self):
         # * two modes of the last parameter, 10 widths apart, with 70% and 30% of the samples. Not further apart:
-        # * the covariance prior of the mixture is the covariance of all the samples, and it widens each mode
-        # * along the direction that separates them (by 7% here, by 70% at 30 widths), scaled or not.
+        # * the priors of the mixture add (variance of all the samples + (mode mean - overall mean)^2) / rows of
+        # * the mode to the variance of each mode, scaled or not: 8% for the smaller mode here, 70% at 30 widths.
         samples = self.cloud()
         second = np.arange(len(samples)) >= int(0.7 * len(samples))
         samples[second, 2] += 1.0
