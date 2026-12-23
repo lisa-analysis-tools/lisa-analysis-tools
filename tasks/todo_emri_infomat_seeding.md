@@ -325,6 +325,19 @@ What was measured before any change (CPU; scripts and logs in the session's temp
         defaults to card 3: without `CUDA_VISIBLE_DEVICES` it stops.
       - A real-search file may hold 12 columns (no `xI0`, `Phi_theta0`) next to 14-column files: checked on CPU,
         the same rows give the same sampling values to 0.0.
+      - The script's whole path on CPU with a stand-in covariance in place of the matrix (sigma 1e-7 of each
+        parameter's size, 500 rows): the eight sources give `emri_000_source_0.npy` to `emri_007_source_7.npy`,
+        read back at medians 9.0 to 10.8; `--sources 5` (new option, a first pass on one source) builds one
+        leaf and gives `emri_000_source_5.npy`.
+      - Swap details checked on CPU: a 12-column row needs the signed spin (source 0 is retrograde: `a` +0.988
+        without `xI0` reads as prograde); a file of 64 rows cuts every source to 64 rows and the walkers of a
+        5000-row source then sit at a median of 5.2 (9.9 at 500 rows, 10.6 at 5000; 11.3 expected).
+      - The user's `search_results/emri/emri_0.npy` (read only): 12 values, signed spin; its column 6 is 0.789,
+        the catalogue has `qK` 0.725 and cos 0.749, so the file does not tell whether it holds the angle or
+        the cosine. `convert_emri_start.py` converts columns 0 and 11 only. Asked the user.
+      - For the run that reads the files: the scaled mixture (`204da1ea`) is not in `run-mode-whitening`, which
+        the venv imports. Its two code files apply there without a conflict (trial `git merge-tree`); the
+        ledger file of that commit does not exist there. Waits on the user.
       - Not run: the matrices themselves (no free card). Sources 0 to 6 have never been through the matrix on
         the real waveform; a source whose matrix fails stops the script before any file is written.
       `cd gf_dev/infomat && CUDA_VISIBLE_DEVICES=<card> python wt_python.py write_emri_seed_samples.py

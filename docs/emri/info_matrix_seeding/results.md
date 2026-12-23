@@ -99,6 +99,10 @@ covariance of those rows (median over 60 walkers; 11.3 for a Gaussian in 12 para
 | the same, mixture fitted on scaled samples | 12.0 (the file's own rows: 11.3) |
 | a folder with that file and the chain as the file of a second source | 11.0 and 11.1 (own rows: 11.3 and 11.1) |
 
+The reader cuts every source to the rows of the smallest file. With the file above next to a second file of
+its first 64, 500 or 5000 rows, the walkers of the first source sit at a median of 5.2, 9.9 and 10.6 (one draw of
+60 walkers each): a short file narrows the seeds of the others, to about 0.7 of the width at 64 rows.
+
 The raw fit failed because its regularisation, 1e-10, is added to the variances: the inflation of each sigma
 followed $\sqrt{1 + 10^{-10} / \sigma^2}$, 47 for `e0`. With the chain as the samples it gave 1.9e7.
 

@@ -3,6 +3,7 @@
 On a card, through the run's own seeding (the files hold the walkers ``spread: info_matrix`` would seed with):
 
     python wt_python.py write_emri_seed_samples.py <run_config.yaml> <folder> [rows per file, default 5000]
+        [--sources 5,7]
 
 On CPU, from a covariance saved by ``dev_emri_yaml_seeding.py`` (a check of the files, not a new matrix):
 
@@ -17,6 +18,10 @@ The run is built from a scratch copy of the configuration, next to ``<folder>``,
 the block keeps its own ``info_matrix`` section, or gets the one below if it has none; the flow and the stage
 settings of the block are left out (nothing here samples). The copy writes to the
 scratch folder only; the configuration given and the folders of its run are not touched.
+
+``--sources`` builds only those EMRIs of ``data.source_ids.emri`` (a first pass on one source, about 5 minutes).
+The leaf numbers in the file names then count the subset: such a folder is not the one a run of all the EMRIs
+reads.
 
 After writing, the folder is read back as a run would (``samples`` search, mixture, walkers inside the prior) and
 the distance of 60 walkers from each file's cloud is printed: a median near the number of parameters is a match.
@@ -47,12 +52,14 @@ NUM_WALKERS = 60
 logger = logging.getLogger("emri_seed_samples")
 
 
-def scratch_config(source: Path, scratch: Path) -> Path:
+def scratch_config(source: Path, scratch: Path, sources: list | None = None) -> Path:
     """Copy of the configuration that seeds the EMRIs from the information matrix and writes to ``scratch``."""
     with open(source) as f:
         raw = yaml.safe_load(f)
     raw["run"].update(name="emri_seed_samples", output_dir=str(scratch), submission_dir=str(scratch / "submission"))
     raw["compute"]["gpus"] = [0]  # the one visible card
+    if sources is not None:
+        raw["data"]["source_ids"]["emri"] = sources
     for block in raw["blocks"].values():
         if block.get("priors"):
             block["priors"]["output_file"] = None
@@ -132,6 +139,11 @@ def check_folder(interface, curr, priors, folder: Path, num_leaves: int) -> None
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     arguments = [argument for argument in sys.argv[1:] if argument != "--saved"]
+    sources = None
+    if "--sources" in arguments:
+        at = arguments.index("--sources")
+        sources = [int(value) for value in arguments[at + 1].split(",")]
+        del arguments[at:at + 2]
     source, folder = Path(arguments[0]).absolute(), Path(arguments[1]).absolute()
     num_samples = int(arguments[2]) if len(arguments) > 2 else 5000
     scratch = folder.parent / f"{folder.name}_scratch"
@@ -140,7 +152,7 @@ if __name__ == "__main__":
     if SAVED:
         interface, curr, priors = interface_of_saved(source, scratch)
     else:
-        interface, curr, priors = interface_of_run(scratch_config(source, scratch))
+        interface, curr, priors = interface_of_run(scratch_config(source, scratch, sources))
     paths = interface.write_seed_samples(curr, priors, str(folder), num_samples=num_samples)
     logger.info("columns of the files: %s", list(interface.transform.output_basis))
     check_folder(interface, curr, priors, folder, len(paths))

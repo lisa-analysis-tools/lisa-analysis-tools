@@ -131,9 +131,10 @@ seeded through a `samples` search and the catalogue ones get a file drawn from t
    is not exact).
 3. **Replace.** The samples of a real search of a source take the place of its file, with the same columns and
    **the same file name**: a `samples` search reads the files of a folder in the order of their names, and that
-   order decides the leaf. A file may also hold 12 columns, the same values without `xI0` and `Phi_theta0`; the
-   two kinds can share a folder. The angles are angles (`qK`, `delta`), not their cosine or sine, and `m1` is the
-   mass, not its logarithm.
+   order decides the leaf. A file may also hold 12 columns, without `xI0` and `Phi_theta0`; the two kinds can
+   share a folder. In a 12-column file the spin is signed (negative for a retrograde orbit); in a 14-column file
+   `a` is positive and `xI0` is -1 for that orbit. The angles are angles (`qK`, `delta`), not their cosine or
+   sine, and `m1` is the mass, not its logarithm.
 4. **Run.** The `samples` search replaces the whole `search` section, and the block's `info_matrix` section
    comes out: the configuration is refused with `spread: info_matrix`, `fallback_spread` or an `info_matrix`
    section next to `search_type: samples`.
@@ -150,7 +151,9 @@ What a `samples` search does with the folder:
   mean and unit spread per parameter: its regularisation (`reg_covar`, 1e-10) is added to the variances, and on
   raw samples it swamped every parameter with a spread below 1e-5.
 - The smallest file sets the number of rows used for every source (the others are subsampled to it), and the fit
-  takes the first 5000 of them.
+  takes the first 5000 of them. A real-search file of a few rows therefore narrows the seeds of every source:
+  next to a 64-row file, the walkers of a 5000-row source came out at about 0.7 of its width
+  ([`results.md`](results.md)).
 - One mixture serves all temperatures: the hot walkers are not drawn wider, unlike with `spread: info_matrix`.
 - One file seeds one leaf. A folder with fewer files than the block has leaves keeps the other leaves off,
   with a warning. A block with per-source priors (`proposal_priors`) needs one file per prior, in their order,
