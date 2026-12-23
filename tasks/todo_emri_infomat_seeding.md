@@ -238,3 +238,43 @@ git): `emri_directions_run.log`, `emri_seed_distance_run.log`, `emri_step_scan_r
 temporary folder and is rewritten by the script.
 
 Open for the user: a sampling run from these seeds; the plain-route baseline; whether `waveform_kwargs` stays.
+
+## Step 5: seeding from per-source sample files (2026-12-23)
+
+Asked 2026-12-23: EMRIs with a real search are seeded through `search_type: samples`; for the others, samples are
+drawn from the information-matrix covariance at the injection values, converted to the waveform basis and saved one
+`.npy` per source, so that a file can later be replaced by the result of a real search.
+
+What was measured before any change (CPU; scripts and logs in the session's temporary folder):
+
+- The reading side exists: a folder as `search_path`, one `.npy` per source, files in the waveform basis (14 columns
+  for the EMRI: `m1, m2, a, p0, e0, xI0, d_L, qK, phiK, Phi_phi0, Phi_theta0, Phi_r0, alpha, delta`). Round trip
+  sampling basis, file, reader on source 7: exact (3e-15 sigma). Not exact when the prior samples final quantities
+  (the trajectory transforms carry their own tolerance): not measured.
+- The mixture fitted to the samples did not keep an EMRI covariance. Walkers drawn from it sat at chi2 2.2e7 from
+  the cloud they were fitted on (11.3 expected), through the interface's own reader, fit and draw. With the real
+  chain of the earlier run as the samples: 1.9e7 against 11.1 for the chain itself. Cause: `reg_covar=1e-10` is
+  added to the variances in raw units; sigma inflation per parameter matched sqrt(1 + 1e-10 / variance) (e0: 47).
+
+- [x] **Mixture fit on scaled samples** (approved 2026-12-23: "yes go ahead with the scaling"). Each source's samples
+      are scaled to zero mean and unit spread per parameter inside the fit and the draws are scaled back;
+      `reg_covar` stays 1e-10; a parameter with a single value is left unscaled. Shared by every `samples` seeding.
+      - Tests first, `tests/test_search_info_matrix.MixtureScaleTest` (3): all failed on the unchanged source
+        (variance ratios up to 28000), pass now. The 4 existing mixture tests pass.
+      - 25 modules that touch the search interfaces, the mixture, the matrix or the schema: 732 tests, 15 failing,
+        the same 15 names as before the change (all failing on the base `9e5134ef` too).
+      - Source 7, same settings: chi2 of the draws 11.2 (information-matrix cloud), 11.0 (real chain).
+      - Multimodal MBHB samples (the 20 sources of `search_samples_combined.npy`, first 5000 rows as the code takes
+        them, SSB-frame sampling basis; every source has 2 to 8 separated modes above 5%): weight put in the wrong
+        mode, median over the sources 1.6% as it was, 1.2% scaled (largest 8.9% and 9.8%); width of the draws over
+        width of the samples inside each mode, median 1.04 and 1.03.
+- [ ] **Writer of the sample files.**
+- [ ] **Real EMRI through the writer** (needs a card: ask first).
+
+Found on the way, not changed (the same with and without the scaling):
+
+- The mixture widens a mode along the parameters that separate it from the others: its covariance prior is the
+  covariance of all the samples. Toy: 7% at 10 widths apart, 70% at 30. Real MBHB samples: the widest parameter of
+  a mode is 3 times too wide for the median source, tens of times for sources 10, 11, 12, 15 and 19.
+- `GMM_MAX_SAMPLES` takes the first 5000 rows of a file, not a random 5000.
+- Sources 15 and 19 have 7 and 8 modes above 5%; the mixture has 8 components.

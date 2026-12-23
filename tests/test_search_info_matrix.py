@@ -557,6 +557,63 @@ class DistributionResampleTest(SearchInfoMatrixCase):
             )
 
 
+class MixtureScaleTest(SearchInfoMatrixCase):
+    """``fit_gmm_to_samples``: the mixture keeps the spread of the samples whatever the size of the parameters."""
+
+    # * spreads of an EMRI posterior: an eccentricity, a mass, a distance
+    SIGMAS = np.array([2.0e-7, 5.0e-5, 0.1])
+    CENTER = np.array([0.3, 30.0, 4.0])
+
+    def cloud(self, num_samples=3000, seed=11):
+        """One Gaussian with the EMRI-like spreads and strongly correlated parameters."""
+        correlation = np.array([[1.0, 0.95, 0.3], [0.95, 1.0, 0.2], [0.3, 0.2, 1.0]])
+        covariance = correlation * np.outer(self.SIGMAS, self.SIGMAS)
+        rng = np.random.default_rng(seed)
+        return self.CENTER + rng.multivariate_normal(np.zeros(3), covariance, size=num_samples, method="svd")
+
+    def fit_and_draw(self, samples, num_draws=4000):
+        interface = self.make_interface(search_type="samples", spread=None)
+        gmm = interface.fit_gmm_to_samples(samples[np.newaxis])
+        np.random.seed(3)
+        return gmm.rvs(size=(num_draws,))
+
+    @staticmethod
+    def variance_ratios(draws, samples):
+        """Variance of the draws over that of the samples, along each principal direction of the samples."""
+        sigma = samples.std(axis=0)
+        values, vectors = np.linalg.eigh(np.cov(samples / sigma, rowvar=False))
+        projected = ((draws - samples.mean(axis=0)) / sigma) @ vectors
+        return projected.var(axis=0) / values
+
+    def test_narrow_correlated_cloud_keeps_its_spread(self):
+        samples = self.cloud()
+        ratios = self.variance_ratios(self.fit_and_draw(samples), samples)
+        self.assertTrue(np.all((ratios > 0.8) & (ratios < 1.25)), ratios)
+
+    def test_separated_modes_keep_their_weights_and_widths(self):
+        # * two modes of the last parameter, 10 widths apart, with 70% and 30% of the samples. Not further apart:
+        # * the covariance prior of the mixture is the covariance of all the samples, and it widens each mode
+        # * along the direction that separates them (by 7% here, by 70% at 30 widths), scaled or not.
+        samples = self.cloud()
+        second = np.arange(len(samples)) >= int(0.7 * len(samples))
+        samples[second, 2] += 1.0
+        draws = self.fit_and_draw(samples)
+        in_second = draws[:, 2] > self.CENTER[2] + 0.5
+        self.assertAlmostEqual(in_second.mean(), 0.3, delta=0.03)
+        for mode, drawn in ((~second, ~in_second), (second, in_second)):
+            ratios = self.variance_ratios(draws[drawn], samples[mode])
+            self.assertTrue(np.all((ratios > 0.8) & (ratios < 1.25)), ratios)
+
+    def test_parameter_with_a_single_value_is_kept(self):
+        samples = self.cloud()
+        samples[:, 1] = 30.0
+        draws = self.fit_and_draw(samples)
+        self.assertTrue(np.all(np.isfinite(draws)))
+        np.testing.assert_allclose(draws[:, 1], 30.0, atol=1e-3)
+        ratios = draws[:, [0, 2]].std(axis=0) / samples[:, [0, 2]].std(axis=0)
+        self.assertTrue(np.all((ratios > 0.9) & (ratios < 1.1)), ratios)
+
+
 class EndToEndTest(SearchInfoMatrixCase):
     NUM_WALKERS = 500
 
