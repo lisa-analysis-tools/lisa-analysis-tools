@@ -14,13 +14,15 @@ replaced by the samples of a real search of it (same columns, ``d_L`` in Gpc).
 
 The run is built from a scratch copy of the configuration, next to ``<folder>``, in which the EMRI search is
 ``catalog`` with ``spread: info_matrix`` (no ``fallback_spread``: a source without a matrix stops the script) and
-the block keeps its own ``info_matrix`` section, or gets the one below if it has none. The copy writes to the
+the block keeps its own ``info_matrix`` section, or gets the one below if it has none; the flow and the stage
+settings of the block are left out (nothing here samples). The copy writes to the
 scratch folder only; the configuration given and the folders of its run are not touched.
 
 After writing, the folder is read back as a run would (``samples`` search, mixture, walkers inside the prior) and
 the distance of 60 walkers from each file's cloud is printed: a median near the number of parameters is a match.
 
-One card: ``CUDA_VISIBLE_DEVICES`` (default 3) is set before anything imports cupy or JAX.
+One card: set ``CUDA_VISIBLE_DEVICES`` to a free one (the script picks none); it is read before anything imports
+cupy or JAX.
 """
 import logging
 import os
@@ -28,7 +30,10 @@ import sys
 from pathlib import Path
 
 SAVED = "--saved" in sys.argv
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", "" if SAVED else "3")
+if SAVED:
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+elif __name__ == "__main__" and not os.environ.get("CUDA_VISIBLE_DEVICES"):
+    sys.exit("Set CUDA_VISIBLE_DEVICES to one free card (see nvidia-smi): the script does not pick one.")
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 os.environ.setdefault("HDF5_USE_FILE_LOCKING", "FALSE")
 
@@ -57,6 +62,7 @@ def scratch_config(source: Path, scratch: Path) -> Path:
     if not emri.get("info_matrix"):
         emri["info_matrix"] = INFO_MATRIX
     emri["flow"] = None
+    emri["stages"] = {}  # stage settings of the flow are refused without it; nothing here starts a stage
     path = scratch / "run_config.yaml"
     with open(path, "w") as f:
         yaml.safe_dump(raw, f, sort_keys=False)

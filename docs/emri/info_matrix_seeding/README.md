@@ -121,7 +121,8 @@ seeded through a `samples` search and the catalogue ones get a file drawn from t
    `build_curr_info` writes into the folders of the configuration it is given and rewrites the prior files it
    names. Give it a copy with `run.output_dir` and `run.submission_dir` moved and `priors.output_file: null` in
    every block, never the saved configuration of a run. `gf_dev/infomat/write_emri_seed_samples.py` makes that
-   copy from a run YAML, writes the files and reads the folder back as a run would.
+   copy from a run YAML, writes the files and reads the folder back as a run would;
+   `gf_dev/infomat/emri_seed_samples.yaml` is such a YAML for the eight EMRIs of the mojito light data.
 2. **The files.** `emri_000_source_7.npy`, `emri_001_source_12.npy`, ...: the leaf number first, then the
    catalogue id. Each is a float64 array of shape (rows, 14) with the columns
    `m1, m2, a, p0, e0, xI0, d_L, qK, phiK, Phi_phi0, Phi_theta0, Phi_r0, alpha, delta` (`d_L` in Gpc), at the
@@ -130,7 +131,9 @@ seeded through a `samples` search and the catalogue ones get a file drawn from t
    is not exact).
 3. **Replace.** The samples of a real search of a source take the place of its file, with the same columns and
    **the same file name**: a `samples` search reads the files of a folder in the order of their names, and that
-   order decides the leaf.
+   order decides the leaf. A file may also hold 12 columns, the same values without `xI0` and `Phi_theta0`; the
+   two kinds can share a folder. The angles are angles (`qK`, `delta`), not their cosine or sine, and `m1` is the
+   mass, not its logarithm.
 4. **Run.** The `samples` search replaces the whole `search` section, and the block's `info_matrix` section
    comes out: the configuration is refused with `spread: info_matrix`, `fallback_spread` or an `info_matrix`
    section next to `search_type: samples`.

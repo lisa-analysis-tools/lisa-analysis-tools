@@ -310,6 +310,25 @@ What was measured before any change (CPU; scripts and logs in the session's temp
       `spread: info_matrix`, `fallback_spread` or an `info_matrix` section is refused. With per-source priors
       (`proposal_priors`) a folder with fewer files than priors raises (`leaf_priors holds ...`), without them
       it warns.
+- [x] **The YAML and the command for the eight EMRIs** (asked 2026-12-23): `gf_dev/infomat/emri_seed_samples.yaml`,
+      composed from `mojito_input/mojito_run_2_onfly` as committed on `run-mode-whitening` (its EMRI block and
+      data, domain, window and sensitivity sections equal those of `mojito_run_2v2` on `origin/l2d-dev`): blocks
+      `emri` and `psd` only, `search: catalog` with `spread: info_matrix`, the `info_matrix` section of step 4,
+      no flow, no stage settings, one card.
+      - CPU check (backend `cpu` in the scratch copy, no card): the script's own scratch copy loads through the
+        schema; `build_curr_info` (168 s) and `GlobalFit` give the EMRI interface with the generator
+        (`refine_passes` 5, threshold 1e-5, cap 1.0) and `fixed_psd_kwargs` `[1.5e-11, 3e-15]` without a
+        foreground; the eight catalogue points are inside the prior and round-trip exactly. Nearest prior
+        edge: `a` for six sources, closest for source 5 (`a` 0.998, 0.05% of the range; `m1` 1e7, `p0` 2.12).
+      - Found by that check and fixed in the script: with the flow removed, the block's stage settings
+        (`flow_weight`) are refused by the schema, so the scratch copy drops `stages` too. The script no longer
+        defaults to card 3: without `CUDA_VISIBLE_DEVICES` it stops.
+      - A real-search file may hold 12 columns (no `xI0`, `Phi_theta0`) next to 14-column files: checked on CPU,
+        the same rows give the same sampling values to 0.0.
+      - Not run: the matrices themselves (no free card). Sources 0 to 6 have never been through the matrix on
+        the real waveform; a source whose matrix fails stops the script before any file is written.
+      `cd gf_dev/infomat && CUDA_VISIBLE_DEVICES=<card> python wt_python.py write_emri_seed_samples.py
+      emri_seed_samples.yaml <folder>`
 - [ ] **Merge into `l2d-dev`**: not started; waits on the user's decisions. Read-only trial merges
       (`git merge-tree`) on 2026-12-23 at `f84a3735`: clean into `origin/l2d-dev` (`5a39ebb7`; the local
       `l2d-dev` is 40 commits behind it) and into `run-mode-whitening` (`32fe49e6`). The branch is 92 commits
