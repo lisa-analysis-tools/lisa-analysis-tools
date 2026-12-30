@@ -487,7 +487,74 @@ class NoiseTest(StoreCase):
         backend = make_store(self.path, 2, ["psd"])
         backend.write_noise_model_identity({**backend.read_noise_model_identity(), **changes})
 
-    def test_unequal_arms(self):
+    def unequal_arms(self, delays, method="fold"):
+        """A store as a run with these light travel times makes it; returns its backend."""
+        from lisatools.globalfit.engine import array_digest
+
+        tables = (delays.t, delays.ltts) if isinstance(delays, LinkDelayTable) else (delays,)
+        self.identity(instrument_component="UnequalArmInstrumentNoise", unequal_arm=True,
+                      wdm_psd_method=method, data_t0=getattr(delays, "data_t0", 0.0),
+                      ltts_digest=array_digest(*tables))
+        backend = open_backend(self.path, ["psd"])
+        backend.write_link_delays(delays, backend.read_domain_settings(),
+                                  backend.read_noise_model_identity())
+        return backend
+
+    def test_the_light_travel_times_in_the_store(self):
+        """They give the same covariance as the table of the run, to the last bit."""
+        t = 5000.0 + np.arange(-3.0, 1400.0, 7.0)
+        breathing = 8.3 + 0.1 * np.sin(np.add.outer(t / 300, np.arange(6)))
+        psd = _stores.transforms()["psd"]
+        for delays, shape in ((LinkDelayTable(t, breathing, data_t0=5000.0), (16, 6)),
+                              (breathing[:16], (16, 6)), (breathing[0], (6,))):
+            for method in ("fold", "layer_calibrated"):
+                backend = self.unequal_arms(delays, method)
+                run = lisatools.open_store(self.path)
+                sampled = run["psd"].samples(discard=1).iloc[0, 3:].to_numpy(float)
+                theirs = CompositeSensitivityBackend(
+                    run.domain_settings(), instrument_component_cls=UnequalArmInstrumentNoise,
+                    instrument_component_kwargs={"ltts": delays}, wdm_psd_method=method)(
+                        "test", psd.both_transforms(sampled))
+                np.testing.assert_array_equal(run.sensitivity(-1, 0).sens_mat, theirs.sens_mat)
+                self.assertEqual(backend.read_link_delays().shape, shape)
+        with h5py.File(self.path) as f:
+            self.assertEqual(f["global_fit/link_delays"].attrs["links"].tolist(),
+                             [12, 23, 31, 13, 32, 21])
+
+        backend = self.unequal_arms(LinkDelayTable(t, breathing, data_t0=5000.0))
+        with h5py.File(self.path) as f:                 # the clock is the one of the table
+            times = f["global_fit/link_delays/times"][()]
+        np.testing.assert_array_equal(times, 5000.0 + 80.0 * np.arange(16))
+        column = (t >= 5000 + 80 * 4.5) & (t < 5000 + 80 * 5.5)
+        np.testing.assert_allclose(backend.read_link_delays()[5], breathing[column].mean(axis=0),
+                                   rtol=1e-14)
+
+    def test_wrong_light_travel_times_in_the_store(self):
+        t = np.arange(0.0, 3000.0, 100.0)
+        delays = LinkDelayTable(t, 8.3 + 1e-4 * np.add.outer(t / 1e3, np.arange(6)))
+        other = LinkDelayTable(t, delays.ltts + 1e-3)
+
+        def changed_number(backend):
+            with h5py.File(self.path, "a") as f:
+                f["global_fit/link_delays/delays"][3, 2] += 1e-9
+
+        def of_another_run(backend):
+            backend.write_link_delays(other, backend.read_domain_settings(),
+                                      {**backend.read_noise_model_identity(), "ltts_digest": "x"})
+
+        for plant in (changed_number, of_another_run):
+            expected = lisatools.open_store(self.unequal_arms(delays).filename).sensitivity()
+            plant(open_backend(self.path, ["psd"]))
+            run = lisatools.open_store(self.path)
+            with self.subTest(plant.__name__), self.assertRaisesRegex(ValueError, "damaged, or"):
+                run.sensitivity()
+            # What is passed wins, after its own check.
+            mine = run.sensitivity(noise_model=run.noise_model(link_delays=delays))
+            np.testing.assert_array_equal(mine.sens_mat, expected.sens_mat)
+            with self.assertRaisesRegex(ValueError, "not the ones that the run used"):
+                run.noise_model(link_delays=other)
+
+    def test_unequal_arms_in_an_older_store(self):
         from lisatools.globalfit.engine import array_digest
 
         t = np.arange(0.0, 3000.0, 100.0)
@@ -707,8 +774,8 @@ class ARunTest(StoreCase):
         return TDSignal(10**log10_amp * np.sin(phases),
                         TDSettings(N=cls.N, dt=cls.DT, t0=0.0, force_backend="cpu"))
 
-    def fit(self, iterations):
-        """Continue the store in the test's folder, or start it."""
+    def make_fit(self, delays=None):
+        """The fit with its store in the test's folder. ``delays``: unequal arms."""
         from eryn.prior import ProbDistContainer, uniform_dist
 
         from lisatools.globalfit.stock import erebor
@@ -731,6 +798,14 @@ class ARunTest(StoreCase):
         fit.add_branch("line", ndim=2, signal_gen=self.line, moves=[move],
                        priors=ProbDistContainer({"log10_amp": uniform_dist(-22.0, -20.0),
                                                  "f_mhz": uniform_dist(2.0, 6.0)}))
+        if delays is not None:
+            fit.psd.instrument_component_cls = UnequalArmInstrumentNoise
+            fit.psd.instrument_component_kwargs = {"ltts": delays}
+        return fit
+
+    def fit(self, iterations, **options):
+        """Continue the store in the test's folder, or start it."""
+        fit = self.make_fit(**options)
         fit.build()
         for _, state in fit.sample(iterations=iterations):
             pass
@@ -787,6 +862,61 @@ class ARunTest(StoreCase):
         os.remove(snapshot)
         with self.assertRaisesRegex(NotInStore, "holds parameters, not data"):
             run.data()
+
+    def breathing(self):
+        t = np.arange(-50.0, self.N * self.DT + 50.0, 25.0)
+        return LinkDelayTable(t, 8.3 + 0.15 * np.sin(np.add.outer(t / 3000, np.arange(6))))
+
+    def test_unequal_arms_need_nothing_from_outside(self):
+        delays = self.breathing()
+        fit, state = self.fit(3, delays=delays)
+        run = lisatools.open_store(self.path)
+        self.assertEqual(run.backend.read_link_delays().shape, (64, 6))
+        for walker in range(4):
+            again = lisatools.AnalysisContainer(run.residual(walker=walker),
+                                                run.sensitivity(walker=walker)).likelihood()
+            self.assertAlmostEqual(again, state.log_like[0, walker], delta=1e-2)
+        levels = run["psd"].samples(1, discard=2, basis="physical").iloc[0, 3:].to_numpy(float)
+        np.testing.assert_array_equal(
+            run.noise_model()("test", levels).sens_mat,
+            fit.general_info.sensitivity_backend("test", levels).sens_mat)
+
+        # A store without them, from an older version, is continued and stays without them.
+        with h5py.File(self.path, "a") as f:
+            del f["global_fit/link_delays"]
+        self.fit(1, delays=delays)
+        self.assertEqual(run.refresh(), 4)
+        self.assertIsNone(run.backend.read_link_delays())
+        with self.assertRaisesRegex(NotInStore, r"noise_model\(link_delays="):
+            run.sensitivity()
+
+    def test_several_ranks_write_them_once(self):
+        """A head, a computing rank and a rank that only saves."""
+        from lisatools.globalfit.communication.fakecomm import FakeWorld
+        from lisatools.globalfit.communication.ranks import prepare_rank
+        from lisatools.globalfit.run import GlobalFit
+        from tests._orbits import small_orbits
+
+        small_orbits()                                  # made once, before the threads start
+        roles, writers, write = {}, [], GFHDFBackend.write_link_delays
+
+        def counted(backend, *args):
+            writers.append(1)
+            return write(backend, *args)
+
+        def rank_body(rank, comm):
+            fit = self.make_fit(delays=self.breathing())
+            fit.general.num_iterations = 2
+            roles[rank] = prepare_rank(fit, comm).role_of(rank).value
+            fit.build()
+            GlobalFit(fit, comm).run_global_fit()
+
+        with mock.patch.object(GFHDFBackend, "write_link_delays", counted):
+            FakeWorld(3, timeout=120.0).run(rank_body)
+        self.assertEqual(sorted(roles.values()), ["compute", "head", "saver"])
+        self.assertEqual(len(writers), 1)
+        run = lisatools.open_store(self.path)
+        self.assertEqual((run.iterations, run.sensitivity().sens_mat.shape[0]), (2, 3))
 
     def test_a_store_with_the_records_continues(self):
         self.fit(1)
