@@ -1548,7 +1548,8 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             if accepted_out is None:
                 accepted_out = accepted.copy()
             else:
-                accepted_out += accepted
+                # not in place: a user's function may return counts of another type
+                accepted_out = accepted_out + accepted
         if timing:
             print(
                 f"[GF_TIMING] stage={stage} move=__total__ it={it} "
