@@ -35,6 +35,7 @@ from copy import deepcopy
 from lisatools.domains import WDMSettings
 from lisatools.jax.configure import configure_jax
 from lisatools.sources.emri._few import require_few
+from lisatools.utils.optional import optional_import
 
 from ...engine import GeneralSettings, GeneralSetup, Settings
 from ..base import StockGlobalFit, engine_ntemps_default, env_default
@@ -45,6 +46,7 @@ from .common import (
     tdi_generation_info,
 )
 from .emri import EMRISettings
+from .gb import GBSettings
 from .mbh import MBHSettings
 from .sobbh import SOBBHSettings
 
@@ -972,12 +974,12 @@ class EreborFit(StockGlobalFit):
     # -- build ----------------------------------------------------------------
 
     def build_general(self, force: bool = False) -> GeneralSetup:
-        """Prepare the waveform packages of the branches, then build the :class:`GeneralSetup`.
+        """Import the waveform packages of the branches, then build the :class:`GeneralSetup`.
 
-        An EMRI branch needs FastEMRIWaveforms. The check
-        (:func:`lisatools.sources.emri._few.require_few`) also imports it here, at build time,
-        and not later in the middle of the run. MBH and SOBBH waveforms run in JAX, which is set
-        up here (:func:`~lisatools.jax.configure.configure_jax`).
+        GB and VGB branches need gbgpu, MBH and SOBBH branches bbhx, EMRI branches
+        FastEMRIWaveforms (:func:`lisatools.sources.emri._few.require_few`). Importing them here
+        stops a fit without one of them before the data are read. JAX, which computes the MBH and
+        SOBBH waveforms, is set up here (:func:`~lisatools.jax.configure.configure_jax`).
 
         Args:
             force: Rebuild even when a cached general setup exists.
@@ -987,13 +989,15 @@ class EreborFit(StockGlobalFit):
             <lisatools.globalfit.stock.base.StockGlobalFit.build_general>`.
 
         Raises:
-            ImportError: The fit has an EMRI branch and FastEMRIWaveforms is missing or does not
-                fit; the message says what to install.
+            ImportError: The package of a branch is missing; the message says what to install.
         """
         branches = [getattr(self, name, None) for name in self._branch_names]
         if any(isinstance(branch, EMRISettings) for branch in branches):
             require_few()
+        if any(isinstance(branch, GBSettings) for branch in branches):
+            optional_import("gbgpu", "gb")
         if any(isinstance(branch, (MBHSettings, SOBBHSettings)) for branch in branches):
+            optional_import("bbhx", "mbhb")
             try:
                 configure_jax()  # this rank's device is chosen by now
             except ImportError:

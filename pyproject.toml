@@ -26,52 +26,39 @@ readme = "README.md"
 
 requires-python = ">= 3.12"
 
+# What the library needs. Packages for one kind of source, for the global fit, for the mojito
+# data and for plots are in the extras below; lisatools imports those when it uses them.
 dependencies = [
+  "eryn",                                  # lisatools.sampling
+  "gpubackendtools>=0.1.1",                # the backends
   "h5py",
-  "matplotlib",
-  "jsonschema",                            # To validate content of file registry
   "lisaconstants==2.0.2",
-  "multispline",
-  "numba>=0.63.1",
   "numpy",
-  "nvidia-ml-py",                          # To detect CUDA version if any
-  "platformdirs",                          # To locate config and data dir on all platforms
-  "pydantic",                              # To handle citations and references with advanced dataclasses
-  "pyyaml",                                # To read file registry
-  "requests",                              # To download files automatically
-  "rich",                                  # To display downlaod progress bar
+  "pyyaml",                                # lisatools_citations
+  "requests",                              # to download an orbit file that is not packaged
   "scipy",
-  "tqdm",
-  "wrapt",
   # NOTE (2026-06-10): the CUDA backends now import gbt_backend_<flavor>.interp
   # at load time (GBT is the single registrant for CubicSplineWrap). Once
   # GPUBackendTools publishes cuda plugin wheels, add a #@DEPS_GBTCUDA@
   # placeholder here + a sed step in publish.yml mirroring #@DEPS_CUPYCUDA@.
   #@DEPS_CUPYCUDA@,
   #@DEPS_LISATOOLSCORE@,
-  "mojito",
-  "mojito-processor",
-  "astropy",
-  "scikit-learn",
-  "cudakima",
-  # "install>=0.0.1",
-  # NOTE (2026-06-11, stft_tof merge): stft_tof added "pybind11>=3.0.4"
-  # here; dropped -- the binding layer is nanobind since Phase 3M and the
-  # absorbed C++ is ported accordingly.
 ]
 
 
 classifiers = [
+  "Development Status :: 4 - Beta",
   "Environment :: GPU :: NVIDIA CUDA",
+  "Intended Audience :: Science/Research",
   "License :: OSI Approved :: Apache Software License",
   "Natural Language :: English",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
   "Programming Language :: C++",
-  "Programming Language :: Cython",
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Astronomy",
 ]
 
 dynamic = [ "version" ]
@@ -89,20 +76,42 @@ optional-dependencies.doc = [
   "corner",
 ]
 
+# The extras for users. There is none for EMRIs: they need a build of FastEMRIWaveforms that is
+# not on PyPI (install.sh makes it). The PyPI package "lisatools" is a different project and
+# must not be listed anywhere here: it installs over this package.
+
+# Galactic binaries (gb and vgb branches, lisatools.sources.gb).
+optional-dependencies.gb = [ "gbgpu" ]
+
+# Black hole binaries (mbh and sobbh branches, lisatools.sources.bbh).
+optional-dependencies.mbhb = [ "bbhx", "phentax" ]
+
+# The global fit itself (lisatools.globalfit); add the extras of its sources and data.
+optional-dependencies.globalfit = [
+  "astropy",
+  "cudakima",
+  "mpi4py",                                # fit.run(); needs an MPI library on the machine
+  "pandas",
+  "tqdm",
+]
+
+# The mojito data files.
+optional-dependencies.mojito = [ "astropy", "mojito", "mojito-processor" ]
+
+# The plotting functions.
+optional-dependencies.plot = [ "chainconsumer", "corner", "matplotlib" ]
+
+optional-dependencies.all = [ "lisaanalysistools[gb,mbhb,globalfit,mojito,plot]" ]
+
 optional-dependencies.sampling = [
-  "eryn",
-  "fastlisaresponse",
   "corner",
   "chainconsumer",
   "mpi4py",
 ]
 
 optional-dependencies.testing = [
-  "matplotlib",
-  "eryn",
-  "gbgpu",
-  "corner",
-  "gpubackendtools>=0.0.16",
+  "lisaanalysistools[gb,globalfit,plot]",
+  "pytest>=9.0.2",
 ]
 
 optional-dependencies.dev = [
@@ -131,9 +140,6 @@ url = "https://pypi.org/simple"
 name = "gitlab-esa-commons"
 url = "https://gitlab.esa.int/api/v4/groups/29349/-/packages/pypi/simple"
 
-[[tool.uv.index]]
-name = "testpypi"
-url = "https://test.pypi.org/simple/"
 
 [tool.scikit-build]
 wheel.packages = ["src/lisatools"]
@@ -164,8 +170,6 @@ sdist.include = [
   "src/lisatools_backend_cuda13x/libdetector_gpu.a",
   "tests/",
   "src/lisatools/cutils/Detector.cu",
-  "src/lisatools/cutils/pycppdetector.pyx",
-  # "src/lisatools/cutils/pycppdetector.pxd",
   "src/lisatools/cutils/Detector.hpp",
   "src/lisatools/cutils/global.hpp",
   "src/lisatools/cutils/binding_detector.cxx",
@@ -250,4 +254,4 @@ dev = [
 [tool.uv.sources]
 mojito = { index = "pypi" }
 lisaconstants = { index = "pypi" }
-mojito-processor = { index = "testpypi" }  # TODO: switch to pypi once published there
+mojito-processor = { index = "pypi" }

@@ -114,7 +114,7 @@ python -m unittest tests.test_detector.DetectorTest
 python -m unittest tests.test_detector.DetectorTest.test_orbits
 ```
 
-The `[testing]` extras (`eryn`, `gbgpu`, `corner`, `gpubackendtools`, `matplotlib`) must be installed.
+The `[testing]` extra must be installed (it brings the extras `gb`, `globalfit` and `plot`, and pytest).
 
 ## Lint / Format
 
@@ -152,7 +152,7 @@ In Python code, the `xp` pattern is used widely — modules do `try: import cupy
 - `orbits_view.hpp` — `OrbitsView` POD struct, the stable-layout cross-wheel interface downstream packages consume in place of typed `Orbits*` pointers. `binding_detector.cxx` runs `static_assert(sizeof + 15 offsetofs)` confirming layout matches `class Orbits` at every build. See plan section "POD-view side-channel".
 - `lisatools_header_abi.hpp` — `LISATOOLS_HEADER_ABI_VERSION` macro + `LISATOOLS_IS_WRAPPER_OWNER` toggle. **`binding_detector.cxx` sets the toggle to 1** (LAT is the owner); downstream binding TUs leave it at the default 0 and add `static_assert(!LISATOOLS_IS_WRAPPER_OWNER, ...)`. Compile-time enforcement of the single-registrant rule. See `tools/check_single_registrant.sh` in this repo (`LISAanalysistools/tools/`) for the CI-side grep complement.
 - `LISAanalysisToolsConfig.cmake` — `find_package(LISAanalysisTools CONFIG REQUIRED)` → `LISAanalysisTools::headers` interface target for downstream CMake consumers.
-- The legacy Cython `pycppdetector.pyx` was deleted (commit 72c38485; `pyproject.toml`'s `sdist.include` still lists it); the active path is the nanobind module `pycppdetector` produced from `binding_detector.cxx` + `binding_flr.cxx` (`nanobind_add_module` in `cutils/CMakeLists.txt`).
+- The legacy Cython `pycppdetector.pyx` was deleted (commit 72c38485); the active path is the nanobind module `pycppdetector` produced from `binding_detector.cxx` + `binding_flr.cxx` (`nanobind_add_module` in `cutils/CMakeLists.txt`).
 
 ## Python Package Layout
 
@@ -305,7 +305,7 @@ Downstream waveform packages (GBGPU, BBHx, FastEMRIWaveforms) consume LAT header
 - `gpubackendtools` — backend dispatch framework (CPU/CUDA selection, module loading). Build- and runtime-required.
 - `lisaconstants` — pinned to `==2.0.2`, source of physical constants.
 - `eryn` — MCMC sampler used by `sampling/` and `globalfit/`.
-- `gbgpu`, `mojito`, `mojito-processor`, `cudakima` — source / response models pulled in via `pyproject.toml`. `mojito` is fetched from a custom GitLab index (see `[tool.uv.sources]`).
+- Optional packages are in the extras of `pyproject.toml` (`gb`, `mbhb`, `globalfit`, `mojito`, `plot`, `all`) and are imported where they are used, never at the top of a module: `lisatools.utils.optional.optional_import(name, extra)` gives the error that names the extra. FastEMRIWaveforms goes through `lisatools.sources.emri._few` (its import reseeds NumPy). `tests/test_light_import.py` checks this.
 - `cupy` is **not** declared in `dependencies` — it must be installed separately matching the chosen CUDA backend (`cupy-cuda12x` etc.).
 
 ## Notes for Working in This Tree

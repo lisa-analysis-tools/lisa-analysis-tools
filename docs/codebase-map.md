@@ -213,7 +213,7 @@ both (`#ifdef __CUDACC__`).
 - `lat_chunked_het_kernels.hh`, `lat_wdm_fft.hh` — templated chunked-het kernels + WDM FFT helpers (shared with GB/SOBBH downstream).
 - `galactic_response.{cu,hpp}` — galactic-grid transfer functions.
 - Public headers for downstream: `orbits_view.hpp` (`OrbitsView` POD), `lisatools_header_abi.hpp` (ABI version + `LISATOOLS_IS_WRAPPER_OWNER`), `Detector.hpp`, `PSD.hpp`, `LISAResponse.hh`, `binding_flr.hpp`.
-- `fd_domain.hh`/`wdm_settings.hh`/`wdm_domain.hh` are **deprecated include shims** → `domains.hpp`. The legacy Cython `pycppdetector.pyx` was deleted (72c38485; `pyproject.toml` `sdist.include` still names it); nanobind is the live path.
+- `fd_domain.hh`/`wdm_settings.hh`/`wdm_domain.hh` are **deprecated include shims** → `domains.hpp`. The legacy Cython `pycppdetector.pyx` was deleted (72c38485); nanobind is the live path.
 
 **JAX subpackage.** `jax/response/` (`JaxAmpPhaseSource`, projection, tdi_config,
 amp_phase_extract) + `jax/wdm/` (wdm_settings/domain, wavelet_lookup,

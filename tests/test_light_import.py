@@ -89,6 +89,18 @@ class MissingPackageTest(unittest.TestCase):
             from lisatools.globalfit.communication.ranks import self_comm
             comm = self_comm()
             assert (comm.Get_rank(), comm.Get_size()) == (0, 1)
+            from unittest import mock
+            from lisatools.globalfit.stock.base import StockGlobalFit
+            with mock.patch.object(StockGlobalFit, "build_general"):
+                for fit, extra in ((erebor.gb_no_fg(), "gb"), (erebor.vgb(), "gb"),
+                                   (erebor.all_sources(), "gpu_backend")):
+                    try:
+                        fit.build_general()
+                    except ImportError as exc:
+                        assert extra in str(exc), exc
+                    else:
+                        raise AssertionError(extra)
+                erebor.noise_only().build_general()
             try:
                 erebor.blank().run()
             except ImportError as exc:
