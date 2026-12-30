@@ -68,7 +68,11 @@ class LightImportTest(unittest.TestCase):
 
     def test_the_stock_fits(self):
         run_child("""
+            import os
+            import gpubackendtools, eryn.utils
+            path, environ = list(sys.path), dict(os.environ)
             from lisatools.globalfit.stock import erebor
+            assert (sys.path, dict(os.environ)) == (path, environ)
             check("jax", "phentax", "few", "bbhx", "gbgpu", "mpi4py", "mojito",
                   "MojitoProcessor", "cudakima", "corner", "pandas", "astropy")
         """)
