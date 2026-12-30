@@ -632,15 +632,16 @@ class Store(Mapping):
     def noise_model(self, link_delays=None, modulation=None, **kwargs):
         """The noise model of the run, rebuilt from what the store records.
 
-        The store records the kind of instrument noise, the method for the wavelet variances, the
-        modulation of the galactic foreground, and a fingerprint of the light travel times. It
-        does not record the TDI generation and the spectral shapes of the foreground and of a
+        The store records the kind of instrument noise, the light travel times, the method for the
+        wavelet variances, and the modulation of the galactic foreground. It does not record the TDI generation and the spectral shapes of the foreground and of a
         background: those are the defaults of the stock fits unless you pass others.
 
         Args:
-            link_delays: For a run with unequal arms, what its noise model used: a
+            link_delays: Only for a run with unequal arms from before the store held the light
+                travel times: what its noise model used, as a
                 :class:`~lisatools.sensitivity.LinkDelayTable`, an array, or the L1 noise file. It
-                is compared with the fingerprint in the store.
+                is compared with the fingerprint in the store, and used in place of what the
+                store holds.
             modulation: A :class:`~lisatools.sensitivity.GalForTimeModulation`, or its file, if
                 the run used one that does not come with lisatools.
             **kwargs: Further arguments of
@@ -652,7 +653,8 @@ class Store(Mapping):
 
         Raises:
             NotInStore: Something is needed that is not in the file.
-            ValueError: ``link_delays`` or ``modulation`` is not what the run used.
+            ValueError: ``link_delays`` or ``modulation`` is not what the run used, or the light
+                travel times in the store are damaged.
         """
         from .engine import array_digest
 
@@ -664,17 +666,21 @@ class Store(Mapping):
             pass
         elif kind == "UnequalArmInstrumentNoise":
             if link_delays is None:
-                raise NotInStore(
-                    "The run used the light travel times of unequal arms, which are not in the "
-                    "store. Pass them: noise_model(link_delays=...), with a LinkDelayTable, an "
-                    "array, or the L1 noise file.")
-            if isinstance(link_delays, (str, os.PathLike)):
-                link_delays = LinkDelayTable.from_l1_file(
-                    os.fspath(link_delays), stride=200, data_t0=record["data_t0"])
-            tables = (link_delays.t, link_delays.ltts) \
-                if isinstance(link_delays, LinkDelayTable) else (link_delays,)
-            if array_digest(*tables) != record["ltts_digest"]:
-                raise ValueError("These light travel times are not the ones that the run used.")
+                link_delays = self._read(lambda b: b.read_link_delays())
+                if link_delays is None:
+                    raise NotInStore(
+                        "The run used the light travel times of unequal arms, which are not in "
+                        "the store. Pass them: noise_model(link_delays=...), with a "
+                        "LinkDelayTable, an array, or the L1 noise file.")
+            else:
+                if isinstance(link_delays, (str, os.PathLike)):
+                    link_delays = LinkDelayTable.from_l1_file(
+                        os.fspath(link_delays), stride=200, data_t0=record["data_t0"])
+                tables = (link_delays.t, link_delays.ltts) \
+                    if isinstance(link_delays, LinkDelayTable) else (link_delays,)
+                if array_digest(*tables) != record["ltts_digest"]:
+                    raise ValueError(
+                        "These light travel times are not the ones that the run used.")
             kwargs.update(instrument_component_cls=UnequalArmInstrumentNoise,
                           instrument_component_kwargs={"ltts": link_delays})
         elif kind != "InstrumentNoise":
