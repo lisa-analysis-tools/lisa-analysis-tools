@@ -7,6 +7,8 @@ meant, regenerate the records and let a reviewer read the diff::
 """
 
 import importlib.util
+import os
+import tempfile
 import unittest
 
 from tests.reference import resolved_config as rc
@@ -41,6 +43,19 @@ class ResolvedRunTest(_Compare):
 
     def test_24mo(self):
         self.compare("resolved_24mo", rc.resolve_run("24mo"))
+
+
+class PackageTest(unittest.TestCase):
+    """The records are compared with this checkout, not with another one."""
+
+    def test_another_checkout_is_refused(self):
+        rc.check_package(os.path.join(rc.ROOT, "src", "lisatools"))
+        rc.check_package(os.path.join(os.sep, "env", "site-packages", "lisatools"))
+        with tempfile.TemporaryDirectory() as other:
+            folder = os.path.join(other, "src", "lisatools")
+            os.makedirs(folder)
+            with self.assertRaisesRegex(RuntimeError, "Install this checkout"):
+                rc.check_package(folder)
 
 
 class DifferencesTest(unittest.TestCase):

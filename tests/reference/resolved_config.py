@@ -100,7 +100,10 @@ def _emit():
     sys.modules["combined_driver"] = driver
     spec.loader.exec_module(driver)
     fit = driver.build_fit()
-    record = {"settings": canonical(fit.all_settings()),
+    import lisatools
+
+    record = {"package": os.path.dirname(os.path.abspath(lisatools.__file__)),
+              "settings": canonical(fit.all_settings()),
               "recipe_text": canonical(driver.describe_recipe(fit)).split("\n")}
     print(MARK + json.dumps(record))
 
@@ -132,7 +135,21 @@ def resolve_run(run):
     if done.returncode or len(lines) != 1:
         raise RuntimeError(f"{run}: could not resolve the launcher (exit {done.returncode})\n"
                            f"{done.stdout[-2000:]}\n{done.stderr[-4000:]}")
-    return {"run": run, "exports": exports, **json.loads(lines[0][len(MARK):])}
+    record = json.loads(lines[0][len(MARK):])
+    check_package(record.pop("package"))
+    return {"run": run, "exports": exports, **record}
+
+
+def check_package(folder):
+    """Raise when the new process used the lisatools of another checkout.
+
+    An editable install of another clone wins over ``PYTHONPATH``, and its defaults would
+    be compared with the records of this one.
+    """
+    source = os.path.join("src", "lisatools")
+    if folder.endswith(source) and not os.path.samefile(folder, os.path.join(ROOT, source)):
+        raise RuntimeError(f"These tests belong to {ROOT}, but Python imports lisatools from "
+                           f"{folder}. Install this checkout (pip install -e .) to run them.")
 
 
 # ---- the code's own defaults -----------------------------------------------
