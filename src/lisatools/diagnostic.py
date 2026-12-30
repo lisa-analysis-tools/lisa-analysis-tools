@@ -251,9 +251,13 @@ def inner_product(
                 )
 
     elif len(psd.channel_shape) == 1:
-        assert psd.shape[0] == sig1.nchannels == sig2.nchannels
-        for i in range(psd.shape[0]):
-            operational_sets.append(dict(factor=1.0, sig1_ind=i, sig2_ind=i, psd_ind=i))
+        # one noise curve serves every channel
+        assert psd.shape[0] in (1, nchannels)
+        for i in range(nchannels):
+            psd_ind = i if psd.shape[0] > 1 else 0
+            operational_sets.append(
+                dict(factor=1.0, sig1_ind=i, sig2_ind=i, psd_ind=psd_ind)
+            )
 
     else:
         raise ValueError("# TODO")

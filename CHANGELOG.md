@@ -1,0 +1,155 @@
+# Changelog
+
+What changed for users of `lisaanalysistools`, newest first. Add a line under "Unreleased" in the
+pull request that makes the change. Write what a user will notice, not how it was done. The number
+in brackets is the pull request or issue. The names are those of the people outside the core team
+whose change it is, as on GitHub.
+
+## Unreleased: 2.0.0
+
+### In short
+
+Version 1.2 had orbits, noise curves, and tools to compare a signal with noise. Version 2.0 adds what
+is between a waveform and a fit: the response of the detector, signals in time, frequency and
+wavelets, likelihoods for many states at once, and a global fit with ready-made configurations. The
+library is meant to stay as it is during 2.x. The global fit is experimental.
+
+### Before you upgrade
+
+- **Python 3.12 or newer** is required. 1.2 accepted 3.10.
+- **Noise matrices take a settings object,** not an array of frequencies. The page "Coming from 1.2"
+  in the documentation has this and the other changed names.
+- **A plain install brings less.** Plotting, galactic binaries, black hole binaries, the global fit
+  and the mojito files are extras: `pip install "lisaanalysistools[gb,plot]"`. If a package is
+  missing, the error names the extra. (#113)
+- **The characteristic strain of a signal is now 2 f |h|,** in every plot and in
+  `DataResidualArray.char_strain`. It was √f |h| in one place and f |h| in another. (#25, `mtauraso`)
+- **If you used a development version,** see the section for it below: running global fits have to be
+  finished with the version that started them.
+
+### Added
+
+**Library**
+
+- Signals in the time, frequency, short-time Fourier and wavelet (WDM) domains, with transforms
+  between them: `lisatools.domains`.
+- The response of the detector, which used to be the package `fastlisaresponse`:
+  `lisatools.response`.
+- Noise with unequal arms, spectra that change with time, and models of the galactic foreground:
+  `lisatools.sensitivity` and `lisatools.stochastic`.
+- `AnalysisContainerArray`: data, noise and likelihoods of many states at once, on one or several
+  GPUs.
+- Waveforms of galactic binaries, massive and stellar-mass black hole binaries and extreme mass-ratio
+  inspirals that return the TDI channels directly: `lisatools.sources`.
+- A joint fit of a light curve and gravitational waves: `lisatools.sampling.joint`. (#52,
+  `mcoughlin`)
+- JAX functions for orbits, response, transforms and noise: `lisatools.jax`.
+- `lisatools_citations` prints the papers behind the parts you use, as BibTeX.
+- Orbits can take their frame, their start time and the step of their grid as arguments.
+- `ResponseWrapper(Tobs=None)` takes the length from the waveform. (#104, an idea of `jonahg17`)
+
+**Global fit** (experimental)
+
+- `lisatools.globalfit`, with ready-made configurations in `lisatools.globalfit.stock.erebor`: from
+  an empty fit (`blank`) to all sources at once (`all_sources`).
+- A new source needs a template function, priors and a starting point:
+  `fit.add_branch("mine", ndim=..., priors=..., signal_gen=...)`. The new default move `SliceMove`
+  samples it. (#115)
+- `branch_view` gives your own sampler the residual, the noise and the parameters of one kind of
+  source. (#115)
+- `fit.prepare()` loads the data and makes the residuals. You can change them before
+  `run.sample(...)`. (#115)
+- `lisatools.open_store("my_run.h5")` reads the output of a fit: samples as tables with named columns,
+  likelihoods, noise, residuals. (#116)
+- Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
+
+**Installing**
+
+- Wheels for CUDA 13. (#110)
+- Extras `gb`, `mbhb`, `globalfit`, `mojito`, `plot` and `all`. (#113)
+
+### Changed
+
+- `import lisatools` takes less time, and loads matplotlib, astropy, eryn and the waveform packages
+  only when they are used. (#113)
+- Orbits are ready when they are made. Calling `orbits.configure(...)` still works and is deprecated.
+- `get_sensitivity` returned 1e10 at zero frequency. It returns `nan` now, or for a plain array of
+  frequencies the largest number there is.
+- The released CPU code runs on every x86-64 processor since about 2011. 1.2.8 needed AVX-512. (#50,
+  #110)
+
+### Deprecated
+
+- `lisatools.datacontainer.DataResidualArray`. Use the signals in `lisatools.domains`: `TDSignal`,
+  `FDSignal`, `STFTSignal` and `WDMSignal`.
+
+### Removed
+
+- The packages for CUDA 11, and those for CUDA on arm64.
+- `GBBandLogLConvergeStopping`, `DetermineGBGroups` and `GetLastGBState` from `lisatools.sampling`.
+
+### Fixed
+
+- `info_matrix` with one step for each parameter and a selection in `deriv_inds` used the steps of
+  other parameters. (#114)
+- `GBAETWaveform` returned the channel X as its third channel, not T. (#114)
+- `lisatools.has_backend` answers for `"cuda"` and `"gpu"`, and says `False` for a backend that does
+  not load. (#113)
+- Noise curves on a Fourier grid no longer print warnings about a division by zero.
+
+### For users of a development version
+
+These lines concern things that were never in a released version.
+
+- **Finish running global fits with the version that started them.** The defaults of the stock fits
+  changed, and a store written with the old ones is refused. These settings change what is stored:
+  `general.unequal_arm`, `general.wdm_psd_method`, `general.coarse_Q`, `general.coarse_gpu_mode`,
+  `galfor.log_sampling`, `gb.min_freq`, `gb.max_freq`, `gb.subband_divisor`, `gb.cap_divisor`,
+  `gb.cap_stagger` and `vgb.chirp_mass_basis`. To go on with such a run, set them back to the old
+  values. (#108)
+
+**Changed**
+
+- The stock global fits start from the settings of the long runs, with unequal arms and
+  `eigen_refresh_every=10` for every source. (#108)
+- `eigen_info` says for every kind of source how the information matrix of the proposal is made:
+  `gram`, `expected` or `ll`. The value `fisher` of `PSD_EIGEN_INFO` and `GALFOR_EIGEN_INFO` is
+  deprecated and means `expected`. (#108)
+- A process that drives several GPUs is refused with the new defaults for galactic binaries. Start
+  one MPI rank for each GPU. (#108)
+- Galactic binaries: one copy of the inverse noise covariance on each GPU, where there was one for
+  each window. The results are the same, bit for bit. (#108)
+- Galactic binaries: in the moves with many repeats, every pair of neighbouring temperatures
+  exchanges. It was every other pair. (#106)
+- `WDMSettings` refuses an odd `Nf` or `Nt`. An odd `Nf` lost part of the signal. (#108)
+- `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#114)
+- Errors where the program used to stop in the Python debugger. (#114)
+- A stock move followed by a function of your own may count acceptances in different types. (#114)
+- `import lisatools` no longer switches JAX to 64-bit numbers. If you use JAX yourself, call
+  `lisatools.jax.configure_jax()` first. (#113)
+- Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)
+
+**Removed**
+
+- The mid-iteration checkpoint of the global fit (`general.midit_checkpoint`). A run goes on from the
+  last row of its store. (#108)
+
+**Fixed**
+
+- Computations in the wavelet domain keep the grid of the orbits that you chose. (#105)
+- The reference of the signal heterodyne for galactic binaries no longer drifts off its grid. (#86,
+  `gabefreedman`)
+- The compiled density of a Gaussian mixture was wrong on the CPU. (#111)
+- `gather_gb_samples` lost a source when the samples of one binary started in two groups. (#114)
+- `save_residuals` wrote empty files. (#114)
+- The submission files for galactic binaries stopped at the first source with fewer samples than the
+  largest one. (#114)
+- Starting a frequency-domain fit from a state with galactic binaries raised a `NameError`. (#114)
+
+### Known issues
+
+See the Known issues page of the documentation.
+
+## 1.2.8 and earlier
+
+See the [tags](https://github.com/lisa-analysis-tools/lisa-analysis-tools/tags).
