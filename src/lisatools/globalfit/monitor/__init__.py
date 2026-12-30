@@ -116,11 +116,9 @@ __all__ = [
 #: mistake this whole resolution exists to absorb.
 MOJITO_SUBDIRS = ("catalogues", "data")
 
-#: Where mojito data lives when nobody says. The cluster layout is flat;
-#: the laptop cache nests two levels deeper under build_truth.py's
-#: convention, which is exactly the asymmetry people get wrong.
+#: Where mojito data lives when nobody says: the cache of the mojito package, which nests
+#: the tree two levels deeper. On a cluster, set ``MOJITO_INFO_PATH``.
 _MOJITO_CANDIDATES = (
-    "/shared/data/mojito_cache",
     "~/.mojito_cache/brickmarket/mojito_light_v1_0_0",
     "~/.mojito_cache",
 )
@@ -181,7 +179,7 @@ def resolve_mojito_path(run_dir=None, explicit=None):
     3. the path the SNAPSHOT ITSELF records, so a tarball rendered on the
        machine that produced it needs no configuration at all;
     4. the legacy vars, so existing runbooks keep working;
-    5. the standard cluster and laptop locations.
+    5. the cache in the home folder.
 
     Every candidate is validated for ``catalogues/`` and ``data/`` and
     gets one rescue attempt down the nested ``brickmarket`` layout, so
