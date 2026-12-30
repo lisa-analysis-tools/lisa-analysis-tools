@@ -23,6 +23,11 @@ Example:
 """
 
 # ruff: noqa: E402
+import logging
+
+# A library does not decide what is shown: a program that wants the messages configures logging.
+logging.getLogger(__name__).addHandler(logging.NullHandler())
+
 try:
     from ._version import __version__  # pylint: disable=E0401,E0611
     from ._version import __version_tuple__
