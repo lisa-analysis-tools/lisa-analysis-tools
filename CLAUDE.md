@@ -103,10 +103,9 @@ CUDA-enabled builds are separate plugin wheels (`lisaanalysistools-cudaXXx`). Ea
 Tests live in `tests/` and use `unittest`:
 
 ```sh
-# Run the full suite from the repo root (the CI form is the second line);
-# there is no `python -m lisatools.tests` (tests/ is not in the package)
-python -m unittest discover
-python -m unittest tests/test*
+# One process per file, from the repo root (tests/ is not in the package). Tiers: library,
+# globalfit, cluster (large memory, a GPU or private data). Without --tier: all files, as in CI.
+python tests/run_each.py -j 3 --tier library
 
 # Run a single test file / case / method
 python -m unittest tests.test_detector
