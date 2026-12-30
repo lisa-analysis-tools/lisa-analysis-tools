@@ -15,15 +15,16 @@ To install the latest release of `lisaanalysistools` using `pip`, run:
 # For CPU-only version
 pip install lisaanalysistools
 
-# For GPU-enabled versions with CUDA 12.Y.Z (Linux x86_64)
+# For GPU-enabled versions with CUDA 12.Y.Z (Linux x86_64), or -cuda13x for CUDA 13.Y.Z
 pip install lisaanalysistools-cuda12x
 ```
 
 The GPU package is a backend plugin (`lisatools_backend_cuda12x`, plus its `cupy-cuda12x`
-dependency) that the main package loads lazily. The release workflow currently builds only
-the CPU package and the `cuda12x` plugin; the backend code also supports `cuda11x` and
-`cuda13x` (the global-fit cluster runs use `cuda13x`), which you get by building from source
-(see "Installing from sources" below). To know your CUDA version, run the tool `nvidia-smi` in a terminal and check the CUDA version reported in the table header:
+dependency) that the main package loads lazily. NVIDIA's libraries come from a CUDA toolkit on the
+library path, or from `pip install "cupy-cuda12x[ctk]"`. There are wheels for Python 3.12 to 3.14: the
+CPU package for Linux (x86-64, arm64) and macOS 15 or later on Apple silicon, the plugins for Linux
+x86-64. The `cuda13x` plugin starts with version 2.0.0b1. On other systems pip builds the CPU package
+from source. To know your CUDA version, run the tool `nvidia-smi` in a terminal and check the CUDA version reported in the table header:
 
 ```sh
 $ nvidia-smi
