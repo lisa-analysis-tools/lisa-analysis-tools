@@ -84,7 +84,7 @@ signatures, the standing rulings, the readout format).
 
 ## Build & Install
 
-The project uses `scikit-build-core` (configured in `pyproject.toml`) and CMake (`CMakeLists.txt`) — **do not use `setup.py` directly**.
+The project uses `scikit-build-core` (configured in `pyproject.toml`) and CMake (`CMakeLists.txt`). There is no `setup.py`.
 
 ```sh
 # Editable dev install (CPU; auto-detects CUDA toolkit if present)
@@ -311,6 +311,5 @@ Downstream waveform packages (GBGPU, BBHx, FastEMRIWaveforms) consume LAT header
 ## Notes for Working in This Tree
 
 - The repository root contains many untracked dev artifacts (notebooks, `.npy`, `.png`, `back_*.py`, `fix_*.py`, scratch `.txt` files). These are personal scratch and not part of the package — don't modify or rely on them. Package code lives under `src/lisatools/` and `tests/`.
-- `Makefile` at the repo root is leftover from a previous project (`lisacattools`) — ignore it; build with `pip` / `cmake` as described above.
 - When editing native code, remember the `.cu → .cxx` copy step: a change to `Detector.cu` rebuilds both CPU and GPU targets.
 - When adding Python code that needs to work on both CPU and GPU, follow the `xp` pattern (resolve the array module from an input array via `get_array_module`) rather than importing `cupy` unconditionally.
