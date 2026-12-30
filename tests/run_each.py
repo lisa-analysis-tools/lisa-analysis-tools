@@ -43,7 +43,8 @@ class Run:
         self.seconds = time.time() - self.start
         with open(self.log, errors="replace") as log:
             text = log.read()
-        self.failed = re.findall(r"^(?:FAILED|ERROR) (\S+)", text, flags=re.M)
+        self.failed = list(dict.fromkeys(re.findall(
+            r"^(?:FAILED|ERROR|SUBFAILED.*?) (\S+\.py\S*)", text, flags=re.M)))
         summary = [x for x in text.splitlines() if re.search(r"\d+ (passed|failed|skipped|error)", x)]
         self.summary = self.stopped or (summary[-1].strip("= ") if summary else f"exit {self.process.returncode}")
         self.ok = self.stopped is None and self.process.returncode in (0, 5)  # 5: no tests in the file
