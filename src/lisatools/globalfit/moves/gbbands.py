@@ -6970,6 +6970,13 @@ class BandSorter(LISAToolsParallelModule):
         self.psd_mirror_parity_rows = int(psd_mirror_parity_rows)
 
         dc = deepcopy if copy else return_x
+        # tables with another first axis than the sources: the band grid, the
+        # walkers, the temperatures, the cold chain. Never cut, whatever their
+        # length: it can be the number of sources by chance.
+        not_per_source = (
+            "band_edges", "band_N_vals", "opt_snr_rej_samp_limit", "orig_inds",
+            "friends_coords_sorted", "friends_freqs_sorted",
+            "infomat_freqs_sorted", "infomat_chol_sorted")
         if hasattr(gb_branch, "num_sources"):
             _band_sorter = gb_branch
             self.force_backend = _band_sorter.force_backend
@@ -6987,6 +6994,7 @@ class BandSorter(LISAToolsParallelModule):
 
                     elif (
                         isinstance(value, self.xp.ndarray)
+                        and key not in not_per_source
                         and value.shape[0] == _band_sorter.num_sources
                     ):
                         if inds_subset is None:
