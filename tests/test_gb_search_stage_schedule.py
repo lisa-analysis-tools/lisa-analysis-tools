@@ -667,11 +667,14 @@ class RjShutoffValveTest(unittest.TestCase):
         self.assertTrue(bi["band_rj_shutoff_w"].all())
 
     def test_walkers_shut_independently(self):
+        """The per-walker rule. The default since October 2026 is the all-walker rule, see
+        ``test_gb_shutoff_all_walkers``."""
         m, bi = self._armed(conv_iter=2)
-        for k in range(1, 10):
-            lls = self._flat()
-            lls[0, 1] = 50.0 * k        # walker 0 band 1 keeps improving
-            self._run(m, bi, [lls])
+        with mock.patch.dict(os.environ, {"GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS": "0"}):
+            for k in range(1, 10):
+                lls = self._flat()
+                lls[0, 1] = 50.0 * k        # walker 0 band 1 keeps improving
+                self._run(m, bi, [lls])
         self.assertFalse(bool(bi["band_rj_shutoff_w"][0, 1]))
         self.assertTrue(bool(bi["band_rj_shutoff_w"][1, 1]))
         self.assertTrue(bool(bi["band_rj_shutoff_w"][2, 1]))
