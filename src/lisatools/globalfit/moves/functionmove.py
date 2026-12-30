@@ -42,7 +42,10 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
     call the framework re-syncs ``state.log_like`` from the residual
     (``acs.likelihood()``, the run convention) unless ``sync_log_like=False``
     — this is what keeps the saved chain consistent with whatever ``fn`` did
-    to the residual buffers. A function move does not write any branch
+    to the residual buffers. It also computes ``state.log_prior`` from the
+    priors when every branch of the fit was added with plain branch info; in
+    the other fits that number belongs to the noise move, which stores the
+    prior of the noise there. A function move does not write any branch
     sub-state and does not mirror cold rows (``sync_cold_row``): if ``fn``
     edits a tempered branch it must keep the sub-state's row 0 equal to the
     main state's cold row itself, or the next stage-entry check
@@ -74,6 +77,8 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
         acs: The run's :class:`~lisatools.analysiscontainer.AnalysisContainerArray`,
             set by :meth:`setup` (``None`` before).
         fanout: The run's walker fan-out (``ctx.fanout``; ``None`` single-process).
+        priors (dict): ``{branch: prior}`` when ``state.log_prior`` is computed here,
+            else ``None``. Set by :meth:`setup`.
 
     Note:
         The ACS is per-walker and shared across temperatures, so the log-like
@@ -132,6 +137,7 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
         self.fn = fn
         self.sync_log_like = sync_log_like
         self.acs = None
+        self.priors = None
 
     def setup(self, ctx: MoveBuildContext):
         """Capture the live run objects onto ``self``; ``self`` is the runtime move.
@@ -154,6 +160,10 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
         self.fanout = getattr(ctx, "fanout", None)
         if ctx.ntemps is not None and ctx.nwalkers is not None:
             self.accepted = np.zeros((ctx.ntemps, ctx.nwalkers))
+        curr = getattr(ctx, "curr", None)
+        simple = set(getattr(curr, "_info_branches", None) or ())
+        if simple and simple >= set(curr.engine_info.branch_names):
+            self.priors = ctx.priors
         return None  # self IS the runtime move
 
     def propose(self, model, state):
@@ -163,7 +173,8 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
         owning stage (from its ``GFCombineMove``). ``fn``'s return is
         normalized (see the class docstring), then, with ``sync_log_like``,
         ``new_state.log_like[:]`` is overwritten with the per-walker
-        likelihood of the current residual, broadcast over every rung.
+        likelihood of the current residual, broadcast over every rung. With
+        ``priors`` known, ``new_state.log_prior`` is computed too.
 
         Args:
             model (eryn.model.Model): The eryn model; ``model.analysis_container_arr``
@@ -205,10 +216,23 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
                 new_state.log_like[:] = fanout.gather_likelihood(acs)[None, :]
             else:
                 new_state.log_like[:] = asnumpy(acs.likelihood(complex=False))[None, :]
+        if self.priors is not None:
+            new_state.log_prior = self._log_prior(new_state)
         return new_state, np.asarray(accepted)
+
+    def _log_prior(self, state) -> np.ndarray:
+        """Log-prior of every walker, summed over the sources of all branches."""
+        out = np.zeros(np.shape(state.log_like))
+        for name, branch in state.branches.items():
+            temp, walker, source = np.nonzero(branch.inds)
+            if len(source):
+                values = self.priors[name].logpdf(branch.coords[temp, walker, source])
+                np.add.at(out, (temp, walker), asnumpy(values))
+        return out
 
     def __getstate__(self):
         state = super().__getstate__()
         state["acs"] = None
         state["fanout"] = None
+        state["priors"] = None
         return state

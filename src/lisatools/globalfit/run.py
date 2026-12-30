@@ -845,6 +845,10 @@ class GlobalFit:
         progress (bool): ``general.progress``, or ``verbose`` when ``None``.
         sampler (GlobalFitEngine): Set by :meth:`prepare_main` /
             :meth:`prepare_compute`; likewise ``state``, ``priors``, ``acs``.
+        model (GlobalFitInfo): What the moves receive and :meth:`sample` yields
+            (set by :meth:`prepare`); ``model.analysis_container_arr`` holds
+            the residuals. ``None`` before.
+        state (GFState): The current state, in the loop of :meth:`sample` too.
         recipe (Recipe): The materialized recipe.
         run_backend (GFHDFBackend): The head's store (set by
             :meth:`_open_run_backend`).
@@ -910,6 +914,9 @@ class GlobalFit:
 
         self.comm = comm if comm is not None else self_comm()
         self.curr = curr
+        self.model = None  # set by prepare()
+        self._iteration = 0  # iterations made by sample(), over all calls
+        self._over = None  # why sample() cannot go on, once it cannot
         self.rank = self.comm.Get_rank()
         self.nwalkers: int = self.curr.general_info.nwalkers
         self.ntemps: int = self.curr.general_info.ntemps
@@ -3868,6 +3875,41 @@ class GlobalFit:
             self.rank, freed / 1e9, list(devices),
         )
 
+    def prepare(self) -> "GlobalFit":
+        """Load the data and build the residuals, the state and the moves; sample nothing.
+
+        Afterwards :attr:`model` and :attr:`state` are the objects that the loop over
+        :meth:`sample` hands out, so the residual can be changed before the first iteration::
+
+            run = fit.prepare()
+            run.model.analysis_container_arr.add_signal_to_residual(templates)
+            for model, state in run.sample(iterations=100):
+                ...
+
+        Returns:
+            GlobalFit: ``self``.
+
+        Raises:
+            RuntimeError: The communicator has more than one rank.
+        """
+        self._one_process_only("prepare()")
+        self.prepare_main()
+        self.model = self.sampler.get_model()
+        return self
+
+    def _one_process_only(self, what: str):
+        """Raise when the run has several ranks; ``what`` is the call that was made."""
+        if self.comm.Get_size() > 1 or not self.layout.is_single():
+            raise RuntimeError(
+                f"{what} is single-process; run under MPI with run_global_fit() "
+                "(sample() itself may be used inside code that does its own MPI)."
+            )
+
+    def close(self, why: str):
+        """Release the residuals and the state. A later :meth:`sample` raises ``why``."""
+        self._over = why
+        self.model = self.state = self.sampler = self.acs = self.live_ctx = None
+
     def sample(
         self,
         iterations: typing.Optional[int] = None,
@@ -3893,6 +3935,9 @@ class GlobalFit:
         owns it), so multi-stage recipes behave identically; the loop ends
         when the recipe finishes or ``iterations`` is exhausted.
 
+        The first call prepares the run, unless :meth:`prepare` was called. A
+        later call continues from :attr:`state` and the residuals in memory.
+
         Single-process only (``run_global_fit`` owns MPI): inside the loop you
         may do whatever you need — including your own MPI — as long as control
         returns synchronously.
@@ -3909,11 +3954,11 @@ class GlobalFit:
                 engine).
             progress: Show the engine's progress bar.
             store: Save steps to the HDF backend.
-            sync_log_like: After each yield, re-sync ``state.log_like`` from
-                the residual (the containers' likelihood) so in-loop residual
-                mutations flow into the tempering/persistence bookkeeping. If
-                you mutate ``coords`` in place, update ``state.log_prior``
-                yourself.
+            sync_log_like: Bring ``state.log_like`` up to date from the residual
+                (the containers' likelihood) once at the start and after each
+                yield, so that changes of the residual flow into the
+                tempering/persistence bookkeeping. If you mutate ``coords`` in
+                place, change the residual to match.
 
         Yields:
             tuple: ``(model, state)`` -- the engine's
@@ -3921,7 +3966,8 @@ class GlobalFit:
             :class:`~lisatools.globalfit.state.GFState` after the iteration.
 
         Raises:
-            RuntimeError: The communicator has more than one rank.
+            RuntimeError: The communicator has more than one rank, the recipe is
+                finished, or a later run of the same fit has replaced this one.
 
         Example:
             .. code-block:: python
@@ -3932,32 +3978,38 @@ class GlobalFit:
                 for model, state in fit.sample(iterations=10):
                     print(state.log_like[0])
         """
-        if self.comm.Get_size() > 1:
-            raise RuntimeError(
-                "sample() is single-process; run under MPI with run_global_fit() "
-                "(sample() itself may be used inside code that does its own MPI)."
-            )
-        self.prepare_main()
-        sampler, state = self.sampler, self.state
+        self._one_process_only("sample()")
+        if self._over is not None:
+            raise RuntimeError(self._over)
+        if self.model is None:
+            self.prepare()
         if iterations is None:
             iterations = self.curr.general_info.num_iterations
-        i = 0
+        sampler, model = self.sampler, self.model
+
+        def bring_up_to_date(state):
+            if sync_log_like:
+                state.log_like[:] = sampler.analysis_container_arr.likelihood(
+                    complex=False
+                )[None, :]
+
+        bring_up_to_date(self.state)  # the residual may have changed since prepare()
         try:
             for state in sampler.sample(
-                state, iterations=iterations, thin_by=thin_by, store=store, progress=progress
+                self.state, iterations=iterations, thin_by=thin_by, store=store, progress=progress
             ):
+                self.state = state
                 # Recipe stage-advance: run_mcmc drives this via stopping_fn;
                 # the engine's sample() generator does not, so drive it here
                 # at the same per-iteration cadence.
-                if self.recipe(i, state, sampler):
+                if self.recipe(self._iteration, state, sampler):
+                    self._over = "The recipe of this run is finished."
                     break
-                yield sampler.get_model(), state
-                if sync_log_like:
-                    state.log_like[:] = sampler.analysis_container_arr.likelihood(
-                        complex=False
-                    )[None, :]
-                i += 1
+                self._iteration += 1
+                yield model, state
+                if self._over is not None:
+                    raise RuntimeError(self._over)
+                bring_up_to_date(state)
         finally:
             # Resumable: a later run_mcmc/sample continues from the last state.
-            sampler._previous_state = state
-            self.live_ctx = None
+            sampler._previous_state = self.state

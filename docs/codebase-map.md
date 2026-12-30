@@ -101,10 +101,14 @@ picklable, unbuilt run config; the `erebor` family (`EreborFit`,
 `GalForSettings`) and a `Recipe` of `Stage`/`Move` blocks (one concept per
 level, each with a `setup(ctx)` hook run at materialization; a plain
 `fn(model, state)` function wraps as a `FunctionMove`, and `fit.add_branch`
-takes plain branch info — no Settings class needed for simple modules).
+takes plain branch info — no Settings class needed for simple modules, and no
+move either: `SliceMove` is the default). `branch_view` (`globalfit/branchview.py`)
+is what a function uses to sample one branch.
 `.build()` → `GlobalFitSetup` (formerly `CurrentInfoGlobalFit`, still an alias);
 `GlobalFit(curr, comm).run_global_fit()`, or single-process
-`for model, state in fit.sample(...)` (the generator run mode).
+`for model, state in fit.sample(...)` (the generator run mode). `fit.prepare()`
+followed by `run.sample(...)` is the same in two steps, with room in between to
+change the residuals.
 
 ```
 DomainSettingsBase ──paired──> DomainBase (TD/FD/STFT/WDM Signal)
