@@ -518,8 +518,10 @@ class StockGlobalFit(GlobalFitSetup):
         self.general = general if general is not None else self.default_general()
         self._branch_names: typing.List[str] = []
         # Branches appended with plain branch info (must be targeted by >= 1
-        # move — validated at recipe materialization).
+        # move — validated at recipe materialization), and those of them that
+        # may get the default move.
         self._info_branches: typing.List[str] = []
+        self._default_move_branches: typing.Set[str] = set()
         # Per-branch Setup-class overrides from add_branch(setup_class=...).
         self._setup_class_overrides: typing.Dict[str, type] = {}
         # Live GlobalFit runner while sample() is active or after prepare()
@@ -726,12 +728,14 @@ class StockGlobalFit(GlobalFitSetup):
         * **Simple path** — pass plain branch info instead: ``ndim`` +
           ``priors`` (+ optional ``nleaves_max``/``nleaves_min``/``injection``/
           ``signal_gen``). The branch is stored in the main HDF file
-          (coords/inds/log_like) with no Settings/Setup subclassing, and
-          **must be targeted by at least one move** (``branch=name``) by run
-          start — pass ``moves=[...]`` here (each entry is anything
+          (coords/inds/log_like) with no Settings/Setup subclassing. Pass
+          ``moves=[...]`` here (each entry is anything
           :meth:`add_move` accepts; they land in the recipe wrapped in the
           basic single-stage recipe, ``stage=`` disambiguating when several
-          stages exist) or add them separately.
+          stages exist) or add them separately (``branch=name``). A branch
+          that has no move when the run is prepared gets the default one,
+          :class:`~lisatools.globalfit.moves.slicemove.SliceMove`, which needs
+          a ``signal_gen`` and a fixed number of leaves.
 
         ``sub_state``/``sub_backend`` optionally register a per-branch state /
         HDF sub-backend extension (the same hook stock branches use via their
@@ -758,7 +762,8 @@ class StockGlobalFit(GlobalFitSetup):
                 distribution}`` dict, or an already-keyed ``{name: container}``
                 dict (see :meth:`_coerce_priors`).
             moves: Moves to add for this branch (each anything
-                :meth:`add_move` accepts), placed with ``branch=name``.
+                :meth:`add_move` accepts), placed with ``branch=name``. An
+                empty list turns the default move off.
             stage: Stage for ``moves`` (required when several stages exist).
             injection (np.ndarray, optional): Simple path: sampling-basis
                 start rows (walkers start scattered around them;
@@ -826,6 +831,8 @@ class StockGlobalFit(GlobalFitSetup):
             )
             if name not in self._info_branches:
                 self._info_branches.append(name)
+            (self._default_move_branches.add if moves is None
+             else self._default_move_branches.discard)(name)
         else:
             if not isinstance(settings, Settings):
                 raise TypeError(
@@ -928,6 +935,8 @@ class StockGlobalFit(GlobalFitSetup):
                 f"Unknown branch {name!r}. Present branches: {self._branch_names}."
             )
         self._branch_names.remove(name)
+        if name in self._info_branches:
+            self._info_branches.remove(name)
         settings = self.__dict__.pop(name)
 
         dropped = [

@@ -8,6 +8,8 @@ iteration. This package re-exports the classes the recipe builders
 * recipe layer (:mod:`~lisatools.globalfit.moves.globalfitmove`,
   :mod:`~lisatools.globalfit.moves.functionmove`): ``Move``, ``MoveBuildContext``,
   ``FunctionMove``, the ``GlobalFitMove`` mixin and the per-stage ``GFCombineMove``;
+* simple branches (:mod:`~lisatools.globalfit.moves.slicemove`): ``SliceMove``, for a branch that
+  was added without a move;
 * GB / VGB (:mod:`~lisatools.globalfit.moves.gbspecialstretch`): ``GBSpecialStretchMove``
   (``in_model*``), ``VGBSpecialStretchMove`` (``vgb_pe``), ``GBSpecialRJPriorMove``
   (``rj_prior_*``, ``rj_warm_*``), ``GBSpecialRJFStatGridMove`` (``rj_fstat_*``),
@@ -50,6 +52,7 @@ _DEFINED_IN = {
     "TDMBHSpecialMove": "mbhspecialmove",
     "MultiGPUPSDMove": "psdmove",
     "PSDMove": "psdmove",
+    "SliceMove": "slicemove",
     "SOBBHChunkedLikeMove": "sobbhspecialmove",
 }
 _SUBMODULES = frozenset(module.name for module in pkgutil.iter_modules(__path__))

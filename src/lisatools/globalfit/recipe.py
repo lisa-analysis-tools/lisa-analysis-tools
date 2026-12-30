@@ -1071,21 +1071,34 @@ class Recipe:
 
         Raises:
             ValueError: The recipe has no stages; a branch added with plain
-                branch info (``fit.add_branch``) is targeted by no move; or
+                branch info (``fit.add_branch``) is targeted by no move (with
+                ``moves`` left out it gets a
+                :class:`~lisatools.globalfit.moves.slicemove.SliceMove` in every
+                stage); or
                 any :meth:`Stage.setup` error (unknown stock name, move on a
                 disabled branch, empty stage).
         """
+        # Every branch appended with plain branch info must actually be
+        # adjusted by at least one move: the default one, if the user named none.
+        info_branches = tuple(getattr(ctx.curr, "_info_branches", ()) or ())
+        targeted = {m.branch for st in self.stages for m in st.moves if m.branch is not None}
+        missing = [b for b in info_branches if b not in targeted]
+        without = getattr(ctx.curr, "_default_move_branches", ())
+        for name in [b for b in missing if b in without]:
+            from .moves import SliceMove
+
+            logger.info("branch %r has no move of its own: SliceMove samples it.", name)
+            missing.remove(name)
+            if not self.stages:
+                self.add_stage(Stage("main", kind="pe"))
+            for st in self.stages:
+                st.moves.append(SliceMove(name))
         if not self.stages:
             raise ValueError(
                 "Recipe has no stages; add a Stage (or add_move, which "
                 "auto-creates a 'main' PE stage)."
             )
         self.stock_moves = dict(ctx.stock_moves)
-        # Every branch appended with plain branch info must actually be
-        # adjusted by at least one move.
-        info_branches = tuple(getattr(ctx.curr, "_info_branches", ()) or ())
-        targeted = {m.branch for st in self.stages for m in st.moves if m.branch is not None}
-        missing = [b for b in info_branches if b not in targeted]
         if missing:
             raise ValueError(
                 f"Branch(es) {missing} were added with branch info but no move "

@@ -5,11 +5,17 @@ import unittest
 from types import SimpleNamespace
 
 import numpy as np
+from eryn.moves import Move as ErynMove
 from eryn.priors import UniformDistribution
 
-from lisatools.globalfit import branch_view
-from lisatools.globalfit.hdfbackend import ModuleSubBackend
-from lisatools.globalfit.state import MBHState, ModuleSubState
+from lisatools.globalfit import Move, branch_view
+from lisatools.globalfit.communication.fakecomm import FakeWorld
+from lisatools.globalfit.communication.ranks import prepare_rank
+from lisatools.globalfit.hdfbackend import GFHDFBackend, ModuleSubBackend
+from lisatools.globalfit.moves import GlobalFitMove
+from lisatools.globalfit.moves.walkerfanout import WalkerFanoutMixin
+from lisatools.globalfit.run import GlobalFit
+from lisatools.globalfit.state import GFState, MBHState, ModuleSubState
 from lisatools.utils.exceptions import WaveformDomainError
 from tests._line_fit import (
     PRIORS,
@@ -186,6 +192,73 @@ class BranchViewTest(unittest.TestCase):
         part = SimpleNamespace(analysis_container_arr=self.model.analysis_container_arr[:2])
         with self.assertRaisesRegex(RuntimeError, "2 of 3 walkers"):
             branch_view(part, self.state, "line")
+
+
+class EveryRankMove(WalkerFanoutMixin, GlobalFitMove, ErynMove):
+    """Moves every walker of its rank by a random step, with a view."""
+
+    def __init__(self, ctx, branch):
+        GlobalFitMove.__init__(self, name="every_rank")
+        ErynMove.__init__(self)
+        self.branch, self.accepted = branch, np.zeros((ctx.ntemps, ctx.nwalkers))
+
+    def fanout_temperature_controls(self):
+        return []
+
+    def propose_local(self, model, state):
+        new, containers = GFState(state, copy=True), model.analysis_container_arr
+        view = branch_view(model, new, self.branch)
+        for w in view.walkers:
+            view.commit(w, view.coords(w) + [0.01, 0.001] * model.random.randn(1, 2))
+        new.log_like[:] = containers.likelihood(complex=False)
+        return new, np.ones(new.log_like.shape)
+
+
+class EveryRank(Move):
+    def setup(self, ctx):
+        runtime = EveryRankMove(ctx, self.branch)
+        runtime.fanout_branches = [self.branch]
+        runtime.install_walker_fanout(ctx.curr)
+        return runtime
+
+
+class SeveralRanksTest(unittest.TestCase):
+    def run_on_three_ranks(self, moves):
+        """Head, one compute rank and the saver, as threads; returns the fit of the head."""
+        def one_rank(rank, comm):
+            fit = blank_fit(self._dir.name)
+            fit.general.num_iterations = 3
+            fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=line_template,
+                           injection=TRUTH[None, :], moves=moves)
+            prepare_rank(fit, comm)
+            fit.build()
+            add_to_data(fit, line_template(*TRUTH))
+            GlobalFit(fit, comm).run_global_fit()
+            return fit
+
+        with tempfile.TemporaryDirectory(prefix="gf_view_ranks_") as folder:
+            self._dir = SimpleNamespace(name=folder)
+            fit = FakeWorld(3, timeout=60.0).run(one_rank)[0]
+            return fit, GFHDFBackend(fit.general_info.main_file_path).get_last_sample()
+
+    def test_in_a_move_that_runs_on_every_rank(self):
+        fit, last = self.run_on_three_ranks([EveryRank("every_rank")])
+        data = fit.general_info.input_data_residual_array
+        noise = fit.general_info.sensitivity_backend("test", **fit.general_info.fixed_psd_kwargs)
+        coords = last.branches["line"].coords[0, :, 0]
+        self.assertTrue(np.all(np.abs(coords - TRUTH) > 1e-5))  # every walker has moved
+        expected = [log_like_by_hand(data.arr - in_domain(line_template(*x), data.settings), noise)
+                    for x in coords]
+        np.testing.assert_allclose(last.log_like[0], expected, rtol=1e-8)
+
+    def test_a_function_and_the_default_move_say_what_to_do(self):
+        def look(model, state):
+            branch_view(model, state, "line")
+
+        for moves, message in (([look], "a move that runs on every rank"),
+                               (None, "one process only")):
+            with self.assertRaisesRegex(RuntimeError, message):
+                self.run_on_three_ranks(moves)
 
 
 if __name__ == "__main__":
