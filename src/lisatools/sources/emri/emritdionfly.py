@@ -17,8 +17,8 @@ too, so the ``orbits`` MUST be loaded with ``frame="ecliptic"`` (the sky/polariz
 the orbits frame must agree; the previous version converted only the sky to ICRS while leaving
 ``psi`` ecliptic, a mixed frame that did not match the orbits). With
 ``frame="icrs_special"`` (the validated mojito recipe, used by the direct-to-WDM template) the
-sky is converted ecliptic -> ICRS for ``frame="icrs"`` orbits while ``psi`` stays the FEW one,
-matching the production ``ResponseWrapper`` path.
+sky is converted ecliptic -> ICRS and the orbits are used in ICRS, while ``psi`` stays the FEW
+one, matching the production ``ResponseWrapper`` path.
 
 **Per-mode inclination.** Each mode is fed with ``inc = 0``; the response kernel's
 ``(1 + cos^2 i)`` / ``2 cos i`` inclination factors then reduce to ``2``, which
@@ -77,8 +77,8 @@ class EMRITDIonFly:
         wave_gen: a FEW waveform generator returning a sparse-mode holder when
             called with ``return_sparse_holder=True`` (e.g.
             :class:`few.waveform.FastKerrEccentricEquatorialFlux`).
-        orbits: LISA orbits whose frame matches ``frame``: **loaded with**
-            ``frame="ecliptic"`` for ``"ecliptic"``, ``frame="icrs"`` for ``"icrs_special"``
+        orbits: LISA orbits. ``"icrs_special"`` uses them in ICRS, whatever frame they were
+            made in; ``"ecliptic"`` needs ecliptic ones
             (see the frame convention in the module docstring).
         tdi_config: a :class:`~lisatools.response.tdiconfig.TDIConfig`.
         dt: sampling cadence [s].
@@ -142,6 +142,8 @@ class EMRITDIonFly:
         if n_fine is not None and int(n_fine) < 16:
             raise ValueError("n_fine must be >= 16")
         self.wave_gen = wave_gen
+        if frame == "icrs_special" and hasattr(orbits, "in_frame"):
+            orbits = orbits.in_frame("icrs")
         self.orbits = orbits
         self.tdi_config = tdi_config
         self.dt = dt

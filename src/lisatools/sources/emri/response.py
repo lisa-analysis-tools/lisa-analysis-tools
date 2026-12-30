@@ -151,14 +151,15 @@ def get_emri_response_wrapper(
         t_buffer: Response garbage buffer [s]. Default ``3e4``.
         orbits: :class:`~lisatools.detector.Orbits`; ``None`` builds
             :class:`~lisatools.detector.EqualArmlengthOrbits` on ``force_backend`` (production
-            passes the run's ``frame="icrs"`` unequal-arm orbits).
+            passes the run's ``frame="icrs"`` unequal-arm orbits). With ``special_frame`` they
+            are used in ICRS, whatever frame they were made in.
         force_backend: Backend name for FEW and the response. Default ``"cpu"``.
         t0_shift_to_data: Sub-sample alignment [s] onto the data grid. Default ``0.0``.
         special_frame: When ``True`` (default, validated mojito path) the
             returned generator is wrapped in :class:`_EMRISpecialFrameWrap` which
             forces ``convert_to_ra_dec=True`` (ecliptic->ICRS). When ``False``
-            (CPU smoke path) the raw :class:`ResponseWrapper` is returned; the
-            caller supplies ``convert_to_ra_dec`` per call.
+            (CPU smoke path) the raw :class:`ResponseWrapper` is returned, which
+            takes the ecliptic sky with ecliptic orbits.
         inspiral_kwargs: FEW ``inspiral_kwargs``; ``None`` uses :data:`EMRI_INSPIRAL_KWARGS`.
         sum_kwargs: FEW ``sum_kwargs``; ``None`` uses :data:`EMRI_SUM_KWARGS`.
         mode_selector_kwargs: FEW ``mode_selector_kwargs``; ``None`` uses
@@ -220,6 +221,8 @@ def get_emri_response_wrapper(
 
     if orbits is None:
         orbits = EqualArmlengthOrbits(force_backend=force_backend)
+    if special_frame:
+        orbits = orbits.in_frame("icrs")
     wave_gen = ResponseWrapper(
         few_generator,
         orbits=orbits,
