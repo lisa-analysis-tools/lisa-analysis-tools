@@ -5696,6 +5696,41 @@ def _check_start_in_prior(coords, prior, rank, w0, w1):
         "starting binaries lie outside the prior. If injecting, try reducing spread.")
 
 
+def _subtract_fd_templates(gb, acs, params, data_index, factors, N_vals, waveform_kwargs):
+    """Add ``factors * template`` of each binary to the FD residuals of ``acs``.
+
+    Args:
+        gb (gbgpu.gbgpu.GBGPU): The waveform generator.
+        acs (AnalysisContainerArray): The residuals, changed in place.
+        params (np.ndarray): ``(n, 9)`` physical parameters.
+        data_index (xp.ndarray): ``(n,)`` int32 row (walker) of each binary.
+        factors (xp.ndarray): ``(n,)`` float64; ``-1`` subtracts.
+        N_vals (np.ndarray): ``(n,)`` template lengths, one per binary; an
+            ``"N"`` in ``waveform_kwargs`` is not used.
+        waveform_kwargs (dict): The branch's waveform settings (``T``, ``dt``,
+            the channels, ...).
+    """
+    # acs lays walkers out in contiguous blocks of ``len(gpu_splits[0])`` per GPU, so
+    # ``walker % num_per_gpu`` recovers the intra-split residual index inside
+    # generate_global_template. Required (and only valid) for >1 GPU; left None for a
+    # single GPU so GBGPU keeps its 1-GPU fast path. Mirrors
+    # GBSpecialBase.adjust_sources_in_residual_buffer.
+    num_per_gpu = (
+        len(acs.gpu_splits[0]) if (acs.gpus is not None and len(acs.gpus) > 1) else None
+    )
+    gb.generate_global_template(
+        params,
+        data_index,
+        acs.linear_data_arr,
+        data_length=acs.data_length,
+        factors=factors,
+        data_splits=acs.gpu_map,
+        num_per_gpu=num_per_gpu,
+        N=N_vals,
+        **{k: v for k, v in waveform_kwargs.items() if k != "N"},
+    )
+
+
 def _local_walker_block(curr, acs):
     """(w0, w1) of the global walkers this rank's ACA rows correspond to."""
     layout = getattr(curr, "rank_layout", None)
@@ -6644,35 +6679,8 @@ def build_gb_moves(
 
         if isinstance(domain_settings, FDSettings):
             #* TODO: add test to make sure the generator matches the general information.
-            # NOTE (docstring audit 2026-10-19): ``waveform_kwargs`` below is
-            # not defined in this function -- an FD resume with GB leaves
-            # raises NameError here. Reported, not fixed.
-            template_in = deepcopy(acs.linear_data_arr)
-            # acs lays walkers out in contiguous blocks of ``len(gpu_splits[0])`` per
-            # GPU, so ``walker % num_per_gpu_walker`` recovers the intra-split residual
-            # index inside generate_global_template. Required (and only valid) for >1
-            # GPU; left None for single-GPU so GBGPU keeps its 1-GPU fast path. Mirrors
-            # GBSpecialBase.adjust_sources_in_residual_buffer. (stft_tof fix.)
-            num_per_gpu_walker = (
-                len(acs.gpu_splits[0]) if (acs.gpus is not None and len(acs.gpus) > 1) else None
-            )
-            gb.generate_global_template(
-                coords_in_in,
-                data_index,
-                acs.linear_data_arr,
-                data_length=acs.data_length,
-                factors=factors,
-                data_splits=acs.gpu_map,
-                num_per_gpu=num_per_gpu_walker,
-                N=N_vals,
-                **waveform_kwargs,
-            )
-            max_diff_templates = _xp.abs(template_in[0] - acs.linear_data_arr[0]).max()
-            del template_in
-            logger.debug(
-                f"Global GB template generated with max template in/out diff = "
-                f"{max_diff_templates:5e}"
-            )
+            _subtract_fd_templates(gb, acs, coords_in_in, data_index, factors, N_vals,
+                                   gb_info.waveform_kwargs)
         elif isinstance(domain_settings, WDMSettings):
             if gb_info.gb_wdm_comp is None:
                 raise ValueError(
@@ -8261,26 +8269,8 @@ def build_vgb_moves(
 
         logger.debug("Subtracting seeded VGB templates from the residuals")
         if isinstance(domain_settings, FDSettings):
-            num_per_gpu_walker = (
-                len(acs.gpu_splits[0])
-                if (acs.gpus is not None and len(acs.gpus) > 1)
-                else None
-            )
-            gb.generate_global_template(
-                coords_in_in,
-                data_index,
-                acs.linear_data_arr,
-                data_length=acs.data_length,
-                factors=factors,
-                data_splits=acs.gpu_map,
-                num_per_gpu=num_per_gpu_walker,
-                N=N_vals,
-                **{
-                    k: v
-                    for k, v in vgb_info.waveform_kwargs.items()
-                    if k != "N"
-                },
-            )
+            _subtract_fd_templates(gb, acs, coords_in_in, data_index, factors, N_vals,
+                                   vgb_info.waveform_kwargs)
         elif isinstance(domain_settings, WDMSettings):
             if vgb_info.gb_wdm_comp is None:
                 raise ValueError(
