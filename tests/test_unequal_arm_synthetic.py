@@ -227,8 +227,9 @@ class WiringTest(unittest.TestCase):
         fit.general.orbits = orbits
         gs = fit.make_general_settings()
         specs = {cls.__name__: kw for cls, kw in gs.processor_init_kwargs["processor_specs"]}
-        orbits = gs.orbits                      # the build works on a copy
-        self.assertIs(specs["SyntheticDataProcessor"]["orbits"], orbits)
+        orbits = specs["SyntheticDataProcessor"]["orbits"]
+        self.assertIsInstance(orbits, ESAOrbits)
+        self.assertEqual(orbits.frame, "icrs")  # as the sky angles
         self.assertTrue(specs["SyntheticDataProcessor"]["unequal_arm"])
         self.assertIs(specs["SyntheticGBProcessingStep"]["orbits"], orbits)
 
