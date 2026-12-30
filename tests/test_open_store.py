@@ -92,6 +92,9 @@ class EqualsTheReadersTest(unittest.TestCase):
         text = str(self.run_)
         for word in (self.path, "6 iterations", "3 walkers", *NAMES):
             self.assertIn(word, text)
+        # As it was given, so that a stored output does not show the folders of a computer.
+        given = os.path.relpath(self.path)
+        self.assertTrue(str(lisatools.open_store(given)).startswith(f"Global fit {given}\n"))
 
     def test_samples(self):
         for at_once in (ROWS, 4, 1):                    # iterations that are read together

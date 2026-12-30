@@ -331,7 +331,8 @@ class Store(Mapping):
     def __init__(self, path, *, transforms=None, sub_backends=None, force_backend="cpu"):
         self._pandas = optional_import("pandas", "globalfit")
         self._force_backend = force_backend
-        self.path = os.path.abspath(os.fspath(path))
+        self._given_path = os.fspath(path)
+        self.path = os.path.abspath(self._given_path)
         if not os.path.isfile(self.path):
             raise FileNotFoundError(f"There is no file {self.path}.")
         name, with_sub_store = _patiently(self.path, lambda: _layout(self.path))
@@ -401,7 +402,7 @@ class Store(Mapping):
         return len(self._branches)
 
     def __repr__(self):
-        lines = [f"Global fit {self.path}",
+        lines = [f"Global fit {self._given_path}",
                  f"{self.iterations} iterations, {self.nwalkers} walkers", ""]
         sources = self.n_sources(discard=self.iterations - 1) if self.iterations else None
         rows = [("branch", "sources", "parameters", "temperatures")]
