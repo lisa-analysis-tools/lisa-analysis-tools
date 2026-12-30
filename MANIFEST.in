@@ -15,7 +15,7 @@ include Makefile
 recursive-include docs
 
 # Include Changelog
-include CHANGELOG
+include CHANGELOG.md
 
 # Include tests
 recursive-include tests/testsuites  *
