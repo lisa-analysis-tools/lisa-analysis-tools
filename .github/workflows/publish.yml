@@ -128,26 +128,33 @@ jobs:
             os: ubuntu-latest
             arch: x86_64
             kind: core
-            reqpython: '>=3.10'
+            reqpython: '>=3.12'
           # - release: cuda11x
           #   os: ubuntu-latest
           #   arch: x86_64
           #   kind: cuda_plugin
           #   cuda_major: 11
           #   cuda_minor: 8
-          #   reqpython: '>=3.10'
+          #   reqpython: '>=3.12'
           - release: cuda12x
             os: ubuntu-latest
             arch: x86_64
             kind: cuda_plugin
             cuda_major: 12
             cuda_minor: 4
-            reqpython: '>=3.10'
+            reqpython: '>=3.12'
+          - release: cuda13x
+            os: ubuntu-latest
+            arch: x86_64
+            kind: cuda_plugin
+            cuda_major: 13
+            cuda_minor: 4
+            reqpython: '>=3.12'
           - release: cpu
             os: ubuntu-latest
             arch: aarch64
             kind: core
-            reqpython: '>=3.10'
+            reqpython: '>=3.12'
           # - release: cuda11x
           #   os: ubuntu-latest
           #   arch: aarch64
@@ -163,19 +170,19 @@ jobs:
           # - release: cpu
           #   os: macos-15-intel
           #   kind: core
-          #   reqpython: '>=3.10'
+          #   reqpython: '>=3.12'
           #   arch: x86_64
           #   macos_ver: 15.0
           - release: cpu
             os: macos-15
             kind: core
-            reqpython: '>=3.10'
+            reqpython: '>=3.12'
             arch: arm64
             macos_ver: 15.0
           - release: cpu
             os: macos-14
             kind: core
-            reqpython: '>=3.10'
+            reqpython: '>=3.12'
             arch: arm64
             macos_ver: 14.0
     steps:
@@ -250,6 +257,7 @@ jobs:
           CIBW_ARCHS_MACOS: ${{ matrix.arch }}
           CIBW_CONFIG_SETTINGS: >
             cmake.define.LISATOOLS_WITH_GPU=OFF
+            cmake.define.LISATOOLS_MARCH=${{ matrix.arch == 'x86_64' && 'x86-64-v2' || 'armv8-a' }}
           # TODO: check this
           # CIBW_TEST_COMMAND: python -m lisaanalysistools.tests --disable testfile
           CIBW_ENVIRONMENT: >
@@ -266,6 +274,7 @@ jobs:
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
           CIBW_CONFIG_SETTINGS: >
             cmake.define.LISATOOLS_WITH_GPU=OFF
+            cmake.define.LISATOOLS_MARCH=${{ matrix.arch == 'x86_64' && 'x86-64-v2' || 'armv8-a' }}
           CIBW_ENVIRONMENT: >
             SETUPTOOLS_SCM_PRETEND_VERSION="${{ needs.version.outputs.version }}"
           # CIBW_TEST_COMMAND: python -m lisaanalysistools.tests --disable testfile
@@ -280,7 +289,8 @@ jobs:
           CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28 
           CIBW_CONFIG_SETTINGS: >
             cmake.define.LISATOOLS_WITH_GPU=ONLY
-            cmake.define.LISATOOLS_CUDA_ARCH="70;75;80;86;90"
+            cmake.define.LISATOOLS_MARCH=${{ matrix.arch == 'x86_64' && 'x86-64-v2' || 'armv8-a' }}
+            cmake.define.LISATOOLS_CUDA_ARCH="${{ matrix.cuda_major >= 13 && '75;80;86;90' || '70;75;80;86;90' }}"
           # Use dnf to install cuda-toolkit and gcc inside the manylinux container
           CIBW_BEFORE_ALL: >
             dnf clean all &&
