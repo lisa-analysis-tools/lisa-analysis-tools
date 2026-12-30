@@ -99,13 +99,13 @@ optional-dependencies.globalfit = [
 optional-dependencies.mojito = [ "astropy", "mojito", "mojito-processor" ]
 
 # The plotting functions.
-optional-dependencies.plot = [ "chainconsumer", "corner", "matplotlib" ]
+optional-dependencies.plot = [ "corner", "matplotlib" ]
 
 optional-dependencies.all = [ "lisaanalysistools[gb,mbhb,globalfit,mojito,plot]" ]
 
 optional-dependencies.sampling = [
   "corner",
-  "chainconsumer",
+  "chainconsumer",                         # corner plots of the run monitor; holds pandas below 3
   "mpi4py",
 ]
 

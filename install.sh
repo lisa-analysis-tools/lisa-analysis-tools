@@ -225,7 +225,7 @@ editable_install "$LAT_DIR" dev "${LAPACKE_FLAGS[@]}"
 # The packages of the extras [globalfit], [mojito] and [plot]. Not the extras themselves: mpi4py is
 # left to you, because on a cluster it has to be built for the MPI of the machine.
 if [ "$PULL_ONLY" != "1" ]; then
-    pip install astropy chainconsumer corner cudakima matplotlib mojito mojito-processor pandas tqdm
+    pip install astropy corner cudakima matplotlib mojito mojito-processor pandas tqdm
 fi
 
 clone_or_reuse_sibling "$ORG" BBHx
