@@ -989,11 +989,12 @@ class OpeningSweepTest(unittest.TestCase):
         self.assertEqual(self._ticks(25, 25), [])
 
     def test_which_is_why_the_opening_sweep_exists(self):
-        """open + ticks: a 25-repeat block sweeps exactly once."""
-        self.assertEqual(1 + len(self._ticks(25, 25)), 1)
+        """open + ticks: a 25-repeat block sweeps only when it opens, twice: once per set
+        of pairs (tests/test_vertical_swap.py::EveryPairIsTriedTest runs such a block)."""
+        self.assertEqual(2 + len(self._ticks(25, 25)), 2)
 
     def test_a_255_repeat_block_sweeps_open_plus_ten(self):
-        self.assertEqual(1 + len(self._ticks(255, 25)), 11)
+        self.assertEqual(2 + len(self._ticks(255, 25)), 12)
 
     def test_the_opening_sweep_is_wired_and_gated(self):
         import inspect
