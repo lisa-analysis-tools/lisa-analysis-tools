@@ -243,12 +243,12 @@ class SyntheticData(Folder):
     def test_with_the_mojito_table(self):
         invented_table(self.folder)
         self.assertEqual(self.rows("vgb", ("vgb",))["injection_params"].shape, (3, 9))
-        # all_sources, as before: the galactic binaries only
+        vgb = self.rows("vgb", ("vgb",))["injection_params"]
         rows = {}
         for branches in (("gb",), ("vgb", "gb")):
             ((_, kwargs),) = self.rows("all_sources", branches)["processor_specs"]
             rows[branches] = kwargs["injection_params"]
-        np.testing.assert_array_equal(*rows.values())
+        np.testing.assert_array_equal(rows["vgb", "gb"], np.vstack([rows["gb",], vgb]))
 
 
 class ContinueRun(Folder):
@@ -292,6 +292,13 @@ class ContinueRun(Folder):
         for stored in (self.stored("mojito"), None):
             with self.assertRaisesRegex(ValueError, "MOJITO_DATA_PATH"):
                 check_store_vgb_table(stored, self.info["public"], "run.h5")
+
+    def test_synthetic_data_from_before_they_held_the_binaries(self):
+        with self.assertRaisesRegex(ValueError, "did not contain the verification binaries"):
+            check_store_vgb_table(None, self.info["mojito"], "run.h5", synthetic_data=True)
+        for name, info in self.info.items():
+            check_store_vgb_table(self.stored(name), info, "run.h5", synthetic_data=True)
+        check_store_vgb_table(None, None, "run.h5", synthetic_data=True)   # without the branch
 
     def test_a_changed_position_is_refused(self):
         stored = self.stored("public")

@@ -862,12 +862,9 @@ class AllSourcesGlobalFit(EreborFit):
                 )
                 binaries.append(np.atleast_2d(np.asarray(params, dtype=float)))
             if "vgb" in self._branch_names:
-                # The binaries of the public table, the same as in prepare_vgb_branch. With the
-                # mojito table, synthetic data have never held them; it stays like this, so that
-                # such a run can be continued.
-                table, table_source = load_vgb_table(gs.mojito_data_path, self.vgb.table)
-                if table_source == "public":
-                    binaries.append(vgb_physical_rows(table))
+                # The same binaries as in prepare_vgb_branch
+                table, _ = load_vgb_table(gs.mojito_data_path, self.vgb.table)
+                binaries.append(vgb_physical_rows(table))
             if binaries:
                 specs.append(
                     (
