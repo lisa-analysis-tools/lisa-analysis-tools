@@ -21,9 +21,12 @@ the DEFAULT of the v9 production launchers (6mo / 1yr / 9mo); the v8 and
 
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -54,6 +57,7 @@ SIX_MO_V9 = SCRIPTS[3]
 THREE_MO_V9 = SCRIPTS[4]
 ONE_YR_V9 = SCRIPTS[5]
 NINE_MO_V9 = SCRIPTS[6]
+FLAGSHIP_THREE_MO = os.path.join(ROOT, "scripts", "flagship", "submit_gf_3mo.sh")
 # the v9 production launchers: the 6mo script and its two derived twins
 V9_PRODUCTION = (SIX_MO_V9, ONE_YR_V9, NINE_MO_V9)
 
@@ -1735,6 +1739,32 @@ class ThreeMonthV9TwinTest(unittest.TestCase):
     GALFOR_BASE_AMP = 1.436180605904e-44
     GALFOR_BASE_FK = 2.533915614978e-03
 
+    #: What the 6mo script gained between 2026-09-30 and 2026-10-07 and this
+    #: one did not. ``scripts/flagship/submit_gf_3mo.sh`` replaced it on
+    #: 2026-10-11 and takes the 6mo values (checked below); this file stays as
+    #: the record of the run it launched. A change of any other knob still fails.
+    NOT_CARRIED = (
+        # the ratchet of the foreground amplitude (switched off since)
+        *(f"GALFOR_RATCHET_{k}" for k in (
+            "CLOCK_RESET", "CLOCK_START", "CYCLES", "DROP_BAND",
+            "END_STAGE_ON_STOP", "HOLD", "MIN_DROP", "MIN_GAIN", "MIN_NUDGES",
+            "RELEASE", "RELEASE_CHECKS", "RELEASE_FIRST", "RELEASE_ITERS",
+            "RELEASE_TOL", "SHUTOFF_MIN_FREQ", "STOP_RULE")),
+        # a stored row per in-model search leg; the replica_pe stage
+        "GB_SEARCH_LEGS", "STAGE_REPLICA_PE", "REPLICA_PE_LEAF_TOL",
+        "REPLICA_PE_LNL_TOL", "REPLICA_PE_WINDOW",
+        # repeats per parameter-estimation move, and the shares of its RJ draws
+        "PE_INMODEL_REPEATS", "PE_INMODEL_REPEATS_BRANCHES",
+        "GB_PE_RJ_FSTAT_FRACTION", "GB_PE_RJ_WARM_FRACTION",
+        # source moves (no source branch is armed here)
+        *(f"{b}_NUM_PROP_REPEATS" for b in ("EMRI", "MBH", "SOBBH")),
+        "EMRI_EIGEN_REFRESH", "MBH_EIGEN_REFRESH",
+        # the lookup engines of the signal heterodyne, the factor cache
+        "SIGHET_REF_BUILD", "SIGHET_ANCHOR_ENGINE", "SIGHET_INFOMAT_ENGINE",
+        "GB_VERT_EXACT_PRICE",
+        "GB_CHOL_CACHE", "GB_CHOL_CACHE_EVERY", "GB_CHOL_CACHE_TOL",
+    )
+
     def setUp(self):
         self.three = _exports(THREE_MO_V9)
         self.six = _exports(SIX_MO_V9)
@@ -1996,7 +2026,7 @@ class ThreeMonthV9TwinTest(unittest.TestCase):
             # 2026-10-07: the GB ladder re-spacing (fresh stores only); the
             # 3mo v9 script keeps the stock ladder
             "GB_LADDER_HOT_RATIO", "GB_LADDER_HOT_FROM", "GB_LADDER_PIN_LAST",
-        }
+        } | set(self.NOT_CARRIED)
         keys = (set(self.three) | set(self.six)) - {"_", "SHLVL", "PWD"}
         diff = {k for k in keys
                 if self.three.get(k, "<unset>") != self.six.get(k, "<unset>")}
@@ -2005,6 +2035,17 @@ class ThreeMonthV9TwinTest(unittest.TestCase):
             unexpected, set(),
             f"these knobs drifted apart and are not on the 3mo v9 delta "
             f"list: {sorted(unexpected)}")
+        same = sorted(set(self.NOT_CARRIED) - diff)
+        self.assertEqual(same, [], f"listed as not carried, but equal: {same}")
+
+    def test_the_flagship_3mo_script_has_what_was_not_carried(self):
+        """With the values of the 6mo script; a knob it does not export has
+        its code default."""
+        flagship = _exports(FLAGSHIP_THREE_MO)
+        differ = {k: (flagship[k], self.six.get(k)) for k in self.NOT_CARRIED
+                  if k in flagship and flagship[k] != self.six.get(k)}
+        # replica_pe is a stage of the 6mo recipe only
+        self.assertEqual(differ, {"STAGE_REPLICA_PE": ("0", "1")})
 
     def test_the_v9_search_machinery_came_across_intact(self):
         """The reason to derive from the 6mo v9 file rather than 3mo_v9.sh."""
@@ -2909,6 +2950,32 @@ class OneYearV9TwinTest(unittest.TestCase):
         self.assertNotIn("gf1yr_v9_4gpu", self.one_text)
 
 
+#: The lookup likelihood of the 9mo script (2026-10-23), which exports it; the
+#: 6mo and 1yr scripts take the same values from the code defaults.
+_GB_LOOKUP_REPLACEMENT = (
+    ("export SIGHET_INFOMAT_ENGINE=${SIGHET_INFOMAT_ENGINE-lookup}\n",
+     "export SIGHET_INFOMAT_ENGINE=${SIGHET_INFOMAT_ENGINE-lookup}\n"
+     "# GB_LIKELIHOOD=lookup (Settings field likelihood, GB and VGB blocks; built by\n"
+     "#   erebor.gb.build_gb_wdm_comp): the per-row GB likelihood -- RJ births /\n"
+     "#   removals and every score outside an in-model block -- runs GBGPU's fused\n"
+     "#   direct-to-WDM lookup scorer (GBLookupWDMComputations) instead of the\n"
+     "#   chunked-het kernel. Fills, swaps, the F-stat and the sig-het delegate stay\n"
+     "#   chunked-het. H100 harness (2026-10-05): 4.4 / 7.0 / 19 us per row at 180 /\n"
+     "#   360 / 720 d vs chunked 88 / 172 / 345; median 1-3e-5 nats, max 5e-3 nats\n"
+     "#   from the chunked value. Reads the GB lookup table of SIGHET_REF_BUILD=lookup.\n"
+     "#   WATCH: \"GB per-row likelihood: LOOKUP\" and \"VGB per-row likelihood: LOOKUP\"\n"
+     "#   at build. Back out on the launch line with GB_LIKELIHOOD=chunked.\n"
+     "# GB_LOOKUP_FILL=1 (field lookup_fill): with the lookup likelihood, the adds\n"
+     "#   and removals write the LOOKUP template into the residual too (GBGPU\n"
+     "#   gb_lookup_fill), so every template in the residual is the model the\n"
+     "#   likelihood scored; swaps and the F-stat grid scoring stay chunked-het\n"
+     "#   (no lookup kernel). The build line says \"fills LOOKUP\". Inert with\n"
+     "#   GB_LIKELIHOOD=chunked.\n"
+     "export GB_LIKELIHOOD=${GB_LIKELIHOOD:-lookup}\n"
+     "export GB_LOOKUP_FILL=${GB_LOOKUP_FILL:-1}\n", 1),
+)
+
+
 class NineMonthV9TwinTest(unittest.TestCase):
     """``submit_gf_9mo_v9.sh`` IS ``submit_gf_1yr_v9.sh`` at 9 months.
 
@@ -2963,11 +3030,17 @@ class NineMonthV9TwinTest(unittest.TestCase):
          "GB_WARM_START_SOURCE_TOBS=${GB_WARM_START_SOURCE_TOBS:-15552000}   # the 6-month parent", 1),
         ("export GB_WARM_START_LAST_K=${GB_WARM_START_LAST_K:-10}\n",
          "export GB_WARM_START_LAST_K=${GB_WARM_START_LAST_K:-300}   # 9mo/1yr (Mike 2026-10-08): the last 300 stored cold-chain rows x 4 walkers = 1,200 samples of the 6mo full_pe (~2.9M leaf rows into the fit; build the npz by hand on a login node if the in-job build is slow)\n", 1),
-    ) + _RECIPE_REPLACEMENTS + _MONITOR_ADD_INFO_REPLACEMENTS
+    ) + (_RECIPE_REPLACEMENTS + _MONITOR_ADD_INFO_REPLACEMENTS
+         + _GB_LOOKUP_REPLACEMENT)
 
     # the only exports that may resolve differently from the 1yr script
     TOBS_DRIVEN = {"TOBS_TARGET", "SIGHET_NT_LAYER", "BASE_FILE_NAME",
                    "MBHB_IDS", "MBH_MERGER_TIME_BUFFER"}
+
+    # exported by the 9mo script only, as (1yr, 9mo): not a difference between
+    # the runs, because the code defaults have the same values
+    # (test_the_9mo_only_exports_are_the_code_defaults)
+    EXPLICIT_ONLY = {"GB_LIKELIHOOD": (None, "lookup"), "GB_LOOKUP_FILL": (None, "1")}
 
     def setUp(self):
         self.six_text = open(SIX_MO_V9).read()
@@ -3066,9 +3139,41 @@ class NineMonthV9TwinTest(unittest.TestCase):
         drift = {k: (self.one.get(k), self.nine.get(k))
                  for k in sorted(keys - self.TOBS_DRIVEN)
                  if self.one.get(k) != self.nine.get(k)}
-        self.assertEqual(drift, {}, f"undeclared 1yr -> 9mo drift: {drift}")
+        self.assertEqual(drift, self.EXPLICIT_ONLY,
+                         f"undeclared 1yr -> 9mo drift: {drift}")
         same = sorted(k for k in self.TOBS_DRIVEN if self.one.get(k) == self.nine.get(k))
         self.assertEqual(same, [], f"declared deltas that do not differ: {same}")
+
+    def test_the_9mo_only_exports_are_the_code_defaults(self):
+        from lisatools.globalfit.stock.erebor.variants.all_sources import AllSourcesGBSettings
+        from lisatools.globalfit.stock.erebor.vgb import VGBSettings
+
+        env = {k: v for k, v in os.environ.items() if k not in self.EXPLICIT_ONLY}
+        for cls in (AllSourcesGBSettings, VGBSettings):
+            for exports in ({}, {k: v[1] for k, v in self.EXPLICIT_ONLY.items()}):
+                with self.subTest(cls=cls.__name__, exports=exports), \
+                        mock.patch.dict(os.environ, {**env, **exports}, clear=True):
+                    settings = cls()
+                    self.assertEqual(settings.likelihood, "lookup")
+                    self.assertIs(settings.lookup_fill, True)
+
+    def test_the_generators_write_the_committed_scripts(self):
+        """Running ``derive_{1yr,9mo}_v9_launcher.py`` after a 6mo edit, as
+        their headers ask, must not drop anything the committed files hold."""
+        for path, derive in ((ONE_YR_V9, "derive_1yr_v9_launcher.py"),
+                             (NINE_MO_V9, "derive_9mo_v9_launcher.py")):
+            with self.subTest(derive=derive), tempfile.TemporaryDirectory() as tmp:
+                out = os.path.join(tmp, "scripts", "fstat_proposal")
+                os.makedirs(out)
+                shutil.copy(SIX_MO_V9, out)
+                subprocess.run(
+                    [sys.executable, os.path.join(os.path.dirname(path), derive)],
+                    cwd=tmp, check=True, capture_output=True)
+                with open(os.path.join(out, os.path.basename(path))) as got, \
+                        open(path) as want:
+                    self.assertTrue(got.read() == want.read(),
+                                    f"{derive} does not write the committed "
+                                    f"{os.path.basename(path)}")
 
     def test_the_recipe_is_the_2026_10_07_ruling(self):
         # the SAME recipe as the 1yr (the export-level 1yr identity above
