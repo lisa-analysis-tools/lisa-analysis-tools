@@ -529,6 +529,33 @@ Correctness, if a serial refit of the same state is affordable: run one with
 helper in `tests/test_fstat_parallel_fit.py` is the reference comparison).
 They must be byte-identical.
 
+**What the laptop now covers, and what it still cannot** (2026-09-17). The
+whole-branch review recorded "no real `BandSorter`, no real sig-het scorer in
+any arm" as this gate's exclusive scope. That is now narrower:
+`tests/test_multirank_gb_smoke.py::test_parallel_fstat_epoch_fit_matches_the_one_rank_fit`
+(`RUN_GF_GB_SMOKE=1 RUN_GF_FSTAT_SMOKE=1`, ~2.5 min, CPU) runs a REAL epoch-0
+fit through the stock `rj_fstat_pe` move of the gb_no_fg debug preset — real
+`setup()`, real `BandSorter` in `_gb_free_residual`, real
+`build_sighet_call_fstat` scorer, real `run_fstat_grid_fit` — at two compute
+ranks and at one, and asserts the assembled `*_peaks_stacked.npz` is
+bit-identical across the two on every key (3 peak boxes, split `[2, 1]`),
+that the worker served all three ops exactly once each and swept a non-empty
+box range, that `DONE.json` carries the global `walker_ref` and `n_compute=2`,
+and that every worker's row, scorer AND `gb_wdm_comp` sig-het stash are gone
+after the release while the head's survived into `_install_ctr_table`.
+
+Still cluster-only, and therefore still this gate's job: **GPU** (every laptop
+arm is CPU — cupy vs numpy in `snapshot_ref_rows`/`_host_copy`, the pool
+`free_all_blocks`, the actual device memory the release gives back), **real
+MPI** (`comm.Bcast` and the collective-symmetry failure matrix; FakeWorld
+ranks are threads), **multi-node** (the shared-filesystem partial round trip
+between a worker's write and the head's read), **scale** (six Mc groups, ~1 h
+45 min stage B, the `imbalance` read, a ~GB reference block), **a refit at
+`k > 0`** (the laptop arm only ever fits epoch 0 against an empty GB model, so
+the GB-free window restores ZERO signals there and `_gb_free_n_live > 0` is
+untested), and the **`FSTAT_BATCH` single-block-fast-path vs grouped-loop
+re-chunking** of operational note 3.
+
 Failure modes to watch for:
 
 - `gb_fstat_stage_b arrived before gb_fstat_ref_row` — a rank missed the
