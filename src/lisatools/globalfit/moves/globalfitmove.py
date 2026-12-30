@@ -752,9 +752,7 @@ class GFCombineMove(CombineMove, GlobalFitMove):
       (:meth:`_pe_rj_draw_one_plan`), every other move once in fixed order;
     * the per-move cadence (``move_every``, from each :attr:`Move.every`);
     * ``weighted_cycle`` / ``random_choice`` (below);
-    * the fixed sequential order: eryn's ``CombineMove.propose``, or
-      :meth:`_run_sequence` when timing or a coarse sidecar is
-      armed (``GF_MOVE_TIMING=1`` on the production runs).
+    * the fixed sequential order (:meth:`_run_sequence`).
 
     ``GF_MOVE_TIMING=1`` arms per-move instrumentation in :meth:`propose`:
     one ``[GF_TIMING]`` line per wrapped move per iteration (wall time, peak
@@ -1268,9 +1266,10 @@ class GFCombineMove(CombineMove, GlobalFitMove):
         Order of precedence: search legs (:meth:`_propose_leg`), the PE draw-one
         plan (:meth:`_pe_rj_draw_one_plan`, then the cadence over the plan),
         the per-move cadence (``gf_move_every``), ``weighted_cycle``,
-        ``random_choice``, and finally the fixed sequence (eryn's
-        ``CombineMove.propose`` unless ``GF_MOVE_TIMING=1`` or a coarse
-        sidecar routes it through :meth:`_run_sequence`).
+        ``random_choice``, and finally the fixed sequence
+        (:meth:`_run_sequence`). Every way goes through
+        :meth:`_gf_precondition`, which tells a move its stage; eryn's own
+        ``CombineMove.propose`` does not, so it is not used.
         With ``GF_MOVE_TIMING=1`` every branch also prints its ``[GF_TIMING]``
         selection / cadence-skip lines.
 
@@ -1362,9 +1361,6 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             self._gf_precondition(move, model)
             return move.propose(model, state)
 
-        timing = os.environ.get("GF_MOVE_TIMING", "0") == "1"
-        if not timing and self._gf_sidecar_runtime_lookup() is None:
-            return super().propose(model, state)
         return self._run_sequence(model, state, self.moves)
 
     # ---- search legs --------------------------------------------------------
