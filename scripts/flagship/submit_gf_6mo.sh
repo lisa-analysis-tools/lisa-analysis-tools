@@ -3786,7 +3786,7 @@ export FSTAT_PEAK_WEIGHT_CELLS=1
 # energy; 5 = 2x that need) and ~30%% smaller band buffers than the AUTO 7.
 # Smoke 2 exonerated the slab as the VGB [GB_CELL_LL] growth cause (growth
 # persisted at slab 7).
-# GB_WDM_BAND_SLAB_LAYERS=5 is the library default and not exported here.
+export GB_WDM_BAND_SLAB_LAYERS=5
 # 3-D Milky Way (dist, alpha, sin_delta) joint prior (user ruling: the
 # proper density, not the flat placeholder). Chirp-mass basis + the
 # astrophysical f0-Mc GMM prior are already the code defaults. NOTE:

@@ -229,6 +229,7 @@
   "GB_WARM_START_LAST_K": "300",
   "GB_WARM_START_SOURCE_STORE": "/shared/data/global_fit_output/gf_prod_18mo_flagship/gf_prod_18mo_testing.h5",
   "GB_WARM_START_SOURCE_TOBS": "46656000",
+  "GB_WDM_BAND_SLAB_LAYERS": "5",
   "GF_MONITOR_ADD_INFO": "/shared/data/global_fit_output/gf_prod_18mo_flagship",
   "GF_MONITOR_AFTER_SAVE": "1",
   "GF_MONITOR_ITER": "10",
@@ -697,7 +698,7 @@
     "warm_start_weight": null,
     "waveform_kwargs": {},
     "wdm_band_slab_layers": 5,
-    "wdm_slab_guard_layers": 1
+    "wdm_slab_guard_layers": 0
    },
    "mbh": {
     "Tobs": null,
@@ -1075,7 +1076,7 @@
     "warm_start_weight": null,
     "waveform_kwargs": {},
     "wdm_band_slab_layers": 5,
-    "wdm_slab_guard_layers": 1
+    "wdm_slab_guard_layers": 0
    }
   },
   "general": {

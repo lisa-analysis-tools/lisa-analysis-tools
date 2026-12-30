@@ -22,7 +22,7 @@ class LinkedDefaultsTest(unittest.TestCase):
         gb, vgb = self.fit.gb, self.fit.vgb
         for block in (gb, vgb):
             self.assertEqual((block.subband_divisor, block.band_unit_stride,
-                              block.wdm_band_slab_layers), (8, 9, 5))
+                              block.wdm_band_slab_layers), (8, 9, 0))
             self.assertEqual({block.sighet_ref_build, block.sighet_anchor_engine,
                               block.sighet_infomat_engine}, {"lookup"})
         self.assertEqual(vgb.band_layers, gb.subband_divisor)      # one layer per VGB band
@@ -35,6 +35,31 @@ class LinkedDefaultsTest(unittest.TestCase):
         for name, _ in erebor.get_stock_options():
             with self.subTest(variant=name):
                 self.assertIsNotNone(erebor.get_stock(name))
+
+
+class BandSlabTest(unittest.TestCase):
+    """The automatic slab: what the long runs state, and larger where the data are short."""
+
+    # 1/8-layer bands from 0.25 to 25 mHz on the layers of the long runs
+    LAYER = 1.0 / (2 * 1440 * 2.5)
+
+    def _layers(self, days):
+        import numpy as np
+
+        from lisatools.globalfit.moves.gbbands import SubBandBuffer
+
+        gb = erebor.get_stock("all_sources").gb
+        first, last = round(0.25e-3 / self.LAYER), round(25e-3 / self.LAYER)
+        edges = np.arange(8 * first, 8 * last + 1) * self.LAYER / gb.subband_divisor
+        return SubBandBuffer.recommend_band_slab_layers(
+            edges, self.LAYER, guard=gb.wdm_slab_guard_layers, Tobs=days * 86400.0)
+
+    def test_the_long_runs(self):
+        for months in (3, 9, 12, 24):
+            self.assertEqual(self._layers(months * 30), 5)
+
+    def test_short_data_get_a_wider_one(self):
+        self.assertGreater(self._layers(3), 5)
 
 
 class LaptopPresetTest(unittest.TestCase):

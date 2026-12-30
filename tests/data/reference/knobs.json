@@ -1557,10 +1557,10 @@
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_WARM_START_WEIGHT', None, float)"
  ],
  "GB_WDM_BAND_SLAB_LAYERS": [
-  "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_WDM_BAND_SLAB_LAYERS', 5, int)"
+  "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_WDM_BAND_SLAB_LAYERS', 0, int)"
  ],
  "GB_WDM_SLAB_GUARD_LAYERS": [
-  "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_WDM_SLAB_GUARD_LAYERS', 1, int)"
+  "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_WDM_SLAB_GUARD_LAYERS', 0, int)"
  ],
  "GF_FANOUT_DIGEST": [
   "src/lisatools/globalfit/recipe.py: os.environ.get('GF_FANOUT_DIGEST', '0')"

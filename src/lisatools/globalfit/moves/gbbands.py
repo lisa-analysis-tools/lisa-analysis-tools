@@ -4692,8 +4692,8 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
 
         This is what ``wdm_band_slab_layers=0`` (auto) resolves to;
         ``check_wdm_band_slab.py`` prints it alongside a measured
-        leakage estimate. The stock GB default is an explicit 5
-        (``GB_WDM_BAND_SLAB_LAYERS``), which does not take this path.
+        leakage estimate. The stock GB fits take this path with no guard;
+        the launchers state the 5 layers it gives for the long runs.
 
         Args:
             band_edges (array-like): ``(num_bands + 1,)`` band edges (Hz).

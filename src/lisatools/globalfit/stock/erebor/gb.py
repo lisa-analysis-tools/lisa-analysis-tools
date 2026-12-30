@@ -812,11 +812,13 @@ class GBSettings(Settings):
             (0 = exact partition; forced off at divisor 1). Env
             ``GB_CAP_OVERLAP_FRAC``. Default 0.0; launchers 0.
         wdm_band_slab_layers: WDM layers of each per-band buffer slab: 0 =
-            auto (band span + 2 x (leakage + guard)), ``N > 0`` explicit,
-            ``None`` (programmatic only) = full active band. Env
-            ``GB_WDM_BAND_SLAB_LAYERS``. Default 5.
+            auto (band span + 2 x (margin + guard), with a margin of 2 layers
+            or what the data length asks for), ``N > 0`` explicit, ``None``
+            (programmatic only) = full active band. Env
+            ``GB_WDM_BAND_SLAB_LAYERS``. Default 0, which is 5 layers for the
+            long runs; launchers 5.
         wdm_slab_guard_layers: Guard layers per side of the auto slab. Env
-            ``GB_WDM_SLAB_GUARD_LAYERS``. Default 1.
+            ``GB_WDM_SLAB_GUARD_LAYERS``. Default 0.
         psd_shared_mirror: One per-device replica of the per-walker inverse
             covariance plane instead of a copy per buffer slot (WDM only;
             needs a matching GBGPU wheel). Env ``GB_PSD_SHARED_MIRROR``.
@@ -1608,10 +1610,12 @@ class GBSettings(Settings):
     # ~Nf_active/slab_Nf. WDM path only (FD is already per-band narrow).
     # Requires the chunked-het backend built with the task-b per-slab origin
     # (the default CUDA/CPU build). Env: GB_WDM_BAND_SLAB_LAYERS.
-    #   0    -> AUTO: band layer span + 2*(leakage + wdm_slab_guard_layers),
-    #           leakage=2 (recommended-Tukey estimate) -> ~band_span + 6.
-    #   N>0  -> EXPLICIT N layers. [default: 5, twice the margin that bands of
-    #           1/8 layer need, and about 30 % less memory than AUTO]
+    #   0    -> AUTO [default]: band layer span + 2*(margin +
+    #           wdm_slab_guard_layers). The margin is the larger of 2 layers
+    #           (twice what a recommended-Tukey window needs) and the
+    #           frequency support of a source at the band's upper edge. That is
+    #           5 layers for the long runs, and more for short data.
+    #   N>0  -> EXPLICIT N layers; an N below the frequency support raises.
     #   None -> OFF (full active band; bit-identical to pre-task-b). Not
     #           reachable from the env knob (which casts to int); set it
     #           programmatically (``fit.gb.wdm_band_slab_layers = None``) to
@@ -1623,12 +1627,13 @@ class GBSettings(Settings):
     # memory by ~Nf_active/slab_Nf (~20x at Nf_active=180) on both the device
     # buffers and the host staging copies in the ACA repack.
     wdm_band_slab_layers: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("GB_WDM_BAND_SLAB_LAYERS", 5, int)
+        default_factory=env_default("GB_WDM_BAND_SLAB_LAYERS", 0, int)
     )
     # Adjustable guard (extra WDM layers each side) used by the AUTO slab size
-    # (wdm_band_slab_layers=0). Env: GB_WDM_SLAB_GUARD_LAYERS.
+    # (wdm_band_slab_layers=0). Default 0: the margin above is enough.
+    # Env: GB_WDM_SLAB_GUARD_LAYERS.
     wdm_slab_guard_layers: int = dataclasses.field(
-        default_factory=env_default("GB_WDM_SLAB_GUARD_LAYERS", 1, int)
+        default_factory=env_default("GB_WDM_SLAB_GUARD_LAYERS", 0, int)
     )
     # Shared-psd MIRROR for the GB sub-band buffers (2026-09-09). Env:
     # GB_PSD_SHARED_MIRROR (1/0/true/false/yes/no/on/off). Default OFF.
