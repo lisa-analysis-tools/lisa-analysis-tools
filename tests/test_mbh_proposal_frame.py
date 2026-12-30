@@ -31,9 +31,10 @@ Pinned here (all CPU):
   and the full stock-like stack with the adaptation / tempering /
   controller), and the 4-rank walker-block fan-out equals single process
   (``RealMoveFrameTest``, ``WalkerBlockFrameTest``);
-* knob-off bit-identity of the MBH stream (``GoldenStreamTest``, written by
+* the MBH stream with the knob off (``GoldenStreamTest``, written by
   :func:`write_golden` against the code BEFORE the proposal frame existed,
-  34cd57e7);
+  34cd57e7; up to rounding, given the axis tables of the machine that wrote
+  it: ``_stored_streams``);
 * the knob, the refusal for bases without frame columns, the stock wiring
   (``KnobTest``);
 * the curved-posterior harness: 4 walkers x 8 rungs, IAT along ``t`` and the
@@ -54,11 +55,14 @@ import numpy as np
 
 try:
     from tests import test_mbh_batched_fanout as H
+    from tests._stored_streams import assert_streams_match, recorded_tables, replayed_tables
 except ImportError:  # pragma: no cover - run from tests/
     import test_mbh_batched_fanout as H
+    from _stored_streams import assert_streams_match, recorded_tables, replayed_tables
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 GOLDEN = os.path.join(DATA, "mbh_proposal_frame_golden.npz")
+TABLES = os.path.join(DATA, "mbh_proposal_frame_tables.npz")
 SKY_GOLDEN = os.path.join(DATA, "skymove_frame_golden.npz")
 N_GOLDEN = 3
 
@@ -291,38 +295,41 @@ def sky_golden():
 
 
 def write_golden():
-    """Regenerate BOTH golden files (run against the PRE-change code only)."""
-    flat = {}
+    """Regenerate BOTH golden files and the tables (run against the PRE-change code only)."""
+    flat, tape = {}, {}
     for name in GOLDEN_SCENARIOS:
-        for key, arr in golden_stream(name).items():
+        with recorded_tables(tape, name):
+            stream = golden_stream(name)
+        for key, arr in stream.items():
             flat[f"{name}/{key}"] = arr
     os.makedirs(DATA, exist_ok=True)
     np.savez(GOLDEN, **flat)
+    np.savez_compressed(TABLES, **tape)
     np.savez(SKY_GOLDEN, **sky_golden())
     return GOLDEN, SKY_GOLDEN
 
 
 class GoldenStreamTest(unittest.TestCase):
-    """Knob off: the MBH proposal stream is bit-identical to the pre-frame code."""
+    """Knob off: the MBH proposal stream is the one of the pre-frame code."""
 
-    def test_the_knob_off_stream_is_bit_identical_to_head(self):
+    def test_the_knob_off_stream_is_the_one_of_head(self):
         ref = np.load(GOLDEN)
         names = sorted({k.split("/", 1)[0] for k in ref.files})
         self.assertEqual(names, sorted(GOLDEN_SCENARIOS))
         for name in names:
-            got = golden_stream(name)
             want = {k.split("/", 1)[1]: ref[k] for k in ref.files if k.startswith(name + "/")}
             with self.subTest(scenario=name):
-                self.assertEqual(sorted(got), sorted(want))
-                for key in want:
-                    np.testing.assert_array_equal(got[key], want[key], err_msg=f"{name}/{key}")
+                with np.load(TABLES) as tables, replayed_tables(tables, name):
+                    got = golden_stream(name)
+                assert_streams_match(got, want, name)
 
-    def test_skymove_is_bit_identical_after_the_frame_map_refactor(self):
+    def test_skymove_is_unchanged_by_the_frame_map_refactor(self):
+        """To rounding: the last bit of a sine depends on the processor."""
         ref = np.load(SKY_GOLDEN)
         got = sky_golden()
         self.assertEqual(sorted(got), sorted(ref.files))
         for key in ref.files:
-            np.testing.assert_array_equal(got[key], ref[key], err_msg=key)
+            np.testing.assert_allclose(got[key], ref[key], rtol=1e-12, atol=1e-12, err_msg=key)
 
 
 
