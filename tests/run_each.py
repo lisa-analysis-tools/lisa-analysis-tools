@@ -43,7 +43,8 @@ class Run:
         self.seconds = time.time() - self.start
         with open(self.log, errors="replace") as log:
             text = log.read()
-        self.failed = re.findall(r"^(?:FAILED|ERROR) (\S+)", text, flags=re.M)
+        self.failed = list(dict.fromkeys(re.findall(
+            r"^(?:FAILED|ERROR|SUBFAILED.*?) (\S+\.py\S*)", text, flags=re.M)))
         summary = [x for x in text.splitlines() if re.search(r"\d+ (passed|failed|skipped|error)", x)]
         self.summary = self.stopped or (summary[-1].strip("= ") if summary else f"exit {self.process.returncode}")
         self.ok = self.stopped is None and self.process.returncode in (0, 5)  # 5: no tests in the file
@@ -58,7 +59,7 @@ def main():
     parser.add_argument("--memory", type=float, default=8, help="GB per file")
     parser.add_argument("--skip", nargs="*", default=[], help="file names to leave out")
     parser.add_argument("--alone", nargs="*", default=[], help="file names to run last, one at a time")
-    parser.add_argument("--memory-alone", type=float, default=14, help="GB for each of those")
+    parser.add_argument("--memory-alone", type=float, default=12, help="GB for each of those")
     parser.add_argument("--out", default="test_report", help="folder for the report")
     args = parser.parse_args()
     here = os.path.dirname(os.path.abspath(__file__))
@@ -77,6 +78,7 @@ def main():
         if alone and not waiting and not running:
             limit = args.memory_alone
             running.append(Run(alone.pop(0), out))
+            print(f"     {running[-1].name} starts, alone", flush=True)
         time.sleep(0.5)
         for run in list(running):
             if run.process.poll() is None:
@@ -89,6 +91,15 @@ def main():
             running.remove(run)
             done.append(run.result())
             print(f"{'ok  ' if run.ok else 'FAIL'} {run.name}: {run.summary} [{run.peak:.1f} GB]", flush=True)
+            for name in [] if run.ok else run.failed[:20]:
+                print(f"       {name.split('::', 1)[-1]}", flush=True)
+            write_report(done, out)
+    print(open(os.path.join(out, "summary.md")).read())
+    return any(not r.ok for r in done)
+
+
+def write_report(done, out):
+    """Write the summary and the table. Called after every file, so that a run cut short has one."""
     bad = [r for r in done if not r.ok]
     with open(os.path.join(out, "summary.md"), "w") as f:
         f.write(f"{len(done)} files, {len(bad)} with failures\n\n")
@@ -102,8 +113,6 @@ def main():
             f.write(f"| {r.name} | {r.seconds:.0f} | {r.peak:.1f} |\n")
     with open(os.path.join(out, "all.tsv"), "w") as f:
         f.writelines(f"{r.name}\t{int(r.ok)}\t{r.seconds:.1f}\t{r.peak:.2f}\t{r.summary}\n" for r in sorted(done, key=lambda r: r.name))
-    print(open(os.path.join(out, "summary.md")).read())
-    return bool(bad)
 
 
 if __name__ == "__main__":
