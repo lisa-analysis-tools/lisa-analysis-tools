@@ -61,6 +61,33 @@ class BandRuleTest(unittest.TestCase):
             [True, False, False, False, False, False, True])
 
 
+class PriorInformationTest(unittest.TestCase):
+    """What the known binaries add to the information matrix of the likelihood."""
+
+    def _information(self, dist_col=0):
+        from eryn.priors import UniformDistribution
+
+        other = SimpleNamespace(minimum=0.0, maximum=1.0)       # not uniform
+        box = {0: UniformDistribution(0.0, 40.0), 1: UniformDistribution(0.0, 2.0),
+               2: UniformDistribution(-5.0, 5.0), 3: other}
+        move = SimpleNamespace(
+            xp=np, branch_name="vgb", _dist_col=dist_col,
+            gpu_priors={"vgb": SimpleNamespace(priors_in=box)})
+        return GBSpecialBase._prior_information(move, 5)
+
+    def test_inverse_variance_of_a_uniform_prior(self):
+        np.testing.assert_allclose(self._information(), [0.0, 3.0, 0.12, 0.0, 0.0])
+
+    def test_only_the_distance_is_left_out(self):
+        np.testing.assert_allclose(
+            self._information(dist_col=None), [12.0 / 1600.0, 3.0, 0.12, 0.0, 0.0])
+
+    def test_only_the_known_binaries_use_it(self):
+        self.assertTrue(VGBSpecialStretchMove.infomat_add_prior)
+        self.assertFalse(GBSpecialBase.infomat_add_prior)
+        self.assertFalse(GBSpecialStretchMove.infomat_add_prior)
+
+
 class SwapGridTest(unittest.TestCase):
     """The swap units visit every open band once and open that band's residual."""
 
@@ -240,7 +267,7 @@ def _small_vgb_fit(f0_mhz, dist_kpc):
         fit.vgb.chirp_mass_basis = True          # the ridge move needs Mc sampled
         fit.vgb.ntemps = 2
         fit.vgb.betas = np.array([1.0, 0.8])     # close, so that most swaps are accepted
-        fit.vgb.num_repeat_proposals = 100     # the first binary accepts 0.5 % of its steps
+        fit.vgb.num_repeat_proposals = 10
         fit.vgb.fdot_astro_ratio_max = 6.0e4
         fit.vgb.sighet_ref_build = fit.vgb.sighet_anchor_engine = "lookup"
         fit.recipe.stages[0].moves.append(Move("vgb_ridge_gibbs", branch="vgb"))
@@ -283,10 +310,6 @@ class EdgeBandFitTest(unittest.TestCase):
     def test_every_parameter_of_every_binary_moves_at_every_temperature(self):
         """Every walker starts at the catalogue values, so one new value is a move.
 
-        The first binary accepts only 0.5 % of its 2000 steps per temperature:
-        18 to 32 in all over six seeds, so that none is accepted has a
-        probability below 1e-6.
-
         The chirp mass is changed by the ridge move, in the cold chain only: it
         reaches the other temperature through a swap.
         """
@@ -307,6 +330,21 @@ class EdgeBandFitTest(unittest.TestCase):
         swaps = self.band_info["band_swaps_proposed"]
         self.assertTrue(np.all(swaps[self.bands] > 0))
         self.assertEqual(np.unique(swaps).size, 1)      # the same number in every band
+
+    def test_every_binary_accepts_a_good_share_of_its_steps(self):
+        """At least 30 %, in every band and at both temperatures.
+
+        The lowest binary is faint, and its frequency derivative is measured
+        to 5000 times the width of the prior box. A step with the width of the
+        likelihood alone ends outside the box: 0.5 % was accepted. With the
+        information of the prior in the matrix the share was 0.61 to 0.84 in
+        the six cells over 12 seeds of 80 steps. It spreads like a binomial
+        share, so with the 200 steps here a value below 0.3 by chance has a
+        probability below 1e-15.
+        """
+        share = (self.band_info["band_num_accepted"] / np.maximum(
+            self.band_info["band_num_proposed"], 1))[self.bands]
+        self.assertGreater(share.min(), 0.3, np.array2string(share, precision=2))
 
     def test_the_likelihood_in_the_edge_bands_is_complete(self):
         """The change credited step by step equals the change of the residual.
