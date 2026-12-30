@@ -12,8 +12,7 @@ only imported there). It needs CuPy and a :class:`gbgpu.gbgpu.GBGPU`
 frequency-domain generator.
 
 :class:`GBGrouping`, :func:`gather_gb_samples_cat` and :func:`para_func` are
-the older catalogue chain used only by
-:mod:`lisatools.globalfit.buildcatalog` (never imported); they rely on the
+an older catalogue chain that nothing uses; they rely on the
 retired ``current_info.get_data_psd`` / ``gb_info`` API.
 """
 
@@ -57,7 +56,7 @@ class GBGrouping:
     pass
 
 
-# TODO check: keep/remove/document -- only gather_gb_samples_cat uses it (buildcatalog, unimported)
+# TODO check: keep/remove/document -- only gather_gb_samples_cat uses it, which nothing calls
 class GBGrouping:
     """Group MCMC samples that correspond to the same physical galactic binary.
 
@@ -1078,7 +1077,7 @@ def para_func(i, assigned_groups, bg, cg):
     return [inds_tmp, base_out]
 
 
-# TODO check: keep/remove/document -- only caller buildcatalog (never imported); retired APIs
+# TODO check: keep/remove/document -- nothing calls it; retired APIs
 def gather_gb_samples_cat(current_info, gb_reader, psd_in, gpu, samples_keep=1, thin_by=1):
     """Gather GB chain samples and group them into per-source detections.
 

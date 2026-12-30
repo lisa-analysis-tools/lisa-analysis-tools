@@ -28,12 +28,6 @@ at the end of :doc:`globalfitmoves`.
       - Frequency-domain A/E template helpers of the settings-file era; no importer under
         ``src/``; several bodies reference undefined names.
       - ``Settings.signal_gen`` with :meth:`lisatools.globalfit.run.GlobalFit.setup_acs`
-    * - ``lisatools.globalfit.buildcatalog``
-      - Per-source catalog builders for the pre-stock layout; never imported.
-      - :class:`lisatools.globalfit.postprocessing.SubmissionWriter`
-    * - ``lisatools.globalfit.priors.base``
-      - Work-in-progress 1-D prior base; not wired into anything.
-      - ``eryn`` priors
     * - ``lisatools.globalfit.priors.gfpriors``
       - Per-source prior + transform wrapper; never instantiated.
       - the stock ``*Setup`` priors
@@ -43,18 +37,6 @@ at the end of :doc:`globalfitmoves`.
     * - ``lisatools.sampling.utility``
       - ``HeterodynedUpdate`` and a PSD-transform stub; no live callers.
       - --
-    * - ``lisatools.sampling.warmstart_proposal``
-      - Back-compat shim (re-exports).
-      - :mod:`lisatools.globalfit.warmstart.proposal`
-    * - ``lisatools.utils.jaxbase``
-      - Deprecation shim (warns on import).
-      - :mod:`lisatools.jax.jaxbase`
-    * - ``lisatools.mojito_detector``
-      - Module body commented out; importing it still needs ``jax`` and ``cudakima``.
-      - :class:`lisatools.detector.L1Orbits`
-    * - ``lisatools.cutils.psd_likelihood_utils``
-      - CuPy / Numba equal-arm PSD likelihood; imported nowhere.
-      - :mod:`lisatools.sensitivity` and the backend kernels
     * - ``lisatools.sources.emri.chebyshevwave``
       - Development Chebyshev EMRI model; only two ``scripts/emri`` scripts use it.
       - :mod:`lisatools.sources.emri.wdm_direct`
