@@ -33,6 +33,8 @@ Pinned here (all CPU):
   eigen_pool_temper_golden.npz`` was written by :func:`write_golden` run
   against a ``git archive aaace7ab`` export of src/ + tests/ (the editable
   finder removed from ``sys.meta_path``, the export first on ``sys.path``).
+  Other machines reproduce it up to rounding, given the axis tables of the
+  one that wrote it (``eigen_pool_temper_tables.npz``; ``_stored_streams``).
 """
 
 from __future__ import annotations
@@ -58,9 +60,11 @@ from lisatools.globalfit.state import EMRIState, GFState
 try:
     from tests import test_eigen_axis_adapt as A
     from tests import test_emri_direct_fanout as E
+    from tests._stored_streams import assert_streams_match, recorded_tables, replayed_tables
 except ImportError:  # pragma: no cover - run from tests/
     import test_eigen_axis_adapt as A
     import test_emri_direct_fanout as E
+    from _stored_streams import assert_streams_match, recorded_tables, replayed_tables
 
 H = E.H
 BR = "emri"
@@ -71,6 +75,7 @@ _ALL_KNOBS = A._KNOBS + tuple(
 
 GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data",
                       "eigen_pool_temper_golden.npz")
+TABLES = GOLDEN.replace("_golden", "_tables")
 N_GOLDEN = 3
 _KNOB_ENV = tuple(f"EMRI_{k}" for k in (
     "EIGEN_AXIS_ADAPT", "EIGEN_ADAPT_VISITS", "EIGEN_ADAPT_MIN_VISITS",
@@ -153,31 +158,42 @@ def golden_stream(name, n_proposes=N_GOLDEN):
     return out
 
 
-def write_golden(path=GOLDEN):
-    """Regenerate the golden file (run against the PRE-change code only)."""
-    flat = {}
+def write_golden(path=GOLDEN, tables=TABLES):
+    """Regenerate the golden file and its tables (run against the PRE-change code only)."""
+    flat, tape = {}, {}
     for name in GOLDEN_SCENARIOS:
-        for key, arr in golden_stream(name).items():
+        with recorded_tables(tape, name):
+            stream = golden_stream(name)
+        for key, arr in stream.items():
             flat[f"{name}/{key}"] = arr
     os.makedirs(os.path.dirname(path), exist_ok=True)
     np.savez(path, **flat)
+    np.savez_compressed(tables, **tape)
     return path
 
 
-class GoldenStreamTest(unittest.TestCase):
-    """(v) knobs off (and pool/temper off with the adaptation on): bit-identical to HEAD."""
+def check_golden(scenario, name=None):
+    """The stream of ``GOLDEN_SCENARIOS[scenario]`` is the stored stream ``name``
+    (default: the same name). Returns it."""
+    name = scenario if name is None else name
+    with np.load(TABLES) as tables, replayed_tables(tables, name):
+        got = golden_stream(scenario)
+    with np.load(GOLDEN) as ref:
+        want = {k.split("/", 1)[1]: ref[k] for k in ref.files if k.startswith(name + "/")}
+    assert_streams_match(got, want, scenario)
+    return got
 
-    def test_the_proposal_stream_is_bit_identical_to_head(self):
-        ref = np.load(GOLDEN)
-        names = sorted({k.split("/", 1)[0] for k in ref.files})
+
+class GoldenStreamTest(unittest.TestCase):
+    """(v) knobs off (and pool/temper off with the adaptation on): the stream of HEAD."""
+
+    def test_the_proposal_stream_is_the_one_of_head(self):
+        with np.load(GOLDEN) as ref:
+            names = sorted({k.split("/", 1)[0] for k in ref.files})
         self.assertEqual(names, sorted(GOLDEN_SCENARIOS))
         for name in names:
-            got = golden_stream(name)
-            want = {k.split("/", 1)[1]: ref[k] for k in ref.files if k.startswith(name + "/")}
             with self.subTest(scenario=name):
-                self.assertEqual(sorted(got), sorted(want))
-                for key in want:
-                    np.testing.assert_array_equal(got[key], want[key], err_msg=f"{name}/{key}")
+                got = check_golden(name)
                 if name.startswith("single"):
                     self.assertGreater(len(got["q"]), 0)
 

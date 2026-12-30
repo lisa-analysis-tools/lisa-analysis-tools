@@ -971,19 +971,14 @@ class RealMoveTest(E._Case):
 
 class TelemetryGoldenTest(unittest.TestCase):
     """B1 is telemetry only: with ``EMRI_EIGEN_AXIS_ACC_LOG=1`` the real EMRI move's
-    single-process proposal stream is still bit-identical to HEAD aaace7ab's golden."""
+    single-process proposal stream is still HEAD aaace7ab's golden."""
 
     def test_the_log_on_stream_is_the_golden_off_stream(self):
-        ref = np.load(P.GOLDEN)
         scen = dict(P.GOLDEN_SCENARIOS)
         single, nw, env, kw = scen["single_off"]
         scen["single_log"] = (single, nw, dict(env, EMRI_EIGEN_AXIS_ACC_LOG="1"), kw)
         with mock.patch.object(P, "GOLDEN_SCENARIOS", scen), _env():
-            got = P.golden_stream("single_log")
-        want = {k.split("/", 1)[1]: ref[k] for k in ref.files if k.startswith("single_off/")}
-        self.assertEqual(sorted(got), sorted(want))
-        for key in want:
-            np.testing.assert_array_equal(got[key], want[key], err_msg=key)
+            P.check_golden("single_log", "single_off")
 
 
 # ---------------------------------------------------------------------------
