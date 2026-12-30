@@ -33,7 +33,6 @@ Example:
         import lisatools
         backend = lisatools.get_backend("jax")   # requires jax
         backend.xp                                # jax.numpy
-        # OrbitsWrapJAX; see its Warning on the argument order
         orbits_wrap = backend.OrbitsWrap(*orbits.pycppdetector_args)
 """
 from __future__ import annotations
