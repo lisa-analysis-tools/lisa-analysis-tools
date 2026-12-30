@@ -49,7 +49,7 @@ class DataResidualArray:
     Pass those directly to :class:`~lisatools.analysiscontainer.AnalysisContainer`
     (which still unwraps a :class:`DataResidualArray` transparently).
 
-    The class is kept so existing code keeps working, and will be removed in lisatools 2.1;
+    The class is kept so existing code keeps working, and will be removed in lisatools 2.3;
     every construction emits a :class:`DeprecationWarning`. The input is resolved as follows:
 
     - another :class:`DataResidualArray`: its instance attributes are copied as they are

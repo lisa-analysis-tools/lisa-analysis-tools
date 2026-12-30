@@ -14,7 +14,7 @@ domain signal: :class:`~lisatools.domains.FDSignal`, :class:`~lisatools.domains.
 DataResidualArray (deprecated)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The array wrapper from before the domain signals. It will be removed in lisatools 2.1. An
+The array wrapper from before the domain signals. It will be removed in lisatools 2.3. An
 :class:`~lisatools.analysiscontainer.AnalysisContainer` still accepts one until then.
 
 .. autoclass:: lisatools.datacontainer.DataResidualArray

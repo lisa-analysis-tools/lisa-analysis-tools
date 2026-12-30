@@ -5,10 +5,10 @@ import warnings
 __all__ = ["deprecated"]
 
 
-def deprecated(name: str, instead: str, removal: str = "2.1", stacklevel: int = 1) -> None:
+def deprecated(name: str, instead: str, removal: str = "2.3", stacklevel: int = 1) -> None:
     """Warn that ``name`` still works, but will be removed.
 
-    A deprecated name keeps working for at least one minor release (see the page "Stability"
+    A deprecated name keeps working for at least two minor releases (see the page "Stability"
     of the documentation).
 
     Args:
@@ -28,7 +28,7 @@ def deprecated(name: str, instead: str, removal: str = "2.1", stacklevel: int = 
         ...     warnings.simplefilter("always")
         ...     total = old_sum([1, 2])
         >>> str(caught[0].message)
-        'old_sum is deprecated and will be removed in lisatools 2.1. Use sum.'
+        'old_sum is deprecated and will be removed in lisatools 2.3. Use sum.'
     """
     warnings.warn(f"{name} is deprecated and will be removed in lisatools {removal}. {instead}",
                   DeprecationWarning, stacklevel=stacklevel + 2)

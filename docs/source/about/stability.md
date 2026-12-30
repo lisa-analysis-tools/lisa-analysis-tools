@@ -8,7 +8,7 @@ and a test compares that list with the package.
 |---|---|
 | **Stable** | Keeps working in all 2.x releases. A name that has to go is deprecated first. |
 | **Experimental** | May change in any release. The release notes say how. |
-| **Deprecated** | Still works, and gives a `DeprecationWarning` that names the replacement and the release that removes it. That is at least one minor release later. |
+| **Deprecated** | Still works, and gives a `DeprecationWarning` that names the replacement and the release that removes it. That is at least two minor releases later. |
 | **Internal** | Everything else, including every name that starts with an underscore. May change at any time. |
 
 Release numbers follow [semantic versioning](https://semver.org): 2.1 adds to 2.0, and only 3.0
@@ -49,8 +49,8 @@ warnings.filterwarnings("ignore", message="lisatools.globalfit is experimental")
 
 | Name | Use instead | Gone in |
 |---|---|---|
-| `DataResidualArray` | `FDSignal`, `WDMSignal`, `TDSignal` or `STFTSignal` of `lisatools.domains` | 2.1 |
-| the modules on the page [Legacy and unused modules](../user/legacy.rst) | named there | 2.1 |
+| `DataResidualArray` | `FDSignal`, `WDMSignal`, `TDSignal` or `STFTSignal` of `lisatools.domains` | 2.3 |
+| the modules on the page [Legacy and unused modules](../user/legacy.rst) | named there | 2.3 |
 
 Python hides a `DeprecationWarning` that comes from inside a package. To see them all:
 `python -W default::DeprecationWarning my_script.py`.
