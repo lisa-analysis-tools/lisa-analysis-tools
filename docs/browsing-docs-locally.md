@@ -1,8 +1,9 @@
 # Browsing the docs locally
 
-The development-branch docs exist only locally. All six packages publish to GitHub Pages only on a `v*`
-tag or on a commit whose message contains `[ci:publish-pages]`, so the online sites show the last release,
-not `dev`. Build them on the laptop instead; it takes a few minutes and needs no network (see LAT below).
+The online sites show the last release, not `dev`. The site of lisatools is published when a release is
+published on GitHub and the environment `github-pages` is approved. On every pull request GitHub builds
+the site without publishing it: the run "Documentation" keeps it as a file to download (`github-pages`).
+To read the documentation of `dev` you can also build it on the laptop, which takes a few minutes.
 
 ## What there is
 
@@ -50,6 +51,7 @@ repo. One package:
 conda activate deving
 WS=~/Research/lisa_sprint_2026          # the umbrella folder holding the six repos
 cd $WS/LISAanalysistools
+python docs/fetch_latw.py    # LAT only: get the tutorials. Once, and again when docs/latw_ref.txt changes
 OMP_NUM_THREADS=1 sphinx-build -M html docs/source docs/build -j 1
 open docs/build/html/index.html
 ```
@@ -78,9 +80,10 @@ and open `http://localhost:8000`.
 
 ## What a build does besides writing `docs/build`
 
-- **LAT** clones the LATW repo at the commit pinned in `docs/latw_ref.txt` and copies its notebooks
-  `00`..`08` into `docs/source/latw/` (network; offline it prints a warning and builds without them). It
-  also copies the six developer guides into `docs/source/devguides/`. Both folders are untracked copies.
+- **LAT** copies the six developer guides into `docs/source/devguides/`. The tutorials in
+  `docs/source/latw/` come from `python docs/fetch_latw.py`, which takes them from the LATW repo at the
+  commit in `docs/latw_ref.txt` and stops with an error if that fails. Without them the build warns and
+  goes on. Both folders are untracked copies.
 - **GBGPU** regenerates the tracked `docs/source/README.rst` from `README.md`. If you do not want that
   diff, undo it with `git -C $WS/GBGPU checkout -- docs/source/README.rst`.
 - **BBHx** copies `examples/*.ipynb` into `docs/source/` (`mbh_tdionfly_tutorial.ipynb` there is untracked).
@@ -90,15 +93,18 @@ and open `http://localhost:8000`.
 
 ## Warnings you will see (expected)
 
-`unsupported theme option 'display_version'` and `html_static_path entry '_static' does not exist`
-(set in each `conf.py`), sphinx-tippy failing to fetch a DOI when offline, and nbsphinx "File not found"
+In the sites other than LAT: `unsupported theme option 'display_version'` and `html_static_path entry
+'_static' does not exist` (set in each `conf.py`). In all: sphinx-tippy failing to fetch a DOI when offline, and nbsphinx "File not found"
 for links from the BBHx / GBGPU notebooks to files in sibling repos. On 2026-10-22 the totals were
 LAT 4, GBGPU 8, BBHx 6, Eryn 2, GPUBackendTools 2, FastEMRIWaveforms 0, with no errors.
 
 ## Finding your way in the LAT site
 
-The front page has four groups: **Core library** (domains, sensitivity, data and analysis containers,
-response, sources, sampling, backends, JAX), **Global fit** (stock fits, recipe and moves, internals, warm
-start, monitor, and a legacy table of dead or superseded modules), **Workshop tutorials** (the LATW
-notebooks) and **Developer guides**. The production global fit is `erebor.all_sources`; start from the
-"Stock global fits" page, then "Global-fit internals".
+The groups are **Get started**, **Tutorials** (the LATW notebooks), **How to**, **Concepts**,
+**Reference: library** (domains, sensitivity, data and analysis containers, response, sources, sampling,
+backends, JAX), **Reference: global fit** (stock fits, recipe and moves, internals, warm start, monitor,
+and a legacy table of dead or superseded modules), **Developer guides** and **About**. The global fit of
+the long runs is `erebor.all_sources`; start from the "Stock global fits" page, then "Global-fit
+internals".
+
+The Python code of the first pages is run by `python docs/run_pages.py`, also on every pull request.
