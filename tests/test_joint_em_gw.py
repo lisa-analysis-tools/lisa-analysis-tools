@@ -61,6 +61,13 @@ class JointFitterTest(unittest.TestCase):
             self.assertLess(abs(result.samples[:, i].mean() - TRUTH[i]), 0.25 * width)
             self.assertLess(abs(result.samples[:, i].std() / width - 1), 0.12)
 
+    def test_starting_points(self):
+        start = TRUTH + 1e-3 * np.random.default_rng(1).normal(size=(12, 3))
+        result = fitter().run_eryn(nwalkers=12, nsteps=1, burn=0, ntemps=1, start=start)
+        self.assertLess(np.abs(result.samples - TRUTH).max(), 0.02)
+        with self.assertRaisesRegex(ValueError, "expected"):
+            fitter().run_eryn(nwalkers=14, nsteps=1, burn=0, ntemps=1, start=start)
+
     def test_a_failing_likelihood_is_reported_once_and_rejects_the_point(self):
         jf = fitter(em_names=("q", "typo"))
         with self.assertLogs("lisatools.sampling.joint", "WARNING") as log:

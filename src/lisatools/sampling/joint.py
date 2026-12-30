@@ -340,6 +340,7 @@ class JointFitter:
         ntemps: int = 8,
         vectorize: bool = True,
         thin_by: int = 1,
+        start: Optional[np.ndarray] = None,
         **kwargs,
     ):
         """Run eryn parallel-tempered MCMC on the joint model.
@@ -358,6 +359,9 @@ class JointFitter:
             Batch evaluation (default True).
         thin_by : int
             Thinning factor (default 1).
+        start : array, optional
+            Starting points, shape ``(nwalkers, ndim)``, used at every temperature.
+            Default: draws from the prior.
 
         Returns
         -------
@@ -390,7 +394,13 @@ class JointFitter:
             tempering_kwargs.setdefault("ntemps", ntemps)
 
         actual_ntemps = tempering_kwargs.get("ntemps", ntemps) if ntemps > 1 else 1
-        coords = eryn_priors.rvs(size=(actual_ntemps, nwalkers, 1))
+        if start is None:
+            coords = eryn_priors.rvs(size=(actual_ntemps, nwalkers, 1))
+        else:
+            start = np.asarray(start, dtype=float)
+            if start.shape != (nwalkers, self.ndim):
+                raise ValueError(f"start has shape {start.shape}; expected {(nwalkers, self.ndim)}.")
+            coords = np.tile(start[None, :, None, :], (actual_ntemps, 1, 1, 1))
 
         # Ensure all initial walkers have reasonable log-likelihoods
         # (eryn rejects NaN and +/-inf; we also avoid extreme negatives)
