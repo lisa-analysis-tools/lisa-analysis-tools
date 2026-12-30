@@ -542,8 +542,13 @@ class DomainBase:
 
     @property
     def char_strain(self) -> np.ndarray:
-        """Characteristic strain representation ``sqrt(f) * |arr|`` (FD only)."""
-        return self.xp.sqrt(self.f_arr) * self.xp.abs(self.arr)
+        """Characteristic strain ``2 * f * |arr|`` (FD only).
+
+        The convention of Moore, Cole & Berry (2015, arXiv:1408.0740). It goes with the
+        noise curve ``sqrt(f * S(f))`` of :func:`lisatools.sensitivity.get_sensitivity`:
+        the squared ratio of the two, integrated over ``ln f``, is the squared SNR.
+        """
+        return 2.0 * self.f_arr * self.xp.abs(self.arr)
 
     def loglog(
         self,
@@ -564,7 +569,8 @@ class DomainBase:
             inds: Channel indices to draw, one per Axes. With a single Axes the
                 default is channel 0; with a list of Axes the default is one channel
                 per Axes in order.
-            char_strain: If ``True``, plot ``f * |arr|`` instead of ``|arr|``.
+            char_strain: If ``True``, plot :attr:`char_strain` (``2 * f * |arr|``) instead of
+                ``|arr|``.
             **kwargs: Forwarded to ``ax.loglog``.
 
         Returns:
@@ -590,7 +596,7 @@ class DomainBase:
         for i, ax_i in zip(inds_list, ax):
             plot_in = np.abs(_arr[i])
             if char_strain:
-                plot_in *= _f
+                plot_in *= 2.0 * _f
             ax_i.loglog(_f, plot_in, **kwargs)
         return (fig, ax)
 
