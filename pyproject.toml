@@ -1,6 +1,5 @@
 [build-system]
 requires = [
-  "Cython",
   "numpy",
   "scikit_build_core",
 # nanobind is pinned EXACTLY (sprint-wide invariant, see LAT
@@ -8,8 +7,7 @@ requires = [
 # CubicSplineWrap, ...) requires every separately-built wheel to embed the
 # same nanobind internals ABI. Bump in ONE sprint-wide PR only.
   "nanobind==2.12.0",
-  "gpubackendtools>=0.1.1",  # @ file:///home/mlkatz/GPUBackendTools",
-  "h5py",
+  "gpubackendtools>=0.2.0b1",  # the first version with the headers and CMake functions used here
   "setuptools_scm"
 ]
 build-backend = "scikit_build_core.build"
