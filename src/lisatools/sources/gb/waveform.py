@@ -208,8 +208,7 @@ class GBAETWaveform(AETTDIWaveform):
                 (``T``, ``dt``, ``tdi2``, ...).
 
         Returns:
-            np.ndarray | tuple: The first source's three channels. The third entry is read
-            from the generator's ``X`` property (the TDI X channel), not ``T``.
+            np.ndarray | tuple: The first source's three channels.
         """
         self.wave_gen.run_wave(
             *params,
@@ -220,7 +219,7 @@ class GBAETWaveform(AETTDIWaveform):
         self.f_arr = self.wave_gen.freqs[0]
         A = self.wave_gen.A[0]
         E = self.wave_gen.E[0]
-        T = self.wave_gen.X[0]
+        T = self.wave_gen.T[0]
 
         if return_array:
             return np.array([A, E, T])
