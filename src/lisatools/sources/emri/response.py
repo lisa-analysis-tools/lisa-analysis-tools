@@ -28,8 +28,8 @@ from ...response.tdiconfig import TDIConfig
 from ...utils.constants import YRSID_SI
 from ...utils.utility import get_array_module
 from ..utils import icrs_to_ecliptic
-from ._few import import_few, require_few
 from .domain import few_domain_guard
+from .few_interface import build_generator
 
 # Shared inspiral / sum / mode-selector defaults (mirrors the settings files).
 EMRI_INSPIRAL_KWARGS = {
@@ -188,15 +188,11 @@ def get_emri_response_wrapper(
     if key in _EMRI_WAVE_GEN_CACHE:
         return _EMRI_WAVE_GEN_CACHE[key]
 
-    require_few()
-    few_generator = import_few("few.waveform.waveform").GenerateEMRIWaveform(
-        "FastKerrEccentricEquatorialFlux",
-        return_list=False,
+    few_generator = build_generator(
+        force_backend=force_backend,
         inspiral_kwargs=inspiral_kwargs,
         sum_kwargs=sum_kwargs,
-        frame="detector",
         mode_selector_kwargs=mode_selector_kwargs,
-        force_backend=force_backend,
     )
 
     response_kwargs = {

@@ -34,7 +34,7 @@ from copy import deepcopy
 
 from lisatools.domains import WDMSettings
 from lisatools.jax.configure import configure_jax
-from lisatools.sources.emri._few import require_few
+from lisatools.sources.emri.few_interface import require_few
 from lisatools.utils.optional import optional_import
 
 from ...engine import GeneralSettings, GeneralSetup, Settings
@@ -977,7 +977,7 @@ class EreborFit(StockGlobalFit):
         """Import the waveform packages of the branches, then build the :class:`GeneralSetup`.
 
         GB and VGB branches need gbgpu, MBH and SOBBH branches bbhx, EMRI branches
-        FastEMRIWaveforms (:func:`lisatools.sources.emri._few.require_few`). Importing them here
+        FastEMRIWaveforms (:func:`lisatools.sources.emri.few_interface.require_few`). Importing them here
         stops a fit without one of them before the data are read. JAX, which computes the MBH and
         SOBBH waveforms, is set up here (:func:`~lisatools.jax.configure.configure_jax`).
 

@@ -3173,6 +3173,7 @@ def get_emri_direct_gen(general_info, cfg):
     from lisatools import wdm_lookup_store
     from lisatools.domains import WDMLookupTable, WDMSettings
     from lisatools.sources.emri.direct_signal_gen import EMRIDirectWDMSignalGen
+    from lisatools.sources.emri.few_interface import mode_model
     from lisatools.sources.emri.wdm_direct import EMRIDirectWDM
 
     xp, dev, orbits, domain_settings = _wrap_device_and_orbits(general_info)
@@ -3189,7 +3190,7 @@ def get_emri_direct_gen(general_info, cfg):
             f"(general.domain_settings is {type(domain_settings).__name__})."
         )
     wrap = get_emri_wave_wrap(general_info, cfg)
-    few_gen = wrap.wave_gen.waveform_gen.waveform_generator
+    few_gen = mode_model(wrap.wave_gen.waveform_gen)
     force_backend = general_info.force_backend
     data_t0 = general_info.data_t0
     # the production wrap's phase epoch: catalogue REF (mojito), else the data start

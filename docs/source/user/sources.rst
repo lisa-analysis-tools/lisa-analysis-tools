@@ -68,7 +68,7 @@ fallback. These modules import FEW (``few``).
     :members:
     :show-inheritance:
 
-.. automodule:: lisatools.sources.emri._few
+.. automodule:: lisatools.sources.emri.few_interface
     :members:
 
 .. automodule:: lisatools.sources.emri.domain
