@@ -113,8 +113,8 @@ class EigenRefreshFieldTest(unittest.TestCase):
 
         return [
             (SOBBHSettings, "SOBBH_EIGEN_REFRESH", 10),
-            (MBHSettings, "MBH_EIGEN_REFRESH", 100),
-            (EMRISettings, "EMRI_EIGEN_REFRESH", 100),
+            (MBHSettings, "MBH_EIGEN_REFRESH", 10),
+            (EMRISettings, "EMRI_EIGEN_REFRESH", 10),
         ]
 
     def test_defaults(self):

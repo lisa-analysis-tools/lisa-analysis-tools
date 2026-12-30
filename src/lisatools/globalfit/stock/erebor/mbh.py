@@ -39,6 +39,7 @@ from ...engine import Settings, Setup
 from ...hdfbackend import MBHHDFBackend
 from ...loginfo import init_logger
 from ..base import env_default
+from ...moves.eigen_refresh import eigen_info_route
 from ...state import MBHState
 from .transforms import make_mbh_transform_container
 
@@ -60,7 +61,7 @@ class MBHSettings(Settings):
     ``MBH_<FIELD>`` except where named below; the launcher values are those of
     ``submit_gf_9mo_v9.sh`` / ``submit_gf_12mo.sh`` (the two agree on every
     ``MBH_*`` knob except ``MBH_SOURCE_WARM_START_IDS``). Other launcher MBH knobs
-    (``MBH_PERMUTE_EVERY``, ``MBH_COLD_TO_HOT_EVERY``, ``MBH_EIGEN_INFO``,
+    (``MBH_PERMUTE_EVERY``, ``MBH_COLD_TO_HOT_EVERY``,
     ``MBH_START_FACTOR``, ``MBH_CHECK_LL``, ``MBHB_IDS``) are read by the move,
     the recipe or the driver. The fields of the :class:`~lisatools.globalfit.engine.Settings`
     base (``transform``, ``priors``, ``periodic``, ``initialize_kwargs``, ...)
@@ -94,9 +95,15 @@ class MBHSettings(Settings):
             ``MBH_SKY_MOVE_LONG_WEIGHT``. Default 0.02; launchers 0.02. Each
             weight must lie in ``[0, 1]`` and their sum below 1 (the
             ``inner_move_kind`` stack takes the remainder); 0 disables a kind.
-        eigen_refresh_every: Leaf visits between eigen-table rebuilds (first
-            visit, then every N-th). Env ``MBH_EIGEN_REFRESH``. Default 100;
-            launchers 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``MBH_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"gram"``, inner products of the template derivatives, or ``"ll"``,
+            second differences of the log likelihood (also the fallback when the
+            branch's likelihood has no batched templates, or on an error).
+            Env ``MBH_EIGEN_INFO``. Default ``"gram"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_table_scope: Where tables are built: ``"walker_max"`` (one table
             at the max-lnL cold walker) or ``"per_walker"``. Env
             ``MBH_EIGEN_SCOPE``. Default ``"walker_max"``; launchers
@@ -221,11 +228,11 @@ class MBHSettings(Settings):
     sky_move_long_weight: float = dataclasses.field(
         default_factory=env_default("MBH_SKY_MOVE_LONG_WEIGHT", 0.02, float)
     )
-    # leaf-visit cadence for the eigen inner-move table refresh — SPARSE:
-    # MBH likelihood rows are per-row dense (~1.4 s), so a table build is
-    # minutes; it happens on the first visit and then every N-th
     eigen_refresh_every: int = dataclasses.field(
-        default_factory=env_default("MBH_EIGEN_REFRESH", 100, int)
+        default_factory=env_default("MBH_EIGEN_REFRESH", 10, int)
+    )
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("MBH_EIGEN_INFO", "gram", eigen_info_route)
     )
     # table scope: per-row-dense likelihood -> ONE table, built at the
     # max-lnL cold-chain walker

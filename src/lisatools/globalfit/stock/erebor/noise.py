@@ -54,6 +54,7 @@ from ...hdfbackend import ModuleSubBackend
 from ...state import ModuleSubState
 from ...loginfo import init_logger
 from ..base import env_default, ten_to_the_x
+from ...moves.eigen_refresh import eigen_info_route
 
 logger = logging.getLogger(__name__)
 
@@ -149,7 +150,6 @@ class PSDSettings(Settings):
     ``(Soms_d, Sa_a)`` model, so the variants use the ``ndim=2`` subclass
     ``NoisePSDSettings`` (``variants/noise.py``; ``all_sources`` aliases it as
     ``AllSourcesPSDSettings``). Reached as ``fit.psd``; env knobs ``PSD_<FIELD>``.
-    ``PSD_EIGEN_INFO`` (launchers ``fisher``) is read by the move, not here.
 
     Attributes:
         ntemps: The psd move's own ladder size. Env ``PSD_NTEMPS``. Default 12.
@@ -183,8 +183,15 @@ class PSDSettings(Settings):
         inner_move_kind: PSDMove inner proposal, ``"eigen"`` or ``"stretch"``;
             ``None`` resolves from the walker count. Env
             ``PSD_INNER_MOVE_KIND``.
-        eigen_refresh_every: Proposes between eigen-table refreshes. Env
-            ``PSD_EIGEN_REFRESH``. Default 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``PSD_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"expected"``, the expected information matrix of the noise model
+            (old spelling ``"fisher"``), or ``"ll"``, second differences of the log
+            likelihood (also the fallback on an error).
+            Env ``PSD_EIGEN_INFO``. Default ``"expected"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_eps_rel: Information-matrix finite-difference step (fraction
             of each prior-box width). Env ``PSD_EIGEN_EPS_REL``. Default 1e-4.
         ensemble_search: Tiled per-walker inner ensemble in SEARCH stages
@@ -246,6 +253,9 @@ class PSDSettings(Settings):
     )
     eigen_refresh_every: int = dataclasses.field(
         default_factory=env_default("PSD_EIGEN_REFRESH", 10, int)
+    )
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("PSD_EIGEN_INFO", "expected", eigen_info_route)
     )
     eigen_eps_rel: float = dataclasses.field(
         default_factory=env_default("PSD_EIGEN_EPS_REL", 1e-4, float)
@@ -771,9 +781,8 @@ class GalForSettings(Settings):
     Reached as ``fit.galfor``; env knobs ``GALFOR_<FIELD>``. The prior box
     knobs (``GALFOR_ALPHA_MAX``, ``GALFOR_FREQ_PRIOR``, ``GALFOR_FK_PRIOR``,
     ``GALFOR_F1_PRIOR``, ``GALFOR_F2_PRIOR``) are read by
-    :func:`galfor_prior_ranges`, the modulation knobs
-    (``GALFOR_MODULATION_PATH`` / ``_T0``) by the variant's general block,
-    and ``GALFOR_EIGEN_INFO`` (launchers ``fisher``) by the move.
+    :func:`galfor_prior_ranges`, and the modulation knobs
+    (``GALFOR_MODULATION_PATH`` / ``_T0``) by the variant's general block.
 
     Attributes:
         ntemps: The galfor move's own ladder size. Env ``GALFOR_NTEMPS``.
@@ -798,8 +807,15 @@ class GalForSettings(Settings):
         inner_move_kind: PSDMove inner proposal, ``"eigen"`` or ``"stretch"``;
             ``None`` resolves from the walker count. Env
             ``GALFOR_INNER_MOVE_KIND``.
-        eigen_refresh_every: Proposes between eigen-table refreshes. Env
-            ``GALFOR_EIGEN_REFRESH``. Default 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``GALFOR_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"expected"``, the expected information matrix of the noise model
+            (old spelling ``"fisher"``), or ``"ll"``, second differences of the log
+            likelihood (also the fallback on an error).
+            Env ``GALFOR_EIGEN_INFO``. Default ``"expected"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_eps_rel: Information-matrix finite-difference step (fraction of
             each prior-box width). Env ``GALFOR_EIGEN_EPS_REL``. Default 1e-4.
         ensemble_search: Tiled per-walker inner ensemble in SEARCH stages
@@ -852,6 +868,9 @@ class GalForSettings(Settings):
     )
     eigen_refresh_every: int = dataclasses.field(
         default_factory=env_default("GALFOR_EIGEN_REFRESH", 10, int)
+    )
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("GALFOR_EIGEN_INFO", "expected", eigen_info_route)
     )
     eigen_eps_rel: float = dataclasses.field(
         default_factory=env_default("GALFOR_EIGEN_EPS_REL", 1e-4, float)

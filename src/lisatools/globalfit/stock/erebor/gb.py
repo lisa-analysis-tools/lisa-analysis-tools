@@ -326,6 +326,22 @@ def sighet_engine_kwargs(info) -> dict:
     return kw
 
 
+def sighet_infomat_engine(info) -> str:
+    """``info.sighet_infomat_engine``, checked against the lookup reference.
+
+    Raises:
+        ValueError: An unknown name, or ``"lookup"`` without
+            ``sighet_ref_build="lookup"`` (GBGPU would stop at the first proposal).
+    """
+    engine = str(getattr(info, "sighet_infomat_engine", "default") or "default").lower()
+    if engine not in ("default", "lookup"):
+        raise ValueError(f"SIGHET_INFOMAT_ENGINE={engine!r}: 'default' or 'lookup'.")
+    if engine == "lookup" and str(getattr(info, "sighet_ref_build", "fd")).lower() != "lookup":
+        raise ValueError("SIGHET_INFOMAT_ENGINE=lookup needs SIGHET_REF_BUILD=lookup "
+                         "(the information matrix reads the same attached table).")
+    return engine
+
+
 def check_sighet_build_config(info, comp, *, branch: str) -> None:
     """Refuse the silently-degrading sig-het configurations at build time.
 
@@ -521,12 +537,17 @@ def build_sighet_engine(info, comp, *, branch: str):
     from gbgpu.gbsignalhetcomputations import GBSignalHetComputations
 
     check_sighet_build_config(info, comp, branch=branch)
+    infomat_engine = sighet_infomat_engine(info)
     kw = sighet_engine_kwargs(info)
     if "lookup_table" in kw:
         logging.getLogger(__name__).info(
             "[%s] sig-het carrier reference from the LOOKUP table %s (anchor: %s)",
             branch, kw["lookup_table"], kw.get("anchor_engine", "chunked"))
-    return GBSignalHetComputations.for_band_engine(comp, **kw)
+    engine = GBSignalHetComputations.for_band_engine(comp, **kw)
+    # GBGPU has no argument for this one: the move shows it at each call
+    # (moves.gb_chol_cache.infomat_engine_env)
+    engine.infomat_engine = infomat_engine
+    return engine
 
 
 @dataclasses.dataclass

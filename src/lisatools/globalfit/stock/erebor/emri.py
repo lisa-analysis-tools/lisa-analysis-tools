@@ -30,6 +30,7 @@ from ...engine import Settings, Setup
 from ...hdfbackend import EMRIHDFBackend
 from ...loginfo import init_logger
 from ..base import env_default
+from ...moves.eigen_refresh import eigen_info_route
 from ...state import EMRIState
 from .transforms import make_emri_transform_container
 
@@ -50,7 +51,7 @@ class EMRISettings(Settings):
     Env knobs are ``EMRI_<FIELD>``; the launcher values below are those of
     ``submit_gf_9mo_v9.sh`` / ``submit_gf_12mo.sh``. Other launcher EMRI
     knobs (``EMRI_PERMUTE_EVERY``, ``EMRI_COLD_TO_HOT_EVERY``,
-    ``EMRI_EIGEN_INFO``, ``EMRI_START_FACTOR``, ``EMRI_CHECK_LL``,
+    ``EMRI_START_FACTOR``, ``EMRI_CHECK_LL``,
     ``EMRI_IDS``) are read by the move / recipe / driver, and the
     ``EMRI_LIKELIHOOD`` / ``EMRI_DIRECT_*`` / ``EMRI_NUM_PROP_REPEATS`` /
     warm-start knobs are fields of ``SourceEMRISettings``.
@@ -80,8 +81,7 @@ class EMRISettings(Settings):
         info_matrix_gen: Optional external eigen-table builder for the eigen
             inner move, ``builder(move, leaf, widths) -> (axes, sigmas)``
             (installed as the move's ``eigen_table_builder``); ``None`` keeps
-            the move's own information-matrix route (``EMRI_EIGEN_INFO``,
-            launchers ``gram``).
+            the move's own method (``eigen_info``).
         fill_values: Transform fills ``[xI0, Phi_theta0]`` — one pair for every
             leaf or an ``(nleaves, 2)`` per-leaf table (``xI0`` is the
             prograde / retrograde flag). ``None`` -> resolved per leaf from the
@@ -94,8 +94,15 @@ class EMRISettings(Settings):
             (:func:`~lisatools.globalfit.stock.erebor.common.make_default_inner_moves`).
         inner_move_kind: ``"eigen"`` (information-matrix eigen-axis jump) or
             ``"stretch"``. Env ``EMRI_INNER_MOVE_KIND``. Default ``"eigen"``.
-        eigen_refresh_every: Leaf visits between eigen-table rebuilds. Env
-            ``EMRI_EIGEN_REFRESH``. Default 100; launchers 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``EMRI_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"gram"``, inner products of the template derivatives, or ``"ll"``,
+            second differences of the log likelihood (also the fallback when the
+            branch's likelihood has no batched templates, or on an error).
+            Env ``EMRI_EIGEN_INFO``. Default ``"gram"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_table_scope: Where tables are built: ``"walker_max"`` (one table
             at the max-lnL cold walker) or ``"per_walker"`` (one per
             (temperature, walker) point). Env ``EMRI_EIGEN_SCOPE``. Default
@@ -212,11 +219,11 @@ class EMRISettings(Settings):
     inner_move_kind: str = dataclasses.field(
         default_factory=env_default("EMRI_INNER_MOVE_KIND", "eigen", str)
     )
-    # leaf-visit cadence for the eigen inner-move table refresh — SPARSE:
-    # EMRI likelihood rows are per-row dense (~1 s), so a table build is
-    # minutes; it happens on the first visit and then every N-th
     eigen_refresh_every: int = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_REFRESH", 100, int)
+        default_factory=env_default("EMRI_EIGEN_REFRESH", 10, int)
+    )
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("EMRI_EIGEN_INFO", "gram", eigen_info_route)
     )
     # table scope: per-row-dense likelihood -> ONE table, built at the
     # max-lnL cold-chain walker

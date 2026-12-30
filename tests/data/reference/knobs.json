@@ -178,6 +178,9 @@
  "EMRI_EIGEN_AXIS_ADAPT": [
   "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_EIGEN_AXIS_ADAPT', False, bool)"
  ],
+ "EMRI_EIGEN_INFO": [
+  "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_EIGEN_INFO', 'gram', eigen_info_route)"
+ ],
  "EMRI_EIGEN_JUMP_FACTOR": [
   "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_EIGEN_JUMP_FACTOR', 3.0, float)"
  ],
@@ -185,7 +188,7 @@
   "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_EIGEN_JUMP_MIX', 0.0, float)"
  ],
  "EMRI_EIGEN_REFRESH": [
-  "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_EIGEN_REFRESH', 100, int)"
+  "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_EIGEN_REFRESH', 10, int)"
  ],
  "EMRI_EIGEN_SCOPE": [
   "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_EIGEN_SCOPE', 'walker_max', str)"
@@ -389,6 +392,9 @@
  ],
  "GALFOR_EIGEN_EPS_REL": [
   "src/lisatools/globalfit/stock/erebor/noise.py: env_default('GALFOR_EIGEN_EPS_REL', 0.0001, float)"
+ ],
+ "GALFOR_EIGEN_INFO": [
+  "src/lisatools/globalfit/stock/erebor/noise.py: env_default('GALFOR_EIGEN_INFO', 'expected', eigen_info_route)"
  ],
  "GALFOR_EIGEN_REFRESH": [
   "src/lisatools/globalfit/stock/erebor/noise.py: env_default('GALFOR_EIGEN_REFRESH', 10, int)"
@@ -607,7 +613,8 @@
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('GB_CENTER_FREQ', None, float)"
  ],
  "GB_CHOL_CACHE": [
-  "src/lisatools/globalfit/moves/gb_chol_cache.py: os.environ.get('GB_CHOL_CACHE', '0')"
+  "src/lisatools/globalfit/moves/gb_chol_cache.py: os.environ.get('GB_CHOL_CACHE', '0')",
+  "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('GB_CHOL_CACHE', False, bool)"
  ],
  "GB_CHOL_CACHE_BATCH": [
   "src/lisatools/globalfit/moves/gb_chol_cache.py: _env_int('GB_CHOL_CACHE_BATCH', DEFAULT_BATCH)"
@@ -771,7 +778,8 @@
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_INFOMAT_MEMPOOL_FREE', '0')"
  ],
  "GB_INFOMAT_PER_BLOCK": [
-  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_INFOMAT_PER_BLOCK', '0')"
+  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_INFOMAT_PER_BLOCK', '0')",
+  "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('GB_INFOMAT_PER_BLOCK', False, bool)"
  ],
  "GB_INFO_VALIDATE": [
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_INFO_VALIDATE', '0')"
@@ -1744,6 +1752,9 @@
  "MBH_EIGEN_AXIS_ADAPT": [
   "src/lisatools/globalfit/stock/erebor/mbh.py: env_default('MBH_EIGEN_AXIS_ADAPT', False, bool)"
  ],
+ "MBH_EIGEN_INFO": [
+  "src/lisatools/globalfit/stock/erebor/mbh.py: env_default('MBH_EIGEN_INFO', 'gram', eigen_info_route)"
+ ],
  "MBH_EIGEN_JUMP_FACTOR": [
   "src/lisatools/globalfit/stock/erebor/mbh.py: env_default('MBH_EIGEN_JUMP_FACTOR', 3.0, float)"
  ],
@@ -1751,7 +1762,7 @@
   "src/lisatools/globalfit/stock/erebor/mbh.py: env_default('MBH_EIGEN_JUMP_MIX', 0.0, float)"
  ],
  "MBH_EIGEN_REFRESH": [
-  "src/lisatools/globalfit/stock/erebor/mbh.py: env_default('MBH_EIGEN_REFRESH', 100, int)"
+  "src/lisatools/globalfit/stock/erebor/mbh.py: env_default('MBH_EIGEN_REFRESH', 10, int)"
  ],
  "MBH_EIGEN_SCOPE": [
   "src/lisatools/globalfit/stock/erebor/mbh.py: env_default('MBH_EIGEN_SCOPE', 'walker_max', str)"
@@ -1962,6 +1973,9 @@
  "PSD_EIGEN_EPS_REL": [
   "src/lisatools/globalfit/stock/erebor/noise.py: env_default('PSD_EIGEN_EPS_REL', 0.0001, float)"
  ],
+ "PSD_EIGEN_INFO": [
+  "src/lisatools/globalfit/stock/erebor/noise.py: env_default('PSD_EIGEN_INFO', 'expected', eigen_info_route)"
+ ],
  "PSD_EIGEN_REFRESH": [
   "src/lisatools/globalfit/stock/erebor/noise.py: env_default('PSD_EIGEN_REFRESH', 10, int)"
  ],
@@ -2032,6 +2046,9 @@
  "SGWB_EIGEN_EPS_REL": [
   "src/lisatools/globalfit/stock/erebor/stochastic.py: env_default('SGWB_EIGEN_EPS_REL', 0.0001, float)"
  ],
+ "SGWB_EIGEN_INFO": [
+  "src/lisatools/globalfit/stock/erebor/stochastic.py: env_default('SGWB_EIGEN_INFO', 'll', eigen_info_route)"
+ ],
  "SGWB_EIGEN_REFRESH": [
   "src/lisatools/globalfit/stock/erebor/stochastic.py: env_default('SGWB_EIGEN_REFRESH', 10, int)"
  ],
@@ -2047,6 +2064,10 @@
  "SIGHET_ANCHOR_ENGINE": [
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('SIGHET_ANCHOR_ENGINE', 'chunked', str)",
   "src/lisatools/globalfit/stock/erebor/vgb.py: env_default('SIGHET_ANCHOR_ENGINE', 'chunked', str)"
+ ],
+ "SIGHET_INFOMAT_ENGINE": [
+  "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('SIGHET_INFOMAT_ENGINE', 'default', str)",
+  "src/lisatools/globalfit/stock/erebor/vgb.py: env_default('SIGHET_INFOMAT_ENGINE', 'default', str)"
  ],
  "SIGHET_MAX_R": [
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('SIGHET_MAX_R', 0.0, float)",
@@ -2123,6 +2144,9 @@
  ],
  "SOBBH_EIGEN_AXIS_ADAPT": [
   "src/lisatools/globalfit/stock/erebor/sobbh.py: env_default('SOBBH_EIGEN_AXIS_ADAPT', False, bool)"
+ ],
+ "SOBBH_EIGEN_INFO": [
+  "src/lisatools/globalfit/stock/erebor/sobbh.py: env_default('SOBBH_EIGEN_INFO', 'gram', eigen_info_route)"
  ],
  "SOBBH_EIGEN_JUMP_FACTOR": [
   "src/lisatools/globalfit/stock/erebor/sobbh.py: env_default('SOBBH_EIGEN_JUMP_FACTOR', 3.0, float)"

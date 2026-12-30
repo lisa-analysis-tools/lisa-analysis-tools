@@ -32,9 +32,9 @@ the cross-walker difference jump (``{BRANCH}_DE_JUMP_MIX``), both from
 that ``make_mbh_inner_moves`` in the stock source runtime adds (``MBH_SKY_MOVE_*``). Around
 it this module holds:
 
-* the eigen tables: one information matrix per leaf (``{BRANCH}_EIGEN_INFO``: ``"ll"``, the
-  likelihood second differences and the code default, or ``"gram"``, the Gram matrix of the
-  move's own templates and the launcher value), turned into ``(axes, sigmas)`` by
+* the eigen tables: one information matrix per leaf (``{BRANCH}_EIGEN_INFO``: ``"gram"``, the
+  Gram matrix of the move's own templates and the setting's default, or ``"ll"``, the
+  likelihood second differences), turned into ``(axes, sigmas)`` by
   :mod:`~lisatools.globalfit.moves.eigen_refresh` and persisted in the run's sidecar
   (:mod:`~lisatools.globalfit.moves.eigen_table_persist`);
 * the step-scale adaptation from the chain (``{BRANCH}_EIGEN_AXIS_ADAPT``, pooled over every
@@ -556,10 +556,9 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
             the likelihood). Default ``False``.
         run_threaded: With ``dcga``: run the per-device operations in
             threads. Default ``False``.
-        eigen_refresh_every: Leaf-visit cadence of the eigen inner-move table
-            refresh (:meth:`refresh_inner_move_tables`). ``None`` reads
-            ``{BRANCH}_EIGEN_REFRESH``, then 10 (launchers: 10 for all three
-            branches).
+        eigen_refresh_every: Proposals between two builds of a leaf's eigen
+            table (:meth:`refresh_inner_move_tables`; every proposal visits each
+            live leaf once). ``None`` reads ``{BRANCH}_EIGEN_REFRESH``, then 10.
         eigen_eps_rel: Finite-difference step of the likelihood ("ll")
             information-matrix route, as a fraction of each prior-box width.
             ``None`` reads ``{BRANCH}_EIGEN_EPS_REL``, then 1e-4 (unset in
@@ -569,13 +568,13 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
             ll route only. ``None`` reads ``{BRANCH}_EIGEN_SCOPE``, then
             ``"walker_max"`` (launchers: ``walker_max``). See
             :meth:`_eigen_scope`.
-        eigen_info: Information-matrix route of the eigen tables: ``"ll"``
-            (likelihood second differences, the code default) or ``"gram"``
+        eigen_info: Information-matrix route of the eigen tables: ``"gram"``
             (the Gram matrix ``<dh_a|dh_b>`` of the move's own batched
             templates; only on moves that implement ``_gram_templates``, as
-            all three production moves do). ``None`` reads
-            ``{BRANCH}_EIGEN_INFO``, then ``"ll"`` (launchers: ``gram``). See
-            :meth:`_eigen_info` and ``docs/eigen-info-routes.md``.
+            the stock MBH / EMRI / SOBBH moves do) or ``"ll"`` (likelihood second
+            differences). The stock fits pass their setting (default
+            ``"gram"``); ``None`` reads ``{BRANCH}_EIGEN_INFO``, then ``"ll"``.
+            See :meth:`_eigen_info` and ``docs/eigen-info-routes.md``.
         eigen_gram_target: Gram route only: the template change each
             column's step is tuned to, as a fraction of ``||h||``; ``0`` keeps
             the fixed starting steps. ``None`` reads
@@ -947,7 +946,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
     # ------------------------------------------------------------------
 
     def _eigen_refresh_cadence(self):
-        """kwarg > ``{BRANCH}_EIGEN_REFRESH`` env > 10 leaf-visits."""
+        """kwarg > ``{BRANCH}_EIGEN_REFRESH`` env > 10 proposals."""
         val = getattr(self, "eigen_refresh_every", None)
         if val is None:
             val = os.environ.get(
@@ -969,15 +968,17 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         return float(val)
 
     def _eigen_info(self):
-        """kwarg > ``{BRANCH}_EIGEN_INFO`` env > ``"ll"`` (lower-cased).
+        """kwarg (the setting, on a stock fit) > ``{BRANCH}_EIGEN_INFO`` env > ``"ll"``.
 
+        The names are those of
+        :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         ``"ll"``: the information matrix from likelihood second differences
-        (the scope routes of :meth:`_eigen_scope`). ``"gram"``: the Gram
-        (expected Fisher) matrix ``<dh_a|dh_b>`` of the move's OWN batched
-        templates (:meth:`_build_eigen_table_gram`) -- no residual term, so
-        positive semi-definite, one template batch per refresh. Any other
-        value means ``"ll"``. Moves without a ``_gram_templates`` hook stay
-        on ``"ll"``; a failed Gram build warns and falls back to it.
+        (the scope routes of :meth:`_eigen_scope`). ``"gram"``: the Gram matrix
+        ``<dh_a|dh_b>`` of the move's OWN batched templates
+        (:meth:`_build_eigen_table_gram`) -- no residual term, so positive
+        semi-definite, one template batch per refresh. Moves without a
+        ``_gram_templates`` hook stay on ``"ll"``; a failed Gram build warns
+        and falls back to it.
 
         Why a second route (SOBBH chunked toy, 2026-10-06): at its production
         step (1e-4 of the prior box) the ll route gave an f_low curvature
@@ -987,9 +988,8 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """
         val = getattr(self, "eigen_info", None)
         if val is None:
-            val = os.environ.get(
-                f"{str(self.branch_name).upper()}_EIGEN_INFO", "ll")
-        return str(val).strip().lower()
+            val = os.environ.get(f"{str(self.branch_name).upper()}_EIGEN_INFO") or "ll"
+        return eigen_refresh.eigen_info_route(val)
 
     def _eigen_scope(self):
         """kwarg > ``{BRANCH}_EIGEN_SCOPE`` env > ``"walker_max"``.

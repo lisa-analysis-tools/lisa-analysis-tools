@@ -30,6 +30,7 @@ from ...engine import Settings, Setup
 from ...hdfbackend import SOBBHHDFBackend
 from ...loginfo import init_logger
 from ..base import env_default
+from ...moves.eigen_refresh import eigen_info_route
 from ...state import SOBBHState
 from .transforms import make_sobbh_transform_container
 
@@ -52,7 +53,7 @@ class SOBBHSettings(Settings):
     names as on :class:`~lisatools.globalfit.stock.erebor.emri.EMRISettings`
     have the same meaning (see there for the long form). Other launcher SOBBH
     knobs (``SOBBH_PERMUTE_EVERY``, ``SOBBH_COLD_TO_HOT_EVERY``,
-    ``SOBBH_EIGEN_INFO``, ``SOBBH_START_FACTOR``, ``SOBBH_CHECK_LL*``) are
+    ``SOBBH_START_FACTOR``, ``SOBBH_CHECK_LL*``) are
     read by the move / recipe; ``SOBBH_LIKELIHOOD`` / ``SOBBH_LOOKUP_*`` /
     ``SOBBH_NUM_PROP_REPEATS`` / ``SOBBH_M_BAND_HALF_WIDTH`` are fields of
     ``SourceSOBBHSettings``.
@@ -73,7 +74,7 @@ class SOBBHSettings(Settings):
             from the catalogue at branch prep).
         info_matrix_gen: Optional external eigen-table builder
             ``builder(move, leaf, widths) -> (axes, sigmas)``; ``None`` keeps
-            the move's own route (``SOBBH_EIGEN_INFO``, launchers ``gram``).
+            the move's own method (``eigen_info``).
         fill_values: Unused by the stock SOBBH transform (kept for parity
             with EMRI); default empty array.
         betas: Explicit per-leaf ladder; ``None`` ->
@@ -82,8 +83,15 @@ class SOBBHSettings(Settings):
             ``inner_move_kind`` and the jump knobs.
         inner_move_kind: ``"eigen"`` or ``"stretch"``. Env
             ``SOBBH_INNER_MOVE_KIND``. Default ``"eigen"``.
-        eigen_refresh_every: Leaf visits between eigen-table rebuilds. Env
-            ``SOBBH_EIGEN_REFRESH``. Default 10; launchers 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``SOBBH_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"gram"``, inner products of the template derivatives, or ``"ll"``,
+            second differences of the log likelihood (also the fallback when the
+            branch's likelihood has no batched templates, or on an error).
+            Env ``SOBBH_EIGEN_INFO``. Default ``"gram"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_table_scope: ``"per_walker"`` (one table per (temperature,
             walker) point) or ``"walker_max"``. Env ``SOBBH_EIGEN_SCOPE``.
             Default ``"per_walker"``; launchers ``walker_max``.
@@ -150,10 +158,11 @@ class SOBBHSettings(Settings):
     inner_move_kind: str = dataclasses.field(
         default_factory=env_default("SOBBH_INNER_MOVE_KIND", "eigen", str)
     )
-    # leaf-visit cadence for the eigen inner-move table refresh (the SOBBH
-    # information matrix costs ~0.7 s on the batched chunked scorer)
     eigen_refresh_every: int = dataclasses.field(
         default_factory=env_default("SOBBH_EIGEN_REFRESH", 10, int)
+    )
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("SOBBH_EIGEN_INFO", "gram", eigen_info_route)
     )
     # table scope: SOBBH's batched chunked scorer makes per-(temperature,
     # walker) information matrices affordable — every point its own table

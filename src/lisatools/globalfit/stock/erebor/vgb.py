@@ -552,6 +552,10 @@ class VGBSettings(GBSettings):
         sighet_anchor_engine: Anchor likelihood, ``"chunked"`` or ``"lookup"``
             (needs the lookup reference). Env ``SIGHET_ANCHOR_ENGINE``. Default
             ``"chunked"``; launchers ``lookup``.
+        sighet_infomat_engine: How GBGPU builds the information matrix behind the
+            in-model proposal, ``"default"`` or ``"lookup"`` (needs the lookup
+            reference). Env ``SIGHET_INFOMAT_ENGINE``. Default ``"default"``;
+            launchers ``lookup``.
         lookup_table_path: GB lookup table file. Env ``GB_LOOKUP_TABLE_PATH``.
         lookup_table_dir: GB lookup table directory. Env
             ``GB_LOOKUP_TABLE_DIR``.
@@ -782,6 +786,11 @@ class VGBSettings(GBSettings):
     # reference, exact to the table). Env: SIGHET_ANCHOR_ENGINE.
     sighet_anchor_engine: str = dataclasses.field(
         default_factory=env_default("SIGHET_ANCHOR_ENGINE", "chunked", str)
+    )
+    # Information matrix of the in-model proposal ("lookup" needs
+    # sighet_ref_build="lookup"). Env: SIGHET_INFOMAT_ENGINE, shared with GB.
+    sighet_infomat_engine: str = dataclasses.field(
+        default_factory=env_default("SIGHET_INFOMAT_ENGINE", "default", str)
     )
     # The GB lookup table (one table serves both branches: it depends only on the
     # layer duration) -- the GB block's env names, shared like the sighet_* knobs.

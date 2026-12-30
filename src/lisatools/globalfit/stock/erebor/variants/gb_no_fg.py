@@ -265,6 +265,17 @@ class GBNoFgGBSettings(GBSettings):
         sighet_anchor_engine: Exact ln L behind the anchor offset,
             ``"chunked"`` or ``"lookup"``. Env ``SIGHET_ANCHOR_ENGINE``.
             Default ``"chunked"``; launchers ``lookup``.
+        sighet_infomat_engine: How GBGPU builds the information matrix behind the
+            in-model proposal: ``"default"`` (GBGPU's own choice) or ``"lookup"``
+            (inner products of the template derivatives from the lookup table;
+            needs ``sighet_ref_build="lookup"``). Env ``SIGHET_INFOMAT_ENGINE``.
+            Default ``"default"``; launchers ``lookup``.
+        infomat_per_block: Build the proposal's information matrices for the
+            sources of each block, and not one shared table per proposal. Env
+            ``GB_INFOMAT_PER_BLOCK``. Default ``False``; launchers ``1``.
+        chol_cache: Keep each source's proposal factor from block to block
+            (:mod:`~lisatools.globalfit.moves.gb_chol_cache`). Env
+            ``GB_CHOL_CACHE``. Default ``False``; launchers ``1``.
         likelihood: Per-row GB likelihood of the chunked delegate,
             ``"chunked"`` or ``"lookup"``. Env ``GB_LIKELIHOOD``. Default
             ``"lookup"`` (every launcher; see
@@ -535,6 +546,18 @@ class GBNoFgGBSettings(GBSettings):
     # reference, exact to the table). Env: SIGHET_ANCHOR_ENGINE.
     sighet_anchor_engine: str = dataclasses.field(
         default_factory=env_default("SIGHET_ANCHOR_ENGINE", "chunked", str)
+    )
+    # Information matrix of the in-model proposal: GBGPU's method ("lookup" needs
+    # sighet_ref_build="lookup"), where it is built, and whether factors are kept.
+    # Env: SIGHET_INFOMAT_ENGINE (shared with VGB), GB_INFOMAT_PER_BLOCK, GB_CHOL_CACHE.
+    sighet_infomat_engine: str = dataclasses.field(
+        default_factory=env_default("SIGHET_INFOMAT_ENGINE", "default", str)
+    )
+    infomat_per_block: bool = dataclasses.field(
+        default_factory=env_default("GB_INFOMAT_PER_BLOCK", False, bool)
+    )
+    chol_cache: bool = dataclasses.field(
+        default_factory=env_default("GB_CHOL_CACHE", False, bool)
     )
     # Per-row GB likelihood of the chunked delegate (RJ births / removals and
     # every score outside an in-model block): "lookup" (default) or "chunked" --

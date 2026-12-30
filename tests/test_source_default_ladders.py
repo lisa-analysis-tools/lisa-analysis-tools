@@ -374,6 +374,13 @@ class ResumeLadderTest(unittest.TestCase):
         move, _ = _build(_info(cfg, reanchor=75.0), _sub(4))
         self.assertEqual(move.kwargs["ladder_reanchor_nats"], 75.0)
 
+    def test_the_eigen_settings_reach_the_move(self):
+        info = _info(make_ladder(NDIM, ntemps=4))
+        info.eigen_refresh_every, info.eigen_info = 7, "gram"
+        move, _ = _build(info, _sub(4))
+        self.assertEqual(move.kwargs["eigen_refresh_every"], 7)
+        self.assertEqual(move.kwargs["eigen_info"], "gram")
+
 
 if __name__ == "__main__":
     unittest.main()

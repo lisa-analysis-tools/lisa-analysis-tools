@@ -5277,8 +5277,11 @@ def select_gb_injection_subset_by_snr(
     # against the h_h just computed by get_ll_wdm.
     if bool(int(os.environ.get("GB_INFO_VALIDATE", "0"))) and params_np.shape[0]:
         try:
-            _fish = asnumpy(gb_wdm_comp.information_matrix(
-                params_phys, acs[0], inds=[0]))[:, 0, 0]
+            from .moves.gb_chol_cache import infomat_engine_env
+
+            with infomat_engine_env(gb_wdm_comp):
+                _fish = asnumpy(gb_wdm_comp.information_matrix(
+                    params_phys, acs[0], inds=[0]))[:, 0, 0]
             _pred = _fish * params_np[:, 0] ** 2
             _rel = np.abs(_pred - h_h_np) / np.abs(np.where(h_h_np != 0, h_h_np, 1.0))
             _fin = np.isfinite(_rel)
@@ -5926,7 +5929,10 @@ def build_noise_moves(
         # Inner proposal knobs (Task 7): eigen-axis MH (one-walker default)
         # or the vanilla eryn stretch, from the lead branch's settings block.
         inner_move_kind=getattr(lead_info, "inner_move_kind", None),
-        eigen_refresh_every=int(getattr(lead_info, "eigen_refresh_every", 10) or 10),
+        eigen_refresh_every=getattr(lead_info, "eigen_refresh_every", None),
+        eigen_info={
+            b: getattr(curr.source_info[b], "eigen_info", None) for b in sampled_branches
+        },
         eigen_eps_rel=float(getattr(lead_info, "eigen_eps_rel", 1e-4) or 1e-4),
         # tiled per-walker ensemble search; only fires inside a search stage
         # (PSDMove._ensemble_search_active), so the same pair of move objects
@@ -6953,6 +6959,8 @@ def build_gb_moves(
         sighet_anchor_check=os.environ.get(
             "GB_SIGHET_ANCHOR_CHECK", "0") == "1",
         sighet_drift_check=os.environ.get("GB_SIGHET_DRIFT_CHECK", "0") == "1",
+        infomat_per_block=getattr(gb_info, "infomat_per_block", None),
+        chol_cache=getattr(gb_info, "chol_cache", None),
         **{
             k: v
             for k, v in gb_info.group_proposal_kwargs.items()
@@ -9081,6 +9089,7 @@ class SingleSourcePEBuilder(SourceMoveBuilder):
             "eigen_refresh_every",
             getattr(info, "eigen_refresh_every", None),
         )
+        _extra_kwargs.setdefault("eigen_info", getattr(info, "eigen_info", None))
         _extra_kwargs.setdefault(
             "eigen_table_scope",
             getattr(info, "eigen_table_scope", None),

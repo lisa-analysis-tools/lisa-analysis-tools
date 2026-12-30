@@ -103,6 +103,7 @@ from gbgpu.gb_likelihood import (
 from .gb_chol_cache import (
     chol_cache_enabled,
     get_chol_cache,
+    infomat_engine_env,
     new_source_uids,
     source_uid_enabled,
 )
@@ -6076,6 +6077,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sighet_anchor_check (bool): Debug anchor-offset check. Default False.
         sighet_drift_check (bool): Log the end-of-block drift metric. Default
             False (v9: 1).
+        infomat_per_block (bool, optional): Build the information matrices for the
+            sources of each in-model block, and not one shared cold-chain table
+            per proposal. Default None: ``GB_INFOMAT_PER_BLOCK``.
+        chol_cache (bool, optional): Keep each source's proposal factor from block
+            to block (:mod:`.gb_chol_cache`). Default None: ``GB_CHOL_CACHE``.
         debug_seq_pick (str): ``GB_DEBUG`` sequence-figure source pick
             (``"first"``, ``"loudest"``, or an f0 in mHz). Default ``"first"``.
         debug (bool): ``GB_DEBUG`` verification hooks (off in v9). Default False.
@@ -6221,6 +6227,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sighet_trust_dphase_max=20.0,
         sighet_anchor_check=False,
         sighet_drift_check=False,
+        infomat_per_block=None,
+        chol_cache=None,
         debug_seq_pick="first",
         debug=False,
         debug_plot_dir="./gf_output/gb_debug/",
@@ -6482,6 +6490,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # |dll| = 7.6 with dlnA = 3e-3 can only be an anchor offset.
         # Costs one exact batched call + one reference rebuild per block.
         self.sighet_anchor_check = bool(sighet_anchor_check)
+        if infomat_per_block is not None:
+            self.infomat_per_block = bool(infomat_per_block)
+        if chol_cache is not None:
+            self.chol_cache = bool(chol_cache)
 
         self.priors = priors
         self.gb = gb
@@ -16713,8 +16725,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 # ~2.4 ms/source instead of 46.44, which makes per-block
                 # exact CHEAPER than the borrowed table (54 s vs 115 s per
                 # proposal) as well as correct.
-                if (os.environ.get("GB_INFOMAT_PER_BLOCK", "0") == "1"
-                        or getattr(self, "infomat_per_block", False)):
+                per_block = getattr(self, "infomat_per_block", None)
+                if per_block is None:
+                    per_block = os.environ.get("GB_INFOMAT_PER_BLOCK", "0") == "1"
+                if per_block:
                     self._infomat_freqs_sorted = None
                     self._infomat_chol_sorted = None
                     logger.info(
@@ -16860,7 +16874,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _chol_cache(self):
         """This process's proposal-factor cache for the move, or ``None``.
 
-        ``GB_CHOL_CACHE=1`` (default off) and an info-matrix proposal. GB
+        The ``chol_cache`` setting (``GB_CHOL_CACHE``) and an info-matrix proposal. GB
         only: a per-leaf-fill branch (VGB) keeps ``coords[:, 1]`` for
         something other than f0, which the cache's lookup sorts on.
 
@@ -16869,9 +16883,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         registry of :mod:`.gb_chol_cache`, never on the move, so the move
         deep-copies and pickles without it.
 
-        The 9mo / 12mo launchers export ``GB_CHOL_CACHE=1`` (refresh every
-        ``GB_CHOL_CACHE_EVERY=40`` proposes, tolerance ``GB_CHOL_CACHE_TOL=5``;
-        both read in :mod:`.gb_chol_cache`). Read by
+        It is refreshed every ``GB_CHOL_CACHE_EVERY=40`` proposes, with the
+        tolerance ``GB_CHOL_CACHE_TOL=5`` (both read in
+        :mod:`.gb_chol_cache`). Read by
         :meth:`_ensure_proposal_tables`, :meth:`_proposal_cholesky` and the
         block close of :meth:`_run_in_model_repeats` (re-keys the block's
         entries at their final coordinates).
@@ -16880,7 +16894,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             gb_chol_cache._CholCache or None: The shared cache, or ``None``
             (cache off, no info-matrix proposal, or a per-leaf-fill branch).
         """
-        if (not chol_cache_enabled()
+        if (not chol_cache_enabled(self)
                 or not self.use_info_mat_proposal
                 or getattr(self, "_per_leaf_fill", False)):
             return None
@@ -16892,10 +16906,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     # The ID column lives on the GB sub-state (``GBState.source_uid``) and on
     # each propose's sorter (``BandSorter.source_uid``, per ROW). These four
     # hooks are the only places a row's ID changes; a swap relabels the row,
-    # so it needs none. Gated per PROCESS (``GB_CHOL_CACHE=1`` and not
-    # ``GB_CHOL_CACHE_UID=0``), never per move: every GB move of a branch
-    # repacks the same sub-state, so one that dropped the column would strip
-    # every source of its ID.
+    # so it needs none. Every GB move of a branch must agree (the stock builder
+    # gives all of them the one ``gb.chol_cache``): they repack the same
+    # sub-state, so one that dropped the column would strip every source of
+    # its ID.
 
     def _state_source_uid(self, state):
         """The sub-state's ID column for this propose's sorter, or ``None``
@@ -16912,7 +16926,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             np.ndarray or None: The sub-state's per-leaf int64 ID array
             (same shape as the sub-state's ``inds``; ``-1`` = no ID).
         """
-        if not (chol_cache_enabled() and source_uid_enabled()):
+        if not (chol_cache_enabled(self) and source_uid_enabled()):
             return None
         sub = (getattr(state, "sub_states", None) or {}).get(self.branch_name)
         if (getattr(sub, "ensure_source_uid", None) is None
@@ -17370,9 +17384,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     #: narrow GB basis keeps its historical fallback to the joint draw.
     eigen_axis_generic_ok = False
 
-    #: Force the per-block EXACT info-matrix route (skip the cold-chain
-    #: nearest-in-frequency table) regardless of GB_INFOMAT_PER_BLOCK.
-    infomat_per_block = False
+    #: Per-block EXACT info-matrix route (skip the cold-chain
+    #: nearest-in-frequency table); None reads GB_INFOMAT_PER_BLOCK.
+    infomat_per_block = None
+
+    #: The proposal-factor cache (gb_chol_cache); None reads GB_CHOL_CACHE.
+    chol_cache = None
 
     #: one-walker replica mode: this rank's static band range (global band
     #: indices, half-open) and its replica identity; None/0/1 otherwise
@@ -18331,7 +18348,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         _tm = getattr(self, "_prop_timer", None)
         _t_im0 = time.perf_counter()
-        with _tspan(_tm, "infomat_kernel"):
+        with _tspan(_tm, "infomat_kernel"), infomat_engine_env(_info_comp):
             info_phys = _RoutedBandEngine.route_information_matrix(
                 _info_comp, model.analysis_container_arr, params_phys,
                 inds=_test_inds, noise_index=walker_inds, **_di,
