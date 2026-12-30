@@ -3003,6 +3003,11 @@ class GlobalFit:
         domain_settings = general_info.domain_settings
         if domain_settings is not None and int(backend.iteration) == 0:
             backend.write_domain_settings(domain_settings)
+        if int(backend.iteration) == 0:
+            infos = {name: self.curr.source_info.get(name) for name in branch_names}
+            backend.write_branch_records(
+                {name: info.get("transform") if isinstance(info, dict)
+                 else getattr(info, "transform", None) for name, info in infos.items()})
 
         # Noise-model identity: same shapes can hide a different likelihood
         # (unequal-arm vs equal-arm, wdm_psd_method, delay table, modulation).
@@ -3035,6 +3040,11 @@ class GlobalFit:
         if noise_identity:
             if int(backend.iteration) == 0:
                 backend.write_noise_model_identity(noise_identity)
+                _component = (general_info.sensitivity_init_kwargs or {}).get(
+                    "instrument_component_kwargs") or {}
+                if _component.get("ltts") is not None:
+                    backend.write_link_delays(
+                        _component["ltts"], domain_settings, noise_identity)
             else:
                 stored = backend.read_noise_model_identity()
                 if stored is None:

@@ -38,6 +38,7 @@
    howto/add_a_source
    howto/three_ways_in
    howto/ranks_and_gpus
+   howto/read_a_store
 
 .. toctree::
    :maxdepth: 2

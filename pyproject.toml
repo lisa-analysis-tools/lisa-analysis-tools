@@ -266,6 +266,7 @@ source_modules = [
 ]
 forbidden_modules = [ "lisatools.globalfit" ]
 ignored_imports = [
+  "lisatools -> lisatools.globalfit.store",     # lisatools.open_store, loaded when it is asked for
   "lisatools.sampling.warmstart_proposal -> lisatools.globalfit.warmstart.proposal",
 ]
 
@@ -278,6 +279,7 @@ modules = [
   "lisatools.sources.gb",
   "lisatools.sources.sobbh",
 ]
+ignored_imports = [ "lisatools -> lisatools.globalfit.store" ]
 
 [tool.pyproject-fmt]
 max_supported_python = "3.13"
