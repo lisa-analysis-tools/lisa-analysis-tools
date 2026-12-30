@@ -57,24 +57,31 @@ def main():
     parser.add_argument("--timeout", type=float, default=1200, help="seconds per file")
     parser.add_argument("--memory", type=float, default=8, help="GB per file")
     parser.add_argument("--skip", nargs="*", default=[], help="file names to leave out")
+    parser.add_argument("--alone", nargs="*", default=[], help="file names to run last, one at a time")
+    parser.add_argument("--memory-alone", type=float, default=14, help="GB for each of those")
     parser.add_argument("--out", default="test_report", help="folder for the report")
     args = parser.parse_args()
     here = os.path.dirname(os.path.abspath(__file__))
     files = args.files or sorted(glob.glob(os.path.join(here, "test_*.py")))
-    waiting = [f for f in files if os.path.basename(f) not in args.skip]
+    waiting = [f for f in files if os.path.basename(f) not in args.skip + args.alone]
+    alone = [f for f in files if os.path.basename(f) in args.alone]
     out = os.path.abspath(args.out)
     if not args.files:
         os.chdir(os.path.dirname(here))
     os.makedirs(out, exist_ok=True)
     running, done = [], []
-    while waiting or running:
+    limit = args.memory
+    while waiting or alone or running:
         while waiting and len(running) < args.j:
             running.append(Run(waiting.pop(0), out))
+        if alone and not waiting and not running:
+            limit = args.memory_alone
+            running.append(Run(alone.pop(0), out))
         time.sleep(0.5)
         for run in list(running):
             if run.process.poll() is None:
                 run.peak = max(run.peak, group_rss(run.process.pid))
-                if run.stopped is None and run.peak > args.memory:
+                if run.stopped is None and run.peak > limit:
                     run.stop(f"stopped at {run.peak:.1f} GB")
                 elif run.stopped is None and time.time() - run.start > args.timeout:
                     run.stop(f"stopped after {args.timeout:.0f} s")

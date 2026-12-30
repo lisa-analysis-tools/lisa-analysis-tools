@@ -31,8 +31,6 @@ jobs:
       # The kernels some galactic-binary tests and the tutorials need. On the CPU they cost
       # little; only a CUDA build has to download something for them.
       GBGPU_WITH_SHAREDMEM: "ON"
-      # EMRIs need a branch of FastEMRIWaveforms and 5 GB of data files.
-      SKIP_FEW: "1"
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
@@ -61,16 +59,21 @@ jobs:
         run: python -m pip install mpi4py pytest
       - name: What was built
         run: |
-          for d in GPUBackendTools Eryn LISAanalysistools BBHx GBGPU; do
+          for d in GPUBackendTools Eryn LISAanalysistools BBHx GBGPU FastEMRIWaveforms; do
             echo "$d $(git -C $d rev-parse --short HEAD) $(git -C $d log -1 --format=%cs)"
           done | tee commits.txt
           python -m pip freeze > freeze.txt
           python -c 'import lisatools, eryn, bbhx, gbgpu, gpubackendtools; print("all import OK")'
       - name: Run the tests
         run: |
-          # test_gbspecial_flow needs 10 to 26 GB of memory.
-          python LISAanalysistools/tests/run_each.py -j 3 --memory 6 --timeout 1200 \
-            --skip test_gbspecial_flow.py --out report
+          # test_gbspecial_flow needs 10 to 26 GB of memory. The others in the second list need
+          # 6 GB or more, and get the machine to themselves.
+          python LISAanalysistools/tests/run_each.py -j 3 --memory 6 --timeout 1200 --out report \
+            --skip test_gbspecial_flow.py \
+            --alone test_gb_wdm_comp_build.py test_mbh_windowed_signal_gen.py \
+              test_gb_infomat_basis.py test_gb_shard_router.py test_gb_search_stage_schedule.py \
+              test_temper_shutoff_bands.py test_temper_census_hoist.py test_temper_skip_empty.py \
+              test_temper_compact_rows.py
       - name: Summary
         if: always()
         run: |
