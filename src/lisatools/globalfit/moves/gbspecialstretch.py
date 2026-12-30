@@ -36324,9 +36324,13 @@ class VGBSpecialStretchMove(GBSpecialBase):
                 chol = GBSpecialBase._proposal_cholesky(
                     self, model, band_sorter, ids[new], slots=slots[new],
                     buffer_obj=buffer_obj)
-                self._kept_put("chol", cells[new], chol)
-                # one that is not finite does not count: taken again next time
-                kept["taken"][cells[new]] += xp.isfinite(chol).all(axis=(1, 2))
+                # one that is not finite does not count: it is taken again at
+                # the next block, and until then an earlier one stays in use
+                good = xp.isfinite(chol).all(axis=(1, 2))
+                use = good | (taken[new] == 0)
+                new = new[use]
+                self._kept_put("chol", cells[new], chol[use])
+                kept["taken"][cells[new]] += good[use]
             kept["steps"][cells] += int(self._block_repeats)
             self._kept_block = (cells, new)
             return kept["chol"][cells]

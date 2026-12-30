@@ -154,6 +154,18 @@ class RuleTest(unittest.TestCase):
         np.testing.assert_array_equal(self.computed[-1], [2])
         self.assertEqual(used[2], self.position[2])
 
+    def test_a_renewal_that_is_not_finite_leaves_the_first_matrix(self):
+        self.move.kept_matrix_renew_after = self.REPEATS
+        first = self._block()
+        self.position = self.position + 100.0
+        self.position[2] = np.nan
+        used = self._block()
+        self.assertEqual(used[2], first[2])
+        np.testing.assert_array_equal(np.delete(used, 2), np.delete(self.position, 2))
+        self.position = np.arange(1.0, self.n + 1) + 200.0
+        self.assertEqual(self._block()[2], self.position[2])       # taken at the next block
+        np.testing.assert_array_equal(self.computed[-1], [2])
+
     def test_the_galactic_binaries_do_not_use_it(self):
         self.assertFalse(hasattr(GBSpecialBase, "_kept_matrices"))
 
