@@ -37,6 +37,7 @@ without an attached lookup table GBGPU raises, so it always goes with
 | SOBBH / EMRI / MBH step per RUNG | the cold sigma at every rung | **tempered**: rung `k` steps `sigma / sqrt(beta_k)`, capped (2026-10-15) | `{BRANCH}_EIGEN_TEMPER_SIGMAS=1` | no ladder: the cold sigma | Code default OFF; CPU-tested only, no run yet |
 | SOBBH / EMRI / MBH step per AXIS from its acceptance | the adapted (or information-matrix) sigma | **acceptance-tuned**: an axis with cold acceptance < 0.1 over a refresh window is halved (floor = the matrix sigma), > 0.5 doubled (ceiling = the adapted width) (2026-10-18) | `{BRANCH}_EIGEN_AXIS_ACC_TUNE=1` (`_ACC_LOG=1` for the per-axis log alone) | controller error: the untuned table | Code default OFF; launchers: EMRI tune + log, MBH / SOBBH log only; CPU-tested only |
 | SOBBH / EMRI / MBH cross-walker jump | none (the walkers never exchange states in PE) | **difference jump** `x + gamma (x_a - x_b)`, partners = the other walker group's start-of-propose states, groups alternating by iteration (2026-10-18) | `{BRANCH}_DE_JUMP_MIX` (stack weight), `_DE_JUMP_MODE_FRAC` | no pool / no partner: the eigen move | Code default 0; launchers: EMRI 0.2; CPU-tested only |
+| MBH proposal coordinates | the ICRS sampling basis | **the LISA frame**: every inner move proposes in `(lam_L, sinbeta_L, psi_L, t_L)`, mapped back with the frame Jacobian; tables, adaptation, controller and jump partners in that frame (2026-10-19) | `MBH_PROPOSAL_FRAME=lisa` | -- (a frame that cannot be served is refused at build) | Code default `sampling`; launchers `lisa`; CPU-tested only |
 | PSD / galfor (/ sgwb) eigen tables | `"ll"`: likelihood second differences | `"fisher"`: expected Fisher of the noise covariance | `{PSD,GALFOR,SGWB}_EIGEN_INFO=fisher` | Fisher error: the ll route | **Launcher default** (`fisher` for PSD and GALFOR) in the 6mo / 1yr / 9mo v9 launchers since 2026-10-07 (V9-30); CPU-validated, first GPU run = the first launch on those defaults |
 
 ## GB in-model factors: the lookup Gram and `GB_CHOL_CACHE`
@@ -544,7 +545,166 @@ controller 0, with the dead axes' cold acceptance 0.06 / 0.15 -> 0.32 /
 0.38; + the jump 70-98, each walker 39-60 % of the time in the second
 island.
 
-## Noise branches: `{PSD,GALFOR}_EIGEN_INFO=fisher`
+## Add/remove source branches: proposal frames (`{BRANCH}_PROPOSAL_FRAME`, 2026-10-19)
+
+Ruling (Mike, 2026-10-19, examining the MBHB sampling): "There are clear
+difficulties in the equatorial frame. Can we keep the same sampling/waveform
+parameters on the MBHB, but when we do the sampling moves, can we move in the
+LISA reference frame (similar to what is needed for the MBHB sky move). Check
+for any jacobians ... We want to keep everything the same as now. Only the
+move that produces the new coordinates should be moved in the LISA frame."
+and "This is very similar to how we sample the GBs ... Only make the changes
+for the MBHBs now."
+
+**Evidence** (9mo, job 773, rows 858-1007, 600 cold samples per leaf, the
+frame map below with a fitted constant phase). In the ICRS sampling basis
+`t_plunge` is a near-deterministic, partly NONLINEAR function of the sky: the
+R^2 of `t` on `(alpha, sin_delta, psi)` is 0.87-0.998 linear and
+0.997-1.000 quadratic, with `t` widths 3-243 s. In the LISA frame `t_L` is
+20-75x narrower (0.17-3.2 s) and decoupled (R^2 0.02-0.28). The standardized
+4x4 condition number drops 304 -> 3.7 (leaf 1), 2314 -> 119 (leaf 2),
+2923 -> 556 (leaf 3), 421 -> 9.8 (leaf 4); leaf 0 rises 19883 -> 35504
+through a perfectly LINEAR `lam_L`-`psi_L` correlation, which a Fisher
+table captures. A single-axis Gaussian step along a Fisher axis in ICRS
+leaves the curved `t(sky)` relation and is rejected; in the LISA frame the
+same step stays on the posterior.
+
+### The conjugation
+
+```
+x (ICRS sampling basis, the state, the waveform)
+  --F-->  y = (.., psi_L, lam_L, sinbeta_L, t_L)     inner move proposes y' from y
+  <--F^-1-- x' = F^-1(y')                             prior + likelihood at x', as always
+factor  = f_y (the inner move's own) + ln|J_F(x)| - ln|J_F(x')|
+```
+
+`ResidualAddOneRemoveOneMove._frame_proposal`, called at the inner-move call
+site of `propose_local` when the frame is on. The target is `pi(x)`. The
+induced proposal on `x` has density `q_x(x' | x) = q_y(F(x') | F(x))
+|J_F(x')|`, so the Hastings ratio is `pi(x')/pi(x) * q_y(y|y')/q_y(y'|y) *
+|J_F(x)|/|J_F(x')|`. The factor is a proposal term, added outside the
+tempering (every rung's target is still a density in `x`). A `y'` with no
+preimage (`|sinbeta_L'| > 1`) is rejected outright (`factors = -inf`, `x' =
+x`, an infinite prior so the row is never scored). Only the frame columns
+change; `logM, Q, s1z, s2z, dist, phi_ref, cos_iota` pass through
+(`phi_ref` is the intrinsic phase at coalescence and does not depend on the
+frame).
+
+**The map** (`lisatools.sampling.moves.skymodehop.LISAFrameMap`, factored out
+of `SkyMove`, which uses it bit-identically): ICRS -> ecliptic (fixed
+obliquity, sky AND polarization), then bbhx `SSB_to_LISA` with each row's
+constellation phase pinned to the run's orbits at that row's time
+(`ConstellationPhase`, the sky hops' table). The inverse is bbhx
+`LISA_to_SSB` (phase pinned at `t_L`, second-order retardation) refined by
+chord-Newton on `F` (3 steps, the central-difference Jacobian at the first
+guess). Measured on the 9mo MBH rows with the ESA-orbit phase: the legacy
+inverse misses by up to 8.9e-4 s and 6.4e-6 rad (above 1e-3 of the
+narrowest posterior widths, 0.17 s and 3e-3 rad); the refined one by
+<= 5e-15 rad and 0 s (`F(F^-1(y)) - y` <= 4e-15 rad). `SkyMove` keeps the
+legacy inverse (bit-identical; `tests/test_mbh_proposal_frame.py::
+GoldenStreamTest` against 34cd57e7).
+
+**The Jacobian.** `|det dF/dx| = 1 + O(Omega R / c)`: `(lam, sin beta)` are
+equal-area coordinates and the sky rotations are area preserving, the
+polarization block is unit triangular, so only the retardation moves it off
+1: `ln|det J| = ln|1 - (R/c) alpha'(t) cos(zeta) cos(beta_L) sin(lam_L -
+alpha(t))|` (+-2-5e-5 on the 9mo leaves). The move keeps the central
+differences SkyMove always used (`LISAFrameMap.log_abs_det_jacobian`,
+memoized per row within a leaf visit): they agree with the analytic form to
+<= 9e-9 (Richardson: 7e-10) and with a 10x coarser stencil to 4-7e-9.
+
+**What runs in `y`** (all with the frame on, all unchanged with it off):
+
+| piece | in the frame |
+|---|---|
+| the eigen table (every route) | the information matrix is taken by perturbations IN `y`: stencil `y0 +/- s_i e_i` around `y0 = F(x0)` (the usual expansion point), each row mapped back with `F^-1` before it is templated (Gram, `_gram_info(frame=...)`) or scored (ll, both scopes); whitened and capped with the frame's box (`lam_L` 2 pi, `sinbeta_L` 2, `psi_L` pi, `t_L` the `t_plunge` width). A custom `eigen_table_builder` table is pushed forward as its Gaussian, `C_y = J C_x J^T` |
+| the adaptation (own and pooled buffers) | the buffers keep sampling-basis rows (the payload is unchanged); the deviations are taken in `y` (periodic `lam_L` / `psi_L` / `phi_ref`: the same columns and periods as `alpha` / `psi` / `phi_ref`) |
+| tempered sigmas, factor cap, controller, per-axis accounting | on the frame's table, with the frame's box caps; the accounting reads the `y` displacement |
+| the cross-walker jump | the shipped partner states (sampling basis) are mapped to `y` before the differences |
+| the sky hops (`SkyMove`, ICRS) | NOT conjugated (`conjugates_own_frame`): a hop already is `F^-1 o S o F` with its own factor. Handing a LISA-frame hop `y` instead proposes the same `x'` to the legacy inverse's 3e-3 s / 2e-5 rad, with the same factor to 1e-7 (`SkyHopFrameTest`) |
+| the eigen-table sidecar | an entry carries `frame: "lisa"` (written only when not `"sampling"`: knob-off entries are byte-identical), and the load guard discards an entry of the other frame, so neither a table nor its carried adapted / tuned scale ever crosses frames (the first refresh after a switch rebuilds) |
+
+Why `y`-perturbations and not `J^-T F_x J^-1` of the sampling-basis matrix
+(`eigen_refresh.transform_information`): the ll route's matrix is the
+likelihood HESSIAN, which is not a tensor. Away from the maximum it carries
+the gradient times the curvature of `F`, which the transform does not
+remove. On the curved test target, at six draws within ~1 sigma of the mode,
+the transformed ll matrix gave marginal sky steps of 0.03-4.1 for true 0.15 /
+0.1 (at the exact mode it is right to 2e-3); the `y`-perturbed one gave the
+exact values to 1e-7. The Gram matrix (first derivatives of the templates)
+does transform as a tensor, and there the two agree (the real MBH move's
+Gram route on the toy, `FrameInfoMatrixTest`: correlation-normalized
+difference < 2e-2). Perturbing in `y` also avoids amplifying finite-difference
+noise in `x` entries that cancel in `y` (`t` vs the sky: a factor of about
+`(sigma_t / sigma_tL)^2` = 400-5600 on the 9mo leaves).
+
+**Log**, once per leaf refresh: `[MBH_EIGEN] leaf k: proposals in the LISA
+frame (t_L sigma 0.42 s vs t_plunge 31.00 s in the sampling basis)` -- the
+marginal width along the time of the built table's Gaussian in `y`, and the
+same covariance mapped back to `x`. The adaptation, axis-acceptance and
+controller lines are unchanged in form. At build: `[MBH] proposals in the
+lisa frame (LISA frame from icrs (orbit phase table))`.
+
+**Knob.** `MBH_PROPOSAL_FRAME` = Settings field `MBHSettings.proposal_frame`
+(`"sampling"` code default, bit-identical; `"lisa"`), stamped onto the move
+with the frame map `MBHSettings.proposal_frame_map` (built by
+`source_runtime.prepare_mbh_branch` -> `make_mbh_proposal_frame_map`, with the
+sky hops' constellation phase). The move reads attribute > `{BRANCH}_PROPOSAL_FRAME`
+env > `"sampling"`. `EMRI_PROPOSAL_FRAME=lisa` / `SOBBH_PROPOSAL_FRAME=lisa`
+are refused at build (`check_proposal_frame`: those bases carry no frame
+columns); any other value raises. Launchers: `MBH_PROPOSAL_FRAME=lisa` in the
+6mo / 9mo / 1yr v9 and every flagship launcher (rollback `=sampling`).
+
+**Cost.** Per repeat and 32 rows: `F` 0.16 ms, `F` + the refined inverse
+2.9 ms, `ln|det J|` 1.4 ms (memoized for the current points). At 25 repeats
+of 8 rows per rank and 6 leaves that is well under 1 s per propose against
+the 9mo `mbh_pe` wall of ~25 s. No likelihood row is added.
+
+**Measured** (CPU, `tests/test_mbh_proposal_frame.py::CurvedPosteriorHarnessTest`):
+a Gaussian in the LISA frame (`lam_L` 0.15, `sinbeta_L` 0.1, `psi_L` 0.1,
+`t_L` 0.5 s) in the stock MBH basis, so in ICRS `t_plunge` spreads 43 s
+along a curved sky relation (~5 s = 10 `sigma_tL` of curvature across the
+sky width); 4 walkers x 8 rungs (T_max 10), 25 repeats per visit, the ll
+table refreshed every 5 visits; integrated autocorrelation times of the cold
+chain in repeats:
+
+| configuration | IAT `t_plunge` | IAT `alpha` | IAT `sin_delta` | cold acceptance |
+|---|---|---|---|---|
+| sampling frame (100 visits, the unit test) | 65 | 46 | 89 | 0.57 |
+| LISA frame (100 visits, the unit test) | 21 | 21 | 27 | 0.66 |
+| sampling, 160 visits | 111 | 56 | 117 | 0.57 |
+| LISA, 160 visits | 24 | 26 | 31 | 0.67 |
+| sampling + adaptation + tempering + controller, 160 visits | 111 | 72 | 146 | 0.51 |
+| LISA + adaptation + tempering + controller, 160 visits | 23 | 21 | 24 | 0.67 |
+| sampling, ONE rung, 160 visits | 277 | 319 | 255 | 0.57 |
+| LISA, ONE rung, 160 visits | 60 | 92 | 66 | 0.67 |
+
+The frame-on chain's moments match the target (`t` mean / std, `alpha` mean
+/ std within 4 standard errors / 20 %); the frame-off chains are short of
+the target's widths (`t` 35-41 s, `alpha` 0.085-0.13 against 43 s / 0.14).
+
+Tests: `tests/test_mbh_proposal_frame.py` (the map, the Jacobian, the
+SkyMove golden, detailed balance on a curved toy with `|J| = e^u` and its
+paired negative controls -- no Jacobian, the wrong sign --, the information
+matrix in the frame, the sky hop either way, the adaptation and the jump
+partners in the frame, the sidecar guard, the knob and its refusal, the
+stock wiring, the real `MBHBatchedLikeMove` single process and under the
+4-rank walker-block fan-out, the knob-off golden, the harness).
+
+### What else a proposal frame applies to (assessment, not implemented)
+
+Measured on the same 9mo extract (rows 858-1007, cold chain, every walker):
+
+| source / parameters | map | one frame? | Jacobian | measured on the 9mo | expected gain |
+|---|---|---|---|---|---|
+| MBH `(logM, Q)` | `(ln Mc, ln eta)`, `Mc = M eta^(3/5)`, `eta = Q/(1+Q)^2` | intrinsic, frame-free | analytic, `|J| = |d ln eta / d ln Q|` (one factor) | leaves 0 / 1 (inspiral-dominated): corr(lnM, lnQ) +1.000 / +0.999, 2-D cond 17587 -> 6.4, 3152 -> 1.9; leaves 2 / 3: 4.8 -> 1.3, 8.1 -> 1.7; leaves 4 / 5 (merger-dominated): 3.8 -> 9.3, 3.9 -> 8.7 (WORSE) | large on inspiral-dominated leaves, negative on merger-dominated ones; a per-leaf choice (or the Fisher table, which already captures a linear correlation) |
+| MBH `(s1z, s2z)` | `(chi_eff, chi_a)` | frame-free | constant (linear map at fixed q) / analytic | corr(s1z, s2z) -0.75..-0.98 -> corr(chi_eff, chi_a) -0.31..-0.93; 2-D cond 7-87 -> 1.9-28; chi_eff still R^2 0.14-0.76 on the masses; the 4-D intrinsic block 114193 -> 1339, 43059 -> 1635, 347 -> 20, 230 -> 94 (leaves 0-3), 36 -> 40, 163 -> 172 (4-5) | moderate alone; combined with the mass map large on leaves 0-3. Mostly LINEAR correlations, which the Fisher table already handles; the gain is in conditioning the adaptation / controller |
+| MBH `(dist, cos_iota)` | e.g. `(ln(d / A(iota)), cos_iota)` with `A` the (2,2) amplitude factor | frame-free | analytic | corr(ln d, |cos i|) +0.51..+0.93 (the face-on / face-off fold) | moderate; the fold is a reflection the Fisher table cannot follow, a candidate for a hop like the sky one rather than a frame |
+| SOBBH masses + `f_low` | an observable basis like the GB one: `(f(t_ref), fdot(t_ref), ln eta)` or `(ln Mc, ln eta, ln f_low)` | intrinsic: frame-free (the sky: no single LISA frame, the source lives all mission) | analytic (`ln Mc` linear in `ln m1, ln m2`; fdot by the 0PN chirp) | detectable leaves 0 / 1 (SNR 9-11): corr(logm1, logm2) -1.000, cond(logm1, logm2, ln f_low) 46271 -> 6 and 78363 -> 124 with `(ln Mc, ln eta, ln f_low)`; 96-97 % of the variance of `ln f_low` is explained by the masses + spins; quiet leaves (SNR <= 7) prior-dominated, no gain | large for the detected leaves, the same mechanism as the GB observable basis |
+| EMRI intrinsic `(logm1, m2, a, p0, e0)` | the orbital-frequency observable basis (`Omega_phi, Omega_r, Omega_theta` at a reference time and their drifts) | frame-free | NO closed form: each evaluation is a trajectory integration, and the inverse a root-find over trajectories | 5-D cond 1e3-9e6; R^2(p0 on the other four) 0.974-1.0000 (a near-deterministic ridge); the posterior's p0 "islands" share the same orbital phases (EMRI 3: to 0.03 cycles) or differ only in the weakly constrained radial frequency (EMRI 0, e0 ~ 0.02), so they are points along one phase-degenerate valley, not cycle-count solutions (2026-10-23, `docs/emri-sampling-audit.md`) | potentially the largest: in this basis the valley is one flat axis and the islands collapse; but the map costs a trajectory per row and per Newton step and its Jacobian is numerical. Cheaper steps first: a linearised "valley move" along the local direction that keeps the phases fixed, and, for near-circular orbits, Cartesian `(e0 cos Phi_r0, e0 sin Phi_r0)` (analytic, `|J| = e0`) |
+| EMRI sky / spin `(qS, phiS, qK, phiK)` | the spin relative to the line of sight (`K` rotated into the frame of `S`) | frame-free (a source frame, not the LISA one; the EMRI lives the whole mission, no single LISA frame) | 1: a rotation per fixed `S`, equal-area `(cos, phi)` coordinates | cond4 2.4-18; corr(qS, qK) up to +-0.85; `Phi_phi0` R^2 0.20-0.81 on the four angles | moderate; worth it only with a phase shift that removes the `Phi_phi0` coupling (polarization-like) |
+| GB / VGB | already the observable basis (`Gamma_z`, `GB_INMODEL_OBSERVABLE_EIGEN`) | -- | -- | -- | none: the model for this ruling |
+
 
 `PSDMove._refresh_eigen_tables` expands at the points `{P}_EIGEN_SCOPE` picks
 (`cold_per_walker`, the default: each walker's cold row, shared up its ladder
@@ -610,6 +770,7 @@ lines use them: `{BRANCH}_EIGEN_REFRESH` seeds `eigen_refresh_every` and
 | `{SOBBH,EMRI,MBH}_EIGEN_AXIS_ACC_MIN` / `_MAX` / `_FACTOR` | Settings fields + move `eigen_axis_acc_min` / `_max` / `_factor` | `0.1` / `0.5` / `2` | EMRI `0.1` / `0.5` / `2` |
 | `{SOBBH,EMRI,MBH}_DE_JUMP_MIX` | Settings field `de_jump_mix` -> the inner-move stack | `0` (not in the stack) | EMRI `0.2`, SOBBH `0.2` (bimodal masses on leaves 0/1), MBH `0.1` (2026-10-18) |
 | `{SOBBH,EMRI,MBH}_DE_JUMP_MODE_FRAC` | Settings field `de_jump_mode_frac` | `0.5` | EMRI `0.5` |
+| `MBH_PROPOSAL_FRAME` (`{BRANCH}_PROPOSAL_FRAME`) | Settings field `MBHSettings.proposal_frame` + move `proposal_frame` (with `proposal_frame_map`) | `sampling` (bit-identical); EMRI / SOBBH `lisa` refused | MBH `lisa` (2026-10-19) |
 | `{PSD,GALFOR,SGWB}_EIGEN_INFO` | PSDMove `eigen_info` | `ll` | `fisher` for PSD and GALFOR (default since 2026-10-07, V9-30; `${K:-fisher}`); SGWB not set |
 | `{PSD,GALFOR,SGWB}_EIGEN_EPS_REL` | Settings / PSDMove `eigen_eps_rel` | `1e-4` | not set |
 

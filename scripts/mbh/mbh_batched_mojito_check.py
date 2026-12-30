@@ -106,6 +106,12 @@ EDGE_CROP = int(os.environ.get("MBH_CHECK_EDGE_CROP", "0"))
 BEFORE, AFTER, MARGIN = 90 * 86400.0, 10 * 86400.0, 86400.0
 PAD = float(os.environ.get("MBH_CHECK_PAD_DAYS", "4")) * 86400.0   # brief: raise to 8 if kept err > 1e-4
 ORDER = int(os.environ.get("MBH_RESPONSE_ORDER", "8"))
+# the template's higher modes and the analysis band's upper edge (production: phentax
+# (21, 33, 44) and general.max_freq 0.025 Hz). 2026-10-22, the 9mo / 12mo light, unequal-mass
+# MBHB offsets: MBH_CHECK_HIGHER_MODES=21,33,44,55 adds the (5,5) mode, MBH_CHECK_FREQ_MAX
+# raises the band edge of the template AND the WDM active band together.
+HIGHER_MODES = [int(m) for m in os.environ.get("MBH_CHECK_HIGHER_MODES", "21,33,44").split(",") if m.strip()]
+FREQ_MAX = float(os.environ.get("MBH_CHECK_FREQ_MAX", "2.5e-2"))
 BATCH_SIZES = [int(b) for b in os.environ.get("MBH_BATCH_SIZES", "1,4").split(",")]
 N_JITTER = int(os.environ.get("MBH_CHECK_N_ROWS", "4"))   # truth, near+, near-, far (truncates)
 NEAR_DT = float(os.environ.get("MBH_CHECK_NEAR_DT", "0.3"))        # s
@@ -118,6 +124,8 @@ os.makedirs(OUT_DIR, exist_ok=True)
 CASE_TAG = f"id{MBHB_ID}_{WINDOW_DAYS:g}d_m{MERGER_AT_DAYS:g}d"
 # grid tag is for the results/log name only (the cached TD window does not depend on it)
 GRID_TAG = "" if (WAVELET_S == (43200.0, 64800.0) and EDGE_CROP == 0) else f"_w{WAVELET_S[0]:g}_crop{EDGE_CROP}"
+if HIGHER_MODES != [21, 33, 44] or FREQ_MAX != 2.5e-2:     # results / log name only
+    GRID_TAG += f"_hm{'-'.join(str(m) for m in HIGHER_MODES)}_fmax{FREQ_MAX:g}"
 CACHE = os.path.join(OUT_DIR, f"mbh_mojito_window_{CASE_TAG}.npz")
 TRANSFORM = make_mbh_transform_container()
 LTT_PAD = 1.0e5    # s of ltt kept beyond the window: covers buffer_time 1.5e4 + light-travel delays
@@ -232,12 +240,12 @@ def orbits_for(window_t0, tobs):
 
 def gen_kwargs(window_t0, n_win, orb, wdm, waveform_t0):
     return dict(
-        waveform_kwargs=dict(higher_modes=[21, 33, 44], include_negative_modes=True,
+        waveform_kwargs=dict(higher_modes=list(HIGHER_MODES), include_negative_modes=True,
                              t_low_fit=True, coarse_grain=False, atol=1e-12, rtol=1e-12),
         Tobs=BEFORE, start_freq=7e-5, use_reference_time=True, waveform_t0=waveform_t0,
         data_td_settings=TDSettings(n_win, DT, t0=window_t0, force_backend=BACKEND),
         tdi_generation="2nd generation", tdi_channels="XYZ", sampling_frequency=1.0 / DT,
-        orbits=orb, order=ORDER, tukey_alpha=0.0, stft_dt=None, freq_min=1e-4, freq_max=2.5e-2,
+        orbits=orb, order=ORDER, tukey_alpha=0.0, stft_dt=None, freq_min=1e-4, freq_max=FREQ_MAX,
         fft_batch_size=1, buffer_time=15000.0, output_domain_settings=wdm, force_backend=BACKEND,
     )
 
@@ -258,7 +266,7 @@ def main():
     data_td = data_td[:, :n_win]
     tobs = n_win * DT
     crop = dict(min_time=EDGE_CROP * NF * DT, max_time=(NT - EDGE_CROP) * NF * DT) if EDGE_CROP else {}
-    wdm = WDMSettings(NF, NT, DT, t0=window_t0, min_freq=1e-4, max_freq=2.5e-2,
+    wdm = WDMSettings(NF, NT, DT, t0=window_t0, min_freq=1e-4, max_freq=FREQ_MAX,
                       force_backend=BACKEND, **crop)
     mark(f"window {tobs / 86400:.1f} d, Nf={NF} Nt={NT} layer={NF * DT / 3600:.2f} h, "
          f"active f layers [{wdm.ind_min_f}, {wdm.ind_max_f}] t layers [{wdm.ind_min_t}, {wdm.ind_max_t}]")

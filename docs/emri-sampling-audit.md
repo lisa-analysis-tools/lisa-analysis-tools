@@ -39,6 +39,26 @@ and 12.3369. They hold two islands and swap states between them. EMRI 0 shows
 the same structure: seven islands in p0 13.5708-13.5797, each with its own
 (e0, Phi_r0) (e0 0.005-0.029, Phi_r0 2.1-4.0), held by different walkers.
 
+**Correction (2026-10-23): the islands are NOT cycle-count solutions.** FEW
+dense-output trajectories (`upsample=True` on a common grid) at the best
+full-precision sample of each island, rows 840-1007, compared at 1/8 ... 7/8 of
+the 9mo span against the best island:
+
+- EMRI 3 (e0 0.30): every island has the SAME azimuthal and radial phase to
+  0.03 cycles over the whole span. The islands are points along one
+  phase-degenerate valley (a, logm1, m2, p0, e0 trading off at fixed
+  orbital phases), each mostly held by one walker; the gaps are the walkers
+  not travelling, not likelihood barriers between distinct solutions.
+- EMRI 0 (e0 0.005-0.03): the azimuthal phase agrees to 0.1 cycles, the radial
+  phase differs by up to +-11 cycles and grows linearly in time: the islands
+  differ in RADIAL FREQUENCY, which a near-circular orbit barely constrains
+  (its radial harmonics scale with e0).
+
+So heat is not what is missing (the ladders' swap acceptances are 0.55-0.70);
+the remedies are a basis in which the valley is one flat axis (the orbital
+observable basis of `docs/eigen-info-routes.md`) and, for near-circular
+orbits, Cartesian (e0 cos Phi_r0, e0 sin Phi_r0) in place of polar (e0, Phi_r0).
+
 History (all rows of the extract): until row ~120, on the old ladder, walker
 0's cold chain sat in the 12.3371 island. Its ladder has kept a copy of that
 island ever since. Walker 1 lost its copy at row ~400, the T_max 6 ladder
