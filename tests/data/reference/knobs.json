@@ -1627,7 +1627,6 @@
   "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
   "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
   "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
   "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')"
  ],
  "GF_MOVE_TIMING_SYNC": [
