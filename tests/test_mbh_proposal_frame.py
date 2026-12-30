@@ -309,6 +309,11 @@ def write_golden():
     return GOLDEN, SKY_GOLDEN
 
 
+#: The sky move takes the determinant of its map from numerical derivatives. It is good to 2e-8
+#: (a test below compares it with the formula), and rounding differs by machine.
+JACOBIAN_ATOL = 2e-8
+
+
 class GoldenStreamTest(unittest.TestCase):
     """Knob off: the MBH proposal stream is the one of the pre-frame code."""
 
@@ -321,7 +326,7 @@ class GoldenStreamTest(unittest.TestCase):
             with self.subTest(scenario=name):
                 with np.load(TABLES) as tables, replayed_tables(tables, name):
                     got = golden_stream(name)
-                assert_streams_match(got, want, name)
+                assert_streams_match(got, want, name, atol={"factors": JACOBIAN_ATOL})
 
     def test_skymove_is_unchanged_by_the_frame_map_refactor(self):
         """To rounding: the last bit of a sine depends on the processor."""
@@ -329,7 +334,9 @@ class GoldenStreamTest(unittest.TestCase):
         got = sky_golden()
         self.assertEqual(sorted(got), sorted(ref.files))
         for key in ref.files:
-            np.testing.assert_allclose(got[key], ref[key], rtol=1e-12, atol=1e-12, err_msg=key)
+            jacobian = key.rsplit("/", 1)[-1] in ("ldj", "ldj_inv", "factors")
+            np.testing.assert_allclose(got[key], ref[key], rtol=1e-12,
+                                       atol=JACOBIAN_ATOL if jacobian else 1e-12, err_msg=key)
 
 
 

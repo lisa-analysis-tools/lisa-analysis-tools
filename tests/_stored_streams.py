@@ -98,14 +98,15 @@ def replayed_tables(tape, prefix):
     assert sum(calls.values()) == n_stored, (prefix, dict(calls), n_stored)
 
 
-def assert_streams_match(got, want, msg=""):
+def assert_streams_match(got, want, msg="", atol=None):
     """Two ``{name: array}`` streams agree: counts and flags exactly, floating
-    point to ``RTOL`` / ``ATOL``."""
+    point to ``RTOL`` / ``ATOL``, or to the absolute tolerance ``atol[name]``."""
     assert sorted(got) == sorted(want), (msg, sorted(got), sorted(want))
     for key in want:
         a, b = np.asarray(got[key]), np.asarray(want[key])
         assert a.shape == b.shape, (msg, key, a.shape, b.shape)
         if np.issubdtype(b.dtype, np.floating):
-            np.testing.assert_allclose(a, b, rtol=RTOL, atol=ATOL, err_msg=f"{msg}/{key}")
+            np.testing.assert_allclose(a, b, rtol=RTOL, atol=(atol or {}).get(key, ATOL),
+                                       err_msg=f"{msg}/{key}")
         else:
             np.testing.assert_array_equal(a, b, err_msg=f"{msg}/{key}")
