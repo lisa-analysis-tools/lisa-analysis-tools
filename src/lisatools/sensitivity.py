@@ -407,7 +407,7 @@ class Sensitivity(ABC):
         """
         xp = cls.get_xp(f)
         if isinstance(f, float):
-            f = xp.ndarray([f])
+            f = xp.array([f])
             squeeze = True
         else:
             squeeze = False
