@@ -18,7 +18,6 @@ import tempfile
 
 LATW_REPO = "https://github.com/lisa-analysis-tools/LATW"
 DOCS = os.path.dirname(os.path.abspath(__file__))
-#: Not among them: 09, which was made from data that are not public.
 NOTEBOOKS = [
     "00_SetupAndAtlas.ipynb",
     "01_GlobalFitQuickstart.ipynb",
@@ -29,6 +28,7 @@ NOTEBOOKS = [
     "06_SourceWaveforms.ipynb",
     "07_ErynSmallToLarge.ipynb",
     "08_BackendsAndDevWorkflow.ipynb",
+    "09_ReadAStore.ipynb",
     "10_JointEMGW.ipynb",
 ]
 

@@ -23,6 +23,7 @@
    latw/06_SourceWaveforms
    latw/07_ErynSmallToLarge
    latw/08_BackendsAndDevWorkflow
+   latw/09_ReadAStore
    latw/10_JointEMGW
 
 .. toctree::
