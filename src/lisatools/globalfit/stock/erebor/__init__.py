@@ -81,9 +81,8 @@ from .stochastic import (  # noqa: F401
 )
 from .sobbh import SOBBHHDFBackend, SOBBHSettings, SOBBHSetup, SOBBHState  # noqa: F401
 from .vgb import VGBSettings, VGBSetup, prepare_vgb_branch  # noqa: F401
+from . import transforms as _transforms
 from .transforms import (  # noqa: F401
-    LISA_to_SSB,
-    SSB_to_LISA,
     beta_to_cosqS,
     cosqS_to_beta,
     f_ms_to_s,
@@ -98,7 +97,6 @@ from .transforms import (  # noqa: F401
     mbh_dist_trans,
     mpc_to_gpc,
     mT_Q,
-    mT_q,
     ten_to_the_x,
 )
 
@@ -178,6 +176,8 @@ noise_sgwb_lite = NoiseSGWBLiteGlobalFit()
 
 
 def __getattr__(name):
+    if name in _transforms._FROM_BBHX:
+        return getattr(_transforms, name)
     # Nicer error messages on unknown attributes; the variant module
     # attributes (gb_no_fg, ...) are real module globals set above.
     raise AttributeError(
