@@ -5665,6 +5665,37 @@ def _body_nwalkers(curr, acs, move_class) -> int:
     return n_local
 
 
+def _check_start_in_prior(coords, prior, rank, w0, w1):
+    """Raise when a starting binary lies outside the prior.
+
+    Args:
+        coords (np.ndarray): ``(n, ndim)`` sampling-basis coordinates.
+        prior (eryn.priors.ProbDistContainer): The branch's prior.
+        rank (int or None): This MPI rank, for the message.
+        w0 (int): First walker of this rank's block.
+        w1 (int): One past its last walker.
+
+    Raises:
+        ValueError: With the number of binaries outside; examples and the
+            ranges of the prior are logged first.
+    """
+    out = np.where(np.isinf(prior.logpdf(coords)))[0]
+    if len(out) == 0:
+        return
+    logger.error(
+        f"Found {len(out)} coordinates with inf logpdf under GB priors. "
+        f"Example inf coordinates: {coords[out[:5]]}")
+    logger.info("Prior bounds for GB parameters:")
+    for param_name, dist in prior.priors_in.items():
+        # joint and other special distributions have no single range
+        bounds = (f"[{dist.minimum},{dist.maximum}]" if hasattr(dist, "minimum")
+                  else type(dist).__name__)
+        logger.info(f"  {param_name}: {bounds}")
+    raise ValueError(
+        f"Rank {rank or 0}, walkers {w0} to {w1 - 1}: {len(out)} of {len(coords)} "
+        "starting binaries lie outside the prior. If injecting, try reducing spread.")
+
+
 def _local_walker_block(curr, acs):
     """(w0, w1) of the global walkers this rank's ACA rows correspond to."""
     layout = getattr(curr, "rank_layout", None)
@@ -6581,22 +6612,8 @@ def build_gb_moves(
         coords_out_gb[:, 5] = coords_out_gb[:, 5] % (1 * np.pi)
         coords_out_gb[:, 6] = coords_out_gb[:, 6] % (2 * np.pi)
 
-        check = priors["gb"].logpdf(coords_out_gb)
-        if np.any(np.isinf(check)):
-
-            # check which prior is inf
-            inf_indices = np.where(np.isinf(check))[0]
-            inf_coords = coords_out_gb[inf_indices]
-            logger.error(f"Found {len(inf_indices)} coordinates with inf logpdf under GB priors. Example inf coordinates: {inf_coords[:5]}") 
-
-            logger.info("Prior bounds for GB parameters:")
-            for param_name, prior in priors["gb"].priors_in.items():
-                logger.info(f"  {param_name}: [{prior.min_val},{prior.max_val}]")
-            # NOTE (docstring audit 2026-10-19): stray debugger call left in a
-            # production path -- on this error path an MPI rank drops into pdb
-            # before the ValueError below. Reported, not removed.
-            breakpoint()
-            raise ValueError("Starting priors are inf. If injecting, try reducing spread.")
+        _check_start_in_prior(
+            coords_out_gb, priors["gb"], getattr(curr, "rank", None), w0, w1)
 
         coords_in_in = gb_info.transform.both_transforms(coords_out_gb)
 

@@ -38785,12 +38785,9 @@ class PriorTransformFn:
 
         f_min_here = self.f_min[groups_running]
         f_max_here = self.f_max[groups_running]
-        try:
-            coords[:, :, :, 1] = (coords[:, :, :, 1] - f_min_here[:, None, None]) / (
-                f_max_here[:, None, None] - f_min_here[:, None, None]
-            )
-        except:
-            breakpoint()
+        coords[:, :, :, 1] = (coords[:, :, :, 1] - f_min_here[:, None, None]) / (
+            f_max_here[:, None, None] - f_min_here[:, None, None]
+        )
 
         fdot_min_here = self.fdot_min[groups_running]
         fdot_max_here = self.fdot_max[groups_running]
@@ -39241,8 +39238,11 @@ class GBSpecialRJSerialSearchMCMC(GBSpecialBase):
             new_state.branches_coords, logp=new_state.log_prior
         )
 
-        if np.any(np.isinf(new_state.log_prior)):
-            breakpoint()
+        n_out = int((~self.xp.isfinite(new_state.log_prior)).sum())
+        if n_out:
+            raise ValueError(
+                f"[{self.name}] serial search, second stage: {n_out} of "
+                f"{new_state.log_prior.size} starting points have no finite prior.")
 
         para_sampler_2.run_mcmc(new_state, nsteps_2, burn=burn_2, progress=getattr(self, "progress", False))
 

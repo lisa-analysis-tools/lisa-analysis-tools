@@ -854,7 +854,6 @@ class GlobalLikelihood(Likelihood):
                                 *args_i,
                                 **kwargs_i_in,
                             )
-            breakpoint()
             # accelerate ?
             d_minus_h = (data - template_all).reshape(
                 total_groups, len(self.injection_channels), -1
@@ -891,7 +890,9 @@ class GlobalLikelihood(Likelihood):
 
         out = xp.atleast_1d(ll.squeeze())
         if xp.any(xp.isnan(out)):
-            breakpoint()
+            raise ValueError(
+                f"The log-likelihood is not a number for groups "
+                f"{asnumpy(xp.where(xp.isnan(out))[0]).tolist()}.")
         if self.use_gpu:
             if self.return_cupy:
                 return out
@@ -938,9 +939,9 @@ class GlobalLikelihood(Likelihood):
         else:
             params = [params_i.T for params_i in params]
 
-        for par_i in params:
+        for i, par_i in enumerate(params):
             if np.any(np.isnan(par_i)):
-                breakpoint()
+                raise ValueError(f"The parameters of model {i} contain NaN.")
 
         if self.adjust_psd:
             assert len(params) > 1
