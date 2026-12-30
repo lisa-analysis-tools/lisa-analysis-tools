@@ -119,7 +119,13 @@ from ..source_runtime import (
 from ..stochastic import SGWBSetup
 from .gb_no_fg import GB_MOJITO_T_REF, GBNoFgGBSettings, prepare_gb_branch, setup_gb_moves
 from .vgb import setup_vgb_moves
-from ..vgb import VGBSettings, VGBSetup, prepare_vgb_branch
+from ..vgb import (
+    VGBSettings,
+    VGBSetup,
+    load_vgb_table,
+    prepare_vgb_branch,
+    vgb_physical_rows,
+)
 from .noise import (
     GALFOR_INJECTION,
     PSD_INJECTION,
@@ -733,8 +739,8 @@ class AllSourcesGlobalFit(EreborFit):
           on ``ldc_source_file``.
         - ``"synthetic"``:
           :class:`~lisatools.globalfit.stock.erebor.injections.SyntheticCombinedProcessingStep`
-          summing a GB stream and a source + noise stream built with the same
-          generators as the branch templates.
+          summing a GB stream, the verification binaries of the public table (if the fit uses it)
+          and a source + noise stream built with the same generators as the branch templates.
 
         Args:
             gs: The build-time general block (mutated in place).
@@ -843,19 +849,27 @@ class AllSourcesGlobalFit(EreborFit):
             # equal-arm orbits, here and in the engine.
             orbits = gs.orbits if gs.gpus is None else gs.gpu_orbits
             specs = []
+            binaries = []   # galactic binaries, then verification binaries: one row each
             if "gb" in self._branch_names:
                 params = (
                     gs.gb_injection_params
                     if gs.gb_injection_params is not None
                     else GB_INJECTION_PARAMS
                 )
+                binaries.append(np.atleast_2d(np.asarray(params, dtype=float)))
+            if "vgb" in self._branch_names:
+                # The binaries of the public table, the same as in prepare_vgb_branch. With the
+                # mojito table, synthetic data have never held them; it stays like this, so that
+                # such a run can be continued.
+                table, table_source = load_vgb_table(gs.mojito_data_path, self.vgb.table)
+                if table_source == "public":
+                    binaries.append(vgb_physical_rows(table))
+            if binaries:
                 specs.append(
                     (
                         SyntheticGBProcessingStep,
                         dict(
-                            injection_params=np.atleast_2d(
-                                np.asarray(params, dtype=float)
-                            ),
+                            injection_params=np.vstack(binaries),
                             tdi_chan=gs.tdi_chan,
                             use_tdi2=use_tdi2,
                             force_backend=force_backend,
