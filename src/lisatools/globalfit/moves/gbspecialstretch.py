@@ -135,7 +135,6 @@ from eryn.moves.eigenaxis import (
     project_out_direction,
 )
 from eryn.moves.multipletry import get_mt_computations, logsumexp
-from eryn.paraensemble import ParaEnsembleSampler
 from eryn.priors import ProbDistContainer, UniformDistribution
 from eryn.utils import PeriodicContainer
 from eryn.utils.utility import groups_from_inds
@@ -39130,6 +39129,8 @@ class GBSpecialRJSerialSearchMCMC(GBSpecialBase):
         if self._fdot_astro_col is not None:
             _off.append(self._fdot_astro_col)
         gibbs_sampling_setup[np.array(_off)] = False
+        from eryn.paraensemble import ParaEnsembleSampler
+
         para_sampler = ParaEnsembleSampler(
             ndim,
             nwalkers,
