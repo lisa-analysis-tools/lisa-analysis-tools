@@ -55,6 +55,8 @@ class FewIsOptionalTest(unittest.TestCase):
                 erebor.get_stock(name)
             with mock.patch.object(StockGlobalFit, "build_general", return_value="built"):
                 fit = erebor.all_sources()
+                for other in ("gb", "vgb", "mbh", "sobbh"):     # they need other packages
+                    fit.remove_branch(other)
                 try:
                     fit.build_general()
                 except ImportError as exc:

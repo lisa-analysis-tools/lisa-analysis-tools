@@ -1257,7 +1257,6 @@ dependencies = [
 all = [
     { name = "astropy" },
     { name = "bbhx" },
-    { name = "chainconsumer" },
     { name = "corner" },
     { name = "cudakima" },
     { name = "gbgpu" },
@@ -1308,7 +1307,6 @@ mojito = [
     { name = "mojito-processor" },
 ]
 plot = [
-    { name = "chainconsumer" },
     { name = "corner" },
     { name = "matplotlib" },
 ]
@@ -1319,7 +1317,6 @@ sampling = [
 ]
 testing = [
     { name = "astropy" },
-    { name = "chainconsumer" },
     { name = "corner" },
     { name = "cudakima" },
     { name = "gbgpu" },
@@ -1341,7 +1338,6 @@ requires-dist = [
     { name = "astropy", marker = "extra == 'mojito'" },
     { name = "bbhx", marker = "extra == 'mbhb'" },
     { name = "black", marker = "extra == 'dev'" },
-    { name = "chainconsumer", marker = "extra == 'plot'" },
     { name = "chainconsumer", marker = "extra == 'sampling'" },
     { name = "corner", marker = "extra == 'doc'" },
     { name = "corner", marker = "extra == 'plot'" },
