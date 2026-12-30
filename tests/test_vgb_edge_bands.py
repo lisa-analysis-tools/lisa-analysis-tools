@@ -61,6 +61,33 @@ class BandRuleTest(unittest.TestCase):
             [True, False, False, False, False, False, True])
 
 
+class PriorInformationTest(unittest.TestCase):
+    """What the known binaries add to the information matrix of the likelihood."""
+
+    def _information(self, dist_col=0):
+        from eryn.priors import UniformDistribution
+
+        other = SimpleNamespace(minimum=0.0, maximum=1.0)       # not uniform
+        box = {0: UniformDistribution(0.0, 40.0), 1: UniformDistribution(0.0, 2.0),
+               2: UniformDistribution(-5.0, 5.0), 3: other}
+        move = SimpleNamespace(
+            xp=np, branch_name="vgb", _dist_col=dist_col,
+            gpu_priors={"vgb": SimpleNamespace(priors_in=box)})
+        return GBSpecialBase._prior_information(move, 5)
+
+    def test_inverse_variance_of_a_uniform_prior(self):
+        np.testing.assert_allclose(self._information(), [0.0, 3.0, 0.12, 0.0, 0.0])
+
+    def test_only_the_distance_is_left_out(self):
+        np.testing.assert_allclose(
+            self._information(dist_col=None), [12.0 / 1600.0, 3.0, 0.12, 0.0, 0.0])
+
+    def test_only_the_known_binaries_use_it(self):
+        self.assertTrue(VGBSpecialStretchMove.infomat_add_prior)
+        self.assertFalse(GBSpecialBase.infomat_add_prior)
+        self.assertFalse(GBSpecialStretchMove.infomat_add_prior)
+
+
 class SwapGridTest(unittest.TestCase):
     """The swap units visit every open band once and open that band's residual."""
 
@@ -197,6 +224,11 @@ def _small_vgb_fit(f0_mhz, dist_kpc):
     step in it is 1e4 times wider than over nine months. The prior box is
     widened by about as much, so that the ratio of step to box is the one of a
     long run.
+
+    The information matrix comes from the lookup table, as in the long runs.
+    The other route takes a fixed step in the frequency derivative that is far
+    too small for so short a fit: numerical noise then sets that entry, and
+    the width of the step comes out 4e4 times too small.
     """
     import h5py
 
@@ -217,7 +249,7 @@ def _small_vgb_fit(f0_mhz, dist_kpc):
         InclinationAngle=np.linspace(1.0, 2.0, n), PolarisationAngle=np.linspace(0.6, 2.2, n),
         RightAscension=np.linspace(0.5, 5.0, n), Declination=np.linspace(-0.8, 0.8, n))
     env = dict(VGB_START_FACTOR="0", VGB_INMODEL_PROPOSAL="observable",
-               VGB_INMODEL_OBSERVABLE_EIGEN="axis")
+               VGB_INMODEL_OBSERVABLE_EIGEN="axis", SIGHET_INFOMAT_ENGINE="lookup")
     with tempfile.TemporaryDirectory() as root, \
             mock.patch.dict(os.environ, env), \
             mock.patch("lisatools.detector.LINEAR_INTERP_TIMESTEP", 600.0):  # memory
@@ -231,12 +263,13 @@ def _small_vgb_fit(f0_mhz, dist_kpc):
         g = fit.general
         g.nf, g.nt, g.dt = 720, 60, 5.0
         g.min_freq, g.max_freq = 2.5e-4, 2.1e-3
-        g.nwalkers, g.num_iterations, g.random_seed = 2, 4, 11
+        g.nwalkers, g.num_iterations, g.random_seed = 2, 10, 11
         fit.vgb.chirp_mass_basis = True          # the ridge move needs Mc sampled
         fit.vgb.ntemps = 2
         fit.vgb.betas = np.array([1.0, 0.8])     # close, so that most swaps are accepted
         fit.vgb.num_repeat_proposals = 10
         fit.vgb.fdot_astro_ratio_max = 6.0e4
+        fit.vgb.sighet_ref_build = fit.vgb.sighet_anchor_engine = "lookup"
         fit.recipe.stages[0].moves.append(Move("vgb_ridge_gibbs", branch="vgb"))
         fit.build()
         yield fit
@@ -294,10 +327,24 @@ class EdgeBandFitTest(unittest.TestCase):
         self.assertTrue(np.all(prop > 0))
         np.testing.assert_array_equal(prop[0], prop[1])
         np.testing.assert_array_equal(prop[2], prop[1])
-        self.assertTrue(np.all(self.band_info["band_num_accepted"][self.bands] > 0))
         swaps = self.band_info["band_swaps_proposed"]
         self.assertTrue(np.all(swaps[self.bands] > 0))
         self.assertEqual(np.unique(swaps).size, 1)      # the same number in every band
+
+    def test_every_binary_accepts_a_good_share_of_its_steps(self):
+        """At least 30 %, in every band and at both temperatures.
+
+        The lowest binary is faint, and its frequency derivative is measured
+        to 5000 times the width of the prior box. A step with the width of the
+        likelihood alone ends outside the box: 0.5 % was accepted. With the
+        information of the prior in the matrix the share was 0.61 to 0.84 in
+        the six cells over 12 seeds of 80 steps. It spreads like a binomial
+        share, so with the 200 steps here a value below 0.3 by chance has a
+        probability below 1e-15.
+        """
+        share = (self.band_info["band_num_accepted"] / np.maximum(
+            self.band_info["band_num_proposed"], 1))[self.bands]
+        self.assertGreater(share.min(), 0.3, np.array2string(share, precision=2))
 
     def test_the_likelihood_in_the_edge_bands_is_complete(self):
         """The change credited step by step equals the change of the residual.

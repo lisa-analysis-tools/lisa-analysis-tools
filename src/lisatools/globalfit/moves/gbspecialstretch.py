@@ -17399,6 +17399,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     #: The proposal-factor cache (gb_chol_cache); None reads GB_CHOL_CACHE.
     chol_cache = None
 
+    #: Add the information of the uniform priors to every source's matrix
+    #: (:meth:`_prior_information`). True only on VGBSpecialStretchMove.
+    infomat_add_prior = False
+
     #: one-walker replica mode: this rank's static band range (global band
     #: indices, half-open) and its replica identity; None/0/1 otherwise
     _owned_band_range = None
@@ -17712,6 +17716,39 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         w = self.xp.asarray(gb_prior_box_scales(lo, hi))
         self._eigen_axis_widths_cache = w
         return w
+
+    def _prior_information(self, ndim):
+        """Information of the branch's uniform priors, per sampled column.
+
+        ``12 / width**2``, the inverse variance of a uniform prior; 0 for a
+        column without one. Added to the information matrix of the likelihood
+        (``infomat_add_prior``) it gives the step the width of the posterior,
+        not of the likelihood alone. This matters where the data say less than
+        the prior: below about 1 mHz the frequency derivative of a faint
+        binary is measured to 10 to 1e5 times the width of its prior box, so
+        nearly every step that touches it ends outside the box.
+
+        The step scales are fixed for a block of repeats but taken from the
+        source's position at its start, so what is added must not depend on
+        that position. It does not for the ratio, whose entry in the
+        observable basis is ``12 / (width * fdot_gr)**2`` with ``f0`` and
+        ``Mc`` that the step leaves alone, nor for the angles. It would for
+        the distance: the step is in ``ln A``, where the entry is proportional
+        to ``dist**2``. A binary without information then gave a distance
+        4 % of the box too large, so the distance is left out.
+
+        Args:
+            ndim (int): Sampled dimension.
+
+        Returns:
+            xp.ndarray: ``(ndim,)``, in ``1 / unit**2`` of the sampling basis.
+        """
+        info = np.zeros(int(ndim))
+        for col, dist in self.gpu_priors[self.branch_name].priors_in.items():
+            if (isinstance(col, (int, np.integer)) and int(col) != self._dist_col
+                    and isinstance(dist, UniformDistribution)):
+                info[int(col)] = 12.0 / (float(dist.maximum) - float(dist.minimum)) ** 2
+        return self.xp.asarray(info)
 
     # ---- observable-basis in-model proposal ----------------------------
     # The map and its measure are proved in tests/test_gb_observable_basis*
@@ -18385,6 +18422,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             J = self._infomat_jacobian(coords, _test_inds, s, **_leaf_kw)
 
         info_y = xp.einsum("nai,nab,nbj->nij", J, info_phys, J)
+        if getattr(self, "infomat_add_prior", False):
+            info_y = info_y + xp.diag(self._prior_information(ndim) * s * s)[None]
 
         # OBSERVABLE + EIGENBASIS: pull the same information matrix into
         # the internal observable basis while it is in hand (a from_internal
@@ -36105,6 +36144,10 @@ class VGBSpecialStretchMove(GBSpecialBase):
     # physical source, so the cold-chain nearest-in-frequency borrow table
     # would hand one source another's covariance.
     infomat_per_block = True
+
+    # The prior counts in the width of a step. Many of these binaries are
+    # faint and slow: their frequency derivative is not measured at all.
+    infomat_add_prior = True
 
     # ---- the observable composite, reduced (user ruling 2026-09-15) ----
     # The GB machinery is PARAMETERIZED by these three, not duplicated:
