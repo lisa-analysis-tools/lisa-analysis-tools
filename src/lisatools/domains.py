@@ -2743,9 +2743,9 @@ class WDMSettings(DomainSettingsBase):
     ``min_time = edge_crop * layer_dt``, ``max_time = (Nt - edge_crop) * layer_dt``.
 
     Args:
-        Nf: Number of frequency layers (an even integer; not checked here,
-            :meth:`adjust_to_even_bins` picks an even pair).
-        Nt: Number of time pixels per layer (an even integer).
+        Nf: Number of frequency layers, an even integer
+            (:meth:`adjust_to_even_bins` picks an even pair).
+        Nt: Number of time pixels per layer, an even integer.
         dt: Underlying time-domain sample step in seconds.
         t0: Start time in seconds. Defaults to ``0.0``. Carried through
             ``kwargs`` and compared by :meth:`sub_box_slices`; it does not shift
@@ -2771,7 +2771,7 @@ class WDMSettings(DomainSettingsBase):
         **kwargs: Forwarded to :class:`DomainSettingsBase` (e.g. ``force_backend``).
 
     Raises:
-        ValueError: If a band edge is negative.
+        ValueError: If ``Nf`` or ``Nt`` is odd, or a band edge is negative.
         AssertionError: If ``window`` is given without ``omega`` or with a length
             other than ``Nt``.
 
@@ -2824,6 +2824,13 @@ class WDMSettings(DomainSettingsBase):
         is_complex: bool = False,
         **kwargs
     ):
+        for name, size in (("Nf", Nf), ("Nt", Nt)):
+            if int(size) != size or size < 2 or size % 2:
+                raise ValueError(
+                    f"{name}={size!r}: a WDM grid needs an even number of frequency layers "
+                    "(Nf) and of time pixels (Nt); with an odd one the transform loses part "
+                    "of the signal. WDMSettings.adjust_to_even_bins picks a valid pair."
+                )
         DomainSettingsBase.__init__(self, **kwargs)
         self.Nt = Nt
         self.Nf = Nf
