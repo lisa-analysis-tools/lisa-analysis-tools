@@ -91,8 +91,6 @@ except ModuleNotFoundError:
 # (or raw arrays via the AnalysisContainer/template APIs) directly.
 from lisatools.domains import FDSettings, WDMSettings
 
-from bbhx.utils.transform import SSB_to_LISA
-from gbgpu.gbgpu import GBGPU
 from eryn.moves.tempering import TemperatureControl, make_ladder
 from eryn.prior import ProbDistContainer
 

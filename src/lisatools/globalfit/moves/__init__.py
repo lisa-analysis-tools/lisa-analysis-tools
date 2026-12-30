@@ -22,21 +22,51 @@ Legacy names kept in the import surface but built by no recipe builder: ``MBHSpe
 ``TDMBHSpecialMove`` (:mod:`~lisatools.globalfit.moves.mbhspecialmove`; the MBH branch runs
 ``MBHBatchedLikeMove`` or the base ``ResidualAddOneRemoveOneMove``) and ``MultiGPUPSDMove``
 (a deprecated alias of ``PSDMove(acs, priors, dcga=...)``).
+
+The classes and the submodules are imported when they are asked for, so
+``from lisatools.globalfit.moves import PSDMove`` loads the noise move and not the others.
 """
 
-from .addremovemove import ResidualAddOneRemoveOneMove
-from .functionmove import FunctionMove
-from .gbspecialstretch import (
-    GBSpecialRJPriorMove,
-    GBSpecialRJFStatGridMove,
-    GBSpecialRJRefitMove,
-    GBSpecialRJSerialSearchMCMC,
-    GBSpecialStretchMove,
-    VGBSpecialStretchMove,
-)
-from .globalfitmove import GFCombineMove, GlobalFitMove, Move, MoveBuildContext
-from .mbhspecialmove import MBHSpecialMove, TDMBHSpecialMove
-from .psdmove import PSDMove, MultiGPUPSDMove
-from .sobbhspecialmove import SOBBHChunkedLikeMove
-from .mbhbatchedmove import MBHBatchedLikeMove
-from .emridirectmove import EMRIDirectLikeMove
+import importlib
+import pkgutil
+
+#: Public class -> the submodule that defines it.
+_DEFINED_IN = {
+    "ResidualAddOneRemoveOneMove": "addremovemove",
+    "EMRIDirectLikeMove": "emridirectmove",
+    "FunctionMove": "functionmove",
+    "GBSpecialRJFStatGridMove": "gbspecialstretch",
+    "GBSpecialRJPriorMove": "gbspecialstretch",
+    "GBSpecialRJRefitMove": "gbspecialstretch",
+    "GBSpecialRJSerialSearchMCMC": "gbspecialstretch",
+    "GBSpecialStretchMove": "gbspecialstretch",
+    "VGBSpecialStretchMove": "gbspecialstretch",
+    "GFCombineMove": "globalfitmove",
+    "GlobalFitMove": "globalfitmove",
+    "Move": "globalfitmove",
+    "MoveBuildContext": "globalfitmove",
+    "MBHBatchedLikeMove": "mbhbatchedmove",
+    "MBHSpecialMove": "mbhspecialmove",
+    "TDMBHSpecialMove": "mbhspecialmove",
+    "MultiGPUPSDMove": "psdmove",
+    "PSDMove": "psdmove",
+    "SOBBHChunkedLikeMove": "sobbhspecialmove",
+}
+_SUBMODULES = frozenset(module.name for module in pkgutil.iter_modules(__path__))
+
+__all__ = sorted(_DEFINED_IN)
+
+
+def __getattr__(name):
+    if name in _DEFINED_IN:
+        value = getattr(importlib.import_module(f"{__name__}.{_DEFINED_IN[name]}"), name)
+    elif name in _SUBMODULES:
+        value = importlib.import_module(f"{__name__}.{name}")
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted({*globals(), *_DEFINED_IN, *_SUBMODULES})

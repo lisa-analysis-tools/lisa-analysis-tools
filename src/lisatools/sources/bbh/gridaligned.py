@@ -21,7 +21,8 @@ from __future__ import annotations
 import numpy as np
 
 from ...utils.constants import *
-from .waveform import PhenomTHMTDIWaveform, jax, jnp
+from ...jax.configure import configure_jax
+from .waveform import PhenomTHMTDIWaveform
 from ...utils.exceptions import BatchNotLaunchable
 from ...utils.utility import get_array_module
 
@@ -76,9 +77,8 @@ class GridAlignedPhenomTHMTDIWaveform(PhenomTHMTDIWaveform):
     Raises:
         ValueError: At generation time, if ``waveform_t0 - data_t0`` is not a multiple of
             ``dt`` (to 1e-9 s) or the phentax model is coarse-grained.
-        ImportError: Without jax / phentax (already at construction, from
-            :class:`~lisatools.sources.bbh.waveform.PhenomTHMWaveformBase`; the generation-time
-            check in :meth:`_check_alignable` is a second guard).
+        ImportError: Without jax / phentax, at construction (from
+            :class:`~lisatools.sources.bbh.waveform.PhenomTHMWaveformBase`).
     """
 
     #: Per-instance escape hatch; see the class docstring. Class attribute, ``True``;
@@ -100,15 +100,8 @@ class GridAlignedPhenomTHMTDIWaveform(PhenomTHMTDIWaveform):
 
     # -- preconditions -----------------------------------------------------
     def _check_alignable(self) -> None:
-        """Raise unless the lattice alignment can be delivered (jax present, no coarse grain,
-        ``waveform_t0`` on the data lattice); called by :meth:`_aligned_polarizations`."""
-        if jax is None:  # pragma: no cover - exercised only without jax
-            raise ImportError(
-                "grid-aligned generation needs jax (and phentax); this class "
-                "imports cleanly without them so that lisatools.sources.bbh "
-                "stays importable, but it cannot generate."
-            )
-        """Refuse to claim an alignment we cannot actually deliver.
+        """Raise unless the lattice alignment can be delivered (no coarse grain,
+        ``waveform_t0`` on the data lattice); called by :meth:`_aligned_polarizations`.
 
         Both of these are silent-wrongness risks rather than crashes, so they
         are checked rather than assumed.
@@ -314,6 +307,9 @@ class GridAlignedPhenomTHMTDIWaveform(PhenomTHMTDIWaveform):
         # Evaluation times, by INTEGER arithmetic. Inside a row's own window the
         # columns therefore carry bit-identical values to the per-row grid this
         # replaces -- the equivalence was checked directly (max|diff| = 0.0).
+        jax = configure_jax()
+        import jax.numpy as jnp
+
         jj = jnp.arange(n_grid, dtype=jnp.int64)
         n_col = (k0 + jj)[None, :] - jnp.asarray(k_merge)[:, None]
         eval_sec = n_col.astype(jnp.float64) * dt - jnp.asarray(m_frac)[:, None]

@@ -32,16 +32,17 @@ import types
 import typing
 from typing import Optional, Sequence, TypeVar, Union
 
-from gpubackendtools.exceptions import *
+# The registry catches the exception classes of this module. gpubackendtools.exceptions has
+# another class of the same name, which it does not catch.
 from gpubackendtools.gpubackendtools import (
     BackendMethods,
+    BackendUnavailableException,
     CpuBackend,
     Cuda11xBackend,
     Cuda12xBackend,
-    Cuda13xBackend
+    Cuda13xBackend,
+    MissingDependencies,
 )
-
-from ..utils.exceptions import *
 
 
 @dataclasses.dataclass
@@ -324,10 +325,8 @@ class LISAToolsCpuBackend(CpuBackend, LISAToolsBackend):
 
         Raises:
             BackendUnavailableException: If either native module cannot be imported (e.g. the
-                CPU extension was not built). This is the ``gpubackendtools.exceptions``
-                class, not the ``gpubackendtools.gpubackendtools`` one the backend registry
-                catches, so it propagates out of ``get_backend`` / ``has_backend`` instead of
-                marking the backend unavailable (the CUDA loaders behave the same way).
+                CPU extension was not built). The registry then marks the backend as
+                unavailable; the CUDA loaders behave the same way.
         """
         try:
             import gbt_backend_cpu.interp
@@ -412,9 +411,8 @@ class LISAToolsCuda11xBackend(Cuda11xBackend, LISAToolsBackend):
 
         Raises:
             BackendUnavailableException: If either native module cannot be imported.
-            NameError: If ``cupy`` cannot be imported: the loader then reaches
-                ``raise MissingDependencies(...)``, a name this module does not import.
-                Normally pre-empted by the base class's CuPy check.
+            MissingDependencies: If ``cupy`` cannot be imported. Normally pre-empted by the
+                base class's CuPy check.
         """
         try:
             import gbt_backend_cuda11x.interp
@@ -505,9 +503,8 @@ class LISAToolsCuda12xBackend(Cuda12xBackend, LISAToolsBackend):
 
         Raises:
             BackendUnavailableException: If either native module cannot be imported.
-            NameError: If ``cupy`` cannot be imported: the loader then reaches
-                ``raise MissingDependencies(...)``, a name this module does not import.
-                Normally pre-empted by the base class's CuPy check.
+            MissingDependencies: If ``cupy`` cannot be imported. Normally pre-empted by the
+                base class's CuPy check.
         """
         try:
             import gbt_backend_cuda12x.interp
@@ -596,9 +593,8 @@ class LISAToolsCuda13xBackend(Cuda13xBackend, LISAToolsBackend):
 
         Raises:
             BackendUnavailableException: If either native module cannot be imported.
-            NameError: If ``cupy`` cannot be imported: the loader then reaches
-                ``raise MissingDependencies(...)``, a name this module does not import.
-                Normally pre-empted by the base class's CuPy check.
+            MissingDependencies: If ``cupy`` cannot be imported. Normally pre-empted by the
+                base class's CuPy check.
         """
         try:
             import gbt_backend_cuda13x.interp
