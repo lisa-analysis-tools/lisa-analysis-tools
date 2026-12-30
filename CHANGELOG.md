@@ -62,6 +62,7 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `lisatools.open_store("my_run.h5")` reads the output of a fit: samples as tables with named columns,
   likelihoods, noise, residuals. (#116)
 - Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
+- The verification binaries of Kupfer et al. (2024), used where the mojito data are missing. (#124)
 
 **Installing**
 
