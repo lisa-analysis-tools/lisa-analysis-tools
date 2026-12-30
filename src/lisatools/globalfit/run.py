@@ -3033,6 +3033,11 @@ class GlobalFit:
         if noise_identity:
             if int(backend.iteration) == 0:
                 backend.write_noise_model_identity(noise_identity)
+                _component = (general_info.sensitivity_init_kwargs or {}).get(
+                    "instrument_component_kwargs") or {}
+                if _component.get("ltts") is not None:
+                    backend.write_link_delays(
+                        _component["ltts"], domain_settings, noise_identity)
             else:
                 stored = backend.read_noise_model_identity()
                 if stored is None:

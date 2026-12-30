@@ -18,6 +18,7 @@ from ..domains import (
     STFTSettings,
     WDMSettings,
 )
+from ..sensitivity import UNEQUAL_ARM_LINKS, LinkDelayTable, UnequalArmInstrumentNoise
 from ..utils.utility import asnumpy
 from . import midit_checkpoint
 from .plot import RunResultsProduction
@@ -930,6 +931,66 @@ class GFHDFBackend(eryn_HDFBackend):
                     value = str(value)
                 out[key] = value
             return out
+
+    def write_link_delays(self, delays, settings: DomainSettingsBase, identity: dict) -> None:
+        """Record the light travel times that an unequal-arm noise model uses.
+
+        With them, the noise can be rebuilt without the file that they came from. One group
+        ``link_delays`` next to the noise-model identity, with the dataset ``delays``: ``(6,)``
+        seconds in the order of the attribute ``links``, or one such row per time column of the
+        grid, averaged over the column as the noise model does it. ``times`` holds the centres
+        of the columns on the clock of ``data_t0``, an attribute like the fingerprints
+        ``digest`` (of this group) and ``ltts_digest`` (of the noise-model identity it belongs
+        to). A run does not read them. Replaces an earlier record.
+
+        Args:
+            delays: The ``ltts`` of the run's
+                :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise`.
+            settings: The grid of the run.
+            identity: The run's noise-model identity.
+        """
+        from .engine import array_digest
+
+        used = np.asarray(UnequalArmInstrumentNoise(delays)._resolve_ltts(settings), dtype=float)
+        data_t0 = float(getattr(delays, "data_t0", identity["data_t0"]))
+        times = (np.empty(0) if used.ndim == 1
+                 else LinkDelayTable.slice_centres(settings) + data_t0)
+        with self.open("a") as f:
+            if "link_delays" in f[self.name]:
+                del f[self.name]["link_delays"]
+            group = f[self.name].create_group("link_delays")
+            group.create_dataset("delays", data=used)
+            group.create_dataset("times", data=times)
+            group.attrs.update(
+                links=UNEQUAL_ARM_LINKS, data_t0=data_t0, digest=array_digest(times, used),
+                ltts_digest=identity["ltts_digest"])
+
+    def read_link_delays(self) -> Optional[np.ndarray]:
+        """The light travel times that :meth:`write_link_delays` recorded.
+
+        Returns:
+            np.ndarray | None: ``(6,)`` or ``(Nt, 6)`` seconds, which
+            :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise` takes as ``ltts``; ``None``
+            for equal arms and for a store written before the record existed.
+
+        Raises:
+            ValueError: They do not fit their fingerprint, or belong to another noise model.
+        """
+        from .engine import array_digest
+
+        with self.open() as f:
+            group = f[self.name].get("link_delays")
+            if group is None:
+                return None
+            delays, times, attrs = group["delays"][()], group["times"][()], dict(group.attrs)
+        identity = self.read_noise_model_identity() or {}
+        if (array_digest(times, delays) != attrs["digest"]
+                or attrs["ltts_digest"] != identity.get("ltts_digest")
+                or list(attrs["links"]) != list(UNEQUAL_ARM_LINKS)):
+            raise ValueError(
+                f"The light travel times in {self.filename} are damaged, or do not belong to its "
+                "noise model.")
+        return delays
 
     def write_branch_records(self, transforms: dict) -> None:
         """Record how each branch is to be read: its sub-backend class and its transform.

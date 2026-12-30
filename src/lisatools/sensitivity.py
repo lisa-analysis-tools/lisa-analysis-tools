@@ -5074,6 +5074,23 @@ class LinkDelayTable:
         """``(6,)`` mean over the whole table (the stationary approximation)."""
         return self.ltts.mean(axis=0)
 
+    @staticmethod
+    def slice_centres(settings: domains.DomainSettingsBase) -> np.ndarray:
+        """Centres of the time slices that :meth:`slice_averages` averages over.
+
+        Args:
+            settings: A domain with a time axis.
+
+        Returns:
+            np.ndarray: ``(Nt,)`` seconds from the start of the data, for every column of the
+            full grid, cropped or not.
+        """
+        nt_full = getattr(settings, "Nt", None)
+        layer_dt = getattr(settings, "layer_dt", None)
+        if nt_full is not None and layer_dt is not None:
+            return np.arange(int(nt_full), dtype=float) * float(layer_dt)
+        return asnumpy(settings.t_arr).astype(float).ravel()
+
     def slice_averages(self, settings: domains.DomainSettingsBase) -> np.ndarray:
         """``(Nt, 6)`` delays, each the mean over one domain time slice.
 
@@ -5107,12 +5124,7 @@ class LinkDelayTable:
         # while ``edge_crop_wavelets == 0`` (every noise-only fit to date),
         # a hard shape error the moment a cropped grid samples unequal arms
         # (all_sources / v8; observed 2026-08-28: 2121 vs Nt=2160).
-        nt_full = getattr(settings, "Nt", None)
-        layer_dt = getattr(settings, "layer_dt", None)
-        if nt_full is not None and layer_dt is not None:
-            centres = np.arange(int(nt_full), dtype=float) * float(layer_dt)
-        else:
-            centres = asnumpy(t_arr).astype(float).ravel()
+        centres = self.slice_centres(settings)
         nt = centres.size
         width = float(centres[1] - centres[0]) if nt > 1 else 1.0
         edges = np.concatenate([centres - 0.5 * width, [centres[-1] + 0.5 * width]])
