@@ -965,9 +965,10 @@ def info_matrix(
     (:func:`~lisatools.globalfit.moves.eigen_refresh.eigen_table_from_waveform`).
 
     Args:
-        eps: Absolute **derivative** step size. A ``float`` applies to every parameter;
-            an array is paired positionally with ``deriv_inds`` (``eps[k]`` is the step
-            of parameter ``deriv_inds[k]``).
+        eps: Absolute **derivative** step size. A number applies to every parameter. An
+            array has one step per parameter, ``len(params)``, also with a subset in
+            ``deriv_inds``; or one per entry of ``deriv_inds``, in that order, when that
+            is shorter.
         waveform_model: Callable waveform generator with signature
             ``(*params, *waveform_args, **waveform_kwargs)`` (see :func:`h_var_p_eps`).
         params: Source parameters (``np.ndarray``).
@@ -1007,8 +1008,16 @@ def info_matrix(
 
     num_info_params = len(deriv_inds)
 
-    if isinstance(eps, float):
-        eps = np.full_like(params, eps)
+    eps = np.asarray(eps, dtype=float)
+    if eps.ndim == 0:
+        eps = np.full(num_info_params, float(eps))
+    elif len(eps) == num_params:
+        eps = eps[np.asarray(deriv_inds, dtype=int)]
+    elif len(eps) != num_info_params:
+        raise ValueError(
+            f"eps has {len(eps)} steps: expected one, {num_params} (one per parameter) or "
+            f"{num_info_params} (one per entry of deriv_inds)."
+        )
 
     # collect derivatives over the variables of interest
     dh = []

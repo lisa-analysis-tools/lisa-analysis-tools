@@ -723,10 +723,7 @@ class AmplitudeFromSNR:
 
         if xp == cp and not isinstance(self.fd, cp.ndarray):
             self.fd = xp.asarray(self.fd)
-        try:
-            inds_fd = xp.searchsorted(self.fd, f0, side="right") - 1
-        except:
-            breakpoint()
+        inds_fd = xp.searchsorted(self.fd, f0, side="right") - 1
         if walker_inds is None:
             walker_inds = xp.zeros_like(f0, dtype=int)
 
@@ -1172,23 +1169,6 @@ class FullGaussianMixtureModel(LISAToolsParallelModule):
             xp.argsort(inds_sort[unique_points])
         ]
         return logpdf_out
-        """# breakpoint()
-
-        # map to reduced domain
-        x_mapped = (self.map_input(points_sorted[:, None, :], self.mins[None, :, :], self.maxs[None, :, :]))[:, self.indexing]
-        
-        diff = x_mapped - self.means[None, :, :]
-        log_main_part = -1./2. * xp.einsum("...k,...k", diff, xp.einsum("...jk,...k->...j", self.invcovs, diff))
-        log_norm_factor = (k / 2) * xp.log(2 * np.pi) + (1 / 2) * xp.log(self.dets)
-        log_weighted_pdf = (xp.log(self.weights) + log_norm_factor)[None, :] + log_main_part
-        
-        logpdf_full_dist_tmp = logsumexp(log_weighted_pdf, axis=-1, xp=xp)
-        logpdf_full_dist = logpdf_full_dist_tmp[xp.argsort(inds_sort)]
-
-        breakpoint()
-        assert xp.allclose(logpdf_full_dist, logpdf_out)
-
-        return logpdf_full_dist"""
 
     def _logpdf_xp(self, x, batch_size: int = 4096):
         """xp mirror of the compiled ``compute_logpdf`` kernel.

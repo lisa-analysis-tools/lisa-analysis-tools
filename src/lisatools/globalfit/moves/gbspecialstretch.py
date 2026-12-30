@@ -30579,6 +30579,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             if not np.abs(check).max() < 1e-4:
                 new_part.log_like[0] = self.check_ll_inject(model, band_sorter)
                 start_diffs = np.abs(new_part.log_like[0] - ll_after)
+            else:
+                self._warn_start_excess(start_diffs)
             sess.start_diffs = start_diffs
 
             num_active_leaves = work.inds[0].sum(axis=-1)  # cold chain only
@@ -35338,6 +35340,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             new_state.log_like[0] = self.check_ll_inject(model, band_sorter)
             #? update start diffs
             start_diffs = np.abs(new_state.log_like[0] - ll_after)
+        else:
+            self._warn_start_excess(start_diffs)
 
         # print("CHECKING 0:", store_max_diff, self.is_rj_prop)
         # self.check_ll_inject(new_state, verbose=True)
@@ -35784,6 +35788,28 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         self._fstat_nm_lanes = None
 
         return new_state, accepted
+
+    def _warn_start_excess(self, start_diffs):
+        """Warn when a proposal starts with a residual that fits better than stored.
+
+        The check at the start of a proposal rebuilds the residual when its
+        log-likelihood is BELOW the stored one by 5e-5 or more (the check doubles
+        a negative difference and compares it with 1e-4). A positive difference
+        cancels in that check: it goes into ``start_diffs``, which the later
+        drift checks subtract. Nothing is changed here, it is only made visible.
+
+        Args:
+            start_diffs (np.ndarray): ``(nwalkers,)`` absolute differences of a
+                start that was not rebuilt, so all that are not tiny are positive.
+        """
+        diffs = _to_numpy(start_diffs)
+        worst = int(np.argmax(diffs))
+        if diffs[worst] >= 5e-5:
+            logger.warning(
+                "%s%s: at the start of the proposal the log-likelihood of the residual is "
+                "above the stored one by up to %.3e (walker %d). The stored value is kept, "
+                "and the drift checks of this proposal leave the difference out.",
+                self._rank_tag(), self.name, float(diffs[worst]), worst)
 
     def check_ll_inject(self, model, band_sorter, verbose=False):
         """Rebuild the residual from the non-GB snapshot plus the sorter's cold sources.
@@ -38782,12 +38808,9 @@ class PriorTransformFn:
 
         f_min_here = self.f_min[groups_running]
         f_max_here = self.f_max[groups_running]
-        try:
-            coords[:, :, :, 1] = (coords[:, :, :, 1] - f_min_here[:, None, None]) / (
-                f_max_here[:, None, None] - f_min_here[:, None, None]
-            )
-        except:
-            breakpoint()
+        coords[:, :, :, 1] = (coords[:, :, :, 1] - f_min_here[:, None, None]) / (
+            f_max_here[:, None, None] - f_min_here[:, None, None]
+        )
 
         fdot_min_here = self.fdot_min[groups_running]
         fdot_max_here = self.fdot_max[groups_running]
@@ -39238,8 +39261,11 @@ class GBSpecialRJSerialSearchMCMC(GBSpecialBase):
             new_state.branches_coords, logp=new_state.log_prior
         )
 
-        if np.any(np.isinf(new_state.log_prior)):
-            breakpoint()
+        n_out = int((~self.xp.isfinite(new_state.log_prior)).sum())
+        if n_out:
+            raise ValueError(
+                f"[{self.name}] serial search, second stage: {n_out} of "
+                f"{new_state.log_prior.size} starting points have no finite prior.")
 
         para_sampler_2.run_mcmc(new_state, nsteps_2, burn=burn_2, progress=getattr(self, "progress", False))
 

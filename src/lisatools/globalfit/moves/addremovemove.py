@@ -366,10 +366,6 @@ def describe_inner_moves(moves, weights) -> str:
             part += f" (cross-walker, mode frac {float(move.mode_frac):.2f})"
         parts.append(part)
     return " | ".join(parts)
-# Hard-coded off (no knob): when True, the non-finite / suspicious-lnL warning
-# paths of this module drop into breakpoint().
-DEBUG_MODE = False
-
 if TYPE_CHECKING:
     from ...sources.waveformbase import TDWaveformBase
     from ...domaincomputation import DomainComputationGroupArray
@@ -3383,8 +3379,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
                 f"Non-finite likelihoods encountered: {likelihoods}. "
                 "This could be a sign of numerical issues."
             )
-            if DEBUG_MODE:
-                breakpoint()
 
         likelihoods = np.where(
             np.isfinite(likelihoods), likelihoods, -1e300
@@ -4827,8 +4821,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         if self.check_ll_mode == "strict":
             raise ValueError(msg)
         logger.warning(msg)
-        if DEBUG_MODE:
-            breakpoint()
 
     def _verify_prev_logl(self, prev_logl, old_coords_in, data_index_in, leaf):
         """Cross-check the move's scoring path against the ACS container path.
@@ -4899,8 +4891,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         if self.check_ll_mode == "strict":
             raise ValueError(msg)
         logger.warning(msg)
-        if DEBUG_MODE:
-            breakpoint()
 
     #: Leaf currently being processed by the per-leaf proposal loop. The
     #: transform helper below reads it because some transform call sites
@@ -5486,8 +5476,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
             # -1e300 is the out-of-domain sentinel, not a numerical issue.
             if np.any((prev_logl < -1e10) & (prev_logl > -1e299)) or np.any(prev_logl > 1e30):
                 logger.warning(f"Very low log likelihood encountered in propose: min = {prev_logl.min()}, max = {prev_logl.max()}. This could be a sign of numerical issues.")
-                if DEBUG_MODE:
-                    breakpoint()
 
             prev_logp = (
                 self.priors[self.branch_name]
@@ -5623,15 +5611,10 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
                                     data_index=data_index,
                                 )
                     
-                    if DEBUG_MODE:
-                        logger.debug(f"average proposed logl: {logl[in_prior].mean()}.")
-    
                     # -1e300 is the out-of-domain sentinel, not a numerical issue.
                     _logl_in = logl[in_prior]
                     if np.any((_logl_in < -1e10) & (_logl_in > -1e299)) or np.any(_logl_in > 1e30):
                         logger.warning(f"Suspicious likelihood encountered in propose: min = {logl[~np.isinf(logp)].min()}, max = {logl[~np.isinf(logp)].max()}. This could be a sign of numerical issues.")
-                        if DEBUG_MODE:
-                            breakpoint()
                     # print(f"new logl: {logl}. elapsed: {time.time() - tic}")
 
                     logl = logl.reshape(self.ntemps, nwalkers_here)
@@ -5878,8 +5861,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         if np.any(current_ll < 0.0):
             logger.warning(f"The ACS likelihood should always be positive given the psd contribution, but got {current_ll.min()}")
             logger.warning(f"The minimum proposed likelihood was {prev_logl.min()}.")
-            if DEBUG_MODE:
-                breakpoint()
 
         _free_pool()
         # TODO: add check with last used logl

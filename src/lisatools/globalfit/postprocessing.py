@@ -76,7 +76,7 @@ from tqdm import tqdm
 
 from ..analysiscontainer import AnalysisContainerArray
 from ..datacontainer import DataResidualArray
-from ..domains import FDSettings, STFTSettings, TDSettings
+from ..domains import DomainBase, FDSettings, STFTSettings, TDSettings
 from ..utils.utility import windowfun
 from .gathergalaxy import gather_gb_samples
 
@@ -1948,10 +1948,8 @@ class SubmissionWriter(BackendConsumer):
         ``overlap_lim=0.7``, ``snr_diff_lim=20``), with the sensitivity of
         the maximum-likelihood walker. Groups with more than
         ``nwalkers * 5 / 2`` members are kept, NaN-padded to the largest,
-        transformed to the physical basis and sorted by mean ``f0``. That
-        mean includes the NaN padding, so every group shorter than the
-        largest has a NaN mean (``argsort`` puts those last, unsorted) and
-        then fails in :meth:`_get_gb_label`.
+        transformed to the physical basis and sorted by mean ``f0`` (of the
+        members, without the padding).
 
         Returns:
             tuple[np.ndarray, np.ndarray]: ``(n_max_members, n_groups,
@@ -2040,7 +2038,7 @@ class SubmissionWriter(BackendConsumer):
 
         # now sort by frequency
         frequency_idx = list(PARAMETER_INFO_REGISTRY["gb"].keys()).index("f0")
-        mean_frequencies = samples_fin[:, :, frequency_idx].mean(axis=0) # shape (nleaves_max,)
+        mean_frequencies = np.nanmean(samples_fin[:, :, frequency_idx], axis=0) # shape (nleaves_max,)
         sorted_indices = np.argsort(mean_frequencies)
         samples_fin = samples_fin[:, sorted_indices, :]
         inds_fin = inds_fin[:, sorted_indices]
@@ -2077,15 +2075,12 @@ class SubmissionWriter(BackendConsumer):
         """Get a label for a GB source based on its frequency.
 
         ``"<leaf_index:05d>_<int(mean f0 * 1e6)>"`` (``f0`` in Hz, so the
-        second part is the frequency in microhertz).
-
-        Raises:
-            ValueError: The mean is NaN (a NaN-padded group of
-                :meth:`_prepare_gb_samples`), which ``int`` cannot convert.
+        second part is the frequency in microhertz). The mean leaves out the
+        NaN padding of :meth:`_prepare_gb_samples`.
         """
         
         frequency_idx = list(PARAMETER_INFO_REGISTRY["gb"].keys()).index("f0")
-        mean_frequency = leaf_samples[:, frequency_idx].mean()
+        mean_frequency = np.nanmean(leaf_samples[:, frequency_idx])
         mean_frequency_microhz = int(mean_frequency * 1e6)
 
         xxxxx = f"{leaf_index:05d}"
@@ -2205,7 +2200,10 @@ class SubmissionWriter(BackendConsumer):
         posterior file, one structured dataset per leaf named by
         :attr:`get_source_label_registry` with the L3C columns of
         :data:`PARAMETER_INFO_REGISTRY` (after the output corrections and
-        removals) plus ``logprior`` / ``loglikelihood``. Then the source
+        removals) plus ``logprior`` / ``loglikelihood``. A leaf's dataset has
+        the samples in which the leaf is present. The samples of a clustered
+        source (``gb``) do not say which stored step they come from, so their
+        ``logprior`` / ``loglikelihood`` are NaN. Then the source
         metadata file (``sources/posterior_files/<label>`` path strings, the
         ``sources/detection`` table, the :class:`SourceMetadata` fields as
         attributes) and its JSON twin are written.
@@ -2235,6 +2233,10 @@ class SubmissionWriter(BackendConsumer):
         posterior_files_map: dict[str, str] = {}
         label_to_statistic: dict[str, float] = {}
 
+        log_prior, log_likelihood = self.log_prior, self.log_likelihood
+        if len(log_prior) != len(samples):
+            log_prior = log_likelihood = np.full(len(samples), np.nan)
+
         num_leaves = samples.shape[1]
         for leaf_count in range(0, num_leaves, MAX_SOURCES_PER_BATCH):
             leaves = slice(leaf_count, min(leaf_count + MAX_SOURCES_PER_BATCH, num_leaves))
@@ -2257,9 +2259,11 @@ class SubmissionWriter(BackendConsumer):
                         parameter_names=parameter_names,
                         leaf=leaf,
                         branch=branch,
-                        log_prior=self.log_prior,
-                        log_likelihood=self.log_likelihood,
+                        log_prior=log_prior,
+                        log_likelihood=log_likelihood,
                     )
+                    present = np.asarray(inds[:, leaf_count + leaf], dtype=bool)
+                    leaf_samples = {name: v[present] for name, v in leaf_samples.items()}
                     _save_posterior_dataset(f, source_label, leaf_samples)
 
                     posterior_files_map[source_label] = filepath
@@ -2434,8 +2438,7 @@ class SubmissionWriter(BackendConsumer):
 
         ``input_data.h5`` from ``curr.general_info.input_data_residual_array``
         and ``residuals.h5`` from ``acs``, both through
-        :func:`save_residuals` (see its note: a ``DomainBase`` input writes
-        no dataset).
+        :func:`save_residuals`.
 
         Args:
             acs (AnalysisContainerArray): The run's containers.
@@ -2484,19 +2487,19 @@ def save_residuals(data: AnalysisContainerArray | DataResidualArray, filepath: s
     A :class:`~lisatools.datacontainer.DataResidualArray` is written as
     dataset ``data`` (host copy of its array); an
     :class:`~lisatools.analysiscontainer.AnalysisContainerArray` as
-    ``residual_<i>``, one per container. ``filepath`` is overwritten.
+    ``residual_<i>``, one per container. A domain signal
+    (:class:`~lisatools.domains.DomainBase`: what the engine and the containers
+    hold) is written like a ``DataResidualArray``. ``filepath`` is overwritten.
 
     Args:
-        data: AnalysisContainerArray or DataResidualArray containing the residuals to save.
+        data: AnalysisContainerArray, DataResidualArray or DomainBase with the residuals.
         filepath: Path to the file where the residuals should be saved.
 
-    Note:
-        Only ``DataResidualArray`` objects produce a dataset. The engine's
-        ``input_data_residual_array`` and each ``AnalysisContainer.data_res_arr``
-        are :class:`~lisatools.domains.DomainBase` objects today, which are
-        skipped without error, so both submission files come out empty. For
-        residual snapshots of a running fit see
-        :mod:`lisatools.globalfit.residual_snapshot`.
+    Raises:
+        TypeError: ``data`` is none of these.
+
+    See also :mod:`lisatools.globalfit.residual_snapshot` for the residuals of
+    a fit that is still running.
     """
     with h5py.File(filepath, "w") as f:
         _save_residuals_to_handle(data, f)
@@ -2505,22 +2508,22 @@ def _save_residuals_to_handle(data, h5obj, label=None):
     """Write ``data`` into an open HDF5 object (recursive helper of :func:`save_residuals`).
 
     ``label`` defaults to ``"data"`` / ``"residual"``; container ``i`` of an
-    ``AnalysisContainerArray`` recurses with ``"<label>_<i>"``. Other types
-    write nothing.
+    ``AnalysisContainerArray`` recurses with ``"<label>_<i>"``.
     """
-    if isinstance(data, DataResidualArray):
-        residual_array = data.data_res_arr.arr
+    if isinstance(data, (DataResidualArray, DomainBase)):
+        residual_array = data.data_res_arr.arr      # a DomainBase is its own data_res_arr
         if hasattr(residual_array, "get"):
             residual_array = residual_array.get()
-        if label is None:
-            label = "data"
-        h5obj.create_dataset(label, data=residual_array)
+        h5obj.create_dataset("data" if label is None else label, data=residual_array)
 
     elif isinstance(data, AnalysisContainerArray):
         if label is None:
             label = "residual"
         for i, ac in enumerate(data.acs):
             _save_residuals_to_handle(ac.data_res_arr, h5obj, label=f"{label}_{i}")
+
+    else:
+        raise TypeError(f"Cannot save residuals of type {type(data).__name__}.")
 
 
 # ─── DetectionCriteria ────────────────────────────────────────────────────────
