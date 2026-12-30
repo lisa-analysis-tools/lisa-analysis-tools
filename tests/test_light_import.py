@@ -91,9 +91,12 @@ class MissingPackageTest(unittest.TestCase):
             assert (comm.Get_rank(), comm.Get_size()) == (0, 1)
             from unittest import mock
             from lisatools.globalfit.stock.base import StockGlobalFit
+            binaries = erebor.all_sources()
+            for other in ("emri", "gb", "vgb"):
+                binaries.remove_branch(other)
             with mock.patch.object(StockGlobalFit, "build_general"):
-                for fit, extra in ((erebor.gb_no_fg(), "gb"), (erebor.vgb(), "gb"),
-                                   (erebor.all_sources(), "gpu_backend")):
+                for fit, extra in ((erebor.gb_no_fg(), "[gb]"), (erebor.vgb(), "[gb]"),
+                                   (binaries, "[mbhb]"), (erebor.all_sources(), "gpu_backend")):
                     try:
                         fit.build_general()
                     except ImportError as exc:
