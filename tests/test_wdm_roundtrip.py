@@ -44,7 +44,8 @@ from lisatools.sensitivity import SensitivityMatrix
 TOL = 1e-12
 
 #: ``(Nf, Nt, dt)``: more layers than pixels and the reverse, sizes that are not powers
-#: of two, the smallest even sizes, and the production layer (720 x 5 s = 1 hour).
+#: of two, the smallest even sizes, and a layer of one hour as in production, with half as
+#: many samples (720 x 5 s here, 1440 x 2.5 s there).
 GRIDS = (
     (32, 64, 5.0),
     (64, 32, 2.5),
