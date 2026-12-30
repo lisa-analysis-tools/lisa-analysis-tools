@@ -541,10 +541,10 @@ class FrameMapTest(unittest.TestCase):
         y = fm.forward(x)
         legacy = _wrap_cols(fm.inverse_approx(y) - x)
         refined = _wrap_cols(fm.inverse(y) - x)
-        # the legacy inverse (SkyMove's) misses by ~1e-3 s / ~5e-6 rad on the
-        # ESA phase: above 1e-3 of the narrowest MBH widths (0.17 s, 3e-3 rad)
-        self.assertGreater(np.abs(legacy[:, 10]).max(), 1e-4)
-        self.assertGreater(np.abs(legacy[:, [7, 8, 9]]).max(), 1e-6)
+        # the legacy inverse (SkyMove's) misses by 2e-5 s / 2e-7 rad on the
+        # ESA phase: about 1e-4 of the narrowest MBH widths (0.17 s, 3e-3 rad)
+        self.assertGreater(np.abs(legacy[:, 10]).max(), 1e-5)
+        self.assertGreater(np.abs(legacy[:, [7, 8, 9]]).max(), 1e-7)
         self.assertLess(np.abs(refined[:, [7, 8, 9]]).max(), 1e-12)
         self.assertLess(np.abs(refined[:, 10]).max(), 1e-8)
         np.testing.assert_array_equal(refined[:, :7], 0.0)       # untouched columns

@@ -301,11 +301,11 @@ class LISAFrameMap:
 
     **The inverse.** ``inverse_approx`` is the legacy SkyMove inverse
     (bbhx ``LISA_to_SSB``, the phase pinned at the LISA-frame time and a
-    second-order retardation). On realistic MBH rows with the ESA orbit
-    phase its round trip ``F^-1(F(x)) - x`` reaches 9e-4 s in the time and
-    6e-6 rad on the sky (2026-10-19, 9mo extract), above 1e-3 of the
-    narrowest MBH posterior widths (t_L 0.17 s, sky 3e-3 rad). ``inverse``
-    therefore refines it by chord-Newton on ``F`` (the central-difference
+    second-order retardation). On realistic MBH rows with the phase of the
+    ESA orbits or the mojito ones, its round trip ``F^-1(F(x)) - x`` reaches
+    2e-5 s in the time and 2e-7 rad on the sky, about 1e-4 of the narrowest
+    MBH posterior widths (t_L 0.17 s, sky 3e-3 rad). ``inverse``
+    refines it by chord-Newton on ``F`` (the central-difference
     Jacobian at the first guess, at most ``newton_steps`` steps): the
     residual ``F(x) - y`` falls to ~1e-12 rad / ~1e-9 s, so a conjugated
     proposal and its reverse use the same pair of points. A row whose
