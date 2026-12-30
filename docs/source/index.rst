@@ -32,6 +32,12 @@
    user/legacy
 
 .. toctree::
+   :maxdepth: 1
+   :caption: How to:
+
+   howto/read_a_store
+
+.. toctree::
    :maxdepth: 2
    :caption: Workshop tutorials:
 
