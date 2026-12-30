@@ -44,9 +44,9 @@ dependencies = [
   "tqdm",
   "wrapt",
   # NOTE (2026-06-10): the CUDA backends now import gbt_backend_<flavor>.interp
-  # at load time (GBT is the single registrant for CubicSplineWrap). Once
-  # GPUBackendTools publishes cuda plugin wheels, add a #@DEPS_GBTCUDA@
-  # placeholder here + a sed step in publish.yml mirroring #@DEPS_CUPYCUDA@.
+  # at load time (GBT is the single registrant for CubicSplineWrap).
+  # In a plug-in, publish.yml replaces the next three lines with its requirements.
+  #@DEPS_GBTCUDA@,
   #@DEPS_CUPYCUDA@,
   #@DEPS_LISATOOLSCORE@,
   "mojito",
@@ -116,7 +116,7 @@ optional-dependencies.dev = [
 # Phase 4 (2026-06-02): FEW-pattern adoption -- CLI entry point for the
 # citation registry. `lisatools_citations` -> lisatools.cmd.citations:main.
 # See `lisatools/utils/citations.py` and CITATION.cff at repo root.
-scripts.lisatools_citations = "lisatools.cmd.citations:main"
+scripts.lisatools_citations = "lisatools.cmd.citations:main" #@SKIP_PLUGIN@
 
 [tool.setuptools_scm]
 version_scheme = "no-guess-dev"
@@ -136,7 +136,7 @@ name = "testpypi"
 url = "https://test.pypi.org/simple/"
 
 [tool.scikit-build]
-wheel.packages = ["src/lisatools"]
+wheel.packages = ["src/lisatools"] #@SKIP_PLUGIN@
 
 wheel.exclude = [
   # "**.pyx",
@@ -146,10 +146,8 @@ wheel.exclude = [
   #"**.h",
   # "**.hpp",
   "**/CMakeLists.txt",
-  "lib/pkgconfig",
-  "lib/cmake",
-  "lib/*.so",
-  "lib/*.a",
+  # The static library is a step of the build; no package links against it
+  "*.a",
 ]
 metadata.version.provider = "scikit_build_core.metadata.setuptools_scm"
 sdist.include = [
