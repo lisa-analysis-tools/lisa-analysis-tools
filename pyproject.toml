@@ -230,6 +230,55 @@ target-version = ["py312"]
 profile = "black"
 line_length = 100
 
+# Who may import whom; checked on GitHub with `lint-imports` (package import-linter).
+[tool.importlinter]
+root_package = "lisatools"
+exclude_type_checking_imports = true
+
+[[tool.importlinter.contracts]]
+name = "The library does not import the global fit"
+type = "forbidden"
+source_modules = [
+  "lisatools._unequal_arm_expressions",
+  "lisatools._unequal_arm_fused",
+  "lisatools.analysiscontainer",
+  "lisatools.chunked_het",
+  "lisatools.cmd",
+  "lisatools.coarsewdm",
+  "lisatools.cutils",
+  "lisatools.datacontainer",
+  "lisatools.detector",
+  "lisatools.diagnostic",
+  "lisatools.domaincomputation",
+  "lisatools.domains",
+  "lisatools.info_matrix_ll",
+  "lisatools.jax",
+  "lisatools.response",
+  "lisatools.sampling",
+  "lisatools.sensitivity",
+  "lisatools.signal_het",
+  "lisatools.sources",
+  "lisatools.stochastic",
+  "lisatools.utils",
+  "lisatools.wdm_het",
+  "lisatools.wdm_lookup_eval",
+  "lisatools.wdm_lookup_store",
+]
+forbidden_modules = [ "lisatools.globalfit" ]
+ignored_imports = [
+  "lisatools.sampling.warmstart_proposal -> lisatools.globalfit.warmstart.proposal",
+]
+
+[[tool.importlinter.contracts]]
+name = "The waveform sources do not import each other"
+type = "independence"
+modules = [
+  "lisatools.sources.bbh",
+  "lisatools.sources.emri",
+  "lisatools.sources.gb",
+  "lisatools.sources.sobbh",
+]
+
 [tool.pyproject-fmt]
 max_supported_python = "3.13"
 
