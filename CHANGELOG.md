@@ -60,8 +60,8 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `fit.prepare()` loads the data and makes the residuals. You can change them before
   `run.sample(...)`. (#115)
 - `lisatools.open_store("my_run.h5")` reads the output of a fit: samples as tables with named columns,
-  likelihoods, noise, residuals.
-- Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#114)
+  likelihoods, noise, residuals. (#116)
+- Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
 
 **Installing**
 
@@ -91,8 +91,8 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 ### Fixed
 
 - `info_matrix` with one step for each parameter and a selection in `deriv_inds` used the steps of
-  other parameters. (#108)
-- `GBAETWaveform` returned the channel X as its third channel, not T. (#108)
+  other parameters. (#114)
+- `GBAETWaveform` returned the channel X as its third channel, not T. (#114)
 - `lisatools.has_backend` answers for `"cuda"` and `"gpu"`, and says `False` for a backend that does
   not load. (#113)
 - Noise curves on a Fourier grid no longer print warnings about a division by zero.
@@ -106,24 +106,25 @@ These lines concern things that were never in a released version.
   `general.unequal_arm`, `general.wdm_psd_method`, `general.coarse_Q`, `general.coarse_gpu_mode`,
   `galfor.log_sampling`, `gb.min_freq`, `gb.max_freq`, `gb.subband_divisor`, `gb.cap_divisor`,
   `gb.cap_stagger` and `vgb.chirp_mass_basis`. To go on with such a run, set them back to the old
-  values. (#114)
+  values. (#108)
 
 **Changed**
 
 - The stock global fits start from the settings of the long runs, with unequal arms and
-  `eigen_refresh_every=10` for every source. (#114)
+  `eigen_refresh_every=10` for every source. (#108)
 - `eigen_info` says for every kind of source how the information matrix of the proposal is made:
   `gram`, `expected` or `ll`. The value `fisher` of `PSD_EIGEN_INFO` and `GALFOR_EIGEN_INFO` is
-  deprecated and means `expected`. (#114)
+  deprecated and means `expected`. (#108)
 - A process that drives several GPUs is refused with the new defaults for galactic binaries. Start
-  one MPI rank for each GPU. (#114)
+  one MPI rank for each GPU. (#108)
 - Galactic binaries: one copy of the inverse noise covariance on each GPU, where there was one for
-  each window. The results are the same, bit for bit. (#114)
+  each window. The results are the same, bit for bit. (#108)
 - Galactic binaries: in the moves with many repeats, every pair of neighbouring temperatures
   exchanges. It was every other pair. (#106)
-- `WDMSettings` refuses an odd `Nf` or `Nt`. An odd `Nf` lost part of the signal. (#114)
-- `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#108)
-- Errors where the program used to stop in the Python debugger. (#108)
+- `WDMSettings` refuses an odd `Nf` or `Nt`. An odd `Nf` lost part of the signal. (#108)
+- `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#114)
+- Errors where the program used to stop in the Python debugger. (#114)
+- A stock move followed by a function of your own may count acceptances in different types. (#114)
 - `import lisatools` no longer switches JAX to 64-bit numbers. If you use JAX yourself, call
   `lisatools.jax.configure_jax()` first. (#113)
 - Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)
@@ -131,7 +132,7 @@ These lines concern things that were never in a released version.
 **Removed**
 
 - The mid-iteration checkpoint of the global fit (`general.midit_checkpoint`). A run goes on from the
-  last row of its store. (#114)
+  last row of its store. (#108)
 
 **Fixed**
 
@@ -139,11 +140,11 @@ These lines concern things that were never in a released version.
 - The reference of the signal heterodyne for galactic binaries no longer drifts off its grid. (#86,
   `gabefreedman`)
 - The compiled density of a Gaussian mixture was wrong on the CPU. (#111)
-- `gather_gb_samples` lost a source when the samples of one binary started in two groups. (#108)
-- `save_residuals` wrote empty files. (#108)
+- `gather_gb_samples` lost a source when the samples of one binary started in two groups. (#114)
+- `save_residuals` wrote empty files. (#114)
 - The submission files for galactic binaries stopped at the first source with fewer samples than the
-  largest one. (#108)
-- Starting a frequency-domain fit from a state with galactic binaries raised a `NameError`. (#108)
+  largest one. (#114)
+- Starting a frequency-domain fit from a state with galactic binaries raised a `NameError`. (#114)
 
 ### Known issues
 
