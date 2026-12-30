@@ -58,7 +58,7 @@ jobs:
           git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
           bash LISAanalysistools/install.sh
       - name: Install what only the tests need
-        run: python -m pip install mpi4py pytest pytest-xdist pytest-timeout
+        run: python -m pip install mpi4py pytest
       - name: What was built
         run: |
           for d in GPUBackendTools Eryn LISAanalysistools BBHx GBGPU; do
@@ -68,17 +68,15 @@ jobs:
           python -c 'import lisatools, eryn, bbhx, gbgpu, gpubackendtools; print("all import OK")'
       - name: Run the tests
         run: |
-          cd LISAanalysistools
           # test_gbspecial_flow needs 10 to 26 GB of memory.
-          python -m pytest tests -n 4 --dist loadfile --timeout 1200 -q \
-            --ignore tests/test_gbspecial_flow.py \
-            --junitxml ../results.xml --durations 40 | tee ../pytest.txt
+          python LISAanalysistools/tests/run_each.py -j 3 --memory 6 --timeout 1200 \
+            --skip test_gbspecial_flow.py --out report
       - name: Summary
         if: always()
         run: |
           {
             echo '### Commits'; echo '```'; cat commits.txt; echo '```'
-            echo '### Result'; echo '```'; tail -n 60 pytest.txt; echo '```'
+            echo '### Tests'; cat report/summary.md
           } >> "$GITHUB_STEP_SUMMARY" || true
       - name: Keep the results
         if: always()
@@ -86,7 +84,6 @@ jobs:
         with:
           name: test-results
           path: |
-            results.xml
-            pytest.txt
+            report
             freeze.txt
             commits.txt
