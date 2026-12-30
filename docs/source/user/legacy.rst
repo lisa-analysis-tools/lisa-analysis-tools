@@ -3,7 +3,8 @@ Legacy and Unused Modules
 
 These modules are still in the package but are not used by the stock global fits or the
 9-month / 12-month production runs. They are listed here, not rendered as API pages, because
-their members are dead, broken or superseded. Each module docstring gives the details. The
+their members are dead, broken or superseded. Each module docstring gives the details. All but
+``sampling.utility`` give a ``DeprecationWarning`` and will be removed in lisatools 2.1. The
 legacy global-fit moves (``mbhspecialmove``, ``multigpumove``, ``gb_likelihood``) are documented
 at the end of :doc:`globalfitmoves`.
 
@@ -16,8 +17,7 @@ at the end of :doc:`globalfitmoves`.
       - Use instead
     * - ``lisatools.globalfit.plot``
       - Plots of the retired pre-stock ``current_info`` layout; nothing calls them and they do
-        not run against the current API. Still imported at load time by
-        :mod:`lisatools.globalfit.hdfbackend`, which pulls in ``corner`` and ``matplotlib``.
+        not run against the current API.
       - :mod:`lisatools.globalfit.diagnosticplot`; eryn's ``PlotContainer`` in the run
     * - ``lisatools.globalfit.mbhsearch``
       - Standalone Sangria-era MBH search. Its only importer, ``scripts/mbh/dev_mbh_gf_search.py``,

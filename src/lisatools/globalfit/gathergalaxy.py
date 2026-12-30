@@ -39,6 +39,7 @@ from gbgpu.gbgpu import GBGPU
 from gbgpu.utils.utility import get_N
 
 from lisatools.utils.constants import *
+from lisatools.utils.deprecation import deprecated
 from lisatools.utils.utility import asnumpy
 
 #: Interactive debug hooks below are guarded by this (see
@@ -99,7 +100,7 @@ class GBGrouping:
         original_sample_count: int = None,
         samples_so_far: int = None,
     ) -> None:
-
+        deprecated("GBGrouping", "Use gather_gb_samples.")
         dc = deepcopy if copy else (lambda x: x)
         self.current_info = current_info
         self.params = dc(params)
@@ -1097,7 +1098,7 @@ def gather_gb_samples_cat(current_info, gb_reader, psd_in, gpu, samples_keep=1, 
     Returns:
         :class:`GBGrouping` with grouped samples ready for catalog output.
     """
-
+    deprecated("gather_gb_samples_cat", "Use gather_gb_samples.")
     gb = GBGPU(use_gpu=True)
     xp.cuda.runtime.setDevice(gpu)
 

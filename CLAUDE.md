@@ -159,8 +159,8 @@ In Python code, the `xp` pattern is used widely — modules do `try: import cupy
 `src/lisatools/`:
 - `detector.py` — `Orbits` Python frontends wrapping the backend `OrbitsWrap` class: `L1Orbits` (file-based unequal-arm orbits; what the stock global fits load), `ESAOrbits`, `EqualArmlengthOrbits` (`DefaultOrbits` is its subclass); plus the instrument-noise models (`LISAModel`, ...).
 - `sensitivity.py` — `SensitivityMatrix`, `get_sensitivity`, noise/PSD models.
-- `datacontainer.py` — `DataResidualArray`: container abstracting data/residual/template arrays and their connection to sensitivity matrices.
-- `analysiscontainer.py` — `AnalysisContainer`: combines a `DataResidualArray` + `SensitivityMatrix` + signal generator; central object for likelihood computations.
+- `datacontainer.py` — `DataResidualArray`: deprecated; use the signal classes of `domains.py`.
+- `analysiscontainer.py` — `AnalysisContainer`: combines a domain signal (`FDSignal`, `WDMSignal`, ...) + `SensitivityMatrix` + signal generator; central object for likelihood computations.
 - `diagnostic.py` — inner products and likelihood terms used by `AnalysisContainer`.
 - `domains.py` — frequency / time-frequency domain settings (`DomainSettingsBase` etc.).
 - `stochastic.py` — stochastic foreground models (e.g. `FittedHyperbolicTangentGalacticForeground`).

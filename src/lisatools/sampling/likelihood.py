@@ -8,6 +8,10 @@ search :mod:`lisatools.globalfit.mbhsearch`, is unused. New code should use
 (the ``DomainBase``-aware log-likelihood; see LATW tutorial 07).
 """
 
+from ..utils.deprecation import deprecated
+
+deprecated(__name__, "Use AnalysisContainer.eryn_likelihood_function.")
+
 import warnings
 
 import numpy as np

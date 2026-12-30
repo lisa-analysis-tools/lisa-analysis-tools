@@ -16,6 +16,10 @@ and, because ``use_gpu`` is hard-coded ``True``, raises ``ValueError`` when
 CuPy is not importable.
 """
 
+from ..utils.deprecation import deprecated
+
+deprecated(__name__, "The stock fits start their MBH branch from a catalogue or a parent run.")
+
 # from global_fit_input.global_fit_settings import get_global_fit_settings
 import os
 import pickle

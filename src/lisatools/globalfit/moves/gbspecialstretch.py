@@ -89,6 +89,7 @@ from ...analysiscontainer import (
 # directly (FDSignal / WDMSignal / TDSignal / STFTSignal).
 from ...domains import DomainSettingsBase, FDSettings, WDMSettings
 from ...sensitivity import SensitivityMatrixBase
+from ...utils.deprecation import deprecated
 from ...utils.parallelbase import LISAToolsParallelModule
 from ...utils.device import device_context, pin_main_device, to_current_device_cached
 from ...utils.utility import asnumpy
@@ -16727,6 +16728,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     band_sorter.build_infomat_index(
                         self._infomat_freqs_sorted, self._infomat_chol_sorted)
 
+    _shared_table_warned = False
+
     def _refresh_infomat_table(self, model, band_sorter):
         """Rebuild the shared cold-chain info-matrix Cholesky table.
 
@@ -16770,6 +16773,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             bool: True when a table was built; False when the cold chain
             holds no live source (both table attributes set to ``None``).
         """
+        if not self._shared_table_warned:  # this runs in every proposal
+            self._shared_table_warned = True
+            deprecated("The shared table of information matrices (GB_INFOMAT_PER_BLOCK=0)",
+                       "Set GB_INFOMAT_PER_BLOCK=1, so that every block computes its own.")
         cold = band_sorter.inds & (band_sorter.temp_inds == 0)
         n_cold = int(cold.sum())
         if n_cold == 0:

@@ -19,7 +19,6 @@ from ..domains import (
 )
 from ..utils.utility import asnumpy
 from . import midit_checkpoint
-from .plot import RunResultsProduction
 from .state import (
     EMRIState,
     GBState,

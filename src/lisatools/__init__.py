@@ -6,7 +6,8 @@ Importing the package registers the LISA Analysis Tools compute backends with th
 
 - :class:`~lisatools.analysiscontainer.AnalysisContainer`: data + sensitivity + signal model, the
   likelihood object.
-- :class:`~lisatools.datacontainer.DataResidualArray`: the data / residual arrays.
+- :class:`~lisatools.datacontainer.DataResidualArray`: deprecated; use the signal classes of
+  :mod:`lisatools.domains`.
 - :class:`~lisatools.sensitivity.SensitivityMatrix` and
   :func:`~lisatools.sensitivity.get_sensitivity`: noise models.
 - :func:`get_backend`, :func:`has_backend`, :func:`get_first_backend`: backend lookup by short
