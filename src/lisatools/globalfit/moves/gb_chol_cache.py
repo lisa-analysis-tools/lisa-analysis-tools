@@ -142,9 +142,9 @@ WARNING; it also applies to every other move and every other cache on the rank
 
 Knobs (environment)
 -------------------
-``GB_CHOL_CACHE`` (setting ``gb.chol_cache``; default ``0``)
+``GB_CHOL_CACHE`` (setting ``gb.chol_cache``; on by default in the stock fits)
     ``1`` turns the cache on. A GB move built without the setting reads it on every
-    call.
+    call, and there unset means off.
 ``GB_CHOL_CACHE_EVERY`` (default ``40``)
     Refresh period in proposes (40 proposes x ~25 repeats is ~1000 in-model
     steps). Minimum 1.

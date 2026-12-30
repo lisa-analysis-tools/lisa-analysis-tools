@@ -1264,8 +1264,8 @@ def tempering_swap_cap_ok(occ_a, occ_b, from_band_a, from_band_b, cap,
 
     Reached only through ``GBSpecialBase._swap_cap_ok`` when the tempering
     cap gate is on (cap divisor 1 AND ``cap_stagger`` AND leaf caps
-    armed). Off in the stock default (``GB_CAP_DIVISOR`` default 8) and in the
-    v9 launchers (``GB_LEAF_CAP_START`` exported empty).
+    armed). Off in the v9 launchers, which arm no leaf caps
+    (``GB_LEAF_CAP_START`` exported empty).
 
     Args:
         occ_a (xp.ndarray): Current occupancy of the affected cells on side A
@@ -5918,9 +5918,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             On accept the standard swap (subtract old's template, add
             new's) is applied and ``inds`` is untouched; dead slots are
             never drawn for. Mutually exclusive with
-            ``rj_removal_only`` (``ValueError``). Replace moves are a stock
-            default (``GB_SEARCH_RJ_REPLACE`` / ``GB_PE_RJ_REPLACE``); the v9
-            launchers export 0, so none is built there.
+            ``rj_removal_only`` (``ValueError``). The stock fits build none
+            by default (``GB_SEARCH_RJ_REPLACE`` / ``GB_PE_RJ_REPLACE``, default 0).
         phase_maximize (bool): Phase-maximized RJ births (two-quadrature analytic
             maximization in the band engines; the accepted phi0 is rotated to
             the maximum). A search heuristic: the recipe seeds it from
@@ -6047,7 +6046,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             (``GB_SEARCH_BAND_SHUTOFF_PER_WALKER``, v9: 1; see :class:`_ColdBandLnL`).
             Default False.
         search_shutoff_conv_iter (int, optional): Valve patience in judges;
-            ``None`` reads ``GB_SEARCH_BAND_SHUTOFF_CONV_ITER`` (default 5; v9: 3).
+            ``None`` reads ``GB_SEARCH_BAND_SHUTOFF_CONV_ITER`` (5 if unset; the stock setting is 3).
         search_mode (bool): The recipe's mode (``gb.mode == "search"``; v9: True).
             Default False.
         cap_divisor (int, optional): Cap cells per sub-band (``GB_CAP_DIVISOR``,
@@ -6765,7 +6764,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         # ------------------------------------------------------------------
         # PER-(WALKER, BAND) RJ SHUTOFF (user request 2026-09-24,
-        # GB_SEARCH_BAND_SHUTOFF_PER_WALKER, default OFF). SEARCH ONLY.
+        # GB_SEARCH_BAND_SHUTOFF_PER_WALKER, on in the stock settings). SEARCH ONLY.
         # ------------------------------------------------------------------
         # ADDITIONAL to the existing per-band valve (``_rj_band_shutoff``),
         # which is untouched: the two compose with OR, so a row is frozen if
@@ -9299,8 +9298,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         Bands are partitioned into ``self.band_units`` units by
         ``band_index % band_units`` (stride-k generalization of the
-        historical odd/even parity; ``GB_BAND_UNIT_STRIDE``, default 2 =
-        bit-identical legacy). A unit's bands run CONCURRENTLY in
+        historical odd/even parity, which is stride 2; ``GB_BAND_UNIT_STRIDE``,
+        stock default 9). A unit's bands run CONCURRENTLY in
         independent buffer cells -- valid because same-unit bands keep
         ``band_units - 1`` closed bands of separation, sized against the
         edge-source FD supports (``check_band_support_separation``; the
@@ -12981,9 +12980,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         detailed balance stays exact. ``GB_REPLACE_INCELL=uniform``
         restores the historical draw. Read ONLY by
         :meth:`_run_replace_step`; births/deaths always keep uniform. The
-        replace moves are a stock default (``GB_SEARCH_RJ_REPLACE`` /
-        ``GB_PE_RJ_REPLACE`` default on) but the v9 launchers export 0, so
-        no replace move exists there.
+        replace moves are opt-in (``GB_SEARCH_RJ_REPLACE`` /
+        ``GB_PE_RJ_REPLACE``, default 0), so no replace move exists by default.
 
         Returns:
             str: ``"trilinear"`` or ``"uniform"``.
@@ -15873,8 +15871,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Called by :meth:`_run_band_unit` in place of :meth:`_run_rj_step` for
         a move built with ``rj_replace`` (stock: ``rj_replace`` /
         ``rj_replace_pe`` under ``GB_SEARCH_RJ_REPLACE`` /
-        ``GB_PE_RJ_REPLACE``, default on). The 9mo / 12mo launchers set both
-        to 0, so this step does not run there.
+        ``GB_PE_RJ_REPLACE``). Both are off by default, so this step runs
+        only where a run asks for it.
 
         Args:
             model (eryn.model.Model): Carries the parent ACA (per-row F-stat
@@ -16774,8 +16772,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # badly-sized jump); and whether the cold-chain table should be
         # temperature-corrected before the hot rungs borrow from it.
 
-        The stock default path (``GB_INFOMAT_PER_BLOCK`` default 0); the
-        9mo / 12mo launchers export 1, which skips this table. Called by
+        The path of ``GB_INFOMAT_PER_BLOCK=0``; the stock settings have
+        ``infomat_per_block`` on, which skips this table. Called by
         :meth:`_ensure_proposal_tables` once per proposal; factors are built
         by :meth:`_compute_proposal_cholesky` in chunks of
         ``infomat_table_batch`` sources.
@@ -33094,9 +33092,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ``GB_REPLACE_PASSES=fstat`` restores the pre-2026-09-24 behaviour.
 
         Called every :meth:`propose`. Returns ``()`` on every move without
-        ``rj_replace``; the 9mo / 12mo launchers build no replace move
-        (``GB_SEARCH_RJ_REPLACE=0``, ``GB_PE_RJ_REPLACE=0``; stock default
-        on).
+        ``rj_replace``; the stock fits build no replace move by default
+        (``GB_SEARCH_RJ_REPLACE`` / ``GB_PE_RJ_REPLACE``, default 0).
 
         Returns:
             tuple[str, ...]: Pass names in order (``"warm"``, ``"fstat"``).

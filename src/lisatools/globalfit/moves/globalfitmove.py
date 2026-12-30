@@ -64,7 +64,7 @@ def ensure_fine_noise_covariance_current(acs, coarse_runtime) -> None:
 
     Called by :meth:`GFCombineMove._gf_precondition` before every non-noise
     sub-move when a wrapped noise move carries an active sidecar. Not reached
-    on the 9mo / 12mo runs (``COARSE_GPU_MODE=off``, ``COARSE_Q=1``).
+    with the default settings (``COARSE_GPU_MODE=off``, ``COARSE_Q=1``).
 
     Args:
         acs: The run's :class:`~lisatools.analysiscontainer.AnalysisContainerArray`.

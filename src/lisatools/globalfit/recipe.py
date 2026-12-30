@@ -6255,7 +6255,7 @@ def _warm_self_wrap(container, *, gb_info, general_info, tag, name,
     its warm start from its own last ``GB_WARM_SELF_LAST_K`` rows x every
     cold walker, and the warm moves keep drawing from the ORIGINAL warm start
     too ("We should keep the original warm start in the fit").
-    ``GB_WARM_SELF=0`` (default) returns ``container`` itself: the move is
+    ``GB_WARM_SELF=0`` returns ``container`` itself: the move is
     bit-identical to before. The self epochs load with the original's
     ``load_kwargs`` (Tobs, floor box, floor_eps, p_floor, circ_images,
     use_cupy) and the per-rank seed

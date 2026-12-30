@@ -829,7 +829,7 @@ class LiteVariantTest(unittest.TestCase):
     def test_lite_to_heavy_is_knob_changes(self):
         fit = erebor.gb_no_fg_lite()
         fit.general.tobs_target = 90 * 86400.0
-        fit.gb.num_repeat_proposals = 100
+        fit.gb.num_repeat_proposals = 25
         heavy = erebor.gb_no_fg()
         self.assertEqual(fit.general.tobs_target, heavy.general.tobs_target)
         self.assertEqual(

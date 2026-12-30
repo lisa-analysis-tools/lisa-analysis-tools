@@ -69,8 +69,8 @@ class EreborGeneralSettings(GeneralSettings):
     ``AllSourcesGeneralSettings`` uses ``dt=5.0`` (re-set to 2.5 s for mojito
     data), a fixed ``nf=720`` / ``nt=2160`` grid (cleared by the production
     driver, so the grid derives from ``tobs_target``),
-    ``window_tukey_alpha=0.0``, ``edge_crop_wavelets`` default 20, and the
-    coarse sidecar defaults ``COARSE_Q=8`` / ``COARSE_GPU_MODE=delayed_acceptance``).
+    ``window_tukey_alpha=0.0``, ``edge_crop_wavelets`` default 20 and
+    ``min_freq`` default 2.5e-4).
     Inherited engine fields (``Tobs``, ``domain_settings``,
     ``data_processor_class``, ``processor_init_kwargs``,
     ``sensitivity_init_kwargs``, ``fixed_psd_kwargs``, ``likelihood_source_only``,

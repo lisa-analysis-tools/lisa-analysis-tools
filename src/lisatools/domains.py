@@ -3935,7 +3935,7 @@ class CoarseWDMSettings(WDMSettings):
     object is therefore a sensitivity-model descriptor, not a WDM transform
     target; use :attr:`fine_settings` for transforms. It is the basis of the
     coarse real-WDM noise likelihood (:mod:`lisatools.coarsewdm`; stock knobs
-    ``COARSE_Q`` / ``COARSE_GPU_MODE``, off on the 9-month and 12-month runs).
+    ``COARSE_Q`` / ``COARSE_GPU_MODE``, off by default).
 
     Args:
         Nf: Number of frequency layers.

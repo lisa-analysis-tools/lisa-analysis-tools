@@ -52,8 +52,8 @@ Index conventions:
   that cell's ``[temp, walker, band]`` and ``now_index`` maps sources to
   slots.
 * Band units: the move partitions bands into ``band_units`` classes by
-  ``band % band_units`` (``GB_BAND_UNIT_STRIDE``; stock default 2 = the
-  legacy even/odd parity, the launchers set 9). A unit's cells run
+  ``band % band_units`` (``GB_BAND_UNIT_STRIDE``; stock default 9,
+  2 = the legacy even/odd parity). A unit's cells run
   concurrently; :func:`check_band_support_separation` validates the stride.
   The per-walker start and direction of the class sweep
   (``GB_BAND_UNIT_START_PER_WALKER`` / ``GB_BAND_UNIT_DIR_PER_WALKER``,
@@ -99,8 +99,8 @@ the default:
 Knobs that reach this module through constructor arguments (read by the
 stock GB settings or by the move, then passed to :class:`BandSorter` /
 :class:`SubBandBuffer` / :class:`BandScheduler`):
-``GB_WDM_BAND_SLAB_LAYERS`` (``wdm_band_slab_layers``; stock default 0 =
-auto, launchers 5), ``GB_WDM_SLAB_GUARD_LAYERS`` (stock default 1),
+``GB_WDM_BAND_SLAB_LAYERS`` (``wdm_band_slab_layers``; stock default 5,
+0 = auto), ``GB_WDM_SLAB_GUARD_LAYERS`` (stock default 1),
 ``GB_PSD_SHARED_MIRROR`` (stock default off, launchers 1),
 ``GB_PSD_MIRROR_PARITY_PROPOSES`` (launchers 0) /
 ``GB_PSD_MIRROR_PARITY_ROWS`` (stock default 64),
@@ -4692,8 +4692,8 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
 
         This is what ``wdm_band_slab_layers=0`` (auto) resolves to;
         ``check_wdm_band_slab.py`` prints it alongside a measured
-        leakage estimate. The stock GB default ``GB_WDM_BAND_SLAB_LAYERS=0``
-        takes this path; the 9mo/12mo launchers set an explicit 5.
+        leakage estimate. The stock GB default is an explicit 5
+        (``GB_WDM_BAND_SLAB_LAYERS``), which does not take this path.
 
         Args:
             band_edges (array-like): ``(num_bands + 1,)`` band edges (Hz).
@@ -8005,8 +8005,8 @@ class BandSorter(LISAToolsParallelModule):
         empty, so the caller can fall back to computing factors directly.
 
         This is the shared-table route of ``_ensure_proposal_tables``, taken
-        when ``GB_INFOMAT_PER_BLOCK`` is off (its code default); the
-        9mo/12mo launchers set ``GB_INFOMAT_PER_BLOCK=1`` and never build it.
+        when ``infomat_per_block`` is off (``GB_INFOMAT_PER_BLOCK=0``); the
+        stock GB settings have it on and never build the table.
 
         Args:
             infomat_freqs_sorted (xp.ndarray or None): ``(n_tab,)`` ascending

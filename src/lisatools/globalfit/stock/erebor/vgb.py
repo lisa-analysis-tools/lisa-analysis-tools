@@ -130,11 +130,11 @@ def vgb_fixed_basis(settings) -> list:
 
 
 def _vgb_ndim_default() -> int:
-    """5 for the legacy bases, 6 under VGB_CHIRP_MASS_BASIS=1 (module-level
+    """6 with ``chirp_mass_basis`` (the default), 5 for the older bases (module-level
     named function: the pre-build fit must pickle/deepcopy)."""
     return (
         len(VGB_SAMPLED_BASIS_CHIRP)
-        if env_resolve("VGB_CHIRP_MASS_BASIS", False, bool)
+        if env_resolve("VGB_CHIRP_MASS_BASIS", True, bool)
         else len(VGB_SAMPLED_BASIS_DIST)
     )
 
@@ -494,7 +494,7 @@ class VGBSettings(GBSettings):
         ndim: Sampled dimension: 5 (legacy / distance bases) or 6
             (``chirp_mass_basis``); defaults from ``VGB_CHIRP_MASS_BASIS`` and
             is re-resolved by :func:`prepare_vgb_branch`.
-        ntemps: VGB ladder rungs. Env ``VGB_NTEMPS``. Default 12; launchers 8.
+        ntemps: VGB ladder rungs. Env ``VGB_NTEMPS``. Default 8.
         cap_divisor: Pinned to 1 (no leaf caps on a fixed-dimensional branch).
         cap_stagger: Pinned to ``False``.
         nleaves_min: Catalogue source count (resolved at prep).
@@ -507,8 +507,7 @@ class VGBSettings(GBSettings):
             ``VGB_SAMPLE_DISTANCE``. Default ``True``.
         chirp_mass_basis: Move ``Mc`` from the per-leaf fills to the sampled
             side (6-dim basis; needs ``sample_distance``; a store written in
-            the other basis refuses to resume). Env ``VGB_CHIRP_MASS_BASIS``.
-            Default ``False``; launchers 1.
+            the other basis refuses to resume). Env ``VGB_CHIRP_MASS_BASIS``. Default ``True``.
         ratio_init_width: Chirp basis: additive walker-init width of the
             ``fdot_astro_ratio`` column, as a fraction of
             ``fdot_astro_ratio_max`` (scaled by ``VGB_START_FACTOR``). Env
@@ -536,7 +535,7 @@ class VGBSettings(GBSettings):
         sighet_max_r: Heterodyne-ratio clip (0 = off; diagnostic only). Env
             ``SIGHET_MAX_R``. Default 0.0.
         sighet_n_cp: Sig-het spline control points (-1 = auto, 0 = direct).
-            Env ``SIGHET_N_CP``. Default -1; launchers 256.
+            Env ``SIGHET_N_CP``. Default 256.
         sighet_v3_nodes: V3 ratio-spline nodes (0 = off, -1 = adaptive). Env
             ``SIGHET_V3_NODES``. Default 64.
         sighet_v4_knots: V4 fixed-knot count (0 = off). Env
@@ -548,14 +547,12 @@ class VGBSettings(GBSettings):
         sighet_tukey_alpha: Sig-het reference Tukey alpha (whole observation).
             Env ``SIGHET_TUKEY_ALPHA``. Default 0.01; launchers 0.01.
         sighet_ref_build: Carrier reference source, ``"fd"`` or ``"lookup"``.
-            Env ``SIGHET_REF_BUILD``. Default ``"fd"``; launchers ``lookup``.
+            Env ``SIGHET_REF_BUILD``. Default ``"lookup"``.
         sighet_anchor_engine: Anchor likelihood, ``"chunked"`` or ``"lookup"``
-            (needs the lookup reference). Env ``SIGHET_ANCHOR_ENGINE``. Default
-            ``"chunked"``; launchers ``lookup``.
+            (needs the lookup reference). Env ``SIGHET_ANCHOR_ENGINE``. Default ``"lookup"``.
         sighet_infomat_engine: How GBGPU builds the information matrix behind the
             in-model proposal, ``"default"`` or ``"lookup"`` (needs the lookup
-            reference). Env ``SIGHET_INFOMAT_ENGINE``. Default ``"default"``;
-            launchers ``lookup``.
+            reference). Env ``SIGHET_INFOMAT_ENGINE``. Default ``"lookup"``.
         lookup_table_path: GB lookup table file. Env ``GB_LOOKUP_TABLE_PATH``.
         lookup_table_dir: GB lookup table directory. Env
             ``GB_LOOKUP_TABLE_DIR``.
@@ -573,7 +570,7 @@ class VGBSettings(GBSettings):
         band_layers: Merge this many consecutive GB-grid sub-bands into one
             VGB band (``L`` WDM layers per band only at
             ``GB_SUBBAND_DIVISOR=1``; production 8 x 1/8-layer sub-bands = one
-            layer per band). Env ``VGB_BAND_LAYERS``. Default 1; launchers 8.
+            layer per band). Env ``VGB_BAND_LAYERS``. Default 8.
         band_edges_mode: ``"uniform"``, ``"get_n"`` or ``"preset"`` (VGB's own
             knob, independent of the GB mode). Env ``VGB_BAND_EDGES_MODE``.
             Default ``"uniform"``.
@@ -600,13 +597,13 @@ class VGBSettings(GBSettings):
     # prepare_vgb_branch re-resolves it from the active basis either way.
     ndim: int = dataclasses.field(default_factory=_vgb_ndim_default)
     # VGB's own tempering ladder size (overrides the GB default)
-    ntemps: int = dataclasses.field(default_factory=env_default("VGB_NTEMPS", 12, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("VGB_NTEMPS", 8, int))
     # LEAF-CAP CELL GRID: ALWAYS 1 for VGB, never the inherited GB value.
     # The cap grid subdivides bands so RJ births cannot stack sources inside
     # one posterior-width cell -- but this branch is FIXED-DIMENSIONAL
     # (nleaves_min == nleaves_max, no RJ, no births, no leaf caps), so the
     # refinement is meaningless here. It is not merely useless: inheriting
-    # GBSettings.cap_divisor (env GB_CAP_DIVISOR, default 8) made the two
+    # GBSettings.cap_divisor (env GB_CAP_DIVISOR, 8 at that time) made the two
     # call sites disagree -- run.py::_branch_cap_edges read the inherited 8
     # and built 45*8=360 cap cells into the VGB state, while
     # recipe.build_vgb_moves initializes on the plain band grid (45) --
@@ -640,14 +637,13 @@ class VGBSettings(GBSettings):
     # ruling, planned for the 6-MONTH run only): Mc moves from the per-leaf
     # fills to the sampled side, fdot stays DERIVED as
     # ``fdot_gr(f0, Mc) * (1 + r)`` exactly like the GB 9-column basis.
-    # Default False keeps the legacy 5-dim distance basis BIT-UNCHANGED so
-    # the live 3-mo/23-mo production runs resume their existing stores;
-    # resuming a store written with the other basis fails loudly (ndim
+    # Without it, acceptance was below 1 %. False is the older 5-dim distance
+    # basis; resuming a store written with the other basis fails loudly (ndim
     # guard in run.py) and points at
     # scripts/fstat_proposal/migrate_vgb_chirp_basis.py. Requires
     # sample_distance.
     chirp_mass_basis: bool = dataclasses.field(
-        default_factory=env_default("VGB_CHIRP_MASS_BASIS", False, bool)
+        default_factory=env_default("VGB_CHIRP_MASS_BASIS", True, bool)
     )
     # Chirp-basis only: fdot_astro_ratio walker-init width as a FRACTION of
     # the ratio prior half-width (fdot_astro_ratio_max). The catalogue ratio
@@ -674,7 +670,7 @@ class VGBSettings(GBSettings):
     # gbspecialstretch). Every half-sweep is an invariant kernel, so this
     # count is a COST knob, not a bias knob -- raise it freely (e.g. to
     # amortize the sig-het per-block reference build across many repeats,
-    # mirroring the GB branch's default of 100).
+    # as the GB branch does).
     num_repeat_proposals: int = dataclasses.field(
         default_factory=env_default("VGB_NUM_REPEAT_PROPOSALS", 1, int)
     )
@@ -725,7 +721,7 @@ class VGBSettings(GBSettings):
     # per ~4 days of Tobs, clamped [32, 256]); 0 = direct per-point
     # evaluation (legacy); >1 = explicit count.
     sighet_n_cp: int = dataclasses.field(
-        default_factory=env_default("SIGHET_N_CP", -1, int)
+        default_factory=env_default("SIGHET_N_CP", 256, int)
     )
     # Signal-het V3: ratio-spline candidate build (r modeled directly from
     # n raw evals per candidate; no FFT/polyphase/division). 0 = off (v2
@@ -771,26 +767,26 @@ class VGBSettings(GBSettings):
         default_factory=env_default("SIGHET_TUKEY_ALPHA", 0.01, float)
     )
     # Same fields, env names and defaults as the GB block.
-    # Sig-het v5 carrier REFERENCE source: "fd" (the FD transform, default) or
-    # "lookup" -- read the reference c0 / c1 from the GB WDM lookup table instead
+    # Sig-het v5 carrier REFERENCE source: "fd" (the FD transform) or
+    # "lookup" (default) -- read the reference c0 / c1 from the GB WDM lookup table instead
     # (GBGPU >= 84f06bf, ``attach_lookup_reference``: the carrier-only reference is
     # the unit-envelope tone the table stores; ~55x cheaper per reference, scores
     # equal to the FD build to the table's ~1e-6). Table: ``lookup_table_path``, else
     # the GB recipe table in ``lookup_table_dir`` (default ~/.cache/gb_lookup_tables).
     # Shared env, like every sighet_* field: SIGHET_REF_BUILD.
     sighet_ref_build: str = dataclasses.field(
-        default_factory=env_default("SIGHET_REF_BUILD", "fd", str)
+        default_factory=env_default("SIGHET_REF_BUILD", "lookup", str)
     )
     # Exact ln L behind the carrier anchor offset (SIGHET_ANCHOR_CORRECT): "chunked"
-    # (default) or "lookup" (needs sighet_ref_build="lookup"; ~10x cheaper per
+    # or "lookup" (default; needs sighet_ref_build="lookup"; ~10x cheaper per
     # reference, exact to the table). Env: SIGHET_ANCHOR_ENGINE.
     sighet_anchor_engine: str = dataclasses.field(
-        default_factory=env_default("SIGHET_ANCHOR_ENGINE", "chunked", str)
+        default_factory=env_default("SIGHET_ANCHOR_ENGINE", "lookup", str)
     )
     # Information matrix of the in-model proposal ("lookup" needs
     # sighet_ref_build="lookup"). Env: SIGHET_INFOMAT_ENGINE, shared with GB.
     sighet_infomat_engine: str = dataclasses.field(
-        default_factory=env_default("SIGHET_INFOMAT_ENGINE", "default", str)
+        default_factory=env_default("SIGHET_INFOMAT_ENGINE", "lookup", str)
     )
     # The GB lookup table (one table serves both branches: it depends only on the
     # layer duration) -- the GB block's env names, shared like the sighet_* knobs.
@@ -828,7 +824,7 @@ class VGBSettings(GBSettings):
     # to L layers per band. Only bands that actually contain VGB leaves do
     # any work (the band sorter holds real leaves only).
     band_layers: int = dataclasses.field(
-        default_factory=env_default("VGB_BAND_LAYERS", 1, int)
+        default_factory=env_default("VGB_BAND_LAYERS", 8, int)
     )
     # Band-edge mode overrides: VGB reads its OWN env knobs (VGB_BAND_*)
     # so flipping the GB branch to variable-width bands

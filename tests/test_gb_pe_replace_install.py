@@ -212,7 +212,7 @@ class ReplaceTableGatingTest(unittest.TestCase):
 
 
 class SettingsKnobTest(unittest.TestCase):
-    """``GBSettings.pe_rj_replace``: env-seeded, default ON."""
+    """``GBSettings.pe_rj_replace``: env-seeded, default OFF (the launchers' value)."""
 
     def _field(self, name):
         from lisatools.globalfit.stock.erebor.gb import GBSettings
@@ -222,18 +222,21 @@ class SettingsKnobTest(unittest.TestCase):
                 return f
         raise AssertionError(f"{name} field missing on GBSettings")
 
-    def test_default_on(self):
+    def test_default_off(self):
         with _EnvPatch(GB_PE_RJ_REPLACE=None):
-            self.assertIs(self._field("pe_rj_replace").default_factory(), True)
+            self.assertIs(self._field("pe_rj_replace").default_factory(), False)
 
-    def test_env_off(self):
+    def test_env_switches_it(self):
         with _EnvPatch(GB_PE_RJ_REPLACE="0"):
             self.assertIs(self._field("pe_rj_replace").default_factory(), False)
         with _EnvPatch(GB_PE_RJ_REPLACE="1"):
             self.assertIs(self._field("pe_rj_replace").default_factory(), True)
 
-    def test_sibling_search_knob_untouched(self):
-        with _EnvPatch(GB_SEARCH_RJ_REPLACE=None):
+    def test_sibling_search_knob_is_separate(self):
+        with _EnvPatch(GB_SEARCH_RJ_REPLACE=None, GB_PE_RJ_REPLACE="1"):
+            self.assertIs(
+                self._field("search_rj_replace").default_factory(), False)
+        with _EnvPatch(GB_SEARCH_RJ_REPLACE="1", GB_PE_RJ_REPLACE=None):
             self.assertIs(
                 self._field("search_rj_replace").default_factory(), True)
 

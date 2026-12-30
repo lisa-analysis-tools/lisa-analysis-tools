@@ -166,7 +166,7 @@ class PSDSettings(Settings):
             converts a linear ``[Soms_d, Sa_a]`` injection).
         nknots: Not read anywhere (spline-PSD placeholder).
         num_prop_repeats: Inner proposals per PSDMove call. Env
-            ``PSD_NUM_PROP_REPEATS``. Default 50; launchers 10.
+            ``PSD_NUM_PROP_REPEATS``. Default 10.
         instrument_component_cls: Instrument-noise component class for the
             :class:`~lisatools.sensitivity.CompositeSensitivityBackend`;
             ``None`` -> the backend default (``InstrumentNoise``). Production
@@ -220,7 +220,7 @@ class PSDSettings(Settings):
     # TODO check: keep/remove/document -- field has no reader anywhere (spline-PSD placeholder)
     nknots: Optional[int] = None
     num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("PSD_NUM_PROP_REPEATS", 50, int)
+        default_factory=env_default("PSD_NUM_PROP_REPEATS", 10, int)
     )
     # Instrument-noise model choice for this branch — swap it the way a source
     # branch swaps its waveform. ``None`` -> the backend default
@@ -796,14 +796,13 @@ class GalForSettings(Settings):
         nleaves_min: Always 1.
         ndim: 5 (:data:`GALFOR_BASIS`).
         num_prop_repeats: Inner proposals per PSDMove call. Env
-            ``GALFOR_NUM_PROP_REPEATS``. Default 50; launchers 10.
+            ``GALFOR_NUM_PROP_REPEATS``. Default 10.
         stochastic_fn: Foreground spectral model for the sensitivity backend;
             ``None`` -> ``HyperbolicTangentGalacticForeground``.
         modulation: Foreground time modulation object; ``None`` -> the
             general block's ``galfor_modulation_path`` table, or stationary.
         log_sampling: Sample ``log10`` of ``amp, fk, f_1, f_2`` (alpha
-            linear). Env ``GALFOR_LOG_SAMPLING``. Default ``False``;
-            launchers 1.
+            linear). Env ``GALFOR_LOG_SAMPLING``. Default ``True``.
         inner_move_kind: PSDMove inner proposal, ``"eigen"`` or ``"stretch"``;
             ``None`` resolves from the walker count. Env
             ``GALFOR_INNER_MOVE_KIND``.
@@ -842,7 +841,7 @@ class GalForSettings(Settings):
     nleaves_min: int = 1
     ndim: int = 5
     num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("GALFOR_NUM_PROP_REPEATS", 50, int)
+        default_factory=env_default("GALFOR_NUM_PROP_REPEATS", 10, int)
     )
     # Spectral / modulation model choice for this branch — swap it the way a
     # source branch swaps its waveform (``fit.galfor.stochastic_fn = ...``).
@@ -858,7 +857,7 @@ class GalForSettings(Settings):
     # still receives linear parameters. Each of the four spans 4-12 decades,
     # where linear proposals crawl. Knob: ``GALFOR_LOG_SAMPLING``.
     log_sampling: bool = dataclasses.field(
-        default_factory=env_default("GALFOR_LOG_SAMPLING", False, bool)
+        default_factory=env_default("GALFOR_LOG_SAMPLING", True, bool)
     )
     # Inner proposal of the PSDMove sampling this block: `eigen` (per-rung
     # info-matrix axes; the one-walker default) or `stretch` (needs >= 2
@@ -1034,7 +1033,7 @@ def validate_coarse_settings(gs, *, all_source: bool) -> None:
     Noise-only rules are the historical ones (CPU backend replacement); an
     all-source run must opt into a sidecar mode explicitly, because coarse
     scoring there changes the PSD/GALFOR transition kernel, not just speed.
-    Production (``COARSE_Q=1``, ``COARSE_GPU_MODE=off``) passes trivially.
+    The defaults (``COARSE_Q=1``, ``COARSE_GPU_MODE=off``) pass trivially.
 
     Args:
         gs (EreborGeneralSettings): The general block (``coarse_Q``,

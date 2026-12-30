@@ -29,8 +29,8 @@ branch is the same shared code the specialized variant runs:
 * **GB** = the ``gb_no_fg`` setup (``prepare_gb_branch`` + ``setup_gb_moves``:
   chunked-het WDM likelihood with the sig-het in-model engine, catalogue
   true-point seeding in ``GB_MODE=pe``, dynamic ``nleaves_max``), with the GB
-  band widened to ``[1e-4, 2.5e-2]`` Hz by default (``GB_MIN_FREQ`` /
-  ``GB_MAX_FREQ``; the launchers use ``[5.5e-4, 2.2e-2]``). The driver sets
+  band widened to ``[5.5e-4, 2.2e-2]`` Hz by default (``GB_MIN_FREQ`` /
+  ``GB_MAX_FREQ``). The driver sets
   ``GB_MODE=search`` (zero-leaf start, RJ births).
 * **VGB** = the ``vgb`` setup (``prepare_vgb_branch`` + ``setup_vgb_moves``):
   fixed-dimensional verification binaries, ``vgb_pe`` (+ ``vgb_ridge_gibbs``).
@@ -153,16 +153,15 @@ class AllSourcesGBSettings(GBNoFgGBSettings):
 
     Attributes:
         min_freq: GB band floor [Hz] before the inward layer snap. Env
-            ``GB_MIN_FREQ``. Default ``1e-4``; launchers ``5.5e-4``.
-        max_freq: GB band ceiling [Hz]. Env ``GB_MAX_FREQ``. Default
-            ``2.5e-2``; launchers ``2.2e-2``.
+            ``GB_MIN_FREQ``. Default ``5.5e-4``.
+        max_freq: GB band ceiling [Hz]. Env ``GB_MAX_FREQ``. Default ``2.2e-2``.
     """
 
     min_freq: float = dataclasses.field(
-        default_factory=env_default("GB_MIN_FREQ", 1e-4, float)
+        default_factory=env_default("GB_MIN_FREQ", 5.5e-4, float)
     )
     max_freq: float = dataclasses.field(
-        default_factory=env_default("GB_MAX_FREQ", 2.5e-2, float)
+        default_factory=env_default("GB_MAX_FREQ", 2.2e-2, float)
     )
 
 
@@ -194,8 +193,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
             the mojito flip); ``None`` derives the grid from ``tobs_target``.
             The production driver clears it when ``TOBS_TARGET`` is set.
         nt: Fixed WDM time-layer count. Default ``2160``; cleared likewise.
-        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``1e-4``;
-            launchers ``2.5e-4``.
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``2.5e-4``.
         max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``2.5e-2``;
             launchers ``2.5e-2``.
         window_tukey_alpha: Tukey window parameter. Default ``0.0``
@@ -255,10 +253,8 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
             absolute epoch [s]. Env ``GALFOR_MODULATION_T0``. Default
             ``None``; launchers ``data``.
         coarse_Q: Coarse WDM noise-likelihood factor (``1`` = off). Env
-            ``COARSE_Q``. Default ``8``; launchers ``1``.
-        coarse_gpu_mode: Coarse-likelihood mode. Env ``COARSE_GPU_MODE``.
-            Default ``"delayed_acceptance"`` (exact two-stage); launchers
-            ``off``.
+            ``COARSE_Q``. Default ``1``.
+        coarse_gpu_mode: Coarse-likelihood mode. Env ``COARSE_GPU_MODE``. Default ``"off"``.
         unequal_arm: Model the instrument noise with the real length of each arm
             (:class:`~lisatools.sensitivity.UnequalArmInstrumentNoise`). The light
             travel times come from the mojito NOISE brick, or from the run's
@@ -268,8 +264,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
             Env ``UNEQUAL_ARM_STRIDE``. Default ``200``; launchers ``200``.
         wdm_psd_method: Backend-wide WDM PSD evaluation: ``None`` (the
             backend's exact ``"fold"``), ``"layer_constant"`` or
-            ``"layer_calibrated"``. Env ``WDM_PSD_METHOD``. Default ``None``;
-            launchers ``layer_calibrated``.
+            ``"layer_calibrated"``. Env ``WDM_PSD_METHOD``. Default ``"layer_calibrated"``.
         fit_sgwb: Add a power-law ``sgwb`` branch fit with psd / galfor. Env
             ``FIT_SGWB``. Default ``False`` (the stock data processors inject
             no SGWB).
@@ -297,7 +292,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # (1.3874 measured, 0.21% agreement). MIN_FREQ=4e-4 -> layer 3 predicts
     # alpha -> 1.049.
     min_freq: float = dataclasses.field(
-        default_factory=env_default("MIN_FREQ", 1e-4, float)
+        default_factory=env_default("MIN_FREQ", 2.5e-4, float)
     )
     max_freq: float = dataclasses.field(
         default_factory=env_default("MAX_FREQ", 2.5e-2, float)
@@ -416,14 +411,11 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
         default_factory=env_default("GALFOR_MODULATION_T0", None, str)
     )
 
-    # --- coarse real-WDM noise likelihood: ON BY DEFAULT here (user ruling
-    #     2026-08-28, "make the coarse the default ... faster PSD fitting is
-    #     always good"). Overrides the EreborGeneralSettings defaults, which
-    #     stay off/1 -- the noise-only variants REFUSE a coarse mode (they use
-    #     the CPU backend-replacement path), so this must not move on the
-    #     shared base.
+    # --- coarse real-WDM noise likelihood: OFF by default since 2.0, as in
+    #     the 9- to 24-month runs (it was on here from 2026-08-28). Switch it
+    #     on with COARSE_Q=8 COARSE_GPU_MODE=delayed_acceptance.
     #
-    #     Mode is `delayed_acceptance` in EVERY stage (user ruling
+    #     `delayed_acceptance` is the mode to use in EVERY stage (user ruling
     #     2026-08-28, accuracy over speed: "make sure accuracy is right since
     #     it is really a small part of the time"). DA is EXACT -- stage 1
     #     screens on the coarse surrogate, stage 2 corrects with the exact
@@ -443,14 +435,12 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     #     Every noise move republishes the exact FINE covariance before it
     #     returns, in BOTH modes, so source moves never see coarse state.
     #
-    #     COARSE_Q=8 matches the probe leg so the configuration that gets
-    #     measured is the configuration that ships; scripts/noise/coarse_q_scan.py
+    #     COARSE_Q=8 is the value that was measured; scripts/noise/coarse_q_scan.py
     #     tunes it (bigger Q = cheaper surrogate but lower stage-1 survival,
     #     which costs efficiency, never correctness).
-    #     Off switch: COARSE_GPU_MODE=off (or COARSE_Q=1).
-    coarse_Q: int = dataclasses.field(default_factory=env_default("COARSE_Q", 8, int))
+    coarse_Q: int = dataclasses.field(default_factory=env_default("COARSE_Q", 1, int))
     coarse_gpu_mode: str = dataclasses.field(
-        default_factory=env_default("COARSE_GPU_MODE", "delayed_acceptance", str)
+        default_factory=env_default("COARSE_GPU_MODE", "off", str)
     )
 
     # --- unequal-arm instrument noise (env UNEQUAL_ARM) ---
@@ -471,7 +461,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # calibrates the ~200x cheaper layer-center evaluation; see
     # sensitivity.py for its validity self-check).
     wdm_psd_method: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("WDM_PSD_METHOD", None, str)
+        default_factory=env_default("WDM_PSD_METHOD", "layer_calibrated", str)
     )
 
     # --- opt-in SGWB branch (env FIT_SGWB=1) ---

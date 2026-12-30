@@ -286,7 +286,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         build_threads: CPU threads for per-walker sensitivity builds (see
             :attr:`build_threads`). Default 1.
         coarse_runtime (CoarseWDMRuntime, optional): The all-source coarse sidecar
-            (``COARSE_GPU_MODE``); ``None`` (default, and the 9mo / 12mo runs)
+            (``COARSE_GPU_MODE``); ``None`` (default)
             leaves every route on the fine likelihood.
         inner_move_kind: the in-model proposal, ``"eigen"`` (eryn
             ``EigenAxisMove`` on per-rung information-matrix tables) or

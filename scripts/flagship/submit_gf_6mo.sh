@@ -655,7 +655,7 @@ export COARSE_FIDUCIAL=injection
 # shape. A resume across the flip is refused by noise_model_identity as of
 # 0044b7cc (galfor_log_sampling is stamped and compared) -- pull at least
 # that commit before running this, or the refusal is not there to catch you.
-export GALFOR_LOG_SAMPLING=${GALFOR_LOG_SAMPLING:-1}
+# GALFOR_LOG_SAMPLING=1 is the library default and not exported here.
 export GALFOR_ALPHA_MAX=20.0
 # ---- FLAGSHIP: GALFOR FREQUENCY PRIOR (user ruling 2026-10-08) ------------
 # "adjust the frequency parameters (fk, f1, f2) in the foreground model ...
@@ -1279,7 +1279,7 @@ export GB_INMODEL_CONVERGE_CLASSES=newborn,mature
 # is otherwise absent from the stage entirely -- so with GB_SEARCH_IN_MODEL
 # unset the knobs below are exported, ignored, and nothing logs [GB_IMGROUP]
 # at all. That is exactly the silent no-op the preflight exists to catch.
-export GB_SEARCH_IN_MODEL=1
+# GB_SEARCH_IN_MODEL=1 is the library default and not exported here.
 # Repeats per source per PASS of that move (the group rule then decides how
 # many passes). 25 per the user's structure.
 #
@@ -1298,7 +1298,7 @@ export GB_SEARCH_IN_MODEL=1
 # convergence is per SUB-BAND, so there is no per-source averaging to
 # absorb it.) If fatter passes are ever wanted, GB_INMODEL_GROUP_DLL must
 # scale with them -- 50 pairs with dll 8.0 -- to hold the rate.
-export GB_NUM_REPEAT_PROPOSALS=25
+# GB_NUM_REPEAT_PROPOSALS=25 is the library default and not exported here.
 export GB_INMODEL_GROUP=1
 # W in PASSES (not repeats): one pass is already GB_NUM_REPEAT_PROPOSALS
 # repeats per source, so the per-pass gain is a far coarser quantity than
@@ -1935,7 +1935,7 @@ export SIGHET_TUKEY_ALPHA=0.01
 # from max |log hh ratio| 0.31 to 1.5e-4 at +2.6% setup cost. 256 = the
 # shared-arena ceiling; pinned explicitly (the GBGPU AUTO default now
 # also resolves here, this is the belt to that suspenders).
-export SIGHET_N_CP=256
+# SIGHET_N_CP=256 is the library default and not exported here.
 # UNIFORM EDGE EXCLUSION (user ruling 2026-08-19): bringing the domain
 # [min_time, max_time] in removes edge-created error in EVERY likelihood
 # at once (all WDMSettings inherit the one domain; min/max_freq still vary
@@ -1995,7 +1995,7 @@ export GB_SIGHET_DISSECT_MAX=32
 export GB_SIGHET_SWEEP_MAX_SRC=512
 
 export SIGHET_INFOMAT=1
-export GB_INFOMAT_PER_BLOCK=1
+# GB_INFOMAT_PER_BLOCK=1 is the library default and not exported here.
 # ---- LOOKUP-BUILT SIG-HET + CACHED PROPOSAL FACTORS (2026-10-05) --------
 # Six knobs; the first four differ from the CODE defaults (fd / chunked /
 # unset / 0), EVERY and TOL pin the code defaults. All six yield to the
@@ -2048,8 +2048,8 @@ export GB_INFOMAT_PER_BLOCK=1
 # direct per-block factors. Back out on the launch line with
 # GB_CHOL_CACHE=0 SIGHET_INFOMAT_ENGINE=
 export SIGHET_REF_BUILD=${SIGHET_REF_BUILD:-lookup}
-export SIGHET_ANCHOR_ENGINE=${SIGHET_ANCHOR_ENGINE:-lookup}
-export SIGHET_INFOMAT_ENGINE=${SIGHET_INFOMAT_ENGINE-lookup}
+# SIGHET_ANCHOR_ENGINE=lookup is the library default and not exported here.
+# SIGHET_INFOMAT_ENGINE=lookup is the library default and not exported here.
 # GB_LIKELIHOOD=lookup (Settings field likelihood, GB and VGB blocks; built by
 #   erebor.gb.build_gb_wdm_comp): the per-row GB likelihood -- RJ births /
 #   removals and every score outside an in-model block -- runs GBGPU's fused
@@ -2068,7 +2068,7 @@ export SIGHET_INFOMAT_ENGINE=${SIGHET_INFOMAT_ENGINE-lookup}
 #   GB_LIKELIHOOD=chunked.
 export GB_LIKELIHOOD=${GB_LIKELIHOOD:-lookup}
 export GB_LOOKUP_FILL=${GB_LOOKUP_FILL:-1}
-export GB_CHOL_CACHE=${GB_CHOL_CACHE:-1}
+# GB_CHOL_CACHE=1 is the library default and not exported here.
 export GB_CHOL_CACHE_EVERY=${GB_CHOL_CACHE_EVERY:-40}
 export GB_CHOL_CACHE_TOL=${GB_CHOL_CACHE_TOL:-5}
 # Countable-only F-stat center precompute + lookup-miss fallback rides
@@ -2101,11 +2101,11 @@ export GB_ORTHO_LL_CHECK=1
 # separation diagnostic logs the conservative-envelope verdict; the
 # operative independence monitor is [GB_ORTHO_LL] (default ON) exactly
 # as on the production 1-layer grid. GB_SUBBAND_DIVISOR=1 reverts.
-export GB_SUBBAND_DIVISOR=8
+# GB_SUBBAND_DIVISOR=8 is the library default and not exported here.
 # Stride 9 = same-unit gap of exactly ONE LAYER, mimicking production's
 # stride-2-on-1-layer separation. ~137 concurrent bands/unit (v5: 77);
 # 9 units per pass instead of 2.
-export GB_BAND_UNIT_STRIDE=9
+# GB_BAND_UNIT_STRIDE=9 is the library default and not exported here.
 # PER-WALKER BAND-CLASS ROTATION (aligned with v7 2026-08-29). The stride and
 # class membership are UNCHANGED -- band b stays in class b % 9 for every
 # walker and band_edges stays one global array, so band b means the same Hz
@@ -2140,7 +2140,7 @@ export GB_BAND_UNIT_DIR_PER_WALKER=1
 # separations, restoring v5's VGB geometry (VGB has no RJ surface; its
 # per-band arrays migrate on the resume that picks this up). Recovers
 # ~4.3 min of the 18.3-min iteration.
-export VGB_BAND_LAYERS=8
+# VGB_BAND_LAYERS=8 is the library default and not exported here.
 # STAGING BATCH CAP (2026-08-23, full_pe OOM autopsy): v6 died at it=173
 # on a cupy OOM (3.09 GB _expand_B request, gpu0 93.06/93.6 GB) during
 # rj_prior_pe's sig-het setup -- this script never carried the cap the
@@ -2259,7 +2259,7 @@ export GB_INMODEL_BATCH_MEMPOOL_FREE=${GB_INMODEL_BATCH_MEMPOOL_FREE:-1}
 # (GBState.initialize_band_information) refuses a v7/v8-lineage store. See
 # the relaunch block at the top of this file: rewind GB to empty, then
 # migrate_gb_cap_grid.py --cap-divisor 2 --stagger.
-export GB_CAP_DIVISOR=1
+# GB_CAP_DIVISOR=1 is the library default and not exported here.
 # 2 -> 1 (user design 2026-08-29). WITH GB_CAP_STAGGER=1 this is the
 # MIDPOINT-TO-MIDPOINT grid: 1232 cap cells for 1232 sub-bands, each
 # interior cell running from the midpoint of one sub-band to the midpoint
@@ -2433,7 +2433,7 @@ export GB_CAP_DEST_BAND=1
 # >>> depend on the RJ move. Reinstate for gb_search_3, where sources are
 # >>> mis-seated rather than missing and a replacement has something to
 # >>> beat.
-export GB_SEARCH_RJ_REPLACE=0
+# GB_SEARCH_RJ_REPLACE=0 is the library default and not exported here.
 # ---- in_model_replace retires WITH it (user ruling 2026-09-26) --------
 # "in_model_replace we do not need this anymore." It was the polish slot
 # for rj_replace's survivors; with that move off it is simply a THIRD pure
@@ -2458,7 +2458,7 @@ export GB_REPLACE_WARM_PASS=1
 # but never exercised a single proposal, and with centering off its
 # center-table inputs are gone -- installed-but-inert machinery in a
 # production run is surface area with no upside. =1 restores it.
-export GB_PE_RJ_REPLACE=0
+# GB_PE_RJ_REPLACE=0 is the library default and not exported here.
 # ORTHOGONALITY PREMISE MONITOR (v7-aligned). NOT GB_ORTHO_LL_CHECK (the lnL
 # bookkeeping reconcile, already on). This measures what the band decomposition
 # RESTS on: normalized |<h_i|h_j>| between concurrently-open adjacent-band cold
@@ -2475,7 +2475,7 @@ export GB_ORTHO_CHECK=0
 # cell-membership numbers. It is meaningless without divisor > 1 (the move
 # forces it off at K == 1), and the pair (2, 1) is what the high-f probe
 # ran when it solved the flagship bimodality.
-export GB_CAP_STAGGER=1
+# GB_CAP_STAGGER=1 is the library default and not exported here.
 # Per-cell cap CEILING + entry headroom + stage hold (probe-validated
 # 2026-08-26 set):
 #   GB_CAP_CELL_MAX=20    -- belt on the cap updater, sized to the
@@ -3539,7 +3539,7 @@ export GB_TEMPER_SKIP_SHUTOFF_BANDS=1
 # >>> back ~1610 s of it. Watch '[peaks]' and '[stageA]' -- if the peak count
 # >>> is not falling by the third epoch this is a fixed ~1800 s/iteration
 # >>> bill and should go back to 5 or 10.
-export GB_FSTAT_REFIT_EVERY=2      # SEARCH stages: every 2nd iteration
+# GB_FSTAT_REFIT_EVERY=2 is the library default and not exported here.
 # Which cold walker's residual a SEARCH epoch is fitted to (gb_search_1 and
 # 2): rotate = cycle through the walkers by epoch number (code default since
 # 2026-10-16, Mike: "let's rotate the fits during search. Not random, but
@@ -3786,7 +3786,7 @@ export FSTAT_PEAK_WEIGHT_CELLS=1
 # energy; 5 = 2x that need) and ~30%% smaller band buffers than the AUTO 7.
 # Smoke 2 exonerated the slab as the VGB [GB_CELL_LL] growth cause (growth
 # persisted at slab 7).
-export GB_WDM_BAND_SLAB_LAYERS=5
+# GB_WDM_BAND_SLAB_LAYERS=5 is the library default and not exported here.
 # 3-D Milky Way (dist, alpha, sin_delta) joint prior (user ruling: the
 # proper density, not the flat placeholder). Chirp-mass basis + the
 # astrophysical f0-Mc GMM prior are already the code defaults. NOTE:
@@ -3809,9 +3809,9 @@ export GB_USE_GALAXY_PRIOR=1
 # injection -- if the chains look under-mixed, 20 is the next notch.
 # Combines with today's de-sync work (gated debug guard, sync-free
 # sanitization, same-device repack), which cuts the cost of EACH call.
-export PSD_NUM_PROP_REPEATS=10
-export GALFOR_NUM_PROP_REPEATS=10
-# The noise eigen tables' opt-in {PSD,GALFOR}_EIGEN_INFO=fisher route is
+# PSD_NUM_PROP_REPEATS=10 is the library default and not exported here.
+# GALFOR_NUM_PROP_REPEATS=10 is the library default and not exported here.
+# The noise eigen tables' opt-in {PSD,GALFOR}_EIGEN_INFO=expected route is
 # documented with the source branches' gram route (search "OPT-IN: EIGEN
 # TABLES" below); default unchanged (ll).
 
@@ -3893,12 +3893,12 @@ export VGB_SIGHET_INMODEL=${VGB_SIGHET_INMODEL:-1}
 # Without that the launch REFUSES to resume (run.py's ndim guard fires at
 # backend construction, before any chain load, naming this knob) -- a
 # clean stop, not a corrupt run. Set 0 to roll back to the 5-column store.
-export VGB_CHIRP_MASS_BASIS=${VGB_CHIRP_MASS_BASIS:-1}
+# VGB_CHIRP_MASS_BASIS=1 is the library default and not exported here.
 # 8-rung ladder (user ruling 2026-08-15). Resume derives the rung count
 # from the STORED band_temps shape, so the migration above MUST be run
 # with the matching "8" argument (it recreates every rung-dimensioned
 # vgb dataset: temps ladder, counters zeroed, 7 swap pairs).
-export VGB_NTEMPS=8
+# VGB_NTEMPS=8 is the library default and not exported here.
 # VGB IN-MODEL PROPOSAL = OBSERVABLE + EIGEN=FULL. SUPERSEDES the 09-15
 # morning "=eigen" arming (user ruling, same day, later: "we should be
 # sampling the VGBs just like the GBs now (in terms of the basis/proposal
@@ -4188,7 +4188,7 @@ export GB_WARM_START_LAST_K=${GB_WARM_START_LAST_K:-300}   # flagship (Mike 2026
 # read (the recipe warns if they are set).
 # Code default OFF (stock runs bit-identical); needs GB_WARM_START_COMPONENTS.
 # Log: "[GB_WARM_SELF ...]". Rollback: GB_WARM_SELF=0 on the launch line.
-export GB_WARM_SELF=${GB_WARM_SELF:-1}
+# GB_WARM_SELF=1 is the library default and not exported here.
 export GB_WARM_SELF_AT_ENTRY=${GB_WARM_SELF_AT_ENTRY:-1}
 export GB_WARM_SELF_EVERY_SEARCH=${GB_WARM_SELF_EVERY_SEARCH:-1}
 export GB_WARM_SELF_EVERY_PE=${GB_WARM_SELF_EVERY_PE:-25}
@@ -4559,7 +4559,7 @@ export MBHB_IDS=2,5,16,18   # t_c 173.3/104.7/111.4/92.0 d from the data start (
 # batched window's active-box clamp and the stock generator's data lattice).
 # 14 d replaces the code default of 7 d; the t_plunge prior's upper edge
 # follows it (obs_end + buffer + t_plunge_pad).
-export MBH_MERGER_TIME_BUFFER=1209600   # 14 d
+# MBH_MERGER_TIME_BUFFER=1209600 is the library default and not exported here.
 export EMRI_IDS=0,1,2,3,4,5,6,7    # all 8 at every Tobs (no EMRI plunges inside this window)
 export SOBHB_IDS=0,1,2,3,4,5       # all 6 -- expected mostly sub-threshold
 # ---- THE COMBINED DATA SET (user ruling 2026-09-14: the 6mo testing
@@ -4608,7 +4608,7 @@ echo "[DATA] SOURCE_TYPES=${SOURCE_TYPES} (COMBINED = pre-summed stream; classes
 # re-anchors a hot rung more than {BRANCH}_LADDER_REANCHOR_NATS (code default
 # 200; 0 = off) below its leaf's cold rung, beyond the rung's expected
 # tempering drop, to the cold state ("[EMRI_LADDER] leaf N: re-anchored ...").
-export MBH_NTEMPS=${MBH_NTEMPS:-8}
+# MBH_NTEMPS=8 is the library default and not exported here.
 # EMRI 8 -> 12 rungs with T_max 6 -> 625 below (user ruling 2026-10-18, the
 # EMRI sampling audit): the loud EMRIs' posteriors are combs of discrete
 # islands and a T=6 top rung cannot find islands no walker holds; the top rung
@@ -4620,7 +4620,7 @@ export MBH_NTEMPS=${MBH_NTEMPS:-8}
 # its 8 stored rungs: migrate it first (scripts/fstat_proposal/
 # rerung_store_branches.py --set emri=12) and put EMRI_LADDER_RESET_ON_RESUME=1
 # on that one relaunch line.
-export EMRI_NTEMPS=${EMRI_NTEMPS:-12}
+# EMRI_NTEMPS=12 is the library default and not exported here.
 # Ladder caps (user ruling 2026-10-13, second ruling of the day: "I want to
 # focus on sampling the main modes (+ the sky move for MBHs) in terms of
 # tempering"). The first ruling capped the EMRI ladder at T_max = 100 (an
@@ -4687,17 +4687,17 @@ export EMRI_NTEMPS=${EMRI_NTEMPS:-12}
 # line ONCE to replace them (logged leaf by leaf; the old rungs' states stay
 # where they are and the guard re-anchors the lost ones at the first block).
 # EMRI T_max 6 -> 625 with 12 rungs (user ruling 2026-10-18; see EMRI_NTEMPS).
-export EMRI_LADDER_TMAX=${EMRI_LADDER_TMAX:-625}
-export EMRI_LADDER_REANCHOR_NATS=${EMRI_LADDER_REANCHOR_NATS:-100}
-export MBH_LADDER_TMAX=${MBH_LADDER_TMAX:-10}
-export MBH_LADDER_REANCHOR_NATS=${MBH_LADDER_REANCHOR_NATS:-0}
-export SOBBH_LADDER_TMAX=${SOBBH_LADDER_TMAX:-6}
+# EMRI_LADDER_TMAX=625 is the library default and not exported here.
+# EMRI_LADDER_REANCHOR_NATS=100 is the library default and not exported here.
+# MBH_LADDER_TMAX=10 is the library default and not exported here.
+# MBH_LADDER_REANCHOR_NATS=0 is the library default and not exported here.
+# SOBBH_LADDER_TMAX=6 is the library default and not exported here.
 # SOBBH guard 20 -> 60 (user ruling 2026-10-18, with the EMRI audit): on the
 # 9mo job 773 it fired 60 times on the two bimodal SNR 9-10 leaves (0 and 1),
 # re-anchoring hot rungs sitting 45-55 nats below cold = the OTHER mass mode,
 # not a lost source; for a source this weak a T=6 rung's tail and a lost
 # source are the same number, so the guard yields to the exploration.
-export SOBBH_LADDER_REANCHOR_NATS=${SOBBH_LADDER_REANCHOR_NATS:-60}
+# SOBBH_LADDER_REANCHOR_NATS=60 is the library default and not exported here.
 # 12 -> 8 (user ruling 2026-09-16, with repeats 25 -> 20: sobbh cost
 # trim now that the single-call fix landed). NOTE: SOBHB's ladder lives
 # in the stored PerLeafLadderState (betas_all per leaf), so on a RESUME
@@ -4722,7 +4722,7 @@ export SOBBH_LADDER_REANCHOR_NATS=${SOBBH_LADDER_REANCHOR_NATS:-60}
 # gf_prod_6mo_v8_4gpu store IS an 8-rung store, and a resumed 12-rung
 # store (the _mr copy, the original run) keeps its 12 via the store-wins
 # rule with a WARNING, so 8 here is safe for every store.
-export SOBBH_NTEMPS=${SOBBH_NTEMPS:-8}
+# SOBBH_NTEMPS=8 is the library default and not exported here.
 # ONE information matrix per leaf at the max-lnL cold walker (like MBH/EMRI)
 # instead of one per (temperature, walker) (user ruling 2026-09-16): the
 # per-walker stash is keyed by the walker axis, so every resume under a
@@ -4734,7 +4734,7 @@ export SOBBH_NTEMPS=${SOBBH_NTEMPS:-8}
 # `export SOBBH_EIGEN_SCOPE=per_walker` further down (the 2026-09-08
 # TABLE SCOPE block) silently overrode this line until 2026-09-17, so the
 # ruling never took effect. Escape: SOBBH_EIGEN_SCOPE=per_walker in the env.
-export SOBBH_EIGEN_SCOPE=${SOBBH_EIGEN_SCOPE:-walker_max}
+# SOBBH_EIGEN_SCOPE=walker_max is the library default and not exported here.
 # IN-MODEL REPEATS OF THE SOURCE MOVES = 25 IN EVERY STAGE (user ruling
 # 2026-10-03: "adjust the in-model repeats during search for mbhs emris and
 # sobhbs to 25. same as pe"). These are the BUILT values, so gb_search_3 and
@@ -4744,8 +4744,8 @@ export SOBBH_EIGEN_SCOPE=${SOBBH_EIGEN_SCOPE:-walker_max}
 # ⚠ COST under EMRI_LIKELIHOOD=full (the per-row production wrap): rows per
 # visit scale as repeats x rungs, so 25 repeats x 8 rungs is 50x the 2 x 2
 # rows job 706 ran. EMRI_NUM_PROP_REPEATS=2 on the line keeps the old count.
-export MBH_NUM_PROP_REPEATS=${MBH_NUM_PROP_REPEATS:-25}
-export EMRI_NUM_PROP_REPEATS=${EMRI_NUM_PROP_REPEATS:-25}
+# MBH_NUM_PROP_REPEATS=25 is the library default and not exported here.
+# EMRI_NUM_PROP_REPEATS=25 is the library default and not exported here.
 # 25 -> 20 (user ruling 2026-09-16) -> 10 (user ruling 2026-09-18) -> 25
 # (user ruling 2026-10-03, above).
 # THE lever on the dominant per-iteration cost. [SOBBH_LL_TIMING] on the
@@ -4760,7 +4760,7 @@ export EMRI_NUM_PROP_REPEATS=${EMRI_NUM_PROP_REPEATS:-25}
 # ~130 s and the iteration drops to ~7.2 min. The underlying defect is the
 # 605 ms group launch: the in-code reference for this configuration is
 # 2.78 ms/row (sobbhspecialmove.py, job-373 note), ~58x away.
-export SOBBH_NUM_PROP_REPEATS=${SOBBH_NUM_PROP_REPEATS:-25}
+# SOBBH_NUM_PROP_REPEATS=25 is the library default and not exported here.
 # PE stages (replica_pe + full_pe; user ruling 2026-10-02: "in-model repeats
 # of 25 for all sources ... This includes VGBs and GBs ... that way we have a
 # general 'thinning' factor of 25"): the PE stage declares the in-model
@@ -4874,7 +4874,7 @@ export EMRI_SOURCE_WARM_START_IDS=${EMRI_SOURCE_WARM_START_IDS:-0,1,2,3,4,5,6,7}
 export SOBBH_SOURCE_WARM_START_IDS=${SOBBH_SOURCE_WARM_START_IDS:-0,1,2,3,4,5}
 # SOBBH chunked scoring width: converged value (S3 ruling; the 11-h-layer
 # stress result -- cheap insurance on this 1-h-layer production grid too).
-export SOBBH_M_BAND_HALF_WIDTH=3
+# SOBBH_M_BAND_HALF_WIDTH=3 is the library default and not exported here.
 # Thin the slow-path A/B re-score (per-row TDI-on-the-fly x all rungs);
 # it still fails loudly past tolerance when it fires. The counter advances
 # once per SOBBH move VISIT (not per repeat); on a check visit every leaf
@@ -4951,7 +4951,7 @@ export MBH_SKY_MOVE_LONG_WEIGHT=${MBH_SKY_MOVE_LONG_WEIGHT:-0.02}
 #   t_plunge 31.00 s in the sampling basis)
 # A frame-tagged eigen-table sidecar entry is never adopted in the other
 # frame (the first refresh after a switch rebuilds).
-export MBH_PROPOSAL_FRAME=${MBH_PROPOSAL_FRAME:-lisa}
+# MBH_PROPOSAL_FRAME=lisa is the library default and not exported here.
 # ---- EIGEN JUMP MIXTURE (2026-10-13) ---------------------------------------
 # A share of each branch's eigen inner-move proposals draws its axis step at
 # {BRANCH}_EIGEN_JUMP_FACTOR x the table width (lisatools.sampling.moves.
@@ -4968,11 +4968,11 @@ export MBH_PROPOSAL_FRAME=${MBH_PROPOSAL_FRAME:-lisa}
 #   [EMRI] inner-move stack: EigenAxisJumpMixMove 1.000 (jump mix 0.10 x 3.0)
 # MBH: the mix rides the eigen part (0.92) only, never the sky hops above.
 # Rollback: {BRANCH}_EIGEN_JUMP_MIX=0 on the launch line.
-export EMRI_EIGEN_JUMP_MIX=${EMRI_EIGEN_JUMP_MIX:-0.1}
+# EMRI_EIGEN_JUMP_MIX=0.1 is the library default and not exported here.
 export EMRI_EIGEN_JUMP_FACTOR=${EMRI_EIGEN_JUMP_FACTOR:-3.0}
-export MBH_EIGEN_JUMP_MIX=${MBH_EIGEN_JUMP_MIX:-0.1}
+# MBH_EIGEN_JUMP_MIX=0.1 is the library default and not exported here.
 export MBH_EIGEN_JUMP_FACTOR=${MBH_EIGEN_JUMP_FACTOR:-3.0}
-export SOBBH_EIGEN_JUMP_MIX=${SOBBH_EIGEN_JUMP_MIX:-0.1}
+# SOBBH_EIGEN_JUMP_MIX=0.1 is the library default and not exported here.
 export SOBBH_EIGEN_JUMP_FACTOR=${SOBBH_EIGEN_JUMP_FACTOR:-3.0}
 # Per-axis STEP-SCALE ADAPTATION of the source eigen tables (user ruling
 # 2026-10-14: "some of the emris are sampling terribly ... look at the eigen
@@ -4990,9 +4990,9 @@ export SOBBH_EIGEN_JUMP_FACTOR=${SOBBH_EIGEN_JUMP_FACTOR:-3.0}
 # autocorrelation along it 917+ -> 48. Log: "[EMRI_EIGEN] leaf k: step
 # scale adapted on N of D axes ...". Code default OFF (stock runs
 # bit-identical); rollback {BRANCH}_EIGEN_AXIS_ADAPT=0 on the launch line.
-export EMRI_EIGEN_AXIS_ADAPT=${EMRI_EIGEN_AXIS_ADAPT:-1}
-export MBH_EIGEN_AXIS_ADAPT=${MBH_EIGEN_AXIS_ADAPT:-1}
-export SOBBH_EIGEN_AXIS_ADAPT=${SOBBH_EIGEN_AXIS_ADAPT:-1}
+# EMRI_EIGEN_AXIS_ADAPT=1 is the library default and not exported here.
+# MBH_EIGEN_AXIS_ADAPT=1 is the library default and not exported here.
+# SOBBH_EIGEN_AXIS_ADAPT=1 is the library default and not exported here.
 # POOLED + TEMPERED source eigen steps and the widening cap (user ruling
 # 2026-10-15 after the 9mo EMRI dive: walkers 1 and 3 of EMRI 3 had ladders
 # whose EVERY rung stayed within 1e-4 of p0 while walker 0's hot rungs spanned
@@ -5010,12 +5010,12 @@ export SOBBH_EIGEN_AXIS_ADAPT=${SOBBH_EIGEN_AXIS_ADAPT:-1}
 # 8-rung ridge: the stuck walkers reach +1 sigma at visit 10 instead of 19-38,
 # autocorrelation 167 -> 41. Code defaults OFF / OFF / 100 (stock runs
 # bit-identical); rollback =0 / =0 / =0 (uncapped) on the launch line.
-export EMRI_EIGEN_ADAPT_POOL=${EMRI_EIGEN_ADAPT_POOL:-1}
-export MBH_EIGEN_ADAPT_POOL=${MBH_EIGEN_ADAPT_POOL:-1}
-export SOBBH_EIGEN_ADAPT_POOL=${SOBBH_EIGEN_ADAPT_POOL:-1}
-export EMRI_EIGEN_TEMPER_SIGMAS=${EMRI_EIGEN_TEMPER_SIGMAS:-1}
-export MBH_EIGEN_TEMPER_SIGMAS=${MBH_EIGEN_TEMPER_SIGMAS:-1}
-export SOBBH_EIGEN_TEMPER_SIGMAS=${SOBBH_EIGEN_TEMPER_SIGMAS:-1}
+# EMRI_EIGEN_ADAPT_POOL=1 is the library default and not exported here.
+# MBH_EIGEN_ADAPT_POOL=1 is the library default and not exported here.
+# SOBBH_EIGEN_ADAPT_POOL=1 is the library default and not exported here.
+# EMRI_EIGEN_TEMPER_SIGMAS=1 is the library default and not exported here.
+# MBH_EIGEN_TEMPER_SIGMAS=1 is the library default and not exported here.
+# SOBBH_EIGEN_TEMPER_SIGMAS=1 is the library default and not exported here.
 export EMRI_EIGEN_ADAPT_MAX_FACTOR=${EMRI_EIGEN_ADAPT_MAX_FACTOR:-100}
 export MBH_EIGEN_ADAPT_MAX_FACTOR=${MBH_EIGEN_ADAPT_MAX_FACTOR:-100}
 export SOBBH_EIGEN_ADAPT_MAX_FACTOR=${SOBBH_EIGEN_ADAPT_MAX_FACTOR:-100}
@@ -5066,18 +5066,18 @@ export SOBBH_EIGEN_ADAPT_MAX_FACTOR=${SOBBH_EIGEN_ADAPT_MAX_FACTOR:-100}
 # different modes) and 0.1 for MBH (posterior-sized correlated steps; the
 # sky reflections already have the sky-hop move). The controller's band
 # (0.1-0.5, factor 2) and the mode fraction (0.5) are the code defaults.
-export EMRI_EIGEN_AXIS_ACC_LOG=${EMRI_EIGEN_AXIS_ACC_LOG:-1}
-export MBH_EIGEN_AXIS_ACC_LOG=${MBH_EIGEN_AXIS_ACC_LOG:-1}
-export SOBBH_EIGEN_AXIS_ACC_LOG=${SOBBH_EIGEN_AXIS_ACC_LOG:-1}
-export EMRI_EIGEN_AXIS_ACC_TUNE=${EMRI_EIGEN_AXIS_ACC_TUNE:-1}
-export MBH_EIGEN_AXIS_ACC_TUNE=${MBH_EIGEN_AXIS_ACC_TUNE:-1}
-export SOBBH_EIGEN_AXIS_ACC_TUNE=${SOBBH_EIGEN_AXIS_ACC_TUNE:-1}
+# EMRI_EIGEN_AXIS_ACC_LOG=1 is the library default and not exported here.
+# MBH_EIGEN_AXIS_ACC_LOG=1 is the library default and not exported here.
+# SOBBH_EIGEN_AXIS_ACC_LOG=1 is the library default and not exported here.
+# EMRI_EIGEN_AXIS_ACC_TUNE=1 is the library default and not exported here.
+# MBH_EIGEN_AXIS_ACC_TUNE=1 is the library default and not exported here.
+# SOBBH_EIGEN_AXIS_ACC_TUNE=1 is the library default and not exported here.
 export EMRI_EIGEN_AXIS_ACC_MIN=${EMRI_EIGEN_AXIS_ACC_MIN:-0.1}
 export EMRI_EIGEN_AXIS_ACC_MAX=${EMRI_EIGEN_AXIS_ACC_MAX:-0.5}
 export EMRI_EIGEN_AXIS_ACC_FACTOR=${EMRI_EIGEN_AXIS_ACC_FACTOR:-2}
-export EMRI_DE_JUMP_MIX=${EMRI_DE_JUMP_MIX:-0.2}
-export MBH_DE_JUMP_MIX=${MBH_DE_JUMP_MIX:-0.1}
-export SOBBH_DE_JUMP_MIX=${SOBBH_DE_JUMP_MIX:-0.2}
+# EMRI_DE_JUMP_MIX=0.2 is the library default and not exported here.
+# MBH_DE_JUMP_MIX=0.1 is the library default and not exported here.
+# SOBBH_DE_JUMP_MIX=0.2 is the library default and not exported here.
 export EMRI_DE_JUMP_MODE_FRAC=${EMRI_DE_JUMP_MODE_FRAC:-0.5}
 # TABLE SCOPE. SOBBH is set ABOVE (SOBBH_EIGEN_SCOPE, walker_max per the
 # 2026-09-16 ruling; the 2026-09-08 per-walker ruling it superseded cost
@@ -5086,7 +5086,7 @@ export EMRI_DE_JUMP_MODE_FRAC=${EMRI_DE_JUMP_MODE_FRAC:-0.5}
 # is discarded on every walker-block change). SOBBH_EIGEN_REFRESH stretches
 # the refresh cadence either way. Do NOT re-add an export here: a second
 # export silently overrode the ruling above until 2026-09-17.
-export SOBBH_EIGEN_REFRESH=10
+# SOBBH_EIGEN_REFRESH=10 is the library default and not exported here.
 # MBH/EMRI: ONE table per leaf, built at the max-lnL COLD walker and shared
 # by every walker and rung. REFRESH EVERY 10 VISITS since 2026-10-08 (Mike:
 # "update them now with fast waveforms to do the same thing as the sobhbs psd
@@ -5104,8 +5104,8 @@ export SOBBH_EIGEN_REFRESH=10
 # {BRANCH}_INNER_MOVE_KIND=stretch above.
 export MBH_EIGEN_SCOPE=walker_max
 export EMRI_EIGEN_SCOPE=walker_max
-export MBH_EIGEN_REFRESH=${MBH_EIGEN_REFRESH:-10}
-export EMRI_EIGEN_REFRESH=${EMRI_EIGEN_REFRESH:-10}
+# MBH_EIGEN_REFRESH=10 is the library default and not exported here.
+# EMRI_EIGEN_REFRESH=10 is the library default and not exported here.
 # WATCH ON FIRST LAUNCH: any "[eigen_refresh] ... fallback" WARNING means
 # a table build failed and that leaf is sampling on identity/1%-width
 # tables (correct but slow -- MH corrects the shape); a steady stream of
@@ -5114,7 +5114,7 @@ export EMRI_EIGEN_REFRESH=${EMRI_EIGEN_REFRESH:-10}
 # ---- EIGEN TABLES FROM THE EXPECTED INFORMATION (2026-10-06; DEFAULT ON
 # ---- since 2026-10-07, V9-30) -------------------------------------------
 # Exported at the end of this block with Mike's production-line values:
-# gram for the three source branches, fisher for the two noise branches.
+# gram for the three source branches, expected for the two noise branches.
 # {BRANCH}_EIGEN_INFO=ll on the launch line restores the second-difference
 # tables above. CPU-validated (2026-10-06); the first GPU run is the launch
 # that follows. Route map, numbers and tests: docs/eigen-info-routes.md.
@@ -5137,23 +5137,23 @@ export EMRI_EIGEN_REFRESH=${EMRI_EIGEN_REFRESH:-10}
 #     starting step, fraction of the prior box.
 #   SOBBH holds 23 data-shaped WDM slabs during a build (~0.6 GB at 6
 #   months, ~1.2 GB at 1 year).
-# {PSD,GALFOR}_EIGEN_INFO=fisher (PSDMove attribute eigen_info). The noise
-#   tables come from the expected Fisher kappa * sum Tr(C^-1 dC_i C^-1 dC_j)
+# {PSD,GALFOR}_EIGEN_INFO=expected (PSDMove attribute eigen_info). The noise
+#   tables come from the expected information matrix kappa * sum Tr(C^-1 dC_i C^-1 dC_j)
 #   of the SAME PSD_BATCH covariance the noise scorer builds -- positive
 #   semi-definite everywhere, which the observed curvature is not (34 of 55
 #   galfor builds non-positive on the 3mo run). PSD_BATCH route only; any
-#   failure WARNS ("[eigen_refresh] ... noise Fisher failed") and builds the
+#   failure WARNS ("[eigen_refresh] ... expected information matrix failed") and builds the
 #   ll table.
 #
 # e.g.  SOBBH_EIGEN_INFO=ll GALFOR_EIGEN_INFO=ll ./submit...   (back to ll)
 # WATCH: "[eigen_refresh] <branch> leaf N Gram info matrix at walker W in
-# X s" / "[eigen_refresh] galfor: noise Fisher tables at N point(s) in X s"
+# X s" / "[eigen_refresh] galfor: expected-information tables at N point(s) in X s"
 # lines (one per refresh), and no "failed" warnings.
-export SOBBH_EIGEN_INFO=${SOBBH_EIGEN_INFO:-gram}
-export EMRI_EIGEN_INFO=${EMRI_EIGEN_INFO:-gram}
-export MBH_EIGEN_INFO=${MBH_EIGEN_INFO:-gram}
-export PSD_EIGEN_INFO=${PSD_EIGEN_INFO:-fisher}
-export GALFOR_EIGEN_INFO=${GALFOR_EIGEN_INFO:-fisher}
+# SOBBH_EIGEN_INFO=gram is the library default and not exported here.
+# EMRI_EIGEN_INFO=gram is the library default and not exported here.
+# MBH_EIGEN_INFO=gram is the library default and not exported here.
+# PSD_EIGEN_INFO=expected is the library default and not exported here.
+# GALFOR_EIGEN_INFO=expected is the library default and not exported here.
 
 # ============================================================================
 # MBH LIKELIHOOD: BATCHED + WINDOWED (2026-09-30). Spec:
@@ -5317,7 +5317,7 @@ PYEOF
 # globalfit/hdfbackend.py). Corollary: a resumed store will NOT flag the
 # change, so it has to be recorded with the run.
 # Unset or empty reverts to the generator default (1e-5).
-export EMRI_EPS=1e-3
+# EMRI_EPS=1e-3 is the library default and not exported here.
 
 # ============================================================================
 # EMRI LIKELIHOOD: DIRECT-TO-WDM (2026-10-02). Docs: docs/emri-direct-wdm.md

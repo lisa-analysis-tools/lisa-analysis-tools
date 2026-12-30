@@ -497,10 +497,16 @@ class NoiseFisherTest(unittest.TestCase):
     sits within a percent of its expectation for well-measured directions),
     taken as 1-D second differences along each axis (``_curv``; the
     ``information_matrix_from_ll`` sweep was unusable for galfor here).
-    Measured: psd diag within 0.6 %; galfor (a loud foreground) alpha / f_1
-    within 4 %, while the observed curvature of the weakly measured fk / f_2
-    comes out NEGATIVE on one draw -- the indefiniteness the Fisher removes.
+    Measured: psd diag within 0.6 %; galfor (a loud foreground,
+    ``LOUD_GALFOR``) all five directions within 3.5 % on three draws. At the
+    level of the real foreground (1e4 lower) the observed curvature of several
+    directions comes out NEGATIVE on one draw -- the indefiniteness the
+    expected matrix removes.
     """
+
+    #: amp, fk [Hz], alpha, f_1 [Hz], f_2 [Hz]: the shape of the galactic
+    #: foreground at 1e4 times its level, so that every parameter is measured
+    LOUD_GALFOR = np.array([1.44e-40, 1.5e-3, 1.8, 5e-3, 1.4e-3])
 
     @classmethod
     def setUpClass(cls):
@@ -615,13 +621,26 @@ class NoiseFisherTest(unittest.TestCase):
         self.assertGreater(rows[-1, col], x0["galfor"][0, col])
 
     def test_galfor_fisher_is_definite_and_matches_measured_directions(self):
+        from lisatools.globalfit.stock.erebor.noise import GALFOR_LOG_PARAMS
+
+        # the point is given in physical units: the branch samples log10 of
+        # four of the columns by default (GALFOR_LOG_SAMPLING), and a factor on
+        # a log10 column is not a factor on the amplitude
+        x = self.LOUD_GALFOR.copy()
+        if self.curr.source_info["galfor"].log_sampling:
+            cols = [("amp", "fk", "alpha", "f_1", "f_2").index(p) for p in GALFOR_LOG_PARAMS]
+            x[cols] = np.log10(x[cols])
+        np.testing.assert_allclose(
+            self.mv._to_physical(self.mv.galfor_transform_fn, x), self.LOUD_GALFOR, rtol=1e-10)
         x0 = {k: self.pt[k][[0]].copy() for k in self.sampled}
-        x0["galfor"][0, 0] *= 1e8            # a loud foreground
+        x0["galfor"] = x[None, :]
         lnl = self._setup_draw(x0)
         F = self._fisher("galfor", x0)
-        self.assertTrue(np.all(np.linalg.eigvalsh(F) > 0))
-        for i in (2, 3):                    # alpha, f_1
-            self.assertAlmostEqual(self._curv(lnl, "galfor", x0["galfor"][0], i) / F[i, i],
+        # unit diagonal: the linear basis has columns from 1e-40 to 1
+        s = 1.0 / np.sqrt(np.diag(F))
+        self.assertGreater(np.linalg.eigvalsh(F * np.outer(s, s)).min(), 1e-5)
+        for i in range(5):
+            self.assertAlmostEqual(self._curv(lnl, "galfor", x, i) / F[i, i],
                                    1.0, delta=0.05)
 
     def test_refresh_routes_through_the_fisher(self):

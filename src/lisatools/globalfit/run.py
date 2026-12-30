@@ -1822,8 +1822,7 @@ class GlobalFit:
         """Finalize the CPU-only coarse WDM likelihood once state exists.
 
         Called by :meth:`setup_acs`. ``general.coarse_Q <= 1`` (env
-        ``COARSE_Q``: stock default 1, but 8 in ``all_sources``; the 9mo/12mo
-        launchers export ``COARSE_Q=1``) returns ``None`` immediately, and so
+        ``COARSE_Q``: stock default 1) returns ``None`` immediately, and so
         does a run without a ``psd`` branch (with a warning); an already built
         statistic is returned as is. Otherwise, with a ``psd`` branch on a real fine
         :class:`~lisatools.domains.WDMSettings` grid and a
@@ -3754,7 +3753,7 @@ class GlobalFit:
             )
             plot_container = self.make_plot_container()
             self._release_rank_gpu_pool()
-            # GB warm-start SELF refit builder (GB_WARM_SELF=1; None = off):
+            # GB warm-start SELF refit builder (GB_WARM_SELF, on by default; None = off):
             # runs on THIS rank after its own saves, on this rank's device
             from .warmstart.self_refit import make_warm_self_hook
 

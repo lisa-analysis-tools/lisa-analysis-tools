@@ -43,10 +43,9 @@ module requires ``jax``.
 Coarse WDM noise surrogate (``lisatools.coarsewdm``)
 -----------------------------------------------------
 
-A time-coarsened WDM statistic for fast noise-likelihood evaluation. It is off in the
-9-month and 12-month runs: the launchers set ``COARSE_Q=1``, and with ``Q <= 1`` the run
-never builds :class:`~lisatools.coarsewdm.CoarseWDMRuntime` (the ``all_sources`` code
-default is ``COARSE_Q=8``).
+A time-coarsened WDM statistic for fast noise-likelihood evaluation. It is off by
+default (``COARSE_Q=1``, ``COARSE_GPU_MODE=off``): with ``Q <= 1`` the run never builds
+:class:`~lisatools.coarsewdm.CoarseWDMRuntime`.
 
 .. automodule:: lisatools.coarsewdm
     :members:
