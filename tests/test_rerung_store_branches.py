@@ -366,6 +366,16 @@ class CLITest(_Base):
         with h5py.File(os.path.join(self.tmp, baks[0]), "r") as f:
             self.assertEqual(f["global_fit/sub_backend/mbh/chain"].shape, (ROWS, 2, NW, 4, 11))
 
+    def test_a_noise_ladder_down_to_the_prior_is_reported(self):
+        """Its hottest beta is 0, so the highest temperature is infinite."""
+        import io
+        from contextlib import redirect_stdout
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(R.main([self.path, "--set", "psd=5"]), 0)
+        self.assertIn("max T = inf", out.getvalue())
+
     def test_refusals_exit_2(self):
         import io
         from contextlib import redirect_stdout
