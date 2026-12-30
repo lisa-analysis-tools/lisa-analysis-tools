@@ -933,6 +933,25 @@ class EreborFit(StockGlobalFit):
         """
         return dict(normalize=False)
 
+    @staticmethod
+    def synthetic_data_orbits(gs: EreborGeneralSettings, force_backend: str):
+        """The orbits to make synthetic data with: those of the templates.
+
+        Args:
+            gs: The general block: its ``orbits`` / ``gpu_orbits`` if the user gave some, else
+                equal-arm orbits, in the frame ``orbits_frame``.
+            force_backend: Backend of the generators.
+
+        Returns:
+            Orbits: The orbits.
+        """
+        from lisatools.detector import EqualArmlengthOrbits
+
+        orbits = gs.orbits if force_backend == "cpu" else gs.gpu_orbits
+        if orbits is None:
+            return EqualArmlengthOrbits(force_backend=force_backend, frame=gs.orbits_frame)
+        return orbits.in_frame(gs.orbits_frame)
+
     def set_default_processor(self, gs: EreborGeneralSettings) -> None:
         """Default data source: mojito L1 loader on ``gs.source_types``.
 

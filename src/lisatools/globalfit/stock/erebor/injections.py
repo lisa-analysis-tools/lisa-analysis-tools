@@ -213,7 +213,7 @@ def emri_full_to_sampling(params_full):
 # ============================================================
 # Output-basis order consumed by :class:`SOBBHWaveform.__call__` (11 params):
 #   m1 (M_sun), m2 (M_sun), s1, s2, dist (Gpc), inc (rad), f_low (Hz),
-#   lam (ecliptic longitude, rad), beta (ecliptic latitude, rad),
+#   lam (right ascension, rad), beta (declination, rad),
 #   psi (polarization, rad), phi0 (coalescence-phase offset, rad).
 #
 # Sampling basis (consumed by ``SOBBHSetup.transform``, 11 params):
@@ -421,11 +421,10 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
             ``GB_SYNTH_N_SPARSE`` (heterodyne FFT length, default 2048 —
             see the convergence table in the source).
         force_backend: ``"cpu"`` / ``"cuda12x"`` etc.
-        orbits (Orbits, optional): Orbits for the generator. Default ``None``
-            -> analytic :class:`~lisatools.detector.EqualArmlengthOrbits`,
-            matching the ecliptic ``lam`` / ``beta`` injection basis of this
-            synthetic path (a test-data convenience; the production runs
-            analyse mojito data on L1 orbits).
+        orbits (Orbits, optional): Orbits for the generator. ``lam`` /
+            ``beta`` are in their frame (right ascension and declination for
+            the stock fits). Default ``None``:
+            :class:`~lisatools.detector.EqualArmlengthOrbits` in ICRS.
         verbose: Forwarded to :class:`BaseProcessingStep`.
         do_plots: Forwarded to :class:`BaseProcessingStep`.
 
@@ -471,10 +470,9 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
         target_N = int(round(Tobs / dt))
 
         # The generator needs an orbits object (it carries the
-        # phase-reference t0); default to the stock analytic orbits,
-        # consistent with the ecliptic lam/beta injection basis.
+        # phase-reference t0).
         if orbits is None:
-            orbits = EqualArmlengthOrbits(force_backend=force_backend)
+            orbits = EqualArmlengthOrbits(force_backend=force_backend, frame="icrs")
 
         # Built by the chunked-heterodyne FD kernel (``gb_fd_fill_global``),
         # the frequency-domain analog of the WDM chunked-het comp the GB
@@ -560,8 +558,8 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
             (1, nchannels_full, data_length), dtype=xp.complex128
         )
         # params columns are [A, f0, fdot, fddot, phi0, iota, psi, lam,
-        # beta]. convert_to_ra_dec=False: the injection basis is ecliptic
-        # lam/beta, matching the orbits above.
+        # beta]. convert_to_ra_dec=False: lam/beta are in the frame of the
+        # orbits above.
         comp.fill_global(
             xp.asarray(params), templates, convert_to_ra_dec=False,
         )
@@ -657,8 +655,8 @@ MBH_PHENTAX_BASE_PARAMS = np.array(
         1.0,            # phi_ref
         np.pi / 3.0,    # inclination
         0.5,            # psi
-        1.5,            # lam (ecliptic longitude)
-        0.3,            # beta (ecliptic latitude)
+        1.5,            # lam (right ascension)
+        0.3,            # beta (declination)
     ]
 )
 
@@ -1163,7 +1161,8 @@ def make_gb_injections(
 
     Returns:
         np.ndarray: ``(n, 9)`` GBGPU-basis rows (``f0`` Hz, ``fdot`` Hz/s,
-        angles rad; ``lam`` / ``beta`` ecliptic for the synthetic orbits).
+        angles rad; ``lam`` / ``beta`` in the frame of the orbits: right
+        ascension and declination in the stock fits).
 
     Example:
         >>> from lisatools.globalfit.stock.erebor.injections import make_gb_injections
@@ -1227,11 +1226,11 @@ def build_synthetic_source_streams(
     ``mbh_wave_gen`` (a ``PhenomTHMTDIWaveform``) and ``mbh_transform`` are
     required only when ``mbh_injections`` is non-empty.
 
-    ``orbits`` (default ``None`` = the stock analytic orbits, the synthetic-
-    mode behavior) is threaded into the EMRI/SOBBH generators; the HYBRID
-    missing-brick fill passes the run's REAL loader orbits so synthesized
-    streams null against the branch templates exactly (the caller builds
-    ``mbh_wave_gen`` with the same orbits itself).
+    ``orbits`` (``None``: what the wrappers of each class build) is threaded
+    into the EMRI/SOBBH generators, and the caller builds ``mbh_wave_gen``
+    with the same orbits. They must be the orbits of the branch templates, so
+    that the streams null against them: the HYBRID missing-brick fill passes
+    the run's loader orbits.
 
     The SOBBH stream uses ``get_sobbh_tdionfly_gen`` from
     :mod:`lisatools.sources.sobbh.response` with this module's
@@ -1710,6 +1709,11 @@ class SyntheticDataProcessor(BaseProcessingStep):
         annual_amp: Envelope depth. Default 0.10.
         annual_phase0: Envelope phase (rad). Default 0.0.
         tdi_generation: TDI generation of noise / foreground. Default 2.
+        orbits: Orbits of the generators, in the frame of the sky angles of
+            the MBH and SOBBH rows (the EMRI rows are ecliptic, whatever the
+            orbits). Default ``None``:
+            :class:`~lisatools.detector.EqualArmlengthOrbits` in ICRS, as in
+            the stock fits.
 
     Raises:
         ValueError: ``add_instrument_noise="mojito"``.
@@ -1743,7 +1747,12 @@ class SyntheticDataProcessor(BaseProcessingStep):
         annual_amp: float = 0.10,
         annual_phase0: float = 0.0,
         tdi_generation: int = 2,
+        orbits=None,
     ):
+        from lisatools.detector import EqualArmlengthOrbits
+
+        if orbits is None:
+            orbits = EqualArmlengthOrbits(force_backend=force_backend, frame="icrs")
         target_N = int(round(Tobs / dt))
         emri = np.atleast_2d(emri_injection_params_full_basis)
         sobbh = np.atleast_2d(sobbh_injection_params_full_basis)
@@ -1759,7 +1768,7 @@ class SyntheticDataProcessor(BaseProcessingStep):
                 data_td_settings=grid,
                 waveform_t0=t_start,
                 dt=dt,
-                orbits=None,  # stock analytic orbits (synthetic mode)
+                orbits=orbits,
                 output_domain_settings=None,  # TD output only here
                 force_backend=force_backend,
                 data_span=Tobs,
@@ -1780,6 +1789,7 @@ class SyntheticDataProcessor(BaseProcessingStep):
             sobbh_reference_time=sobbh_reference_time,
             mbh_wave_gen=mbh_wave_gen,
             mbh_transform=mbh_transform,
+            orbits=orbits,
         )
 
         combined = emri_td + sobbh_td + mbh_td
@@ -2011,8 +2021,9 @@ class UserDataProcessor(BaseProcessingStep):
             is treated as one channel).
         dt: Sample spacing (seconds).
         t_start: Start time of the stream (seconds).
-        orbits: Optional orbits instance; ``None`` keeps the run's configured
-            orbits.
+        orbits: The orbits the data were made with; ``None`` keeps the run's
+            configured orbits (equal arms by default). The run puts them in
+            the frame of its sky angles, ``general.orbits_frame``.
         catalogue: Optional injection-truth metadata dict (mojito-shaped),
             recorded alongside the run.
         verbose: Forwarded to :class:`BaseProcessingStep`.
