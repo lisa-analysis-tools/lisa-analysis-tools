@@ -154,11 +154,13 @@ def information_matrix_from_ll(
         inds: parameter indices to include (default: all).
         batch: rows per ``call_ll`` call (default ``SIGHET_INFOMAT_BATCH``, else
             4096).
-        one_sided: forward differences -- fewer evaluations, lower accuracy.
-            Diagnostic only (the GB sig-het caller reads it from
-            ``SIGHET_INFOMAT_ONESIDED``, unset on the production runs): the diagonal
-            is then ``G_ii = -(ll(+i) - ll(0)) / e_i^2``, a first difference rather
-            than a second derivative.
+        one_sided: forward second differences: fewer evaluations, and an error of
+            first order in the step where the central ones have the second. Diagnostic
+            only (the GB sig-het caller reads it from ``SIGHET_INFOMAT_ONESIDED``,
+            unset on the production runs)::
+
+                G_ij = -[ll(+i,+j) - ll(+i) - ll(+j) + ll(0)] / (e_i e_j)
+                G_ii = -[ll(+2i)   - 2 ll(+i)        + ll(0)] / (e_i^2)
         psd_project: run :func:`regularize` on the result. Default ``True``.
 
     Returns:
@@ -189,14 +191,15 @@ def information_matrix_from_ll(
     batch = max(n, (int(batch) // n) * n)
 
     # ---- assemble every corner ONCE (the batching invariant) -------------
-    # rows: [central] + [per-i +/-] + [per-pair (+,+),(+,-),(-,+),(-,-)]
+    # rows: [central] + [per-i +/-] + [per-pair (+,+),(+,-),(-,+),(-,-)];
+    # one-sided: [central] + [per-i +1, +2 steps] + [per-pair (+,+)]
     rows = [p]                                   # 0: central, n rows
     off = {"central": 0}
     cur = n
 
-    signs = (1.0,) if one_sided else (1.0, -1.0)
+    steps = (1.0, 2.0) if one_sided else (1.0, -1.0)
     for a, i in enumerate(inds):
-        for s in signs:
+        for s in steps:
             q = p.copy()
             q[:, i] = q[:, i] + s * eps[:, i]
             rows.append(q)
@@ -238,9 +241,8 @@ def information_matrix_from_ll(
     for a, i in enumerate(inds):
         ei = eps[:, i]
         if one_sided:
-            # forward: [ll(+2e) - 2 ll(+e) + ll(0)] / e^2  -- needs a 2e row we
-            # did not assemble, so fall back to the central form's magnitude.
-            d2 = (L(("1", a, 1.0)) - ll0) / xp.maximum(ei, 1e-300) ** 2
+            d2 = (L(("1", a, 2.0)) - 2.0 * L(("1", a, 1.0)) + ll0) \
+                / xp.maximum(ei, 1e-300) ** 2
         else:
             d2 = (L(("1", a, 1.0)) - 2.0 * ll0 + L(("1", a, -1.0))) \
                 / xp.maximum(ei, 1e-300) ** 2
