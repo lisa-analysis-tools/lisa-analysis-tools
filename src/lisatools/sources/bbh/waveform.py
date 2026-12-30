@@ -31,7 +31,6 @@ from copy import deepcopy
 from typing import Any, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
-from bbhx.waveformbuild import BBHWaveformFD
 
 # stft_tof merge: fastlisaresponse is retired -- ResponseWrapper lives in
 # lisatools.response.directresponse since Phase 3B.
@@ -39,6 +38,7 @@ from lisatools.response.directresponse import ResponseWrapper
 
 from ...domains import DomainSettingsBase
 from ...utils.constants import *
+from ...utils.optional import optional_import
 from ...jax.jaxbase import JaxBase
 from ..waveformbase import SNRWaveform, TDPyResponseWaveformBase, TDTDIOnFlyWaveformBase
 from ...utils.exceptions import BatchNotLaunchable
@@ -154,7 +154,7 @@ class BBHSNRWaveform(SNRWaveform):
         response_kwargs.setdefault("tdi2", True)
 
         # wave generating class
-        self.wave_gen = BBHWaveformFD(
+        self.wave_gen = optional_import("bbhx.waveformbuild", "mbhb").BBHWaveformFD(
             amp_phase_kwargs=bbh_waveform_kwargs,
             response_kwargs=response_kwargs,
             force_backend=force_backend,

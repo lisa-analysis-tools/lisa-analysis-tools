@@ -23,7 +23,6 @@ from __future__ import annotations
 from typing import Any, List, Optional, Tuple, TYPE_CHECKING
 
 import numpy as np
-from eryn.utils import TransformContainer
 
 from ..diagnostic import covariance, plot_covariance_contour, plot_covariance_corner
 
@@ -35,6 +34,8 @@ from ..utils.utility import get_array_module
 from .waveformbase import AETTDIWaveform, SNRWaveform
 
 if TYPE_CHECKING:
+    from eryn.utils import TransformContainer
+
     try:
         import cupy as cp
     except (ImportError, ModuleNotFoundError):
@@ -104,6 +105,8 @@ class CalculationController:
     @parameter_transforms.setter
     def parameter_transforms(self, parameter_transforms: TransformContainer) -> None:
         """Set the parameter transform container (must be a ``TransformContainer``)."""
+        from eryn.utils import TransformContainer
+
         assert isinstance(parameter_transforms, TransformContainer)
         self._parameter_transforms = parameter_transforms
 
@@ -204,6 +207,8 @@ class BBHCalculationController(CalculationController):
 
         input_basis = list(range(12))
         output_basis = list(range(12))
+        from eryn.utils import TransformContainer
+
         self.transform_fn = TransformContainer(
             input_basis,
             output_basis,
@@ -370,6 +375,8 @@ class GBCalculationController(CalculationController):
 
         input_basis = list(range(9))
         output_basis = list(range(9))
+        from eryn.utils import TransformContainer
+
         self.transform_fn = TransformContainer(
             input_basis,
             output_basis,
@@ -522,6 +529,8 @@ class EMRICalculationController(CalculationController):
 
         input_basis = list(range(14))
         output_basis = list(range(14))
+        from eryn.utils import TransformContainer
+
         self.transform_fn = TransformContainer(
             input_basis,
             output_basis,

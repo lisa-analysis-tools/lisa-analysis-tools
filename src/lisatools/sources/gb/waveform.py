@@ -19,8 +19,7 @@ from typing import Any, Optional, Tuple
 
 import numpy as np
 
-from gbgpu.gbgpu import GBGPU
-
+from ...utils.optional import optional_import
 from ..waveformbase import AETTDIWaveform
 
 
@@ -94,6 +93,7 @@ class GBXYZTDIWaveform:
         # comparing THIS legacy-FD path against those must reconcile the
         # sign (cf. the 2026-07-23 synthetic-injection fix in
         # stock/erebor/injections.py).
+        GBGPU = optional_import("gbgpu.gbgpu", "gb").GBGPU
         self.wave_gen = GBGPU(force_backend=force_backend, orbits=orbits)
         # ``generate_global_template`` reads ``self.gpus`` directly (set
         # elsewhere in the move setup); a stand-alone template needs it set.
@@ -182,7 +182,7 @@ class GBAETWaveform(AETTDIWaveform):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # wave generating class
-        self.wave_gen = GBGPU(*args, **kwargs)
+        self.wave_gen = optional_import("gbgpu.gbgpu", "gb").GBGPU(*args, **kwargs)
 
     @property
     def f_arr(self) -> np.ndarray:

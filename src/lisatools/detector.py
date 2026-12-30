@@ -43,10 +43,10 @@ from typing import Any, List, Optional, Tuple
 import h5py
 from logging import getLogger
 import numpy as np
-import requests
 from scipy import interpolate
 
 from .utils.constants import *
+from .utils.optional import optional_import
 from .utils.parallelbase import LISAToolsParallelModule
 from .utils.utility import get_array_module
 
@@ -87,13 +87,13 @@ def icrs_to_ecliptic(positions_icrs: np.ndarray) -> np.ndarray:
         np.ndarray: Array of shape ``(n_times, 3, 3)`` in the ecliptic frame, same units.
     """
 
-    import astropy
+    astropy = optional_import("astropy.coordinates", "globalfit")
 
     positions_ecliptic = np.zeros_like(positions_icrs)
 
     for sc in range(3):
 
-        c_icrs = astropy.coordinates.SkyCoord(
+        c_icrs = astropy.SkyCoord(
             positions_icrs[:, sc, 0],
             positions_icrs[:, sc, 1],
             positions_icrs[:, sc, 2],
@@ -101,7 +101,7 @@ def icrs_to_ecliptic(positions_icrs: np.ndarray) -> np.ndarray:
             unit="m",
             representation_type="cartesian",
         )
-        c_ecliptic = c_icrs.transform_to(astropy.coordinates.BarycentricMeanEcliptic)
+        c_ecliptic = c_icrs.transform_to(astropy.BarycentricMeanEcliptic)
         c_ecliptic.representation_type = "cartesian"
         positions_ecliptic[:, sc, :] = np.array(
             [c_ecliptic.x.value, c_ecliptic.y.value, c_ecliptic.z.value]
@@ -312,6 +312,8 @@ class Orbits(LISAToolsParallelModule, ABC):
 
             if not os.path.exists(path_to_this_file + filename):
                 # download files from github if they are not there
+                import requests
+
                 github_file = f"https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/main/src/lisatools/orbit_files/{filename}"
                 r = requests.get(github_file)
 

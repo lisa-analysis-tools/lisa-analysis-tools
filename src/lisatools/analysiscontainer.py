@@ -40,11 +40,9 @@ from abc import ABC
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import logging
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
-from eryn.utils import TransformContainer
 from scipy import interpolate
 
 from .domains import DomainBase, DomainBaseArray, DomainSettingsBase
@@ -74,6 +72,10 @@ from .stochastic import FittedHyperbolicTangentGalacticForeground, StochasticCon
 from .utils.constants import *
 from .utils.utility import AET, get_array_module, asnumpy
 from .utils.exceptions import BatchNotLaunchable
+
+if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
+    from eryn.utils import TransformContainer
 
 
 # Type of ``AnalysisContainer.signal_gen``: one callable, or {model_name: callable}.
