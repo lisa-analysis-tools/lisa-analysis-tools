@@ -36,7 +36,7 @@ wave that stands for a source. How to add a source is explained in
 
 ```python
 import numpy as np
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 from lisatools.detector import EqualArmlengthOrbits
 from lisatools.domains import TDSettings, TDSignal
 from lisatools.globalfit.stock import erebor
@@ -72,12 +72,13 @@ def line_move(model, state):
 fit = erebor.noise_only_lite(data_mode="synthetic", file_store_dir="practice",
                              base_file_name="small", make_diagnostic_plots=False)
 fit.general.nf = fit.general.nt = 64
+fit.general.min_freq = 2e-3                       # without the lowest layer, which has no noise model
 fit.general.orbits = fit.general.gpu_orbits = EqualArmlengthOrbits(dt=600.0)
 fit.general.unequal_arm = False                   # three arms of one constant length
 fit.psd.log_sampling = True
 fit.add_branch("line", ndim=2, signal_gen=line, injection=TRUTH[None, :], moves=[line_move],
-               priors=ProbDistContainer({"log10_amp": uniform_dist(-23.0, -20.0),
-                                         "f_mhz": uniform_dist(3.0, 5.0)}))
+               priors=ProbDistContainer({"log10_amp": UniformDistribution(-23.0, -20.0),
+                                         "f_mhz": UniformDistribution(3.0, 5.0)}))
 fit.build()
 data = fit.general_info.input_data_residual_array
 data.add_signal(line(*TRUTH).transform(data.settings))
@@ -95,7 +96,7 @@ print(run)
 ```
 
 ```text
-Global fit .../practice/small_testing.h5
+Global fit practice/small_testing.h5
 300 iterations, 4 walkers
 
 branch    sources          parameters  temperatures
