@@ -313,7 +313,7 @@ def check_store_branch_ndims(stored_ndims, config_ndims, backend_path):
         )
 
 
-def check_store_vgb_table(stored, vgb_info, backend_path):
+def check_store_vgb_table(stored, vgb_info, backend_path, synthetic_data=False):
     """Refuse to continue a run with another table of verification binaries.
 
     The frequency and the position of a verification binary are fixed: they are not among the
@@ -324,13 +324,21 @@ def check_store_vgb_table(stored, vgb_info, backend_path):
             table existed: its table is the mojito one.
         vgb_info: The built ``vgb`` branch (``table_record``, ``fixed_params``), or ``None``.
         backend_path: Store path, quoted into the message.
+        synthetic_data: The data are made for this run and hold galactic binaries or other
+            sources too. Before the record existed they left out the verification binaries.
 
     Raises:
-        ValueError: The tables differ.
+        ValueError: The tables differ, or the synthetic data do.
     """
     record = getattr(vgb_info, "table_record", None)
     if record is None:
         return
+    if stored is None and synthetic_data:
+        raise ValueError(
+            f"Cannot resume {backend_path!r}: when it was started, synthetic data did not contain "
+            "the verification binaries. They do now, so the data are not the same. Start a new "
+            "store, or finish the run with the version of lisatools that started it."
+        )
     if stored is None:
         same, source = record["source"] != "public", "mojito"
     else:
@@ -1378,7 +1386,9 @@ class GlobalFit:
                         _stored_ndims, self.curr.ndims, backend_path
                     )
                 check_store_vgb_table(
-                    backend.read_vgb_table(), self.curr.source_info.get("vgb"), backend_path
+                    backend.read_vgb_table(), self.curr.source_info.get("vgb"), backend_path,
+                    synthetic_data=getattr(self.curr.general_info, "data_mode", None) == "synthetic"
+                    and any(b in self.curr.source_info for b in ("gb", "mbh", "emri", "sobbh")),
                 )
 
         warn_leftover_checkpoint(backend_path, self.logger)
