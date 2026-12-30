@@ -888,6 +888,10 @@ class VGBSetup(GBSetup):
         and ``band_layers > 1`` keeps every ``band_layers``-th edge
         (recomputing ``band_N_vals``, ``f0_lims``, ``num_sub_bands``). An
         explicitly set ``fdot_lims`` (the catalogue-derived VGB box) survives.
+
+        Raises:
+            ValueError: A source outside the grid
+                (:meth:`_check_sources_in_grid`).
         """
         # GBSetup's band init derives fdot_lims from the top band edge; the
         # VGB fdot prior is catalogue-derived in prepare_vgb_branch, so an
@@ -899,6 +903,7 @@ class VGBSetup(GBSetup):
             self._init_preset_band_structure()
             if _fdot_lims_in is not None:
                 self.fdot_lims = _fdot_lims_in
+            self._check_sources_in_grid()
             return
         super().init_band_structure()
         if _fdot_lims_in is not None:
@@ -925,6 +930,48 @@ class VGBSetup(GBSetup):
             self.logger.info(
                 "VGB band separations coarsened to %d WDM layers/band "
                 "(VGB_BAND_LAYERS): %d sub-bands.", L, self.num_sub_bands,
+            )
+        self._check_sources_in_grid()
+
+    def _check_sources_in_grid(self) -> None:
+        """Refuse a source that the move would never propose.
+
+        Its ``f0`` is fixed, so it would keep its start values for the whole
+        run. The move proposes in every band, the first and the last too
+        (``VGBSpecialStretchMove.edge_bands_open``), so on a WDM grid only a
+        source outside the grid is refused. In the frequency domain the window
+        of the last band ends at the grid's upper edge
+        (:class:`~lisatools.globalfit.moves.gbbands.SubBandBuffer`), so a
+        source whose template reaches past that edge is refused as well.
+        Nothing is checked before :func:`prepare_vgb_branch` has filled
+        ``fixed_params``.
+
+        Raises:
+            ValueError: Names the sources and the limits of the grid.
+        """
+        if self.fixed_params is None:
+            return
+        from ...moves.gbbands import closed_band_sources
+        from lisatools.domains import WDMSettings
+
+        fixed = np.asarray(self.fixed_params, dtype=float)
+        f0_hz = fixed[:, vgb_fixed_basis(self).index("f0")] * 1e-3
+        edges = np.asarray(self.band_edges, dtype=float)
+        bad = closed_band_sources(f0_hz, edges, edge_bands_open=True)
+        if not isinstance(self.domain_settings, WDMSettings):
+            half_width = 0.5 * np.asarray(self.band_N_vals, dtype=float)[-1] / self.Tobs
+            bad = bad | (f0_hz + half_width > edges[-1])
+        if bad.any():
+            leaves = np.where(bad)[0]
+            raise ValueError(
+                f"{leaves.size} VGB source(s) lie outside the band grid "
+                f"[{edges[0]:.6e}, {edges[-1]:.6e}] Hz and would never be "
+                "proposed: "
+                + ", ".join(f"leaf {i} (f0 = {f0_hz[i]:.6e} Hz)" for i in leaves[:10])
+                + (" ..." if leaves.size > 10 else "")
+                + ". The grid starts and ends at the limits of the data band: "
+                "widen it (general.min_freq / MIN_FREQ, general.max_freq / "
+                "MAX_FREQ)."
             )
 
     def _init_preset_band_structure(self):
@@ -1285,8 +1332,8 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
     per-leaf columns (``fixed_params``) of the active basis
     (:func:`vgb_sampled_basis` / :func:`vgb_fixed_basis`; ``ndim`` is
     re-resolved to match); sets the fixed-dimensional leaf count and the
-    band structure bounds (one guard band each side — the band machinery
-    never proposes in the first/last band).
+    band structure bounds (a margin of one band each side, cut off at the
+    limits of the data band).
 
     ``data_mode="synthetic"``: the catalogue is read straight from the
     (small) catalogue file — no L1 data needed — and the phase/frequency
@@ -1302,7 +1349,8 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
     ``additive_start_widths``, and resets ``gb_wdm_comp`` to ``None``. The band runs
     from one guard band below the lowest catalogue ``f0`` to one above the
     highest. Called by ``all_sources`` / the ``vgb`` variant before
-    :class:`VGBSetup` is built.
+    :class:`VGBSetup` is built, whose ``init_band_structure`` refuses a source
+    outside the grid.
 
     Args:
         vgb: The fit-level block copy (mutated in place).
@@ -1435,9 +1483,10 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
         else:
             vgb.t0 = MOJITO_REFERENCE_TIME
 
-    # Band structure bounds from the fixed f0 table, one guard band per
-    # side: run_proposal never proposes in the first/last band, and
-    # GBSetup.init_band_structure's f0_lims are the interior edges.
+    # Band structure bounds from the fixed f0 table, with a margin of one
+    # band per side. The margin is cut off at the limits of the data band, so
+    # the first (or last) band can hold sources: the VGB move proposes there
+    # too (VGBSpecialStretchMove.edge_bands_open).
     f0_hz = rows[:, full_basis.index("f0")] * 1e-3
     from lisatools.domains import WDMSettings
 

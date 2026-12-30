@@ -114,6 +114,7 @@ from .moves import (
     GBSpecialRJRefitMove,
     VGBSpecialStretchMove,
 )
+from .moves.gbbands import closed_band_sources
 from .moves.gbspecialstretch import GBSpecialBase
 from .moves.globalfitmove import _RuntimeMove
 
@@ -1568,6 +1569,10 @@ class PERecipeStep(BaseRecipeStep):
         # the search stages -- hence per stage, not a process-global knob.
         self.pe_repeats = (None if not pe_repeats
                            else {str(k): int(v) for k, v in dict(pe_repeats).items()})
+        if self.pe_repeats:
+            # a declaration that contradicts itself must stop the run when it
+            # is set up, not at the entry of this stage
+            _inmodel_repeats_plan(self.moves, self.pe_repeats)
         # ``pe_rj_flip_fraction``: the fraction of AVAILABLE slots every GB RJ
         # move proposes on per propose in this stage (user ruling 2026-10-02:
         # "during full PE all RJ moves sample 0.1 of the available slots. This
@@ -1679,14 +1684,67 @@ def apply_rj_flip_fraction(moves, fraction, tag: str = "pe") -> dict:
     return changed
 
 
+def _inmodel_repeats_plan(moves, repeats) -> tuple:
+    """Which move of the tree gets which declared repeat count.
+
+    A move counts for every branch it samples (:func:`move_branches`), so a
+    noise move is found through its ``sampled_branches``.
+
+    Args:
+        moves (list): A move tree (walked with :func:`iter_move_tree`).
+        repeats (dict): ``{branch: n}``.
+
+    Returns:
+        tuple: ``(plan, absent, partial)``: ``plan`` is a list of
+        ``(move, n)``; ``absent`` the declared branches no move samples;
+        ``partial`` ``{move name: [branches]}`` for a move that also samples
+        branches the declaration does not list (it gets the declared count).
+
+    Raises:
+        ValueError: One move samples several declared branches whose counts
+            differ. The move has one repeat count, so there is no right
+            choice; nothing has been changed when this is raised.
+    """
+    plan, partial, found = [], {}, set()
+    for m in iter_move_tree(moves):
+        sampled = move_branches(m)
+        listed = [b for b in sampled if b in repeats]
+        if not listed:
+            continue
+        found.update(listed)
+        name = getattr(m, "name", type(m).__name__)
+        counts = {b: repeats[b] for b in listed}
+        if len(set(counts.values())) > 1:
+            raise ValueError(
+                f"in-model repeats: the move {name!r} samples {listed} together but "
+                f"the declared counts differ ({counts}). Declare one count for "
+                "these branches, or sample them with separate moves.")
+        if len(listed) < len(sampled):
+            partial[name] = [b for b in sampled if b not in repeats]
+        plan.append((m, counts[listed[0]]))
+    return plan, [b for b in repeats if b not in found], partial
+
+
 def apply_inmodel_repeats(moves, repeats, tag: str = "pe") -> dict:
     """Set the per-move in-model repeat count, per branch, on a built move tree.
 
-    ``repeats`` is ``{branch_name: n}``. The attribute differs by move family
-    and is detected per move: the add/remove source moves (sobbh / mbh /
-    emri) and the noise moves carry ``num_repeats``; the GB-family band moves
-    (gb, vgb) carry ``num_repeat_proposals``. A move of a listed branch with
-    neither attribute is reported and left alone -- never a silent no-op.
+    ``repeats`` is ``{branch: n}``. A move belongs to the branches it samples
+    (:func:`move_branches`): its ``branch_name``, or, for the noise moves
+    (:class:`~lisatools.globalfit.moves.psdmove.PSDMove`), its
+    ``sampled_branches``. The attribute differs by move family and is
+    detected per move: the add/remove source moves (sobbh / mbh / emri) and
+    the noise moves carry ``num_repeats``; the GB-family band moves (gb, vgb)
+    carry ``num_repeat_proposals``.
+
+    Three cases are logged as warnings, so that a declaration that reaches
+    nothing is visible: a listed branch that no move of the tree samples, a
+    move of a listed branch with neither attribute (left alone), and a move
+    that samples a listed branch together with one that is not listed (it
+    gets the declared count).
+
+    The step runs on the head only; the compute ranks receive ``num_repeats``
+    with every propose (``WalkerFanoutMixin.fanout_live_attrs``) and the GB
+    counts through ``GB_RANK_LIVE_ATTRS``.
 
     GB RJ MOVES ALSO GET THEIR PER-CLASS BUDGETS (user ruling 2026-10-04:
     "make all the pe repeats 25 (for both newborns and survivors)"). An RJ
@@ -1703,27 +1761,24 @@ def apply_inmodel_repeats(moves, repeats, tag: str = "pe") -> dict:
     (production: 25 for ``gb,vgb,sobbh,mbh,emri,psd,galfor``).
 
     Args:
-        moves (list): A move tree (walked with :func:`iter_move_tree`); a
-            move's branch is its ``branch_name`` attribute.
-        repeats (dict): ``{branch_name: n}`` with every ``n >= 1``.
+        moves (list): A move tree (walked with :func:`iter_move_tree`).
+        repeats (dict): ``{branch: n}`` with every ``n >= 1``.
         tag: Stage label for the log lines.
 
     Returns:
         dict: ``{key: (old, new)}`` for what changed.
 
     Raises:
-        ValueError: A repeat count below 1.
+        ValueError: A repeat count below 1, or one move that samples several
+            listed branches with different counts.
     """
     want = {str(k): int(v) for k, v in dict(repeats or {}).items()}
     for b, n in want.items():
         if n < 1:
             raise ValueError(f"in-model repeats for branch {b!r} must be >= 1 (got {n}).")
+    plan, absent, partial = _inmodel_repeats_plan(moves, want)
     changed, untouched = {}, []
-    for m in iter_move_tree(moves):
-        b = getattr(m, "branch_name", None)
-        if b not in want:
-            continue
-        n = want[b]
+    for m, n in plan:
         name = getattr(m, "name", type(m).__name__)
         if hasattr(m, "num_repeats"):
             attr = "num_repeats"
@@ -1752,6 +1807,15 @@ def apply_inmodel_repeats(moves, repeats, tag: str = "pe") -> dict:
             "[V9-STAGE %s] in-model repeats requested for %s but these moves of "
             "a listed branch carry neither num_repeats nor num_repeat_proposals "
             "and were left alone: %s.", tag, want, untouched)
+    if absent:
+        logger.warning(
+            "[V9-STAGE %s] in-model repeats requested for %s, but no move of this "
+            "stage samples: %s.", tag, want, ", ".join(absent))
+    for name, others in partial.items():
+        logger.warning(
+            "[V9-STAGE %s] in-model repeats: the move %r also samples %s, which the "
+            "request %s does not list; the count applies to the whole move.",
+            tag, name, ", ".join(others), want)
     return changed
 
 
@@ -2331,6 +2395,32 @@ def iter_move_tree(moves):
             continue
         yield m
         yield from iter_move_tree(getattr(m, "moves", None))
+
+
+def move_branches(move) -> tuple:
+    """The branches a move samples.
+
+    Two families name them differently: the source and GB-family moves carry
+    ONE ``branch_name``; a noise move
+    (:class:`~lisatools.globalfit.moves.psdmove.PSDMove`) can sample several
+    branches and has ``sampled_branches`` instead (``None`` = every noise
+    branch of the state, listed here as its ``NOISE_BRANCHES``). Use this, not
+    ``branch_name`` alone, to find moves by branch.
+
+    Args:
+        move: Any move of a move tree.
+
+    Returns:
+        tuple: Branch names; empty for a move without a branch (a combine
+        move, a function move, the proposals inside a source move).
+    """
+    name = getattr(move, "branch_name", None)
+    if name is not None:
+        return (str(name),)
+    sampled = getattr(move, "sampled_branches", None)
+    if sampled is None:
+        sampled = getattr(move, "NOISE_BRANCHES", ())
+    return tuple(str(b) for b in sampled)
 
 
 def gb_moves_in_tree(moves):
@@ -6403,6 +6493,34 @@ def _warm_self_wrap(container, *, gb_info, general_info, tag, name,
     return mixer
 
 
+def _warn_closed_band_sources(f0_hz, band_edges) -> int:
+    """Warn when starting GB sources sit in a band that is never proposed.
+
+    The GB moves leave out the first and the last band, where the ``f0`` prior
+    of the stock set-up has no support. A start from another prior or another
+    grid can still put sources there; they would keep their start values.
+
+    Args:
+        f0_hz (array-like): Frequencies (Hz) of the alive cold sources.
+        band_edges (array-like): The run's GB band edges (Hz).
+
+    Returns:
+        int: How many sources (counted over the walkers) were found.
+    """
+    f0_hz = np.asarray(f0_hz, dtype=float)
+    bad = closed_band_sources(f0_hz, band_edges)
+    n = int(bad.sum())
+    if n:
+        logger.warning(
+            "%d starting GB source(s) (counted over the walkers) sit outside the "
+            "bands that are proposed, [%.6e, %.6e] Hz, and will not move, for "
+            "example f0 = %s Hz. Widen the GB band (gb.min_freq / GB_MIN_FREQ, "
+            "gb.max_freq / GB_MAX_FREQ).",
+            n, float(band_edges[1]), float(band_edges[-2]),
+            ", ".join(f"{f:.6e}" for f in np.unique(f0_hz[bad])[:5]))
+    return n
+
+
 def build_gb_moves(
     engine_info: Setup,
     curr: CurrentInfoGlobalFit,
@@ -6658,6 +6776,11 @@ def build_gb_moves(
     # sliced to that block before use.
     w0, w1 = _local_walker_block(curr, acs)
     inds_loc = state.branches["gb"].inds[0, w0:w1]
+    if inds_loc.any():
+        _warn_closed_band_sources(
+            state.branches["gb"].coords[0, w0:w1][inds_loc][
+                :, list(gb_info.transform.input_basis).index("f0")] / 1e3,
+            band_edges)
     if getattr(gb_info, "signal_gen", None) is None and inds_loc.sum() > 0:
 
         coords_out_gb = state.branches["gb"].coords[0, w0:w1][inds_loc]

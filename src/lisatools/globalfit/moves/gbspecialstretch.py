@@ -285,6 +285,7 @@ from .gbbands import (
     SubBandBuffer,
     _RoutedBandEngine,
     make_routed_band_engine,
+    open_band_range,
     pack_special_index,
     return_x,
     unpack_special_index,
@@ -1459,26 +1460,27 @@ def _cap_with_inmodel_headroom(cap):
     return xp.where(cap >= 0, cap + h, cap).astype(cap.dtype)
 
 
-def _tempering_open_remainder(start: int, units: int) -> int:
+def _tempering_open_remainder(start: int, units: int, first_band: int = 1) -> int:
     """Band-index remainder class opened for tempering unit ``start``.
 
-    The tempering grid selects interior bands ``arange(1, nb - 1)
-    [start::units]``; those are exactly the bands with ``band % units ==
-    (start + 1) % units`` (tempering begins at band 1). The residual
+    The tempering grid selects the open bands ``arange(first_band, stop)
+    [start::units]`` (:func:`~.gbbands.open_band_range`); those are exactly the bands
+    with ``band % units == (start + first_band) % units``. The residual
     open/close for the unit must expose the SAME class, so this mapping
-    is the single source of truth. At ``units == 2`` it reproduces the
-    legacy ``bool_remainder = 1 if start == 0 else 0``. Used by
-    ``run_tempering`` (permuted swaps; only ``vgb_pe`` runs them in v9, since
-    ``GB_RUN_FANCY_TEMPERING=0`` turns them off on the gb moves).
+    is the single source of truth. At ``units == 2`` and ``first_band == 1``
+    it reproduces the legacy ``bool_remainder = 1 if start == 0 else 0``. Used
+    by ``run_tempering`` (permuted swaps; only ``vgb_pe`` runs them in v9,
+    since ``GB_RUN_FANCY_TEMPERING=0`` turns them off on the gb moves).
 
     Args:
         start: Tempering unit index.
         units: Band-unit stride.
+        first_band: First open band. Default 1 (the first band is closed).
 
     Returns:
-        int: ``(start + 1) % units``.
+        int: ``(start + first_band) % units``.
     """
-    return (int(start) + 1) % int(units)
+    return (int(start) + int(first_band)) % int(units)
 
 
 def _ortho_ll_summary(direct, credited, tol):
@@ -6115,6 +6117,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     # See the class docstring; True only on VGBSpecialStretchMove.
     sequential_parity_repeats = False
 
+    #: Propose and swap in the first and the last band too (see
+    #: :func:`~.gbbands.open_band_range`). True only on VGBSpecialStretchMove.
+    edge_bands_open = False
+
     # OVERLAPPING CAP CELLS (user design 2026-08-23). Class-level defaults so
     # test shims built via ``__new__`` (and any pre-overlap pickled move)
     # keep the exact partition semantics without setting these; the ctor
@@ -9587,8 +9593,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             apply_inds = (not self.is_rj_prop) or self.rj_removal_only
 
 
+            _first_band, _stop_band = open_band_range(
+                self.num_bands, self.edge_bands_open)
             extra_bool = (
-                (band_sorter.band_inds < self.num_bands - 1) & (band_sorter.band_inds > 0)
+                (band_sorter.band_inds < _stop_band) & (band_sorter.band_inds >= _first_band)
             ) if self.num_bands > 1 else None
 
             # one-walker replica mode: restrict RJ/in-model proposals to
@@ -23738,11 +23746,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _tempering_swap_grid(self, band_sorter, start, units=2):
         """Permuted (band, walker, temp) cell grid for one tempering unit.
 
-        Interior bands only (the edge bands host no swaps), every
+        Open bands only (:func:`~.gbbands.open_band_range`: without the first and the
+        last band unless ``edge_bands_open``), every
         temperature, and an independent random walker permutation per
         (band, temp) -- adjacent temperature columns of a grid row are the
         cells whose templates may exchange. Only the ``start``-unit
-        interior bands (``arange(1, nb - 1)[start::units]``) are kept;
+        open bands (``arange(first, stop)[start::units]``) are kept;
         ``units = 2`` (the default) is the legacy parity behavior,
         bit-identical. Swaps exchange templates BETWEEN TEMPERATURES of
         one band -- never across bands -- so a unit's concurrently-open
@@ -23760,7 +23769,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Args:
             band_sorter (BandSorter): The propose's sorter (packs the
                 special cell index).
-            start (int): The unit's offset into the interior bands.
+            start (int): The unit's offset into the open bands.
             units (int): Number of tempering units (band stride). Default 2.
 
         Returns:
@@ -23769,12 +23778,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             ``(num_bands_unit, nwalkers, ntemps)``), then the int
             ``num_bands_unit``.
         """
-        if self.num_bands == 1:
-            num_bands_tempered = 1
-            band_index_arr = cp.arange(1)
-        else:
-            num_bands_tempered = self.num_bands - 2
-            band_index_arr = cp.arange(1, self.num_bands - 1)
+        first_band, stop_band = open_band_range(
+            self.num_bands, getattr(self, "edge_bands_open", False))
+        num_bands_tempered = stop_band - first_band
+        band_index_arr = cp.arange(first_band, stop_band)
 
         num_bands_unit = np.arange(num_bands_tempered)[start::units].shape[0]
 
@@ -23862,8 +23869,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         _xp = get_array_module(band_temps)
         band_swaps_accepted = _xp.asarray(band_swaps_accepted)
         band_swaps_proposed = _xp.asarray(band_swaps_proposed)
-        # Edge bands never receive swap proposals (interior-bands-only grid),
-        # so guard the 0/0: an unproposed (band, pair) adapts with ratio 0
+        # Closed bands (open_band_range) never receive swap proposals, so
+        # guard the 0/0: an unproposed (band, pair) adapts with ratio 0
         # instead of propagating NaN into the ladder (at ntemps > 2 a NaN
         # here corrupts band_temps for the edge bands' middle temps, which
         # then NaN-poisons every acceptance in those bands).
@@ -24041,11 +24048,13 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             remainder = (tmp_start + tmp) % units
             start = remainder
             # Open exactly the band class the grid below selects:
-            # interior bands arange(1, nb-1)[start::units] have
-            # band % units == (start + 1) % units (tempering begins at
-            # band 1). At units == 2 this is the legacy
+            # open bands arange(first, stop)[start::units] have
+            # band % units == (start + first) % units. At units == 2 with
+            # the first band closed this is the legacy
             # ``bool_remainder = 1 if start == 0 else 0``.
-            bool_remainder = _tempering_open_remainder(start, units)
+            bool_remainder = _tempering_open_remainder(
+                start, units, first_band=open_band_range(
+                    self.num_bands, self.edge_bands_open)[0])
 
             with _tspan(getattr(self, "_prop_timer", None), "temper_open_close"):
                 self.remove_cold_chain_sources_from_residual(
@@ -24057,7 +24066,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
             # SPAN ADDED 2026-09-23 for the band-dispersal ceiling. This
             # build is WHOLE-GRID: it draws a walker permutation for every
-            # interior band of the unit at every rung, and the owned-band
+            # open band of the unit at every rung, and the owned-band
             # filter is applied afterwards (``_unowned_row`` below). So its
             # cost does NOT divide by the replica count R, and it is one of
             # the two terms that set ``f_fixed`` -- the R-invariant fraction
@@ -24894,6 +24903,16 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sub.h_h[:] = np.nan
         sub.d_h[w_new[cold], leaf_new[cold]] = dh_c
         sub.h_h[w_new[cold], leaf_new[cold]] = hh_c
+        # A source with a fixed f0 is in every propose, so one without a value
+        # here was never reached by any in-model step: it does not move.
+        if getattr(self, "_f0_col", 0) is None and np.isnan(hh_c).any():
+            never = tuple(np.unique(leaf_new[cold][np.isnan(hh_c)]).tolist())
+            if never != getattr(self, "_never_scored_warned", ()):
+                self._never_scored_warned = never
+                logger.warning(
+                    "%s: %d fixed source(s) have never been scored, no in-model "
+                    "step reaches them and they do not move: leaves %s.",
+                    self.name, len(never), list(never))
 
     def _band_residual_lls(self, acs):
         """Per-band cold-walker residual ll ``-1/2 <r|r>`` from the parent ACA.
@@ -36055,6 +36074,13 @@ class VGBSpecialStretchMove(GBSpecialBase):
     # GBSpecialBase._run_in_model_repeats): repeats compose invariant
     # kernels, so the repeat count is free.
     sequential_parity_repeats = True
+
+    # Every band is open, the first and the last too: f0 is fixed per leaf, so
+    # a source can sit in an edge band (the grid starts at the data floor,
+    # which can lie less than one band below the lowest binary) and it can
+    # never leave it. With the edge bands closed, as for the GB moves, such a
+    # source is never proposed at any temperature.
+    edge_bands_open = True
 
     # Generic (no-fiber) eigen axes. The reason is F0, not the presence of
     # the fiber columns -- stated precisely because the 6-column chirp basis

@@ -255,6 +255,53 @@ def fstat_nm_lane_bounds(n, lanes, weights=None):
     return (n * cw) // int(cw[-1])
 
 
+def open_band_range(num_bands: int, edge_bands_open: bool = False) -> tuple:
+    """``(first, stop)`` of the bands in which a GB-family move proposes and swaps.
+
+    The first and the last band are closed for a branch that samples ``f0``:
+    its ``f0`` prior ends at the inner edges ``band_edges[1]`` and
+    ``band_edges[-2]``, so they are guard bands and hold no sources. A branch
+    whose sources have a fixed ``f0`` (the verification binaries) can have a
+    source in them, which nothing else would ever move: with
+    ``edge_bands_open`` every band is open. A grid of one band is always open.
+
+    Args:
+        num_bands (int): Number of bands of the grid.
+        edge_bands_open (bool): The move's ``edge_bands_open``.
+
+    Returns:
+        tuple: ``(first, stop)``, a half-open range of band indices.
+    """
+    nb = int(num_bands)
+    if nb == 1 or edge_bands_open:
+        return 0, nb
+    return 1, nb - 1
+
+
+def closed_band_sources(f0_hz, band_edges, edge_bands_open: bool = False) -> np.ndarray:
+    """Which sources sit where the move never proposes (:func:`open_band_range`).
+
+    Such a source keeps its start values for the whole run while its template
+    stays subtracted, and nothing in the chain says so. Called when a run is
+    set up: an error for a source with a fixed ``f0`` (``VGBSetup``), a warning
+    for a source that samples ``f0`` (``recipe.build_gb_moves``).
+
+    Args:
+        f0_hz (array-like): Source frequencies (Hz).
+        band_edges (array-like): ``(num_bands + 1,)`` ascending band edges (Hz).
+        edge_bands_open (bool): The move's ``edge_bands_open``.
+
+    Returns:
+        np.ndarray: Bool mask, shape of ``f0_hz``: True in a closed band or
+        outside the grid.
+    """
+    edges = np.asarray(band_edges, dtype=float)
+    first, stop = open_band_range(edges.shape[0] - 1, edge_bands_open)
+    # the band rule of BandSorter
+    band = np.searchsorted(edges, np.asarray(f0_hz, dtype=float), side="right") - 1
+    return (band < first) | (band >= stop)
+
+
 def _band_window_strict() -> bool:
     """Return whether ``GB_BAND_WINDOW_STRICT=1`` (code default ``"0"``).
 
