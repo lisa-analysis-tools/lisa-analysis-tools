@@ -217,7 +217,8 @@ both (`#ifdef __CUDACC__`).
 
 **Optional packages.** A package that is only in an extra of `pyproject.toml` is
 imported where it is used, with `optional_import(name, extra)` of
-`utils/optional.py`; FastEMRIWaveforms goes through `sources/emri/few_interface.py`.
+`utils/optional.py`; FastEMRIWaveforms goes through `sources/emri/few_interface.py`,
+which picks `_few2.py` or `_few3.py` by the installed version.
 `tests/test_light_import.py` and `tests/test_dependencies.py` check this.
 
 **JAX subpackage.** `jax/response/` (`JaxAmpPhaseSource`, projection, tdi_config,
