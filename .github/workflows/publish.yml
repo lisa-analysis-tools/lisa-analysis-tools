@@ -416,10 +416,10 @@ jobs:
         if: github.event_name != 'push'
         with:
           name: gbt-Linux-x86_64
-          path: gbt-wheels/
+          path: ${{ runner.temp }}/gbt-wheels/ # inside the checkout it would get into the sdist
       - name: Build the source distribution
         env:
-          PIP_FIND_LINKS: ${{ github.workspace }}/gbt-wheels
+          PIP_FIND_LINKS: ${{ runner.temp }}/gbt-wheels
           SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.version.outputs.version }}
         run: |
           python -m pip install build
@@ -427,7 +427,7 @@ jobs:
           python tools/check_wheels.py dist
       - name: Install it as a user would, away from the checkout, and test it
         env:
-          PIP_FIND_LINKS: ${{ github.workspace }}/gbt-wheels
+          PIP_FIND_LINKS: ${{ runner.temp }}/gbt-wheels
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           tar -xzf "dist/lisaanalysistools-$VERSION.tar.gz" -C "$RUNNER_TEMP"
