@@ -194,7 +194,8 @@ class EreborGeneralSettings(GeneralSettings):
             (mojito data + brick found), ``True`` = required, ``False`` = stock
             levels. Env ``PSD_FROM_NOISE_FILE``.
         ldc_source_file: Sangria (LDC2) data file for ``data_mode="sangria"``.
-            Env ``LDC_SOURCE_FILE``. The default is a developer-machine path.
+            Env ``LDC_SOURCE_FILE``. Default: ``LDC2_sangria_training_v2.h5`` in
+            the working directory.
         source_types: Mojito stream classes the L1 loader reads (no env;
             ``("GB",)``). The production driver sets it from its own
             ``SOURCE_TYPES`` export (``COMBINED,GB,VGB,MBHB,EMRI,SOBHB``).
@@ -430,7 +431,7 @@ class EreborGeneralSettings(GeneralSettings):
     ldc_source_file: str = dataclasses.field(
         default_factory=env_default(
             "LDC_SOURCE_FILE",
-            "/Users/mkatz/Research/LISAanalysistools/LDC2_sangria_training_v2.h5",
+            "LDC2_sangria_training_v2.h5",
         )
     )
     source_types: typing.Tuple[str, ...] = ("GB",)

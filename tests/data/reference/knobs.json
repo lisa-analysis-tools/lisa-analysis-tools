@@ -1665,7 +1665,7 @@
   "src/lisatools/globalfit/stock/erebor/variants/noise_mojito.py: env_default('KEEP_NOISE_ESTIMATES', False, bool)"
  ],
  "LDC_SOURCE_FILE": [
-  "src/lisatools/globalfit/stock/erebor/fit.py: env_default('LDC_SOURCE_FILE', '/Users/mkatz/Research/LISAanalysistools/LDC2_sangria_training_v2.h5')"
+  "src/lisatools/globalfit/stock/erebor/fit.py: env_default('LDC_SOURCE_FILE', 'LDC2_sangria_training_v2.h5')"
  ],
  "LIKELIHOOD_SOURCE_ONLY": [
   "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('LIKELIHOOD_SOURCE_ONLY', False, bool)"
