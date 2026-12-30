@@ -16,12 +16,6 @@ still to be checked is on the [TODO page](todos.md) instead.
   stops with an illegal-instruction error. Build from source. *Fix planned.*
 - **There are no Windows wheels.** Use WSL2.
 
-## Library
-
-- **The packaged orbit files are labelled with the wrong frame.** `EqualArmlengthOrbits`
-  and `ESAOrbits` hold ecliptic positions but default to `frame="icrs"`. Pass
-  `frame="ecliptic"`. *Fix planned.*
-
 ## Global fit (experimental)
 
 - **A function move reaches only some walkers under MPI.** It runs on the head rank and

@@ -137,6 +137,12 @@ These lines concern things that were never in a released version.
 
 **Fixed**
 
+- `EqualArmlengthOrbits` and `ESAOrbits` are in ecliptic coordinates and now say so. They were
+  labelled `"icrs"`. With `frame="icrs"` they are rotated, and `orbits.in_frame("icrs")` does it for
+  orbits that you have. Results change where a program asked for `frame="icrs"`, in stock fits
+  without mojito data (their sky angles are right ascension and declination, and were used with
+  ecliptic orbits), and in EMRI waveforms with the packaged orbits. Fits to mojito data do not
+  change.
 - Computations in the wavelet domain keep the grid of the orbits that you chose. (#105)
 - The reference of the signal heterodyne for galactic binaries no longer drifts off its grid. (#86,
   `gabefreedman`)
