@@ -19,8 +19,8 @@ sampler safe:
   (:class:`~lisatools.sampling.prior.EMRIKerrDomainPrior`) to zero support
   (``-inf``) outside the domain before any waveform is attempted.
 
-``few`` is imported lazily (inside the mask) so importing this module does not
-require it, matching :mod:`~lisatools.sources.emri.waveform`.
+``few`` is imported when a function here needs it
+(:mod:`lisatools.sources.emri._few`), so importing this module does not require it.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ import contextlib
 import numpy as np
 
 from ...utils.exceptions import WaveformDomainError
+from ._few import import_few
 
 __all__ = [
     "FEW_DOMAIN_ERROR_PATTERNS",
@@ -57,16 +58,14 @@ FEW_DOMAIN_ERROR_PATTERNS = (
 def _few_off_grid_exceptions():
     """FEW's typed off-grid trajectory exception classes, as an ``except`` tuple.
 
-    Imported lazily so this module does not require ``few`` at import time
-    (matching :func:`emri_kerr_domain_mask`). Returns an empty tuple — which
+    Returns an empty tuple — which
     ``except`` treats as "match nothing" — when ``few`` is unavailable, so the
     guard degrades to the message-pattern path.
     """
     try:
-        from few.utils.exceptions import TrajectoryOffGridException
-    except (ImportError, ModuleNotFoundError):
+        return (import_few("few.utils.exceptions").TrajectoryOffGridException,)
+    except (ImportError, AttributeError):
         return ()
-    return (TrajectoryOffGridException,)
 
 
 @contextlib.contextmanager
@@ -150,8 +149,9 @@ def emri_kerr_domain_mask(a, p0, e0, xI=1.0):
             ok = emri_kerr_domain_mask(np.array([0.5, 0.99]), np.array([12.0, 2.0]),
                                        np.array([0.3, 0.3]), xI=1.0)
     """
-    from few.utils.geodesic import get_separatrix
-    from few.utils.mappings.kerrecceq import DELTAPMIN, kerrecceq_forward_map
+    get_separatrix = import_few("few.utils.geodesic").get_separatrix
+    kerrecceq = import_few("few.utils.mappings.kerrecceq")
+    DELTAPMIN, kerrecceq_forward_map = kerrecceq.DELTAPMIN, kerrecceq.kerrecceq_forward_map
 
     a, p0, e0 = np.broadcast_arrays(
         np.atleast_1d(np.asarray(a, dtype=float)),

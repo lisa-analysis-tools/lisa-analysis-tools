@@ -20,7 +20,6 @@ import warnings
 from typing import Optional
 
 import numpy as np
-from few.waveform.waveform import GenerateEMRIWaveform
 
 from ...detector import EqualArmlengthOrbits, Orbits
 from ...domains import TDSettings, TDSignal
@@ -29,6 +28,7 @@ from ...response.tdiconfig import TDIConfig
 from ...utils.constants import YRSID_SI
 from ...utils.utility import get_array_module
 from ..utils import icrs_to_ecliptic
+from ._few import import_few, require_few
 from .domain import few_domain_guard
 
 # Shared inspiral / sum / mode-selector defaults (mirrors the settings files).
@@ -188,7 +188,8 @@ def get_emri_response_wrapper(
     if key in _EMRI_WAVE_GEN_CACHE:
         return _EMRI_WAVE_GEN_CACHE[key]
 
-    few_generator = GenerateEMRIWaveform(
+    require_few()
+    few_generator = import_few("few.waveform.waveform").GenerateEMRIWaveform(
         "FastKerrEccentricEquatorialFlux",
         return_list=False,
         inspiral_kwargs=inspiral_kwargs,

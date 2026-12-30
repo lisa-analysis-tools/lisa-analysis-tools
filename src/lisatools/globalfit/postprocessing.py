@@ -78,7 +78,6 @@ from ..analysiscontainer import AnalysisContainerArray
 from ..datacontainer import DataResidualArray
 from ..domains import DomainBase, FDSettings, STFTSettings, TDSettings
 from ..utils.utility import windowfun
-from .gathergalaxy import gather_gb_samples
 
 import logging
 
@@ -1996,7 +1995,9 @@ class SubmissionWriter(BackendConsumer):
             sens_mat._sens_mat = cp.asarray(sens_mat._sens_mat)
             
         logger.info('starting to gather GB samples for clustering')
-        
+
+        from .gathergalaxy import gather_gb_samples
+
         groups = gather_gb_samples(
             acs.f_arr,
             gb_info.transform,

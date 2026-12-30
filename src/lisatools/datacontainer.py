@@ -14,9 +14,8 @@ from __future__ import annotations
 import math
 import warnings
 from abc import ABC
-from typing import Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
-import matplotlib.pyplot as plt
 import numpy as np
 from scipy import interpolate, signal
 
@@ -34,6 +33,9 @@ from .sensitivity import SensitivityMatrix
 from .stochastic import FittedHyperbolicTangentGalacticForeground, StochasticContribution
 from .utils.constants import *
 from .utils.utility import AET, asnumpy, get_array_module
+
+if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
 
 
 class DataResidualArray:
@@ -451,6 +453,8 @@ class DataResidualArray:
             AssertionError: The wrapped signal is not FD, or ``ax`` / ``inds`` are inconsistent.
             NotImplementedError: ``fig`` is given without ``ax``.
         """
+
+        import matplotlib.pyplot as plt
 
         assert isinstance(self.data_res_arr.data_res_arr.settings, domains.FDSettings)
         if ax is None and fig is None:

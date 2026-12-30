@@ -60,8 +60,6 @@ from copy import deepcopy
 
 import numpy as np
 
-from gbgpu.utils.utility import get_fdot
-
 from lisatools.domains import FDSettings, WDMSettings
 
 from ....engine import GeneralSetup, Settings
@@ -836,6 +834,8 @@ def prepare_gb_branch(gb, general_setup, *, data_mode, synthetic_t_start):
     if not gb.f0_lims:
         gb.f0_lims = [general_setup.min_freq, general_setup.max_freq]
     if not gb.fdot_lims:
+        from gbgpu.utils.utility import get_fdot
+
         fdot_max_val = get_fdot(gb.f0_lims[-1], Mc=gb.m_chirp_lims[-1])
         gb.fdot_lims = [-fdot_max_val, fdot_max_val]
     if gb.ndim is None:

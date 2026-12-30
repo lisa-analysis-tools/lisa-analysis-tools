@@ -2,8 +2,7 @@
 
 Importing the package registers the LISA Analysis Tools compute backends with the
 ``gpubackendtools`` registry (``lisatools_cpu``, ``lisatools_cuda11x``, ``lisatools_cuda12x``,
-``lisatools_cuda13x``, plus ``lisatools_jax`` when ``import jax`` succeeds) and re-exports the
-central analysis objects:
+``lisatools_cuda13x`` and ``lisatools_jax``) and re-exports the central analysis objects:
 
 - :class:`~lisatools.analysiscontainer.AnalysisContainer`: data + sensitivity + signal model, the
   likelihood object.
@@ -105,7 +104,9 @@ def get_cmake_module_path() -> str:
     return os.path.join(os.path.dirname(__file__), "cutils")
 
 
-from gpubackendtools import Globals, get_backend, get_first_backend, has_backend
+from collections.abc import Sequence
+
+from gpubackendtools import Globals
 
 from . import cutils, utils
 from .cutils import LISAToolsCpuBackend, LISAToolsCuda11xBackend, LISAToolsCuda12xBackend, LISAToolsCuda13xBackend
@@ -117,13 +118,15 @@ add_backends = {
     "lisatools_cuda13x": LISAToolsCuda13xBackend,
 }
 
-# Pure-JAX backend (subpackage gated on `import jax`). Optional.
-try:
-    from .jax import LISAToolsJaxBackend as _LISAToolsJaxBackend
-    if _LISAToolsJaxBackend is not None:
-        add_backends["lisatools_jax"] = _LISAToolsJaxBackend
-except (ImportError, ModuleNotFoundError):
-    pass
+
+def _jax_backend() -> "Backend":
+    """Make the JAX backend; JAX is imported here and not with the package."""
+    from .jax.backend import LISAToolsJaxBackend
+
+    return LISAToolsJaxBackend()
+
+
+add_backends["lisatools_jax"] = _jax_backend
 
 Globals().backends_manager.add_backends(add_backends)
 
@@ -143,7 +146,8 @@ def get_backend(backend: str) -> Backend:
     - ``"cpu"``, ``"cuda11x"``, ``"cuda12x"``, ``"cuda13x"``: that backend.
     - ``"cuda"``: the first loadable of ``cuda13x``, ``cuda12x``, ``cuda11x`` (in that order).
     - ``"gpu"``: alias of ``"cuda"``.
-    - ``"jax"``: the pure-JAX backend, registered only when ``import jax`` succeeds.
+    - ``"jax"``: the pure-JAX backend. It has the orbits, the TDI configuration, the WDM
+      containers and the cubic spline; anything else raises ``NotImplementedError`` when used.
     - a full registry name containing ``"lisatools_"`` (e.g. ``"lisatools_cpu"``), passed
       through unchanged.
 
@@ -165,27 +169,21 @@ def get_backend(backend: str) -> Backend:
         >>> lisatools.get_backend("cpu").name
         'lisatools_cpu'
     """
-    # Assigns a local name only (it does not set the function's __doc__); the
-    # docstring above is what help() shows.
-    __doc__ = _get_backend.__doc__
     if "lisatools_" not in backend:
         return _get_backend("lisatools_" + backend)
     else:
         return _get_backend(backend)
 
 
-def has_backend(backend: str) -> Backend:
+def has_backend(backend: str) -> bool:
     """Report whether a LISA Analysis Tools backend can be loaded (``False`` when unavailable).
 
     The name is prefixed with ``"lisatools_"`` (unless it already contains it) and passed to
     :func:`gpubackendtools.has_backend`, which tries to load the backend once and caches the
     result.
 
-    Accepted names: ``"cpu"``, ``"cuda11x"``, ``"cuda12x"``, ``"cuda13x"``, ``"jax"`` (when
-    JAX is importable), or a full ``"lisatools_<name>"`` registry name. The ``"cuda"`` and
-    ``"gpu"`` aliases are honoured by :func:`get_backend` but not here: ``gpubackendtools``
-    matches them only as the bare strings ``"cuda"`` / ``"gpu"``, and the prefixed
-    ``"lisatools_cuda"`` is not a registered name.
+    Accepts the names that :func:`get_backend` accepts. ``"cuda"`` and ``"gpu"`` ask whether
+    any of the CUDA backends can be loaded.
 
     Args:
         backend: Backend name, see above.
@@ -194,31 +192,25 @@ def has_backend(backend: str) -> Backend:
         bool: ``True`` when the backend's native module (and ``cupy`` for CUDA) loads.
 
     Raises:
-        ValueError: When the name is not a registered backend (including ``"cuda"`` and
-            ``"gpu"``, see above).
+        ValueError: When the name is not a registered backend.
 
     Example:
         >>> import lisatools
         >>> lisatools.has_backend("cpu")
         True
     """
-    # Assigns a local name only (it does not set the function's __doc__); the
-    # docstring above is what help() shows.
-    __doc__ = _has_backend.__doc__
-    if "lisatools_" not in backend:
-        return _has_backend("lisatools_" + backend)
-    else:
-        return _has_backend(backend)
+    name = backend.removeprefix("lisatools_")
+    if name in ("cuda", "gpu"):
+        return any(_has_backend(f"lisatools_{cuda}") for cuda in ("cuda13x", "cuda12x", "cuda11x"))
+    return _has_backend(f"lisatools_{name}")
 
 
-def get_first_backend(backend: str) -> Backend:
-    """Return the first loadable backend of a preference list (thin wrapper, see Warning).
-
-    Prefixes ``"lisatools_"`` onto ``backend`` (unless it already contains it) and forwards
-    to :func:`gpubackendtools.get_first_backend`, which expects a SEQUENCE of names.
+def get_first_backend(backend: "str | Sequence[str]") -> Backend:
+    """Return the first loadable backend of a list of names.
 
     Args:
-        backend: Backend name(s), see Warning.
+        backend: Names in order of preference, e.g. ``["cuda12x", "cpu"]``, with or without
+            the prefix ``"lisatools_"``; or one name.
 
     Returns:
         Backend: The first loadable backend.
@@ -226,24 +218,15 @@ def get_first_backend(backend: str) -> Backend:
     Raises:
         gpubackendtools.gpubackendtools.BackendAccessException: When none of the names can be
             loaded.
-        ValueError: For a ``str`` argument, see Warning.
-        TypeError: For a ``list`` argument, see Warning.
+        ValueError: When a name is not a registered backend.
 
-    Warning:
-        As written this wrapper does not work: a ``str`` argument becomes one prefixed string
-        that ``gpubackendtools`` iterates character by character, so the first character
-        fails as an unknown backend name (``ValueError``); a ``list`` argument fails the
-        string concatenation (``TypeError``). Package classes resolve their default backend
-        through ``ParallelModuleBase.supported_backends()`` instead. Use
-        :func:`get_backend` with ``"cuda"`` for "first available CUDA backend".
+    Example:
+        >>> import lisatools
+        >>> lisatools.get_first_backend(["cpu"]).name
+        'lisatools_cpu'
     """
-    # Assigns a local name only (it does not set the function's __doc__); the
-    # docstring above is what help() shows.
-    __doc__ = _get_first_backend.__doc__
-    if "lisatools_" not in backend:
-        return _get_first_backend("lisatools_" + backend)
-    else:
-        return _get_first_backend(backend)
+    names = [backend] if isinstance(backend, str) else backend
+    return _get_first_backend([f"lisatools_{name.removeprefix('lisatools_')}" for name in names])
 
 
 from .analysiscontainer import AnalysisContainer
@@ -251,17 +234,16 @@ from .datacontainer import DataResidualArray
 from .sensitivity import SensitivityMatrix, get_sensitivity
 
 __all__ = [
+    "AnalysisContainer",
+    "DataResidualArray",
+    "SensitivityMatrix",
     "__version__",
     "__version_tuple__",
     "_is_editable",
-    "get_include",
+    "get_backend",
     "get_cmake_module_path",
-    "get_logger",
-    "get_config",
-    "get_config_setter",
-    "get_backend",
-    "get_file_manager",
-    "has_backend",
-    "get_backend",
     "get_first_backend",
+    "get_include",
+    "get_sensitivity",
+    "has_backend",
 ]

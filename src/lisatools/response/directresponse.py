@@ -37,9 +37,8 @@ from ..utils.constants import C_SI as _C_SI
 C_inv = 1.0 / _C_SI  # 3.3356409519815204e-09, the C side's C_inv
 
 
-from astropy.coordinates import SkyCoord
-import astropy.units as u
 from ..utils.exceptions import BatchNotLaunchable
+from ..utils.optional import optional_import
 
 # ...existing code...
 def ecliptic_to_icrs(lambda_ecl, beta_ecl):
@@ -56,6 +55,9 @@ def ecliptic_to_icrs(lambda_ecl, beta_ecl):
     ra, dec : tuple
         Right ascension and declination in radians (same shape as inputs).
     """
+    SkyCoord = optional_import("astropy.coordinates", "globalfit").SkyCoord
+    u = optional_import("astropy.units", "globalfit")
+
     ecl = SkyCoord(lon=lambda_ecl * u.rad, lat=beta_ecl * u.rad, frame='barycentrictrueecliptic')
     icrs = ecl.transform_to('icrs')
     return icrs.ra.rad, icrs.dec.rad
@@ -63,6 +65,9 @@ def ecliptic_to_icrs(lambda_ecl, beta_ecl):
 
 def icrs_to_ecliptic(ra, dec):
     """Convert ICRS coordinates (ra, dec) to ecliptic coordinates (lambda, beta)."""
+
+    SkyCoord = optional_import("astropy.coordinates", "globalfit").SkyCoord
+    u = optional_import("astropy.units", "globalfit")
 
     icrs_coord = SkyCoord(ra=ra * u.rad, dec=dec * u.rad, frame='icrs')
     ecliptic_coord = icrs_coord.barycentrictrueecliptic

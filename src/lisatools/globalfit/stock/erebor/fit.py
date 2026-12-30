@@ -33,6 +33,9 @@ import typing
 from copy import deepcopy
 
 from lisatools.domains import WDMSettings
+from lisatools.jax.configure import configure_jax
+from lisatools.sources.emri._few import require_few
+from lisatools.utils.optional import optional_import
 
 from ...engine import GeneralSettings, GeneralSetup, Settings
 from ..base import StockGlobalFit, engine_ntemps_default, env_default
@@ -42,6 +45,10 @@ from .common import (
     resolve_compute,
     tdi_generation_info,
 )
+from .emri import EMRISettings
+from .gb import GBSettings
+from .mbh import MBHSettings
+from .sobbh import SOBBHSettings
 
 __all__ = ["EreborGeneralSettings", "EreborFit"]
 
@@ -951,6 +958,39 @@ class EreborFit(StockGlobalFit):
             # data must be exactly Nf*Nt samples; pre-trimming at load would
             # leave less than Tobs and mismatch the fixed WDM grid.
         )
+
+    # -- build ----------------------------------------------------------------
+
+    def build_general(self, force: bool = False) -> GeneralSetup:
+        """Import the waveform packages of the branches, then build the :class:`GeneralSetup`.
+
+        GB and VGB branches need gbgpu, MBH and SOBBH branches bbhx, EMRI branches
+        FastEMRIWaveforms (:func:`lisatools.sources.emri._few.require_few`). Importing them here
+        stops a fit without one of them before the data are read. JAX, which computes the MBH and
+        SOBBH waveforms, is set up here (:func:`~lisatools.jax.configure.configure_jax`).
+
+        Args:
+            force: Rebuild even when a cached general setup exists.
+
+        Returns:
+            GeneralSetup: See :meth:`StockGlobalFit.build_general
+            <lisatools.globalfit.stock.base.StockGlobalFit.build_general>`.
+
+        Raises:
+            ImportError: The package of a branch is missing; the message says what to install.
+        """
+        branches = [getattr(self, name, None) for name in self._branch_names]
+        if any(isinstance(branch, EMRISettings) for branch in branches):
+            require_few()
+        if any(isinstance(branch, GBSettings) for branch in branches):
+            optional_import("gbgpu", "gb")
+        if any(isinstance(branch, (MBHSettings, SOBBHSettings)) for branch in branches):
+            optional_import("bbhx", "mbhb")
+            try:
+                configure_jax()  # this rank's device is chosen by now
+            except ImportError:
+                pass  # the MBH waveform says so itself; the SOBBH series runs on NumPy too
+        return super().build_general(force=force)
 
     # -- branch preparation ---------------------------------------------------
 

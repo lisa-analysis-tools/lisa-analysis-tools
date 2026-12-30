@@ -120,10 +120,10 @@ Example:
 import hashlib
 import logging
 import os
+import sys
 from copy import deepcopy
 
 import numpy as np
-from mpi4py import MPI
 
 try:
     import cupy as xp
@@ -139,6 +139,9 @@ except (ModuleNotFoundError, ImportError):
 
 from logging import getLogger
 import typing
+
+if typing.TYPE_CHECKING:
+    from mpi4py import MPI
 
 from eryn.moves import CombineMove
 from eryn.state import BranchSupplemental
@@ -177,6 +180,7 @@ from .communication.ranks import (
     prefix_stdout,
     rank_tag,
     resolve_roles,
+    self_comm,
 )
 from .engine import (EngineInfo, GeneralSetup, GlobalFitEngine, GlobalFitInfo,
                      GlobalFitSettings, Setup)
@@ -859,7 +863,7 @@ class GlobalFit:
     """
 
     @classmethod
-    def resolve_rank_roles(cls, comm: MPI.Comm, main_rank: int = 0):
+    def resolve_rank_roles(cls, comm: "MPI.Comm", main_rank: int = 0):
         """Legacy-compat wrapper over ``communication.ranks.resolve_roles``.
 
         Kept for old callers of the ``(main_rank, results_rank, spare_ranks)``
@@ -891,7 +895,7 @@ class GlobalFit:
         head, saver, _compute = resolve_roles(comm.Get_size(), main_rank)
         return head, saver, []
 
-    def __init__(self, curr: GlobalFitSetup, comm: typing.Optional[MPI.Comm] = None):
+    def __init__(self, curr: GlobalFitSetup, comm: "typing.Optional[MPI.Comm]" = None):
         """Resolve the layout, role, communicators and logs (see the class docstring).
 
         Args:
@@ -899,10 +903,12 @@ class GlobalFit:
             comm: MPI communicator for parallel processing. ``None`` (the
                 single-process mode used by :meth:`sample`) resolves to
                 ``MPI.COMM_SELF``: this rank is main and saver in one, no
-                spares, synchronous backend saving.
+                spares, synchronous backend saving. Without mpi4py a stand-in
+                for one process is used
+                (:func:`~lisatools.globalfit.communication.ranks.self_comm`).
         """
 
-        self.comm = comm if comm is not None else MPI.COMM_SELF
+        self.comm = comm if comm is not None else self_comm()
         self.curr = curr
         self.rank = self.comm.Get_rank()
         self.nwalkers: int = self.curr.general_info.nwalkers
@@ -960,7 +966,8 @@ class GlobalFit:
                 and hasattr(layout, "make_group_comm")):
             self.group_comm = layout.make_group_comm(self.fanout_comm)
             self.reps_comm = layout.make_reps_comm(self.fanout_comm)
-        if isinstance(self.comm, MPI.Comm) and self.comm.Get_size() > 1:
+        mpi = sys.modules.get("mpi4py.MPI")
+        if mpi is not None and isinstance(self.comm, mpi.Comm) and self.comm.Get_size() > 1:
             install_mpi_abort_on_error(self.comm)
 
         level = logging.DEBUG

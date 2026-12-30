@@ -30,12 +30,11 @@ from typing import Optional
 
 import numpy as np
 
-from few.utils.utility import get_polarization_angle, get_viewing_angles
-
 from lisatools.response.directresponse import ecliptic_to_icrs
 from lisatools.response.tdionfly import TDTDIonTheFly
 from lisatools.utils.constants import YRSID_SI
 
+from ._few import import_few
 from .domain import few_domain_guard
 
 
@@ -292,8 +291,9 @@ class EMRITDIonFly:
         # stays ecliptic (matching ecliptic orbits). frame="icrs_special": the
         # sky is converted ecliptic -> ICRS for the response, which runs against
         # ICRS orbits (the validated mojito recipe).
-        theta, phi = get_viewing_angles(qS, phiS, qK, phiK)
-        psi = get_polarization_angle(qS, phiS, qK, phiK)
+        few_angles = import_few("few.utils.utility")
+        theta, phi = few_angles.get_viewing_angles(qS, phiS, qK, phiK)
+        psi = few_angles.get_polarization_angle(qS, phiS, qK, phiK)
         if self.frame == "icrs_special":
             lam, beta = ecliptic_to_icrs(phiS, np.pi / 2 - qS)
         else:
@@ -372,8 +372,9 @@ class EMRITDIonFly:
             longitude / latitude: ecliptic ``(phiS, pi/2 - qS)`` for ``frame="ecliptic"``,
             converted to ICRS (RA, Dec) for ``frame="icrs_special"``.
         """
-        theta, phi = get_viewing_angles(qS, phiS, qK, phiK)
-        psi = get_polarization_angle(qS, phiS, qK, phiK)
+        few_angles = import_few("few.utils.utility")
+        theta, phi = few_angles.get_viewing_angles(qS, phiS, qK, phiK)
+        psi = few_angles.get_polarization_angle(qS, phiS, qK, phiK)
         if self.frame == "icrs_special":
             lam, beta = ecliptic_to_icrs(phiS, np.pi / 2 - qS)
         else:

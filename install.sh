@@ -222,6 +222,11 @@ editable_install "$DEV_ROOT/Eryn" dev "${LAPACKE_FLAGS[@]}"
 echo ""
 echo "===> installing LAT (this repo: $LAT_DIR)"
 editable_install "$LAT_DIR" dev "${LAPACKE_FLAGS[@]}"
+# The packages of the extras [globalfit], [mojito] and [plot]. Not the extras themselves: mpi4py is
+# left to you, because on a cluster it has to be built for the MPI of the machine.
+if [ "$PULL_ONLY" != "1" ]; then
+    pip install astropy chainconsumer corner cudakima matplotlib mojito mojito-processor pandas tqdm
+fi
 
 clone_or_reuse_sibling "$ORG" BBHx
 if [ "$SKIP_BBHX" != "1" ]; then

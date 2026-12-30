@@ -56,7 +56,6 @@ from copy import deepcopy
 from typing import Any, Callable, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 from logging import getLogger
-import matplotlib.pyplot as plt
 import numpy as np
 from scipy import interpolate
 from scipy.ndimage import gaussian_filter1d as np_gaussian_filter1d
@@ -75,7 +74,6 @@ except (ModuleNotFoundError, ImportError):
 
     cp_gaussian_filter1d = np_gaussian_filter1d
 
-from cudakima import AkimaInterpolant1D
 
 from . import detector as lisa_models
 from . import _unequal_arm_expressions as _ua_expr
@@ -90,10 +88,12 @@ from .stochastic import (
 )
 from .utils.constants import *
 from .utils.device import current_device, to_current_device
+from .utils.optional import optional_import
 from .utils.parallelbase import LISAToolsParallelModule
 from .utils.utility import AET, get_array_module
 
 if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
     from .utils.typing import NDArrayLike, ArrayModule
 
 logger = getLogger(__name__)
@@ -2175,6 +2175,8 @@ class SensitivityMatrixBase:
             function, not a class, so passing a single Axes raises :class:`TypeError`
             before its ``inds`` check (a :class:`ValueError` as written) is reached.
         """
+        import matplotlib.pyplot as plt
+
         if (ax is None and fig is None) or (
             ax is not None and (isinstance(ax, list) or isinstance(ax, np.ndarray))
         ):
@@ -3133,7 +3135,7 @@ class XYZSensitivityBackend(SensitivityBackendBase, SensitivityMatrixBase):
 
         self.use_splines = use_splines
         self.spline_order = spline_order
-        self.spline_interpolant = AkimaInterpolant1D(
+        self.spline_interpolant = optional_import("cudakima", "globalfit").AkimaInterpolant1D(
             use_gpu=_use_gpu, threadsperblock=NUM_SPLINE_THREADS, order=spline_order
         )
 

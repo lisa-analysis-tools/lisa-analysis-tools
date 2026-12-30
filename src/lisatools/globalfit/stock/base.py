@@ -1365,7 +1365,13 @@ class StockGlobalFit(GlobalFitSetup):
                 mpiexec -n 3 python my_driver.py
         """
         if comm is None:
-            from mpi4py import MPI
+            try:
+                from mpi4py import MPI
+            except (ImportError, RuntimeError) as exc:
+                raise ImportError(
+                    f"fit.run() needs mpi4py and an MPI library ({exc}). On one process, "
+                    "`for model, state in fit.sample(iterations=...): ...` works without them."
+                ) from exc
 
             comm = MPI.COMM_WORLD
         if (

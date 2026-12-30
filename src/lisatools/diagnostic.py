@@ -21,12 +21,11 @@ Entry points:
 from __future__ import annotations
 
 import os
+import sys
 import warnings
-from typing import Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
-import matplotlib.pyplot as plt
 import numpy as np
-from eryn.utils import TransformContainer
 
 try:
     import cupy as cp
@@ -40,6 +39,10 @@ from . import domains
 from .datacontainer import DataResidualArray
 from .sensitivity import SensitivityMatrix, SensitivityMatrixBase, get_sensitivity
 from .utils.utility import get_array_module
+
+if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
+    from eryn.utils import TransformContainer
 
 # ``inner_product`` folds ``sig1.conj() * sig2 * invC`` into one reusable buffer
 # instead of allocating two temporaries per channel pair. The operations and
@@ -434,11 +437,9 @@ def inner_product(
     # remove from cupy if needed -- but skip the concretization for jax
     # arrays / tracers (calling ``.item()`` inside ``jax.grad`` raises a
     # ``ConcretizationTypeError`` and would drop the trace).
-    try:
-        import jax
-        _is_jax = isinstance(out, (jax.Array, jax.core.Tracer))
-    except (ImportError, ModuleNotFoundError):
-        _is_jax = False
+    # Such an array exists only if jax is loaded already.
+    jax = sys.modules.get("jax")
+    _is_jax = jax is not None and isinstance(out, (jax.Array, jax.core.Tracer))
     # A batched call returns one value per source, so it stays an array on
     # whatever backend it was computed on -- only the scalar (unbatched) case
     # is concretized to a Python/NumPy number as before.
@@ -1227,6 +1228,8 @@ def plot_covariance_contour(
         )
 
     if ax is None:
+        import matplotlib.pyplot as plt
+
         fig, ax = plt.subplots(1, 1)
     else:
         fig = None

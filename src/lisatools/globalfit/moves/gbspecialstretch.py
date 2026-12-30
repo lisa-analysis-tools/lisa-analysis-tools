@@ -67,14 +67,12 @@ from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from inspect import Attribute
 from types import ModuleType
-from typing import Optional, Union, Tuple
+from typing import TYPE_CHECKING, Optional, Union, Tuple
 
 import numpy as np
 import numpy
 
 from eryn.state import BranchSupplemental
-from gbgpu.gbgpu import GBGPU
-from gbgpu.utils.utility import get_N, get_fdot
 from scipy import stats
 
 from ... import sensitivity
@@ -94,12 +92,6 @@ from ...sensitivity import SensitivityMatrixBase
 from ...utils.parallelbase import LISAToolsParallelModule
 from ...utils.device import device_context, pin_main_device, to_current_device_cached
 from ...utils.utility import asnumpy
-from gbgpu.gb_likelihood import (
-    BandLikelihoodEngine,
-    FDBandLikelihoodEngine,
-    SwapLLResult,
-    WDMBandLikelihoodEngine,
-)
 from .gb_chol_cache import (
     chol_cache_enabled,
     get_chol_cache,
@@ -112,6 +104,9 @@ from ..communication.fanout import residual_hash
 from ..communication.ranks import derive_rank_seed
 from ..communication.walkerslice import slice_state
 from ..priors.gbpriors import get_fdot_mojito
+
+if TYPE_CHECKING:
+    from gbgpu.gbgpu import GBGPU
 
 # -*- coding: utf-8 -*-
 
@@ -39870,7 +39865,6 @@ class GBParaSearchRJMove(GBSpecialRJPriorMove):
 # the live search path.
 
 
-from lisatools.globalfit.gathergalaxy import gather_gb_samples
 from lisatools.globalfit.hdfbackend import GBHDFBackend, GFHDFBackend, MBHHDFBackend
 from lisatools.globalfit.state import GBState
 
@@ -39960,6 +39954,8 @@ class GBSpecialRJRefitMove(GBSpecialBase):
                 "GBSpecialRJRefitMove currently requires the FD basis "
                 "(GMM refit fits FD waveforms)."
             )
+        from lisatools.globalfit.gathergalaxy import gather_gb_samples
+
         fd = model.analysis_container_arr.f_arr.copy()
         groups = gather_gb_samples(
             fd,
