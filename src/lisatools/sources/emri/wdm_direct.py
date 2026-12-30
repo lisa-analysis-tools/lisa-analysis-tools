@@ -63,6 +63,8 @@ import numpy as np
 from ...utils.constants import YRSID_SI
 from scipy.interpolate import CubicSpline
 
+from ._few import import_few
+
 
 @dataclasses.dataclass
 class HarmonicTrack:
@@ -1331,12 +1333,10 @@ class EMRIDirectWDM:
         Mode selection by ``few_kwargs['mode_selection_threshold']`` unless ``mode_selection``
         is given. The generator's inspiral_kwargs are restored afterwards (FEW merges
         call-time ones permanently)."""
-        from few.utils.utility import get_viewing_angles
-
         from .emritdionfly import host_holder
 
         m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Pp, Pt, Pr = few_args[:14]
-        th, ph = get_viewing_angles(qS, phiS, qK, phiK)
+        th, ph = import_few("few.utils.utility").get_viewing_angles(qS, phiS, qK, phiK)
         kw = {k: v for k, v in few_kwargs.items() if k != "inspiral_kwargs"}
         if mode_selection is not None:
             kw.pop("mode_selection_threshold", None)
@@ -1357,12 +1357,10 @@ class EMRIDirectWDM:
         """ONE FEW call on the integrator's own knots (no upsampling: amplitudes at ~10^2-10^3
         knots, as the production mode sum) -> host sparse holder; mode selection by the call's
         threshold unless ``mode_selection`` is given."""
-        from few.utils.utility import get_viewing_angles
-
         from .emritdionfly import host_holder
 
         m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Pp, Pt, Pr = few_args[:14]
-        th, ph = get_viewing_angles(qS, phiS, qK, phiK)
+        th, ph = import_few("few.utils.utility").get_viewing_angles(qS, phiS, qK, phiK)
         kw = {k: v for k, v in few_kwargs.items() if k != "inspiral_kwargs"}
         if mode_selection is not None:
             kw.pop("mode_selection_threshold", None)

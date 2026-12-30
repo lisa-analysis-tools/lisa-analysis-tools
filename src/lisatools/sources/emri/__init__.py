@@ -12,7 +12,8 @@ and synthetic injections. Stand-alone: :class:`~lisatools.sources.emri.waveform.
 
 Re-exports the domain-of-validity helpers (:mod:`~lisatools.sources.emri.domain`), the catalogue
 glue :func:`~lisatools.sources.emri.waveform.emri_catalogue_to_waveform_basis`, and the stock FEW
-kwargs constants. Importing it requires FEW (``few``).
+kwargs constants. Importing it does not need FEW (``few``); generating an EMRI does, see
+:mod:`lisatools.sources.emri._few`.
 """
 
 from .domain import (  # noqa: F401

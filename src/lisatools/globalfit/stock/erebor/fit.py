@@ -33,6 +33,7 @@ import typing
 from copy import deepcopy
 
 from lisatools.domains import WDMSettings
+from lisatools.sources.emri._few import require_few
 
 from ...engine import GeneralSettings, GeneralSetup, Settings
 from ..base import StockGlobalFit, engine_ntemps_default, env_default
@@ -42,6 +43,7 @@ from .common import (
     resolve_compute,
     tdi_generation_info,
 )
+from .emri import EMRISettings
 
 __all__ = ["EreborGeneralSettings", "EreborFit"]
 
@@ -963,6 +965,29 @@ class EreborFit(StockGlobalFit):
             # data must be exactly Nf*Nt samples; pre-trimming at load would
             # leave less than Tobs and mismatch the fixed WDM grid.
         )
+
+    # -- build ----------------------------------------------------------------
+
+    def build_general(self, force: bool = False) -> GeneralSetup:
+        """Check that an EMRI branch can be built, then build the :class:`GeneralSetup`.
+
+        The check (:func:`lisatools.sources.emri._few.require_few`) also imports
+        FastEMRIWaveforms here, at build time, and not later in the middle of the run.
+
+        Args:
+            force: Rebuild even when a cached general setup exists.
+
+        Returns:
+            GeneralSetup: See :meth:`StockGlobalFit.build_general
+            <lisatools.globalfit.stock.base.StockGlobalFit.build_general>`.
+
+        Raises:
+            ImportError: The fit has an EMRI branch and FastEMRIWaveforms is missing or does not
+                fit; the message says what to install.
+        """
+        if any(isinstance(getattr(self, name, None), EMRISettings) for name in self._branch_names):
+            require_few()
+        return super().build_general(force=force)
 
     # -- branch preparation ---------------------------------------------------
 

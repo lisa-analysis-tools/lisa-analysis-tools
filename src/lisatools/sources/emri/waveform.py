@@ -211,9 +211,7 @@ class EMRITDIWaveform(AETTDIWaveform):
         mode_selector_kwargs: Optional[dict] = None,
         response_kwargs: Optional[dict] = None,
     ) -> None:
-        # Lazy import keeps the (few-importing) response module out of the way
-        # of a plain ``import lisatools.sources.emri.waveform`` and avoids any
-        # package-init ordering surprises.
+        # Lazy import: avoids any package-init ordering surprises.
         from ...response.tdiconfig import TDIConfig
         from .response import get_emri_response_wrapper
 
