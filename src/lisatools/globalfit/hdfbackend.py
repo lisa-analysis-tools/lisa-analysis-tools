@@ -1,5 +1,6 @@
 """Specialized ``eryn`` HDF5 backends for the global fit (GB / MBH / EMRI / GF)."""
 
+import json
 import os
 import shutil
 import time
@@ -27,6 +28,7 @@ from .state import (
     ModuleSubState,
     SOBBHState,
 )
+from .named_transforms import transform_record
 
 import logging
 
@@ -926,6 +928,54 @@ class GFHDFBackend(eryn_HDFBackend):
                     value = str(value)
                 out[key] = value
             return out
+
+    def write_branch_records(self, transforms: dict) -> None:
+        """Record how each branch is to be read: its sub-backend class and its transform.
+
+        One group ``branches/<branch>`` with three attributes: ``sub_backend`` (the class
+        name, ``""`` for a branch without one), ``transform`` (see
+        :func:`~lisatools.globalfit.named_transforms.transform_record`) and
+        ``transform_arguments`` (as JSON). A run does not read them;
+        :func:`lisatools.open_store` does, and falls back to the branch names without them.
+        Replaces an earlier record.
+
+        Args:
+            transforms: ``{branch: transform or None}``.
+        """
+        records = {}
+        for branch, transform in transforms.items():
+            name, arguments = transform_record(transform)
+            try:
+                text = json.dumps(arguments)
+                if len(text) > 60000:       # an HDF5 attribute holds 64 kB
+                    raise ValueError(f"{len(text)} bytes of arguments do not fit")
+            except (TypeError, ValueError) as exc:
+                logger.warning("the store will not say how branch %r is transformed: %s",
+                               branch, exc)
+                name, text = "", "{}"
+            sub_backend = (self.sub_backend or {}).get(branch)
+            records[branch] = {"transform": name, "transform_arguments": text,
+                               "sub_backend": type(sub_backend).__name__ if sub_backend else ""}
+        with self.open("a") as f:
+            group = f[self.name]
+            if "branches" in group:
+                del group["branches"]
+            for branch, record in records.items():
+                group.create_group(f"branches/{branch}").attrs.update(record)
+
+    def read_branch_records(self) -> dict:
+        """What :meth:`write_branch_records` wrote.
+
+        Returns:
+            dict: ``{branch: {"sub_backend", "transform", "transform_arguments"}}`` with the
+            arguments as a dict; empty for a store written before the record existed.
+        """
+        with self.open() as f:
+            groups = f[self.name].get("branches", {})
+            records = {branch: dict(groups[branch].attrs) for branch in groups}
+        for record in records.values():
+            record["transform_arguments"] = json.loads(record["transform_arguments"])
+        return records
 
     @property
     def reset_kwargs(self):
