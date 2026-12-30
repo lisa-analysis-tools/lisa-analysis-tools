@@ -57,7 +57,7 @@ jobs:
         run: |
           git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
           bash LISAanalysistools/install.sh
-          python -m pip install "lisaanalysistools[doc]" mpi4py   # it is there already; this adds the extra
+          python -m pip install "lisaanalysistools[doc,sampling]" mpi4py   # it is there already; this adds the extras
       - name: Run the code of the first pages
         run: python LISAanalysistools/docs/run_pages.py
       - name: Get the tutorials
