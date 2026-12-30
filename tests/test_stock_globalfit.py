@@ -1162,3 +1162,11 @@ class RunPreparesRankTest(unittest.TestCase):
 
     def test_single_rank_run_does_not_prepare(self):
         self.assertEqual(self._run(1), ["build"])
+
+    def test_an_unknown_keyword_is_refused_before_the_build(self):
+        """It used to be refused by the last call, after the whole build."""
+        fit = erebor.blank(nwalkers=4, ntemps=2)
+        fit.build = lambda *a, **k: self.fail("the fit was built")
+        with self.assertRaises(TypeError) as cm:
+            fit.run(comm=object(), num_iterations=3)
+        self.assertIn("num_iterations", str(cm.exception))
