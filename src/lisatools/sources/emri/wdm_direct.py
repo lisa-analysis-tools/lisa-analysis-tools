@@ -60,10 +60,9 @@ import os
 
 import numpy as np
 
-from ...utils.constants import YRSID_SI
 from scipy.interpolate import CubicSpline
 
-from ._few import import_few
+from .few_interface import dense_output, last_orbit, mode_data, orbit_phases
 
 
 @dataclasses.dataclass
@@ -90,16 +89,6 @@ class HarmonicTrack:
     fddot: np.ndarray
 
 
-def _phase_columns(integrator, t, order):
-    """The three fundamental phases ``(Phi_phi, Phi_theta, Phi_r)`` (``order = 0``) or their
-    ``order``-th time derivative at times ``t`` from the integrator splines: ``(len(t), 3)``."""
-    if order == 0:
-        cols = np.asarray(integrator.eval_integrator_spline(t))[:, 3:6]
-    else:
-        cols = np.asarray(integrator.eval_integrator_derivative_spline(t, order=order))[:, 3:6]
-    return np.array(cols, dtype=float, copy=True)
-
-
 def harmonic_tracks_from_holder(holder, integrator, t_pixels, *, a, xI0, phase_only=False):
     """Per-harmonic tracks at ``t_pixels`` [s, trajectory clock] from a FEW sparse holder.
 
@@ -109,9 +98,8 @@ def harmonic_tracks_from_holder(holder, integrator, t_pixels, *, a, xI0, phase_o
 
     Args:
         holder: FEW ``SparseInfoHolder`` (``return_sparse_holder=True``), host copy.
-        integrator: the trajectory integrator (``...inspiral_generator.inspiral_generator``)
-            exposing ``eval_integrator_spline`` / ``eval_integrator_derivative_spline``; it
-            must still hold ``holder``'s trajectory.
+        integrator: the solved orbit (:func:`~lisatools.sources.emri.few_interface.last_orbit`);
+            it must still hold ``holder``'s trajectory.
         t_pixels (np.ndarray): evaluation times, same clock as ``holder.t_arr``.
         a (float): spin (retrograde convention: ``xI0 < 0`` maps to ``(-a, +1)``).
         xI0 (float): inclination cosine.
@@ -126,12 +114,12 @@ def harmonic_tracks_from_holder(holder, integrator, t_pixels, *, a, xI0, phase_o
     if xI0 < 0:   # FEW's internal convention first (few/waveform/base.py:208-212)
         a, xI0 = -a, -xI0
     orders = (0,) if phase_only else (0, 1, 2, 3)
-    P = [_phase_columns(integrator, t_pixels, k) for k in orders]
+    P = [orbit_phases(integrator, t_pixels, k) for k in orders]
     if a > 0:
         for arr in P:
             arr[:, 0] *= np.sign(xI0)
     if holder.integrate_backwards:
-        knots = _phase_columns(integrator, np.asarray(holder.t_arr, dtype=float), 0)
+        knots = orbit_phases(integrator, np.asarray(holder.t_arr, dtype=float), 0)
         if a > 0:
             knots[:, 0] *= np.sign(xI0)
         P[0] = P[0] + (knots[-1] + knots[0])[None, :]
@@ -642,7 +630,8 @@ def dense_inputs_from_holder(holder, integrator, *, a, xI0):
 
     Args:
         holder: Host FEW sparse holder of the template (knots feed).
-        integrator: The trajectory integrator, still holding ``holder``'s trajectory.
+        integrator: The solved orbit (:func:`~lisatools.sources.emri.few_interface.last_orbit`),
+            still holding ``holder``'s trajectory.
         a (float): Spin.
         xI0 (float): Inclination cosine (``< 0`` maps to ``(-a, +1)``).
 
@@ -651,16 +640,12 @@ def dense_inputs_from_holder(holder, integrator, *, a, xI0):
     """
     if xI0 < 0:
         a, xI0 = -a, -xI0
-    t_int = np.asarray(integrator.integrator_t_cache, dtype=float).copy()
+    t_int, C = dense_output(integrator)
     t_k = np.asarray(holder.t_arr, dtype=float).copy()     # amplitude knots (FEW cuts the last at T)
-    C = np.array(integrator.integrator_spline_coeff, dtype=float)[:, 3:6, :] / integrator.massratio
-    if integrator.integrate_backwards:              # eval_integrator_spline's adjustment
-        traj = np.asarray(integrator.trajectory)
-        C[:, :, 0] += (traj[0, 4:7] + traj[-1, 4:7])[None, :]
     if a > 0:
         C[:, 0, :] *= np.sign(xI0)
     if holder.integrate_backwards:                  # base.py:361-364 (as harmonic_tracks_from_holder)
-        knots = _phase_columns(integrator, t_k, 0)
+        knots = orbit_phases(integrator, t_k, 0)
         if a > 0:
             knots[:, 0] *= np.sign(xI0)
         C[:, :, 0] += (knots[-1] + knots[0])[None, :]
@@ -1327,55 +1312,32 @@ class EMRIDirectWDM:
                 f_min=2 * self.wdm.layer_df)
         return run
 
-    def _few_holder(self, few_args, few_kwargs, new_t, mode_selection=None):
-        """ONE FEW call on the fine grid ``new_t`` (FEW clock) -> host sparse holder.
-
-        Mode selection by ``few_kwargs['mode_selection_threshold']`` unless ``mode_selection``
-        is given. The generator's inspiral_kwargs are restored afterwards (FEW merges
-        call-time ones permanently)."""
-        from .emritdionfly import host_holder
-
-        m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Pp, Pt, Pr = few_args[:14]
-        th, ph = import_few("few.utils.utility").get_viewing_angles(qS, phiS, qK, phiK)
+    @staticmethod
+    def _few_options(few_kwargs, mode_selection):
+        """The FEW options of a call: ``few_kwargs`` without options of the trajectory, and with
+        the list ``mode_selection`` in place of the threshold when it is given."""
         kw = {k: v for k, v in few_kwargs.items() if k != "inspiral_kwargs"}
         if mode_selection is not None:
             kw.pop("mode_selection_threshold", None)
             kw["mode_selection"] = [tuple(int(v) for v in md) for md in mode_selection]
+        return kw
+
+    def _few_holder(self, few_args, few_kwargs, new_t, mode_selection=None):
+        """ONE FEW call on the fine grid ``new_t`` (FEW clock) -> host sparse holder.
+
+        Mode selection by ``few_kwargs['mode_selection_threshold']`` unless ``mode_selection``
+        is given."""
         new_t = np.asarray(new_t, dtype=float)
-        saved = dict(self.few_gen.inspiral_kwargs)
-        try:
-            H = self.few_gen(m1, m2, a, p0, e0, x0, th, ph, dist=dist, Phi_phi0=Pp, Phi_theta0=Pt,
-                             Phi_r0=Pr, T=float(new_t[-1]) / YRSID_SI, dt=self.wdm.data_dt,
-                             return_sparse_holder=True, include_minus_mkn=True,
-                             inspiral_kwargs={"upsample": True, "fix_t": True, "new_t": new_t}, **kw)
-        finally:
-            self.few_gen.inspiral_kwargs.clear()
-            self.few_gen.inspiral_kwargs.update(saved)
-        return host_holder(H)                               # GPU generator: cupy -> host
+        return mode_data(self.few_gen, few_args, T=float(new_t[-1]), dt=self.wdm.data_dt, times=new_t,
+                         **self._few_options(few_kwargs, mode_selection))
 
     def _few_knots(self, few_args, few_kwargs, mode_selection=None):
         """ONE FEW call on the integrator's own knots (no upsampling: amplitudes at ~10^2-10^3
         knots, as the production mode sum) -> host sparse holder; mode selection by the call's
         threshold unless ``mode_selection`` is given."""
-        from .emritdionfly import host_holder
-
-        m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Pp, Pt, Pr = few_args[:14]
-        th, ph = import_few("few.utils.utility").get_viewing_angles(qS, phiS, qK, phiK)
-        kw = {k: v for k, v in few_kwargs.items() if k != "inspiral_kwargs"}
-        if mode_selection is not None:
-            kw.pop("mode_selection_threshold", None)
-            kw["mode_selection"] = [tuple(int(v) for v in md) for md in mode_selection]
         span = self.wdm.Nt * self.wdm.layer_dt
-        T = (self.data_t0 - self.t_start + span + 2000.0) / YRSID_SI
-        saved = dict(self.few_gen.inspiral_kwargs)
-        try:
-            H = self.few_gen(m1, m2, a, p0, e0, x0, th, ph, dist=dist, Phi_phi0=Pp, Phi_theta0=Pt,
-                             Phi_r0=Pr, T=T, dt=self.wdm.data_dt, return_sparse_holder=True,
-                             include_minus_mkn=True, **kw)
-        finally:
-            self.few_gen.inspiral_kwargs.clear()
-            self.few_gen.inspiral_kwargs.update(saved)
-        return host_holder(H)
+        return mode_data(self.few_gen, few_args, T=self.data_t0 - self.t_start + span + 2000.0,
+                         dt=self.wdm.data_dt, **self._few_options(few_kwargs, mode_selection))
 
     def _pixel_times(self, H):
         """Pixel indices (and times, FEW clock) inside the holder's trajectory span."""
@@ -1414,10 +1376,10 @@ class EMRIDirectWDM:
         always answers True (exact tracks every call)."""
         if os.environ.get("EMRI_DIRECT_HANDOFF_BOUND", "1") == "0":
             return True
-        integ = self.few_gen.inspiral_generator.inspiral_generator
+        integ = last_orbit(self.few_gen)
         M = np.max(np.abs(np.stack([np.asarray(H.ms), np.asarray(H.ks), np.asarray(H.ns)])), axis=1).astype(float)
-        fdot_b = np.abs(_phase_columns(integ, t_rel, 2)) @ M / (2 * np.pi)
-        fddot_b = np.abs(_phase_columns(integ, t_rel, 3)) @ M / (2 * np.pi)
+        fdot_b = np.abs(orbit_phases(integ, t_rel, 2)) @ M / (2 * np.pi)
+        fddot_b = np.abs(orbit_phases(integ, t_rel, 3)) @ M / (2 * np.pi)
         tau = WDM_HALF_SUPPORT_LAYERS * self.wdm.layer_dt
         return bool(np.any((np.pi / 3.0) * fddot_b * tau ** 3 > 0.1) or np.any(fdot_b > self.fdot_axis_max))
 
@@ -1429,7 +1391,7 @@ class EMRIDirectWDM:
             return []
         if not self._handoff_may_trip(H, t_rel):
             return None
-        integ = self.few_gen.inspiral_generator.inspiral_generator
+        integ = last_orbit(self.few_gen)
         return harmonic_tracks_from_holder(H, integ, t_rel, a=few_args[2], xI0=few_args[5])
 
     def _chunk_start(self, H, few_args, tracks="compute", t_rel=None):
@@ -1512,7 +1474,7 @@ class EMRIDirectWDM:
         t_src = t_fine[t_fine <= t_end]
         if t_src[-1] < t_end - 1e-6:
             t_src = np.append(t_src, t_end)
-        integ = self.few_gen.inspiral_generator.inspiral_generator
+        integ = last_orbit(self.few_gen)
         tr = harmonic_tracks_from_holder(H, integ, t_src, a=few_args[2], xI0=few_args[5], phase_only=True)
         amp, ph = feed_from_tracks(tr, EMRITDIonFly.AMP_FACTOR)
         return fly.prepare_feed_arrays(t_src, amp, ph)
@@ -1667,7 +1629,7 @@ class EMRIDirectWDM:
                            frame="icrs_special", t_fine_window=(self.data_t0, self.data_t0 + span), t_fine=t_fine)
         _, _, psi, lam, beta = fly.sky(few_args[7], few_args[8], few_args[9], few_args[10])
         if self.response == "dense":
-            integ = self.few_gen.inspiral_generator.inspiral_generator
+            integ = last_orbit(self.few_gen)
             din = dense_inputs_from_holder(H, integ, a=few_args[2], xI0=few_args[5])
             t_end = float(np.asarray(H.t_arr)[-1])
             t_resp = self._sparse_grid(H, chunk_start) if self.response_grid == "sparse" else t_fine
@@ -1781,7 +1743,7 @@ class EMRIDirectWDM:
             if chunk_start is not None:
                 H = self._few_holder(few_args, few_kwargs, t_fine, mode_selection=modes)
                 n_tr, t_rel = self._pixel_times(H)
-                integ = self.few_gen.inspiral_generator.inspiral_generator
+                integ = last_orbit(self.few_gen)
                 tracks_all = harmonic_tracks_from_holder(H, integ, t_rel, a=few_args[2], xI0=few_args[5])
             self.n_fine = int(t_fine.size)
         else:                                               # explicit modes / fixed n_fine: FEW per batch
@@ -1815,7 +1777,7 @@ class EMRIDirectWDM:
                 assert np.array_equal(n_tr[pos], n_ok)
                 tracks = [subset_track(tracks_all[i], pos) for i in track_rows(H, idx)]
             else:
-                integ = self.few_gen.inspiral_generator.inspiral_generator
+                integ = last_orbit(self.few_gen)
                 tracks = harmonic_tracks_from_holder(Hb, integ, tt - self.t_start, a=few_args[2], xI0=few_args[5])
             tracer = tracer_from_tof_output(out, xp.asarray(tt))
             assert tracer[0].shape[0] == len(tracks), (tracer[0].shape, len(tracks))
@@ -1946,7 +1908,7 @@ class EMRIDirectWDM:
             H = self._last_holder
             _, _, psi, lam, beta = fly.sky(p[7], p[8], p[9], p[10])
             if self.response == "dense":
-                integ = self.few_gen.inspiral_generator.inspiral_generator
+                integ = last_orbit(self.few_gen)
                 din = dense_inputs_from_holder(H, integ, a=p[2], xI0=p[5])
                 feeds.append((din, (psi, lam, beta)))
                 n_subs.append(int(din[2].shape[0]))
