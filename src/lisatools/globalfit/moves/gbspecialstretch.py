@@ -35338,6 +35338,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         check = ll_after - new_state.log_like[0] - start_diffs
 
         logger.debug(f"Start check: {start_diffs=}, {check=}")
+        above = float((ll_after - new_state.log_like[0]).max())
+        if above > 1.0:  # not repaired below, which looks at the other sign only
+            logger.warning("%s: the residual's log-likelihood is up to %.3g above the stored one "
+                           "at the start of the proposal", self.name, above)
         if not np.abs(check).max() < 1e-4:
             # assert np.abs(check).max() < 1.0
             new_state.log_like[0] = self.check_ll_inject(model, band_sorter)
