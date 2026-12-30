@@ -173,7 +173,8 @@ class FeatureIndependenceTest(unittest.TestCase):
     configuration, not an accident.
     """
 
-    def test_both_default_off_in_gbsettings(self):
+    def test_the_defaults_in_gbsettings(self):
+        """The valve is on and the per-walker stage off, as in the long runs."""
         from lisatools.globalfit.stock.erebor.gb import GBSettings
 
         for name in ("GB_SEARCH_STAGE_PER_WALKER",
@@ -183,7 +184,7 @@ class FeatureIndependenceTest(unittest.TestCase):
         fields = {f.name: f for f in dataclasses.fields(GBSettings)}
         self.assertFalse(
             fields["search_stage_per_walker"].default_factory())
-        self.assertFalse(
+        self.assertTrue(
             fields["search_shutoff_per_walker"].default_factory())
 
     def test_valve_on_stage_off_is_the_production_shape(self):
