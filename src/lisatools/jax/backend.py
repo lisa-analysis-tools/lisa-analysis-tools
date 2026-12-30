@@ -18,7 +18,8 @@ stub) and ``xp`` (``jax.numpy``); every other
 :func:`_unimplemented` builds stand-in classes that raise
 ``NotImplementedError`` on construction; it is not used at present (the
 ``SensitivityMatrixWrap`` entry is commented out). Constructing the backend
-calls :func:`_check_jax`, which turns on ``jax_enable_x64``.
+calls :func:`_check_jax`, which sets JAX up
+(:func:`~lisatools.jax.configure.configure_jax`).
 """
 from __future__ import annotations
 
@@ -26,16 +27,17 @@ from gpubackendtools.exceptions import MissingDependency
 from gpubackendtools.gpubackendtools import Backend
 
 from ..cutils import LISAToolsBackend, LISAToolsBackendMethods
+from .configure import configure_jax
 
 
 def _check_jax():
-    """Import jax, enable 64-bit mode (``jax_enable_x64``) and return ``jax.numpy``.
+    """Import jax, set it up for lisatools and return ``jax.numpy``.
 
     Raises:
         gpubackendtools.exceptions.MissingDependency: jax is not installed.
     """
     try:
-        import jax  # noqa: F401
+        configure_jax()
         import jax.numpy as jnp
     except (ImportError, ModuleNotFoundError) as e:
         raise MissingDependency(
@@ -43,8 +45,6 @@ def _check_jax():
             pip_deps=["jax", "jaxlib"],
             conda_deps=["jax"],
         ) from e
-    from jax import config
-    config.update("jax_enable_x64", True)
     return jnp
 
 

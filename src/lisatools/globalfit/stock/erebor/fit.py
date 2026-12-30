@@ -33,6 +33,7 @@ import typing
 from copy import deepcopy
 
 from lisatools.domains import WDMSettings
+from lisatools.jax.configure import configure_jax
 from lisatools.sources.emri._few import require_few
 
 from ...engine import GeneralSettings, GeneralSetup, Settings
@@ -44,6 +45,8 @@ from .common import (
     tdi_generation_info,
 )
 from .emri import EMRISettings
+from .mbh import MBHSettings
+from .sobbh import SOBBHSettings
 
 __all__ = ["EreborGeneralSettings", "EreborFit"]
 
@@ -969,10 +972,12 @@ class EreborFit(StockGlobalFit):
     # -- build ----------------------------------------------------------------
 
     def build_general(self, force: bool = False) -> GeneralSetup:
-        """Check that an EMRI branch can be built, then build the :class:`GeneralSetup`.
+        """Prepare the waveform packages of the branches, then build the :class:`GeneralSetup`.
 
-        The check (:func:`lisatools.sources.emri._few.require_few`) also imports
-        FastEMRIWaveforms here, at build time, and not later in the middle of the run.
+        An EMRI branch needs FastEMRIWaveforms. The check
+        (:func:`lisatools.sources.emri._few.require_few`) also imports it here, at build time,
+        and not later in the middle of the run. MBH and SOBBH waveforms run in JAX, which is set
+        up here (:func:`~lisatools.jax.configure.configure_jax`).
 
         Args:
             force: Rebuild even when a cached general setup exists.
@@ -985,8 +990,14 @@ class EreborFit(StockGlobalFit):
             ImportError: The fit has an EMRI branch and FastEMRIWaveforms is missing or does not
                 fit; the message says what to install.
         """
-        if any(isinstance(getattr(self, name, None), EMRISettings) for name in self._branch_names):
+        branches = [getattr(self, name, None) for name in self._branch_names]
+        if any(isinstance(branch, EMRISettings) for branch in branches):
             require_few()
+        if any(isinstance(branch, (MBHSettings, SOBBHSettings)) for branch in branches):
+            try:
+                configure_jax()  # this rank's device is chosen by now
+            except ImportError:
+                pass  # the MBH waveform says so itself; the SOBBH series runs on NumPy too
         return super().build_general(force=force)
 
     # -- branch preparation ---------------------------------------------------

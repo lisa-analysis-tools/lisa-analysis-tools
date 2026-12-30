@@ -3,8 +3,7 @@ Backends
 
 Importing :mod:`lisatools` registers the compute backends with the ``gpubackendtools``
 registry: ``lisatools_cpu``, ``lisatools_cuda11x``, ``lisatools_cuda12x``,
-``lisatools_cuda13x`` and, when ``import jax`` succeeds, ``lisatools_jax``
-(:doc:`jax`). A compute class picks its backend once, at construction, with
+``lisatools_cuda13x`` and ``lisatools_jax`` (:doc:`jax`; it loads when JAX is installed). A compute class picks its backend once, at construction, with
 ``force_backend=`` (``"cpu"``, ``"cuda12x"``, ``"cuda13x"``, ``"jax"``, ...); methods never
 take a backend argument. The 9-month and 12-month global-fit runs use ``cuda13x``.
 

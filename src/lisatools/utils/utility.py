@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import sys
 import typing
 from typing import Tuple
 
@@ -269,8 +270,8 @@ def detrend(t, y):
 def get_array_module(arr: np.ndarray | cp.ndarray) -> object:
     """Return array library of an array (np/cp/jnp).
 
-    The package-wide way to pick ``xp`` from data rather than assuming numpy. JAX is imported
-    only when the input is neither a numpy nor a cupy array.
+    The package-wide way to pick ``xp`` from data rather than assuming numpy. It never imports
+    JAX.
 
     Args:
         arr: Numpy, Cupy, or JAX array (including ``jax.Array`` /
@@ -293,14 +294,10 @@ def get_array_module(arr: np.ndarray | cp.ndarray) -> object:
         return np
     if isinstance(arr, cp.ndarray):
         return cp
-    # JAX arrays / tracers — gated so importing this module never requires jax.
-    try:
-        import jax
-        import jax.numpy as jnp
-    except (ImportError, ModuleNotFoundError):
-        jax = None
+    # A JAX array or tracer exists only if jax is loaded already.
+    jax = sys.modules.get("jax")
     if jax is not None and isinstance(arr, (jax.Array, jax.core.Tracer)):
-        return jnp
+        return jax.numpy
     raise ValueError("arr must be a numpy, cupy, or jax array.")
 
 

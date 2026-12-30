@@ -44,13 +44,15 @@ def run_child(code, before=WATCH):
 class LightImportTest(unittest.TestCase):
     def test_the_package(self):
         run_child("""
+            import os
             import gpubackendtools, lisaconstants
-            others = set(sys.modules)
+            others, environ = set(sys.modules), dict(os.environ)
             import lisatools
-            check("matplotlib", "few", "bbhx", "gbgpu", "mpi4py", "eryn", "cudakima", "mojito",
-                  "corner", "pandas", "astropy", "requests")
-            for name in ("matplotlib", "few", "bbhx", "gbgpu", "mpi4py", "eryn"):
+            check("jax", "matplotlib", "few", "bbhx", "gbgpu", "mpi4py", "eryn", "cudakima",
+                  "mojito", "corner", "pandas", "astropy", "requests")
+            for name in ("jax", "matplotlib", "few", "bbhx", "gbgpu", "mpi4py", "eryn"):
                 assert name not in sys.modules or name in others, name
+            assert dict(os.environ) == environ
         """)
 
     def test_the_library_modules(self):
@@ -59,22 +61,23 @@ class LightImportTest(unittest.TestCase):
             import lisatools.domaincomputation, lisatools.domains, lisatools.sensitivity
             import lisatools.response.directresponse, lisatools.response.tdionfly
             import lisatools.sources.gb, lisatools.sources.emri, lisatools.sources.sobbh
-            import lisatools.sources.batching, lisatools.sources.bbh
-            check("matplotlib", "few", "bbhx", "gbgpu", "mpi4py", "eryn", "cudakima", "mojito",
+            import lisatools.sources.batching, lisatools.sources.bbh, lisatools.jax
+            check("jax", "phentax", "matplotlib", "few", "bbhx", "gbgpu", "mpi4py", "eryn", "cudakima", "mojito",
                   "corner", "pandas", "astropy", "requests")
         """)
 
     def test_the_stock_fits(self):
         run_child("""
             from lisatools.globalfit.stock import erebor
-            check("few", "bbhx", "gbgpu", "mpi4py", "mojito", "MojitoProcessor", "cudakima",
-                  "corner", "pandas", "astropy")
+            check("jax", "phentax", "few", "bbhx", "gbgpu", "mpi4py", "mojito",
+                  "MojitoProcessor", "cudakima", "corner", "pandas", "astropy")
         """)
 
 
 class MissingPackageTest(unittest.TestCase):
     def test_the_stock_fits_can_be_made(self):
-        blocked = ("few", "bbhx", "gbgpu", "mpi4py", "mojito", "MojitoProcessor", "cudakima")
+        blocked = ("few", "bbhx", "gbgpu", "mpi4py", "mojito", "MojitoProcessor", "cudakima",
+                   "jax", "phentax", "astropy")
         run_child("""
             from lisatools.globalfit.stock import erebor
             for name, _ in erebor.get_stock_options():

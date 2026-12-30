@@ -65,6 +65,7 @@ from .diagnostic import (
     residual_full_source_and_noise_likelihood,
     residual_source_likelihood_term,
 )
+from .jax.configure import configure_jax
 from .sensitivity import SensitivityMatrix, SensitivityMatrixBase
 from .utils.device import order_after_array
 from .utils.exceptions import WaveformDomainError
@@ -1785,7 +1786,7 @@ class AnalysisContainer:
         # vmap path -- pull jax lazily so the import isn't required
         # when use_vmap=False.
         try:
-            import jax
+            jax = configure_jax()
             import jax.numpy as jnp
         except (ImportError, ModuleNotFoundError) as e:
             raise RuntimeError(

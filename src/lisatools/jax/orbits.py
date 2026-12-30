@@ -36,6 +36,8 @@ from typing import Tuple
 import jax.numpy as jnp
 import numpy as np
 
+from .configure import configure_jax, log_jax_devices
+
 NLINKS = 6
 NSC = 3
 
@@ -122,6 +124,8 @@ class OrbitsWrapJAX:
         sc_e,
         armlength: float,
     ):
+        configure_jax()
+        log_jax_devices()
         self.ltt_t0 = float(ltt_t0)
         self.ltt_dt = float(ltt_dt)
         self.ltt_N = int(ltt_N)

@@ -129,7 +129,7 @@ pre-commit run --all-files # run on the whole tree
 
 This is the most important architectural concept in the codebase.
 
-LISAanalysistools delegates all GPU/CPU dispatch to **`gpubackendtools`** (a separate package, also a build dependency). Backends are registered at import in `src/lisatools/__init__.py` by adding `LISAToolsCpuBackend`, `LISAToolsCuda11xBackend`, `LISAToolsCuda12xBackend`, `LISAToolsCuda13xBackend` (registry names `lisatools_cpu`, `lisatools_cuda11x`, ...) to the global `Globals().backends_manager`, plus the pure-JAX `lisatools_jax` when `import jax` succeeds.
+LISAanalysistools delegates all GPU/CPU dispatch to **`gpubackendtools`** (a separate package, also a build dependency). Backends are registered at import in `src/lisatools/__init__.py` by adding `LISAToolsCpuBackend`, `LISAToolsCuda11xBackend`, `LISAToolsCuda12xBackend`, `LISAToolsCuda13xBackend` (registry names `lisatools_cpu`, `lisatools_cuda11x`, ...) to the global `Globals().backends_manager`, plus the pure-JAX `lisatools_jax` (JAX is imported when it is first used, and set up by `lisatools.jax.configure_jax`, never at import).
 
 - `lisatools.get_backend("cpu" | "cuda11x" | "cuda12x" | "cuda13x" | "cuda" | "gpu" | "jax")` returns a `Backend` object. `"cuda"` is the first loadable of cuda13x / cuda12x / cuda11x, and `"gpu"` is an alias of `"cuda"`.
 - `lisatools.has_backend(name)` returns `False` for a registered backend that cannot be loaded. It raises `ValueError` for a name that is not registered, and that includes `"cuda"` / `"gpu"`: only `get_backend` resolves those aliases. `lisatools.get_first_backend` does not work as written (see its docstring); use `get_backend("cuda")`.

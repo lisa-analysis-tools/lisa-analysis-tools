@@ -2,8 +2,7 @@
 
 Importing the package registers the LISA Analysis Tools compute backends with the
 ``gpubackendtools`` registry (``lisatools_cpu``, ``lisatools_cuda11x``, ``lisatools_cuda12x``,
-``lisatools_cuda13x``, plus ``lisatools_jax`` when ``import jax`` succeeds) and re-exports the
-central analysis objects:
+``lisatools_cuda13x`` and ``lisatools_jax``) and re-exports the central analysis objects:
 
 - :class:`~lisatools.analysiscontainer.AnalysisContainer`: data + sensitivity + signal model, the
   likelihood object.
@@ -117,13 +116,15 @@ add_backends = {
     "lisatools_cuda13x": LISAToolsCuda13xBackend,
 }
 
-# Pure-JAX backend (subpackage gated on `import jax`). Optional.
-try:
-    from .jax import LISAToolsJaxBackend as _LISAToolsJaxBackend
-    if _LISAToolsJaxBackend is not None:
-        add_backends["lisatools_jax"] = _LISAToolsJaxBackend
-except (ImportError, ModuleNotFoundError):
-    pass
+
+def _jax_backend() -> "Backend":
+    """Make the JAX backend; JAX is imported here and not with the package."""
+    from .jax.backend import LISAToolsJaxBackend
+
+    return LISAToolsJaxBackend()
+
+
+add_backends["lisatools_jax"] = _jax_backend
 
 Globals().backends_manager.add_backends(add_backends)
 

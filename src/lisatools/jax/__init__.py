@@ -24,8 +24,8 @@ piece of this package they use is :class:`~lisatools.jax.jaxbase.JaxBase`
 (the phentax MBH generator's mixin). Select the backend per object with
 ``force_backend="jax"`` or fetch it with ``lisatools.get_backend("jax")``.
 
-The subpackage import is gated on ``import jax``: without jax ``__all__`` is
-empty and nothing is imported.
+JAX itself is imported, and set up by :func:`configure_jax`, when something here is
+used; importing this package does neither.
 
 Example:
     .. code-block:: python
@@ -38,25 +38,25 @@ Example:
 """
 from __future__ import annotations
 
-try:
-    import jax  # noqa: F401
-    import jax.numpy as jnp  # noqa: F401
-    _HAS_JAX = True
-except (ImportError, ModuleNotFoundError):
-    _HAS_JAX = False
+import importlib
 
-if _HAS_JAX:
-    from .backend import LISAToolsJaxBackend
-    from .orbits import OrbitsWrapJAX
-    # Generic LISA-response + WDM JAX subpackages, absorbed from
-    # fastlisaresponse.jax at Phase 3.
-    from . import response, wdm
+from .configure import configure_jax
 
-    __all__ = [
-        "LISAToolsJaxBackend",
-        "OrbitsWrapJAX",
-        "response",
-        "wdm",
-    ]
-else:
-    __all__ = []
+__all__ = [
+    "LISAToolsJaxBackend",
+    "OrbitsWrapJAX",
+    "configure_jax",
+    "response",
+    "wdm",
+]
+
+
+def __getattr__(name):
+    """Import the classes and subpackages, and JAX with them, when they are asked for."""
+    if name == "LISAToolsJaxBackend":
+        return importlib.import_module(f"{__name__}.backend").LISAToolsJaxBackend
+    if name == "OrbitsWrapJAX":
+        return importlib.import_module(f"{__name__}.orbits").OrbitsWrapJAX
+    if name in ("backend", "jaxbase", "l1orbits", "orbits", "response", "wdm"):
+        return importlib.import_module(f"{__name__}.{name}")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -17,8 +17,8 @@ Classes:
 
 The ``MBH_PHENOM_DEFAULT_*`` constants are the stock :class:`PhenomTHMTDIWaveform` defaults,
 kept equal to ``globalfit.stock.erebor`` (``SourceMBHSettings`` /
-``wrappers.get_mbh_phenom_wave_gen``). jax and phentax are optional imports: without them the
-module still imports (``BBHSNRWaveform`` works) but the PhenomTHM classes raise ``ImportError``.
+``wrappers.get_mbh_phenom_wave_gen``). jax and phentax are imported when a PhenomTHM object is
+made; without them that raises ``ImportError``.
 
 Waveform basis of the PhenomTHM classes (the stock MBH transform's output, ICRS run frame):
 ``(m1 [Msun], m2 [Msun], s1z, s2z, distance [Mpc], phi_ref, inclination, psi, ra, dec,
@@ -42,22 +42,6 @@ from ...utils.optional import optional_import
 from ...jax.jaxbase import JaxBase
 from ..waveformbase import SNRWaveform, TDPyResponseWaveformBase, TDTDIOnFlyWaveformBase
 from ...utils.exceptions import BatchNotLaunchable
-
-try:
-    import jax
-    import jax.numpy as jnp
-    import phentax
-
-    phentax_available = True
-except (ImportError, ModuleNotFoundError):
-    phentax_available = False
-    jnp = np  # type: ignore
-    # Bind the name even when the import failed. ``gridaligned`` imports
-    # ``jax`` from here, and ``sources/bbh/__init__.py`` imports that module
-    # unconditionally, so leaving it unbound turned an OPTIONAL dependency
-    # into a hard one: without jax, importing lisatools.sources.bbh at all
-    # failed, locking out users who only want the pure-bbhx BBHSNRWaveform.
-    jax = None  # type: ignore
 
 if TYPE_CHECKING:
     try:
@@ -273,11 +257,15 @@ class PhenomTHMWaveformBase(JaxBase):
     ) -> None:
 
         JaxBase.__init__(self)
+        import jax.numpy as jnp
 
-        if not phentax_available:
+        # phentax makes JAX arrays when it is imported, so JAX has to be set up before.
+        try:
+            import phentax
+        except ImportError as exc:
             raise ImportError(
                 "PhenomTHM is not available. Please install phentax to use this waveform."
-            )
+            ) from exc
 
         self.waveform = phentax.waveform.IMRPhenomTHM(T=Tobs, **waveform_kwargs)
 

@@ -29,6 +29,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from ..configure import configure_jax
+
 
 # C++ ``LookupKind`` enum values.
 LOOKUP_PER_N = 0
@@ -91,6 +93,7 @@ class WaveletLookupTableWrapJAX:
         n_ref: int,
         kind: int,
     ):
+        configure_jax()
         # Convert via numpy first (handles cupy gracefully).
         self.c_nm_all = jnp.asarray(np.asarray(c_nm_all))
         self.s_nm_all = jnp.asarray(np.asarray(s_nm_all))
