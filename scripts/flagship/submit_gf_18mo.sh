@@ -182,8 +182,8 @@ if [ -z "${SLURM_JOB_ID:-}" ]; then
     # NGPUS=4 -> ON-DEMAND (user ruling 2026-09-18). The 4-GPU shape is
     # 2 nodes x 2 GPUs, and on spot a preemption of EITHER node kills the
     # whole MPI world -- twice the exposure of the 1-node flow for the
-    # same work. NGPUS=2 stays on spot: it is a single node and the
-    # midit-checkpoint path recovers it cheaply.
+    # same work. NGPUS=2 stays on spot: it is a single node, and a search
+    # stores a row after every leg, so a preemption costs at most one leg.
     4) _NGPU_PART=${PARTITION:-gpu-80-ondemand}; _NODES=2; _GRES=gpu:2 ;;
     # NGPUS=8 (2026-10-14, timing tests): 4 nodes x 2 GPUs on the same
     # on-demand partition -> N_COMPUTE=8 compute ranks, so the walker
@@ -3393,9 +3393,8 @@ export GALFOR_RATCHET_MIN_NUDGES=${GALFOR_RATCHET_MIN_NUDGES:-2}
 # instead of one per full cycle. The resume position is the NAME of the
 # in-model move the last row was saved after (stored per row), so a gated
 # move that skipped a cycle cannot mis-align a relaunch; cadences
-# (GB_SEARCH_3_WARM_EVERY) and the galfor ratchet then count CYCLES. With a
-# row per leg the mid-iteration checkpoint only guards part of one leg;
-# MIDIT_CHECKPOINT=0 is reasonable for a legged search. Default ON since
+# (GB_SEARCH_3_WARM_EVERY) and the galfor ratchet then count CYCLES. A
+# preemption loses at most one leg. Default ON since
 # 2026-10-02: every 6mo production launch from 09-30 on (jobs 675-695) ran
 # legged, and a line that dropped it would resume a legged store un-legged.
 export GB_SEARCH_LEGS=${GB_SEARCH_LEGS:-1}
@@ -4548,52 +4547,6 @@ export GB_SEARCH_2_INMODEL_CONVERGE_ITERS=${GB_SEARCH_2_INMODEL_CONVERGE_ITERS:-
 # -> 4", and the epoch "starting" lines come every second cycle.
 export GB_SEARCH_2_FSTAT_REFIT_EVERY=${GB_SEARCH_2_FSTAT_REFIT_EVERY:-4}
 export GB_SEARCH_3_WARM_EVERY=5
-
-# ---- MID-ITERATION CHECKPOINTS (user ask 2026-09-24: "make sure there are
-# checkpoints between all the GB moves for resume") ------------------------
-# The HOOKS already sit at EVERY sub-move boundary: GFCombineMove writes one
-# after each move it proposes, on both its sequential and weighted-cycle
-# paths, and the v9 search stages take the sequential one. So across a
-# search iteration there is a coherent resume point after each of
-#   rj_warm_search / in_model / rj_fstat_search / in_model_fstat /
-#   rj_replace / in_model_replace / rj_prior_removal
-# plus one BETWEEN the two internal passes of rj_replace (that move is a
-# single sub-move running two complete sweeps, so the combine's own boundary
-# would have left the second pass unprotected).
-#
-# ⚠ WHICH hooks actually WRITE is the throttle's decision, not the hook's.
-# MIDIT_CHECKPOINT_MIN_INTERVAL is the minimum seconds between writes, so at
-# the 600 s default a ~2500-4000 s v9 iteration checkpoints at roughly every
-# other boundary, and the exposure on a preemption is bounded by the LONGEST
-# gap between two writes -- which for v9 is a whole in-model slot, since one
-# of those can run up to GB_INMODEL_GROUP_MAX_PASSES x
-# GB_NUM_REPEAT_PROPOSALS per source. Lower this if the [MIDIT_CKPT] write
-# cost (it logs MB and seconds) turns out to be small against that exposure;
-# 0 writes at every boundary. Both pinned explicitly here rather than left
-# to the code defaults, because on a SPOT partition this is the knob that
-# decides how much a preemption costs.
-# OVERRIDABLE from the command line since 2026-10-01 (it was a hard
-# `export MIDIT_CHECKPOINT=1`, so `MIDIT_CHECKPOINT=0 ./submit...` reached
-# nothing -- the documented knob-reaches-nothing failure). Mike's ruling for
-# the legged + ratcheted search: "MIDIT_CHECKPOINT=0 in the launch command
-# is good". Under GB_SEARCH_LEGS=1 a row lands after every leg, so the
-# checkpoint protects at most one leg of work, while its adoption rule
-# (checkpoint stored_iteration >= store iteration) cannot tell a harmless
-# startup copy from a half-nudged state: jobs 673/674 each ran the galfor
-# NUDGE and were stopped; ten more minutes and either would have written a
-# post-nudge checkpoint at stored iteration 47 that job 675 would have
-# adopted and nudged AGAIN (the job-672 double nudge by another door).
-# DEFAULT 0 since 2026-10-07 (V9-30: every production relaunch since job 715
-# carried MIDIT_CHECKPOINT=0 on the line); MIDIT_CHECKPOINT=1 on the line
-# re-arms it for an unlegged run.
-export MIDIT_CHECKPOINT=${MIDIT_CHECKPOINT:-0}
-export MIDIT_CHECKPOINT_MIN_INTERVAL=${MIDIT_CHECKPOINT_MIN_INTERVAL:-600}
-if [ "${MIDIT_CHECKPOINT}" = "1" ]; then
-  echo "[V9-CKPT] mid-iteration checkpoints ON, min interval ${MIDIT_CHECKPOINT_MIN_INTERVAL}s"
-  echo "[V9-CKPT] watch: [MIDIT_CKPT] wrote ... at stored iteration N (boundary '...')"
-else
-  echo "[V9-CKPT] mid-iteration checkpoints OFF (MIDIT_CHECKPOINT=${MIDIT_CHECKPOINT}); under GB_SEARCH_LEGS a row lands after every leg instead"
-fi
 
 # ============================================================================
 # CHANGE 3 OF 3 vs 3mo_v8 -- MBHB + EMRI + SOBHB (campaign S6). Non-empty

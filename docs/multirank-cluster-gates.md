@@ -200,7 +200,6 @@ Common env bundle for all three (design spec Verification item 5):
 export DATA_MODE=synthetic
 export NWALKERS=8
 export NUM_ITERATIONS=<N>          # pick a small N for the first pass
-export MIDIT_CHECKPOINT=0
 export MAKE_DIAGNOSTIC_PLOTS=0
 export GF_FANOUT_DIGEST=1
 export GF_LEGACY_RANK_LAYOUT=0
@@ -659,7 +658,7 @@ since a one-walker run has no walker block left to divide.
 ```sh
 export I_MPI_HYDRA_BOOTSTRAP=slurm I_MPI_FABRICS=shm:ofi FI_PROVIDER=tcp   # see "MPI launcher"
 
-export NWALKERS=1 DATA_MODE=synthetic NUM_ITERATIONS=4 MIDIT_CHECKPOINT=0 \
+export NWALKERS=1 DATA_MODE=synthetic NUM_ITERATIONS=4 \
        MAKE_DIAGNOSTIC_PLOTS=0 GF_FANOUT_DIGEST=1 GF_LEGACY_RANK_LAYOUT=0
 
 # 1 node: head + 1 compute + saver on a 2-GPU node
@@ -688,7 +687,6 @@ Common env bundle (design spec Verification item 5, same as Step 1's, with
 export DATA_MODE=synthetic
 export NWALKERS=1
 export NUM_ITERATIONS=<N>          # pick a small N for the first pass
-export MIDIT_CHECKPOINT=0
 export MAKE_DIAGNOSTIC_PLOTS=0
 export GF_FANOUT_DIGEST=1
 export GF_LEGACY_RANK_LAYOUT=0

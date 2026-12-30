@@ -264,9 +264,6 @@ Plan 3/4 fan-out mixins' module docstrings for the code-level detail.
   but the swap counters it adapts from are now summed across ranks by the
   head orchestrator before the one `_adapt_band_temps` call (design spec
   line 234; WP5 Architecture, fan-out 2 merge step).
-- **Mid-iteration checkpoint granularity** for the addremove family drops
-  from per-leaf to per-propose (the per-leaf `midit_checkpoint.maybe_write`
-  is guarded off inside a rank body and moved to the head's merge step).
 - **Eigen, info-matrix and F-stat reference tables are rank-local
   proposal-shaped tables** (still valid MH); the eigen sidecar is written by
   the head only. `GB_INFOMAT_PER_BLOCK=1` (`infomat_per_block`) retires the

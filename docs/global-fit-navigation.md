@@ -81,7 +81,7 @@ Vocabulary (the user's words; use them):
 
 The cheap, reliable entry points are the **module docstrings** (every module
 added since September opens with a "why this exists" paragraph: `legs.py`,
-`noise_ratchet.py`, `residual_snapshot.py`, `midit_checkpoint.py`,
+`noise_ratchet.py`, `residual_snapshot.py`,
 `wdm_lookup_store.py`, every tool under `scripts/fstat_proposal/`, every
 monitor module) and the **design specs** under `docs/superpowers/specs/`
 (section 9).
@@ -230,7 +230,6 @@ the cadence knob also sets the adaptation cadence.
 | `ModuleSubState` -> `GBState`, `PerLeafLadderState` -> `MBHState` / `EMRIState` / `SOBBHState` | `globalfit/state.py` | each branch's full tempered ensemble; "the sub-state IS the schema" (`conventions.md`). `GBState.band_info` holds every per-band / per-pair array (the valves). |
 | `GFHDFBackend`, `ModuleSubBackend` | `globalfit/hdfbackend.py` | the store writer/reader; `save_step`, `add_recipe`, `completed_recipe_step` (stage stamps, routed through the saver since 5bf31e7b), `write_saved_after`, `_validate_resume_readable`, the running backup copy. |
 | the store layout | section 5 | |
-| `midit_checkpoint.py` | `globalfit/` | mid-iteration pickle of the state (`MIDIT_CHECKPOINT`; OFF on the legged search launch lines). The rewind trap is in its docstring. |
 | `residual_snapshot.py` | `globalfit/` | `<store>_residual_snapshot.npz` every `GF_RESIDUAL_SNAPSHOT_EVERY` rows (default 3, not in the launcher; 0 = off), every cold walker since 1f1289cf; what the monitor's residual panels draw. |
 | `legs.py` | `globalfit/` | `LegCursor`, `leg_ends_from_names`; resume by the saved-after NAME. |
 | `noise_ratchet.py` | `globalfit/` | the galfor ratchet (nudge / hold / release). Dropped from production 2026-10-03; the 6mo store's `gb_search_3` still carries it. |
@@ -400,7 +399,7 @@ job's best. 0 = the build propose uses its own epoch. Tests:
 
 All dry-run by default, all meant for a STOPPED store, all with a "why this
 exists" docstring. `reset_recipe_stage.py` (re-open / rewind a stage; sets
-the midit checkpoint aside), `copy_store_leaf.py` (copy one source leaf
+a leftover checkpoint file of an older version aside), `copy_store_leaf.py` (copy one source leaf
 between walkers on every rung; built for the stuck EMRI 3 walker-0 case),
 `set_store_sources_to_injection.py` (put chosen VGB / MBHB / SOBBH / EMRI
 (walker, leaf) pairs back at the catalogue injection on every rung of the
@@ -568,7 +567,6 @@ or the nleaves plateau (`GB_PLATEAU_ITERS`), or both; `full_pe` never ends
                                              the primary, and a restore from it would resurrect the discarded rows
   gf_prod_9mo_testing_extract.h5             only in snapshot tars: same layout, big chains only in the keep window
   gf_prod_9mo_testing_residual_snapshot.npz  data + every cold walker's residual (float32, active WDM box)
-  gf_prod_9mo_testing_midit_checkpoint.pkl   only with MIDIT_CHECKPOINT=1
   *_eigen_tables.pkl                          the eigen-table sidecar
   gb_fstat_fit/shared_search/epoch_NNNN/     DONE.json (wall_seconds, n_peaks, clock) + the grid payload (not in tars unless --add-fstat)
   warmstart/<parent>_refereed.npz            the GB warm-start mixture
@@ -677,7 +675,6 @@ sites in the tree are a fair proxy for importance.
 | `[EMRI_LADDER] leaf N: SNR S -> T_max T (top SNR 2.0, ceiling 625 -> 625.0), ladder [1 ... b], ratio r over n rungs (<why>; optimal SNR at walker w)` / `... no SNR recorded yet ...` / `... refresh baseline SNR ...` | `recipe.py::resolve_snr_keyed_ladders` (build, reset), `addremovemove.py::_maybe_update_snr_ladders` (deferred construction, refresh) | the SNR-keyed per-leaf ladders (`{BRANCH}_LADDER_TOP_SNR`, off by default); `<why>` is fresh store / RESET_ON_RESUME / construction, deferred / refresh: SNR X at the last build, +-P % |
 | `[MBH_BATCH]`, `[EMRI_DIRECT]`, `[SOBBH_FILL]`, `[SOBBH_LOOKUP]` | the source moves | batched MBH window telemetry (a `gen_failed=` field or a `waveform generation FAILED at runtime` WARNING = rows phentax could not generate, scored at the floor; the parameters are in the warning; `outside_box=N (...: rejected at the floor)` = rows whose in-data merger falls outside the locked kept box, scored at the floor since 2026-10-16 so a truncated template can never enter the state -- `MBH_REJECT_OUTSIDE_BOX=0` restores the old truncated scoring; the job 769 phantom is in the deep-dives signature table), EMRI trajectory pool, SOBBH fill / lookup table builds (a build line after startup = a wrong device) |
 | `[FANOUT]`, `[FANOUT_DIGEST]` | `communication/`, `walkerfanout.py` | head-vs-rank straggle; the bit-identity digest (`GF_FANOUT_DIGEST`) |
-| `[MIDIT_CKPT]` | `midit_checkpoint.py` | checkpoint writes; the resume line is `RESUMING from mid-iteration checkpoint` in `run.py` (no tag) |
 | `[GB_PARA_SEARCH] rank r walker w: N bands searched, M converged in a/b/c steps ...` / `epoch k built: W walkers, F finds -> C components after de-dup ...` / `epoch k build FAILED` / `rank r adopted epoch k` / `[GB_PARA_SEARCH rj_para_search_pe] rN this propose used epoch k ...` | `warmstart/para_search.py` (every rank's search), `GBParaSearchRJMove` (the head's build, every rank's adoption and census) | `GB_PARA_SEARCH=1` only: the per-walker search (steps, finds, gates, walls), the build every rank waited for, the epoch each propose drew from; full list in `docs/gb-para-search.md` section 7 |
 | `[GF_MONITOR_RANK]`, `[GF_MONITOR]`, `[STORE-WRITE]`, `[REPLICA_PE]`, `[GALFOR_RATCHET]`, `[REF]`, `[PSD_BATCH]`, `[COARSE_AUDIT]` | monitor rank, saver, recipe, psdmove | as named |
 | `different from the current device` (cupy PerformanceWarning), `GPUassert`, `illegal memory access`, `Traceback`, `OutOfMemory`, `MPI-ABORT` | anywhere | the first greps of every health check |

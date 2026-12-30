@@ -199,9 +199,36 @@ class NineMonthIdentityTest(unittest.TestCase):
          '    echo "[WARMSTART]       --last-k ${GB_WARM_START_LAST_K} --tobs ${GB_WARM_START_SOURCE_TOBS} --out <dir>/gf_prod_6mo_v9_4gpu_fit.npz"'),
     )
 
+    # Exports of the launched file that the flagship launchers no longer carry: the
+    # feature is gone, or the export only repeats the library default. A block that
+    # belongs to such an export goes with it (REMOVED_BLOCKS: first and last line).
+    REMOVED_EXPORTS = ("MIDIT_CHECKPOINT", "MIDIT_CHECKPOINT_MIN_INTERVAL")
+    REMOVED_BLOCKS = (('if [ "${MIDIT_CHECKPOINT}" = "1" ]; then', "fi"),)
+
+    @classmethod
+    def _without_removed(cls, text):
+        """``text`` of the launched file without the lines removed since."""
+        gone = tuple(f"export {k}=" for k in cls.REMOVED_EXPORTS)
+        out, end = [], None
+        for line in text.split("\n"):
+            if end is not None:
+                end = None if line == end else end
+                continue
+            end = dict(cls.REMOVED_BLOCKS).get(line)
+            if end is None and not line.startswith(gone):
+                out.append(line)
+        return "\n".join(out)
+
     def setUp(self):
-        self.old = open(NINE_MO_V9).read()
+        self.old = self._without_removed(open(NINE_MO_V9).read())
         self.new = _text("9mo")
+
+    def test_the_removed_lines_are_gone_from_every_flagship_launcher(self):
+        launched = open(NINE_MO_V9).read()
+        for knob in self.REMOVED_EXPORTS:
+            self.assertRegex(launched, rf"(?m)^export {knob}=", knob)
+            for name in ORDER:
+                self.assertNotRegex(_text(name), rf"(?m)^export {knob}=", f"{name}: {knob}")
 
     def test_every_line_bash_executes_is_identical(self):
         a, b = executable_lines(self.old), executable_lines(self.new)
@@ -217,7 +244,9 @@ class NineMonthIdentityTest(unittest.TestCase):
                          "the allowlist carries a pair that no longer differs")
 
     def test_the_resolved_exports_are_identical(self):
-        self.assertEqual(_exports(NINE_MO_V9), _exports(_path("9mo")))
+        old = {k: v for k, v in _exports(NINE_MO_V9).items()
+               if k not in self.REMOVED_EXPORTS}
+        self.assertEqual(old, _exports(_path("9mo")))
 
     def test_the_export_line_forms_are_identical(self):
         # ${K:-v} vs ${K-v} vs a hard pin decides what the launch line can reach
@@ -687,7 +716,7 @@ class EveryOtherKnobIsTheNineMonthsTest(unittest.TestCase):
                 self.assertEqual(same, [], f"{name}: declared deltas that do not differ: {same}")
 
     def test_the_v930_production_defaults_hold_everywhere(self):
-        line = {"MIDIT_CHECKPOINT": "0", "MBH_NTEMPS": "8", "EMRI_NTEMPS": "12",
+        line = {"MBH_NTEMPS": "8", "EMRI_NTEMPS": "12",
                 "EMRI_TRAJ_WORKERS": "8", "MBH_WINDOW_DECIMATE": "2",
                 "SOBBH_EIGEN_INFO": "gram", "EMRI_EIGEN_INFO": "gram", "MBH_EIGEN_INFO": "gram",
                 "PSD_EIGEN_INFO": "fisher", "GALFOR_EIGEN_INFO": "fisher",
@@ -816,7 +845,7 @@ class LevelsTest(unittest.TestCase):
         for name in ORDER:
             src = _text(name)
             with self.subTest(run=name):
-                for knob, want in (("MIDIT_CHECKPOINT", "0"), ("MBH_NTEMPS", "8"),
+                for knob, want in (("MBH_NTEMPS", "8"),
                                    ("NWALKERS", "4"), ("GB_SEARCH_STAGES", "1,2"),
                                    ("FSTAT_STAGEB_NSKY_MAX", "512")):
                     self.assertRegex(src, rf"(?m)^export {knob}=\$\{{{knob}:-{re.escape(want)}\}}")

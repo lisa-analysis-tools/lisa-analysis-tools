@@ -8546,7 +8546,7 @@ def resume_ladder_wins(branch_name, info, sub, ntemps):
     authoritative: the configured ``{BRANCH}_NTEMPS`` / ``betas`` is
     reported and ignored, and ``info.ntemps`` / ``info.betas`` are
     rewritten so every later consumer (``run.py::_branch_ntemps``, the
-    midit checkpoint gate, the saver) reads the store's count too.
+    the saver) reads the store's count too.
 
     Args:
         branch_name (str): Branch label for the WARNING.
@@ -9126,8 +9126,7 @@ class SingleSourcePEBuilder(SourceMoveBuilder):
             move.snr_ladder_plan = _snr_plan
         if getattr(info, "info_matrix_gen", None) is not None:
             move.eigen_table_builder = info.info_matrix_gen
-        # where the eigen tables persist to: the same store path the
-        # mid-iteration checkpoint sidecars off (moves.eigen_table_persist),
+        # where the eigen tables persist to (moves.eigen_table_persist),
         # so a restarted process reloads the tables instead of repaying
         # minutes of information-matrix build per leaf
         move.eigen_store_path = getattr(gi, "main_file_path", None)

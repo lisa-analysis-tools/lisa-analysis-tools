@@ -306,8 +306,6 @@
   "MBH_SOURCE_WARM_START_IDS": "2,5,16,18",
   "MBH_START_FACTOR": "0.0",
   "MBH_WINDOW_DECIMATE": "2",
-  "MIDIT_CHECKPOINT": "0",
-  "MIDIT_CHECKPOINT_MIN_INTERVAL": "600",
   "MIN_FREQ": "2.5e-4",
   "MOJITO_DATA_PATH": "/shared/data/mojito_cache",
   "MOJITO_INFO_PATH": "/shared/data/mojito_cache",
@@ -1182,8 +1180,6 @@
    "main_file_key": "testing",
    "make_diagnostic_plots": true,
    "max_freq": "0.025",
-   "midit_checkpoint": false,
-   "midit_checkpoint_min_interval": "600.0",
    "min_freq": "0.00025",
    "mojito_data_path": "/shared/data/mojito_cache",
    "mojito_source_ids": {

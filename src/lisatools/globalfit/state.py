@@ -1828,7 +1828,7 @@ class GBState(ModuleSubState):
 
     def ensure_source_uid(self) -> np.ndarray:
         """The per-leaf source IDs, allocated (all ``-1``) on an instance that
-        predates them (e.g. an older mid-iteration checkpoint pickle)."""
+        predates them (e.g. a state pickled by an older version)."""
         uid = getattr(self, "source_uid", None)
         if uid is None or uid.shape != self.inds.shape:
             uid = self.source_uid = np.full(self.inds.shape, -1, dtype=np.int64)

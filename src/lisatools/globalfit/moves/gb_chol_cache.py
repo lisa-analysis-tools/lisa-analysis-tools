@@ -72,8 +72,8 @@ its source through every path that moves or relabels a GB leaf:
 IDs are unique for the lifetime of the process and, with overwhelming
 probability, across ranks and restarts (:func:`new_source_uids`: a random
 per-process prefix over a counter). They are NOT stored in the HDF5 store
-(``GBState.storage_arrays`` does not list them); a mid-iteration checkpoint
-pickles the state and so keeps them, which is harmless. The ID of a source
+(``GBState.storage_arrays`` does not list them); a restarted process issues new
+ones. The ID of a source
 that changes walker (a tempering walker permutation) is a new key in the new
 walker: computed once there.
 
@@ -274,8 +274,7 @@ def new_source_uids(n: int) -> np.ndarray:
     """Issue ``n`` fresh per-source IDs.
 
     Unique for the lifetime of the process. Across the ranks of a run (each
-    issues its own births) and across restarts (a mid-iteration checkpoint
-    brings the previous process's IDs back) they differ by their random
+    issues its own births) and across restarts they differ by their random
     prefix: two processes collide only if they drew the same 31-bit prefix.
     The prefix is redrawn in a forked child and when the counter runs out.
     The prefix comes from ``os.urandom``, so drawing IDs never consumes a

@@ -322,7 +322,6 @@ from ...sampling.snrladder import (
 )
 from ...utils.device import sensitivity_to_current_device
 from ...utils.utility import asnumpy, get_array_module
-from .. import midit_checkpoint
 from . import eigen_refresh, eigen_table_persist
 from .globalfitmove import GlobalFitMove
 from .walkerfanout import WalkerFanoutMixin, pooled_ladder_step
@@ -2451,12 +2450,9 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
 
         The store path reaches the move layer exactly the way the GB
         refit move's ``fp`` does: stamped by the builder from
-        ``curr.general_info.main_file_path`` (``eigen_store_path``), with
-        the armed mid-iteration-checkpoint singleton
-        (:func:`~lisatools.globalfit.midit_checkpoint.main_store_path`) as
-        the fallback for moves built outside the recipe (``None`` on the
-        9mo / 12mo runs, ``MIDIT_CHECKPOINT=0``). The builder stamps the
-        path on every rank; the fan-out keeps the writer single:
+        ``curr.general_info.main_file_path`` (``eigen_store_path``). A move
+        built outside the recipe has no path and keeps its tables in memory
+        only. The builder stamps the path on every rank; the fan-out keeps the writer single:
         :meth:`~lisatools.globalfit.moves.walkerfanout.WalkerFanoutMixin.install_walker_fanout`
         clears it on non-head ranks in replica mode and marks the non-head
         ranks of the walker-block layout ``eigen_store_readonly`` (they read
@@ -2469,10 +2465,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         """
         if not eigen_table_persist.persist_enabled():
             return None
-        store = getattr(self, "eigen_store_path", None)
-        if not store:
-            store = midit_checkpoint.main_store_path()
-        return eigen_table_persist.sidecar_path(store)
+        return eigen_table_persist.sidecar_path(getattr(self, "eigen_store_path", None))
 
     def _eigen_data_identity(self):
         """The data's ``df`` (= 1/Tobs), or ``None`` if unreachable.
@@ -5224,9 +5217,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         (``betas_all[leaf]``, read at the top of the leaf loop, written back at
         its end); ``merge_walkers`` never touches ladders, so the head writes
         the adapted ladder there itself and mirrors it on its own control.
-        The head then offers a mid-iteration checkpoint
-        (:func:`~lisatools.globalfit.midit_checkpoint.maybe_write`, a no-op
-        with ``MIDIT_CHECKPOINT=0`` as in production).
 
         Args:
             replies (dict): ``{rank: extra}`` of :meth:`fanout_reply_extra`.
@@ -5249,12 +5239,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
             new = pooled_ladder_step(tc, betas0, acc, prop)
             sub.betas_all[leaf][:ntemps] = new
             tc.betas[:] = new
-        # head-side per-propose checkpoint (the per-leaf hook is off in rank bodies);
-        # the guard is defensive: merge only ever runs on the head after gf_serve
-        if not self._fanout_body:
-            midit_checkpoint.maybe_write(
-                new_state, tag=f"{self.branch_name} propose", prepare=self._sync_cold_row
-            )
 
     def propose_local(self, model, state):
         """Generate proposals by removing, updating, and re-adding each leaf.
@@ -5295,9 +5279,8 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         5. the end-of-visit rung ensemble feeds the adaptation buffer, the
            cold-chain inner products are recorded, the updated cold-chain
            source is folded back, the ladder is written back to
-           ``betas_all[leaf]``, the visit's counters and per-leaf lnL are
-           written (:meth:`_record_leaf_telemetry`), and the head offers a
-           mid-iteration checkpoint.
+           ``betas_all[leaf]``, and the visit's counters and per-leaf lnL are
+           written (:meth:`_record_leaf_telemetry`).
 
         Finally every rung of the main state's ``log_like`` is set to the
         containers' per-walker cold lnL (ensemble-wide), the main state's
@@ -5876,22 +5859,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
             # ll_tmp2 = -1/2 * 4 * self.df * xp.sum(data_residuals[:2].conj() * data_residuals[:2] / psd[:2], axis=(0, 2)).get()
 
             logger.info(f"✓ {self.branch_name} leaf {leaf} complete ({time.time() - tic:.1f}s)")
-
-            # Mid-iteration checkpoint at the leaf boundary (throttled;
-            # no-op unless run.py armed the module). Everything accepted so
-            # far this propose is already folded into ``new_state`` (the
-            # sub-state work views + the residual); ``prepare`` mirrors the
-            # branch's cold row into the main state ONLY when a write is
-            # actually due, so a resume rebuilds exactly the residual this
-            # loop is carrying. This is the hook that matters for the
-            # minutes-per-leaf PE branches (MBH/EMRI), where a whole-branch
-            # propose outlives a spot-preemption window.
-            if not self._fanout_body:
-                midit_checkpoint.maybe_write(
-                    new_state,
-                    tag=f"{self.branch_name} leaf {leaf}",
-                    prepare=self._sync_cold_row,
-                )
 
         # udpate at the end
         logger.info(f"✓ {self.branch_name} proposal complete — all leaves processed ({time.time() - tic:.1f}s total)")

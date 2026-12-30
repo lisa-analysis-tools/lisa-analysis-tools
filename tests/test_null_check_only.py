@@ -24,8 +24,7 @@ routes through the SAME shutdown path a normal finish uses:
   through to the ordinary ``{"finish_run": True}`` send to the saver.
 
 Every assertion here is construction-level -- a fake ``self`` and a stub
-backend, no data load, no engine build (the RunValidateGateTest pattern from
-test_midit_checkpoint.py).
+backend, no data load, no engine build.
 
 The id restriction the launcher rides on (``SOBHB_IDS`` / ``MBHB_IDS`` /
 ``EMRI_IDS`` -> ONE id) is asserted at the parsing level here; its landing on

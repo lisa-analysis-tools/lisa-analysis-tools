@@ -270,7 +270,7 @@ class GeneralSettings(Settings):
     :meth:`GeneralSetup.init_setup` for the checks). The stock fits expose
     this block as ``fit.general`` (a subclass whose defaults resolve from env
     knobs named after the field: ``NUM_ITERATIONS``, ``NWALKERS``,
-    ``BACKUP_ITER``, ``MIDIT_CHECKPOINT``, ``VERBOSE``, ``PROGRESS``, ...) and
+    ``BACKUP_ITER``, ``VERBOSE``, ``PROGRESS``, ...) and
     add run fields of their own (``data_mode``, ``coarse_Q``,
     ``make_diagnostic_plots``, ``plot_iterations``, ...).
 
@@ -305,11 +305,6 @@ class GeneralSettings(Settings):
             of the store (``None``, the dataclass default, means every save;
             the stock default is 1; the 9mo/12mo launchers export
             ``BACKUP_ITER=10``).
-        midit_checkpoint: Arm the mid-iteration checkpoint
-            (:mod:`lisatools.globalfit.midit_checkpoint`) on the head. Default
-            ``True``; the 9mo/12mo launchers export ``MIDIT_CHECKPOINT=0``.
-        midit_checkpoint_min_interval: Minimum seconds between checkpoint
-            writes. Default 600.
         hdf_compression: Store dataset compression. Default ``"gzip"``.
         hdf_compression_opts: Compression level. Default 4.
         nwalkers: Walkers (the stock fits: env ``NWALKERS``; production 4).
@@ -384,16 +379,6 @@ class GeneralSettings(Settings):
     domain_settings: Optional[DomainSettingsSpec] = None
     random_seed: int | None = None
     backup_iter: int | None = None
-    # Mid-iteration checkpointing (preemption protection): persist the
-    # in-memory state at sub-iteration boundaries (between a combine
-    # stage's moves; between PE leaves) so a killed job resumes from the
-    # newest snapshot instead of losing the whole iteration. See
-    # lisatools.globalfit.midit_checkpoint for the resume semantics.
-    midit_checkpoint: bool = True
-    # Minimum seconds between checkpoint writes (the worst-case overhead
-    # is one state pickle per interval; raise it for runs with very large
-    # states, e.g. full-galaxy GB fits).
-    midit_checkpoint_min_interval: float = 600.0
     # HDF backend chain compression (parallel-resources plan P2): gzip-4 by
     # default — level 9 costs the saver a lot of CPU for marginal size gains.
     hdf_compression: str = "gzip"

@@ -101,10 +101,6 @@ class EreborGeneralSettings(GeneralSettings):
             (:func:`~lisatools.globalfit.communication.ranks.rank_build_seed`).
         backup_iter: Save-step cadence of the running backup copy of the store
             (1 = every save). Env ``BACKUP_ITER``. Default 1; launchers 10.
-        midit_checkpoint: Mid-iteration checkpointing (resume from inside an
-            iteration). Env ``MIDIT_CHECKPOINT``. Default ``True``; launchers 0.
-        midit_checkpoint_min_interval: Minimum seconds between mid-iteration
-            checkpoints. Env ``MIDIT_CHECKPOINT_MIN_INTERVAL``. Default 600.0.
         main_file_key: Store-name suffix (no env): the main HDF store is
             ``<file_store_dir>/<base_file_name>_<main_file_key>.h5``. Default
             ``"testing"``.
@@ -270,19 +266,10 @@ class EreborGeneralSettings(GeneralSettings):
     # the sampler's next save is a BLOCKING pickled send to that rank, so
     # once the store is large the sampler waits for the copy: 3mo v8 job 479
     # measured [SAVE] save_step 60-80 s per iteration on a 14 GB store (24%
-    # of a 5.4 min PE iteration; 0.5 s at 1.5 GB). With the mid-iteration
-    # checkpoint (MIDIT_CHECKPOINT, 600 s) covering the tail, a cadence of
-    # ~10 bounds a torn-store loss to the checkpoint interval, not 10
-    # iterations. Production scripts export BACKUP_ITER=10 (2026-09-14).
+    # of a 5.4 min PE iteration; 0.5 s at 1.5 GB). Every row still goes to
+    # the store itself; only a store damaged by a kill during a write falls
+    # back to the copy. Production scripts export BACKUP_ITER=10 (2026-09-14).
     backup_iter: int = dataclasses.field(default_factory=env_default("BACKUP_ITER", 1, int))
-    # Mid-iteration checkpointing (env MIDIT_CHECKPOINT /
-    # MIDIT_CHECKPOINT_MIN_INTERVAL; see GeneralSettings for semantics).
-    midit_checkpoint: bool = dataclasses.field(
-        default_factory=env_default("MIDIT_CHECKPOINT", True, bool)
-    )
-    midit_checkpoint_min_interval: float = dataclasses.field(
-        default_factory=env_default("MIDIT_CHECKPOINT_MIN_INTERVAL", 600.0, float)
-    )
     main_file_key: str = "testing"
     # Diagnostic plotting during the run. MAKE_DIAGNOSTIC_PLOTS=0 disables the eryn
     # diagnostic plots entirely (fastest, and dodges plot-only crashes);

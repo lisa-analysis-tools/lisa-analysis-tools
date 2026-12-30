@@ -1837,12 +1837,6 @@
  "MBH_WINDOW_PAD_DAYS": [
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('MBH_WINDOW_PAD_DAYS', 4.0, float)"
  ],
- "MIDIT_CHECKPOINT": [
-  "src/lisatools/globalfit/stock/erebor/fit.py: env_default('MIDIT_CHECKPOINT', True, bool)"
- ],
- "MIDIT_CHECKPOINT_MIN_INTERVAL": [
-  "src/lisatools/globalfit/stock/erebor/fit.py: env_default('MIDIT_CHECKPOINT_MIN_INTERVAL', 600.0, float)"
- ],
  "MIN_FREQ": [
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('MIN_FREQ', 0.0001, float)",
   "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('MIN_FREQ', 0.0001, float)",

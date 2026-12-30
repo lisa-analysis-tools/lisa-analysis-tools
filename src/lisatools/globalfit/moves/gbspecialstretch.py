@@ -21438,8 +21438,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         dies with the in-model phase: nothing is stashed on ``self``.
         That matters for three separate reasons --
 
-        * GB has no mid-iteration checkpoint hooks (the finest resume point
-          is the enclosing ``GFCombineMove`` boundary), so anything that
+        * a run resumes from the last stored row, so anything that
           survived a propose would come back stale after a restart;
         * band units partition the bands, so a column from unit *k* is not
           even a candidate in unit *k+1* -- carried state would be dead
@@ -33253,8 +33252,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         attributable to a single container rather than pooled.
 
         Each pass sets ``_replace_pass_source`` (shipped to the ranks as
-        ``replace_pass_source``), runs :meth:`_propose_dispatch` and writes a
-        mid-iteration checkpoint boundary (``midit_checkpoint.maybe_write``).
+        ``replace_pass_source``) and runs :meth:`_propose_dispatch`.
         Only reached by a replace move with two or more passes (not built in
         the 9mo / 12mo runs).
 
@@ -33278,22 +33276,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 state, acc = self._propose_dispatch(model, state)
             finally:
                 self._replace_pass_source = None
-            # RESUME BOUNDARY. ``GFCombineMove`` writes a mid-iteration
-            # checkpoint after every sub-move, but a two-pass replace is ONE
-            # sub-move running two complete internal sweeps -- so without
-            # this the second pass is unprotected and a preemption inside it
-            # loses the first as well. ``state`` is a fully coherent return
-            # from ``_propose_dispatch`` here, which is exactly what makes
-            # this a legal point to write one. Throttled and head-only like
-            # every other boundary, so it costs nothing when it does not
-            # fire.
-            from .. import midit_checkpoint
-
-            midit_checkpoint.maybe_write(
-                state,
-                tag=(f"stage={getattr(self, 'gf_stage_name', '?')} "
-                     f"{self.name} pass {i + 1}/{len(passes)} ({src})"),
-            )
             _ll1 = self._replace_pass_ll(state)
             if _ll0 is not None and _ll1 is not None:
                 _d = float(np.max(np.abs(_ll1 - _ll0)))
