@@ -54,6 +54,10 @@ Source: T. Kupfer, V. Korol, T. B. Littenberg, S. Shah, E. Savalle, P. J. Groot,
   M. Le Jeune, G. Nelemans, A. F. Pala, A. Petiteau, G. Ramsay, D. Steeghs and S. Babak,
   "LISA Galactic Binaries with Astrometry from Gaia DR3", The Astrophysical Journal 963, 100 (2024),
   doi:10.3847/1538-4357/ad2068, arXiv:2302.12719v3. Tables 1 and 2.
+Origin: Kupfer et al., ApJ 963, 100 (March 2024), doi:10.3847/1538-4357/ad2068, arXiv:2302.12719v3 of 25 January 2024;
+  positions of ZTFJ1905, SMSSJ0338, SDSSJ0106 and HD265435 from the authors' list of 19 February 2024,
+  {authors_list} (commit {commit}).
+  Table made for lisatools on 30 December 2026.
 Licence: Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/
 Please cite the paper if you use the table: lisatools_citations lisatools.globalfit.stock.erebor.vgb
 Made by scripts/gb/make_public_vgb_table.py. Do not edit it by hand.

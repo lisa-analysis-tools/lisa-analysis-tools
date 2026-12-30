@@ -171,8 +171,13 @@ class PrepareBranch(Folder):
                 fit.vgb.chirp_mass_basis = chirp
                 with self.assertLogs(LOG, "WARNING") as log:
                     vgb = fit._prepare_vgb(copy.deepcopy(fit.vgb), general(self.folder))
-                self.assertEqual(len(log.output), 1 + (fit.general.data_mode == "mojito"))
-                self.assertIn("public table of Kupfer et al. (2024)", log.output[0])
+                self.assertEqual(len(log.output), 2 + (fit.general.data_mode == "mojito"))
+                self.assertIn("the 40 of the public table, because the mojito table is not in",
+                              log.output[0])
+                for part in ("Kupfer et al., ApJ 963, 100 (March 2024)", "arXiv:2302.12719v3 of 25 "
+                             "January 2024", "list of 19 February 2024", "made for lisatools on 30 "
+                             "December 2026."):
+                    self.assertIn(part, log.output[1])
                 self.assertEqual((vgb.nleaves_min, vgb.nleaves_max), (40, 40))
                 self.assertEqual(vgb.injection.shape, (40, len(vgb_sampled_basis(vgb))))
                 self.assertEqual(vgb.fixed_params.shape, (40, len(vgb_fixed_basis(vgb))))
@@ -206,9 +211,9 @@ class PrepareBranch(Folder):
         """The binaries whose published period is not good enough are named."""
         with self.assertLogs(LOG, "WARNING") as log:
             prepare_vgb_branch(VGBSettings(), general(self.folder), data_mode="mojito")
-        self.assertEqual(len(log.output), 2)
-        self.assertIn("SDSSJ1351", log.output[1])
-        self.assertNotIn("ZTFJ1539", log.output[1])
+        self.assertEqual(len(log.output), 3)
+        self.assertIn("SDSSJ1351", log.output[2])
+        self.assertNotIn("ZTFJ1539", log.output[2])
 
 
 class SyntheticData(Folder):
