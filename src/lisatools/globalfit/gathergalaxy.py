@@ -363,7 +363,7 @@ class GBGrouping:
         # assert np.all(uni == sort_groups)
         # inds_for_base = median_inds_sort[uni_inverse]
 
-        # inds_base = np.arange(self.groups.shape[0])[np.in1d(np.arange(self.groups.shape[0]), median_inds_sort) | (self.groups == -1) | (self.group_pop <= self.original_sample_count)]
+        # inds_base = np.arange(self.groups.shape[0])[np.isin(np.arange(self.groups.shape[0]), median_inds_sort) | (self.groups == -1) | (self.group_pop <= self.original_sample_count)]
         # inds_check = np.delete(np.arange(self.groups.shape[0]), inds_base)
         # inds_corresponding = np.delete(inds_for_base, inds_base)
         # params_base_in = self.params_in[inds_corresponding]
@@ -487,7 +487,7 @@ class GBGrouping:
         uni, uni_count = np.unique(check_ind_keep, return_counts=True)
         fix_check = uni[uni_count > 1]
 
-        need_to_fix = np.in1d(check_ind_keep, fix_check)
+        need_to_fix = np.isin(check_ind_keep, fix_check)
         check_ind_fix = check_ind_keep[need_to_fix]
         base_ind_fix = base_ind_keep[need_to_fix]
         overlap_to_fix = overlap_keep[need_to_fix]
@@ -815,7 +815,7 @@ class GBGrouping:
                 if DEBUG_MODE:  # stray dev hook; off by default
                     breakpoint()
             groups_complete = group_inds[group_pop == self.samples_so_far]
-            inds_still_going[np.in1d(assigned_groups, groups_complete)] = False
+            inds_still_going[np.isin(assigned_groups, groups_complete)] = False
 
             new_group_number = np.unique(assigned_groups).shape[0]
             new_multi_group_number = (np.unique(assigned_groups, return_counts=True)[1] > 1).sum()
