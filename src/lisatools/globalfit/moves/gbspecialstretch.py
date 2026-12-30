@@ -21893,6 +21893,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             int(num_repeats) if num_repeats is not None
             else int(self.num_repeat_proposals)
         )
+        self._block_repeats = n_rep
         # Cold-chain proposal tables (friends + info-matrix Cholesky) are
         # built HERE, on the first in-model block of the proposal: that point
         # is after this iteration's first RJ step, so the tables describe the
@@ -35980,14 +35981,16 @@ class VGBSpecialStretchMove(GBSpecialBase):
       fiber because ``(dist, r) -> (A, fdot)`` is 2->2), composed with the
       whitened information-matrix eigen table in ``z`` under
       ``VGB_INMODEL_OBSERVABLE_EIGEN`` (off / axis / full, GB semantics
-      verbatim). ``factors`` are the map's log-Jacobian difference. This is
+      verbatim). ``factors`` are the map's log-Jacobian difference. In an
+      estimation stage each source keeps its matrix through the stage
+      (:meth:`_kept_matrices`); a search stage takes it at every block. This is
       also the FIX for the dead ``fdot_astro_ratio`` column: ``fdot`` is a
       raw coordinate in ``z``, and
       :meth:`GBSpecialBase._infomat_phys_inds` asks the engine for the
       physical ``fdot`` slot instead of the identically-zero ``fddot`` one.
-    * **eigen** — the inherited GB info-matrix machinery computes a
-      per-block EXACT information matrix for every vgb source (the
-      cold-chain borrow table is skipped: every leaf is a DIFFERENT
+    * **eigen** — the inherited GB info-matrix machinery computes an
+      EXACT information matrix for every vgb source, kept or per block as
+      above (the cold-chain borrow table is skipped: every leaf is a DIFFERENT
       physical source, so nearest-in-frequency borrowing would hand one
       source another's covariance) and the draw steps along ONE generic
       eigen-axis (no GB fiber/ridge — the reduced basis pins f0/sky per
@@ -36103,7 +36106,8 @@ class VGBSpecialStretchMove(GBSpecialBase):
 
     # Per-block EXACT info matrices always: every vgb leaf is a DIFFERENT
     # physical source, so the cold-chain nearest-in-frequency borrow table
-    # would hand one source another's covariance.
+    # would hand one source another's covariance. In the estimation stages
+    # each source keeps its own (:meth:`_kept_matrices`).
     infomat_per_block = True
 
     # The prior counts in the width of a step. Many of these binaries are
@@ -36182,9 +36186,110 @@ class VGBSpecialStretchMove(GBSpecialBase):
         f0_fill_mhz = np.asarray(tf.fill_dict["fill_values"])[:, fill_keys.index("f0")]
         return f0_fill_mhz[leaves] / 1e3
 
+    # ---- the matrix of an estimation stage is kept ----
+    #
+    # A step whose width is taken where the chain is at that moment is wider in
+    # one place than in the other, and the way back is drawn with another width
+    # than the way there: the acceptance rule knows nothing of it, and the
+    # posterior comes out shifted. The likelihood of these binaries is flat and
+    # bent (distance against inclination), so the shift is not small, and the
+    # information of the priors does not cure it. A matrix that does not follow
+    # the chain has no such error, wherever it was taken.
+
+    #: Steps of one binary, at one temperature and in one walker, after which
+    #: its kept matrix is taken a second and last time. A binary can begin a
+    #: stage far from its posterior, and the matrix found there can be a bad
+    #: one, ten times slower and more. After a thousand steps nearly all have
+    #: arrived. The number is fixed: a decision that looks at the chain would
+    #: bring back the error that the kept matrix removes.
+    kept_matrix_renew_after = 1000
+
+    def _kept_matrices(self, band_sorter):
+        """The matrices kept in this estimation stage.
+
+        One matrix per binary, temperature and walker, taken at the position of
+        the binary when the stage begins, renewed once
+        (``kept_matrix_renew_after``) and kept until the stage ends. It belongs
+        to the temperature: a swap exchanges the binaries, not the matrices.
+
+        Nothing of it is stored. A run that starts again takes new matrices,
+        which counts as one more renewal; with some hundred iterations between
+        two starts the shift that this leaves is below 0.01 posterior widths.
+
+        The search stages keep the matrix of the block
+        (:meth:`GBSpecialBase._compute_proposal_cholesky` at every block): there
+        the matrix has to follow the chain quickly.
+
+        Not done: the mean over the matrices of several walkers would spare the
+        occasional binary with an unlucky matrix (half the usual speed). The
+        walkers of one binary are not all on one rank.
+
+        Args:
+            band_sorter (BandSorter): The block's source table; its
+                ``nleaves_max`` sizes the store.
+
+        Returns:
+            dict: ``stage``, ``taken`` (0, 1 or 2 matrices taken), ``steps``,
+            and the arrays ``chol``, ``rho`` and ``table``, all with one entry
+            per (temperature, walker, leaf).
+        """
+        stage = getattr(self, "gf_stage_name", None)
+        n = int(self.ntemps) * int(self.nwalkers) * int(band_sorter.nleaves_max)
+        kept = getattr(self, "_kept", None)
+        if kept is None or kept["stage"] != stage or int(kept["taken"].shape[0]) != n:
+            xp = self.xp
+            kept = self._kept = {
+                "stage": stage, "taken": xp.zeros(n, dtype=xp.int64),
+                "steps": xp.zeros(n, dtype=xp.int64),
+                "rho": xp.full(n, xp.nan), "chol": None, "table": None,
+            }
+        return kept
+
+    def _kept_cells(self, band_sorter, ids):
+        """Index of each row of ``ids`` in the store: its labels at this moment."""
+        t, w, l = (self.xp.asarray(getattr(band_sorter, name))[ids]
+                   for name in ("temp_inds", "walker_inds", "leaf_inds"))
+        return (t * int(self.nwalkers) + w) * int(band_sorter.nleaves_max) + l
+
+    def _kept_put(self, key, cells, values):
+        """Write ``values`` into the store's array ``key``, made on first use."""
+        kept = self._kept
+        if kept[key] is None:
+            kept[key] = self.xp.full(
+                (int(kept["taken"].shape[0]),) + tuple(values.shape[1:]), self.xp.nan)
+        kept[key][cells] = values
+
+    def _observable_rho_snapshot(self, buffer_obj, ids, n_src):
+        """The base's snapshot of the SNR; in an estimation stage the kept one."""
+        super()._observable_rho_snapshot(buffer_obj, ids, n_src)
+        block = getattr(self, "_kept_block", None)
+        rho = getattr(self, "_obs_rho", None)
+        if block is not None and rho is not None:
+            cells, new = block
+            self._kept["rho"][cells[new]] = rho[ids[new]]
+            rho[ids] = self._kept["rho"][cells]
+
+    def _observable_eigen_prepare(self, chol, ids, n_src):
+        """The base's table of steps; in an estimation stage the kept one."""
+        block = getattr(self, "_kept_block", None)
+        if block is None:
+            return super()._observable_eigen_prepare(chol, ids, n_src)
+        cells, new = block
+        if int(new.shape[0]):
+            super()._observable_eigen_prepare(chol[new], ids[new], n_src)
+            if getattr(self, "_obs_eigen_table", None) is not None:
+                self._kept_put("table", cells[new], self._obs_eigen_table[ids[new]])
+        if self._kept["table"] is not None:
+            self._obs_eigen_table[ids] = self._kept["table"][cells]
+
     def _proposal_cholesky(self, model, band_sorter, ids, slots=None,
                            buffer_obj=None):
-        """Inherited exact per-block factor, degrading to ``None`` (stretch).
+        """The block's factors: kept in an estimation stage, else taken here.
+
+        See :meth:`_kept_matrices`. In an estimation stage only the binaries
+        without a matrix, or due for the one renewal, are computed; their SNR
+        and table of steps follow in :meth:`_observable_rho_snapshot` and
+        :meth:`_observable_eigen_prepare`, later in the same block.
 
         The vgb flow shares the GB engine machinery, but its reduced basis
         and comp wiring are exercised far less; a failure here must cost
@@ -36202,10 +36307,29 @@ class VGBSpecialStretchMove(GBSpecialBase):
             xp.ndarray or None: The base's per-source factor table, or None
             on any failure (the draw then degrades).
         """
+        self._kept_block = None
         try:
-            return GBSpecialBase._proposal_cholesky(
-                self, model, band_sorter, ids, slots=slots,
-                buffer_obj=buffer_obj)
+            if getattr(self, "gf_stage_kind", None) != "pe":
+                self._kept = None
+                return GBSpecialBase._proposal_cholesky(
+                    self, model, band_sorter, ids, slots=slots,
+                    buffer_obj=buffer_obj)
+            xp = self.xp
+            kept = self._kept_matrices(band_sorter)
+            cells = self._kept_cells(band_sorter, ids)
+            taken, steps = kept["taken"][cells], kept["steps"][cells]
+            new = xp.where((taken == 0) | (
+                (taken == 1) & (steps >= int(self.kept_matrix_renew_after))))[0]
+            if int(new.shape[0]):
+                chol = GBSpecialBase._proposal_cholesky(
+                    self, model, band_sorter, ids[new], slots=slots[new],
+                    buffer_obj=buffer_obj)
+                self._kept_put("chol", cells[new], chol)
+                # one that is not finite does not count: taken again next time
+                kept["taken"][cells[new]] += xp.isfinite(chol).all(axis=(1, 2))
+            kept["steps"][cells] += int(self._block_repeats)
+            self._kept_block = (cells, new)
+            return kept["chol"][cells]
         except Exception as exc:
             if not getattr(self, "_vgb_chol_warned", False):
                 logger.warning(
@@ -36316,6 +36440,14 @@ class VGBSpecialStretchMove(GBSpecialBase):
         Returns:
             tuple: ``(new_coords, factors)``, ``(n, ndim)`` and ``(n,)``.
         """
+        if getattr(self, "_kept_block", None) is not None and self.temper_vertical:
+            # a swap inside the block has moved binaries to other temperatures:
+            # each takes the matrix of the temperature that it has now
+            cells = self._kept_cells(band_sorter, source_ids)
+            chol = self._kept["chol"][cells]
+            for key, name in (("rho", "_obs_rho"), ("table", "_obs_eigen_table")):
+                if self._kept[key] is not None and getattr(self, name, None) is not None:
+                    getattr(self, name)[source_ids] = self._kept[key][cells]
         obs = self._maybe_observable_proposal(coords, chol, band_sorter,
                                               source_ids)
         if obs is not None:
