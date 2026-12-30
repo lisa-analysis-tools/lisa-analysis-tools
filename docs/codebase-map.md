@@ -308,6 +308,7 @@ templated kernels.
 | Global-fit run config / stock variants | `globalfit/stock/base.py`, `globalfit/stock/erebor/`, `.../variants/` |
 | Global-fit engine / run loop / recipe | `globalfit/engine.py`, `globalfit/run.py`, `globalfit/recipe.py`, `globalfit/hdfbackend.py` |
 | MCMC moves (GB/MBH/PSD special moves) | `globalfit/moves/`, `sampling/moves/`, `sampling/prior.py` |
+| One-GPU speed / accuracy page of the source likelihood paths (EMRI / MBH / SOBBH fast path vs production) | `globalfit/speedmonitor/` (`python -m lisatools.globalfit.speedmonitor run|page|ingest`; one module per source under `sources/`); shared run box / mojito brick helpers `globalfit/speedmonitor/harness.py` |
 | Downstream C++ header consumption (GBGPU/BBHx) | `cutils/orbits_view.hpp`, `cutils/lisatools_header_abi.hpp`, `get_include()` in `__init__.py` |
 | JAX response / WDM implementations | `jax/response/`, `jax/wdm/` |
 | Tests for a subsystem | `tests/` (`test_detector`, `test_sensitivity`, `test_wdm_domain_cpp`, `test_stock_globalfit`, `test_gb_likelihood_engine`, …) |
