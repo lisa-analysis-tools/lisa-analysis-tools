@@ -845,9 +845,7 @@ class AllSourcesGlobalFit(EreborFit):
             # mojito path above). Production transients are reclaimed once
             # at the build->sampling transition (see run.py::setup_acs).
             force_backend = gs.gpu_backend if gs.gpus is not None else "cpu"
-            # The data are made with the run's own orbits; None = the stock
-            # equal-arm orbits, here and in the engine.
-            orbits = gs.orbits if gs.gpus is None else gs.gpu_orbits
+            orbits = self.synthetic_data_orbits(gs, force_backend)
             specs = []
             binaries = []   # galactic binaries, then verification binaries: one row each
             if "gb" in self._branch_names:

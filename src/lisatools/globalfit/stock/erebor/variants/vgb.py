@@ -206,6 +206,7 @@ class VGBGlobalFit(EreborFit):
                 verbose=gs.verbose,
                 use_tdi2=tdi_generation_info(gs.tdi_chan)[0] == 2,
                 force_backend="cpu",
+                orbits=self.synthetic_data_orbits(gs, "cpu"),
             )
             logger.info(
                 "VGB synthetic mode: injecting %d catalogue VGBs in-process "
