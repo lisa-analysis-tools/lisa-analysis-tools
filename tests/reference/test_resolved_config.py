@@ -58,6 +58,13 @@ class PackageTest(unittest.TestCase):
                 rc.check_package(folder)
 
 
+class AnyComputerTest(unittest.TestCase):
+    def test_home_folders_read_the_same_everywhere(self):
+        for folder in (os.path.expanduser("~"), "/Users/somebody", "/home/runner"):
+            self.assertEqual(rc.canonical(folder + "/data/file.h5"), "<HOME>/data/file.h5")
+        self.assertEqual(rc.canonical("/data/home/x.h5"), "/data/home/x.h5")
+
+
 class DifferencesTest(unittest.TestCase):
     """The comparison itself must notice a change of value, type, key or length."""
 

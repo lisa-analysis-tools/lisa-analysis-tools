@@ -47,7 +47,9 @@ def canonical(value, depth=0, seen=()):
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, str):
-        return value.replace(ROOT, "<ROOT>").replace(os.path.expanduser("~"), "<HOME>")
+        value = value.replace(ROOT, "<ROOT>").replace(os.path.expanduser("~"), "<HOME>")
+        # a default in the code may hold the home folder of another computer
+        return re.sub(r"^/(?:Users|home)/[^/]+", "<HOME>", value)
     if isinstance(value, float):
         return repr(value)
     if isinstance(value, complex):
