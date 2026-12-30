@@ -33,8 +33,8 @@ raises), repeats per
 propose ``{PSD,GALFOR,SGWB}_NUM_PROP_REPEATS`` (settings default 50; launchers 10;
 ``full_pe`` raises them to ``PE_INMODEL_REPEATS=25`` at entry), the inner
 proposal ``{P}_INNER_MOVE_KIND`` (unset -> ``eigen`` for a block of fewer than
-three walkers), the eigen tables ``{P}_EIGEN_INFO`` (``ll`` default; launchers
-``fisher``), ``{P}_EIGEN_SCOPE``, ``{P}_EIGEN_TEMPER_SIGMAS``, ``{P}_EIGEN_REFRESH``,
+three walkers), the eigen tables ``{P}_EIGEN_INFO`` (settings
+default ``expected`` for psd and galfor, ``ll`` for sgwb), ``{P}_EIGEN_SCOPE``, ``{P}_EIGEN_TEMPER_SIGMAS``, ``{P}_EIGEN_REFRESH``,
 ``{P}_EIGEN_EPS_REL``, the batched scorer ``PSD_BATCH``, and the debug plot hook
 ``{P}_DEBUG*``; see :class:`PSDMove`.
 """
@@ -286,27 +286,27 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         build_threads: CPU threads for per-walker sensitivity builds (see
             :attr:`build_threads`). Default 1.
         coarse_runtime (CoarseWDMRuntime, optional): The all-source coarse sidecar
-            (``COARSE_GPU_MODE``); ``None`` (default, and the 9mo / 12mo runs)
+            (``COARSE_GPU_MODE``); ``None`` (default)
             leaves every route on the fine likelihood.
         inner_move_kind: the in-model proposal, ``"eigen"`` (eryn
             ``EigenAxisMove`` on per-rung information-matrix tables) or
             ``"stretch"``; ``None`` resolves from the walker count (see
             :meth:`_resolve_inner_kind`). Settings field ``inner_move_kind``,
             env ``{PSD,GALFOR,SGWB}_INNER_MOVE_KIND``.
-        eigen_refresh_every: proposes between eigen table refreshes (Settings
-            field, env ``{P}_EIGEN_REFRESH``). Default 10.
+        eigen_refresh_every: proposals between two builds of the eigen tables
+            (Settings field, env ``{P}_EIGEN_REFRESH``). Default 10.
         eigen_eps_rel: finite-difference step of both information-matrix
             routes (likelihood second differences, and the covariance
-            differences of the ``"fisher"`` route), as a fraction of each
+            differences of the ``"expected"`` route), as a fraction of each
             prior-box width (Settings field, env ``{P}_EIGEN_EPS_REL``). Default
             1e-4.
-        eigen_info: information-matrix route of the eigen tables, ``"ll"``
-            (likelihood second differences, the default) or ``"fisher"``
-            (the expected noise Fisher, :meth:`_noise_fisher`; PSD_BATCH
-            route only, falls back to ``"ll"`` on any error). Applies to
-            every branch this move samples; ``None`` reads
-            ``{BRANCH}_EIGEN_INFO`` per branch (``PSD_EIGEN_INFO``,
-            ``GALFOR_EIGEN_INFO``, ``SGWB_EIGEN_INFO``), then ``"ll"``. See
+        eigen_info: information-matrix route of the eigen tables,
+            ``"expected"`` (the expected information matrix of the noise
+            model, :meth:`_noise_fisher`; PSD_BATCH route only, falls back to
+            ``"ll"`` on any error) or ``"ll"`` (likelihood second
+            differences). One name for every branch this move samples, or
+            ``{branch: name}`` (what the stock fits pass); ``None`` reads
+            ``{BRANCH}_EIGEN_INFO`` per branch, then ``"ll"``. See
             ``docs/eigen-info-routes.md``.
         ensemble_search: Arm the tiled per-walker ensemble search in
             search-kind stages (:meth:`run_move_ensemble_search`; settings field,
@@ -473,9 +473,10 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         # move fed by per-rung likelihood-difference info matrices (one-walker
         # default). Resolved per propose from the module ladder's walker count.
         self.inner_move_kind = inner_move_kind
-        self.eigen_refresh_every = max(1, int(eigen_refresh_every or 10))
+        self.eigen_refresh_every = (
+            10 if eigen_refresh_every is None else max(1, int(eigen_refresh_every)))
         self.eigen_eps_rel = float(eigen_eps_rel or 1e-4)
-        # None defers to {BRANCH}_EIGEN_INFO at refresh time (_eigen_info)
+        # None defers to {BRANCH}_EIGEN_INFO at table-build time (_eigen_info)
         self.eigen_info = eigen_info
         self._inner_kind = None
         self._inner_kind_logged = False
@@ -2042,8 +2043,8 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         here); ``galfor_phys`` / ``sgwb_phys`` are ``(nb, ndim)`` rows or
         ``None`` for an absent branch. The ONE model both
         :meth:`_score_split_batch` (the scorer) and
-        :meth:`_noise_fisher` (the ``"fisher"`` eigen route) evaluate, so the
-        Fisher is the curvature of exactly the likelihood being sampled.
+        :meth:`_noise_fisher` (the ``"expected"`` eigen route) evaluate, so the
+        matrix is the curvature of exactly the likelihood being sampled.
         """
         settings = rt["settings"]
         nb = int(np.shape(psd_phys)[0])
@@ -3370,19 +3371,22 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         return str(raw).strip().lower() not in ("0", "false", "no", "")
 
     def _eigen_info(self, branch):
-        """Information-matrix route for ``branch``'s eigen tables
-        (lower-cased): ``eigen_info`` attribute > ``{BRANCH}_EIGEN_INFO`` env
-        > ``"ll"``.
+        """Information-matrix route for ``branch``'s eigen tables.
 
-        ``"fisher"``: the expected noise Fisher (:meth:`_noise_fisher`);
-        anything else: likelihood second differences. The attribute applies
-        to every branch this move samples; the env is read per branch
-        (``PSD_EIGEN_INFO``, ``GALFOR_EIGEN_INFO``, ``SGWB_EIGEN_INFO``).
+        ``eigen_info`` attribute (one name, or ``{branch: name}``) >
+        ``{BRANCH}_EIGEN_INFO`` env > ``"ll"``.
+
+        ``"expected"``: the expected information matrix of the noise model
+        (:meth:`_noise_fisher`); anything else: likelihood second differences.
         """
+        from .eigen_refresh import eigen_info_route
+
         val = getattr(self, "eigen_info", None)
+        if isinstance(val, dict):
+            val = val.get(branch)
         if val is None:
-            val = os.environ.get(f"{str(branch).upper()}_EIGEN_INFO", "ll")
-        return str(val).strip().lower()
+            val = os.environ.get(f"{str(branch).upper()}_EIGEN_INFO") or "ll"
+        return eigen_info_route(val)
 
     def _refresh_eigen_tables(self, tmp_branches_coords):
         """Per-branch eigen tables, installed on the eigen inner move.
@@ -3392,13 +3396,13 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         or the legacy ``per_temp`` (every rung at walker 0).
 
         Information matrix per point, by :meth:`_eigen_info` per branch:
-        ``"ll"`` (default) -- likelihood second differences; ``call_ll`` for
+        ``"ll"`` -- likelihood second differences; ``call_ll`` for
         branch ``b`` varies only ``b``'s parameters, the other sampled
         branches sit at their own point values (rows arrive as whole
         ``n_pts``-point blocks, the batching invariant of
         ``information_matrix_from_ll``) and the fixed branches at the cold
         row; scoring goes through :meth:`compute_psd_rows`, so it scatters
-        too. ``"fisher"`` -- the expected Fisher (:meth:`_noise_fisher`) at
+        too. ``"expected"`` -- the expected matrix (:meth:`_noise_fisher`) at
         the same points with the same held branches; on any error it warns
         and takes the ll route.
         """
@@ -3456,8 +3460,8 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
                 )
 
             axes = None
-            if self._eigen_info(b) == "fisher":
-                # {BRANCH}_EIGEN_INFO=fisher: the expected Fisher at the SAME
+            if self._eigen_info(b) == "expected":
+                # the expected information matrix of the noise model at the SAME
                 # expansion points, the other noise branches held where
                 # call_ll holds them (sampled: their own point rows; fixed:
                 # the cold row; absent: None). Any failure -> the ll route.
@@ -3475,10 +3479,10 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
                             other[k] = None
                     info = self._noise_fisher(b, point[b], pt_walker, other, widths)
                     axes, sigmas = _tables_from_info_batch(info, widths)
-                    logger.info("[eigen_refresh] %s: noise Fisher tables at %d point(s) "
+                    logger.info("[eigen_refresh] %s: expected-information tables at %d point(s) "
                                 "in %.2f s", b, n_pts, time.perf_counter() - _t0)
                 except Exception as exc:  # degrade to the likelihood route
-                    logger.warning("[eigen_refresh] %s noise Fisher failed (%r); using "
+                    logger.warning("[eigen_refresh] %s expected information matrix failed (%r); using "
                                    "likelihood second differences", b, exc)
                     axes = None
             if axes is None:

@@ -18,7 +18,6 @@ from ..domains import (
     WDMSettings,
 )
 from ..utils.utility import asnumpy
-from . import midit_checkpoint
 from .plot import RunResultsProduction
 from .state import (
     EMRIState,
@@ -587,9 +586,8 @@ def save_to_backend_asynchronously_and_plot(
             large the sampler waits for the previous copy: 60-80 s per
             iteration on a 14 GB store (24% of a 5.4 min PE iteration),
             0.5 s on a 1.5 GB one. The production scripts now export
-            ``BACKUP_ITER=10`` (``general_info.backup_iter``); the
-            mid-iteration checkpoint (600 s) still bounds the loss of a
-            torn store to that interval.
+            ``BACKUP_ITER=10`` (``general_info.backup_iter``), so a torn
+            store loses at most ten rows.
         coalesce_threshold: Queue depth above which intermediate states are
             dropped in favour of the newest.
         warm_self_hook: Optional
@@ -1141,10 +1139,6 @@ class GFHDFBackend(eryn_HDFBackend):
             mb = float("nan")
         logger.info("[SAVE] save_step %.2f s (%s; h5 now %.1f MB)",
                     time.perf_counter() - t0, mode, mb)
-        # Mid-iteration checkpoint bookkeeping: a real save landed (sync
-        # write, or handed to the saver rank), so checkpoints written from
-        # here on belong to the NEXT iteration; earlier ones go stale.
-        midit_checkpoint.note_saved()
 
     def _has_saver_rank(self) -> bool:
         """Whether this process hands its store writes to a dedicated saver rank.

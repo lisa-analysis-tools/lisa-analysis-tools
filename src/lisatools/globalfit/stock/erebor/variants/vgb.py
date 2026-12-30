@@ -57,7 +57,7 @@ from ....moves import Move, MoveBuildContext
 from ....recipe import Recipe, Stage, build_vgb_moves
 from ...base import env_default
 from ..fit import EreborFit, EreborGeneralSettings
-from ..gb import build_gb_wdm_comp, build_sighet_engine
+from ..gb import build_gb_wdm_comp, build_sighet_engine, check_one_gpu_per_process
 from ..vgb import VGBSettings, VGBSetup, prepare_vgb_branch
 
 logger = logging.getLogger(__name__)
@@ -330,6 +330,7 @@ def setup_vgb_moves(engine_info, curr, acs, priors, state) -> dict:
     ):
         from gbgpu.gbsignalhetcomputations import GBSignalHetComputations
 
+        check_one_gpu_per_process(vgb_info, general_info.gpus, branch="vgb")
         # Idempotent: setup runs again on resume / all_sources reuse, and the
         # chunked build above is skipped once gb_wdm_comp is non-None, so a
         # second pass must not wrap the wrapper.

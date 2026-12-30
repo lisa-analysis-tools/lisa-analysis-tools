@@ -70,7 +70,7 @@ class MinFreqEnvReachesVariants(_EnvGuard):
 
         os.environ.pop("MIN_FREQ", None)
         os.environ.pop("MAX_FREQ", None)
-        for name, lo, hi in (("all_sources", 1e-4, 2.5e-2),
+        for name, lo, hi in (("all_sources", 2.5e-4, 2.5e-2),
                              ("full_year_combined", 1e-4, 2.5e-2)):
             with self.subTest(variant=name):
                 gs = erebor.get_stock(name).general

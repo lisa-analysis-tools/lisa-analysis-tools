@@ -139,8 +139,8 @@ class VGBInitSpreadTest(unittest.TestCase):
 
 class VGBSettingsBasisTest(unittest.TestCase):
     def test_flag_off_legacy_shapes(self):
-        """Default = legacy 5-dim distance basis, bit-unchanged constants."""
-        with _EnvGuard(VGB_CHIRP_MASS_BASIS=None, VGB_SAMPLE_DISTANCE=None):
+        """Off = the older 5-dim distance basis, bit-unchanged constants."""
+        with _EnvGuard(VGB_CHIRP_MASS_BASIS="0", VGB_SAMPLE_DISTANCE=None):
             s = VGBSettings()
             self.assertFalse(s.chirp_mass_basis)
             self.assertEqual(s.ndim, 5)

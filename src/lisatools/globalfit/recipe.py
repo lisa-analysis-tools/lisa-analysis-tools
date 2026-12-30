@@ -5277,8 +5277,11 @@ def select_gb_injection_subset_by_snr(
     # against the h_h just computed by get_ll_wdm.
     if bool(int(os.environ.get("GB_INFO_VALIDATE", "0"))) and params_np.shape[0]:
         try:
-            _fish = asnumpy(gb_wdm_comp.information_matrix(
-                params_phys, acs[0], inds=[0]))[:, 0, 0]
+            from .moves.gb_chol_cache import infomat_engine_env
+
+            with infomat_engine_env(gb_wdm_comp):
+                _fish = asnumpy(gb_wdm_comp.information_matrix(
+                    params_phys, acs[0], inds=[0]))[:, 0, 0]
             _pred = _fish * params_np[:, 0] ** 2
             _rel = np.abs(_pred - h_h_np) / np.abs(np.where(h_h_np != 0, h_h_np, 1.0))
             _fin = np.isfinite(_rel)
@@ -5926,7 +5929,10 @@ def build_noise_moves(
         # Inner proposal knobs (Task 7): eigen-axis MH (one-walker default)
         # or the vanilla eryn stretch, from the lead branch's settings block.
         inner_move_kind=getattr(lead_info, "inner_move_kind", None),
-        eigen_refresh_every=int(getattr(lead_info, "eigen_refresh_every", 10) or 10),
+        eigen_refresh_every=getattr(lead_info, "eigen_refresh_every", None),
+        eigen_info={
+            b: getattr(curr.source_info[b], "eigen_info", None) for b in sampled_branches
+        },
         eigen_eps_rel=float(getattr(lead_info, "eigen_eps_rel", 1e-4) or 1e-4),
         # tiled per-walker ensemble search; only fires inside a search stage
         # (PSDMove._ensemble_search_active), so the same pair of move objects
@@ -6249,7 +6255,7 @@ def _warm_self_wrap(container, *, gb_info, general_info, tag, name,
     its warm start from its own last ``GB_WARM_SELF_LAST_K`` rows x every
     cold walker, and the warm moves keep drawing from the ORIGINAL warm start
     too ("We should keep the original warm start in the fit").
-    ``GB_WARM_SELF=0`` (default) returns ``container`` itself: the move is
+    ``GB_WARM_SELF=0`` returns ``container`` itself: the move is
     bit-identical to before. The self epochs load with the original's
     ``load_kwargs`` (Tobs, floor box, floor_eps, p_floor, circ_images,
     use_cupy) and the per-rank seed
@@ -6953,6 +6959,8 @@ def build_gb_moves(
         sighet_anchor_check=os.environ.get(
             "GB_SIGHET_ANCHOR_CHECK", "0") == "1",
         sighet_drift_check=os.environ.get("GB_SIGHET_DRIFT_CHECK", "0") == "1",
+        infomat_per_block=getattr(gb_info, "infomat_per_block", None),
+        chol_cache=getattr(gb_info, "chol_cache", None),
         **{
             k: v
             for k, v in gb_info.group_proposal_kwargs.items()
@@ -8546,7 +8554,7 @@ def resume_ladder_wins(branch_name, info, sub, ntemps):
     authoritative: the configured ``{BRANCH}_NTEMPS`` / ``betas`` is
     reported and ignored, and ``info.ntemps`` / ``info.betas`` are
     rewritten so every later consumer (``run.py::_branch_ntemps``, the
-    midit checkpoint gate, the saver) reads the store's count too.
+    the saver) reads the store's count too.
 
     Args:
         branch_name (str): Branch label for the WARNING.
@@ -9081,6 +9089,7 @@ class SingleSourcePEBuilder(SourceMoveBuilder):
             "eigen_refresh_every",
             getattr(info, "eigen_refresh_every", None),
         )
+        _extra_kwargs.setdefault("eigen_info", getattr(info, "eigen_info", None))
         _extra_kwargs.setdefault(
             "eigen_table_scope",
             getattr(info, "eigen_table_scope", None),
@@ -9126,8 +9135,7 @@ class SingleSourcePEBuilder(SourceMoveBuilder):
             move.snr_ladder_plan = _snr_plan
         if getattr(info, "info_matrix_gen", None) is not None:
             move.eigen_table_builder = info.info_matrix_gen
-        # where the eigen tables persist to: the same store path the
-        # mid-iteration checkpoint sidecars off (moves.eigen_table_persist),
+        # where the eigen tables persist to (moves.eigen_table_persist),
         # so a restarted process reloads the tables instead of repaying
         # minutes of information-matrix build per leaf
         move.eigen_store_path = getattr(gi, "main_file_path", None)

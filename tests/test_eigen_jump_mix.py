@@ -243,7 +243,7 @@ class ProductionWiringTest(unittest.TestCase):
         """EMRI_EIGEN_JUMP_MIX=0.1 -> prepare_emri_branch -> EMRISetup -> the move."""
         from lisatools.globalfit.stock.erebor.emri import EMRISetup
 
-        with _clean_env(EMRI_EIGEN_JUMP_MIX="0.1"):
+        with _clean_env(EMRI_EIGEN_JUMP_MIX="0.1", EMRI_DE_JUMP_MIX="0"):
             emri = _emri_prepared()
         (move, w), = emri.inner_moves
         self.assertIsInstance(move, EigenAxisJumpMixMove)
@@ -260,8 +260,8 @@ class ProductionWiringTest(unittest.TestCase):
             "\n".join(cm.output))
         self.assertIs(ar.moves[0], move)
 
-    def test_emri_default_is_the_plain_move(self):
-        with _clean_env():
+    def test_emri_without_the_mixtures_is_the_plain_move(self):
+        with _clean_env(EMRI_EIGEN_JUMP_MIX="0", EMRI_DE_JUMP_MIX="0"):
             emri = _emri_prepared()
         self.assertIs(type(emri.inner_moves[0][0]), EigenAxisMove)
         with self.assertLogs(self.LOGGER, level="INFO") as cm:
@@ -269,7 +269,8 @@ class ProductionWiringTest(unittest.TestCase):
         self.assertIn("[EMRI] inner-move stack: EigenAxisMove 1.000\n", "\n".join(cm.output) + "\n")
 
     def test_sobbh_knob_reaches_the_inner_moves(self):
-        with _clean_env(SOBBH_EIGEN_JUMP_MIX="0.1", SOBBH_EIGEN_JUMP_FACTOR="3.0"):
+        with _clean_env(SOBBH_EIGEN_JUMP_MIX="0.1", SOBBH_EIGEN_JUMP_FACTOR="3.0",
+                        SOBBH_DE_JUMP_MIX="0"):
             sobbh = _sobbh_prepared()
         (move, _), = sobbh.inner_moves
         self.assertIsInstance(move, EigenAxisJumpMixMove)
@@ -282,7 +283,7 @@ class ProductionWiringTest(unittest.TestCase):
         from lisatools.globalfit.moves.addremovemove import describe_inner_moves
         from lisatools.globalfit.stock.erebor import source_runtime as sr
 
-        with _clean_env(MBH_EIGEN_JUMP_MIX="0.1"):
+        with _clean_env(MBH_EIGEN_JUMP_MIX="0.1", MBH_DE_JUMP_MIX="0"):
             mbh = sr.SourceMBHSettings()
         with self.assertLogs(sr.logger, level="WARNING"):   # no orbits: analytic phase
             moves = sr.make_mbh_inner_moves(mbh, SimpleNamespace(), SimpleNamespace())

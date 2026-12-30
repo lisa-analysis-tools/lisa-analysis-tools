@@ -103,6 +103,7 @@ from gbgpu.gb_likelihood import (
 from .gb_chol_cache import (
     chol_cache_enabled,
     get_chol_cache,
+    infomat_engine_env,
     new_source_uids,
     source_uid_enabled,
 )
@@ -1263,8 +1264,8 @@ def tempering_swap_cap_ok(occ_a, occ_b, from_band_a, from_band_b, cap,
 
     Reached only through ``GBSpecialBase._swap_cap_ok`` when the tempering
     cap gate is on (cap divisor 1 AND ``cap_stagger`` AND leaf caps
-    armed). Off in the stock default (``GB_CAP_DIVISOR`` default 8) and in the
-    v9 launchers (``GB_LEAF_CAP_START`` exported empty).
+    armed). Off in the v9 launchers, which arm no leaf caps
+    (``GB_LEAF_CAP_START`` exported empty).
 
     Args:
         occ_a (xp.ndarray): Current occupancy of the affected cells on side A
@@ -5917,9 +5918,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             On accept the standard swap (subtract old's template, add
             new's) is applied and ``inds`` is untouched; dead slots are
             never drawn for. Mutually exclusive with
-            ``rj_removal_only`` (``ValueError``). Replace moves are a stock
-            default (``GB_SEARCH_RJ_REPLACE`` / ``GB_PE_RJ_REPLACE``); the v9
-            launchers export 0, so none is built there.
+            ``rj_removal_only`` (``ValueError``). The stock fits build none
+            by default (``GB_SEARCH_RJ_REPLACE`` / ``GB_PE_RJ_REPLACE``, default 0).
         phase_maximize (bool): Phase-maximized RJ births (two-quadrature analytic
             maximization in the band engines; the accepted phi0 is rotated to
             the maximum). A search heuristic: the recipe seeds it from
@@ -5979,8 +5979,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             explicit (v9: ``GB_WDM_BAND_SLAB_LAYERS=5``). Forwarded to every
             BandSorter / SubBandBuffer.
         wdm_slab_guard_layers (int): Guard layers used by the auto-size. Default 1.
-        psd_shared_mirror (bool): Shared PSD mirror in the sub-band buffers
-            (``GB_PSD_SHARED_MIRROR``, v9: 1). Default False.
+        psd_shared_mirror (bool, optional): Shared PSD mirror in the sub-band
+            buffers (``GB_PSD_SHARED_MIRROR``, v9: 1). ``None`` = wherever the
+            kernels support it. Default False.
         psd_mirror_parity_proposes (int): Proposes on which the mirror parity
             gate runs (debug; v9: 0). Default 0.
         psd_mirror_parity_rows (int): Rows the parity gate checks. Default 64.
@@ -6046,7 +6047,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             (``GB_SEARCH_BAND_SHUTOFF_PER_WALKER``, v9: 1; see :class:`_ColdBandLnL`).
             Default False.
         search_shutoff_conv_iter (int, optional): Valve patience in judges;
-            ``None`` reads ``GB_SEARCH_BAND_SHUTOFF_CONV_ITER`` (default 5; v9: 3).
+            ``None`` reads ``GB_SEARCH_BAND_SHUTOFF_CONV_ITER`` (5 if unset; the stock setting is 3).
         search_mode (bool): The recipe's mode (``gb.mode == "search"``; v9: True).
             Default False.
         cap_divisor (int, optional): Cap cells per sub-band (``GB_CAP_DIVISOR``,
@@ -6076,6 +6077,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sighet_anchor_check (bool): Debug anchor-offset check. Default False.
         sighet_drift_check (bool): Log the end-of-block drift metric. Default
             False (v9: 1).
+        infomat_per_block (bool, optional): Build the information matrices for the
+            sources of each in-model block, and not one shared cold-chain table
+            per proposal. Default None: ``GB_INFOMAT_PER_BLOCK``.
+        chol_cache (bool, optional): Keep each source's proposal factor from block
+            to block (:mod:`.gb_chol_cache`). Default None: ``GB_CHOL_CACHE``.
         debug_seq_pick (str): ``GB_DEBUG`` sequence-figure source pick
             (``"first"``, ``"loudest"``, or an f0 in mHz). Default ``"first"``.
         debug (bool): ``GB_DEBUG`` verification hooks (off in v9). Default False.
@@ -6221,6 +6227,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sighet_trust_dphase_max=20.0,
         sighet_anchor_check=False,
         sighet_drift_check=False,
+        infomat_per_block=None,
+        chol_cache=None,
         debug_seq_pick="first",
         debug=False,
         debug_plot_dir="./gf_output/gb_debug/",
@@ -6266,10 +6274,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # BandSorter -> SubBandBuffer.
         self.wdm_band_slab_layers = wdm_band_slab_layers
         self.wdm_slab_guard_layers = wdm_slab_guard_layers
-        # Shared-psd mirror (GB_PSD_SHARED_MIRROR, default OFF) + parity gate
+        # Shared-psd mirror (GB_PSD_SHARED_MIRROR) + parity gate
         # knobs: forwarded to every BandSorter -> SubBandBuffer exactly like
         # the slab knobs above. See SubBandBuffer.__init__.
-        self.psd_shared_mirror = bool(psd_shared_mirror)
+        self.psd_shared_mirror = psd_shared_mirror
         self.psd_mirror_parity_proposes = int(psd_mirror_parity_proposes)
         self.psd_mirror_parity_rows = int(psd_mirror_parity_rows)
         self.band_preload_size = self.max_data_store_size = max_data_store_size
@@ -6482,6 +6490,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # |dll| = 7.6 with dlnA = 3e-3 can only be an anchor offset.
         # Costs one exact batched call + one reference rebuild per block.
         self.sighet_anchor_check = bool(sighet_anchor_check)
+        if infomat_per_block is not None:
+            self.infomat_per_block = bool(infomat_per_block)
+        if chol_cache is not None:
+            self.chol_cache = bool(chol_cache)
 
         self.priors = priors
         self.gb = gb
@@ -6753,7 +6765,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         # ------------------------------------------------------------------
         # PER-(WALKER, BAND) RJ SHUTOFF (user request 2026-09-24,
-        # GB_SEARCH_BAND_SHUTOFF_PER_WALKER, default OFF). SEARCH ONLY.
+        # GB_SEARCH_BAND_SHUTOFF_PER_WALKER, on in the stock settings). SEARCH ONLY.
         # ------------------------------------------------------------------
         # ADDITIONAL to the existing per-band valve (``_rj_band_shutoff``),
         # which is untouched: the two compose with OR, so a row is frozen if
@@ -9287,8 +9299,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         Bands are partitioned into ``self.band_units`` units by
         ``band_index % band_units`` (stride-k generalization of the
-        historical odd/even parity; ``GB_BAND_UNIT_STRIDE``, default 2 =
-        bit-identical legacy). A unit's bands run CONCURRENTLY in
+        historical odd/even parity, which is stride 2; ``GB_BAND_UNIT_STRIDE``,
+        stock default 9). A unit's bands run CONCURRENTLY in
         independent buffer cells -- valid because same-unit bands keep
         ``band_units - 1`` closed bands of separation, sized against the
         edge-source FD supports (``check_band_support_separation``; the
@@ -12969,9 +12981,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         detailed balance stays exact. ``GB_REPLACE_INCELL=uniform``
         restores the historical draw. Read ONLY by
         :meth:`_run_replace_step`; births/deaths always keep uniform. The
-        replace moves are a stock default (``GB_SEARCH_RJ_REPLACE`` /
-        ``GB_PE_RJ_REPLACE`` default on) but the v9 launchers export 0, so
-        no replace move exists there.
+        replace moves are opt-in (``GB_SEARCH_RJ_REPLACE`` /
+        ``GB_PE_RJ_REPLACE``, default 0), so no replace move exists by default.
 
         Returns:
             str: ``"trilinear"`` or ``"uniform"``.
@@ -15861,8 +15872,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Called by :meth:`_run_band_unit` in place of :meth:`_run_rj_step` for
         a move built with ``rj_replace`` (stock: ``rj_replace`` /
         ``rj_replace_pe`` under ``GB_SEARCH_RJ_REPLACE`` /
-        ``GB_PE_RJ_REPLACE``, default on). The 9mo / 12mo launchers set both
-        to 0, so this step does not run there.
+        ``GB_PE_RJ_REPLACE``). Both are off by default, so this step runs
+        only where a run asks for it.
 
         Args:
             model (eryn.model.Model): Carries the parent ACA (per-row F-stat
@@ -16713,8 +16724,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 # ~2.4 ms/source instead of 46.44, which makes per-block
                 # exact CHEAPER than the borrowed table (54 s vs 115 s per
                 # proposal) as well as correct.
-                if (os.environ.get("GB_INFOMAT_PER_BLOCK", "0") == "1"
-                        or getattr(self, "infomat_per_block", False)):
+                per_block = getattr(self, "infomat_per_block", None)
+                if per_block is None:
+                    per_block = os.environ.get("GB_INFOMAT_PER_BLOCK", "0") == "1"
+                if per_block:
                     self._infomat_freqs_sorted = None
                     self._infomat_chol_sorted = None
                     logger.info(
@@ -16760,8 +16773,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # badly-sized jump); and whether the cold-chain table should be
         # temperature-corrected before the hot rungs borrow from it.
 
-        The stock default path (``GB_INFOMAT_PER_BLOCK`` default 0); the
-        9mo / 12mo launchers export 1, which skips this table. Called by
+        The path of ``GB_INFOMAT_PER_BLOCK=0``; the stock settings have
+        ``infomat_per_block`` on, which skips this table. Called by
         :meth:`_ensure_proposal_tables` once per proposal; factors are built
         by :meth:`_compute_proposal_cholesky` in chunks of
         ``infomat_table_batch`` sources.
@@ -16860,7 +16873,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _chol_cache(self):
         """This process's proposal-factor cache for the move, or ``None``.
 
-        ``GB_CHOL_CACHE=1`` (default off) and an info-matrix proposal. GB
+        The ``chol_cache`` setting (``GB_CHOL_CACHE``) and an info-matrix proposal. GB
         only: a per-leaf-fill branch (VGB) keeps ``coords[:, 1]`` for
         something other than f0, which the cache's lookup sorts on.
 
@@ -16869,9 +16882,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         registry of :mod:`.gb_chol_cache`, never on the move, so the move
         deep-copies and pickles without it.
 
-        The 9mo / 12mo launchers export ``GB_CHOL_CACHE=1`` (refresh every
-        ``GB_CHOL_CACHE_EVERY=40`` proposes, tolerance ``GB_CHOL_CACHE_TOL=5``;
-        both read in :mod:`.gb_chol_cache`). Read by
+        It is refreshed every ``GB_CHOL_CACHE_EVERY=40`` proposes, with the
+        tolerance ``GB_CHOL_CACHE_TOL=5`` (both read in
+        :mod:`.gb_chol_cache`). Read by
         :meth:`_ensure_proposal_tables`, :meth:`_proposal_cholesky` and the
         block close of :meth:`_run_in_model_repeats` (re-keys the block's
         entries at their final coordinates).
@@ -16880,7 +16893,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             gb_chol_cache._CholCache or None: The shared cache, or ``None``
             (cache off, no info-matrix proposal, or a per-leaf-fill branch).
         """
-        if (not chol_cache_enabled()
+        if (not chol_cache_enabled(self)
                 or not self.use_info_mat_proposal
                 or getattr(self, "_per_leaf_fill", False)):
             return None
@@ -16892,10 +16905,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     # The ID column lives on the GB sub-state (``GBState.source_uid``) and on
     # each propose's sorter (``BandSorter.source_uid``, per ROW). These four
     # hooks are the only places a row's ID changes; a swap relabels the row,
-    # so it needs none. Gated per PROCESS (``GB_CHOL_CACHE=1`` and not
-    # ``GB_CHOL_CACHE_UID=0``), never per move: every GB move of a branch
-    # repacks the same sub-state, so one that dropped the column would strip
-    # every source of its ID.
+    # so it needs none. Every GB move of a branch must agree (the stock builder
+    # gives all of them the one ``gb.chol_cache``): they repack the same
+    # sub-state, so one that dropped the column would strip every source of
+    # its ID.
 
     def _state_source_uid(self, state):
         """The sub-state's ID column for this propose's sorter, or ``None``
@@ -16912,7 +16925,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             np.ndarray or None: The sub-state's per-leaf int64 ID array
             (same shape as the sub-state's ``inds``; ``-1`` = no ID).
         """
-        if not (chol_cache_enabled() and source_uid_enabled()):
+        if not (chol_cache_enabled(self) and source_uid_enabled()):
             return None
         sub = (getattr(state, "sub_states", None) or {}).get(self.branch_name)
         if (getattr(sub, "ensure_source_uid", None) is None
@@ -17370,9 +17383,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     #: narrow GB basis keeps its historical fallback to the joint draw.
     eigen_axis_generic_ok = False
 
-    #: Force the per-block EXACT info-matrix route (skip the cold-chain
-    #: nearest-in-frequency table) regardless of GB_INFOMAT_PER_BLOCK.
-    infomat_per_block = False
+    #: Per-block EXACT info-matrix route (skip the cold-chain
+    #: nearest-in-frequency table); None reads GB_INFOMAT_PER_BLOCK.
+    infomat_per_block = None
+
+    #: The proposal-factor cache (gb_chol_cache); None reads GB_CHOL_CACHE.
+    chol_cache = None
 
     #: one-walker replica mode: this rank's static band range (global band
     #: indices, half-open) and its replica identity; None/0/1 otherwise
@@ -18331,7 +18347,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         _tm = getattr(self, "_prop_timer", None)
         _t_im0 = time.perf_counter()
-        with _tspan(_tm, "infomat_kernel"):
+        with _tspan(_tm, "infomat_kernel"), infomat_engine_env(_info_comp):
             info_phys = _RoutedBandEngine.route_information_matrix(
                 _info_comp, model.analysis_container_arr, params_phys,
                 inds=_test_inds, noise_index=walker_inds, **_di,
@@ -21438,8 +21454,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         dies with the in-model phase: nothing is stashed on ``self``.
         That matters for three separate reasons --
 
-        * GB has no mid-iteration checkpoint hooks (the finest resume point
-          is the enclosing ``GFCombineMove`` boundary), so anything that
+        * a run resumes from the last stored row, so anything that
           survived a propose would come back stale after a restart;
         * band units partition the bands, so a column from unit *k* is not
           even a candidate in unit *k+1* -- carried state would be dead
@@ -33078,9 +33093,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ``GB_REPLACE_PASSES=fstat`` restores the pre-2026-09-24 behaviour.
 
         Called every :meth:`propose`. Returns ``()`` on every move without
-        ``rj_replace``; the 9mo / 12mo launchers build no replace move
-        (``GB_SEARCH_RJ_REPLACE=0``, ``GB_PE_RJ_REPLACE=0``; stock default
-        on).
+        ``rj_replace``; the stock fits build no replace move by default
+        (``GB_SEARCH_RJ_REPLACE`` / ``GB_PE_RJ_REPLACE``, default 0).
 
         Returns:
             tuple[str, ...]: Pass names in order (``"warm"``, ``"fstat"``).
@@ -33253,8 +33267,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         attributable to a single container rather than pooled.
 
         Each pass sets ``_replace_pass_source`` (shipped to the ranks as
-        ``replace_pass_source``), runs :meth:`_propose_dispatch` and writes a
-        mid-iteration checkpoint boundary (``midit_checkpoint.maybe_write``).
+        ``replace_pass_source``) and runs :meth:`_propose_dispatch`.
         Only reached by a replace move with two or more passes (not built in
         the 9mo / 12mo runs).
 
@@ -33278,22 +33291,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 state, acc = self._propose_dispatch(model, state)
             finally:
                 self._replace_pass_source = None
-            # RESUME BOUNDARY. ``GFCombineMove`` writes a mid-iteration
-            # checkpoint after every sub-move, but a two-pass replace is ONE
-            # sub-move running two complete internal sweeps -- so without
-            # this the second pass is unprotected and a preemption inside it
-            # loses the first as well. ``state`` is a fully coherent return
-            # from ``_propose_dispatch`` here, which is exactly what makes
-            # this a legal point to write one. Throttled and head-only like
-            # every other boundary, so it costs nothing when it does not
-            # fire.
-            from .. import midit_checkpoint
-
-            midit_checkpoint.maybe_write(
-                state,
-                tag=(f"stage={getattr(self, 'gf_stage_name', '?')} "
-                     f"{self.name} pass {i + 1}/{len(passes)} ({src})"),
-            )
             _ll1 = self._replace_pass_ll(state)
             if _ll0 is not None and _ll1 is not None:
                 _d = float(np.max(np.abs(_ll1 - _ll0)))

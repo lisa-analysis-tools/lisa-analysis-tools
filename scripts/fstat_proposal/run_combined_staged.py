@@ -111,7 +111,7 @@ Key env knobs
                          ``general.mojito_source_ids``; SOURCE_TYPES
                          defaults gain the armed classes (explicit env
                          still wins). Incompatible with GB_ONLY=1.
-    GB_SEARCH_RJ_REPLACE gb_search F-stat REPLACEMENT move (default 1,
+    GB_SEARCH_RJ_REPLACE gb_search F-stat REPLACEMENT move (default 0,
                          2026-08-24 exact-MH reinstatement): ``rj_replace``
                          runs IMMEDIATELY AFTER ``rj_fstat_search`` in the
                          gb_search cycle -- full 9-column candidates from
@@ -1239,13 +1239,13 @@ def build_fit():
         # "after the rj move"): the F-stat REPLACEMENT move IMMEDIATELY
         # AFTER rj_fstat_search in the gb_search cycle. Knob-conditional
         # like warm()/ridge() -- build_gb_moves only constructs the stock
-        # move when gb.search_rj_replace is on (same env, same default 1),
+        # move when gb.search_rj_replace is on (same env, same default 0),
         # and a listed-but-unbuilt move fails recipe materialization.
         # Listing it here (rather than relying on the setup_gb_moves
         # auto-insertion, which would add it anyway) keeps the composed
         # stage printout truthful. Fresh Move descriptor per call.
         return ([Move("rj_replace", branch="gb")]
-                if os.environ.get("GB_SEARCH_RJ_REPLACE", "1").strip()
+                if os.environ.get("GB_SEARCH_RJ_REPLACE", "0").strip()
                 in ("1", "true", "True", "yes", "on")
                 else [])
 
@@ -1509,7 +1509,7 @@ def build_fit():
                         "1", "true", "True", "yes", "on"):
                 return []
             return ([Move(slot, branch="gb")]
-                    if _env_flag("GB_SEARCH_IN_MODEL") else [])
+                    if _env_flag("GB_SEARCH_IN_MODEL", "1") else [])
 
         if _v9_search_enabled():
             # Same three-stage v9 cycle as the full composition below, minus
@@ -1693,7 +1693,7 @@ def build_fit():
     # the whole search stage, which is the disease the move exists to cure.
     _vgb_ridge_on = (
         _has_vgb
-        and _env_flag("VGB_CHIRP_MASS_BASIS")
+        and _env_flag("VGB_CHIRP_MASS_BASIS", "1")
         and _env_flag("GB_RIDGE_GIBBS", "1")
     )
 
@@ -2156,7 +2156,7 @@ def build_fit():
                     "1", "true", "True", "yes", "on"):
             return []
         return ([Move(slot, branch="gb")]
-                if _env_flag("GB_SEARCH_IN_MODEL") else [])
+                if _env_flag("GB_SEARCH_IN_MODEL", "1") else [])
 
     def _search_stage(name, *, noise_mode, phase_maximize, opt_snr,
                       peak_min_snr, reset_band_max=False, warm_every=1,
@@ -2251,7 +2251,7 @@ def build_fit():
             _ratchet_min_nudges = int(os.environ.get("GALFOR_RATCHET_MIN_NUDGES", "0").strip() or 0)
             if _ratchet_min_nudges < 0:
                 raise ValueError(f"GALFOR_RATCHET_MIN_NUDGES={_ratchet_min_nudges} must be >= 0.")
-        if _ratchet is not None and not _env_flag("GB_SEARCH_IN_MODEL"):
+        if _ratchet is not None and not _env_flag("GB_SEARCH_IN_MODEL", "1"):
             raise ValueError(
                 "GALFOR_RATCHET=1 needs GB_SEARCH_IN_MODEL=1: every noise change "
                 "(forced or free) is followed by one GB in-model pass so the "
@@ -2870,8 +2870,8 @@ def _describe_stop(st) -> str:
         ci = kw.get("convergence_iter")
         out = (f"every OCCUPIED (walker, band) pair shut off "
                f"({_envv('GB_SEARCH_STAGE_END_ON_SHUTOFF', '1 (code default)')}; valve "
-               f"{_envv('GB_SEARCH_BAND_SHUTOFF_PER_WALKER')}, "
-               f"{_envv('GB_SEARCH_BAND_SHUTOFF_CONV_ITER', '5 (code default)')}, "
+               f"{_envv('GB_SEARCH_BAND_SHUTOFF_PER_WALKER', '1 (code default)')}, "
+               f"{_envv('GB_SEARCH_BAND_SHUTOFF_CONV_ITER', '3 (code default)')}, "
                f"{_envv('GB_SEARCH_BAND_SHUTOFF_LL_TOL')}), or the nleaves plateau "
                f"(GB_PLATEAU_ITERS={ci}: window {2 * int(ci or 0) + 1} in-stage rows) "
                f"AND every occupied pair shut")

@@ -410,7 +410,8 @@ def _build_gb_comp_replica(comp, xp, device, primary_device):
         node; the documented rollback of the 1-node ``NGPUS=2`` shape), or a
         lone compute rank on a multi-GPU node (``mpiexec -n 1``, or the
         in-process driver with ``GPUS=0,1``).
-        The production layouts (``NGPUS=4``, and ``NGPUS=8 GF_GPU_ROUTING=1``)
+        ``gb.check_one_gpu_per_process`` stops such a run at build. The production
+        layouts (``NGPUS=4``, and ``NGPUS=8 GF_GPU_ROUTING=1``)
         give every compute rank one GPU and never build a replica. Not fixed
         (2026-10-22; G2 review): a fix would record the lookup arguments and
         the anchor engine, or re-attach the prototype's ``_ref_lookup``.
@@ -580,7 +581,7 @@ class SourceMBHSettings(MBHSettings):
     Attributes:
         num_prop_repeats: Inner-move repeats per leaf visit (the expose / fold
             round trip and the ``prev_logl`` batch are paid once per visit).
-            Env ``MBH_NUM_PROP_REPEATS``. Default 2; launchers 25.
+            Env ``MBH_NUM_PROP_REPEATS``. Default 25.
         ndim: Sampling dimension, 11.
         use_tdionfly: Waveform path: ``False`` = legacy phentax
             ``PhenomTHMTDIWaveform`` (:func:`get_mbh_phenom_gen`), ``True`` =
@@ -611,7 +612,9 @@ class SourceMBHSettings(MBHSettings):
         window_decimate: Batched window lattice DECIMATION factor (not the
             mass ratio): generate, respond and WDM-transform at
             ``decimate * dt`` on ``Nf / decimate`` layers. Env
-            ``MBH_WINDOW_DECIMATE``. Default 1; launchers 2.
+            ``MBH_WINDOW_DECIMATE``. Default ``None``: 2 for data
+            sampled at 2.5 s or faster, else 1. (Light binaries need the full
+            rate of data sampled at 5 s.)
         buffer_time: Response buffer (s) zeroed at the lattice head. Default
             15000.0.
         waveform_duration: phentax generation window (s); ``None`` = the full
@@ -628,8 +631,7 @@ class SourceMBHSettings(MBHSettings):
         mbh_merger_time_buffer: Merger-window filter: a catalogue MBHB is kept
             iff ``observation_start <= t_merge < observation_end + buffer``
             (s); the ``t_plunge`` prior's upper edge follows it. Env
-            ``MBH_MERGER_TIME_BUFFER``. Default 7 days; launchers 1209600 (14
-            days).
+            ``MBH_MERGER_TIME_BUFFER``. Default 14 days.
         source_warm_start_store: Seed store of the source warm start
             (:mod:`lisatools.globalfit.warmstart.sources`): on a FRESH store,
             a leaf whose catalogue id is in the seed store with seed optimal
@@ -666,7 +668,7 @@ class SourceMBHSettings(MBHSettings):
     # round-trip and the prev_logl batch are paid once per visit, so more
     # repeats amortize the add/remove overhead across more proposals.
     num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("MBH_NUM_PROP_REPEATS", 2, int)
+        default_factory=env_default("MBH_NUM_PROP_REPEATS", 25, int)
     )
     ndim: int = 11
     # Waveform path: legacy phentax (False, default) vs TDI-on-the-fly.
@@ -726,9 +728,10 @@ class SourceMBHSettings(MBHSettings):
     # (2 days, layer 960 s, band 0.25-25 mHz; kept layers vs no decimation):
     # decimation 2 mismatch <= 1.5e-9 at 6e5 and 6e6 Msun; decimation 4 4.7e-9 at
     # 6e6 but 5.7e-5 with a 0.7 % norm loss at 6e5 Msun (its higher-mode ringdown
-    # passes the 50 mHz coarse Nyquist). 1 = the data lattice.
-    window_decimate: int = dataclasses.field(
-        default_factory=env_default("MBH_WINDOW_DECIMATE", 1, int)
+    # passes the 50 mHz coarse Nyquist). 1 = the data lattice. None (default) is
+    # resolved from the data step and Nf, see _mbh_window_decimation.
+    window_decimate: Optional[int] = dataclasses.field(
+        default_factory=env_default("MBH_WINDOW_DECIMATE", None, int)
     )
     buffer_time: float = 15_000.0
     # phentax generation window (None -> full data span).
@@ -744,14 +747,14 @@ class SourceMBHSettings(MBHSettings):
     # An MBH is only added to the sampler if its merger lands within the
     # observed data plus this buffer past the end (seconds): keep iff
     # ``observation_start <= t_merge < observation_end +
-    # mbh_merger_time_buffer``. Default 7 days:
-    # a source merging up to a week after the data end still has its late
+    # mbh_merger_time_buffer``. Default 14 days:
+    # a source merging up to two weeks after the data end still has its late
     # inspiral in the data, so it is kept (user, 2026-09-30: drop an MBH only
     # where the data itself is dropped). The ``t_plunge`` prior's upper edge
     # follows this buffer so every admitted source sits inside its own prior.
     # (Merger-window filtering is MBH-only for now.)
     mbh_merger_time_buffer: float = dataclasses.field(
-        default_factory=env_default("MBH_MERGER_TIME_BUFFER", 7 * 86400.0, float)
+        default_factory=env_default("MBH_MERGER_TIME_BUFFER", 14 * 86400.0, float)
     )
     # ---- SOURCE WARM START (user 2026-10-08; lisatools.globalfit.warmstart.sources).
     # On a FRESH store, each leaf whose catalogue id is in the seed store with
@@ -800,7 +803,7 @@ class SourceEMRISettings(EMRISettings):
 
     Attributes:
         num_prop_repeats: Inner-move repeats per leaf visit. Env
-            ``EMRI_NUM_PROP_REPEATS``. Default 2; launchers 25.
+            ``EMRI_NUM_PROP_REPEATS``. Default 25.
         ndim: Sampling dimension, 12.
         response_order: ResponseWrapper Lagrange order of the production wrap.
             Default 40.
@@ -835,7 +838,7 @@ class SourceEMRISettings(EMRISettings):
     """
 
     num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("EMRI_NUM_PROP_REPEATS", 2, int)
+        default_factory=env_default("EMRI_NUM_PROP_REPEATS", 25, int)
     )
     ndim: int = 12
     response_order: int = 40
@@ -907,7 +910,7 @@ class SourceSOBBHSettings(SOBBHSettings):
 
     Attributes:
         num_prop_repeats: Inner-move repeats per leaf visit. Env
-            ``SOBBH_NUM_PROP_REPEATS``. Default 2; launchers 25.
+            ``SOBBH_NUM_PROP_REPEATS``. Default 25.
         ndim: Sampling dimension, 11.
         use_tdionfly: Exact generator: ``True`` = ``SOBBHTDIonFly``
             (:class:`~lisatools.globalfit.stock.erebor.wrappers.SOBBHTDIonFlyWaveWrap`),
@@ -938,8 +941,7 @@ class SourceSOBBHSettings(SOBBHSettings):
         m_band_half_width: Scoring band half-width (WDM layers) of the move's
             fast comp. The chunked comp uses it; the lookup comp ignores it
             (``lookup_num_m_layers`` sets its band). Env
-            ``SOBBH_M_BAND_HALF_WIDTH``. Default 1; launchers 3 (inert under
-            ``lookup``).
+            ``SOBBH_M_BAND_HALF_WIDTH``. Default 3 (the converged width).
         fill_m_band_half_width: Band half-width of the engine-side template
             fill (:func:`get_sobbh_chunked_signal_gen`; wide on purpose, the
             fill truncation lands in the shared residual). Used by the chunked
@@ -971,7 +973,7 @@ class SourceSOBBHSettings(SOBBHSettings):
     """
 
     num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("SOBBH_NUM_PROP_REPEATS", 2, int)
+        default_factory=env_default("SOBBH_NUM_PROP_REPEATS", 25, int)
     )
     ndim: int = 11
     use_tdionfly: bool = dataclasses.field(
@@ -1044,7 +1046,7 @@ class SourceSOBBHSettings(SOBBHSettings):
         default_factory=env_default("SOBBH_N_PAD", 4, int)
     )
     m_band_half_width: int = dataclasses.field(
-        default_factory=env_default("SOBBH_M_BAND_HALF_WIDTH", 1, int)
+        default_factory=env_default("SOBBH_M_BAND_HALF_WIDTH", 3, int)
     )
     # band half-width for the RESIDUAL/template fill (the engine-installed
     # chunked signal_gen). Wider than the scoring band on purpose: fill
@@ -2049,6 +2051,21 @@ def _mbh_batched_blockers(mbh, domain_settings, *, explicit_batched) -> list:
     return out
 
 
+def _mbh_window_decimation(cfg: dict, general_info) -> int:
+    """The window's decimation on the run's grid.
+
+    ``None`` in ``cfg`` (the default of ``MBH_WINDOW_DECIMATE``) means 2 when the data are
+    sampled every 2.5 s or faster, else 1: a lattice coarser than 5 s loses the merger of
+    light binaries. It is 1 as well when half the number of layers would be odd, for which
+    there is no WDM grid.
+    """
+    value = cfg.get("mbh_window_decimate", 1)
+    if value is not None:
+        return int(value)
+    fine = float(general_info.dt) <= 2.5 * (1.0 + 1e-9)
+    return 2 if fine and int(general_info.domain_settings.Nf) % 4 == 0 else 1
+
+
 def resolve_mbh_batched_cfg(mbh, *, domain_settings) -> dict:
     """Plain-value MBH scoring-path config, with the batched-mode consistency rules.
 
@@ -2083,7 +2100,8 @@ def resolve_mbh_batched_cfg(mbh, *, domain_settings) -> dict:
         dict: ``mbh_likelihood`` (``"batched"`` / ``"full"``),
         ``mbh_batch_max_size``, ``mbh_window_before`` / ``_after`` / ``_pad``
         / ``_margin`` (s), ``mbh_waveform_duration`` (s or ``None``) and
-        ``mbh_window_decimate`` (1 on the full path).
+        ``mbh_window_decimate`` (1 on the full path; ``None``: chosen from the
+        data's sampling step, :func:`_mbh_window_decimation`).
 
     Raises:
         ValueError: An unknown ``MBH_LIKELIHOOD``, ``MBH_WINDOW_DECIMATE < 1``,
@@ -2100,8 +2118,8 @@ def resolve_mbh_batched_cfg(mbh, *, domain_settings) -> dict:
     pad = float(mbh.window_pad_days) * 86400.0
     margin = float(mbh.window_margin_days) * 86400.0
     duration = mbh.waveform_duration
-    decimate = int(getattr(mbh, "window_decimate", 1))
-    if decimate < 1:
+    decimate = getattr(mbh, "window_decimate", None)
+    if decimate is not None and int(decimate) < 1:
         raise ValueError(f"MBH_WINDOW_DECIMATE must be >= 1; got {decimate}")
     if mode != "full":
         blockers = _mbh_batched_blockers(
@@ -2671,7 +2689,7 @@ def get_mbh_phenom_gen(general_info, cfg):
         # decimation factor here keeps the two epochs identical.
         waveform_t0, snap = snap_waveform_t0_to_lattice(
             waveform_t0, general_info.data_t0,
-            general_info.dt * int(cfg.get("mbh_window_decimate", 1)),
+            general_info.dt * _mbh_window_decimation(cfg, general_info),
         )
     gen = get_mbh_phenom_wave_gen(
         data_td_settings=general_info.data_td_settings,
@@ -2807,7 +2825,7 @@ def get_mbh_windowed_gen(general_info, cfg):
     orbits = _device_local_orbits(base_orbits, xp, primary)
     wdm = _device_local_domain_settings(general_info.domain_settings, xp, primary)
     pk = cfg["mbh_phenom_kwargs"]
-    decimation = int(cfg.get("mbh_window_decimate", 1))   # MBH_WINDOW_DECIMATE
+    decimation = _mbh_window_decimation(cfg, general_info)   # MBH_WINDOW_DECIMATE
     # Device-local orbits/settings key the device; the cfg values that shape
     # the generator key the configuration (a cfg change must not be served a
     # stale generator).

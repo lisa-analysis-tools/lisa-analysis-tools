@@ -137,6 +137,38 @@ ENV_ALIASES: typing.Dict[str, typing.Tuple[str, ...]] = {
 }
 
 
+#: Environment variables whose feature was removed: name -> what to do instead.
+#: They have no effect. The first fit constructed in a process warns about the ones
+#: that are set (:func:`warn_removed_env`), so that an old script does not seem to
+#: work.
+REMOVED_ENV: typing.Dict[str, str] = {
+    "MIDIT_CHECKPOINT": (
+        "the mid-iteration checkpoint was removed. A run resumes from the last row "
+        "of its store; to lose less work, let it store rows more often (see 'How "
+        "often a run saves' in the stock global fits page of the documentation)"
+    ),
+}
+
+_REMOVED_ENV_WARNED = set()
+
+
+def warn_removed_env() -> None:
+    """Warn once per process, on the first MPI rank, about set :data:`REMOVED_ENV` names."""
+    names = [n for n in REMOVED_ENV if n in os.environ and n not in _REMOVED_ENV_WARNED]
+    if not names:
+        return
+    _REMOVED_ENV_WARNED.update(names)
+    from mpi4py import MPI
+
+    if MPI.COMM_WORLD.Get_rank() == 0:
+        for name in names:
+            warnings.warn(
+                f"{name}={os.environ[name]!r} has no effect: {REMOVED_ENV[name]}.",
+                UserWarning,
+                stacklevel=3,
+            )
+
+
 def _env_lookup(var: str) -> typing.Optional[str]:
     """Raw value for ``var``, falling back to its deprecated aliases.
 
@@ -515,6 +547,7 @@ class StockGlobalFit(GlobalFitSetup):
     ):
         # NOTE: deliberately does NOT call GlobalFitSetup.__init__ —
         # that is the heavy stage, deferred to build().
+        warn_removed_env()
         self.general = general if general is not None else self.default_general()
         self._branch_names: typing.List[str] = []
         # Branches appended with plain branch info (must be targeted by >= 1

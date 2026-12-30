@@ -12,7 +12,6 @@ Semantics that change only when several compute ranks exist (design spec,
 * Eryn ladders adapt once per propose from the pooled swap ratio
   (sum accepted / sum proposed over ranks and repeats); ``tc.time`` advances once
   per propose instead of once per repeat. Ranks never adapt.
-* The mid-iteration checkpoint granularity drops from per leaf to per propose.
 * Eigen / info-matrix tables are rank-local proposal shapes; the sidecar is
   written by the head only. With ``{BRANCH}_EIGEN_ADAPT_POOL`` the add/remove
   family's step-scale adaptation still runs per rank, on the rank's own axes,

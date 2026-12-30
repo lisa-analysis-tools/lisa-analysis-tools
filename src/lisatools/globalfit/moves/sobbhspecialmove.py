@@ -99,8 +99,8 @@ class SOBBHChunkedLikeMove(ResidualAddOneRemoveOneMove):
             ``d_d`` must be 0 (the move adds ``-1/2 <r|r>`` itself). Required.
         m_band_half_width (int): Narrow-band half-width (WDM layers) around each
             chunk's carrier — the chunked scoring path's one live accuracy/speed
-            knob (``SOBBH_M_BAND_HALF_WIDTH``; ctor and settings default 1,
-            launchers 3). Inert under ``lookup`` (production): the lookup comp
+            knob (``SOBBH_M_BAND_HALF_WIDTH``; ctor default 1, stock
+            setting 3). Inert under ``lookup`` (production): the lookup comp
             ignores it and uses its ``lookup_num_m_layers`` band.
         **kwargs: Keyword arguments of :class:`ResidualAddOneRemoveOneMove`.
             ``dcga`` must be ``None`` — the chunked kernel scores against
