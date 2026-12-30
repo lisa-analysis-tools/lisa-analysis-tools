@@ -89,5 +89,6 @@
 
    about/whats_new
    about/coming_from_1.2
+   about/stability
    about/known_issues
    about/todos

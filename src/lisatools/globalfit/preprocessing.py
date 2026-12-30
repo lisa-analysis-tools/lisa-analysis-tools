@@ -73,18 +73,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-level = logging.INFO
-logger.setLevel(level)
-
-if not logger.handlers:
-    handler = logging.StreamHandler()
-    handler.setLevel(level)
-    formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
-    handler.setFormatter(formatter)
-    logger.addHandler(handler)
-    # * Prevent duplicate messages*
-    logger.propagate = False
-
 #: ``COMBINED`` is mojito's pre-summed L1 stream (``data/COMBINED/L1``) --
 #: instrument noise plus every source class in one brick. It is a DATA source,
 #: not a source CLASS: it carries no catalogue, so listing it alongside the

@@ -12,8 +12,7 @@ only imported there). It needs CuPy and a :class:`gbgpu.gbgpu.GBGPU`
 frequency-domain generator.
 
 :class:`GBGrouping`, :func:`gather_gb_samples_cat` and :func:`para_func` are
-the older catalogue chain used only by
-:mod:`lisatools.globalfit.buildcatalog` (never imported); they rely on the
+an older catalogue chain that nothing uses; they rely on the
 retired ``current_info.get_data_psd`` / ``gb_info`` API.
 """
 
@@ -40,6 +39,7 @@ from gbgpu.gbgpu import GBGPU
 from gbgpu.utils.utility import get_N
 
 from lisatools.utils.constants import *
+from lisatools.utils.deprecation import deprecated
 from lisatools.utils.utility import asnumpy
 
 logger = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ class GBGrouping:
     pass
 
 
-# TODO check: keep/remove/document -- only gather_gb_samples_cat uses it (buildcatalog, unimported)
+# TODO check: keep/remove/document -- only gather_gb_samples_cat uses it, which nothing calls
 class GBGrouping:
     """Group MCMC samples that correspond to the same physical galactic binary.
 
@@ -95,7 +95,7 @@ class GBGrouping:
         original_sample_count: int = None,
         samples_so_far: int = None,
     ) -> None:
-
+        deprecated("GBGrouping", "Use gather_gb_samples.")
         dc = deepcopy if copy else (lambda x: x)
         self.current_info = current_info
         self.params = dc(params)
@@ -1066,7 +1066,7 @@ def para_func(i, assigned_groups, bg, cg):
     return [inds_tmp, base_out]
 
 
-# TODO check: keep/remove/document -- only caller buildcatalog (never imported); retired APIs
+# TODO check: keep/remove/document -- nothing calls it; retired APIs
 def gather_gb_samples_cat(current_info, gb_reader, psd_in, gpu, samples_keep=1, thin_by=1):
     """Gather GB chain samples and group them into per-source detections.
 
@@ -1086,7 +1086,7 @@ def gather_gb_samples_cat(current_info, gb_reader, psd_in, gpu, samples_keep=1, 
     Returns:
         :class:`GBGrouping` with grouped samples ready for catalog output.
     """
-
+    deprecated("gather_gb_samples_cat", "Use gather_gb_samples.")
     gb = GBGPU(use_gpu=True)
     xp.cuda.runtime.setDevice(gpu)
 

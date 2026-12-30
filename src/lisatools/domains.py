@@ -39,6 +39,13 @@ plan-cache wipe inside the FD -> WDM transform; default off), ``WDM_BUILD_KIND``
 
 from __future__ import annotations
 
+__all__ = [
+    "DomainBase", "DomainBaseArray", "DomainSettingsBase", "FDSettings", "FDSignal",
+    "get_available_domains", "get_stft_settings", "pad_td_signal", "place_td_signal_on_grid",
+    "STFTSettings", "STFTSignal", "TDSettings", "TDSignal", "WDMLookupTable", "WDMSettings",
+    "WDMSignal",
+]
+
 import copy
 import math
 import warnings
@@ -91,6 +98,12 @@ _WDM_LAYER_BUDGET = 256 * 1024 * 1024
 # Opt-in restoration of the per-transform cuFFT plan-cache wipe (see
 # wdmtransform). Default OFF: it cost 172 ms/call and the cache never hit.
 _WDM_CLEAR_FFT_CACHE = os.environ.get("LISATOOLS_WDM_CLEAR_FFT_CACHE", "0") not in ("0", "", "false", "False")
+
+
+def _check_settings(settings, kind) -> None:
+    """Raise a ``TypeError`` unless ``settings`` is of the class ``kind``."""
+    if not isinstance(settings, kind):
+        raise TypeError(f"Expected {kind.__name__}; got {type(settings).__name__}.")
 
 
 @dataclasses.dataclass
@@ -252,7 +265,9 @@ class DomainBase:
         else:
             self._stft = signal.stft
 
-        assert len(arr.shape) >= len(self.basis_shape_active)
+        if len(arr.shape) < len(self.basis_shape_active):
+            raise ValueError(f"The array has the shape {arr.shape}; a {type(self).__name__} needs at "
+                             f"least the axes {self.basis_shape_active}.")
         if len(arr.shape) == len(self.basis_shape_active):
             arr = arr[None, ...]
 
@@ -1050,22 +1065,23 @@ class TDSignal(DomainBase, TDSettings):
             FDSignal: Shape ``outer_shape + (N_active,)`` of the target settings.
 
         Raises:
-            AssertionError: If ``settings`` is not an :class:`FDSettings` or its FFT
-                length does not match ``N``.
+            TypeError: If ``settings`` is not an :class:`FDSettings`.
+            ValueError: If its FFT length does not match ``N``.
         """
         if window is None:
             window = self.xp.ones(self.arr.shape, dtype=float)
 
         if settings is not None:
-            assert isinstance(settings, FDSettings)
+            _check_settings(settings, FDSettings)
             # Integer-length check against the target df (robust vs the old
             # float df == df comparison); the caller must pre-pad the signal
             # so the FFT length matches -- no silent padding here.
             n_fft = round(1 / (settings.df * self.dt))
-            assert self.N == n_fft, (
-                f"Signal length ({self.N}) != target FFT length ({n_fft}). "
-                f"Caller must pre-pad the signal."
-            )
+            if self.N != n_fft:
+                raise ValueError(
+                    f"Signal length ({self.N}) != target FFT length ({n_fft}). "
+                    f"Caller must pre-pad the signal."
+                )
             fd_arr = self.xp.fft.rfft(self.arr * window, axis=-1) * self.dt
             fd_settings = settings
 
@@ -1096,12 +1112,12 @@ class TDSignal(DomainBase, TDSettings):
         Raises:
             ValueError: If ``settings`` is ``None`` or the signal has fewer than
                 ``NT * nperseg`` samples.
-            AssertionError: If ``settings`` is not an :class:`STFTSettings` or the
-                segment length is not a multiple of ``dt``.
+            TypeError: If ``settings`` is not an :class:`STFTSettings`.
+            ValueError: If the segment length is not a multiple of ``dt``.
         """
         if settings is None:
             raise ValueError("Must provide STFTSettings for stft transform.")
-        assert isinstance(settings, STFTSettings)
+        _check_settings(settings, STFTSettings)
         big_dt = settings.dt
 
         # Validate that big_dt is an integer multiple of self.dt
@@ -1158,14 +1174,14 @@ class TDSignal(DomainBase, TDSettings):
 
         Raises:
             ValueError: If ``settings`` is ``None``.
-            AssertionError: If ``settings`` is not a :class:`WDMSettings`.
+            TypeError: If ``settings`` is not a :class:`WDMSettings`.
         """
         if window is None:
             window =self.xp.ones(self.arr.shape, dtype=float)
 
         if settings is None:
             raise ValueError("Must provide WDMSettings for WDM transform.")
-        assert isinstance(settings, WDMSettings)
+        _check_settings(settings, WDMSettings)
 
         # go to frequency domain then wavelets
         return self.fft(settings=None, window=window).transform(settings)
@@ -1263,7 +1279,7 @@ def pad_td_signal(
         as the inputs (the inputs themselves when no padding is needed).
 
     Raises:
-        AssertionError: For batched input whose sources need different left padding.
+        ValueError: For batched input whose sources need different left padding.
     """
     xp = get_array_module(signals)
 
@@ -1273,10 +1289,11 @@ def pad_td_signal(
     else:
         n_to_data_t0 = xp.rint((times[:, 0] - data_t0) / dt).astype(int)
         n_left_per_bin = n_to_data_t0 % align_samples
-        assert xp.all(n_left_per_bin == n_left_per_bin[0]), (
-            "Batched pad_td_signal: sources produce different n_left values — "
-            "ensure time grids are snapped to the dt grid before padding."
-        )
+        if not xp.all(n_left_per_bin == n_left_per_bin[0]):
+            raise ValueError(
+                "Batched pad_td_signal: sources produce different n_left values — "
+                "ensure time grids are snapped to the dt grid before padding."
+            )
         n_left = int(n_left_per_bin[0])
 
     N = times.shape[-1]
@@ -1700,7 +1717,7 @@ class FDSignal(FDSettings, DomainBase):
         settings: :class:`FDSettings` describing the frequency grid and band.
 
     Raises:
-        AssertionError: If the last axis is neither ``N_active`` nor ``N``.
+        ValueError: If the last axis is neither ``N_active`` nor ``N``.
 
     Example:
         >>> import numpy as np
@@ -1715,7 +1732,9 @@ class FDSignal(FDSettings, DomainBase):
         FDSettings.__init__(self, *settings.args, **settings.kwargs)
         DomainBase.__init__(self, arr)
         if self.arr.shape[-1] != self.N_active:
-            assert arr.shape[-1] == self.N
+            if arr.shape[-1] != self.N:
+                raise ValueError(f"The last axis of an FDSignal must have {self.N_active} (active band) "
+                                 f"or {self.N} bins; got {arr.shape[-1]}.")
             _arr = self._arr.copy()
             del self._arr
             self.arr = _arr[:, self.active_slice]
@@ -1744,7 +1763,8 @@ class FDSignal(FDSettings, DomainBase):
             ``N - 1`` bins (not ``N``) and the band lands one bin low; with
             ``ind_min == 0`` the left width is negative and ``pad`` raises.
         """
-        assert arr.ndim >= 2
+        if arr.ndim < 2:
+            raise ValueError(f"Expected an array (channel, frequency); got the shape {arr.shape}.")
         pad_width = [(0, 0)] * (arr.ndim - 1) + [
             (self.ind_min - 1, self.N - 1 - self.ind_max)
         ]
@@ -1872,11 +1892,11 @@ class FDSignal(FDSettings, DomainBase):
 
         Raises:
             ValueError: If ``settings`` is ``None``.
-            AssertionError: If ``settings`` is not a :class:`WDMSettings`.
+            TypeError: If ``settings`` is not a :class:`WDMSettings`.
         """
         if settings is None:
             raise ValueError("Must provide WDMSettings for WDM transform.")
-        assert isinstance(settings, WDMSettings)
+        _check_settings(settings, WDMSettings)
         # MULTI-GPU (2026-10-09): run the whole transform on the device that
         # OWNS this signal, with the settings' cached arrays (window, fold
         # map) brought there through the host. They live on the settings
@@ -2433,13 +2453,12 @@ class STFTSettings(DomainSettingsBase):
             int: ``round(dt / small_dt)``.
 
         Raises:
-            AssertionError: If ``dt`` is not an integer multiple of ``small_dt``.
+            ValueError: If ``dt`` is not an integer multiple of ``small_dt``.
         """
         nperseg = round(self.dt / small_dt)
 
-        assert (
-            abs(nperseg * small_dt - self.dt) < 1e-10 * self.dt
-        ), f"big_dt={self.dt} must be an integer multiple of dt={small_dt}"
+        if not abs(nperseg * small_dt - self.dt) < 1e-10 * self.dt:
+            raise ValueError(f"big_dt={self.dt} must be an integer multiple of dt={small_dt}")
 
         return nperseg
 
@@ -2589,7 +2608,7 @@ class STFTSignal(STFTSettings, DomainBase):
         settings: :class:`STFTSettings` describing the time-frequency grid.
 
     Raises:
-        AssertionError: If the last axis is neither ``NF_active`` nor ``NF``.
+        ValueError: If the last axis is neither ``NF_active`` nor ``NF``.
 
     Example:
         >>> import numpy as np
@@ -2608,10 +2627,11 @@ class STFTSignal(STFTSettings, DomainBase):
         # Frequency axis is the LAST one (trailing axes are (NT, NF_active)).
         # Accept a full-NF array and slice it down to the active band.
         if self.arr.shape[-1] != self.NF_active:
-            assert arr.shape[-1] == self.NF, (
-                f"STFTSignal array last axis must be NF_active "
-                f"({self.NF_active}) or NF ({self.NF}); got {arr.shape[-1]}."
-            )
+            if arr.shape[-1] != self.NF:
+                raise ValueError(
+                    f"STFTSignal array last axis must be NF_active "
+                    f"({self.NF_active}) or NF ({self.NF}); got {arr.shape[-1]}."
+                )
             _arr = self._arr.copy()
             del self._arr
             self.arr = _arr[..., self.active_slice]
@@ -2816,7 +2836,7 @@ class WDMSettings(DomainSettingsBase):
 
     Raises:
         ValueError: If ``Nf`` or ``Nt`` is odd, or a band edge is negative.
-        AssertionError: If ``window`` is given without ``omega`` or with a length
+        ValueError: If ``window`` is given without ``omega`` or with a length
             other than ``Nt``.
 
     Attributes:
@@ -2914,8 +2934,10 @@ class WDMSettings(DomainSettingsBase):
             self.setup_window()
         else:
             # assert norm is not None, "Must provide norm if providing window."
-            assert omega is not None, "Must provide omega if providing window."
-            assert len(window) == self.Nt
+            if omega is None:
+                raise ValueError("Must provide omega if providing window.")
+            if len(window) != self.Nt:
+                raise ValueError(f"The window must have Nt = {self.Nt} samples; got {len(window)}.")
             self.window = window
             # self.norm = norm
             self.omega = omega
@@ -4213,7 +4235,7 @@ class WDMSignal(WDMSettings, DomainBase):
         settings: :class:`WDMSettings` describing the wavelet grid.
 
     Raises:
-        AssertionError: If a mismatched axis is not the full ``Nf`` / ``Nt``.
+        ValueError: If a mismatched axis is not the full ``Nf`` / ``Nt``.
 
     Example:
         >>> import numpy as np
@@ -4244,13 +4266,17 @@ class WDMSignal(WDMSettings, DomainBase):
         # freq layers
         if self.arr.shape[-2] != self.Nf_active or self.arr.shape[-1] != self.Nt_active:
             if self.arr.shape[-2] != self.Nf_active:
-                assert arr.shape[-2] == self.Nf
+                if arr.shape[-2] != self.Nf:
+                    raise ValueError(f"The frequency axis of a WDMSignal must have {self.Nf_active} "
+                                     f"(active) or {self.Nf} layers; got {arr.shape[-2]}.")
                 f_slice = self.active_slice_f
             else:
                 f_slice = slice(None)
 
             if self.arr.shape[-1] != self.Nt_active:
-                assert arr.shape[-1] == self.Nt
+                if arr.shape[-1] != self.Nt:
+                    raise ValueError(f"The time axis of a WDMSignal must have {self.Nt_active} "
+                                     f"(active) or {self.Nt} pixels; got {arr.shape[-1]}.")
                 t_slice = self.active_slice_t
             else:
                 t_slice = slice(None)
@@ -4304,7 +4330,7 @@ class WDMSignal(WDMSettings, DomainBase):
 
         Raises:
             ValueError: If the active band is not the full ``[0, Nf - 1]``.
-            AssertionError: If ``settings`` is not the rFFT grid of ``N`` samples.
+            ValueError: If ``settings`` is not the rFFT grid of ``N`` samples.
         """
         if self.settings.Nf_active != self.settings.Nf:
             raise ValueError(
@@ -4331,8 +4357,9 @@ class WDMSignal(WDMSettings, DomainBase):
         else:
             Nfd = len(_tmp_fd := np.fft.rfftfreq(self.N, self.data_dt))
             df = _tmp_fd[1] - _tmp_fd[0]
-            assert settings.N == Nfd
-            assert settings.df == df
+            if settings.N != Nfd or settings.df != df:
+                raise ValueError(f"The target must be the FFT grid of the data, N = {Nfd} and "
+                                 f"df = {df}; got N = {settings.N} and df = {settings.df}.")
 
         base_window = self.window.copy()
 
@@ -4464,7 +4491,8 @@ class WDMSignal(WDMSettings, DomainBase):
             if fig is None and ax is None:
                 fig, ax = plt.subplots(self.nchannels, 1, sharex=True, sharey=True)
             else:
-                assert ax is not None
+                if ax is None:
+                    raise ValueError("Give ax together with fig.")
 
             try:
                 len(ax)
@@ -4489,7 +4517,8 @@ class WDMSignal(WDMSettings, DomainBase):
                 ax_i.set_ylabel(channel)
 
         else:
-            assert index is not None and fig is not None and ax is not None
+            if fig is None or ax is None:
+                raise ValueError("Give fig and ax together with index.")
             z = self.arr[index]
             x, y = self.t_arr_edges, self.f_arr_edges
             x = self.get(x)

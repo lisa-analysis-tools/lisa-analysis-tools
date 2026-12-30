@@ -2,6 +2,11 @@
 
     python tests/run_each.py                        # all files, one at a time
     python tests/run_each.py -j 3 tests/test_a*.py  # these files, three at a time
+    python tests/run_each.py -j 3 --tier library    # the library without the global fit: 3 minutes
+    python tests/run_each.py --tier cluster --list  # only name the files
+
+The tiers are "library", "globalfit" (whatever uses the global fit or its scripts) and "cluster"
+(more than 6 GB of memory, or skipped without a GPU, private data or a switch).
 
 A test file cannot change the environment or the memory of the next one this way. A file that
 takes too long or too much memory is stopped, and counts as failed; the others go on. The
@@ -16,6 +21,26 @@ import signal
 import subprocess
 import sys
 import time
+
+
+#: Files of the tier "cluster". The other two tiers are told apart by what a file mentions.
+CLUSTER = {
+    # 6 to 13 GB of memory each
+    "test_emri_tof_feed.py", "test_gb_wdm_comp_build.py", "test_mbh_windowed_signal_gen.py",
+    "test_sobbh_chunked_move.py", "test_sobbh_lookup_move.py",
+    # need mojito data, or the output of a run
+    "test_global_fit_signal_gen_mojito.py", "test_ltt_averaging.py", "test_monitor_from_tar_e2e.py",
+    # minutes long; switched on with RUN_GF_PARA_INTEGRATION=1 and RUN_GF_GB_SMOKE=1
+    "test_gb_para_search_integration.py", "test_multirank_gb_smoke.py",
+}
+
+
+def tier(path):
+    """The tier of a test file."""
+    if os.path.basename(path) in CLUSTER:
+        return "cluster"
+    with open(path) as f:
+        return "globalfit" if re.search(r"globalfit|global_fit|\bscripts\b", f.read()) else "library"
 
 
 def group_rss(pgid):
@@ -56,6 +81,8 @@ class Run:
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("files", nargs="*")
+    parser.add_argument("--tier", choices=["library", "globalfit", "cluster"], help="only these files")
+    parser.add_argument("--list", action="store_true", help="name the files and stop")
     parser.add_argument("-j", type=int, default=1, help="files at a time")
     parser.add_argument("--timeout", type=float, default=1200, help="seconds per file")
     parser.add_argument("--memory", type=float, default=8, help="GB per file")
@@ -69,6 +96,11 @@ def main():
                                  glob.glob(os.path.join(here, "reference", "test_*.py")))
     waiting = [f for f in files if os.path.basename(f) not in args.skip + args.alone]
     alone = [f for f in files if os.path.basename(f) in args.alone]
+    if args.tier:
+        waiting, alone = ([f for f in some if tier(f) == args.tier] for some in (waiting, alone))
+    if args.list:
+        print(*waiting, *alone, sep="\n")
+        return 0
     out = os.path.abspath(args.out)
     if not args.files:
         os.chdir(os.path.dirname(here))

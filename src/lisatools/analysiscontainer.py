@@ -33,6 +33,8 @@ Example:
 
 from __future__ import annotations
 
+__all__ = ["AnalysisContainer", "AnalysisContainerArray"]
+
 import math
 import os
 import warnings

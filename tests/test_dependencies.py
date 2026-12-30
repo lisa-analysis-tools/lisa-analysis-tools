@@ -13,8 +13,8 @@ PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
 IMPORT_NAME = {"mojito-processor": "MojitoProcessor", "pyyaml": "yaml"}
 
 # Nothing imports these. They are old code that is to be removed.
-OLD = {"mojito_detector.py", "globalfit/buildcatalog.py", "globalfit/diagnosticplot.py",
-       "globalfit/generatefuncs.py", "globalfit/mbhsearch.py", "globalfit/moves/gb_likelihood.py"}
+OLD = {"globalfit/diagnosticplot.py", "globalfit/generatefuncs.py", "globalfit/mbhsearch.py",
+       "globalfit/moves/gb_likelihood.py"}
 
 
 def declared(requirements):

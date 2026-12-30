@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-from lisatools.sampling.warmstart_proposal import (
+from lisatools.globalfit.warmstart.proposal import (
     CIRCULAR_COLS,
     COLUMN_NAMES,
     F0_WINDOW_GUARD_NSIGMA,

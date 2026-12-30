@@ -95,6 +95,7 @@ from eryn.moves.tempering import TemperatureControl, make_ladder
 from eryn.prior import ProbDistContainer
 
 from ..sources.utils import icrs_to_ecliptic, evolve_galactic_binary
+from ..utils.deprecation import deprecated
 from ..utils.utility import asnumpy
 from .moves import (
     FunctionMove,
@@ -9255,6 +9256,7 @@ class GBMoveBuilder(SourceMoveBuilder):
         include_refit: bool = True,
         pe_move_names: typing.Optional[list] = None,
     ):
+        deprecated("GBMoveBuilder", "Use build_gb_moves.")
         super().__init__(branch_name="gb")
         self.Tmax = Tmax
         self.include_search = include_search
@@ -9286,6 +9288,7 @@ class VGBMoveBuilder(SourceMoveBuilder):
     branch_name = "vgb"
 
     def __init__(self, *, Tmax: float = 1e6):
+        deprecated("VGBMoveBuilder", "Use build_vgb_moves.")
         super().__init__(branch_name="vgb")
         self.Tmax = Tmax
 
@@ -9314,6 +9317,7 @@ class PSDMoveBuilder(SourceMoveBuilder):
         permute_every: int = 50,
         Tmax: float = 1e6,
     ):
+        deprecated("PSDMoveBuilder", "Use build_noise_moves.")
         super().__init__(branch_name=(sampled_branches or ["psd"])[0])
         self.sampled_branches = sampled_branches
         self.num_repeats = num_repeats

@@ -54,6 +54,8 @@ import numpy as np
 from eryn.state import Branch as eryn_Branch
 from eryn.state import State as eryn_State
 
+from ..utils.deprecation import deprecated
+
 logger = logging.getLogger(__name__)
 
 
@@ -2852,7 +2854,7 @@ class AllGFBranchInfo:
     """
 
     def __init__(self, branch_1, branch_2):
-
+        deprecated("AllGFBranchInfo", "Use fit.add_branch(name, ...).")
         for key in [
             "name",
             "ndims",
@@ -2973,6 +2975,9 @@ class GFBranchInfo:
     nleaves_min: int
     branch_state: eryn_State = None
     branch_backend: eryn_Backend = None
+
+    def __post_init__(self):
+        deprecated("GFBranchInfo", "Use fit.add_branch(name, ...).", stacklevel=2)
 
     def __add__(self, branch_2):
         return AllGFBranchInfo(self, branch_2)

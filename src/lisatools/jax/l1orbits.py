@@ -100,7 +100,7 @@ def interpolate_n(query_t, link_idx, t_grid, n_grid):
         query_t, link_idx
     )
 
-# TODO check: keep/remove/document -- no callers in lisatools/tests/LATW (only a copy in mojito_detector.py); not reached by the 9mo/12mo runs
+# TODO check: keep/remove/document -- no callers in lisatools/tests/LATW; not reached by the 9mo/12mo runs
 @jax.tree_util.register_pytree_node_class
 class JAXL1Orbits(L1Orbits):
     """LISA Orbits from Mojito L1 File structure with JAX support.
