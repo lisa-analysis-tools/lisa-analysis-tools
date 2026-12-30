@@ -39,6 +39,17 @@ HOW
 ``GF_MONITOR_RANK=1`` arms it (the 6mo/1yr v9 launchers add the task and
 set it). Off, or with no split configured, the saver keeps the old
 in-process hook.
+
+THE BUILD GUARD (2026-10-20, after the 9mo job-795 OOM on node B)
+------------------------------------------------------------------
+Every build now runs in a guarded CHILD PROCESS (:mod:`.buildguard`):
+``oom_score_adj`` 1000 and a data rlimit in the child, its RSS and the
+node's MemAvailable watched from here, the child -- never this rank --
+SIGKILLed past ``GF_MONITOR_MEM_LIMIT_GB`` / below
+``GF_MONITOR_MIN_AVAIL_GB``. An oversized build costs one page, not a
+compute rank, and never this rank (whose death tears the job down).
+``GF_MONITOR_BUILD_CHILD=0`` restores the in-process build. Each build logs
+the node's MemAvailable at start and end and the child's peak RSS.
 """
 
 from __future__ import annotations
@@ -179,8 +190,55 @@ def _configure_logging():
                    "- %(message)s")
 
 
+def _guarded_build(i, run_dir, env, *, target, run_child, drain):
+    """One build in the guarded child (:mod:`.buildguard`), logged here.
+    Returns ``True`` when a page/snapshot was built. Never raises."""
+    from . import _memprobe as mp
+    from . import buildguard as bg
+
+    try:
+        a0 = mp.mem_available_bytes()
+        s = bg.guard_settings(env, avail=a0)
+        logger.info(
+            "[GF_MONITOR_RANK] build after save %d starting in a child: node "
+            "MemAvailable %s GB, child limit %s GB, abort below %s GB available "
+            "(timeout %.0f s).", i, mp.fmt_gb(a0), mp.fmt_gb(s["limit"]),
+            mp.fmt_gb(s["min_avail"]), s["timeout"])
+        kw = {} if target is None else {"target": target}
+        r = run_child(run_dir, environ=env, on_poll=drain, **kw)
+    except Exception as e:  # noqa: BLE001 -- never abort the run
+        logger.warning("[GF_MONITOR_RANK] build after save %d failed to run "
+                       "(%s: %s); the run is unaffected.", i, type(e).__name__, e)
+        return False
+    end = (f"node MemAvailable {mp.fmt_gb(r.avail_end)} GB at the end "
+           f"({mp.fmt_gb(r.avail_start)} GB at the start)")
+    if r.status == "ok":
+        logger.info("[GF_MONITOR_RANK] page+snapshot after save %d in %.1f s, "
+                    "peak RSS %s GB; %s.", i, r.elapsed, mp.fmt_gb(r.peak_rss), end)
+        return True
+    if r.status == "nothing":
+        logger.info("[GF_MONITOR_RANK] build after save %d produced nothing "
+                    "(both products off); %s.", i, end)
+        return False
+    if r.status == "aborted":
+        logger.warning(
+            "[GF_MONITOR_RANK] build after save %d ABORTED: child RSS %s GB / node "
+            "available %s GB (limit %s GB, floor %s GB; %s) -- the run is "
+            "unaffected. %s.", i, mp.fmt_gb(r.abort_rss), mp.fmt_gb(r.abort_avail),
+            mp.fmt_gb(r.limit), mp.fmt_gb(r.min_avail), r.reason, end)
+        return False
+    logger.warning(
+        "[GF_MONITOR_RANK] build after save %d %s after %.1f s (%s; peak RSS %s GB) "
+        "-- the run is unaffected. %s.", i,
+        {"timeout": "TIMED OUT", "memory": "hit its memory limit",
+         "spawn_failed": "could not start its child"}.get(r.status, "failed in the child"),
+        r.elapsed, r.reason or f"exit {r.returncode}", mp.fmt_gb(r.peak_rss), end)
+    return False
+
+
 def run_monitor_rank(world, *, build=None, environ=None, poll_s=2.0,
-                     sleep=time.sleep, hide_gpus=True) -> int:
+                     sleep=time.sleep, hide_gpus=True, child=None,
+                     build_target=None, run_child=None) -> int:
     """The monitor rank's whole life. Returns the number of builds.
 
     ``build(run_dir)`` defaults to :func:`.hooks.build_products`. The loop
@@ -188,6 +246,12 @@ def run_monitor_rank(world, *, build=None, environ=None, poll_s=2.0,
     blocking in ``recv``, because the barrier -- not a message -- is what
     says the run is over: it completes only once every run rank, the saver
     included, has finished.
+
+    THE BUILD GUARD: with no ``build`` given, each build runs in a guarded
+    child process (:func:`.buildguard.run_build_child`) unless
+    ``GF_MONITOR_BUILD_CHILD=0``; ``child=True/False`` overrides both.
+    ``build_target`` (``"module:function"``) is what the child calls (default
+    the shared builder); ``run_child`` replaces the guard itself (tests).
     """
     env = os.environ if environ is None else environ
     _configure_logging()
@@ -196,7 +260,13 @@ def run_monitor_rank(world, *, build=None, environ=None, poll_s=2.0,
         # anything initialises CUDA, so no context lands on a compute
         # rank's card.
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
-    if build is None:
+    from . import buildguard as _bg
+
+    use_child = (child if child is not None
+                 else (build is None and _bg.build_child_enabled(env)))
+    if run_child is None:
+        run_child = _bg.run_build_child
+    if build is None and not use_child:
         from .hooks import build_products as build
     src = _any_source()
     barrier = world.Ibarrier()
@@ -204,15 +274,23 @@ def run_monitor_rank(world, *, build=None, environ=None, poll_s=2.0,
     last_built = 0
     builds = 0
     logger.info("[GF_MONITOR_RANK] rank %d: monitor rank up (GF_MONITOR_ITER="
-                "%d, GF_MONITOR_AFTER_SAVE=%s).", int(world.Get_rank()),
-                _every(env), env.get("GF_MONITOR_AFTER_SAVE", "0"))
-    while True:
+                "%d, GF_MONITOR_AFTER_SAVE=%s, builds %s).", int(world.Get_rank()),
+                _every(env), env.get("GF_MONITOR_AFTER_SAVE", "0"),
+                "in a guarded child (GF_MONITOR_BUILD_CHILD=1)" if use_child
+                else "in this process")
+
+    def _drain():
+        """Keep receiving notices while a child builds (newest wins)."""
+        nonlocal latest
         try:
             while world.iprobe(source=src, tag=MONITOR_TAG):
                 latest = world.recv(source=src, tag=MONITOR_TAG)
         except Exception as e:  # noqa: BLE001
             logger.warning("[GF_MONITOR_RANK] receive failed (%s: %s).",
                            type(e).__name__, e)
+
+    while True:
+        _drain()
         if barrier.Test():
             # Every run rank has finished. A notice can still be in flight
             # (an eager send completes on the sender before it is
@@ -233,7 +311,18 @@ def run_monitor_rank(world, *, build=None, environ=None, poll_s=2.0,
         i = int(latest["saved"])
         run_dir = os.path.dirname(os.path.abspath(latest["store"]))
         last_built = i
+        if use_child:
+            if _guarded_build(i, run_dir, env, target=build_target,
+                              run_child=run_child, drain=_drain):
+                builds += 1
+            continue
+        from . import _memprobe as _mp
+
         st = time.perf_counter()
+        _a0 = _mp.mem_available_bytes()
+        if _a0 is not None:
+            logger.info("[GF_MONITOR_RANK] build after save %d starting in this "
+                        "process: node MemAvailable %s GB.", i, _mp.fmt_gb(_a0))
         try:
             out = build(run_dir)
         except (Exception, SystemExit) as e:  # noqa: BLE001 -- never abort the run
@@ -244,9 +333,11 @@ def run_monitor_rank(world, *, build=None, environ=None, poll_s=2.0,
         if out is None:
             continue
         builds += 1
+        _a1 = _mp.mem_available_bytes()
         logger.info("[GF_MONITOR_RANK] page+snapshot after save %d in %.1f s "
-                    "(%d built; no save waits on this rank).", i,
-                    time.perf_counter() - st, builds)
+                    "(%d built; no save waits on this rank)%s.", i,
+                    time.perf_counter() - st, builds,
+                    "" if _a1 is None else f"; node MemAvailable {_mp.fmt_gb(_a1)} GB")
     logger.info("[GF_MONITOR_RANK] run finished; monitor rank exiting after "
                 "%d build(s).", builds)
     return builds

@@ -133,6 +133,11 @@ GEN_HELPERS = ("mark_stages", "_zoom_its", "_last_written", "_backup_group",
                "_src_cat_to_sampling_emri", "_src_cat_to_sampling_sobbh",
                "_src_cat_row", "_src_load_catalogue", "_src_pool_window",
                "walker_color", "plot_walker_lines")
+#: Generator helpers that call another top-level helper: naming one (here or in
+#: any caller's own list) brings its dependencies along. ``_over_read_cap`` is the
+#: read budget (2026-10-20, docs/monitor-memory-audit.md).
+GEN_HELPER_DEPS = {"_row": ("_over_read_cap",), "_safe": ("_over_read_cap",),
+                   "_opt": ("_over_read_cap",)}
 #: ... and its top-level plain-data constants (literals, ``dict(...)`` of literals).
 GEN_CONSTS = ("_SRC_BRANCH_SPECS", "WALKER_COLORS", "WALKER_OTHER_COLOR", "WALKER_MEAN_COLOR")
 #: The fixed-dimension source branches the "Other Sources" table covers.
@@ -226,6 +231,9 @@ def _generator_functions(ns: dict, names=GEN_HELPERS, consts=None) -> dict:
 
     if consts is None:                    # a caller naming its own helpers names its constants
         consts = GEN_CONSTS if names is GEN_HELPERS else ()
+    names = tuple(names)
+    names += tuple(sorted({d for n in names for d in GEN_HELPER_DEPS.get(n, ())}
+                          - set(names)))
     path = generator_path()
     with open(path, encoding="utf-8") as fh:
         tree = ast.parse(fh.read(), filename=path)

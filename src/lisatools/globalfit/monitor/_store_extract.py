@@ -71,6 +71,30 @@ FULL_ALWAYS = ("inds/gb", "inds/vgb")
 # all-rung sub_backend/gb/chain (~22 MB/iteration) that dominates the
 # LAST_K_ONLY family (measured on the 3mo_v8 it-182 extract, 2026-09-05).
 COLD_DEEP = ("chain/gb", "chain/vgb")
+# BOUNDED READS (2026-10-20, after the 9mo job-795 OOM audit,
+# docs/monitor-memory-audit.md). A dataset copied WHOLE used to be read whole
+# (``src[name][...]``) and handed to ``create_dataset(data=...)``: up to
+# SIZE_CAP (600 MB) per unlisted dataset, and ``inds/gb`` (FULL_ALWAYS) at its
+# whole preallocated capacity whatever its size -- both growing with the run.
+# Above WHOLE_READ_CAP the copy now goes in row blocks of at most BLOCK_BYTES,
+# aligned to the source's row chunking, into a dataset of the SAME shape,
+# dtype, compression and (auto) chunk layout. The extract's content is
+# unchanged; the extract's peak memory is one block (or one last-K row).
+WHOLE_READ_CAP = 64 * 1024 * 1024
+BLOCK_BYTES = 64 * 1024 * 1024
+
+
+def _block_rows(obj, budget=None):
+    """Rows per block for a blockwise copy of ``obj``: at most ``budget``
+    (default :data:`BLOCK_BYTES`) bytes, a whole number of the source's row
+    chunks when it is chunked."""
+    budget = BLOCK_BYTES if budget is None else budget
+    row = int(np.prod(obj.shape[1:])) * obj.dtype.itemsize if obj.ndim > 1 else obj.dtype.itemsize
+    step = max(1, int(budget) // max(row, 1))
+    c0 = int(obj.chunks[0]) if obj.chunks else 1
+    if 1 < c0 <= step:
+        step = (step // c0) * c0          # whole chunks, still within the budget
+    return step
 
 
 def _wanted_rows(ds, keep, it):
@@ -161,12 +185,29 @@ def extract(src_path, dst_path, keep, fallback_path=None, cold_keep=None,
         if obj.shape == ():  # scalar
             val = _read(name, ())
             d = dst.create_dataset(name, data=val if val is not None else 0)
-        elif not partial:
+        elif not partial and (raw <= WHOLE_READ_CAP or obj.dtype.kind == "O"):
             val = _read(name, Ellipsis)
             if val is None:
                 val = np.zeros(obj.shape, dtype=obj.dtype)
             d = dst.create_dataset(name, data=val, **_filters(obj))
             stats["full"] += 1
+        elif not partial:
+            # Whole copy in bounded row blocks (see WHOLE_READ_CAP). chunks=True
+            # is what ``create_dataset(data=..., compression=...)`` picked too,
+            # for the same shape, so the extract's layout is unchanged; a block
+            # that cannot be read stays at the fill value (zeros), as the
+            # whole-read fallback wrote.
+            d = dst.create_dataset(name, shape=obj.shape, dtype=obj.dtype,
+                                   chunks=True, **_filters(obj))
+            step = _block_rows(obj)
+            for lo in range(0, obj.shape[0], step):
+                hi = min(lo + step, obj.shape[0])
+                val = _read(name, slice(lo, hi))
+                if val is not None:
+                    d[lo:hi] = val
+                del val
+            stats["full"] += 1
+            stats["blocked"] = stats.get("blocked", 0) + 1
         else:
             chunks = (1,) + tuple(min(s, c) for s, c in
                                   zip(obj.shape[1:],
@@ -215,9 +256,10 @@ def extract(src_path, dst_path, keep, fallback_path=None, cold_keep=None,
     if fb is not None:
         fb.close()
     out = os.path.getsize(dst_path)
-    print(f"[extract] done: {stats['full']} full + {stats['partial']} "
-          f"partial datasets; {stats['bytes_in']/1e9:.2f} GB raw -> "
-          f"{out/1e6:.0f} MB on disk")
+    print(f"[extract] done: {stats['full']} full ({stats.get('blocked', 0)} "
+          f"copied in <= {BLOCK_BYTES // 1048576} MB row blocks) + "
+          f"{stats['partial']} partial datasets; {stats['bytes_in']/1e9:.2f} GB "
+          f"raw -> {out/1e6:.0f} MB on disk")
 
 
 def main():
