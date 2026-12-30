@@ -246,8 +246,9 @@ print(covariance.sens_mat.shape)             # channel, channel, frequency, time
 ```
 
 `run.sensitivity` rebuilds the noise covariance of one walker from its noise parameters, with the
-noise model that the file describes. For a fit with unequal arms, the light travel times are not
-in the file; the error message says how to pass them.
+noise model that the file describes. For a fit with unequal arms, the file holds the light travel
+times that the fit used, one set for every time step of the grid. Older files do not; the error
+message then says how to pass them.
 
 ## 6. The residual and a template
 
