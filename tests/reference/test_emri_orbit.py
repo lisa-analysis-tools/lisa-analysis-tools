@@ -3,7 +3,8 @@
 Needs FastEMRIWaveforms (FEW), but not its large file of mode amplitudes; those are in
 ``test_emri.py``, which uses the same sources. The trajectories are integrated with the
 settings of the long runs (``EMRI_INSPIRAL_KWARGS`` and an integrator tolerance of 1e-11,
-which FEW's waveforms use unless told otherwise).
+which FEW's waveforms use unless told otherwise). The record is of FEW 2; ``few_versions.py``
+compares FEW 3 with it.
 
 Pinned: the time to plunge, the orbit and the phases at fixed times, the frequencies and
 their derivatives, the dense output, the angles for FEW and for the response, and the domain
@@ -64,6 +65,14 @@ def dense(knots, coefficients, t):
             "dense_coefficients": elsewhere(norms(coefficients, axis=0), None)}
 
 
+def skip_with_few3(test):
+    """The records are those of the branch of FEW 2, to more digits than two codes share."""
+    from lisatools.sources.emri import _few3
+
+    if _few3.fits():
+        test.skipTest("few_versions.py compares FEW 3 with FEW 2")
+
+
 def by_column(values):
     """Values compared with the largest entry of their column."""
     return scaled(values, np.abs(values).max(axis=0))
@@ -80,35 +89,55 @@ def harmonics(tracks):
 @functools.lru_cache(maxsize=1)
 def inspiral():
     """FEW's module of trajectories. It takes 0.6 GB, so there is one for all orbits."""
-    from few.trajectory.inspiral import EMRIInspiral
-
+    from lisatools.sources.emri import _few3
     from lisatools.sources.emri.response import EMRI_INSPIRAL_KWARGS
+
+    if _few3.fits():
+        from few.trajectory.interface import EvolveTrajectory
+        from few.trajectory.models import KerrEccentric0PAFluxPEX
+
+        return EvolveTrajectory(model=KerrEccentric0PAFluxPEX)
+    from few.trajectory.inspiral import EMRIInspiral
 
     return EMRIInspiral(func="KerrEccEqFlux", **{**EMRI_INSPIRAL_KWARGS, "err": TOLERANCE})
 
 
-def orbit(row, T):
-    """One trajectory of at most ``T`` seconds: ``(holder, integrator, p, e)``.
+def solve(row, T, tolerance=TOLERANCE):
+    """One trajectory of at most ``T`` seconds, from whichever FEW is installed.
 
-    The holder has the fields that lisatools reads from FEW's, with simple amplitudes. The
-    integrator holds this orbit until the next call.
+    Returns ``(orbit, t, evaluate)``: the orbit as :func:`few_interface.last_orbit` gives it,
+    the times of the steps, and ``p, e`` at any times. An orbit of FEW 2 lasts until the next.
     """
-    from few.trajectory.pool import reset_stepper
-
+    from lisatools.sources.emri import _few3
     from lisatools.sources.emri.response import EMRI_INSPIRAL_KWARGS
 
-    reset_stepper(inspiral())       # or the orbit depends a little on the one before
     M, mu, a, p0, e0, xI0 = row[:6]
     if xI0 < 0:     # as FEW's waveforms call it
         a, xI0 = -a, -xI0
+    if _few3.fits():
+        result = inspiral()(dict(m1=M, m2=mu, chi1=a, p=p0, e=e0, x=xI0, Phi_phi=row[11], Phi_r=row[13]),
+                            **_few3.trajectory_kwargs(T, tolerance))
+        return (_few3.Orbit(result, tolerance), result.t,
+                lambda t: result(np.asarray(t)).state_vector[:2].T)
+    from few.trajectory.pool import reset_stepper
+
+    reset_stepper(inspiral())       # or the orbit depends a little on the one before
     out = inspiral()(M, mu, a, p0, e0, xI0, Phi_phi0=row[11], Phi_theta0=row[12], Phi_r0=row[13],
-                     T=T / YEAR, dt=5.0, **{**EMRI_INSPIRAL_KWARGS, "err": TOLERANCE})
-    t, p, e = (np.array(x) for x in out[:3])
+                     T=T / YEAR, dt=5.0, **{**EMRI_INSPIRAL_KWARGS, "err": tolerance})
+    orbit = inspiral().inspiral_generator
+    return orbit, out[0], lambda t: np.asarray(orbit.eval_integrator_spline(np.asarray(t)))[:, :2]
+
+
+def orbit(row, T):
+    """An orbit of :func:`solve` with the fields that lisatools reads from FEW's modes, for
+    simple amplitudes: ``(holder, orbit, evaluate)``."""
+    solved, t, evaluate = solve(row, T)
+    p = evaluate(t)[:, 0]
     l, m, k, n = np.array(MODES).T
     teuk = np.stack([(j + 1) * np.exp(1j * j) * (1 + 0.1 * p / p[0]) for j in range(len(MODES))], axis=1)
     ylms = np.exp(1j * np.arange(2 * len(MODES)))
-    return SimpleNamespace(t_arr=t, teuk_modes=teuk, ylms=ylms, ls=l, ms=m, ks=k, ns=n,
-                           integrate_backwards=False), inspiral().inspiral_generator, p, e
+    return SimpleNamespace(t_arr=np.array(t), teuk_modes=teuk, ylms=ylms, ls=l, ms=m, ks=k, ns=n,
+                           integrate_backwards=False), solved, evaluate
 
 
 def domain_points():
@@ -137,14 +166,14 @@ def compute():
 
     out = {}
     for i, row in enumerate(SOURCES):
-        holder, integrator, p, e = orbit(row, 4 * YEAR)
+        holder, integrator, evaluate = orbit(row, 4 * YEAR)
         out[f"source_{i}/tolerance"] = np.array([integrator.tolerance])
-        out[f"source_{i}/plunge"] = np.array([holder.t_arr[-1], p[-1], e[-1]])
+        out[f"source_{i}/plunge"] = np.concatenate([holder.t_arr[-1:], evaluate(holder.t_arr[-1:])[0]])
 
         # the stretch that the data of test_emri.py hold, as the waveforms integrate it
-        holder, integrator, p, e = orbit(row, 60 * DAY)
+        holder, integrator, evaluate = orbit(row, 60 * DAY)
         t = np.array([0.0, 10.0, 25.0, 40.0, 46.0]) * DAY
-        out[f"source_{i}/p_e"] = np.asarray(integrator.eval_integrator_spline(t))[:, :2]
+        out[f"source_{i}/p_e"] = evaluate(t)
         knots, C, mkn, are, aim = dense_inputs_from_holder(holder, integrator, a=row[2], xI0=row[5])
         out.update({f"source_{i}/{name}": value for name, value in dense(knots, C, t).items()})
         out[f"source_{i}/harmonics"] = mkn
@@ -164,19 +193,20 @@ def compute():
 
 class EMRIOrbitReferenceTest(ReferenceTest):
     def test_matches_the_record(self):
+        skip_with_few3(self)
         self.assert_matches_record("emri_orbit", compute())
 
     def test_the_phases_are_those_of_the_integrator(self):
         """The dense output that the direct template reads, against FEW's own evaluation."""
+        from lisatools.sources.emri.few_interface import orbit_phases
         from lisatools.sources.emri.wdm_direct import dense_inputs_from_holder, dense_phase_eval
 
         for i, row in enumerate(SOURCES):
             with self.subTest(source=i):
-                holder, integrator, *_ = orbit(row, 60 * DAY)
+                holder, integrator, _ = orbit(row, 60 * DAY)
                 t = np.linspace(0.0, holder.t_arr[-1], 500)
                 knots, C, *_ = dense_inputs_from_holder(holder, integrator, a=row[2], xI0=row[5])
-                want = np.asarray(integrator.eval_integrator_spline(t))[:, 3:6]
-                self.assertLess(np.abs(dense_phase_eval(knots, C, t) - want).max(), 1e-7)
+                self.assertLess(np.abs(dense_phase_eval(knots, C, t) - orbit_phases(integrator, t)).max(), 1e-7)
 
     def test_the_points_are_on_both_sides_of_the_domain(self):
         from lisatools.sources.emri import emri_kerr_domain_mask

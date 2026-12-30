@@ -40,7 +40,14 @@ from tests.reference.fixed_inputs import (
     scaled,
     wdm_grid,
 )
-from tests.reference.test_emri_orbit import DAY, SOURCES, TOLERANCE, dense, harmonics
+from tests.reference.test_emri_orbit import (
+    DAY,
+    SOURCES,
+    TOLERANCE,
+    dense,
+    harmonics,
+    skip_with_few3,
+)
 
 NF, DT, NT, EDGE = 720, 5.0, 720, 60
 
@@ -134,6 +141,7 @@ def templates():
 
 
 def compute():
+    from lisatools.sources.emri.few_interface import last_orbit
     from lisatools.sources.emri.wdm_direct import dense_inputs_from_holder, harmonic_tracks_from_holder
 
     s = setup()
@@ -142,7 +150,7 @@ def compute():
     direct = s.fast.direct
     for i, row in enumerate(SOURCES):
         modes, handoff = direct._mode_list(row, dict(s.fast.runtime_kwargs))
-        holder, integrator = direct._last_holder, direct.few_gen.inspiral_generator.inspiral_generator
+        holder, integrator = direct._last_holder, last_orbit(direct.few_gen)
         out[f"source_{i}/tolerance"] = np.array([integrator.tolerance])
         out[f"source_{i}/end"] = np.array([holder.t_arr[-1]])
         out[f"source_{i}/handoff"] = np.array([] if handoff is None else [handoff])
@@ -181,14 +189,17 @@ class EMRIReferenceTest(ReferenceTest):
             raise unittest.SkipTest(reason)
 
     def test_matches_the_record(self):
+        skip_with_few3(self)
         self.assert_matches_record("emri", compute())
 
     def test_settings_of_the_long_runs(self):
+        from lisatools.sources.emri.few_interface import last_orbit
+
         s = setup()
         templates()
         self.assertEqual(s.config["emri_likelihood"], "direct")
         self.assertEqual(s.config["emri_mode_selection_threshold"], 1e-3)
-        self.assertEqual(s.fast.direct.few_gen.inspiral_kwargs["err"], TOLERANCE)
+        self.assertEqual(last_orbit(s.fast.direct.few_gen).tolerance, TOLERANCE)
         self.assertEqual(s.wdm.layer_dt, 3600.0)
 
     def test_fast_template_agrees_with_the_slow_waveform(self):
