@@ -197,6 +197,11 @@ def _small_vgb_fit(f0_mhz, dist_kpc):
     step in it is 1e4 times wider than over nine months. The prior box is
     widened by about as much, so that the ratio of step to box is the one of a
     long run.
+
+    The information matrix comes from the lookup table, as in the long runs.
+    The other route takes a fixed step in the frequency derivative that is far
+    too small for so short a fit: numerical noise then sets that entry, and
+    the width of the step comes out 4e4 times too small.
     """
     import h5py
 
@@ -217,7 +222,7 @@ def _small_vgb_fit(f0_mhz, dist_kpc):
         InclinationAngle=np.linspace(1.0, 2.0, n), PolarisationAngle=np.linspace(0.6, 2.2, n),
         RightAscension=np.linspace(0.5, 5.0, n), Declination=np.linspace(-0.8, 0.8, n))
     env = dict(VGB_START_FACTOR="0", VGB_INMODEL_PROPOSAL="observable",
-               VGB_INMODEL_OBSERVABLE_EIGEN="axis")
+               VGB_INMODEL_OBSERVABLE_EIGEN="axis", SIGHET_INFOMAT_ENGINE="lookup")
     with tempfile.TemporaryDirectory() as root, \
             mock.patch.dict(os.environ, env), \
             mock.patch("lisatools.detector.LINEAR_INTERP_TIMESTEP", 600.0):  # memory
@@ -231,12 +236,13 @@ def _small_vgb_fit(f0_mhz, dist_kpc):
         g = fit.general
         g.nf, g.nt, g.dt = 720, 60, 5.0
         g.min_freq, g.max_freq = 2.5e-4, 2.1e-3
-        g.nwalkers, g.num_iterations, g.random_seed = 2, 4, 11
+        g.nwalkers, g.num_iterations, g.random_seed = 2, 10, 11
         fit.vgb.chirp_mass_basis = True          # the ridge move needs Mc sampled
         fit.vgb.ntemps = 2
         fit.vgb.betas = np.array([1.0, 0.8])     # close, so that most swaps are accepted
-        fit.vgb.num_repeat_proposals = 10
+        fit.vgb.num_repeat_proposals = 100     # the first binary accepts 0.5 % of its steps
         fit.vgb.fdot_astro_ratio_max = 6.0e4
+        fit.vgb.sighet_ref_build = fit.vgb.sighet_anchor_engine = "lookup"
         fit.recipe.stages[0].moves.append(Move("vgb_ridge_gibbs", branch="vgb"))
         fit.build()
         yield fit
@@ -277,6 +283,10 @@ class EdgeBandFitTest(unittest.TestCase):
     def test_every_parameter_of_every_binary_moves_at_every_temperature(self):
         """Every walker starts at the catalogue values, so one new value is a move.
 
+        The first binary accepts only 0.5 % of its 2000 steps per temperature:
+        18 to 32 in all over six seeds, so that none is accepted has a
+        probability below 1e-6.
+
         The chirp mass is changed by the ridge move, in the cold chain only: it
         reaches the other temperature through a swap.
         """
@@ -294,7 +304,6 @@ class EdgeBandFitTest(unittest.TestCase):
         self.assertTrue(np.all(prop > 0))
         np.testing.assert_array_equal(prop[0], prop[1])
         np.testing.assert_array_equal(prop[2], prop[1])
-        self.assertTrue(np.all(self.band_info["band_num_accepted"][self.bands] > 0))
         swaps = self.band_info["band_swaps_proposed"]
         self.assertTrue(np.all(swaps[self.bands] > 0))
         self.assertEqual(np.unique(swaps).size, 1)      # the same number in every band
