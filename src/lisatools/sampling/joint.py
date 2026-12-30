@@ -15,11 +15,48 @@ Example
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# FitResult
+# ---------------------------------------------------------------------------
+
+@dataclass
+class FitResult:
+    """Samples of a joint fit; the same fields as ``lcurve_rs.fitting.FitResult``.
+
+    Attributes
+    ----------
+    backend : str
+        ``"eryn"`` or ``"emcee"``.
+    param_names : list[str]
+        Joint parameter names, in the order of the columns of ``samples``.
+    samples : np.ndarray
+        Shape ``(n_samples, n_params)``.
+    log_likelihood : np.ndarray
+        Shape ``(n_samples,)``.
+    raw_result : Any
+        The sampler.
+    """
+
+    backend: str
+    param_names: list
+    samples: np.ndarray
+    log_likelihood: np.ndarray
+    raw_result: Any = field(default=None, repr=False)
+
+    @property
+    def median(self) -> dict:
+        """Median of each parameter."""
+        return {n: float(np.median(self.samples[:, i])) for i, n in enumerate(self.param_names)}
 
 
 # ---------------------------------------------------------------------------
@@ -151,7 +188,10 @@ class JointFitter:
     Parameters
     ----------
     em_model : lcurve_rs.Model
-        EM light-curve model (a copy is made internally).
+        EM light-curve model (copied if it has ``copy``). Any object works that has
+        ``set_params(names, values)``, ``light_curve(data=, scale=)`` returning something with
+        a ``chisq``, and ``chisq_batch(data, names, params, scale)``. ``lcurve_rs`` is at
+        https://github.com/scope-ml/lcurve-rs.
     em_data : str
         Path to the lcurve data file for EM fitting.
     gw_log_likelihood : callable
@@ -177,12 +217,6 @@ class JointFitter:
         em_scale: bool = True,
         gw_vectorized: bool = False,
     ):
-        # Lazy import to avoid hard dep at module level
-        try:
-            import lcurve_rs as _lcurve_rs
-        except ImportError:
-            _lcurve_rs = None
-
         self._em_model = em_model.copy() if hasattr(em_model, "copy") else em_model
         self._em_data = em_data
         self._em_scale = em_scale
@@ -191,12 +225,21 @@ class JointFitter:
         self.mapping = mapping
         self.priors = priors
 
+        self._failed = set()
         self.joint_names = list(mapping.joint_names)
         self.ndim = len(self.joint_names)
 
     # Large finite negative value used instead of -inf to avoid NaN
     # in eryn's internal move calculations (e.g. -inf * 0 = NaN).
     _BAD_LL = -1e100
+
+    def _note_failure(self, part):
+        """Log the first failure of a likelihood part; later ones only reject the point."""
+        if part not in self._failed:
+            self._failed.add(part)
+            logger.warning(
+                "The %s likelihood failed; such points are rejected. First failure:", part,
+                exc_info=True)
 
     # -- Scalar likelihood --
 
@@ -213,6 +256,7 @@ class JointFitter:
                 return self._BAD_LL
             return ll
         except Exception:
+            self._note_failure("EM")
             return self._BAD_LL
 
     def log_likelihood_gw(self, theta_joint) -> float:
@@ -224,6 +268,7 @@ class JointFitter:
                 return self._BAD_LL
             return ll
         except Exception:
+            self._note_failure("GW")
             return self._BAD_LL
 
     def log_likelihood(self, theta_joint) -> float:
@@ -262,6 +307,7 @@ class JointFitter:
             ll_em = -0.5 * np.asarray(chisq, dtype=np.float64)
             ll_em = np.where(np.isfinite(ll_em), ll_em, self._BAD_LL)
         except Exception:
+            self._note_failure("EM")
             ll_em = np.full(n, self._BAD_LL)
 
         # GW
@@ -273,6 +319,7 @@ class JointFitter:
                 ll_gw = np.asarray(self._gw_ll(gw_params), dtype=np.float64)
                 ll_gw = np.where(np.isfinite(ll_gw), ll_gw, self._BAD_LL)
             except Exception:
+                self._note_failure("GW")
                 ll_gw = np.full(n, self._BAD_LL)
         else:
             ll_gw = np.empty(n)
@@ -315,11 +362,10 @@ class JointFitter:
         Returns
         -------
         FitResult
-            From ``lcurve_rs.fitting.FitResult``.
+            Cold-chain samples and their log-likelihood.
         """
         from eryn.ensemble import EnsembleSampler
-        from eryn.prior import ProbDistContainer
-        from lcurve_rs.fitting import FitResult
+        from eryn.priors import ProbDistContainer
 
         if nwalkers <= 0:
             nwalkers = max(32, 2 * self.ndim + 2)
@@ -410,7 +456,6 @@ class JointFitter:
         FitResult
         """
         import emcee
-        from lcurve_rs.fitting import FitResult
 
         if nwalkers <= 0:
             nwalkers = max(32, 2 * self.ndim + 2)
@@ -419,7 +464,7 @@ class JointFitter:
             raise ValueError("emcee requires priors for initialization")
 
         # Build log_prior from the priors dict
-        from eryn.prior import ProbDistContainer
+        from eryn.priors import ProbDistContainer
 
         if isinstance(self.priors, ProbDistContainer):
             prior_container = self.priors
