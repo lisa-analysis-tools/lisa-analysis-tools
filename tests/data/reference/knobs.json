@@ -2322,8 +2322,8 @@
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_resolve('TOBS_TARGET', 3 * 86400.0, float)"
  ],
  "UNEQUAL_ARM": [
-  "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('UNEQUAL_ARM', False, bool)",
-  "src/lisatools/globalfit/stock/erebor/variants/noise.py: env_default('UNEQUAL_ARM', False, bool)"
+  "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('UNEQUAL_ARM', True, bool)",
+  "src/lisatools/globalfit/stock/erebor/variants/noise.py: env_default('UNEQUAL_ARM', True, bool)"
  ],
  "UNEQUAL_ARM_STRIDE": [
   "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('UNEQUAL_ARM_STRIDE', 200, int)",

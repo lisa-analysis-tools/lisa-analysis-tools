@@ -19,8 +19,8 @@ The shared helpers here prepare both branches for the noise variants and for
 :func:`read_noise_model_identity`, :func:`galfor_params_to_physical` and
 :func:`psd_truth_levels`.
 
-Production 9mo / 12mo (``all_sources``): ``UNEQUAL_ARM=1`` (unequal-arm
-instrument noise fed by the NOISE brick's link delays), ``PSD_LOG_SAMPLING``
+Production 9mo / 12mo (``all_sources``): ``unequal_arm`` (the default; instrument
+noise with the NOISE brick's link delays), ``PSD_LOG_SAMPLING``
 unset (linear psd basis), ``GALFOR_LOG_SAMPLING=1``,
 ``GALFOR_ALPHA_MAX=20``, ``GALFOR_FK_PRIOR`` / ``GALFOR_F1_PRIOR`` /
 ``GALFOR_F2_PRIOR`` set, ``GALFOR_MODULATION_PATH`` (a tabulated foreground
@@ -1158,76 +1158,86 @@ def resolve_noise_file(
         return None
 
 
+def uses_unequal_arms(gs) -> bool:
+    """Whether the run models unequal arms: ``unequal_arm``, on TDI generation 2.
+
+    There is no unequal-arm noise model for TDI generation 1. The fit and the
+    synthetic data ask here, so that both use the same model.
+    """
+    return bool(getattr(gs, "unequal_arm", False)) and int(gs.tdi_gen) == 2
+
+
 def wire_unequal_arm_psd(gs, psd) -> None:
-    """UNEQUAL_ARM=1: unequal-arm instrument noise fed by the brick's ``/ltts``.
+    """``unequal_arm``: the instrument noise of the run gets the real arm lengths.
 
-    Swaps the psd branch's equal-arm ``InstrumentNoise`` for
-    :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise`, whose six link
-    light-travel times are read from the mojito NOISE brick's ``/ltts`` group
-    and averaged per WDM time column (``LinkDelayTable``). Only plain
-    scalars/paths go on the settings tree here; the
-    :class:`~lisatools.sensitivity.LinkDelayTable` itself is built by
-    ``GeneralSetup._resolve_deferred_noise_model`` once the data epoch
-    (``data_t0``) is authoritative. Mojito data only: synthetic/sangria carry
-    no delay table and are refused loudly.
+    Selects :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise` for the noise
+    model of the run, on the psd branch or, without one, on the fixed noise model.
+    The light travel times of the six links come from
 
-    Shared by ``all_sources`` and the noise-only variants so the two paths stay
-    in lockstep; reads ``gs.unequal_arm_stride`` / ``gs.wdm_psd_method`` /
-    ``gs.mojito_data_path`` / ``gs.noise_file`` and mutates ``psd`` in place.
-    (``all_sources`` actually calls its own identical copy,
-    ``AllSourcesGlobalFit._wire_unequal_arm``; production ``UNEQUAL_ARM=1``,
-    ``UNEQUAL_ARM_STRIDE=200``, ``WDM_PSD_METHOD=layer_calibrated``.)
+    1. the mojito NOISE brick (its ``/ltts`` group), when the data are mojito data
+       and there is a brick with that group. This is the table the data were made
+       with;
+    2. otherwise the run's own orbits
+       (:func:`~lisatools.sensitivity.link_delays_of_span`). With the default
+       equal-arm orbits of synthetic data this is the equal-arm noise.
+
+    Only paths and flags go on the settings tree here;
+    ``GeneralSetup._resolve_deferred_noise_model`` reads the delays once the time of
+    the data is known. Shared by ``all_sources`` and the noise fits.
+
+    It leaves the noise model alone when :func:`uses_unequal_arms` says no, or when
+    ``psd.instrument_component_cls`` is a class of your own.
 
     Args:
         gs (EreborGeneralSettings): The general block (``data_mode``,
             ``mojito_data_path``, ``noise_file``, ``unequal_arm_stride``,
-            ``wdm_psd_method``).
-        psd (PSDSettings): The psd branch block; its ``instrument_component_cls`` (if
-            unset) and ``instrument_component_kwargs`` (``ltts_l1_file``,
-            ``ltts_stride``, ``wdm_psd_method`` via ``setdefault``) are set.
+            ``wdm_psd_method``, ``tdi_gen``).
+        psd (PSDSettings, optional): The psd branch block. Its
+            ``instrument_component_cls`` (if unset) and
+            ``instrument_component_kwargs`` are set. ``None``: the same two keys of
+            ``gs.sensitivity_init_kwargs`` are set.
 
     Raises:
-        ValueError: No psd branch, non-mojito data, or a brick without
-            ``/ltts``.
-        FileNotFoundError: No NOISE brick found.
+        FileNotFoundError: ``gs.noise_file`` names a file that does not exist.
     """
     import h5py
 
     from lisatools.sensitivity import UnequalArmInstrumentNoise
 
-    if psd is None:
-        raise ValueError(
-            "unequal_arm=1 requires the psd branch (it swaps the psd "
-            "branch's instrument component)."
-        )
-    if gs.data_mode != "mojito":
-        raise ValueError(
-            f"unequal_arm=1 requires data_mode='mojito' (got "
-            f"{gs.data_mode!r}): the per-link delay table is read from "
-            "the mojito NOISE brick's /ltts group, and synthetic/sangria "
-            "data carries none."
-        )
-    noise_file = resolve_noise_file(gs.mojito_data_path, gs.noise_file)
-    if noise_file is None:
-        raise FileNotFoundError(
-            "unequal_arm=1 but no mojito NOISE brick was found: set "
-            "general.noise_file / NOISE_FILE or add "
-            f"data/INSTRUMENT/L1/NOISE_* under {gs.mojito_data_path!r}."
-        )
-    with h5py.File(noise_file, "r") as fh:
-        if "ltts" not in fh:
-            raise ValueError(
-                f"unequal_arm=1 but {noise_file!r} has no /ltts group; "
-                "use a NOISE brick that carries the per-link delays."
-            )
-    if psd.instrument_component_cls is None:
-        psd.instrument_component_cls = UnequalArmInstrumentNoise
-    kwargs = dict(psd.instrument_component_kwargs or {})
-    kwargs.setdefault("ltts_l1_file", noise_file)
-    kwargs.setdefault("ltts_stride", int(gs.unequal_arm_stride))
+    if not uses_unequal_arms(gs):
+        return
+    base = dict(gs.sensitivity_init_kwargs or {}) if psd is None else None
+    read = base.get if psd is None else (lambda key: getattr(psd, key))
+    component = read("instrument_component_cls")
+    if component is None:
+        component = UnequalArmInstrumentNoise
+    elif not (isinstance(component, type) and issubclass(component, UnequalArmInstrumentNoise)):
+        logger.info("[unequal-arm] the noise model stays %r, as set.", component)
+        return
+    kwargs = dict(read("instrument_component_kwargs") or {})
+    if not {"ltts", "ltts_l1_file", "ltts_from_orbits"} & set(kwargs):
+        brick = (resolve_noise_file(gs.mojito_data_path, gs.noise_file)
+                 if gs.data_mode == "mojito" else None)
+        if brick is not None:
+            with h5py.File(brick, "r") as fh:
+                if "ltts" not in fh:
+                    logger.warning("[unequal-arm] %s has no /ltts group; the arm lengths "
+                                   "come from the run's orbits.", brick)
+                    brick = None
+        if brick is not None:
+            kwargs["ltts_l1_file"] = brick
+        else:
+            kwargs["ltts_from_orbits"] = True
+    if "ltts_l1_file" in kwargs:
+        kwargs.setdefault("ltts_stride", int(gs.unequal_arm_stride))
     if gs.wdm_psd_method:
         kwargs.setdefault("wdm_psd_method", gs.wdm_psd_method)
-    psd.instrument_component_kwargs = kwargs
+    chosen = dict(instrument_component_cls=component, instrument_component_kwargs=kwargs)
+    if psd is None:
+        gs.sensitivity_init_kwargs = {**base, **chosen}
+    else:
+        for key, value in chosen.items():
+            setattr(psd, key, value)
 
 
 def noise_params_from_file(

@@ -38,6 +38,23 @@ is *explicit kwarg > env var > lite preset > hard default*. Renames go through
 ``ENV_ALIASES`` (honored with a ``DeprecationWarning``) because an unrecognised
 env var is silently ignored — a hard rename would quietly downgrade a runbook.
 
+Arm lengths in the noise model
+++++++++++++++++++++++++++++++++
+
+The instrument noise is modelled with the real length of each arm (``general.unequal_arm``,
+on by default). The light travel times come from the NOISE file of the mojito data. Data
+without such a table, synthetic data for example, take them from the orbits of the run, and
+synthetic noise is drawn with the same ones. Set other orbits before the build::
+
+    from lisatools.detector import ESAOrbits
+
+    fit = erebor.noise_only_lite(data_mode="synthetic")
+    fit.general.orbits = ESAOrbits()       # on a GPU also fit.general.gpu_orbits
+    fit.build()
+
+Without this line synthetic runs use equal-arm orbits, and the result is the equal-arm noise
+model. ``fit.general.unequal_arm = False`` (``UNEQUAL_ARM=0``) switches it off.
+
 How often a run saves
 +++++++++++++++++++++++
 

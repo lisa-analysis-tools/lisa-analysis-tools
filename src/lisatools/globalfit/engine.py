@@ -530,7 +530,7 @@ class GeneralSetup(Setup, GeneralSettings):
         """Resolve deferred noise-model specs and record the model identity.
 
         Variant ``finalize_general`` code runs before the data are processed,
-        so it cannot know the data epoch. Two deferred spellings — carrying
+        so it cannot know the data epoch. These deferred spellings — carrying
         only plain scalars/paths on the settings tree — are resolved here,
         where ``data_t0`` is authoritative:
 
@@ -538,6 +538,10 @@ class GeneralSetup(Setup, GeneralSettings):
           ``"ltts_stride"``): replaced by a
           :class:`~lisatools.sensitivity.LinkDelayTable` read from that L1
           brick's ``/ltts`` group, anchored at ``data_t0``.
+        * ``instrument_component_kwargs["ltts_from_orbits"]``: replaced by the
+          delays of the run's own orbits over the data
+          (:func:`~lisatools.sensitivity.link_delays_of_span`), for data that
+          carry no delay table.
         * ``galfor_modulation_anchor="data_t0"``: rewrites the lazy galfor
           modulation table's epoch to ``data_t0``.
 
@@ -566,7 +570,7 @@ class GeneralSetup(Setup, GeneralSettings):
                 the data span, or ``galfor_modulation_anchor`` is not
                 ``"data_t0"`` / has no tabulated modulation to anchor.
         """
-        from ..sensitivity import GalForTimeModulation, LinkDelayTable
+        from ..sensitivity import GalForTimeModulation, LinkDelayTable, link_delays_of_span
 
         def _digest(*arrays) -> str:
             h = hashlib.sha256()
@@ -611,6 +615,22 @@ class GeneralSetup(Setup, GeneralSettings):
                 float(table.t[-1]),
                 self.data_t0,
                 ltts_digest,
+            )
+
+        if isinstance(comp_kwargs, dict) and comp_kwargs.get("ltts_from_orbits"):
+            comp_kwargs = dict(comp_kwargs)
+            comp_kwargs.pop("ltts_from_orbits")
+            delays = link_delays_of_span(self.orbits, self.data_t0, self.Tobs)
+            comp_kwargs["ltts"] = delays
+            sensitivity_init_kwargs["instrument_component_kwargs"] = comp_kwargs
+            values = getattr(delays, "ltts", delays)
+            self.logger.info(
+                "[unequal-arm] link delays from the run's %s: %.6f to %.6f s, %s over "
+                "the data.",
+                type(self.orbits).__name__,
+                float(values.min()),
+                float(values.max()),
+                "changing" if isinstance(delays, LinkDelayTable) else "constant",
             )
 
         mod_anchor = sensitivity_init_kwargs.pop("galfor_modulation_anchor", None)
@@ -745,7 +765,7 @@ class GeneralSetup(Setup, GeneralSettings):
 
         Runs after the data processor's orbits (if any) were installed. With
         ``orbits`` still ``None`` both fields get equal-arm orbits (the GPU
-        copy on ``force_backend``).
+        copy on ``force_backend``). On a CPU run the orbits you set serve as both.
 
         Raises:
             ValueError: ``orbits`` is set but ``gpu_orbits`` is ``None`` on a
@@ -754,10 +774,14 @@ class GeneralSetup(Setup, GeneralSettings):
         if self.orbits is None:
             self.orbits = EqualArmlengthOrbits()
             self.gpu_orbits = EqualArmlengthOrbits(force_backend=self.force_backend)
-        else:
-            if self.gpu_orbits is None and self.force_backend == self.gpu_backend:
-                # TODO: make better
-                raise ValueError("If adding orbits, make sure to duplicate into GPU orbits.")
+        elif self.gpu_orbits is None:
+            if self.gpus is not None:
+                raise ValueError(
+                    "general.orbits is set for a GPU run without general.gpu_orbits: set "
+                    "that one too, to the same orbits built with force_backend=<the GPU "
+                    "backend>."
+                )
+            self.gpu_orbits = self.orbits
 
     def _resolve_domain_settings(
         self, times: np.ndarray, dt: float
