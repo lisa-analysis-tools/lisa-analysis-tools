@@ -11,9 +11,9 @@ Name rules (see :func:`lisatools.get_backend` and :func:`lisatools.has_backend`)
 
 * ``get_backend`` accepts ``"cpu"``, ``"cuda11x"``, ``"cuda12x"``, ``"cuda13x"``, ``"jax"``,
   and the aliases ``"cuda"`` / ``"gpu"`` (the first loadable CUDA backend).
-* ``has_backend`` accepts the same concrete names but **not** ``"cuda"`` or ``"gpu"``: those
-  raise ``ValueError``.
-* :func:`lisatools.get_first_backend` does not work as written (see its Warning).
+* ``has_backend`` accepts the same names. ``has_backend("cuda")`` says whether any CUDA
+  backend can be loaded.
+* :func:`lisatools.get_first_backend` takes a list of names in order of preference.
 
 .. code-block:: python
 
