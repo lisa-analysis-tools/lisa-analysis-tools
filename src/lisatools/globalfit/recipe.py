@@ -115,6 +115,7 @@ from .moves import (
     GBSpecialRJRefitMove,
     VGBSpecialStretchMove,
 )
+from .moves.gbbands import closed_band_sources
 from .moves.gbspecialstretch import GBSpecialBase
 from .moves.globalfitmove import _RuntimeMove
 
@@ -6408,6 +6409,34 @@ def _warm_self_wrap(container, *, gb_info, general_info, tag, name,
     return mixer
 
 
+def _warn_closed_band_sources(f0_hz, band_edges) -> int:
+    """Warn when starting GB sources sit in a band that is never proposed.
+
+    The GB moves leave out the first and the last band, where the ``f0`` prior
+    of the stock set-up has no support. A start from another prior or another
+    grid can still put sources there; they would keep their start values.
+
+    Args:
+        f0_hz (array-like): Frequencies (Hz) of the alive cold sources.
+        band_edges (array-like): The run's GB band edges (Hz).
+
+    Returns:
+        int: How many sources (counted over the walkers) were found.
+    """
+    f0_hz = np.asarray(f0_hz, dtype=float)
+    bad = closed_band_sources(f0_hz, band_edges)
+    n = int(bad.sum())
+    if n:
+        logger.warning(
+            "%d starting GB source(s) (counted over the walkers) sit outside the "
+            "bands that are proposed, [%.6e, %.6e] Hz, and will not move, for "
+            "example f0 = %s Hz. Widen the GB band (gb.min_freq / GB_MIN_FREQ, "
+            "gb.max_freq / GB_MAX_FREQ).",
+            n, float(band_edges[1]), float(band_edges[-2]),
+            ", ".join(f"{f:.6e}" for f in np.unique(f0_hz[bad])[:5]))
+    return n
+
+
 def build_gb_moves(
     engine_info: Setup,
     curr: CurrentInfoGlobalFit,
@@ -6663,6 +6692,11 @@ def build_gb_moves(
     # sliced to that block before use.
     w0, w1 = _local_walker_block(curr, acs)
     inds_loc = state.branches["gb"].inds[0, w0:w1]
+    if inds_loc.any():
+        _warn_closed_band_sources(
+            state.branches["gb"].coords[0, w0:w1][inds_loc][
+                :, list(gb_info.transform.input_basis).index("f0")] / 1e3,
+            band_edges)
     if getattr(gb_info, "signal_gen", None) is None and inds_loc.sum() > 0:
 
         coords_out_gb = state.branches["gb"].coords[0, w0:w1][inds_loc]
