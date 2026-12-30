@@ -99,9 +99,10 @@ the default:
 Knobs that reach this module through constructor arguments (read by the
 stock GB settings or by the move, then passed to :class:`BandSorter` /
 :class:`SubBandBuffer` / :class:`BandScheduler`):
-``GB_WDM_BAND_SLAB_LAYERS`` (``wdm_band_slab_layers``; stock default 5,
-0 = auto), ``GB_WDM_SLAB_GUARD_LAYERS`` (stock default 1),
-``GB_PSD_SHARED_MIRROR`` (stock default off, launchers 1),
+``GB_WDM_BAND_SLAB_LAYERS`` (``wdm_band_slab_layers``; stock default 0 =
+auto, launchers 5), ``GB_WDM_SLAB_GUARD_LAYERS`` (stock default 0),
+``GB_PSD_SHARED_MIRROR`` (stock default: on where the kernels support it,
+see :func:`resolve_psd_shared_mirror`; launchers 1),
 ``GB_PSD_MIRROR_PARITY_PROPOSES`` (launchers 0) /
 ``GB_PSD_MIRROR_PARITY_ROWS`` (stock default 64),
 ``GB_BUFFER_FIXED_CAPACITY`` (read by the move; ``alloc_capacity``; code
@@ -111,6 +112,7 @@ default and launchers 1) and ``{BRANCH}_TEMPER_CELL_ORDER``
 
 from __future__ import annotations
 
+import functools
 import logging
 import os
 import time
@@ -3752,6 +3754,66 @@ class _PsdParityHolder:
         return getattr(self._parent, name)
 
 
+def resolve_psd_shared_mirror(value, basis_settings, gb_wdm_comp):
+    """Decide whether a sub-band buffer reads the inverse PSD from the shared mirror.
+
+    The mirror is one replica per device of the walkers' inverse covariance,
+    in place of a copy in every buffer slot. Results are identical; the memory
+    is not.
+
+    Args:
+        value (bool, optional): ``None`` = use the mirror wherever it works.
+            ``True`` = use it, and raise where it does not work. ``False`` =
+            keep a copy per slot.
+        basis_settings: Domain settings of the buffer.
+        gb_wdm_comp: WDM computation object of the buffer (``None`` off WDM).
+
+    Returns:
+        bool: Whether to use the mirror.
+
+    Raises:
+        NotImplementedError: ``value`` is ``True`` and the data are not in the
+            WDM basis, or the backend is JAX.
+        RuntimeError: ``value`` is ``True`` and the installed GBGPU was built
+            without the kernel arguments the mirror needs.
+    """
+    if value is not None and not value:
+        return False
+
+    inner = getattr(gb_wdm_comp, "chunked", gb_wdm_comp)
+    if not isinstance(basis_settings, WDMSettings):
+        error = NotImplementedError(
+            "GB_PSD_SHARED_MIRROR=1 is WDM-only (production basis); the "
+            "FD sub-band buffers keep per-slot invC storage.")
+    elif str(getattr(getattr(inner, "backend", None), "name", "")).endswith("_jax"):
+        error = NotImplementedError(
+            "GB_PSD_SHARED_MIRROR=1 is not available on the JAX backend "
+            "(its chunked-het kernels keep the per-slot invC layout).")
+    elif not getattr(type(inner), "_PSD_MIRROR_KERNELS", False):
+        error = RuntimeError(
+            "GB_PSD_SHARED_MIRROR=1 but the WDM computation class "
+            f"{type(inner).__name__} does not carry the shared-psd "
+            "mirror kernel args (_PSD_MIRROR_KERNELS is False): rebuild "
+            "GBGPU against the current LAT lat_chunked_het_kernels.hh.")
+        if value is None and inner is not None:
+            _warn_no_mirror_kernels(type(inner).__name__)
+    else:
+        return True
+
+    if value is None:
+        return False
+    raise error
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_no_mirror_kernels(class_name):
+    """Say once per class that the per-slot layout is used for want of kernels."""
+    logger.warning(
+        "The GB buffers keep a copy of the inverse PSD in every slot, which "
+        "takes several times more memory: %s has no kernels for the shared "
+        "mirror. Rebuild GBGPU against this lisatools.", class_name)
+
+
 class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
     """Per-(temp, walker, band) scratch buffers for the GB special moves.
 
@@ -3847,8 +3909,9 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         alloc_capacity: Fixed slot capacity (``>= num_bands_now``); default
             ``None`` allocates exactly ``num_bands_now`` slots.
         psd_shared_mirror: Read the inverse PSD from the parent's
-            per-device replica instead of per-slot copies (WDM only).
-            Default ``False``.
+            per-device replica instead of per-slot copies (WDM only). ``None``
+            = wherever that works, ``True`` = raise where it does not (see
+            :func:`resolve_psd_shared_mirror`). Default ``False``.
         psd_mirror_parity_proposes: Number of unit fills the mirror parity
             gate stays armed. Default ``0`` (off).
         psd_mirror_parity_rows: Rows sampled per parity check. Default ``64``.
@@ -3971,7 +4034,7 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         wdm_band_slab_layers: Optional[int] = None,
         wdm_slab_guard_layers: int = 1,
         alloc_capacity: Optional[int] = None,
-        psd_shared_mirror: bool = False,
+        psd_shared_mirror: Optional[bool] = False,
         psd_mirror_parity_proposes: int = 0,
         psd_mirror_parity_rows: int = 64,
         *args,
@@ -4136,8 +4199,7 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
             )
         self._basis_settings = basis_settings
 
-        # Shared-psd MIRROR (2026-09-09; ``GB_PSD_SHARED_MIRROR``, default
-        # OFF). OFF: every slot stores its own invC slab, copied out of the
+        # Shared-psd MIRROR (2026-09-09; ``GB_PSD_SHARED_MIRROR``). OFF: every slot stores its own invC slab, copied out of the
         # parent ACA's per-walker plane on every unit fill (today's layout,
         # byte-for-byte). ON: no per-slot invC at all -- each device holds ONE
         # replica of the parent's plane (``AnalysisContainerArray
@@ -4146,10 +4208,11 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         # (``slab_min_f``), and the chunked-het kernels / sig-het builds index
         # the replica by (row, absolute layer). Values, dtype and time axis
         # are untouched: deduplication of COPIES only. The template twin's
-        # never-read invC copy disappears too. Hard-fails (never a silent
-        # per-slot fallback) on FD, on JAX and on a wheel whose kernels lack
-        # the mirror args.
-        self._psd_shared_mirror = bool(psd_shared_mirror)
+        # never-read invC copy disappears too. FD, JAX and a wheel whose
+        # kernels lack the mirror args cannot do it: an explicit True raises
+        # there, None (the stock default) keeps the per-slot layout.
+        self._psd_shared_mirror = resolve_psd_shared_mirror(
+            psd_shared_mirror, self._basis_settings, self.gb_wdm_comp)
         self._psd_mirror_parity_proposes = int(psd_mirror_parity_proposes)
         self._psd_mirror_parity_rows = int(psd_mirror_parity_rows)
         self._psd_mirror_bound_version = None
@@ -4157,24 +4220,6 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         self._psd_mirror_parity = False
         # Armed-check counter (double-fire guard; see _psd_mirror_parity_check)
         self._psd_mirror_parity_ncheck = 0
-        if self._psd_shared_mirror:
-            if not isinstance(self._basis_settings, WDMSettings):
-                raise NotImplementedError(
-                    "GB_PSD_SHARED_MIRROR=1 is WDM-only (production basis); the "
-                    "FD sub-band buffers keep per-slot invC storage.")
-            _comp = self.gb_wdm_comp
-            _inner = getattr(_comp, "chunked", _comp)
-            if _inner is None or not getattr(type(_inner), "_PSD_MIRROR_KERNELS", False):
-                raise RuntimeError(
-                    "GB_PSD_SHARED_MIRROR=1 but the WDM computation class "
-                    f"{type(_inner).__name__} does not carry the shared-psd "
-                    "mirror kernel args (_PSD_MIRROR_KERNELS is False): rebuild "
-                    "GBGPU against the current LAT lat_chunked_het_kernels.hh.")
-            if str(getattr(getattr(_inner, "backend", None), "name", "")).endswith("_jax"):
-                raise NotImplementedError(
-                    "GB_PSD_SHARED_MIRROR=1 is not available on the JAX backend "
-                    "(its chunked-het kernels keep the per-slot invC layout).")
-
         # Build the per-cell AnalysisContainers and initialise *ourselves* as
         # the AnalysisContainerArray that owns them. On the WDM path the ACA
         # layout metadata (``data_length = Nf_active * Nt_active``,
@@ -6845,7 +6890,7 @@ class BandSorter(LISAToolsParallelModule):
         wdm_slab_guard_layers: int = 1,
         opt_snr_rej_samp_limit=5.0,
         snr_rej_detected: bool = False,
-        psd_shared_mirror: bool = False,
+        psd_shared_mirror: Optional[bool] = False,
         psd_mirror_parity_proposes: int = 0,
         psd_mirror_parity_rows: int = 64,
         source_uid: Optional[np.ndarray] = None,
@@ -6874,7 +6919,7 @@ class BandSorter(LISAToolsParallelModule):
         # GB_PSD_MIRROR_PARITY_PROPOSES / GB_PSD_MIRROR_PARITY_ROWS): plain
         # scalars forwarded to every SubBandBuffer built in get_buffer; the
         # copy-constructor loop below carries them like the clamp above.
-        self.psd_shared_mirror = bool(psd_shared_mirror)
+        self.psd_shared_mirror = psd_shared_mirror
         self.psd_mirror_parity_proposes = int(psd_mirror_parity_proposes)
         self.psd_mirror_parity_rows = int(psd_mirror_parity_rows)
 
@@ -7760,8 +7805,8 @@ class BandSorter(LISAToolsParallelModule):
                         self, "opt_snr_rej_samp_limit", 5.0),
                     snr_rej_detected=getattr(
                         self, "snr_rej_detected", False),
-                    psd_shared_mirror=bool(getattr(
-                        self, "psd_shared_mirror", False)),
+                    psd_shared_mirror=getattr(
+                        self, "psd_shared_mirror", False),
                     psd_mirror_parity_proposes=int(getattr(
                         self, "psd_mirror_parity_proposes", 0)),
                     psd_mirror_parity_rows=int(getattr(

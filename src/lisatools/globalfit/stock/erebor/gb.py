@@ -820,9 +820,10 @@ class GBSettings(Settings):
         wdm_slab_guard_layers: Guard layers per side of the auto slab. Env
             ``GB_WDM_SLAB_GUARD_LAYERS``. Default 0.
         psd_shared_mirror: One per-device replica of the per-walker inverse
-            covariance plane instead of a copy per buffer slot (WDM only;
-            needs a matching GBGPU wheel). Env ``GB_PSD_SHARED_MIRROR``.
-            Default ``False``; launchers 1.
+            covariance plane instead of a copy per buffer slot. The results
+            are identical. ``None`` = wherever the kernels support it (WDM
+            data, not on the JAX backend); ``True`` = raise where they do not.
+            Env ``GB_PSD_SHARED_MIRROR``. Default ``None``; launchers 1.
         psd_mirror_parity_proposes: Shadow-check the mirror against the
             per-slot layout for the first ``N`` fills (0 = off). Env
             ``GB_PSD_MIRROR_PARITY_PROPOSES``. Default 0; launchers 0.
@@ -1636,7 +1637,8 @@ class GBSettings(Settings):
         default_factory=env_default("GB_WDM_SLAB_GUARD_LAYERS", 0, int)
     )
     # Shared-psd MIRROR for the GB sub-band buffers (2026-09-09). Env:
-    # GB_PSD_SHARED_MIRROR (1/0/true/false/yes/no/on/off). Default OFF.
+    # GB_PSD_SHARED_MIRROR (1/0/true/false/yes/no/on/off). Unset = None = on
+    # wherever the kernels support it, off elsewhere (FD, JAX, old wheel).
     #   False -> every buffer slot stores its own inverse-covariance slab,
     #            copied out of the parent ACA's per-walker psd plane on every
     #            unit fill (3.07 of the 4.09 MB per slot at 1 yr; the
@@ -1649,9 +1651,9 @@ class GBSettings(Settings):
     #            deduplication of copies only, bit-identical by construction.
     #            Requires a GBGPU wheel built against the mirror kernel args
     #            (hard error otherwise; never a silent fallback). WDM-only.
-    # Rollback = unset the env var; no rebuild needed.
-    psd_shared_mirror: bool = dataclasses.field(
-        default_factory=env_default("GB_PSD_SHARED_MIRROR", False, bool)
+    # GB_PSD_SHARED_MIRROR=0 goes back to the copies; no rebuild needed.
+    psd_shared_mirror: Optional[bool] = dataclasses.field(
+        default_factory=env_default("GB_PSD_SHARED_MIRROR", None, bool)
     )
     # Runtime parity gate for the mirror: for the first N unit fills
     # (proposes) of every buffer, every get_ll / swap_ll / F-stat / sig-het
@@ -2043,7 +2045,7 @@ class GBSetup(Setup, GBSettings):
         # Shared-psd mirror + its parity gate (plumbed like the slab knobs:
         # move ctor kwargs -> BandSorter -> SubBandBuffer).
         self.group_proposal_kwargs.setdefault(
-            "psd_shared_mirror", bool(self.psd_shared_mirror)
+            "psd_shared_mirror", self.psd_shared_mirror
         )
         self.group_proposal_kwargs.setdefault(
             "psd_mirror_parity_proposes", int(self.psd_mirror_parity_proposes)

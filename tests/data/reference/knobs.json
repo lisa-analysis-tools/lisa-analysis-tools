@@ -1102,7 +1102,7 @@
  ],
  "GB_PSD_SHARED_MIRROR": [
   "src/lisatools/globalfit/moves/gbbands.py: os.environ.get('GB_PSD_SHARED_MIRROR')",
-  "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_PSD_SHARED_MIRROR', False, bool)"
+  "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_PSD_SHARED_MIRROR', None, bool)"
  ],
  "GB_REPLACE_CTR_MODE": [
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_REPLACE_CTR_MODE', 'auto')"

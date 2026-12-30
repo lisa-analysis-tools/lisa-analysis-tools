@@ -5979,8 +5979,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             explicit (v9: ``GB_WDM_BAND_SLAB_LAYERS=5``). Forwarded to every
             BandSorter / SubBandBuffer.
         wdm_slab_guard_layers (int): Guard layers used by the auto-size. Default 1.
-        psd_shared_mirror (bool): Shared PSD mirror in the sub-band buffers
-            (``GB_PSD_SHARED_MIRROR``, v9: 1). Default False.
+        psd_shared_mirror (bool, optional): Shared PSD mirror in the sub-band
+            buffers (``GB_PSD_SHARED_MIRROR``, v9: 1). ``None`` = wherever the
+            kernels support it. Default False.
         psd_mirror_parity_proposes (int): Proposes on which the mirror parity
             gate runs (debug; v9: 0). Default 0.
         psd_mirror_parity_rows (int): Rows the parity gate checks. Default 64.
@@ -6273,10 +6274,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # BandSorter -> SubBandBuffer.
         self.wdm_band_slab_layers = wdm_band_slab_layers
         self.wdm_slab_guard_layers = wdm_slab_guard_layers
-        # Shared-psd mirror (GB_PSD_SHARED_MIRROR, default OFF) + parity gate
+        # Shared-psd mirror (GB_PSD_SHARED_MIRROR) + parity gate
         # knobs: forwarded to every BandSorter -> SubBandBuffer exactly like
         # the slab knobs above. See SubBandBuffer.__init__.
-        self.psd_shared_mirror = bool(psd_shared_mirror)
+        self.psd_shared_mirror = psd_shared_mirror
         self.psd_mirror_parity_proposes = int(psd_mirror_parity_proposes)
         self.psd_mirror_parity_rows = int(psd_mirror_parity_rows)
         self.band_preload_size = self.max_data_store_size = max_data_store_size
