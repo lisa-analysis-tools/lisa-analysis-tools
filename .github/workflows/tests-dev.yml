@@ -73,7 +73,8 @@ jobs:
             --alone test_gb_wdm_comp_build.py test_mbh_windowed_signal_gen.py \
               test_gb_infomat_basis.py test_gb_shard_router.py test_gb_search_stage_schedule.py \
               test_temper_shutoff_bands.py test_temper_census_hoist.py test_temper_skip_empty.py \
-              test_temper_compact_rows.py
+              test_temper_compact_rows.py test_emri_tof_feed.py test_sobbh_chunked_move.py \
+              test_sobbh_lookup_move.py
       - name: Summary
         if: always()
         run: |
