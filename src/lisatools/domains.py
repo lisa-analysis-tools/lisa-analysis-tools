@@ -542,12 +542,37 @@ class DomainBase:
 
     @property
     def char_strain(self) -> np.ndarray:
-        """Characteristic strain ``2 * f * |arr|`` (FD only).
+        """Characteristic strain ``2 * f * |arr|`` of a frequency-domain signal.
 
-        The convention of Moore, Cole & Berry (2015, arXiv:1408.0740). It goes with the
-        noise curve ``sqrt(f * S(f))`` of :func:`lisatools.sensitivity.get_sensitivity`:
-        the squared ratio of the two, integrated over ``ln f``, is the squared SNR.
+        The definition of Moore, Cole & Berry (2015, arXiv:1408.0740, their
+        ``h_c^2 = 4 f^2 |h(f)|^2``), going back to Flanagan & Hughes (1998). It is made to be
+        drawn with the noise amplitude ``sqrt(f * S(f))`` (``return_type="char_strain"`` of
+        :func:`lisatools.sensitivity.get_sensitivity`), because then
+
+            ``SNR^2 = 4 int |h|^2 / S df = int (2 f |h|)^2 / (f S) d(ln f)``.
+
+        This holds under the conventions used here: ``arr`` approximates the continuous
+        Fourier transform (``dt * rfft``, in 1/Hz) and ``S`` is one-sided and belongs to the
+        same channel.
+
+        Note:
+            * *A sky-averaged curve* (:class:`~lisatools.sensitivity.LISASens`) goes with
+              ``2 f sqrt(|h_+|^2 + |h_x|^2)``, not with a TDI channel, and the integral is then
+              the averaged SNR^2 of one channel.
+            * *A nearly monochromatic source* (most galactic binaries) is a narrow peak whose
+              height here grows like the observation time ``T``, while its SNR grows like
+              ``sqrt(T)``. Its height above the noise does not show the SNR; the area does.
+              The usual single point for such a source is its amplitude times the square root
+              of the number of cycles, ``A sqrt(f T)``.
+            * *Noise or a stochastic signal* has ``sqrt(f * S(f))`` instead.
+
+        Raises:
+            ValueError: If the signal is not in the frequency domain.
         """
+        if not isinstance(self.settings, FDSettings):
+            raise ValueError(
+                "char_strain is defined for frequency-domain signals; transform to FDSettings first."
+            )
         return 2.0 * self.f_arr * self.xp.abs(self.arr)
 
     def loglog(

@@ -759,8 +759,9 @@ class AnalysisContainer:
     def loglog(self) -> Tuple[plt.Figure, plt.Axes]:
         """Produce loglog plot of both source and sensitivity information.
 
-        Draws ``f |d(f)|`` per channel over the sensitivity matrix's
-        ``loglog(char_strain=True)`` panels. FD data only.
+        Draws the characteristic strain ``2 f |d(f)|`` of each channel over the noise
+        amplitude ``sqrt(f S(f))`` of the sensitivity matrix (see
+        :attr:`lisatools.domains.DomainBase.char_strain`). FD data only.
 
         Returns:
             tuple[plt.Figure, plt.Axes]: Matplotlib figure and axes object in a 2-tuple.
@@ -771,24 +772,24 @@ class AnalysisContainer:
         assert isinstance(self._data.settings, domains.FDSettings)
         fig, ax = self.sens_mat.loglog(char_strain=True)
         f_arr = self._data.f_arr
+        char_strain = self._data.char_strain
         if self.sens_mat.ndim == 3:
             # 3x3 most likely
             for i in range(self.sens_mat.shape[0]):
                 for j in range(i, self.sens_mat.shape[1]):
-                    # char strain
                     ax[i * self.sens_mat.shape[1] + j].loglog(
                         f_arr,
-                        f_arr * np.abs(self._data[i]),
+                        char_strain[i],
                     )
                     ax[i * self.sens_mat.shape[1] + j].loglog(
                         f_arr,
-                        f_arr * np.abs(self._data[j]),
+                        char_strain[j],
                     )
         else:
             for i in range(self.sens_mat.shape[0]):
                 ax[i].loglog(
                     f_arr,
-                    f_arr * np.abs(self._data[i]),
+                    char_strain[i],
                 )
         return (fig, ax)
 
