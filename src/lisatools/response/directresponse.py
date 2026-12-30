@@ -173,7 +173,7 @@ class pyResponseTDI(LISAToolsParallelModule):
         num_pts,
         order=25,
         tdi="1st generation",
-        orbits: Optional[Orbits] = EqualArmlengthOrbits,
+        orbits: Optional[Orbits] = None,
         tdi_orbits: Optional[Orbits] = None,
         tdi_chan="XYZ",
         force_backend=None,
@@ -838,12 +838,14 @@ class ResponseWrapper(LISAToolsParallelModule):
     according to settings chosen for :class:`pyResponseTDI`.
 
     The waveform generator must have :code:`kwargs` with :code:`T` for the observation
-    time in years and :code:`dt` for the time step in seconds.
+    time in years and :code:`dt` for the time step in seconds. With ``Tobs=None`` it is
+    given :code:`dt` only, and the length of what it returns sets the length of the response.
 
     Args:
         waveform_gen (obj): Function or class (with a :code:`__call__` function) that takes parameters and produces
             :math:`h_+ \pm h_x`.
-        Tobs (double): Observation time in years.
+        Tobs (double or None): Observation time in years. ``None`` takes the length of each
+            waveform as it comes; the response is set up again only when the length changes.
         dt (double): Time between time samples in seconds. The inverse of the sampling frequency.
         index_lambda (int): The user will input parameters. The code will read these in
             with the :code:`*args` formalism producing a list. :code:`index_lambda`
@@ -875,10 +877,10 @@ class ResponseWrapper(LISAToolsParallelModule):
         n_overide (int, optional): If not ``None``, this will override the determination of
             the number of points, ``n``, from ``int(T/dt)`` to the ``n_overide``. This is used
             if there is an issue matching points between the waveform generator and the response
-            model.
+            model. Not used with ``Tobs=None``.
         orbits (:class:`Orbits`, optional): Orbits class from LISA Analysis Tools. Works with LISA Orbits
-            outputs: ``lisa-simulation.pages.in2p3.fr/orbits/``.
-            (default: :class:`EqualArmlengthOrbits`)
+            outputs: ``lisa-simulation.pages.in2p3.fr/orbits/``. ``None`` uses
+            :class:`EqualArmlengthOrbits`. (default: ``None``)
         **kwargs (dict, optional): Keyword arguments passed to :class:`pyResponseTDI`.
 
     """
@@ -899,7 +901,7 @@ class ResponseWrapper(LISAToolsParallelModule):
         force_backend=None,
         remove_garbage=True,
         n_overide=None,
-        orbits: Optional[Orbits] = EqualArmlengthOrbits,
+        orbits: Optional[Orbits] = None,
         **kwargs,
     ):
 
@@ -915,37 +917,38 @@ class ResponseWrapper(LISAToolsParallelModule):
         super().__init__(force_backend=force_backend)
 
         if orbits is None:
-            orbits = EqualArmlengthOrbits()
+            orbits = EqualArmlengthOrbits(force_backend=self.backend)
 
         assert isinstance(orbits, Orbits)
 
-        if Tobs * YRSID_SI > orbits.t_base.max():  # Tobs * YRSID_SI > (orbits.ltt_t.max() - orbits.ltt_t.min()):
-            warnings.warn(
-                f"Tobs is larger than available orbital information time array. Reducing Tobs to {orbits.t_base.max()}"
-                # f"Tobs is larger than available orbital information time array. Reducing Tobs to {orbits.ltt_t.max() - orbits.ltt_t.min()}"
-            )
-            Tobs = orbits.t_base.max() / YRSID_SI
-            # Tobs = (orbits.ltt_t.max() - orbits.ltt_t.min()) / YRSID_SI
-        if n_overide is not None:
-            if not isinstance(n_overide, int):
-                raise ValueError("n_overide must be an integer if not None.")
-            self.n = n_overide
-
-        else:
-            self.n = int(Tobs * YRSID_SI / dt)
-
-        self.Tobs = self.n * dt
         self.is_ecliptic_latitude = is_ecliptic_latitude
         self.remove_sky_coords = remove_sky_coords
         self.flip_hx = flip_hx
         self.remove_garbage = remove_garbage
 
-        # initialize response function class
-        self.response_model = pyResponseTDI(
-            self.sampling_frequency, self.n, orbits=orbits, force_backend=force_backend, **kwargs
-        )
+        self._response_kwargs = dict(orbits=orbits, force_backend=force_backend, **kwargs)
+        self.fixed_length = Tobs is not None
+        if not self.fixed_length:
+            self.n = self.Tobs = self.response_model = None
+            return
 
-        self.Tobs = (self.n * self.response_model.dt) / YRSID_SI
+        if Tobs * YRSID_SI > orbits.t_base.max():
+            warnings.warn(
+                f"Tobs is larger than available orbital information time array. Reducing Tobs to {orbits.t_base.max()}"
+            )
+            Tobs = orbits.t_base.max() / YRSID_SI
+        if n_overide is not None:
+            if not isinstance(n_overide, int):
+                raise ValueError("n_overide must be an integer if not None.")
+            self._set_length(n_overide)
+        else:
+            self._set_length(int(Tobs * YRSID_SI / dt))
+
+    def _set_length(self, n: int) -> None:
+        """Set up the response for waveforms of ``n`` points."""
+        self.n = n
+        self.response_model = pyResponseTDI(self.sampling_frequency, n, **self._response_kwargs)
+        self.Tobs = (n * self.response_model.dt) / YRSID_SI
 
     @staticmethod
     def get_t0_shift_to_data(t_arr: np.ndarray[float], dt: float, t_start: float) -> float:
@@ -1015,11 +1018,20 @@ class ResponseWrapper(LISAToolsParallelModule):
             beta = np.pi / 2.0 - beta
 
         # add the new Tobs and dt info to the waveform generator kwargs
-        kwargs["T"] = self.Tobs
+        if self.fixed_length:
+            kwargs["T"] = self.Tobs
         kwargs["dt"] = self.dt
 
         # get the waveform
         h = self.waveform_gen(*args, **kwargs)
+
+        if not self.fixed_length and len(h) != self.n:
+            t_max = self._response_kwargs["orbits"].t_base.max()
+            if len(h) * self.dt > t_max:
+                raise ValueError(
+                    f"The waveform lasts {len(h) * self.dt} s, longer than the orbits ({t_max} s)."
+                )
+            self._set_length(len(h))
 
         if self.flip_hx:
             h = h.real - 1j * h.imag
