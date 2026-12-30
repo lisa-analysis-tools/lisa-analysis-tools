@@ -9,6 +9,7 @@ domain signal: :class:`~lisatools.domains.FDSignal`, :class:`~lisatools.domains.
 .. automodule:: lisatools.analysiscontainer
     :members:
     :show-inheritance:
+    :ignore-module-all:
 
 DataResidualArray (deprecated)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

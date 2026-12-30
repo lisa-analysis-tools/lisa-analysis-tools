@@ -11,6 +11,8 @@ TDI-on-the-fly generators of :mod:`lisatools.response.tdionfly`. The 9mo /
 12mo runs use ``"2nd generation"`` (XYZ TDI-2).
 """
 
+__all__ = ["TDIConfig"]
+
 from multiprocessing.sharedctypes import Value
 import numpy as np
 from typing import Optional, List

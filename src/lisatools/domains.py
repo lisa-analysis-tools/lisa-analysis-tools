@@ -39,6 +39,13 @@ plan-cache wipe inside the FD -> WDM transform; default off), ``WDM_BUILD_KIND``
 
 from __future__ import annotations
 
+__all__ = [
+    "DomainBase", "DomainBaseArray", "DomainSettingsBase", "FDSettings", "FDSignal",
+    "get_available_domains", "get_stft_settings", "pad_td_signal", "place_td_signal_on_grid",
+    "STFTSettings", "STFTSignal", "TDSettings", "TDSignal", "WDMLookupTable", "WDMSettings",
+    "WDMSignal",
+]
+
 import copy
 import math
 import warnings

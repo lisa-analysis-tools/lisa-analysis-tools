@@ -34,6 +34,11 @@ logger = logging.getLogger(__name__)
 
 logger = getLogger(__name__)
 
+__all__ = [
+    "EMRIHDFBackend", "GBHDFBackend", "GFHDFBackend", "MBHHDFBackend", "ModuleSubBackend",
+    "PerLeafLadderHDFBackend", "SOBBHHDFBackend",
+]
+
 #: on-disk storage-format version written by GFHDFBackend.reset. 2 = the
 #: cold-chain storage rework (main backend stores only the engine ladder;
 #: each branch's tempered ensemble lives in its sub-backend).

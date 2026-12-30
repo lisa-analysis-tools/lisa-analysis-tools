@@ -79,5 +79,6 @@ the LATW repository itself:
    :maxdepth: 1
    :caption: About:
 
+   about/stability
    about/known_issues
    about/todos
