@@ -22461,27 +22461,38 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # Block open is the natural "swap at the fit": ll_ref has just
         # been built against references anchored HERE, so this is the
         # one moment in the block when every row's reference is exact.
-        # Cost is one sweep. Preferred over letting the tick fire on the
-        # final repeat, which would also buy a refit nothing then uses.
+        # Preferred over letting the tick fire on the final repeat, which
+        # would also buy a refit nothing then uses.
+        #
+        # BOTH SETS OF PAIRS, (0,1) (2,3) ... and then (1,2) (3,4) ... With
+        # the first set alone, a block of 25 repeats never tried any other
+        # pair, so rungs 2 and up could not reach the cold chain: in the
+        # parameter-estimation stage of the 9-month run (job 798) all 14
+        # million proposed swaps were of the first set. The ladder adapts
+        # from the same counts, and read the pairs that were never tried as
+        # "0 % accepted". A swap only relabels cells, so the prices of the
+        # first sweep hold for the second one: no new likelihood calls.
         if _vert_on and _vert_at_refit and sighet_active and _half_pre:
-            _vert_sweeps += 1
             _px = _vert_price()
-            with _tspan(tm, "inmodel_vertical_swap"):
-                if _ar_state is not None:
-                    _n0 = self._vertical_swap_sweep_all_rungs(
-                        band_sorter, band_temps, t_i, w_i, b_i, slots,
-                        beta, _px, ll_change_log, prop_counts,
-                        acc_counts, cell_ll_state, 0, _ar_state,
-                        census=_vert_census, cell_ll_base=_vert_base,
-                    )
-                else:
-                    _n0 = self._vertical_swap_sweep(
-                        band_sorter, band_temps, t_i, w_i, b_i, slots,
-                        beta, _px, ll_change_log, prop_counts,
-                        acc_counts, cell_ll_state, 0,
-                        census=_vert_census, swap_census=_swap_cens,
-                        cell_ll_base=_vert_base,
-                    )
+            _n0 = 0
+            for _parity in (0, 1):
+                _vert_sweeps += 1
+                with _tspan(tm, "inmodel_vertical_swap"):
+                    if _ar_state is not None:
+                        _n0 += self._vertical_swap_sweep_all_rungs(
+                            band_sorter, band_temps, t_i, w_i, b_i, slots,
+                            beta, _px, ll_change_log, prop_counts,
+                            acc_counts, cell_ll_state, _parity, _ar_state,
+                            census=_vert_census, cell_ll_base=_vert_base,
+                        )
+                    else:
+                        _n0 += self._vertical_swap_sweep(
+                            band_sorter, band_temps, t_i, w_i, b_i, slots,
+                            beta, _px, ll_change_log, prop_counts,
+                            acc_counts, cell_ll_state, _parity,
+                            census=_vert_census, swap_census=_swap_cens,
+                            cell_ll_base=_vert_base,
+                        )
             if _n0:
                 _vert_acc += _n0
                 _half_pre = _build_half_pre()

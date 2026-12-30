@@ -540,7 +540,7 @@ class VerticalWiringTest(unittest.TestCase):
         h = self._harness()
         _FakeBuffer, _make_move = h._FakeBuffer, h._make_move
 
-        n_src = 8
+        n_src = NTEMPS        # one source per rung, so that the sorter's arrays have one length
         # ONE (walker, band) column, one picked row per temperature: the
         # only shape in which vertical partners exist at all.
         t = np.arange(NTEMPS)
@@ -727,6 +727,52 @@ class VerticalWiringTest(unittest.TestCase):
 
         self.assertTrue(
             _SafeOverride.__new__(_SafeOverride)._inmodel_labels_deferrable)
+
+
+class EveryPairIsTriedTest(unittest.TestCase):
+    """A block as short as those of parameter estimation tries every neighbouring pair of rungs.
+
+    With swaps tied to the refit, a block of 25 repeats sweeps only when it opens. That sweep
+    used to take the pairs (0,1), (2,3), ... alone.
+    """
+
+    def _block(self, n_rep, all_rungs):
+        wiring = VerticalWiringTest()
+        h = wiring._harness()
+        make_move, seen = h._make_move, []
+
+        def move_with_refits(*args, **kwargs):
+            mv = make_move(*args, **kwargs)
+            mv.sighet_refresh_every = 25
+            mv.sighet_refresh_dphase, mv.sighet_refresh_min_beta = np.inf, 0.0
+            mv.sighet_trust_dlna = 0.0
+            mv._sighet_drift_metrics = lambda curr, ref, leaf: (np.zeros(len(curr)),) * 2
+            for name in ("_vertical_swap_sweep", "_vertical_swap_sweep_all_rungs"):
+                sweep = getattr(mv, name)
+
+                def record(*a, _sweep=sweep, **k):
+                    seen.append(int(a[12]))     # the parity of the colder rung
+                    return _sweep(*a, **k)
+
+                setattr(mv, name, record)
+            return mv
+
+        env = {"GB_TEMPER_VERTICAL_AT_REFIT": "1", "GB_TEMPER_ALL_RUNGS": str(int(all_rungs))}
+        with mock.patch.dict("os.environ", env), \
+                mock.patch.object(h, "_make_move", move_with_refits), \
+                mock.patch.object(h._FakeBuffer, "setup_in_model_likelihood", lambda *a, **k: True):
+            _, sorter, _, picked = wiring._problem(n_rep, vertical=True)
+        self.assertTrue(bool(sorter.special_index_check))
+        np.testing.assert_array_equal(np.sort(sorter.temp_inds), np.sort(picked["temp_inds"]))
+        return seen
+
+    def test_a_block_of_25_repeats(self):
+        for all_rungs in (False, True):
+            with self.subTest(all_rungs=all_rungs):
+                self.assertEqual(self._block(25, all_rungs), [0, 1])
+
+    def test_a_longer_block_goes_on_at_its_refits(self):
+        self.assertEqual(self._block(60, False), [0, 1, 0, 1])
 
 
 class _RealMethodSorter:
