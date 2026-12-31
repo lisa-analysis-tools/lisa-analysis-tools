@@ -18,7 +18,7 @@
 # can use a GPU (part 3), compares the new step rule of the verification binaries on the GPU with
 # the CPU (part 4), and, with CUDA 12, tests BBHx 1.2.6 against the published lisatools in an
 # environment of its own (part 7). Part 5 looks at the temperature swaps of the galactic binaries,
-# part 6 at their new waveform. Between the two, warm_density.py tests the density of births from the
+# part 6 at their new waveform, part 8 at the state that comes after this one. Between the two, warm_density.py tests the density of births from the
 # warm start (#134), and table_gpu.py builds the lookup tables of EMRIs and stellar-mass binaries (#146).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -303,5 +303,24 @@ if [ "$CUDA" = 12 ]; then
     grep -E '^(ERROR|FAIL):' "$L/bbhx_1.2.6.log" >> "$OUT"
 else
     say "BBHx 1.2.6: left out, the published lisatools 1.2.8 is for CUDA 12 only, this is CUDA $CUDA"
+fi
+
+# ---- 8. the state after this one (#150): a swap of the galactic binaries counts the free places.
+# Only Python differs, so nothing is built again. It comes last: if it fails, the rest still counts.
+cd "$W/LISAanalysistools" || exit 1
+if ! git fetch -q origin gpu-next 2> /dev/null; then
+    say "next state: there is none yet, part 8 is left out"
+elif [ -n "$(git diff --name-only HEAD FETCH_HEAD -- src/lisatools/cutils CMakeLists.txt pyproject.toml)" ]; then
+    say "next state: its compiled code differs, part 8 is left out"
+else
+    git checkout -q --detach FETCH_HEAD; say "next state: $(git rev-parse --short HEAD)"
+    python -W ignore "$HERE/swap_prices.py" gpu > "$L/next_swaps.log" 2>&1
+    code=$?; grep -E '^==' "$L/next_swaps.log" | sed 's/^==/== next:/' >> "$OUT"
+    say "next state, swaps: exit $code, lines with NOT OK: $(grep -c 'NOT OK' "$L/next_swaps.log")"
+    [ $code = 0 ] || tail -15 "$L/next_swaps.log" >> "$OUT"
+    python -W ignore -m pytest -q -p no:cacheprovider tests/test_free_places.py tests/test_vertical_swap.py \
+        tests/test_vertical_ladder_pass.py > "$L/next_tests.log" 2>&1
+    say "next state, tests: $(tail -1 "$L/next_tests.log")"
+    git checkout -q dev
 fi
 say "done"
