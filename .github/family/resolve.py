@@ -40,7 +40,7 @@ UV = [
     ["--prerelease", "allow", "lisaanalysistools[globalfit,gb,plot]==2.0.0b1"],
     ["--prerelease", "allow", "lisaanalysistools[all]==2.0.0b1"],
     ["--prerelease", "allow", "lisaanalysistools[testing]==2.0.0b1"],
-    ["lisaanalysistools[globalfit,gb,plot]==2.0.0b1", "gbgpu==2.0.0b1", "eryn==1.3.0b1", "gpubackendtools==0.2.0b1"],
+    ["lisaanalysistools[globalfit,gb,plot]==2.0.0b1", "gbgpu>=2.0.0b1", "eryn>=1.3.0b1", "gpubackendtools>=0.2.0b1"],
     ["lisaanalysistools[all]==2.0.0b1", "gbgpu==2.0.0b1", "bbhx==2.0.0b1", "eryn==1.3.0b1", "gpubackendtools==0.2.0b1"],
     ["--prerelease", "allow", "gbgpu==2.0.0b1"], ["--prerelease", "allow", "bbhx[phentax]==2.0.0b1"],
     ["eryn==1.3.0b1"], ["gbgpu"], ["eryn"],

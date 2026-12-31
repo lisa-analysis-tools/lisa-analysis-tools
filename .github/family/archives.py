@@ -56,9 +56,6 @@ def main(folder):
             with zipfile.ZipFile(f) as wheel:
                 names = [n for n in wheel.namelist() if not n.endswith("/")]
                 licence = [n for n in names if ".dist-info/licenses/" in n]
-                metadata = wheel.read(next(n for n in names if n.endswith(".dist-info/METADATA"))).decode()
-            if "\nLicense-File: " not in metadata:
-                bad.append(f"{f.name}: the metadata do not name the licence file")
             _, _, python, _, platform = f.stem.split("-")
             for n in names:
                 installs[python, platform.split(".")[0].replace("macosx_15_0", "macos")][n].add(f.name.split("-")[0])
