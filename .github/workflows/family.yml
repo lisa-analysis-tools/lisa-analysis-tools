@@ -644,12 +644,18 @@ jobs:
           env/bin/python .github/family/missing.py || { code=1; echo "::warning::files of a package are missing or replaced"; }
           mkdir -p empty && cd empty
           ../env/bin/python ../.github/family/check.py all || code=1
-          for c in "import lisatools; lisatools.get_backend('cpu')" "import gbgpu.gbgpu as g; g.GBGPU(force_backend='cpu')" \
+          for c in "import lisatools; lisatools.get_backend('cpu')" \
               "from lisatools.sources.gb import GBXYZTDIWaveform as W; W(force_backend='cpu')" \
               "from bbhx.waveformbuild import BBHWaveformFD as W; W(force_backend='cpu')"; do
             echo "--- $c"; { ../env/bin/python -W ignore -c "$c" 2>&1 || true; } | tail -1
           done
           [ $code = "${{ matrix.breaks || '0' }}" ] # the cases with "breaks" are known not to work
+      - name: Can it be repaired afterwards?
+        if: ${{ matrix.case == 'the plug-ins' }}
+        run: |
+          env/bin/python -m pip install -q --force-reinstall --no-deps --find-links dist lisaanalysistools==2.0.0b1 gbgpu==2.0.0b1 bbhx==2.0.0b1
+          env/bin/python .github/family/missing.py
+          USE_GPU=0 env/bin/python .github/family/check.py all
 
   install-sh:
     # install.sh builds what is on the branches. Its versions are counted from the last tag, so the
