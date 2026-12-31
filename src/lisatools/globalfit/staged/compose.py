@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 
+from lisatools.globalfit.recipe import Move, Recipe, Stage
+
 from .moves import FixedIterationStop, GatedNoiseSearch, JointMaxLogLSearch
 from .settings import (
     SEARCH_NOISE_MODES,
@@ -31,37 +33,9 @@ from .settings import (
 )
 
 
-def pe_fstat_moves() -> list:
-    """The PE stages' F-stat birth moves, in cycle order (user ruling 2026-10-12).
-
-    "I would like to do two fstat moves that will split their share of the
-    total moves": ``rj_fstat_pe`` (the GB-FREE residual, the whole galaxy, fit
-    once) and ``rj_fstat_pe_residual`` (the LIVE residual, refit every
-    ``GB_FSTAT_REFIT_EVERY_PE`` iterations). ``GB_PE_RJ_FSTAT_RESIDUAL_SPLIT``
-    is the residual move's share of ``GB_PE_RJ_FSTAT_FRACTION``; a move with
-    NO share (split exactly 0 or 1) is left out of the stage, so the PE stage
-    degrades to the one F-stat move it draws (and, with the draw off, the
-    weighted cycle cannot run a move the split gave nothing). The same
-    resolver feeds the draw (``GFCombineMove._pe_rj_draw_one_config``).
-    Used by EVERY PE composition in this file (full_pe and replica_pe, both
-    assemblies), so "full_pe" means one thing.
-    """
-    from lisatools.globalfit.moves.globalfitmove import pe_rj_fstat_residual_split
-    from lisatools.globalfit.recipe import PE_FSTAT_RESIDUAL_MOVE, Move
-
-    split = pe_rj_fstat_residual_split()
-    out = []
-    if split < 1.0:
-        out.append(Move("rj_fstat_pe", branch="gb"))
-    if split > 0.0:
-        out.append(Move(PE_FSTAT_RESIDUAL_MOVE, branch="gb"))
-    return out
-
-
 def build_fit():
     """The fit of this run with its recipe, as the environment asks for it. Reads no data."""
     seed_environment()
-    from lisatools.globalfit.recipe import Move, Recipe, Stage
     from lisatools.globalfit.stock import erebor
 
     nwalkers = int(os.environ.get("NWALKERS", "16"))
@@ -81,265 +55,11 @@ def build_fit():
     fit = erebor.gb_no_fg(nwalkers=nwalkers) if gb_only \
         else erebor.all_sources(nwalkers=nwalkers)
 
-    def warm():
-        # rj_warm_search (workstream B; user ruling 2026-08-24: "BEFORE the
-        # fstat proposal"): warm-start births from the previous run's
-        # clustered posterior components (GB_WARM_START_COMPONENTS npz;
-        # build_gb_moves constructs the stock move only when the knob is
-        # set, so the descriptor must be knob-conditional too). Fresh Move
-        # descriptor per call (never share one instance across stages).
-        return ([Move("rj_warm_search", branch="gb")]
-                if os.environ.get("GB_WARM_START_COMPONENTS", "").strip()
-                else [])
-
-    def warm_pe():
-        # rj_warm_pe (user ruling 2026-09-07: the PE twin, mirroring the
-        # fstat search <-> pe differences): warm-start births in the PE
-        # cycle, IMMEDIATELY BEFORE rj_fstat_pe -- the same relative
-        # position the search twin takes vs rj_fstat_search. Same knob
-        # arms both twins; fresh Move descriptor per call.
-        return ([Move("rj_warm_pe", branch="gb")]
-                if os.environ.get("GB_WARM_START_COMPONENTS", "").strip()
-                else [])
-
-    def replace():
-        # rj_replace (2026-08-24 exact-MH reinstatement, user directive
-        # "after the rj move"): the F-stat REPLACEMENT move IMMEDIATELY
-        # AFTER rj_fstat_search in the gb_search cycle. Knob-conditional
-        # like warm()/ridge() -- build_gb_moves only constructs the stock
-        # move when gb.search_rj_replace is on (same env, same default 0),
-        # and a listed-but-unbuilt move fails recipe materialization.
-        # Listing it here (rather than relying on the setup_gb_moves
-        # auto-insertion, which would add it anyway) keeps the composed
-        # stage printout truthful. Fresh Move descriptor per call.
-        return ([Move("rj_replace", branch="gb")]
-                if os.environ.get("GB_SEARCH_RJ_REPLACE", "0").strip()
-                in ("1", "true", "True", "yes", "on")
-                else [])
-
-    # TOBS_TARGET honored (2026-08-13): all_sources pins a FIXED WDM grid
-    # (legacy nf/nt override, mojito-adjusted to 1440x2160 = 90 d) which by
-    # the settings contract BEATS general.tobs_target -- so an explicit
-    # TOBS_TARGET was silently ignored (the 23-mo shakedown ran 90 d). When
-    # the env asks for a Tobs, clear the fixed grid so the build derives
-    # (Nf, Nt) from tobs_target + the wavelet-duration bounds -- the same
-    # machinery that yields 1440x2160 at the 90-d default. Unset env ->
-    # behavior unchanged.
-    if os.environ.get("TOBS_TARGET", "").strip():
-        fit.general.nf = None
-        fit.general.nt = None
-        print(
-            f"[combined] TOBS_TARGET={fit.general.tobs_target:.6g} s: "
-            "cleared any fixed-grid (nf, nt) override (all_sources pins "
-            "one; gb_no_fg's is already None -- no-op there).",
-            flush=True,
-        )
-
-    # REMOVE_BRANCHES (user ask 2026-09-11: "run for everything except the
-    # GBs and galfor. We will not inject them."): comma list of whole
-    # branches to drop -- from the fit, from every stage's move list, and
-    # from the DEFAULT injection streams below. Only the branches the stage
-    # lists know how to drop are accepted. With "gb" removed there is no
-    # F-stat machinery and no RJ: the gb stages collapse to ONE full_pe over
-    # what remains.
-    #
-    # "psd" became removable 2026-09-14 evening (the TRUTH-INJECTION NULL
-    # TEST ruling: "remove the psd fitting, use best fit values for psd and
-    # galfor from the 3mo run"). Removing it drops the joint noise criteria
-    # (JointMaxLogLSearch branch="psd") and both noise stages, and hands the
-    # likelihood to run.py setup_acs's FIXED-sensitivity path
-    # (``sensitivity_backend(..., **general.fixed_psd_kwargs)``) -- see the
-    # PSD_FIXED_PARAMS / GALFOR_FIXED_PARAMS block below, which is the only
-    # way the 3mo best fit reaches that path. Guarded hard: gb and galfor
-    # machinery both assume a SAMPLED psd (the GB band engine reads the
-    # per-walker linear_psd_arr the psd branch drives; galfor's foreground is
-    # a component OF the psd branch's sensitivity), so psd can only go once
-    # those are already gone.
-    _removable = ("gb", "galfor", "vgb", "psd")
-    remove_branches = tuple(
-        b.strip().lower()
-        for b in os.environ.get("REMOVE_BRANCHES", "").split(",")
-        if b.strip()
-    )
-    for _b in remove_branches:
-        if _b not in _removable:
-            raise ValueError(
-                f"REMOVE_BRANCHES entry {_b!r} is not removable here "
-                f"(supported: {', '.join(_removable)})."
-            )
-    if gb_only and remove_branches:
-        raise ValueError(
-            "GB_ONLY=1 is already the gb-only composition; "
-            "REMOVE_BRANCHES makes no sense with it."
-        )
-    if "psd" in remove_branches:
-        # Both of these are silent-wrongness traps rather than crashes, so
-        # refuse at COMPOSITION time (seconds) instead of discovering it
-        # from a null that never reaches zero after hours of allocation.
-        for _need in ("galfor", "gb"):
-            if _need not in remove_branches:
-                raise ValueError(
-                    f"REMOVE_BRANCHES removes 'psd' but keeps {_need!r}: "
-                    f"the {_need} machinery samples against the psd "
-                    "branch's sensitivity (galfor's foreground is a "
-                    "component of it; the GB band engine reads the "
-                    "per-walker linear_psd_arr it drives). Remove "
-                    f"{_need!r} too, or keep psd."
-                )
-        # "NO INJECTED NOISE" (ruling 2026-09-14): with no psd branch there
-        # is nothing to fit a noise realization with, so an injected one
-        # sits unmodelled in the residual and the truth null cannot reach
-        # zero. all_sources defaults add_instrument_noise=True (auto), so
-        # this is the easy way to get a quietly-wrong null.
-        if fit.general.add_instrument_noise:
-            raise ValueError(
-                "REMOVE_BRANCHES removes 'psd' but "
-                f"add_instrument_noise={fit.general.add_instrument_noise!r}: "
-                "an injected noise realization would sit unmodelled in the "
-                "residual (no psd branch fits it), so a truth-injection "
-                "null could not reach zero. Export ADD_INSTRUMENT_NOISE=0."
-            )
-        # The noise-stage flags have no stage to act on any more (same
-        # reasoning as the GB_ONLY block below).
-        for _flag in ("STAGE_NOISE_ONLY", "STAGE_NOISE_VGB_PE",
-                      "STAGE_SKIP_NOISE"):
-            if _env_flag(_flag):
-                raise ValueError(
-                    f"REMOVE_BRANCHES removes 'psd', so there are no noise "
-                    f"stages; {_flag}=1 makes no sense here."
-                )
-        # UNEQUAL_ARM swaps the PSD BRANCH's instrument component
-        # (all_sources._wire_unequal_arm raises "unequal_arm=1 requires the
-        # psd branch"), so the fixed-sensitivity path runs the plain
-        # analytic equal-arm model. Caught here rather than at build.
-        if fit.general.unequal_arm:
-            raise ValueError(
-                "REMOVE_BRANCHES removes 'psd' but UNEQUAL_ARM=1: the "
-                "unequal-arm model is installed ON the psd branch's "
-                "instrument component, which no longer exists. Export "
-                "UNEQUAL_ARM=0 (at the null point the residual cancels, so "
-                "the PSD weighting only scales small deviations)."
-            )
-
-    # Every sampled branch needs a stream: NOISE for psd/galfor, GB, VGB --
-    # plus the armed source classes' streams (their data must contain the
-    # signals the branches fit). Explicit SOURCE_TYPES always wins.
-    # GB_ONLY keeps the same default DELIBERATELY: the data is the SAME full
-    # injection (noise + GB galaxy + VGBs) as the production runs -- only the
-    # SAMPLED branch set shrinks to gb. Unmodeled content stays in the
-    # residual; that is the accepted trade for not waiting on a noise fit.
-    # REMOVE_BRANCHES is the opposite contract ("we will not inject them"):
-    # a removed gb/vgb also leaves the DEFAULT stream list. A removed PSD
-    # takes the NOISE stream with it -- nothing models a noise realization
-    # any more, so injecting one would leave it in the residual and the
-    # truth-injection null could never reach zero ("NO INJECTED NOISE").
-    _default_src = ",".join(
-        (["NOISE"] if "psd" not in remove_branches else [])
-        + (["GB"] if "gb" not in remove_branches else [])
-        + (["VGB"] if "vgb" not in remove_branches else [])
-    ) + "".join(
-        f",{cls}" for br, _env, cls in _SOURCE_BRANCH_ENVS
-        if br in armed_sources
-    )
-    src = os.environ.get("SOURCE_TYPES", _default_src)
-    fit.general.source_types = tuple(
-        s.strip().upper() for s in src.split(",") if s.strip()
-    )
-
-    # gb_no_fg carries ONLY the gb branch; remove_branch raises on absent
-    # names, so guard. Unarmed source branches drop (the pre-S6 4-branch
-    # behavior); armed ones STAY and get their mojito catalogue id lists
-    # (mojito_source_ids gates inclusion; GB/VGB entries preserved).
-    for branch in ("mbh", "emri", "sobbh"):
-        if branch in fit.branches and branch not in armed_sources:
-            fit.remove_branch(branch)
-    if armed_sources:
-        _ids = dict(fit.general.mojito_source_ids)
-        for branch, _env, cls in _SOURCE_BRANCH_ENVS:
-            if branch in armed_sources:
-                _ids[cls] = list(armed_sources[branch])
-        fit.general.mojito_source_ids = _ids
-        print(
-            f"[combined] source branches armed: "
-            + ", ".join(f"{br}={armed_sources[br]}"
-                        for br, _e, _c in _SOURCE_BRANCH_ENVS
-                        if br in armed_sources),
-            flush=True,
-        )
-
-    for _b in remove_branches:
-        if _b in fit.branches:
-            fit.remove_branch(_b)
-    if remove_branches:
-        print(f"[combined] branches REMOVED (not sampled, not in the "
-              f"default injection): {list(remove_branches)}", flush=True)
-
-    # FIXED SENSITIVITY (psd removed): PSD_FIXED_PARAMS / GALFOR_FIXED_PARAMS
-    # -> general.fixed_psd_kwargs, the ONE thing run.py setup_acs's
-    # no-psd-branch path reads (``sensitivity_backend(f"walker_{w}",
-    # **general_info.fixed_psd_kwargs)``, run.py:1515-1517).
-    #
-    # BASIS -- READ THIS BEFORE SETTING THEM. The fixed path applies NO
-    # transform: whatever is in the dict goes straight to the backend as
-    # ``psd_params`` / ``galfor_params``, so both must already be in the
-    # PHYSICAL basis the backend documents -- psd = [Soms_d, Sa_a] as LINEAR
-    # (square-root) values, galfor = the 5-vector (amp, fk, alpha, f_1, f_2)
-    # linear. (The SAMPLED path is the one that has to call
-    # ``both_transforms`` first, run.py:1472-1486; every stock psd/galfor
-    # transform is None at the default PSD_LOG_SAMPLING=0 /
-    # GALFOR_LOG_SAMPLING=0, which is why the 3mo store's raw chain
-    # coordinates ARE physical and can be used verbatim.)
-    #
-    # The submit script fills these from the 3mo store's best-logL cold
-    # walker via ``lisatools.globalfit.warmstart.opt_snr.best_logl_noise``,
-    # which returns exactly those raw chain rows (no transform) -- so the
-    # two ends agree by construction. If a future run is launched with
-    # PSD_LOG_SAMPLING=1 / GALFOR_LOG_SAMPLING=1, that extraction returns
-    # LOG values and this wiring would silently under-weight the noise.
-    _psd_fixed = os.environ.get("PSD_FIXED_PARAMS", "").strip()
-    _gal_fixed = os.environ.get("GALFOR_FIXED_PARAMS", "").strip()
-    if _psd_fixed or _gal_fixed:
-        import numpy as np
-
-        def _floats(raw, name):
-            try:
-                return np.array([float(x) for x in raw.split(",")
-                                 if x.strip()])
-            except ValueError as exc:
-                raise ValueError(
-                    f"{name} must be a comma list of floats, got {raw!r}."
-                ) from exc
-
-        _kw = dict(fit.general.fixed_psd_kwargs or {})
-        if _psd_fixed:
-            _kw["psd_params"] = _floats(_psd_fixed, "PSD_FIXED_PARAMS")
-        if _gal_fixed:
-            _kw["galfor_params"] = _floats(_gal_fixed, "GALFOR_FIXED_PARAMS")
-        _kw.setdefault("galfor_params", None)
-        fit.general.fixed_psd_kwargs = _kw
-        print(f"[combined] FIXED sensitivity (physical basis): "
-              f"psd_params={_kw.get('psd_params')} "
-              f"galfor_params={_kw.get('galfor_params')}", flush=True)
-        # Which of the two actually reaches the likelihood depends on which
-        # BRANCHES are sampled, and the two answers differ -- say both out
-        # loud rather than leaving a pin to look live when it is not.
-        if "psd" in fit.branches and _psd_fixed:
-            print("[combined] WARNING: PSD_FIXED_PARAMS set while the psd "
-                  "branch is SAMPLED -- setup_acs takes the sampled "
-                  "coordinates and IGNORES psd_params.", flush=True)
-        if _gal_fixed:
-            if "galfor" in fit.branches:
-                print("[combined] WARNING: GALFOR_FIXED_PARAMS set while the "
-                      "galfor branch is SAMPLED -- setup_acs takes the "
-                      "sampled coordinates and IGNORES galfor_params. Add "
-                      "galfor to REMOVE_BRANCHES to pin it.", flush=True)
-            else:
-                print("[combined] galfor branch REMOVED and galfor_params "
-                      "PINNED -- the foreground is held at the value above "
-                      "while psd stays sampled (run.py setup_acs). This is "
-                      "the loop-breaker configuration: galfor can no longer "
-                      "absorb unresolved GB and raise the search's own noise "
-                      "floor in the band those sources live in.", flush=True)
+    _free_the_grid(fit)
+    remove_branches = _branches_to_remove(fit, gb_only)
+    _choose_the_data(fit, remove_branches, armed_sources)
+    _choose_the_branches(fit, remove_branches, armed_sources)
+    _fix_the_noise(fit)
 
     if gb_only:
         # Branch-set sanity: gb only, or the composition is not what the
@@ -1574,3 +1294,318 @@ def build_fit():
     ]
     fit.recipe = Recipe(stages)
     return fit
+
+
+# ---- the branches and the data ------------------------------------------------
+
+
+def _free_the_grid(fit):
+    """Let ``TOBS_TARGET`` decide the time and frequency grid."""
+    # TOBS_TARGET honored (2026-08-13): all_sources pins a FIXED WDM grid
+    # (legacy nf/nt override, mojito-adjusted to 1440x2160 = 90 d) which by
+    # the settings contract BEATS general.tobs_target -- so an explicit
+    # TOBS_TARGET was silently ignored (the 23-mo shakedown ran 90 d). When
+    # the env asks for a Tobs, clear the fixed grid so the build derives
+    # (Nf, Nt) from tobs_target + the wavelet-duration bounds -- the same
+    # machinery that yields 1440x2160 at the 90-d default. Unset env ->
+    # behavior unchanged.
+    if os.environ.get("TOBS_TARGET", "").strip():
+        fit.general.nf = None
+        fit.general.nt = None
+        print(
+            f"[combined] TOBS_TARGET={fit.general.tobs_target:.6g} s: "
+            "cleared any fixed-grid (nf, nt) override (all_sources pins "
+            "one; gb_no_fg's is already None -- no-op there).",
+            flush=True,
+        )
+
+
+def _branches_to_remove(fit, gb_only):
+    """The names in ``REMOVE_BRANCHES``, after a check that the rest can be sampled without them."""
+    # REMOVE_BRANCHES (user ask 2026-09-11: "run for everything except the
+    # GBs and galfor. We will not inject them."): comma list of whole
+    # branches to drop -- from the fit, from every stage's move list, and
+    # from the DEFAULT injection streams below. Only the branches the stage
+    # lists know how to drop are accepted. With "gb" removed there is no
+    # F-stat machinery and no RJ: the gb stages collapse to ONE full_pe over
+    # what remains.
+    #
+    # "psd" became removable 2026-09-14 evening (the TRUTH-INJECTION NULL
+    # TEST ruling: "remove the psd fitting, use best fit values for psd and
+    # galfor from the 3mo run"). Removing it drops the joint noise criteria
+    # (JointMaxLogLSearch branch="psd") and both noise stages, and hands the
+    # likelihood to run.py setup_acs's FIXED-sensitivity path
+    # (``sensitivity_backend(..., **general.fixed_psd_kwargs)``) -- see the
+    # PSD_FIXED_PARAMS / GALFOR_FIXED_PARAMS block below, which is the only
+    # way the 3mo best fit reaches that path. Guarded hard: gb and galfor
+    # machinery both assume a SAMPLED psd (the GB band engine reads the
+    # per-walker linear_psd_arr the psd branch drives; galfor's foreground is
+    # a component OF the psd branch's sensitivity), so psd can only go once
+    # those are already gone.
+    _removable = ("gb", "galfor", "vgb", "psd")
+    remove_branches = tuple(
+        b.strip().lower()
+        for b in os.environ.get("REMOVE_BRANCHES", "").split(",")
+        if b.strip()
+    )
+    for _b in remove_branches:
+        if _b not in _removable:
+            raise ValueError(
+                f"REMOVE_BRANCHES entry {_b!r} is not removable here "
+                f"(supported: {', '.join(_removable)})."
+            )
+    if gb_only and remove_branches:
+        raise ValueError(
+            "GB_ONLY=1 is already the gb-only composition; "
+            "REMOVE_BRANCHES makes no sense with it."
+        )
+    if "psd" in remove_branches:
+        # Both of these are silent-wrongness traps rather than crashes, so
+        # refuse at COMPOSITION time (seconds) instead of discovering it
+        # from a null that never reaches zero after hours of allocation.
+        for _need in ("galfor", "gb"):
+            if _need not in remove_branches:
+                raise ValueError(
+                    f"REMOVE_BRANCHES removes 'psd' but keeps {_need!r}: "
+                    f"the {_need} machinery samples against the psd "
+                    "branch's sensitivity (galfor's foreground is a "
+                    "component of it; the GB band engine reads the "
+                    "per-walker linear_psd_arr it drives). Remove "
+                    f"{_need!r} too, or keep psd."
+                )
+        # "NO INJECTED NOISE" (ruling 2026-09-14): with no psd branch there
+        # is nothing to fit a noise realization with, so an injected one
+        # sits unmodelled in the residual and the truth null cannot reach
+        # zero. all_sources defaults add_instrument_noise=True (auto), so
+        # this is the easy way to get a quietly-wrong null.
+        if fit.general.add_instrument_noise:
+            raise ValueError(
+                "REMOVE_BRANCHES removes 'psd' but "
+                f"add_instrument_noise={fit.general.add_instrument_noise!r}: "
+                "an injected noise realization would sit unmodelled in the "
+                "residual (no psd branch fits it), so a truth-injection "
+                "null could not reach zero. Export ADD_INSTRUMENT_NOISE=0."
+            )
+        # The noise-stage flags have no stage to act on any more (same
+        # reasoning as the GB_ONLY block below).
+        for _flag in ("STAGE_NOISE_ONLY", "STAGE_NOISE_VGB_PE",
+                      "STAGE_SKIP_NOISE"):
+            if _env_flag(_flag):
+                raise ValueError(
+                    f"REMOVE_BRANCHES removes 'psd', so there are no noise "
+                    f"stages; {_flag}=1 makes no sense here."
+                )
+        # UNEQUAL_ARM swaps the PSD BRANCH's instrument component
+        # (all_sources._wire_unequal_arm raises "unequal_arm=1 requires the
+        # psd branch"), so the fixed-sensitivity path runs the plain
+        # analytic equal-arm model. Caught here rather than at build.
+        if fit.general.unequal_arm:
+            raise ValueError(
+                "REMOVE_BRANCHES removes 'psd' but UNEQUAL_ARM=1: the "
+                "unequal-arm model is installed ON the psd branch's "
+                "instrument component, which no longer exists. Export "
+                "UNEQUAL_ARM=0 (at the null point the residual cancels, so "
+                "the PSD weighting only scales small deviations)."
+            )
+    return remove_branches
+
+
+def _choose_the_data(fit, remove_branches, armed_sources):
+    """Which kinds of signals and noise the data hold: ``SOURCE_TYPES``, or what the fit samples."""
+    # Every sampled branch needs a stream: NOISE for psd/galfor, GB, VGB --
+    # plus the armed source classes' streams (their data must contain the
+    # signals the branches fit). Explicit SOURCE_TYPES always wins.
+    # GB_ONLY keeps the same default DELIBERATELY: the data is the SAME full
+    # injection (noise + GB galaxy + VGBs) as the production runs -- only the
+    # SAMPLED branch set shrinks to gb. Unmodeled content stays in the
+    # residual; that is the accepted trade for not waiting on a noise fit.
+    # REMOVE_BRANCHES is the opposite contract ("we will not inject them"):
+    # a removed gb/vgb also leaves the DEFAULT stream list. A removed PSD
+    # takes the NOISE stream with it -- nothing models a noise realization
+    # any more, so injecting one would leave it in the residual and the
+    # truth-injection null could never reach zero ("NO INJECTED NOISE").
+    _default_src = ",".join(
+        (["NOISE"] if "psd" not in remove_branches else [])
+        + (["GB"] if "gb" not in remove_branches else [])
+        + (["VGB"] if "vgb" not in remove_branches else [])
+    ) + "".join(
+        f",{cls}" for br, _env, cls in _SOURCE_BRANCH_ENVS
+        if br in armed_sources
+    )
+    src = os.environ.get("SOURCE_TYPES", _default_src)
+    fit.general.source_types = tuple(
+        s.strip().upper() for s in src.split(",") if s.strip()
+    )
+
+
+def _choose_the_branches(fit, remove_branches, armed_sources):
+    """Drop the branches that this run does not sample, and name the sources of the others."""
+    # gb_no_fg carries ONLY the gb branch; remove_branch raises on absent
+    # names, so guard. Unarmed source branches drop (the pre-S6 4-branch
+    # behavior); armed ones STAY and get their mojito catalogue id lists
+    # (mojito_source_ids gates inclusion; GB/VGB entries preserved).
+    for branch in ("mbh", "emri", "sobbh"):
+        if branch in fit.branches and branch not in armed_sources:
+            fit.remove_branch(branch)
+    if armed_sources:
+        _ids = dict(fit.general.mojito_source_ids)
+        for branch, _env, cls in _SOURCE_BRANCH_ENVS:
+            if branch in armed_sources:
+                _ids[cls] = list(armed_sources[branch])
+        fit.general.mojito_source_ids = _ids
+        print(
+            f"[combined] source branches armed: "
+            + ", ".join(f"{br}={armed_sources[br]}"
+                        for br, _e, _c in _SOURCE_BRANCH_ENVS
+                        if br in armed_sources),
+            flush=True,
+        )
+
+    for _b in remove_branches:
+        if _b in fit.branches:
+            fit.remove_branch(_b)
+    if remove_branches:
+        print(f"[combined] branches REMOVED (not sampled, not in the "
+              f"default injection): {list(remove_branches)}", flush=True)
+
+
+def _fix_the_noise(fit):
+    """Noise levels that stay fixed: ``PSD_FIXED_PARAMS`` and ``GALFOR_FIXED_PARAMS``."""
+    # FIXED SENSITIVITY (psd removed): PSD_FIXED_PARAMS / GALFOR_FIXED_PARAMS
+    # -> general.fixed_psd_kwargs, the ONE thing run.py setup_acs's
+    # no-psd-branch path reads (``sensitivity_backend(f"walker_{w}",
+    # **general_info.fixed_psd_kwargs)``, run.py:1515-1517).
+    #
+    # BASIS -- READ THIS BEFORE SETTING THEM. The fixed path applies NO
+    # transform: whatever is in the dict goes straight to the backend as
+    # ``psd_params`` / ``galfor_params``, so both must already be in the
+    # PHYSICAL basis the backend documents -- psd = [Soms_d, Sa_a] as LINEAR
+    # (square-root) values, galfor = the 5-vector (amp, fk, alpha, f_1, f_2)
+    # linear. (The SAMPLED path is the one that has to call
+    # ``both_transforms`` first, run.py:1472-1486; every stock psd/galfor
+    # transform is None at the default PSD_LOG_SAMPLING=0 /
+    # GALFOR_LOG_SAMPLING=0, which is why the 3mo store's raw chain
+    # coordinates ARE physical and can be used verbatim.)
+    #
+    # The submit script fills these from the 3mo store's best-logL cold
+    # walker via ``lisatools.globalfit.warmstart.opt_snr.best_logl_noise``,
+    # which returns exactly those raw chain rows (no transform) -- so the
+    # two ends agree by construction. If a future run is launched with
+    # PSD_LOG_SAMPLING=1 / GALFOR_LOG_SAMPLING=1, that extraction returns
+    # LOG values and this wiring would silently under-weight the noise.
+    _psd_fixed = os.environ.get("PSD_FIXED_PARAMS", "").strip()
+    _gal_fixed = os.environ.get("GALFOR_FIXED_PARAMS", "").strip()
+    if _psd_fixed or _gal_fixed:
+        import numpy as np
+
+        def _floats(raw, name):
+            try:
+                return np.array([float(x) for x in raw.split(",")
+                                 if x.strip()])
+            except ValueError as exc:
+                raise ValueError(
+                    f"{name} must be a comma list of floats, got {raw!r}."
+                ) from exc
+
+        _kw = dict(fit.general.fixed_psd_kwargs or {})
+        if _psd_fixed:
+            _kw["psd_params"] = _floats(_psd_fixed, "PSD_FIXED_PARAMS")
+        if _gal_fixed:
+            _kw["galfor_params"] = _floats(_gal_fixed, "GALFOR_FIXED_PARAMS")
+        _kw.setdefault("galfor_params", None)
+        fit.general.fixed_psd_kwargs = _kw
+        print(f"[combined] FIXED sensitivity (physical basis): "
+              f"psd_params={_kw.get('psd_params')} "
+              f"galfor_params={_kw.get('galfor_params')}", flush=True)
+        # Which of the two actually reaches the likelihood depends on which
+        # BRANCHES are sampled, and the two answers differ -- say both out
+        # loud rather than leaving a pin to look live when it is not.
+        if "psd" in fit.branches and _psd_fixed:
+            print("[combined] WARNING: PSD_FIXED_PARAMS set while the psd "
+                  "branch is SAMPLED -- setup_acs takes the sampled "
+                  "coordinates and IGNORES psd_params.", flush=True)
+        if _gal_fixed:
+            if "galfor" in fit.branches:
+                print("[combined] WARNING: GALFOR_FIXED_PARAMS set while the "
+                      "galfor branch is SAMPLED -- setup_acs takes the "
+                      "sampled coordinates and IGNORES galfor_params. Add "
+                      "galfor to REMOVE_BRANCHES to pin it.", flush=True)
+            else:
+                print("[combined] galfor branch REMOVED and galfor_params "
+                      "PINNED -- the foreground is held at the value above "
+                      "while psd stays sampled (run.py setup_acs). This is "
+                      "the loop-breaker configuration: galfor can no longer "
+                      "absorb unresolved GB and raise the search's own noise "
+                      "floor in the band those sources live in.", flush=True)
+
+
+# ---- moves that several stages have --------------------------------------------
+
+
+def pe_fstat_moves() -> list:
+    """The PE stages' F-stat birth moves, in cycle order (user ruling 2026-10-12).
+
+    "I would like to do two fstat moves that will split their share of the
+    total moves": ``rj_fstat_pe`` (the GB-FREE residual, the whole galaxy, fit
+    once) and ``rj_fstat_pe_residual`` (the LIVE residual, refit every
+    ``GB_FSTAT_REFIT_EVERY_PE`` iterations). ``GB_PE_RJ_FSTAT_RESIDUAL_SPLIT``
+    is the residual move's share of ``GB_PE_RJ_FSTAT_FRACTION``; a move with
+    NO share (split exactly 0 or 1) is left out of the stage, so the PE stage
+    degrades to the one F-stat move it draws (and, with the draw off, the
+    weighted cycle cannot run a move the split gave nothing). The same
+    resolver feeds the draw (``GFCombineMove._pe_rj_draw_one_config``).
+    Used by EVERY PE composition in this file (full_pe and replica_pe, both
+    assemblies), so "full_pe" means one thing.
+    """
+    from lisatools.globalfit.moves.globalfitmove import pe_rj_fstat_residual_split
+    from lisatools.globalfit.recipe import PE_FSTAT_RESIDUAL_MOVE, Move
+
+    split = pe_rj_fstat_residual_split()
+    out = []
+    if split < 1.0:
+        out.append(Move("rj_fstat_pe", branch="gb"))
+    if split > 0.0:
+        out.append(Move(PE_FSTAT_RESIDUAL_MOVE, branch="gb"))
+    return out
+
+
+def warm():
+    """The births from the posterior of an earlier run, in the search."""
+    # rj_warm_search (workstream B; user ruling 2026-08-24: "BEFORE the
+    # fstat proposal"): warm-start births from the previous run's
+    # clustered posterior components (GB_WARM_START_COMPONENTS npz;
+    # build_gb_moves constructs the stock move only when the knob is
+    # set, so the descriptor must be knob-conditional too). Fresh Move
+    # descriptor per call (never share one instance across stages).
+    return ([Move("rj_warm_search", branch="gb")]
+            if os.environ.get("GB_WARM_START_COMPONENTS", "").strip()
+            else [])
+
+
+def warm_pe():
+    """The births from the posterior of an earlier run, in the estimation."""
+    # rj_warm_pe (user ruling 2026-09-07: the PE twin, mirroring the
+    # fstat search <-> pe differences): warm-start births in the PE
+    # cycle, IMMEDIATELY BEFORE rj_fstat_pe -- the same relative
+    # position the search twin takes vs rj_fstat_search. Same knob
+    # arms both twins; fresh Move descriptor per call.
+    return ([Move("rj_warm_pe", branch="gb")]
+            if os.environ.get("GB_WARM_START_COMPONENTS", "").strip()
+            else [])
+
+
+def replace():
+    """The move that replaces a binary by another one, if it is on."""
+    # rj_replace (2026-08-24 exact-MH reinstatement, user directive
+    # "after the rj move"): the F-stat REPLACEMENT move IMMEDIATELY
+    # AFTER rj_fstat_search in the gb_search cycle. Knob-conditional
+    # like warm()/ridge() -- build_gb_moves only constructs the stock
+    # move when gb.search_rj_replace is on (same env, same default 0),
+    # and a listed-but-unbuilt move fails recipe materialization.
+    # Listing it here (rather than relying on the setup_gb_moves
+    # auto-insertion, which would add it anyway) keeps the composed
+    # stage printout truthful. Fresh Move descriptor per call.
+    return ([Move("rj_replace", branch="gb")]
+            if os.environ.get("GB_SEARCH_RJ_REPLACE", "0").strip()
+            in ("1", "true", "True", "yes", "on")
+            else [])
