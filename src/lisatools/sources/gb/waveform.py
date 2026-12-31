@@ -21,6 +21,24 @@ from ...utils.optional import optional_import
 from ..waveformbase import AETTDIWaveform
 
 
+def _gbgpu_of_any_width() -> Any:
+    """The class ``GBGPU``, from a gbgpu whose templates may have any number of points.
+
+    The kernels of gbgpu 1 hold 2048 points. Asked for more, they write over other memory and
+    return a wrong signal without an error. The waveform that replaced them chooses its number of
+    times on its own, with ``num_slow_points``, and that function is how it is recognized here.
+    """
+    module = optional_import("gbgpu.gbgpu", "gb")
+    if not hasattr(module, "num_slow_points"):
+        raise ImportError(
+            "GBXYZTDIWaveform needs gbgpu 2.0 or newer. The gbgpu that is installed "
+            f"({module.__file__}) has the old kernels, which return a wrong signal here. Install a "
+            "newer one: pip install --upgrade gbgpu, or, until 2.0 is released, pip install "
+            '"git+https://github.com/lisa-analysis-tools/GBGPU.git@dev"'
+        )
+    return module.GBGPU
+
+
 class GBXYZTDIWaveform:
     r"""Primary stand-alone GB XYZ TDI-2 frequency-domain template.
 
@@ -50,6 +68,7 @@ class GBXYZTDIWaveform:
 
     Raises:
         ValueError: If ``tdi_chan`` is not ``"XYZ"`` or ``"AE"``.
+        ImportError: If gbgpu is missing, or older than 2.0.
 
     Example:
         .. code-block:: python
@@ -93,8 +112,7 @@ class GBXYZTDIWaveform:
         # comparing this class against those must reconcile the
         # sign (cf. the 2026-07-23 synthetic-injection fix in
         # stock/erebor/injections.py).
-        GBGPU = optional_import("gbgpu.gbgpu", "gb").GBGPU
-        self.wave_gen = GBGPU(force_backend=force_backend, orbits=orbits)
+        self.wave_gen = _gbgpu_of_any_width()(force_backend=force_backend, orbits=orbits)
         # ``generate_global_template`` reads ``self.gpus`` directly (set
         # elsewhere in the move setup); a stand-alone template needs it set.
         self.wave_gen.gpus = None if force_backend == "cpu" else [0]
