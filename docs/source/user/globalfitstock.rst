@@ -163,3 +163,12 @@ laptop-smoke twins live in :mod:`~lisatools.globalfit.stock.erebor.variants.lite
 .. automodule:: lisatools.globalfit.stock.erebor.variants.lite
     :members:
     :show-inheritance:
+
+One walker, for tests
++++++++++++++++++++++
+
+Your own blocks, sampled in turn. The page :doc:`../howto/one_walker` shows how it is used.
+
+.. automodule:: lisatools.globalfit.singlewalker
+    :members:
+    :show-inheritance:
