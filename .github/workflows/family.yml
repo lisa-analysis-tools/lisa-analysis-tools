@@ -647,7 +647,7 @@ jobs:
           for c in "import lisatools; lisatools.get_backend('cpu')" "import gbgpu.gbgpu as g; g.GBGPU(force_backend='cpu')" \
               "from lisatools.sources.gb import GBXYZTDIWaveform as W; W(force_backend='cpu')" \
               "from bbhx.waveformbuild import BBHWaveformFD as W; W(force_backend='cpu')"; do
-            echo "--- $c"; ../env/bin/python -W ignore -c "$c" 2>&1 | tail -1
+            echo "--- $c"; { ../env/bin/python -W ignore -c "$c" 2>&1 || true; } | tail -1
           done
           [ $code = "${{ matrix.breaks || '0' }}" ] # the cases with "breaks" are known not to work
 
