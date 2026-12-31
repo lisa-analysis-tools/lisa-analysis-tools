@@ -1969,7 +1969,6 @@ class GBSetup(Setup, GBSettings):
             self.waveform_kwargs = dict(
                 dt=self.dt,
                 T=self.Tobs,
-                use_c_implementation=True,
                 oversample=self.oversample,
                 start_freq_ind=self.start_freq_ind,
                 tdi_channel_setup=self.tdi_setup,
