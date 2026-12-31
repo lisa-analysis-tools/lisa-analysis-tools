@@ -1313,15 +1313,15 @@ class StockGlobalFit(GlobalFitSetup):
         ):
             self.__dict__.pop(attr, None)
 
-    def run(self, comm=None, **run_kwargs):
+    def run(self, comm=None):
         """One-shot pipeline: prepare this rank -> build (if needed) -> GlobalFit -> run_global_fit.
 
         ``comm`` defaults to ``MPI.COMM_WORLD``. Under more than one rank, the
         walker-block layout and this rank's device are resolved BEFORE the
         build (``communication.ranks.prepare_rank``: ``CUDA_VISIBLE_DEVICES``
         must be set before the first CUDA call); a fit that was already
-        prepared or built is left alone. ``run_kwargs`` are forwarded to
-        ``GlobalFit.run_global_fit``, which takes none (see Args).
+        prepared or built is left alone. What the run does is set on the fit
+        (``fit.general.num_iterations``, the branches, the recipe), not here.
 
         Every rank calls this; :class:`~lisatools.globalfit.run.GlobalFit`
         assigns the role (head / compute / saver). The production driver
@@ -1332,10 +1332,6 @@ class StockGlobalFit(GlobalFitSetup):
         Args:
             comm (mpi4py.MPI.Comm, optional): Communicator. Default ``None`` ->
                 ``MPI.COMM_WORLD``.
-            **run_kwargs: Forwarded to
-                :meth:`GlobalFit.run_global_fit
-                <lisatools.globalfit.run.GlobalFit.run_global_fit>`, which
-                currently takes no arguments, so this must stay empty.
 
         Returns:
             None: ``run_global_fit`` returns nothing; the results are in the
@@ -1371,7 +1367,7 @@ class StockGlobalFit(GlobalFitSetup):
         from ..run import GlobalFit
 
         gf = GlobalFit(self, comm)
-        return gf.run_global_fit(**run_kwargs)
+        return gf.run_global_fit()
 
     def _replace_runner(self, call: typing.Optional[str] = None) -> None:
         """Close the run that :meth:`prepare` made, before another one takes its place.

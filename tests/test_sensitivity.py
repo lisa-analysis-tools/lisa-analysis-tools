@@ -95,6 +95,17 @@ class SensitivityTest(unittest.TestCase):
         self._test_sens_mat(AE2SensitivityMatrix, lisa.sangria_v2)
 
 
+class ScalarFrequencyTest(unittest.TestCase):
+    def test_one_frequency_with_the_galactic_foreground(self):
+        f = np.array([1e-3, 3e-3])
+        for name in ("LISASens", "X2TDISens"):
+            kwargs = dict(sens_fn=name, model="scirdv1", stochastic_params=(YRSID_SI,),
+                          return_type="PSD")
+            expected = get_sensitivity(f, **kwargs)
+            for x, value in zip(f, expected):
+                self.assertEqual(float(get_sensitivity(float(x), **kwargs)), value)
+
+
 class SensitivityMatrixArithmeticTest(unittest.TestCase):
     """Add / subtract overloads on :class:`SensitivityMatrixBase` with lazy ``invC`` / ``detC``."""
 
