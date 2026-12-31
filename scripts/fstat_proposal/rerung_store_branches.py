@@ -669,7 +669,8 @@ def _report(path, plans):
         else:
             print(f"     ladder ({'per leaf, betas_all' if bp.per_leaf else 'flat, betas'}, "
                   f"every stored row): {np.array2string(np.asarray(bp.ladder), precision=4)}")
-            print(f"     max T = {1.0 / float(np.min(bp.ladder)):.3g}")
+            hottest = float(np.min(bp.ladder))      # 0 on the noise ladders: the prior
+            print(f"     max T = {1.0 / hottest if hottest > 0 else float('inf'):.3g}")
         print(f"     {'dataset':<22} {'family':<8} {'old shape':<28} {'new shape':<28} {'old MB':>7}")
         for dp in bp.datasets:
             print(f"     {dp.name:<22} {dp.family:<8} {str(dp.old_shape):<28} "
