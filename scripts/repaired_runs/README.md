@@ -19,7 +19,7 @@ scientific work since then is in it, and no native code has changed.
 
 ## How to run
 
-Fill in `site.cfg`. The choices in `settings.py` have to be decided (`DECIDED = True`) before anything is submitted.
+Fill in `site.cfg`. `settings.py` holds what was decided against the settings of October.
 
 ```
 python scripts/repaired_runs/launch.py check
@@ -30,6 +30,7 @@ python scripts/repaired_runs/launch.py continue --walkers 16 --steps 6
 ```
 
 - `run 3mo` starts from nothing and needs no other run. It has no warm start, so it does not test the density.
+- The 3-month run is stopped by hand after 200 steps of the estimation stage; `compare.py` shows the number of steps in every stage.
 - `run 12mo` starts from the 9-month run named in `site.cfg`.
 - `--gpus 4` takes two nodes with two GPUs each. `--dry` submits nothing.
 - Calling `run` again continues a run that has stopped.

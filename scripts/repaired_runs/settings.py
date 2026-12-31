@@ -1,9 +1,6 @@
 """What differs from the runs of October, apart from the repairs in the code."""
 
-#: False until the owner has decided on the choices below. launch.py submits nothing before that.
-DECIDED = False
-
-#: The open choices, with the value that is suggested. See README.md.
+#: What was decided on 31 December 2026 against the settings of October. Everything else stays.
 CHOICES = {
     # estimation: the grid of the whole Galaxy, used in 4.5 % of the birth proposals, is left out;
     # its fit takes hours and 17 GB of every GPU. All these births come from the grid on the residual.
@@ -12,7 +9,7 @@ CHOICES = {
 
 
 def settings_for(run: str, gpu_memory: int, walkers: int, gpus: int) -> dict:
-    """The choices, and what several walkers on one GPU need."""
+    """What was decided, and what several walkers on one GPU need."""
     if gpu_memory < 75:
         raise SystemExit(f"{gpu_memory} GB on a GPU are not enough: the models alone take 17 GB, the runs 50 to 70 GB")
     here = walkers // gpus
