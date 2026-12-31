@@ -27,6 +27,13 @@ WHAT COMES OUT
 Afterwards write the record of the settings again, which names the file of each one (the program
 prints the command). No setting and no default may change in it.
 
+A BRANCH THAT STILL HAS THE OLD FILE can be brought over the split, which is the commit SPLIT of dev:
+
+    git merge SPLIT^1                              the last version before the split
+    git checkout SPLIT -- tools/split_gb_moves.py tools/split_gb_moves.toml
+    python tools/split_gb_moves.py                 and commit what it has written
+    git merge -X ours SPLIT                        only the changes of the branch are left as a difference
+
 THE PROOF is ``--compare``: every function, method and statement is there exactly once with the same
 text, and every code object has the same bytecode, constants and names. Relative imports count as the
 same when they lead to the same module.
