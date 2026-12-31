@@ -2973,6 +2973,7 @@ class GlobalFit:
             save_plot_rank=self.results_rank,
             sub_backend=self.engine_info.branch_backends,
             sub_state_bases=self.engine_info.branch_states,
+            hot_rows_every=getattr(self.curr.general_info, "hot_rows_every", 1),
         )
 
         extra_reset_kwargs = {}
@@ -3967,6 +3968,7 @@ class GlobalFit:
                 backend_path,
                 sub_backend=self.engine_info.branch_backends,
                 sub_state_bases=self.engine_info.branch_states,
+                hot_rows_every=getattr(self.curr.general_info, "hot_rows_every", 1),
             )
             plot_container = self.make_plot_container()
             self._release_rank_gpu_pool()

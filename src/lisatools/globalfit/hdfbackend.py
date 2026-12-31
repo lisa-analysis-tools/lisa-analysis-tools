@@ -17,7 +17,7 @@ from ..domains import (
     STFTSettings,
     WDMSettings,
 )
-from . import midit_checkpoint
+from . import midit_checkpoint, row_storage
 from .plot import RunResultsProduction
 from .state import (
     EMRIState,
@@ -228,6 +228,7 @@ def _validate_resume_readable(path: str) -> None:
         # Comparing inds (rather than "is the row all zeros") is what keeps
         # this free of false positives: a branch that legitimately holds zero
         # leaves early in a run has all-False inds on BOTH sides, which agree.
+        row_storage.require_row(root, row)
         main_inds = root.get("inds")
         if main_inds is not None:
             for branch in root["sub_backend"]:
@@ -238,7 +239,7 @@ def _validate_resume_readable(path: str) -> None:
                 if m.shape[0] <= row or s.shape[0] <= row:
                     continue
                 a = np.asarray(m[row])
-                b = np.asarray(s[row])
+                b = np.asarray(row_storage.read(root, branch, "inds", row))
                 # main: (ntemps_main, nsamplers, nwalkers, nleaves) -> cold row
                 # sub : (ntemps_sub, nwalkers, nleaves)             -> cold row
                 while a.ndim > b.ndim - 1:
@@ -745,6 +746,9 @@ class GFHDFBackend(eryn_HDFBackend):
             subclass.
         save_plot_rank: Rank to forward save jobs to, and the recipe-group
             stamps (:data:`ROUTED_STORE_WRITES`) with them.
+        hot_rows_every: How often a row of the hot temperatures of a large
+            branch is kept for good (``general.hot_rows_every``, see
+            :mod:`~lisatools.globalfit.row_storage`). Default 1, every row.
         **kwargs: Forwarded to :class:`eryn.backends.HDFBackend`.
 
     Raises:
@@ -763,6 +767,7 @@ class GFHDFBackend(eryn_HDFBackend):
         sub_backend=None,
         sub_state_bases=None,
         save_plot_rank=None,
+        hot_rows_every=1,
         **kwargs,
     ):
 
@@ -815,6 +820,7 @@ class GFHDFBackend(eryn_HDFBackend):
             # "gb" and "vgb" branches; default class attr is "gb").
             for key, sub in self.sub_backend.items():
                 sub.sub_name = key
+                sub.hot_rows_every = int(hot_rows_every)
 
         self.sub_state_bases = sub_state_bases
         self.recipe_added = False
@@ -1001,6 +1007,9 @@ class GFHDFBackend(eryn_HDFBackend):
                 sub_backend_tmp.reset(*sub_args, **sub_backend_kwargs)
 
         with self.open("a") as f:
+            for family in ("chain", "inds"):
+                for name in f[self.name][family]:
+                    row_storage.one_row_per_chunk(f[self.name][family], name)
             f[self.name].attrs["has_recipe"] = False
             # storage-format discriminator: 2 = cold-chain main backend with
             # per-branch tempered sub-backends (the cold-chain storage
@@ -1407,6 +1416,13 @@ class GFHDFBackend(eryn_HDFBackend):
                          step_name, exc)
             _it = None
         with self.open("a") as f:
+            if _it:
+                # The store tools go back to the end of a stage.
+                try:
+                    row_storage.keep_for_good(f[self.name], _it - 1)
+                except (LookupError, OSError) as exc:
+                    logger.warning("the last row of %s is not kept at all temperatures: %s",
+                                   step_name, exc)
             recipe_group = f[self.name]["recipe"]
             recipe_step_group = recipe_group[step_name]
             recipe_step_group.attrs["status"] = True
@@ -1614,6 +1630,7 @@ class ModuleSubBackend(eryn_HDFBackend):
 
     state_class = ModuleSubState
     sub_name: str = None
+    hot_rows_every: int = 1
 
     def _group(self, f):
         """This branch's HDF5 group inside an open file handle."""
@@ -1654,6 +1671,7 @@ class ModuleSubBackend(eryn_HDFBackend):
                     compression=self.compression,
                     compression_opts=self.compression_opts,
                 )
+                row_storage.one_row_per_chunk(grp, name)
 
     @property
     def reset_kwargs(self):
@@ -1714,6 +1732,9 @@ class ModuleSubBackend(eryn_HDFBackend):
                     grp, state.sub_states[self.sub_name], arrays, missing, iteration
                 )
 
+            if set(row_storage.NAMES) <= set(arrays):
+                row_storage.save(g, self.sub_name, iteration, arrays, self.hot_rows_every)
+                arrays = {k: v for k, v in arrays.items() if k not in row_storage.NAMES}
             for name, arr in arrays.items():
                 grp[name][iteration] = arr
 
@@ -1858,6 +1879,8 @@ class ModuleSubBackend(eryn_HDFBackend):
                 raise ValueError(f"No {name} in this backend.")
             if name in self.state_class.static_names:
                 return grp[name][:]
+            if name in row_storage.NAMES:
+                return row_storage.read(g, self.sub_name, name, slice_vals)
             return grp[name][slice_vals]
 
     def get_a_sample(self, it):
@@ -1869,7 +1892,9 @@ class ModuleSubBackend(eryn_HDFBackend):
         with self.open() as f:
             grp = self._group(f)
             static = set(self.state_class.static_names)
-            arrays = {key: grp[key][slice_vals] for key in grp if key not in static}
+            arrays = {key: row_storage.read(f[self.name], self.sub_name, key, slice_vals)
+                      if key in row_storage.NAMES else grp[key][slice_vals]
+                      for key in grp if key not in static}
             # ``static`` may name datasets a pre-existing file never wrote
             # (cap_edges, 2026-08-15) -- from_stored fills those in.
             statics = {key: grp[key][:] for key in static if key in grp}

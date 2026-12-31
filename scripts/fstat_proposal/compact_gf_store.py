@@ -380,6 +380,9 @@ def plan_compaction(f, group, iteration, scan_chunks=True):
             f"--iteration must be in 1..{n_rows} (the allocated extent of "
             f"{sizer}), got {iteration}")
 
+    from lisatools.globalfit.row_storage import require_row
+
+    require_row(f[group], iteration - 1)    # the run could not go on from there
     groups, datasets, warnings = [], [], []
     stored_iteration = int(f[group].attrs.get("iteration", -1))
 

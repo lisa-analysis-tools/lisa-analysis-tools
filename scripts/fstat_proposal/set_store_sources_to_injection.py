@@ -143,6 +143,8 @@ from types import SimpleNamespace
 import h5py
 import numpy as np
 
+from lisatools.globalfit.row_storage import refuse
+
 from lisatools.globalfit.stock.erebor import injections as _injections
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -360,6 +362,7 @@ def plan_branch(root, ra, branch, inj, row, walkers, leaves, *, all_walkers=Fals
             raise ValueError(f"{branch!r}: no {fam}/{branch} in the main group")
     if "sub_backend" not in root or branch not in root["sub_backend"]:
         raise ValueError(f"{branch!r}: no sub_backend/{branch} group in the store")
+    refuse(root, branch, "setting sources")
     if "blobs" in root and branch in root["blobs"]:
         raise ValueError(f"blobs/{branch} exists: it carries a walker axis this tool does "
                          "not edit; refusing rather than leaving it inconsistent.")

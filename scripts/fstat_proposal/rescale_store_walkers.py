@@ -363,6 +363,14 @@ def plan_rescale(f, group, factor):
                 classify(f"sub_backend/{branch}/{name}", obj, sig, nw_sub,
                          name)
 
+    # Rows of the hot temperatures that are not in ``sub_backend`` (lisatools'
+    # general.hot_rows_every): two places with rows, shaped (place, ntemps, nwalkers, ...).
+    for branch in g.get("hot_rows", ()):
+        for name in g["hot_rows"][branch]:
+            path = f"hot_rows/{branch}/{name}"
+            entries.append(Entry(path, g[path], 2 if name in ("chain", "inds") else None, False,
+                                 "ok"))
+
     def record(path, obj):
         if isinstance(obj, h5py.Dataset):
             entries.append(Entry(path, obj, None, False, "record of the run, copied whole"))
@@ -516,6 +524,10 @@ def build_rescaled(src_path, dst_path, group, factor, mode,
         if refusals:
             raise RuntimeError("refusing to rescale:\n  "
                                + "\n  ".join(refusals))
+        if mode == "lag" and "hot_rows" in fs[group]:
+            raise RuntimeError(
+                "lag mode takes earlier rows for the new walkers, but this store keeps the hot "
+                "temperatures only for some rows; use --mode tile")
         if mode == "lag" and iteration < factor:
             raise RuntimeError(
                 f"lag mode needs at least factor={factor} saved rows; the "

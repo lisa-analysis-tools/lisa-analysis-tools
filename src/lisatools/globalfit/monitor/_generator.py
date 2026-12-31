@@ -592,7 +592,9 @@ if not (VGB_SAMPLED_DIST or VGB_SAMPLED_CHIRP):
     raise RuntimeError(
         f"unrecognised VGB chain last-dim {_vgb_chain_ndim} "
         f"(expected 5 for DIST basis or 6 for CHIRP basis)")
-vgb_c = sub["vgb/chain"][:NIT, 0]                   # (it, W, 55, 5 or 6)
+# The cold chain, from the main group: with many walkers, a run with
+# general.hot_rows_every > 1 leaves rows out of sub_backend/vgb/chain.
+vgb_c = g["chain/vgb"][:NIT, 0, 0]                  # (it, W, 55, 5 or 6)
 vgb_hh = sub["vgb/h_h"][:NIT]                       # (it, W, 55)
 # TRAILING INCOMPLETE SUB-BACKEND ROWS (2026-08-15). The main backend and a
 # sub-backend are not flushed atomically: a snapshot can hold a row where

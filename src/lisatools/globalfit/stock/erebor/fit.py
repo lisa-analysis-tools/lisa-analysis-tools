@@ -112,6 +112,9 @@ class EreborGeneralSettings(GeneralSettings):
             iteration). Env ``MIDIT_CHECKPOINT``. Default ``True``; launchers 0.
         midit_checkpoint_min_interval: Minimum seconds between mid-iteration
             checkpoints. Env ``MIDIT_CHECKPOINT_MIN_INTERVAL``. Default 600.0.
+        hot_rows_every: Keep every so many-th row of the hot temperatures of
+            ``gb`` in the store, and always the latest. Env ``HOT_ROWS_EVERY``.
+            Default 1 (every row); 10 is recommended for long runs.
         on_other_data: ``"refuse"`` or ``"warn"`` when a store would be
             continued with other data or on another grid. Env
             ``ON_OTHER_DATA``. Default ``"refuse"``.
@@ -293,6 +296,8 @@ class EreborGeneralSettings(GeneralSettings):
     midit_checkpoint_min_interval: float = dataclasses.field(
         default_factory=env_default("MIDIT_CHECKPOINT_MIN_INTERVAL", 600.0, float)
     )
+    # Keep every so many-th row of the hot temperatures, and the latest (env HOT_ROWS_EVERY).
+    hot_rows_every: int = dataclasses.field(default_factory=env_default("HOT_ROWS_EVERY", 1, int))
     # Continue a store with other data than it was made with (env ON_OTHER_DATA).
     on_other_data: str = dataclasses.field(default_factory=env_default("ON_OTHER_DATA", "refuse", str))
     main_file_key: str = "testing"

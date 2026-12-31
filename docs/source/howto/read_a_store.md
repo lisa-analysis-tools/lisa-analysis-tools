@@ -234,7 +234,8 @@ print(run.stages())
 `acceptance` gives the accepted fraction of the steps within the model, of the steps that add or
 remove a source (`rj`), and of the swaps with the next hotter temperature. `temperatures` gives the
 inverse temperatures at the last iteration. Temperature 0 is the cold chain, the samples of the
-posterior; `samples(temperature=1)` returns a hotter one.
+posterior; `samples(temperature=1)` returns a hotter one. A long fit may keep the hotter ones of `gb`
+only for some iterations, to save space. `run["gb"].kept_iterations()` lists them.
 
 For sources, ask for the signal-to-noise ratio: `samples(inner_products=True)` adds the columns
 `d_h` and `h_h`, and the square root of `h_h` is the optimal ratio. Branches that you added

@@ -55,6 +55,9 @@ branches/NAME/        the parameters of a branch: names, units, priors, how they
 sessions/000, 001 ..  one for each start of the run: its first row, versions of the code, settings,
                       environment, ranks and devices, and what changed since the start before it
 
+The hot temperatures of a large branch may be kept only for every so many-th row and the latest: then
+hot_rows/BRANCH (outside this group) says which. sessions/... has the number that was in force.
+
 A row of samples was made by the last session whose first_row is not above it. Every part has a
 description, a fingerprint, and says whether it must match when the run is continued.
 
@@ -457,6 +460,7 @@ def _add_session(group, run, first_row, seed, changes, old):
         "fit": getattr(run, "option_name", "") or type(run).__name__,
         "walkers": int(general.nwalkers),
         "seed": seed if seed is not None else getattr(general, "random_seed", None),
+        "hot_rows_every": int(getattr(general, "hot_rows_every", 1)),
         "earlier_rows": f"rows 0 to {first_row - 1} were made by a version that is not known"
                         if old else None},
         "One start of the run")

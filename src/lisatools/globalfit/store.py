@@ -55,6 +55,7 @@ from .hdfbackend import (
 )
 from .named_transforms import build_transform, parameter_names
 from .residual_snapshot import snapshot_path
+from .row_storage import NotKept, kept_rows
 from .run_record import LEFT_OUT, file_digest
 from .store_record import read_record, records
 
@@ -641,7 +642,7 @@ class Store(Mapping):
         Returns:
             pandas.DataFrame: One row per start: ``first_iteration``, ``started`` (UTC),
             ``lisatools`` (its version), ``commit`` and ``modified`` (of its checkout),
-            ``walkers`` and ``seed``. An iteration was made by the last session whose
+            ``walkers``, ``seed`` and ``hot_rows_every``. An iteration was made by the last session whose
             ``first_iteration`` is not above it. Empty for a store from before the record.
         """
         rows = []
@@ -652,10 +653,10 @@ class Store(Mapping):
                 package = self.record(f"{path}/versions").set_index("package").loc["lisatools"]
             rows.append((int(path.split("/")[1]), start["first_row"], start["started"],
                          package["version"], package["commit"], package["modified"],
-                         start["walkers"], start["seed"]))
+                         start["walkers"], start["seed"], start["hot_rows_every"]))
         return self._pandas.DataFrame(rows, columns=[
             "session", "first_iteration", "started", "lisatools", "commit", "modified", "walkers",
-            "seed"]).set_index("session")
+            "seed", "hot_rows_every"]).set_index("session")
 
     def settings(self, session=-1) -> dict:
         """Every setting of the fit at one of its starts.
@@ -1079,9 +1080,17 @@ class Branch:
             raise IndexError(f"temperature {temperature}: {self.name!r} has {self.ntemps}.")
         pick = _slice(rows)
         if temperature and self.backend is not None:
-            return self._sub(lambda sub: tuple(
-                sub.get_value(key, slice_vals=(pick, temperature)) for key in ("chain", "inds")),
-                rows.stop)
+            try:
+                return self._sub(lambda sub: tuple(
+                    sub.get_value(key, slice_vals=(pick, temperature)) for key in ("chain", "inds")),
+                    rows.stop)
+            except NotKept:
+                kept = self.kept_iterations()
+                raise NotInStore(
+                    f"This store has the hot temperatures of {self.name!r} only for some iterations, "
+                    f"among them the latest, {kept[-1]}. run[{self.name!r}].kept_iterations() lists "
+                    "them" + (f"; with discard=0 and thin={kept[1] - kept[0]} you get evenly spaced "
+                              "ones." if len(kept) > 2 else ".")) from None
 
         def read(backend):
             choice = dict(branch_names=[self.name], slice_vals=pick, temp_index=temperature)
@@ -1089,6 +1098,18 @@ class Branch:
 
         chain, live = self._run._read(read, rows.stop)
         return chain, live & self._stored(rows, chain, live)[:, None, None]
+
+    def kept_iterations(self) -> list:
+        """The iterations that the store has at all temperatures.
+
+        The cold chain, temperature 0, always has all. For the others, a run with
+        ``general.hot_rows_every`` above 1 keeps only some and the latest.
+        """
+        def read(backend):
+            with backend.open() as f:
+                return kept_rows(f[backend.name], self.name, self._run.iterations).tolist()
+
+        return self._run._read(read)
 
     def _stored(self, rows, chain, live):
         """Which rows have parameters. A copy that was made smaller lacks the older ones."""
