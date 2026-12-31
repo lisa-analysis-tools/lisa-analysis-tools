@@ -68,6 +68,7 @@ class _FakeACA:
 
     def __init__(self, nshards=1, dense_calls=None):
         self.linear_data_arr = [object() for _ in range(nshards)]
+        self.gpus = None    # what a real container array holds on the CPU
         self.xp = np
         self.dense_calls = dense_calls if dense_calls is not None else []
 
