@@ -64,6 +64,23 @@ class TornSaveIsCaughtAtResume(unittest.TestCase):
         self.assertIn("vgb", msg)
         self.assertIn("torn save", msg)
 
+    def test_a_torn_chunk_of_the_main_group_raises(self):
+        """The cold chain and the likelihood too: a resume reads them, and would retry for long."""
+        for name in ("chain/vgb", "log_like"):
+            with self.subTest(name):
+                _store(self.p)
+                values = np.random.default_rng(1).random((3, 1, 1, 10, 55))
+                with h5py.File(self.p, "a") as f:
+                    data = f["global_fit"].create_dataset(
+                        name, data=values, compression="gzip", chunks=values.shape)
+                    chunk = data.id.get_chunk_info(0)
+                _validate_resume_readable(self.p)
+                with open(self.p, "r+b") as f:
+                    f.seek(chunk.byte_offset + chunk.size // 2)
+                    f.write(bytes(64))
+                with self.assertRaises(OSError):
+                    _validate_resume_readable(self.p)
+
     def test_reports_the_number_of_differing_slots(self):
         """The count is the diagnostic -- job 464 reported 550 = 55 x 10."""
         _store(self.p, tear=True, nwalkers=10, nleaves=55)

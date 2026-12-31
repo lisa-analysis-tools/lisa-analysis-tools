@@ -199,11 +199,12 @@ def _judge(m, bi, aca, occ):
         SimpleNamespace(analysis_container_arr=aca), _state(bi), _counts(occ))
 
 
-def _no_tol_env():
+def _no_tol_env(**extra):
     env = dict(os.environ)
     for k in ("GB_SEARCH_BAND_SHUTOFF_LL_TOL", "GB_SEARCH_BAND_SHUTOFF_REQUIRE_OCC",
-              "GB_CAP_LL_SOURCE"):
+              "GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS", "GB_CAP_LL_SOURCE"):
         env.pop(k, None)
+    env.update(extra)
     return mock.patch.dict(os.environ, env, clear=True)
 
 
@@ -489,16 +490,27 @@ class BlindPairJudgeTest(unittest.TestCase):
         return bi, shut_at
 
     def test_an_improving_blind_pair_stays_open_a_converged_one_shuts(self):
-        with _no_tol_env():
-            bi, shut_at = self._run()
-        self.assertNotIn((0, 5), shut_at, "the improving pair shut")
-        np.testing.assert_array_equal(bi["band_shutoff_streak_w"][0, 5], 0)
-        # converged pairs: an improvement at the first judge (on -inf), then
-        # CONV quiet judges
-        for pair in ((1, 5), (0, 13), (1, 13)):
-            self.assertEqual(shut_at.get(pair), CONV, pair)
-        # the judged value is the layer's gain, never the blind 0
-        self.assertGreater(float(bi["band_cold_logl_w"][0, 5]), 400.0)
+        """Per walker, the converged pair of band 5 shuts. With the
+        all-walker rule (the default since 2026-10-17) walker 0, still
+        improving, holds the band open for walker 1 as well; band 13,
+        converged on both, shuts either way."""
+        for rule, shut_1_5 in (("0", CONV), (None, None)):
+            extra = {} if rule is None else {
+                "GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS": rule}
+            with self.subTest(all_walkers=rule or "default"), _no_tol_env(**extra):
+                bi, shut_at = self._run()
+                self.assertNotIn((0, 5), shut_at, "the improving pair shut")
+                np.testing.assert_array_equal(
+                    bi["band_shutoff_streak_w"][0, 5], 0)
+                # converged pairs: an improvement at the first judge (on
+                # -inf), then CONV quiet judges
+                self.assertEqual(shut_at.get((1, 5)), shut_1_5)
+                self.assertGreaterEqual(
+                    int(bi["band_shutoff_streak_w"][1, 5]), CONV)
+                for pair in ((0, 13), (1, 13)):
+                    self.assertEqual(shut_at.get(pair), CONV, pair)
+                # the judged value is the layer's gain, never the blind 0
+                self.assertGreater(float(bi["band_cold_logl_w"][0, 5]), 400.0)
 
     def test_the_centres_rule_shut_the_improving_pair_on_the_timer(self):
         """The paired control: the same schedule judged on the old geometry
