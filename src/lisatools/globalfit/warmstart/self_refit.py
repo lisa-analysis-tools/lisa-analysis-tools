@@ -1243,8 +1243,10 @@ def _report_no_warm_start(what: str) -> None:
     ``GB_WARM_SELF`` is on by default, and most small fits have no warm start: a warning
     only for someone who has set it.
     """
+    from ..stock.base import env_is_set
+
     logger.log(
-        logging.WARNING if os.environ.get("GB_WARM_SELF", "") else logging.INFO,
+        logging.WARNING if env_is_set("GB_WARM_SELF") else logging.INFO,
         "[GB_WARM_SELF] the run has no parent warm start (GB_WARM_START_COMPONENTS "
         "unset): there is no warm move to feed, so %s.", what)
 

@@ -1488,7 +1488,8 @@
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_VERT_EXACT_PRICE', '0')"
  ],
  "GB_WARM_SELF": [
-  "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_WARM_SELF', True, bool)"
+  "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_WARM_SELF', True, bool)",
+  "src/lisatools/globalfit/warmstart/self_refit.py: env_is_set('GB_WARM_SELF')"
  ],
  "GB_WARM_SELF_ADOPT_LAG": [
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_WARM_SELF_ADOPT_LAG', True, bool)"
