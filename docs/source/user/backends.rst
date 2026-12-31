@@ -3,8 +3,7 @@ Backends
 
 Importing :mod:`lisatools` registers the compute backends with the ``gpubackendtools``
 registry: ``lisatools_cpu``, ``lisatools_cuda11x``, ``lisatools_cuda12x``,
-``lisatools_cuda13x`` and, when ``import jax`` succeeds, ``lisatools_jax``
-(:doc:`jax`). A compute class picks its backend once, at construction, with
+``lisatools_cuda13x`` and ``lisatools_jax`` (:doc:`jax`; it loads when JAX is installed). A compute class picks its backend once, at construction, with
 ``force_backend=`` (``"cpu"``, ``"cuda12x"``, ``"cuda13x"``, ``"jax"``, ...); methods never
 take a backend argument. The 9-month and 12-month global-fit runs use ``cuda13x``.
 
@@ -12,9 +11,9 @@ Name rules (see :func:`lisatools.get_backend` and :func:`lisatools.has_backend`)
 
 * ``get_backend`` accepts ``"cpu"``, ``"cuda11x"``, ``"cuda12x"``, ``"cuda13x"``, ``"jax"``,
   and the aliases ``"cuda"`` / ``"gpu"`` (the first loadable CUDA backend).
-* ``has_backend`` accepts the same concrete names but **not** ``"cuda"`` or ``"gpu"``: those
-  raise ``ValueError``.
-* :func:`lisatools.get_first_backend` does not work as written (see its Warning).
+* ``has_backend`` accepts the same names. ``has_backend("cuda")`` says whether any CUDA
+  backend can be loaded.
+* :func:`lisatools.get_first_backend` takes a list of names in order of preference.
 
 .. code-block:: python
 

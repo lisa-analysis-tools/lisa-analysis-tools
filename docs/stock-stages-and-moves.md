@@ -55,6 +55,8 @@ def my_move(model, state):
 # branch info + the move(s) that adjust it, one call — no Settings classes:
 fit.add_branch("line", ndim=2, priors={0: ..., 1: ...}, moves=[my_move])
 
+# (without moves=, SliceMove samples the branch; it needs signal_gen=)
+
 fit.run()                                     # entrance A: run generally
 
 # the added branch was stored by the default storage machinery — read it back:
@@ -84,17 +86,34 @@ next iteration. You never have to call `build()` — `run()`/`sample()` build
 on demand (an explicit `fit.build()` still works and is where the heavy data
 load happens).
 
+To change the residual *before* the first iteration, split the call in two:
+
+```python
+run = fit.prepare()                           # data, residuals, state; no sampling
+run.model.analysis_container_arr.add_signal_to_residual(templates)   # residual -= template
+for model, state in run.sample(iterations=100):
+    ...
+```
+
+A function that samples a branch uses `branch_view(model, state, "line")`
+(`globalfit/branchview.py`): the residual without the branch, a likelihood, and
+`commit`, which keeps residual and parameters in step. The how-to page "Three
+ways in" has the full story.
+
 Bookkeeping the framework owns for a function move: acceptance normalization
 and re-syncing `state.log_like` from the residual after each call (opt out
 with `sync_log_like=False`), so the saved chain stays consistent with whatever
-the function did to the residual buffers. Note the ACS is per-walker and
+the function did to the residual buffers. When every branch was added with plain
+branch info, `state.log_prior` is computed too. Note the ACS is per-walker and
 shared across temperature rungs — a function move sees the cold-chain
 residual set.
 
 Branch appends work before build (primary) and after build but before a run
-(the branch is built incrementally against the cached data load); every
-info-appended branch **must be targeted by at least one move**
-(`branch=<name>`) by run start — validated with an actionable error.
+(the branch is built incrementally against the cached data load). An
+info-appended branch that no move targets (`branch=<name>`) by run start gets
+the default move, `SliceMove` (`moves/slicemove.py`), in every stage. It
+refuses, with an error that says why, a branch without a `signal_gen`, with a
+varying number of leaves, or with a sub-state. `moves=[]` turns it off.
 
 ## The three classes
 

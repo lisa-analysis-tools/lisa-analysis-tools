@@ -25,15 +25,16 @@ shard-aware paths.
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any
 
 from concurrent.futures import ThreadPoolExecutor
-import jax
 import numpy as np
 
 from .domains import FDSettings, STFTSettings, WDMSettings
+from .jax.configure import configure_jax
 from .utils.parallelbase import LISAToolsParallelModule
 
 if TYPE_CHECKING:
@@ -936,7 +937,8 @@ class DomainComputationGroupArray:
         """Context manager to set the appropriate device for CPU or GPU backends.
 
         With ``device=None`` (or a CPU run) it enters
-        ``jax.default_device(jax.devices("cpu")[0])`` and yields ``"cpu"``; otherwise
+        ``jax.default_device(jax.devices("cpu")[0])`` (where JAX is installed) and yields
+        ``"cpu"``; otherwise
         it enters ``xp.cuda.Device(device)`` and yields ``"gpu: <device>"``.
 
         Args:
@@ -945,7 +947,12 @@ class DomainComputationGroupArray:
 
         if device is None or self.gpus is None:
             # CPU context - set context to CPU if using a GPU backend, otherwise do nothing
-            with jax.default_device(jax.devices("cpu")[0]):
+            try:
+                jax = configure_jax()
+                context = jax.default_device(jax.devices("cpu")[0])
+            except ImportError:
+                context = nullcontext()
+            with context:
                 yield "cpu"
 
         else:
@@ -969,9 +976,11 @@ class DomainComputationGroupArray:
         if self.main_gpu is not None:
             self.xp.get_default_memory_pool().free_all_blocks()
             self.xp.cuda.runtime.setDevice(self.main_gpu)
-            jax.config.update(
-                "jax_default_device", jax.devices("gpu")[self.gpus.index(self.main_gpu)]
-            )
+            if "jax" in sys.modules:
+                jax = configure_jax()
+                jax.config.update(
+                    "jax_default_device", jax.devices("gpu")[self.gpus.index(self.main_gpu)]
+                )
 
     def synchronize(self):
         """Synchronize every GPU of the run (``deviceSynchronize`` per device); no-op on CPU.

@@ -6,6 +6,7 @@ path on every WDM, legacy-response run without a conflicting
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -407,6 +408,11 @@ class InjectionDurationTest(unittest.TestCase):
         self.addCleanup(patch.stop)
         for k in ("MBH_WAVEFORM_DURATION", "USE_TDIONFLY", "MBH_LIKELIHOOD"):
             os.environ.pop(k, None)
+        # An empty data folder: without one, mojito mode falls back to
+        # synthetic data and the test would depend on this machine's data.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        os.environ["MOJITO_DATA_PATH"] = folder.name
         os.environ.update(extra)
 
     def test_helper(self):

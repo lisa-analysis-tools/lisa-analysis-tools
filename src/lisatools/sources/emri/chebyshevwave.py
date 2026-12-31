@@ -4,7 +4,7 @@ Development code: :class:`ChebyshevWave` (a Chebyshev expansion of the inspiral 
 :class:`ChebyshevXYZ` (its FD TDI-on-the-fly projection) and vendored copies of SciPy's
 cumulative trapezoid / Simpson integrators. Not used by the global fit or exported by
 :mod:`lisatools.sources.emri`; the only callers are ``scripts/emri/emri_chebyshev_comparison.py``
-and ``scripts/emri/emri_snr_correlation_test.py``. Importing it imports matplotlib.
+and ``scripts/emri/emri_snr_correlation_test.py``.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import sys
 import typing
 
 # import few
-import matplotlib.pyplot as plt
 import numpy as np
 import numpy.typing as npt
 
@@ -680,6 +679,7 @@ class ChebyshevXYZ(ChebyshevWave):
 
 
 if __name__ == "__main__":
+    import matplotlib.pyplot as plt
 
     alpha = [13.0, -0.80, 3.0e-1, -1.0e-3, 2.0e-4]  # just any old alpha
     npts = 32001  # first do on fine grid

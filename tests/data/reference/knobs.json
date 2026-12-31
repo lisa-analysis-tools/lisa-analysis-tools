@@ -18,6 +18,7 @@
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('BACKUP_ITER', 1, int)"
  ],
  "BASE_FILE_NAME": [
+  "src/lisatools/globalfit/singlewalker.py: env_default('BASE_FILE_NAME', 'single_walker_fit')",
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('BASE_FILE_NAME', 'erebor_run')",
   "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('BASE_FILE_NAME', 'global_fit_smoke_test')",
   "src/lisatools/globalfit/stock/erebor/variants/blank.py: env_default('BASE_FILE_NAME', 'blank_fit')",
@@ -252,6 +253,7 @@
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('EMRI_TRAJ_WORKERS', 0, int)"
  ],
  "FILE_STORE_DIR": [
+  "src/lisatools/globalfit/singlewalker.py: env_default('FILE_STORE_DIR', './gf_output_single_walker/')",
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('FILE_STORE_DIR', './gf_output/')",
   "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('FILE_STORE_DIR', './gf_output/')",
   "src/lisatools/globalfit/stock/erebor/variants/blank.py: env_default('FILE_STORE_DIR', './gf_output_blank/')",
@@ -2393,6 +2395,9 @@
   "src/lisatools/globalfit/stock/erebor/vgb.py: env_is_set('VGB_SIGHET_INMODEL')",
   "src/lisatools/globalfit/stock/erebor/vgb.py: env_resolve('VGB_SIGHET_INMODEL', True, bool)"
  ],
+ "VGB_TABLE": [
+  "src/lisatools/globalfit/stock/erebor/vgb.py: env_default('VGB_TABLE', 'auto', str)"
+ ],
  "WAVELET_DURATION_MAX": [
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('WAVELET_DURATION_MAX', 4400.0, float)",
   "src/lisatools/globalfit/stock/erebor/variants/full_year_combined.py: env_default('WAVELET_DURATION_MAX', 48000.0, float)"
@@ -2412,13 +2417,18 @@
   "src/lisatools/globalfit/stock/erebor/variants/noise.py: env_default('WDM_PSD_METHOD', None, str)"
  ],
  "WINDOW_TAPER_WAVELETS": [
-  "src/lisatools/globalfit/stock/erebor/fit.py: env_default('WINDOW_TAPER_WAVELETS', 2, int)"
+  "src/lisatools/globalfit/stock/erebor/fit.py: env_default('WINDOW_TAPER_WAVELETS', 2, int)",
+  "src/lisatools/globalfit/stock/erebor/variants/blank.py: env_default('WINDOW_TAPER_WAVELETS', 0, int)"
  ],
  "WINDOW_TUKEY_ALPHA": [
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('WINDOW_TUKEY_ALPHA', 0.05, float)"
  ],
+ "XLA_PYTHON_CLIENT_MEM_FRACTION": [
+  "src/lisatools/jax/configure.py: os.environ['XLA_PYTHON_CLIENT_MEM_FRACTION']"
+ ],
  "XLA_PYTHON_CLIENT_PREALLOCATE": [
-  "src/lisatools/detector.py: os.environ['XLA_PYTHON_CLIENT_PREALLOCATE']",
-  "src/lisatools/globalfit/communication/ranks.py: environ.setdefault('XLA_PYTHON_CLIENT_PREALLOCATE', 'false')"
+  "src/lisatools/globalfit/communication/ranks.py: environ.setdefault('XLA_PYTHON_CLIENT_PREALLOCATE', 'false')",
+  "src/lisatools/jax/configure.py: os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE', 'true')",
+  "src/lisatools/jax/configure.py: os.environ.setdefault('XLA_PYTHON_CLIENT_PREALLOCATE', 'false')"
  ]
 }

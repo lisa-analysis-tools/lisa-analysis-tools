@@ -7,8 +7,9 @@ outputs back to the consumer's array module (:meth:`JaxBase._from_jax`:
 numpy, or cupy through DLPack when the consumer's ``xp`` is cupy). Its
 global-fit user is the phentax MBH generator
 :class:`~lisatools.sources.bbh.waveform.PhenomTHMWaveformBase` (production
-MBH waveforms). :mod:`lisatools.utils.jaxbase` re-exports it. Importing the
-module turns on ``jax_enable_x64`` when jax is available.
+MBH waveforms). :mod:`lisatools.utils.jaxbase` re-exports it. JAX is imported
+and set up (:func:`~lisatools.jax.configure.configure_jax`) when the first
+object is made.
 
 (An earlier version also carried a per-(callable, device) compile-shape
 registry for threaded multi-GPU dispatch; those protocol methods are no
@@ -27,9 +28,11 @@ Preconditions for correct JAX placement via DLPack:
 """
 from __future__ import annotations
 
-from typing import Any, Tuple, Optional
+from typing import TYPE_CHECKING, Any, Tuple, Optional
 
 import numpy as np
+
+from .configure import configure_jax, log_jax_devices, warn_once
 
 try:
     import cupy as cp
@@ -39,23 +42,15 @@ except (ImportError, ModuleNotFoundError):
     import numpy as cp  # type: ignore
     cupy_available = False
 
-try:
-    import jax
+if TYPE_CHECKING:
     import jax.numpy as jnp
-    jax.config.update("jax_enable_x64", True)
-
-    jax_available = True
-except (ImportError, ModuleNotFoundError):
-    jax = None  # type: ignore
-    import numpy as jnp # type: ignore
-    jax_available = False
 
 
 class JaxBase:
     """Mixin for JAX-backed waveforms and computations: array bridging to and from JAX.
 
-    Subclasses call ``JaxBase.__init__(self)`` (which only checks that jax
-    imports) and use :meth:`_to_jax` / :meth:`_from_jax`. :meth:`_from_jax`
+    Subclasses call ``JaxBase.__init__(self)`` (which imports jax and sets it
+    up) and use :meth:`_to_jax` / :meth:`_from_jax`. :meth:`_from_jax`
     reads the subclass's ``xp`` attribute (numpy when it has none) to pick
     the output array module.
 
@@ -80,9 +75,12 @@ class JaxBase:
     """
 
     def __init__(self) -> None:
-        """Check that jax is available (raises ``ImportError`` otherwise)."""
-        if not jax_available:
-            raise ImportError("JAX is required for JaxBase but is not available.")
+        """Import jax and set it up (raises ``ImportError`` when it is not installed)."""
+        try:
+            configure_jax()
+        except ImportError as exc:
+            raise ImportError("JAX is required for JaxBase but is not available.") from exc
+        log_jax_devices()
         
     def _to_jax(self, 
                 x: float | np.ndarray | cp.ndarray, 
@@ -107,6 +105,7 @@ class JaxBase:
             TypeError: Any other input type (including a JAX array or a numpy
                 integer scalar, which is not an ``int``).
         """
+        jax = configure_jax()
         if isinstance(x, cp.ndarray) and cupy_available:
             if do_synchronize:
                 x.device.synchronize()
@@ -156,6 +155,12 @@ class JaxBase:
         # (JAX resolved onto CPU) bounce through host so the result is cupy.
         try:
             return cp.from_dlpack(x)
-        except Exception:
+        except Exception as exc:
+            if next(iter(x.devices())).platform == "cpu":
+                warn_once("cpu", "JAX runs on the CPU, but this run uses a GPU. The results are "
+                          "the same, but slower to get. Is JAX installed with CUDA support?")
+            else:
+                warn_once("copy", "JAX arrays go to CuPy through the host, which is slow (%s: %s).",
+                          type(exc).__name__, exc)
             return cp.asarray(np.asarray(x))
         

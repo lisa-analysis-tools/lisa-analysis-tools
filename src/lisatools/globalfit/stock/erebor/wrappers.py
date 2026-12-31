@@ -294,6 +294,9 @@ def get_mbh_tdionfly_gen(
     if key in _MBH_TDIONFLY_GEN_CACHE:
         return _MBH_TDIONFLY_GEN_CACHE[key]
 
+    from lisatools.jax.configure import configure_jax
+
+    configure_jax()  # before phentax, which makes JAX arrays when it is imported
     from bbhx.mbhtdionfly import MBHTDIonFly
     from phentax.waveform import IMRPhenomTHM
 

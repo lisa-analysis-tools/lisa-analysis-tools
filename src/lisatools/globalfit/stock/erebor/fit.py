@@ -33,6 +33,9 @@ import typing
 from copy import deepcopy
 
 from lisatools.domains import WDMSettings
+from lisatools.jax.configure import configure_jax
+from lisatools.sources.emri._few import require_few
+from lisatools.utils.optional import optional_import
 
 from ...engine import GeneralSettings, GeneralSetup, Settings
 from ..base import StockGlobalFit, engine_ntemps_default, env_default
@@ -42,6 +45,10 @@ from .common import (
     resolve_compute,
     tdi_generation_info,
 )
+from .emri import EMRISettings
+from .gb import GBSettings
+from .mbh import MBHSettings
+from .sobbh import SOBBHSettings
 
 __all__ = ["EreborGeneralSettings", "EreborFit"]
 
@@ -525,6 +532,9 @@ class EreborFit(StockGlobalFit):
 
     general_settings_class: typing.ClassVar[type] = EreborGeneralSettings
 
+    #: False when no noise comes from the instrument model, whose lowest layers are singular.
+    uses_stock_noise = True
+
     _HEADLINE_KNOBS = StockGlobalFit._HEADLINE_KNOBS + (
         "tobs_target",
         "min_freq",
@@ -840,7 +850,7 @@ class EreborFit(StockGlobalFit):
         # The WDM audit's rule is min_freq >= 2 * layer_df.
         _layer_df = 1.0 / (2.0 * Nf * gs.dt)
         _ind_min_f = int(-(-float(gs.min_freq) // _layer_df))  # ceil
-        if _ind_min_f < 2:
+        if _ind_min_f < 2 and self.uses_stock_noise:
             logger.warning(
                 "min_freq=%.6g Hz resolves to WDM layer %d (layer_df=%.6g Hz). "
                 "Layer 1 borders DC, where the instrument model diverges and "
@@ -921,6 +931,25 @@ class EreborFit(StockGlobalFit):
         """
         return dict(normalize=False)
 
+    @staticmethod
+    def synthetic_data_orbits(gs: EreborGeneralSettings, force_backend: str):
+        """The orbits to make synthetic data with: those of the templates.
+
+        Args:
+            gs: The general block: its ``orbits`` / ``gpu_orbits`` if the user gave some, else
+                equal-arm orbits, in the frame ``orbits_frame``.
+            force_backend: Backend of the generators.
+
+        Returns:
+            Orbits: The orbits.
+        """
+        from lisatools.detector import EqualArmlengthOrbits
+
+        orbits = gs.orbits if force_backend == "cpu" else gs.gpu_orbits
+        if orbits is None:
+            return EqualArmlengthOrbits(force_backend=force_backend, frame=gs.orbits_frame)
+        return orbits.in_frame(gs.orbits_frame)
+
     def set_default_processor(self, gs: EreborGeneralSettings) -> None:
         """Default data source: mojito L1 loader on ``gs.source_types``.
 
@@ -951,6 +980,39 @@ class EreborFit(StockGlobalFit):
             # data must be exactly Nf*Nt samples; pre-trimming at load would
             # leave less than Tobs and mismatch the fixed WDM grid.
         )
+
+    # -- build ----------------------------------------------------------------
+
+    def build_general(self, force: bool = False) -> GeneralSetup:
+        """Import the waveform packages of the branches, then build the :class:`GeneralSetup`.
+
+        GB and VGB branches need gbgpu, MBH and SOBBH branches bbhx, EMRI branches
+        FastEMRIWaveforms (:func:`lisatools.sources.emri._few.require_few`). Importing them here
+        stops a fit without one of them before the data are read. JAX, which computes the MBH and
+        SOBBH waveforms, is set up here (:func:`~lisatools.jax.configure.configure_jax`).
+
+        Args:
+            force: Rebuild even when a cached general setup exists.
+
+        Returns:
+            GeneralSetup: See :meth:`StockGlobalFit.build_general
+            <lisatools.globalfit.stock.base.StockGlobalFit.build_general>`.
+
+        Raises:
+            ImportError: The package of a branch is missing; the message says what to install.
+        """
+        branches = [getattr(self, name, None) for name in self._branch_names]
+        if any(isinstance(branch, EMRISettings) for branch in branches):
+            require_few()
+        if any(isinstance(branch, GBSettings) for branch in branches):
+            optional_import("gbgpu", "gb")
+        if any(isinstance(branch, (MBHSettings, SOBBHSettings)) for branch in branches):
+            optional_import("bbhx", "mbhb")
+            try:
+                configure_jax()  # this rank's device is chosen by now
+            except ImportError:
+                pass  # the MBH waveform says so itself; the SOBBH series runs on NumPy too
+        return super().build_general(force=force)
 
     # -- branch preparation ---------------------------------------------------
 

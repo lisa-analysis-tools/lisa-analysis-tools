@@ -56,7 +56,6 @@ from copy import deepcopy
 from typing import Any, Callable, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 from logging import getLogger
-import matplotlib.pyplot as plt
 import numpy as np
 from scipy import interpolate
 from scipy.ndimage import gaussian_filter1d as np_gaussian_filter1d
@@ -75,7 +74,6 @@ except (ModuleNotFoundError, ImportError):
 
     cp_gaussian_filter1d = np_gaussian_filter1d
 
-from cudakima import AkimaInterpolant1D
 
 from . import detector as lisa_models
 from . import _unequal_arm_expressions as _ua_expr
@@ -90,10 +88,12 @@ from .stochastic import (
 )
 from .utils.constants import *
 from .utils.device import current_device, to_current_device
+from .utils.optional import optional_import
 from .utils.parallelbase import LISAToolsParallelModule
 from .utils.utility import AET, get_array_module
 
 if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
     from .utils.typing import NDArrayLike, ArrayModule
 
 logger = getLogger(__name__)
@@ -407,7 +407,7 @@ class Sensitivity(ABC):
         """
         xp = cls.get_xp(f)
         if isinstance(f, float):
-            f = xp.ndarray([f])
+            f = xp.array([f])
             squeeze = True
         else:
             squeeze = False
@@ -1970,8 +1970,8 @@ class SensitivityMatrixBase:
             # adjust for nans in off-diagonals (xp.isnan so this works on cupy;
             # ``inds``/``inds_bad`` below stay host arrays — they are Python-loop
             # batch/index bookkeeping, not device data)
-            for i in range(3):
-                for j in range(3):
+            for i in range(self.channel_shape[0]):
+                for j in range(self.channel_shape[1]):
                     if i != j:
                         tmp[xp.isnan(tmp[:, i, j]), i, j] = 0.0
 
@@ -2170,6 +2170,8 @@ class SensitivityMatrixBase:
             function, not a class, so passing a single Axes raises :class:`TypeError`
             before its ``inds`` check (a :class:`ValueError` as written) is reached.
         """
+        import matplotlib.pyplot as plt
+
         if (ax is None and fig is None) or (
             ax is not None and (isinstance(ax, list) or isinstance(ax, np.ndarray))
         ):
@@ -3128,7 +3130,7 @@ class XYZSensitivityBackend(SensitivityBackendBase, SensitivityMatrixBase):
 
         self.use_splines = use_splines
         self.spline_order = spline_order
-        self.spline_interpolant = AkimaInterpolant1D(
+        self.spline_interpolant = optional_import("cudakima", "globalfit").AkimaInterpolant1D(
             use_gpu=_use_gpu, threadsperblock=NUM_SPLINE_THREADS, order=spline_order
         )
 
@@ -5072,6 +5074,23 @@ class LinkDelayTable:
         """``(6,)`` mean over the whole table (the stationary approximation)."""
         return self.ltts.mean(axis=0)
 
+    @staticmethod
+    def slice_centres(settings: domains.DomainSettingsBase) -> np.ndarray:
+        """Centres of the time slices that :meth:`slice_averages` averages over.
+
+        Args:
+            settings: A domain with a time axis.
+
+        Returns:
+            np.ndarray: ``(Nt,)`` seconds from the start of the data, for every column of the
+            full grid, cropped or not.
+        """
+        nt_full = getattr(settings, "Nt", None)
+        layer_dt = getattr(settings, "layer_dt", None)
+        if nt_full is not None and layer_dt is not None:
+            return np.arange(int(nt_full), dtype=float) * float(layer_dt)
+        return asnumpy(settings.t_arr).astype(float).ravel()
+
     def slice_averages(self, settings: domains.DomainSettingsBase) -> np.ndarray:
         """``(Nt, 6)`` delays, each the mean over one domain time slice.
 
@@ -5105,12 +5124,7 @@ class LinkDelayTable:
         # while ``edge_crop_wavelets == 0`` (every noise-only fit to date),
         # a hard shape error the moment a cropped grid samples unequal arms
         # (all_sources / v8; observed 2026-08-28: 2121 vs Nt=2160).
-        nt_full = getattr(settings, "Nt", None)
-        layer_dt = getattr(settings, "layer_dt", None)
-        if nt_full is not None and layer_dt is not None:
-            centres = np.arange(int(nt_full), dtype=float) * float(layer_dt)
-        else:
-            centres = asnumpy(t_arr).astype(float).ravel()
+        centres = self.slice_centres(settings)
         nt = centres.size
         width = float(centres[1] - centres[0]) if nt > 1 else 1.0
         edges = np.concatenate([centres - 0.5 * width, [centres[-1] + 0.5 * width]])

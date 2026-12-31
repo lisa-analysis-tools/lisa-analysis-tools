@@ -49,6 +49,35 @@ def _make(n, log, **kwargs):
     return moves, GFCombineMove(moves=moves, **kwargs)
 
 
+class AcceptedCountsTest(unittest.TestCase):
+    """The sub-moves of one sequence may count acceptances in different types.
+
+    ``_run_sequence`` is lisatools' own loop. Without timing or a checkpoint the combine uses
+    the loop of ``eryn.moves.CombineMove``, which Eryn tests.
+    """
+
+    def _run(self, *accepted):
+        moves, comb = _make(len(accepted), [])
+        for move, value in zip(moves, accepted):
+            move.propose = lambda model, state, value=value: (state, value)
+        return comb._run_sequence(_StubModel(), _StubState(), comb.moves)[1]
+
+    def test_boolean_then_float(self):
+        flags = np.zeros((2, 4), dtype=bool)
+        flags[0] = True
+        counts = np.full((2, 4), 0.5)
+        np.testing.assert_array_equal(self._run(flags, counts), flags + counts)
+        np.testing.assert_array_equal(self._run(counts, flags), flags + counts)
+
+    def test_booleans_stay_an_or_and_the_inputs_are_not_changed(self):
+        a = np.array([[True, False], [False, False]])
+        b = np.array([[True, True], [False, False]])
+        out = self._run(a, b)
+        self.assertEqual(out.dtype, bool)
+        np.testing.assert_array_equal(out, a | b)
+        np.testing.assert_array_equal(a, [[True, False], [False, False]])
+
+
 class WeightedCycleTest(unittest.TestCase):
     def test_draws_len_moves_with_replacement_equal_weights(self):
         """One propose = len(moves) weighted draws, executed in drawn order.

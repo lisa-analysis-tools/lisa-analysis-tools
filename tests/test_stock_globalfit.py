@@ -44,6 +44,22 @@ class _EnvGuard:
                 os.environ[k] = old
 
 
+_DATA_FOLDER = tempfile.TemporaryDirectory()
+_DATA_ENV = _EnvGuard(MOJITO_DATA_PATH=_DATA_FOLDER.name)
+
+
+def setUpModule():
+    """An empty data folder. A fit in mojito mode falls back to synthetic data
+    when the folder is missing, so what is tested here would depend on whether
+    this machine has the data."""
+    _DATA_ENV.__enter__()
+
+
+def tearDownModule():
+    _DATA_ENV.__exit__()
+    _DATA_FOLDER.cleanup()
+
+
 class StockRegistryTest(unittest.TestCase):
     def test_options(self):
         names = [name for name, _ in erebor.get_stock_options()]
@@ -1174,3 +1190,11 @@ class RunPreparesRankTest(unittest.TestCase):
 
     def test_single_rank_run_does_not_prepare(self):
         self.assertEqual(self._run(1), ["build"])
+
+    def test_an_unknown_keyword_is_refused_before_the_build(self):
+        """It used to be refused by the last call, after the whole build."""
+        fit = erebor.blank(nwalkers=4, ntemps=2)
+        fit.build = lambda *a, **k: self.fail("the fit was built")
+        with self.assertRaises(TypeError) as cm:
+            fit.run(comm=object(), num_iterations=3)
+        self.assertIn("num_iterations", str(cm.exception))

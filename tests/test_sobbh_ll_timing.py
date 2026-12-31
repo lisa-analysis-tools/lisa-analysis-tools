@@ -150,7 +150,8 @@ def _kernel_move(n_walkers=4, comp=None):
     inst._f_band_hi = 1.0
     inst.m_band_half_width = 3
     inst.comp = comp if comp is not None else _StubComp()
-    inst.acs = SimpleNamespace(linear_data_arr=[object()], xp=np)
+    # gpus=None: what a real container array holds on the CPU
+    inst.acs = SimpleNamespace(linear_data_arr=[object()], gpus=None, xp=np)
     return inst
 
 

@@ -63,6 +63,8 @@ import numpy as np
 from ...utils.constants import YRSID_SI
 from scipy.interpolate import CubicSpline
 
+from ._few import import_few
+
 
 @dataclasses.dataclass
 class HarmonicTrack:
@@ -1125,7 +1127,7 @@ class EMRIDirectWDM:
         wdm_set (WDMSettings): target :class:`~lisatools.domains.WDMSettings` (the full grid;
             pixel ``n`` is centred at ``data_t0 + n * layer_dt``).
         orbits (Orbits): as for :class:`~lisatools.sources.emri.emritdionfly.EMRITDIonFly`
-            (``frame="icrs"`` orbits: the template uses the ``icrs_special`` frame).
+            with ``frame="icrs_special"``: used in ICRS.
         tdi_config (TDIConfig): the TDI configuration (``nchannels`` sets the output channels).
         t_start (float): FEW reference epoch (trajectory clock origin), e.g.
             ``MOJITO_REFERENCE_TIME``.
@@ -1207,7 +1209,8 @@ class EMRIDirectWDM:
                  pixel_edge=8, num_m_layers=2, interp="spline", force_backend="cpu", feed="knots",
                  response="spline", response_grid=None, sparse_dt=None, lookup=None, f_band=None):
         self.few_gen, self.table, self.wdm = few_gen, table, wdm_set
-        self.orbits, self.tdi_config = orbits, tdi_config
+        self.orbits = orbits.in_frame("icrs") if hasattr(orbits, "in_frame") else orbits
+        self.tdi_config = tdi_config
         self.t_start, self.data_t0 = float(t_start), float(data_t0)
         self.Nt_sub, self.pixel_edge = int(Nt_sub), int(pixel_edge)
         self.mode_batch = None if mode_batch is None else int(mode_batch)   # None: all modes in one batch
@@ -1331,12 +1334,10 @@ class EMRIDirectWDM:
         Mode selection by ``few_kwargs['mode_selection_threshold']`` unless ``mode_selection``
         is given. The generator's inspiral_kwargs are restored afterwards (FEW merges
         call-time ones permanently)."""
-        from few.utils.utility import get_viewing_angles
-
         from .emritdionfly import host_holder
 
         m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Pp, Pt, Pr = few_args[:14]
-        th, ph = get_viewing_angles(qS, phiS, qK, phiK)
+        th, ph = import_few("few.utils.utility").get_viewing_angles(qS, phiS, qK, phiK)
         kw = {k: v for k, v in few_kwargs.items() if k != "inspiral_kwargs"}
         if mode_selection is not None:
             kw.pop("mode_selection_threshold", None)
@@ -1357,12 +1358,10 @@ class EMRIDirectWDM:
         """ONE FEW call on the integrator's own knots (no upsampling: amplitudes at ~10^2-10^3
         knots, as the production mode sum) -> host sparse holder; mode selection by the call's
         threshold unless ``mode_selection`` is given."""
-        from few.utils.utility import get_viewing_angles
-
         from .emritdionfly import host_holder
 
         m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Pp, Pt, Pr = few_args[:14]
-        th, ph = get_viewing_angles(qS, phiS, qK, phiK)
+        th, ph = import_few("few.utils.utility").get_viewing_angles(qS, phiS, qK, phiK)
         kw = {k: v for k, v in few_kwargs.items() if k != "inspiral_kwargs"}
         if mode_selection is not None:
             kw.pop("mode_selection_threshold", None)

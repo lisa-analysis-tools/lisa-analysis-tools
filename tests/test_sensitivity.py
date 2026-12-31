@@ -95,6 +95,17 @@ class SensitivityTest(unittest.TestCase):
         self._test_sens_mat(AE2SensitivityMatrix, lisa.sangria_v2)
 
 
+class ScalarFrequencyTest(unittest.TestCase):
+    def test_one_frequency_with_the_galactic_foreground(self):
+        f = np.array([1e-3, 3e-3])
+        for name in ("LISASens", "X2TDISens"):
+            kwargs = dict(sens_fn=name, model="scirdv1", stochastic_params=(YRSID_SI,),
+                          return_type="PSD")
+            expected = get_sensitivity(f, **kwargs)
+            for x, value in zip(f, expected):
+                self.assertEqual(float(get_sensitivity(float(x), **kwargs)), value)
+
+
 class SensitivityMatrixArithmeticTest(unittest.TestCase):
     """Add / subtract overloads on :class:`SensitivityMatrixBase` with lazy ``invC`` / ``detC``."""
 
@@ -580,6 +591,18 @@ class NoiseCovarianceFastPathTest(unittest.TestCase):
             np.testing.assert_allclose(
                 inv.transpose(2, 3, 0, 1), np.linalg.inv(batched), rtol=1e-10
             )
+
+    def test_full_matrices_of_any_number_of_channels(self):
+        settings = FDSettings(N=8, df=1e-4, force_backend="cpu")
+        for n in (1, 2, 3):
+            matrix = np.random.default_rng(n).normal(size=(n, n, 8))
+            matrix = np.einsum("ik...,jk...->ij...", matrix, matrix) + np.eye(n)[..., None]
+            with self.subTest(n):
+                made = SensitivityMatrix(settings, matrix)
+                np.testing.assert_allclose(made.detC, np.linalg.det(matrix.transpose(2, 0, 1)), rtol=1e-10)
+                np.testing.assert_allclose(
+                    np.einsum("ij...,jk...->ik...", matrix, made.invC),
+                    np.broadcast_to(np.eye(n)[..., None], matrix.shape), atol=1e-10)
 
     def test_invC_inverts_the_covariance(self):
         """End to end through the matrix: Σ Σ⁻¹ = I on the active band."""

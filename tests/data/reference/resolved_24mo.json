@@ -1057,6 +1057,8 @@
     ],
     "subband_divisor": 8,
     "t0": "0.0",
+    "table": "auto",
+    "table_record": null,
     "tdi_setup": "XYZ",
     "transform": null,
     "use_astrophysical_f0_mc_prior": false,

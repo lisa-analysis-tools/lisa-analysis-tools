@@ -170,6 +170,7 @@ class REFERENCE(str, enum.Enum):
     LISATOOLS_PACKAGE = "LISAToolsPackage"
     GLOBAL_FIT_KATZ_2024 = "GlobalFitKatz2024"
     WDM_HETERODYNE = "WDMheterodyne"
+    VERIFICATION_BINARIES_KUPFER_2024 = "VerificationBinariesKupfer2024"
 
 
 class CitationRegistry:

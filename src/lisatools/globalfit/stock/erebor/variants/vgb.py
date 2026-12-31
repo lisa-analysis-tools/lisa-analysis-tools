@@ -25,8 +25,9 @@ Usage::
 
 ``data_mode="synthetic"`` (env ``DATA_MODE=synthetic``) builds the data
 in-process by injecting ALL catalogue VGBs at the synthetic epoch -- it
-needs only the (small) ``catalogues/vgb_cat_mojito_lite_processed.hdf5``
-file, not the L1 VGB data brick, so it runs before any data transfer.
+needs no data: the binaries come from the (small) mojito catalogue file where it
+is found, else from the public table of Kupfer et al. (2024) that comes with
+lisatools (``VGB_TABLE``, :func:`~lisatools.globalfit.stock.erebor.vgb.load_vgb_table`).
 Truth-null conventions (``VGB_START_FACTOR=0`` -> residual ~ 0) hold
 identically.
 
@@ -164,8 +165,8 @@ class VGBGlobalFit(EreborFit):
     def set_default_processor(self, gs: VGBGeneralSettings) -> None:
         """Mojito: the base L1 loader; synthetic: inject every catalogue VGB in-process.
 
-        The synthetic path reads ``catalogues/vgb_cat_mojito_lite_processed.hdf5``
-        under ``mojito_data_path``, converts the rows to physical GBGPU
+        The synthetic path takes the table of the branch
+        (:func:`~lisatools.globalfit.stock.erebor.vgb.load_vgb_table`), converts the rows to physical GBGPU
         parameters and injects them with ``SyntheticGBProcessingStep`` (CPU)
         at ``synthetic_t_start``.
 
@@ -188,18 +189,11 @@ class VGBGlobalFit(EreborFit):
             # mojito-mode checks).
             from ..common import tdi_generation_info
             from ..injections import SyntheticGBProcessingStep
-            from ..transforms import make_gb_transform_container
-            from ..vgb import load_vgb_catalogue_file
-            from ....recipe import gb_catalogue_to_sampling_basis
+            from ..vgb import load_vgb_table, vgb_physical_rows
 
-            cat = load_vgb_catalogue_file(gs.mojito_data_path)
-            rows = np.array(
-                [gb_catalogue_to_sampling_basis(cat[k]) for k in sorted(cat)]
-            )
-            if rows.ndim == 3:
-                rows = rows.reshape(-1, rows.shape[-1])
-            tc = make_gb_transform_container(use_chirp_mass=False)
-            params_phys = np.asarray(tc.both_transforms(rows), dtype=float)
+            # The same table as the branch (prepare_vgb_branch)
+            table, _ = load_vgb_table(gs.mojito_data_path, self.vgb.table)
+            params_phys = vgb_physical_rows(table)
 
             gs.data_processor_class = SyntheticGBProcessingStep
             gs.processor_init_kwargs = dict(
@@ -212,6 +206,7 @@ class VGBGlobalFit(EreborFit):
                 verbose=gs.verbose,
                 use_tdi2=tdi_generation_info(gs.tdi_chan)[0] == 2,
                 force_backend="cpu",
+                orbits=self.synthetic_data_orbits(gs, "cpu"),
             )
             logger.info(
                 "VGB synthetic mode: injecting %d catalogue VGBs in-process "

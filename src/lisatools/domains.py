@@ -43,7 +43,7 @@ import copy
 import math
 import warnings
 from abc import ABC
-from typing import Any, Tuple, Optional, List
+from typing import TYPE_CHECKING, Any, Tuple, Optional, List
 import os
 import pickle
 import math
@@ -56,9 +56,7 @@ except (ModuleNotFoundError, ImportError):
 from scipy import interpolate as interpolate_cpu
 from scipy import signal
 
-import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib import cm
 from scipy import interpolate, signal, special
 
 try:
@@ -76,6 +74,9 @@ from .utils.parallelbase import LISAToolsParallelModule
 from . import cutils
 import dataclasses
 import logging
+
+if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
 
 logger = logging.getLogger("lisatools.domains")
 
@@ -573,6 +574,8 @@ class DomainBase:
         Raises:
             AssertionError: If the signal is not in the FD domain.
         """
+        import matplotlib.pyplot as plt
+
         assert isinstance(self.settings, FDSettings), \
             "loglog is only defined on FD-domain signals."
         if ax is None:
@@ -2104,6 +2107,8 @@ class FDSignal(FDSettings, DomainBase):
         Returns:
             plt.Axes: The Axes containing the plot.
         """
+        import matplotlib.pyplot as plt
+
         if ax is None:
             fig, ax = plt.subplots(figsize=(10, 6))
 
@@ -2593,6 +2598,8 @@ class STFTSignal(STFTSettings, DomainBase):
 
     def _plot_stft(self, channel=0, ax=None, **kwargs):
         """``pcolormesh`` of ``|arr[channel]|**2`` on (time, log frequency) axes, with colorbar."""
+        import matplotlib.pyplot as plt
+
         if ax is None:
             fig, ax = plt.subplots(figsize=(10, 6))
 
@@ -2613,6 +2620,8 @@ class STFTSignal(STFTSettings, DomainBase):
 
     def _plot_fd(self, channel=0, ax=None, time_bin=0, **kwargs):
         """Log-log ``|arr[channel, time_bin]|**2`` against frequency."""
+        import matplotlib.pyplot as plt
+
         if ax is None:
             fig, ax = plt.subplots(figsize=(10, 6))
 
@@ -2631,6 +2640,8 @@ class STFTSignal(STFTSettings, DomainBase):
 
     def _plot_td(self, channel=0, ax=None, freq_bin=0, **kwargs):
         """Real and imaginary parts of ``arr[channel, :, freq_bin]`` against segment time."""
+        import matplotlib.pyplot as plt
+
         if ax is None:
             fig, ax = plt.subplots(figsize=(10, 6))
 
@@ -2706,6 +2717,8 @@ class STFTSignal(STFTSettings, DomainBase):
             )
 
         if filename is not None:
+            import matplotlib.pyplot as plt
+
             plt.savefig(filename, bbox_inches="tight")
 
         return ax
@@ -3761,6 +3774,10 @@ class WDMSettings(DomainSettingsBase):
 
     def _mask_cache_device_tag(self) -> Optional[int]:
         """Current CUDA device id for the layer-mask caches; ``None`` on CPU."""
+        # Decided by the name that was fixed at construction: ``self.xp`` looks the
+        # backend up in the registry each time, which costs more than the mask.
+        if "cuda" not in self._backend_name:
+            return None
         cuda = getattr(self.xp, "cuda", None)
         if cuda is None:
             return None
@@ -3916,7 +3933,7 @@ class WDMSettings(DomainSettingsBase):
                 ``ValueError`` branch for 1-D input is never reached).
             NotImplementedError: For a full-grid array with more than two dimensions.
         """
-        if self.frequency_layer_mask is None or arr.shape[-2] == self.Nf_active:
+        if arr.shape[-2] == self.Nf_active or self.frequency_layer_mask is None:
             return arr
         elif arr.ndim == 1:
             raise ValueError("arr must be at least 2D to apply frequency layer mask.")
@@ -4411,8 +4428,10 @@ class WDMSignal(WDMSettings, DomainBase):
 
         # else:
         #     # fig and ax are None
+        import matplotlib.pyplot as plt
+
         if "cmap" not in kwargs:
-            kwargs["cmap"] = cm.RdBu
+            kwargs["cmap"] = plt.cm.RdBu
 
         if index is None:
             if fig is None and ax is None:

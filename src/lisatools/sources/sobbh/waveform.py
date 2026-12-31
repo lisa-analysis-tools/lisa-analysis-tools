@@ -9,8 +9,8 @@ waveform generators.
 The free PN functions (:func:`phase`, :func:`time_to_merger`, :func:`tau_to_x`, and
 :func:`frequency` / :func:`frequency_derivative`) work in geometric units: ``M`` is the total
 mass in seconds (``(m1 + m2) * MTsun``), ``x = (pi M f)^(2/3)`` and the dimensionless time to
-merger ``tau = eta (tc - t) / (5 M)``. They are written with ``jnp`` (numpy when jax is absent;
-importing this module turns on ``jax_enable_x64``). On the 9mo / 12mo runs
+merger ``tau = eta (tc - t) / (5 M)``. They are written with ``jnp`` (numpy when jax is absent,
+see :func:`~lisatools.jax.configure.jax_numpy`). On the 9mo / 12mo runs
 (``SOBBH_LIKELIHOOD=lookup``) :func:`~lisatools.sources.sobbh.wdm_direct.sobbh_amp_phase_batch`
 calls :func:`phase`, :func:`time_to_merger` and :func:`tau_to_x` row-vectorized;
 :class:`SOBBHWaveform` serves the TDI-on-the-fly cross-check wrap and the legacy paths.
@@ -26,16 +26,7 @@ from typing import Optional, Tuple
 import lisaconstants as lc
 import numpy as np
 
-try:
-    import jax
-    import jax.numpy as jnp
-    from jax import config as _jax_config
-
-    _jax_config.update("jax_enable_x64", True)
-    _JAX_AVAILABLE = True
-except ImportError:  # pragma: no cover — jax-less fallback
-    jnp = np
-    _JAX_AVAILABLE = False
+from ...jax.configure import jax_numpy
 
 
 # ---------------------------------------------------------------- constants
@@ -63,6 +54,7 @@ def phase(x, sigma, delta, eta, s):
         float | jnp.ndarray: ``Phi_0 - phi`` [rad] (orbital phase measured from coalescence,
         modulo the coalescence offset); broadcast shape of the inputs.
     """
+    jnp = jax_numpy()
     Phi_0_minus_phi = (
         1
         + x * (3.685515873015873 + (55 * eta) / 12.0)
@@ -165,6 +157,7 @@ def frequency(tau, sigma, delta, eta, s):
         float | jnp.ndarray: ``M*f`` (dimensionless; ``f`` is the GW frequency of
         ``x = (pi M f)**(2/3)``); divide by ``M`` [s] to get Hz.
     """
+    jnp = jax_numpy()
     F = (
         (
             (-7729 * jnp.pi) / 172032.0
@@ -223,6 +216,7 @@ def frequency_derivative(tau, sigma, delta, eta, s):
 
     Same arguments as :func:`frequency`; returns ``M^2 df/dt`` (float or ``jnp.ndarray``).
     """
+    jnp = jax_numpy()
     dFdt = eta * (
         (
             (-7729 * jnp.pi) / 860160.0
@@ -284,6 +278,7 @@ def time_to_merger(x, sigma, delta, eta, s):
     dimensionless ``tc / M`` (float or ``jnp.ndarray``). The callers use it only as the initial
     guess of a Newton solve on :func:`tau_to_x` (it is ~5e-9 off in ``f``).
     """
+    jnp = jax_numpy()
     tc = (
         1
         / eta
@@ -351,6 +346,7 @@ def tau_to_x(tau, sigma, delta, eta, s):
     Same arguments as :func:`frequency`. Returns ``x = (pi M f)**(2/3)`` (float or
     ``jnp.ndarray``) at the dimensionless time to merger ``tau``.
     """
+    jnp = jax_numpy()
     x = (
         1
         + (
@@ -469,6 +465,7 @@ def _pn_amp_phase_core(
     Returns:
         tuple: ``(A, Phi, t_subset)``, each of length ``len(t_subset)``.
     """
+    jnp = jax_numpy()
     m1 = m1 * MTsun
     m2 = m2 * MTsun
     D = D * pc / c
@@ -559,6 +556,7 @@ def waveform_generate_h_plus_cross(
         tuple: ``(hp, hx, t_subset)`` with ``hp``/``hx`` of length ``len(t_subset)``,
         which is the subset of ``times`` strictly before the estimated tc.
     """
+    jnp = jax_numpy()
     A, Phi, t_subset = _pn_amp_phase_core(
         m1, m2, D, f_low, s1, s2, times, reference_phase=reference_phase
     )
@@ -704,7 +702,7 @@ class SOBBHWaveform:
         self._N = N
         self._times_np = np.arange(N) * dt + t0
         # JAX-friendly copy for the inner waveform call.
-        self._times = jnp.asarray(self._times_np)
+        self._times = jax_numpy().asarray(self._times_np)
 
     @property
     def N(self) -> int:
