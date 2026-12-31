@@ -60,172 +60,8 @@ def build_fit():
     _choose_the_data(fit, remove_branches, armed_sources)
     _choose_the_branches(fit, remove_branches, armed_sources)
     _fix_the_noise(fit)
-
     if gb_only:
-        # Branch-set sanity: gb only, or the composition is not what the
-        # header promises (and setup_acs would sample a PSD we said is fixed).
-        _extra = [b for b in fit.branches if b != "gb"]
-        if _extra:
-            raise ValueError(
-                f"GB_ONLY=1 but the fit carries extra branches {_extra}."
-            )
-        if _env_flag("STAGE_NOISE_ONLY") or _env_flag("STAGE_NOISE_VGB_PE"):
-            raise ValueError(
-                "GB_ONLY=1 has no noise/vgb stages; STAGE_NOISE_ONLY / "
-                "STAGE_NOISE_VGB_PE make no sense here."
-            )
-        # Same stage names / kinds / GB move stacks as the full composition
-        # below (monitor + digests + resume statuses stay compatible), minus
-        # every psd/galfor/vgb move. Fresh store starts directly at
-        # gb_search; nothing in the package gates on the noise stage names.
-        def ridge():
-            # Fresh Move descriptor per stage (never share one instance).
-            return ([Move("gb_ridge_gibbs", branch="gb")]
-                    if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
-
-        def gb_only_in_model(slot):
-            if _drop_slot(slot):
-                return []
-            if slot == "in_model_removal" and not _inmodel_after_removal():
-                return []
-            # Same in_model_replace retirement as the full composition --
-            # there are TWO stage assemblies in this file and gating only
-            # one of them is the "knob resolves, consuming path never runs"
-            # shape that has produced several defects in this run.
-            if slot == "in_model_replace" and os.environ.get(
-                    "GB_SEARCH_IN_MODEL_REPLACE", "0").strip() not in (
-                        "1", "true", "True", "yes", "on"):
-                return []
-            return ([Move(slot, branch="gb")]
-                    if _env_flag("GB_SEARCH_IN_MODEL", "1") else [])
-
-        if _v9_search_enabled():
-            # Same three-stage v9 cycle as the full composition below, minus
-            # every psd/galfor/vgb move. Keeping the two in step matters: the
-            # GB-only variant is what the probe scripts and the search-test
-            # runbook drive, so a divergence here would mean the probes stop
-            # testing the production cycle.
-            def _gb_only_pe_moves():
-                return warm_pe() + pe_fstat_moves() + [
-                    Move("rj_prior_pe", branch="gb"),
-                ] + ridge()
-
-            _pe_stage = Stage(
-                name="full_pe", kind="pe",
-                moves=_gb_only_pe_moves(),
-                step_kwargs=dict(peak_min_snr=_PE_PEAK_MIN_SNR,
-                                 stage_name="full_pe"),
-                combine_kwargs=_pe_combine_kwargs(),
-            )
-            # replica_pe here TOO (2026-10-03; the two-assemblies rule above):
-            # no source moves in the GB-only variant, so the replica is
-            # full_pe's moves plus the convergence stop, nothing else.
-            _gb_only_replica = []
-            if _env_flag("STAGE_REPLICA_PE", "1"):
-                _rk = _replica_pe_knobs()
-                _gb_only_replica = [Stage(
-                    name="replica_pe", kind="replica_pe",
-                    moves=_gb_only_pe_moves(),
-                    step_kwargs=dict(peak_min_snr=_PE_PEAK_MIN_SNR,
-                                     stage_name="replica_pe", **_rk),
-                    combine_kwargs={**_pe_combine_kwargs(), "weighted_cycle": False},
-                )]
-            _warm3 = int(os.environ.get("GB_SEARCH_3_WARM_EVERY", "5"))
-            if _warm3 < 1:
-                raise ValueError(
-                    f"GB_SEARCH_3_WARM_EVERY={_warm3} must be >= 1.")
-            # Resolved ONCE per assembly so the override logs once and
-            # the seed row and the loop cannot disagree.
-            _profiles = search_stage_profiles()
-            # No psd/galfor branch here: a per-stage noise mode that asks for
-            # noise sampling would reach nothing, so refuse it (the table's
-            # stage-3 default, like GB_SEARCH_SAMPLE_NOISE_ALL_STAGES, is
-            # simply moot under GB_ONLY, as before).
-            for _name, _p, _s in _profiles:
-                _k = _stage_knob(_name, "NOISE_MODE")
-                if (os.environ.get(_k) or "").strip() and \
-                        search_stage_noise_mode(_name, _s) != "fixed":
-                    raise ValueError(
-                        f"{_k}={os.environ[_k]!r} under GB_ONLY=1: the gb-only "
-                        "composition has no psd/galfor branch to sample.")
-            _gb_only_stages = []
-            # gb_search_seed leads here TOO. There are two v9 stage
-            # assemblies in this file -- this GB_ONLY one and the full
-            # composition below -- and adding a stage to only one of them
-            # is the "knob resolves, consuming path never runs" shape that
-            # has produced several defects in this run. Same profile
-            # (gb_search_1's), same fixed length, same disarmed valve.
-            if _seed_iters() > 0:
-                _sp = _seed_profile(_profiles)
-                _seed_warm = ([Move("rj_warm_search", branch="gb")]
-                              if warm() else [])
-                _gb_only_stages.append(Stage(
-                    name="gb_search_seed", kind="gb_search",
-                    moves=_seed_warm + gb_only_in_model("in_model"),
-                    step_kwargs=dict(
-                        plateau_branch="gb",
-                        stage_name="gb_search_seed", profile=dict(_sp),
-                        convergence_fn=FixedIterationStop(_seed_iters()),
-                        search_shutoff_per_walker=False,
-                    ),
-                    combine_kwargs=dict(share_temperature_control=False),
-                ))
-            for _name, _prof, _sampled in _profiles:
-                _every = _warm3 if _sampled else 1
-                _warm = ([Move("rj_warm_search", branch="gb", every=_every)]
-                         if warm() else [])
-                _gb_only_stages.append(Stage(
-                    name=_name, kind="gb_search",
-                    moves=(_warm + gb_only_in_model("in_model")
-                           + [Move("rj_fstat_search", branch="gb")]
-                           + gb_only_in_model("in_model_fstat")
-                           + replace()
-                           + gb_only_in_model("in_model_replace")
-                           + [Move("rj_prior_removal", branch="gb")]
-                           + gb_only_in_model("in_model_removal")
-                           + ridge()),
-                    step_kwargs=dict(
-                        plateau_branch="gb",
-                        convergence_iter=int(
-                            os.environ.get("GB_PLATEAU_ITERS", "5")),
-                        stage_name=_name, profile=dict(_prof),
-                    ),
-                    combine_kwargs=dict(share_temperature_control=False),
-                ))
-            fit.recipe = Recipe(_gb_only_stages + _gb_only_replica + [_pe_stage])
-            return fit
-
-        fit.recipe = Recipe([
-            Stage(
-                name="gb_search", kind="rj",
-                # rj_warm_search (when armed) runs IMMEDIATELY BEFORE
-                # rj_fstat_search -- warm-start births first, then the
-                # F-stat grid births (user ruling 2026-08-24); rj_replace
-                # (default on) IMMEDIATELY AFTER them -- the exact-MH
-                # F-stat replacement pass before the removal judge.
-                moves=warm() + [
-                    Move("rj_fstat_search", branch="gb"),
-                ] + replace() + [
-                    Move("rj_prior_removal", branch="gb"),
-                ] + ridge(),
-                step_kwargs=dict(
-                    plateau_branch="gb",
-                    convergence_iter=int(
-                        os.environ.get("GB_PLATEAU_ITERS", "5")
-                    ),
-                ),
-                combine_kwargs=dict(share_temperature_control=False),
-            ),
-            Stage(
-                name="full_pe", kind="pe",
-                # rj_warm_pe (when armed) runs IMMEDIATELY BEFORE
-                # rj_fstat_pe -- the PE mirror of the search-stage order.
-                moves=warm_pe() + pe_fstat_moves() + [
-                    Move("rj_prior_pe", branch="gb"),
-                ] + ridge(),
-                combine_kwargs=_pe_combine_kwargs(),
-            ),
-        ])
+        fit.recipe = Recipe(gb_only_stages(fit))
         return fit
 
     # GB move names (2026-08-12 rename, user ruling):
@@ -1609,3 +1445,183 @@ def replace():
             if os.environ.get("GB_SEARCH_RJ_REPLACE", "0").strip()
             in ("1", "true", "True", "yes", "on")
             else [])
+
+
+# ---- GB_ONLY=1 -------------------------------------------------------------------------
+
+
+def gb_only_stages(fit):
+    """The stages of a run that samples galactic binaries alone, with the noise fixed."""
+    # Branch-set sanity: gb only, or the composition is not what the
+    # header promises (and setup_acs would sample a PSD we said is fixed).
+    _extra = [b for b in fit.branches if b != "gb"]
+    if _extra:
+        raise ValueError(
+            f"GB_ONLY=1 but the fit carries extra branches {_extra}."
+        )
+    if _env_flag("STAGE_NOISE_ONLY") or _env_flag("STAGE_NOISE_VGB_PE"):
+        raise ValueError(
+            "GB_ONLY=1 has no noise/vgb stages; STAGE_NOISE_ONLY / "
+            "STAGE_NOISE_VGB_PE make no sense here."
+        )
+    # Same stage names / kinds / GB move stacks as the full composition
+    # below (monitor + digests + resume statuses stay compatible), minus
+    # every psd/galfor/vgb move. Fresh store starts directly at
+    # gb_search; nothing in the package gates on the noise stage names.
+    if not _v9_search_enabled():
+        return _gb_only_legacy_stages()
+    # Same three-stage v9 cycle as the full composition below, minus
+    # every psd/galfor/vgb move. Keeping the two in step matters: the
+    # GB-only variant is what the probe scripts and the search-test
+    # runbook drive, so a divergence here would mean the probes stop
+    # testing the production cycle.
+    _pe_stage = Stage(
+        name="full_pe", kind="pe",
+        moves=_gb_only_pe_moves(),
+        step_kwargs=dict(peak_min_snr=_PE_PEAK_MIN_SNR,
+                         stage_name="full_pe"),
+        combine_kwargs=_pe_combine_kwargs(),
+    )
+    # replica_pe here TOO (2026-10-03; the two-assemblies rule above):
+    # no source moves in the GB-only variant, so the replica is
+    # full_pe's moves plus the convergence stop, nothing else.
+    _gb_only_replica = []
+    if _env_flag("STAGE_REPLICA_PE", "1"):
+        _rk = _replica_pe_knobs()
+        _gb_only_replica = [Stage(
+            name="replica_pe", kind="replica_pe",
+            moves=_gb_only_pe_moves(),
+            step_kwargs=dict(peak_min_snr=_PE_PEAK_MIN_SNR,
+                             stage_name="replica_pe", **_rk),
+            combine_kwargs={**_pe_combine_kwargs(), "weighted_cycle": False},
+        )]
+    _warm3 = int(os.environ.get("GB_SEARCH_3_WARM_EVERY", "5"))
+    if _warm3 < 1:
+        raise ValueError(
+            f"GB_SEARCH_3_WARM_EVERY={_warm3} must be >= 1.")
+    # Resolved ONCE per assembly so the override logs once and
+    # the seed row and the loop cannot disagree.
+    _profiles = search_stage_profiles()
+    # No psd/galfor branch here: a per-stage noise mode that asks for
+    # noise sampling would reach nothing, so refuse it (the table's
+    # stage-3 default, like GB_SEARCH_SAMPLE_NOISE_ALL_STAGES, is
+    # simply moot under GB_ONLY, as before).
+    for _name, _p, _s in _profiles:
+        _k = _stage_knob(_name, "NOISE_MODE")
+        if (os.environ.get(_k) or "").strip() and \
+                search_stage_noise_mode(_name, _s) != "fixed":
+            raise ValueError(
+                f"{_k}={os.environ[_k]!r} under GB_ONLY=1: the gb-only "
+                "composition has no psd/galfor branch to sample.")
+    _gb_only_stages = []
+    # gb_search_seed leads here TOO. There are two v9 stage
+    # assemblies in this file -- this GB_ONLY one and the full
+    # composition below -- and adding a stage to only one of them
+    # is the "knob resolves, consuming path never runs" shape that
+    # has produced several defects in this run. Same profile
+    # (gb_search_1's), same fixed length, same disarmed valve.
+    if _seed_iters() > 0:
+        _sp = _seed_profile(_profiles)
+        _seed_warm = ([Move("rj_warm_search", branch="gb")]
+                      if warm() else [])
+        _gb_only_stages.append(Stage(
+            name="gb_search_seed", kind="gb_search",
+            moves=_seed_warm + gb_only_in_model("in_model"),
+            step_kwargs=dict(
+                plateau_branch="gb",
+                stage_name="gb_search_seed", profile=dict(_sp),
+                convergence_fn=FixedIterationStop(_seed_iters()),
+                search_shutoff_per_walker=False,
+            ),
+            combine_kwargs=dict(share_temperature_control=False),
+        ))
+    for _name, _prof, _sampled in _profiles:
+        _every = _warm3 if _sampled else 1
+        _warm = ([Move("rj_warm_search", branch="gb", every=_every)]
+                 if warm() else [])
+        _gb_only_stages.append(Stage(
+            name=_name, kind="gb_search",
+            moves=(_warm + gb_only_in_model("in_model")
+                   + [Move("rj_fstat_search", branch="gb")]
+                   + gb_only_in_model("in_model_fstat")
+                   + replace()
+                   + gb_only_in_model("in_model_replace")
+                   + [Move("rj_prior_removal", branch="gb")]
+                   + gb_only_in_model("in_model_removal")
+                   + ridge()),
+            step_kwargs=dict(
+                plateau_branch="gb",
+                convergence_iter=int(
+                    os.environ.get("GB_PLATEAU_ITERS", "5")),
+                stage_name=_name, profile=dict(_prof),
+            ),
+            combine_kwargs=dict(share_temperature_control=False),
+        ))
+    return _gb_only_stages + _gb_only_replica + [_pe_stage]
+
+
+def ridge():
+    """The move along which mass, frequency change and distance vary but the signal does not."""
+    # Fresh Move descriptor per stage (never share one instance).
+    return ([Move("gb_ridge_gibbs", branch="gb")]
+            if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
+
+
+def gb_only_in_model(slot):
+    """One pure in-model slot, as :func:`in_model`."""
+    if _drop_slot(slot):
+        return []
+    if slot == "in_model_removal" and not _inmodel_after_removal():
+        return []
+    # Same in_model_replace retirement as the full composition --
+    # there are TWO stage assemblies in this file and gating only
+    # one of them is the "knob resolves, consuming path never runs"
+    # shape that has produced several defects in this run.
+    if slot == "in_model_replace" and os.environ.get(
+            "GB_SEARCH_IN_MODEL_REPLACE", "0").strip() not in (
+                "1", "true", "True", "yes", "on"):
+        return []
+    return ([Move(slot, branch="gb")]
+            if _env_flag("GB_SEARCH_IN_MODEL", "1") else [])
+
+
+def _gb_only_pe_moves():
+    """The moves of the estimation, in one cycle."""
+    return warm_pe() + pe_fstat_moves() + [
+        Move("rj_prior_pe", branch="gb"),
+    ] + ridge()
+
+
+def _gb_only_legacy_stages():
+    """``STAGE_V9_SEARCH=0``: the search in a single stage, as before September 2026."""
+    return [
+        Stage(
+            name="gb_search", kind="rj",
+            # rj_warm_search (when armed) runs IMMEDIATELY BEFORE
+            # rj_fstat_search -- warm-start births first, then the
+            # F-stat grid births (user ruling 2026-08-24); rj_replace
+            # (default on) IMMEDIATELY AFTER them -- the exact-MH
+            # F-stat replacement pass before the removal judge.
+            moves=warm() + [
+                Move("rj_fstat_search", branch="gb"),
+            ] + replace() + [
+                Move("rj_prior_removal", branch="gb"),
+            ] + ridge(),
+            step_kwargs=dict(
+                plateau_branch="gb",
+                convergence_iter=int(
+                    os.environ.get("GB_PLATEAU_ITERS", "5")
+                ),
+            ),
+            combine_kwargs=dict(share_temperature_control=False),
+        ),
+        Stage(
+            name="full_pe", kind="pe",
+            # rj_warm_pe (when armed) runs IMMEDIATELY BEFORE
+            # rj_fstat_pe -- the PE mirror of the search-stage order.
+            moves=warm_pe() + pe_fstat_moves() + [
+                Move("rj_prior_pe", branch="gb"),
+            ] + ridge(),
+            combine_kwargs=_pe_combine_kwargs(),
+        ),
+    ]
