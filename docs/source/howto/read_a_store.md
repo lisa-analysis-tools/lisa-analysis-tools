@@ -106,6 +106,9 @@ line      1                2           1
 
 stage     first iteration  end         finished
 noise_pe  0                -           no
+
+session   first iteration  started                    lisatools
+0         0                2027-03-01T09:30:12+00:00  2.0.0
 ```
 
 A few words are needed for the rest of this page.
@@ -120,6 +123,7 @@ A few words are needed for the rest of this page.
 - An *iteration* is one saved state of all walkers. The first is number 0.
 - A *stage* is a part of the run with its own way of sampling, for example a search and then the
   parameter estimation.
+- A *session* is one start of the run. Long fits are stopped and continued many times.
 
 `run` works like a dictionary: `run["line"]` is one branch, and `for name in run` goes through all
 of them.
@@ -247,8 +251,8 @@ print(covariance.sens_mat.shape)             # channel, channel, frequency, time
 
 `run.sensitivity` rebuilds the noise covariance of one walker from its noise parameters, with the
 noise model that the file describes. For a fit with unequal arms, the file holds the light travel
-times that the fit used, one set for every time step of the grid. Older files do not; the error
-message then says how to pass them.
+times that the fit used, one set for every time step of the grid. Files from older versions do not,
+until the fit is continued with a new version; the error message then says how to pass them.
 
 ## 6. The residual and a template
 
@@ -270,7 +274,40 @@ template = run["line"].template(line, leaf=0, walker=0, iteration=200)
 residual = run.residual(200, walker=0, data=data, signal_gen={"line": line})
 ```
 
-## 7. Take it to another program
+Templates of real sources need the orbits of the fit. `run.orbits()` gives them if they come with
+lisatools. If they were read from a file, the store only says which one: pass that file, as in
+`run.orbits("orbits.h5")`, and it is compared with the fingerprint in the store.
+
+## 7. How was it made?
+
+The file also says how it was made: the grid, the noise model with its tables, names, units and
+priors of all parameters, and for each start of the run the versions of the code, all settings and the
+environment variables.
+
+```python
+print(run.record())                         # every part, with a description and its size
+print(run["psd"].priors())
+print(run.sessions()[["first_iteration", "started", "lisatools", "modified"]])
+print(run.settings()["general"]["nwalkers"])
+```
+
+`run.record("sessions/000/versions")` returns one part. The same is printed on the command line, where
+`--show` prints one part and `--share` writes a copy for others:
+
+```bash
+lisatools_store practice/small_testing.h5
+lisatools_store practice/small_testing.h5 --show sessions/000/versions
+lisatools_store practice/small_testing.h5 --share small_for_others.h5
+```
+
+Look at the settings before you give a file to somebody: they contain the folders and environment
+variables of your computer. The copy has neither, and nothing that was read from the data files, such as
+the light travel times. Its `README` lists what is missing. The samples are in it.
+
+A fit can only be continued with the data that its file was made with. If you are sure that other data
+are right, set `fit.general.on_other_data = "warn"`.
+
+## 8. Take it to another program
 
 ```python
 run["line"].to_csv("line.csv", discard=100, basis="physical")
@@ -294,9 +331,10 @@ print(run.iterations)
 ## When something is missing
 
 If the file does not hold what you ask for, you get the error `NotInStore`, which says what is
-missing and how to pass it. Files from older versions of lisatools do not say how `vgb` and `emri`
-are transformed to physical parameters, because that needs the fixed values of each source. The
-same is true for a branch with a transform of your own:
+missing and how to pass it. Files from older versions of lisatools have no record of the run, until
+it is continued with a new version. They do not say how `vgb` and `emri` are transformed to physical
+parameters, because that needs the fixed values of each source. The same is true for a branch with a
+transform of your own:
 
 ```python
 run = lisatools.open_store("practice/small_testing.h5", transforms={"line": None})
