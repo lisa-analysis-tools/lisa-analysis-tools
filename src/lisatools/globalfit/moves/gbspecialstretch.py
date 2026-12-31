@@ -17319,8 +17319,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     chol_cache = None
 
     #: Add the information of the uniform priors to every source's matrix
-    #: (:meth:`_prior_information`). True only on VGBSpecialStretchMove.
-    infomat_add_prior = False
+    #: (:meth:`_prior_information`). It changes the shape of the in-model step
+    #: only. One value for all moves of a branch: they share the factor cache.
+    infomat_add_prior = True
 
     #: one-walker replica mode: this rank's static band range (global band
     #: indices, half-open) and its replica identity; None/0/1 otherwise
@@ -17640,7 +17641,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         """Information of the branch's uniform priors, per sampled column.
 
         ``12 / width**2``, the inverse variance of a uniform prior; 0 for a
-        column without one. Added to the information matrix of the likelihood
+        column without a uniform prior of its own. For the galactic binaries
+        these are ``phi0``, ``cos_iota``, ``psi`` and the ratio of the
+        frequency derivative; the joint priors of distance and sky and of
+        ``f0`` and chirp mass are not uniform and stay out. Added to the
+        information matrix of the likelihood
         (``infomat_add_prior``) it gives the step the width of the posterior,
         not of the likelihood alone. This matters where the data say less than
         the prior: below about 1 mHz the frequency derivative of a faint
@@ -17663,10 +17668,13 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             xp.ndarray: ``(ndim,)``, in ``1 / unit**2`` of the sampling basis.
         """
         info = np.zeros(int(ndim))
-        for col, dist in self.gpu_priors[self.branch_name].priors_in.items():
-            if (isinstance(col, (int, np.integer)) and int(col) != self._dist_col
-                    and isinstance(dist, UniformDistribution)):
-                info[int(col)] = 12.0 / (float(dist.maximum) - float(dist.minimum)) ** 2
+        # ``priors``, not ``priors_in``: its columns follow reset_key_order,
+        # and the GB priors are keyed by name
+        for cols, dist in self.gpu_priors[self.branch_name].priors:
+            if len(cols) == 1 and isinstance(dist, UniformDistribution):
+                info[int(cols[0])] = 12.0 / (float(dist.maximum) - float(dist.minimum)) ** 2
+        if self._dist_col is not None:
+            info[self._dist_col] = 0.0
         return self.xp.asarray(info)
 
     # ---- observable-basis in-model proposal ----------------------------
@@ -35730,10 +35738,6 @@ class VGBSpecialStretchMove(GBSpecialBase):
     # would hand one source another's covariance. In the estimation stages
     # each source keeps its own (:meth:`_kept_matrices`).
     infomat_per_block = True
-
-    # The prior counts in the width of a step. Many of these binaries are
-    # faint and slow: their frequency derivative is not measured at all.
-    infomat_add_prior = True
 
     # ---- the observable composite, reduced (user ruling 2026-09-15) ----
     # The GB machinery is PARAMETERIZED by these three, not duplicated:

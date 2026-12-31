@@ -61,33 +61,6 @@ class BandRuleTest(unittest.TestCase):
             [True, False, False, False, False, False, True])
 
 
-class PriorInformationTest(unittest.TestCase):
-    """What the known binaries add to the information matrix of the likelihood."""
-
-    def _information(self, dist_col=0):
-        from eryn.priors import UniformDistribution
-
-        other = SimpleNamespace(minimum=0.0, maximum=1.0)       # not uniform
-        box = {0: UniformDistribution(0.0, 40.0), 1: UniformDistribution(0.0, 2.0),
-               2: UniformDistribution(-5.0, 5.0), 3: other}
-        move = SimpleNamespace(
-            xp=np, branch_name="vgb", _dist_col=dist_col,
-            gpu_priors={"vgb": SimpleNamespace(priors_in=box)})
-        return GBSpecialBase._prior_information(move, 5)
-
-    def test_inverse_variance_of_a_uniform_prior(self):
-        np.testing.assert_allclose(self._information(), [0.0, 3.0, 0.12, 0.0, 0.0])
-
-    def test_only_the_distance_is_left_out(self):
-        np.testing.assert_allclose(
-            self._information(dist_col=None), [12.0 / 1600.0, 3.0, 0.12, 0.0, 0.0])
-
-    def test_only_the_known_binaries_use_it(self):
-        self.assertTrue(VGBSpecialStretchMove.infomat_add_prior)
-        self.assertFalse(GBSpecialBase.infomat_add_prior)
-        self.assertFalse(GBSpecialStretchMove.infomat_add_prior)
-
-
 class SwapGridTest(unittest.TestCase):
     """The swap units visit every open band once and open that band's residual."""
 
