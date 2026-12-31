@@ -96,7 +96,7 @@ get() {  # repository, branch, folder, name
     say "$3 $2 $(git -C "$W/$3" rev-parse --short HEAD)"
 }
 install() {
-    get lisa-analysis-tools all-open-changes LISAanalysistools dev
+    get lisa-analysis-tools gpu-ready LISAanalysistools dev
     get GPUBackendTools tidy GPUBackendTools spline
     get Eryn tidy Eryn dev
     get BBHx physics-checks BBHx dev

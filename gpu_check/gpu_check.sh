@@ -42,7 +42,7 @@ get() {  # repository, branch, folder, name
 }
 get GPUBackendTools tidy GPUBackendTools spline
 get Eryn tidy Eryn dev
-get lisa-analysis-tools all-open-changes LISAanalysistools dev
+get lisa-analysis-tools gpu-ready LISAanalysistools dev
 get BBHx physics-checks BBHx dev
 get GBGPU fd-closed-form GBGPU dev
 say "$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | head -1)"

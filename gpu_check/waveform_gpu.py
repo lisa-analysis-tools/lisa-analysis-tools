@@ -3,7 +3,7 @@
     python waveform_gpu.py          about three minutes (estimate), on the first GPU
     python waveform_gpu.py cpu      the same without a GPU, to test this program
 
-Run it in any folder, with GBGPU `fd-closed-form` and lisatools `all-open-changes` installed. Every
+Run it in any folder, with GBGPU `fd-closed-form` and lisatools `gpu-ready` installed. Every
 line "== waveform, ..., limit ..." is one check: the number, its limit, and ok or NOT OK. A check
 that fails does not stop the others. Exit code 0 means that all are ok.
 
