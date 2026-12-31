@@ -51,7 +51,7 @@ from lisatools.sampling.gb_observable_basis import (
 logger = logging.getLogger(__name__)
 
 #: ``GB_WARM_OLD_DENSITY=1`` brings the old fault back: the density without the factor
-#: between mHz and Hz. Only for the comparison in ``scripts/walker_test``.
+#: between mHz and Hz. Only for the comparison in ``scripts/repaired_runs``.
 OLD_DENSITY = os.environ.get("GB_WARM_OLD_DENSITY", "0") == "1"
 if OLD_DENSITY:
     logger.warning("GB_WARM_OLD_DENSITY=1: births from the warm start use the OLD, wrong density.")

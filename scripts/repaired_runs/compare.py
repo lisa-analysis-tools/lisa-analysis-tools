@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-"""Compare runs of the walker test: time, memory, binaries found, and what a refit does.
+"""Compare runs: time, memory, binaries found, and what a refit does.
 
-    python scripts/walker_test/compare.py RUN_FOLDER [RUN_FOLDER ...] [--since ROW] [--truth gb_truth.npz]
+    python scripts/repaired_runs/compare.py RUN_FOLDER [RUN_FOLDER ...] [--since ROW] [--truth gb_truth.npz]
 
 A folder holds a store (``*_testing.h5``) or the extract from a snapshot (``*_extract.h5``). Files that
 are missing are left out of the table. Nothing is written. The completeness needs the list of injected
@@ -39,13 +39,14 @@ def refits(folder):
 
 
 def times(folder):
-    """Seconds of every step, from the [GF_TIMING] lines of all jobs."""
-    out = []
+    """Seconds of every step by stage, from the [GF_TIMING] lines of all jobs."""
+    out = {}
     for name in sorted(glob.glob(os.path.join(folder, "slurm_stdout_*.log"))):
         with open(name, errors="replace") as f:
-            wall = [float(m.group(1)) for m in (re.search(r"move=__total__ .*wall_s=([\d.]+)", x) for x in f) if m]
-        out += wall[1:]                       # the first step of a job compiles and loads
-    return np.array(out)
+            wall = [m.groups() for m in (re.search(r"stage=(\S+) move=__total__ .*wall_s=([\d.]+)", x) for x in f) if m]
+        for stage, s in wall[1:]:             # the first step of a job compiles and loads
+            out.setdefault(stage, []).append(float(s))
+    return out
 
 
 def peak_memory(folder):
@@ -136,11 +137,10 @@ def main():
             down = np.argsort(np.diff(total))[:5]
             print("no record of refits; the largest falls in one row: "
                   + ", ".join(f"row {r['rows'][k + 1]}: {np.diff(total)[k]:.1f}" for k in down))
-        t = times(folder)
-        if len(t):
-            med = float(np.median(t))
-            print(f"time of a step: {med:.0f} s (from {np.percentile(t, 10):.0f} to {np.percentile(t, 90):.0f}), "
-                  f"{86400 / med:.0f} steps and {86400 / med * r['nw']:.0f} samples per day")
+        for stage, t in times(folder).items():
+            mean = np.mean(t)
+            print(f"{stage}: {len(t)} steps, {np.sum(t) / 3600:.1f} h, {mean:.0f} s on average "
+                  f"(half of them below {np.median(t):.0f}), {86400 / mean * r['nw']:.0f} samples per day")
         peak, size = peak_memory(folder)
         if size:
             print(f"highest memory on one GPU: {peak:.1f} of {size:.0f} GB")
