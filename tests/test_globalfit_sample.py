@@ -109,6 +109,21 @@ class BlankSampleSmokeTest(unittest.TestCase):
         self.assertEqual(len(my_records), 2)
         self.assertIn("idle", bare.branches)
 
+    def test_the_data_of_the_user_are_not_tapered(self):
+        from lisatools.domains import TDSettings, TDSignal
+        from lisatools.globalfit.stock.erebor.injections import UserDataProcessor
+
+        data = np.random.default_rng(1).normal(size=(3, 64 * 32))
+        fit = erebor.blank(
+            nf=64, nt=32, dt=5.0, min_freq=0.0, max_freq=None, make_diagnostic_plots=False,
+            file_store_dir=self.tmpdir + "/data/", data_processor_class=UserDataProcessor,
+            processor_init_kwargs=dict(data=data, dt=5.0, verbose=False),
+        )
+        fit.build()
+        held = fit.general_info.input_data_residual_array
+        want = TDSignal(data, TDSettings(2048, 5.0, force_backend="cpu")).transform(held.settings)
+        np.testing.assert_allclose(held.arr, want.arr, atol=1e-10)
+
     def test_post_build_branch_append(self):
         from eryn.prior import uniform_dist
 
