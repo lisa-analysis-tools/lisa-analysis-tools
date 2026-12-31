@@ -379,7 +379,7 @@ class EnvKnobSubprocessTest(unittest.TestCase):
             env["EMRI_EPS"] = eps_env
             env["WANT_EPS"] = eps_env
         else:
-            env["WANT_EPS"] = "1e-3"            # the default
+            env["WANT_EPS"] = "1e-5"            # the default
         out = subprocess.run(
             [sys.executable, "-c", self.CODE], env=env,
             capture_output=True, text=True, timeout=900,
