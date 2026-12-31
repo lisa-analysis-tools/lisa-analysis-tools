@@ -5,6 +5,11 @@ add_subdirectory(cutils)
 get_target_property(_LISATOOLS_WITH_CPU lisaanalysistools WITH_CPU)
 get_target_property(_LISATOOLS_WITH_GPU lisaanalysistools WITH_GPU)
 
+# The command lisatools_citations reads this file from the installed package
+if(_LISATOOLS_WITH_CPU)
+  install(FILES ${PROJECT_SOURCE_DIR}/CITATION.cff DESTINATION lisatools)
+endif()
+
 message(CHECK_START "Building lisatools.git_version metadata")
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/git_version.py.in")
   # The source distribution leaves the template out: if it is unpacked inside a

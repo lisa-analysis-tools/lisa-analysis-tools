@@ -1,14 +1,16 @@
 """Check an installed CPU wheel of lisaanalysistools.
 
 Imports the package, loads the CPU backend and uses it for the orbits, a noise curve, one
-round trip from time to wavelets and back, and a TDI response. Also checks that the wheel
-holds the files that the native builds of BBHx and GBGPU read from it. Run it with the
-Python that has the wheel and gpubackendtools installed:
+round trip from time to wavelets and back, and a TDI response. Runs the command
+lisatools_citations. Also checks that the wheel holds the files that the native builds of BBHx
+and GBGPU read from it. Run it with the Python that has the wheel and gpubackendtools installed:
 
     python tools/smoke_cpu.py
 """
 
 import os
+import subprocess
+import sysconfig
 
 import gpubackendtools
 import numpy as np
@@ -91,6 +93,14 @@ def check_response(orbits):
     assert 1e-23 < amplitude.max() < 1e-20
 
 
+def check_citations():
+    """The command reads CITATION.cff, which has to be in the wheel."""
+    command = os.path.join(sysconfig.get_path("scripts"), "lisatools_citations")
+    found = subprocess.run([command], check=True, capture_output=True, text=True).stdout
+    print(f"lisatools_citations: {found.count('@')} references")
+    assert "@software{LISAToolsPackage" in found
+
+
 def main():
     print(f"lisatools {lisatools.__version__} in {lisatools.__file__}")
     print(f"gpubackendtools {gpubackendtools.__version__}")
@@ -101,6 +111,7 @@ def main():
     check_noise()
     check_wavelets()
     check_response(orbits)
+    check_citations()
 
     root = os.path.dirname(os.path.dirname(lisatools.__file__))
     missing = [f for f in BUILD_FILES | DATA_FILES if not os.path.isfile(os.path.join(root, f))]

@@ -40,6 +40,8 @@ DATA_FILES = {
     "lisatools/orbit_files/equalarmlength-orbits-best-fit-to-esa.h5",
     "lisatools/orbit_files/esa-trailing-orbits.h5",
 }
+# Put there by the build. In the source distribution it is in the top directory.
+CITATIONS = "lisatools/CITATION.cff"
 SOURCE = re.compile(r"\.(py|cu|cxx|hh|hpp|h|cmake|in|typed)$|(^|/)CMakeLists\.txt$")
 
 SDIST_TOP = {
@@ -119,8 +121,9 @@ def check_wheel(path):
             if f"{info}/entry_points.txt" in files:
                 problems.append("a plug-in must not install the commands of the core package")
         else:
-            problems += [f"{f} is missing" for f in sorted((BUILD_FILES | DATA_FILES) - files)]
-            rest -= DATA_FILES
+            wanted = BUILD_FILES | DATA_FILES | {CITATIONS}
+            problems += [f"{f} is missing" for f in sorted(wanted - files)]
+            rest -= DATA_FILES | {CITATIONS}
         if rest:
             problems.append(f"neither code nor a known data file: {sorted(rest)}")
 
