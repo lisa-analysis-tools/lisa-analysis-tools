@@ -793,8 +793,7 @@ class BandScheduler:
 
     Attributes:
         cell_specials (xp.ndarray): ``(n_cells,)`` special index of each
-            cell, in staging order. Written once; see the note in
-            ``__init__`` on vertical-swap relabels.
+            cell, in staging order; :meth:`relabel_slots` changes it.
         cell_counts (xp.ndarray): ``(n_cells,)`` finish budget of each cell.
         cell_run (xp.ndarray): ``(n_cells,)`` picks consumed so far.
         slot_cell (xp.ndarray): ``(n_slots,)`` cell position held by each
@@ -847,24 +846,8 @@ class BandScheduler:
             order = xp.lexsort(xp.stack((temp, walker, band)))
         else:
             order = xp.argsort(counts)
-        # ⚠ WRITTEN ONCE, NEVER RE-SYNCED. ``relabel_cells_batch``
-        # relabels the SORTER's sources (special_band_inds / temp_inds /
-        # walker_inds) and touches neither this array nor ``slot_cell``,
-        # so after an accepted vertical swap ``slot_specials[S]`` still
-        # names the slot's OLD label while the sources sitting in that
-        # slot carry the new one. The SET of labels is unchanged -- a
-        # swap exchanges two labels both already present -- so lookups
-        # BY LABEL still resolve; it is the slot -> label ASSOCIATION
-        # that goes stale.
-        #
-        # Acquitted as the cause of the job-662 cold over-credit
-        # (2026-09-28): that error is uncorrelated with accepted swaps
-        # and appears in units with zero of them, and the picked-row
-        # sweep has always relabelled this way while job 643 measured a
-        # clean 0.02. Recorded because nobody had written it down, and
-        # because whether advance() / refill / the all-rungs residency
-        # lookup actually depend on the association is an open question,
-        # not a settled one.
+        # A vertical swap changes labels: the sorter's at once, those here
+        # once per in-model block (:meth:`relabel_slots`).
         self.cell_specials = uni[order]
         self.cell_counts = counts[order]
         self.cell_run = xp.zeros_like(self.cell_counts)
@@ -929,6 +912,18 @@ class BandScheduler:
         """Map special indices to cell positions."""
         pos = self.xp.searchsorted(self._specials_sorted, specials, side="left")
         return self._lookup_order[pos]
+
+    def knows(self, specials):
+        """Whether each label belongs to a cell of this unit's list, staged or not.
+
+        Args:
+            specials (xp.ndarray): Special indices, any shape.
+
+        Returns:
+            xp.ndarray: bool, same shape.
+        """
+        pos = self.xp.searchsorted(self._specials_sorted, specials, side="left")
+        return self._specials_sorted[self.xp.minimum(pos, self.n_cells - 1)] == specials
 
     @property
     def n_slots(self) -> int:
@@ -1091,42 +1086,32 @@ class BandScheduler:
         return inds_fill, self.cell_specials[new_cells]
 
     def relabel_slots(self, slots, new_specials) -> None:
-        """Follow a vertical rung swap: slot ``slots[k]`` now holds the model
+        """Follow a vertical rung swap: the cell in slot ``slots[k]`` is now
         labelled ``new_specials[k]``.
 
-        The in-model vertical sweep (2026-08-18) is a pure RELABEL -- the
-        slab stays in its slot, the cell's sources take the partner cell's
-        (temperature) label. This scheduler tracks per-CELL run/finish
-        budgets by label and per-SLOT occupancy by cell position, so after
-        a swap both must follow the model: the label's counters become the
-        counters of the model that now carries it (a permutation among the
-        swapped cells, exact) and the slot points at that label's cell.
-        Without this, ``record_picks`` on the new label credited the wrong
-        model and ``advance`` retired slots on the wrong budget (2026-09-10).
-        Labels that did not change are a no-op.
+        The in-model vertical sweep is a pure RELABEL: the slab stays in its
+        slot and the cell's sources take the (temperature) label of the partner
+        cell. The cell keeps its place in this scheduler too, with its counts,
+        and only its label changes. Without this ``record_picks`` credited the
+        wrong cell and ``advance`` retired slots on the wrong budget
+        (2026-09-10).
+
+        A label may be new to this scheduler: that of a rung that was empty and
+        had no cell of its own. All cells of a pass belong into ONE call,
+        otherwise two of them carry one label in between.
 
         Args:
-            slots (xp.ndarray): Buffer slot positions whose label changed.
-            new_specials (xp.ndarray): New special index of each slot.
+            slots (xp.ndarray): Buffer slot positions.
+            new_specials (xp.ndarray): Special index of each slot from now on.
         """
         xp = self.xp
         slots = xp.asarray(slots)
-        new_specials = xp.asarray(new_specials)
         if int(slots.shape[0]) == 0:
             return
-        p_old = self.slot_cell[slots]
-        p_new = self._cells_of(new_specials)
-        changed = p_old != p_new
-        if not bool(changed.any()):
-            return
-        p_old, p_new, slots = p_old[changed], p_new[changed], slots[changed]
-        run = self.cell_run.copy()
-        counts = self.cell_counts.copy()
-        run[p_new] = self.cell_run[p_old]
-        counts[p_new] = self.cell_counts[p_old]
-        self.cell_run = run
-        self.cell_counts = counts
-        self.slot_cell[slots] = p_new
+        self.cell_specials = self.cell_specials.copy()
+        self.cell_specials[self.slot_cell[slots]] = xp.asarray(new_specials)
+        self._lookup_order = xp.argsort(self.cell_specials)
+        self._specials_sorted = self.cell_specials[self._lookup_order]
 
 
 class _ShardHolderView:
@@ -6484,6 +6469,36 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         psd_buf[inds_fill] = psd_vals
         del inds_get_psd
 
+    #: ``(slots,)`` likelihood of each slot without the sources of its cell,
+    #: see :meth:`measure_bare_slabs`; ``None`` until that is asked for.
+    bare_ll = None
+
+    def measure_bare_slabs(self, slots) -> None:
+        """Note ``-<d|d>/2`` of freshly filled slots before a source goes in.
+
+        This is the total of an empty cell, and it is the same for every rung
+        of a (walker, band) until the band unit closes: the window is copied
+        from the parent residual of the WALKER, which has no temperature axis
+        and is written only when a unit opens and closes. What neighbouring
+        bands leave in the window is therefore in it for all rungs alike, and
+        another band of the same walker writes to slots of its own only. So one
+        slot per (walker, band) is measured, and the number also holds for the
+        rungs that have no slot (the vertical swaps need it for those).
+
+        Args:
+            slots (xp.ndarray): Slots just filled by
+                :meth:`fill_buffer_residual_and_psd_from_acs`.
+        """
+        xp = self.xp
+        if self.bare_ll is None:
+            self.bare_ll = xp.full(int(self._n_slots_alloc), xp.nan)
+        combos = self.unique_band_combos[slots]
+        _, first, ladder = xp.unique(
+            combos[:, 1] * len(self.band_edges) + combos[:, 2],
+            return_index=True, return_inverse=True)
+        self.bare_ll[slots] = self.band_likelihoods(
+            source_only=True, slots=slots[first])[ladder]
+
     def _get_fill_buffer_ind_map(
         self, acs: AnalysisContainerArray, inds_fill: Optional[cp.ndarray] = None, is_psd: bool = False
     ) -> Tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
@@ -7656,7 +7671,8 @@ class BandSorter(LISAToolsParallelModule):
 
     def get_buffer(
         self, acs, special_indices_unique, inds_fill=None, buffer_obj=None,
-        allow_resize: bool = False, timer=None, fill_slots=None, **kwargs
+        allow_resize: bool = False, timer=None, fill_slots=None, measure_bare=False,
+        **kwargs
     ) -> SubBandBuffer:
         """Build or rebind a :class:`SubBandBuffer` for these cells.
 
@@ -7702,6 +7718,9 @@ class BandSorter(LISAToolsParallelModule):
                 ``False``.
             timer (_ProposeTimer, optional): Timer for the sub-spans above.
             fill_slots (xp.ndarray, optional): See above.
+            measure_bare (bool, optional): Note the likelihood of the empty
+                slots before the sources go in
+                (:meth:`SubBandBuffer.measure_bare_slabs`). Default ``False``.
             **kwargs: Extra :class:`SubBandBuffer` constructor arguments for a
                 fresh build (e.g. ``use_template_arr``, ``alloc_capacity``).
 
@@ -7865,6 +7884,9 @@ class BandSorter(LISAToolsParallelModule):
                 buffer_obj.fill_buffer_residual_and_psd_from_acs(
                     acs, inds_fill=slab_fill
                 )
+        if measure_bare and int(slab_fill.shape[0]) > 0:
+            with _tspan(timer, "buffill_bare"):
+                buffer_obj.measure_bare_slabs(slab_fill)
         buffer_obj.parent_acs = acs
         # includes sources in these sub-bands that are no longer getting proposals
         coords_to_inject = self.main_band_sorter.coords[sources_inject_now_map].copy()

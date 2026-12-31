@@ -578,7 +578,12 @@ runs inside `rj_fstat_search`):
   only the rate: until 2026-12-30 a sweep took every second pair, a block of 25
   repeats made one sweep, and the line listed the pairs it had tried without a
   word on the others. Lines from before that date that jump from `T0-T1` to
-  `T2-T3` mean that nothing passed between rungs 1 and 2.
+  `T2-T3` mean that nothing passed between rungs 1 and 2. "Dropped as
+  unpriceable" is a barrier too, nothing gets past such a rung: it has to be 0
+  with `GB_TEMPER_CELL_ORDER=band` and a buffer that holds a whole column.
+  Before the same date it was up to a third of the pairs in the in-model moves
+  of the search, all of them empty rungs without a buffer slot. The pairs "of
+  two empty cells" are many in a sparse band and mean nothing.
 - The in-model acceptance (cold) 0.6-0.7; a drop to ~0.5 with 3-15x larger
   accepted steps was the Gram proposal scales widening correctly.
 

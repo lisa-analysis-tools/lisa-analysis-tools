@@ -19,19 +19,22 @@ tests/test_vertical_swap.py. Two ways in which this goes silently wrong:
    unconditionally; at ntemps=24 a sparse column would contribute ~20
    always-accept pairs against 1-3 real ones and drive the band's measured
    acceptance to ~1, collapsing its ladder via ``_adapt_band_temps``.
-2. **an unpriceable rung must be dropped, not guessed.** A wrong total is
-   a silently mis-weighted swap.
+2. **a rung without a known total must be dropped, not guessed.** A wrong
+   total is a silently mis-weighted swap. But an empty rung always has one:
+   nothing can pass a rung that is dropped.
 """
 
 from __future__ import annotations
 
 import os
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
 
 import lisatools.globalfit.moves.gbspecialstretch as g
+from lisatools.globalfit.moves.gbbands import BandScheduler, pack_special_index
 
 
 class KnobTest(unittest.TestCase):
@@ -59,11 +62,11 @@ class PairEnumerationTest(unittest.TestCase):
     def _pairs(self, occupied, scorable=None):
         """The proposed pairs of a pass in which none is accepted."""
         occupied = np.asarray(occupied, dtype=bool)
-        full = np.ones(occupied.shape, dtype=bool)
         n, nt = occupied.shape
-        proposed = g._vert_ladder_pass(
-            np.zeros((n, nt)), occupied, full if scorable is None else scorable, full,
-            np.ones((n, nt - 1)), np.ones((n, nt - 1)), np)[2]
+        proposed, _, self.unpriced, self.empty = g._vert_ladder_pass(
+            np.zeros((n, nt)), occupied,
+            np.ones(occupied.shape, dtype=bool) if scorable is None else scorable,
+            np.ones((n, nt - 1)), np.ones((n, nt - 1)), np)[1:]
         return [(int(c), int(t), int(t) + 1) for c, t in np.argwhere(proposed)]
 
     def test_an_EMPTY_rung_is_a_partner_when_the_other_side_is_not(self):
@@ -75,10 +78,14 @@ class PairEnumerationTest(unittest.TestCase):
         """Hazard 2. paccept == 0.0 is accepted unconditionally and would
         drive the band's measured acceptance to ~1."""
         self.assertEqual(self._pairs([[False] * 6]), [])
+        # counted, but as what they are
+        self.assertTrue(self.empty.all())
+        self.assertFalse(self.unpriced.any())
 
     def test_only_the_empty_empty_pairs_are_dropped(self):
         self.assertEqual(self._pairs([[True, False, False, False, True, False]]),
                          [(0, 0, 1), (0, 3, 4), (0, 4, 5)])
+        self.assertEqual(self.empty.tolist(), [[False, True, True, False, False]])
 
     def test_the_whole_ladder_is_covered(self):
         nt = 8
@@ -87,6 +94,7 @@ class PairEnumerationTest(unittest.TestCase):
     def test_a_rung_without_a_total_is_dropped_not_guessed(self):
         known = np.array([[True, True, False, True, True]])
         self.assertEqual(self._pairs([[True] * 5], known), [(0, 0, 1), (0, 3, 4)])
+        self.assertEqual(self.unpriced.tolist(), [[False, True, True, False]])
 
 
 class ScoringTest(unittest.TestCase):
@@ -117,52 +125,6 @@ class ScoringTest(unittest.TestCase):
         self.assertEqual([float(x) for x in L], [11.0, 5.0, 22.0])
 
 
-class CachedTotalsTest(unittest.TestCase):
-    """:func:`_vert_all_rung_cached` -- the FREE bare-slab measurement."""
-
-    def _call(self, n_alive, carrier, occupied, vert_base, t_i, w_i, b_i,
-              nb=4):
-        cols = np.array([0], dtype=np.int64)
-        # The third return is the rung -> slot map; these cases exercise
-        # the inference path, which has none, so drop it here.
-        return g._vert_all_rung_cached(
-            cols, np.asarray(carrier), np.asarray(occupied),
-            np.asarray(n_alive), np.asarray(vert_base, dtype=float),
-            np.asarray(t_i), np.asarray(w_i), np.asarray(b_i), nb, np)[:2]
-
-    def test_a_sole_occupant_picked_row_yields_the_column_bare_value(self):
-        """After its one source is removed the slab IS bare, and every rung
-        of the column reads a bit-identical slab -- one number per column."""
-        cached, scor = self._call(
-            n_alive=[[1, 0]], carrier=[[0, -1]], occupied=[[True, False]],
-            vert_base=[-7.5], t_i=[0], w_i=[0], b_i=[0])
-        self.assertAlmostEqual(float(cached[0, 1]), -7.5)
-        self.assertTrue(bool(scor[0, 1]))       # empty rung now priceable
-
-    def test_a_MULTI_leaf_picked_row_does_NOT_give_the_bare_value(self):
-        """Its other leaves are still subtracted, so _vert_base is not the
-        bare slab. Using it would be a wrong total."""
-        cached, scor = self._call(
-            n_alive=[[3, 0]], carrier=[[0, -1]], occupied=[[True, False]],
-            vert_base=[-7.5], t_i=[0], w_i=[0], b_i=[0])
-        self.assertFalse(bool(scor[0, 1]),
-                         "empty rung priced off a multi-leaf cell's base")
-
-    def test_an_occupied_but_UNPICKED_rung_is_not_scorable(self):
-        """Its total is bare + its own sources, which nothing measured.
-        Needs the spec's transient pass; must be dropped, not guessed."""
-        cached, scor = self._call(
-            n_alive=[[1, 2]], carrier=[[0, -1]], occupied=[[True, True]],
-            vert_base=[-7.5], t_i=[0], w_i=[0], b_i=[0])
-        self.assertFalse(bool(scor[0, 1]))
-
-    def test_a_carrier_rung_is_always_scorable(self):
-        cached, scor = self._call(
-            n_alive=[[5, 0]], carrier=[[0, -1]], occupied=[[True, False]],
-            vert_base=[-7.5], t_i=[0], w_i=[0], b_i=[0])
-        self.assertTrue(bool(scor[0, 0]))
-
-
 class TablesTest(unittest.TestCase):
     """:func:`_vert_all_rung_tables` -- carrier vs occupied are independent."""
 
@@ -176,14 +138,13 @@ class TablesTest(unittest.TestCase):
             out[..., 1] = 4
             return out
 
-        cols, carrier, occ, nal = g._vert_all_rung_tables(
+        cols, carrier, occ = g._vert_all_rung_tables(
             t_i, w_i, b_i, 3, 4, 8, alive, np)
         self.assertEqual(carrier[0].tolist(), [0, -1, -1])
         self.assertEqual(occ[0].tolist(), [True, True, False])
-        self.assertEqual(nal[0].tolist(), [1, 4, 0])
 
     def test_columns_are_the_distinct_walker_band_of_the_picked_rows(self):
-        cols, carrier, occ, nal = g._vert_all_rung_tables(
+        cols, carrier, occ = g._vert_all_rung_tables(
             np.array([0, 1, 0]), np.array([0, 0, 1]), np.array([2, 2, 3]),
             2, 4, 8, lambda s: np.ones(s.shape, dtype=np.int64), np)
         self.assertEqual(int(cols.shape[0]), 2)     # (0,2) and (1,3)
@@ -193,66 +154,95 @@ class WhichRungsTakePartTest(unittest.TestCase):
     """``GB_TEMPER_ALL_RUNGS`` decides which rungs have a total; the pass is the same.
 
     One column of four rungs: rung 0 is picked, rung 1 holds a source that was
-    not picked, rungs 2 and 3 are empty. All four have a buffer slot.
+    not picked, rungs 2 and 3 are empty. Rung 3 has no buffer slot.
     """
 
     NT, NW, NB = 4, 2, 3
 
-    def _table(self, knob, scheduler=True):
-        from types import SimpleNamespace
-
-        from lisatools.globalfit.moves.gbbands import pack_special_index
+    def _table(self, knob):
         move = g.GBSpecialStretchMove.__new__(g.GBSpecialStretchMove)
         move.__dict__.update(_backend_name="lisatools_cpu", use_gpu=False, ntemps=self.NT,
                              nwalkers=self.NW, num_bands=self.NB)
         labels = pack_special_index(np.arange(self.NT), 1, 2, self.NW)
         sorter = SimpleNamespace(special_band_inds=labels[:2], inds=np.ones(2, bool), nwalkers=self.NW)
-        buffer = _FakeBuffer(-np.arange(1.0, 5.0))
+        buffer = _FakeBuffer(-np.arange(1.0, 4.0), bare=[-9.0] * 3)
         with mock.patch.dict(os.environ, {"GB_TEMPER_ALL_RUNGS": knob}):
             table = move._vertical_block_table(
-                sorter, buffer, _FakeScheduler(labels) if scheduler else None,
-                np.array([-1.0]), np.array([0]), np.array([1]), np.array([2]))
+                sorter, buffer, BandScheduler(labels[:3], 4, cell_order="band", nwalkers=self.NW),
+                np.array([0]), np.array([0]), np.array([1]), np.array([2]))
         return table, buffer
 
-    def test_on_every_rung_is_measured_in_one_call(self):
-        (cols, carrier, occupied, cached, scorable, frozen, slot), buffer = self._table("1")
+    def test_on_every_rung_has_a_total(self):
+        (cols, carrier, occupied, cached, scorable, frozen, slot, bare), buffer = self._table("1")
         self.assertEqual(cols.tolist(), [1 * self.NB + 2])
         self.assertEqual(carrier.tolist(), [[0, -1, -1, -1]])
         self.assertEqual(occupied.tolist(), [[True, True, False, False]])
         self.assertTrue(scorable.all())
         self.assertFalse(frozen.any())
-        self.assertEqual(cached.tolist(), [[0.0, -2.0, -3.0, -4.0]])
-        self.assertEqual(slot.tolist(), [[0, 1, 2, 3]])
+        self.assertEqual(cached.tolist(), [[0.0, -2.0, -3.0, -9.0]])
+        self.assertEqual(slot.tolist(), [[0, 1, 2, -1]])
+        self.assertEqual(bare.tolist(), [-9.0])
         self.assertEqual(buffer.calls, 1)
 
+    def test_a_state_reaches_the_cold_chain_through_empty_rungs_without_a_slot(self):
+        """One pass, from rung 3 to rung 0. The unit has staged the one cell
+        that holds a source, as in the in-model moves of the long runs."""
+        labels = pack_special_index(np.arange(self.NT), 1, 2, self.NW)
+        move = g.GBSpecialStretchMove.__new__(g.GBSpecialStretchMove)
+        move.__dict__.update(_backend_name="lisatools_cpu", use_gpu=False, ntemps=self.NT,
+                             nwalkers=self.NW, num_bands=self.NB,
+                             _temper_rng=np.random.default_rng(3))
+        moved = []
+        sorter = SimpleNamespace(
+            special_band_inds=labels[3:], inds=np.ones(1, bool), nwalkers=self.NW,
+            get_special_band_index=lambda t, w, b: pack_special_index(t, w, b, self.NW),
+            relabel_cells_batch=lambda old, new, t, w, bands: moved.append((old, new)))
+        rows = [np.array([k]) for k in (3, 1, 2)]                    # temperature, walker, band
+        shape = (self.NT, self.NW, self.NB)
+        ledger, prop, acc = np.zeros(shape), np.zeros((2, *shape)), np.zeros((2, *shape))
+        # in slot 0, credited 5 when it opened with a total of -20
+        opened = {"spec": labels[3:].copy(), "ll0": np.array([-20.0]), "led0": np.array([5.0]),
+                  "rep0": np.array([0])}
+        census = move._vertical_census_new(self.NT)
+        with mock.patch.dict(os.environ, {"GB_TEMPER_ALL_RUNGS": "1"}):
+            table = move._vertical_block_table(
+                sorter, _FakeBuffer([-15.0], bare=[-90.0]),
+                BandScheduler(labels[3:], 4, cell_order="band", nwalkers=self.NW), np.array([0]), *rows)
+        move._vertical_swap_sweep(
+            sorter, np.broadcast_to([1.0, 0.5, 0.2, 0.0], (self.NB, self.NT)), *rows, np.array([0]),
+            np.array([0.0]), np.array([80.0]), ledger, prop, acc, opened, table, census=census,
+            cell_ll_base=np.array([-90.0]))
+        self.assertEqual(rows[0].tolist(), [0])
+        self.assertEqual((census["accepted"], census["unscorable"], census["empty_pairs"]), (3, 0, 0))
+        self.assertEqual(dict(zip(*(a.tolist() for a in moved[0])))[int(labels[3])], int(labels[0]))
+        # the slot now opened with the empty cell and with nothing credited; rung 3
+        # has fallen from -20 to the empty cell
+        self.assertEqual({k: v.tolist() for k, v in opened.items()},
+                         {"spec": [int(labels[0])], "ll0": [-90.0], "led0": [0.0], "rep0": [0]})
+        self.assertEqual(ledger[1:, 1, 2].tolist(), [0.0, 0.0, 5.0 - 70.0])
+
     def test_off_only_the_picked_rung_counts(self):
-        (_, carrier, occupied, _, scorable, _, _), buffer = self._table("0")
+        (_, carrier, occupied, _, scorable, _, _, _), buffer = self._table("0")
         self.assertEqual(occupied.tolist(), [[True, False, False, False]])
         self.assertEqual(scorable.tolist(), (carrier >= 0).tolist())
         self.assertEqual(buffer.calls, 0)
 
-    def test_without_the_scheduler_there_are_no_slot_labels_to_measure_by(self):
-        """Job 654: every block fell back to the inference. The real fit in
-        tests/test_vertical_ladder_pass.py checks that a run passes the scheduler."""
-        (_, _, _, _, scorable, _, _), buffer = self._table("1", scheduler=False)
-        self.assertEqual(buffer.calls, 0)
-        self.assertFalse(scorable[0, 1])
-
 
 class _FakeBuffer:
-    """A slot-scored ll, and NOTHING ELSE.
+    """A slot-scored ll and the noted totals of the empty slots, NOTHING ELSE.
 
     ⚠ DELIBERATELY has no ``slot_specials`` / ``slot_active``. The real
     :class:`SubBandBuffer` has never had either -- they are
     :class:`BandScheduler` properties -- and the first version of this
     fake carried them anyway. Every test here passed while production
-    raised ``AttributeError`` on its first call and fell back to the
-    inference for 4,532 consecutive blocks on 6mo v9 job 654. A fake that
+    raised ``AttributeError`` on its first call and left out the
+    measurement for 4,532 consecutive blocks on 6mo v9 job 654. A fake that
     is more capable than the real object tests nothing.
     """
 
-    def __init__(self, lls):
+    def __init__(self, lls, bare=None):
         self._lls = np.asarray(lls, dtype=float)
+        self.bare_ll = None if bare is None else np.asarray(bare, dtype=float)
         self.calls = 0
 
     def band_likelihoods(self, source_only=False, slots=None):
@@ -261,136 +251,117 @@ class _FakeBuffer:
         return self._lls[np.asarray(slots, dtype=np.int64)]
 
 
-class _FakeScheduler:
-    """Slot labels + the active mask -- where the real code reads them."""
-
-    def __init__(self, specials, active=None):
-        self.slot_specials = np.asarray(specials, dtype=np.int64)
-        self.slot_active = (np.ones(len(specials), bool) if active is None
-                            else np.asarray(active, bool))
-
-
-class AllRungsAreMeasuredNotInferredTest(unittest.TestCase):
-    """Every rung is priceable, so every rung can swap.
+class WhichRungsHaveATotalTest(unittest.TestCase):
+    """:func:`_vert_all_rung_cached` with the real scheduler.
 
     USER RULING 2026-09-27: "all of the rungs should perform vertical
     tempering swaps everywhere that happens. The likelihood for non-active
     rows does not change so it does not need to persist, just needs one
-    compute."
-
-    The old code refused to measure and inferred the bare slab from a
-    sole-occupant picked row, which priced empties only in columns that
-    happened to carry one and dropped OCCUPIED-but-unpicked cells
-    entirely -- 620.0 M of 875.0 M candidate pairs on 6mo job 650.
+    compute." Two ladders of four rungs, (walker 0, band 1) and (walker 1,
+    band 2). ``cells`` are the ones the unit has staged, ``occupied`` the ones
+    that hold a source, ``picked`` the ones with a row of the block.
     """
 
-    NB, NT, NW = 4, 3, 2
+    NT, NW, NB = 4, 2, 3
+    COLS = np.array([0 * 3 + 1, 1 * 3 + 2])
 
-    def _setup(self, carrier, occupied):
-        from lisatools.globalfit.moves.gbbands import pack_special_index
-        cols = np.array([0 * self.NB + 1, 1 * self.NB + 2], dtype=np.int64)
-        n_cols = len(cols)
-        w = (cols // self.NB)[:, None]
-        b = (cols % self.NB)[:, None]
-        t = np.arange(self.NT)[None, :]
-        spec = pack_special_index(t, w, b, self.NW).astype(np.int64).ravel()
-        lls = -np.arange(1.0, spec.size + 1.0)          # distinct per slot
-        return cols, np.asarray(carrier), np.asarray(occupied), spec, lls
+    def _run(self, cells, occupied, picked, bare=(-50.0, -60.0), n_slots=16, order="band",
+             before=None):
+        def grid(where):
+            out = np.zeros((2, self.NT), dtype=bool)
+            for c, t in where:
+                out[c, t] = True
+            return out
 
-    def test_every_resident_rung_becomes_scorable(self):
-        from lisatools.globalfit.moves.gbspecialstretch import (
-            _vert_all_rung_cached)
-        carrier = np.array([[0, -1, -1], [-1, 1, -1]])     # one live each
-        occupied = np.array([[True, False, True],          # incl. UNPICKED
-                             [False, True, False]])
-        cols, carrier, occupied, spec, lls = self._setup(carrier, occupied)
-        buf, sch = _FakeBuffer(lls), _FakeScheduler(spec)
-        cached, scor, _slotmap = _vert_all_rung_cached(
-            cols, carrier, occupied, None, None, np.zeros(0), np.zeros(0),
-            np.zeros(0), self.NB, np, buffer_obj=buf, scheduler=sch,
-            nwalkers=self.NW)
-        self.assertTrue(scor.all(), "a resident rung was left unpriceable")
-        self.assertEqual(buf.calls, 1, "must be ONE compute for the block")
+        def label(c, t):
+            return pack_special_index(t, self.COLS[c] // self.NB, self.COLS[c] % self.NB, self.NW)
 
-    def test_the_occupied_but_UNPICKED_bucket_is_now_priced(self):
-        """The bucket that grows as the run converges: a cell holding
-        sources whose rows have all frozen has no picked row."""
-        from lisatools.globalfit.moves.gbspecialstretch import (
-            _vert_all_rung_cached)
-        carrier = np.array([[0, -1, -1], [-1, -1, -1]])
-        occupied = np.array([[True, True, True], [True, True, True]])
-        cols, carrier, occupied, spec, lls = self._setup(carrier, occupied)
-        buf, sch = _FakeBuffer(lls), _FakeScheduler(spec)
-        cached, scor, _slotmap = _vert_all_rung_cached(
-            cols, carrier, occupied, None, None, np.zeros(0), np.zeros(0),
-            np.zeros(0), self.NB, np, buffer_obj=buf, scheduler=sch,
-            nwalkers=self.NW)
-        self.assertTrue(scor.all())
-        # the live rung keeps 0 (scored elsewhere from cell_ll_base+ll_ref);
-        # every other rung carries its measured slab value
-        self.assertTrue((cached[carrier < 0] != 0.0).all())
+        scheduler = BandScheduler(np.array([label(c, t) for c, t in cells]), n_slots,
+                                  cell_order=order, nwalkers=self.NW)
+        if before is not None:
+            before(scheduler)
+        slot_of = {int(s): k for k, s in enumerate(scheduler.slot_specials)}
+        slots = np.array([slot_of[int(label(c, t))] for c, t in picked])
+        carrier = np.full((2, self.NT), -1)
+        for k, (c, t) in enumerate(picked):
+            carrier[c, t] = k
+        n = scheduler.n_slots
+        walker = (scheduler.slot_specials // 1000000) % self.NW
+        self.buffer = _FakeBuffer(-np.arange(1.0, n + 1),
+                                  None if bare is None else np.asarray(bare)[walker])
+        cached, scorable, slot, total = g._vert_all_rung_cached(
+            self.COLS, carrier, grid(occupied), slots, self.NB, self.NW, self.buffer, scheduler, np)
+        for (c, t), k in np.ndenumerate(slot):
+            here = slot_of.get(int(label(c, t)), -1)
+            self.assertEqual(k, here if here >= 0 and scheduler.slot_active[here] else -1)
+        return cached, scorable, slot, total
 
-    def test_a_non_resident_rung_stays_unscorable(self):
-        """Residency is required, not assumed."""
-        from lisatools.globalfit.moves.gbspecialstretch import (
-            _vert_all_rung_cached)
-        carrier = np.array([[0, -1, -1], [-1, 1, -1]])
-        occupied = np.array([[True, False, False], [False, True, False]])
-        cols, carrier, occupied, spec, lls = self._setup(carrier, occupied)
-        spec2 = spec.copy(); spec2[-1] = 10**9        # evict the last cell
-        buf, sch = _FakeBuffer(lls), _FakeScheduler(spec2)
-        cached, scor, _slotmap = _vert_all_rung_cached(
-            cols, carrier, occupied, None, None, np.zeros(0), np.zeros(0),
-            np.zeros(0), self.NB, np, buffer_obj=buf, scheduler=sch,
-            nwalkers=self.NW)
-        self.assertFalse(bool(scor.ravel()[-1]))
+    def test_every_staged_rung_is_measured_in_one_call(self):
+        """Picked or not, with a source or without."""
+        cells = [(c, t) for c in range(2) for t in range(self.NT)]
+        cached, scorable, slot, _ = self._run(cells, [(0, 0), (0, 2), (1, 1)], [(0, 0), (1, 1)])
+        self.assertTrue(scorable.all())
+        self.assertEqual(self.buffer.calls, 1)
+        off = np.ones((2, self.NT), dtype=bool)
+        off[0, 0] = off[1, 1] = False
+        np.testing.assert_array_equal(cached[off], -(slot[off] + 1.0))
+        # the picked rows are priced elsewhere, from their own running value
+        self.assertTrue((cached[~off] == 0.0).all())
+
+    def test_an_empty_rung_without_a_slot_is_worth_the_empty_window(self):
+        """The in-model moves stage only cells with a source. Each ladder has
+        its own window, and every empty rung of it the same total."""
+        filled = [(0, 0), (0, 2), (1, 1)]
+        cached, scorable, slot, bare = self._run(filled, filled, filled)
+        self.assertTrue(scorable.all())
+        self.assertEqual(slot.tolist(), [[0, -1, 1, -1], [-1, 2, -1, -1]])
+        self.assertEqual(cached.tolist(), [[0.0, -50.0, 0.0, -50.0], [-60.0, 0.0, -60.0, -60.0]])
+        self.assertEqual(bare.tolist(), [-50.0, -60.0])
+
+    def test_an_occupied_cell_without_a_slot_is_not_guessed(self):
+        _, scorable, _, _ = self._run([(0, 0), (1, 1)], [(0, 0), (0, 2), (1, 1)], [(0, 0), (1, 1)])
+        self.assertEqual(scorable.tolist(), [[True, True, False, True], [True] * 4])
+
+    def test_an_empty_cell_that_waits_for_its_slot_is_left_out(self):
+        """Its label is its place in the queue: after a swap the turn of the
+        waiting cell would go to the one that has got the label."""
+        cells = [(0, 0), (0, 0), (0, 3), (1, 1), (1, 1)]           # (0, 3) comes first, by count
+        _, scorable, _, _ = self._run(cells, [(0, 0), (1, 1)], [(0, 0), (1, 1)], order="count",
+                                      n_slots=3)
+        self.assertTrue(scorable.all())
+        cells = [(0, 0), (0, 3), (0, 3), (1, 1)]
+        _, scorable, _, _ = self._run(cells, [(0, 0), (1, 1)], [(0, 0), (1, 1)], order="count",
+                                      n_slots=2)
+        self.assertEqual(scorable.tolist(), [[True, True, True, False], [True] * 4])
 
     def test_a_retired_slot_is_not_trusted(self):
-        from lisatools.globalfit.moves.gbspecialstretch import (
-            _vert_all_rung_cached)
-        carrier = np.array([[0, -1, -1], [-1, 1, -1]])
-        occupied = np.array([[True, False, False], [False, True, False]])
-        cols, carrier, occupied, spec, lls = self._setup(carrier, occupied)
-        act = np.ones(len(spec), bool); act[-1] = False
-        buf, sch = _FakeBuffer(lls), _FakeScheduler(spec, active=act)
-        cached, scor, _slotmap = _vert_all_rung_cached(
-            cols, carrier, occupied, None, None, np.zeros(0), np.zeros(0),
-            np.zeros(0), self.NB, np, buffer_obj=buf, scheduler=sch,
-            nwalkers=self.NW)
-        self.assertFalse(bool(scor.ravel()[-1]))
+        def retire(scheduler):
+            scheduler.slot_active[-1] = False
 
-    def test_without_a_buffer_it_falls_back_to_the_old_inference(self):
-        """The pre-2026-09-27 path stays reachable and still tested."""
-        from lisatools.globalfit.moves.gbspecialstretch import (
-            _vert_all_rung_cached)
-        carrier = np.array([[0, -1, -1], [-1, 1, -1]])
-        occupied = np.array([[True, False, False], [False, True, False]])
-        cols, carrier, occupied, spec, lls = self._setup(carrier, occupied)
-        cached, scor, _slotmap = _vert_all_rung_cached(
-            cols, carrier, occupied, None, None, np.zeros(0), np.zeros(0),
-            np.zeros(0), self.NB, np)
-        # no vert_base -> nothing inferable -> only the live rungs score
-        np.testing.assert_array_equal(scor, carrier >= 0)
+        cells = [(0, 0), (1, 1), (1, 3)]
+        for occupied in ([(0, 0), (1, 1), (1, 3)], [(0, 0), (1, 1)]):
+            _, scorable, _, _ = self._run(cells, occupied, [(0, 0), (1, 1)], before=retire)
+            self.assertEqual(scorable.tolist(), [[True] * 4, [True, True, True, False]])
 
-    def test_a_scheduler_is_required_for_the_measured_path(self):
-        """buffer_obj alone must NOT be treated as enough.
+    def test_without_the_noted_total_an_empty_rung_is_left_out(self):
+        for bare in (None, (np.nan, -60.0)):
+            with self.subTest(bare):
+                _, scorable, _, _ = self._run([(0, 0), (1, 1)], [(0, 0), (1, 1)], [(0, 0), (1, 1)],
+                                              bare=bare)
+                self.assertEqual(scorable[0].tolist(), [True, False, False, False])
 
-        Regression for job 654: the measured path was entered on
-        ``buffer_obj`` alone, went looking for slot labels that only the
-        scheduler has, and the blanket ``except`` converted the
-        AttributeError into a silent reversion to the inference.
-        """
-        from lisatools.globalfit.moves.gbspecialstretch import (
-            _vert_all_rung_cached)
-        carrier = np.array([[0, -1, -1], [-1, 1, -1]])
-        occupied = np.array([[True, True, True], [True, True, True]])
-        cols, carrier, occupied, spec, lls = self._setup(carrier, occupied)
-        buf = _FakeBuffer(lls)
-        cached, scor, _slotmap = _vert_all_rung_cached(
-            cols, carrier, occupied, None, None, np.zeros(0), np.zeros(0),
-            np.zeros(0), self.NB, np, buffer_obj=buf, nwalkers=self.NW)
-        self.assertEqual(buf.calls, 0, "measured without slot labels")
-        np.testing.assert_array_equal(scor, carrier >= 0)
+    def test_when_the_measurement_fails_only_the_picked_rows_take_part(self):
+        """And the move says so. Job 654 ran 4,532 blocks without it because the
+        slot labels were looked for on the buffer, which has none."""
+        g._vert_all_rung_cached._failures = 0
+        carrier = np.array([[0, -1, -1, -1]])
+        with self.assertLogs(g.logger, level="WARNING") as cm:
+            _, scorable, slot, bare = g._vert_all_rung_cached(
+                self.COLS[:1], carrier, np.ones((1, self.NT), dtype=bool), np.array([0]), self.NB,
+                self.NW, _FakeBuffer([-1.0], bare=[-5.0]), None, np)
+        self.assertIn("measurement unavailable", cm.output[0])
+        self.assertEqual(scorable.tolist(), [[True, False, False, False]])
+        self.assertTrue((slot == -1).all() and np.isnan(bare).all())
 
 
 class SlotLabelsComeFromTheSchedulerTest(unittest.TestCase):
@@ -449,7 +420,7 @@ class FrozenRungsArePricedFromCacheTest(unittest.TestCase):
         ar_slot = np.arange(n_cols * ntemps, dtype=np.int64).reshape(
             n_cols, ntemps)
         return [cols, carrier, occupied, cached, scorable, frozen,
-                ar_slot]
+                ar_slot, np.full(n_cols, np.nan)]
 
     def _rows(self):
         t_i = np.array([0, 1]); w_i = np.array([0, 1]); b_i = np.array([1, 2])
@@ -461,7 +432,7 @@ class FrozenRungsArePricedFromCacheTest(unittest.TestCase):
         n = g._ar_freeze_rows(ar, np.array([0]), t_i, w_i, b_i, base, ll,
                               self.NB, np)
         self.assertEqual(n, 1)
-        cols, carrier, occ, cached, scor, frozen, _slotmap = ar
+        cols, carrier, occ, cached, scor, frozen, *_ = ar
         ll[0] += 100.0                      # the live array moves...
         L = g._vert_all_rung_L(carrier, cached, base, ll,
                                np.array([0]), np.array([0]), np,
@@ -470,7 +441,7 @@ class FrozenRungsArePricedFromCacheTest(unittest.TestCase):
 
     def test_NEGATIVE_CONTROL_an_unfrozen_carrier_follows_the_live_value(self):
         ar = self._ar(); t_i, w_i, b_i, base, ll = self._rows()
-        cols, carrier, occ, cached, scor, frozen, _slotmap = ar
+        cols, carrier, occ, cached, scor, frozen, *_ = ar
         ll[0] += 100.0
         L = g._vert_all_rung_L(carrier, cached, base, ll,
                                np.array([0]), np.array([0]), np,
@@ -480,7 +451,7 @@ class FrozenRungsArePricedFromCacheTest(unittest.TestCase):
     def test_the_freeze_value_equals_the_live_value_at_freeze_time(self):
         """Identity: freezing must not shift the price."""
         ar = self._ar(); t_i, w_i, b_i, base, ll = self._rows()
-        cols, carrier, occ, cached, scor, frozen, _slotmap = ar
+        cols, carrier, occ, cached, scor, frozen, *_ = ar
         before = float(g._vert_all_rung_L(carrier, cached, base, ll,
                                           np.array([0]), np.array([0]), np,
                                           frozen=frozen)[0])
@@ -517,41 +488,47 @@ class FrozenRungsArePricedFromCacheTest(unittest.TestCase):
                          "carrier cleared; t_i would go stale")
 
 
-class BracketHandOverTest(unittest.TestCase):
-    """:func:`_ar_move_cell_ll`, on the two cases that have been wrong before.
+class OpeningValuesTest(unittest.TestCase):
+    """:func:`_ar_move_cell_ll`: a label keeps what it was worth at the opening.
 
-    Slot 0 holds the cell that opened as label X, slot 1 the one of Y; the two
-    cells have swapped. tests/test_vertical_ladder_pass.py checks whole passes.
+    Labels X and Y, opened in slots 0 and 1, and label E of an empty rung without
+    a slot; the empty cell is worth -500. tests/test_vertical_ladder_pass.py
+    checks whole passes.
     """
 
-    X, Y = 1000, 2000
+    X, Y, E, BARE = 1000, 2000, 3000, -500.0
 
-    def _state(self):
-        return {"spec": np.array([self.X, self.Y], dtype=np.int64),
-                "ll0": np.array([-100.0, -300.0]), "led0": np.array([-10.0, -30.0]),
-                "rep0": np.array([7, 9])}
+    def _move(self, labels, new, old):
+        self.st = {"spec": np.array([self.X, self.Y], dtype=np.int64),
+                   "ll0": np.array([-100.0, -300.0]), "led0": np.array([-10.0, -30.0]),
+                   "rep0": np.array([7, 9])}
+        booked = {self.X: -99.0, self.Y: -98.0, self.E: 4.0}
+        credit = g._ar_move_cell_ll(
+            self.st, np.array(new), np.array(old), np.full(len(labels), self.BARE), np.array(labels),
+            np.array([booked[k] for k in labels]), np.array([11] * len(labels)), np)
+        return {k: v.tolist() for k, v in self.st.items()}, credit.tolist()
 
-    def _move(self, st, to, frm, relabel, labels):
-        g._ar_move_cell_ll(st, np.array(to), np.array(frm), np.array(relabel), np.array(labels), np)
-        return {k: v.tolist() for k, v in st.items()}
-
-    def test_two_slots_trade_the_whole_bracket(self):
+    def test_two_slots_trade_everything(self):
         """With ``spec`` alone the credit is short by the jump of the swap."""
-        self.assertEqual(
-            self._move(self._state(), [0, 1], [1, 0], [False, False], [self.Y, self.X]),
-            {"spec": [self.Y, self.X], "ll0": [-300.0, -100.0], "led0": [-30.0, -10.0], "rep0": [9, 7]})
+        st, _ = self._move([self.X, self.Y], new=[1, 0], old=[0, 1])
+        self.assertEqual(st, {"spec": [self.Y, self.X], "ll0": [-300.0, -100.0],
+                              "led0": [-30.0, -10.0], "rep0": [9, 7]})
 
-    def test_against_a_cell_without_a_slot_only_the_label_changes(self):
-        """Its opening value is unknown: the slot keeps its own."""
-        self.assertEqual(
-            self._move(self._state(), [0], [0], [True], [3000]),
-            {"spec": [3000, self.Y], "ll0": [-100.0, -300.0], "led0": [-10.0, -30.0], "rep0": [7, 9]})
+    def test_a_swap_with_an_empty_rung_without_a_slot(self):
+        """The cell of slot 0 goes to the empty rung. E opened with the empty
+        cell and with what it is credited now; X is left with the empty cell,
+        and its credit is settled at once."""
+        st, credit = self._move([self.X, self.E], new=[-1, 0], old=[0, -1])
+        self.assertEqual(st, {"spec": [self.E, self.Y], "ll0": [self.BARE, -300.0],
+                              "led0": [4.0, -30.0], "rep0": [11, 9]})
+        self.assertEqual(credit[0], -10.0 + (self.BARE - -100.0))
 
-    def test_a_missing_field_is_skipped(self):
-        st = self._state()
-        st.pop("rep0")
-        self.assertEqual(self._move(st, [0, 1], [1, 0], [False, False], [self.Y, self.X])["spec"],
-                         [self.Y, self.X])
+    def test_two_empty_rungs_change_nothing(self):
+        st, credit = self._move([self.E], new=[-1], old=[-1])
+        self.assertEqual(st["spec"], [self.X, self.Y])
+        self.assertEqual(credit, [4.0])
+
+class SlotOfARungTest(unittest.TestCase):
 
     def test_the_slot_of_the_row_wins_over_the_map(self):
         """slots[row] is live per-row bookkeeping; the map is built once per
