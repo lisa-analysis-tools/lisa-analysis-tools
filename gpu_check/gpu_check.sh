@@ -1,7 +1,7 @@
 #!/bin/bash
 # Check the open pull requests of the family together on one GPU, before they are merged.
 #
-#   bash gpu_check.sh WORKDIR        (swap_prices.py and waveform_gpu.py must lie next to it)
+#   bash gpu_check.sh WORKDIR        (the three .py files must lie next to it)
 #
 # Run it on a node with one GPU and access to the internet, with the CUDA module loaded and a NEW
 # Python 3.12 environment active, for example the one of the README of lisatools:
@@ -18,10 +18,11 @@
 # can use a GPU (part 3), compares the new step rule of the verification binaries on the GPU with
 # the CPU (part 4), and, with CUDA 12, tests BBHx 1.2.6 against the published lisatools in an
 # environment of its own (part 7). Part 5 looks at the temperature swaps of the galactic binaries,
-# part 6 at their new waveform.
+# part 6 at their new waveform. Between the two, warm_density.py tests the density of births from the
+# warm start (#134).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
-for f in swap_prices.py waveform_gpu.py; do [ -f "$HERE/$f" ] || { echo "$f is missing next to this script"; exit 1; }; done
+for f in swap_prices.py waveform_gpu.py warm_density.py; do [ -f "$HERE/$f" ] || { echo "$f is missing next to this script"; exit 1; }; done
 W=${1:?usage: gpu_check.sh WORKDIR}; mkdir -p "$W" || exit 1; W=$(cd "$W" && pwd)
 [ -z "$(ls -A "$W")" ] || { echo "$W is not empty"; exit 1; }
 command -v nvidia-smi > /dev/null && command -v nvcc > /dev/null ||
@@ -269,6 +270,12 @@ python -W ignore "$HERE/swap_prices.py" gpu > "$L/swaps.log" 2>&1
 code=$?; grep -E '^==' "$L/swaps.log" >> "$OUT"
 say "swaps: exit $code, lines with NOT OK: $(grep -c 'NOT OK' "$L/swaps.log")"
 [ $code = 0 ] || tail -15 "$L/swaps.log" >> "$OUT"
+
+# ---- 5b. the density of births from the warm start of the galactic binaries (#134)
+python -W ignore "$HERE/warm_density.py" > "$L/warm_density.log" 2>&1
+code=$?; grep -E '^==' "$L/warm_density.log" >> "$OUT"
+say "warm start density: exit $code"
+[ $code = 0 ] || tail -15 "$L/warm_density.log" >> "$OUT"
 
 # ---- 6. the new waveform of the galactic binaries (GBGPU #46, lisa-analysis-tools #129)
 say "the waveform starts"
