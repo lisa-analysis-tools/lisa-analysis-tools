@@ -134,7 +134,7 @@ class FitTest(unittest.TestCase):
     stops when the sources are written back.
     """
 
-    PLACES, NTEMPS, WALKERS, ROWS = 6, 7, 2, 8
+    PLACES, NTEMPS, WALKERS, ROWS, SEED = 6, 7, 2, 8, 1
     ENV = dict(
         USE_GPU="0", GB_DEBUG="0", DATA_BAND_LAYERS="8", GB_SUBBAND_DIVISOR="8", GB_BAND_UNIT_STRIDE="9",
         GB_CAP_DIVISOR="1", GB_CAP_STAGGER="1", GB_LEAF_CAP_START="", GB_OPT_SNR_LIMIT="0",
@@ -181,7 +181,7 @@ class FitTest(unittest.TestCase):
         fit = GBNoForegroundGlobalFit(debug=True, nwalkers=cls.WALKERS, data_mode="synthetic",
                                       file_store_dir=folder + os.sep, make_diagnostic_plots=False)
         g, gb = fit.general, fit.gb
-        g.num_iterations, g.random_seed, g.fixed_psd_params = cls.ROWS, 1, [15e-12, 3e-15]
+        g.num_iterations, g.random_seed, g.fixed_psd_params = cls.ROWS, cls.SEED, [15e-12, 3e-15]
         g.gb_injection_params = [[2e-22, 7.45e-3, 1e-16, 0.0, 1.0, 1.2, 0.9, 1.0, 0.3],
                                  [3e-22, 7.55e-3, 1e-16, 0.0, 2.0, 0.6, 0.4, 3.0, -0.3]]
         gb.ntemps, gb.betas = cls.NTEMPS, np.array([1, 0.3, 0.1, 0.03, 0.01, 1e-3, 1e-5])
@@ -213,8 +213,31 @@ class FitTest(unittest.TestCase):
                  if m.startswith("[GB_ORTHO_LL") and " max " in m]
         self.assertGreater(len(found), 5 * self.ROWS)
         self.assertLess(max(found), 0.2)
+
+    def test_there_are_swaps(self):
         swaps = [m for _, m in self.lines if m.startswith("[GB_VERT")]
         self.assertGreater(sum(int(m.split("accepted ")[1].split()[0]) for m in swaps), 50)
+
+
+class PermutedFitTest(FitTest):
+    """The same with the swaps of the stock fits, between permuted walkers (``run_tempering``)."""
+
+    ROWS, SEED = 4, 2
+    ENV = dict(FitTest.ENV, GB_TEMPER_VERTICAL="0", GB_TEMPER_ALL_RUNGS="0", GB_RUN_FANCY_TEMPERING="1")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.moved, move = 0, gbs._FreePlaces.move
+
+        def counted(self, moved, cold, hot):
+            cls.moved += int(np.abs(moved).sum())
+            move(self, moved, cold, hot)
+
+        with mock.patch.object(gbs._FreePlaces, "move", counted):
+            super().setUpClass()
+
+    def test_there_are_swaps(self):
+        self.assertGreater(self.moved, 20)
 
 
 if __name__ == "__main__":
