@@ -5,9 +5,11 @@ hands out is in the conventions of FEW 2: the 14 parameters below, angles in rad
 seconds from the start of the trajectory, phases in radians with the last axis
 ``(Phi_phi, Phi_theta, Phi_r)``, and amplitudes with the sign of FEW 2's bare model.
 
-The functions are written for the branch ``gpu_backend`` of FEW. Support for FEW 3 is meant to
-come as a second set of the same functions, chosen here by FEW's version. The callers stay as
-they are, and the two sets can be compared value by value.
+**Two versions of FEW** work, each with a module that has the functions below: the branch
+``gpu_backend`` of FEW 2 (``_few2.py``), which the long runs use, and the released FEW 3
+(``_few3.py``), which has not run on a GPU yet. The installed one decides, and an object that was
+made by one of them stays with it. The callers are the same for both.
+``tests/reference/few_versions.py`` compares the two value by value.
 
 **The 14 parameters** (``params``): ``M, mu`` [solar masses], ``a``, ``p0``, ``e0``, ``xI0`` (+1 or
 -1), ``dist`` [Gpc], ``qS, phiS`` (sky) and ``qK, phiK`` (spin of the primary), both ecliptic polar
@@ -24,9 +26,10 @@ angles, and the initial phases ``Phi_phi0, Phi_theta0, Phi_r0``.
 **Importing.** FEW is imported when it is first needed, for two reasons it goes through
 :func:`import_few`:
 
-- *A clear message.* The EMRI code uses functions that are not in the released packages, so a
-  missing FEW and a released one both end in an :class:`ImportError` that says what to install.
-- *Random numbers.* Importing FEW can reseed NumPy's global random state (its
+- *A clear message.* The EMRI code uses functions that are not in the released FEW 2, so a
+  missing FEW and a FEW that does not fit both end in an :class:`ImportError` that says what to
+  install.
+- *Random numbers.* Importing FEW 2 reseeds NumPy's global random state (its
   ``few.trajectory.dopr853`` calls ``np.random.seed(5)``). In the middle of a run that would give
   every rank the same random numbers. The state is put back as it was.
 """
@@ -39,21 +42,17 @@ import types
 
 import numpy as np
 
-from ...utils.constants import YRSID_SI
-
-#: The FEW model of all EMRI templates: flux-driven eccentric orbits in the equatorial plane.
-FEW_MODEL = "FastKerrEccentricEquatorialFlux"
-
 FEW_HELP = (
     "EMRI waveforms need FastEMRIWaveforms built from the branch 'gpu_backend' of "
-    "https://github.com/BlackHolePerturbationToolkit/FastEMRIWaveforms (install.sh builds it). "
-    "The released packages on PyPI and conda-forge do not work with lisatools yet. A global fit "
+    "https://github.com/BlackHolePerturbationToolkit/FastEMRIWaveforms (install.sh builds it), or "
+    "version 3 from PyPI (pip install --pre 'fastemriwaveforms>=3.0.0rc0'), which has not been "
+    "tried on a GPU yet. Released versions before 3 do not work with lisatools. A global fit "
     "runs without it when it has no EMRI branch: fit.remove_branch(\"emri\")."
 )
 
 #: Parts of the messages by which FEW refuses a source outside its domain of validity. FEW
-#: raises them as ``ValueError`` or ``AssertionError`` (``sanity_check_init`` and the
-#: ``isvalid_*`` checks of the trajectory).
+#: raises them as ``ValueError`` or ``AssertionError``. The first ones are of FEW 2
+#: (``sanity_check_init`` and the ``isvalid_*`` checks of the trajectory).
 FEW_DOMAIN_ERROR_PATTERNS = (
     "out of bounds",  # trajectory/interpolant isvalid_* checks (p, e, a, x)
     "outside of our domain of validity",  # sanity_check_init (a, p0, e0)
@@ -65,6 +64,12 @@ FEW_DOMAIN_ERROR_PATTERNS = (
     # too short for the batched tridiagonal spline solve (the GPU cusparse
     # kernel requires m >= 3 and would otherwise hard-exit the process).
     "must have length greater than 2",
+    # FEW 3: the bounds of its parameters, the grids of its fluxes and amplitudes, a start on
+    # the edge of the domain, and a start that is not a number
+    "outside of bounds",
+    "outside the domain of",
+    "Cannot generate a waveform",
+    "contains NaN values",
 )
 
 
@@ -105,10 +110,20 @@ def require_few() -> None:
     Raises:
         ImportError: FEW is missing, or is a build without the functions used here.
     """
-    if not hasattr(import_few("few.waveform.base"), "SparseInfoHolder"):
-        version = getattr(import_few("few"), "__version__", "unknown")
-        raise ImportError(f"The installed FastEMRIWaveforms {version} does not fit. {FEW_HELP}")
-    import_few("few.waveform.waveform")
+    _few().require()
+
+
+def _few(handle=None):
+    """The module for the FEW that made ``handle``, or for the installed one."""
+    from . import _few2, _few3
+
+    if handle is not None:
+        return _few3 if isinstance(handle, _few3.OBJECTS) else _few2
+    for module in (_few2, _few3):
+        if module.fits():
+            return module
+    version = getattr(import_few("few"), "__version__", "unknown")
+    raise ImportError(f"The installed FastEMRIWaveforms {version} does not fit. {FEW_HELP}")
 
 
 # ----------------------------------------------------------------------
@@ -121,35 +136,29 @@ def build_generator(*, force_backend, inspiral_kwargs, sum_kwargs, mode_selector
     Args:
         force_backend (str): Backend name, e.g. ``"cpu"`` or ``"cuda13x"``. The trajectory
             always runs on the CPU.
-        inspiral_kwargs (dict): Options of the trajectory. FEW keeps this dict and adds the
-            tolerance of the integrator (``err``, 1e-11 unless given) at the first call.
+        inspiral_kwargs (dict): Options of the trajectory in the names of FEW 2, among them the
+            tolerance of the integrator (``err``, 1e-11 unless given). FEW 2 keeps this dict and
+            adds the tolerance at the first call.
         sum_kwargs (dict): Options of the mode sum.
         mode_selector_kwargs (dict): Options of the mode selector. The threshold in it has no
             effect: every call has its own, ``mode_selection_threshold`` (1e-5 unless given).
 
     Returns:
-        few.waveform.GenerateEMRIWaveform: Called with the 14 parameters, ``T`` in years, ``dt``
-        in seconds and the options of the mode selection, it returns ``h_+ - i h_x`` for the
-        ecliptic frame, on the backend.
+        Callable: ``few.waveform.GenerateEMRIWaveform`` of FEW 2 or its like for FEW 3. Called
+        with the 14 parameters, ``T`` in years, ``dt`` in seconds and the options of the mode
+        selection, it returns ``h_+ - i h_x`` for the ecliptic frame, on the backend.
 
     Raises:
         ImportError: FEW is missing or does not fit (:func:`require_few`).
     """
-    require_few()
-    return import_few("few.waveform.waveform").GenerateEMRIWaveform(
-        FEW_MODEL,
-        return_list=False,
-        inspiral_kwargs=inspiral_kwargs,
-        sum_kwargs=sum_kwargs,
-        frame="detector",
-        mode_selector_kwargs=mode_selector_kwargs,
-        force_backend=force_backend,
-    )
+    return _few().build_generator(
+        force_backend=force_backend, inspiral_kwargs=inspiral_kwargs, sum_kwargs=sum_kwargs,
+        mode_selector_kwargs=mode_selector_kwargs)
 
 
 def mode_model(generator):
     """The model inside a generator, which :func:`mode_data` calls. Nothing is loaded again."""
-    return generator.waveform_generator
+    return _few(generator).mode_model(generator)
 
 
 def mode_data(model, params, *, T, dt, times=None, include_minus_mkn=True, **options):
@@ -159,7 +168,7 @@ def mode_data(model, params, *, T, dt, times=None, include_minus_mkn=True, **opt
     model that others share does not change.
 
     Args:
-        model: From :func:`mode_model`, or a FEW model itself
+        model: From :func:`mode_model`, or a model of FEW 2 itself
             (``few.waveform.FastKerrEccentricEquatorialFlux``).
         params (sequence): The 14 parameters; more are ignored.
         T (float): Longest duration in seconds. The orbit ends there or at the plunge.
@@ -175,22 +184,8 @@ def mode_data(model, params, *, T, dt, times=None, include_minus_mkn=True, **opt
     Returns:
         types.SimpleNamespace: See :func:`host_holder`. The orbit is in :func:`last_orbit`.
     """
-    m1, m2, a, p0, e0, xI0, dist, qS, phiS, qK, phiK, Phi_phi0, Phi_theta0, Phi_r0 = params[:14]
-    theta, phi = viewing_angles(qS, phiS, qK, phiK)
-    if times is not None:
-        options["inspiral_kwargs"] = {"upsample": True, "fix_t": True, "new_t": times}
-    # FEW merges the options of a call into those of the model (few/waveform/base.py)
-    kept = getattr(model, "inspiral_kwargs", None)
-    saved = dict(kept) if isinstance(kept, dict) else None
-    try:
-        holder = model(m1, m2, a, p0, e0, xI0, theta, phi, dist=dist, Phi_phi0=Phi_phi0,
-                       Phi_theta0=Phi_theta0, Phi_r0=Phi_r0, T=T / YRSID_SI, dt=dt,
-                       return_sparse_holder=True, include_minus_mkn=include_minus_mkn, **options)
-    finally:
-        if saved is not None:
-            kept.clear()
-            kept.update(saved)
-    return host_holder(holder)
+    return _few(model).mode_data(model, params, T=T, dt=dt, times=times,
+                                 include_minus_mkn=include_minus_mkn, **options)
 
 
 def host_holder(H):
@@ -224,7 +219,7 @@ def host_holder(H):
 
 def last_orbit(model):
     """The solved orbit of the model's latest call; the next call replaces it."""
-    return model.inspiral_generator.inspiral_generator
+    return _few(model).last_orbit(model)
 
 
 def orbit_phases(orbit, t, order=0):
@@ -238,11 +233,7 @@ def orbit_phases(orbit, t, order=0):
     Returns:
         np.ndarray: ``(n, 3)``, a copy: ``Phi_phi, Phi_theta, Phi_r`` in rad/s**order.
     """
-    if order == 0:
-        cols = np.asarray(orbit.eval_integrator_spline(t))[:, 3:6]
-    else:
-        cols = np.asarray(orbit.eval_integrator_derivative_spline(t, order=order))[:, 3:6]
-    return np.array(cols, dtype=float, copy=True)
+    return _few(orbit).orbit_phases(orbit, t, order)
 
 
 def dense_output(orbit):
@@ -258,12 +249,7 @@ def dense_output(orbit):
         tuple[np.ndarray, np.ndarray]: The times of the steps ``(K,)`` in seconds, and the
         coefficients ``(K - 1, 3, 8)`` in radians. Copies.
     """
-    t = np.asarray(orbit.integrator_t_cache, dtype=float).copy()
-    C = np.array(orbit.integrator_spline_coeff, dtype=float)[:, 3:6, :] / orbit.massratio
-    if orbit.integrate_backwards:              # eval_integrator_spline's adjustment
-        traj = np.asarray(orbit.trajectory)
-        C[:, :, 0] += (traj[0, 4:7] + traj[-1, 4:7])[None, :]
-    return t, C
+    return _few(orbit).dense_output(orbit)
 
 
 # ----------------------------------------------------------------------
@@ -284,13 +270,7 @@ def domain_coordinates(a, p0, e0, xI=1.0):
         ``nan`` is outside. ``p_min`` is the separatrix plus the distance that the trajectory
         needs at its start.
     """
-    get_separatrix = import_few("few.utils.geodesic").get_separatrix
-    kerrecceq = import_few("few.utils.mappings.kerrecceq")
-    coordinates = kerrecceq.kerrecceq_forward_map(a, p0, e0, np.full(len(a), xI))
-    direction = np.sign(a)
-    direction[direction == 0] = 1.0
-    p_sep = get_separatrix(np.abs(a), e0, direction * xI)
-    return coordinates[0], coordinates[1], p_sep + 2.0 * kerrecceq.DELTAPMIN
+    return _few().domain_coordinates(a, p0, e0, xI)
 
 
 def off_grid_exceptions():
@@ -301,7 +281,7 @@ def off_grid_exceptions():
         only the messages of :data:`FEW_DOMAIN_ERROR_PATTERNS` count.
     """
     try:
-        return (import_few("few.utils.exceptions").TrajectoryOffGridException,)
+        return _few().off_grid_exceptions()
     except (ImportError, AttributeError):
         return ()
 
@@ -357,8 +337,7 @@ def trajectory_worker(model):
     Returns:
         tuple: ``(function, arguments)``, to be pickled.
     """
-    pool = import_few("few.trajectory.pool")
-    return pool._worker_run, (pool.inspiral_init_kwargs_from(model), [])
+    return _few(model).trajectory_worker(model)
 
 
 def trajectory_cache(model, n_workers, executor):
@@ -375,12 +354,9 @@ def trajectory_cache(model, n_workers, executor):
         trajectories that ``call(*row)`` would ask for; ``cache.clear()`` forgets them;
         ``cache.hits`` and ``cache.misses`` count.
     """
-    pool = import_few("few.trajectory.pool")
-    workers = pool.TrajectoryPool(n_workers=n_workers, executor=executor,
-                                  inspiral_init_kwargs=pool.inspiral_init_kwargs_from(model))
-    return workers, pool.TrajectoryCache.install(model)
+    return _few(model).trajectory_cache(model, n_workers, executor)
 
 
 def remove_trajectory_cache(model):
     """Undo :func:`trajectory_cache`: ``model`` integrates by itself again."""
-    import_few("few.trajectory.pool").TrajectoryCache.uninstall(model)
+    _few(model).remove_trajectory_cache(model)

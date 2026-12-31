@@ -126,16 +126,16 @@ def production(branch):
         for k, v in fields.items() if k != "object"})
 
 
-def wdm_grid(Nf, Nt, dt, edge, t0=0.0):
+def wdm_grid(Nf, Nt, dt, edge, t0=0.0, backend="cpu"):
     """A WDM grid with the production band and an edge crop of ``edge`` pixels."""
     from lisatools.domains import WDMSettings
 
     return WDMSettings(Nf, Nt, dt, t0=t0, min_freq=2.5e-4, max_freq=2.5e-2,
                        min_time=edge * Nf * dt, max_time=(Nt - edge) * Nf * dt,
-                       force_backend="cpu")
+                       force_backend=backend)
 
 
-def orbits(Tobs, before=0.0):
+def orbits(Tobs, before=0.0, backend="cpu"):
     """ESA orbits on the usual 50 s grid, but only around the data.
 
     The default grid covers the whole 8.8-year file and takes 2 GB for each copy. ``before``:
@@ -144,7 +144,7 @@ def orbits(Tobs, before=0.0):
     from lisatools.detector import ESAOrbits
 
     t = DATA_T0 + np.arange(-86400.0 - before, Tobs + 86400.0, 50.0)
-    out = ESAOrbits(t_arr=t, linear_interp_setup=False, force_backend="cpu")
+    out = ESAOrbits(t_arr=t, linear_interp_setup=False, force_backend=backend)
     out.t       # configures now: the engines replace the grid of orbits not yet configured
     return out
 
