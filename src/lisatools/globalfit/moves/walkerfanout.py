@@ -62,6 +62,8 @@ PROPOSE_OP = "propose"
 def pooled_ladder_step(tc, betas0, acc, prop):
     """One head-side ladder adaptation from pooled swap tallies; advances ``tc.time``.
 
+    Between walkers: carries counts of accepted swaps (``all``).
+
     Returns the new ladder (``betas0`` when the control is not configured
     adaptive, has one rung, is past ``stop_adaptation``, or ANY rung has zero
     proposals -- stricter than Eryn, which would divide by zero). Mirrors

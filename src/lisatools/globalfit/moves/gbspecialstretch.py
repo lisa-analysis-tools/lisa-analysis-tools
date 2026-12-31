@@ -13769,6 +13769,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _update_band_shutoff(self, occ_max, state=None) -> None:
         """Occupancy-based shutoff update (USER KEY CHANGE 2026-08-15).
 
+        Between walkers: carries decisions, in the search (``group``).
+
         ``occ_max``: host int array (num_bands,) — COLD-CHAIN occupancy
         per band, MAX over walkers, measured once per iteration at
         propose end of the (single) designated move. Rules, exactly as
@@ -19680,6 +19682,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
     def _vertical_adapt_ladder(self, band_temps) -> bool:
         """Adapt the band temperature ladder from the VERTICAL swaps.
+
+        Between walkers: carries counts of accepted swaps (``all``).
 
         USER REQUEST 2026-09-24, and it closes a hole that
         ``{BRANCH}_RUN_FANCY_TEMPERING=0`` would otherwise open:
@@ -27104,6 +27108,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _update_search_band_shutoff(self, model, new_state,
                                     band_counts) -> None:
         """Freeze a (walker, band) whose cold-chain lnL GAIN has converged.
+
+        Between walkers: carries decisions, in the search (``group``).
 
         USER RULING 2026-09-24, superseding the source-count criterion this
         started as: the quantity that has to converge is the **lnL of the
@@ -36406,6 +36412,9 @@ _FORCED_FSTAT_EPOCH: dict = {}
 
 class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
     """RJ birth move that FITS its own F-stat grid inside ``setup()``.
+
+    Between walkers: carries the residual of one walker as a grid for births (``group``; ``all`` for
+    the grid of the whole galaxy, which is fitted once).
 
     The offline prep (``scripts/fstat_proposal/plot_fstat_proposal_mojito.py``
     -> ``*_comb.npz`` + ``*_peaks_stacked.npz``) becomes unnecessary: on the
