@@ -4433,6 +4433,7 @@ class GalForTimeModulation:
             written on an absolute mission clock lines up with the 0-based domain
             ``t_arr``. Pass the data's first sample time for such tables. Default ``0.0``
             (table already relative to the data start).
+        table: The table itself; ``path`` is only its name then, and no file is read.
 
     Raises:
         ValueError: On first use, if the table is not 2D with 7 columns (or rows), is
@@ -4448,8 +4449,9 @@ class GalForTimeModulation:
             backend = CompositeSensitivityBackend(wdm_settings, galfor_modulation=mod)
     """
 
-    def __init__(self, path: str, t0: float = 0.0):
+    def __init__(self, path: str, t0: float = 0.0, table: Optional[np.ndarray] = None):
         path = str(path)
+        self._given_table = None if table is None else np.asarray(table, dtype=float)
         # A bare name (what a store's noise identity records) that is not in the
         # working directory means the packaged table.
         if os.path.basename(path) == path and not os.path.exists(path):
@@ -4493,7 +4495,9 @@ class GalForTimeModulation:
         if self._table_cache is not None:
             return self._table_cache
 
-        g = np.loadtxt(self.path)
+        g = getattr(self, "_given_table", None)
+        if g is None:
+            g = np.loadtxt(self.path)
         if g.ndim != 2:
             raise ValueError(
                 f"{self.path}: expected a 2-D modulation table, got shape {g.shape}."

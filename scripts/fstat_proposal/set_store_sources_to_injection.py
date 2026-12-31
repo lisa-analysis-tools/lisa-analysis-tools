@@ -143,6 +143,8 @@ from types import SimpleNamespace
 import h5py
 import numpy as np
 
+from lisatools.globalfit.row_storage import refuse
+
 from lisatools.globalfit.stock.erebor import injections as _injections
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -360,6 +362,7 @@ def plan_branch(root, ra, branch, inj, row, walkers, leaves, *, all_walkers=Fals
             raise ValueError(f"{branch!r}: no {fam}/{branch} in the main group")
     if "sub_backend" not in root or branch not in root["sub_backend"]:
         raise ValueError(f"{branch!r}: no sub_backend/{branch} group in the store")
+    refuse(root, branch, "setting sources")
     if "blobs" in root and branch in root["blobs"]:
         raise ValueError(f"blobs/{branch} exists: it carries a walker axis this tool does "
                          "not edit; refusing rather than leaving it inconsistent.")
@@ -744,7 +747,8 @@ def build_requests(f, args, branches, settings):
             raise ValueError(f"{b!r}: no chain/{b} in the main group")
         ndim = int(root["chain"][b].shape[-1])
         basis = vgb_basis_for(ndim, args.vgb_basis) if b == "vgb" else None
-        if b == "vgb" and "vgb_table" in root and root["vgb_table"].attrs["source"] == "public":
+        table = root.get("record/branches/vgb/binaries")
+        if b == "vgb" and table is not None and table.attrs["source"] == "public":
             from lisatools.globalfit.stock.erebor.vgb import PUBLIC_VGB_TABLE, load_public_vgb_table
 
             cat, path = load_public_vgb_table(), PUBLIC_VGB_TABLE
