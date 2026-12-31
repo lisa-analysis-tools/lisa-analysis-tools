@@ -30,6 +30,7 @@ NOTEBOOKS = [
     "08_BackendsAndDevWorkflow.ipynb",
     "09_ReadAStore.ipynb",
     "10_JointEMGW.ipynb",
+    "11_BlocksAndOneWalker.ipynb",
 ]
 
 
