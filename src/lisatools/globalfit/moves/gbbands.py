@@ -848,7 +848,7 @@ class BandScheduler:
             order = xp.lexsort(xp.stack((temp, walker, band)))
         else:
             order = xp.argsort(counts)
-        # ⚠ WRITTEN ONCE, NEVER RE-SYNCED. ``exchange_cell_labels_batch``
+        # ⚠ WRITTEN ONCE, NEVER RE-SYNCED. ``relabel_cells_batch``
         # relabels the SORTER's sources (special_band_inds / temp_inds /
         # walker_inds) and touches neither this array nor ``slot_cell``,
         # so after an accepted vertical swap ``slot_specials[S]`` still
@@ -7339,9 +7339,19 @@ class BandSorter(LISAToolsParallelModule):
             a = xp.asarray(v).reshape(-1)
             return a if int(a.shape[0]) == n else xp.broadcast_to(a, (n,))
 
-        ta, tb = _wide(temps_a), _wide(temps_b)
-        wa, wb = _wide(walkers_a), _wide(walkers_b)
+        self._defer_relabel(
+            xp.concatenate([sa, sb]), xp.concatenate([sb, sa]),
+            xp.concatenate([_wide(temps_b), _wide(temps_a)]),
+            xp.concatenate([_wide(walkers_b), _wide(walkers_a)]))
 
+    def _defer_relabel(self, specials_from, specials_to, temps_to,
+                       walkers_to) -> None:
+        """Compose one :meth:`relabel_cells_batch` into the open window. O(K)."""
+        st = self._deferred_labels
+        xp = self.xp
+        n = int(specials_from.shape[0])
+        if n == 0:
+            return
         uni = st["uni"]
         m = int(uni.shape[0])
         if m == 0:
@@ -7354,30 +7364,23 @@ class BandSorter(LISAToolsParallelModule):
         # band assert the immediate path runs under GB_INDEX_ASSERTS -- no
         # table scan, so it can stay armed whenever that knob is.
         if _index_asserts():
-            st["bad"] += (sa % _SPECIAL_INDEX_BASE
-                          != sb % _SPECIAL_INDEX_BASE).sum()
+            st["bad"] += (specials_from % _SPECIAL_INDEX_BASE
+                          != specials_to % _SPECIAL_INDEX_BASE).sum()
 
-        j_a = xp.clip(xp.searchsorted(uni, sa), 0, m - 1)
-        j_b = xp.clip(xp.searchsorted(uni, sb), 0, m - 1)
+        j_from = xp.clip(xp.searchsorted(uni, specials_from), 0, m - 1)
+        j_to = xp.clip(xp.searchsorted(uni, specials_to), 0, m - 1)
         # membership: accumulate on device, surface at the flush (a sync
         # here would reintroduce exactly the per-event stall being removed)
-        st["bad"] += (uni[j_a] != sa).sum() + (uni[j_b] != sb).sum()
+        st["bad"] += ((uni[j_from] != specials_from).sum()
+                      + (uni[j_to] != specials_to).sum())
 
-        # slots currently carrying the two labels
-        i_a = st["pos"][j_a]
-        i_b = st["pos"][j_b]
-
-        st["cur"][i_a] = sb
-        st["cur_t"][i_a] = tb
-        st["cur_w"][i_a] = wb
-        st["cur"][i_b] = sa
-        st["cur_t"][i_b] = ta
-        st["cur_w"][i_b] = wa
-        st["dirty"][i_a] = True
-        st["dirty"][i_b] = True
-        # label uni[j_b] now sits in slot i_a, and uni[j_a] in slot i_b
-        st["pos"][j_b] = i_a
-        st["pos"][j_a] = i_b
+        # the slots that carry the old labels now, read before any write
+        i = st["pos"][j_from]
+        st["cur"][i] = specials_to
+        st["cur_t"][i] = temps_to
+        st["cur_w"][i] = walkers_to
+        st["dirty"][i] = True
+        st["pos"][j_to] = i
         st["n_pending"] += 1
 
     def _assert_cell_labels_flushed(self, where: str) -> None:
@@ -7508,29 +7511,25 @@ class BandSorter(LISAToolsParallelModule):
         self.temp_inds[keep_b] = temp_a
         self.walker_inds[keep_b] = walkers_a[take_b]
 
-    def exchange_cell_labels_batch(self, specials_a, temps_a, walkers_a,
-                                   specials_b, temps_b, walkers_b,
-                                   bands=None) -> None:
-        """Vectorized pairwise exchange for K DISJOINT cell pairs.
+    def relabel_cells_batch(self, specials_from, specials_to, temps_to,
+                            walkers_to, bands=None) -> None:
+        """Move the labels of K cells at once: any permutation of them.
 
-        Semantically identical to K sequential
-        :meth:`exchange_cell_labels` calls with single-cell sets --
-        ``specials_a[k]``'s sources take labels ``(temps_b[k],
-        walkers_b[k], specials_b[k])`` and vice versa -- PROVIDED the 2K
-        cells are pairwise disjoint (each cell in at most one pair). The
-        vertical sweep's cold-rung parity selection and the tempering
-        chunk grid both guarantee that.
+        Every source in cell ``specials_from[k]`` gets the labels
+        ``(temps_to[k], walkers_to[k], specials_to[k])``. The cells of
+        ``specials_from`` are distinct and ``specials_to`` holds the same
+        cells in another order; an empty cell matches no source. The vertical
+        pass (:meth:`GBSpecialBase._vertical_swap_sweep`) moves whole ladders
+        this way.
 
-        WHY (orchestration audit 2026-08-27): the per-pair loop cost 2
-        full-table ``isin`` + 2 ``int()`` syncs + 2 assert syncs PER
-        ACCEPTED SWAP (~51 of the 70 ms/repeat-step). This does ONE
-        membership pass for all pairs. The per-call band assert is gated
-        behind ``GB_INDEX_ASSERTS`` -- the block-end
+        WHY AT ONCE (orchestration audit 2026-08-27): one call of
+        :meth:`exchange_cell_labels` per accepted swap cost 2 full-table
+        ``isin`` + 2 ``int()`` syncs + 2 assert syncs each (~51 of the 70
+        ms/repeat-step). This does ONE membership pass over the table, or, with
+        a deferred window open (:meth:`begin_cell_label_window`), none until
+        the flush; the observable end state is identical. The band assert is
+        gated behind ``GB_INDEX_ASSERTS`` -- the block-end
         ``special_index_check`` remains the standing regression alarm.
-
-        With a deferred window open (:meth:`begin_cell_label_window`) this
-        composes into the window instead and the table is untouched until
-        the flush; the observable end state is identical.
 
         ⚠ THIS DOES NOT TOUCH THE SCHEDULER. Only the sorter's
         ``special_band_inds`` / ``temp_inds`` / ``walker_inds`` move.
@@ -7539,51 +7538,34 @@ class BandSorter(LISAToolsParallelModule):
         ``scheduler.slot_specials[S]`` names the slot's OLD label while
         the sources in that slot carry the new one. A caller needing the
         current slot -> label association must maintain it itself: the
-        cell-ll bracket does (``spec`` re-pointed and the whole bracket
-        traded, in both vertical sweeps), and the all-rungs sweep
-        carries its own ``ar_slot`` map permuted on accept for exactly
+        cell-ll bracket does (handed over with the label), and the block's
+        table carries its own ``ar_slot`` map permuted on accept for exactly
         this reason. See the note at ``cell_specials`` for why this is
         recorded rather than fixed.
 
         Args:
-            specials_a (xp.ndarray): ``(K,)`` special indices of one side.
-            temps_a (xp.ndarray): ``(K,)`` rung labels of that side.
-            walkers_a (xp.ndarray): ``(K,)`` walker labels of that side.
-            specials_b (xp.ndarray): ``(K,)`` special indices of the partners.
-            temps_b (xp.ndarray): ``(K,)`` rung labels of the partners.
-            walkers_b (xp.ndarray): ``(K,)`` walker labels of the partners.
-            bands (xp.ndarray, optional): ``(K,)`` band of each pair, checked
+            specials_from (xp.ndarray): ``(K,)`` special indices, all different.
+            specials_to (xp.ndarray): ``(K,)`` the same cells, permuted.
+            temps_to (xp.ndarray): ``(K,)`` rung labels of ``specials_to``.
+            walkers_to (xp.ndarray): ``(K,)`` walker labels of ``specials_to``.
+            bands (xp.ndarray, optional): ``(K,)`` band of each cell, checked
                 only with ``GB_INDEX_ASSERTS=1``.
         """
+        if int(specials_from.shape[0]) == 0:
+            return
         if self._deferred_labels is not None:
-            self._defer_exchange(specials_a, temps_a, walkers_a,
-                                 specials_b, temps_b, walkers_b)
+            self._defer_relabel(specials_from, specials_to, temps_to, walkers_to)
             return
         xp = self.xp
-        src = xp.concatenate(
-            [xp.asarray(specials_a).flatten(),
-             xp.asarray(specials_b).flatten()])
-        if int(src.shape[0]) == 0:
-            return
-        dst_spec = xp.concatenate(
-            [xp.asarray(specials_b).flatten(),
-             xp.asarray(specials_a).flatten()])
-        dst_temp = xp.concatenate(
-            [xp.asarray(temps_b).flatten(), xp.asarray(temps_a).flatten()])
-        dst_walk = xp.concatenate(
-            [xp.asarray(walkers_b).flatten(),
-             xp.asarray(walkers_a).flatten()])
-        order = xp.argsort(src)
-        keep = xp.isin(self.special_band_inds, src)
+        order = xp.argsort(specials_from)
+        keep = xp.isin(self.special_band_inds, specials_from)
         take = order[xp.searchsorted(
-            src[order], self.special_band_inds[keep], side="left")]
+            specials_from[order], self.special_band_inds[keep], side="left")]
         if bands is not None and _index_asserts():
-            bb = xp.concatenate(
-                [xp.asarray(bands).flatten(), xp.asarray(bands).flatten()])
-            assert xp.all(self.band_inds[keep] == bb[take])
-        self.special_band_inds[keep] = dst_spec[take]
-        self.temp_inds[keep] = dst_temp[take]
-        self.walker_inds[keep] = dst_walk[take]
+            assert xp.all(self.band_inds[keep] == bands[take])
+        self.special_band_inds[keep] = specials_to[take]
+        self.temp_inds[keep] = temps_to[take]
+        self.walker_inds[keep] = walkers_to[take]
 
     @property
     def N_vals(self) -> np.ndarray:

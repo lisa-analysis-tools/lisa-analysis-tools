@@ -1,7 +1,9 @@
 # Vertical swap across ALL rungs of a (walker, band) column
 
 **Date:** 2026-09-25
-**Status:** designed + audited, NOT yet implemented
+**Status:** implemented (`GB_TEMPER_ALL_RUNGS`). Since 2026-12-30 a sweep is a full
+pass down the ladder (`GBSpecialBase._vertical_swap_sweep`); where this text says
+"parity" it describes the earlier sweep, which took every second pair.
 **Requested by the user:** "We want to be swapping across all rungs at each
 25 repeat batch regardless of how many sources are in each sub-band and
 regardless if a source/band is picked or not." And: "even if it does not

@@ -1766,9 +1766,9 @@ class GBState(ModuleSubState):
     ladder ``band_temps`` ``(num_bands, ntemps)``, the counters
     ``band_num_proposed`` / ``_accepted`` / ``_proposed_rj`` /
     ``_accepted_rj`` ``(num_bands, ntemps)`` and ``band_swaps_proposed`` /
-    ``_accepted`` ``(num_bands, ntemps - 1)``, the occupancy
-    ``band_num_binaries`` ``(ntemps, nwalkers, num_bands)``, and the
-    record families of the ``ensure_*`` helpers of this module (leaf caps,
+    ``_accepted`` ``(num_bands, ntemps - 1)`` (permuted and vertical swaps),
+    the occupancy ``band_num_binaries`` ``(ntemps, nwalkers, num_bands)``, and
+    the record families of the ``ensure_*`` helpers of this module (leaf caps,
     cap cells, the per-band and per-(walker, band) RJ shutoff valves, the
     search-stage latch). Every ndarray in it except the two edge grids is
     saved every iteration (:meth:`storage_arrays`).

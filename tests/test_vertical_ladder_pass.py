@@ -1,0 +1,518 @@
+"""One vertical pass goes down the whole ladder, the hottest pair first.
+
+The in-model swaps between temperatures used to take every second pair of
+neighbouring rungs and to alternate between the two halves. A block of 25
+repeats made one such sweep, always of the same half: no state of rung 2 or
+hotter could reach the cold chain. Now every sweep takes the pairs
+``(T-2, T-1), ..., (1, 2), (0, 1)`` in this order, each with the contents that
+the pair before has left, as Eryn's ``temperature_swaps`` does.
+
+``OrderTest``    one pass brings the hottest state to the cold chain; the order
+                 of all others is the one of Eryn with the same random numbers.
+``BalanceTest``  a pass leaves the joint distribution of the ladder unchanged
+                 (all arrangements of a small ladder, enumerated).
+``LedgerTest``   labels, ledgers, slots and brackets against a plain model that
+                 swaps one pair after the other.
+``UntriedPairsTest`` the warning about a pair that was never tried.
+``FitTest``      after real blocks the credited likelihood is the one of the
+                 residual.
+"""
+
+import itertools
+import logging
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+
+from lisatools.globalfit.moves.gbbands import BandSorter, pack_special_index
+from lisatools.globalfit.moves.gbspecialstretch import GBSpecialStretchMove
+
+NW, NB = 2, 4            # walkers and bands of the made-up blocks
+
+
+class _Sorter:
+    """The label arrays of a source table with the real methods of BandSorter."""
+
+    xp = np
+    _deferred_labels = None
+    begin_cell_label_window = BandSorter.begin_cell_label_window
+    flush_cell_labels = BandSorter.flush_cell_labels
+    relabel_cells_batch = BandSorter.relabel_cells_batch
+    _defer_relabel = BandSorter._defer_relabel
+    nwalkers = NW
+
+    def __init__(self, t, w, b):
+        self.temp_inds, self.walker_inds, self.band_inds = (np.array(a) for a in (t, w, b))
+        self.special_band_inds = self.get_special_band_index(t, w, b)
+
+    def get_special_band_index(self, t, w, b):
+        return pack_special_index(t, w, b, self.nwalkers)
+
+
+class _Rng:
+    """Hands out given numbers instead of random ones."""
+
+    def __init__(self, u):
+        self.u = u
+
+    def random(self, shape):
+        assert self.u.shape == tuple(shape)
+        return self.u
+
+
+class _Block:
+    """Up to eight ladders of one block, one per (walker, band).
+
+    ``L`` is the total of every cell, ``(columns, rungs)``. ``picked`` cells
+    have a row of the block, ``occupied`` ones hold sources (two each),
+    ``resident`` ones have a buffer slot, ``known`` ones have a total, and the
+    price of ``frozen`` ones comes from the cache, not from their row. Every
+    ledger entry of a cell starts as a number of its own, so that it can be
+    seen afterwards which cell is where.
+    """
+
+    def __init__(self, L, betas, picked=None, occupied=None, resident=None, known=None,
+                 frozen=None):
+        self.L = np.asarray(L, dtype=float)
+        n, nt = self.shape = self.L.shape
+        full = np.ones(self.shape, dtype=bool)
+        self.picked, self.occupied, self.resident, self.known = (
+            full.copy() if a is None else np.asarray(a, dtype=bool)
+            for a in (picked, occupied, resident, known))
+        self.cols = np.arange(n)
+        self.w, self.b = self.cols // NB, self.cols % NB
+        self.cell = np.arange(n * nt).reshape(self.shape)            # number of each cell
+        self.label = pack_special_index(
+            np.arange(nt)[None], self.w[:, None], self.b[:, None], NW)
+        # the rows and slots in an order that has nothing to do with the rungs
+        rng = np.random.default_rng(n * nt)
+        c, t = np.argwhere(self.picked)[rng.permutation(int(self.picked.sum()))].T
+        self.t_i, self.w_i, self.b_i = t.copy(), self.w[c], self.b[c]
+        self.carrier = np.full(self.shape, -1)
+        self.carrier[c, t] = np.arange(len(c))
+        self.slot = np.full(self.shape, -1)
+        self.slot[self.resident] = rng.permutation(int(self.resident.sum()))
+        self.slots = self.slot[c, t]
+        self.betas = np.broadcast_to(betas, (NB, nt)).copy()
+        self.beta = self.betas[self.b_i, self.t_i]
+        self.base = rng.normal(size=len(c))
+        self.frozen = np.zeros(self.shape, dtype=bool) if frozen is None else frozen & self.picked
+        # what is not to be read is far off
+        self.ll_ref = self.L[c, t] - self.base + 1e3 * self.frozen[c, t]
+        self.row_cell = self.cell[c, t]
+        self.cached = np.where(self.picked & ~self.frozen, -1e3, self.L)
+        self.ledger = np.full((nt, NW, NB), -1.0)
+        self.ledger[np.arange(nt)[None], self.w[:, None], self.b[:, None]] = self.cell
+        self.prop = np.stack([self.ledger, 10 * self.ledger])
+        self.acc = np.stack([self.ledger, 20 * self.ledger])
+        n_slot = int(self.resident.sum())
+        self.bracket = {k: np.zeros(n_slot) for k in ("ll0", "led0", "rep0")}
+        self.bracket["spec"] = np.zeros(n_slot, dtype=np.int64)
+        for k, f in (("ll0", 1), ("led0", 2), ("rep0", 3)):
+            self.bracket[k][self.slot[self.resident]] = f * self.cell[self.resident]
+        self.bracket["spec"][self.slot[self.resident]] = self.label[self.resident]
+        c, t = np.argwhere(self.occupied).repeat(2, axis=0).T
+        self.sorter = _Sorter(t, self.w[c], self.b[c])
+        self.source_cell = self.cell[c, t]
+        self.move = GBSpecialStretchMove.__new__(GBSpecialStretchMove)
+        self.move.__dict__.update(
+            _backend_name="lisatools_cpu", use_gpu=False, name="block", branch_name="gb",
+            ntemps=nt, nwalkers=NW, num_bands=NB)
+        self.census = self.move._vertical_census_new(nt)
+
+    def sweep(self, u, window=False, swap_census=None):
+        self.move._temper_rng = _Rng(np.asarray(u, dtype=float))
+        table = (self.cols, self.carrier, self.occupied.copy(), self.cached, self.known.copy(),
+                 self.frozen.copy(), self.slot.copy())
+        if window:
+            with mock.patch.dict(os.environ, {"GB_CELL_LABEL_DEFERRED": "1"}):
+                self.sorter.begin_cell_label_window(self.label)
+        n_acc = self.move._vertical_swap_sweep(
+            self.sorter, self.betas, self.t_i, self.w_i, self.b_i, self.slots, self.beta,
+            self.ll_ref, self.ledger, self.prop, self.acc, self.bracket, table,
+            census=self.census, cell_ll_base=self.base, swap_census=swap_census)
+        self.sorter.flush_cell_labels(close=True)
+        self.move._vertical_census_flush(self.census)
+        self.table = table
+        return n_acc
+
+    def cells(self):
+        """The number of the cell that is on each rung now."""
+        nt = self.shape[1]
+        return self.ledger[np.arange(nt)[None], self.w[:, None], self.b[:, None]].astype(int)
+
+
+def _ladder(nt, ratio=1.7):
+    return ratio ** -np.arange(nt)
+
+
+class OrderTest(unittest.TestCase):
+
+    def test_the_hottest_state_reaches_the_cold_chain_in_one_pass(self):
+        """Every pair is accepted: the best state is on the hottest rung."""
+        nt = 24
+        block = _Block(np.arange(nt)[None], _ladder(nt))
+        self.assertEqual(block.sweep(np.full((1, nt - 1), 0.999)), nt - 1)
+        self.assertEqual(block.cells()[0].tolist(), [nt - 1, *range(nt - 1)])
+        # its sources and its row have come along
+        self.assertEqual(
+            block.sorter.temp_inds[block.source_cell == nt - 1].tolist(), [0, 0])
+        self.assertEqual(int(block.t_i[block.row_cell == nt - 1][0]), 0)
+
+    def test_the_same_order_as_eryn_with_the_same_numbers(self):
+        from eryn.moves.tempering import TemperatureControl
+
+        rng = np.random.default_rng(4)
+        for trial in range(40):
+            nt = int(rng.integers(2, 12))
+            betas, L = _ladder(nt), rng.normal(0, 2, (8, nt))
+            u = rng.random((8, nt - 1))
+            block = _Block(L, betas)
+            block.sweep(u)
+            # Eryn: one walker per column, the numbers handed out from the hottest pair down
+            control = TemperatureControl(1, 8, betas=betas, permute=False)
+            x = {"gb": (block.cell.T * 1.0).reshape(nt, 8, 1, 1).copy()}
+            draws = [u[None, :, c] for c in range(nt - 2, -1, -1)]
+            with mock.patch("numpy.random.uniform", lambda size: draws.pop(0)):
+                x = control.temperature_swaps(
+                    x, betas[:, None] * L.T, L.T.copy(), np.zeros((nt, 8)))[0]
+            np.testing.assert_array_equal(block.cells(), x["gb"][:, :, 0, 0].T)
+            np.testing.assert_array_equal(block.census["acc_by_rung"], control.swaps_accepted)
+
+    def test_every_pair_is_proposed_once_per_pass(self):
+        nt = 9
+        block = _Block(np.random.default_rng(1).normal(size=(6, nt)), _ladder(nt))
+        for n_pass in (1, 2, 3):
+            block.census = block.move._vertical_census_new(nt)
+            for _ in range(n_pass):
+                block.sweep(np.random.default_rng(n_pass).random((6, nt - 1)))
+            self.assertEqual(block.census["prop_by_rung"].tolist(), [6 * n_pass] * (nt - 1))
+            by_band = block.census["prop_by_bandrung_dev"]
+            np.testing.assert_array_equal(by_band, n_pass * np.outer([2, 2, 1, 1], np.ones(nt - 1)))
+            self.assertEqual(int(block.census["acc_by_bandrung_dev"].sum()), block.census["accepted"])
+
+    def test_the_pass_goes_on_below_a_pair_without_a_total(self):
+        """Nothing passes the unknown cell, and below it the pass starts anew."""
+        L = np.array([[0.0, 1.0, 2.0, 99.0, 4.0, 5.0]])
+        known = np.array([[1, 1, 1, 0, 1, 1]])
+        block = _Block(L, _ladder(6), known=known)
+        self.assertEqual(block.sweep(np.full((1, 5), 0.999)), 3)
+        self.assertEqual(block.cells()[0].tolist(), [2, 0, 1, 3, 5, 4])
+        self.assertEqual(block.census["prop_by_rung"].tolist(), [1, 1, 0, 0, 1])
+        self.assertEqual(block.census["unscorable"], 2)
+
+    def test_two_empty_cells_are_not_a_pair_and_do_not_stop_the_pass(self):
+        """The state on rung 5 comes down through the empty rungs 4 to 2."""
+        L = np.array([[1.0, 0.0, -9.0, -9.0, -9.0, 5.0, -9.0, -9.0]])
+        occupied = np.array([[1, 1, 0, 0, 0, 1, 0, 0]])
+        block = _Block(L, _ladder(8), occupied=occupied, picked=occupied)
+        block.sweep(np.full((1, 7), 0.999))
+        self.assertEqual(block.cells()[0].tolist(), [5, 0, 1, 2, 3, 4, 6, 7])
+        # (6, 7) is empty against empty: neither proposed nor counted as unknown
+        self.assertEqual(block.census["prop_by_rung"].tolist(), [1, 1, 1, 1, 1, 1, 0])
+        self.assertEqual(block.census["unscorable"], 0)
+
+    def test_the_cap_gate_can_only_refuse(self):
+        """It is asked pair by pair and told what was accepted, for its census."""
+        block, told = _Block(np.arange(5.0)[None], _ladder(5)), []
+        block.move._swap_cap_ok = lambda census, t_h, w_h, t_c, w_c, b: t_c != 1
+        block.move._cap_swap_apply = (
+            lambda census, t_h, w_h, t_c, w_c, b, accepted: told.append((int(t_c[0]), bool(accepted[0]))))
+        self.assertEqual(block.sweep(np.full((1, 4), 0.999), swap_census="census"), 3)
+        self.assertEqual(block.cells()[0].tolist(), [1, 0, 4, 2, 3])
+        self.assertEqual(told, [(3, True), (2, True), (1, False), (0, True)])
+        self.assertEqual(block.census["cap_vetoed"], 1)
+
+    def test_columns_do_not_mix(self):
+        rng = np.random.default_rng(8)
+        block = _Block(rng.normal(0, 5, (8, 6)), _ladder(6))
+        self.assertGreater(block.sweep(rng.random((8, 5))), 10)
+        np.testing.assert_array_equal(block.cells() // 6, np.arange(8)[:, None].repeat(6, 1))
+
+    def test_a_sweep_needs_the_total_of_the_whole_cell(self):
+        block = _Block(np.zeros((1, 3)), _ladder(3))
+        block.base = None
+        with self.assertRaisesRegex(ValueError, "cell_ll_base"):
+            block.sweep(np.zeros((1, 2)))
+
+
+class BalanceTest(unittest.TestCase):
+    """All arrangements of the cells of one ladder and all ways through a pass."""
+
+    def _transitions(self, L, occupied, betas):
+        nt = len(L)
+        states = list(itertools.permutations(range(nt)))
+        P = np.zeros((len(states), len(states)))
+        for i, state in enumerate(states):
+            for wanted in itertools.product((False, True), repeat=nt - 1):
+                # the textbook probabilities along this way; numbers just below and
+                # just above them, so that a wrong threshold shows
+                here, prob, u = list(state), 1.0, np.zeros((1, nt - 1))
+                for c in range(nt - 2, -1, -1):
+                    real = occupied[here[c]] or occupied[here[c + 1]]
+                    p = min(1.0, np.exp(
+                        (betas[c] - betas[c + 1]) * (L[here[c + 1]] - L[here[c]]))) if real else 0.0
+                    prob *= p if wanted[c] else 1.0 - p
+                    u[0, c] = min(p * (1 - 1e-9) if wanted[c] else p * (1 + 1e-9), 1.0)
+                    if wanted[c]:
+                        here[c], here[c + 1] = here[c + 1], here[c]
+                if prob == 0.0:
+                    continue
+                order = list(state)
+                block = _Block([[L[k] for k in order]], betas, picked=[[occupied[k] for k in order]],
+                               occupied=[[occupied[k] for k in order]])
+                block.sweep(np.where(u == 0.0, 1e-300, u))
+                after = tuple(order[k] for k in block.cells()[0])
+                self.assertEqual(after, tuple(here))
+                P[i, states.index(after)] += prob
+        weight = np.array([np.exp(sum(b * L[k] for b, k in zip(betas, s))) for s in states])
+        return P, weight / weight.sum()
+
+    def test_a_pass_keeps_the_joint_distribution(self):
+        cases = {"all occupied": ([0.3, -1.1, 0.9, 2.0], [1, 1, 1, 1]),
+                 "two empty": ([0.3, -1.1, -1.1, 2.0], [1, 0, 0, 1])}
+        for name, (L, occupied) in cases.items():
+            with self.subTest(name):
+                P, weight = self._transitions(L, occupied, _ladder(4))
+                np.testing.assert_allclose(P.sum(axis=1), 1.0, atol=1e-12)
+                np.testing.assert_allclose(weight @ P, weight, atol=1e-12)
+                # not a trivial statement: from most arrangements there are several ways
+                self.assertGreater((P > 1e-6).sum(axis=1).mean(), 2)
+
+    def test_one_pair_is_in_detailed_balance(self):
+        P, weight = self._transitions([0.4, -0.8], [1, 1], _ladder(2))
+        flow = weight[:, None] * P
+        self.assertGreater(flow[0, 1], 0.0)
+        np.testing.assert_allclose(flow, flow.T, atol=1e-14)
+
+
+class LedgerTest(unittest.TestCase):
+    """Random blocks with picked, unpicked, frozen, empty and absent cells."""
+
+    def _reference(self, block, u):
+        """The same pass, pair by pair on lists. Returns the cell and the bracket per rung."""
+        cells, brackets = block.cell.copy(), np.where(block.resident, block.cell, -1)
+        flat = {k: getattr(block, k).ravel() for k in ("L", "occupied", "resident", "known")}
+        for col, (row, held) in enumerate(zip(cells, brackets)):
+            for c in range(block.shape[1] - 2, -1, -1):
+                hot, cold = row[c + 1], row[c]
+                if not (flat["occupied"][hot] or flat["occupied"][cold]):
+                    continue
+                if not (flat["known"][hot] and flat["known"][cold]):
+                    continue
+                db = block.betas[block.b[col], c] - block.betas[block.b[col], c + 1]
+                if db * (flat["L"][hot] - flat["L"][cold]) < np.log(u[col, c]):
+                    continue
+                row[c], row[c + 1] = hot, cold
+                if flat["resident"][hot] != flat["resident"][cold]:
+                    held[c], held[c + 1] = held[c + 1], held[c]
+        return cells, brackets
+
+    def test_everything_follows_the_cells(self):
+        rng = np.random.default_rng(12)
+        accepted = one_sided = 0
+        for trial in range(300):
+            n, nt = int(rng.integers(1, 9)), int(rng.integers(2, 10))
+            occupied = rng.random((n, nt)) < 0.7
+            picked = occupied & (rng.random((n, nt)) < 0.7)
+            picked[0, 0] = occupied[0, 0] = True
+            resident = picked | (rng.random((n, nt)) < 0.7)
+            known = picked | (rng.random((n, nt)) < 0.8)
+            block = _Block(rng.normal(0, 2, (n, nt)), _ladder(nt), picked, occupied, resident, known,
+                           frozen=rng.random((n, nt)) < 0.2)
+            u, slot = rng.random((n, nt - 1)), block.slot.ravel().copy()
+            cells, brackets = self._reference(block, u)
+            accepted += block.sweep(u, window=bool(trial % 2))
+            one_sided += block.census.get("one_sided_bracket", 0)
+            t = np.broadcast_to(np.arange(nt), (n, nt))
+
+            np.testing.assert_array_equal(block.cells(), cells)
+            at = (t, block.w[:, None], block.b[:, None])
+            np.testing.assert_array_equal(block.prop[1][at], 10 * cells)
+            np.testing.assert_array_equal(block.acc[1][at], 20 * cells)
+            # the counts of births and deaths stay with the label
+            np.testing.assert_array_equal(block.prop[0][at], block.cell)
+            # sources and rows: the labels of the rung where their cell is
+            where = np.empty(n * nt, dtype=int)
+            where[cells.ravel()] = t.ravel()
+            np.testing.assert_array_equal(block.sorter.temp_inds, where[block.source_cell])
+            np.testing.assert_array_equal(
+                block.sorter.special_band_inds,
+                block.label.ravel()[block.source_cell // nt * nt + where[block.source_cell]])
+            np.testing.assert_array_equal(block.t_i, where[block.row_cell])
+            np.testing.assert_array_equal(block.beta, block.betas[block.b_i, block.t_i])
+            # the table of the block
+            _, carrier, occ, cached, scorable, frozen, ar_slot = block.table
+            np.testing.assert_array_equal(carrier >= 0, block.picked.ravel()[cells])
+            np.testing.assert_array_equal(block.row_cell[carrier[carrier >= 0]], cells[carrier >= 0])
+            np.testing.assert_array_equal(occ, block.occupied.ravel()[cells])
+            np.testing.assert_array_equal(scorable, block.known.ravel()[cells])
+            np.testing.assert_array_equal(ar_slot, slot[cells])
+            np.testing.assert_array_equal(frozen, block.frozen.ravel()[cells])
+            off = (carrier < 0) | frozen
+            np.testing.assert_array_equal(cached[off], block.L.ravel()[cells][off])
+            # every slot claims the label of its cell, with the opening values of that label
+            here = slot[cells]
+            has = here >= 0
+            np.testing.assert_array_equal(block.bracket["spec"][here[has]], block.label[has])
+            for key, factor in (("ll0", 1), ("led0", 2), ("rep0", 3)):
+                np.testing.assert_array_equal(
+                    block.bracket[key][here[has]], factor * brackets[has])
+        self.assertGreater(accepted, 1000)
+        self.assertGreater(one_sided, 100)
+
+    def test_the_credit_of_a_label_is_what_the_label_is_worth(self):
+        """The rule of ``_cell_ll_finalize`` after a pass: ledger at opening plus
+        the change of the label's total since then, jumps of the swaps included."""
+        rng = np.random.default_rng(2)
+        L = rng.normal(0, 3, (4, 7))
+        block = _Block(L, _ladder(7))
+        opened = {"ll0": L - 1.0, "led0": rng.normal(size=L.shape)}      # moved by 1 since
+        for key, values in opened.items():
+            block.bracket[key][block.slot] = values
+        slot = block.slot.ravel().copy()
+        self.assertGreater(block.sweep(rng.random((4, 6))), 5)
+        cells = block.cells()
+        s = slot[cells]
+        credit = block.bracket["led0"][s] + (L.ravel()[cells] - block.bracket["ll0"][s])
+        np.testing.assert_array_equal(block.bracket["spec"][s], block.label)
+        np.testing.assert_allclose(credit, opened["led0"] + L.ravel()[cells] - opened["ll0"])
+
+
+class UntriedPairsTest(unittest.TestCase):
+    """The move says so when no swap was tried between two temperatures."""
+
+    LOG = "lisatools.globalfit.moves.gbspecialstretch"
+
+    def setUp(self):
+        self.move = GBSpecialStretchMove.__new__(GBSpecialStretchMove)
+        self.move.__dict__.update(_backend_name="lisatools_cpu", name="in_model",
+                                  gf_stage_name="full_pe")
+
+    def _wanted(self, occupied, all_rungs="1"):
+        with mock.patch.dict(os.environ, {"GB_TEMPER_ALL_RUNGS": all_rungs}):
+            self.move._vertical_note_wanted(np.array(occupied, dtype=bool))
+        return self.move._vert_ladder_wanted
+
+    def test_a_pair_has_something_to_swap_with_a_source_on_either_side(self):
+        occupied = [[1, 0, 0, 0, 1], [1, 1, 0, 0, 0]]
+        self.assertEqual(self._wanted(occupied).tolist(), [2, 1, 0, 1])
+        self.assertEqual(self._wanted(occupied).tolist(), [4, 2, 0, 2])      # the next block
+        self.move._vertical_ladder_reset()
+        self.assertEqual(self._wanted(occupied, all_rungs="0").tolist(), [1, 0, 0, 0])
+
+    def test_the_old_sweep_would_have_been_reported(self):
+        tried = np.array([[7, 0, 5, 0], [2, 0, 0, 0]])
+        with self.assertLogs(self.LOG, level="WARNING") as cm:
+            self.move._warn_untried_pairs(np.array([3, 3, 3, 3]), tried)
+        self.assertIn("stage full_pe: no swap was tried in this propose between the "
+                      "temperatures 1-2, 3-4, although there were sources to swap in 3/3 ladders",
+                      cm.output[0])
+
+    def test_once_per_stage(self):
+        wanted, tried = np.array([1]), np.zeros((4, 1))
+        with self.assertLogs(self.LOG, level="WARNING") as cm:
+            for stage in ("gb_search_1", "gb_search_1", "full_pe", "full_pe"):
+                self.move.gf_stage_name = stage
+                self.move._warn_untried_pairs(wanted, tried)
+        self.assertEqual(["gb_search_1" in m for m in cm.output], [True, False])
+
+    def test_silent_when_there_is_nothing_to_say(self):
+        with self.assertNoLogs(self.LOG, level="WARNING"):
+            self.move._warn_untried_pairs(np.array([3, 0]), np.array([[1, 0]]))
+            self.move._warn_untried_pairs(None, np.zeros((1, 2)))        # no vertical swaps at all
+
+
+class FitTest(unittest.TestCase):
+    """A 2.5 day synthetic fit of four known binaries, two of them in one band.
+
+    Their move swaps by permuted walkers as a rule. Here it takes the vertical
+    pass instead, with the settings of the long runs for the galactic binaries.
+    """
+
+    NTEMPS = 5
+
+    @classmethod
+    def setUpClass(cls):
+        import h5py
+
+        from lisatools.globalfit.stock import erebor
+        from lisatools.globalfit.stock.erebor.transforms import (
+            McDistFdotAstroQuad, gb_amp_from_dist)
+
+        f0 = np.array([1.2, 1.21, 1.5, 1.8]) * 1e-3
+        d, mc, n = np.array([0.05, 0.05, 0.08, 0.1]), np.full(4, 0.4), 4
+        catalogue = dict(
+            Amplitude=gb_amp_from_dist(f0, mc, d), GW22FrequencySSBFrame=f0,
+            GW22FrequencyDerivativeSourceFrame=McDistFdotAstroQuad()(d, f0, mc, np.zeros(n))[2],
+            ChirpMassSSBFrame=mc, LuminosityDistance=d * 1e-3, TrueAnomaly=np.linspace(1, 4, n),
+            InclinationAngle=np.linspace(1, 2, n), PolarisationAngle=np.linspace(0.6, 2.2, n),
+            RightAscension=np.linspace(0.5, 5, n), Declination=np.linspace(-0.8, 0.8, n))
+        env = dict(
+            VGB_START_FACTOR="0", VGB_INMODEL_PROPOSAL="observable", VGB_INMODEL_OBSERVABLE_EIGEN="axis",
+            SIGHET_INFOMAT_ENGINE="lookup", VGB_TEMPER_VERTICAL="1", VGB_RUN_FANCY_TEMPERING="0",
+            GB_TEMPER_ALL_RUNGS="1", GB_TEMPER_VERTICAL_AT_REFIT="1", GB_SIGHET_REFRESH_EVERY="25",
+            VGB_TEMPER_CELL_ORDER="band")
+        cls.lines, handler = [], logging.Handler(level=logging.INFO)
+        handler.emit = lambda record: cls.lines.append((record.levelname, record.getMessage()))
+        name = "lisatools.globalfit.moves.gbspecialstretch"
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(os.environ, env), \
+                mock.patch("lisatools.detector.LINEAR_INTERP_TIMESTEP", 600.0):        # memory
+            os.makedirs(os.path.join(root, "catalogues"))
+            with h5py.File(os.path.join(
+                    root, "catalogues", "vgb_cat_mojito_lite_processed.hdf5"), "w") as f:
+                for key, value in catalogue.items():
+                    f[f"Binaries/{key}"] = value
+            fit = erebor.vgb_lite(data_mode="synthetic", mojito_data_path=root,
+                                  file_store_dir=os.path.join(root, "out") + os.sep)
+            g, vgb = fit.general, fit.vgb
+            g.nf, g.nt, g.dt, g.min_freq, g.max_freq = 720, 60, 5.0, 7e-4, 2.4e-3
+            g.nwalkers, g.num_iterations, g.random_seed = 2, 6, 3
+            vgb.chirp_mass_basis, vgb.ntemps = True, cls.NTEMPS
+            vgb.betas = 0.8 ** np.arange(cls.NTEMPS)
+            vgb.num_repeat_proposals, vgb.fdot_astro_ratio_max = 60, 6.0e4
+            vgb.sighet_ref_build = vgb.sighet_anchor_engine = "lookup"
+            fit.build()
+            log = logging.getLogger(name)
+            log.addHandler(handler)
+            cls.addClassCleanup(log.removeHandler, handler)
+            cls.addClassCleanup(log.setLevel, log.level)
+            log.setLevel(logging.INFO)
+            cls.credited, cls.direct = [], []
+            for model, state in fit.sample(store=False):
+                cls.credited.append(np.array(state.log_like).ravel())
+                cls.direct.append(np.array(model.analysis_container_arr.likelihood()).ravel())
+            cls.band_info = {k: np.array(v) for k, v in state.sub_states["vgb"].band_info.items()
+                             if k.startswith("band_swaps")}
+
+    def test_the_credited_likelihood_is_the_one_of_the_residual(self):
+        """A state that is credited to the wrong rung, or without the jump of its
+        swap, shows up as a difference; from 1e-4 on the move warns and starts
+        again from the residual."""
+        for sign in ("drift", "measurement unavailable", "no swap was tried"):
+            self.assertEqual([m for level, m in self.lines if level == "WARNING" and sign in m], [])
+        np.testing.assert_allclose(self.credited, self.direct, rtol=0, atol=1e-6)
+        self.assertGreater(np.ptp(np.array(self.credited)), 1.0)
+
+    def test_every_pair_was_tried_in_every_block(self):
+        census = [m for _, m in self.lines if m.startswith("[GB_VERT")]
+        self.assertGreater(len(census), 6)
+        for line in census:
+            self.assertIn("(3 sweep(s))", line)              # at opening and after 25 and 50 repeats
+            self.assertIn("ALL-RUNGS on, 0 pair(s) dropped as unpriceable", line)
+            pairs = [p.split(": ") for p in line.split("per rung pair -- ")[1].split("; ")]
+            self.assertEqual([p[0] for p in pairs], [f"T{i}-T{i + 1}" for i in range(self.NTEMPS - 1)])
+            self.assertEqual(len({p[1].split("/")[1] for p in pairs}), 1, line)
+        total = [sum(int(m.split(f"{word} ")[1].split()[0]) for m in census)
+                 for word in ("proposed", "accepted")]
+        self.assertGreater(total[1], 50)
+        # and the store has them all
+        self.assertEqual([int(self.band_info[f"band_swaps_{word}"].sum())
+                          for word in ("proposed", "accepted")], total)
+
+
+if __name__ == "__main__":
+    unittest.main()

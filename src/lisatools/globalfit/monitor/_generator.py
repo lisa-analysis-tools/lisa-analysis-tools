@@ -549,6 +549,7 @@ RUN_LABEL, RUN_KIND = _run_identity(_base)
 # tag), so a legend reads "9mo_v9 ... / 6mo ...". An empty list (the default)
 # leaves every figure and caption exactly as before.
 from lisatools.globalfit.monitor import _add_info as _add  # noqa: E402
+from lisatools.globalfit.monitor import _swaps  # noqa: E402
 
 ADD_BASE_LABEL = _arm_tag(RUN_KIND)
 ADDED = _add.load_added_runs(_add.parse_add_info(base_run_dir=RUN_DIR),
@@ -7836,7 +7837,6 @@ _GATE_CELLLL_EXC = re.compile(
 _GATE_VERT = re.compile(
     r"\[GB_VERT (\w+)\][^\n]*?proposed (\d+) accepted (\d+)")
 _GATE_VERT_DROP = re.compile(r"ALL-RUNGS on, (\d+) pair\(s\) dropped")
-_GATE_RUNGPAIR = re.compile(r"T(\d+)-T(\d+): (\d+)/(\d+)")
 _GATE_IMCONV = re.compile(
     r"\[GB_IMCONV (\w+)\] (\w+) calibration: repeats p10/p50/p90/max = "
     r"(\d+)/(\d+)/(\d+)/(\d+), AT FLOOR \(<=(\d+)\) (\d+) \(([\d.]+)%\)")
@@ -7858,7 +7858,7 @@ _g_ll_exc = {}        # move -> [ratio, ...]
 _g_ll_cold = {}       # move -> cold-rung exceedances
 _g_vert = {}          # move -> [(proposed, accepted), ...]
 _g_drop = 0
-_g_rung = {}          # cold rung -> [accepted, proposed]
+_g_rung = {}          # move -> (accepted, tried), every pair of the ladder
 _g_imconv = {}        # (move, cls) -> [(p50, floor, atfloor_pct), ...]
 _g_armed = {}
 _g_stage_lines = []
@@ -7886,9 +7886,11 @@ if log_text:
             (int(_m.group(2)), int(_m.group(3))))
     for _m in _GATE_VERT_DROP.finditer(log_text):
         _g_drop += int(_m.group(1))
-    for _m in _GATE_RUNGPAIR.finditer(log_text):
-        _r = _g_rung.setdefault(int(_m.group(1)), [0, 0])
-        _r[0] += int(_m.group(3)); _r[1] += int(_m.group(4))
+    try:
+        _nt_gb = g["sub_backend/gb/band_temps"].shape[-1]
+    except KeyError:
+        _nt_gb = None
+    _g_rung = _swaps.swap_counts(log_text, _nt_gb)
     for _m in _GATE_IMCONV.finditer(log_text):
         _g_imconv.setdefault((_m.group(1), _m.group(2)), []).append(
             (int(_m.group(4)), int(_m.group(7)), float(_m.group(9))))
@@ -7970,18 +7972,7 @@ if _g_shut or _g_vert or _g_ll_unit or _g_imconv:
     ax[1].set_ylabel("% exceeding")
 
     # --- 3. the vertical ladder, per rung pair --------------------------
-    if _g_rung:
-        _ks = sorted(_g_rung)
-        _acc = [100.0 * _g_rung[k][0] / max(_g_rung[k][1], 1) for k in _ks]
-        ax[2].plot(_ks, _acc, marker="o", ms=3, color=CYAN)
-        ax[2].axhline(95.0, color=RED, ls="--", lw=1)
-        ax[2].text(0.02, 0.05, "→95% would mean empty↔empty leaked in",
-                   color=RED, fontsize=7, transform=ax[2].transAxes)
-        ax[2].set_ylim(0, 105)
-        ax[2].set_xlabel("cold rung of the pair (T→T+1)")
-    else:
-        ax[2].text(0.5, 0.5, "no [GB_VERT] rung-pair data", ha="center",
-                   va="center", color=DIM, transform=ax[2].transAxes)
+    _swaps.draw_swaps(ax[2], _g_rung, red=RED, dim=DIM)
     ax[2].set_title("vertical swap acceptance per rung pair")
     ax[2].set_ylabel("% accepted")
 
@@ -8101,12 +8092,15 @@ is this moving relative to that baseline.
 <b>Third:</b> vertical-swap acceptance per rung pair. It should rise smoothly
 with temperature; a pair approaching 100% would mean empty&harr;empty pairs
 leaked into the proposal set, which are accepted unconditionally and would
-collapse that band's ladder.
+collapse that band's ladder. A red cross is a pair that a move never tried:
+nothing gets past it, and the rungs above it do not reach the cold chain
+through that move. The table below has the number of tries.
 <b>Right:</b> in-model repeats per provenance class against the floor
 (window+1). A bar sitting ON its floor marker means the window is a fixed
 budget those rows serve out rather than a measurement &mdash; the reason the
 survivor window went 100&nbsp;&rarr;&nbsp;50.</div></div>
 {GATES_TABLE}
+{_swaps.swap_table(_g_rung)}
 {_stage_html}
 </section>
 """
