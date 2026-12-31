@@ -3,7 +3,7 @@
     python waveform_gpu.py          about three minutes (estimate), on the first GPU
     python waveform_gpu.py cpu      the same without a GPU, to test this program
 
-Run it in any folder, with GBGPU `new-waveform` and lisatools `all-open-changes` installed. Every
+Run it in any folder, with GBGPU `fd-closed-form` and lisatools `all-open-changes` installed. Every
 line "== waveform, ..., limit ..." is one check: the number, its limit, and ok or NOT OK. A check
 that fails does not stop the others. Exit code 0 means that all are ok.
 
@@ -16,6 +16,9 @@ for every frequency, which shows the size of this rounding: 6e-8 of the norm for
 <h|h> for likelihoods, 8e-6 for the F-statistic, which solves for four amplitudes, and 1e-4 of the
 diagonal for information matrices, which are made of small differences. The limits are ten times this,
 or a little more. The largest values come from the binary at 0.5 mHz, which is weak in these data.
+
+THE FREQUENCY KERNELS are those of GBFDComputations. Their templates also have to be those of GBGPU: the abrupt start
+and end of the data are in closed form in both.
 
 THE GROUPS. gather_gb_samples runs on a synthetic chain, on the CPU and on the GPU, and must give the
 same groups, sample for sample. The groups that the old waveform gave are stored in this file.
@@ -39,6 +42,7 @@ import numpy as np
 GPU = sys.argv[1:] != ["cpu"]
 GROUPS_OF_THE_OLD_WAVEFORM = "6572c3b219b863fd 5430b6aa346a453b"  # the chain, and its groups
 TEMPLATES, NUMBERS, FSTAT, MATRICES = 1e-6, 1e-5, 1e-4, 1e-3  # see above
+ENDS = 3e-3  # two ways to the same template: 9e-4 on the CPU, from the fewer times that GBGPU takes at 20 mHz
 results = []
 
 
@@ -71,13 +75,14 @@ try:
     else:
         xp_two = np
     import gbgpu
-    from gbgpu.gbcomps import GBWDMComputations
+    from gbgpu.gbcomps import GBFDComputations, GBWDMComputations
     from gbgpu.gbgpu import GBGPU
     from gbgpu.thirdbody import GBGPUThirdBody
     from gbgpu.utils.utility import get_N
     from lisatools.detector import EqualArmlengthOrbits, ESAOrbits
-    from lisatools.domains import WDMSettings
+    from lisatools.domains import FDSettings, WDMSettings
     from lisatools.globalfit import gathergalaxy
+    from lisatools.response.tdiconfig import TDIConfig
     from lisatools.sources.gb import GBXYZTDIWaveform
     from lisatools.utils.constants import YRSID_SI
 
@@ -344,6 +349,7 @@ class Holder:
     def __init__(self, xp, data, inverse):
         self.linear_data_arr = [xp.ascontiguousarray(xp.asarray(data)).ravel()]
         self.linear_psd_arr = [xp.ascontiguousarray(xp.asarray(inverse)).ravel()]
+        self.acs_total_entries = 1
 
     def __len__(self):
         return 1
@@ -395,12 +401,45 @@ def wavelets():
             small(f"wavelet kernels, {name}", np.abs(two[name] - one[name]).max() / np.abs(one[name]).max(), NUMBERS, "of the largest")
 
 
+# ---- 6. the frequency-domain kernels, with the abrupt start and end of the data in closed form
+def frequency_kernels():
+    """Templates and inner products of GBFDComputations, and the same templates from GBGPU."""
+    out, rng, N = [{}, {}], np.random.default_rng(8), 1024
+    inverse = (np.array([[1.0, -0.3, -0.2], [-0.3, 1.2, -0.3], [-0.2, -0.3, 0.9]])[:, :, None] * np.full(LENGTH, 1e42))[None]
+    data = None
+    for i, (backend, xp) in enumerate(SIDES):
+        with check("frequency kernels"):
+            orbits, rows = make_orbits(ESAOrbits, backend), for_side(i, SOURCES)
+            comp = GBFDComputations(FDSettings(LENGTH, 1 / T, force_backend=backend), START, N_sparse=N, orbits=orbits,
+                                    tdi_config=TDIConfig("2nd generation", force_backend=backend), force_backend=backend)
+            templates = xp.zeros((len(rows), 3, LENGTH), dtype=complex)
+            comp.fill_global(rows, templates, data_index=xp.arange(len(rows), dtype=xp.int32))
+            out[i]["template"] = host(templates)
+            if data is None:
+                data = out[0]["template"].sum(0)
+                data = (data + 0.01 * np.abs(data).max() * (rng.normal(size=data.shape) + 1j * rng.normal(size=data.shape)))[None]
+            comp.get_ll_fd(rows, Holder(xp, data, inverse))
+            out[i]["inner products"], out[i]["norm"] = np.array([host(comp.d_h_out), host(comp.d_h_im_out), host(comp.h_h_out)]), host(comp.h_h_out)
+            gb, other = GBGPU(orbits=orbits, force_backend=backend, t0=START), rows.copy()
+            other[:, 4] *= -1  # GBGPU has the other sign of the phase
+            gb.run_wave(*other.T, T=T, dt=DT, tdi2=True, N=N)
+            first = host(gb.start_inds)
+            out[i]["GBGPU"] = np.array([h[:, f : f + N] for h, f in zip(out[i]["template"], first)]), host(gb.XYZf)
+    one, two = out
+    with check("frequency kernels, template"):
+        small("frequency kernels, template", apart(two["template"], one["template"]), TEMPLATES)
+    with check("frequency kernels, inner products"):
+        small("frequency kernels, inner products", np.abs((two["inner products"] - one["inner products"]) / one["norm"]).max(), NUMBERS, "of <h|h>")
+    with check("frequency kernels against GBGPU"):
+        small("frequency kernels against GBGPU, both on the GPU", apart(*two["GBGPU"]), ENDS, "0.04 without the closed form for the ends")
+
+
 def main():
     if GPU:
         name = xp_two.cuda.runtime.getDeviceProperties(0)["name"].decode()
         print(f"== waveform, on {name}, backend {TWO}, gbgpu {gbgpu.__version__}")
     begin = time.perf_counter()
-    for part in (templates, likelihoods, lisatools_class, wavelets, speed, groups):
+    for part in (templates, likelihoods, lisatools_class, wavelets, frequency_kernels, speed, groups):
         with check(part.__name__):
             part()
         print(f"   {part.__name__}: done after {time.perf_counter() - begin:.0f} s", flush=True)

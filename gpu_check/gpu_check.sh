@@ -44,7 +44,7 @@ get GPUBackendTools tidy GPUBackendTools spline
 get Eryn tidy Eryn dev
 get lisa-analysis-tools all-open-changes LISAanalysistools dev
 get BBHx physics-checks BBHx dev
-get GBGPU new-waveform GBGPU dev
+get GBGPU fd-closed-form GBGPU dev
 say "$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | head -1)"
 CUDA=$(nvcc --version | sed -n 's/.*release \([0-9]*\)\..*/\1/p')
 say "nvcc $(nvcc --version | sed -n 's/.*release \([0-9.]*\).*/\1/p')"
