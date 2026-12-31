@@ -230,8 +230,9 @@ def write_seconds(group, row, seconds):
         part.attrs.update(description="Seconds that each move took, for each row of the samples",
                           use=INFORMATION, format=FORMAT)
         part.create_dataset("moves", shape=(0,), maxshape=(None,), chunks=(64,), dtype=_TEXT)
-        table = part.create_dataset("table", shape=(0, 0), maxshape=(None, None), chunks=(256, 16),
-                                    dtype="f4", fillvalue=np.nan, compression="gzip")
+        # Not compressed: a compressed chunk moves whenever a row is added, and its old place is lost.
+        table = part.create_dataset("table", shape=(0, 0), maxshape=(None, None), chunks=(64, 16),
+                                    dtype="f4", fillvalue=np.nan)
         table.attrs.update(units="s", axes="row, move")
     names, table = part["moves"], part["table"]
     if not seconds:

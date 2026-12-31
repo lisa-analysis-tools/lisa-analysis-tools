@@ -279,12 +279,11 @@ class SecondsTest(TimerCase):
     def test_it_is_small_and_goes_into_a_shared_copy(self):
         _stores.make_store(self.path, 1, ["psd"])
         moves = {f"move_number_{i}": 1.0 + i for i in range(15)}
-        with h5py.File(self.path, "a") as f:
-            before = f.id.get_filesize()
-            for row in range(1000):
+        before = os.path.getsize(self.path)
+        for row in range(300):                          # as a run does it: open, save, close
+            with h5py.File(self.path, "a") as f:
                 write_seconds(f["global_fit"], row, {k: v + row * 1e-3 for k, v in moves.items()})
-            f.flush()
-            self.assertLess(f.id.get_filesize() - before, 100 * 1000)
+        self.assertLess(os.path.getsize(self.path) - before, 100 * 300 + 8000)
         target = os.path.join(self.folder, "copy.h5")
         copy_for_sharing(self.path, target)
         self.assertEqual(lisatools.open_store(target).seconds_per_move().move_number_3[0], 4.0)
