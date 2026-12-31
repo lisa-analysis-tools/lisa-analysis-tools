@@ -5,7 +5,7 @@ ladder of a run that is started again.
     python swap_prices.py cpu            6 temperatures, 2 rows, about six minutes
     python swap_prices.py cpu 24 1       other numbers of temperatures and rows
 
-Run it in the folder of lisatools, with #106 up to "a restarted run keeps the adapted temperatures".
+Run it in the folder of lisatools, with #106, and with or without the factor for the free places (#150).
 Exit code 0 and no line with NOT OK is a good result.
 
 A synthetic fit of five galactic binaries in three days of data, births and deaths on, with 60
@@ -32,6 +32,7 @@ for 2,000 ladders of made-up cells as well.
 THE SECOND START. The first run is started again from its store, in a new process, up to its first
 proposal. It must begin with the band temperatures of the last stored row, bit for bit.
 """
+import copy
 import json
 import logging
 import os
@@ -193,14 +194,17 @@ def one_fit(gpu, ntemps, rows, out, root):
             note("before", abs(block["ll_ref"] - exact_now(block)), block["t_i"])
         return refer(self, *args, **kwargs)
 
-    def audited_decide(L, occupied, scorable, dbeta, log_u, xp, veto=None):
-        answer = decide(L, occupied, scorable, dbeta, log_u, xp, veto=veto)
+    def audited_decide(L, occupied, scorable, dbeta, log_u, xp, veto=None, **places):
+        # a pass is decided on the host and carries the number of sources on: a copy for the second one
+        again = copy.deepcopy(places)
+        answer = decide(L, occupied, scorable, dbeta, log_u, xp, veto=veto, **places)
         t, w = now(), worst[at["where"]]
-        carrier, frozen = at["table"][1], at["table"][5]
-        off = xp.where(carrier >= 0, at["exact"][xp.maximum(carrier, 0)] - L, 0.0)
+        carrier, frozen, slot, exact = (
+            host(a) if xp is np else a for a in (*(at["table"][k] for k in (1, 5, 6)), at["exact"]))
+        off = xp.where(carrier >= 0, exact[xp.maximum(carrier, 0)] - L, 0.0)
         note(at["where"], xp.abs(off[carrier >= 0]), xp.where(carrier >= 0)[1])
         w["frozen"] += int(frozen.sum())
-        other = decide(L + off, occupied, scorable, dbeta, log_u, xp)
+        other = decide(L + off, occupied, scorable, dbeta, log_u, xp, **again)
         w["proposed"] += int(answer[1].sum())
         w["changed"] += int((answer[2] ^ other[2]).sum())
         # what the error of two neighbours does to the logarithm of the swap ratio
@@ -213,7 +217,7 @@ def one_fit(gpu, ntemps, rows, out, root):
         u["pairs"] += host(answer[3].sum(axis=0))
         u["nothing"] += host(answer[4].sum(axis=0))
         u["wanted"] += host((occupied[:, 1:] | occupied[:, :-1]).sum(axis=0))
-        u["without_slot"] += int((scorable & (at["table"][1] < 0) & (at["table"][6] < 0)).sum())
+        u["without_slot"] += int((scorable & (carrier < 0) & (slot < 0)).sum())
         u["empty"] += int((~scorable & ~occupied).sum())
         u["occupied"] += int((~scorable & occupied).sum())
         at["audit time"] = now() - t
@@ -248,12 +252,19 @@ def one_fit(gpu, ntemps, rows, out, root):
     total = time.perf_counter() - start
     # the decision of a pass for many ladders at once
     xp, rng, many = cupy if gpu else np, np.random.default_rng(0), []
-    cells = [xp.asarray(a) for a in (
-        rng.normal(size=(2000, 24)), rng.random((2000, 24)) < 0.5, np.ones((2000, 24), dtype=bool),
-        np.full((2000, 23), 0.05), np.log(rng.random((2000, 23))))]
+    held = rng.poisson(0.7, (2000, 24))
+    cells = (rng.normal(size=(2000, 24)), held > 0, np.ones((2000, 24), dtype=bool),
+             np.full((2000, 23), 0.05), np.log(rng.random((2000, 23))))
+    down = [xp.asarray(a) for a in cells[:4]]
     for _ in range(12):
         begin = now()
-        decide(*cells, xp)
+        if hasattr(gbs, "_FreePlaces"):
+            table = [host(a) for a in down]                          # as in _vertical_swap_sweep
+            up = decide(*table, cells[4], np, places=gbs._FreePlaces(
+                10000, held.sum(axis=0)[:, None], held, np.zeros(2000, dtype=int)))
+            [xp.asarray(a) for a in up]
+        else:                                                        # lisatools before that factor
+            decide(*down, xp.asarray(cells[4]), xp)
         many.append(now() - begin)
     credit = [float(m) for _, line in lines if "[GB_ORTHO_LL" in line
               for m in re.findall(r"discrepancy mean \S+ max (\S+)", line)]
