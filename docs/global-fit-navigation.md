@@ -652,7 +652,7 @@ sites in the tree are a fair proxy for importance.
 | `[GB_ACCEPT rj-split <move>] ...` / `[GB_ACCEPT in_model]` | `gbspecialstretch.py` | births / deaths proposed vs accepted per rung and cold, PER RANK |
 | `[GB_IMGROUP <move>] pass k: cold dlnL +x over N occupied sub-band(s); shut/open` | `gbspecialstretch.py` | the level-2 passes of the pure in-model moves |
 | `[GB_IMCONV ...]` | `gbspecialstretch.py` | level-1 convergence census (survivors / newborns, at-floor fraction); emitted by the RJ moves' repeat blocks only, never by the pure `in_model*` moves |
-| `[GB_VERT] ...` | `gbspecialstretch.py` | vertical swap census (priced / unpriceable pairs, acceptance) |
+| `[GB_VERT] ...` | `gbspecialstretch.py` | vertical swap census (priced / unpriceable pairs, acceptance, accepted/tried per pair of temperatures) |
 | `[GB_CELL_LL]`, `[GB_ORTHO_LL]`, `incremental ll drift X after proposal; rebuilding log_like from the residual`, `ll AUDIT`, `DELTA-vs-DELTA` | `gbspecialstretch.py` | GB bookkeeping / sig-het accuracy audits. Stored lnL is rebuilt from the residual every propose, so the drift line measures the ledger, not the store. |
 | `[GB_CHOL_CACHE] refreshed N sources in X s` / hits / misses / `DISABLED` | `gb_chol_cache.py` | the proposal-factor cache; `DISABLED` must never appear |
 | `[GB_STALE_POOL`, `active buffer slot(s) share a cell label` | `gbspecialstretch.py` | must never appear (slot-map guards) |

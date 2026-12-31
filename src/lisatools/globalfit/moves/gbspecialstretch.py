@@ -23016,11 +23016,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             # cells co-resident, which is what GB_TEMPER_CELL_ORDER buys.
             # Low availability here means the ordering is not delivering and
             # the acceptance rate below is measured on a tiny sample.
+            # EVERY pair is printed, 0/0 too: a pair left out of this line is
+            # left out of every plot made from it.
             _rungs = "; ".join(
                 f"T{i}-T{i+1}: {int(a)}/{int(p)}"
                 for i, (a, p) in enumerate(
                     zip(_cn["acc_by_rung"], _cn["prop_by_rung"]))
-                if p > 0
             )
             logger.info(
                 f"[GB_VERT {self.name}] order={getattr(self, 'temper_cell_order', '?')} "
@@ -23046,7 +23047,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     f"bracket(s) | "
                     if _vert_all_rungs_on() else ""
                 )
-                + f"per rung pair -- {_rungs or 'none'}"
+                + f"per rung pair -- {_rungs}"
             )
 
 
