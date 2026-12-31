@@ -233,7 +233,7 @@ the cadence knob also sets the adaptation cadence.
 | `residual_snapshot.py` | `globalfit/` | `<store>_residual_snapshot.npz` every `GF_RESIDUAL_SNAPSHOT_EVERY` rows (default 3, not in the launcher; 0 = off), every cold walker since 1f1289cf; what the monitor's residual panels draw. |
 | `legs.py` | `globalfit/` | `LegCursor`, `leg_ends_from_names`; resume by the saved-after NAME. |
 | `noise_ratchet.py` | `globalfit/` | the galfor ratchet (nudge / hold / release). Dropped from production 2026-10-03; the 6mo store's `gb_search_3` still carries it. |
-| `wdm_lookup_store.py` | `lisatools/` | find-or-build of the EMRI / SOBBH lookup tables (`EMRI_DIRECT_TABLE`, run-folder canonical name, lock + atomic rename). |
+| `wdm_lookup_store.py` | `lisatools/` | find-or-build of the EMRI / SOBBH lookup tables (`EMRI_DIRECT_TABLE`, else the file in the run folder, else one that all runs of a user share in `LISATOOLS_LOOKUP_TABLE_DIR`, by default `~/.cache/lisatools/lookup_tables`; lock + atomic rename). |
 
 ### 2.7 Run loop, ranks, GPUs
 
