@@ -32,6 +32,15 @@
    user/legacy
 
 .. toctree::
+   :maxdepth: 1
+   :caption: How to:
+
+   howto/add_a_source
+   howto/three_ways_in
+   howto/ranks_and_gpus
+   howto/read_a_store
+
+.. toctree::
    :maxdepth: 2
    :caption: Workshop tutorials:
 
@@ -67,3 +76,10 @@ the LATW repository itself:
    devguides/global-fit-launch
    devguides/stock-stages-and-moves
    devguides/multigpu-cluster-validation
+
+.. toctree::
+   :maxdepth: 1
+   :caption: About:
+
+   about/known_issues
+   about/todos

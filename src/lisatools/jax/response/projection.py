@@ -29,6 +29,7 @@ from typing import Tuple
 import jax
 import jax.numpy as jnp
 
+from ..configure import configure_jax
 from .base import JaxAmpPhaseSource
 from lisatools.jax.orbits import OrbitsWrapJAX
 from .tdi_config import TDIConfigWrapJAX
@@ -60,6 +61,7 @@ def get_sky_vectors(params: jnp.ndarray, source: JaxAmpPhaseSource
     Returns:
         tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]: ``(k, u, v)``, each ``(3,)``.
     """
+    configure_jax()
     inc_i, psi_i, lam_i, beta_i = source.get_sky_indices()
     beta = params[beta_i]
     lam = params[lam_i]
@@ -182,6 +184,7 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
     num_channels = tdi_config.num_channels
 
     # Force ``t`` to at least 1D so the reductions broadcast cleanly.
+    configure_jax()
     t = jnp.asarray(t)
 
     # Per-channel accumulators (complex). Build as a list and stack

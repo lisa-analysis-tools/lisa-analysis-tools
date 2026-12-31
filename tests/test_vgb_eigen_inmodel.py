@@ -257,17 +257,26 @@ class PerBlockTableGateTest(unittest.TestCase):
             name="vgb",
             _infomat_freqs_sorted="stale",
             _infomat_chol_sorted="stale",
+            _per_leaf_fill=True,
         )
         s._refresh_infomat_table = lambda *a: calls.append("refresh")
+        # the real gate of the proposal-factor cache: never for a branch with
+        # per-leaf fills, also when the cache is switched on
+        s._chol_cache = types.MethodType(GBSpecialBase._chol_cache, s)
         bs = types.SimpleNamespace(
             build_infomat_index=lambda *a: calls.append("index"),
             index_friends=lambda *a: calls.append("friends"),
         )
         assert "GB_INFOMAT_PER_BLOCK" not in os.environ
-        GBSpecialBase._ensure_proposal_tables(s, None, bs)
-        self.assertEqual(calls, [])
-        self.assertIsNone(s._infomat_freqs_sorted)
-        self.assertIsNone(s._infomat_chol_sorted)
+        for cache in ("0", "1"):
+            s._tables_indexed = False
+            s._infomat_freqs_sorted = s._infomat_chol_sorted = "stale"
+            with self.subTest(GB_CHOL_CACHE=cache), \
+                    mock.patch.dict(os.environ, {"GB_CHOL_CACHE": cache}):
+                GBSpecialBase._ensure_proposal_tables(s, None, bs)
+                self.assertEqual(calls, [])
+                self.assertIsNone(s._infomat_freqs_sorted)
+                self.assertIsNone(s._infomat_chol_sorted)
 
 
 # ---------------------------------------------------------------------------
@@ -403,7 +412,7 @@ def _factor_stub(container, **over):
     s._infomat_route_check = lambda *a, **k: None
     for name in ("_compute_proposal_cholesky", "_infomat_jacobian",
                  "_infomat_phys_inds", "_obs_eigen_mode",
-                 "_eigen_axes_from_info"):
+                 "_eigen_axes_from_info", "_chol_cache"):
         setattr(s, name, types.MethodType(getattr(GBSpecialBase, name), s))
     for k, v in over.items():
         setattr(s, k, v)

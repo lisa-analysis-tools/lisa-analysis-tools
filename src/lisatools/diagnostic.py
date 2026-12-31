@@ -21,12 +21,11 @@ Entry points:
 from __future__ import annotations
 
 import os
+import sys
 import warnings
-from typing import Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
-import matplotlib.pyplot as plt
 import numpy as np
-from eryn.utils import TransformContainer
 
 try:
     import cupy as cp
@@ -40,6 +39,10 @@ from . import domains
 from .datacontainer import DataResidualArray
 from .sensitivity import SensitivityMatrix, SensitivityMatrixBase, get_sensitivity
 from .utils.utility import get_array_module
+
+if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
+    from eryn.utils import TransformContainer
 
 # ``inner_product`` folds ``sig1.conj() * sig2 * invC`` into one reusable buffer
 # instead of allocating two temporaries per channel pair. The operations and
@@ -434,11 +437,9 @@ def inner_product(
     # remove from cupy if needed -- but skip the concretization for jax
     # arrays / tracers (calling ``.item()`` inside ``jax.grad`` raises a
     # ``ConcretizationTypeError`` and would drop the trace).
-    try:
-        import jax
-        _is_jax = isinstance(out, (jax.Array, jax.core.Tracer))
-    except (ImportError, ModuleNotFoundError):
-        _is_jax = False
+    # Such an array exists only if jax is loaded already.
+    jax = sys.modules.get("jax")
+    _is_jax = jax is not None and isinstance(out, (jax.Array, jax.core.Tracer))
     # A batched call returns one value per source, so it stays an array on
     # whatever backend it was computed on -- only the scalar (unbatched) case
     # is concretized to a Python/NumPy number as before.
@@ -965,9 +966,10 @@ def info_matrix(
     (:func:`~lisatools.globalfit.moves.eigen_refresh.eigen_table_from_waveform`).
 
     Args:
-        eps: Absolute **derivative** step size. A ``float`` applies to every parameter;
-            an array is paired positionally with ``deriv_inds`` (``eps[k]`` is the step
-            of parameter ``deriv_inds[k]``).
+        eps: Absolute **derivative** step size. A number applies to every parameter. An
+            array has one step per parameter, ``len(params)``, also with a subset in
+            ``deriv_inds``; or one per entry of ``deriv_inds``, in that order, when that
+            is shorter.
         waveform_model: Callable waveform generator with signature
             ``(*params, *waveform_args, **waveform_kwargs)`` (see :func:`h_var_p_eps`).
         params: Source parameters (``np.ndarray``).
@@ -1007,8 +1009,16 @@ def info_matrix(
 
     num_info_params = len(deriv_inds)
 
-    if isinstance(eps, float):
-        eps = np.full_like(params, eps)
+    eps = np.asarray(eps, dtype=float)
+    if eps.ndim == 0:
+        eps = np.full(num_info_params, float(eps))
+    elif len(eps) == num_params:
+        eps = eps[np.asarray(deriv_inds, dtype=int)]
+    elif len(eps) != num_info_params:
+        raise ValueError(
+            f"eps has {len(eps)} steps: expected one, {num_params} (one per parameter) or "
+            f"{num_info_params} (one per entry of deriv_inds)."
+        )
 
     # collect derivatives over the variables of interest
     dh = []
@@ -1218,6 +1228,8 @@ def plot_covariance_contour(
         )
 
     if ax is None:
+        import matplotlib.pyplot as plt
+
         fig, ax = plt.subplots(1, 1)
     else:
         fig = None

@@ -530,12 +530,19 @@ class EndToEndGridFitTest(unittest.TestCase):
             use_cupy=False, floor_eps=0.1, comb_weight=0.0,
             tobs=self.TOBS_E2E)
         self.assertIsNotNone(cont)
-        x = np.asarray(cont.rvs(size=(512,)))
-        self.assertEqual(x.shape, (512, 9))
+        n = 4096
+        x = np.asarray(cont.rvs(size=(n,)))
+        self.assertEqual(x.shape, (n, 9))
         lp = np.asarray(cont.logpdf(x))
-        self.assertTrue(np.all(np.isfinite(lp)),
-                        "the uniform floor must keep logpdf finite on its "
-                        "own draws")
+        # The uniform floor keeps logpdf finite on its own draws, but for one corner: a draw
+        # at the top of the fdot axis whose f0 lies below the frequency that sized the axis
+        # needs a chirp mass above the box. About 2 in 10,000 draws; the block counts them,
+        # they have no density, and a birth there is rejected.
+        (block,) = [d for d in cont.priors_in.values() if isinstance(d, FdotAxisBirth)]
+        without = int(np.sum(~np.isfinite(lp)))
+        self.assertEqual(without, getattr(block, "n_infeasible", 0),
+                         "only the counted draws may have no density")
+        self.assertLess(without, 0.005 * n)
 
     def test_a_cache_from_the_other_basis_is_REFUSED(self):
         """Axis 2 is a chirp mass in one basis and Hz/s in the other.

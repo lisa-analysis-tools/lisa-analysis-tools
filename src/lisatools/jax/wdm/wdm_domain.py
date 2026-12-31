@@ -14,6 +14,8 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 
+from ..configure import configure_jax
+
 
 class WDMDomainWrapJAX:
     """Mirror of the C++ ``WDMDomainWrap`` data container.
@@ -49,6 +51,7 @@ class WDMDomainWrapJAX:
                  ind_min_t: int, ind_max_t: int,
                  ind_min_f: int, ind_max_f: int,
                  num_data: int, num_noise: int):
+        configure_jax()
         self.wdm_data = jnp.asarray(np.asarray(wdm_data))
         self.wdm_noise = jnp.asarray(np.asarray(wdm_noise))
         self.layer_df = float(layer_df)

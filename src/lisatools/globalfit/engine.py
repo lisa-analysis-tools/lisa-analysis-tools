@@ -85,6 +85,23 @@ from ..utils.utility import AET, detrend, windowfun
 from .preprocessing import BaseProcessingStep
 
 
+def array_digest(*arrays) -> str:
+    """The fingerprint of the tables in a run's noise-model identity.
+
+    Args:
+        *arrays: Arrays of numbers; the shapes count too.
+
+    Returns:
+        str: The first 16 characters of a SHA-256 digest.
+    """
+    h = hashlib.sha256()
+    for a in arrays:
+        a = np.ascontiguousarray(np.asarray(a, dtype=float))
+        h.update(str(a.shape).encode())
+        h.update(a.tobytes())
+    return h.hexdigest()[:16]
+
+
 @dataclasses.dataclass
 class RankInfo:
     """MPI rank assignments for the global fit.
@@ -588,14 +605,6 @@ class GeneralSetup(Setup, GeneralSettings):
         """
         from ..sensitivity import GalForTimeModulation, LinkDelayTable
 
-        def _digest(*arrays) -> str:
-            h = hashlib.sha256()
-            for a in arrays:
-                a = np.ascontiguousarray(np.asarray(a, dtype=float))
-                h.update(str(a.shape).encode())
-                h.update(a.tobytes())
-            return h.hexdigest()[:16]
-
         comp_kwargs = sensitivity_init_kwargs.get("instrument_component_kwargs")
         ltts_digest = None
         if isinstance(comp_kwargs, dict) and "ltts_l1_file" in comp_kwargs:
@@ -619,7 +628,7 @@ class GeneralSetup(Setup, GeneralSettings):
                 )
             comp_kwargs["ltts"] = table
             sensitivity_init_kwargs["instrument_component_kwargs"] = comp_kwargs
-            ltts_digest = _digest(table.t, table.ltts)
+            ltts_digest = array_digest(table.t, table.ltts)
             self.logger.info(
                 "[unequal-arm] link-delay table %s: stride=%d, %d epochs over "
                 "[%.6e, %.6e] s (mission clock), anchored at data_t0=%.6e, "
@@ -657,7 +666,7 @@ class GeneralSetup(Setup, GeneralSettings):
         if isinstance(mod, GalForTimeModulation):
             tbl = mod._table()
             mod_path = os.path.basename(mod.path)
-            mod_digest = _digest(tbl)
+            mod_digest = array_digest(tbl)
             t_rel = tbl[:, 0] - mod.t0
             step = float(t_rel[1] - t_rel[0]) if t_rel.size > 1 else 0.0
             if t_rel[0] - step > 0.0 or t_rel[-1] + step < self.Tobs:
@@ -684,9 +693,9 @@ class GeneralSetup(Setup, GeneralSettings):
         if ltts_digest is None and "ltts" in comp_kwargs_now:
             lt = comp_kwargs_now["ltts"]
             ltts_digest = (
-                _digest(lt.t, lt.ltts)
+                array_digest(lt.t, lt.ltts)
                 if isinstance(lt, LinkDelayTable)
-                else _digest(lt)
+                else array_digest(lt)
             )
         inst_cls = sensitivity_init_kwargs.get("instrument_component_cls")
         wdm_method = (
