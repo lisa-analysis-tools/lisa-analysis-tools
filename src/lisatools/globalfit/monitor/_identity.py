@@ -42,7 +42,7 @@ _VARIANT = re.compile(r"(?<![0-9])(\d+)(mo|yr)_v(\d+)")
 #: / ``gf_prod_24mo_...`` never fall through to the 3-month default. The 9mo
 #: keeps its live name (``gf_prod_9mo_v9``, the generic variant rule). A
 #: renamed series (runs.py ``SERIES``) must be added here.
-_SERIES_TAGS = ("flagship",)
+_SERIES_TAGS = ("flagship", "walkers4", "walkers16", "walkers32", "density_old", "density_new", "memory")
 _SERIES = re.compile(r"(?<![0-9])(\d+)(mo|yr)_(" + "|".join(_SERIES_TAGS) + r")(?![a-z0-9])")
 
 #: Run kinds whose arm cache predates the per-kind naming (2026-08-22) and

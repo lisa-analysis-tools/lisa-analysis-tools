@@ -38,12 +38,23 @@ with the density itself, not with a difference of two.  Every consumer goes thro
 
 from __future__ import annotations
 
+import logging
+import os
+
 import numpy as np
 
 from lisatools.sampling.gb_observable_basis import (
     GB_INTERNAL_BASIS,
     GBObservableFiberBasis,
 )
+
+logger = logging.getLogger(__name__)
+
+#: ``GB_WARM_OLD_DENSITY=1`` brings the old fault back: the density without the factor
+#: between mHz and Hz. Only for the comparison in ``scripts/walker_test``.
+OLD_DENSITY = os.environ.get("GB_WARM_OLD_DENSITY", "0") == "1"
+if OLD_DENSITY:
+    logger.warning("GB_WARM_OLD_DENSITY=1: births from the warm start use the OLD, wrong density.")
 
 #: Observable column names, in map order.
 OBSERVABLE_COLUMN_NAMES = list(GB_INTERNAL_BASIS)
@@ -254,4 +265,4 @@ def log_density_to_sampling(log_q_z, x_sampling, obs_map, leaf_inds=None):
     return (xp.asarray(log_q_z, dtype=xp.float64)
             - xp.asarray(obs_map.log_jacobian(x_sampling, leaf_inds),
                          dtype=xp.float64)
-            - np.log(1e3))
+            - (0.0 if OLD_DENSITY else np.log(1e3)))
