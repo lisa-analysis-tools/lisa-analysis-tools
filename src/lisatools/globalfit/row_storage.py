@@ -212,4 +212,3 @@ def refuse(run, branch, what):
     if _places(run, branch) is not None:
         raise NotKept(f"{what}: this store keeps the hot temperatures of {branch!r} only for some "
                       f"rows ({GROUP}/{branch}), which this tool cannot handle.")
-
