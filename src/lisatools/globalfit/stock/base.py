@@ -518,12 +518,14 @@ class StockGlobalFit(GlobalFitSetup):
         self.general = general if general is not None else self.default_general()
         self._branch_names: typing.List[str] = []
         # Branches appended with plain branch info (must be targeted by >= 1
-        # move — validated at recipe materialization).
+        # move — validated at recipe materialization), and those of them that
+        # may get the default move.
         self._info_branches: typing.List[str] = []
+        self._default_move_branches: typing.Set[str] = set()
         # Per-branch Setup-class overrides from add_branch(setup_class=...).
         self._setup_class_overrides: typing.Dict[str, type] = {}
-        # Live GlobalFit runner while sample() is active (mid-run adds hook
-        # into it; branch appends are forbidden then).
+        # Live GlobalFit runner while sample() is active or after prepare()
+        # (mid-run adds hook into it; branch appends are forbidden then).
         self._runner = None
         for name, settings in (
             branches if branches is not None else self.default_branches()
@@ -726,12 +728,14 @@ class StockGlobalFit(GlobalFitSetup):
         * **Simple path** — pass plain branch info instead: ``ndim`` +
           ``priors`` (+ optional ``nleaves_max``/``nleaves_min``/``injection``/
           ``signal_gen``). The branch is stored in the main HDF file
-          (coords/inds/log_like) with no Settings/Setup subclassing, and
-          **must be targeted by at least one move** (``branch=name``) by run
-          start — pass ``moves=[...]`` here (each entry is anything
+          (coords/inds/log_like) with no Settings/Setup subclassing. Pass
+          ``moves=[...]`` here (each entry is anything
           :meth:`add_move` accepts; they land in the recipe wrapped in the
           basic single-stage recipe, ``stage=`` disambiguating when several
-          stages exist) or add them separately.
+          stages exist) or add them separately (``branch=name``). A branch
+          that has no move when the run is prepared gets the default one,
+          :class:`~lisatools.globalfit.moves.slicemove.SliceMove`, which needs
+          a ``signal_gen`` and a fixed number of leaves.
 
         ``sub_state``/``sub_backend`` optionally register a per-branch state /
         HDF sub-backend extension (the same hook stock branches use via their
@@ -758,7 +762,8 @@ class StockGlobalFit(GlobalFitSetup):
                 distribution}`` dict, or an already-keyed ``{name: container}``
                 dict (see :meth:`_coerce_priors`).
             moves: Moves to add for this branch (each anything
-                :meth:`add_move` accepts), placed with ``branch=name``.
+                :meth:`add_move` accepts), placed with ``branch=name``. An
+                empty list turns the default move off.
             stage: Stage for ``moves`` (required when several stages exist).
             injection (np.ndarray, optional): Simple path: sampling-basis
                 start rows (walkers start scattered around them;
@@ -777,7 +782,8 @@ class StockGlobalFit(GlobalFitSetup):
                 (``transform``, ``periodic``, ``betas``, ...).
 
         Raises:
-            RuntimeError: When called while :meth:`sample` is running.
+            RuntimeError: When called after :meth:`prepare`, or while :meth:`sample`
+                is running.
             TypeError: When neither a Settings instance nor ``ndim`` +
                 ``priors`` is given, ``settings`` is not a ``Settings``, or
                 ``branch_kwargs`` are passed alongside a Settings instance.
@@ -799,7 +805,8 @@ class StockGlobalFit(GlobalFitSetup):
         if getattr(self, "_runner", None) is not None:
             raise RuntimeError(
                 "add_branch is not supported mid-run: the HDF backend and state "
-                "shapes are fixed at run start. Add branches before run()/sample()."
+                "shapes are fixed at run start. Add branches before run()/sample()/"
+                "prepare(), or call reset_build() first."
             )
         if settings is None:
             if ndim is None or priors is None:
@@ -824,6 +831,8 @@ class StockGlobalFit(GlobalFitSetup):
             )
             if name not in self._info_branches:
                 self._info_branches.append(name)
+            (self._default_move_branches.add if moves is None
+             else self._default_move_branches.discard)(name)
         else:
             if not isinstance(settings, Settings):
                 raise TypeError(
@@ -926,6 +935,8 @@ class StockGlobalFit(GlobalFitSetup):
                 f"Unknown branch {name!r}. Present branches: {self._branch_names}."
             )
         self._branch_names.remove(name)
+        if name in self._info_branches:
+            self._info_branches.remove(name)
         settings = self.__dict__.pop(name)
 
         dropped = [
@@ -1291,7 +1302,9 @@ class StockGlobalFit(GlobalFitSetup):
         resolved per process by ``communication.ranks.prepare_rank`` just
         before a build, so a reset config that kept another process's layout
         (or a dead communicator) would rebuild against the wrong walker block.
+        A run made by :meth:`prepare` is closed.
         """
+        self._replace_runner()
         for attr in (
             "_general_setup",
             "_source_info",
@@ -1300,15 +1313,15 @@ class StockGlobalFit(GlobalFitSetup):
         ):
             self.__dict__.pop(attr, None)
 
-    def run(self, comm=None, **run_kwargs):
+    def run(self, comm=None):
         """One-shot pipeline: prepare this rank -> build (if needed) -> GlobalFit -> run_global_fit.
 
         ``comm`` defaults to ``MPI.COMM_WORLD``. Under more than one rank, the
         walker-block layout and this rank's device are resolved BEFORE the
         build (``communication.ranks.prepare_rank``: ``CUDA_VISIBLE_DEVICES``
         must be set before the first CUDA call); a fit that was already
-        prepared or built is left alone. ``run_kwargs`` are forwarded to
-        ``GlobalFit.run_global_fit``, which takes none (see Args).
+        prepared or built is left alone. What the run does is set on the fit
+        (``fit.general.num_iterations``, the branches, the recipe), not here.
 
         Every rank calls this; :class:`~lisatools.globalfit.run.GlobalFit`
         assigns the role (head / compute / saver). The production driver
@@ -1319,10 +1332,6 @@ class StockGlobalFit(GlobalFitSetup):
         Args:
             comm (mpi4py.MPI.Comm, optional): Communicator. Default ``None`` ->
                 ``MPI.COMM_WORLD``.
-            **run_kwargs: Forwarded to
-                :meth:`GlobalFit.run_global_fit
-                <lisatools.globalfit.run.GlobalFit.run_global_fit>`, which
-                currently takes no arguments, so this must stay empty.
 
         Returns:
             None: ``run_global_fit`` returns nothing; the results are in the
@@ -1353,11 +1362,91 @@ class StockGlobalFit(GlobalFitSetup):
             from ..communication.ranks import prepare_rank
 
             prepare_rank(self, comm)
+        self._replace_runner("run()")
         self.build()
         from ..run import GlobalFit
 
         gf = GlobalFit(self, comm)
-        return gf.run_global_fit(**run_kwargs)
+        return gf.run_global_fit()
+
+    def _replace_runner(self, call: typing.Optional[str] = None) -> None:
+        """Close the run that :meth:`prepare` made, before another one takes its place.
+
+        ``call`` names a call that would drop the changes made to a prepared run that
+        has not sampled yet; that is refused.
+        """
+        runner, self._runner = getattr(self, "_runner", None), None
+        if runner is None:
+            return
+        if call is not None and runner.model is not None and runner._iteration == 0:
+            self._runner = runner
+            raise RuntimeError(
+                f"fit.{call} would prepare again and drop what you changed after "
+                "fit.prepare(). Use run.sample(...) on the run that prepare() returned, "
+                "or call fit.reset_build() to start over."
+            )
+        runner.close("This run was replaced by a later run of the same fit.")
+
+    def prepare(self, comm=None):
+        """Load the data and build the residuals and the state; sample nothing yet.
+
+        Between this call and ``run.sample(...)`` you can change the residuals, for
+        example to remove a known signal before the first iteration::
+
+            run = fit.prepare()
+            aca = run.model.analysis_container_arr        # one residual per walker
+            aca.add_signal_to_residual([template] * len(aca))   # residual -= template
+            for model, state in run.sample(iterations=100):
+                ...
+
+        ``run.model`` and ``run.state`` are the objects that the loop hands out.
+        ``run.sample`` takes the arguments of :meth:`sample`, computes the
+        log-likelihood from the residual once, and goes on from there. Called again,
+        it continues where the last loop stopped.
+
+        * After :meth:`build`: the build is used as it is, with any change of its data.
+        * A second time: everything is prepared again from the data and the store. The
+          earlier run is closed, and its changes are gone.
+        * With an earlier run in the store: the state is the last stored one, and the
+          residuals are the data minus its templates. A change of the residuals is not
+          stored, so the script has to make it again.
+        * One process only. Under several MPI ranks use :meth:`run`.
+
+        Args:
+            comm (mpi4py.MPI.Comm, optional): Communicator of size one. Default
+                ``None``: this process alone. Pass ``MPI.COMM_SELF`` in a program with
+                several ranks when this rank alone runs the fit.
+
+        Returns:
+            GlobalFit: The prepared run.
+
+        Raises:
+            RuntimeError: There are several MPI ranks.
+
+        Example:
+            .. code-block:: python
+
+                fit = erebor.blank(nwalkers=4, ntemps=1, make_diagnostic_plots=False)
+                run = fit.prepare()
+                print(run.state.log_like)
+                for model, state in run.sample(iterations=3, store=False):
+                    print(state.log_like)
+        """
+        from ..communication.ranks import world_size
+        from ..run import GlobalFit
+
+        ranks = world_size() if comm is None else int(comm.Get_size())
+        layout = getattr(self, "rank_layout", None)
+        if ranks > 1 or (layout is not None and not layout.is_single()):
+            raise RuntimeError(
+                "fit.prepare() works in one process, and this program has several MPI "
+                "ranks. Use fit.run() for a run on all of them, or "
+                "fit.prepare(comm=MPI.COMM_SELF) when this rank alone runs the fit."
+            )
+        self._replace_runner()
+        self.build()
+        self._runner = GlobalFit(self, comm).prepare()
+        return self._runner
 
     def sample(self, iterations=None, **sample_kwargs):
         """Generator run mode: build (if needed), then yield ``(model, state)`` per iteration.
@@ -1373,7 +1462,8 @@ class StockGlobalFit(GlobalFitSetup):
         control returns synchronously. Moves added mid-loop via
         :meth:`add_move` start firing on the next iteration. See
         :meth:`GlobalFit.sample <lisatools.globalfit.run.GlobalFit.sample>`
-        for the keyword arguments and the backend-saving cadence.
+        for the keyword arguments and the backend-saving cadence. To change the
+        residual before the first iteration, use :meth:`prepare`.
 
         Args:
             iterations (int, optional): Iterations to run. Default ``None`` ->
@@ -1395,6 +1485,7 @@ class StockGlobalFit(GlobalFitSetup):
                 for model, state in fit.sample(iterations=3, store=False, progress=False):
                     print(state.log_like)
         """
+        self._replace_runner("sample()")
         self.build()
         from ..run import GlobalFit
 
@@ -1403,7 +1494,8 @@ class StockGlobalFit(GlobalFitSetup):
         try:
             yield from gf.sample(iterations=iterations, **sample_kwargs)
         finally:
-            self._runner = None
+            if self._runner is gf:
+                self._runner = None
 
     # -- introspection / cloning / pickling ---------------------------------------
 

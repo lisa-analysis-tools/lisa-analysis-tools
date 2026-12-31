@@ -2165,9 +2165,9 @@ def _cli_world(args):
     (``data_t0`` = the WDM t0 unless ``--t0``), ``sub_backend/gb/band_edges``
     and the walker's residual from the residual snapshot; the noise is
     :func:`empirical_inverse_covariance` of that residual. The orbits are
-    :class:`~lisatools.detector.ESAOrbits` of ``--orbit-file``, else the
-    packaged default ESA file -- not the run's L1 orbits (see the frame note
-    of :class:`~lisatools.detector.Orbits`). Exits (``SystemExit``) on a
+    those of ``--orbit-file``, else the packaged
+    :class:`~lisatools.detector.ESAOrbits` (not the run's L1 orbits), in ICRS
+    like the sky angles of the search. Exits (``SystemExit``) on a
     non-WDM store, a walker missing from the snapshot or a residual of the
     wrong shape.
     """
@@ -2209,10 +2209,10 @@ def _cli_world(args):
                                         layer_smooth=args.noise_layer_smooth)
     from gbgpu.gbcomps import GBWDMComputations
 
-    from lisatools.detector import ESAOrbits
+    from lisatools.detector import ESAOrbits, Orbits
 
-    orbits = ESAOrbits(args.orbit_file, force_backend=args.backend) if args.orbit_file \
-        else ESAOrbits(force_backend=args.backend)
+    orbits = Orbits(args.orbit_file, force_backend=args.backend, frame="icrs") if args.orbit_file \
+        else ESAOrbits(force_backend=args.backend, frame="icrs")
     if args.orbit_dt > 0:
         T = float(wdm.Tobs)
         margin = 64 * int(wdm.Nf) * float(wdm.data_dt)

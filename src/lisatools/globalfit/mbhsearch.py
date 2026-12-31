@@ -495,7 +495,10 @@ def run_mbh_search(gpu, settings, rank, time_split, total_time_splits, best_poin
 
                     fix = np.isinf(logp)
                     if np.all(fix):
-                        breakpoint()
+                        raise ValueError(
+                            f"Rank {rank}, time split {time_split}: none of the {fix.size} "
+                            f"starting points drawn around {mbh_injection_params} (relative "
+                            f"scatter factor {factor:.1e}) lies inside the prior.")
 
                 start_like = search_likelihood_wrap(tmp, *like_args)
 
@@ -659,8 +662,12 @@ class ParallelMBHSearchControl:
                 time_split_ind += 1
                 if time_split_ind >= self.time_splits:
                     return
-        except IndexError:
-            breakpoint()
+        except IndexError as exc:
+            raise RuntimeError(
+                f"Rank {self.rank}: there is no time split {time_split_ind}. Expected "
+                f"{self.time_splits}, the status lists have "
+                f"{len(current_time_segment_status)} and "
+                f"{len(self.output_points_info['still_running'])}.") from exc
 
         if self.verbose:
             print(
@@ -751,7 +758,8 @@ class ParallelMBHSearchControl:
 
         Args:
             testing_time_split: If provided, only run the single time-split
-                index given (intended for unit testing). Otherwise the full
+                index given (intended for unit testing) and return its
+                ``(output_points, mbh_best)``. Otherwise the full
                 parallel search is executed across all configured splits.
         """
         # testing
@@ -767,7 +775,7 @@ class ParallelMBHSearchControl:
                 np.asarray(self.output_points_info["best_points"]),
                 self.output_points_info["num_run_per_split"][testing_time_split],
             )
-            breakpoint()
+            return output_points, mbh_best
 
         if self.rank == self.head_rank:
             self.send_initial_gpu_information()

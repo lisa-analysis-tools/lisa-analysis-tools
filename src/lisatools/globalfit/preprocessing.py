@@ -49,6 +49,7 @@ https://github.com/OllieBurke/mojito-noise-sprint/blob/main/Mojito_Sprint/
 import dataclasses
 import logging
 import os
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Callable, Optional, Sequence
 
 import h5py
@@ -710,18 +711,25 @@ class L1DataLoader:
             if self.verbose:
                 logger.info(f"Loading data for source type '{source_type}'")
 
-            with h5py.File(catalogue_path, "r") as catalogue_file:
-                binary_params = catalogue_file["Binaries"]
+            # The fit has a public table of verification binaries (stock/erebor/vgb.py), so their
+            # data can be used without this one.
+            no_table = source_type == "VGB" and not os.path.exists(catalogue_path)
+            if no_table:
+                logger.warning(f"No table of the verification binaries at {catalogue_path}.")
+
+            with nullcontext() if no_table else h5py.File(catalogue_path, "r") as catalogue_file:
+                binary_params = None if no_table else catalogue_file["Binaries"]
                 for source_id in tqdm(
                     ids, desc=f"Loading {source_type} sources", disable=not self.verbose
                 ):
                     # Catalogue parameters load UNCONDITIONALLY -- for a
                     # missing brick under allow_missing_bricks they are what
                     # the synthetic fill builds the source from.
-                    self.catalogue[source_type][source_id] = self.load_single_binary(
-                        binary_params, source_id, source_type
-                    )
-                    if self.verbose:
+                    if not no_table:
+                        self.catalogue[source_type][source_id] = self.load_single_binary(
+                            binary_params, source_id, source_type
+                        )
+                    if self.verbose and not no_table:
                         logger.info(
                             f"Loaded catalogue parameters for {source_type} source ID {source_id} from catalogue."
                         )

@@ -841,7 +841,7 @@ class pyResponseTDI(LISAToolsParallelModule):
 
 
 class ResponseWrapper(LISAToolsParallelModule):
-    """Wrapper to produce LISA TDI from TD waveforms
+    r"""Wrapper to produce LISA TDI from TD waveforms
 
     This class takes a waveform generator that produces :math:`h_+ \pm ih_x`.
     (:code:`flip_hx` is used if the waveform produces :math:`h_+ - ih_x`).
