@@ -1,4 +1,19 @@
-"""The stages of the staged run, and the fit that has them."""
+"""The stages of the staged run, and the fit that has them.
+
+:func:`build_fit` is the way in: it chooses the branches and the data, and then the stages. There
+are two compositions. :func:`gb_only_stages` is for ``GB_ONLY=1``, and :func:`all_stages` for
+everything else. In the second, the stages come in this order, each from a function of its own:
+
+1. :func:`source_search_stage`: the massive black holes, EMRIs and stellar-mass black holes settle
+   (in the launched runs that start from an earlier one, this comes after the seed).
+2. :func:`noise_stages`: a first estimate of the noise, if no earlier run gives one.
+3. :func:`seed_stage`: the galactic binaries of an earlier run come in.
+4. :func:`search_stage`, two or three times: the search for galactic binaries.
+5. :func:`replica_pe_stage` and :func:`full_pe_stage`: the estimation of all parameters.
+
+What the stages share is in :class:`Shared`. A stage gets move objects of its own, never those of
+another stage, because some moves remember how far they have converged.
+"""
 from __future__ import annotations
 
 import os
@@ -60,626 +75,7 @@ def build_fit():
     _choose_the_data(fit, remove_branches, armed_sources)
     _choose_the_branches(fit, remove_branches, armed_sources)
     _fix_the_noise(fit)
-    if gb_only:
-        fit.recipe = Recipe(gb_only_stages(fit))
-        return fit
-    run = Shared(fit, armed_sources)
-    _src_position, _src_stage = source_search_stage(run)
-    _say_where_the_sources_start(run)
-    stages = ([_src_stage] if _src_position == "first" else []) + noise_stages(run)
-    if _env_flag("STAGE_NOISE_ONLY"):
-        # Stages 1-2 only: watch the joint psd+galfor search converge without
-        # paying for the F-stat grid fit (which lives in the gb_search RJ
-        # birth move's setup) or any GB work. The noise stages run FIRST in
-        # the full recipe too, so nothing here changes their behaviour -- it
-        # just stops afterwards.
-        if not stages:
-            raise ValueError(
-                "STAGE_NOISE_ONLY=1 with STAGE_SKIP_NOISE=1 leaves no stages."
-            )
-        fit.recipe = Recipe(stages)
-        return fit
-    if _env_flag("STAGE_NOISE_VGB_PE"):
-        fit.recipe = Recipe(stages + [noise_vgb_pe_stage(run)])
-        return fit
-    if "gb" not in fit.branches:
-        fit.recipe = Recipe(stages + [pe_stage_without_gb(run)])
-        return fit
-
-    # ======================================================================
-    # v9: THREE GB SEARCH STAGES (user spec 2026-09-24)
-    # ======================================================================
-    # Design: docs/superpowers/specs/2026-09-24-v9-search-stage-restructure-
-    # design.md. One ``gb_search`` stage becomes three, differing in exactly
-    # four things:
-    #
-    #   stage           noise     phase max   opt SNR   F-stat peak
-    #   gb_search_1     FIXED     on          8         8
-    #   gb_search_2     FIXED     off         5         6.25
-    #   gb_search_3     sampled   off         5         6.25
-    #
-    # and each runs the same per-iteration move cycle:
-    #
-    #   1  rj_warm_search      (stage 3: every GB_SEARCH_3_WARM_EVERY iters)
-    #   2  in_model            (adaptive passes -- see below)
-    #   3  rj_fstat_search
-    #   4  in_model_fstat
-    #   5  rj_replace          (two internal passes: warm, then F-stat)
-    #   6  in_model_replace
-    #   7  rj_prior_removal    (removal only) -- THE CYCLE ENDS HERE
-    #
-    # The cycle ENDS on the removal judge (user amendment 2026-09-24), so
-    # every birth and every swap has had a full in-model refinement pass
-    # before it is judged for death. A source still sitting at its birth or
-    # swap coordinates looks far more deletable than the same source after it
-    # has walked onto its peak, and the three in-model slots are each named
-    # for the RJ move they polish.
-    #
-    # THE IN-MODEL SLOTS ARE NOT FIXED-LENGTH. Each is ONE ``propose()`` that
-    # internally repeats its whole pass -- GB_NUM_REPEAT_PROPOSALS repeats per
-    # source per pass, a FIXED number -- until every occupied (walker, band)
-    # sub-band's cold-chain logL has plateaued, or GB_INMODEL_GROUP_MAX_PASSES
-    # hits. Fixed repeats, adaptive passes (user confirmation 2026-09-24);
-    # per-source totals are consequently not uniform across the proposal,
-    # which is accepted in search.
-    #
-    # "FIXED noise" is the ABSENCE of the psd/galfor moves, not a pin: an
-    # unsampled branch does not move, and setup_acs rebuilds each walker's
-    # sensitivity from the state coords every pass. The VALUE it is fixed at
-    # is PSD_START_PARAMS / GALFOR_START_PARAMS (run.py's noise start pin),
-    # which the submit script fills from the SAME previous-run folder the warm
-    # start comes from, at that run's maxlogL point.
-    #
-    # STAGE_V9_SEARCH=0 restores the single legacy ``gb_search`` stage.
-    _v9_stages = _v9_search_enabled()
-
-    def _search_stage(name, *, noise_mode, phase_maximize, opt_snr,
-                      peak_min_snr, reset_band_max=False, warm_every=1,
-                      seed_only=False, prior_births=None, reset_valves=False,
-                      source_every=None, noise_max_rounds=_CYCLE_END_MAX_ROUNDS,
-                      inmodel_budget=None, fstat_refit_every=None):
-        # the stage profile as the step sees it; reset_band_max is only
-        # written when set so the other stages' dicts stay byte-identical
-        _profile = dict(phase_maximize=phase_maximize, opt_snr=opt_snr,
-                        peak_min_snr=peak_min_snr)
-        if reset_band_max:
-            _profile["reset_band_max"] = True
-        if inmodel_budget:
-            # GB_SEARCH_{N}_NUM_REPEAT_PROPOSALS / _INMODEL_GROUP_ITERS /
-            # _INMODEL_CONVERGE_ITERS (2026-10-16): applied by the step at
-            # EVERY entry of the stage; written only when set
-            _profile["inmodel_budget"] = dict(inmodel_budget)
-        if fstat_refit_every:
-            # GB_SEARCH_{N}_FSTAT_REFIT_EVERY (2026-10-19): applied by the step
-            # at EVERY entry of the stage; written only when set
-            _profile["fstat_refit_every"] = int(fstat_refit_every)
-        if prior_births is not None:
-            # move-scoped: what the shared rj_prior_removal proposes HERE
-            _profile["prior_births"] = bool(prior_births)
-        if reset_valves:
-            # GB_SEARCH_{N}_RESET_VALVES (2026-10-07): applied by the step at
-            # a FRESH stage entry; written only when set (byte-identical else)
-            _profile["reset_valves"] = True
-        if noise_mode not in SEARCH_NOISE_MODES:
-            raise ValueError(f"{name}: noise_mode={noise_mode!r} is not one of "
-                             f"{SEARCH_NOISE_MODES}.")
-        if noise_mode != "fixed" and not (run.has_psd or run.has_galfor):
-            raise ValueError(
-                f"{name}: noise mode {noise_mode!r} but neither a psd nor a galfor "
-                "branch is present (REMOVE_BRANCHES?) -- there is no noise to sample.")
-        # "interleaved" is the table's sampled composition (the rider + four
-        # slots, or the ratchet gate); everything keyed on ``sample_noise``
-        # below is exactly that path. "cycle_end" builds its ONE slot after
-        # the source moves (see _noise_end below) and is otherwise "fixed".
-        sample_noise = noise_mode == "interleaved"
-        if noise_mode == "cycle_end":
-            from lisatools.globalfit.noise_ratchet import ratchet_from_env as _rfe
-
-            if _rfe() is not None:
-                raise ValueError(
-                    f"{name}: GALFOR_RATCHET=1 with the cycle-end noise convergence "
-                    f"({_stage_knob(name, 'NOISE_MODE')}=cycle_end): two different "
-                    "noise designs for one stage. The ruled 9mo/1yr recipe has no "
-                    "ratchet; drop one of the two.")
-        # SAMPLED noise: the legacy gb_search composition verbatim -- the
-        # leading joint psd+galfor+vgb search plus the two extra re-tracking
-        # rounds that bracket the F-stat birth move, so the grid is always
-        # fitted against a current noise level. FIXED noise: the vgb branch
-        # keeps sampling (it is 55 KNOWN sources, nothing to do with the
-        # noise model) and the psd/galfor moves are simply absent.
-        # ---- the galfor RATCHET (user design 2026-09-30) -------------------
-        # GALFOR_RATCHET=1 replaces the leading rider AND the four interleaved
-        # noise slots with ONE gated noise proposal at the head of the
-        # iteration, with vgb_pe RIGHT AFTER it (user ruling 2026-09-30: the
-        # 55 known sources are refined against the noise the gate just set,
-        # never against the one it is about to change). The stage step
-        # drives the gate -- nudge / hold / release -- from the stage-local
-        # iteration; see lisatools.globalfit.noise_ratchet. Unset, the
-        # composition below is byte-identical to before.
-        from lisatools.globalfit.noise_ratchet import (
-            drop_band_from_env, min_drop_from_env, min_gain_from_env,
-            nudge_delta_from_env, ratchet_from_env, stop_rule_from_env)
-
-        _ratchet = ratchet_from_env() if sample_noise else None
-        _ratchet_delta = ([float(x) for x in nudge_delta_from_env()]
-                          if _ratchet is not None else None)
-        # the data-driven stop (user design 2026-10-02): GALFOR_RATCHET_MIN_GAIN
-        _ratchet_min_gain = min_gain_from_env() if _ratchet is not None else 0.0
-        # WHICH rule ends the ratchet (user ruling 2026-10-03, "adjust away from
-        # the raw lnL gain"): GALFOR_RATCHET_STOP_RULE galfor (default) /
-        # gain / off; the galfor rule's threshold GALFOR_RATCHET_MIN_DROP
-        # (fraction) over GALFOR_RATCHET_DROP_BAND (Hz). Resolved only when
-        # the ratchet is armed so an unratcheted launch reads no new knobs.
-        _ratchet_stop_rule = stop_rule_from_env() if _ratchet is not None else "gain"
-        _ratchet_min_drop = min_drop_from_env() if _ratchet is not None else 0.0
-        _ratchet_drop_band = drop_band_from_env() if _ratchet is not None else None
-        # GALFOR_RATCHET_END_STAGE_ON_STOP (user design 2026-10-03: "make gb
-        # search 3 only the ratcheting and foreground convergence"): the stage
-        # ends when the stop rule ends the ratchet; the replica-PE stage follows.
-        _ratchet_end_stage = (_env_flag("GALFOR_RATCHET_END_STAGE_ON_STOP", "1")
-                              if _ratchet is not None else False)
-        # GALFOR_RATCHET_MIN_NUDGES: the stop may not fire before this many
-        # nudges have run in the process (user ruling 2026-10-02: "I want to
-        # force at least 1 more nudge"); 0 = no floor
-        _ratchet_min_nudges = 0
-        if _ratchet is not None:
-            _ratchet_min_nudges = int(os.environ.get("GALFOR_RATCHET_MIN_NUDGES", "0").strip() or 0)
-            if _ratchet_min_nudges < 0:
-                raise ValueError(f"GALFOR_RATCHET_MIN_NUDGES={_ratchet_min_nudges} must be >= 0.")
-        if _ratchet is not None and not _env_flag("GB_SEARCH_IN_MODEL", "1"):
-            raise ValueError(
-                "GALFOR_RATCHET=1 needs GB_SEARCH_IN_MODEL=1: every noise change "
-                "(forced or free) is followed by one GB in-model pass so the "
-                "sources settle to the new noise before any RJ move scores "
-                "against it, and that pass is the stock 'in_model' move.")
-        _slots = sample_noise and _ratchet is None
-        if _ratchet is not None:
-            # RELEASE = SEARCH MODE TO CONVERGENCE (user ruling 2026-10-02).
-            # The gate's inner is the same psd+galfor max-logL search, but
-            # with the STANDALONE stage's plateau rule, not the rider's:
-            # GB_SEARCH_NOISE_CHECKS=1 ends the search at the first round in
-            # which no walker gains more than MAXLOGL_TOL, which on job 675's
-            # first release fired after 17 rounds while the chain was still
-            # climbing 50-100 lnL per round (walker spread 656). The release
-            # criterion is GALFOR_RATCHET_RELEASE_CHECKS consecutive flat
-            # rounds per walker (default NOISE_SEARCH_CHECKS, 5), capped at
-            # GALFOR_RATCHET_RELEASE_ITERS rounds per release (200; a round
-            # is PSD_NUM_PROP_REPEATS + GALFOR_NUM_PROP_REPEATS proposals per
-            # walker, ~1-5 s). The search starts afresh on every release.
-            _rel_checks = int(os.environ.get(
-                "GALFOR_RATCHET_RELEASE_CHECKS",
-                os.environ.get("NOISE_SEARCH_CHECKS", "5")))
-            # the cap exists so a release cannot run unbounded on a broken
-            # likelihood; it must never be the thing that ENDS a healthy one
-            # (user ruling 2026-10-02: "make this higher. We do not want it
-            # to hit that"). 5000 rounds is 1.5-7 h at 1-5 s per round; job
-            # 675's release from the pinned start took 17.
-            _rel_cap = int(os.environ.get("GALFOR_RATCHET_RELEASE_ITERS", "5000"))
-            # the release's OWN tolerance (user ruling 2026-10-02: 5, not the
-            # global MAXLOGL_TOL=20 -- "I just want to see it converged")
-            _rel_tol = float(os.environ.get("GALFOR_RATCHET_RELEASE_TOL", "5"))
-            if _rel_checks < 1 or _rel_cap < 1 or not _rel_tol > 0:
-                raise ValueError(
-                    f"GALFOR_RATCHET_RELEASE_CHECKS={_rel_checks} and "
-                    f"GALFOR_RATCHET_RELEASE_ITERS={_rel_cap} must both be >= 1 and "
-                    f"GALFOR_RATCHET_RELEASE_TOL={_rel_tol} > 0.")
-            _noise = [
-                GatedNoiseSearch(
-                    "noise_ratchet_search", run.noise_names, _ratchet_delta,
-                    branch="psd", num_checks=_rel_checks,
-                    iters_per_step=_rel_cap, release_to_convergence=True,
-                    release_tol=_rel_tol)
-            ] + ([Move("vgb_pe", branch="vgb")] if run.has_vgb else [])
-            print(f"[combined] {name}: GALFOR_RATCHET {_ratchet} -- one gated "
-                  f"noise proposal at the head of the iteration, nudge "
-                  f"{list(_ratchet_delta)} in the sampled galfor basis; the "
-                  f"interleaved noise_joint_search_1..4 slots are OUT. A "
-                  f"RELEASE runs the psd+galfor search afresh to convergence: "
-                  f"{_rel_checks} consecutive flat round(s) per walker within "
-                  f"{_rel_tol:g} nats, at most {_rel_cap} rounds per release."
-                  + (" The schedule opens with a RELEASE before the first nudge."
-                     if _ratchet.release_first else "")
-                  + (f" Data-driven stop (GALFOR_RATCHET_STOP_RULE=galfor): after a release "
-                     f"whose median-walker foreground at "
-                     f"{1e3 * _ratchet_drop_band[0]:g}-{1e3 * _ratchet_drop_band[1]:g} mHz "
-                     f"fell by less than {100.0 * _ratchet_min_drop:g}% of the previous "
-                     f"release's (each walker against itself), no more nudges (the "
-                     f"{_ratchet.cycles}-cycle count is a ceiling; the lnL gain is logged "
-                     f"but does not decide)."
-                     if _ratchet_stop_rule == "galfor" else
-                     f" Data-driven stop (GALFOR_RATCHET_STOP_RULE=gain): after a release "
-                     f"whose max cold lnL gains less than {_ratchet_min_gain:.0f} over the "
-                     f"previous release, no more nudges (the {_ratchet.cycles}-cycle count "
-                     f"is a ceiling)."
-                     if _ratchet_stop_rule == "gain" and _ratchet_min_gain > 0 else
-                     f" No data-driven stop (GALFOR_RATCHET_STOP_RULE={_ratchet_stop_rule}"
-                     f"{'' if _ratchet_stop_rule == 'off' else ', MIN_GAIN 0'}): the "
-                     f"{_ratchet.cycles}-cycle count ends the ratchet."),
-                  flush=True)
-        else:
-            _noise = (run.noise_rider() if sample_noise
-                      else ([Move("vgb_pe", branch="vgb")] if run.has_vgb else []))
-        _noise_pre = run.noise_slot("noise_joint_search_1") if _slots else []
-        _noise_post = run.noise_slot("noise_joint_search_2") if _slots else []
-        # NOISE TO CONVERGENCE AFTER EVERY RJ PROPOSAL -- specifically,
-        # after that proposal's IN-MODEL UPDATE (user ruling 2026-09-25,
-        # amended the same day: "move the noise joint searches to after the
-        # in model updates"). gb_search_3 only; it is the one stage that
-        # SAMPLES the noise.
-        #
-        # The pattern is uniform, RJ -> in-model -> noise:
-        #
-        #   rj_warm_search   in_model          _noise_pre
-        #   rj_fstat_search  in_model_fstat    _noise_post
-        #   rj_replace       in_model_replace  _noise_rep
-        #   rj_prior_removal (none)            _noise_rem
-        #
-        # WHY AFTER THE POLISH RATHER THAN STRAIGHT AFTER THE RJ. A newborn
-        # sits at its birth coordinates until its in-model slot walks it
-        # onto its peak; converging psd+galfor in between would fit the
-        # foreground against a GB model that is known to be half-updated,
-        # and then immediately invalidate it. Letting the polish finish
-        # first means each noise convergence sees a settled GB model.
-        #
-        # ⚠ _noise_pre KEEPS ITS POSITION and it is load-bearing: it is
-        # already "after in_model", and it also lands immediately before
-        # rj_fstat_search, which is where the F-stat grid FIT reads the
-        # noise level. The amendment made the other three match IT, not the
-        # other way round.
-        #
-        # WHY, in the user's words: "when we are sampling the
-        # noise/foreground it needs to move to convergence after each
-        # proposal as we try to remove the last bit of sources." By stage 3
-        # what is left is marginal, and a stale foreground is exactly what
-        # decides whether a marginal source looks real.
-        #
-        # ⚠ COST. Each JointMaxLogLSearch riding inside gb_search measured
-        # ~6 rounds x 16 s = 93 s per GB iteration at 3mo (job 473, ~15% of
-        # the iteration). Going from two interleaved to four roughly doubles
-        # that share, and 6mo rounds are dearer than 3mo ones.
-        # GB_SEARCH_NOISE_CHECKS=1 is what keeps it affordable -- it stops at
-        # the first round that fails to improve by more than tol, so a slot
-        # whose residual barely moved pays ~2 rounds, not 6.
-        # Stages 1-2 are unaffected: they do not sample the noise, so every
-        # one of these lists is empty there.
-        _noise_rep = run.noise_slot("noise_joint_search_3") if _slots else []
-        _noise_rem = run.noise_slot("noise_joint_search_4") if _slots else []
-        # ---- THE CYCLE-END NOISE CONVERGENCE (user ruling 2026-10-07) -------
-        # GB_SEARCH_{N}_NOISE_MODE=cycle_end: "during gb search 2 the galfor and
-        # psd sampling should be required to converge before moving on to the
-        # other proposals. There should only be one noise/galfor proposal
-        # though. Not multiple times during the cycle. Just have the galfor/psd
-        # convergence proposal at the end of the cycle." ONE psd+galfor joint
-        # max-lnL search, LAST in the cycle (after the source moves), run TO
-        # CONVERGENCE on every cycle: the standalone noise stage's plateau rule
-        # (NOISE_SEARCH_CHECKS flat rounds per walker within MAXLOGL_TOL,
-        # MAXLOGL_PER_WALKER), started afresh each propose
-        # (restart_each_propose -- a plateaued instance would otherwise take one
-        # round per call, the rider behaviour), with a round CEILING that is a
-        # safety cap only. vgb_pe keeps leading the cycle as in a fixed-noise
-        # stage: the VGBs are 55 known sources, not noise. Under search legs the
-        # tail belongs to the last leg, so the row saved after the cycle holds
-        # the converged noise.
-        _noise_end = []
-        if noise_mode == "cycle_end":
-            _noise_end = [JointMaxLogLSearch(
-                "noise_cycle_end_search", list(run.noise_names), branch="psd",
-                num_checks=int(os.environ.get("NOISE_SEARCH_CHECKS", "5")),
-                iters_per_step=int(noise_max_rounds),
-                restart_each_propose=True)]
-            print(f"[combined] {name}: noise sampled by ONE {'+'.join(run.noise_names)} "
-                  f"search TO CONVERGENCE at the END of every cycle "
-                  f"({_noise_end[0].num_checks} flat round(s) per walker within "
-                  f"MAXLOGL_TOL={os.environ.get('MAXLOGL_TOL', '5.0 (code default)')} "
-                  f"nats, afresh each cycle, ceiling {int(noise_max_rounds)} rounds); "
-                  f"no leading rider, no interleaved slots.", flush=True)
-        # GB_SEARCH_{N}_SOURCE_EVERY: 0 = no sobbh/mbh/emri moves in this stage
-        # (vgb, the warm start and the ridge moves stay); N = their cadence;
-        # None = the global GB_SEARCH_SOURCE_EVERY, as before
-        _sources = ([] if source_every == 0
-                    else run.source_pe(gb_search_cadence=True, every=source_every))
-        _warm = ([Move("rj_warm_search", branch="gb", every=warm_every)]
-                 if warm() else [])
-        if seed_only:
-            # ---- gb_search_seed (user ruling 2026-09-26) ----------------
-            # "The new GB 1 is just the warmstart RJ + in model to
-            # convergence. Run that 5 times (1 per full sampler
-            # iteration)." The point is to seed HARD off the warm-start
-            # posterior before any F-stat grid is fitted, so this stage
-            # deliberately carries NO rj_fstat_search -- which also means
-            # GB_FSTAT_REFIT_EVERY=1 cannot trigger a fit here.
-            #
-            # Everything else is the SAME profile as gb_search_1 (opt_snr
-            # 8, phase maximization on, peak floor 8) -- the caller passes
-            # that dict verbatim.
-            #
-            # vgb_pe rides along (~8 s): it keeps the vgb branch sampling
-            # and keeps the stage structurally parallel to the others. The
-            # source PE moves (sobbh / mbh / emri) are the ones deliberately
-            # absent -- they were 2694 s of job 628's first iteration and
-            # are exactly the wait this stage exists to avoid.
-            #
-            # TODO (1-YEAR RUNS): revisit whether the OTHER SOURCES belong
-            # in this stage. The 6mo argument for leaving them out is a
-            # pure wall-time one -- 2694 s against a seed stage meant to be
-            # cheap -- and it assumes the GB warm start is not materially
-            # biased by an unconverged MBH/EMRI/SOBBH model sitting in the
-            # residual. At 1 yr both halves of that weaken: the source
-            # models are dearer AND their residual contribution is larger,
-            # so 5 iterations of hard GB seeding against a stale source
-            # model could bake in GB leaves that are really mis-subtracted
-            # source power. Decide it with a measurement, not by analogy --
-            # run the seed stage once with and once without the source
-            # moves and compare the GB leaf sets (the 19.668 mHz
-            # split-source check and the sub-3-bin pair count above 9 mHz
-            # are the discriminators that have worked before). Note the
-            # eigen sidecar makes the source moves much cheaper on a
-            # resume, which changes the cost side of the trade too.
-            return Stage(
-                name=name, kind="gb_search",
-                moves=_noise + _warm + in_model("in_model"),
-                step_kwargs=dict(
-                    profile=dict(_profile),
-                    stage_name=name,
-                    # FIXED length: no plateau test, no convergence wait.
-                    convergence_fn=FixedIterationStop(_seed_iters()),
-                    # ⚠ The per-(walker, band) RJ shutoff valve is DISARMED
-                    # here. It freezes a band's RJ after
-                    # GB_SEARCH_BAND_SHUTOFF_CONV_ITER (=3) flat iterations
-                    # WITHIN a step -- on a 5-iteration stage whose whole
-                    # job is to birth hard from the warm start, that would
-                    # cut the seeding short in exactly the bands that are
-                    # slowest to pay off. The later stages keep it.
-                    search_shutoff_per_walker=False,
-                ),
-            )
-        # ---- search LEGS (user design 2026-09-30) ---------------------------
-        # GB_SEARCH_LEGS=1: one stored row per leg of the cycle (after every
-        # in_model* move) instead of one per full cycle; the resume position
-        # is the leg-ender NAME the last row was saved after. Cadences
-        # (warm_every) and the galfor ratchet then count CYCLES. Off = today.
-        _legs = _env_flag("GB_SEARCH_LEGS")
-        _combine_kwargs = dict(share_temperature_control=False)
-        if _legs:
-            _combine_kwargs["leg_ends"] = "auto"
-        return Stage(
-            name=name, kind="gb_search",
-            # THE OTHER SOURCES RUN LAST (user ruling 2026-09-25). They used
-            # to lead the stage. Three reasons, in order of how much they
-            # matter:
-            #
-            #  1. GIBBS ORDERING. The GB cycle now refines against the
-            #     residual the sources left, and the sources are then updated
-            #     against the freshly-improved GB model rather than against
-            #     one a full iteration old.
-            #  2. PREEMPTION COST. Mid-iteration checkpoints sit at every
-            #     sub-move boundary, so the block that runs last is the block
-            #     a spot kill throws away. Measured on job 620 iteration 1:
-            #     sobbh 144 s + mbh 262 s + emri 1266 s = ~28 min, against a
-            #     GB cycle that had not started. Losing the sources is much
-            #     cheaper than losing the GB cycle plus a comb scan.
-            #  3. On the 1-in-10 cadence (GB_SEARCH_SOURCE_EVERY=10) nine
-            #     iterations in ten now open on GB work instead of idling
-            #     through a source block that is not even scheduled.
-            #
-            # ⚠ ONLY ``source_pe`` MOVES -- sobbh / mbh / emri. The NOISE
-            # slots stay exactly where they are: ``_noise`` leads, and
-            # ``_noise_pre`` / ``_noise_post`` BRACKET the F-stat birth move
-            # on purpose, so the grid is always fitted against a current
-            # noise level. In stages 1-2 ``_noise`` is the lone ``vgb_pe``
-            # standing in for the absent psd/galfor moves, which keeps those
-            # stages structurally parallel to stage 3's
-            # ``noise_vgb_joint_search``. Moving either would be a different
-            # and much less safe change.
-            moves=(
-                _noise
-                + _warm + in_model("in_model") + _noise_pre
-                + [Move("rj_fstat_search", branch="gb")]
-                + in_model("in_model_fstat")
-                + _noise_post
-                + replace()
-                + in_model("in_model_replace")
-                + _noise_rep
-                + [Move("rj_prior_removal", branch="gb")]
-                + in_model("in_model_removal")
-                + _noise_rem
-                + ([Move("gb_ridge_gibbs", branch="gb")]
-                   if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
-                + run.vgb_ridge()
-                + _sources
-                + _noise_end
-            ),
-            step_kwargs=dict(
-                plateau_branch="gb",
-                convergence_iter=int(os.environ.get("GB_PLATEAU_ITERS", "5")),
-                stage_name=name,
-                profile=dict(_profile),
-                # the galfor ratchet schedule (None = off), its nudge and the
-                # data-driven stop (0 = schedule alone)
-                ratchet=_ratchet,
-                ratchet_delta=_ratchet_delta,
-                ratchet_min_gain=_ratchet_min_gain,
-                ratchet_min_nudges=_ratchet_min_nudges,
-                ratchet_stop_rule=_ratchet_stop_rule,
-                ratchet_min_drop=_ratchet_min_drop,
-                ratchet_drop_band=_ratchet_drop_band,
-                ratchet_end_stage_on_stop=_ratchet_end_stage,
-                legs=_legs,
-            ),
-            combine_kwargs=_combine_kwargs,
-        )
-
-    if _v9_stages:
-        # Warm start every Nth iteration in stage 3 only (user ruling
-        # 2026-09-24). By then the previous run's posterior has been mined;
-        # what remains is expensive per hit and rarely productive, so it
-        # rides a cadence instead of the every-iteration schedule stages 1-2
-        # give it.
-        _warm3 = int(os.environ.get("GB_SEARCH_3_WARM_EVERY", "5"))
-        if _warm3 < 1:
-            raise ValueError(
-                f"GB_SEARCH_3_WARM_EVERY={_warm3} must be >= 1.")
-        # gb_search_seed leads (user ruling 2026-09-26), NOT a renumber of
-        # the three that follow: gb_search_1/2/3 keep their names, their
-        # knobs (GB_SEARCH_3_WARM_EVERY) and their meaning in every existing
-        # log and snapshot. It takes gb_search_1's profile verbatim -- the
-        # user's "identical to what is now gb search 2 (e.g. opt snr 8,
-        # phase max, etc.)", stage 1 being the one that carries that profile.
-        if run.noise_all_stages:
-            print("[combined] GB_SEARCH_SAMPLE_NOISE_ALL_STAGES=1: every GB "
-                  "search stage samples the noise -- leading joint rider + a "
-                  "noise convergence after every in-model slot, in "
-                  "gb_search_1/2 as well as gb_search_3.", flush=True)
-        # Resolved ONCE per assembly, as in the GB_ONLY branch above.
-        _profiles = search_stage_profiles()
-        _seed = []
-        if _seed_iters() > 0:
-            _seed_prof = _seed_profile(_profiles)
-            _seed = [_search_stage("gb_search_seed", noise_mode="fixed",
-                                   seed_only=True, **_seed_prof)]
-        # ONE PE composition, used twice (user design 2026-10-03: "an exact
-        # replica of pe mode (and I mean exact) ... The only difference between
-        # replica pe and full pe is that the other sources (emris, mbhs,
-        # sobhbs) are still only run every five iterations"). The move list,
-        # the PE declarations and the peak floor are built by these two helpers
-        # for BOTH stages, so the replica cannot drift from full_pe except in
-        # the one argument that names the difference.
-        def _pe_moves(source_cadence: bool):
-            # The peak floor is DECLARED rather than inherited: the search
-            # stages install a process-global override of it, and the PE
-            # stages want the loose 6.25 (an assembled model's faint tail must
-            # stay reachable) -- but getting it by accident from gb_search_3 is
-            # not the same as choosing it.
-            # rj_fstat_pe + rj_fstat_pe_residual (ruling 2026-10-12): the two
-            # F-stat moves split the draw's F-stat share (pe_fstat_moves)
-            return (run.noise_pe + run.source_pe(gb_search_cadence=source_cadence) + warm_pe()
-                    + pe_fstat_moves() + [
-                Move("rj_prior_pe", branch="gb"),
-            ] + ([Move("gb_ridge_gibbs", branch="gb")]
-                 if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
-                + run.vgb + run.vgb_ridge())
-
-        def _pe_step_kwargs(stage_name: str):
-            return dict(peak_min_snr=_PE_PEAK_MIN_SNR,
-                        stage_name=stage_name,
-                        # per-stage in-model repeats (PE_INMODEL_REPEATS)
-                        pe_repeats=_pe_inmodel_repeats(),
-                        # GB_PE_RJ_FLIP_FRACTION, applied on entry: in a
-                        # search-mode run the PE RJ moves are BUILT with the
-                        # search fraction (1.0)
-                        pe_rj_flip_fraction=_pe_rj_flip_fraction())
-
-        _replica = []
-        if _env_flag("STAGE_REPLICA_PE", "1"):
-            _rk = _replica_pe_knobs()
-            # ⚠ weighted_cycle OFF for the replica: the combine refuses a
-            # per-move cadence on its drawn-cycle fallback. Under the PE RJ
-            # draw-one plan (GB_PE_RJ_DRAW_ONE, the production setting) that
-            # fallback is never reached -- full_pe and the replica run the
-            # same plan -> cadence filter -> sequential propose -- so the
-            # stages are identical there; only with the draw turned off would
-            # full_pe draw a weighted cycle while the replica runs the fixed
-            # sequence.
-            _replica = [Stage(
-                name="replica_pe", kind="replica_pe",
-                moves=_pe_moves(True),
-                step_kwargs=dict(**_pe_step_kwargs("replica_pe"), **_rk),
-                combine_kwargs={**_pe_combine_kwargs(), "weighted_cycle": False},
-            )]
-            print(f"[combined] replica_pe: full_pe's moves and declarations with the "
-                  f"source PE moves on the gb_search cadence (every "
-                  f"{run.search_source_every}); ENDS when min/mean/max cold leaves and "
-                  f"min/mean/max cold lnL each trend by less than {_rk['leaf_tol']:g} "
-                  f"leaves / {_rk['lnl_tol']:g} nats over the last {_rk['window']} rows "
-                  f"(at least {_rk['min_iters']} rows in-stage); full_pe then begins = "
-                  f"the start of sample taking (its start_iteration stamp).", flush=True)
-        # SOURCE_SEARCH_POSITION=after_seed (2026-10-08): the fixed-dim source
-        # seed between gb_search_seed and gb_search_1 (refused above when no
-        # seed composes, so it can never land anywhere else).
-        _src_after_seed = []
-        if _src_position == "after_seed":
-            if not _seed:
-                raise AssertionError("after_seed with no gb_search_seed composed")
-            _src_after_seed = [_src_stage]
-        # Per-stage noise mode / source cadence (2026-10-07). ``_sampled`` is
-        # the TABLE's flag: it still keys the warm cadence (a stage-3 property,
-        # GB_SEARCH_3_WARM_EVERY), whatever GB_SEARCH_{N}_NOISE_MODE says.
-        stages += _seed + _src_after_seed + [
-            _search_stage(_name,
-                          noise_mode=search_stage_noise_mode(_name, _sampled),
-                          warm_every=(_warm3 if _sampled else 1),
-                          source_every=search_stage_source_every(_name),
-                          noise_max_rounds=search_stage_noise_max_rounds(_name),
-                          **_prof)
-            for _name, _prof, _sampled in _profiles
-        ] + _replica + [
-            Stage(
-                name="full_pe", kind="pe",
-                moves=_pe_moves(False),
-                step_kwargs=_pe_step_kwargs("full_pe"),
-                combine_kwargs=_pe_combine_kwargs(),
-            ),
-        ]
-        fit.recipe = Recipe(stages)
-        return fit
-
-    stages += [
-        Stage(
-            name="gb_search", kind="rj",
-            # Noise stays in SEARCH (joint max-logl) mode through the GB
-            # search. Per-stage move-name uniqueness (recipe.py ebd8612) is
-            # what lets these recur across stages.
-            # rj_fstat_search (ex rj_prior_search), NOT rj_fstat_mcmc_search (2026-08-12): the
-            # serial-MCMC move scores gb.get_fstat_ll -- an FD kernel --
-            # against the parent ACA, which is WDM here (wrong domain), and
-            # carries leaf_cap_update=False. rj_prior_search is the
-            # GPU-verified WDM birth engine (sig-het F-stat grids via
-            # route_sighet_fstat, epoch refits, D/2 caps as the DESIGNATED
-            # updater, at-cap skip) with use_prior_removal built in; the
-            # removal-only move follows it per the search-cycle order.
-            # Re-wiring the serial MCMC onto the sig-het scorer is a
-            # post-run item (its batches are not f0-ordered, so the
-            # reference-block stash would thrash every step).
-            # rj_warm_search (when armed) runs IMMEDIATELY BEFORE
-            # rj_fstat_search -- warm-start births first, then the F-stat
-            # grid births (user ruling 2026-08-24); rj_replace (default
-            # on) IMMEDIATELY AFTER them -- the exact-MH F-stat
-            # replacement pass before the removal judge.
-            # Armed source PE moves ride between the noise joint search
-            # and the GB RJ cycle (sobbh -> mbh -> emri banking order).
-            # mbh/emri ride at the 1-in-N gb_search cadence (block above);
-            # sobbh every iteration.
-            moves=run.noise_rider() + run.source_pe(gb_search_cadence=True) + warm() + run.noise_slot("noise_joint_search_1") + [
-                Move("rj_fstat_search", branch="gb"),
-            ] + run.noise_slot("noise_joint_search_2") + replace() + [
-                Move("rj_prior_removal", branch="gb"),
-            ] + ([Move("gb_ridge_gibbs", branch="gb")]
-                 if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
-            + run.vgb_ridge(),
-            step_kwargs=dict(
-                plateau_branch="gb",
-                convergence_iter=int(os.environ.get("GB_PLATEAU_ITERS", "5")),
-            ),
-            combine_kwargs=dict(share_temperature_control=False),
-        ),
-        Stage(
-            name="full_pe", kind="pe",
-            # No rj_fstat_mcmc: the pe-named serial MCMC has the same
-            # FD-kernel-on-WDM-data fstat scoring as its search twin.
-            # rj_fstat_pe + rj_prior_pe are the GB PE moves. Armed source
-            # PE moves follow the noise moves (the full_year composition:
-            # noise, then sobbh -> mbh -> emri, then gb).
-            # rj_warm_pe (when armed) runs IMMEDIATELY BEFORE rj_fstat_pe
-            # -- the PE mirror of the search-stage order.
-            moves=run.noise_pe + run.source_pe() + warm_pe() + pe_fstat_moves() + [
-                Move("rj_prior_pe", branch="gb"),
-            ] + ([Move("gb_ridge_gibbs", branch="gb")]
-                 if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
-            + run.vgb + run.vgb_ridge(),
-            combine_kwargs=_pe_combine_kwargs(),
-        ),
-    ]
-    fit.recipe = Recipe(stages)
+    fit.recipe = Recipe(gb_only_stages(fit) if gb_only else all_stages(Shared(fit, armed_sources)))
     return fit
 
 
@@ -1259,6 +655,38 @@ class Shared:
                 if br in self.armed_sources]
 
 
+# ---- the full composition --------------------------------------------------------
+
+
+def all_stages(run):
+    """The stages of a run that samples more than galactic binaries, in their order.
+
+    ``STAGE_NOISE_ONLY`` and ``STAGE_NOISE_VGB_PE`` stop after the noise, and without galactic
+    binaries there is nothing to search for.
+    """
+    position, source_search = source_search_stage(run)
+    _say_where_the_sources_start(run)
+    stages = ([source_search] if position == "first" else []) + noise_stages(run)
+    if _env_flag("STAGE_NOISE_ONLY"):
+        # Stages 1-2 only: watch the joint psd+galfor search converge without
+        # paying for the F-stat grid fit (which lives in the gb_search RJ
+        # birth move's setup) or any GB work. The noise stages run FIRST in
+        # the full recipe too, so nothing here changes their behaviour -- it
+        # just stops afterwards.
+        if not stages:
+            raise ValueError(
+                "STAGE_NOISE_ONLY=1 with STAGE_SKIP_NOISE=1 leaves no stages."
+            )
+        return stages
+    if _env_flag("STAGE_NOISE_VGB_PE"):
+        return stages + [noise_vgb_pe_stage(run)]
+    if "gb" not in run.fit.branches:
+        return stages + [pe_stage_without_gb(run)]
+    if not _v9_search_enabled():
+        return stages + legacy_stages(run)
+    return stages + gb_stages(run, source_search if position == "after_seed" else None)
+
+
 # ---- the noise -------------------------------------------------------------------
 
 
@@ -1499,6 +927,673 @@ def _say_where_the_sources_start(run):
         else:
             print("[combined] source warm start: OFF (every source leaf at "
                   "*_START_FACTOR)", flush=True)
+
+
+# ---- the search for galactic binaries ---------------------------------------------
+
+
+# ======================================================================
+# v9: THREE GB SEARCH STAGES (user spec 2026-09-24)
+# ======================================================================
+# Design: docs/superpowers/specs/2026-09-24-v9-search-stage-restructure-
+# design.md. One ``gb_search`` stage becomes three, differing in exactly
+# four things:
+#
+#   stage           noise     phase max   opt SNR   F-stat peak
+#   gb_search_1     FIXED     on          8         8
+#   gb_search_2     FIXED     off         5         6.25
+#   gb_search_3     sampled   off         5         6.25
+#
+# and each runs the same per-iteration move cycle:
+#
+#   1  rj_warm_search      (stage 3: every GB_SEARCH_3_WARM_EVERY iters)
+#   2  in_model            (adaptive passes -- see below)
+#   3  rj_fstat_search
+#   4  in_model_fstat
+#   5  rj_replace          (two internal passes: warm, then F-stat)
+#   6  in_model_replace
+#   7  rj_prior_removal    (removal only) -- THE CYCLE ENDS HERE
+#
+# The cycle ENDS on the removal judge (user amendment 2026-09-24), so
+# every birth and every swap has had a full in-model refinement pass
+# before it is judged for death. A source still sitting at its birth or
+# swap coordinates looks far more deletable than the same source after it
+# has walked onto its peak, and the three in-model slots are each named
+# for the RJ move they polish.
+#
+# THE IN-MODEL SLOTS ARE NOT FIXED-LENGTH. Each is ONE ``propose()`` that
+# internally repeats its whole pass -- GB_NUM_REPEAT_PROPOSALS repeats per
+# source per pass, a FIXED number -- until every occupied (walker, band)
+# sub-band's cold-chain logL has plateaued, or GB_INMODEL_GROUP_MAX_PASSES
+# hits. Fixed repeats, adaptive passes (user confirmation 2026-09-24);
+# per-source totals are consequently not uniform across the proposal,
+# which is accepted in search.
+#
+# "FIXED noise" is the ABSENCE of the psd/galfor moves, not a pin: an
+# unsampled branch does not move, and setup_acs rebuilds each walker's
+# sensitivity from the state coords every pass. The VALUE it is fixed at
+# is PSD_START_PARAMS / GALFOR_START_PARAMS (run.py's noise start pin),
+# which the submit script fills from the SAME previous-run folder the warm
+# start comes from, at that run's maxlogL point.
+#
+# STAGE_V9_SEARCH=0 restores the single legacy ``gb_search`` stage.
+def gb_stages(run, source_search=None):
+    """The seed, the search stages and the estimation: every stage that samples galactic binaries.
+
+    Args:
+        run: The :class:`Shared` parts.
+        source_search: The stage of the other sources, if it comes after the seed.
+    """
+    # Warm start every Nth iteration in stage 3 only (user ruling
+    # 2026-09-24). By then the previous run's posterior has been mined;
+    # what remains is expensive per hit and rarely productive, so it
+    # rides a cadence instead of the every-iteration schedule stages 1-2
+    # give it.
+    _warm3 = int(os.environ.get("GB_SEARCH_3_WARM_EVERY", "5"))
+    if _warm3 < 1:
+        raise ValueError(
+            f"GB_SEARCH_3_WARM_EVERY={_warm3} must be >= 1.")
+    if run.noise_all_stages:
+        print("[combined] GB_SEARCH_SAMPLE_NOISE_ALL_STAGES=1: every GB "
+              "search stage samples the noise -- leading joint rider + a "
+              "noise convergence after every in-model slot, in "
+              "gb_search_1/2 as well as gb_search_3.", flush=True)
+    # Resolved ONCE per assembly, as in the GB_ONLY branch above.
+    _profiles = search_stage_profiles()
+    # gb_search_seed leads (user ruling 2026-09-26), NOT a renumber of
+    # the three that follow: gb_search_1/2/3 keep their names, their
+    # knobs (GB_SEARCH_3_WARM_EVERY) and their meaning in every existing
+    # log and snapshot. It takes gb_search_1's profile verbatim -- the
+    # user's "identical to what is now gb search 2 (e.g. opt snr 8,
+    # phase max, etc.)", stage 1 being the one that carries that profile.
+    seed = [seed_stage(run, _seed_profile(_profiles))] if _seed_iters() > 0 else []
+    # composed before the search stages: the log lines come in this order
+    replica = [replica_pe_stage(run)] if _env_flag("STAGE_REPLICA_PE", "1") else []
+    # SOURCE_SEARCH_POSITION=after_seed (2026-10-08): the fixed-dim source
+    # seed between gb_search_seed and gb_search_1 (refused above when no
+    # seed composes, so it can never land anywhere else).
+    after_seed = []
+    if source_search is not None:
+        if not seed:
+            raise AssertionError("after_seed with no gb_search_seed composed")
+        after_seed = [source_search]
+    # Per-stage noise mode / source cadence (2026-10-07). ``_sampled`` is
+    # the TABLE's flag: it still keys the warm cadence (a stage-3 property,
+    # GB_SEARCH_3_WARM_EVERY), whatever GB_SEARCH_{N}_NOISE_MODE says.
+    return seed + after_seed + [
+        search_stage(run, _name,
+                     noise_mode=search_stage_noise_mode(_name, _sampled),
+                     warm_every=(_warm3 if _sampled else 1),
+                     source_every=search_stage_source_every(_name),
+                     noise_max_rounds=search_stage_noise_max_rounds(_name),
+                     **_prof)
+        for _name, _prof, _sampled in _profiles
+    ] + replica + [full_pe_stage(run)]
+
+
+def _search_profile(*, phase_maximize, opt_snr, peak_min_snr, reset_band_max=False,
+                    prior_births=None, reset_valves=False, inmodel_budget=None,
+                    fstat_refit_every=None):
+    """The row of a stage in ``V9_SEARCH_STAGE_PROFILES`` as its step gets it: only what is set."""
+    # the stage profile as the step sees it; reset_band_max is only
+    # written when set so the other stages' dicts stay byte-identical
+    _profile = dict(phase_maximize=phase_maximize, opt_snr=opt_snr,
+                    peak_min_snr=peak_min_snr)
+    if reset_band_max:
+        _profile["reset_band_max"] = True
+    if inmodel_budget:
+        # GB_SEARCH_{N}_NUM_REPEAT_PROPOSALS / _INMODEL_GROUP_ITERS /
+        # _INMODEL_CONVERGE_ITERS (2026-10-16): applied by the step at
+        # EVERY entry of the stage; written only when set
+        _profile["inmodel_budget"] = dict(inmodel_budget)
+    if fstat_refit_every:
+        # GB_SEARCH_{N}_FSTAT_REFIT_EVERY (2026-10-19): applied by the step
+        # at EVERY entry of the stage; written only when set
+        _profile["fstat_refit_every"] = int(fstat_refit_every)
+    if prior_births is not None:
+        # move-scoped: what the shared rj_prior_removal proposes HERE
+        _profile["prior_births"] = bool(prior_births)
+    if reset_valves:
+        # GB_SEARCH_{N}_RESET_VALVES (2026-10-07): applied by the step at
+        # a FRESH stage entry; written only when set (byte-identical else)
+        _profile["reset_valves"] = True
+    return _profile
+
+
+def seed_stage(run, profile):
+    """``gb_search_seed``: bring in the galactic binaries of an earlier run.
+
+    A few iterations of births from the posterior of that run, each followed by moves within the
+    model. No F-statistic grid is fitted yet, and there is no test of convergence.
+    """
+    # ---- gb_search_seed (user ruling 2026-09-26) ----------------
+    # "The new GB 1 is just the warmstart RJ + in model to
+    # convergence. Run that 5 times (1 per full sampler
+    # iteration)." The point is to seed HARD off the warm-start
+    # posterior before any F-stat grid is fitted, so this stage
+    # deliberately carries NO rj_fstat_search -- which also means
+    # GB_FSTAT_REFIT_EVERY=1 cannot trigger a fit here.
+    #
+    # Everything else is the SAME profile as gb_search_1 (opt_snr
+    # 8, phase maximization on, peak floor 8) -- the caller passes
+    # that dict verbatim.
+    #
+    # vgb_pe rides along (~8 s): it keeps the vgb branch sampling
+    # and keeps the stage structurally parallel to the others. The
+    # source PE moves (sobbh / mbh / emri) are the ones deliberately
+    # absent -- they were 2694 s of job 628's first iteration and
+    # are exactly the wait this stage exists to avoid.
+    #
+    # TODO (1-YEAR RUNS): revisit whether the OTHER SOURCES belong
+    # in this stage. The 6mo argument for leaving them out is a
+    # pure wall-time one -- 2694 s against a seed stage meant to be
+    # cheap -- and it assumes the GB warm start is not materially
+    # biased by an unconverged MBH/EMRI/SOBBH model sitting in the
+    # residual. At 1 yr both halves of that weaken: the source
+    # models are dearer AND their residual contribution is larger,
+    # so 5 iterations of hard GB seeding against a stale source
+    # model could bake in GB leaves that are really mis-subtracted
+    # source power. Decide it with a measurement, not by analogy --
+    # run the seed stage once with and once without the source
+    # moves and compare the GB leaf sets (the 19.668 mHz
+    # split-source check and the sub-3-bin pair count above 9 mHz
+    # are the discriminators that have worked before). Note the
+    # eigen sidecar makes the source moves much cheaper on a
+    # resume, which changes the cost side of the trade too.
+    return Stage(
+        name="gb_search_seed", kind="gb_search",
+        moves=(([Move("vgb_pe", branch="vgb")] if run.has_vgb else [])
+               + ([Move("rj_warm_search", branch="gb", every=1)] if warm() else [])
+               + in_model("in_model")),
+        step_kwargs=dict(
+            profile=_search_profile(**profile),
+            stage_name="gb_search_seed",
+            # FIXED length: no plateau test, no convergence wait.
+            convergence_fn=FixedIterationStop(_seed_iters()),
+            # ⚠ The per-(walker, band) RJ shutoff valve is DISARMED
+            # here. It freezes a band's RJ after
+            # GB_SEARCH_BAND_SHUTOFF_CONV_ITER (=3) flat iterations
+            # WITHIN a step -- on a 5-iteration stage whose whole
+            # job is to birth hard from the warm start, that would
+            # cut the seeding short in exactly the bands that are
+            # slowest to pay off. The later stages keep it.
+            search_shutoff_per_walker=False,
+        ),
+    )
+
+
+def search_stage(run, name, *, noise_mode, warm_every=1, source_every=None,
+                 noise_max_rounds=_CYCLE_END_MAX_ROUNDS, **profile):
+    """``gb_search_1`` to ``gb_search_3``: find galactic binaries, and drop those that do not hold.
+
+    One cycle: births from an earlier run, births from the F-statistic grid, deaths, each followed
+    by moves within the model. Then the other sources take their turn. The stage ends when no walker
+    gains anything in any frequency band.
+
+    Args:
+        run: The :class:`Shared` parts.
+        name: Name of the stage.
+        noise_mode: ``"fixed"``, ``"interleaved"`` (noise moves after each step of the cycle) or
+            ``"cycle_end"`` (the noise converges once, at the end of the cycle).
+        warm_every: The births from an earlier run come in every so many cycles.
+        source_every: The same for the other sources; 0: never; ``None``: the common setting.
+        noise_max_rounds: Limit of the convergence at the end of the cycle.
+        **profile: The row of the stage in ``V9_SEARCH_STAGE_PROFILES``.
+    """
+    _profile = _search_profile(**profile)
+    if noise_mode not in SEARCH_NOISE_MODES:
+        raise ValueError(f"{name}: noise_mode={noise_mode!r} is not one of "
+                         f"{SEARCH_NOISE_MODES}.")
+    if noise_mode != "fixed" and not (run.has_psd or run.has_galfor):
+        raise ValueError(
+            f"{name}: noise mode {noise_mode!r} but neither a psd nor a galfor "
+            "branch is present (REMOVE_BRANCHES?) -- there is no noise to sample.")
+    # "interleaved" is the table's sampled composition (the rider + four
+    # slots, or the ratchet gate); everything keyed on ``sample_noise``
+    # below is exactly that path. "cycle_end" builds its ONE slot after
+    # the source moves (see _noise_end below) and is otherwise "fixed".
+    sample_noise = noise_mode == "interleaved"
+    if noise_mode == "cycle_end":
+        from lisatools.globalfit.noise_ratchet import ratchet_from_env as _rfe
+
+        if _rfe() is not None:
+            raise ValueError(
+                f"{name}: GALFOR_RATCHET=1 with the cycle-end noise convergence "
+                f"({_stage_knob(name, 'NOISE_MODE')}=cycle_end): two different "
+                "noise designs for one stage. The ruled 9mo/1yr recipe has no "
+                "ratchet; drop one of the two.")
+    # SAMPLED noise: the legacy gb_search composition verbatim -- the
+    # leading joint psd+galfor+vgb search plus the two extra re-tracking
+    # rounds that bracket the F-stat birth move, so the grid is always
+    # fitted against a current noise level. FIXED noise: the vgb branch
+    # keeps sampling (it is 55 KNOWN sources, nothing to do with the
+    # noise model) and the psd/galfor moves are simply absent.
+    ratchet_moves, ratchet = galfor_ratchet(run, name) if sample_noise else (None, _NO_RATCHET)
+    _slots = sample_noise and ratchet_moves is None
+    if ratchet_moves is not None:
+        _noise = ratchet_moves
+    else:
+        _noise = (run.noise_rider() if sample_noise
+                  else ([Move("vgb_pe", branch="vgb")] if run.has_vgb else []))
+    _noise_pre = run.noise_slot("noise_joint_search_1") if _slots else []
+    _noise_post = run.noise_slot("noise_joint_search_2") if _slots else []
+    # NOISE TO CONVERGENCE AFTER EVERY RJ PROPOSAL -- specifically,
+    # after that proposal's IN-MODEL UPDATE (user ruling 2026-09-25,
+    # amended the same day: "move the noise joint searches to after the
+    # in model updates"). gb_search_3 only; it is the one stage that
+    # SAMPLES the noise.
+    #
+    # The pattern is uniform, RJ -> in-model -> noise:
+    #
+    #   rj_warm_search   in_model          _noise_pre
+    #   rj_fstat_search  in_model_fstat    _noise_post
+    #   rj_replace       in_model_replace  _noise_rep
+    #   rj_prior_removal (none)            _noise_rem
+    #
+    # WHY AFTER THE POLISH RATHER THAN STRAIGHT AFTER THE RJ. A newborn
+    # sits at its birth coordinates until its in-model slot walks it
+    # onto its peak; converging psd+galfor in between would fit the
+    # foreground against a GB model that is known to be half-updated,
+    # and then immediately invalidate it. Letting the polish finish
+    # first means each noise convergence sees a settled GB model.
+    #
+    # ⚠ _noise_pre KEEPS ITS POSITION and it is load-bearing: it is
+    # already "after in_model", and it also lands immediately before
+    # rj_fstat_search, which is where the F-stat grid FIT reads the
+    # noise level. The amendment made the other three match IT, not the
+    # other way round.
+    #
+    # WHY, in the user's words: "when we are sampling the
+    # noise/foreground it needs to move to convergence after each
+    # proposal as we try to remove the last bit of sources." By stage 3
+    # what is left is marginal, and a stale foreground is exactly what
+    # decides whether a marginal source looks real.
+    #
+    # ⚠ COST. Each JointMaxLogLSearch riding inside gb_search measured
+    # ~6 rounds x 16 s = 93 s per GB iteration at 3mo (job 473, ~15% of
+    # the iteration). Going from two interleaved to four roughly doubles
+    # that share, and 6mo rounds are dearer than 3mo ones.
+    # GB_SEARCH_NOISE_CHECKS=1 is what keeps it affordable -- it stops at
+    # the first round that fails to improve by more than tol, so a slot
+    # whose residual barely moved pays ~2 rounds, not 6.
+    # Stages 1-2 are unaffected: they do not sample the noise, so every
+    # one of these lists is empty there.
+    _noise_rep = run.noise_slot("noise_joint_search_3") if _slots else []
+    _noise_rem = run.noise_slot("noise_joint_search_4") if _slots else []
+    # ---- THE CYCLE-END NOISE CONVERGENCE (user ruling 2026-10-07) -------
+    # GB_SEARCH_{N}_NOISE_MODE=cycle_end: "during gb search 2 the galfor and
+    # psd sampling should be required to converge before moving on to the
+    # other proposals. There should only be one noise/galfor proposal
+    # though. Not multiple times during the cycle. Just have the galfor/psd
+    # convergence proposal at the end of the cycle." ONE psd+galfor joint
+    # max-lnL search, LAST in the cycle (after the source moves), run TO
+    # CONVERGENCE on every cycle: the standalone noise stage's plateau rule
+    # (NOISE_SEARCH_CHECKS flat rounds per walker within MAXLOGL_TOL,
+    # MAXLOGL_PER_WALKER), started afresh each propose
+    # (restart_each_propose -- a plateaued instance would otherwise take one
+    # round per call, the rider behaviour), with a round CEILING that is a
+    # safety cap only. vgb_pe keeps leading the cycle as in a fixed-noise
+    # stage: the VGBs are 55 known sources, not noise. Under search legs the
+    # tail belongs to the last leg, so the row saved after the cycle holds
+    # the converged noise.
+    _noise_end = ([_noise_at_the_end_of_the_cycle(run, name, noise_max_rounds)]
+                  if noise_mode == "cycle_end" else [])
+    # GB_SEARCH_{N}_SOURCE_EVERY: 0 = no sobbh/mbh/emri moves in this stage
+    # (vgb, the warm start and the ridge moves stay); N = their cadence;
+    # None = the global GB_SEARCH_SOURCE_EVERY, as before
+    _sources = ([] if source_every == 0
+                else run.source_pe(gb_search_cadence=True, every=source_every))
+    _warm = ([Move("rj_warm_search", branch="gb", every=warm_every)]
+             if warm() else [])
+    # ---- search LEGS (user design 2026-09-30) ---------------------------
+    # GB_SEARCH_LEGS=1: one stored row per leg of the cycle (after every
+    # in_model* move) instead of one per full cycle; the resume position
+    # is the leg-ender NAME the last row was saved after. Cadences
+    # (warm_every) and the galfor ratchet then count CYCLES. Off = today.
+    _legs = _env_flag("GB_SEARCH_LEGS")
+    _combine_kwargs = dict(share_temperature_control=False)
+    if _legs:
+        _combine_kwargs["leg_ends"] = "auto"
+    return Stage(
+        name=name, kind="gb_search",
+        # THE OTHER SOURCES RUN LAST (user ruling 2026-09-25). They used
+        # to lead the stage. Three reasons, in order of how much they
+        # matter:
+        #
+        #  1. GIBBS ORDERING. The GB cycle now refines against the
+        #     residual the sources left, and the sources are then updated
+        #     against the freshly-improved GB model rather than against
+        #     one a full iteration old.
+        #  2. PREEMPTION COST. Mid-iteration checkpoints sit at every
+        #     sub-move boundary, so the block that runs last is the block
+        #     a spot kill throws away. Measured on job 620 iteration 1:
+        #     sobbh 144 s + mbh 262 s + emri 1266 s = ~28 min, against a
+        #     GB cycle that had not started. Losing the sources is much
+        #     cheaper than losing the GB cycle plus a comb scan.
+        #  3. On the 1-in-10 cadence (GB_SEARCH_SOURCE_EVERY=10) nine
+        #     iterations in ten now open on GB work instead of idling
+        #     through a source block that is not even scheduled.
+        #
+        # ⚠ ONLY ``source_pe`` MOVES -- sobbh / mbh / emri. The NOISE
+        # slots stay exactly where they are: ``_noise`` leads, and
+        # ``_noise_pre`` / ``_noise_post`` BRACKET the F-stat birth move
+        # on purpose, so the grid is always fitted against a current
+        # noise level. In stages 1-2 ``_noise`` is the lone ``vgb_pe``
+        # standing in for the absent psd/galfor moves, which keeps those
+        # stages structurally parallel to stage 3's
+        # ``noise_vgb_joint_search``. Moving either would be a different
+        # and much less safe change.
+        moves=(
+            _noise
+            + _warm + in_model("in_model") + _noise_pre
+            + [Move("rj_fstat_search", branch="gb")]
+            + in_model("in_model_fstat")
+            + _noise_post
+            + replace()
+            + in_model("in_model_replace")
+            + _noise_rep
+            + [Move("rj_prior_removal", branch="gb")]
+            + in_model("in_model_removal")
+            + _noise_rem
+            + ([Move("gb_ridge_gibbs", branch="gb")]
+               if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
+            + run.vgb_ridge()
+            + _sources
+            + _noise_end
+        ),
+        step_kwargs=dict(
+            plateau_branch="gb",
+            convergence_iter=int(os.environ.get("GB_PLATEAU_ITERS", "5")),
+            stage_name=name,
+            profile=dict(_profile),
+            **ratchet,
+            legs=_legs,
+        ),
+        combine_kwargs=_combine_kwargs,
+    )
+
+
+def _noise_at_the_end_of_the_cycle(run, name, noise_max_rounds):
+    """The one noise move of a stage with the noise mode ``cycle_end``."""
+    _noise_end = JointMaxLogLSearch(
+        "noise_cycle_end_search", list(run.noise_names), branch="psd",
+        num_checks=int(os.environ.get("NOISE_SEARCH_CHECKS", "5")),
+        iters_per_step=int(noise_max_rounds),
+        restart_each_propose=True)
+    print(f"[combined] {name}: noise sampled by ONE {'+'.join(run.noise_names)} "
+          f"search TO CONVERGENCE at the END of every cycle "
+          f"({_noise_end.num_checks} flat round(s) per walker within "
+          f"MAXLOGL_TOL={os.environ.get('MAXLOGL_TOL', '5.0 (code default)')} "
+          f"nats, afresh each cycle, ceiling {int(noise_max_rounds)} rounds); "
+          f"no leading rider, no interleaved slots.", flush=True)
+    return _noise_end
+
+
+#: What the step of a search stage gets without the ratchet: no schedule, no nudge, no stop.
+_NO_RATCHET = dict(ratchet=None, ratchet_delta=None, ratchet_min_gain=0.0, ratchet_min_nudges=0,
+                   ratchet_stop_rule="gain", ratchet_min_drop=0.0, ratchet_drop_band=None,
+                   ratchet_end_stage_on_stop=False)
+
+
+def galfor_ratchet(run, name):
+    """``GALFOR_RATCHET``: push the galactic foreground down step by step while the search goes on.
+
+    Returns:
+        The noise moves of the stage, or ``None`` if the ratchet is off, and what the step of the
+        stage needs to know about it.
+    """
+    # ---- the galfor RATCHET (user design 2026-09-30) -------------------
+    # GALFOR_RATCHET=1 replaces the leading rider AND the four interleaved
+    # noise slots with ONE gated noise proposal at the head of the
+    # iteration, with vgb_pe RIGHT AFTER it (user ruling 2026-09-30: the
+    # 55 known sources are refined against the noise the gate just set,
+    # never against the one it is about to change). The stage step
+    # drives the gate -- nudge / hold / release -- from the stage-local
+    # iteration; see lisatools.globalfit.noise_ratchet. Unset, the
+    # composition below is byte-identical to before.
+    from lisatools.globalfit.noise_ratchet import (
+        drop_band_from_env, min_drop_from_env, min_gain_from_env,
+        nudge_delta_from_env, ratchet_from_env, stop_rule_from_env)
+
+    _ratchet = ratchet_from_env()
+    if _ratchet is None:
+        return None, _NO_RATCHET
+    _ratchet_delta = [float(x) for x in nudge_delta_from_env()]
+    # the data-driven stop (user design 2026-10-02): GALFOR_RATCHET_MIN_GAIN
+    _ratchet_min_gain = min_gain_from_env()
+    # WHICH rule ends the ratchet (user ruling 2026-10-03, "adjust away from
+    # the raw lnL gain"): GALFOR_RATCHET_STOP_RULE galfor (default) /
+    # gain / off; the galfor rule's threshold GALFOR_RATCHET_MIN_DROP
+    # (fraction) over GALFOR_RATCHET_DROP_BAND (Hz). Resolved only when
+    # the ratchet is armed so an unratcheted launch reads no new knobs.
+    _ratchet_stop_rule = stop_rule_from_env()
+    _ratchet_min_drop = min_drop_from_env()
+    _ratchet_drop_band = drop_band_from_env()
+    # GALFOR_RATCHET_END_STAGE_ON_STOP (user design 2026-10-03: "make gb
+    # search 3 only the ratcheting and foreground convergence"): the stage
+    # ends when the stop rule ends the ratchet; the replica-PE stage follows.
+    _ratchet_end_stage = _env_flag("GALFOR_RATCHET_END_STAGE_ON_STOP", "1")
+    # GALFOR_RATCHET_MIN_NUDGES: the stop may not fire before this many
+    # nudges have run in the process (user ruling 2026-10-02: "I want to
+    # force at least 1 more nudge"); 0 = no floor
+    _ratchet_min_nudges = int(os.environ.get("GALFOR_RATCHET_MIN_NUDGES", "0").strip() or 0)
+    if _ratchet_min_nudges < 0:
+        raise ValueError(f"GALFOR_RATCHET_MIN_NUDGES={_ratchet_min_nudges} must be >= 0.")
+    if not _env_flag("GB_SEARCH_IN_MODEL", "1"):
+        raise ValueError(
+            "GALFOR_RATCHET=1 needs GB_SEARCH_IN_MODEL=1: every noise change "
+            "(forced or free) is followed by one GB in-model pass so the "
+            "sources settle to the new noise before any RJ move scores "
+            "against it, and that pass is the stock 'in_model' move.")
+    # RELEASE = SEARCH MODE TO CONVERGENCE (user ruling 2026-10-02).
+    # The gate's inner is the same psd+galfor max-logL search, but
+    # with the STANDALONE stage's plateau rule, not the rider's:
+    # GB_SEARCH_NOISE_CHECKS=1 ends the search at the first round in
+    # which no walker gains more than MAXLOGL_TOL, which on job 675's
+    # first release fired after 17 rounds while the chain was still
+    # climbing 50-100 lnL per round (walker spread 656). The release
+    # criterion is GALFOR_RATCHET_RELEASE_CHECKS consecutive flat
+    # rounds per walker (default NOISE_SEARCH_CHECKS, 5), capped at
+    # GALFOR_RATCHET_RELEASE_ITERS rounds per release (200; a round
+    # is PSD_NUM_PROP_REPEATS + GALFOR_NUM_PROP_REPEATS proposals per
+    # walker, ~1-5 s). The search starts afresh on every release.
+    _rel_checks = int(os.environ.get(
+        "GALFOR_RATCHET_RELEASE_CHECKS",
+        os.environ.get("NOISE_SEARCH_CHECKS", "5")))
+    # the cap exists so a release cannot run unbounded on a broken
+    # likelihood; it must never be the thing that ENDS a healthy one
+    # (user ruling 2026-10-02: "make this higher. We do not want it
+    # to hit that"). 5000 rounds is 1.5-7 h at 1-5 s per round; job
+    # 675's release from the pinned start took 17.
+    _rel_cap = int(os.environ.get("GALFOR_RATCHET_RELEASE_ITERS", "5000"))
+    # the release's OWN tolerance (user ruling 2026-10-02: 5, not the
+    # global MAXLOGL_TOL=20 -- "I just want to see it converged")
+    _rel_tol = float(os.environ.get("GALFOR_RATCHET_RELEASE_TOL", "5"))
+    if _rel_checks < 1 or _rel_cap < 1 or not _rel_tol > 0:
+        raise ValueError(
+            f"GALFOR_RATCHET_RELEASE_CHECKS={_rel_checks} and "
+            f"GALFOR_RATCHET_RELEASE_ITERS={_rel_cap} must both be >= 1 and "
+            f"GALFOR_RATCHET_RELEASE_TOL={_rel_tol} > 0.")
+    _noise = [
+        GatedNoiseSearch(
+            "noise_ratchet_search", run.noise_names, _ratchet_delta,
+            branch="psd", num_checks=_rel_checks,
+            iters_per_step=_rel_cap, release_to_convergence=True,
+            release_tol=_rel_tol)
+    ] + ([Move("vgb_pe", branch="vgb")] if run.has_vgb else [])
+    print(f"[combined] {name}: GALFOR_RATCHET {_ratchet} -- one gated "
+          f"noise proposal at the head of the iteration, nudge "
+          f"{list(_ratchet_delta)} in the sampled galfor basis; the "
+          f"interleaved noise_joint_search_1..4 slots are OUT. A "
+          f"RELEASE runs the psd+galfor search afresh to convergence: "
+          f"{_rel_checks} consecutive flat round(s) per walker within "
+          f"{_rel_tol:g} nats, at most {_rel_cap} rounds per release."
+          + (" The schedule opens with a RELEASE before the first nudge."
+             if _ratchet.release_first else "")
+          + (f" Data-driven stop (GALFOR_RATCHET_STOP_RULE=galfor): after a release "
+             f"whose median-walker foreground at "
+             f"{1e3 * _ratchet_drop_band[0]:g}-{1e3 * _ratchet_drop_band[1]:g} mHz "
+             f"fell by less than {100.0 * _ratchet_min_drop:g}% of the previous "
+             f"release's (each walker against itself), no more nudges (the "
+             f"{_ratchet.cycles}-cycle count is a ceiling; the lnL gain is logged "
+             f"but does not decide)."
+             if _ratchet_stop_rule == "galfor" else
+             f" Data-driven stop (GALFOR_RATCHET_STOP_RULE=gain): after a release "
+             f"whose max cold lnL gains less than {_ratchet_min_gain:.0f} over the "
+             f"previous release, no more nudges (the {_ratchet.cycles}-cycle count "
+             f"is a ceiling)."
+             if _ratchet_stop_rule == "gain" and _ratchet_min_gain > 0 else
+             f" No data-driven stop (GALFOR_RATCHET_STOP_RULE={_ratchet_stop_rule}"
+             f"{'' if _ratchet_stop_rule == 'off' else ', MIN_GAIN 0'}): the "
+             f"{_ratchet.cycles}-cycle count ends the ratchet."),
+          flush=True)
+    return _noise, dict(
+        ratchet=_ratchet, ratchet_delta=_ratchet_delta, ratchet_min_gain=_ratchet_min_gain,
+        ratchet_min_nudges=_ratchet_min_nudges, ratchet_stop_rule=_ratchet_stop_rule,
+        ratchet_min_drop=_ratchet_min_drop, ratchet_drop_band=_ratchet_drop_band,
+        ratchet_end_stage_on_stop=_ratchet_end_stage)
+
+
+# ---- the estimation ----------------------------------------------------------------
+
+
+# ONE PE composition, used twice (user design 2026-10-03: "an exact
+# replica of pe mode (and I mean exact) ... The only difference between
+# replica pe and full pe is that the other sources (emris, mbhs,
+# sobhbs) are still only run every five iterations"). The move list,
+# the PE declarations and the peak floor are built by these two helpers
+# for BOTH stages, so the replica cannot drift from full_pe except in
+# the one argument that names the difference.
+def _pe_moves(run, source_cadence: bool):
+    """One cycle of the estimation: noise, other sources, galactic and verification binaries."""
+    # The peak floor is DECLARED rather than inherited: the search
+    # stages install a process-global override of it, and the PE
+    # stages want the loose 6.25 (an assembled model's faint tail must
+    # stay reachable) -- but getting it by accident from gb_search_3 is
+    # not the same as choosing it.
+    # rj_fstat_pe + rj_fstat_pe_residual (ruling 2026-10-12): the two
+    # F-stat moves split the draw's F-stat share (pe_fstat_moves)
+    return (run.noise_pe + run.source_pe(gb_search_cadence=source_cadence) + warm_pe()
+            + pe_fstat_moves() + [
+        Move("rj_prior_pe", branch="gb"),
+    ] + ([Move("gb_ridge_gibbs", branch="gb")]
+         if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
+        + run.vgb + run.vgb_ridge())
+
+
+def _pe_step_kwargs(stage_name: str):
+    """What the estimation sets when it starts, because the search stages leave other values."""
+    return dict(peak_min_snr=_PE_PEAK_MIN_SNR,
+                stage_name=stage_name,
+                # per-stage in-model repeats (PE_INMODEL_REPEATS)
+                pe_repeats=_pe_inmodel_repeats(),
+                # GB_PE_RJ_FLIP_FRACTION, applied on entry: in a
+                # search-mode run the PE RJ moves are BUILT with the
+                # search fraction (1.0)
+                pe_rj_flip_fraction=_pe_rj_flip_fraction())
+
+
+def replica_pe_stage(run):
+    """``replica_pe``: the estimation until it is steady, with the slow sources only now and then.
+
+    It is the burn-in of :func:`full_pe_stage`, with the same moves.
+    """
+    _rk = _replica_pe_knobs()
+    # ⚠ weighted_cycle OFF for the replica: the combine refuses a
+    # per-move cadence on its drawn-cycle fallback. Under the PE RJ
+    # draw-one plan (GB_PE_RJ_DRAW_ONE, the production setting) that
+    # fallback is never reached -- full_pe and the replica run the
+    # same plan -> cadence filter -> sequential propose -- so the
+    # stages are identical there; only with the draw turned off would
+    # full_pe draw a weighted cycle while the replica runs the fixed
+    # sequence.
+    stage = Stage(
+        name="replica_pe", kind="replica_pe",
+        moves=_pe_moves(run, True),
+        step_kwargs=dict(**_pe_step_kwargs("replica_pe"), **_rk),
+        combine_kwargs={**_pe_combine_kwargs(), "weighted_cycle": False},
+    )
+    print(f"[combined] replica_pe: full_pe's moves and declarations with the "
+          f"source PE moves on the gb_search cadence (every "
+          f"{run.search_source_every}); ENDS when min/mean/max cold leaves and "
+          f"min/mean/max cold lnL each trend by less than {_rk['leaf_tol']:g} "
+          f"leaves / {_rk['lnl_tol']:g} nats over the last {_rk['window']} rows "
+          f"(at least {_rk['min_iters']} rows in-stage); full_pe then begins = "
+          f"the start of sample taking (its start_iteration stamp).", flush=True)
+    return stage
+
+
+def full_pe_stage(run):
+    """``full_pe``: the posterior samples, of all parameters together. It never ends by itself."""
+    return Stage(
+        name="full_pe", kind="pe",
+        moves=_pe_moves(run, False),
+        step_kwargs=_pe_step_kwargs("full_pe"),
+        combine_kwargs=_pe_combine_kwargs(),
+    )
+
+
+# ---- STAGE_V9_SEARCH=0 --------------------------------------------------------------
+
+
+def legacy_stages(run):
+    """The search in a single stage and the estimation, as before September 2026."""
+    return [
+        Stage(
+            name="gb_search", kind="rj",
+            # Noise stays in SEARCH (joint max-logl) mode through the GB
+            # search. Per-stage move-name uniqueness (recipe.py ebd8612) is
+            # what lets these recur across stages.
+            # rj_fstat_search (ex rj_prior_search), NOT rj_fstat_mcmc_search (2026-08-12): the
+            # serial-MCMC move scores gb.get_fstat_ll -- an FD kernel --
+            # against the parent ACA, which is WDM here (wrong domain), and
+            # carries leaf_cap_update=False. rj_prior_search is the
+            # GPU-verified WDM birth engine (sig-het F-stat grids via
+            # route_sighet_fstat, epoch refits, D/2 caps as the DESIGNATED
+            # updater, at-cap skip) with use_prior_removal built in; the
+            # removal-only move follows it per the search-cycle order.
+            # Re-wiring the serial MCMC onto the sig-het scorer is a
+            # post-run item (its batches are not f0-ordered, so the
+            # reference-block stash would thrash every step).
+            # rj_warm_search (when armed) runs IMMEDIATELY BEFORE
+            # rj_fstat_search -- warm-start births first, then the F-stat
+            # grid births (user ruling 2026-08-24); rj_replace (default
+            # on) IMMEDIATELY AFTER them -- the exact-MH F-stat
+            # replacement pass before the removal judge.
+            # Armed source PE moves ride between the noise joint search
+            # and the GB RJ cycle (sobbh -> mbh -> emri banking order).
+            # mbh/emri ride at the 1-in-N gb_search cadence (block above);
+            # sobbh every iteration.
+            moves=run.noise_rider() + run.source_pe(gb_search_cadence=True) + warm() + run.noise_slot("noise_joint_search_1") + [
+                Move("rj_fstat_search", branch="gb"),
+            ] + run.noise_slot("noise_joint_search_2") + replace() + [
+                Move("rj_prior_removal", branch="gb"),
+            ] + ([Move("gb_ridge_gibbs", branch="gb")]
+                 if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
+            + run.vgb_ridge(),
+            step_kwargs=dict(
+                plateau_branch="gb",
+                convergence_iter=int(os.environ.get("GB_PLATEAU_ITERS", "5")),
+            ),
+            combine_kwargs=dict(share_temperature_control=False),
+        ),
+        Stage(
+            name="full_pe", kind="pe",
+            # No rj_fstat_mcmc: the pe-named serial MCMC has the same
+            # FD-kernel-on-WDM-data fstat scoring as its search twin.
+            # rj_fstat_pe + rj_prior_pe are the GB PE moves. Armed source
+            # PE moves follow the noise moves (the full_year composition:
+            # noise, then sobbh -> mbh -> emri, then gb).
+            # rj_warm_pe (when armed) runs IMMEDIATELY BEFORE rj_fstat_pe
+            # -- the PE mirror of the search-stage order.
+            moves=run.noise_pe + run.source_pe() + warm_pe() + pe_fstat_moves() + [
+                Move("rj_prior_pe", branch="gb"),
+            ] + ([Move("gb_ridge_gibbs", branch="gb")]
+                 if os.environ.get("GB_RIDGE_GIBBS", "1") == "1" else [])
+            + run.vgb + run.vgb_ridge(),
+            combine_kwargs=_pe_combine_kwargs(),
+        ),
+    ]
 
 
 # ---- GB_ONLY=1 -------------------------------------------------------------------------
