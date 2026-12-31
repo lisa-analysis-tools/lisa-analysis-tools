@@ -24,12 +24,6 @@ kernels here, in GBGPU and in BBHx all depend on it, and no test names it.
 shallow minimum that never reaches zero, and zeros near the ends. *Planned with the
 reference tests.*
 
-**Is the synthetic data now consistent with the analysis templates?**
-Synthetic galactic binaries used to differ from the analysis template by about 0.7 %. Both
-now come from the same family of kernels, which should have removed the difference
-(`globalfit/stock/erebor/injections.py`).
-*To settle it:* measure the starting log-likelihood of a synthetic fit at the injected values.
-
 ## Global fit
 
 **Which F-statistic grid should parameter estimation use?**
