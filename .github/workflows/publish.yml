@@ -262,6 +262,8 @@ jobs:
         with:
           name: gbt-${{ matrix.system }}-${{ matrix.arch }}
           path: gbt-wheels/
+      - name: Add the licences of the libraries that the wheels hold
+        run: cp tools/licenses/LICENSES_bundled.txt .
       - name: Build the wheels and test them
         uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
         env:
@@ -325,6 +327,7 @@ jobs:
             -e '/@SKIP_PLUGIN@/d' \
             pyproject.toml
           git diff pyproject.toml
+          cp tools/licenses/LICENSES_bundled.txt .
       - name: Build the wheels
         uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
         env:

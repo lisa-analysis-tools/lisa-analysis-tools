@@ -4,7 +4,8 @@
     python tools/check_wheels.py DIRECTORY --release VERSION    and that a release is complete
 
 For each file: it holds what it must and nothing else, and it is not too large for PyPI. No
-data may be in it but the files listed in DATA_FILES. A plug-in requires the matching
+data may be in it but the files listed in DATA_FILES. A wheel carries the licences of the
+libraries of other projects that are linked into its module. A plug-in requires the matching
 versions of the other packages. A Linux module needs only the libraries that are expected,
 and the CPU code for x86-64 has no AVX instructions, since the wheels have to run on every
 processor of the baseline x86-64-v2 (LISATOOLS_MARCH=portable in CMakeLists.txt).
@@ -78,6 +79,10 @@ BUILD_FILES = {
     )
 }
 
+# Libraries of other projects that are linked into the module, by their names in
+# LICENSES_bundled.txt and by a name that is in their code
+STATIC = {"LAPACK": b"LAPACKE_", "nanobind": b"nanobind", "robin-map": b"nanobind"}
+
 SYSTEM_LIBRARIES = re.compile(
     r"(libc|libm|libdl|librt|libpthread|libgcc_s|libstdc\+\+|ld-linux.*)\.so\.\d+$"
 )
@@ -126,6 +131,7 @@ def check_wheel(path):
             rest -= DATA_FILES | {CITATIONS}
         if rest:
             problems.append(f"neither code nor a known data file: {sorted(rest)}")
+        problems += check_licences(wheel, files, modules, info)
 
         metadata = wheel.read(f"{info}/METADATA").decode()
         requires = Parser().parsestr(metadata).get_all("Requires-Dist", [])
@@ -145,6 +151,15 @@ def check_wheel(path):
                 file = wheel.extract(module, directory)
                 problems += check_linux_module(file, flavor, platforms)
     return problems
+
+
+def check_licences(wheel, files, modules, info):
+    """Every library of another project needs its licence in the wheel."""
+    texts = [wheel.read(f).decode() for f in files if f == f"{info}/licenses/LICENSES_bundled.txt"]
+    licensed = set(re.findall(r"^Name: (.+)$", "\n".join(texts), re.MULTILINE))
+    held = {name for name, mark in STATIC.items() for m in modules if mark in wheel.read(m)}
+    held |= {f for f in files if re.search(r"\.(dy)?libs/", f)}  # from auditwheel or delocate
+    return [f"holds {name}, but not its licence" for name in sorted(held - licensed)]
 
 
 def check_linux_module(file, flavor, platforms):
