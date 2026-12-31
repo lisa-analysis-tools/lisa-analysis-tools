@@ -56,6 +56,7 @@ class _FakeSorter:
     # sweep-level integration coverage for it. See
     # tests/test_cell_label_deferred.py for the unit-level composition.
     xp = np
+    nleaves_max = 1000          # far more places than sources: no swap is refused for them
     _deferred_labels = None
     begin_cell_label_window = BandSorter.begin_cell_label_window
     flush_cell_labels = BandSorter.flush_cell_labels
