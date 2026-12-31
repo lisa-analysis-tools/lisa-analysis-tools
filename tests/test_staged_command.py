@@ -105,6 +105,17 @@ class CommandTest(unittest.TestCase):
         self.assertIn("gf_prod_9mo_v9", re.search(r"(?m)^ +file_store_dir = .*$", done.stdout).group())
         self.assertIn("PSD_START_PARAMS", done.stderr)          # the note about the previous run
 
+    @unittest.skipIf(importlib.util.find_spec("mpi4py") is None, "needs mpi4py")
+    def test_the_command_and_the_script_go_the_same_way(self):
+        """Up to the point where the data would be read, with MPI on one rank."""
+        for switch, last in (("COMBINED_DRY_RUN", "composition only, not built."), ("GF_LAYOUT_DRY_RUN", "layout only, not built.")):
+            texts = []
+            for start in ([SCRIPT], self.COMMAND):
+                text = output(*start, GB_ONLY="1", USE_GPU="0", FILE_STORE_DIR="/tmp/none/", **{switch: "1"})
+                texts.append([line for line in text.split("\n") if line.startswith("[combined]")])
+            self.assertEqual(*texts)
+            self.assertIn(last, texts[0][-1])
+
     def test_what_is_refused(self):
         for arguments, message in ((["--run", "9mo"], "use its launcher, ./scripts/flagship/submit_gf_9mo.sh, because"),
                                    (["--run", "8mo"], "there is no run '8mo'"),
