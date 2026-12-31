@@ -581,6 +581,18 @@ class NoiseCovarianceFastPathTest(unittest.TestCase):
                 inv.transpose(2, 3, 0, 1), np.linalg.inv(batched), rtol=1e-10
             )
 
+    def test_full_matrices_of_any_number_of_channels(self):
+        settings = FDSettings(N=8, df=1e-4, force_backend="cpu")
+        for n in (1, 2, 3):
+            matrix = np.random.default_rng(n).normal(size=(n, n, 8))
+            matrix = np.einsum("ik...,jk...->ij...", matrix, matrix) + np.eye(n)[..., None]
+            with self.subTest(n):
+                made = SensitivityMatrix(settings, matrix)
+                np.testing.assert_allclose(made.detC, np.linalg.det(matrix.transpose(2, 0, 1)), rtol=1e-10)
+                np.testing.assert_allclose(
+                    np.einsum("ij...,jk...->ik...", matrix, made.invC),
+                    np.broadcast_to(np.eye(n)[..., None], matrix.shape), atol=1e-10)
+
     def test_invC_inverts_the_covariance(self):
         """End to end through the matrix: Σ Σ⁻¹ = I on the active band."""
         instrument = InstrumentNoise(tdi_generation=2, model="sangria_v2")

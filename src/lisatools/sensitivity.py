@@ -1970,8 +1970,8 @@ class SensitivityMatrixBase:
             # adjust for nans in off-diagonals (xp.isnan so this works on cupy;
             # ``inds``/``inds_bad`` below stay host arrays — they are Python-loop
             # batch/index bookkeeping, not device data)
-            for i in range(3):
-                for j in range(3):
+            for i in range(self.channel_shape[0]):
+                for j in range(self.channel_shape[1]):
                     if i != j:
                         tmp[xp.isnan(tmp[:, i, j]), i, j] = 0.0
 
