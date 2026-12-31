@@ -1007,6 +1007,26 @@ class ColumnStagingTest(unittest.TestCase):
                 _resolve_temper_cell_order("gb", None, default="band"),
                 "count")
 
+    def test_the_order_count_warns_once_and_only_with_vertical_swaps(self):
+        from lisatools.globalfit.moves import gbspecialstretch
+
+        def lines(**settings):
+            mv = _make_move()
+            for name, value in settings.items():
+                setattr(mv, name, value)
+            with mock.patch.object(gbspecialstretch, "_SPLIT_COLUMNS_REPORTED", set()), \
+                    mock.patch.object(gbspecialstretch.logger, "warning") as warning:
+                gbspecialstretch._resolve_temper_cell_order("gb", None, default="count")
+                for _ in range(3):
+                    mv._warn_if_columns_are_split()
+            return warning.call_count
+
+        # without the swaps "count" is the default of the move: nothing is wrong
+        self.assertEqual(lines(temper_vertical=False, temper_cell_order="count"), 0)
+        self.assertEqual(lines(temper_vertical=True, temper_cell_order="band"), 0)
+        self.assertEqual(lines(temper_vertical=True, temper_cell_order="count", ntemps=1), 0)
+        self.assertEqual(lines(temper_vertical=True, temper_cell_order="count"), 1)
+
 
 class SchedulerRelabelTest(unittest.TestCase):
     """``BandScheduler.relabel_slots``: counters and slot->cell follow the

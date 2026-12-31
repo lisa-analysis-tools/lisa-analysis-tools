@@ -5217,7 +5217,10 @@ def select_gb_injection_subset_by_snr(
     catalogue = getattr(curr.general_info, "catalogue", {}) or {}
     catalogue = catalogue.get(source_type, {})
     if not catalogue:
-        logger.warning(
+        # Synthetic data have no catalogue.
+        expected = getattr(curr.general_info, "data_mode", None) != "synthetic"
+        logger.log(
+            logging.WARNING if expected else logging.INFO,
             f"No '{source_type}' catalogue found; GB SNR-cut injection skipped."
         )
         return np.array([], dtype=int)

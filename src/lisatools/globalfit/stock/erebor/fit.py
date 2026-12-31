@@ -790,7 +790,7 @@ class EreborFit(StockGlobalFit):
                 lo = getattr(gb, "min_freq", None)
                 hi = getattr(gb, "max_freq", None)
         if lo is None:
-            lo = self.general.min_freq
+            lo = self.general.min_freq or 0.0
         if hi is None:
             hi = self.general.max_freq
         lo, hi = max(float(lo), 3.0e-4), min(float(hi), 2.3e-2)
@@ -871,6 +871,8 @@ class EreborFit(StockGlobalFit):
         # observed instrument-PSD bias. It was silent for the whole campaign.
         # The WDM audit's rule is min_freq >= 2 * layer_df.
         _layer_df = 1.0 / (2.0 * Nf * gs.dt)
+        if gs.min_freq is None:
+            gs.min_freq = max(3e-4, 2.0 * _layer_df)
         _ind_min_f = int(-(-float(gs.min_freq) // _layer_df))  # ceil
         if _ind_min_f < 2 and self.uses_stock_noise:
             logger.warning(

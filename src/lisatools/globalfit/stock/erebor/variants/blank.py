@@ -71,7 +71,7 @@ PSD_INJECTION = [15e-12, 3e-15]
 class BlankGeneralSettings(EreborGeneralSettings):
     """General block for the blank fit (small smoke-friendly WDM grid).
 
-    ``Tobs == nf*nt*dt`` exactly (256*256*5 s ~ 3.8 d), 0.3-8 mHz band.
+    ``Tobs == nf*nt*dt`` exactly (256*256*5 s ~ 3.8 d), 0.78-8 mHz band.
 
     Subclass of :class:`~lisatools.globalfit.stock.erebor.fit.EreborGeneralSettings`
     (inherited fields documented there).
@@ -80,7 +80,9 @@ class BlankGeneralSettings(EreborGeneralSettings):
         dt: Sample spacing [s]. Default ``5.0``.
         nf: WDM frequency layers. Default ``256``.
         nt: WDM time layers. Default ``256``.
-        min_freq: Data-band floor [Hz]. Default ``3e-4``.
+        min_freq: Data-band floor [Hz]. Default ``None``: 0.3 mHz, or two wavelet
+            layers above zero if that is higher (0.78 mHz on the default grid). The
+            noise model has no usable value below.
         max_freq: Data-band ceiling [Hz]. Default ``8e-3``.
         window_tukey_alpha: Default ``0.0``.
         window_taper_wavelets: Default ``0``: your data are used as they are.
@@ -108,7 +110,7 @@ class BlankGeneralSettings(EreborGeneralSettings):
     dt: float = 5.0
     nf: typing.Optional[int] = 256
     nt: typing.Optional[int] = 256
-    min_freq: float = 3e-4
+    min_freq: typing.Optional[float] = None
     max_freq: float = 8e-3
     window_tukey_alpha: float = 0.0  # rectangular; the WDM draw ignores the window
     window_taper_wavelets: int = dataclasses.field(  # > 0 would replace the alpha
