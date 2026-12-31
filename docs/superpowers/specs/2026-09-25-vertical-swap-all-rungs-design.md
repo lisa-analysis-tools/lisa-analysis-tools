@@ -1,7 +1,9 @@
 # Vertical swap across ALL rungs of a (walker, band) column
 
 **Date:** 2026-09-25
-**Status:** designed + audited, NOT yet implemented
+**Status:** implemented (`GB_TEMPER_ALL_RUNGS`). Since 2026-12-30 a sweep is a full
+pass down the ladder (`GBSpecialBase._vertical_swap_sweep`); where this text says
+"parity" it describes the earlier sweep, which took every second pair.
 **Requested by the user:** "We want to be swapping across all rungs at each
 25 repeat batch regardless of how many sources are in each sub-band and
 regardless if a source/band is picked or not." And: "even if it does not
@@ -144,6 +146,10 @@ no-ops -- `exchange_cell_labels_batch` would match zero rows) and, if
 bit-comparable ladder statistics are wanted, add their deterministic +1/+1
 back analytically the way `_temper_compact_rows_on` does.
 
+**Corrected 2026-12-30.** With the +1/+1 the ladder does not collapse, it
+hardly adapts any more: all ratios are near 1. The pairs stay out of the ladder
+statistics, by the owner's decision; see `_adapt_band_temps`.
+
 ## ☠ Hazard 3 -- `cell_ll_state` must be re-pointed ONE-SIDED
 
 `:15091-15100` swaps `spec/ll0/led0/rep0` between `slots[h]` and
@@ -155,6 +161,12 @@ leave `ll0/led0/rep0` alone.** Verified against `_cell_ll_finalize`
 slot now claims. Since the sweep also swaps `ll_change_log[t_h] <-> [t_c]`,
 re-pointing `spec` alone gives the correct per-label delta. A two-sided
 swap is wrong here; a no-op silently credits the wrong cell.
+
+**Superseded 2026-12-30.** The rule above is short by the jump of the swap:
+the ledger entry that `led0` stands for belongs to the other label. The
+partner without a slot is always an empty cell, whose total and credit are
+known, so its label has opening values as well (`_ar_move_cell_ll`), and the
+credit is exact with and without a slot.
 
 ## Other required changes
 

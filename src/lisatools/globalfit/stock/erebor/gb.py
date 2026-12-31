@@ -1923,12 +1923,11 @@ class GBSetup(Setup, GBSettings):
             #   GB_LADDER_PIN_LAST    beta for the top rung, 0 = leave it
             #                         on the geometric progression (1e-4)
             #
-            # ⚠ A RESUME IGNORES ALL OF THIS. ``band_temps`` lives in the
-            # store and ``initialize_band_information`` restores it, so
-            # changing these knobs only affects a run that starts fresh or
-            # whose store has had its ladder migrated. The launcher's
-            # LADDER PREFLIGHT compares the rung COUNT, not the values, so
-            # a value change is otherwise a silent no-op.
+            # A RESTART KEEPS THE ADAPTED LADDERS of its store as long as
+            # these knobs give the ladder that the run began with. When they
+            # give another one, the adapted ladders are dropped and the new
+            # one is used, with a warning (GBState.settle_band_ladder). Only
+            # the rung COUNT cannot be changed that way: the stored one wins.
             def _env_f(name, default):
                 try:
                     return float(os.environ.get(name, "") or default)

@@ -1,6 +1,6 @@
 """Deferred cell-label relabels (``GB_CELL_LABEL_DEFERRED``).
 
-``BandSorter.exchange_cell_labels`` / ``..._batch`` relabel by scanning the
+``BandSorter.exchange_cell_labels`` / ``relabel_cells_batch`` relabel by scanning the
 FULL flat source table (``isin`` over 1e6-1e7 rows + a boolean-mask getitem,
 which is a forced device sync, + 3 full-table scatters). That runs once per
 accepted tempering rung pair (~40k pairs/iteration) and once per vertical
@@ -88,11 +88,23 @@ class _LabelSorter:
     )
     special_index_check = BandSorter.special_index_check
     exchange_cell_labels = BandSorter.exchange_cell_labels
-    exchange_cell_labels_batch = BandSorter.exchange_cell_labels_batch
+    relabel_cells_batch = BandSorter.relabel_cells_batch
     begin_cell_label_window = BandSorter.begin_cell_label_window
     flush_cell_labels = BandSorter.flush_cell_labels
     _defer_exchange = BandSorter._defer_exchange
+    _defer_relabel = BandSorter._defer_relabel
     _assert_cell_labels_flushed = BandSorter._assert_cell_labels_flushed
+
+    def exchange_cell_labels_batch(self, specials_a, temps_a, walkers_a,
+                                   specials_b, temps_b, walkers_b, bands=None):
+        """K disjoint pairs through the general primitive."""
+        def both(a, b):
+            return np.concatenate([np.ravel(a), np.ravel(b)])
+
+        self.relabel_cells_batch(
+            both(specials_a, specials_b), both(specials_b, specials_a),
+            both(temps_b, temps_a), both(walkers_b, walkers_a),
+            bands=None if bands is None else both(bands, bands))
 
     def arrays(self):
         return (

@@ -571,9 +571,23 @@ runs inside `rj_fstat_search`):
   98-100 % "exceed" on every move, so only the DELTA against a previous job
   and the COLD count carry information. A worst-offender jump at temp 0
   after a tempering change means mis-credited ledgers (the pre-registered
-  response was to turn the new path off).
-- `[GB_VERT]`: priced vs unpriceable pairs and acceptance (~50 %). `0/0 rows
-  over 0 sweeps` on every line is a dead counter, not a measured zero.
+  response was to turn the new path off). READ `[GB_ORTHO_LL]` FOR THAT, NOT
+  `[GB_CELL_LL]`: the latter does not know of the jump of a cell that was
+  swapped, so it warns after every accepted swap. With the full pass down the
+  ladder (2026-12-30) there are more swaps and more of these lines. In small
+  fits `[GB_ORTHO_LL]` stayed within its tolerance in every run with swaps.
+- `[GB_VERT]`: priced vs unpriceable pairs and acceptance (~50 %). One sweep is
+  a full pass down the ladder, so every pair of neighbouring temperatures that
+  holds a source on either side is tried once per sweep. READ THE PAIRS, not
+  only the rate: until 2026-12-30 a sweep took every second pair, a block of 25
+  repeats made one sweep, and the line listed the pairs it had tried without a
+  word on the others. Lines from before that date that jump from `T0-T1` to
+  `T2-T3` mean that nothing passed between rungs 1 and 2. "Dropped as
+  unpriceable" is a barrier too, nothing gets past such a rung: it has to be 0
+  with `GB_TEMPER_CELL_ORDER=band` and a buffer that holds a whole column.
+  Before the same date it was up to a third of the pairs in the in-model moves
+  of the search, all of them empty rungs without a buffer slot. The pairs "of
+  two empty cells" are many in a sparse band and mean nothing.
 - The in-model acceptance (cold) 0.6-0.7; a drop to ~0.5 with 3-15x larger
   accepted steps was the Gram proposal scales widening correctly.
 

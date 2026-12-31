@@ -262,7 +262,7 @@ class SweepPriceWiringTest(unittest.TestCase):
     def _run(self, exact, at_refit, n_rep=6, seed=11):
         h, v = _harness()
         NT, NW, NB = v.NTEMPS, v.NWALKERS, v.NBANDS
-        n_src = 8
+        n_src = NT        # one source per rung, so that the sorter's arrays have one length
         t = np.arange(NT)
         w = np.zeros(NT, dtype=int)
         b = np.ones(NT, dtype=int)
@@ -330,6 +330,7 @@ class SweepPriceWiringTest(unittest.TestCase):
         prices, buf = self._run(exact=True, at_refit=True)
         self.assertEqual(len(prices), 1, "at-refit with no refresh: the "
                          "opening sweep only")
+        self.assertEqual(len(buf.exact_calls), 1, "one price for the whole pass")
         np.testing.assert_allclose(prices[0], buf.exact_calls[0][1])
 
     def test_knob_off_prices_with_the_sighet_running_value(self):

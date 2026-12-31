@@ -32,13 +32,22 @@ from tests.test_gf_substate_roundtrip import (
     NTEMPS,
     NUM_BANDS,
     NWALKERS,
-    make_state,
 )
+from tests.test_gf_substate_roundtrip import make_state as make_new_state
 
 NLEAVES, NDIM = BRANCH_SHAPES["gb"]
 MOVE_NAME = "gb_test"
 #: block of each compute rank at ``FakeWorld(3)`` / ``NWALKERS = 4``
 BLOCKS = {0: (0, 2), 1: (2, 4)}
+#: proposals with swaps that the ladder of each band has behind it
+CLOCK = np.arange(5, 5 + NUM_BANDS)
+
+
+def make_state(rng):
+    state = make_new_state(rng)
+    state.sub_states["gb"].band_info["band_ladder_clock"][:] = CLOCK
+    return state
+
 
 #: EXACTLY the reply keys ``_propose_orchestrated`` indexes, per command --
 #: read off every ``rep[...]`` / ``rep.get(...)`` access in the merge. The
@@ -396,7 +405,7 @@ def expected_ladder(band_temps, acc, prop, *, times):
     """``_adapt_band_temps`` applied ``times`` times on a fresh skeleton."""
     helper = gbs.GBSpecialBase.__new__(gbs.GBSpecialBase)
     helper._backend_name = "lisatools_cpu"
-    helper.time = 5
+    helper._ladder_clock = CLOCK
     helper.temperature_control = _TC()
     out = np.array(band_temps, copy=True)
     for _ in range(times):
@@ -506,6 +515,54 @@ class GBOrchestratorMergeTest(unittest.TestCase):
         np.testing.assert_array_equal(bi["band_swaps_accepted"], 3 * acc)
         np.testing.assert_array_equal(bi["band_swaps_proposed"], 20)
 
+    def _with_vertical_swaps(self, wanted, proposed, **kwargs):
+        """A propose whose ranks also report vertical swaps, rank 1 twice as many."""
+        real = _stub_gf_serve
+
+        def stub(move, op, payload, clock, model):
+            rep = real(move, op, payload, clock, model)
+            if op == "gb_run_proposal":
+                n = move._test_rank + 1
+                rep.update(
+                    vert_ladder_prop=n * np.tile(proposed, (NUM_BANDS, 1)),
+                    vert_ladder_acc=n * np.tile(np.asarray(proposed) // 2, (NUM_BANDS, 1)),
+                    vert_ladder_wanted=n * np.asarray(wanted))
+            return rep
+
+        with mock.patch.dict(globals(), {"_stub_gf_serve": stub}):
+            (new_state, _acc), _moves = run_propose(self.state, **kwargs)
+        return new_state.sub_states["gb"].band_info
+
+    def test_an_untried_pair_is_reported_from_the_pooled_counts(self):
+        proposed = np.full(NTEMPS - 1, 8)
+        proposed[-1] = 0
+        with self.assertLogs(gbs.logger, level="WARNING") as cm:
+            self._with_vertical_swaps([5] * (NTEMPS - 1), proposed, temper_fire=False)
+        said = [m for m in cm.output if "no swap was tried" in m]
+        self.assertEqual(len(said), 1)
+        self.assertIn(f"between the temperatures {NTEMPS - 2}-{NTEMPS - 1}, although there were "
+                      "sources to swap in 15 ladders", said[0])
+
+    def test_the_store_counts_vertical_and_permuted_swaps(self):
+        """With the permuted swaps off the counters of the store stayed zero."""
+        proposed = 8 * np.arange(1, NTEMPS)
+        alone = self._with_vertical_swaps([5] * (NTEMPS - 1), proposed, temper_fire=False)
+        np.testing.assert_array_equal(
+            alone["band_swaps_proposed"], np.tile(3 * proposed, (NUM_BANDS, 1)))
+        np.testing.assert_array_equal(
+            alone["band_swaps_accepted"], np.tile(3 * proposed // 2, (NUM_BANDS, 1)))
+        self.state = make_state(np.random.default_rng(7))
+        both = self._with_vertical_swaps([5] * (NTEMPS - 1), proposed)
+        np.testing.assert_array_equal(
+            both["band_swaps_proposed"], np.tile(20 + 3 * proposed, (NUM_BANDS, 1)))
+        np.testing.assert_array_equal(
+            both["band_swaps_accepted"],
+            np.tile(3 * np.arange(1, NTEMPS) + 3 * proposed // 2, (NUM_BANDS, 1)))
+
+    def test_permuted_swaps_count_as_tries(self):
+        with self.assertNoLogs(gbs.logger, level="WARNING"):
+            self._with_vertical_swaps([5] * (NTEMPS - 1), np.zeros(NTEMPS - 1, dtype=int))
+
     def test_band_temps_adapt_once_from_the_summed_counters(self):
         (new_state, _acc), _moves = run_propose(self.state)
         got = new_state.sub_states["gb"].band_info["band_temps"]
@@ -518,6 +575,17 @@ class GBOrchestratorMergeTest(unittest.TestCase):
         # the pooled step is NOT two per-rank steps
         twice = expected_ladder(self.band_temps0, acc, prop, times=2)
         self.assertFalse(np.allclose(once, twice))
+
+    def test_the_clock_of_the_ladder_goes_to_the_ranks_and_on_by_one(self):
+        """The ranks take a step of their own after every block; the store gets
+        the clock with the ladder, so that a restart goes on from there."""
+        (new_state, _acc), moves = run_propose(self.state)
+        for move in moves.values():
+            np.testing.assert_array_equal(move.payloads[0]["ladder_clock"], CLOCK)
+        np.testing.assert_array_equal(
+            new_state.sub_states["gb"].band_info["band_ladder_clock"], CLOCK + 1)
+        np.testing.assert_array_equal(             # the state that came in is as it was
+            self.state.sub_states["gb"].band_info["band_ladder_clock"], CLOCK)
 
     def test_clock_shutoff_and_cap_statistics(self):
         (_new_state, _acc), moves = run_propose(self.state)
@@ -690,6 +758,7 @@ class GBOrchestratorMergeTest(unittest.TestCase):
         np.testing.assert_array_equal(bi["band_swaps_proposed"], 0)
         np.testing.assert_array_equal(bi["band_swaps_accepted"], 0)
         np.testing.assert_allclose(bi["band_temps"], self.band_temps0)
+        np.testing.assert_array_equal(bi["band_ladder_clock"], CLOCK)
         self.assertEqual(moves[0].time, 6)
 
     def test_one_compute_rank_through_the_orchestrate_env_knob(self):

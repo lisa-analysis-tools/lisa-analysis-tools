@@ -28,6 +28,11 @@ and there is no correct answer. With none, only SHAPES matter and the chain
 content is irrelevant -- so the datasets are recreated empty and HDF5 fills
 them lazily, which is also why a 24-rung GB chain does not cost 6 GB on disk.
 
+The new ladder is marked as written by hand (``band_ladder_start`` NaN,
+``lisatools.globalfit.state.ensure_band_ladder_fields``): the next start uses it
+as it is, also when it is not the one that the settings would give, and adapts
+it from there.
+
 Datasets are recreated at the CURRENT ``iteration`` row count rather than
 their allocated length, since everything past the rewind point is about to be
 truncated by the next ``grow()`` anyway.
@@ -65,6 +70,25 @@ def ladder_for(k: int) -> np.ndarray:
     if k > 1:
         out[-1] = 1e-4
     return out
+
+
+def mark_ladder_as_written_by_hand(sub, nrows: int, nrungs: int, nbands: int) -> None:
+    """Tell the next start to keep the ``band_temps`` of a sub-backend group.
+
+    Without the mark it would take the configured ladder instead, because the
+    store says of its own ladder that it was adapted from another one, or, if
+    it is older than the record, does not say anything.
+
+    Args:
+        sub (h5py.Group): ``sub_backend/<branch>``, open for writing.
+        nrows, nrungs, nbands: The shape of ``band_temps``.
+    """
+    for name, size, value in (("band_ladder_start", nrungs, np.full(nrungs, np.nan)),
+                              ("band_ladder_clock", nbands, np.zeros(nbands, dtype=int))):
+        if name in sub:
+            del sub[name]
+        sub.create_dataset(name, data=np.broadcast_to(value, (nrows, size)),
+                           maxshape=(None, size), chunks=True)
 
 
 def rung_axis(shape, nr: int):
@@ -203,6 +227,7 @@ def main(argv=None):
                 shp[ax] = k
                 ds[...] = np.broadcast_to(lad.reshape(shp), new)
         br.attrs["ntemps"] = k
+        mark_ladder_as_written_by_hand(br, nit, k, br["band_temps"].shape[1])
         print(f"\n  WROTE: {len(todo)} dataset(s) recreated at {k} rungs; "
               f"ntemps attr -> {k}")
         print(f"  ladder: {np.array2string(lad, precision=5, threshold=8)}")
