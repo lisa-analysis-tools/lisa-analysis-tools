@@ -36,6 +36,8 @@ from typing import Tuple
 import jax.numpy as jnp
 import numpy as np
 
+from .configure import configure_jax, log_jax_devices
+
 NLINKS = 6
 NSC = 3
 
@@ -64,20 +66,21 @@ def _to_jnp(arr) -> jnp.ndarray:
 class OrbitsWrapJAX:
     """Pure-JAX analog of the C++ ``OrbitsWrap`` class.
 
-    Takes 13 positional arguments in the order ``(ltt_t0, ltt_dt, ltt_N,
-    sc_t0, sc_dt, sc_N, n_flat, ltt_flat, x_flat, links, sc_r, sc_e,
+    Takes the 13 positional arguments of the C++ ``OrbitsWrap``, in the order of
+    :attr:`lisatools.detector.Orbits.pycppdetector_args`: ``(sc_t0, sc_dt, sc_N,
+    ltt_t0, ltt_dt, ltt_N, n_flat, ltt_flat, x_flat, links, sc_r, sc_e,
     armlength)``. The float tables become ``jnp`` arrays (``n``: ``(sc_N, 6,
     3)``, ``ltt``: ``(ltt_N, 6)``, ``x``: ``(sc_N, 3, 3)``); the integer link
     tables stay numpy. All lookups are linear interpolation on the uniform
     grids (indices clipped to the grid).
 
     Args:
+        sc_t0: Start of the grid of the spacecraft positions and arm normals [s].
+        sc_dt: Step of that grid [s].
+        sc_N: Points of that grid.
         ltt_t0: Start of the light-travel-time grid [s].
         ltt_dt: Step of the light-travel-time grid [s].
         ltt_N: Points of the light-travel-time grid.
-        sc_t0: Start of the spacecraft-position grid [s].
-        sc_dt: Step of the spacecraft-position grid [s].
-        sc_N: Points of the spacecraft-position grid.
         n_flat (array-like): Flattened arm unit normals, ``sc_N * 6 * 3``.
         ltt_flat (array-like): Flattened light travel times [s], ``ltt_N * 6``.
         x_flat (array-like): Flattened spacecraft positions, ``sc_N * 3 * 3``.
@@ -86,34 +89,28 @@ class OrbitsWrapJAX:
         sc_e (array-like): Emitting spacecraft of each link.
         armlength: Nominal arm length [m].
 
-    Warning:
-        This order puts the light-travel-time grid FIRST, while the C++
-        ``OrbitsWrap`` and :attr:`lisatools.detector.Orbits.pycppdetector_args`
-        put the spacecraft grid first, so ``OrbitsWrapJAX(*orbits.pycppdetector_args)``
-        swaps the two grids. That is harmless when the grids coincide (the
-        base :class:`~lisatools.detector.Orbits` writes the same grid twice)
-        but not for orbits whose position and LTT grids differ. Also,
-        :meth:`get_n` interpolates the normals on the LTT grid, whereas the C++
-        ``Orbits::get_normal_unit_vec`` uses the spacecraft grid.
+    Note:
+        Outside the grid the C++ code returns zero; this class continues the
+        first or last interval in a straight line.
 
     Example:
         .. code-block:: python
 
             from lisatools.jax.orbits import OrbitsWrapJAX
 
-            wrap = OrbitsWrapJAX(*orbits.pycppdetector_args)  # see the Warning
+            wrap = OrbitsWrapJAX(*orbits.pycppdetector_args)
             pos1 = wrap.get_pos(t, 1)                          # (len(t), 3)
             ltt12 = wrap.get_light_travel_time(t, 12)          # (len(t),)
     """
 
     def __init__(
         self,
-        ltt_t0: float,
-        ltt_dt: float,
-        ltt_N: int,
         sc_t0: float,
         sc_dt: float,
         sc_N: int,
+        ltt_t0: float,
+        ltt_dt: float,
+        ltt_N: int,
         n_flat,
         ltt_flat,
         x_flat,
@@ -122,6 +119,8 @@ class OrbitsWrapJAX:
         sc_e,
         armlength: float,
     ):
+        configure_jax()
+        log_jax_devices()
         self.ltt_t0 = float(ltt_t0)
         self.ltt_dt = float(ltt_dt)
         self.ltt_N = int(ltt_N)
@@ -210,11 +209,11 @@ class OrbitsWrapJAX:
     def get_n(self, t: jnp.ndarray, link_code: int) -> jnp.ndarray:
         """Arm unit normal of ``link_code`` at time(s) ``t``; shape ``t.shape + (3,)``.
 
-        Interpolated on the LTT grid (see the class Warning).
+        Interpolated on the grid of the spacecraft positions.
         """
         li = self.get_link_ind(link_code)
         return self._linear_interp_scalar(
-            t, self.ltt_t0, self.ltt_dt, self.ltt_N, self.n[:, li, :]
+            t, self.sc_t0, self.sc_dt, self.sc_N, self.n[:, li, :]
         )
 
     # ---- bulk variants for jit/vmap convenience ----

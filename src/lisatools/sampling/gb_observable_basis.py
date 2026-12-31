@@ -142,13 +142,9 @@ __all__ = [
     "sky_doppler_alias_jump",
 ]
 
-# Constants taken from the SAME source as gbgpu.utils.utility.get_fdot /
-# get_amplitude so the grid rows and this module cannot drift. Pinned by
-# test_fdot_gr_matches_gbgpu.
-try:                                        # pragma: no cover - import shape
-    from gbgpu.utils.utility import MSUN_SI as _MSUN_SI, G_SI as _G_SI, C_SI as _C_SI
-except ImportError:                         # pragma: no cover
-    from ..utils.constants import MSUN_SI as _MSUN_SI, G_SI as _G_SI, C_SI as _C_SI
+# The constants that gbgpu.utils.utility.get_fdot / get_amplitude use too: gbgpu imports
+# them from here. Pinned by test_fdot_gr_matches_gbgpu.
+from ..utils.constants import MSUN_SI as _MSUN_SI, G_SI as _G_SI, C_SI as _C_SI
 
 #: ``fdot_gr = FDOT_K * Mc[Msol]**(5/3) * f0[Hz]**(11/3)``, with
 #: ``FDOT_K = (96/5) pi^(8/3) (G Msun / c^3)^(5/3)`` (lisaconstants values via

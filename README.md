@@ -19,6 +19,26 @@ pip install lisaanalysistools
 pip install lisaanalysistools-cuda12x
 ```
 
+The name is `lisaanalysistools`. The package `lisatools` on PyPI is a different project; do not
+install it, because it replaces files of this one.
+
+This installs the library: detector orbits, the TDI response, noise models, domains,
+likelihoods and sampling tools. Add what you need in square brackets, for example
+`pip install "lisaanalysistools[globalfit,gb]"`:
+
+| Extra | For |
+|---|---|
+| `gb` | galactic binaries |
+| `mbhb` | massive and stellar-mass black hole binaries |
+| `globalfit` | the global fit, `lisatools.globalfit`; add the extras of its sources |
+| `mojito` | reading the mojito data files |
+| `plot` | the plotting functions |
+| `all` | all of the above |
+
+If a package is missing, the error names the extra. EMRIs need a build of FastEMRIWaveforms that is
+not on PyPI yet; `install.sh` makes it (see "The development stack" below). `fit.run()` needs an
+MPI library on the machine; `fit.sample()` does not.
+
 The GPU package is a backend plugin (`lisatools_backend_cuda12x`, plus its `cupy-cuda12x`
 dependency) that the main package loads lazily. NVIDIA's libraries come from a CUDA toolkit on the
 library path, or from `pip install "cupy-cuda12x[ctk]"`. There are wheels for Python 3.12 to 3.14: the
@@ -52,11 +72,9 @@ You may check the currently available backends:
  - Backend 'cuda13x': unavailable
 ```
 
-`lisatools.get_backend` also accepts the aliases `"cuda"` and `"gpu"`, which return the first
-loadable CUDA backend (`cuda13x`, then `cuda12x`, then `cuda11x`). `lisatools.has_backend`
-does not accept the aliases: `has_backend("cuda")` and `has_backend("gpu")` raise `ValueError`,
-so check the concrete names as above. With `jax` installed, a pure-JAX backend (`"jax"`) is
-registered as well. Compute classes choose their backend once, at construction, with
+Both functions also accept `"cuda"` and `"gpu"`, which stand for the first
+loadable CUDA backend (`cuda13x`, then `cuda12x`, then `cuda11x`). With `jax` installed there is a
+pure-JAX backend (`"jax"`) as well. Compute classes choose their backend once, at construction, with
 `force_backend=` (for example `force_backend="cuda12x"`).
 
 If you expected a backend to be available but it is not, call `lisatools.get_backend` with its
@@ -248,15 +266,17 @@ pip install '.[testing]'
 ```
 
 The tests live in the repository's `tests/` directory (they are not shipped with the package).
-To run them, open a terminal in the repository root and run the `unittest` module in
-`discover` mode, or one test module at a time:
+Run them from the repository root, where every test file gets a process of its own:
 
 ```sh
 $ git clone https://github.com/lisa-analysis-tools/lisa-analysis-tools.git
 $ cd lisa-analysis-tools
-$ python -m unittest discover
-$ python -m unittest tests.test_detector
+$ python tests/run_each.py -j 3 --tier library      # the library: about 3 minutes
+$ python tests/run_each.py -j 3 --tier globalfit    # the global fit: about 15 minutes
+$ python -m pytest tests/test_detector.py           # one file
 ```
+
+The third tier, `cluster`, needs more than 6 GB of memory, a GPU, or data that are not public.
 
 Several tests import the other stack packages (GBGPU, BBHx, FastEMRIWaveforms), and some use
 CuPy or the mojito data.

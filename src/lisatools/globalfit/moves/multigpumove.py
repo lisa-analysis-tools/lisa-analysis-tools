@@ -10,6 +10,10 @@ documents the module.
 """
 from __future__ import annotations
 
+from ...utils.deprecation import deprecated
+
+deprecated(__name__, "Pass dcga= to PSDMove or ResidualAddOneRemoveOneMove.")
+
 from logging import getLogger
 import numpy as np
 from typing import TYPE_CHECKING

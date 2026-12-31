@@ -36,6 +36,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 
 from ...utils.exceptions import WaveformDomainError
+from ._few import import_few
 
 logger = logging.getLogger(__name__)
 
@@ -302,20 +303,14 @@ class EMRIDirectWDMSignalGen:
 
     def _start_pool(self):
         """Start the spawn pool and install FEW's ``TrajectoryCache`` on the generator."""
-        from few.trajectory.pool import (
-            TrajectoryCache,
-            TrajectoryPool,
-            _worker_run,
-            inspiral_init_kwargs_from,
-        )
-
+        pool = import_few("few.trajectory.pool")
         gen = self.direct.few_gen
-        init = inspiral_init_kwargs_from(gen)
-        ex = spawn_executor_without_main(self.traj_workers, _worker_run, (init, []))
+        init = pool.inspiral_init_kwargs_from(gen)
+        ex = spawn_executor_without_main(self.traj_workers, pool._worker_run, (init, []))
         self._executor = ex
-        self._traj_pool = TrajectoryPool(n_workers=self.traj_workers, inspiral_init_kwargs=init,
-                                         executor=ex)
-        self._traj_cache = TrajectoryCache.install(gen)
+        self._traj_pool = pool.TrajectoryPool(n_workers=self.traj_workers,
+                                              inspiral_init_kwargs=init, executor=ex)
+        self._traj_cache = pool.TrajectoryCache.install(gen)
         cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
         logger.info("[EMRI_DIRECT] trajectory pool: %d spawn workers started (this process may "
                     "run on %s cores).", self.traj_workers, cores)
@@ -329,9 +324,7 @@ class EMRIDirectWDMSignalGen:
     def close_pool(self):
         """Shut the pool down and restore the FEW generator's own inspiral module."""
         if self._traj_cache is not None:
-            from few.trajectory.pool import TrajectoryCache
-
-            TrajectoryCache.uninstall(self.direct.few_gen)
+            import_few("few.trajectory.pool").TrajectoryCache.uninstall(self.direct.few_gen)
         if self._executor is not None:
             _kill_executor(self._executor)
         self._executor = self._traj_pool = self._traj_cache = None

@@ -17,9 +17,9 @@ from ..domains import (
     STFTSettings,
     WDMSettings,
 )
+from ..sensitivity import UNEQUAL_ARM_LINKS, LinkDelayTable, UnequalArmInstrumentNoise
 from ..utils.utility import asnumpy
-from . import midit_checkpoint
-from .plot import RunResultsProduction
+from . import midit_checkpoint, row_storage
 from .state import (
     EMRIState,
     GBState,
@@ -28,12 +28,19 @@ from .state import (
     ModuleSubState,
     SOBBHState,
 )
+from .run_record import write_grid, write_noise_model
+from .store_record import RECORD, read_record
 
 import logging
 
 logger = logging.getLogger(__name__)
 
 logger = getLogger(__name__)
+
+__all__ = [
+    "EMRIHDFBackend", "GBHDFBackend", "GFHDFBackend", "MBHHDFBackend", "ModuleSubBackend",
+    "PerLeafLadderHDFBackend", "SOBBHHDFBackend",
+]
 
 #: on-disk storage-format version written by GFHDFBackend.reset. 2 = the
 #: cold-chain storage rework (main backend stores only the engine ladder;
@@ -48,7 +55,9 @@ GF_FORMAT_VERSION = 2
 # properties that round-trip its constructor. We persist those, plus a
 # class-name discriminator, so the backend can rebuild the exact
 # DomainSettings instance from disk later. No string-level "fd"/"wdm"
-# flag — the discriminator is the class name itself.
+# flag — the discriminator is the class name itself. The record is
+# ``record/data/grid`` (run_record.write_grid); older stores have the
+# group ``domain_settings``.
 # ----------------------------------------------------------------------
 
 
@@ -59,60 +68,12 @@ _DOMAIN_SETTINGS_CLASSES = {
 }
 
 
-def _domain_attr_value(v):
-    """Coerce a kwarg value into something HDF5-friendly (or skip None)."""
-    if v is None:
-        return None
-    if isinstance(v, (str, bytes, bool, int, float, np.floating, np.integer)):
-        return v
-    if isinstance(v, np.ndarray):
-        return v
-    if type(v).__module__.split(".")[0] == "cupy":
-        # A GPU run's WDM ``window`` / ``omega``: store the host copy. Before
-        # 2026-10-19 these fell through to the ``str`` below, which wrote a
-        # truncated repr ("[0. 0. 0. ... 0. 0. 0.]") that no reader can use.
-        return asnumpy(v)
-    # Fall back to string repr for backends / orbits / etc. The user can
-    # reconstruct those separately; we just want the round-trip to not
-    # crash.
-    return str(v)
-
-
 def _write_domain_settings(group: h5py.Group, settings: DomainSettingsBase) -> None:
-    """Persist a :class:`DomainSettingsBase` into ``group`` under ``"domain_settings"``.
-
-    Stores the class name plus the ``args`` / ``kwargs`` from the
-    instance. For WDM the array-shaped kwargs (``window`` / ``omega``)
-    are written as datasets; everything else lives in attributes.
-    """
-    if "domain_settings" in group:
-        del group["domain_settings"]
-    ds_group = group.create_group("domain_settings")
-    ds_group.attrs["class_name"] = type(settings).__name__
-
-    args_group = ds_group.create_group("args")
-    for i, val in enumerate(settings.args):
-        coerced = _domain_attr_value(val)
-        if coerced is None:
-            continue
-        if isinstance(coerced, np.ndarray):
-            args_group.create_dataset(str(i), data=coerced)
-        else:
-            args_group.attrs[str(i)] = coerced
-
-    kwargs_group = ds_group.create_group("kwargs")
-    for key, val in settings.kwargs.items():
-        if key == "force_backend":
-            # The device is the READER's choice (read_domain_settings'
-            # ``force_backend``); a stored backend object is only a repr.
-            continue
-        coerced = _domain_attr_value(val)
-        if coerced is None:
-            continue
-        if isinstance(coerced, np.ndarray):
-            kwargs_group.create_dataset(key, data=coerced)
-        else:
-            kwargs_group.attrs[key] = coerced
+    """Record the grid of the run in ``group``, in place of an earlier one."""
+    for name in (f"{RECORD}/data/grid", "domain_settings"):
+        if name in group:
+            del group[name]
+    write_grid(group, settings)
 
 
 def _read_domain_settings(
@@ -123,9 +84,11 @@ def _read_domain_settings(
     Returns ``None`` if the group does not contain a serialised settings
     block (e.g. older files).
     """
-    if "domain_settings" not in group:
+    ds_group = group.get(f"{RECORD}/data/grid")
+    if ds_group is None or "fingerprint" not in ds_group.attrs:
+        ds_group = group.get("domain_settings")     # the place of versions before the record
+    if ds_group is None:
         return None
-    ds_group = group["domain_settings"]
     class_name = ds_group.attrs.get("class_name")
     if isinstance(class_name, bytes):
         class_name = class_name.decode()
@@ -228,6 +191,17 @@ def _validate_resume_readable(path: str) -> None:
                         "would die there."
                     ) from e
 
+        # The main group: the cold chain and the likelihood of the last row. A
+        # save rewrites whole chunks of these too. Unread, a torn one passed
+        # as fine, was copied over the backup, and the resume then waited in
+        # eryn's retries (100 x 20 s) for a read that can never succeed.
+        for grp in (root, *(root[k] for k in ("chain", "inds", "blobs") if k in root)):
+            for key in grp:
+                dset = grp.get(key) if isinstance(
+                    grp.get(key, getlink=True), h5py.HardLink) else None
+                if isinstance(dset, h5py.Dataset) and dset.ndim and dset.shape[0] > row:
+                    dset[row]
+
         if "sub_backend" not in root:
             return
         for branch in root["sub_backend"]:
@@ -260,6 +234,7 @@ def _validate_resume_readable(path: str) -> None:
         # Comparing inds (rather than "is the row all zeros") is what keeps
         # this free of false positives: a branch that legitimately holds zero
         # leaves early in a run has all-False inds on BOTH sides, which agree.
+        row_storage.require_row(root, row)
         main_inds = root.get("inds")
         if main_inds is not None:
             for branch in root["sub_backend"]:
@@ -270,7 +245,7 @@ def _validate_resume_readable(path: str) -> None:
                 if m.shape[0] <= row or s.shape[0] <= row:
                     continue
                 a = np.asarray(m[row])
-                b = np.asarray(s[row])
+                b = np.asarray(row_storage.read(root, branch, "inds", row))
                 # main: (ntemps_main, nsamplers, nwalkers, nleaves) -> cold row
                 # sub : (ntemps_sub, nwalkers, nleaves)             -> cold row
                 while a.ndim > b.ndim - 1:
@@ -777,6 +752,9 @@ class GFHDFBackend(eryn_HDFBackend):
             subclass.
         save_plot_rank: Rank to forward save jobs to, and the recipe-group
             stamps (:data:`ROUTED_STORE_WRITES`) with them.
+        hot_rows_every: How often a row of the hot temperatures of a large
+            branch is kept for good (``general.hot_rows_every``, see
+            :mod:`~lisatools.globalfit.row_storage`). Default 1, every row.
         **kwargs: Forwarded to :class:`eryn.backends.HDFBackend`.
 
     Raises:
@@ -795,6 +773,7 @@ class GFHDFBackend(eryn_HDFBackend):
         sub_backend=None,
         sub_state_bases=None,
         save_plot_rank=None,
+        hot_rows_every=1,
         **kwargs,
     ):
 
@@ -847,6 +826,7 @@ class GFHDFBackend(eryn_HDFBackend):
             # "gb" and "vgb" branches; default class attr is "gb").
             for key, sub in self.sub_backend.items():
                 sub.sub_name = key
+                sub.hot_rows_every = int(hot_rows_every)
 
         self.sub_state_bases = sub_state_bases
         self.recipe_added = False
@@ -892,42 +872,40 @@ class GFHDFBackend(eryn_HDFBackend):
                 return None
             return _read_domain_settings(f[self.name], force_backend=force_backend)
 
-    def write_noise_model_identity(self, identity: dict) -> None:
-        """Record the semantic noise-model identity beside the domain settings.
+    def read_record(self, path: str):
+        """One part of the record of the run, such as ``"noise/light_travel_times"``.
 
-        Plain scalar attrs (instrument component class, WDM PSD method, delay
-        table / modulation digests, data epoch). A resume compares them so a
-        store sampled under one likelihood is never silently continued under
-        another whose arrays merely have the same shapes. Idempotent.
+        See :mod:`~lisatools.globalfit.store_record`. ``None`` when the store does not have it.
+        """
+        with self.open() as f:
+            return read_record(f[self.name], path) if self.name in f else None
+
+    def write_noise_model_identity(self, identity: dict) -> None:
+        """Record the semantic noise-model identity (plain scalars), in place of an earlier one.
+
+        Instrument component class, WDM PSD method, delay table / modulation digests, data
+        epoch. A resume compares them so a store sampled under one likelihood is never silently
+        continued under another whose arrays merely have the same shapes.
         """
         with self.open("a") as f:
             grp = f[self.name]
-            if "noise_model_identity" in grp:
-                del grp["noise_model_identity"]
-            sub = grp.create_group("noise_model_identity")
-            for key, value in identity.items():
-                sub.attrs[key] = value
+            for name in (f"{RECORD}/noise/model", "noise_model_identity"):
+                if name in grp:
+                    del grp[name]
+            write_noise_model(grp, identity)
 
     def read_noise_model_identity(self) -> Optional[dict]:
         """Read back the stored noise-model identity (``None`` if absent)."""
-        with self.open() as f:
-            if self.name not in f or "noise_model_identity" not in f[self.name]:
+        identity = self.read_record("noise/model")
+        if identity is not None:
+            return identity
+        with self.open() as f:        # the place of versions before the record
+            old = f.get(f"{self.name}/noise_model_identity")
+            if old is None:
                 return None
-            sub = f[self.name]["noise_model_identity"]
-            out = {}
-            for key, value in sub.attrs.items():
-                if isinstance(value, bytes):
-                    value = value.decode()
-                elif isinstance(value, np.bool_):
-                    value = bool(value)
-                elif isinstance(value, np.floating):
-                    value = float(value)
-                elif isinstance(value, np.integer):
-                    value = int(value)
-                elif isinstance(value, np.str_):
-                    value = str(value)
-                out[key] = value
-            return out
+            return {key: value.decode() if isinstance(value, bytes)
+                    else value.item() if isinstance(value, np.generic) else value
+                    for key, value in old.attrs.items()}
 
     @property
     def reset_kwargs(self):
@@ -1035,6 +1013,9 @@ class GFHDFBackend(eryn_HDFBackend):
                 sub_backend_tmp.reset(*sub_args, **sub_backend_kwargs)
 
         with self.open("a") as f:
+            for family in ("chain", "inds"):
+                for name in f[self.name][family]:
+                    row_storage.one_row_per_chunk(f[self.name][family], name)
             f[self.name].attrs["has_recipe"] = False
             # storage-format discriminator: 2 = cold-chain main backend with
             # per-branch tempered sub-backends (the cold-chain storage
@@ -1441,6 +1422,13 @@ class GFHDFBackend(eryn_HDFBackend):
                          step_name, exc)
             _it = None
         with self.open("a") as f:
+            if _it:
+                # The store tools go back to the end of a stage.
+                try:
+                    row_storage.keep_for_good(f[self.name], _it - 1)
+                except (LookupError, OSError) as exc:
+                    logger.warning("the last row of %s is not kept at all temperatures: %s",
+                                   step_name, exc)
             recipe_group = f[self.name]["recipe"]
             recipe_step_group = recipe_group[step_name]
             recipe_step_group.attrs["status"] = True
@@ -1648,6 +1636,7 @@ class ModuleSubBackend(eryn_HDFBackend):
 
     state_class = ModuleSubState
     sub_name: str = None
+    hot_rows_every: int = 1
 
     def _group(self, f):
         """This branch's HDF5 group inside an open file handle."""
@@ -1688,6 +1677,7 @@ class ModuleSubBackend(eryn_HDFBackend):
                     compression=self.compression,
                     compression_opts=self.compression_opts,
                 )
+                row_storage.one_row_per_chunk(grp, name)
 
     @property
     def reset_kwargs(self):
@@ -1748,6 +1738,9 @@ class ModuleSubBackend(eryn_HDFBackend):
                     grp, state.sub_states[self.sub_name], arrays, missing, iteration
                 )
 
+            if set(row_storage.NAMES) <= set(arrays):
+                row_storage.save(g, self.sub_name, iteration, arrays, self.hot_rows_every)
+                arrays = {k: v for k, v in arrays.items() if k not in row_storage.NAMES}
             for name, arr in arrays.items():
                 grp[name][iteration] = arr
 
@@ -1892,6 +1885,8 @@ class ModuleSubBackend(eryn_HDFBackend):
                 raise ValueError(f"No {name} in this backend.")
             if name in self.state_class.static_names:
                 return grp[name][:]
+            if name in row_storage.NAMES:
+                return row_storage.read(g, self.sub_name, name, slice_vals)
             return grp[name][slice_vals]
 
     def get_a_sample(self, it):
@@ -1903,7 +1898,9 @@ class ModuleSubBackend(eryn_HDFBackend):
         with self.open() as f:
             grp = self._group(f)
             static = set(self.state_class.static_names)
-            arrays = {key: grp[key][slice_vals] for key in grp if key not in static}
+            arrays = {key: row_storage.read(f[self.name], self.sub_name, key, slice_vals)
+                      if key in row_storage.NAMES else grp[key][slice_vals]
+                      for key in grp if key not in static}
             # ``static`` may name datasets a pre-existing file never wrote
             # (cap_edges, 2026-08-15) -- from_stored fills those in.
             statics = {key: grp[key][:] for key in static if key in grp}

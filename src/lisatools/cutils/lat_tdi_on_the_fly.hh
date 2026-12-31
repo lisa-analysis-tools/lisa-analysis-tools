@@ -35,6 +35,9 @@
 // lisa-on-gpu (GBTDIonTheFly etc.) anchor their vtables to the
 // per-backend base symbol via this alias.
 
+#include <stdexcept>
+#include <string>
+
 #include "gbt_global.h"
 #include "Detector.hpp"        // Orbits, Vec
 #include "LISAResponse.hh"     // TDIConfig
@@ -50,6 +53,22 @@
 #define LISATDIonTheFly  LISATDIonTheFlyCPU
 #define OrbitsSplineCache OrbitsSplineCacheCPU
 #endif
+
+// Most parameters a binary can have: run_wave_tdi copies them into a buffer of
+// this size.
+#ifndef N_PARAMS_MAX
+#define N_PARAMS_MAX 20
+#endif
+
+// For the host code that launches run_wave_tdi: a kernel cannot throw, it would
+// write past the buffer.
+inline void check_number_of_params(int n_params)
+{
+    if (n_params > N_PARAMS_MAX)
+        throw std::invalid_argument(
+            std::to_string(n_params) + " parameters per binary, but this build takes at most "
+            + std::to_string(N_PARAMS_MAX) + " (N_PARAMS_MAX in lat_tdi_on_the_fly.hh).");
+}
 
 // In-kernel orbit spline cache. Holds cubic-spline coefficients for the
 // 6 link LTTs and 9 spacecraft-xyz positions, sampled at N_cp uniform
