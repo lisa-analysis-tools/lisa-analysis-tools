@@ -28,9 +28,11 @@ Units: the sampling ``f0`` is in mHz, the observable ``f_mid`` in Hz and
 ``ln|dy/dz|`` evaluated at a SAMPLING point ``y``.  A density fitted in
 ``z`` therefore transports to the sampling basis as::
 
-    ln q_y(y) = ln q_z(z(y)) - log_jacobian(y)
+    ln q_y(y) = ln q_z(z(y)) - log_jacobian(y) - ln(1000)
 
--- a MINUS, because ``q_y = q_z * |dz/dy|``.  Every consumer goes through
+-- a MINUS, because ``q_y = q_z * |dz/dy|``. ``log_jacobian`` leaves out the
+constant factor 1000 between mHz and Hz, which matters here: a birth is accepted
+with the density itself, not with a difference of two.  Every consumer goes through
 :func:`log_density_to_sampling` rather than writing the sign out by hand.
 """
 
@@ -208,6 +210,9 @@ def log_density_to_sampling(log_q_z, x_sampling, obs_map, leaf_inds=None):
 
         q_y(y) = q_z(z(y)) * |dz/dy| = q_z(z(y)) / |dy/dz|
 
+    ``log_jacobian`` leaves constants out. The one there is, a factor 1000
+    because ``f0`` is in mHz and ``f_mid`` in Hz, is added here.
+
     Getting it backwards leaves ``rvs`` and ``logpdf`` inconsistent by
     ``2 * log_jacobian``, which varies across a component and so biases the
     RJ birth/death factors rather than cancelling as a constant would.
@@ -248,4 +253,5 @@ def log_density_to_sampling(log_q_z, x_sampling, obs_map, leaf_inds=None):
             break
     return (xp.asarray(log_q_z, dtype=xp.float64)
             - xp.asarray(obs_map.log_jacobian(x_sampling, leaf_inds),
-                         dtype=xp.float64))
+                         dtype=xp.float64)
+            - np.log(1e3))
