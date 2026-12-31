@@ -1305,6 +1305,7 @@ class GBTDIonTheFly(TDIonTheFly):
             tdi_amp.reshape(reshape_shape),
             tdi_phase.reshape(reshape_shape),
             phase_ref.reshape(self.t_arr.shape),
+            fill_splines=False,  # the output below has its own
             force_backend=self.backend
         ), fill_splines=return_spline)
 
@@ -1437,6 +1438,7 @@ class SOBBHTDIonTheFly(TDIonTheFly):
             tdi_amp.reshape(reshape_shape),
             tdi_phase.reshape(reshape_shape),
             phase_ref.reshape(self.t_arr.shape),
+            fill_splines=False,  # the output below has its own
             force_backend=self.backend
         ), fill_splines=return_spline)
 
