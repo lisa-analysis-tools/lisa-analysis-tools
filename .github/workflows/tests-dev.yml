@@ -28,9 +28,6 @@ jobs:
     env:
       # As in install.sh: stay on the commits that are checked out.
       GIT_PULL: "0"
-      # The kernels some galactic-binary tests and the tutorials need. On the CPU they cost
-      # little; only a CUDA build has to download something for them.
-      GBGPU_WITH_SHAREDMEM: "ON"
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
@@ -55,6 +52,13 @@ jobs:
       - name: Build the family
         run: |
           git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
+          # ONLY ON THIS TEST BRANCH: the open pull requests of the other packages, under the
+          # names that install.sh checks out
+          for x in "GPUBackendTools tidy spline" "Eryn tidy dev" "BBHx physics-checks dev" "GBGPU new-waveform dev"; do
+            set -- $x
+            git clone -q -b "$2" "https://github.com/lisa-analysis-tools/$1.git"
+            git -C "$1" checkout -q -B "$3"
+          done
           bash LISAanalysistools/install.sh
       - name: Install what only the tests need
         # domania: an independent wavelet transform, for test_wdm_domania_crosscheck

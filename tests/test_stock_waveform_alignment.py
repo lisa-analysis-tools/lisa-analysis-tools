@@ -366,7 +366,7 @@ class SlowWaveformEquivalenceTest(unittest.TestCase):
         )
         out = np.asarray(wave(row, Tobs, dt))
 
-        # Direct generate_global_template call (SyntheticGBProcessingStep convention).
+        # Direct generate_global_template call.
         target_N = int(round(Tobs / dt))
         data_length = target_N // 2 + 1
         gb = GBGPU(force_backend="cpu", orbits=EqualArmlengthOrbits(force_backend="cpu"))
@@ -377,11 +377,11 @@ class SlowWaveformEquivalenceTest(unittest.TestCase):
             gb.xp.zeros(1, dtype=gb.xp.int32),
             template_flat,
             start_freq_ind=0,
-            T=Tobs,
+            N=GBXYZTDIWaveform.WIDTH,
+            T=target_N * dt,
             dt=dt,
             tdi_channel_setup="XYZ",
             tdi2=True,
-            oversample=1,
             data_length=data_length,
         )
         ref = np.asarray(template_flat.reshape(3, data_length))

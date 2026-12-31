@@ -100,7 +100,7 @@ GBs (``lisatools.sources.gb``)
 
 Stand-alone GB waveforms on :class:`gbgpu.gbgpu.GBGPU`. The global fit's GB likelihood runs in
 GBGPU itself (signal-heterodyne / WDM lookup engines), not through these classes.
-:class:`~lisatools.sources.gb.waveform.GBAETWaveform` is the legacy AET wrapper.
+:class:`~lisatools.sources.gb.waveform.GBAETWaveform` is deprecated and goes in lisatools 2.3.
 
 .. automodule:: lisatools.sources.gb.waveform
     :members:
