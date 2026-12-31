@@ -434,7 +434,7 @@
     "eigen_table_scope": "walker_max",
     "eigen_temper_sigmas": true,
     "emri_search_file_key": "_emri_search_tmp_file",
-    "eps": "0.001",
+    "eps": "1e-05",
     "fill_values": null,
     "info_matrix_gen": null,
     "initialize_kwargs": null,
