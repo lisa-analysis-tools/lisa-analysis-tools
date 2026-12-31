@@ -315,7 +315,7 @@ class SlowWaveformEquivalenceTest(unittest.TestCase):
             nchannels=cfg["nchannels"],
             offset_int=0,
         )
-        # The fit leaves out weaker modes (EMRI_EPS, 1e-3) than the class does by default (1e-5).
+        # The fit may leave out more modes (EMRI_EPS) than the class does by default (1e-5).
         threshold = cfg["emri_mode_selection_threshold"]
         out = wrap(*params_in, **({} if threshold is None else {"mode_selection_threshold": threshold}))
         if cfg["emri_likelihood"] == "direct":
