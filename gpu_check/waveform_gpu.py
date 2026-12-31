@@ -4,7 +4,7 @@
     python waveform_gpu.py cpu      the same without a GPU, to test this program
 
 Run it in any folder, with GBGPU `new-waveform` and lisatools `all-open-changes` installed. Every
-line that starts with "== waveform, " is one check: the number, its limit, and ok or NOT OK. A check
+line "== waveform, ..., limit ..." is one check: the number, its limit, and ok or NOT OK. A check
 that fails does not stop the others. Exit code 0 means that all are ok.
 
 WHERE THE LIMITS COME FROM. The CPU version agrees with the response in the time domain (request 46 of
@@ -12,9 +12,10 @@ GBGPU), so here the GPU only has to give the numbers of the CPU. Both run the sa
 in the last digit of a sine or of a sum. The phase is about a million radians, and at low frequencies
 X, Y, Z are small differences of large numbers, so a last digit becomes up to about 1e-7 of the
 template at 0.5 mHz. With `cpu` the second side has 2 pi more in every phase and the next larger number
-for every frequency, which shows the size of this rounding: 6e-8 of the norm for templates, 2e-7 of
-<h|h> for likelihoods, 1e-4 of the diagonal for information matrices. The limits are about ten times
-this. A likelihood at a signal-to-noise ratio of 30 is then good to 0.002.
+for every frequency, which shows the size of this rounding: 6e-8 of the norm for templates, 9e-7 of
+<h|h> for likelihoods, 8e-6 for the F-statistic, which solves for four amplitudes, and 1e-4 of the
+diagonal for information matrices, which are made of small differences. The limits are ten times this,
+or a little more. The largest values come from the binary at 0.5 mHz, which is weak in these data.
 
 THE GROUPS. gather_gb_samples runs on a synthetic chain, on the CPU and on the GPU, and must give the
 same groups, sample for sample. The groups that the old waveform gave are stored in this file.
@@ -36,8 +37,8 @@ warnings.filterwarnings("ignore")
 import numpy as np
 
 GPU = sys.argv[1:] != ["cpu"]
-GROUPS_OF_THE_OLD_WAVEFORM = "CHAIN GROUPS"  # the chain, and its groups
-TEMPLATES, NUMBERS, MATRICES = 1e-6, 2e-6, 1e-3  # see above; matrices are made of small differences
+GROUPS_OF_THE_OLD_WAVEFORM = "6572c3b219b863fd 5430b6aa346a453b"  # the chain, and its groups
+TEMPLATES, NUMBERS, FSTAT, MATRICES = 1e-6, 1e-5, 1e-4, 1e-3  # see above
 results = []
 
 
@@ -201,7 +202,7 @@ def likelihoods():
     one, two = out
     for name in ("get_ll", "swap_likelihood_difference", "get_fstat_ll"):
         with check(name):
-            small(name, np.abs((two[name] - one[name]) / one["norm"]).max(), NUMBERS, "of <h|h>")
+            small(name, np.abs((two[name] - one[name]) / one["norm"]).max(), FSTAT if name == "get_fstat_ll" else NUMBERS, "of <h|h>")
     with check("generate_global_template"):
         small("generate_global_template", apart(two["generate_global_template"], one["generate_global_template"]), TEMPLATES)
     for name in ("information_matrix", "information_matrix, default step"):
@@ -238,7 +239,7 @@ def speed():
     with check("time of run_wave on the CPU"):
         gb = GBGPU(orbits=make_orbits(ESAOrbits, "cpu"), force_backend="cpu", t0=START)
         seconds["cpu"] = {n: clock(gb, np, n, r) for n, r in ((1, 5), (1000, 1))}
-        print(f"   one CPU core, a year, TDI 2: 1 binary {1e3 * seconds['cpu'][1]:.1f} ms, 1,000 binaries {seconds['cpu'][1000]:.2f} s")
+        print(f"== waveform, times on one CPU core (a year, TDI 2): 1 binary {1e3 * seconds['cpu'][1]:.1f} ms, 1,000 binaries {seconds['cpu'][1000]:.2f} s")
     with check("time of run_wave on the GPU"):
         if GPU:
             xp_two.get_default_memory_pool().free_all_blocks()
@@ -246,7 +247,7 @@ def speed():
         gb = GBGPU(orbits=make_orbits(ESAOrbits, TWO), force_backend=TWO, t0=START)
         sizes = (1, 1000, 20000) if GPU else (1, 1000)
         seconds["two"] = {n: clock(gb, xp_two, n, 3 if GPU else 1) for n in sizes}
-        print("   the GPU: " + ", ".join(f"{n:,} binaries {1e3 * s:.1f} ms" for n, s in seconds["two"].items()))
+        print("== waveform, times on the GPU (the same): " + ", ".join(f"{n:,} binaries {1e3 * s:.1f} ms" for n, s in seconds["two"].items()))
         ratio = seconds["two"][1000] / seconds["cpu"][1000]
         say("time of 1,000 binaries on the GPU, in units of one CPU core", f"{ratio:.3f}", "1 (0.05 would be good)" if GPU else "2", ratio < (1 if GPU else 2))
         last = seconds["two"][sizes[-1]]
@@ -397,7 +398,7 @@ def wavelets():
 def main():
     if GPU:
         name = xp_two.cuda.runtime.getDeviceProperties(0)["name"].decode()
-        print(f"   {name}, backend {TWO}, gbgpu {gbgpu.__version__}")
+        print(f"== waveform, on {name}, backend {TWO}, gbgpu {gbgpu.__version__}")
     begin = time.perf_counter()
     for part in (templates, likelihoods, lisatools_class, wavelets, speed, groups):
         with check(part.__name__):
