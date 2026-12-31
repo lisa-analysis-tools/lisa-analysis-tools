@@ -5,7 +5,8 @@
 
 A test file cannot change the environment or the memory of the next one this way. A file that
 takes too long or too much memory is stopped, and counts as failed; the others go on. The
-report (``--out``) holds the output of every file that failed and a table of all of them.
+report (``--out``) holds the output of every file that failed, a table of all of them, and the
+tests that were skipped, with the reason: a test that did not run is not one that passed.
 """
 
 import argparse
@@ -34,7 +35,7 @@ class Run:
         self.start, self.peak, self.stopped = time.time(), 0.0, None
         with open(self.log, "w") as log:
             self.process = subprocess.Popen(
-                [sys.executable, "-W", "ignore", "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", path],
+                [sys.executable, "-W", "ignore", "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider", path],
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
     def stop(self, reason):
@@ -47,7 +48,11 @@ class Run:
             text = log.read()
         self.failed = list(dict.fromkeys(re.findall(
             r"^(?:FAILED|ERROR|SUBFAILED.*?) (\S+\.py\S*)", text, flags=re.M)))
-        summary = [x for x in text.splitlines() if re.search(r"\d+ (passed|failed|skipped|error)", x)]
+        # SKIPPED [2] tests/test_x.py:12: reason
+        self.skipped = [(int(n), " ".join(reason.split())) for n, reason in re.findall(
+            r"^SKIPPED \[(\d+)\] \S+?(?::\d+)?: (.*)$", text, flags=re.M)]
+        summary = [x for x in text.splitlines() if re.search(r"\d+ (passed|failed|skipped|error)", x)
+                   and not x.startswith("SKIPPED")]
         self.summary = self.stopped or (summary[-1].strip("= ") if summary else f"exit {self.process.returncode}")
         self.ok = self.stopped is None and self.process.returncode in (0, 5)  # 5: no tests in the file
         return self
@@ -114,6 +119,18 @@ def write_report(done, out):
         f.write("\n| Slowest or largest files | s | GB |\n|---|---|---|\n")
         for r in sorted(done, key=lambda r: -max(r.seconds / 60, r.peak))[:25]:
             f.write(f"| {r.name} | {r.seconds:.0f} | {r.peak:.1f} |\n")
+        why = {}
+        for r in done:
+            for n, reason in r.skipped:
+                count, names = why.setdefault(reason, [0, []])
+                why[reason][0] = count + n
+                if r.name not in names:
+                    names.append(r.name)
+        if why:
+            f.write(f"\n{sum(n for n, _ in why.values())} tests skipped\n\n| Tests | Reason | Files |\n|---|---|---|\n")
+            for reason, (n, names) in sorted(why.items(), key=lambda x: -x[1][0]):
+                text = reason.replace("|", "/")
+                f.write(f"| {n} | {text[:160]} | {', '.join(sorted(names)[:4])}{' ...' if len(names) > 4 else ''} |\n")
     with open(os.path.join(out, "all.tsv"), "w") as f:
         f.writelines(f"{r.name}\t{int(r.ok)}\t{r.seconds:.1f}\t{r.peak:.2f}\t{r.summary}\n" for r in sorted(done, key=lambda r: r.name))
 
