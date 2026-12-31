@@ -19,10 +19,10 @@
 # the CPU (part 4), and, with CUDA 12, tests BBHx 1.2.6 against the published lisatools in an
 # environment of its own (part 7). Part 5 looks at the temperature swaps of the galactic binaries,
 # part 6 at their new waveform. Between the two, warm_density.py tests the density of births from the
-# warm start (#134).
+# warm start (#134), and table_gpu.py builds the lookup tables of EMRIs and stellar-mass binaries (#146).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
-for f in swap_prices.py waveform_gpu.py warm_density.py; do [ -f "$HERE/$f" ] || { echo "$f is missing next to this script"; exit 1; }; done
+for f in swap_prices.py waveform_gpu.py warm_density.py table_gpu.py; do [ -f "$HERE/$f" ] || { echo "$f is missing next to this script"; exit 1; }; done
 W=${1:?usage: gpu_check.sh WORKDIR}; mkdir -p "$W" || exit 1; W=$(cd "$W" && pwd)
 [ -z "$(ls -A "$W")" ] || { echo "$W is not empty"; exit 1; }
 command -v nvidia-smi > /dev/null && command -v nvcc > /dev/null ||
@@ -276,6 +276,12 @@ python -W ignore "$HERE/warm_density.py" > "$L/warm_density.log" 2>&1
 code=$?; grep -E '^==' "$L/warm_density.log" >> "$OUT"
 say "warm start density: exit $code"
 [ $code = 0 ] || tail -15 "$L/warm_density.log" >> "$OUT"
+
+# ---- 5c. the lookup tables of EMRIs and stellar-mass binaries, built on the GPU (#146)
+python -W ignore "$HERE/table_gpu.py" "$W/tables" > "$L/tables.log" 2>&1
+code=$?; grep -E '^==' "$L/tables.log" >> "$OUT"
+say "lookup tables: exit $code"
+[ $code = 0 ] || tail -15 "$L/tables.log" >> "$OUT"
 
 # ---- 6. the new waveform of the galactic binaries (GBGPU #46, lisa-analysis-tools #129)
 say "the waveform starts"
