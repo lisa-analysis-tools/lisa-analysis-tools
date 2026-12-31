@@ -3,6 +3,7 @@
 #   names          functions, classes and constants of the module
 #   members        methods and attributes of GBSpecialBase; they go into the mixin class of the file
 #   home = true    the file that gets GBSpecialBase itself
+#   late           classes of the home file that these methods use by name; the home file hands them over
 #   whole          an old file that moves as it is
 #   from_NAME      what this file takes out of the old file NAME
 
@@ -17,7 +18,7 @@ same time.
 
 What happens in one update, in this order, and where to read it:
 
-1. ``move.py``: ``GBSpecialBase.propose`` starts the update. With several processes,
+1. ``propose.py``: ``GBSpecialBase.propose`` starts the update. With several processes,
    ``_propose_orchestrated`` sends each of them its walkers and puts the answers
    together (``ranks.py`` has the commands and what a process does with them). With one
    process, ``_propose_legacy`` does the same work directly.
@@ -26,7 +27,7 @@ What happens in one update, in this order, and where to read it:
    that fit needs, also over several processes. Other candidates come from the prior or
    from an earlier run.
 3. ``bands.py``: ``BandSorter`` lists all binaries by band, walker and temperature.
-4. ``move.py``: ``run_proposal`` goes through the groups of bands that can be worked on
+4. ``passes.py``: ``run_proposal`` goes through the groups of bands that can be worked on
    together. For each group the binaries of the cold chain go back into the residual, and
    ``_run_band_unit`` loads the bands into the buffers of the GPU (``workspace.py``, and
    ``SubBandBuffer`` in ``bands.py``, which also computes the likelihoods).
@@ -344,9 +345,33 @@ _gb_serve_run_proposal _gb_serve_run_tempering _gb_serve_finish _gb_neutral_fini
 _replica_block_groups _replica_is_lead _replica_merge_finish _replica_apply_sync
 """
 
+["gb/passes.py"]
+doc = """
+One pass over all frequency bands: the groups of bands in turn, the pick of a binary in
+each, and the bookkeeping of the log-likelihood.
+"""
+mixin = "PassesMixin"
+mixin_doc = "One pass over all frequency bands."
+members = """
+run_proposal _stacked_for_census _cell_ll_state_init _cell_ll_open _cell_ll_finalize _cell_ll_report
+_run_band_unit _pick_sources _harvest_death_capture _cold_lnl_view _cold_lnl_block_peak
+"""
+
+["gb/propose.py"]
+doc = """
+One update, from the state before to the state after: with several processes, or in one.
+"""
+mixin = "ProposeMixin"
+mixin_doc = "One update of all walkers."
+late = "GBSpecialBase"
+members = """
+propose _propose_dispatch _band_counts_from_state _propose_zero_peak_skip _fanout_cmd _ro_table
+_propose_orchestrated _propose_legacy _warn_start_excess _write_back_state _scatter_leaf_products
+"""
+
 ["gb/move.py"]
 doc = """
-The galactic-binary move: one proposal from the residual to the new state.
+The moves themselves: how they are set up, what they share, and the classes for a run.
 """
 home = true
 names = """
@@ -356,18 +381,16 @@ members = """
 sequential_parity_repeats edge_bands_open cap_overlap_frac xp __getstate__ __init__ _configure_domain
 _bind_parent_acs setup supported_backends adjust_sources_in_residual_buffer
 remove_cold_chain_sources_from_residual remove_sources_from_residual add_cold_chain_sources_to_residual
-add_sources_to_residual _FSTAT_PE_RESIDUAL_REF_TAG _fstat_fit_ref_from run_proposal _stacked_for_census
+add_sources_to_residual _FSTAT_PE_RESIDUAL_REF_TAG _fstat_fit_ref_from
 _shared_buffer_caches _branch_propose_counts _branch_iteration_counts _branch_iteration_seen
 _branch_last_temper _rank_rng_seed gf_temper_seed_base _prop_buffer_cache _bare_slab_kwargs
-_cell_ll_state_init _cell_ll_open _JT_NSNR _INFOMAT_SLOW_MS _INFOMAT_MIN_ROWS _cell_ll_finalize
-_cell_ll_report _run_band_unit _pick_sources _SNR_TRUNC_ALPHA_FLOOR _LOG_EXTR_UNIFORM_VOL _temper_cadence_fire
+_JT_NSNR _INFOMAT_SLOW_MS _INFOMAT_MIN_ROWS
+_SNR_TRUNC_ALPHA_FLOOR _LOG_EXTR_UNIFORM_VOL _temper_cadence_fire
 _FSTAT_CTR_FIELDS _shared_table_warned _OBS_AXIS_DIAG eigen_axis_generic_ok infomat_per_block chol_cache
 infomat_add_prior _n_replicas _prior_information _SWEEP_KEYS _warn_untried_pairs inmodel_proposal_reads_labels
-_inmodel_labels_deferrable _ladder_clock _write_back_state _scatter_leaf_products _cold_lnl_view
-_cold_lnl_block_peak _harvest_death_capture fanout gf_rank _fstat_epoch_reference _gb_free_n_live
+_inmodel_labels_deferrable _ladder_clock fanout gf_rank _fstat_epoch_reference _gb_free_n_live
 _gb_free_opened _needs_even_walker_block _RANK_BLOCK_SAVED _EPOCH_MANIFEST _fstat_zero_peak_epoch
-gf_skip_partner_once propose _propose_dispatch _band_counts_from_state _propose_zero_peak_skip _fanout_cmd
-_ro_table _propose_orchestrated _propose_legacy _warn_start_excess check_ll_inject _snapshot_linear_data_arr
+gf_skip_partner_once check_ll_inject _snapshot_linear_data_arr
 _restore_linear_data_arr
 """
 

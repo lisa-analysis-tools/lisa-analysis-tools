@@ -546,8 +546,8 @@
   "src/lisatools/globalfit/moves/gb/workspace.py: os.environ.get('GB_BUFFER_FIXED_CAPACITY_TWIN', '1')"
  ],
  "GB_BUFFER_PERSIST": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_BUFFER_PERSIST', '1')",
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_BUFFER_PERSIST', '1')",
+  "src/lisatools/globalfit/moves/gb/propose.py: os.environ.get('GB_BUFFER_PERSIST', '1')",
+  "src/lisatools/globalfit/moves/gb/propose.py: os.environ.get('GB_BUFFER_PERSIST', '1')",
   "src/lisatools/globalfit/moves/gb/ranks.py: os.environ.get('GB_BUFFER_PERSIST', '1')",
   "src/lisatools/globalfit/moves/gb/workspace.py: os.environ.get('GB_BUFFER_PERSIST', '1')"
  ],
@@ -603,13 +603,13 @@
   "src/lisatools/globalfit/moves/gb/bands.py: os.environ.get('GB_CELL_LABEL_DEFERRED', '1')"
  ],
  "GB_CELL_LL_CREDIT": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_CELL_LL_CREDIT', '1')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_CELL_LL_CREDIT', '1')"
  ],
  "GB_CELL_LL_REP_TOL": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_CELL_LL_REP_TOL', '0.05')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_CELL_LL_REP_TOL', '0.05')"
  ],
  "GB_CELL_LL_TEMP_SCALED": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_CELL_LL_TEMP_SCALED', '1')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_CELL_LL_TEMP_SCALED', '1')"
  ],
  "GB_CENTER_FREQ": [
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('GB_CENTER_FREQ', None, float)"
@@ -634,10 +634,10 @@
   "src/lisatools/globalfit/moves/gb/chol_cache.py: _env_int('GB_CHOL_CACHE_WINDOW', DEFAULT_WINDOW)"
  ],
  "GB_COLD_RESEED_EVERY": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_COLD_RESEED_EVERY')",
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_COLD_RESEED_EVERY')",
   "src/lisatools/globalfit/moves/gb/optional/replace.py: os.environ.get('GB_COLD_RESEED_EVERY', '0')",
-  "src/lisatools/globalfit/moves/gb/optional/replace.py: os.environ.get('GB_COLD_RESEED_EVERY', '0')"
+  "src/lisatools/globalfit/moves/gb/optional/replace.py: os.environ.get('GB_COLD_RESEED_EVERY', '0')",
+  "src/lisatools/globalfit/moves/gb/propose.py: os.environ.get('GB_COLD_RESEED_EVERY')",
+  "src/lisatools/globalfit/moves/gb/propose.py: os.environ.get('GB_COLD_RESEED_EVERY')"
  ],
  "GB_COLD_RESEED_REPLACE_PASSES": [
   "src/lisatools/globalfit/moves/gb/optional/replace.py: os.environ.get('GB_COLD_RESEED_REPLACE_PASSES', '3')"
@@ -739,7 +739,7 @@
   "src/lisatools/globalfit/moves/gb/bands.py: os.environ.get('GB_FSTAT_NM_LANE_WEIGHTS', '')"
  ],
  "GB_FSTAT_NM_MULTIDEV": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_FSTAT_NM_MULTIDEV', '1')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_FSTAT_NM_MULTIDEV', '1')"
  ],
  "GB_FSTAT_ORBIT_CACHE": [
   "src/lisatools/chunked_het.py: os.environ.get('GB_FSTAT_ORBIT_CACHE', '1')"
@@ -906,7 +906,7 @@
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('GB_MAX_FREQ', 0.00778, float)"
  ],
  "GB_MEMPOOL_FREE_EACH_ROUND": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_MEMPOOL_FREE_EACH_ROUND', '0')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_MEMPOOL_FREE_EACH_ROUND', '0')"
  ],
  "GB_MIN_FREQ": [
   "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('GB_MIN_FREQ', 0.00055, float)",
@@ -919,7 +919,7 @@
  "GB_MULTIGPU_SYNC_DEBUG": [
   "src/lisatools/globalfit/moves/gb/bands.py: os.environ.get('GB_MULTIGPU_SYNC_DEBUG', '0')",
   "src/lisatools/globalfit/moves/gb/diagnostics.py: os.environ.get('GB_MULTIGPU_SYNC_DEBUG', '0')",
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_MULTIGPU_SYNC_DEBUG', '0')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_MULTIGPU_SYNC_DEBUG', '0')"
  ],
  "GB_NLEAVES_MAX": [
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('GB_NLEAVES_MAX', None, int)"
@@ -967,11 +967,11 @@
   "src/lisatools/globalfit/moves/gb/diagnostics.py: os.environ.get('GB_ORTHO_CHECK', '0')"
  ],
  "GB_ORTHO_LL_CHECK": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_ORTHO_LL_CHECK', '1')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_ORTHO_LL_CHECK', '1')"
  ],
  "GB_ORTHO_LL_TOL": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_ORTHO_LL_TOL', '0.05')",
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_ORTHO_LL_TOL', '0.05')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_ORTHO_LL_TOL', '0.05')",
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_ORTHO_LL_TOL', '0.05')"
  ],
  "GB_ORTHO_MAX_PAIRS": [
   "src/lisatools/globalfit/moves/gb/diagnostics.py: os.environ.get('GB_ORTHO_MAX_PAIRS', '8')"
@@ -1087,12 +1087,12 @@
   "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_PLATEAU_ITERS', '5')"
  ],
  "GB_PROPOSE_ORCHESTRATE": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_PROPOSE_ORCHESTRATE', '0')",
+  "src/lisatools/globalfit/moves/gb/propose.py: os.environ.get('GB_PROPOSE_ORCHESTRATE', '0')",
   "src/lisatools/globalfit/run.py: os.environ.get('GB_PROPOSE_ORCHESTRATE', '0')"
  ],
  "GB_PROP_TIMING_SYNC": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
+  "src/lisatools/globalfit/moves/gb/propose.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
+  "src/lisatools/globalfit/moves/gb/propose.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
   "src/lisatools/globalfit/moves/gb/ranks.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
   "src/lisatools/globalfit/moves/psdmove.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')"
  ],
@@ -1179,7 +1179,7 @@
   "src/lisatools/globalfit/moves/gb/births.py: os.environ.get('GB_RJ_BIRTH_DEBUG')"
  ],
  "GB_RJ_DIRECT_BATCH": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_RJ_DIRECT_BATCH', '1')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_RJ_DIRECT_BATCH', '1')"
  ],
  "GB_RJ_FSTAT_CTR_HOIST": [
   "src/lisatools/globalfit/moves/gb/fstat_births.py: os.environ.get('GB_RJ_FSTAT_CTR_HOIST', '1')"
@@ -1189,15 +1189,15 @@
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_RJ_FSTAT_DIST_BIRTH')"
  ],
  "GB_RJ_GROUPED_INMODEL": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_RJ_GROUPED_INMODEL', '1')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_RJ_GROUPED_INMODEL', '1')"
  ],
  "GB_RJ_INMODEL_CHUNK": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_RJ_INMODEL_CHUNK', '4096')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_RJ_INMODEL_CHUNK', '4096')"
  ],
  "GB_RJ_LIVE_CAP_PICK": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_RJ_LIVE_CAP_PICK', '1')",
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_RJ_LIVE_CAP_PICK', '1')",
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_RJ_LIVE_CAP_PICK', '1')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_RJ_LIVE_CAP_PICK', '1')",
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_RJ_LIVE_CAP_PICK', '1')",
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_RJ_LIVE_CAP_PICK', '1')"
  ],
  "GB_RJ_PHASE_MAXIMIZE": [
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_RJ_PHASE_MAXIMIZE')",
@@ -1205,7 +1205,7 @@
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: os.environ.setdefault('GB_RJ_PHASE_MAXIMIZE', '1')"
  ],
  "GB_RJ_SKIP_CAPPED": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_RJ_SKIP_CAPPED', '1')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_RJ_SKIP_CAPPED', '1')"
  ],
  "GB_RJ_SNR_TRUNC_DIST": [
   "src/lisatools/globalfit/moves/gb/births.py: os.environ.get('GB_RJ_SNR_TRUNC_DIST', '1')",
@@ -1467,7 +1467,7 @@
   "src/lisatools/globalfit/moves/gb/in_model.py: os.environ.get('GB_TEMPER_VERT_ADAPT_EVERY', '1')"
  ],
  "GB_UNIT_POOL_LOG_EVERY": [
-  "src/lisatools/globalfit/moves/gb/move.py: os.environ.get('GB_UNIT_POOL_LOG_EVERY', '25')"
+  "src/lisatools/globalfit/moves/gb/passes.py: os.environ.get('GB_UNIT_POOL_LOG_EVERY', '25')"
  ],
  "GB_USE_ASTROPHYSICAL_F0_MC_PRIOR": [
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_USE_ASTROPHYSICAL_F0_MC_PRIOR', True, bool)"

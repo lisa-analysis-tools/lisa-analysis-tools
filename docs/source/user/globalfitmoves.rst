@@ -88,6 +88,14 @@ Galactic binaries
     :members:
     :show-inheritance:
 
+.. automodule:: lisatools.globalfit.moves.gb.propose
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.moves.gb.passes
+    :members:
+    :show-inheritance:
+
 .. automodule:: lisatools.globalfit.moves.gb.fstat_move
     :members:
     :show-inheritance:

@@ -383,7 +383,10 @@ def split(old, table):
         if p == home:
             run |= {n.id for b in big.bases for n in ast.walk(b) if isinstance(n, ast.Name)}
             run |= {e["mixin"] for q, e in table.items() if q != home and any(u.member for u in parts[q])}
-        needs[p] = {n for n in run if n in defined and defined[n] != p}, run, notes - run
+        late = set(table[p].get("late", "").split())           # set by the home file, see its last lines
+        if late and any(defined.get(n) != home for n in late):
+            stop(f"{p}: only names of {home} can come late")
+        needs[p] = {n for n in run if n in defined and defined[n] != p} - late, run, (notes | late) - run | late
     order_of(needs, defined, parts)
     for p in needs:
         for n in needs[p][0]:
@@ -402,6 +405,13 @@ def split(old, table):
             body(own, entry, p == home, class_lead, class_head, big,
                  [e["mixin"] for q, e in table.items() if q != home and any(u.member for u in parts[q])]),
             OLD + ".py", p)
+        if p == home:
+            later = {q: e["late"].split() for q, e in table.items() if "late" in e}
+            for q, names in later.items():
+                name = module_of(q).rpartition(".")[2]
+                texts[p] += (f"\n\n# The methods in {name}.py use these classes by name; that file is loaded first.\n"
+                             f"from . import {name} as _{name}  # noqa: E402\n\n"
+                             + "".join(f"_{name}.{n} = {n}\n" for n in names))
     for p, entry in pages.items():
         folder = p.removesuffix("__init__.py")
         inside = sorted({q.removeprefix(folder).split("/")[0] for q in [*table, *files] if q.startswith(folder)})

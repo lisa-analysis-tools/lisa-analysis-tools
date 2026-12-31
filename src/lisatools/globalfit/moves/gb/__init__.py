@@ -7,7 +7,7 @@ same time.
 
 What happens in one update, in this order, and where to read it:
 
-1. ``move.py``: ``GBSpecialBase.propose`` starts the update. With several processes,
+1. ``propose.py``: ``GBSpecialBase.propose`` starts the update. With several processes,
    ``_propose_orchestrated`` sends each of them its walkers and puts the answers
    together (``ranks.py`` has the commands and what a process does with them). With one
    process, ``_propose_legacy`` does the same work directly.
@@ -16,7 +16,7 @@ What happens in one update, in this order, and where to read it:
    that fit needs, also over several processes. Other candidates come from the prior or
    from an earlier run.
 3. ``bands.py``: ``BandSorter`` lists all binaries by band, walker and temperature.
-4. ``move.py``: ``run_proposal`` goes through the groups of bands that can be worked on
+4. ``passes.py``: ``run_proposal`` goes through the groups of bands that can be worked on
    together. For each group the binaries of the cold chain go back into the residual, and
    ``_run_band_unit`` loads the bands into the buffers of the GPU (``workspace.py``, and
    ``SubBandBuffer`` in ``bands.py``, which also computes the likelihoods).

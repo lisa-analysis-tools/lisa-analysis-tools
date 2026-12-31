@@ -385,6 +385,8 @@ from .gb.ranks import (
     merge_owned_sources,
     replica_band_ranges,
 )
+from .gb.passes import PassesMixin
+from .gb.propose import ProposeMixin
 from .gb.move import (
     GBSpecialBase,
     GBSpecialRJPriorMove,
@@ -422,6 +424,8 @@ _PARTS = (
     _gb.optional.replace,
     _gb.births,
     _gb.ranks,
+    _gb.passes,
+    _gb.propose,
     _gb.move,
     _gb.fstat_move,
     _gb.optional.search_moves,
