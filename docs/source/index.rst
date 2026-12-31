@@ -77,6 +77,7 @@
    :maxdepth: 1
    :caption: Developer guides
 
+   howto/work_in_a_fork
    devguides/conventions
    devguides/architecture-map
    devguides/codebase-map

@@ -327,7 +327,10 @@ jobs:
     needs:
       - build
       - select
-    if: github.event_name == 'release' && needs.select.outputs.publish == 'true'
+    # Only on a release, and never from a fork
+    if: >-
+      github.repository == 'lisa-analysis-tools/lisa-analysis-tools'
+      && github.event_name == 'release' && needs.select.outputs.publish == 'true'
     permissions:
       # IMPORTANT: this permission is mandatory for trusted publishing
       id-token: write

@@ -11,6 +11,9 @@ Please note we have a code of conduct, please follow it in all your interactions
    Pull Request would represent. The versioning scheme we use is [SemVer](http://semver.org/).
 2. The owners of the repository will merge in the pull request after review.
 
+A group that keeps its own changes in a fork finds the commands in
+[Work in a fork](docs/source/howto/work_in_a_fork.md).
+
 ## Code of Conduct
 
 ### Our Pledge

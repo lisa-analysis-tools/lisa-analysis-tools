@@ -9,6 +9,7 @@ container array framework like any other.
 """
 
 import os
+import tempfile
 import unittest
 
 import numpy as np
@@ -48,6 +49,10 @@ class NoiseOnlyIntegrationTest(unittest.TestCase):
         # the real NOISE brick and psd_injection is only the brick-FITTED
         # 2-parameter approximation, which a prior draw can legitimately beat.
         fit = erebor.noise_only(nwalkers=4, ntemps=2, data_mode="synthetic")
+        # a folder of its own: test_multirank_noise_smoke removes the usual one
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        fit.general.file_store_dir = folder.name + "/"
         curr = fit.build()
         psd_inj = list(curr.general_info.psd_injection)
         galfor_inj = list(curr.general_info.galfor_injection)
@@ -235,6 +240,10 @@ class LogSamplingEngineTest(unittest.TestCase):
         fit = erebor.noise_only(nwalkers=4, ntemps=2, data_mode="synthetic")
         fit.psd.log_sampling = True
         fit.galfor.log_sampling = True
+        # a folder of its own: test_multirank_noise_smoke removes the usual one
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        fit.general.file_store_dir = folder.name + "/"
         curr = fit.build()
         psd_inj = list(curr.general_info.psd_injection)  # LINEAR, as always
         galfor_inj = list(curr.general_info.galfor_injection)
