@@ -1,4 +1,4 @@
-"""The staged run: noise+foreground search -> GB search -> GB PE, with VGBs.
+"""The staged run: the fit of the long runs, with a recipe of several stages.
 
 :func:`build_fit` returns the composed fit, :func:`describe_recipe` its recipe as text. The
 command ``lisatools_globalfit`` and the script ``scripts/fstat_proposal/run_combined_staged.py``,
@@ -9,39 +9,18 @@ the moves and the stop rule that only this run needs, ``compose`` makes the stag
 This package is not part of :mod:`lisatools.globalfit.stock.erebor` because an import of that
 one reads the environment. :func:`seed_environment` has to come first.
 
-The run this builds toward: mojito data, ``T_obs`` = 3 months, one composition
-carrying **gb + vgb + psd + galfor**, driven by a THREE-stage recipe rather
-than the single combined PE stage ``all_sources`` ships with.
+The fit is ``erebor.all_sources`` with another recipe. In the launched runs (``scripts/flagship``)
+the stages are::
 
-    1. ``noise_search``  kind="search"  noise_joint_search (psd_pe+galfor_pe)
-       The stage is a "search" in the sense of being convergence-gated, but
-       its sub-moves are the PE ones: psd and galfor are fixed-dimensional,
-       so there is nothing to search FOR and a maximizing proposal would be
-       the wrong tool. ``JointMaxLogLSearch`` supplies the criterion --
-       ``run_move_max_likelihood`` loops internally until the cold-chain max
-       lnL plateaus ACROSS ALL its sub-moves jointly, and ``SearchRecipeStep``
-       is done on its first check because the criterion lives INSIDE the
-       move. So this stage converges the noise model before a single GB is
-       subtracted.
+    gb_search_seed   3 iterations   the galactic binaries of the previous run come in
+    source_search    until steady   massive black holes, EMRIs and stellar-mass black holes alone
+    gb_search_1      until steady   search for loud galactic binaries, with the noise fixed
+    gb_search_2      until steady   search for fainter ones; the noise converges in every cycle
+    full_pe          without end    posterior samples of everything
 
-    1b. ``noise_vgb_search`` kind="search" noise_vgb_joint_search
-       The same, plus the 55 VGBs. They are KNOWN sources -- seeded from the
-       catalogue, fixed-dimensional, no RJ -- so they too are fitted rather
-       than searched for, and their power leaves the residual before the GB
-       search starts.
-
-    2. ``gb_search``     kind="rj"      psd_pe + galfor_pe + GB search moves
-       ``RJRecipeStep`` watches the cold-chain leaf count on ``plateau_branch
-       ="gb"`` and advances when it plateaus -- "GB PE when the leaves of
-       search converge". Noise keeps sampling underneath (PE mode) so the GB
-       search sees a live PSD rather than a frozen one.
-
-    3. ``gb_pe``         kind="pe"      everything, VGBs included
-       ``PERecipeStep`` never stops on its own.
-
-Composition is ``all_sources`` MINUS mbh/emri/sobbh -- it already carries vgb,
-and ``remove_branch`` drops the moves that sample a removed branch (stock
-``bd02f94``), so nothing dangles.
+The first run of a chain has no seed, and a stage ``noise_search`` after ``source_search``. Each
+stage comes from a function of its own in ``compose``, with the reasons for what it does. To see
+the stages for the settings in the environment: ``lisatools_globalfit --print-recipe``.
 
 WHY NOT gb_no_fg (default composition): it loads ``source_types = ("GB",)``
 with a FIXED PSD, i.e. there is no instrument-noise realization in the data at
@@ -75,9 +54,8 @@ shared) -- so every band/cap/sig-het/F-stat env knob applies unchanged.
 
 Run (one GPU)::
 
-    MOJITO_DATA_PATH=/path/to/L1 USE_GPU=1 GPU_BACKEND=cuda12x GPUS=0 \
-    NITER=100 NWALKERS=16 \
-    python scripts/fstat_proposal/run_combined_staged.py
+    export MOJITO_DATA_PATH=/path/to/L1 USE_GPU=1 GPU_BACKEND=cuda12x GPUS=0
+    NITER=100 NWALKERS=16 lisatools_globalfit
 
 Smoke mode (COMBINED_SMOKE=1) shrinks every axis and turns the GB/VGB debug
 verifications on -- see the knob table at the bottom of this docstring.

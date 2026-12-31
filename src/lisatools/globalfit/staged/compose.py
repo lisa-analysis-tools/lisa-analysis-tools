@@ -11,8 +11,8 @@ everything else. In the second, the stages come in this order, each from a funct
 4. :func:`search_stage`, two or three times: the search for galactic binaries.
 5. :func:`replica_pe_stage` and :func:`full_pe_stage`: the estimation of all parameters.
 
-What the stages share is in :class:`Shared`. A stage gets move objects of its own, never those of
-another stage, because some moves remember how far they have converged.
+What the stages share is in :class:`Shared`. A move that remembers how far it has converged is made
+anew for every stage.
 """
 from __future__ import annotations
 
@@ -427,7 +427,8 @@ def in_model(slot):
 class Shared:
     """What the stages of one fit have in common: its branches, and moves that several of them use.
 
-    The methods return new move objects at each call.
+    The methods return new move objects at each call. The lists ``noise_pe`` and ``vgb`` hold the
+    same objects for every stage that has them.
 
     Args:
         fit: The fit, with its branches.
@@ -771,8 +772,8 @@ def noise_stages(run):
                   "stage.", flush=True)
         elif run.has_vgb:
             # without a vgb branch this stage would duplicate noise_search
-            # STANDALONE stage -> the psd-only filter applies here too (the gb_search
-            # rider below is a search-stage move and deliberately keeps galfor).
+            # STANDALONE stage -> the psd-only filter applies here too (the rider of
+            # the search stages, noise_rider, deliberately keeps galfor).
             noise_vgb = [JointMaxLogLSearch(
                 "noise_vgb_joint_search",
                 run.standalone_noise_names + (["vgb_pe"] if run.has_vgb else []),
@@ -998,7 +999,7 @@ def gb_stages(run, source_search=None):
               "search stage samples the noise -- leading joint rider + a "
               "noise convergence after every in-model slot, in "
               "gb_search_1/2 as well as gb_search_3.", flush=True)
-    # Resolved ONCE per assembly, as in the GB_ONLY branch above.
+    # Resolved ONCE per assembly, as in gb_only_stages.
     _profiles = search_stage_profiles()
     # gb_search_seed leads (user ruling 2026-09-26), NOT a renumber of
     # the three that follow: gb_search_1/2/3 keep their names, their
@@ -1562,9 +1563,10 @@ def legacy_stages(run):
             # replacement pass before the removal judge.
             # Armed source PE moves ride between the noise joint search
             # and the GB RJ cycle (sobbh -> mbh -> emri banking order).
-            # mbh/emri ride at the 1-in-N gb_search cadence (block above);
+            # mbh/emri ride at the 1-in-N gb_search cadence (see Shared);
             # sobbh every iteration.
-            moves=run.noise_rider() + run.source_pe(gb_search_cadence=True) + warm() + run.noise_slot("noise_joint_search_1") + [
+            moves=run.noise_rider() + run.source_pe(gb_search_cadence=True) + warm(
+            ) + run.noise_slot("noise_joint_search_1") + [
                 Move("rj_fstat_search", branch="gb"),
             ] + run.noise_slot("noise_joint_search_2") + replace() + [
                 Move("rj_prior_removal", branch="gb"),
