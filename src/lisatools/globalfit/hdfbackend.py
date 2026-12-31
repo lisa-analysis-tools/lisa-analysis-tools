@@ -234,6 +234,17 @@ def _validate_resume_readable(path: str) -> None:
                         "would die there."
                     ) from e
 
+        # The main group: the cold chain and the likelihood of the last row. A
+        # save rewrites whole chunks of these too. Unread, a torn one passed
+        # as fine, was copied over the backup, and the resume then waited in
+        # eryn's retries (100 x 20 s) for a read that can never succeed.
+        for grp in (root, *(root[k] for k in ("chain", "inds", "blobs") if k in root)):
+            for key in grp:
+                dset = grp.get(key) if isinstance(
+                    grp.get(key, getlink=True), h5py.HardLink) else None
+                if isinstance(dset, h5py.Dataset) and dset.ndim and dset.shape[0] > row:
+                    dset[row]
+
         if "sub_backend" not in root:
             return
         for branch in root["sub_backend"]:
