@@ -17,6 +17,10 @@ windowed search lives in :mod:`lisatools.globalfit.mbhsearch`.
 
 from __future__ import annotations
 
+from ...utils.deprecation import deprecated
+
+deprecated(__name__, "Use MBHBatchedLikeMove or ResidualAddOneRemoveOneMove.")
+
 import os
 from copy import deepcopy
 

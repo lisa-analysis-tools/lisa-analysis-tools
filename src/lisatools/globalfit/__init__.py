@@ -1,4 +1,4 @@
-"""The LISA global-fit pipeline.
+"""The LISA global-fit pipeline (experimental: its interface may change in any release).
 
 User-facing recipe-layer API (one concept per level, each with a required
 ``setup(ctx)`` hook run at materialization):
@@ -51,3 +51,7 @@ __all__ = [
     "Stage",
     "branch_view",
 ]
+
+from ._experimental import warn_experimental  # noqa: E402
+
+warn_experimental()

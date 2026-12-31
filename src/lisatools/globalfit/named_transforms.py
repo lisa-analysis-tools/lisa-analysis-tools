@@ -3,7 +3,7 @@
 A run stores the parameters it samples. The way to the physical ones is Python code
 (:class:`~eryn.utils.TransformContainer`), which a file cannot hold. So the functions that build
 the stock transforms have a name, and the store records that name with the arguments of the call
-(:meth:`~lisatools.globalfit.hdfbackend.GFHDFBackend.write_branch_records`).
+(:mod:`lisatools.globalfit.run_record`).
 :func:`lisatools.open_store` calls the same function again. Only functions named here are ever
 called: nothing in a file can name other code.
 
@@ -33,7 +33,19 @@ _STOCK_MODULES = ("lisatools.globalfit.stock.erebor.transforms",
                   "lisatools.globalfit.stock.erebor.noise")
 
 
-def named_transform(name: str, physical_names: dict | None = None):
+#: ``{branch: {parameter: unit}}`` of stock branches without a transform, or with a store that holds
+#: numbers or plot labels instead of names.
+_PARAMETERS = {
+    "psd": {"Soms_d": "m/sqrt(Hz)", "Sa_a": "m/s^2/sqrt(Hz)"},
+    "galfor": {"amp": "", "fk": "Hz", "alpha": "", "f_1": "Hz", "f_2": "Hz"},
+    "sgwb": {"log10_A": "", "alpha": ""},
+    "vgb": {"dist": "kpc", "phi0": "rad", "cos_iota": "", "psi": "rad", "Mc": "solar mass",
+            "fdot_astro_ratio": ""},
+}
+
+
+def named_transform(name: str, physical_names: dict | None = None, *,
+                    sampled_units: dict | None = None, physical_units: dict | None = None):
     """Decorator that gives a function building a transform the name ``name``.
 
     The arguments of the function must be numbers, texts, arrays, or lists and dicts of them.
@@ -43,10 +55,13 @@ def named_transform(name: str, physical_names: dict | None = None):
         physical_names: ``{name in the output basis: name of the physical parameter}`` where the
             two differ. The stock output bases keep some names of the sampling basis, such as
             ``cos_iota`` for a column that holds the inclination.
+        sampled_units: ``{sampled parameter: unit}``; leave out what has none.
+        physical_units: The same for the physical parameters.
 
     Returns:
-        Callable: The decorator. The built transform has two more attributes, ``built_by``
-        (the name and the arguments) and ``physical_names`` (one name per output column).
+        Callable: The decorator. The built transform has four more attributes, ``built_by``
+        (the name and the arguments), ``physical_names`` (one name per output column),
+        ``sampled_units`` and ``physical_units`` (one text per column, ``""`` for no unit).
 
     Example:
         .. code-block:: python
@@ -66,6 +81,10 @@ def named_transform(name: str, physical_names: dict | None = None):
             transform = build(*args, **kwargs)
             transform.built_by = (name, dict(signature.bind(*args, **kwargs).arguments))
             transform.physical_names = [renamed.get(key, key) for key in transform.output_basis]
+            transform.sampled_units = [(sampled_units or {}).get(key, "")
+                                       for key in transform.input_basis]
+            transform.physical_units = [(physical_units or {}).get(key, "")
+                                        for key in transform.physical_names]
             return transform
 
         BUILDERS[name] = wrapper
@@ -120,3 +139,28 @@ def build_transform(name: str, arguments: dict):
         for module in _STOCK_MODULES:
             importlib.import_module(module)
     return BUILDERS[name](**arguments)
+
+
+def parameter_names(branch: str, stored, transform, ndim: int) -> tuple[list, list]:
+    """The name and the unit of each sampled parameter.
+
+    Args:
+        branch: The name of the branch.
+        stored: What the store has as names (``key_order``); some are numbers or plot labels.
+        transform (TransformContainer | None): The transform of the branch.
+        ndim: How many parameters there are.
+
+    Returns:
+        tuple[list, list]: Names and units; the unit is ``""`` where there is none, or none known.
+    """
+    if transform is not None:
+        names = [str(name) for name in transform.input_basis]
+        return names, list(getattr(transform, "sampled_units", [""] * len(names)))
+    if all(isinstance(name, str) and "$" not in name for name in stored) and len(stored) == ndim:
+        cosines = {"qS": "cosqS", "qK": "cosqK"} if branch == "emri" else {}
+        names = [cosines.get(name, str(name)) for name in stored]
+    elif len(_PARAMETERS.get(branch, ())) == ndim:
+        names = list(_PARAMETERS[branch])
+    else:
+        names = [f"parameter_{i}" for i in range(ndim)]
+    return names, [_PARAMETERS.get(branch, {}).get(name, "") for name in names]

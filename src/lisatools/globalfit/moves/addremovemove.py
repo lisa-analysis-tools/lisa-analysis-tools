@@ -244,6 +244,8 @@ def cold_to_hot_due(clock: int, repeats: int, cadence: int):
 def rotate_cold_into_hot(coords, inds, log_prior, *, hot: int, offset: int) -> int:
     """Copy every walker's COLD rung into the ``hot`` rung of walker ``w + offset``.
 
+    Between walkers: carries states, in the search (``group``).
+
     In place on a per-leaf ladder sub-state's arrays: ``coords``
     ``(ntemps, nwalkers, nleaves, ndim)``, ``inds`` ``(ntemps, nwalkers,
     nleaves)`` and, when given, ``log_prior`` ``(nleaves, ntemps,
@@ -1500,6 +1502,8 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
 
     def _eigen_adapt_rung_samples(self, leaf, pool=False):
         """``([(X_k, beta_k), ...], n_visits)`` pooled per rung from the buffer.
+
+        Between walkers: carries states, as widths of steps (``group``).
 
         Rung ``k`` pools every buffered visit's rung-``k`` rows over the
         rank's walkers, each with the beta it was drawn at. ``pool=True``

@@ -81,6 +81,8 @@ import sys
 import h5py
 import numpy as np
 
+from lisatools.globalfit.row_storage import NotKept, require_row
+
 
 def _leaf_counts(grp, branch, n_rows):
     """Live leaves per stored row for ``branch`` (row-wise: the array is big)."""
@@ -195,6 +197,10 @@ def main(argv=None):
                       f"{first - 1}. Final row holds {int(counts[-1])}.")
 
         if it_new is not None and it_new != it_now:
+            try:
+                require_row(g, it_new - 1)
+            except NotKept as exc:
+                ap.error(f"cannot go back to iteration {it_new}: {exc}")
             print(f"  iteration {it_now} -> {it_new}"
                   f"  (discards {it_now - it_new} stored rows; the next "
                   "grow() truncates them)")

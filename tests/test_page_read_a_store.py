@@ -24,7 +24,8 @@ class ReadAStorePageTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr[-3000:])
         for shown in ("300 iterations, 4 walkers", "iteration  walker  leaf  log10_amp     f_mhz",
                       "['logSoms_d', 'logSa_a'] ['Soms_d', 'Sa_a']", "64 64 5.0",
-                      "WDMSignal (3, 4, 64)", "(300, 2, 4)"):
+                      "ln(m/sqrt(Hz))", "sessions/000/settings", "WDMSignal (3, 4, 64)",
+                      "These walkers belong to one run", "(300, 2, 4)"):
             self.assertIn(shown, out.stdout)
 
 

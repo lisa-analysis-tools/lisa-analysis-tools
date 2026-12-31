@@ -77,6 +77,7 @@
    :maxdepth: 1
    :caption: Developer guides
 
+   howto/work_in_a_fork
    devguides/conventions
    devguides/architecture-map
    devguides/codebase-map
@@ -90,5 +91,6 @@
 
    about/whats_new
    about/coming_from_1.2
+   about/stability
    about/known_issues
    about/todos

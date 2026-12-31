@@ -53,6 +53,8 @@ import sys
 import h5py
 import numpy as np
 
+from lisatools.globalfit.row_storage import read
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
@@ -132,8 +134,7 @@ def main(argv=None):
             else gb["band_leaf_cap"][it]
         nt_, nwk = gb["chain"].shape[1], gb["chain"].shape[2]
         n_rung = 1 + max(0, min(a.hot_rungs, nt_ - 1))
-        coords = gb["chain"][it, :n_rung]
-        alive = gb["inds"][it, :n_rung]
+        coords, alive = (read(g, "gb", name, (it, slice(n_rung))) for name in ("chain", "inds"))
         ll = g["log_like"][it, 0, 0]
         psd_p, gal_p = fitted_noise(a.store, it)
     print(f"stored iteration {it} of {nit}; cold lnL per walker "

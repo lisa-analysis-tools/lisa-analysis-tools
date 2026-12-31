@@ -11,7 +11,7 @@ Three entry points, all called at run start:
 * :func:`setup_root_file_handler`: one combined file handler on the
   ``lisatools`` logger (``globalfit_run.log`` on the head,
   ``globalfit_run.rank<N>.log`` on the other ranks), attached by
-  :class:`~lisatools.globalfit.run.GlobalFit`.
+  :class:`~lisatools.globalfit.run.GlobalFit`. Python warnings go there too.
 * :func:`dump_settings`: writes ``run_settings.log`` into the artifacts
   directory (head rank only). The monitor reads this file back (for
   example the ``mojito_data_path`` the job actually used).
@@ -23,6 +23,7 @@ The console verbosity follows the run-level ``verbose`` setting
 import logging
 import os
 import sys
+import warnings
 
 import numpy as np
 
@@ -154,11 +155,55 @@ def _set_console_handler(logger, console, level, quiet_stream):
     logger.addHandler(shandler)
 
 
-def setup_root_file_handler(log_dir, level=logging.DEBUG, filename="globalfit_run.log"):
+class _Rank(logging.Filter):
+    """Gives every record the rank of this process, for the format of the combined file."""
+
+    def __init__(self, rank):
+        super().__init__()
+        self.rank = rank
+
+    def filter(self, record):
+        record.rank = self.rank
+        return True
+
+
+class _Once(logging.Filter):
+    """Lets every message through once. Python shows a warning again when its filters change."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = set()
+
+    def filter(self, record):
+        message = record.getMessage()
+        new = message not in self.seen
+        self.seen.add(message)
+        return new
+
+
+def _log_python_warnings(handler):
+    """Send the warnings of ``warnings.warn`` to ``handler`` as well as to stderr."""
+    logging.captureWarnings(True)
+    logger = logging.getLogger("py.warnings")
+    logger.propagate = False
+    if not any(isinstance(f, _Once) for f in logger.filters):
+        logger.addFilter(_Once())
+    logger.addHandler(handler)
+    _set_console_handler(logger, False, None, quiet_stream=sys.stderr)
+    if not sys.warnoptions:  # Python hides the deprecations of code inside a package
+        warnings.filterwarnings("default", message=".* will be removed in lisatools",
+                                category=DeprecationWarning)
+
+
+def setup_root_file_handler(log_dir, level=logging.DEBUG, filename="globalfit_run.log",
+                            rank="r0/head"):
     """Attach a FileHandler to the 'lisatools' root logger.
 
     Since all lisatools sub-loggers propagate to 'lisatools', this single
     handler captures all log output into one combined file inside log_dir.
+    Python warnings go to the same file, each of them once, and still to stderr.
+    A line reads ``time - logger@rank - level - message``, so the files of
+    several ranks can be merged and sorted.
     A second call for the same file path is a no-op (no duplicate handler).
 
     Args:
@@ -169,6 +214,9 @@ def setup_root_file_handler(log_dir, level=logging.DEBUG, filename="globalfit_ru
             non-head rank in a multi-rank run gets its own per-rank file name
             (``globalfit_run.rank<N>.log``, chosen by
             :class:`~lisatools.globalfit.run.GlobalFit`).
+        rank (str): Tag of this process, from
+            :func:`~lisatools.globalfit.communication.ranks.rank_tag`. It must
+            have no space: the monitor's tools read the logger as one word.
     """
     root_logger = logging.getLogger("lisatools")
     filepath = os.path.join(log_dir, filename)
@@ -176,11 +224,13 @@ def setup_root_file_handler(log_dir, level=logging.DEBUG, filename="globalfit_ru
     for handler in root_logger.handlers:
         if isinstance(handler, logging.FileHandler) and handler.baseFilename == os.path.abspath(filepath):
             return
-    formatter = logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+    formatter = logging.Formatter("%(asctime)s - %(name)s@%(rank)s - %(levelname)s - %(message)s")
     fh = logging.FileHandler(filepath)
     fh.setLevel(level)
     fh.setFormatter(formatter)
+    fh.addFilter(_Rank(rank))
     root_logger.addHandler(fh)
+    _log_python_warnings(fh)
 
 
 def dump_settings(settings, artifacts_dir):

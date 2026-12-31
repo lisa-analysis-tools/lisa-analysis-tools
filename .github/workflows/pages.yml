@@ -94,7 +94,8 @@ jobs:
 
   publish:
     name: Publish the site
-    if: github.event_name == 'release'
+    # Only on a release, and never from a fork
+    if: github.repository == 'lisa-analysis-tools/lisa-analysis-tools' && github.event_name == 'release'
     needs: build
     runs-on: ubuntu-24.04
     permissions:

@@ -540,6 +540,28 @@ Every physical constant (c, G, GM_sun, M_sun, pc, AU, the year, ...) comes from
   none; production arms come from the orbit file) and fit-convention units such
   as the Julian year in `stochastic.py`'s fitted-foreground coefficients.
 
+## Logging (LISA Analysis Tools–wide rule)
+
+1. **Only a run and the command-line tools configure logging.** In lisatools the setup is
+   `globalfit/loginfo.py`. No other module adds a handler or sets a level.
+2. **Silent on import.** The package attaches a `NullHandler` and nothing else. In a notebook,
+   `import logging; logging.basicConfig(level="INFO")` shows the messages.
+3. **One logger per file:** `logger = logging.getLogger(__name__)`, with lazy arguments
+   (`logger.info("%d sources", n)`). No new `print` in package code; the command-line tools print
+   what is their output.
+4. **Levels.** DEBUG: detail of one proposal. INFO: a fact about an iteration, a stage or the
+   build. WARNING: the code takes a fallback or a worse path. ERROR: just before an exception
+   that stops the run.
+5. **A warning is not a log record.** A deprecated name or option uses
+   `lisatools.utils.deprecation.deprecated`, which gives a `DeprecationWarning`. A condition of
+   the run uses the logger. A run writes Python warnings into its log too, each of them once.
+6. **A line with a `[TAG]` is an interface:** the monitor reads it. Change its text only together
+   with the pattern, and run `tests/test_monitor_*.py`.
+7. **The rank is in every record of the combined file** (`globalfit_run*.log`):
+   `time - logger@rank - level - message`.
+
+`tests/test_logging_rules.py` checks 1, 2, 5 and 7.
+
 ## Tutorials: the LATW branch policy (LISA Analysis Tools–wide rule)
 
 Tutorials live in the **LATW** repo

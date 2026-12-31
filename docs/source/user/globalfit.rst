@@ -90,6 +90,7 @@ Persistence for the run: chains, leaf occupation, and the recipe's progress
 .. automodule:: lisatools.globalfit.hdfbackend
     :members:
     :show-inheritance:
+    :ignore-module-all:
 
 Reading a store
 +++++++++++++++++++++++
@@ -102,6 +103,12 @@ Reading a store
     :show-inheritance:
 
 .. automodule:: lisatools.globalfit.named_transforms
+    :members:
+
+Comparing walkers
++++++++++++++++++++++++
+
+.. automodule:: lisatools.globalfit.compare
     :members:
 
 Data in — preprocessing

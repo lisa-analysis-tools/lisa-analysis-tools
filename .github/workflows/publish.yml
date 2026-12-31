@@ -296,7 +296,8 @@ jobs:
     needs:
       - build
       - select
-    if: needs.select.outputs.publish == 'true'
+    # Never from a fork
+    if: github.repository == 'lisa-analysis-tools/lisa-analysis-tools' && needs.select.outputs.publish == 'true'
     permissions:
       # IMPORTANT: this permission is mandatory for trusted publishing
       id-token: write
