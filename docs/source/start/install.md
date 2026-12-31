@@ -66,10 +66,14 @@ not, or if `has_backend` does not exist, the wrong package is there: see
 
 ```sh
 pip install "lisaanalysistools[globalfit,gb,plot]==2.0.0b1"
-uv pip install --prerelease allow "lisaanalysistools[globalfit,gb,plot]==2.0.0b1"
+uv pip install "lisaanalysistools[globalfit,gb,plot]==2.0.0b1"        # uv 0.12 or newer
 ```
 
-Name the version, as above: pip and uv pass over beta versions unless you ask for them.
+Name the version, as above: pip and uv pass over beta versions unless you ask for them. Do not use
+`--prerelease allow` of uv: it takes unfinished versions of SciPy and Astropy as well.
+
+**Was version 1.2 installed, with a plug-in for the GPU?** Uninstall all old packages first, or files
+will be missing afterwards: see [Coming from version 1.2](../about/coming_from_1.2.md).
 
 | System | Python | |
 |---|---|---|
