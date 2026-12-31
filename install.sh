@@ -28,6 +28,16 @@
 #
 # Optional env vars:
 #   ORG=lisa-analysis-tools       # GitHub org for org-owned repos
+#   FORKED="GBGPU Eryn"           # take these packages from a fork, and the
+#   FORK_ORG=name                 # rest as usual. FORK_ORG is the owner of the
+#                                 # forks on GitHub. Names: GPUBackendTools Eryn
+#                                 # BBHx GBGPU LATW FastEMRIWaveforms, and
+#                                 # lisa-analysis-tools for this repo.
+#   FORK_BRANCH=name              # the branch to use in the FORKED packages,
+#                                 # instead of the usual one (dev; spline in
+#                                 # GPUBackendTools). To install a branch of this
+#                                 # repo, name lisa-analysis-tools in FORKED:
+#                                 # otherwise this script switches it to dev.
 #   SKIP_FEW=1                    # skip FastEMRIWaveforms (EMRI users only)
 #   SKIP_PHENTAX=1                # skip phentax (MBH PhenomTHM)
 #   SKIP_GBT=1                    # pull GBT checkout but skip its recompile
@@ -69,6 +79,9 @@
 set -euo pipefail
 
 ORG="${ORG:-lisa-analysis-tools}"
+FORKED="$(echo ${FORKED:-})" # one space between the names
+FORK_ORG="${FORK_ORG:-}"
+FORK_BRANCH="${FORK_BRANCH:-}"
 SKIP_FEW="${SKIP_FEW:-0}"
 SKIP_PHENTAX="${SKIP_PHENTAX:-0}"
 SKIP_GBT="${SKIP_GBT:-0}"
@@ -97,6 +110,21 @@ if [ ! -f "$CONSTRAINTS" ]; then
 fi
 export PIP_CONSTRAINT="$CONSTRAINTS"
 
+if [ -n "$FORKED" ] && [ -z "$FORK_ORG" ]; then
+    echo "ERROR: FORKED needs FORK_ORG, the owner of the forks on GitHub." >&2
+    exit 1
+elif [ -z "$FORKED" ] && [ -n "$FORK_ORG$FORK_BRANCH" ]; then
+    echo "ERROR: FORK_ORG and FORK_BRANCH need FORKED, the packages to take from the fork." >&2
+    exit 1
+fi
+for repo in $FORKED; do
+    case "$repo" in
+        GPUBackendTools|Eryn|BBHx|GBGPU|LATW|FastEMRIWaveforms|lisa-analysis-tools) ;;
+        *) echo "ERROR: FORKED has the unknown name '$repo'. The names are at the top of install.sh." >&2
+           exit 1 ;;
+    esac
+done
+
 echo "LAT repo:    $LAT_DIR"
 echo "Dev root:    $DEV_ROOT"
 echo "Constraints: $PIP_CONSTRAINT"
@@ -104,6 +132,9 @@ if [ "$PULL_ONLY" = "1" ]; then
     echo "Mode:        pull-only (checkout + ff-pull; NO pip installs)"
 else
     echo "Mode:        full install"
+fi
+if [ -n "$FORKED" ]; then
+    echo "From a fork: $FORKED (${FORK_ORG}, branch ${FORK_BRANCH:-as usual})"
 fi
 echo "LAPACKE:     detect=${GBT_LAPACKE_DETECT_WITH}" \
      "fetch=${GBT_LAPACKE_FETCH:-<package default>}" \
@@ -141,8 +172,19 @@ fi
 # ----------------------------------------------------------------------
 # Helpers
 # ----------------------------------------------------------------------
+is_forked() {
+    case " $FORKED " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+# The branch to use of a repo, given its usual one.
+branch_of() {
+    if is_forked "$1"; then echo "${FORK_BRANCH:-$2}"; else echo "$2"; fi
+}
+
 clone_or_reuse_sibling() {
     local org="$1" repo="$2"
+    if is_forked "$repo"; then org="$FORK_ORG"; fi
     cd "$DEV_ROOT"
     if [ ! -d "$repo" ]; then
         echo ""
@@ -151,6 +193,13 @@ clone_or_reuse_sibling() {
     else
         echo ""
         echo "===> reusing $DEV_ROOT/$repo (already cloned)"
+        # A folder that is there keeps its origin. Say so if that is not the fork.
+        if is_forked "$repo" && ! git -C "$repo" remote get-url origin | grep -qi "[/:]$org/"; then
+            echo "ERROR: $DEV_ROOT/$repo was not cloned from $org. To take it from there:" >&2
+            echo "         git -C $DEV_ROOT/$repo remote set-url origin https://github.com/$org/$repo.git" >&2
+            echo "       then re-run ./install.sh" >&2
+            exit 1
+        fi
     fi
 }
 
@@ -180,6 +229,11 @@ pull_or_stop() {
 editable_install() {
     local repo_path="$1" branch="$2"
     shift 2
+    if [ "$repo_path" = "$LAT_DIR" ]; then
+        branch="$(branch_of lisa-analysis-tools "$branch")"
+    else
+        branch="$(branch_of "$(basename "$repo_path")" "$branch")"
+    fi
     cd "$repo_path"
     git checkout "$branch"
     pull_or_stop "$repo_path" "$branch"
@@ -264,8 +318,9 @@ if clone_or_reuse_sibling "$ORG" LATW; then
     # Tutorials repo: pure-Python, never pip-installed. The dev branch is the
     # dev-stack tutorial set (branch policy: LATW main <-> pip releases,
     # LATW dev <-> this install.sh stack).
-    git -C "$DEV_ROOT/LATW" checkout dev
-    pull_or_stop "$DEV_ROOT/LATW" dev
+    latw_branch="$(branch_of LATW dev)"
+    git -C "$DEV_ROOT/LATW" checkout "$latw_branch"
+    pull_or_stop "$DEV_ROOT/LATW" "$latw_branch"
 else
     echo "WARN: LATW clone failed (skipping — tutorials repo is optional)"
 fi
