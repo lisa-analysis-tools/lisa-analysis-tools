@@ -50,6 +50,6 @@ Memory grows with the number of walkers and with the length of the data. At nine
 GPUs on the head node have been recorded at 35 to 51 GB with four walkers. See
 [Memory and scaling](../concepts/memory.md).
 
-The default grid of `EqualArmlengthOrbits` has a step of 50 s over five years, and a source class
-that uses it can take 2 GB. `EqualArmlengthOrbits(linear_interp_setup=False, dt=600.0)` takes much
-less and changes a galactic-binary waveform by 1e-8.
+The default grid of `EqualArmlengthOrbits` has a step of 50 s over five years, and takes 0.9 GB,
+once per process. `EqualArmlengthOrbits(linear_interp_setup=False, dt=600.0)` takes much less and
+changes a galactic-binary waveform by 1e-8.

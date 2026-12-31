@@ -79,15 +79,37 @@ print(f"each walker: {residual_mb:.1f} MB for the residual, {noise_mb:.1f} MB fo
 The data have `nf` × `nt` samples, `dt` seconds apart. While a run is prepared it holds copies, so
 allow twice as much.
 
-Other things that take memory:
+## The small fits
+
+The stock fits whose names end in `_lite` are meant for a laptop. The most memory that each of them
+had, from the start to the end of one step, with synthetic data:
+
+| Fit | Highest |
+|---|---|
+| `noise_only_lite`, `noise_sgwb_lite` | 0.4 GB |
+| `gb_no_fg_lite` | 0.6 GB |
+| `vgb_lite` | 0.5 GB |
+| `full_year_combined_lite` | 7.1 GB |
+| `all_sources_lite` | 9.2 GB |
+
+5.1 GB of the last two are the amplitudes for EMRIs. Without that source `all_sources_lite` takes
+3.1 GB: call `fit.remove_branch("emri")` before you run it. (GitHub's Linux machines, December 2026.)
+
+A tool measures your own fit, and says which part of it takes the memory:
+
+```sh
+python scripts/diagnostics/memory_of_a_fit.py gb_no_fg_lite --set general.nwalkers=8
+```
+
+## Other things that take memory
 
 | What | Measured |
 |---|---|
 | `import lisatools` | 0.2 GB |
-| the default orbits, `EqualArmlengthOrbits()` | 2.2 GB more |
-| the same with `dt=600.0, linear_interp_setup=False` | 0.2 GB more |
-| a small fit of galactic binaries from start to finish, on a GitHub machine | 2.1 GB |
-| the amplitudes for EMRIs | a file of 5.1 GB, loaded completely |
+| the default orbits, `EqualArmlengthOrbits()` | 0.9 GB more, once for all orbits with the same settings |
+| the same with `dt=600.0, linear_interp_setup=False` | 0.1 GB more |
+| the first waveform of a massive black hole binary | 0.7 GB more, most of it for JAX |
+| the amplitudes for EMRIs | a file of 5.1 GB, loaded completely, once per process |
 
 ## Large fits
 

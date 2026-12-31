@@ -99,7 +99,7 @@ If your code sets `t0`, rename it to `t_buffer`.
 
 - `orbits.configure(...)` works, with a warning. Give its arguments when you make the orbits:
   `EqualArmlengthOrbits(dt=600.0, linear_interp_setup=False)`.
-- The default grid is finer than before and takes 2 GB of memory. The line above takes much less.
+- The default grid is finer than before and takes 1 GB of memory. The line above takes much less.
 - Positions are in ecliptic coordinates, as in 1.2. If your sky angles are right ascension and
   declination, make the orbits with `frame="icrs"`. This is new.
 

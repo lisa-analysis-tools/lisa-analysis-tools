@@ -30,7 +30,9 @@ per-branch ladder at 2 rungs, 2 repeats per MBH / EMRI / SOBBH visit, CPU);
 then ``all_sources`` uses a fixed
 ``720 x 180`` grid, a 1-10 mHz GB band and 2 GB repeats; ``gb_no_fg`` a
 14-day span and 2 GB repeats; ``full_year_combined`` a 30-day span; ``vgb``
-a 14-day span; ``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. The lite
+a 14-day span; ``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. With
+synthetic data they take the default orbits on a grid of 600 s, to save memory
+(``use_small_orbits`` in ``stock/erebor/fit.py``). The lite
 twins are laptop smokes for the LATW tutorials, not production
 configurations.
 
@@ -134,10 +136,9 @@ _COMMON_LITE_ENV = {
 # all_sources: fixed small grid — nf=720, nt=180 (the validated smoke shape;
 # ~7.5 d at dt=5 synthetic, ~3.75 d at the mojito dt=2.5 flip) — plus a
 # narrow GB band (small sub-band count) and few repeat proposals.
-# NOTE: even lite, the six-branch fit peaks at ~4 GB (per-branch waveform
-# generation + WDM transforms), so it wants >8 GB RAM to run comfortably in a
-# notebook kernel; the single-purpose lite variants (gb_no_fg_lite,
-# noise_only_lite) run on any laptop.
+# NOTE: even lite, this fit takes 9 GB at its highest. 5 GB of it are the mode
+# amplitudes of the EMRIs: without that branch it is 3 GB. gb_no_fg_lite,
+# vgb_lite and the noise fits stay below 1 GB.
 ALL_SOURCES_LITE = {
     **_COMMON_LITE,
     "general.nf": 720,
@@ -247,8 +248,8 @@ class AllSourcesLiteGlobalFit(AllSourcesGlobalFit):
     """``all_sources`` with the lite preset applied at construction.
 
     Registered as ``all_sources_lite``; same as ``all_sources(lite=True)``
-    (preset :data:`ALL_SOURCES_LITE`). The preset table's note records a
-    ~4 GB peak for the (then six-branch) lite fit.
+    (preset :data:`ALL_SOURCES_LITE`). It takes 9 GB of memory at its highest,
+    5 GB of them for the mode amplitudes of the EMRIs.
     """
 
     option_name = "all_sources_lite"

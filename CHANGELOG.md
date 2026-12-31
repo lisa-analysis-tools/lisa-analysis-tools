@@ -74,6 +74,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `import lisatools` takes less time, and loads matplotlib, astropy, eryn and the waveform packages
   only when they are used. (#113)
 - Orbits are ready when they are made. Calling `orbits.configure(...)` still works and is deprecated.
+- All orbits of a process that need the same tables share them: 0.9 GB once, where it was 2 GB for
+  each. Setting `t`, `ltt`, `x`, `n` or `v` of `EqualArmlengthOrbits` or `ESAOrbits` is an error
+  now. For all but `t` it had no effect.
 - `get_sensitivity` returned 1e10 at zero frequency. It returns `nan` now, or for a plain array of
   frequencies the largest number there is.
 - The released CPU code runs on every x86-64 processor since about 2011. 1.2.8 needed AVX-512. (#50,
@@ -126,6 +129,9 @@ These lines concern things that were never in a released version.
 - `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#114)
 - Errors where the program used to stop in the Python debugger. (#114)
 - A stock move followed by a function of your own may count acceptances in different types. (#114)
+- The laptop presets (`*_lite`) take less memory: `gb_no_fg_lite` 0.6 GB (4.6 GB before), and
+  `all_sources_lite` 9 GB (more than 15 GB before). With synthetic data they use a grid of 600 s
+  for the orbits, which changes the data by less than 1e-7.
 - `import lisatools` no longer switches JAX to 64-bit numbers. If you use JAX yourself, call
   `lisatools.jax.configure_jax()` first. (#113)
 - Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)

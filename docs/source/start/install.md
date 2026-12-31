@@ -100,8 +100,8 @@ There is no extra for extreme mass-ratio inspirals. They need a version of
 [FastEMRIWaveforms](https://github.com/BlackHolePerturbationToolkit/FastEMRIWaveforms) that is not
 on PyPI: its branch `gpu_backend`. `install.sh` builds it, unless you set `SKIP_FEW=1`.
 
-The first EMRI waveform downloads a file of 5.1 GB, and all of it is loaded into memory. Allow 8 GB
-of free memory.
+The first EMRI waveform downloads a file of 5.1 GB, and all of it is loaded into memory, once per
+process. Allow 8 GB of free memory.
 
 ## A GPU
 
@@ -136,8 +136,9 @@ cluster a build for the MPI that is there.
 It is enough for the library, the Quickstart and small fits. Three habits help:
 
 - Make the orbits with a coarse grid: `EqualArmlengthOrbits(dt=600.0, linear_interp_setup=False)`.
-  The default grid takes 2 GB more. A galactic-binary waveform changes by one part in 10⁸.
-- Leave out EMRIs.
+  The default grid takes 0.9 GB. A galactic-binary waveform changes by one part in 10⁸. The small
+  stock fits (`erebor.gb_no_fg_lite` and the others that end in `_lite`) do this for synthetic data.
+- Leave out EMRIs, also in a stock fit that has them: `fit.remove_branch("emri")`.
 - Run one Python session at a time. Close notebooks that you no longer need.
 
 [Memory and scaling](../concepts/memory.md) says how much larger fits take.
