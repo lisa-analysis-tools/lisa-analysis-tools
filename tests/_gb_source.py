@@ -13,10 +13,12 @@ import types
 from lisatools.globalfit.moves import gbspecialstretch
 
 
+def own_classes(klass):
+    """The class and the mixins that its methods are spread over."""
+    return [k for k in klass.__mro__ if k is klass or k.__name__.endswith("Mixin")]
+
+
 def source_text(what=gbspecialstretch):
     """The whole text behind the module, or behind a move class and its mixins."""
-    if isinstance(what, types.ModuleType):
-        pieces = what._PARTS
-    else:
-        pieces = [k for k in what.__mro__ if k is what or k.__name__.endswith("Mixin")]
+    pieces = what._PARTS if isinstance(what, types.ModuleType) else own_classes(what)
     return "\n".join(inspect.getsource(p) for p in pieces)

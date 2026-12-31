@@ -7,10 +7,13 @@ themselves.
 """
 
 import ast
+import builtins
+import dis
 import importlib
 import inspect
 import pathlib
 import pickle
+import types
 import unittest
 from unittest import mock
 
@@ -91,6 +94,29 @@ class OldPathTest(unittest.TestCase):
                 self.assertEqual(there, {"_env_float", "_regrow", "_take_rows"})
                 own = [n for n in own if n not in there]
             self.assertEqual([n for n in own if vars(gbs).get(n) is not vars(part)[n]], [])
+
+    def test_every_function_finds_its_names_in_its_own_file(self):
+        """A function that is moved without its import fails only when it runs."""
+        old_faults = {"PriorTransformFn.transform_from_prior_basis": {"xp"},
+                      "GBSpecialRJRefitMove.setup": {"vec_fit_gmm_min_bic"}}
+
+        def codes(code):
+            yield code
+            for const in code.co_consts:
+                if isinstance(const, types.CodeType):
+                    yield from codes(const)
+
+        looked_at, missing = 0, {}
+        for part in (*gbs._PARTS, gbbands, gb_chol_cache):
+            known = {*vars(part), *dir(builtins)}
+            tree = compile(pathlib.Path(part.__file__).read_text(), part.__file__, "exec")
+            for code in codes(tree):
+                used = {i.argval for i in dis.get_instructions(code) if i.opname == "LOAD_GLOBAL"}
+                looked_at += len(used)
+                if used - known:
+                    missing[code.co_qualname] = used - known
+        self.assertGreater(looked_at, 2000)
+        self.assertEqual(missing, old_faults)
 
     def test_no_method_is_defined_twice(self):
         """Then the order of the mixins cannot matter."""

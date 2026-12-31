@@ -447,7 +447,7 @@ import builtins
 import dis
 import types
 
-from lisatools.globalfit.moves import gbspecialstretch as _gbmod
+from tests._gb_source import own_classes
 
 
 def _codes(code):
@@ -461,12 +461,13 @@ def _codes(code):
 def _unresolvable_globals(func):
     """Global names ``func`` loads that resolve nowhere at runtime.
 
-    A LOAD_GLOBAL for a name that is neither a module attribute nor a
-    builtin is a guaranteed ``NameError`` the moment that line executes.
+    A LOAD_GLOBAL for a name that is neither an attribute of the module of
+    the function nor a builtin is a guaranteed ``NameError`` the moment that
+    line executes.
     Inside a bare ``except Exception`` guard that is a silent no-op, which
     is exactly how the band-shutoff valve stayed dead for a whole run.
     """
-    known = set(vars(_gbmod)) | set(dir(builtins))
+    known = set(func.__globals__) | set(dir(builtins))
     bad = set()
     for code in _codes(func.__code__):
         for ins in dis.get_instructions(code):
@@ -478,7 +479,7 @@ def _unresolvable_globals(func):
 def _tick_carriers():
     """Methods of ``GBSpecialBase`` that drive the per-iteration tick."""
     out = []
-    for name, fn in vars(GBSpecialBase).items():
+    for name, fn in (item for klass in own_classes(GBSpecialBase) for item in vars(klass).items()):
         if not isinstance(fn, types.FunctionType):
             continue
         names = set()
