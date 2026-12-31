@@ -266,7 +266,11 @@ source_modules = [
   "lisatools.wdm_lookup_store",
 ]
 forbidden_modules = [ "lisatools.globalfit" ]
-ignored_imports = [ "lisatools -> lisatools.globalfit.store" ]     # lisatools.open_store, loaded when it is asked for
+ignored_imports = [
+  "lisatools -> lisatools.globalfit.store",     # lisatools.open_store, loaded when it is asked for
+  "lisatools.cmd.store -> lisatools.globalfit.run_record",     # the command lisatools_store
+  "lisatools.cmd.store -> lisatools.globalfit.store",
+]
 
 [[tool.importlinter.contracts]]
 name = "The waveform sources do not import each other"
