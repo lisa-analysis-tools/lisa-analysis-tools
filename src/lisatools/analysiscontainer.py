@@ -60,6 +60,7 @@ except (ModuleNotFoundError, ImportError):
 from . import detector as lisa_models
 from .datacontainer import DataResidualArray
 from .diagnostic import (
+    _warn_if_noise_vanishes,
     data_signal_full_source_and_noise_likelihood,
     data_signal_source_likelihood_term,
     inner_product,
@@ -823,7 +824,9 @@ class AnalysisContainer:
         Returns:
             float: SNR value.
         """
-        return self.inner_product(**kwargs).real ** (1 / 2)
+        value = self.inner_product(**kwargs).real ** (1 / 2)
+        _warn_if_noise_vanishes(self._data, value, **{**kwargs, "psd": self.sens_mat})
+        return value
 
     def _slice_to_template(
         self, template: Union[DomainBase, DataResidualArray]
@@ -996,6 +999,7 @@ class AnalysisContainer:
         self.non_marg_d_h = non_marg_d_h
 
         opt_snr = np.sqrt(h_h.real)
+        _warn_if_noise_vanishes(sliced_template, opt_snr, psd=sliced_sens_mat, **kwargs_in)
         det_snr = d_h.real / opt_snr
         return (opt_snr, det_snr)
 
