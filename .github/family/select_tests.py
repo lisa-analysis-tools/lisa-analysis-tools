@@ -13,6 +13,7 @@ import sys
 SOURCE = re.compile(
     r"""["'/ ]scripts["'/]|["'/]src["'/]|gf_dev|pyproject|install\.sh|["'/]docs["'/]|["'/]tools["'/]|["']CMakeLists"""
     r"""|["']README|\bREPO\b|_REPO\b|_REPO_ROOT\b|mojito_cache""")
+FEW = {"test_stock_waveform_alignment.py"}     # fails without FastEMRIWaveforms, the others skip
 tests = pathlib.Path(sys.argv[1])
 sys.path.insert(0, str(tests))
 from run_each import tier  # noqa: E402
@@ -21,7 +22,7 @@ keep, skip = [], []
 for f in sorted(tests.glob("test_*.py")):
     text = f.read_text()
     public = f.name.startswith("test_public_")
-    if not public and SOURCE.search(text):
+    if f.name in FEW or not public and SOURCE.search(text):
         skip.append(f.name)
     elif len(sys.argv) > 2 and not public and tier(str(f)) != sys.argv[2]:
         continue

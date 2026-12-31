@@ -195,8 +195,6 @@ jobs:
         CXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++
         CUDAHOSTCXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++
         CUDACXX=/usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}/bin/nvcc
-        CMAKE_BUILD_PARALLEL_LEVEL=2
-        CUDAFLAGS="--threads 2"
         PIP_FIND_LINKS=/project/helpers
         SETUPTOOLS_SCM_PRETEND_VERSION="$(cat /project/version.txt)"
     steps:
@@ -254,6 +252,9 @@ jobs:
         uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
         with: { package-dir: src/gbgpu, output-dir: wheels }
         env:
+          CIBW_ENVIRONMENT_PASS_LINUX: CMAKE_BUILD_PARALLEL_LEVEL CUDAFLAGS
+          CMAKE_BUILD_PARALLEL_LEVEL: "2" # as in GBGPU: for the memory of the runner
+          CUDAFLAGS: --threads 2
           CIBW_CONFIG_SETTINGS: >
             cmake.define.GBGPU_WITH_GPU=ONLY cmake.define.GBGPU_MARCH=portable cmake.define.GBGPU_CUDA_ARCH="${{ matrix.cuda.gpus }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -388,6 +389,12 @@ jobs:
           ../all/bin/python ../checkout/scripts/diagnostics/memory_of_a_fit.py gb_no_fg_lite vgb_lite \
             all_sources_lite --without emri --iterations 2 --out fits.md
           cat fits.md >> "$GITHUB_STEP_SUMMARY"
+      - name: The two commands
+        if: ${{ !cancelled() }}
+        run: |
+          cd empty
+          ../base/bin/lisatools_store --help | head -5
+          ../base/bin/lisatools_citations lisatools.detector | head -12
       - name: The tests that need no source tree
         if: ${{ !cancelled() }}
         run: |

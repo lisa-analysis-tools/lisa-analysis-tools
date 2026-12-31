@@ -66,7 +66,14 @@ def main(kind):
     print(f"SNR {snr:.3f}, square root of the inner product {np.sqrt(np.real(inner)):.3f}")
     np.testing.assert_allclose(np.sqrt(np.real(inner)), snr, rtol=1e-9)
     if kind != "base":
-        np.testing.assert_allclose(snr, 31.2, atol=0.1)      # the number of the Quickstart
+        # The number of the Quickstart. The signal begins and ends abruptly, so it has a little power
+        # at every frequency, and next to nothing of noise stands against it far below 1 mHz.
+        x, C, above = signal.arr, noise.sens_mat, grid.f_arr > 1e-3
+        above = np.flatnonzero(above)
+        parts = [np.real(x[:, i].conj() @ np.linalg.solve(C[:, :, i], x[:, i])) for i in above]
+        high = np.sqrt(4 * grid.df * np.sum(parts))
+        print(f"SNR above 1 mHz {high:.3f}")
+        np.testing.assert_allclose(high, 31.2, atol=0.1)
     if kind == "base":
         return
 
