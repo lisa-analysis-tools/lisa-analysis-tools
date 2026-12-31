@@ -1828,6 +1828,10 @@ export GB_SIGHET_REFRESH_DPHASE=0
 # ~12% wall clock worst case, and it buys swap ratios that mean something.
 export GB_SIGHET_REFRESH_MIN_BETA=0
 #
+# NOT USED SINCE 2026-12-31 unless gb.sighet_gate_center = "start". The centre of the
+# trust region is random now, and the gate is the same for every source
+# (sighet_trust_dphase_max, 20 rad): a gate around the starting point made the
+# frequency derivative 4 to 13 % too narrow. What follows is the reason for the old value.
 # SNR-SCALED TRUST GATE (measured 2026-08-18, high-f probe A/B). The uniform
 # 0.5 rad gate is the wrong SHAPE: the tiered spec places gates at a constant
 # TRUE-lnL displacement T, but a fixed phase offset sits at

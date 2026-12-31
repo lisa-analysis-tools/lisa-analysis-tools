@@ -1330,6 +1330,9 @@
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_SIGHET_DRIFT_CHECK', '0')",
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_SIGHET_DRIFT_CHECK', '0')"
  ],
+ "GB_SIGHET_GATE_CENTER": [
+  "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_SIGHET_GATE_CENTER', 'random', str)"
+ ],
  "GB_SIGHET_INMODEL": [
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('GB_SIGHET_INMODEL', True, bool)",
   "src/lisatools/globalfit/stock/erebor/vgb.py: env_resolve('GB_SIGHET_INMODEL', True, bool)"
