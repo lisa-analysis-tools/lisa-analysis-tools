@@ -4,10 +4,13 @@ A ladder is all rungs of one band of one walker. It is loaded and leaves as a wh
 of a unit have different numbers of cells. So the next one may need more slots than one has left.
 """
 
+import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
+from lisatools.globalfit.moves import gbspecialstretch as gbs
 from lisatools.globalfit.moves.gbbands import BandScheduler, pack_special_index, unpack_special_index
 from tests import test_free_places
 
@@ -104,6 +107,27 @@ class EveryLadderTest(unittest.TestCase):
             s.record_picks(s.cell_specials[cell[s.cell_run[cell] < s.cell_counts[cell]]])
             self.assertEqual(len(s.advance()[0]), 0)
         np.testing.assert_array_equal(s.slot_cell, np.arange(s.n_cells))
+
+
+class ClosedPairsTest(unittest.TestCase):
+    """The search repeats the moves without births and closes pairs of walker and band on the way."""
+
+    def test_they_take_no_slots(self):
+        rows = np.ones((3, 2, 6), dtype=int)
+        closed = np.zeros((2, 6), dtype=bool)
+        closed[:, :4] = True                                 # the bands that would be loaded first
+        move = types.SimpleNamespace(
+            search_mode=True, xp=np, name="in_model", _rj_band_shutoff_w=None, _group_shutoff_wb=closed)
+        staged = gbs.GBSpecialBase._staged_specials(move, _labels(rows), 2)
+        _, w, b = unpack_special_index(staged, 2)
+        self.assertEqual(sorted(set(zip(w.tolist(), b.tolist()))), [(0, 4), (0, 5), (1, 4), (1, 5)])
+        self.assertEqual(len(staged), 12)
+
+    def test_a_unit_without_open_pairs_ends_at_once(self):
+        move = types.SimpleNamespace(is_rj_prop=False, xp=np, _staged_specials=lambda labels, nwalkers: labels[:0])
+        rows = types.SimpleNamespace(special_band_inds=_labels(np.ones((3, 1, 2), dtype=int)), nwalkers=1)
+        with mock.patch.object(gbs, "BandScheduler", side_effect=AssertionError("nothing to load")):
+            gbs.GBSpecialBase._run_band_unit(move, None, rows, rows, None, None, None, None)
 
 
 class SmallBufferFitTest(test_free_places.FitTest):
