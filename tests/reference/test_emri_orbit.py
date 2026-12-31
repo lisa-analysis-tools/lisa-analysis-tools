@@ -168,7 +168,9 @@ def compute():
     for i, row in enumerate(SOURCES):
         holder, integrator, evaluate = orbit(row, 4 * YEAR)
         out[f"source_{i}/tolerance"] = np.array([integrator.tolerance])
-        out[f"source_{i}/plunge"] = np.concatenate([holder.t_arr[-1:], evaluate(holder.t_arr[-1:])[0]])
+        # the orbit ends where a root is found; on an Apple M1, 6e-9 away from the record
+        out[f"source_{i}/plunge"] = elsewhere(
+            np.concatenate([holder.t_arr[-1:], evaluate(holder.t_arr[-1:])[0]]), 1e-7)
 
         # the stretch that the data of test_emri.py hold, as the waveforms integrate it
         holder, integrator, evaluate = orbit(row, 60 * DAY)
