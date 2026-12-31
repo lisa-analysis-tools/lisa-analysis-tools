@@ -284,6 +284,7 @@ from .gbbands import (
     SubBandBuffer,
     _RoutedBandEngine,
     make_routed_band_engine,
+    open_band_range,
     pack_special_index,
     return_x,
     unpack_special_index,
@@ -1458,26 +1459,27 @@ def _cap_with_inmodel_headroom(cap):
     return xp.where(cap >= 0, cap + h, cap).astype(cap.dtype)
 
 
-def _tempering_open_remainder(start: int, units: int) -> int:
+def _tempering_open_remainder(start: int, units: int, first_band: int = 1) -> int:
     """Band-index remainder class opened for tempering unit ``start``.
 
-    The tempering grid selects interior bands ``arange(1, nb - 1)
-    [start::units]``; those are exactly the bands with ``band % units ==
-    (start + 1) % units`` (tempering begins at band 1). The residual
+    The tempering grid selects the open bands ``arange(first_band, stop)
+    [start::units]`` (:func:`~.gbbands.open_band_range`); those are exactly the bands
+    with ``band % units == (start + first_band) % units``. The residual
     open/close for the unit must expose the SAME class, so this mapping
-    is the single source of truth. At ``units == 2`` it reproduces the
-    legacy ``bool_remainder = 1 if start == 0 else 0``. Used by
-    ``run_tempering`` (permuted swaps; only ``vgb_pe`` runs them in v9, since
-    ``GB_RUN_FANCY_TEMPERING=0`` turns them off on the gb moves).
+    is the single source of truth. At ``units == 2`` and ``first_band == 1``
+    it reproduces the legacy ``bool_remainder = 1 if start == 0 else 0``. Used
+    by ``run_tempering`` (permuted swaps; only ``vgb_pe`` runs them in v9,
+    since ``GB_RUN_FANCY_TEMPERING=0`` turns them off on the gb moves).
 
     Args:
         start: Tempering unit index.
         units: Band-unit stride.
+        first_band: First open band. Default 1 (the first band is closed).
 
     Returns:
-        int: ``(start + 1) % units``.
+        int: ``(start + first_band) % units``.
     """
-    return (int(start) + 1) % int(units)
+    return (int(start) + int(first_band)) % int(units)
 
 
 def _ortho_ll_summary(direct, credited, tol):
@@ -6109,6 +6111,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     # See the class docstring; True only on VGBSpecialStretchMove.
     sequential_parity_repeats = False
 
+    #: Propose and swap in the first and the last band too (see
+    #: :func:`~.gbbands.open_band_range`). True only on VGBSpecialStretchMove.
+    edge_bands_open = False
+
     # OVERLAPPING CAP CELLS (user design 2026-08-23). Class-level defaults so
     # test shims built via ``__new__`` (and any pre-overlap pickled move)
     # keep the exact partition semantics without setting these; the ctor
@@ -9575,8 +9581,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             apply_inds = (not self.is_rj_prop) or self.rj_removal_only
 
 
+            _first_band, _stop_band = open_band_range(
+                self.num_bands, self.edge_bands_open)
             extra_bool = (
-                (band_sorter.band_inds < self.num_bands - 1) & (band_sorter.band_inds > 0)
+                (band_sorter.band_inds < _stop_band) & (band_sorter.band_inds >= _first_band)
             ) if self.num_bands > 1 else None
 
             # one-walker replica mode: restrict RJ/in-model proposals to
@@ -17377,6 +17385,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     #: nearest-in-frequency table) regardless of GB_INFOMAT_PER_BLOCK.
     infomat_per_block = False
 
+    #: Add the information of the uniform priors to every source's matrix
+    #: (:meth:`_prior_information`). True only on VGBSpecialStretchMove.
+    infomat_add_prior = False
+
     #: one-walker replica mode: this rank's static band range (global band
     #: indices, half-open) and its replica identity; None/0/1 otherwise
     _owned_band_range = None
@@ -17690,6 +17702,39 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         w = self.xp.asarray(gb_prior_box_scales(lo, hi))
         self._eigen_axis_widths_cache = w
         return w
+
+    def _prior_information(self, ndim):
+        """Information of the branch's uniform priors, per sampled column.
+
+        ``12 / width**2``, the inverse variance of a uniform prior; 0 for a
+        column without one. Added to the information matrix of the likelihood
+        (``infomat_add_prior``) it gives the step the width of the posterior,
+        not of the likelihood alone. This matters where the data say less than
+        the prior: below about 1 mHz the frequency derivative of a faint
+        binary is measured to 10 to 1e5 times the width of its prior box, so
+        nearly every step that touches it ends outside the box.
+
+        The step scales are fixed for a block of repeats but taken from the
+        source's position at its start, so what is added must not depend on
+        that position. It does not for the ratio, whose entry in the
+        observable basis is ``12 / (width * fdot_gr)**2`` with ``f0`` and
+        ``Mc`` that the step leaves alone, nor for the angles. It would for
+        the distance: the step is in ``ln A``, where the entry is proportional
+        to ``dist**2``. A binary without information then gave a distance
+        4 % of the box too large, so the distance is left out.
+
+        Args:
+            ndim (int): Sampled dimension.
+
+        Returns:
+            xp.ndarray: ``(ndim,)``, in ``1 / unit**2`` of the sampling basis.
+        """
+        info = np.zeros(int(ndim))
+        for col, dist in self.gpu_priors[self.branch_name].priors_in.items():
+            if (isinstance(col, (int, np.integer)) and int(col) != self._dist_col
+                    and isinstance(dist, UniformDistribution)):
+                info[int(col)] = 12.0 / (float(dist.maximum) - float(dist.minimum)) ** 2
+        return self.xp.asarray(info)
 
     # ---- observable-basis in-model proposal ----------------------------
     # The map and its measure are proved in tests/test_gb_observable_basis*
@@ -18363,6 +18408,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             J = self._infomat_jacobian(coords, _test_inds, s, **_leaf_kw)
 
         info_y = xp.einsum("nai,nab,nbj->nij", J, info_phys, J)
+        if getattr(self, "infomat_add_prior", False):
+            info_y = info_y + xp.diag(self._prior_information(ndim) * s * s)[None]
 
         # OBSERVABLE + EIGENBASIS: pull the same information matrix into
         # the internal observable basis while it is in hand (a from_internal
@@ -21851,6 +21898,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             int(num_repeats) if num_repeats is not None
             else int(self.num_repeat_proposals)
         )
+        self._block_repeats = n_rep
         # Cold-chain proposal tables (friends + info-matrix Cholesky) are
         # built HERE, on the first in-model block of the proposal: that point
         # is after this iteration's first RJ step, so the tables describe the
@@ -23716,11 +23764,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _tempering_swap_grid(self, band_sorter, start, units=2):
         """Permuted (band, walker, temp) cell grid for one tempering unit.
 
-        Interior bands only (the edge bands host no swaps), every
+        Open bands only (:func:`~.gbbands.open_band_range`: without the first and the
+        last band unless ``edge_bands_open``), every
         temperature, and an independent random walker permutation per
         (band, temp) -- adjacent temperature columns of a grid row are the
         cells whose templates may exchange. Only the ``start``-unit
-        interior bands (``arange(1, nb - 1)[start::units]``) are kept;
+        open bands (``arange(first, stop)[start::units]``) are kept;
         ``units = 2`` (the default) is the legacy parity behavior,
         bit-identical. Swaps exchange templates BETWEEN TEMPERATURES of
         one band -- never across bands -- so a unit's concurrently-open
@@ -23738,7 +23787,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Args:
             band_sorter (BandSorter): The propose's sorter (packs the
                 special cell index).
-            start (int): The unit's offset into the interior bands.
+            start (int): The unit's offset into the open bands.
             units (int): Number of tempering units (band stride). Default 2.
 
         Returns:
@@ -23747,12 +23796,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             ``(num_bands_unit, nwalkers, ntemps)``), then the int
             ``num_bands_unit``.
         """
-        if self.num_bands == 1:
-            num_bands_tempered = 1
-            band_index_arr = cp.arange(1)
-        else:
-            num_bands_tempered = self.num_bands - 2
-            band_index_arr = cp.arange(1, self.num_bands - 1)
+        first_band, stop_band = open_band_range(
+            self.num_bands, getattr(self, "edge_bands_open", False))
+        num_bands_tempered = stop_band - first_band
+        band_index_arr = cp.arange(first_band, stop_band)
 
         num_bands_unit = np.arange(num_bands_tempered)[start::units].shape[0]
 
@@ -23840,8 +23887,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         _xp = get_array_module(band_temps)
         band_swaps_accepted = _xp.asarray(band_swaps_accepted)
         band_swaps_proposed = _xp.asarray(band_swaps_proposed)
-        # Edge bands never receive swap proposals (interior-bands-only grid),
-        # so guard the 0/0: an unproposed (band, pair) adapts with ratio 0
+        # Closed bands (open_band_range) never receive swap proposals, so
+        # guard the 0/0: an unproposed (band, pair) adapts with ratio 0
         # instead of propagating NaN into the ladder (at ntemps > 2 a NaN
         # here corrupts band_temps for the edge bands' middle temps, which
         # then NaN-poisons every acceptance in those bands).
@@ -24019,11 +24066,13 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             remainder = (tmp_start + tmp) % units
             start = remainder
             # Open exactly the band class the grid below selects:
-            # interior bands arange(1, nb-1)[start::units] have
-            # band % units == (start + 1) % units (tempering begins at
-            # band 1). At units == 2 this is the legacy
+            # open bands arange(first, stop)[start::units] have
+            # band % units == (start + first) % units. At units == 2 with
+            # the first band closed this is the legacy
             # ``bool_remainder = 1 if start == 0 else 0``.
-            bool_remainder = _tempering_open_remainder(start, units)
+            bool_remainder = _tempering_open_remainder(
+                start, units, first_band=open_band_range(
+                    self.num_bands, self.edge_bands_open)[0])
 
             with _tspan(getattr(self, "_prop_timer", None), "temper_open_close"):
                 self.remove_cold_chain_sources_from_residual(
@@ -24035,7 +24084,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
             # SPAN ADDED 2026-09-23 for the band-dispersal ceiling. This
             # build is WHOLE-GRID: it draws a walker permutation for every
-            # interior band of the unit at every rung, and the owned-band
+            # open band of the unit at every rung, and the owned-band
             # filter is applied afterwards (``_unowned_row`` below). So its
             # cost does NOT divide by the replica count R, and it is one of
             # the two terms that set ``f_fixed`` -- the R-invariant fraction
@@ -24872,6 +24921,18 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sub.h_h[:] = np.nan
         sub.d_h[w_new[cold], leaf_new[cold]] = dh_c
         sub.h_h[w_new[cold], leaf_new[cold]] = hh_c
+        # A source with a fixed f0 is in every propose, so one without a value
+        # here was never reached by any in-model step: it does not move. When several
+        # ranks share a walker each of them sees the values of its own bands only.
+        if (getattr(self, "_f0_col", 0) is None and np.isnan(hh_c).any()
+                and getattr(self, "_owned_band_range", None) is None):
+            never = tuple(np.unique(leaf_new[cold][np.isnan(hh_c)]).tolist())
+            if never != getattr(self, "_never_scored_warned", ()):
+                self._never_scored_warned = never
+                logger.warning(
+                    "%s: %d fixed source(s) have never been scored, no in-model "
+                    "step reaches them and they do not move: leaves %s.",
+                    self.name, len(never), list(never))
 
     def _band_residual_lls(self, acs):
         """Per-band cold-walker residual ll ``-1/2 <r|r>`` from the parent ACA.
@@ -35959,14 +36020,16 @@ class VGBSpecialStretchMove(GBSpecialBase):
       fiber because ``(dist, r) -> (A, fdot)`` is 2->2), composed with the
       whitened information-matrix eigen table in ``z`` under
       ``VGB_INMODEL_OBSERVABLE_EIGEN`` (off / axis / full, GB semantics
-      verbatim). ``factors`` are the map's log-Jacobian difference. This is
+      verbatim). ``factors`` are the map's log-Jacobian difference. In an
+      estimation stage each source keeps its matrix through the stage
+      (:meth:`_kept_matrices`); a search stage takes it at every block. This is
       also the FIX for the dead ``fdot_astro_ratio`` column: ``fdot`` is a
       raw coordinate in ``z``, and
       :meth:`GBSpecialBase._infomat_phys_inds` asks the engine for the
       physical ``fdot`` slot instead of the identically-zero ``fddot`` one.
-    * **eigen** — the inherited GB info-matrix machinery computes a
-      per-block EXACT information matrix for every vgb source (the
-      cold-chain borrow table is skipped: every leaf is a DIFFERENT
+    * **eigen** — the inherited GB info-matrix machinery computes an
+      EXACT information matrix for every vgb source, kept or per block as
+      above (the cold-chain borrow table is skipped: every leaf is a DIFFERENT
       physical source, so nearest-in-frequency borrowing would hand one
       source another's covariance) and the draw steps along ONE generic
       eigen-axis (no GB fiber/ridge — the reduced basis pins f0/sky per
@@ -36054,6 +36117,13 @@ class VGBSpecialStretchMove(GBSpecialBase):
     # kernels, so the repeat count is free.
     sequential_parity_repeats = True
 
+    # Every band is open, the first and the last too: f0 is fixed per leaf, so
+    # a source can sit in an edge band (the grid starts at the data floor,
+    # which can lie less than one band below the lowest binary) and it can
+    # never leave it. With the edge bands closed, as for the GB moves, such a
+    # source is never proposed at any temperature.
+    edge_bands_open = True
+
     # Generic (no-fiber) eigen axes. The reason is F0, not the presence of
     # the fiber columns -- stated precisely because the 6-column chirp basis
     # (VGB_CHIRP_MASS_BASIS=1, user ruling 2026-09-16) DOES sample
@@ -36075,8 +36145,13 @@ class VGBSpecialStretchMove(GBSpecialBase):
 
     # Per-block EXACT info matrices always: every vgb leaf is a DIFFERENT
     # physical source, so the cold-chain nearest-in-frequency borrow table
-    # would hand one source another's covariance.
+    # would hand one source another's covariance. In the estimation stages
+    # each source keeps its own (:meth:`_kept_matrices`).
     infomat_per_block = True
+
+    # The prior counts in the width of a step. Many of these binaries are
+    # faint and slow: their frequency derivative is not measured at all.
+    infomat_add_prior = True
 
     # ---- the observable composite, reduced (user ruling 2026-09-15) ----
     # The GB machinery is PARAMETERIZED by these three, not duplicated:
@@ -36150,9 +36225,110 @@ class VGBSpecialStretchMove(GBSpecialBase):
         f0_fill_mhz = np.asarray(tf.fill_dict["fill_values"])[:, fill_keys.index("f0")]
         return f0_fill_mhz[leaves] / 1e3
 
+    # ---- the matrix of an estimation stage is kept ----
+    #
+    # A step whose width is taken where the chain is at that moment is wider in
+    # one place than in the other, and the way back is drawn with another width
+    # than the way there: the acceptance rule knows nothing of it, and the
+    # posterior comes out shifted. The likelihood of these binaries is flat and
+    # bent (distance against inclination), so the shift is not small, and the
+    # information of the priors does not cure it. A matrix that does not follow
+    # the chain has no such error, wherever it was taken.
+
+    #: Steps of one binary, at one temperature and in one walker, after which
+    #: its kept matrix is taken a second and last time. A binary can begin a
+    #: stage far from its posterior, and the matrix found there can be a bad
+    #: one, ten times slower and more. After a thousand steps nearly all have
+    #: arrived. The number is fixed: a decision that looks at the chain would
+    #: bring back the error that the kept matrix removes.
+    kept_matrix_renew_after = 1000
+
+    def _kept_matrices(self, band_sorter):
+        """The matrices kept in this estimation stage.
+
+        One matrix per binary, temperature and walker, taken at the position of
+        the binary when the stage begins, renewed once
+        (``kept_matrix_renew_after``) and kept until the stage ends. It belongs
+        to the temperature: a swap exchanges the binaries, not the matrices.
+
+        Nothing of it is stored. A run that starts again takes new matrices,
+        which counts as one more renewal; with some hundred iterations between
+        two starts the shift that this leaves is below 0.01 posterior widths.
+
+        The search stages keep the matrix of the block
+        (:meth:`GBSpecialBase._compute_proposal_cholesky` at every block): there
+        the matrix has to follow the chain quickly.
+
+        Not done: the mean over the matrices of several walkers would spare the
+        occasional binary with an unlucky matrix (half the usual speed). The
+        walkers of one binary are not all on one rank.
+
+        Args:
+            band_sorter (BandSorter): The block's source table; its
+                ``nleaves_max`` sizes the store.
+
+        Returns:
+            dict: ``stage``, ``taken`` (0, 1 or 2 matrices taken), ``steps``,
+            and the arrays ``chol``, ``rho`` and ``table``, all with one entry
+            per (temperature, walker, leaf).
+        """
+        stage = getattr(self, "gf_stage_name", None)
+        n = int(self.ntemps) * int(self.nwalkers) * int(band_sorter.nleaves_max)
+        kept = getattr(self, "_kept", None)
+        if kept is None or kept["stage"] != stage or int(kept["taken"].shape[0]) != n:
+            xp = self.xp
+            kept = self._kept = {
+                "stage": stage, "taken": xp.zeros(n, dtype=xp.int64),
+                "steps": xp.zeros(n, dtype=xp.int64),
+                "rho": xp.full(n, xp.nan), "chol": None, "table": None,
+            }
+        return kept
+
+    def _kept_cells(self, band_sorter, ids):
+        """Index of each row of ``ids`` in the store: its labels at this moment."""
+        t, w, l = (self.xp.asarray(getattr(band_sorter, name))[ids]
+                   for name in ("temp_inds", "walker_inds", "leaf_inds"))
+        return (t * int(self.nwalkers) + w) * int(band_sorter.nleaves_max) + l
+
+    def _kept_put(self, key, cells, values):
+        """Write ``values`` into the store's array ``key``, made on first use."""
+        kept = self._kept
+        if kept[key] is None:
+            kept[key] = self.xp.full(
+                (int(kept["taken"].shape[0]),) + tuple(values.shape[1:]), self.xp.nan)
+        kept[key][cells] = values
+
+    def _observable_rho_snapshot(self, buffer_obj, ids, n_src):
+        """The base's snapshot of the SNR; in an estimation stage the kept one."""
+        super()._observable_rho_snapshot(buffer_obj, ids, n_src)
+        block = getattr(self, "_kept_block", None)
+        rho = getattr(self, "_obs_rho", None)
+        if block is not None and rho is not None:
+            cells, new = block
+            self._kept["rho"][cells[new]] = rho[ids[new]]
+            rho[ids] = self._kept["rho"][cells]
+
+    def _observable_eigen_prepare(self, chol, ids, n_src):
+        """The base's table of steps; in an estimation stage the kept one."""
+        block = getattr(self, "_kept_block", None)
+        if block is None:
+            return super()._observable_eigen_prepare(chol, ids, n_src)
+        cells, new = block
+        if int(new.shape[0]):
+            super()._observable_eigen_prepare(chol[new], ids[new], n_src)
+            if getattr(self, "_obs_eigen_table", None) is not None:
+                self._kept_put("table", cells[new], self._obs_eigen_table[ids[new]])
+        if self._kept["table"] is not None:
+            self._obs_eigen_table[ids] = self._kept["table"][cells]
+
     def _proposal_cholesky(self, model, band_sorter, ids, slots=None,
                            buffer_obj=None):
-        """Inherited exact per-block factor, degrading to ``None`` (stretch).
+        """The block's factors: kept in an estimation stage, else taken here.
+
+        See :meth:`_kept_matrices`. In an estimation stage only the binaries
+        without a matrix, or due for the one renewal, are computed; their SNR
+        and table of steps follow in :meth:`_observable_rho_snapshot` and
+        :meth:`_observable_eigen_prepare`, later in the same block.
 
         The vgb flow shares the GB engine machinery, but its reduced basis
         and comp wiring are exercised far less; a failure here must cost
@@ -36170,10 +36346,33 @@ class VGBSpecialStretchMove(GBSpecialBase):
             xp.ndarray or None: The base's per-source factor table, or None
             on any failure (the draw then degrades).
         """
+        self._kept_block = None
         try:
-            return GBSpecialBase._proposal_cholesky(
-                self, model, band_sorter, ids, slots=slots,
-                buffer_obj=buffer_obj)
+            if getattr(self, "gf_stage_kind", None) != "pe":
+                self._kept = None
+                return GBSpecialBase._proposal_cholesky(
+                    self, model, band_sorter, ids, slots=slots,
+                    buffer_obj=buffer_obj)
+            xp = self.xp
+            kept = self._kept_matrices(band_sorter)
+            cells = self._kept_cells(band_sorter, ids)
+            taken, steps = kept["taken"][cells], kept["steps"][cells]
+            new = xp.where((taken == 0) | (
+                (taken == 1) & (steps >= int(self.kept_matrix_renew_after))))[0]
+            if int(new.shape[0]):
+                chol = GBSpecialBase._proposal_cholesky(
+                    self, model, band_sorter, ids[new], slots=slots[new],
+                    buffer_obj=buffer_obj)
+                # one that is not finite does not count: it is taken again at
+                # the next block, and until then an earlier one stays in use
+                good = xp.isfinite(chol).all(axis=(1, 2))
+                use = good | (taken[new] == 0)
+                new = new[use]
+                self._kept_put("chol", cells[new], chol[use])
+                kept["taken"][cells[new]] += good[use]
+            kept["steps"][cells] += int(self._block_repeats)
+            self._kept_block = (cells, new)
+            return kept["chol"][cells]
         except Exception as exc:
             if not getattr(self, "_vgb_chol_warned", False):
                 logger.warning(
@@ -36284,6 +36483,14 @@ class VGBSpecialStretchMove(GBSpecialBase):
         Returns:
             tuple: ``(new_coords, factors)``, ``(n, ndim)`` and ``(n,)``.
         """
+        if getattr(self, "_kept_block", None) is not None and self.temper_vertical:
+            # a swap inside the block has moved binaries to other temperatures:
+            # each takes the matrix of the temperature that it has now
+            cells = self._kept_cells(band_sorter, source_ids)
+            chol = self._kept["chol"][cells]
+            for key, name in (("rho", "_obs_rho"), ("table", "_obs_eigen_table")):
+                if self._kept[key] is not None and getattr(self, name, None) is not None:
+                    getattr(self, name)[source_ids] = self._kept[key][cells]
         obs = self._maybe_observable_proposal(coords, chol, band_sorter,
                                               source_ids)
         if obs is not None:
