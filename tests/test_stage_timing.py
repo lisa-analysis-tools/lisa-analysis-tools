@@ -217,12 +217,16 @@ class CombineTest(TimerCase):
             model = mock.Mock(random=np.random.RandomState(1))
             stagetimer.set_mode("on")
             stagetimer.reset()
+            total = {"pair": 0.0, "c": 0.0}
             with self.subTest(option), contextlib.redirect_stdout(io.StringIO()):
                 for _ in range(8):
                     state, _ = stage.propose(model, State())
-                    self.assertLessEqual(set(state.gf_seconds), {"pair", "c"})
-                self.assertEqual({path for path in stagetimer.summary()},
-                                 {"pe", "pe/pair", "pe/c", "pe/pair/a", "pe/pair/b"})
+                    for name, seconds in state.gf_seconds.items():
+                        total[name] += seconds          # a move can run twice in one iteration
+                found = stagetimer.summary()
+                self.assertEqual(set(found), {"pe", "pe/pair", "pe/c", "pe/pair/a", "pe/pair/b"})
+                for name, seconds in total.items():
+                    self.assertAlmostEqual(seconds, found[f"pe/{name}"][0], places=12)
                 stagetimer.set_mode("off")
                 state, _ = stage.propose(model, state)
                 self.assertIsNone(state.gf_seconds)
