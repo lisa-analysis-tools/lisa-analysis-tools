@@ -1,356 +1,506 @@
 name: Build and publish wheels
+
+# Builds and tests the wheels of lisaanalysistools and of its CUDA plug-ins, and the source
+# distribution. Only a pushed tag vX.Y.Z... also publishes them: see RELEASING.md.
+#
+# The name of this file is part of the trusted publishing setup at PyPI. Renaming it stops
+# publishing until the setup is changed there.
+#
+# gpubackendtools: the build needs its headers, and the finished wheel its compiled modules.
+# Eryn: the finished wheel needs it.
+# - A release takes both from PyPI and from nowhere else.
+# - Every other run builds them from the commits below (jobs gbt-cpu and gbt-cuda) and installs
+#   them from the folder gbt-wheels/. This is needed only until gpubackendtools 0.2.0b1 and
+#   eryn 1.3.0b1 are on PyPI. Then remove these two jobs and every step and setting with "gbt-"
+#   in it.
+
 on:
-  release:
-    types: [published]
   push:
-    branches: ['**'] # branches only, so tag pushes don't start a second run
-  workflow_dispatch: # manual build-only run from the Actions tab / `gh workflow run`
+    tags: ['v[0-9]*'] # the only push that starts this, so "push" below means a release
+  pull_request:
+    paths:
+      - '.github/workflows/publish.yml'
+      - 'CMakeLists.txt'
+      - 'pyproject.toml'
+      - 'src/**/CMakeLists.txt'
+      - 'src/lisatools/cutils/**'
+      - 'tools/**'
+  workflow_dispatch:
+
 permissions:
   contents: read
-# Never interrupt a real in-flight release
-# Ok to interrupt test runs on push or workflow_dispatch
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  cancel-in-progress: ${{ github.event_name != 'release' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GBT_COMMIT: a5ee2c96cf1e3355408ed3f2f129069343be4a1b
+  ERYN_COMMIT: 1e1ba51654a25d2a5e7b8b948a2bcb8df579fc11
+  # Versions with "+" cannot be uploaded to PyPI, so these cannot be taken for releases
+  GBT_VERSION: 0.2.0b1+ga5ee2c9
+  ERYN_VERSION: 1.3.0b1+g1e1ba51
+  # Python versions of the wheels. tools/check_wheels.py holds the same list.
+  CIBW_BUILD: cp312-* cp313-* cp314-*
+  CIBW_SKIP: '*-musllinux_*'
+  CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+  CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
+
 jobs:
-  select:
-    runs-on: ubuntu-latest
-    outputs:
-      build: ${{ steps.select.outputs.build }}
-      publish: ${{ steps.select.outputs.publish }}
-      core-suffix: ${{ steps.select.outputs.core-suffix }}
-    steps:
-      - name: initialize
-        run: |
-          {
-            echo "LISATOOLSWHL_BUILD=false"
-            echo "LISATOOLSWHL_CORE_SUFFIX=false"
-            echo "LISATOOLSWHL_PUBLISH=false"
-          } >> "$GITHUB_ENV"
-      - name: build on commit message
-        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[ci:build-wheels]')
-        run: |
-          echo "LISATOOLSWHL_BUILD=true" >> "$GITHUB_ENV"
-      - name: publish wheels on commit message
-        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[ci:publish-wheels]')
-        run: |
-          {
-            echo "LISATOOLSWHL_BUILD=true"
-            echo "LISATOOLSWHL_PUBLISH=true"
-          } >> "$GITHUB_ENV"
-      - name: build wheels on manual dispatch
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-            echo "LISATOOLSWHL_BUILD=true" >> "$GITHUB_ENV"
-      - name: build and publish on tag 'v*'
-        if: github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')
-        run: |
-          {
-            echo "LISATOOLSWHL_BUILD=true"
-            echo "LISATOOLSWHL_PUBLISH=true"
-          } >> "$GITHUB_ENV"
-      - name: add core-suffix on non-official repo
-        # Compare by numeric repo ID (lisa-analysis-tools/lisa-analysis-tools, formerly
-        # mikekatz04/LISAanalysistools) so the check survives renames and transfers.
-        if: github.repository_id != '314626846'
-        run: |
-          echo "LISATOOLSWHL_CORE_SUFFIX=true" >> "$GITHUB_ENV"
-      - name: output results
-        id: select
-        run: |
-          {
-            echo "build=$LISATOOLSWHL_BUILD"
-            echo "publish=$LISATOOLSWHL_PUBLISH"
-            echo "core-suffix=$LISATOOLSWHL_CORE_SUFFIX"
-          } >> "$GITHUB_OUTPUT"
   version:
+    name: Version
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.setuptools_scm.outputs.value }}
+      version: ${{ steps.version.outputs.version }}
     steps:
-      # =========================
-      # = I - Retrieve sources  =
-      # =========================
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
-      # ===================================
-      # = II - Prepare Python environment =
-      # ===================================
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - run: |
-          pip install setuptools_scm==10.3.4
-
-      # ========================
-      # = III - Detect version =
-      # ========================
-      - name: Update version scheme
+      - run: python -m pip install setuptools_scm==10.3.4
+      - name: Read the version from the git tag
+        id: version
+        env:
+          IS_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
         run: |
-          sed -i'' -e 's|version_scheme = "no-guess-dev"|version_scheme = "only-version"|g' pyproject.toml
-          sed -i'' -e 's|local_scheme = "node-and-date"|local_scheme = "no-local-version"|g' pyproject.toml
-      - name: Detect current version
-        id: setuptools_scm
-        run: |
-          VERSION="$(python -m setuptools_scm)"
-          if [[ ! "$VERSION" =~ ^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$ ]]; then
-            echo "::error::Unexpected version string."
+          VERSION="$(python -c 'import setuptools_scm as s; print(s.get_version(version_scheme="only-version", local_scheme="no-local-version"))')"
+          if [[ "$IS_TAG" == true ]]; then
+            # Stops here, before anything is built, for example when the tag is v1.2 but
+            # the version is 1.2.0, or when an older tag sits on the same commit.
+            if [[ "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+              echo "::error::The tag is $GITHUB_REF_NAME, but the package version is $VERSION. They must be equal."
+              exit 1
+            fi
+          else
+            # Not a release: a version that cannot be mistaken for one
+            VERSION="${VERSION%%.dev*}"
+            VERSION="${VERSION%%.post*}.post1.dev${GITHUB_RUN_NUMBER}"
+          fi
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$ ]]; then
+            echo "::error::Unexpected version $VERSION"
             exit 1
           fi
-          echo "::notice:: Detected version: ${VERSION}"
-          echo "value=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "version: ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION" >> "$GITHUB_STEP_SUMMARY"
+      - name: A release needs gpubackendtools and Eryn on PyPI
+        if: github.event_name == 'push'
+        run: |
+          python -c 'import tomllib; print(*[r for r in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"] if r.startswith(("gpubackendtools", "eryn"))], sep="\n")' > needed.txt
+          cat needed.txt
+          if ! python -m pip download --no-deps --only-binary :all: --dest "$RUNNER_TEMP" -r needed.txt; then
+            echo "::error::PyPI lacks one of these versions. Release that package first."
+            exit 1
+          fi
 
-      # =======================
-      # = IV - install llvm   =
-      # =======================
-      # - name: Install LLVM and Clang
-      #   uses: KyleMayes/install-llvm-action@v2
-      #   with:
-      #     version: "17.0"
-      #     directory: ${{ runner.temp }}/llvm
-      
-  build:
-    name: lisaanalysistools-${{ matrix.release }} on ${{ matrix.os }}-${{ matrix.arch }}
-    runs-on: ${{ matrix.os }}
-    needs:
-      - select
-      - version
-    if: needs.select.outputs.build == 'true'
+  gbt-cpu:
+    # On a release these jobs do nothing. The settings are those of the workflow with the
+    # same name in GPUBackendTools.
+    name: gpubackendtools, ${{ matrix.system }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - release: cpu
-            os: ubuntu-latest
-            arch: x86_64
-            kind: core
-            reqpython: '>=3.12'
-          # - release: cuda11x
-          #   os: ubuntu-latest
-          #   arch: x86_64
-          #   kind: cuda_plugin
-          #   cuda_major: 11
-          #   cuda_minor: 8
-          #   reqpython: '>=3.12'
-          - release: cuda12x
-            os: ubuntu-latest
-            arch: x86_64
-            kind: cuda_plugin
-            cuda_major: 12
-            cuda_minor: 4
-            reqpython: '>=3.12'
-          - release: cuda13x
-            os: ubuntu-latest
-            arch: x86_64
-            kind: cuda_plugin
-            cuda_major: 13
-            cuda_minor: 4
-            reqpython: '>=3.12'
-          - release: cpu
-            os: ubuntu-latest
-            arch: aarch64
-            kind: core
-            reqpython: '>=3.12'
-          # - release: cuda11x
-          #   os: ubuntu-latest
-          #   arch: aarch64
-          #   kind: cuda_plugin
-          #   cuda_major: 11
-          #   cuda_minor: 8
-          # - release: cuda12x
-          #   os: ubuntu-latest
-          #   arch: aarch64
-          #   kind: cuda_plugin
-          #   cuda_major: 12
-          #   cuda_minor: 6
-          # - release: cpu
-          #   os: macos-15-intel
-          #   kind: core
-          #   reqpython: '>=3.12'
-          #   arch: x86_64
-          #   macos_ver: 15.0
-          - release: cpu
-            os: macos-15
-            kind: core
-            reqpython: '>=3.12'
-            arch: arm64
-            macos_ver: 15.0
+          - { system: Linux, arch: x86_64, runner: ubuntu-latest }
+          - { system: Linux, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { system: macOS, arch: arm64, runner: macos-15 }
     steps:
-      # =========================
-      # = I - Retrieve sources  =
-      # =========================
+      - name: Look for the wheels of an earlier run
+        id: cache
+        if: github.event_name != 'push'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: wheelhouse
+          key: gbt-1-${{ env.GBT_COMMIT }}-${{ env.ERYN_COMMIT }}-${{ matrix.system }}-${{ matrix.arch }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'push' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          repository: lisa-analysis-tools/GPUBackendTools
+          ref: ${{ env.GBT_COMMIT }}
+          path: gbt
+          persist-credentials: false
+      - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        if: github.event_name != 'push' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          package-dir: gbt
+        env:
+          CIBW_ARCHS: ${{ matrix.arch }}
+          CIBW_CONFIG_SETTINGS_LINUX: >
+            cmake.define.GBT_WITH_GPU=OFF
+            cmake.define.GBT_MARCH=portable
+            cmake.define.GBT_LAPACKE_FETCH=ON
+          CIBW_ENVIRONMENT_LINUX: >
+            CPM_SOURCE_CACHE=/tmp/cpm
+            SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.GBT_VERSION }}"
+          CIBW_BEFORE_ALL_MACOS: brew install gcc lapack
+          CIBW_CONFIG_SETTINGS_MACOS: >
+            cmake.define.GBT_WITH_GPU=OFF
+            cmake.define.GBT_MARCH=portable
+            cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG
+            cmake.define.GBT_LAPACKE_FETCH=OFF
+          CIBW_ENVIRONMENT_MACOS: >
+            CC=clang
+            CXX=clang++
+            FC="$(brew --prefix gcc)/bin/gfortran"
+            PKG_CONFIG_PATH="$(brew --prefix lapack)/lib/pkgconfig"
+            SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.GBT_VERSION }}"
+          MACOSX_DEPLOYMENT_TARGET: '15.0'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'push' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          repository: lisa-analysis-tools/Eryn
+          ref: ${{ env.ERYN_COMMIT }}
+          path: eryn
+          persist-credentials: false
+      - name: Add Eryn, which is pure Python
+        if: github.event_name != 'push' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sed -i.bak "s|^version = \".*\"|version = \"$ERYN_VERSION\"|" eryn/pyproject.toml
+          python3 -m pip wheel --no-deps -w wheelhouse ./eryn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'push'
+        with:
+          name: gbt-${{ matrix.system }}-${{ matrix.arch }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  gbt-cuda:
+    name: gpubackendtools, CUDA ${{ matrix.major }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { major: 12, minor: 4, gpus: '70;75;80;86;90' }
+          - { major: 13, minor: 0, gpus: '75;80;86;90' }
+    steps:
+      - name: Look for the wheels of an earlier run
+        id: cache
+        if: github.event_name != 'push'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: wheelhouse
+          key: gbt-1-${{ env.GBT_COMMIT }}-cuda${{ matrix.major }}x
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'push' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          repository: lisa-analysis-tools/GPUBackendTools
+          ref: ${{ env.GBT_COMMIT }}
+          path: gbt
+          persist-credentials: false
+      - name: Turn gpubackendtools into its plug-in
+        if: github.event_name != 'push' && steps.cache.outputs.cache-hit != 'true'
+        env:
+          FLAVOR: cuda${{ matrix.major }}x
+        run: |
+          sed -i \
+            -e "s|\" #@NAMESUFFIX@|-${FLAVOR}\"|" \
+            -e "s|#@DEPS_CUPYCUDA@|\"cupy-${FLAVOR}\"|" \
+            -e "s|#@DEPS_GPUBACKENDTOOLSCORE@|\"gpubackendtools==${GBT_VERSION}\"|" \
+            -e '/@SKIP_PLUGIN@/d' \
+            gbt/pyproject.toml
+      - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        if: github.event_name != 'push' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          package-dir: gbt
+        env:
+          CIBW_ARCHS: x86_64
+          CIBW_CONFIG_SETTINGS: >
+            cmake.define.GBT_WITH_GPU=ONLY
+            cmake.define.GBT_MARCH=portable
+            cmake.define.GBT_CUDA_ARCH="${{ matrix.gpus }}"
+          CIBW_BEFORE_ALL: >
+            dnf install -y gcc-toolset-13-gcc-c++ &&
+            dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo &&
+            dnf install -y
+            cuda-nvcc-${{ matrix.major }}-${{ matrix.minor }}
+            cuda-cudart-devel-${{ matrix.major }}-${{ matrix.minor }}
+            libcublas-devel-${{ matrix.major }}-${{ matrix.minor }}
+            libcusparse-devel-${{ matrix.major }}-${{ matrix.minor }}
+          CIBW_ENVIRONMENT: >
+            PATH="/usr/local/cuda-${{ matrix.major }}.${{ matrix.minor }}/bin:$PATH"
+            CC=/opt/rh/gcc-toolset-13/root/usr/bin/gcc
+            CXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++
+            CUDAHOSTCXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++
+            CUDACXX=/usr/local/cuda-${{ matrix.major }}.${{ matrix.minor }}/bin/nvcc
+            SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.GBT_VERSION }}"
+          CIBW_REPAIR_WHEEL_COMMAND: >
+            auditwheel repair -w {dest_dir} {wheel}
+            --exclude libcudart.so.${{ matrix.major }}
+            --exclude libcublas.so.${{ matrix.major }}
+            --exclude libcublasLt.so.${{ matrix.major }}
+            --exclude libnvJitLink.so.${{ matrix.major }}
+            --exclude libcusparse.so.12
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'push'
+        with:
+          name: gbt-cuda${{ matrix.major }}x
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  cpu:
+    name: CPU wheels, ${{ matrix.system }} ${{ matrix.arch }}
+    needs: [version, gbt-cpu]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Linux, arch: x86_64, runner: ubuntu-latest }
+          - { system: Linux, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { system: macOS, arch: arm64, runner: macos-15 }
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # ========================
-      # = II - Update sources  =
-      # ========================
-      - name: Add release suffix to project name
-        if: matrix.kind != 'core'
-        run: |
-          sed -i'' -e 's|" #@NAMESUFFIX@|-${{ matrix.release }}"|g' pyproject.toml
-      - name: Add release suffix to core package for TestPyPI
-        if: matrix.kind == 'core' && needs.select.outputs.core-suffix == 'true'
-        run: |
-          sed -i'' -e 's|" #@NAMESUFFIX@|-${{ matrix.release }}"|g' pyproject.toml
-      - name: Add cuda1xx python dependency for lisatools.
-        if: matrix.kind == 'cuda_plugin'
-        run: |
-          sed -i -e 's/) #@ADDCUDAHERE@/ CUDA)/g' CMakeLists.txt
-      # sed -i'' -e 's|" #@LISATOOLS_CUDA@|lisaanalysistools-${{ matrix.release }}"|g' pyproject.toml
-      # Add CuPy dependency
-      - name: Add Cupy dependency
-        if: matrix.kind == 'cuda_plugin'
-        run: |
-          sed -i'' -e 's|#@DEPS_CUPYCUDA@|"cupy-cuda${{ matrix.cuda_major }}x"|g' pyproject.toml
-      # Add Core project dependency
-      - name: Add core project dependency on plugin
-        if: matrix.kind != 'core' && needs.select.outputs.core-suffix == 'true'
-        env:
-          LISATOOLS_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          sed -i'' -e "s|#@DEPS_LISATOOLSCORE@|\"lisaanalysistools-cpu==${LISATOOLS_VERSION}\"|g" pyproject.toml
-      - name: Add core project dependency on plugin
-        if: matrix.kind != 'core' && needs.select.outputs.core-suffix == 'false'
-        env:
-          LISATOOLS_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          sed -i'' -e "s|#@DEPS_LISATOOLSCORE@|\"lisaanalysistools==${LISATOOLS_VERSION}\"|g" pyproject.toml
-      # Remove base sources from plugin wheels
-      - name: Exclude core package from plugins
-        if: matrix.kind != 'core'
-        run: |
-          sed -i'' -e '/@SKIP_PLUGIN@/d' pyproject.toml
-      # ===================================
-      # = III. Prepare build environment  =
-      # ===================================
-      - name: Set up QEMU
-        if: matrix.os == 'ubuntu-latest' && matrix.arch != 'x86_64'
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name != 'push'
         with:
-          platforms: all
-      # =====================
-      # = IV. Build wheels  =
-      # =====================
-      - uses: fortran-lang/setup-fortran@1f630c95fa9e0c941248f52e4674260139020365 # v1.11.0
-        if: matrix.kind == 'core'
-        id: setup-fortran
-        with:
-          compiler: gcc
-          version: 14
-      - name: Build core wheels (macOS)
-        if: runner.os == 'macOS' && matrix.kind == 'core'
-        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
+          name: gbt-${{ matrix.system }}-${{ matrix.arch }}
+          path: gbt-wheels/
+      - name: Add the licences of the libraries that the wheels hold
+        run: cp tools/licenses/LICENSES_bundled.txt .
+      - name: Build the wheels and test them
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
         env:
-          CIBW_SKIP: cp3??t-*
-          CIBW_PROJECT_REQUIRES_PYTHON: ${{ matrix.reqpython }}
-          CIBW_ARCHS_MACOS: ${{ matrix.arch }}
+          CIBW_ARCHS: ${{ matrix.arch }}
           CIBW_CONFIG_SETTINGS: >
             cmake.define.LISATOOLS_WITH_GPU=OFF
-            cmake.define.LISATOOLS_MARCH=${{ matrix.arch == 'x86_64' && 'x86-64-v2' || 'armv8-a' }}
-          # TODO: check this
-          # CIBW_TEST_COMMAND: python -m lisaanalysistools.tests --disable testfile
-          CIBW_ENVIRONMENT: >
+            cmake.define.LISATOOLS_MARCH=portable
+          # pip looks into gbt-wheels/ and at PyPI. On a release the folder does not exist.
+          CIBW_ENVIRONMENT_LINUX: >
+            PIP_FIND_LINKS=/project/gbt-wheels
             SETUPTOOLS_SCM_PRETEND_VERSION="${{ needs.version.outputs.version }}"
-          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_ver }}
-      - name: Build core wheels (Linux)
-        if: runner.os == 'Linux' && matrix.kind == 'core'
-        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
-        env:
-          CIBW_PROJECT_REQUIRES_PYTHON: ${{ matrix.reqpython }}
-          CIBW_ARCHS_LINUX: ${{ matrix.arch }}
-          CIBW_SKIP: cp3??t-* *musllinux*
-          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
-          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
-          CIBW_CONFIG_SETTINGS: >
-            cmake.define.LISATOOLS_WITH_GPU=OFF
-            cmake.define.LISATOOLS_MARCH=${{ matrix.arch == 'x86_64' && 'x86-64-v2' || 'armv8-a' }}
-          CIBW_ENVIRONMENT: >
+          # macOS: the compiler and the C++ library of the system, as in gpubackendtools.
+          # Objects of one package cannot be passed to the other otherwise.
+          CIBW_ENVIRONMENT_MACOS: >
+            CC=clang
+            CXX=clang++
+            PIP_FIND_LINKS="$GITHUB_WORKSPACE/gbt-wheels"
             SETUPTOOLS_SCM_PRETEND_VERSION="${{ needs.version.outputs.version }}"
-          # CIBW_TEST_COMMAND: python -m lisaanalysistools.tests --disable testfile
-      - name: Build cuda plugin wheels (Linux)
-        if: runner.os == 'Linux' && matrix.kind == 'cuda_plugin' && matrix.arch == 'x86_64'
-        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e # v4.3.5
-        env:
-          CIBW_PROJECT_REQUIRES_PYTHON: ${{ matrix.reqpython }}
-          CIBW_ARCHS_LINUX: ${{ matrix.arch }}
-          CIBW_SKIP: cp3??t-* *musllinux*
-          CIBW_MANYLINUX_AARCH64_IMAGE: manylinux_2_28
-          CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28 
-          CIBW_CONFIG_SETTINGS: >
-            cmake.define.LISATOOLS_WITH_GPU=ONLY
-            cmake.define.LISATOOLS_MARCH=${{ matrix.arch == 'x86_64' && 'x86-64-v2' || 'armv8-a' }}
-            cmake.define.LISATOOLS_CUDA_ARCH="${{ matrix.cuda_major >= 13 && '75;80;86;90' || '70;75;80;86;90' }}"
-          # Use dnf to install cuda-toolkit and gcc inside the manylinux container
-          CIBW_BEFORE_ALL: >
-            dnf clean all &&
-            dnf install -y scl-utils &&
-            dnf install -y gcc-toolset-13 && 
-            source scl_source enable gcc-toolset-13 &&
-            dnf -y install epel-release &&
-            dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel7/x86_64/cuda-rhel7.repo &&
-            dnf -y install cuda-toolkit-${{ matrix.cuda_major }}-${{ matrix.cuda_minor }}.${{ matrix.arch }} &&
-            ls -al /usr/local &&
-            export PATH=$PATH:/usr/local/cuda/bin &&
-            nvcc --version
-          CIBW_BEFORE_BUILD: source scl_source enable gcc-toolset-13
-          CIBW_ENVIRONMENT: >
-            PATH="/usr/local/cuda/bin:${PATH}"
-            LD_LIBRARY_PATH="/usr/local/cuda/lib64:${LD_LIBRARY_PATH}"
-            CUDA_HOME=/usr/local/cuda
-            CUDA_ROOT=/usr/local/cuda
-            CUDA_PATH=/usr/local/cuda
-            CUDADIR=/usr/local/cuda
-            CC=gcc
-            CXX=g++
-            CUDACXX="nvcc -ccbin /opt/rh/gcc-toolset-13/root/usr/bin/gcc"
-            SETUPTOOLS_SCM_PRETEND_VERSION="${{ needs.version.outputs.version }}"
-          CIBW_REPAIR_WHEEL_COMMAND: auditwheel -v repair -w {dest_dir} {wheel} --exclude "libcudart.so.${{ matrix.cuda_major }}" --exclude "libcusparse.so.${{ matrix.cuda_major }}" --exclude "libcublas.so.${{ matrix.cuda_major }}" --exclude "libnvJitLink.so.${{ matrix.cuda_major }}" --exclude "libcublasLt.so.${{ matrix.cuda_major }}"
-      # =====================
-      # = V. Upload wheels  =
-      # =====================
+          MACOSX_DEPLOYMENT_TARGET: '15.0'
+          CIBW_TEST_COMMAND: python {project}/tools/smoke_cpu.py
+      - name: Check the files of the wheels
+        run: python3 tools/check_wheels.py wheelhouse
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cibw-wheels-${{ strategy.job-index }}
-          path: ./wheelhouse/*.whl
+          name: dist-cpu-${{ matrix.system }}-${{ matrix.arch }}
+          path: wheelhouse/*.whl
           if-no-files-found: error
-  publish:
+
+  cuda:
+    name: CUDA ${{ matrix.major }} wheels, Linux x86_64
+    needs: [version, gbt-cpu]
     runs-on: ubuntu-latest
-    environment: pypiconf
-    defaults:
-      run:
-        shell: bash
-    needs:
-      - build
-      - select
-    # Only on a release, and never from a fork
-    if: >-
-      github.repository == 'lisa-analysis-tools/lisa-analysis-tools'
-      && github.event_name == 'release' && needs.select.outputs.publish == 'true'
-    permissions:
-      # IMPORTANT: this permission is mandatory for trusted publishing
-      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # CUDA 13 has dropped the V100 (70). GPUs newer than the last entry compile it for
+          # themselves when it is first used.
+          - { major: 12, minor: 4, gpus: '70;75;80;86;90' }
+          - { major: 13, minor: 0, gpus: '75;80;86;90' }
     steps:
-      - name: Retrieve release distributions
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: wheelhouse/
-          merge-multiple: true
-      - name: List wheels
-        run: |
-          ls -al wheelhouse/*
-      - name: Install twine from PyPI
-        uses: install-pinned/twine@c7ca21f7f66fc895b73cba784dc1d0e302e3b4a3 # 6.1.0
-      - name: Publish release distributions to registry
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name != 'push'
+        with:
+          name: gbt-Linux-x86_64 # the build reads its headers; the plug-in is used in cuda-load
+          path: gbt-wheels/
+      - name: Turn the project into the plug-in lisaanalysistools-cuda${{ matrix.major }}x
         env:
-          TWINE_NON_INTERACTIVE: "yes"
-          TWINE_PASSWORD: ${{ secrets.TWINE_PASSWORD }}
-          TWINE_REPOSITORY: ${{ vars.TWINE_REPOSITORY }}
-          TWINE_USERNAME: ${{ vars.TWINE_USERNAME }}
+          FLAVOR: cuda${{ matrix.major }}x
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          ls -lh wheelhouse/*
-          twine upload wheelhouse/*
+          GBT="$(sed -n 's|^  "gpubackendtools\(>=[^"]*\)".*|\1|p' pyproject.toml | head -n 1)"
+          sed -i \
+            -e "s|\" #@NAMESUFFIX@|-${FLAVOR}\"|" \
+            -e "s|#@DEPS_GBTCUDA@|\"gpubackendtools-${FLAVOR}${GBT}\"|" \
+            -e "s|#@DEPS_CUPYCUDA@|\"cupy-${FLAVOR}\"|" \
+            -e "s|#@DEPS_LISATOOLSCORE@|\"lisaanalysistools==${VERSION}\"|" \
+            -e '/@SKIP_PLUGIN@/d' \
+            pyproject.toml
+          git diff pyproject.toml
+          cp tools/licenses/LICENSES_bundled.txt .
+      - name: Build the wheels
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        env:
+          CIBW_ARCHS: x86_64
+          CIBW_CONFIG_SETTINGS: >
+            cmake.define.LISATOOLS_WITH_GPU=ONLY
+            cmake.define.LISATOOLS_MARCH=portable
+            cmake.define.LISATOOLS_CUDA_ARCH="${{ matrix.gpus }}"
+          # gcc 13 is the newest that CUDA 12.4 accepts. NVIDIA's rhel7 repository has no
+          # CUDA 13; rhel8 has both. These four packages are what the build uses.
+          CIBW_BEFORE_ALL: >
+            dnf install -y gcc-toolset-13-gcc-c++ &&
+            dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo &&
+            dnf install -y
+            cuda-nvcc-${{ matrix.major }}-${{ matrix.minor }}
+            cuda-cudart-devel-${{ matrix.major }}-${{ matrix.minor }}
+            libcublas-devel-${{ matrix.major }}-${{ matrix.minor }}
+            libcusparse-devel-${{ matrix.major }}-${{ matrix.minor }}
+          CIBW_ENVIRONMENT: >
+            PATH="/usr/local/cuda-${{ matrix.major }}.${{ matrix.minor }}/bin:$PATH"
+            CC=/opt/rh/gcc-toolset-13/root/usr/bin/gcc
+            CXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++
+            CUDAHOSTCXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++
+            CUDACXX=/usr/local/cuda-${{ matrix.major }}.${{ matrix.minor }}/bin/nvcc
+            PIP_FIND_LINKS=/project/gbt-wheels
+            SETUPTOOLS_SCM_PRETEND_VERSION="${{ needs.version.outputs.version }}"
+          # NVIDIA's libraries come from the system or from pip, never from this wheel.
+          # cuSPARSE has the major version 12 in CUDA 13, too.
+          CIBW_REPAIR_WHEEL_COMMAND: >
+            auditwheel repair -w {dest_dir} {wheel}
+            --exclude libcudart.so.${{ matrix.major }}
+            --exclude libcublas.so.${{ matrix.major }}
+            --exclude libcublasLt.so.${{ matrix.major }}
+            --exclude libnvJitLink.so.${{ matrix.major }}
+            --exclude libcusparse.so.12
+      - name: Check the files of the wheels
+        run: python3 tools/check_wheels.py wheelhouse
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-cuda${{ matrix.major }}x
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+
+  cuda-load:
+    # The plug-ins are installed next to the CPU wheels and loaded. This finds missing
+    # symbols. The runner has no GPU, so nothing is computed.
+    name: Load the CUDA ${{ matrix.major }} wheels
+    needs: [version, cpu, cuda, gbt-cuda]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        major: [12, 13]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist/
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name != 'push'
+        with:
+          pattern: gbt-*
+          path: gbt-wheels/
+          merge-multiple: true
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Install and load each wheel
+        env:
+          MAJOR: ${{ matrix.major }}
+        run: |
+          mkdir -p gbt-wheels # stays empty on a release
+          GBT="$(sed -n 's|^  "gpubackendtools\(>=[^"]*\)".*|\1|p' pyproject.toml | head -n 1)"
+          ERYN="$(sed -n 's|^  "eryn\(>=[^"]*\)".*|\1|p' pyproject.toml | head -n 1)"
+          for PYTHON in 312 313 314; do
+            echo "::group::Python 3.${PYTHON#3}"
+            uv venv --no-config --python "3.${PYTHON#3}" "$RUNNER_TEMP/env-$PYTHON"
+            # uv takes a beta version only of a package that is named here
+            uv pip install --no-config --python "$RUNNER_TEMP/env-$PYTHON" \
+              --find-links gbt-wheels \
+              dist/lisaanalysistools-*-cp"$PYTHON"-*x86_64.whl \
+              dist/lisaanalysistools_cuda"$MAJOR"x-*-cp"$PYTHON"-*x86_64.whl \
+              "gpubackendtools$GBT" "gpubackendtools-cuda${MAJOR}x$GBT" "eryn$ERYN" \
+              "cuda-toolkit[cublas,cudart,cusparse,nvjitlink,nvrtc]==$MAJOR.*"
+            "$RUNNER_TEMP/env-$PYTHON/bin/python" tools/smoke_cuda.py "cuda${MAJOR}x"
+            echo "::endgroup::"
+          done
+
+  sdist:
+    name: Source distribution
+    needs: [version, gbt-cpu]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name != 'push'
+        with:
+          name: gbt-Linux-x86_64
+          path: ${{ runner.temp }}/gbt-wheels/ # inside the checkout it would get into the sdist
+      - name: Build the source distribution
+        env:
+          PIP_FIND_LINKS: ${{ runner.temp }}/gbt-wheels
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          python -m pip install build
+          python -m build --sdist --outdir dist .
+          python tools/check_wheels.py dist
+      - name: Install it as a user would, away from the checkout, and test it
+        env:
+          PIP_FIND_LINKS: ${{ runner.temp }}/gbt-wheels
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          tar -xzf "dist/lisaanalysistools-$VERSION.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          python -m venv env
+          source env/bin/activate
+          pip install -v "$GITHUB_WORKSPACE/dist/lisaanalysistools-$VERSION.tar.gz"
+          python -c "import lisatools as l; assert l.__version__ == '$VERSION', l.__version__"
+          python "lisaanalysistools-$VERSION/tools/smoke_cpu.py"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  complete:
+    name: All files of a release
+    needs: [version, cpu, cuda, cuda-load, sdist]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist/
+          merge-multiple: true
+      - name: Check that nothing is missing
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: python3 tools/check_wheels.py dist --release "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish on PyPI
+    needs: complete
+    # Never on a manual run or a pull request, not even for a tag, and never from a fork
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      && github.repository == 'lisa-analysis-tools/lisa-analysis-tools'
+    runs-on: ubuntu-latest
+    environment: pypiconf # waits for the approval of the owner
+    permissions:
+      id-token: write # for trusted publishing; there is no password
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist/
+      # Fails with "Trusted publishing exchange failure" until PyPI knows this workflow.
+      # RELEASING.md says what to enter there.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

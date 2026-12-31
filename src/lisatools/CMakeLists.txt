@@ -5,7 +5,18 @@ add_subdirectory(cutils)
 get_target_property(_LISATOOLS_WITH_CPU lisaanalysistools WITH_CPU)
 get_target_property(_LISATOOLS_WITH_GPU lisaanalysistools WITH_GPU)
 
+# The command lisatools_citations reads this file from the installed package
+if(_LISATOOLS_WITH_CPU)
+  install(FILES ${PROJECT_SOURCE_DIR}/CITATION.cff DESTINATION lisatools)
+endif()
+
 message(CHECK_START "Building lisatools.git_version metadata")
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/git_version.py.in")
+  # The source distribution leaves the template out: if it is unpacked inside a
+  # git checkout, the commit found there is that of another project.
+  message(CHECK_FAIL "skipped, this is not a checkout")
+  return()
+endif()
 message(CHECK_START "Find Git executable")
 find_package(Git)
 if(Git_FOUND)
@@ -33,7 +44,7 @@ if(Git_FOUND)
     configure_file(git_version.py.in git_version.py @ONLY)
 
     if(_LISATOOLS_WITH_CPU)
-      install(FILES ${CMAKE_CURRENT_BINARY_DIR}/git_version.py DESTINATION lisaanalysistools)
+      install(FILES ${CMAKE_CURRENT_BINARY_DIR}/git_version.py DESTINATION lisatools)
       install(FILES ${CMAKE_CURRENT_BINARY_DIR}/git_version.py
               DESTINATION lisatools_backend_cpu)
     endif()

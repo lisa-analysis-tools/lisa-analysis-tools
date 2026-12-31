@@ -63,9 +63,18 @@ set_property(
 # )
 # see fix below
 
+# LISATOOLS_MARCH sets the processor that the CPU code is compiled for (the same option as
+# GBT_MARCH of gpubackendtools):
+#
+# * native: the processor of this machine (default). The result may stop with
+#   "illegal instruction" on another machine.
+# * portable: the baseline of the published wheels. On x86-64 this is x86-64-v2
+#   (Intel since 2008, AMD since 2011): SSE4.2, no AVX, no AVX-512. Elsewhere it
+#   is the compiler's own baseline: armv8-a on Linux, the M1 on macOS.
+# * any other value is given to the compiler as -march=<value>
 set(
   LISATOOLS_MARCH "native"
-  CACHE STRING "Value of the -march compiler option if supported by compiler"
+  CACHE STRING "Processor to compile for: native, portable, or a -march value"
 )
 
 # ---- Phony target for project specific properties ----
@@ -74,11 +83,21 @@ add_library(lisaanalysistools INTERFACE)
 # ---- Enable building the CPU version of backends by default ----
 set_target_properties(lisaanalysistools PROPERTIES WITH_CPU ON)
 
-# ---- Test whether the LISATOOLS_MARCH option is supported by CXX compiler ----
+# ---- Turn LISATOOLS_MARCH into a compiler option, if the compiler supports it ----
 include(CheckCXXCompilerFlag)
-set(LISATOOLS_MARCH_CXX_OPT "-march=${LISATOOLS_MARCH}")
-check_cxx_compiler_flag("${LISATOOLS_MARCH_CXX_OPT}" CXX_COMPILER_SUPPORTS_LISATOOLS_MARCH)
-if(CXX_COMPILER_SUPPORTS_LISATOOLS_MARCH)
+if(NOT LISATOOLS_MARCH STREQUAL "portable")
+  set(LISATOOLS_MARCH_CXX_OPT "-march=${LISATOOLS_MARCH}")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  set(LISATOOLS_MARCH_CXX_OPT "-march=x86-64-v2")
+else()
+  set(LISATOOLS_MARCH_CXX_OPT "")
+endif()
+if(LISATOOLS_MARCH_CXX_OPT)
+  check_cxx_compiler_flag("${LISATOOLS_MARCH_CXX_OPT}" CXX_COMPILER_SUPPORTS_LISATOOLS_MARCH)
+endif()
+if(NOT LISATOOLS_MARCH_CXX_OPT)
+  message(STATUS "The CPU code is compiled for the compiler's own baseline.")
+elseif(CXX_COMPILER_SUPPORTS_LISATOOLS_MARCH)
   set_property(TARGET lisaanalysistools PROPERTY CXX_MARCH
     "${LISATOOLS_MARCH_CXX_OPT}")
   message(STATUS "The CXX compiler supports option '${LISATOOLS_MARCH_CXX_OPT}'.")

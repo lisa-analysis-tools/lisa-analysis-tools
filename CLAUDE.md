@@ -96,7 +96,7 @@ pip install .
 
 Build behavior is controlled by the CMake option `LISATOOLS_WITH_GPU` (`AUTO` / `ON` / `OFF` / `ONLY` / `BARE`). On `AUTO` (default), the GPU backend is built only if `nvcc` and the CUDA toolkit are found. CUDA architectures default to `70;75;80;86;90` (70 is dropped automatically for CUDA ≥ 13). Override via `-DLISATOOLS_CUDA_ARCH=...` or `-DLISATOOLS_WITH_GPU=...` passed through `pip install --config-settings=cmake.define.<OPT>=<VAL> .`.
 
-CUDA-enabled builds are separate plugin wheels (`lisaanalysistools-cudaXXx`). Each ships a `lisatools_backend_cudaXXx` Python module that the main package imports lazily. The backend code knows `cuda11x` / `cuda12x` / `cuda13x`; `.github/workflows/publish.yml` currently builds only the x86_64 `cuda12x` plugin (its `cuda11x` entries are commented out, there is no `cuda13x` entry). The cluster's dev stack (`install.sh`, `GPU_BACKEND=cuda13x` in the launchers) builds from source.
+CUDA-enabled builds are separate plugin wheels (`lisaanalysistools-cudaXXx`). Each ships a `lisatools_backend_cudaXXx` Python module that the main package imports lazily. The backend code knows `cuda11x` / `cuda12x` / `cuda13x`; `.github/workflows/publish.yml` builds the x86_64 `cuda12x` and `cuda13x` plugins, the CPU wheels and the sdist, and publishes them for a tag (`RELEASING.md`). `tools/check_wheels.py`, `smoke_cpu.py` and `smoke_cuda.py` check them; the first also holds the list of data files that may be in a release. The CPU code of a wheel is compiled with `LISATOOLS_MARCH=portable` (x86-64-v2 on x86-64); source builds use `native`. The cluster's dev stack (`install.sh`, `GPU_BACKEND=cuda13x` in the launchers) builds from source.
 
 ## Testing
 
