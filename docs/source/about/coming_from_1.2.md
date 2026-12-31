@@ -3,6 +3,20 @@
 This page is for someone who has code for `lisatools` 1.2. It lists what has another name now, or
 works in another way. Code blocks marked "1.2" are the old form; all others run on 2.0.
 
+## Uninstall the old packages first
+
+If you had a plug-in for the GPU, remove everything of the family before you install 2.0:
+
+```sh
+pip uninstall lisaanalysistools lisaanalysistools-cuda11x lisaanalysistools-cuda12x \
+    gbgpu gbgpu-cuda11x gbgpu-cuda12x bbhx bbhx-cuda11x bbhx-cuda12x eryn gpubackendtools
+```
+
+The old plug-ins contain a copy of the Python files. When pip replaces one, it deletes the new files
+too, and `pip check` does not notice. `import lisatools` fails then, or parts are missing. If that has
+happened: `pip install --force-reinstall --no-deps` of `lisaanalysistools`, `gbgpu` and `bbhx`, with
+the versions that you want.
+
 ## In short
 
 | 1.2 | 2.0 |
