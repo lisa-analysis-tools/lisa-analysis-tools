@@ -99,7 +99,11 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `GBAETWaveform` returned the channel X as its third channel, not T. (#114)
 - `lisatools.has_backend` answers for `"cuda"` and `"gpu"`, and says `False` for a backend that does
   not load. (#113)
-- Noise curves on a Fourier grid no longer print warnings about a division by zero.
+- Noise curves on a Fourier grid no longer print warnings about a division by zero, also with the
+  galactic foreground. (#152)
+- `snr`, `AnalysisContainer.snr` and `template_snr` warn if much of the SNR comes from below 0.1 mHz
+  or from next to a multiple of 30 mHz, where the noise model goes to zero. The message gives the SNR
+  without it. (#151)
 
 ### For users of a development version
 
@@ -126,6 +130,15 @@ These lines concern things that were never in a released version.
 - Galactic binaries: in the moves with many repeats, every pair of neighbouring temperatures
   exchanges. It was every other pair. (#106)
 - `WDMSettings` refuses an odd `Nf` or `Nt`. An odd `Nf` lost part of the signal. (#108)
+- `transform` to another band of frequencies or another span of time cuts the signal, and fills with
+  zeros where it has nothing. It used to ignore the target. A target of another length or spacing is
+  an error. (#151)
+- Two `FDSettings` are equal if they have the same bins. `max_freq=None` used to be equal to every
+  band. (#151)
+- `erebor.blank` starts at the lowest frequency where its noise model has a value: 0.78 mHz on the
+  default grid. The layer below was left out of the likelihood before, too. (#151)
+- `add_branch` takes priors with the names of the parameters as keys, and refuses names in another
+  order than the arguments of the template. (#151)
 - `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#114)
 - Errors where the program used to stop in the Python debugger. (#114)
 - A stock move followed by a function of your own may count acceptances in different types. (#114)

@@ -71,9 +71,10 @@ Harmless. Python ended before some compiled objects were deleted.
 **`The following constants differ between lisaconstants and the version of astropy`.**
 Harmless here. The message names the version of astropy that it wants.
 
-**The SNR is far too large.**
-Your grid begins at f = 0, where the noise model goes to zero. Give the grid a `min_freq`, for example
-0.1 mHz.
+**`Do not trust this SNR of ...`.**
+Your grid reaches frequencies where the noise model goes to zero: f = 0, or a multiple of 30 mHz. Any
+signal looks loud there. Give the grid a `min_freq` or `max_freq` as the message says. It also gives the
+SNR that you will get.
 
 **`min_freq=... resolves to WDM layer 1 ...`.**
 The lowest frequencies of your fit touch the first layer of the wavelet grid, where the noise model
@@ -100,9 +101,9 @@ The template and the data do not agree, or a starting point is outside the prior
 [Add a source](../howto/add_a_source.md), step 3, has a test for it: at the true values, and without
 noise, the log-likelihood must be zero.
 
-**`KeyError` with the name of your branch, from `add_branch` or `build`.**
-Priors with names need a container: `priors=ProbDistContainer({"f_mhz": ...})`, from `eryn.priors`. A
-bare dictionary works with the keys 0, 1, 2, and then the parameters have no names in the output.
+**The parameters have no names in the output.**
+Use names as the keys of the priors, `priors={"log10_amp": ..., "f_mhz": ...}`, in the order of the
+arguments of your template. With the keys 0, 1, 2 they have no names.
 
 **`fit.run()` cannot import `mpi4py`, or does not find an MPI library.**
 Use `fit.sample()`, which needs neither, or install `mpi4py` ([Install](install.md#several-processes)).
