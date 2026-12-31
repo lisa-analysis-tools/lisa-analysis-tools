@@ -106,6 +106,28 @@ def _check_settings(settings, kind) -> None:
         raise TypeError(f"Expected {kind.__name__}; got {type(settings).__name__}.")
 
 
+def _same_step(a: float, b: float, n: int) -> bool:
+    """Whether ``n`` steps ``a`` and ``n`` steps ``b`` (``df`` or ``dt``) agree to half a step.
+
+    ``np.isclose`` does not do for ``df``: its absolute tolerance of 1e-8 is a third of the
+    ``df`` of a year of data.
+    """
+    return abs(a - b) * n < 0.5 * b
+
+
+def _on_grid(arr, settings, target) -> "DomainBase":
+    """``arr``, an FD or TD signal on ``settings``, on another grid with the same step.
+
+    What lies outside of ``target`` is cut off, and what ``arr`` does not have is zero.
+    """
+    xp = target.xp
+    out = target.associated_class(
+        xp.zeros(arr.shape[:-1] + target.basis_shape_active, dtype=arr.dtype), target)
+    add = _apply_fd_add if isinstance(target, FDSettings) else _apply_td_add
+    add(out, +1, arr, settings)
+    return out
+
+
 @dataclasses.dataclass
 class DomainSettingsBase(LISAToolsParallelModule):
     """Base class for domain settings (TD, FD, STFT, WDM).
@@ -690,7 +712,7 @@ class DomainBase:
 def _apply_fd_add(target, sign, template_arr, template_settings):
     """Add ``sign * template_arr`` (FD) to ``target.arr`` over the f-band overlap."""
     data_settings = target.settings
-    if not np.isclose(data_settings.df, template_settings.df):
+    if not _same_step(data_settings.df, template_settings.df, max(data_settings.N, template_settings.N)):
         raise ValueError(
             f"Data df ({data_settings.df}) and template df "
             f"({template_settings.df}) must match for FD add_signal."
@@ -1162,7 +1184,8 @@ class TDSignal(DomainBase, TDSettings):
         default (full-length ones for FD/WDM, per-segment ``nperseg`` ones
         for STFT — pre-filling a full-signal window here broke the STFT
         branch, whose window must be segment-length). A ``TDSettings`` target
-        returns ``arr * window`` on this signal's own settings. When
+        cuts the signal to its time span, and fills with zeros where there is no signal
+        (``window`` has the length of this signal). When
         ``new_domain`` lives on another backend the signal is moved there once
         (:meth:`DomainBase.with_backend`) and the whole transform runs on the
         target backend.
@@ -1175,7 +1198,8 @@ class TDSignal(DomainBase, TDSettings):
             DomainBase: The signal in the target domain.
 
         Raises:
-            ValueError: If ``new_domain`` is not a recognized settings class.
+            ValueError: If ``new_domain`` is not a recognized settings class, or its samples
+                are not those of this signal.
         """
         signal, window = self._coerce_transform_backend(new_domain, window)
         if signal is not self:
@@ -1183,7 +1207,16 @@ class TDSignal(DomainBase, TDSettings):
         if isinstance(new_domain, TDSettings):
             if window is None:
                 window = self.xp.ones(self.arr.shape, dtype=float)
-            return self.settings.associated_class(self.arr * window, self.settings)
+            if new_domain == self.settings:
+                return self.settings.associated_class(self.arr * window, self.settings)
+            if not _same_step(new_domain.dt, self.dt, max(new_domain.N, self.N)):
+                raise ValueError(f"The signal has dt = {self.dt} and the target dt = {new_domain.dt}. "
+                                 "A transform does not resample.")
+            shift = float(new_domain.t0 - self.t0) / self.dt
+            if abs(shift - round(shift)) > 1e-3:
+                raise ValueError(f"The signal starts at t0 = {self.t0} and the target at {new_domain.t0}: "
+                                 f"not a whole number of samples (dt = {self.dt}) apart.")
+            return _on_grid(self.arr * window, self.settings, new_domain)
 
         elif isinstance(new_domain, FDSettings):
             return self.fft(settings=new_domain, window=window)
@@ -1637,8 +1670,7 @@ class FDSettings(DomainSettingsBase):
         return (
             (value.N == self.N)
             and (value.df == self.df)
-            and ((value.min_freq is None) or (self.min_freq is None) or (self.xp.isclose(value.min_freq, self.min_freq)))
-            and ((value.max_freq is None) or (self.max_freq is None) or (self.xp.isclose(value.max_freq, self.max_freq)))
+            and (value.active_slice == self.active_slice)
         )
 
     @property
@@ -1725,17 +1757,12 @@ class FDSignal(FDSettings, DomainBase):
             arr: Array with at least two dimensions whose last axis is the active band.
 
         Returns:
-            ``xp.ndarray``: The padded array.
-
-        Warning:
-            The pad widths are ``(ind_min - 1, N - 1 - ind_max)``, so the result has
-            ``N - 1`` bins (not ``N``) and the band lands one bin low; with
-            ``ind_min == 0`` the left width is negative and ``pad`` raises.
+            ``xp.ndarray``: The padded array, with all ``N`` bins.
         """
         if arr.ndim < 2:
             raise ValueError(f"Expected an array (channel, frequency); got the shape {arr.shape}.")
         pad_width = [(0, 0)] * (arr.ndim - 1) + [
-            (self.ind_min - 1, self.N - 1 - self.ind_max)
+            (self.ind_min, self.N - 1 - self.ind_max)
         ]
         _arr = self.xp.pad(arr, pad_width, mode="constant", constant_values=0.0)
         return _arr
@@ -1749,27 +1776,34 @@ class FDSignal(FDSettings, DomainBase):
 
         Args:
             settings (TDSettings, optional): Target time grid (its ``dt`` sets the
-                normalization). If ``None``, a grid with ``Nobs`` samples (the
-                ``irfft`` output length) and ``dt = 1 / (df * Nobs)`` is built on this
-                signal's backend.
-            window (array-like, optional): Frequency-domain window multiplied in
-                before the inverse FFT. Default all ones.
+                normalization): the samples that this frequency grid belongs to. If
+                ``None``, a grid with ``Nobs = 2 * (N - 1)`` samples and
+                ``dt = 1 / (df * Nobs)`` is built on this signal's backend.
+            window (array-like, optional): Frequency-domain window of the active band,
+                multiplied in before the inverse FFT. Default all ones.
 
         Returns:
             TDSignal: Shape ``outer_shape + (Nobs,)``.
-        """
 
-        arr_in = self.arr.copy()
-        
+        Raises:
+            ValueError: If the FFT of the samples of ``settings`` has another grid.
+        """
+        if settings is not None and (
+            settings.N // 2 + 1 != self.N
+            or not _same_step(settings.N * settings.dt * self.df, 1.0, settings.N)
+        ):
+            raise ValueError(
+                f"This signal (N = {self.N}, df = {self.df}) belongs to {2 * (self.N - 1)} samples in "
+                f"{1 / self.df} s. The target has {settings.N} samples with dt = {settings.dt}."
+            )
+
+        arr_in = self.arr if window is None else self.arr * window
         if self.ind_min != 0 or self.ind_max != self.N - 1:
             warnings.warn("Doing an ifft with a trimmed frequency domain array. Zero-padding.")
             arr_in = self.pad_array(arr_in)
 
-        if window is None:
-            window = self.xp.ones(arr_in.shape, dtype=float)
+        _tmp = self.xp.fft.irfft(arr_in, n=None if settings is None else settings.N, axis=-1)
 
-        _tmp = self.xp.fft.irfft(arr_in * window, axis=-1)
-        
         if settings is None:
             # Intermediate settings built under the hood MUST inherit this
             # signal's backend: layered transforms (e.g. WDM -> STFT goes
@@ -1860,12 +1894,21 @@ class FDSignal(FDSettings, DomainBase):
             complex ``xp.ndarray`` of the same shape.
 
         Raises:
-            ValueError: If ``settings`` is ``None``.
+            ValueError: If ``settings`` is ``None``, or belongs to another number of samples
+                or another ``dt``.
             TypeError: If ``settings`` is not a :class:`WDMSettings`.
         """
         if settings is None:
             raise ValueError("Must provide WDMSettings for WDM transform.")
         _check_settings(settings, WDMSettings)
+        if settings.N // 2 + 1 != self.N or not _same_step(
+            settings.N * settings.data_dt * self.df, 1.0, settings.N
+        ):
+            raise ValueError(
+                f"The wavelet grid has Nf * Nt = {settings.N} samples with dt = {settings.data_dt}. The "
+                f"signal comes from {2 * (self.N - 1)} samples with dt = {1 / (2 * (self.N - 1) * self.df)}. "
+                "They must be the same."
+            )
         # MULTI-GPU (2026-10-09): run the whole transform on the device that
         # OWNS this signal, with the settings' cached arrays (window, fold
         # map) brought there through the host. They live on the settings
@@ -2075,22 +2118,24 @@ class FDSignal(FDSettings, DomainBase):
     def transform(self, new_domain: DomainSettingsBase, window: np.ndarray | cp.ndarray = None):
         """Dispatch to :meth:`ifft` or :meth:`wdmtransform` based on ``new_domain``.
 
-        An ``FDSettings`` target returns ``arr * window`` on this signal's own
-        settings; a WDM target always uses ``new_domain.window`` (``window`` is
+        An ``FDSettings`` target cuts the signal to its band, and fills with zeros where
+        this signal has no bins; ``df`` must be the same. A WDM target always uses
+        ``new_domain.window`` (``window`` is
         ignored there). A target on another backend moves the signal there first
         (:meth:`DomainBase.with_backend`).
 
         Args:
             new_domain: Target settings (FD, TD or WDM).
-            window (array-like, optional): FD-shaped window for the FD / TD targets.
-                Default all ones.
+            window (array-like, optional): Window of the shape of this signal for the
+                FD / TD targets. Default all ones.
 
         Returns:
             DomainBase: The signal in the target domain.
 
         Raises:
             NotImplementedError: For an STFT target.
-            ValueError: If ``new_domain`` is not a recognized settings class.
+            ValueError: If ``new_domain`` is not a recognized settings class, or belongs to
+                data of another length.
         """
         signal, window = self._coerce_transform_backend(new_domain, window)
         if signal is not self:
@@ -2099,7 +2144,14 @@ class FDSignal(FDSettings, DomainBase):
             window = self.xp.ones(self.arr.shape, dtype=float)
 
         if isinstance(new_domain, FDSettings):
-            return self.settings.associated_class(self.arr * window, self.settings)
+            if new_domain == self.settings:
+                return self.settings.associated_class(self.arr * window, self.settings)
+            if not _same_step(new_domain.df, self.df, max(new_domain.N, self.N)):
+                raise ValueError(
+                    f"The signal has df = {self.df} and the target df = {new_domain.df}: they belong to "
+                    "data of different lengths. Start from the signal in time (TDSignal)."
+                )
+            return _on_grid(self.arr * window, self.settings, new_domain)
 
         elif isinstance(new_domain, TDSettings):
             return self.ifft(settings=new_domain, window=window)
@@ -2390,8 +2442,7 @@ class STFTSettings(DomainSettingsBase):
             and (value.dt == self.dt)
             and (value.df == self.df)
             and (self.xp.isclose(value.t0, self.t0))
-            and (self.xp.isclose(value.min_freq, self.min_freq))
-            and (self.xp.isclose(value.max_freq, self.max_freq))
+            and (value.active_slice == self.active_slice)
         )
 
     @property
