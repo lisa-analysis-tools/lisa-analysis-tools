@@ -27,8 +27,10 @@ def group_rss(pgid):
 
 class Run:
     def __init__(self, path, out):
-        self.path, self.name = path, os.path.basename(path)[:-3]
-        self.log = os.path.join(out, self.name + ".log")
+        folder, name = os.path.split(path[:-3])
+        folder = os.path.basename(folder)
+        self.path, self.name = path, name if folder in ("", "tests") else f"{folder}/{name}"
+        self.log = os.path.join(out, self.name.replace("/", ".") + ".log")
         self.start, self.peak, self.stopped = time.time(), 0.0, None
         with open(self.log, "w") as log:
             self.process = subprocess.Popen(
@@ -63,7 +65,8 @@ def main():
     parser.add_argument("--out", default="test_report", help="folder for the report")
     args = parser.parse_args()
     here = os.path.dirname(os.path.abspath(__file__))
-    files = args.files or sorted(glob.glob(os.path.join(here, "test_*.py")))
+    files = args.files or sorted(glob.glob(os.path.join(here, "test_*.py")) +
+                                 glob.glob(os.path.join(here, "reference", "test_*.py")))
     waiting = [f for f in files if os.path.basename(f) not in args.skip + args.alone]
     alone = [f for f in files if os.path.basename(f) in args.alone]
     out = os.path.abspath(args.out)
