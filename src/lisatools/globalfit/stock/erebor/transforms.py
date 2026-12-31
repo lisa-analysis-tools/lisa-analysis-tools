@@ -297,7 +297,12 @@ class McDistFdotAstroQuadInverse:
         return dist, f0_Hz, Mc, ratio
 
 
-@named_transform("gb", {"cos_iota": "iota", "sin_delta": "delta"})
+@named_transform(
+    "gb", {"cos_iota": "iota", "sin_delta": "delta"},
+    sampled_units={"A": "ln(strain)", "dist": "kpc", "f0": "mHz", "Mc": "solar mass", "fdot": "Hz/s",
+                   "phi0": "rad", "psi": "rad", "alpha": "rad"},
+    physical_units={"A": "strain", "f0": "Hz", "fdot": "Hz/s", "fddot": "Hz/s^2", "phi0": "rad",
+                    "iota": "rad", "psi": "rad", "alpha": "rad", "delta": "rad"})
 def make_gb_transform_container(
     *,
     use_chirp_mass: bool = False,
@@ -581,7 +586,12 @@ def m1_m2_to_mT_Q(m1, m2):
     return (m1 + m2, m1 / m2)
 
 
-@named_transform("mbh", {"logM": "m1", "Q": "m2", "cos_iota": "iota", "sin_delta": "delta"})
+@named_transform(
+    "mbh", {"logM": "m1", "Q": "m2", "cos_iota": "iota", "sin_delta": "delta"},
+    sampled_units={"logM": "ln(solar mass)", "dist": "Gpc", "phi_ref": "rad", "psi": "rad",
+                   "alpha": "rad", "t_plunge": "s"},
+    physical_units={"m1": "solar mass", "m2": "solar mass", "dist": "Mpc", "phi_ref": "rad",
+                    "iota": "rad", "psi": "rad", "alpha": "rad", "delta": "rad", "t_plunge": "s"})
 def make_mbh_transform_container():
     """Build the stock MBH :class:`TransformContainer` (forward + inverse).
 
@@ -662,7 +672,13 @@ def make_mbh_transform_container():
     )
 
 
-@named_transform("emri")
+@named_transform(
+    "emri",
+    sampled_units={"logm1": "ln(solar mass)", "m2": "solar mass", "p0": "G m1 / c^2", "dist": "Gpc",
+                   **dict.fromkeys(("phiS", "phiK", "Phi_phi0", "Phi_r0"), "rad")},
+    physical_units={"m1": "solar mass", "m2": "solar mass", "p0": "G m1 / c^2", "dist": "Gpc",
+                    **dict.fromkeys(("qS", "phiS", "qK", "phiK", "Phi_phi0", "Phi_theta0", "Phi_r0"),
+                                    "rad")})
 def make_emri_transform_container(fill_values):
     """Build the stock EMRI :class:`TransformContainer` (forward + inverse).
 
@@ -787,7 +803,12 @@ def beta_to_cosqS(x):
     return np.sin(x)
 
 
-@named_transform("sobbh")
+@named_transform(
+    "sobbh",
+    sampled_units={"logm1": "ln(solar mass)", "logm2": "ln(solar mass)", "dist": "Gpc", "f_low": "Hz",
+                   **dict.fromkeys(("phiS", "psi", "phi0"), "rad")},
+    physical_units={"m1": "solar mass", "m2": "solar mass", "dist": "Gpc", "f_low": "Hz",
+                    **dict.fromkeys(("inc", "lam", "beta", "psi", "phi0"), "rad")})
 def make_sobbh_transform_container():
     """Build the stock SOBBH :class:`TransformContainer` (forward + inverse).
 

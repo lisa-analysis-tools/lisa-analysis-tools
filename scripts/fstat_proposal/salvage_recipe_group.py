@@ -104,6 +104,8 @@ def _copy_attrs(src, dst):
 
 
 def salvage(src_path, dst_path, plan):
+    from lisatools.globalfit.store_record import copy_record
+
     with h5py.File(src_path, "r") as src, h5py.File(dst_path, "w") as dst:
         _copy_attrs(src, dst)
         for top in src.keys():
@@ -115,7 +117,9 @@ def salvage(src_path, dst_path, plan):
         for k in sg.keys():
             if k == RECIPE:
                 continue                      # never opened: holds the torn header
-            sg.copy(sg[k], dg, name=k)
+            if isinstance(sg.get(k, getlink=True), h5py.HardLink):
+                sg.copy(sg[k], dg, name=k)
+        copy_record(sg, dg)
         rec = dg.create_group(RECIPE)
         for name, a in plan.items():
             g = rec.create_group(name)

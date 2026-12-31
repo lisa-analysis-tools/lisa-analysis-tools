@@ -326,6 +326,16 @@ class GeneralSettings(Settings):
             of the store (``None``, the dataclass default, means every save;
             the stock default is 1; the 9mo/12mo launchers export
             ``BACKUP_ITER=10``).
+        hot_rows_every: Keep only every so many-th row of the hot temperatures
+            of a large branch (``gb``), and always the latest, which the run
+            needs to go on. The cold chain has every row. Default 1 (every
+            row); 10 is recommended for long runs, whose store gets about five
+            times smaller. It may change when a run is continued. See
+            :mod:`~lisatools.globalfit.row_storage`.
+        on_other_data: What to do when a store would be continued with other
+            data, or on another grid, than it was made with: ``"refuse"``
+            (default) or ``"warn"``. See
+            :func:`~lisatools.globalfit.run_record.check_data`.
         hdf_compression: Store dataset compression. Default ``"gzip"``.
         hdf_compression_opts: Compression level. Default 4.
         nwalkers: Walkers (the stock fits: env ``NWALKERS``; production 4).
@@ -401,6 +411,12 @@ class GeneralSettings(Settings):
     domain_settings: Optional[DomainSettingsSpec] = None
     random_seed: int | None = None
     backup_iter: int | None = None
+    # Keep the hot temperatures of a large branch only every so many rows, and
+    # the latest (row_storage). 1 keeps every row; 10 is good for long runs.
+    hot_rows_every: int = 1
+    # What to do when a store is continued with other data or on another grid
+    # (run_record.check_data): "refuse" or "warn".
+    on_other_data: str = "refuse"
     # HDF backend chain compression (parallel-resources plan P2): gzip-4 by
     # default — level 9 costs the saver a lot of CPU for marginal size gains.
     hdf_compression: str = "gzip"

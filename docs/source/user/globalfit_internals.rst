@@ -31,6 +31,32 @@ Rank layout and communication
     :members:
     :show-inheritance:
 
+What a store says about its run
++++++++++++++++++++++++++++++++
+
+.. automodule:: lisatools.globalfit.run_record
+    :members:
+
+.. automodule:: lisatools.globalfit.store_record
+    :members:
+
+The size of a store
++++++++++++++++++++
+
+Nearly all of the store of a large fit is the parameters of ``gb`` at all temperatures. For long runs we
+recommend to keep every 10th row of them::
+
+    fit.general.hot_rows_every = 10         # or HOT_ROWS_EVERY=10
+
+A store of 2000 rows with 24 temperatures, 4 walkers and 20000 slots then has about 5 GB instead of
+26 GB. The cold chain keeps every row, and the latest row is always there at all temperatures, so the
+run can be stopped and continued at any time. The number can be changed when a run is continued; the
+session record says which one was in force. A version of lisatools from before this option cannot
+continue such a store: it stops and says that the last row is incomplete.
+
+.. automodule:: lisatools.globalfit.row_storage
+    :members:
+
 Residual snapshot
 ++++++++++++++++++
 

@@ -100,6 +100,8 @@ import time
 import h5py
 import numpy as np
 
+from lisatools.globalfit.row_storage import refuse
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from compact_gf_store import pids_holding, sidecar_paths  # noqa: E402
 
@@ -256,6 +258,7 @@ def plan_copy(f, branch, leaves, src, dst, row="last", group="global_fit",
             raise ValueError(f"{branch!r}: no {fam}/{branch} in the main group")
     if "sub_backend" not in root or branch not in root["sub_backend"]:
         raise ValueError(f"{branch!r}: no sub_backend/{branch} group in the store")
+    refuse(root, branch, "copying a leaf")
     if "blobs" in root and branch in root["blobs"]:
         raise ValueError(
             f"blobs/{branch} exists: it carries a walker axis this tool does not copy; "
