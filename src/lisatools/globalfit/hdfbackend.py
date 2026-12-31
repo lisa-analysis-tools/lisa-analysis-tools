@@ -906,6 +906,40 @@ class GFHDFBackend(eryn_HDFBackend):
                 return None
             return _read_domain_settings(f[self.name], force_backend=force_backend)
 
+    def write_vgb_table(self, record: dict, fixed_params) -> None:
+        """Record which verification binaries the leaves of the ``vgb`` branch are.
+
+        Their frequency and position are fixed, so the samples mean nothing without them. A
+        resume compares them (:func:`lisatools.globalfit.run.check_store_vgb_table`).
+
+        Args:
+            record: ``{"source", "names"}`` (``VGBSettings.table_record``).
+            fixed_params: One row per leaf: f0 (mHz), right ascension, sine of the declination
+                and, in one basis, the chirp mass.
+        """
+        with self.open("a") as f:
+            grp = f[self.name]
+            if "vgb_table" in grp:
+                del grp["vgb_table"]
+            sub = grp.create_group("vgb_table")
+            sub.attrs["source"] = record["source"]
+            sub.create_dataset(
+                "names", data=np.array(record["names"], dtype=object), dtype=h5py.string_dtype()
+            )
+            sub.create_dataset("fixed_params", data=np.asarray(fixed_params, dtype=float))
+
+    def read_vgb_table(self) -> Optional[dict]:
+        """``{"source", "names", "fixed_params"}`` of :meth:`write_vgb_table`, or ``None``."""
+        with self.open() as f:
+            if self.name not in f or "vgb_table" not in f[self.name]:
+                return None
+            sub = f[self.name]["vgb_table"]
+            return dict(
+                source=str(sub.attrs["source"]),
+                names=[name.decode() for name in sub["names"][:]],
+                fixed_params=sub["fixed_params"][:],
+            )
+
     def write_noise_model_identity(self, identity: dict) -> None:
         """Record the semantic noise-model identity beside the domain settings.
 

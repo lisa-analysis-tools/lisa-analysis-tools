@@ -2376,6 +2376,9 @@
   "src/lisatools/globalfit/stock/erebor/vgb.py: env_is_set('VGB_SIGHET_INMODEL')",
   "src/lisatools/globalfit/stock/erebor/vgb.py: env_resolve('VGB_SIGHET_INMODEL', True, bool)"
  ],
+ "VGB_TABLE": [
+  "src/lisatools/globalfit/stock/erebor/vgb.py: env_default('VGB_TABLE', 'auto', str)"
+ ],
  "WAVELET_DURATION_MAX": [
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('WAVELET_DURATION_MAX', 4400.0, float)",
   "src/lisatools/globalfit/stock/erebor/variants/full_year_combined.py: env_default('WAVELET_DURATION_MAX', 48000.0, float)"
