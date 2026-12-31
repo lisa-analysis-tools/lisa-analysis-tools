@@ -13,7 +13,7 @@ from lisatools.domains import FDSettings, FDSignal, TDSettings, TDSignal, WDMSet
 from lisatools.sensitivity import XYZ2SensitivityMatrix
 
 CPU = dict(force_backend="cpu")
-LOW, HIGH = "below 0.1 mHz.*min_freq=1e-4", "multiple of 30 mHz.*max_freq=2.9e-2"
+LOW, HIGH = "below 0.1 mHz.*min_freq=1e-4", r"multiple of 30 mHz.*max_freq=2.9e-2\), or min_freq=3.1e-2"
 
 
 def grid(min_freq=1e-4, max_freq=2.9e-2):

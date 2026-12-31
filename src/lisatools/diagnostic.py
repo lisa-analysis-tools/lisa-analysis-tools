@@ -796,9 +796,10 @@ def _warn_if_noise_vanishes(sig, optimal_snr, basis_settings=None, *args, **kwar
     # The value for a single signal is a number, also on a GPU: go on with NumPy.
     total = np.atleast_1d(asnumpy(optimal_snr))
     for bad, where, remedy in (
-        (f < 1e-4, "below 0.1 mHz", "min_freq=1e-4"),
+        (f < 1e-4, "below 0.1 mHz", "min_freq=1e-4)"),
         ((f > 1e-4) & (abs(f - null * xp.rint(f / null)) < 1e-4),
-         "less than 0.1 mHz from a multiple of 30 mHz", "max_freq=2.9e-2"),
+         "less than 0.1 mHz from a multiple of 30 mHz",
+         "max_freq=2.9e-2), or min_freq=3.1e-2 for a source above 30 mHz"),
     ):
         if not bool(bad.any()):
             continue
@@ -812,7 +813,7 @@ def _warn_if_noise_vanishes(sig, optimal_snr, basis_settings=None, *args, **kwar
                 f"Do not trust this SNR of {total[worst]:.1f}: {100 * share[worst]:.0f} % of its square comes "
                 f"from frequencies {where}, where the noise model goes to zero and is not meant to be used. "
                 f"Without them it is {without[worst]:.1f}. Leave them out of the grid of the signal and the "
-                f"noise, for example with FDSettings(..., {remedy}).",
+                f"noise, for example with FDSettings(..., {remedy}.",
                 stacklevel=3,
             )
 
