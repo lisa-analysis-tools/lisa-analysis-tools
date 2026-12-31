@@ -8,13 +8,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SCRIPTS = [
     os.path.join(ROOT, "scripts", "run_global.py"),
-    os.path.join(ROOT, "scripts", "fstat_proposal", "run_combined_staged.py"),
+    # what scripts/fstat_proposal/run_combined_staged.py runs
+    os.path.join(ROOT, "src", "lisatools", "globalfit", "staged", "command.py"),
 ]
 
 
 class DriverScriptsTest(unittest.TestCase):
     def test_scripts_compile(self):
-        for path in SCRIPTS:
+        for path in [*SCRIPTS, os.path.join(ROOT, "scripts", "fstat_proposal", "run_combined_staged.py")]:
             py_compile.compile(path, doraise=True)
 
     def test_no_resolve_rank_roles_and_no_startup_stop_wait(self):
