@@ -711,6 +711,8 @@ class EmptyRungsFitTest(unittest.TestCase):
                     fit = cls._fit(folder.name)
                     log.setLevel(logging.INFO)
                     for model, state in fit.sample(iterations=iterations, store=True):
+                        if not cls.cold:               # with three binaries it can stay as it is, by chance
+                            state.sub_states["gb"].band_info["band_temps"][:, 1:] *= 0.99
                         branch = state.branches["gb"]
                         cls.cold.append([np.sort(np.array(f0[alive])) for f0, alive in zip(
                             branch.coords[0][..., 1], branch.inds[0])])
