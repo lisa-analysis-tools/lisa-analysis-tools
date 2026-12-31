@@ -55,6 +55,8 @@ def rebuild_error(amplitude, phase, truth, at):
 class NativeZeroCrossingTest(unittest.TestCase):
     """The compiled routine, on the CPU."""
 
+    backend, xp = "cpu", np
+
     @classmethod
     def setUpClass(cls):
         from lisatools.detector import EqualArmlengthOrbits
@@ -62,24 +64,28 @@ class NativeZeroCrossingTest(unittest.TestCase):
 
         cls.orbits = EqualArmlengthOrbits(
             t_arr=np.arange(T0 - 10 * STEP, T0 + (N + 10) * STEP, 600.0),
-            linear_interp_setup=False, force_backend="cpu")
-        cls.tdi_config = TDIConfig("2nd generation", force_backend="cpu")
+            linear_interp_setup=False, force_backend=cls.backend)
+        cls.tdi_config = TDIConfig("2nd generation", force_backend=cls.backend)
 
     def extract(self, amplitude, n=N):
         """``(M, amp, phase, phase_ref)`` for an amplitude given as a function of the step."""
         from lisatools.response.tdionfly import TDTDIonTheFly
 
+        xp = self.xp
         nodes = np.arange(-4.0, n + 4.0, 0.25)
         t = T0 + STEP * np.arange(n)
         generator = TDTDIonTheFly(
-            t[None].copy(), amplitude(nodes)[None], 2 * np.pi * 3e-3 * STEP * nodes[None],
-            sampling_frequency=1.0 / STEP, num_sub=1, t_input=(T0 + STEP * nodes)[None],
-            tdi_config=self.tdi_config, orbits=self.orbits, force_backend="cpu")
-        M, amp, phase = np.zeros(3 * n, dtype=complex), np.zeros(3 * n), np.zeros(3 * n)
-        phase_ref = np.zeros(n)
+            *(xp.asarray(a) for a in (
+                t[None], amplitude(nodes)[None], 2 * np.pi * 3e-3 * STEP * nodes[None])),
+            sampling_frequency=1.0 / STEP, num_sub=1, t_input=xp.asarray((T0 + STEP * nodes)[None]),
+            tdi_config=self.tdi_config, orbits=self.orbits, force_backend=self.backend)
+        M, amp, phase = xp.zeros(3 * n, dtype=complex), xp.zeros(3 * n), xp.zeros(3 * n)
+        phase_ref = xp.zeros(n)
         generator.wave_gen.run_wave_tdi_wrap(
-            M, amp, phase, phase_ref, np.array([0.3, 0.2, 1.0, 0.4]), t.copy(), n, 1,
+            M, amp, phase, phase_ref, xp.asarray([0.3, 0.2, 1.0, 0.4]), xp.asarray(t), n, 1,
             generator.n_params, 3)
+        M, amp, phase, phase_ref = (
+            a.get() if hasattr(a, "get") else a for a in (M, amp, phase, phase_ref))
         return M.reshape(3, n), amp.reshape(3, n), phase.reshape(3, n), phase_ref
 
     def flips(self, amplitude):
@@ -152,6 +158,34 @@ class NativeZeroCrossingTest(unittest.TestCase):
             for channel in range(3):
                 signed, _ = extract_amplitude_and_phase(M[channel], phase_ref)
                 self.assertEqual(sign_changes(signed), sign_changes(amp[channel]))
+
+
+def _cupy():
+    """CuPy when a GPU can be used, else ``None``."""
+    try:
+        import cupy
+
+        return cupy if cupy.cuda.runtime.getDeviceCount() > 0 else None
+    except Exception:
+        return None
+
+
+@unittest.skipUnless(_cupy(), "needs a GPU")
+class GPUZeroCrossingTest(NativeZeroCrossingTest):
+    """The same on a GPU, where many threads share the samples of one source."""
+
+    backend, xp = "gpu", _cupy()
+
+    def test_as_on_the_cpu(self):
+        """Also with more samples than threads, up to the last sample."""
+        other = type("OnTheCPU", (NativeZeroCrossingTest,), {})
+        other.setUpClass()
+        for n in (N, 200):
+            for zero in (17.3, n - 1.7):
+                here = self.extract(lambda s: s - zero, n)
+                there = other().extract(lambda s: s - zero, n)
+                for a, b in zip(here, there):
+                    np.testing.assert_allclose(a, b, rtol=0, atol=1e-9 * np.abs(b).max())
 
 
 @unittest.skipUnless(HAS_JAX, "needs jax")
