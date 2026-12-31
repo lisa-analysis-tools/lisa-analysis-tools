@@ -2007,6 +2007,16 @@ class StageBGroupSpec:
         )
 
 
+def _free_unused_blocks(xp) -> None:
+    """Give the memory that CuPy holds but does not use back to the GPU.
+
+    The F-statistic kernels allocate outside CuPy and cannot use its cached blocks.
+    """
+    pool = getattr(xp, "get_default_memory_pool", None)
+    if pool is not None:
+        pool().free_all_blocks()
+
+
 def run_stage_b_group(spec: StageBGroupSpec, call_fstat: Callable, *, xp):
     """Sweep ONE stage-B group (or one rank's box range of it).
 
@@ -2946,7 +2956,13 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
             fdot_axis=_fdot_axis, c_t=_c_t,
         )
         runner = sweep_runner if sweep_runner is not None else run_stage_b_group
-        grids_g.append(runner(spec, call_fstat, xp=xp))  # beta = 1: logp = F
+        grid = runner(spec, call_fstat, xp=xp)           # beta = 1: logp = F
+        if n_groups > 1:
+            # A finished group waits on the host. Together with the cell weights built
+            # below, all groups of the whole-galaxy grid took 42 GB of the GPU.
+            grid = _to_host(grid)
+            _free_unused_blocks(xp)
+        grids_g.append(grid)
         mc_ax_g.append(mc_ax)
         n_mc_g.append(n_Mc)
 
@@ -2976,10 +2992,12 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
             sub_w = np.asarray(box_w, dtype=float)[a:b]
             if not np.any(sub_w > 0):
                 sub_w = None  # zero-mass group: equal inside, never drawn
+        # to the GPU one group at a time: with ``keep_nodes`` off only its cell weights stay
         comps.append(StackedFStatProposal4D(
-            grids_g[gi], f0_los[a:b], f0_dxs[a:b], mc_ax_g[gi],
+            xp.asarray(grids_g[gi]), f0_los[a:b], f0_dxs[a:b], mc_ax_g[gi],
             alpha_ax_g[gi], sd_ax_g[gi], weights=sub_w,
             mem_budget_mb=mem_budget))
+        _free_unused_blocks(xp)
     stacked = GroupedStackedFStatProposal(comps, box_weights=box_w)
     _sizes = np.diff(g_edges).astype(int)
     _tot_gb = sum(float(np.prod(g.shape)) for g in grids_g) * 8 / 1e9
