@@ -32,6 +32,24 @@ def noise(settings):
     return XYZ2SensitivityMatrix(settings, model="scirdv1")
 
 
+class LikeCupy:
+    """NumPy under the name of CuPy, which takes arrays only: a number is an error."""
+
+    __name__ = "cupy"
+
+    def __getattr__(self, name):
+        function = getattr(np, name)
+        if name not in ("atleast_1d", "sqrt", "rint", "where"):
+            return function
+
+        def only_arrays(first, *others):
+            if not isinstance(first, np.ndarray):
+                raise TypeError(f"{name}: got a {type(first).__name__}")
+            return function(first, *others)
+
+        return only_arrays
+
+
 class SNRWhereNoiseVanishesTest(unittest.TestCase):
     def of(self, settings, **kwargs):
         return diagnostic.snr(signal(settings, **kwargs), psd=noise(settings))
@@ -70,6 +88,13 @@ class SNRWhereNoiseVanishesTest(unittest.TestCase):
         ):
             with self.subTest(name), self.assertWarnsRegex(UserWarning, LOW):
                 call()
+
+    def test_the_numbers_that_a_gpu_returns(self):
+        settings = grid(min_freq=0.0)
+        h, n = signal(settings), noise(settings)
+        with mock.patch.object(diagnostic, "get_array_module", return_value=LikeCupy()), \
+                self.assertWarnsRegex(UserWarning, LOW):
+            diagnostic._warn_if_noise_vanishes(h, np.float64(2e4), psd=n)
 
     def test_a_wavelet_grid_with_thin_layers(self):
         N, dt = 2**16, 5.0

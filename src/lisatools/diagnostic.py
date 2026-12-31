@@ -793,6 +793,8 @@ def _warn_if_noise_vanishes(sig, optimal_snr, basis_settings=None, *args, **kwar
     # A grid in time has no frequencies, and an array of JAX may have no values yet.
     if f is None or xp.__name__ not in ("numpy", "cupy"):
         return
+    # The value for a single signal is a number, also on a GPU: go on with NumPy.
+    total = np.atleast_1d(asnumpy(optimal_snr))
     for bad, where, remedy in (
         (f < 1e-4, "below 0.1 mHz", "min_freq=1e-4"),
         ((f > 1e-4) & (abs(f - null * xp.rint(f / null)) < 1e-4),
@@ -802,8 +804,7 @@ def _warn_if_noise_vanishes(sig, optimal_snr, basis_settings=None, *args, **kwar
             continue
         rest = xp.where(bad[:, None] if isinstance(settings, domains.WDMSettings) else bad, 0.0, sig.arr)
         rest = type(sig)(rest, settings)
-        without = asnumpy(xp.atleast_1d(xp.sqrt(inner_product(rest, rest, settings, *args, **kwargs).real)))
-        total = asnumpy(xp.atleast_1d(optimal_snr))
+        without = np.sqrt(np.atleast_1d(asnumpy(inner_product(rest, rest, settings, *args, **kwargs).real)))
         share = np.where(total > 0.0, 1.0 - (without / np.where(total > 0.0, total, 1.0)) ** 2, 0.0)
         worst = int(np.argmax(share))
         if share[worst] > 0.1:
