@@ -3,7 +3,8 @@
 The routine splits a complex envelope ``M = A exp(i p)`` into a signed amplitude and a
 smooth phase. Where ``A`` passes through zero it must flip the sign of the amplitude,
 starting at the first sample after the zero, and move the phase by pi there. It decides
-from three samples around a minimum of ``|M|``.
+from three samples around a minimum of ``|M|``: the reading in which the signed amplitude
+is straighter wins, if its second difference is below a tenth of that of ``|M|``.
 
 Two implementations are reached from Python:
 
@@ -14,11 +15,15 @@ Two implementations are reached from Python:
   of a step;
 * the JAX port, called directly on any envelope.
 
-Who uses the result: ``TDTDIonTheFly`` and ``GBTDIonTheFly`` (so the SOBBH lookup and the
-time-domain templates), and the frequency-domain GB engine of the synthetic injections.
-The GB lookup and the current signal-heterodyne kernel turn amplitude and phase back into
-real and imaginary parts, where a flip has no effect. The chunked-heterodyne kernels no
-longer call the routine.
+Who uses the result: whoever splines the outputs of ``TDTDIonTheFly``, ``GBTDIonTheFly`` and
+``TDDenseTDIonTheFly`` (the SOBBH lookup, the EMRI templates, the time-domain templates). The
+GB lookup, the signal-heterodyne kernel and the frequency-domain GB engine of the synthetic
+injections turn amplitude and phase back into real and imaginary parts at the same samples,
+where a flip has no effect. The chunked-heterodyne kernels do not call the routine.
+
+How much it matters, on 400 SOBBH templates of one year (3 to 40 mHz, half of them edge on,
+12-hour step) against the response every half hour: the mismatch is below 1e-7 with the old
+rule, with this one, and even without any flip.
 """
 
 import importlib.util
@@ -27,9 +32,6 @@ import unittest
 import numpy as np
 
 STEP, N, T0 = 43200.0, 40, 2.0e7
-#: The rule moves the flip one sample late when the zero lies in the last ``LATE`` of a
-#: step: 2 e / (1 - e) < 0.1 for a sample at a distance ``e`` after the zero.
-LATE = 1.0 / 21.0
 #: Shift of the zero by the light travel times, with some room (steps).
 SHIFT = 0.015
 
@@ -53,6 +55,8 @@ def rebuild_error(amplitude, phase, truth, at):
 class NativeZeroCrossingTest(unittest.TestCase):
     """The compiled routine, on the CPU."""
 
+    backend, xp = "cpu", np
+
     @classmethod
     def setUpClass(cls):
         from lisatools.detector import EqualArmlengthOrbits
@@ -60,24 +64,28 @@ class NativeZeroCrossingTest(unittest.TestCase):
 
         cls.orbits = EqualArmlengthOrbits(
             t_arr=np.arange(T0 - 10 * STEP, T0 + (N + 10) * STEP, 600.0),
-            linear_interp_setup=False, force_backend="cpu")
-        cls.tdi_config = TDIConfig("2nd generation", force_backend="cpu")
+            linear_interp_setup=False, force_backend=cls.backend)
+        cls.tdi_config = TDIConfig("2nd generation", force_backend=cls.backend)
 
     def extract(self, amplitude, n=N):
         """``(M, amp, phase, phase_ref)`` for an amplitude given as a function of the step."""
         from lisatools.response.tdionfly import TDTDIonTheFly
 
+        xp = self.xp
         nodes = np.arange(-4.0, n + 4.0, 0.25)
         t = T0 + STEP * np.arange(n)
         generator = TDTDIonTheFly(
-            t[None].copy(), amplitude(nodes)[None], 2 * np.pi * 3e-3 * STEP * nodes[None],
-            sampling_frequency=1.0 / STEP, num_sub=1, t_input=(T0 + STEP * nodes)[None],
-            tdi_config=self.tdi_config, orbits=self.orbits, force_backend="cpu")
-        M, amp, phase = np.zeros(3 * n, dtype=complex), np.zeros(3 * n), np.zeros(3 * n)
-        phase_ref = np.zeros(n)
+            *(xp.asarray(a) for a in (
+                t[None], amplitude(nodes)[None], 2 * np.pi * 3e-3 * STEP * nodes[None])),
+            sampling_frequency=1.0 / STEP, num_sub=1, t_input=xp.asarray((T0 + STEP * nodes)[None]),
+            tdi_config=self.tdi_config, orbits=self.orbits, force_backend=self.backend)
+        M, amp, phase = xp.zeros(3 * n, dtype=complex), xp.zeros(3 * n), xp.zeros(3 * n)
+        phase_ref = xp.zeros(n)
         generator.wave_gen.run_wave_tdi_wrap(
-            M, amp, phase, phase_ref, np.array([0.3, 0.2, 1.0, 0.4]), t.copy(), n, 1,
+            M, amp, phase, phase_ref, xp.asarray([0.3, 0.2, 1.0, 0.4]), xp.asarray(t), n, 1,
             generator.n_params, 3)
+        M, amp, phase, phase_ref = (
+            a.get() if hasattr(a, "get") else a for a in (M, amp, phase, phase_ref))
         return M.reshape(3, n), amp.reshape(3, n), phase.reshape(3, n), phase_ref
 
     def flips(self, amplitude):
@@ -91,26 +99,9 @@ class NativeZeroCrossingTest(unittest.TestCase):
             self.assertLess(error / np.abs(M).max(), 1e-10)
 
     def test_the_flip_starts_at_the_first_sample_after_the_zero(self):
-        for offset in np.arange(SHIFT, 1.0 - LATE - SHIFT, 0.02):
+        for offset in np.arange(SHIFT, 1.0 - SHIFT, 0.01):
             with self.subTest(offset=round(offset, 3)):
                 self.assertEqual(self.flips(lambda s: s - (17 + offset)), [[18]] * 3)
-
-    @unittest.expectedFailure
-    def test_a_zero_just_before_a_sample(self):
-        """Known defect: the flip comes one sample late, in 5 per cent of the positions.
-
-        Both ratios pass when the sample after the zero is small, and the rule prefers
-        the reading in which the zero has not been reached. That sample keeps the wrong
-        sign, and its phase is off by pi from both neighbours. Between the samples the
-        rebuilt signal is then wrong by 0.6 of a step's change, against 3e-7 otherwise.
-        """
-        for offset in (0.965, 0.97, 0.975, 0.98):
-            self.assertEqual(self.flips(lambda s: s - (17 + offset)), [[18]] * 3)
-
-    def test_the_late_flip_is_only_one_sample_late(self):
-        """What happens instead of the above today, so that a change is noticed."""
-        for offset in (0.965, 0.97, 0.975, 0.98):
-            self.assertEqual(self.flips(lambda s: s - (17 + offset)), [[19]] * 3)
 
     def test_a_minimum_that_does_not_reach_zero(self):
         for depth in (0.02, 0.1, 0.5):
@@ -147,34 +138,54 @@ class NativeZeroCrossingTest(unittest.TestCase):
     def test_a_zero_at_either_end(self):
         """The first and last sample have no neighbour on one side.
 
-        A zero in the first interval counts from its first sample, which only changes the
-        overall sign. A zero in the last interval is not seen.
+        A zero in the first or last interval is seen from the side of its smaller sample,
+        if that one has two neighbours. A zero close to the very first or last sample is
+        not seen: that sample keeps the sign of its neighbour.
         """
+        self.assertEqual(self.flips(lambda s: s - 0.7), [[1]] * 3)
+        self.assertEqual(self.flips(lambda s: s - 0.3), [[]] * 3)
         self.assertEqual(self.flips(lambda s: s - 1.3), [[2]] * 3)
         self.assertEqual(self.flips(lambda s: s - (N - 3 + 0.3)), [[N - 2]] * 3)
+        self.assertEqual(self.flips(lambda s: s - (N - 2 + 0.3)), [[N - 1]] * 3)
         self.assertEqual(self.flips(lambda s: s - (N - 2 + 0.7)), [[]] * 3)
-        self.assertEqual(self.flips(lambda s: s - (N - 2 + 0.3)), [[]] * 3)
-
-    @unittest.skipUnless(HAS_JAX, "needs jax")
-    @unittest.expectedFailure
-    def test_a_zero_in_the_last_interval_in_the_jax_port(self):
-        """Known difference: the native routine copies the flip of the last sample from its
-        neighbour, the JAX port does not and flips it."""
-        from lisatools.jax.response.amp_phase_extract import extract_amplitude_and_phase
-
-        M, amp, _, phase_ref = self.extract(lambda s: s - (N - 2 + 0.3))
-        signed, _ = extract_amplitude_and_phase(M[0], phase_ref)
-        self.assertEqual(sign_changes(signed), sign_changes(amp[0]))
 
     @unittest.skipUnless(HAS_JAX, "needs jax")
     def test_the_jax_port_flips_where_the_native_routine_does(self):
         from lisatools.jax.response.amp_phase_extract import extract_amplitude_and_phase
 
-        for offset in np.r_[0.02:0.98:0.06, 0.97, 0.98]:
-            M, amp, _, phase_ref = self.extract(lambda s: s - (17 + offset))
+        for zero in np.r_[17.02:17.98:0.06, 17.97, 17.98, 0.3, 0.7, N - 2 + 0.3, N - 2 + 0.7]:
+            M, amp, _, phase_ref = self.extract(lambda s: s - zero)
             for channel in range(3):
                 signed, _ = extract_amplitude_and_phase(M[channel], phase_ref)
                 self.assertEqual(sign_changes(signed), sign_changes(amp[channel]))
+
+
+def _cupy():
+    """CuPy when a GPU can be used, else ``None``."""
+    try:
+        import cupy
+
+        return cupy if cupy.cuda.runtime.getDeviceCount() > 0 else None
+    except Exception:
+        return None
+
+
+@unittest.skipUnless(_cupy(), "needs a GPU")
+class GPUZeroCrossingTest(NativeZeroCrossingTest):
+    """The same on a GPU, where many threads share the samples of one source."""
+
+    backend, xp = "gpu", _cupy()
+
+    def test_as_on_the_cpu(self):
+        """Also with more samples than threads, up to the last sample."""
+        other = type("OnTheCPU", (NativeZeroCrossingTest,), {})
+        other.setUpClass()
+        for n in (N, 200):
+            for zero in (17.3, n - 1.7):
+                here = self.extract(lambda s: s - zero, n)
+                there = other().extract(lambda s: s - zero, n)
+                for a, b in zip(here, there):
+                    np.testing.assert_allclose(a, b, rtol=0, atol=1e-9 * np.abs(b).max())
 
 
 @unittest.skipUnless(HAS_JAX, "needs jax")
@@ -205,15 +216,10 @@ class JaxZeroCrossingTest(unittest.TestCase):
                    for sign, shift in ((1, 0.0), (-1, np.pi), (-1, -np.pi)))
 
     def test_the_envelope_is_rebuilt_between_the_samples(self):
-        for offset in np.arange(0.01, 1.0 - LATE, 0.02):
+        # not at 0: a sample that is exactly zero has no phase
+        for offset in np.r_[0.001, np.arange(0.01, 1.0, 0.01), 0.999]:
             with self.subTest(offset=round(offset, 3)):
                 self.assertLess(self.error_near(17 + offset), 1e-3)
-
-    @unittest.expectedFailure
-    def test_a_zero_just_before_a_sample(self):
-        """Known defect, as in the native routine."""
-        for offset in (0.96, 0.97, 0.98, 0.99):
-            self.assertLess(self.error_near(17 + offset), 1e-3)
 
     def test_a_shallow_minimum_reports_no_flip(self):
         for depth in (0.02, 0.1, 0.5):

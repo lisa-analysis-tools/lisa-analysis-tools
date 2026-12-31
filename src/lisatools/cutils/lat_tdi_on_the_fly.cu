@@ -1114,7 +1114,8 @@ void LISATDIonTheFly::new_extract_amplitude_and_phase(int *count, bool *fix_coun
     CUDA_SYNC_THREADS;
     for (int i = (start + 1); i < Ns - 1; i += incr)
     {   
-        is_min = (As[i] < As[i - 1]) && (As[i] < As[i + 1]);
+        // <= : the two samples around a zero can be equally large
+        is_min = (As[i] < As[i - 1]) && (As[i] <= As[i + 1]);
 
         // printf("CHECKIT2 %d %e %d\n", i, As[i], is_min);
         if (is_min)
@@ -1124,10 +1125,9 @@ void LISATDIonTheFly::new_extract_amplitude_and_phase(int *count, bool *fix_coun
             dA3 = -As[i + 1] + As[i - 1] + 2.0*As[i];  //second derivative if i first negative value
             test1 = (abs(dA2/dA1) < 0.1);
             test2 = (abs(dA3/dA1) < 0.1);
-            // TODO: check this. 
-            if (test1)
+            // Both hold when sample i is close to the zero. The straighter reading is right.
+            if (test1 && (fabs(dA2) <= fabs(dA3)))
             {
-                // NEED TO BE CAREFUL HERE
                 count[i + 1] = 1;
             }
             else if (test2)
@@ -1147,17 +1147,10 @@ void LISATDIonTheFly::new_extract_amplitude_and_phase(int *count, bool *fix_coun
     // re-do the whole length [start, Ns-1) and race on the same shared
     // addresses; harmless on CPU where incr == 1 but huge wasted work on
     // GPU and a memory-consistency risk).
-    for (int i = start; i < Ns - 1; i += incr)
+    for (int i = start; i < Ns; i += incr)
     {
         flip[i] = pow(-1., count[i]);
         pjump[i] = count[i] * M_PI;
-    }
-    CUDA_SYNC_THREADS;
-
-    if (THREAD_ZERO)
-    {
-        flip[Ns-1]  = flip[Ns-2];
-        pjump[Ns-1] = pjump[Ns-2];
     }
     CUDA_SYNC_THREADS;
 
