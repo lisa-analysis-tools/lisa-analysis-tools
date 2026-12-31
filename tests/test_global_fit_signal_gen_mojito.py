@@ -36,7 +36,7 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SETTINGS_DIR = os.path.join(_REPO, "global_fit_input")
 _SETTINGS_FILE = os.path.join(_SETTINGS_DIR, "full_year_combined_global_fit_settings.py")
 
-DEFAULT_CACHE = "/Users/mkatz/.mojito_cache/brickmarket/mojito_light_v1_0_0/"
+DEFAULT_CACHE = os.path.expanduser("~/.mojito_cache/brickmarket/mojito_light_v1_0_0/")
 MOJITO_DATA_PATH = os.environ.get("MOJITO_DATA_PATH", DEFAULT_CACHE)
 GF_TEST_SOURCE = os.environ.get("GF_TEST_SOURCE", "mbh").lower()
 

@@ -36,6 +36,11 @@ jobs:
       OPENBLAS_NUM_THREADS: "1"
       MPLBACKEND: Agg
       JAX_PLATFORMS: cpu
+      # small real fits, which the test files skip without these switches
+      RUN_GF_SMOKE: "1"
+      RUN_GF_GB_SMOKE: "1"
+      RUN_GF_PARA_INTEGRATION: "1"
+      LAT_SLOW_TESTS: "1"
     steps:
       - name: Get the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
