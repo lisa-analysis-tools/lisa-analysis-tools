@@ -3719,11 +3719,10 @@ def _vert_ladder_pass(L, occupied, scorable, dbeta, log_u, xp, veto=None):
     TWO KINDS OF PAIR ARE NOT PROPOSED, and the pass goes on below them with
     the cell of the colder rung:
 
-    * two empty cells (``empty``). They are the same cell twice, so swapping
-      them is always accepted and changes nothing. Counted as proposals they
-      would hide the real pairs: at 24 rungs a sparse column has some twenty of
-      them against one to three real ones, the measured acceptance of the band
-      would go to 1 and ``_adapt_band_temps`` would pull its ladder together;
+    * two empty cells (``empty``). They are the same cell twice: a swap would
+      always be accepted and change nothing. They are counted on their own and
+      are no tries for the ladder adaptation, by the owner's decision; the
+      reason is in :meth:`GBSpecialBase._adapt_band_temps`;
     * a total is not known (``unpriced``, from ``scorable``): the pair is left
       out, not guessed. Nothing gets past such a rung.
 
@@ -23361,6 +23360,21 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         new moves. A band whose clock is at 0, or in which no swap was tried,
         keeps its ladder to the last bit.
 
+        PAIRS OF TWO EMPTY CELLS COUNT AS NOT ACCEPTED, on purpose (owner's
+        decision of 2026-12-30). The vertical counts hold the swaps with a
+        source on at least one side, and a pair without any such try in a
+        proposal enters with ratio 0. Such a swap could also be called an
+        accepted one, because the two likelihoods are equal. But near the
+        temperature where the rungs of a band change from filled to empty, most
+        pairs are empty twice. Counted as accepted they bring every ratio close
+        to 1 while few of the real swaps there succeed, and the ladder adapts
+        much less. In a model of one band a state then gets from the hottest
+        rung to the cold chain and back two to eight times less often (a binary
+        is found for the first time as soon, or a little sooner). The permuted
+        swaps (:meth:`run_tempering`) do count them as accepted; the long runs
+        use those only for the verification binaries, whose ladders are never
+        partly empty.
+
         TODO: change temperature adaptation.
 
         The decay uses the move's ``temperature_control`` (``adaptation_lag``,
@@ -23377,7 +23391,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             band_swaps_accepted (array-like): ``(num_bands, ntemps - 1)``
                 accepted swaps per band and adjacent rung pair.
             band_swaps_proposed (array-like): Same shape, proposed swaps
-                (0 entries are treated as 1, so they adapt at ratio 0).
+                (0 entries are treated as 1, so they adapt at ratio 0, see
+                above).
         """
         # ---- ARRAY-MODULE COERCION (job 627, rj_replace) -----------------
         # BOTH orchestrated callers pool their per-(band, rung) counts on

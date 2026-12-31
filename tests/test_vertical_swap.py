@@ -1366,8 +1366,8 @@ class AllRungTablesTest(unittest.TestCase):
         ``paccept >= log(u)`` with log(u) <= 0, i.e. ALWAYS TRUE. Left in,
         every such pair is counted proposed AND accepted into the arrays
         _adapt_band_temps consumes, so a sparse column at ntemps=24 would
-        contribute ~20 always-accept pairs against 1-3 real ones and
-        collapse the band's ladder."""
+        contribute ~20 always-accept pairs against 1-3 real ones, and the
+        band's ladder would hardly adapt any more."""
         L_empty_a = L_empty_b = -1234.5
         b_cold, b_hot = 1.0, 0.5
         paccept = (b_cold - b_hot) * (L_empty_a - L_empty_b)

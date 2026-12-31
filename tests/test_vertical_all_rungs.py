@@ -17,8 +17,9 @@ tests/test_vertical_swap.py. Two ways in which this goes silently wrong:
 1. **empty<->empty pairs must never be proposed.** Identical totals give
    ``paccept == 0.0`` and ``acc = paccept >= log u`` accepts that
    unconditionally; at ntemps=24 a sparse column would contribute ~20
-   always-accept pairs against 1-3 real ones and drive the band's measured
-   acceptance to ~1, collapsing its ladder via ``_adapt_band_temps``.
+   always-accept pairs against 1-3 real ones. The measured acceptance of the
+   band would go to ~1 whatever the real swaps do, and its ladder would hardly
+   adapt any more (``_adapt_band_temps``).
 2. **a rung without a known total must be dropped, not guessed.** A wrong
    total is a silently mis-weighted swap. But an empty rung always has one:
    nothing can pass a rung that is dropped.
