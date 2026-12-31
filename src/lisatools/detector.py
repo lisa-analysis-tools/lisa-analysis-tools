@@ -37,8 +37,10 @@ __all__ = [
     "Orbits", "proposal", "sangria", "sangria_v2", "scirdv1",
 ]
 
+import hashlib
 import os
 import warnings
+import weakref
 from abc import ABC, abstractmethod
 from copy import copy, deepcopy
 from dataclasses import dataclass
@@ -139,6 +141,24 @@ def _measured_frame(x: np.ndarray, v: np.ndarray) -> Optional[str]:
         if _rotate(normal, frame, "ecliptic")[2] > np.cos(np.radians(5.0)) * size:
             return frame
     return None
+
+
+class _OrbitTables:
+    """The tables of an orbit file on one grid. Orbits that need the same ones share them.
+
+    They are large (0.8 GB for the default grid of a packaged file) and nobody changes them.
+    """
+
+    def __init__(self, t, ltt, x, n):
+        self.t, self.ltt, self.x, self.n = t, ltt, x, n
+        self.v = None       # made when somebody asks for it
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+#: The tables in use. An entry goes away with the last orbits that hold it.
+_TABLES = weakref.WeakValueDictionary()
 
 
 class Orbits(LISAToolsParallelModule, ABC):
@@ -271,7 +291,18 @@ class Orbits(LISAToolsParallelModule, ABC):
         out.frame = frame
         out._configure_kwargs = dict(self._configure_kwargs)
         out.configured = False
+        out._tables = out._pycppdetector_args = None
         out._setup()
+        return out
+
+    def __deepcopy__(self, memo):
+        """A copy that shares the tables in the memory of the computer; nobody changes them."""
+        for value in (*vars(self).values(), *(getattr(self, "_pycppdetector_args", None) or ())):
+            if isinstance(value, np.ndarray):
+                memo[id(value)] = value
+        out = type(self).__new__(type(self))
+        memo[id(self)] = out
+        out.__dict__.update(deepcopy(self.__dict__, memo))
         return out
 
     @property
@@ -438,13 +469,7 @@ class Orbits(LISAToolsParallelModule, ABC):
     def t(self) -> np.ndarray:
         """Configured time array."""
         self._check_configured()
-        return self._t
-
-    @t.setter
-    def t(self, t: np.ndarray):
-        """Set configured time array."""
-        assert isinstance(t, np.ndarray) and t.ndim == 1
-        self._t = t
+        return self._tables.t
 
     @property
     def sc_t(self) -> np.ndarray:
@@ -460,49 +485,27 @@ class Orbits(LISAToolsParallelModule, ABC):
     def ltt(self) -> np.ndarray:
         """Light travel times [s] on the configured grid, shape ``(size, 6)`` in ``LINKS`` order."""
         self._check_configured()
-        return self._ltt
-
-    @ltt.setter
-    def ltt(self, ltt: np.ndarray) -> np.ndarray:
-        """Check a light-travel-time array against the grid; does NOT store it.
-
-        Only asserts ``ltt.shape[0] == len(self.t)``. :meth:`_configure` writes ``_ltt``
-        directly.
-        """
-        assert ltt.shape[0] == len(self.t)
+        return self._tables.ltt
 
     @property
     def n(self) -> np.ndarray:
         """Link unit vectors on the configured grid, shape ``(size, 6, 3)`` in ``LINKS`` order."""
         self._check_configured()
-        return self._n
-
-    @n.setter
-    def n(self, n: np.ndarray) -> np.ndarray:
-        """No-op setter: the value is discarded (:meth:`_configure` writes ``_n`` directly)."""
-        return self._n
+        return self._tables.n
 
     @property
     def x(self) -> np.ndarray:
         """Spacecraft positions [m] on the configured grid, shape ``(size, 3, 3)`` (S/C, xyz)."""
         self._check_configured()
-        return self._x
-
-    @x.setter
-    def x(self, x: np.ndarray) -> np.ndarray:
-        """No-op setter: the value is discarded (:meth:`_configure` writes ``_x`` directly)."""
-        return self._x
+        return self._tables.x
 
     @property
     def v(self) -> np.ndarray:
         """Spacecraft velocities [m/s] on the configured grid, shape ``(size, 3, 3)``."""
         self._check_configured()
-        return self._v
-
-    @v.setter
-    def v(self, v: np.ndarray) -> np.ndarray:
-        """No-op setter: the value is discarded (:meth:`_configure` writes ``_v`` directly)."""
-        return self._v
+        if self._tables.v is None:
+            self._tables.v = self._on_grid(self.v_base, self._tables.t)
+        return self._tables.v
 
     @property
     def average_ltt(self) -> float:
@@ -561,9 +564,10 @@ class Orbits(LISAToolsParallelModule, ABC):
         If nothing is provided, the base points are used (and no backend arguments are built,
         so :attr:`pycppdetector` is unavailable).
 
-        Sets ``t``, ``_ltt``, ``_x``, ``_n``, ``_v``, ``dt``, ``configured = True`` and
-        :attr:`pycppdetector_args`. The backend grid starts at the configured grid's first
-        node.
+        Sets ``dt``, ``configured = True``, the tables behind ``t``, ``ltt``, ``x``, ``n`` and
+        ``v``, and :attr:`pycppdetector_args`. The backend grid starts at the configured grid's
+        first node. Orbits of the same file on the same grid share one set of tables
+        (``LISATOOLS_ORBITS_CACHE=0``: each has its own).
 
         Args:
             t_arr: New time array; must lie inside the file's time span (asserted). Its step
@@ -608,18 +612,17 @@ class Orbits(LISAToolsParallelModule, ABC):
             make_cpp = False
             t_arr = self.t_base
 
-        x_new = t_arr.copy()
-        self.t = t_arr.copy()
-
-        # use base quantities, and interpolate to prepare new arrays accordingly
-        for which in ["ltt", "x", "n", "v"]:
-            arr = getattr(self, which + "_base")
-            arr_tmp = arr.reshape(self.size_base, -1)
-            arr_out_tmp = np.zeros((len(x_new), arr_tmp.shape[-1]))
-            for i in range(arr_tmp.shape[-1]):
-                arr_out_tmp[:, i] = interpolate.CubicSpline(x_orig, arr_tmp[:, i])(x_new)
-            arr_out = arr_out_tmp.reshape((len(x_new),) + arr.shape[1:])
-            setattr(self, "_" + which, arr_out)
+        # interpolate the tables of the file, or take those of other orbits
+        key = self._tables_key(t_arr)
+        tables = _TABLES.get(key) if key is not None else None
+        if tables is None:
+            t_arr = t_arr.copy()
+            tables = _OrbitTables(
+                t_arr, *(self._on_grid(arr, t_arr) for arr in (self.ltt_base, self.x_base, self.n_base))
+            )
+            if key is not None:
+                _TABLES[key] = tables
+        self._tables = tables
 
         # make sure base spacecraft and link inormation is ready
         lsr = np.asarray(self.link_space_craft_r).copy().astype(np.int32)
@@ -649,9 +652,10 @@ class Orbits(LISAToolsParallelModule, ABC):
                 t_cpp_start,
                 dt,
                 len(self.t),
-                self.xp.asarray(self.n.flatten().copy()),
-                self.xp.asarray(self.ltt.flatten().copy()),
-                self.xp.asarray(self.x.flatten().copy()),
+                # on the CPU these are the tables themselves
+                self.xp.asarray(self.n.reshape(-1)),
+                self.xp.asarray(self.ltt.reshape(-1)),
+                self.xp.asarray(self.x.reshape(-1)),
                 self.xp.asarray(ll),
                 self.xp.asarray(lsr),
                 self.xp.asarray(lse),
@@ -661,6 +665,24 @@ class Orbits(LISAToolsParallelModule, ABC):
         else:
             self.pycppdetector_args = None
             self.dt = dt
+
+    def _on_grid(self, arr, t_new) -> np.ndarray:
+        """A table of the file at the times ``t_new``, with a cubic spline for each column."""
+        t_file, columns = self.t_base, arr.reshape(self.size_base, -1)
+        out = np.zeros((len(t_new), columns.shape[-1]))
+        for i in range(columns.shape[-1]):
+            out[:, i] = interpolate.CubicSpline(t_file, columns[:, i])(t_new)
+        return out.reshape((len(t_new),) + arr.shape[1:])
+
+    def _tables_key(self, t_arr) -> Optional[tuple]:
+        """What the tables depend on. ``None``, not to share them, for a class that reads them elsewhere."""
+        if os.environ.get("LISATOOLS_ORBITS_CACHE", "1") == "0" or any(
+            getattr(type(self), name) is not getattr(Orbits, name)
+            for name in ("open", "_setup", "t_base", "ltt_base", "x_base", "n_base", "v_base")
+        ):
+            return None
+        return (self.filename, os.stat(self.filename).st_mtime_ns, self._file_frame, self.frame,
+                self.t0, self.size_base, self.dt_base, hashlib.sha1(t_arr).hexdigest())
 
     @property
     def dt(self) -> float:
