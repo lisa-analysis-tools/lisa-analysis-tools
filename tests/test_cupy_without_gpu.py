@@ -85,6 +85,19 @@ class CupyWithoutGPUTest(unittest.TestCase):
                     assert resolve_compute(False, "cuda12x", None) == (None, "cpu")
                 """, DEVICES=devices)
 
+    def test_the_moves_of_galactic_binaries_make_arrays_that_fit(self):
+        code = """
+            import cupy, numpy
+            from lisatools.globalfit.moves import gbbands, gbspecialstretch
+            from lisatools.globalfit.stock.erebor.common import resolve_compute
+            resolve_compute({use_gpu}, "cuda12x", None)
+            assert gbbands.cp is gbspecialstretch.cp is {expected}, gbbands.cp
+        """
+        for use_gpu, devices, expected in ((None, {}, "numpy"), (False, {}, "numpy"),
+                                           (None, {"DEVICES": "1"}, "cupy")):
+            with self.subTest(use_gpu=use_gpu, devices=devices):
+                self.run_code(code.format(use_gpu=use_gpu, expected=expected), **devices)
+
     def test_a_fit_that_wants_the_cpu_says_nothing(self):
         said = self.run_code("""
             from lisatools.globalfit.stock import erebor
