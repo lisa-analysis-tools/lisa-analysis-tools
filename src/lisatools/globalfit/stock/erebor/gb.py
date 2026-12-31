@@ -827,6 +827,11 @@ class GBSettings(Settings):
         cap_overlap_frac: Overlap of neighbouring cap cells, in ``[0, 0.5)``
             (0 = exact partition; forced off at divisor 1). Env
             ``GB_CAP_OVERLAP_FRAC``. Default 0.0; launchers 0.
+        sighet_gate_center: Centre of the region that an in-model block may
+            not leave while the signal heterodyne scores it: ``"random"``, drawn
+            for every block, or ``"start"``, the source itself (too narrow
+            posteriors; only to repeat an old run). For the verification
+            binaries too. Env ``GB_SIGHET_GATE_CENTER``. Default ``"random"``.
         wdm_band_slab_layers: WDM layers of each per-band buffer slab: 0 =
             auto (band span + 2 x (margin + guard), with a margin of 2 layers
             or what the data length asks for), ``N > 0`` explicit, ``None``
@@ -1633,6 +1638,14 @@ class GBSettings(Settings):
     # Env: GB_CAP_OVERLAP_FRAC.
     cap_overlap_frac: float = dataclasses.field(
         default_factory=env_default("GB_CAP_OVERLAP_FRAC", 0.0, float)
+    )
+    # Trust region of the signal heterodyne (GB and VGB in-model steps): its
+    # centre is drawn anew for every block ("random"), or is the source itself
+    # as until the end of 2026 ("start"), which made the posteriors of the
+    # frequency derivative about 10 % too narrow. See
+    # GBSpecialBase._sighet_gate_around.
+    sighet_gate_center: str = dataclasses.field(
+        default_factory=env_default("GB_SIGHET_GATE_CENTER", "random", str)
     )
     # Task-b: narrow per-band WDM slabs. Each per-band sub-band-buffer slab
     # spans a few WDM layers centered on the band instead of the full analysis
