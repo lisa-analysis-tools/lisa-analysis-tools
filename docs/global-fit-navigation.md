@@ -76,7 +76,7 @@ Vocabulary (the user's words; use them):
 | `src/lisatools/globalfit/moves/addremovemove.py` | ~6,000 | grep. |
 | `src/lisatools/globalfit/moves/psdmove.py` | ~4,200 | grep. |
 | `src/lisatools/globalfit/run.py` | ~4,100 | grep `def run_global_fit`, `prepare_main`, `setup_acs`, `_seed_rank_streams`. |
-| `src/lisatools/globalfit/staged/` | ~3,200 | `settings.py` (`V9_SEARCH_STAGE_PROFILES`, `search_stage_profiles`), `compose.py` (`build_fit`), `describe.py` (`describe_recipe`). |
+| `src/lisatools/globalfit/staged/` | ~3,200 | `settings.py` (`V9_SEARCH_STAGE_PROFILES`, `search_stage_profiles`), `compose.py` (`build_fit`, and one function per stage), `describe.py` (`describe_recipe`). |
 | `src/lisatools/globalfit/monitor/_generator.py` | large | a SCRIPT: it runs on import and exits on import. Helpers are pulled out by name (`_short.py`, `_logs.py`). Never `import` it to inspect it. |
 | a `slurm_stdout_<job>.log` | 10^5 to 10^6 lines | grep by tag (section 7). Stream a tar with `tar -xOzf ... | grep` instead of extracting the whole thing. |
 
@@ -753,7 +753,7 @@ sites in the tree are a fair proxy for importance.
 |---|---|
 | understand what a running job is doing | `gf_last_iteration.py` output -> section 3 -> the `[V9-STAGE]` entry lines of the stage -> [`global-fit-deep-dives.md`](global-fit-deep-dives.md) |
 | change a knob for the next launch | the knob's launcher comment block -> who reads it (section 2.3) -> the twin / flagship test that pins it -> `--print-recipe` |
-| add or reorder a stage | `globalfit/staged/` (`settings.py` `search_stage_profiles`, `compose.py` `build_fit`) -> `recipe.py` `Stage` / `SearchStageProfileStep` -> `docs/stock-stages-and-moves.md` -> `tests/test_v9_search_stages.py`, `test_stage_end_rules.py` |
+| add or reorder a stage | `globalfit/staged/` (`settings.py` `search_stage_profiles`, `compose.py` `gb_stages`) -> `recipe.py` `Stage` / `SearchStageProfileStep` -> `docs/stock-stages-and-moves.md` -> `tests/test_v9_search_stages.py`, `test_stage_end_rules.py` |
 | touch the GB valve / stage end | section 4 -> `_ColdBandLnL.judge`, `_update_search_band_shutoff` -> `tests/test_gb_valve_gain.py`, `test_gb_shutoff_persist.py`, `test_valve_release_at_step_entry.py`, `test_stage_end_rules.py` -> replay on a real store copy before shipping (user rule) |
 | touch the F-stat fit | `scripts/fstat_proposal/WALKTHROUGH_fstat_proposal.md`, `FSTAT_FIT_GPU_RUNBOOK.md` -> `sampling/fstat_gridfit.py` (the fit) and `sampling/fstat_proposal.py` (the birth proposal classes, `StackedFStatProposal4D`) -> `docs/superpowers/specs/2026-09-16-parallel-fstat-fit-design.md` -> `tests/test_fstat_*.py` |
 | touch MBH / EMRI / SOBBH scoring | `docs/emri-direct-wdm.md`, `docs/sobbh-wdm-lookup.md`, `docs/superpowers/specs/2026-09-29-mbh-batched-windowed-likelihood-design.md` -> `moves/{mbhbatchedmove,emridirectmove,sobbhspecialmove}.py` -> `stock/erebor/source_runtime.py` -> `docs/eigen-info-routes.md` |
