@@ -158,6 +158,12 @@ slot now claims. Since the sweep also swaps `ll_change_log[t_h] <-> [t_c]`,
 re-pointing `spec` alone gives the correct per-label delta. A two-sided
 swap is wrong here; a no-op silently credits the wrong cell.
 
+**Superseded 2026-12-30.** The rule above is short by the jump of the swap:
+the ledger entry that `led0` stands for belongs to the other label. The
+partner without a slot is always an empty cell, whose total and credit are
+known, so its label has opening values as well (`_ar_move_cell_ll`), and the
+credit is exact with and without a slot.
+
 ## Other required changes
 
 - **Widen `begin_cell_label_window`** (`:16462`) to all rungs of every
