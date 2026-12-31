@@ -146,6 +146,10 @@ no-ops -- `exchange_cell_labels_batch` would match zero rows) and, if
 bit-comparable ladder statistics are wanted, add their deterministic +1/+1
 back analytically the way `_temper_compact_rows_on` does.
 
+**Corrected 2026-12-30.** With the +1/+1 the ladder does not collapse, it
+hardly adapts any more: all ratios are near 1. The pairs stay out of the ladder
+statistics, by the owner's decision; see `_adapt_band_temps`.
+
 ## ☠ Hazard 3 -- `cell_ll_state` must be re-pointed ONE-SIDED
 
 `:15091-15100` swaps `spec/ll0/led0/rep0` between `slots[h]` and
