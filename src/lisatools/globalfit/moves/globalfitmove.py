@@ -1565,7 +1565,8 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             if accepted_out is None:
                 accepted_out = accepted.copy()
             else:
-                accepted_out += accepted
+                # not in place: a user's function may return counts of another type
+                accepted_out = accepted_out + accepted
             midit_checkpoint.maybe_write(
                 state, tag=f"stage={stage} after {name}"
             )
