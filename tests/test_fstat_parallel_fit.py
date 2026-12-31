@@ -6,12 +6,18 @@ sampler), so every number here is a deterministic function of the node grid
 -- which is exactly what makes bit-identity a meaningful assertion.
 
 The goldens in ``tests/data`` were captured from the SERIAL stage B before
-the parallel split existed. They are the single-process regression gate:
-``n_compute == 1`` must stay byte-identical forever.
+the parallel split existed. They are the single-process regression gate.
+Their grid values pass through ``exp``, ``sin`` and ``cos``, whose last bit
+depends on the processor, so a run is compared with them to 1e-12 relative
+and in every other field exactly. The byte-for-byte promise -- a split sweep
+equals the serial one -- holds on one machine: those tests compare with
+:func:`serial_reference`, the serial run made in the same process.
 """
 
+import atexit
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import inspect
 import json
@@ -227,6 +233,32 @@ def assert_npz_identical(tc, path_a, path_b):
                     f"{fa[i]!r} != {fb[i]!r}")
 
 
+def assert_npz_matches_golden(tc, path, golden, rtol=1e-12):
+    """``path`` reproduces a golden recorded on another machine.
+
+    Keys, dtypes, shapes and every array that is not floating point are
+    compared exactly; floating-point arrays to ``rtol``.
+    """
+    with np.load(path, allow_pickle=False) as a, np.load(golden, allow_pickle=False) as b:
+        tc.assertEqual(sorted(a.files), sorted(b.files))
+        for key in sorted(a.files):
+            xa, xb = np.asarray(a[key]), np.asarray(b[key])
+            tc.assertEqual(xa.dtype, xb.dtype, f"{key}: dtype")
+            tc.assertEqual(xa.shape, xb.shape, f"{key}: shape")
+            if np.issubdtype(xa.dtype, np.floating):
+                np.testing.assert_allclose(xa, xb, rtol=rtol, atol=0.0, err_msg=key)
+            else:
+                np.testing.assert_array_equal(xa, xb, err_msg=key)
+
+
+@functools.lru_cache(maxsize=None)
+def serial_reference(grouped):
+    """The npz of the serial stage B on this machine, computed once."""
+    d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    return run_golden(d, grouped=grouped)
+
+
 class GoldenSerialStageBTest(unittest.TestCase):
     """The serial stage B must never move. This is the n_compute==1 gate."""
 
@@ -238,11 +270,13 @@ class GoldenSerialStageBTest(unittest.TestCase):
 
     def test_single_group_matches_the_golden(self):
         got = run_golden(self.d, grouped=False)
-        assert_npz_identical(self, got, GOLDEN_SINGLE)
+        assert_npz_matches_golden(self, got, GOLDEN_SINGLE)
+        assert_npz_identical(self, got, serial_reference(False))
 
     def test_grouped_matches_the_golden(self):
         got = run_golden(self.d, grouped=True)
-        assert_npz_identical(self, got, GOLDEN_GROUPED)
+        assert_npz_matches_golden(self, got, GOLDEN_GROUPED)
+        assert_npz_identical(self, got, serial_reference(True))
 
     def test_the_goldens_cover_both_npz_formats(self):
         with np.load(GOLDEN_SINGLE, allow_pickle=False) as single, \
@@ -309,7 +343,7 @@ class SweepRunnerInjectionTest(unittest.TestCase):
             return G.run_stage_b_group(spec, call_fstat, xp=xp)
 
         got = run_golden(self.d, grouped=True, sweep_runner=runner)
-        assert_npz_identical(self, got, GOLDEN_GROUPED)
+        assert_npz_identical(self, got, serial_reference(True))
         self.assertGreaterEqual(len(seen), 2, "one spec per Mc group")
         for gi, spec in enumerate(seen):
             self.assertEqual(spec.gi, gi)
@@ -372,7 +406,7 @@ class SweepRunnerInjectionTest(unittest.TestCase):
             return np.concatenate(parts, axis=0)
 
         got = run_golden(self.d, grouped=True, sweep_runner=runner)
-        assert_npz_identical(self, got, GOLDEN_GROUPED)
+        assert_npz_identical(self, got, serial_reference(True))
         self.assertGreaterEqual(
             split_count[0], 1,
             "no group took the split path -- this test would pass "
@@ -3294,7 +3328,7 @@ class ParallelStageBGateTest(unittest.TestCase):
     A SPLIT gate, not a row gate: every rank pre-installs its own
     :class:`_StubRefRow` of zeros, so this class never issues
     ``gb_fstat_ref_row`` and the row-keyed scorer is the exact identity here
-    (which is what lets the arm score the stored goldens' own function). The
+    (which is what lets the arm score the serial run's own function). The
     replication itself is gated by :class:`RefRowReplicationTest`, and "every
     rank scored the OWNER's row" byte-for-byte by :class:`EpochFitGateTest` /
     :class:`ReplicaModeEpochFitTest`.
@@ -3346,15 +3380,15 @@ class ParallelStageBGateTest(unittest.TestCase):
 
     def test_two_ranks_are_bit_identical_to_the_serial_fit(self):
         got = self._fanout_run(2, self.d, grouped=True)
-        assert_npz_identical(self, got, GOLDEN_GROUPED)
+        assert_npz_identical(self, got, serial_reference(True))
 
     def test_three_ranks_are_bit_identical_too(self):
         got = self._fanout_run(3, self.d, grouped=True)
-        assert_npz_identical(self, got, GOLDEN_GROUPED)
+        assert_npz_identical(self, got, serial_reference(True))
 
     def test_single_group_split_is_bit_identical(self):
         got = self._fanout_run(2, self.d, grouped=False)
-        assert_npz_identical(self, got, GOLDEN_SINGLE)
+        assert_npz_identical(self, got, serial_reference(False))
 
     def test_more_ranks_than_boxes_is_bit_identical_too(self):
         """MORE RANKS THAN BOXES, over the wire. ``split_box_range`` hands the
@@ -3364,7 +3398,7 @@ class ParallelStageBGateTest(unittest.TestCase):
         for, verified against the head's map and concatenated. The cluster
         hits this whenever a group has fewer boxes than compute ranks."""
         got = self._fanout_run(5, self.d, grouped=True)
-        assert_npz_identical(self, got, GOLDEN_GROUPED)
+        assert_npz_identical(self, got, serial_reference(True))
 
     def test_partials_are_deleted_after_assembly(self):
         self._fanout_run(2, self.d, grouped=True)
@@ -3401,7 +3435,7 @@ class ParallelStageBGateTest(unittest.TestCase):
             any("[ckpt] resuming" in m for m in captured.output),
             "the same rank count must RESUME the per-rank checkpoints, not "
             "silently redo them")
-        assert_npz_identical(self, got, GOLDEN_GROUPED)
+        assert_npz_identical(self, got, serial_reference(True))
 
     def test_a_different_rank_count_restarts_the_stale_checkpoints(self):
         """Spec verification 1(b), second half: a changed ``n_compute``.
@@ -3424,13 +3458,13 @@ class ParallelStageBGateTest(unittest.TestCase):
             any("inputs changed -> restarting this sweep" in m
                 for m in captured.output),
             "a 2-rank checkpoint must be refused by a 3-rank sweep")
-        assert_npz_identical(self, got, GOLDEN_GROUPED)
+        assert_npz_identical(self, got, serial_reference(True))
 
     def test_a_different_rank_count_on_a_clean_tree_is_identical_too(self):
         self._fanout_run(2, self.d, grouped=True)
         os.remove(os.path.join(self.d, "fstat_grid_peaks_stacked.npz"))
         got = self._fanout_run(3, self.d, grouped=True)
-        assert_npz_identical(self, got, GOLDEN_GROUPED)
+        assert_npz_identical(self, got, serial_reference(True))
 
     def test_the_workers_go_through_the_real_dispatcher(self):
         """Not a stub ``gf_serve``: the command is dispatched by the

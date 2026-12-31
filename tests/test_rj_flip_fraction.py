@@ -1,9 +1,9 @@
+import os
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
-
-import os
 
 from lisatools.globalfit.moves.gbspecialstretch import (
     GBSpecialStretchMove,
@@ -253,15 +253,25 @@ class BandShutoffTest(unittest.TestCase):
         os.environ["GB_RJ_BAND_SHUTOFF_SCOPE"] = "off"
         self.assertFalse(m._band_shutoff_enabled())
 
-    def test_zero_occupancy_shutoff_after_5(self):
-        m = self._move(cap=np.array([2, 2, 2, 2]))
-        for _ in range(4):
-            m._update_band_shutoff(np.array([0, 0, 0, 0]))
-        self.assertFalse(m._rj_band_shutoff.any())
-        m._update_band_shutoff(np.array([0, 0, 0, 0]))
-        # low bands never; high bands off at the 5th zero iteration
-        np.testing.assert_array_equal(
-            m._rj_band_shutoff, [False, False, True, True])
+    def test_zero_occupancy_shutoff_clock(self):
+        """Off at the Nth zero iteration in a row, and not before: N = 2 by
+        default (since 2026-09-27; it was 5), else GB_RJ_BAND_SHUTOFF_ITERS."""
+        for knob, n in ((None, 2), ("5", 5)):
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("GB_RJ_BAND_SHUTOFF_ITERS",
+                                "GB_RJ_BAND_SHUTOFF_AFTER")}
+            if knob is not None:
+                env["GB_RJ_BAND_SHUTOFF_ITERS"] = knob
+            with self.subTest(knob=knob), \
+                    mock.patch.dict(os.environ, env, clear=True):
+                m = self._move(cap=np.array([2, 2, 2, 2]))
+                for _ in range(n - 1):
+                    m._update_band_shutoff(np.array([0, 0, 0, 0]))
+                self.assertFalse(m._rj_band_shutoff.any())
+                m._update_band_shutoff(np.array([0, 0, 0, 0]))
+                # low bands never
+                np.testing.assert_array_equal(
+                    m._rj_band_shutoff, [False, False, True, True])
 
     def test_one_source_never_shuts_off(self):
         """ZERO sources is the only qualifying state (user ruling
@@ -521,31 +531,51 @@ class RecipeWiringPinTest(unittest.TestCase):
     default 1.0 and visited every dead row each iteration while the 08-28
     "0.2 everywhere" ruling and the 09-11 stage knobs only thinned the other
     moves. A source scan is the cheapest pin: building the recipe needs the
-    full stock stack. ``rj_refit`` is exempt (not wired into any stage).
+    full stock stack. The scan reads the syntax tree: a GB move is a call that
+    takes ``*gb_move_args``, so a helper called with ``name="rj_..."`` inside
+    a constructor is not mistaken for a move. ``rj_refit`` is exempt (not
+    wired into any stage).
     """
 
     EXEMPT = {"rj_refit"}
 
-    def test_every_rj_constructor_carries_the_flip_default(self):
-        import re
+    @staticmethod
+    def _gb_rj_constructors():
+        """``{move name: carries the flip default?}`` of recipe.py."""
+        import ast
         import lisatools.globalfit.recipe as recipe
-        src = open(recipe.__file__).read()
-        missing = []
-        for m in re.finditer(r'name="(rj_[a-z_]+)"', src):
-            # scan forward to the constructor's closing paren
-            j, depth = m.start(), 1
-            while j < len(src) - 1 and depth > 0:
-                j += 1
-                if src[j] == "(":
-                    depth += 1
-                elif src[j] == ")":
-                    depth -= 1
-            # ...and back to the constructor's opening line
-            start = src.rfind("\n", 0, src.rfind("(", 0, m.start()))
-            block = src[start:j + 1]
-            if ("rj_flip_fraction_default" not in block
-                    and m.group(1) not in self.EXEMPT):
-                missing.append(m.group(1))
+        with open(recipe.__file__) as fh:
+            tree = ast.parse(fh.read())
+        out = {}
+        for call in ast.walk(tree):
+            if not (isinstance(call, ast.Call) and any(
+                    isinstance(a, ast.Starred)
+                    and getattr(a.value, "id", None) == "gb_move_args"
+                    for a in call.args)):
+                continue
+            kw = {k.arg: k.value for k in call.keywords if k.arg is not None}
+            if getattr(kw.get("is_rj_prop"), "value", None) is False:
+                continue                                 # an in-model move
+            name = kw["name"]
+            name = (name.value if isinstance(name, ast.Constant)
+                    else getattr(recipe, name.id, name.id))
+            assert name not in out, f"two constructors named {name}"
+            out[name] = "rj_flip_fraction_default" in kw or any(
+                isinstance(n, ast.Constant)
+                and n.value == "rj_flip_fraction_default"
+                for k in call.keywords if k.arg is None
+                for n in ast.walk(k.value))
+        return out
+
+    def test_every_rj_constructor_carries_the_flip_default(self):
+        found = self._gb_rj_constructors()
+        # the scan sees the moves of the search and of parameter estimation
+        self.assertLessEqual(
+            {"rj_fstat_search", "rj_warm_search", "rj_prior_removal",
+             "rj_fstat_pe", "rj_fstat_pe_residual", "rj_warm_pe",
+             "rj_prior_pe"}, set(found))
+        missing = sorted(n for n, ok in found.items()
+                         if not ok and n not in self.EXEMPT)
         self.assertEqual(missing, [], f"RJ moves without a flip default: {missing}")
 
 
