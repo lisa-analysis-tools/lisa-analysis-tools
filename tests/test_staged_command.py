@@ -106,7 +106,8 @@ class CommandTest(unittest.TestCase):
         self.assertIn("PSD_START_PARAMS", done.stderr)          # the note about the previous run
 
     def test_what_is_refused(self):
-        for arguments, message in ((["--run", "9mo"], "submit_gf_9mo.sh"),
+        for arguments, message in ((["--run", "9mo"], "use its launcher, ./scripts/flagship/submit_gf_9mo.sh, because"),
+                                   (["--run", "8mo"], "there is no run '8mo'"),
                                    (["--run", "8mo", "--describe"], "known: 12mo, 18mo, 24mo, 3mo, 6mo, 9mo"),
                                    (["--describe", "--print-recipe"], "not allowed with")):
             done = run(*self.COMMAND, *arguments)

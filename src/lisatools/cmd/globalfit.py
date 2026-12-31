@@ -9,6 +9,9 @@ Wired as ``lisatools_globalfit = lisatools.cmd.globalfit:main`` in ``pyproject.t
     lisatools_globalfit --print-recipe               # the same for the settings in this shell
     mpiexec -n 6 lisatools_globalfit                 # run with the settings in this shell
 
+It does not start one of the launched runs. Their launcher, ``scripts/flagship/submit_gf_<run>.sh``,
+first makes the warm start and checks the data and the allocation, and only that file can do it.
+
 The settings are environment variables; :mod:`lisatools.globalfit.staged` lists them. Parts of
 the package read them when they are imported, so this command only sets them and then starts
 ``python -m lisatools.globalfit.staged`` in its place.
@@ -68,14 +71,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         flag for flag, wanted in (("--print-recipe", options.print_recipe),
                                   ("--describe", options.describe)) if wanted]
     if options.run:
-        if not arguments:
-            parser.error(f"--run shows a run, with --print-recipe or --describe. To start it, use "
-                         f"scripts/flagship/submit_gf_{options.run}.sh, which also prepares the "
-                         "warm start and checks the data and the allocation")
         try:
             env.update(launcher_settings(options.run))
         except ValueError as problem:
             parser.error(str(problem))
+        if not arguments:
+            parser.error(f"to start this run, use its launcher, ./scripts/flagship/submit_gf_"
+                         f"{options.run}.sh, because only that makes the warm start and checks the "
+                         "data and the allocation; with --print-recipe or --describe, this "
+                         "command shows the run")
         if env.get("GF_SEED_STORE") and not env.get("PSD_START_PARAMS"):
             print("lisatools_globalfit: the launcher takes PSD_START_PARAMS from the store of the "
                   "previous run, which is not read here. Without it, the recipe has noise stages "
