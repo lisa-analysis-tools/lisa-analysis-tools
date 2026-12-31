@@ -16,14 +16,6 @@ corrected in August 2026 and checked against a two-year foreground. The stock fi
 *To settle it:* compare with TDI-1.5 data or the analytic limit, and find out whether
 anything a user can reach combines TDI-1.5 with a stochastic signal.
 
-**Is the zero-crossing test right?**
-`new_extract_amplitude_and_phase` in `cutils/lat_tdi_on_the_fly.cu` decides whether an
-amplitude passed through zero by comparing two ratios with 0.1. The chunked-heterodyne
-kernels here, in GBGPU and in BBHx all depend on it, and no test names it.
-*To settle it:* test made-up envelopes with a zero at many positions between two samples, a
-shallow minimum that never reaches zero, and zeros near the ends. *Planned with the
-reference tests.*
-
 **Should the noise determinant warn when it drops bins?**
 In `diagnostic.py`, bins whose determinant is zero, infinite or not a number are left out of
 the noise term silently.
