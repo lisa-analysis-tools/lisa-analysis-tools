@@ -6,8 +6,6 @@ through all three.
 
 The global fit is experimental, and this interface will change.
 
-> **Code on this page.** Every block was run in this order on 30 December 2026, on a laptop CPU.
-
 | Way | Your sampler is | Take it when |
 |---|---|---|
 | 1. A basic branch | a function, called at every iteration | you want a source sampled, together with the others |
@@ -93,7 +91,7 @@ from lisatools.globalfit.stock import erebor
 
 
 def make_fit(folder, moves):
-    fit = erebor.blank(nwalkers=4, ntemps=1, file_store_dir=folder,
+    fit = erebor.blank(nwalkers=4, ntemps=1, min_freq=1e-3, file_store_dir=folder,
                        make_diagnostic_plots=False)
     fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=line_template,
                    injection=TRUTH[None, :], moves=moves)
