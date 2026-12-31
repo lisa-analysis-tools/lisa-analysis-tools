@@ -1,5 +1,7 @@
 """GB warm-start SELF refit: the run refits its warm-start mixture from its own store.
 
+Between walkers: carries a fit to the stored states of all of them (``group``).
+
 USER RULINGS (Mike, 2026-10-13; the stages, the cadences and the 25/75 split
 were superseded by the 2026-10-14/15/16 rulings below):
 

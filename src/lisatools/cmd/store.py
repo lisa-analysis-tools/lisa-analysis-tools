@@ -7,6 +7,8 @@ Wired as ``lisatools_store = lisatools.cmd.store:main`` in ``pyproject.toml``.
     lisatools_store run_testing.h5                             # overview
     lisatools_store run_testing.h5 --show sessions/000/settings
     lisatools_store run_testing.h5 --share public.h5           # a copy without paths and environment
+    lisatools_store run_testing.h5 --compare 0,1 2,3           # do these walkers agree with those?
+    lisatools_store run_testing.h5 --compare-with other_testing.h5
 """
 from __future__ import annotations
 
@@ -25,6 +27,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "noise/model or sessions/000/settings")
     parser.add_argument("--share", metavar="COPY", help="write a copy without folders, "
                         "environment variables and injected parameters")
+    parser.add_argument("--compare", nargs=2, metavar="WALKERS", type=_walkers, help="compare two "
+                        "sets of walkers, such as 0,1 2,3; with --compare-with, the second set is "
+                        "of the other store")
+    parser.add_argument("--compare-with", metavar="STORE", help="compare with a second store: all "
+                        "walkers with all, unless --compare names them")
+    parser.add_argument("--discard", type=int, metavar="N", help="for a comparison: leave out the "
+                        "first N iterations (default: compare the second half of the last stage)")
     options = parser.parse_args(argv)
 
     from lisatools.globalfit.run_record import copy_for_sharing
@@ -35,11 +44,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             copy_for_sharing(options.store, options.share)
             print(f"wrote {options.share}")
             return 0
+        if options.compare or options.compare_with:
+            from lisatools.globalfit.compare import compare_walkers
+
+            first, second = options.compare or (None, None)
+            print(compare_walkers(options.store, first, options.compare_with, second,
+                                  discard=options.discard))
+            return 0
         run = open_store(options.store)
         if options.show:
             print(_text(run.record(options.show)))
             return 0
-    except (NotInStore, OSError, ValueError) as problem:
+    except (IndexError, NotInStore, OSError, ValueError) as problem:
         print(f"lisatools_store: {problem}", file=sys.stderr)
         return 1
     print(run)
@@ -51,6 +67,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"\n{name}\n{_text(branch.priors().reset_index())}")
     print(f"\nThe record (--show PART prints one)\n{_text(record[['description', 'bytes']].reset_index())}")
     return 0
+
+
+def _walkers(text) -> List[int]:
+    try:
+        return [int(walker) for walker in text.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a list of walkers such as 0,1") from None
 
 
 def _text(content) -> str:
