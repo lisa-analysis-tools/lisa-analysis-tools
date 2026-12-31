@@ -6508,7 +6508,10 @@ def build_gb_moves(
       ``GB_SIGHET_TRUST_DLNA_MIN`` ``"0.3"``, ``GB_SIGHET_TRUST_PHASE_C``
       ``"0"``, ``GB_SIGHET_TRUST_DPHASE_MAX`` ``"20"``,
       ``GB_SIGHET_ANCHOR_CHECK`` ``"0"``, ``GB_SIGHET_DRIFT_CHECK`` ``"0"``:
-      the sig-het reference refresh, trust region and checks.
+      the sig-het reference refresh, trust region and checks. With
+      ``gb.sighet_gate_center = "random"`` (the default) the region has the size
+      ``GB_SIGHET_TRUST_DLNA`` and ``GB_SIGHET_TRUST_DPHASE_MAX`` for every
+      source; the other four apply to ``"start"``.
     * ``GB_DEBUG`` ``"0"``, ``GB_DEBUG_DIR`` ``"./gf_output/gb_debug/"``,
       ``GB_DEBUG_PLOT_WALKER`` ``"0"``, ``GB_DEBUG_PLOT_BAND`` (unset = the
       central band), ``GB_DEBUG_SEQ_PICK`` ``"first"``: debug
@@ -6987,6 +6990,7 @@ def build_gb_moves(
             os.environ.get("GB_SIGHET_TRUST_PHASE_C", "0")),
         sighet_trust_dphase_max=float(
             os.environ.get("GB_SIGHET_TRUST_DPHASE_MAX", "20")),
+        sighet_gate_center=getattr(gb_info, "sighet_gate_center", "random"),
         sighet_anchor_check=os.environ.get(
             "GB_SIGHET_ANCHOR_CHECK", "0") == "1",
         sighet_drift_check=os.environ.get("GB_SIGHET_DRIFT_CHECK", "0") == "1",
@@ -8416,6 +8420,7 @@ def build_vgb_moves(
             os.environ.get("GB_SIGHET_TRUST_PHASE_C", "0")),
         sighet_trust_dphase_max=float(
             os.environ.get("GB_SIGHET_TRUST_DPHASE_MAX", "20")),
+        sighet_gate_center=getattr(vgb_info, "sighet_gate_center", "random"),
         sighet_anchor_check=os.environ.get(
             "GB_SIGHET_ANCHOR_CHECK", "0") == "1",
         sighet_drift_check=os.environ.get("GB_SIGHET_DRIFT_CHECK", "0") == "1",

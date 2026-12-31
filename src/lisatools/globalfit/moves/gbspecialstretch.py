@@ -6068,6 +6068,13 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             Default 0.0 (v9: ``GB_SIGHET_TRUST_PHASE_C=49``).
         sighet_trust_dphase_max (float): Upper clip of the scaled phase gate.
             Default 20.0.
+        sighet_gate_center (str): Where the centre of the trust region lies.
+            ``"random"`` (default): drawn anew for every block, uniform in the
+            region around the source; the region has the size
+            ``sighet_trust_dphase_max`` and ``sighet_trust_dlna`` for every
+            source. ``"start"``: at the source, with the sizes scaled by its
+            SNR; this makes the posteriors too narrow. See
+            :meth:`_sighet_gate_around`.
         sighet_anchor_check (bool): Debug anchor-offset check. Default False.
         sighet_drift_check (bool): Log the end-of-block drift metric. Default
             False (v9: 1).
@@ -6214,6 +6221,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sighet_trust_dlna_min=0.3,
         sighet_trust_phase_c=0.0,
         sighet_trust_dphase_max=20.0,
+        sighet_gate_center="random",
         sighet_anchor_check=False,
         sighet_drift_check=False,
         debug_seq_pick="first",
@@ -6414,11 +6422,14 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # (measured: exact to ~3e-6 through |dlnA| ~ 8 on a clean source,
         # but in-run weak-source offenders corrupt at large excursions),
         # and a detectable source's posterior never comes near the gate
-        # (lnA width ~ 1/SNR). MH-valid as a proposal-support restriction:
-        # the anchor is the block-start state (re-anchored on refresh), so
-        # the current point always sits inside its own region and the
-        # indicator is symmetric in (x, y). 0 disables. Inert on
-        # chunked-het / FD (no sig-het reference active).
+        # (lnA width ~ 1/SNR). 0 disables. Inert on chunked-het / FD (no
+        # sig-het reference active).
+        #
+        # Until 2026-12-31 the region was centred on the source at the start
+        # of the block, and its size followed the SNR there. That is not
+        # exact: such a block samples the posterior times the probability
+        # inside the region, which favours the middle. The fdot of a binary
+        # came out 8 to 11 % too narrow. See _sighet_gate_around.
         self.sighet_trust_dlna = float(sighet_trust_dlna)
         self.sighet_trust_dphase = float(sighet_trust_dphase)
         # PER-SOURCE SNR SCALING of the amplitude gate. The sig-het
@@ -6466,6 +6477,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # (see _sighet_tier_scan) rather than by guessing.
         self.sighet_trust_phase_c = float(sighet_trust_phase_c)
         self.sighet_trust_dphase_max = float(sighet_trust_dphase_max)
+        if sighet_gate_center not in ("random", "start"):
+            raise ValueError(
+                f"sighet_gate_center must be 'random' or 'start'; got {sighet_gate_center!r}.")
+        self.sighet_gate_center = str(sighet_gate_center)
         # ANCHOR CHECK (debug, GB_SIGHET_ANCHOR_CHECK=1): at block start,
         # after the reference build and ll_ref evaluation, score the SAME
         # anchor coordinates through the exact engine and compare. At the
@@ -18718,7 +18733,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ``C_phase`` is ``sighet_trust_phase_c`` (``GB_SIGHET_TRUST_PHASE_C``;
         the 9mo / 12mo launchers export 49, so the per-source gate is live
         there); the clip bounds are ``sighet_trust_dphase`` and
-        ``sighet_trust_dphase_max``. Called once per sig-het in-model block
+        ``sighet_trust_dphase_max``. Only with ``sighet_gate_center="start"``.
+        Called once per sig-het in-model block
         by :meth:`_run_in_model_repeats`.
 
         Args:
@@ -19496,7 +19512,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ``sighet_trust_dlna_min`` (``GB_SIGHET_TRUST_DLNA_MIN``), read by
         :func:`~lisatools.globalfit.recipe.build_gb_moves` and
         :func:`~lisatools.globalfit.recipe.build_vgb_moves` with defaults 30,
-        1.5 and 0.3; the 9mo / 12mo launchers leave all three unset. Called
+        1.5 and 0.3; the 9mo / 12mo launchers leave all three unset. Only with
+        ``sighet_gate_center="start"``. Called
         by :meth:`_run_in_model_repeats` at each sig-het block start and for
         the re-anchored rows after a mid-block reference refresh.
 
@@ -19516,6 +19533,37 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             self.sighet_trust_snr_c / cp.maximum(snr_ref, 1e-30),
             self.sighet_trust_dlna_min, self.sighet_trust_dlna,
         )
+
+    def _sighet_gate_around(self, state_phys, tobs):
+        """Draw the centre of the trust region uniformly in the region around the source.
+
+        The region is a set in ``(ln A, f0, fdot)``: ``|d ln A|`` at most
+        ``sighet_trust_dlna`` and ``2 pi |df0| T + pi |dfdot| T**2`` at most
+        ``sighet_trust_dphase_max``. The centre is an extra variable with the
+        density ``1 / volume`` where the source is inside, and 0 elsewhere. The
+        volume is the same everywhere, so with the centre fixed the source has
+        its posterior, cut to the region, and the steps of the block keep that
+        exactly. This is why the size must not depend on the source, not even on
+        its SNR. A swap of temperatures passes the source on together with its
+        region and changes nothing in this.
+
+        The reference of the heterodyne stays at the source. A step can end up to
+        two sizes away from it.
+
+        Args:
+            state_phys (tuple): ``(|A|, f0 (Hz), fdot (Hz/s))`` of the sources,
+                from :meth:`_sighet_anchor_phys`.
+            tobs (float): Observation time (s).
+
+        Returns:
+            tuple: ``(|A|, f0, fdot)`` of the centres.
+        """
+        amp, f0, fdot = state_phys
+        a, b, c = self.xp.random.rand(3, int(amp.shape[0]))
+        size = self.sighet_trust_dphase_max
+        return (amp * cp.exp(self.sighet_trust_dlna * (2.0 * c - 1.0)),
+                f0 + size * (a + b - 1.0) / (2.0 * np.pi * tobs),    # a uniform point of the
+                fdot + size * (a - b) / (np.pi * tobs ** 2))         # square |x| + |y| < size
 
     def _sighet_anchor_phys(self, ref_track, leaf_inds):
         """Anchor-side physical quantities for the trust-region gate.
@@ -22054,7 +22102,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # evaluation just above. Vectorized once per block; the repeat
         # loop compares candidates against ``trust_dlna[sl]``.
         trust_dlna = trust_dphase = None
-        if anchor_phys is not None:
+        _gate_random = getattr(self, "sighet_gate_center", "start") == "random"
+        if anchor_phys is not None and _gate_random:
+            anchor_phys = self._sighet_gate_around(anchor_phys, trust_Tobs)
+            trust_dlna = cp.full(len(ids), self.sighet_trust_dlna)
+            trust_dphase = cp.full(len(ids), self.sighet_trust_dphase_max)
+        elif anchor_phys is not None:
             trust_dlna = self._sighet_trust_dlna_vec(buffer_obj, len(ids))
             trust_dphase = self._sighet_trust_dphase_vec(buffer_obj, len(ids))
         # Trust-gate census. The gate writes -inf into ``new_logp``, which is
@@ -23014,7 +23067,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     # The re-basing get_add_ll above stashed h_h for the
                     # refreshed subset, so the SNR-scaled gate re-anchors
                     # from the same call.
-                    if anchor_phys is not None:
+                    if anchor_phys is not None and not _gate_random:
                         anchor_phys = self._sighet_anchor_phys(ref_track, l_i)
                         trust_dlna[far] = self._sighet_trust_dlna_vec(
                             buffer_obj, int(far.sum()))
@@ -23025,6 +23078,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                         f"{int(far.sum())}/{len(ids)} sources at repeat "
                         f"{move_i + 1}."
                     )
+                # A new region for every source, not only for those that got a
+                # new reference: which ones do depends on where they are.
+                if anchor_phys is not None and _gate_random:
+                    anchor_phys = self._sighet_gate_around(
+                        self._sighet_anchor_phys(curr, l_i), trust_Tobs)
 
           # ---- VERTICAL band-temperature swaps, once per repeat ----
           # ORDER MATTERS, and more so since v4 armed the refresh on ALL
@@ -23456,7 +23514,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 f"(dlnA {int(_tn[0])}, dphase {int(_tn[1])}; "
                 f"dphase gate=[{float(trust_dphase.min()):.3g}.."
                 f"{float(trust_dphase.max()):.3g}] rad, "
-                f"C_phase={self.sighet_trust_phase_c:g})"
+                + ("random centre)" if _gate_random
+                   else f"C_phase={self.sighet_trust_phase_c:g})")
             )
 
         # End-of-block drift AUDIT (sighet_drift_check / GB_SIGHET_DRIFT_CHECK):
