@@ -44,6 +44,22 @@ class _EnvGuard:
                 os.environ[k] = old
 
 
+_DATA_FOLDER = tempfile.TemporaryDirectory()
+_DATA_ENV = _EnvGuard(MOJITO_DATA_PATH=_DATA_FOLDER.name)
+
+
+def setUpModule():
+    """An empty data folder. A fit in mojito mode falls back to synthetic data
+    when the folder is missing, so what is tested here would depend on whether
+    this machine has the data."""
+    _DATA_ENV.__enter__()
+
+
+def tearDownModule():
+    _DATA_ENV.__exit__()
+    _DATA_FOLDER.cleanup()
+
+
 class StockRegistryTest(unittest.TestCase):
     def test_options(self):
         names = [name for name, _ in erebor.get_stock_options()]

@@ -62,12 +62,13 @@ def build_fixture(seed=42, use_fdot_astro=False, use_distance=False):
     use_fdot_astro = use_fdot_astro or use_distance
     from gbgpu.gbgpu import GBGPU
 
+    from tests._orbits import small_orbits
+
     from eryn.moves.tempering import TemperatureControl
     from eryn.prior import ProbDistContainer, uniform_dist
     from eryn.state import State as ErynState
     from eryn.utils import PeriodicContainer, TransformContainer
 
-    from lisatools.detector import EqualArmlengthOrbits
     from lisatools.analysiscontainer import AnalysisContainer, AnalysisContainerArray
     from lisatools.datacontainer import DataResidualArray
     from lisatools.domains import FDSettings
@@ -89,8 +90,7 @@ def build_fixture(seed=42, use_fdot_astro=False, use_distance=False):
     f_start = f0_lo - n_pad * df
     fd = f_start + np.arange(data_length) * df
 
-    gb_orbits = EqualArmlengthOrbits(force_backend="cpu")
-    gb = GBGPU(orbits=gb_orbits, force_backend="cpu")
+    gb = GBGPU(orbits=small_orbits(), force_backend="cpu")
     gb.gpus = None
 
     band_width = (2 * N_PER_BAND + 5) * df
@@ -202,10 +202,9 @@ def build_fixture(seed=42, use_fdot_astro=False, use_distance=False):
         analysis_container_arr=acs, map_fn=map, random=np.random.RandomState(seed)
     )
 
-    orbits = EqualArmlengthOrbits(force_backend="cpu")
     move_kwargs = dict(
         rj_proposal_distribution=None,
-        orbits=orbits,
+        orbits=small_orbits(),
         tdi_config=TDIConfig("1st generation"),
         t_ref=0.0,
         max_data_store_size=512,

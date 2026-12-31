@@ -484,17 +484,10 @@ class WDMComputationsBase(LISAToolsParallelModule):
 
         self._orbits = deepcopy(orbits)
 
-        if not self._orbits.configured:
-            # Configure on the full observation span at the kernel's dt
-            # so pycppdetector_args populate for the C++ / JAX wrap.
-            # (_configure directly: this is an explicit custom grid, not the
-            # lazy default configuration.)
-            t_arr = np.arange(0.0, self.T + self.dt, self.dt) + self.t_obs_start
-            try:
-                self._orbits._configure(t_arr=t_arr, dt=self.dt,
-                                        linear_interp_setup=True)
-            except TypeError:
-                self._orbits._configure(linear_interp_setup=True)
+        # Asking for the C++ arguments builds the grid that was chosen when the orbits were
+        # made. Orbits made without a grid for C++ get the default one.
+        if self._orbits.pycppdetector_args is None:
+            self._orbits._configure(linear_interp_setup=True)
         self.cpp_orbits = self.backend.OrbitsWrap(*self._orbits.pycppdetector_args)
 
     @classmethod
