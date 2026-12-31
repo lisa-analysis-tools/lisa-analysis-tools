@@ -84,7 +84,7 @@ signatures, the standing rulings, the readout format).
 
 ## Build & Install
 
-The project uses `scikit-build-core` (configured in `pyproject.toml`) and CMake (`CMakeLists.txt`) — **do not use `setup.py` directly**.
+The project uses `scikit-build-core` (configured in `pyproject.toml`) and CMake (`CMakeLists.txt`). There is no `setup.py`.
 
 ```sh
 # Editable dev install (CPU; auto-detects CUDA toolkit if present)
@@ -103,10 +103,9 @@ CUDA-enabled builds are separate plugin wheels (`lisaanalysistools-cudaXXx`). Ea
 Tests live in `tests/` and use `unittest`:
 
 ```sh
-# Run the full suite from the repo root (the CI form is the second line);
-# there is no `python -m lisatools.tests` (tests/ is not in the package)
-python -m unittest discover
-python -m unittest tests/test*
+# One process per file, from the repo root (tests/ is not in the package). Tiers: library,
+# globalfit, cluster (large memory, a GPU or private data). Without --tier: all files, as in CI.
+python tests/run_each.py -j 3 --tier library
 
 # Run a single test file / case / method
 python -m unittest tests.test_detector
@@ -114,7 +113,7 @@ python -m unittest tests.test_detector.DetectorTest
 python -m unittest tests.test_detector.DetectorTest.test_orbits
 ```
 
-The `[testing]` extras (`eryn`, `gbgpu`, `corner`, `gpubackendtools`, `matplotlib`) must be installed.
+The `[testing]` extra must be installed (it brings the extras `gb`, `globalfit` and `plot`, and pytest).
 
 ## Lint / Format
 
@@ -129,10 +128,10 @@ pre-commit run --all-files # run on the whole tree
 
 This is the most important architectural concept in the codebase.
 
-LISAanalysistools delegates all GPU/CPU dispatch to **`gpubackendtools`** (a separate package, also a build dependency). Backends are registered at import in `src/lisatools/__init__.py` by adding `LISAToolsCpuBackend`, `LISAToolsCuda11xBackend`, `LISAToolsCuda12xBackend`, `LISAToolsCuda13xBackend` (registry names `lisatools_cpu`, `lisatools_cuda11x`, ...) to the global `Globals().backends_manager`, plus the pure-JAX `lisatools_jax` when `import jax` succeeds.
+LISAanalysistools delegates all GPU/CPU dispatch to **`gpubackendtools`** (a separate package, also a build dependency). Backends are registered at import in `src/lisatools/__init__.py` by adding `LISAToolsCpuBackend`, `LISAToolsCuda11xBackend`, `LISAToolsCuda12xBackend`, `LISAToolsCuda13xBackend` (registry names `lisatools_cpu`, `lisatools_cuda11x`, ...) to the global `Globals().backends_manager`, plus the pure-JAX `lisatools_jax` (JAX is imported when it is first used, and set up by `lisatools.jax.configure_jax`, never at import).
 
 - `lisatools.get_backend("cpu" | "cuda11x" | "cuda12x" | "cuda13x" | "cuda" | "gpu" | "jax")` returns a `Backend` object. `"cuda"` is the first loadable of cuda13x / cuda12x / cuda11x, and `"gpu"` is an alias of `"cuda"`.
-- `lisatools.has_backend(name)` returns `False` for a registered backend that cannot be loaded. It raises `ValueError` for a name that is not registered, and that includes `"cuda"` / `"gpu"`: only `get_backend` resolves those aliases. `lisatools.get_first_backend` does not work as written (see its docstring); use `get_backend("cuda")`.
+- `lisatools.has_backend(name)` takes the same names and returns `False` for a backend that cannot be loaded. It raises `ValueError` for a name that is not registered. `lisatools.get_first_backend([...])` takes names in order of preference.
 - A backend object exposes `xp` (`numpy`, `cupy`, or `jax.numpy` for `lisatools_jax`) plus C-level functions/classes loaded from the corresponding native module (`lisatools_backend_<name>.pycppdetector`).
 - Backend definitions: `src/lisatools/cutils/__init__.py`. Methods are declared in the `LISAToolsBackendMethods` dataclass — when adding a new C++/CUDA function, expose it on this dataclass and on each concrete backend's `*_module_loader`.
 
@@ -152,15 +151,15 @@ In Python code, the `xp` pattern is used widely — modules do `try: import cupy
 - `orbits_view.hpp` — `OrbitsView` POD struct, the stable-layout cross-wheel interface downstream packages consume in place of typed `Orbits*` pointers. `binding_detector.cxx` runs `static_assert(sizeof + 15 offsetofs)` confirming layout matches `class Orbits` at every build. See plan section "POD-view side-channel".
 - `lisatools_header_abi.hpp` — `LISATOOLS_HEADER_ABI_VERSION` macro + `LISATOOLS_IS_WRAPPER_OWNER` toggle. **`binding_detector.cxx` sets the toggle to 1** (LAT is the owner); downstream binding TUs leave it at the default 0 and add `static_assert(!LISATOOLS_IS_WRAPPER_OWNER, ...)`. Compile-time enforcement of the single-registrant rule. See `tools/check_single_registrant.sh` in this repo (`LISAanalysistools/tools/`) for the CI-side grep complement.
 - `LISAanalysisToolsConfig.cmake` — `find_package(LISAanalysisTools CONFIG REQUIRED)` → `LISAanalysisTools::headers` interface target for downstream CMake consumers.
-- The legacy Cython `pycppdetector.pyx` was deleted (commit 72c38485; `pyproject.toml`'s `sdist.include` still lists it); the active path is the nanobind module `pycppdetector` produced from `binding_detector.cxx` + `binding_flr.cxx` (`nanobind_add_module` in `cutils/CMakeLists.txt`).
+- The legacy Cython `pycppdetector.pyx` was deleted (commit 72c38485); the active path is the nanobind module `pycppdetector` produced from `binding_detector.cxx` + `binding_flr.cxx` (`nanobind_add_module` in `cutils/CMakeLists.txt`).
 
 ## Python Package Layout
 
 `src/lisatools/`:
 - `detector.py` — `Orbits` Python frontends wrapping the backend `OrbitsWrap` class: `L1Orbits` (file-based unequal-arm orbits; what the stock global fits load), `ESAOrbits`, `EqualArmlengthOrbits` (`DefaultOrbits` is its subclass); plus the instrument-noise models (`LISAModel`, ...).
 - `sensitivity.py` — `SensitivityMatrix`, `get_sensitivity`, noise/PSD models.
-- `datacontainer.py` — `DataResidualArray`: container abstracting data/residual/template arrays and their connection to sensitivity matrices.
-- `analysiscontainer.py` — `AnalysisContainer`: combines a `DataResidualArray` + `SensitivityMatrix` + signal generator; central object for likelihood computations.
+- `datacontainer.py` — `DataResidualArray`: deprecated; use the signal classes of `domains.py`.
+- `analysiscontainer.py` — `AnalysisContainer`: combines a domain signal (`FDSignal`, `WDMSignal`, ...) + `SensitivityMatrix` + signal generator; central object for likelihood computations.
 - `diagnostic.py` — inner products and likelihood terms used by `AnalysisContainer`.
 - `domains.py` — frequency / time-frequency domain settings (`DomainSettingsBase` etc.).
 - `stochastic.py` — stochastic foreground models (e.g. `FittedHyperbolicTangentGalacticForeground`).
@@ -305,12 +304,11 @@ Downstream waveform packages (GBGPU, BBHx, FastEMRIWaveforms) consume LAT header
 - `gpubackendtools` — backend dispatch framework (CPU/CUDA selection, module loading). Build- and runtime-required.
 - `lisaconstants` — pinned to `==2.0.2`, source of physical constants.
 - `eryn` — MCMC sampler used by `sampling/` and `globalfit/`.
-- `gbgpu`, `mojito`, `mojito-processor`, `cudakima` — source / response models pulled in via `pyproject.toml`. `mojito` is fetched from a custom GitLab index (see `[tool.uv.sources]`).
+- Optional packages are in the extras of `pyproject.toml` (`gb`, `mbhb`, `globalfit`, `mojito`, `plot`, `all`) and are imported where they are used, never at the top of a module: `lisatools.utils.optional.optional_import(name, extra)` gives the error that names the extra. FastEMRIWaveforms goes through `lisatools.sources.emri._few` (its import reseeds NumPy). `tests/test_light_import.py` checks this.
 - `cupy` is **not** declared in `dependencies` — it must be installed separately matching the chosen CUDA backend (`cupy-cuda12x` etc.).
 
 ## Notes for Working in This Tree
 
 - The repository root contains many untracked dev artifacts (notebooks, `.npy`, `.png`, `back_*.py`, `fix_*.py`, scratch `.txt` files). These are personal scratch and not part of the package — don't modify or rely on them. Package code lives under `src/lisatools/` and `tests/`.
-- `Makefile` at the repo root is leftover from a previous project (`lisacattools`) — ignore it; build with `pip` / `cmake` as described above.
 - When editing native code, remember the `.cu → .cxx` copy step: a change to `Detector.cu` rebuilds both CPU and GPU targets.
 - When adding Python code that needs to work on both CPU and GPU, follow the `xp` pattern (resolve the array module from an input array via `get_array_module`) rather than importing `cupy` unconditionally.

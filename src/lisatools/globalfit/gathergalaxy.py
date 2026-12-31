@@ -12,8 +12,7 @@ only imported there). It needs CuPy and a :class:`gbgpu.gbgpu.GBGPU`
 frequency-domain generator.
 
 :class:`GBGrouping`, :func:`gather_gb_samples_cat` and :func:`para_func` are
-the older catalogue chain used only by
-:mod:`lisatools.globalfit.buildcatalog` (never imported); they rely on the
+an older catalogue chain that nothing uses; they rely on the
 retired ``current_info.get_data_psd`` / ``gb_info`` API.
 """
 
@@ -40,12 +39,8 @@ from gbgpu.gbgpu import GBGPU
 from gbgpu.utils.utility import get_N
 
 from lisatools.utils.constants import *
+from lisatools.utils.deprecation import deprecated
 from lisatools.utils.utility import asnumpy
-
-#: Interactive debug hooks below are guarded by this (see
-#: globalfit/moves/addremovemove.py). A bare breakpoint() in shipped
-#: code hangs or BdbQuit-kills any non-interactive run.
-DEBUG_MODE = False
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +52,7 @@ class GBGrouping:
     pass
 
 
-# TODO check: keep/remove/document -- only gather_gb_samples_cat uses it (buildcatalog, unimported)
+# TODO check: keep/remove/document -- only gather_gb_samples_cat uses it, which nothing calls
 class GBGrouping:
     """Group MCMC samples that correspond to the same physical galactic binary.
 
@@ -100,7 +95,7 @@ class GBGrouping:
         original_sample_count: int = None,
         samples_so_far: int = None,
     ) -> None:
-
+        deprecated("GBGrouping", "Use gather_gb_samples.")
         dc = deepcopy if copy else (lambda x: x)
         self.current_info = current_info
         self.params = dc(params)
@@ -334,11 +329,7 @@ class GBGrouping:
             check_inds = inds_now[np.delete(np.arange(len(inds_now)), uni_inds)]
             base_params_in = params_in[uni_inverse_sub]
             check_params_in = self.params_in[check_inds]
-            try:
-                overlap = self.get_overlap(base_params_in, check_params_in)
-            except IndexError:
-                if DEBUG_MODE:  # stray dev hook; off by default
-                    breakpoint()
+            overlap = self.get_overlap(base_params_in, check_params_in)
 
             inds_success = np.unique(
                 np.concatenate([base_inds[overlap > 0.9], check_inds[overlap > 0.9]])
@@ -363,7 +354,7 @@ class GBGrouping:
         # assert np.all(uni == sort_groups)
         # inds_for_base = median_inds_sort[uni_inverse]
 
-        # inds_base = np.arange(self.groups.shape[0])[np.in1d(np.arange(self.groups.shape[0]), median_inds_sort) | (self.groups == -1) | (self.group_pop <= self.original_sample_count)]
+        # inds_base = np.arange(self.groups.shape[0])[np.isin(np.arange(self.groups.shape[0]), median_inds_sort) | (self.groups == -1) | (self.group_pop <= self.original_sample_count)]
         # inds_check = np.delete(np.arange(self.groups.shape[0]), inds_base)
         # inds_corresponding = np.delete(inds_for_base, inds_base)
         # params_base_in = self.params_in[inds_corresponding]
@@ -487,7 +478,7 @@ class GBGrouping:
         uni, uni_count = np.unique(check_ind_keep, return_counts=True)
         fix_check = uni[uni_count > 1]
 
-        need_to_fix = np.in1d(check_ind_keep, fix_check)
+        need_to_fix = np.isin(check_ind_keep, fix_check)
         check_ind_fix = check_ind_keep[need_to_fix]
         base_ind_fix = base_ind_keep[need_to_fix]
         overlap_to_fix = overlap_keep[need_to_fix]
@@ -811,11 +802,8 @@ class GBGrouping:
 
             # remove any groups that have filled the full amount possible
             group_inds, group_pop = self.get_group_pop(all_samples_in, assigned_groups)
-            if self.samples_so_far > 36:
-                if DEBUG_MODE:  # stray dev hook; off by default
-                    breakpoint()
             groups_complete = group_inds[group_pop == self.samples_so_far]
-            inds_still_going[np.in1d(assigned_groups, groups_complete)] = False
+            inds_still_going[np.isin(assigned_groups, groups_complete)] = False
 
             new_group_number = np.unique(assigned_groups).shape[0]
             new_multi_group_number = (np.unique(assigned_groups, return_counts=True)[1] > 1).sum()
@@ -1078,7 +1066,7 @@ def para_func(i, assigned_groups, bg, cg):
     return [inds_tmp, base_out]
 
 
-# TODO check: keep/remove/document -- only caller buildcatalog (never imported); retired APIs
+# TODO check: keep/remove/document -- nothing calls it; retired APIs
 def gather_gb_samples_cat(current_info, gb_reader, psd_in, gpu, samples_keep=1, thin_by=1):
     """Gather GB chain samples and group them into per-source detections.
 
@@ -1098,7 +1086,7 @@ def gather_gb_samples_cat(current_info, gb_reader, psd_in, gpu, samples_keep=1, 
     Returns:
         :class:`GBGrouping` with grouped samples ready for catalog output.
     """
-
+    deprecated("gather_gb_samples_cat", "Use gather_gb_samples.")
     gb = GBGPU(use_gpu=True)
     xp.cuda.runtime.setDevice(gpu)
 
@@ -1475,6 +1463,35 @@ def gather_gb_samples_cat(current_info, gb_reader, psd_in, gpu, samples_keep=1, 
     # return output_information
 
 
+def _merge_groups(groups, new_group, old_group):
+    """Append group ``old_group[k]`` to group ``new_group[k]``, for every ``k``.
+
+    Two groups are often each other's partner, and a partner may have been
+    appended to a third group before its turn comes. A group always goes where
+    its partner is by then, and stays where it is when its partner has already
+    been appended to it, so no samples are lost.
+
+    Args:
+        groups (list[np.ndarray]): ``(n_i, ndim)`` samples of every group.
+        new_group (array-like of int): The partner that takes the samples.
+        old_group (array-like of int): The group to append; each at most once.
+
+    Returns:
+        list[np.ndarray]: The remaining groups, in their order.
+    """
+    groups = list(groups)
+    target = np.full(len(groups), -1)
+    target[np.asarray(old_group, dtype=int)] = new_group
+    for i in range(len(groups)):
+        into = target[i]
+        if into in (-1, i):
+            continue
+        groups[into] = np.concatenate([groups[into], groups[i]])
+        target[target == i] = into
+        groups[i] = None
+    return [group for group in groups if group is not None]
+
+
 def gather_gb_samples(
     fd,
     transform_fn,
@@ -1766,9 +1783,6 @@ def gather_gb_samples(
                 ind1 = inds_keep_i[keep_map_back[0][keep_group_test]]
                 ind2 = keep_map_back[1][keep_group_test]
 
-            if not np.all(gb_inds_tmp[ind1, ind2]):
-                if DEBUG_MODE:  # stray dev hook; off by default
-                    breakpoint()
             gb_inds_tmp[ind1, ind2] = False
 
             group = np.concatenate(
@@ -1778,22 +1792,6 @@ def gather_gb_samples(
                 ],
                 axis=0,
             )
-            if len(group) == 1:
-                if DEBUG_MODE:  # stray dev hook; off by default
-                    breakpoint()
-            if not np.any(
-                np.all(
-                    ((gb_snrs_in > snr_lim_second_cut) & gb_inds_in)[keep_map_back][keep_group_test]
-                )
-            ):
-                if DEBUG_MODE:  # stray dev hook; off by default
-                    breakpoint()
-
-            if (num_grouping + 1) > gb_samples.shape[0]:
-                # remove them from possible future grouping
-                if DEBUG_MODE:  # stray dev hook; off by default
-                    breakpoint()
-
             keep_groups.append(group)
         logger.debug(f"samp_i: {samp_i + 1}, num: {gb_inds_tmp.sum()}")
 
@@ -1918,28 +1916,8 @@ def gather_gb_samples(
         new_group_final = new_group_keep[old_group_update[uni_index]]
         old_group_final = old_group_keep[old_group_update[uni_index]]
 
-        new_groups_2 = -np.ones(len(keep_groups), dtype=int)
-        for new_group_i, old_group_i in zip(new_group_final, old_group_final):
-            new_groups_2[old_group_i] = new_group_i
-
-        new_groups_3 = new_groups_2.copy()
-        for i in range(len(new_groups_3)):
-            new_group_i = new_groups_3[i]
-            if new_group_i == -1:
-                continue
-            try:
-                keep_groups[new_group_i] = np.concatenate(
-                    [keep_groups[new_group_i], keep_groups[i]]
-                )
-            except ValueError:
-                if DEBUG_MODE:  # stray dev hook; off by default
-                    breakpoint()
-            new_groups_3[new_groups_3 == i] = new_group_i
-            new_groups_3[i] = -1
-            keep_groups[i] = None
-
         logger.info(f"before step: {len(keep_groups)}")
-        keep_groups = [tmp for tmp in keep_groups if tmp is not None]
+        keep_groups = _merge_groups(keep_groups, new_group_final, old_group_final)
         logger.info(f"after step: {len(keep_groups)}")
         final_number = len(keep_groups)
         num_in_group = [len(group_i) for group_i in keep_groups]

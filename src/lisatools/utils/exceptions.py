@@ -21,6 +21,10 @@ class LISAToolsException(Exception):
     pass
 
 
+class ExperimentalWarning(UserWarning):
+    """The part of the package that is being used may change in any release."""
+
+
 # TODO check: keep/remove/document -- never raised or caught in lisatools; copied from few.utils.exceptions
 class CudaException(LISAToolsException):
     """Base class for CUDA-related exceptions."""

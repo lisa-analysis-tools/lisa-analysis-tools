@@ -7,6 +7,5 @@
 - :mod:`~lisatools.globalfit.priors.gbpriors`:
   :func:`~lisatools.globalfit.priors.gbpriors.get_fdot_mojito` (the GB ``fdot`` bounds) plus
   an unused GB prior class.
-- :mod:`~lisatools.globalfit.priors.gfpriors` and :mod:`~lisatools.globalfit.priors.base`: generic
-  prior infrastructure that no stock fit uses.
+- :mod:`~lisatools.globalfit.priors.gfpriors`: generic prior infrastructure that no stock fit uses.
 """

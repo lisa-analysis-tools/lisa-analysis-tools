@@ -31,10 +31,15 @@ checks in :meth:`TDPyResponseWaveformBase._apply_response`.
 """
 from __future__ import annotations
 
+__all__ = [
+    "AETTDIWaveform", "SNRWaveform", "TDPyResponseWaveformBase", "TDTDIOnFlyWaveformBase",
+    "TDWaveformBase",
+]
+
 from abc import ABC, abstractmethod
 import inspect
 import logging
-from typing import TYPE_CHECKING, Tuple
+from typing import TYPE_CHECKING, Callable, Tuple
 
 import numpy as np
 
@@ -253,7 +258,6 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                     "Output domain set by settings object: "
                     f"{type(output_domain_settings).__name__}"
                 )
-            self.transform_to_domain = self.fft
             self.nperseg = None
 
         else:
@@ -272,11 +276,19 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 f"STFT timestep set to {stft_dt}. This corresponds to {nperseg} points per time segment"
             )
             self.nperseg = nperseg
-            self.transform_to_domain = self.stft
 
         self.freq_min = freq_min
         self.freq_max = freq_max
         self.fft_batch_size = fft_batch_size
+
+    @property
+    def transform_to_domain(self) -> Callable:
+        """The transform to the output domain: :meth:`stft` with ``stft_dt``, else :meth:`fft`.
+
+        Not stored: an object that holds a method of itself is freed only by the garbage
+        collector, and this one owns two copies of the orbit tables (gigabytes).
+        """
+        return self.fft if self.nperseg is None else self.stft
 
     @property
     def wrapper_kwargs(self) -> dict:

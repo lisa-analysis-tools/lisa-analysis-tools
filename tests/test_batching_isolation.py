@@ -268,22 +268,7 @@ class SharedWindowGuardTest(unittest.TestCase):
 
 
 class OptionalDependencyTest(unittest.TestCase):
-    """Importing lisatools.sources.bbh must not require jax.
-
-    ``gridaligned`` imports ``jax`` from ``waveform``, and
-    ``sources/bbh/__init__.py`` imports ``gridaligned`` unconditionally, so
-    leaving the name unbound when the optional import fails turned jax into a
-    HARD dependency of the whole bbh package -- locking out anyone who only
-    wants the pure-bbhx ``BBHSNRWaveform``.
-    """
-
-    def test_jax_name_is_always_bound(self):
-        from lisatools.sources.bbh import waveform as wf
-
-        self.assertTrue(
-            hasattr(wf, "jax"),
-            "waveform.py must bind `jax` on both branches of its try/except",
-        )
+    """Importing lisatools.sources.bbh must not require jax (see also test_light_import)."""
 
     def test_bbh_package_exports_survive(self):
         from lisatools.sources.bbh import (  # noqa: F401

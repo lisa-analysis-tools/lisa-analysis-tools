@@ -37,11 +37,6 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-#: Interactive debug hooks below are guarded by this (see
-#: globalfit/moves/addremovemove.py). A bare breakpoint() in shipped
-#: code hangs or BdbQuit-kills any non-interactive run.
-DEBUG_MODE = False
-
 
 def set_plotting_style(background_color: str = "white", front_color: str = "black") -> None:
     """
@@ -579,24 +574,3 @@ class DiagnosticPlotter:
                         logger.error(f"Error producing plots for branch {branch}: {e}")
 
             plot_loglikelihood(sampler, discard=discard, save_dir=self.savedir)
-
-
-# Developer snippet with a hard-coded store path of an old run; not part of the API.
-if __name__ == "__main__":
-    filepath = "/data/asantini/packages/LISAanalysistools/global_fit_output/psd_separate_9th_try_parameter_estimation_main.h5"
-    reader = GFHDFBackend(filepath)
-    discard = 0
-
-    logl = reader.get_log_like(discard=discard)[:, 0]
-    if DEBUG_MODE:  # stray dev hook; off by default
-        breakpoint()
-    walkers_keep = np.where((logl > 0.9 * np.max(logl)).all(axis=0))[0]
-    print(f"Keeping {len(walkers_keep)} walkers out of {logl.shape[1]} based on loglikelihood cut.")
-
-    # produce_mbh_plots(reader=reader, discard=0, save_dir='./')
-    chain = reader.get_chain(discard=discard)["psd"][:, 0, walkers_keep]
-    produce_psd_plots(chain=chain, reader=reader, discard=discard, save_dir="./")
-
-    # chain = reader.get_chain(discard=discard)["emri"][:, 0, walkers_keep]
-    # produce_emri_plots(chain=chain, reader=reader, discard=discard, save_dir='./')
-    # plot_loglikelihood(reader, discard=discard, save_dir='./')p axs

@@ -98,6 +98,8 @@ import time
 import h5py
 import numpy as np
 
+from lisatools.globalfit.row_storage import refuse
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from compact_gf_store import pids_holding, sidecar_paths  # noqa: E402
 
@@ -312,6 +314,7 @@ def plan_branch(root, branch, new_nt, fill, ladder_mode, ratio, betas, top_snr=N
             "and its moves bind those tables; re-rungging it is a different migration.")
     if "sub_backend" not in root or branch not in root["sub_backend"]:
         raise ValueError(f"{branch!r}: no sub_backend/{branch} group in the store")
+    refuse(root, branch, "changing the temperatures")
     grp = root["sub_backend"][branch]
     names = _group_datasets(grp)
     attrs = dict(grp.attrs)
@@ -669,7 +672,8 @@ def _report(path, plans):
         else:
             print(f"     ladder ({'per leaf, betas_all' if bp.per_leaf else 'flat, betas'}, "
                   f"every stored row): {np.array2string(np.asarray(bp.ladder), precision=4)}")
-            print(f"     max T = {1.0 / float(np.min(bp.ladder)):.3g}")
+            hottest = float(np.min(bp.ladder))      # 0 on the noise ladders: the prior
+            print(f"     max T = {1.0 / hottest if hottest > 0 else float('inf'):.3g}")
         print(f"     {'dataset':<22} {'family':<8} {'old shape':<28} {'new shape':<28} {'old MB':>7}")
         for dp in bp.datasets:
             print(f"     {dp.name:<22} {dp.family:<8} {str(dp.old_shape):<28} "

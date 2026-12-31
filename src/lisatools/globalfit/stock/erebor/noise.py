@@ -51,6 +51,7 @@ from lisatools.utils.constants import YRSID_SI
 
 from ...engine import GeneralSetup, Settings, Setup
 from ...hdfbackend import ModuleSubBackend
+from ...named_transforms import named_transform
 from ...state import ModuleSubState
 from ...loginfo import init_logger
 from ..base import env_default, ten_to_the_x
@@ -116,6 +117,9 @@ def check_psd_log_sampling(psd) -> bool:
     return log_sampling
 
 
+@named_transform(
+    "psd_log", sampled_units={"logSoms_d": "ln(m/sqrt(Hz))", "logSa_a": "ln(m/s^2/sqrt(Hz))"},
+    physical_units={"Soms_d": "m/sqrt(Hz)", "Sa_a": "m/s^2/sqrt(Hz)"})
 def make_psd_log_transform_container() -> TransformContainer:
     """``(ln Soms_d, ln Sa_a) -> (Soms_d, Sa_a)`` for the log-sampled psd branch.
 
@@ -727,6 +731,9 @@ def check_galfor_log_sampling(galfor) -> bool:
     return log_sampling
 
 
+@named_transform(
+    "galfor_log", sampled_units=dict.fromkeys(("log10_fk", "log10_f_1", "log10_f_2"), "log10(Hz)"),
+    physical_units=dict.fromkeys(("fk", "f_1", "f_2"), "Hz"))
 def make_galfor_log_transform_container() -> TransformContainer:
     """``(log10 amp, log10 fk, alpha, log10 f_1, log10 f_2) -> the linear five``.
 

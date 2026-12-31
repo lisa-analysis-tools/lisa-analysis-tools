@@ -289,10 +289,11 @@ class SearchConvergeStopping2(Stopping):
         lps = sampler.get_log_like(discard=self.start_iteration)[
             self.last_sampler_iteration - self.start_iteration :
         ]
-        try:
-            like_best = lps.max()
-        except:
-            breakpoint()
+        if lps.size == 0:
+            raise ValueError(
+                f"No step was stored since the last check (iteration "
+                f"{self.last_sampler_iteration} of {sampler.iteration}).")
+        like_best = lps.max()
         self.last_sampler_iteration = sampler.iteration
 
         if np.any(np.asarray(self.back_check) == None):

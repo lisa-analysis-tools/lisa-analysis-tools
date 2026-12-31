@@ -154,7 +154,8 @@ class EMRITDIWaveform(AETTDIWaveform):
         orbits: :class:`~lisatools.detector.Orbits` for the response. ``None``
             builds a fresh :class:`~lisatools.detector.EqualArmlengthOrbits` on
             ``force_backend`` inside :func:`get_emri_response_wrapper` (no heavy
-            object is constructed at module import).
+            object is constructed at module import). With ``special_frame`` they are
+            used in ICRS, whatever frame they were made in.
         force_backend: Backend selection at construction (``"cpu"`` /
             ``"cuda12x"`` / ...); never passed as a per-call kwarg.
         special_frame: When ``True`` (default, the validated mojito /
@@ -211,9 +212,7 @@ class EMRITDIWaveform(AETTDIWaveform):
         mode_selector_kwargs: Optional[dict] = None,
         response_kwargs: Optional[dict] = None,
     ) -> None:
-        # Lazy import keeps the (few-importing) response module out of the way
-        # of a plain ``import lisatools.sources.emri.waveform`` and avoids any
-        # package-init ordering surprises.
+        # Lazy import: avoids any package-init ordering surprises.
         from ...response.tdiconfig import TDIConfig
         from .response import get_emri_response_wrapper
 

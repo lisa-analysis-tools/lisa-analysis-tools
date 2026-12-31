@@ -232,6 +232,7 @@ void td_spline_run_wave_tdi_wrap(TDSplineTDIWaveform *tdi_on_fly, cmplx *tdi_cha
     double *tdi_amp, double *tdi_phase, double *phi_ref,
     double *params, double *t_arr, int N, int num_bin, int n_params, int nchannels)
 {
+    check_number_of_params(n_params);
 #ifdef __CUDACC__
     Orbits *d_orbits;
     cudaMalloc(&d_orbits, sizeof(Orbits));
@@ -391,6 +392,7 @@ void fd_spline_run_wave_tdi_wrap(FDSplineTDIWaveform *tdi_on_fly, cmplx *tdi_cha
     double *tdi_amp, double *tdi_phase, double *phi_ref,
     double *params, double *t_arr, int N, int num_bin, int n_params, int nchannels)
 {
+    check_number_of_params(n_params);
 #ifdef __CUDACC__
     Orbits *d_orbits;
     cudaMalloc(&d_orbits, sizeof(Orbits));

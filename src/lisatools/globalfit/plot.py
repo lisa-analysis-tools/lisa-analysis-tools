@@ -3,17 +3,16 @@
 These helpers read the retired ``current_info`` API (``gb_info`` /
 ``mbh_info`` / ``psd_info`` reader dicts, ``get_data_psd``,
 ``general_info["fd"]``) that :class:`~lisatools.globalfit.run.GlobalFitSetup`
-no longer provides, and nothing calls them. The module is still imported at
-load time by :mod:`lisatools.globalfit.hdfbackend` (for
-:class:`RunResultsProduction`, which it does not use), so every importer of
-the backend pulls in ``corner`` and ``matplotlib``. The running fit plots
+no longer provides, and nothing calls them. The running fit plots
 through eryn's ``PlotContainer``
 (:meth:`~lisatools.globalfit.run.GlobalFit.make_plot_container`); see
 :mod:`lisatools.globalfit.diagnosticplot` for the maintained plot producers.
 """
 
-import corner
-import matplotlib.pyplot as plt
+from ..utils.deprecation import deprecated
+
+deprecated(__name__, "Use lisatools.globalfit.diagnosticplot.")
+
 import numpy as np
 
 # from bbhx.utils.transform import LISA_to_SSB
@@ -30,6 +29,8 @@ def produce_mbh_plots(mbh_reader, num_leaves, discard=0, save_file=None, fig=Non
         save_file: Path to write the figure to. If ``None``, no save occurs.
         fig: Optional existing :class:`matplotlib.figure.Figure` to reuse.
     """
+    import corner
+    import matplotlib.pyplot as plt
 
     plt.close()
     fig2, ax2 = plt.subplots(1, 1)
@@ -102,6 +103,7 @@ def produce_sky_plot(current_info, save_file=None, fig=None):
         save_file: Optional output path.
         fig: Optional existing :class:`matplotlib.figure.Figure` to draw onto.
     """
+    import matplotlib.pyplot as plt
 
     ll_gb_ind_max = current_info.gb_info["cc_ll"].argmax()
     gb_lam, gb_sinbeta = current_info.gb_info["cc_params"][ll_gb_ind_max, :, np.array([6, 7])][
@@ -148,6 +150,7 @@ def produce_gbs_plots(gb_reader, discard=0, save_file=None, fig=None):
         save_file: Optional output path.
         fig: Optional existing :class:`matplotlib.figure.Figure` to draw onto.
     """
+    import matplotlib.pyplot as plt
     plt.close()
     nl = gb_reader.get_nleaves()
     ll = gb_reader.get_log_like()
@@ -190,6 +193,8 @@ def produce_psd_plots(psd_reader, discard=0, save_file=None, fig=None):
         save_file: Optional output path.
         fig: Optional existing :class:`matplotlib.figure.Figure` to draw onto.
     """
+    import corner
+    import matplotlib.pyplot as plt
     if fig is not None:
         plt.close()
 
@@ -228,6 +233,7 @@ def make_current_plot(current_info, save_file=None, add_mbhs=False, add_gbs=Fals
         add_gbs: If ``True``, overlay the current galactic-binary templates.
         **kwargs: Forwarded to the per-component plotting helpers.
     """
+    import matplotlib.pyplot as plt
     generated_info_0 = current_info.get_data_psd(
         only_max_ll=True, include_gbs=False, include_mbhs=False, **kwargs
     )
