@@ -24,16 +24,6 @@ kernels here, in GBGPU and in BBHx all depend on it, and no test names it.
 shallow minimum that never reaches zero, and zeros near the ends. *Planned with the
 reference tests.*
 
-**Should the noise determinant warn when it drops bins?**
-In `diagnostic.py`, bins whose determinant is zero, infinite or not a number are left out of
-the noise term silently.
-*To settle it:* decide whether that is intended, then log a count.
-
-**Do the first and last time layers of the WDM lookup table need special care?**
-The window that tapers the data in time also touches those layers (`WDMLookupTable`,
-`domains.py`).
-*To settle it:* compare them with the dense transform.
-
 **Is the synthetic data now consistent with the analysis templates?**
 Synthetic galactic binaries used to differ from the analysis template by about 0.7 %. Both
 now come from the same family of kernels, which should have removed the difference
@@ -60,8 +50,13 @@ bias the start. That was judged at six months of data and not at longer spans
 *To settle it:* run the stage both ways from one start.
 
 **Should a weighted stage draw its moves without replacement?**
-With replacement, a move can be missed in an iteration (`globalfit/moves/globalfitmove.py`).
-*To settle it:* decide whether every move must run each time.
+With `weighted_cycle` (`globalfit/moves/globalfitmove.py`), one iteration of a stage with n moves
+makes n draws with replacement. Each move is then missed in a third of the iterations (0.30 for 3
+moves, 0.35 for 12) and runs twice or more in a quarter of them. The samples are right either way.
+The long runs with galactic binaries do not use it: with `GB_PE_RJ_DRAW_ONE=1` every move runs once
+in a fixed order, and one of the birth and death moves. A fit without galactic binaries does use it.
+*To decide:* a random order of all moves (none is missed, and `move_weights` then changes only the
+order), or the fixed order for every fit.
 
 **Is swap scoring safe if a source likelihood is heterodyned about one walker's reference?**
 Temperature swaps can score a state against another walker (`globalfit/moves/addremovemove.py`).
@@ -73,10 +68,6 @@ A source can borrow a proposal shape computed for a neighbour, at another walker
 (`_refresh_infomat_table`, `globalfit/moves/gbspecialstretch.py`). The long runs compute the shape
 per source (`GB_INFOMAT_PER_BLOCK=1`). *Decided:* that becomes the default, and the table will
 be deprecated and then removed.
-
-**The `state.py` constructor marked "bandaid".**
-Nobody has written down what it works around.
-*To settle it:* find out, and either explain it or remove it.
 
 ## Needs a GPU
 
