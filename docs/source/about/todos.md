@@ -16,6 +16,13 @@ corrected in August 2026 and checked against a two-year foreground. The stock fi
 *To settle it:* compare with TDI-1.5 data or the analytic limit, and find out whether
 anything a user can reach combines TDI-1.5 with a stochastic signal.
 
+**Is the zero-crossing test right?**
+`new_extract_amplitude_and_phase` in `cutils/lat_tdi_on_the_fly.cu` finds the samples where an
+amplitude has passed through zero. One case is left: on a curved envelope, two zeros less than 10 to
+20 samples apart are not noticed. On templates of stellar-mass binaries this costs nothing (mismatch
+below 1e-7, `tests/test_zero_crossing.py`).
+*To settle it:* spline the real and imaginary part instead, if a coarser grid ever needs it.
+
 **Should the noise determinant warn when it drops bins?**
 In `diagnostic.py`, bins whose determinant is zero, infinite or not a number are left out of
 the noise term silently.
