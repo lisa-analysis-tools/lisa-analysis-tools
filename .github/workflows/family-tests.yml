@@ -1,0 +1,57 @@
+# NOT FOR MERGING. The tests of gpubackendtools, gbgpu and bbhx on the state of the rehearsal of the
+# release (branches trial-family-wheels), built from source on the CPU with install.sh.
+name: Tests of the siblings on the rehearsal
+
+on:
+  push:
+    branches: [trial-family-tests]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: ${{ matrix.package }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [GPUBackendTools, GBGPU, BBHx]
+    env:
+      GIT_PULL: "0"
+      SKIP_FEW: "1"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MPLBACKEND: Agg
+      JAX_PLATFORMS: cpu
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '3.12' }
+      - name: Build the family
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q gfortran liblapacke-dev pkg-config
+          git config --global user.name trial; git config --global user.email trial@example.com
+          for x in "lisa-analysis-tools LISAanalysistools dev v2.0.0b1" "GPUBackendTools GPUBackendTools spline v0.2.0b1" \
+              "Eryn Eryn dev -" "BBHx BBHx dev v2.0.0b1" "GBGPU GBGPU dev v2.0.0b1"; do
+            set -- $x
+            git clone -q -b trial-family-wheels "https://github.com/lisa-analysis-tools/$1.git" "$2"
+            git -C "$2" checkout -q -B "$3"
+            [ "$4" = - ] || git -C "$2" tag -a "$4" -m trial # only here
+          done
+          bash LISAanalysistools/install.sh > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          python -m pip install -q pytest
+          readelf -dW GBGPU/src/*/cgbgpu*.so BBHx/src/*/cbbhx*.so $(python -c 'import gbgpu_backend_cpu.cgbgpu as a, bbhx_backend_cpu.cbbhx as b; print(a.__file__, b.__file__)') 2>/dev/null | grep NEEDED | sort | uniq -c
+      - name: Run the tests, one process for each file
+        run: |
+          cd ${{ matrix.package }}
+          failed=""
+          for file in tests/test_*.py; do
+            echo "== $file"
+            python -W ignore -m pytest -q -rfEs "$file" || failed="$failed $file"
+          done
+          if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi
