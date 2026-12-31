@@ -808,6 +808,7 @@ class EreborFit(StockGlobalFit):
 
         # Compute backend (gpus=None -> engine resolves force_backend="cpu").
         gs.gpus, gs.gpu_backend = resolve_compute(gs.use_gpu, gs.gpu_backend, gs.gpus)
+        self.use_small_orbits(gs)
 
         # WDM grid + exact Tobs (fixed nf/nt override wins over derivation).
         if gs.nf is not None and gs.nt is not None:
@@ -940,6 +941,26 @@ class EreborFit(StockGlobalFit):
             dict: ``{"normalize": False}`` in the base.
         """
         return dict(normalize=False)
+
+    def use_small_orbits(self, gs: EreborGeneralSettings) -> None:
+        """Give a ``lite`` fit on synthetic data the default orbits on a grid of 600 s, not 50 s.
+
+        They take 0.07 GB in place of 0.8 GB. The templates and the data are made with the
+        same ones. A galactic-binary waveform differs by about 1e-8. Orbits and data that you
+        give are not changed.
+
+        Args:
+            gs: The build-time general block (``orbits`` and, on a GPU, ``gpu_orbits`` are set).
+        """
+        from lisatools.detector import EqualArmlengthOrbits
+
+        if (not self._lite or gs.data_mode != "synthetic" or gs.orbits is not None
+                or gs.data_processor_class is not None):
+            return
+        kwargs = dict(frame=gs.orbits_frame, dt=600.0, linear_interp_setup=False)
+        gs.orbits = EqualArmlengthOrbits(force_backend="cpu", **kwargs)
+        if gs.gpus is not None:
+            gs.gpu_orbits = EqualArmlengthOrbits(force_backend=gs.gpu_backend, **kwargs)
 
     @staticmethod
     def synthetic_data_orbits(gs: EreborGeneralSettings, force_backend: str):

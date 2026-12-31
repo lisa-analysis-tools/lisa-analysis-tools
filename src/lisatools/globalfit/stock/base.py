@@ -623,6 +623,9 @@ class StockGlobalFit(GlobalFitSetup):
 
     # -- lite (laptop-smoke) preset ---------------------------------------------
 
+    #: Whether :meth:`apply_lite` was called.
+    _lite = False
+
     def lite_overrides(self) -> dict:
         """Dotted-path -> value overrides for the variant's ``lite`` preset.
 
@@ -681,6 +684,7 @@ class StockGlobalFit(GlobalFitSetup):
                 f"{type(self).__name__} has no lite preset (lite_overrides() "
                 "is empty) — override lite_overrides() on the variant."
             )
+        self._lite = True
         env_vars = self.lite_env_vars()
         for path, value in overrides.items():
             # Env var overrules the lite preset: if the field's env var is
