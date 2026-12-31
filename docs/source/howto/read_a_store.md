@@ -308,7 +308,36 @@ the light travel times. Its `README` lists what is missing. The samples are in i
 A fit can only be continued with the data that its file was made with. If you are sure that other data
 are right, set `fit.general.on_other_data = "warn"`.
 
-## 8. Take it to another program
+## 8. Do the walkers agree?
+
+Two sets of walkers should describe the same sky:
+
+```python
+from lisatools.globalfit.compare import compare_walkers
+
+found = compare_walkers(run, [0, 1], walkers_b=[2, 3])
+print(found)
+found.parameters[found.parameters.verdict != "same"]        # everything is a pandas table
+```
+
+or `lisatools_store practice/small_testing.h5 --compare 0,1 2,3` on the command line. For two fits:
+`compare_walkers("one_testing.h5", run_b="two_testing.h5")`, or `--compare-with two_testing.h5`.
+
+It compares the log-likelihood, the number of sources, the parameters of each source, and the noise, and
+lists the sources that only one set has. By default it takes the second half of the last stage. A
+difference is given in posterior widths, and counts from half a width on, if it is six times its error.
+
+- **What it proves.** The walkers of one fit start alike and share proposals. If they agree, that says
+  little; if they differ, the chains have not mixed. Two fits with different random seeds are an
+  independent check of the sampling. Neither tests the waveforms or the priors.
+- **"Too slow"** means that a chain has fewer than ten independent draws. Then nobody can say whether
+  the sets differ: run it longer.
+- **"Stuck"** means that a walker never moved in that parameter.
+- **Galactic binaries** have no fixed slot. The tool links the binaries of both sets by frequency,
+  frequency derivative, amplitude and sky position. A source that each set has at a slightly different
+  frequency appears twice under "only one set", with the distance in `moved_to`.
+
+## 9. Take it to another program
 
 ```python
 run["line"].to_csv("line.csv", discard=100, basis="physical")
