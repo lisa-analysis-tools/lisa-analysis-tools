@@ -75,7 +75,8 @@ jobs:
           # These need 6 to 11 GB of memory each, and get the machine to themselves.
           python LISAanalysistools/tests/run_each.py -j 3 --memory 6 --timeout 1200 --out report \
             --alone test_mbh_windowed_signal_gen.py test_gb_wdm_comp_build.py \
-              test_emri_tof_feed.py test_sobbh_chunked_move.py test_sobbh_lookup_move.py
+              test_emri_tof_feed.py test_sobbh_chunked_move.py test_sobbh_lookup_move.py \
+              test_multirank_gb_smoke.py test_stock_waveform_alignment.py
       - name: Summary
         if: always()
         run: |
