@@ -817,10 +817,11 @@ class SourceEMRISettings(EMRISettings):
         batch_max_size: Rows per direct generation (each row holds a full-grid
             ``(3, Nf, Nt)`` float64 accumulator). Env ``EMRI_BATCH_MAX_SIZE``.
             Default 8; launchers 8.
-        direct_table: n_ref WDM lookup-table path; ``None`` / empty = the
-            canonical file in the run folder (``general.file_store_dir``),
-            built and saved there when missing. Env ``EMRI_DIRECT_TABLE``.
-            Launchers empty.
+        direct_table: n_ref WDM lookup-table path, built there when missing;
+            ``None`` / empty = the table in the run folder
+            (``general.file_store_dir``) if there is one, else the one that
+            the user's runs share, built first when missing. Env
+            ``EMRI_DIRECT_TABLE``. Launchers empty.
         direct_response: TDI-on-the-fly kernel of the direct template:
             ``"dense"`` (``TDDenseTDIWaveform``) or ``"spline"``. Env
             ``EMRI_DIRECT_RESPONSE``. Default ``"dense"``; launchers ``dense``.
@@ -860,9 +861,10 @@ class SourceEMRISettings(EMRISettings):
     )
     # The n_ref WDM lookup table on the run's Nf and dt. None (default): the canonical
     # file in the run's folder (general.file_store_dir; on the 6-month grid
-    # wdm_lookup_emri_cx_NF1440_DT2p5_TL32_fd8x0p01_nld2.h5); a path points to a specific
-    # table. Either way it is BUILT AND SAVED there when missing (once: restarts find it;
-    # lisatools.wdm_lookup_store.ensure_lookup_table).
+    # wdm_lookup_emri_cx_NF1440_DT2p5_TL32_fd8x0p01_nld2.h5; the launchers build it there),
+    # else the table that the user's runs share, built in seconds when missing
+    # (lisatools.wdm_lookup_store.find_or_build_lookup_table). A path points to a specific
+    # table, built there when missing.
     direct_table: typing.Optional[str] = dataclasses.field(
         default_factory=env_default("EMRI_DIRECT_TABLE", None, str)
     )
@@ -947,8 +949,9 @@ class SourceSOBBHSettings(SOBBHSettings):
             fill truncation lands in the shared residual). Used by the chunked
             comp, ignored by the lookup comp. Env
             ``SOBBH_FILL_M_BAND_HALF_WIDTH``. Default 8.
-        lookup_table_path: n_ref lookup table; empty = find or build the run
-            folder's canonical table (:func:`resolve_sobbh_lookup_table`). Must
+        lookup_table_path: n_ref lookup table; empty = the one in the run folder
+            or the one that the user's runs share, built first when missing
+            (:func:`resolve_sobbh_lookup_table`). Must
             carry the run's layer duration ``Nf * dt``. Env
             ``SOBBH_LOOKUP_TABLE_PATH``. Default ``""``; launchers empty.
         lookup_num_m_layers: Layers each side of the carrier per pixel. Env
@@ -2247,7 +2250,7 @@ def resolve_emri_direct_cfg(emri, *, domain_settings, tdi_chan) -> dict:
     those reasons -- or an unidentifiable run domain -- applies, then ``full`` with ONE
     INFO line naming them (as ``MBH_LIKELIHOOD=auto``). The returned ``emri_likelihood``
     is the RESOLVED mode, never ``auto``. The lookup table is not required to exist: the
-    getter finds it (``EMRI_DIRECT_TABLE`` or the run folder's canonical file) or builds
+    getter finds it (``EMRI_DIRECT_TABLE``, the run folder's file or the shared one) or builds
     and saves it.
 
     Args:
@@ -3168,9 +3171,10 @@ def get_emri_direct_gen(general_info, cfg):
     run's FULL wavelet grid and cropped to the run domain's active box
     (:class:`~lisatools.sources.emri.direct_signal_gen.EMRIDirectWDMSignalGen`).
 
-    The lookup table is ``EMRI_DIRECT_TABLE`` or, unset, the canonical file in the run's
-    folder (``general_info.file_store_dir``); when missing it is built and saved there
-    first (one builder under a lock file, the other ranks wait), so a restart finds it.
+    The lookup table is ``EMRI_DIRECT_TABLE``, built there when missing. Unset, it is the one in
+    the run's folder (``general_info.file_store_dir``) or, if there is none, the one that all runs
+    of the user share (:func:`lisatools.wdm_lookup_store.find_or_build_lookup_table`), built first
+    when missing (one builder under a lock file, the other ranks wait).
 
     Production (``EMRI_LIKELIHOOD=direct``, ``EMRI_DIRECT_RESPONSE=dense``,
     ``EMRI_TRAJ_WORKERS=8``): the scorer of ``EMRIDirectLikeMove`` and the
@@ -3214,11 +3218,14 @@ def get_emri_direct_gen(general_info, cfg):
     # the production wrap's phase epoch: catalogue REF (mojito), else the data start
     ref = MOJITO_REFERENCE_TIME if cfg["data_mode"] == "mojito" else data_t0
     Nf, dt = int(domain_settings.Nf), float(domain_settings.data_dt)
-    table_path = wdm_lookup_store.lookup_table_path(
-        cfg["emri_direct_table"], getattr(general_info, "file_store_dir", None), Nf, dt)
     with device_context(xp, dev):
-        status = wdm_lookup_store.ensure_lookup_table(
-            table_path, Nf=Nf, dt=dt, force_backend=force_backend)
+        if cfg["emri_direct_table"]:
+            table_path = wdm_lookup_store.lookup_table_path(cfg["emri_direct_table"], None, Nf, dt)
+            status = wdm_lookup_store.ensure_lookup_table(
+                table_path, Nf=Nf, dt=dt, force_backend=force_backend)
+        else:
+            table_path, status = wdm_lookup_store.find_or_build_lookup_table(
+                getattr(general_info, "file_store_dir", None), Nf=Nf, dt=dt, force_backend=force_backend)
         logger.info("[EMRI_DIRECT] lookup table %s (%s).", table_path, status)
         table = WDMLookupTable.from_file(table_path, force_backend=force_backend)
         if int(table.Nf) != Nf or abs(float(table.data_dt) - dt) > 1e-9:
@@ -3395,11 +3402,12 @@ def resolve_sobbh_lookup_table(general_info, cfg, *, force_backend=None):
 
     ``SOBBH_LOOKUP_TABLE_PATH`` set: that file (``status = "explicit"``; it must exist, and
     the caller checks its LAYER duration against the run's -- any ``(Nf, dt)`` with the same
-    ``Nf * dt`` serves, the table depends on the layer duration only). Unset: the canonical
-    n_ref table of the run folder (``general_info.file_store_dir``; the EMRI recipe, so it is
-    the SAME file ``EMRI_LIKELIHOOD=direct`` uses), found there (``"found"``) or built and
-    saved there first (``"built"``, one builder under a lock file while other ranks wait,
-    ``"waited"``; :mod:`lisatools.wdm_lookup_store`), so a restart never rebuilds it.
+    ``Nf * dt`` serves, the table depends on the layer duration only). Unset: the table in the
+    run folder (``general_info.file_store_dir``) or, if there is none, the one that all runs of
+    the user share, ``"found"`` or built first (``"built"``, one builder under a lock file while
+    other ranks wait, ``"waited"``). It has the EMRI recipe, so it is the SAME file that
+    ``EMRI_LIKELIHOOD=direct`` uses
+    (:func:`lisatools.wdm_lookup_store.find_or_build_lookup_table`).
 
     Args:
         general_info (GeneralSetup): The built general setup
@@ -3413,8 +3421,7 @@ def resolve_sobbh_lookup_table(general_info, cfg, *, force_backend=None):
         tuple[str, str]: ``(absolute path, status)``.
 
     Raises:
-        ValueError: An explicit path that does not exist, or no path and no
-            run folder.
+        ValueError: An explicit path that does not exist.
     """
     from lisatools import wdm_lookup_store
 
@@ -3429,19 +3436,11 @@ def resolve_sobbh_lookup_table(general_info, cfg, *, force_backend=None):
                 " s), or unset it to find-or-build the run folder's own table."
             )
         return path, "explicit"
-    table_dir = getattr(general_info, "file_store_dir", None)
-    if not table_dir:
-        raise ValueError(
-            "SOBBH_LIKELIHOOD=lookup needs a lookup table: set SOBBH_LOOKUP_TABLE_PATH, or run "
-            "with a run folder (general_info.file_store_dir) where the canonical n_ref table is "
-            "found or built and saved (lisatools.wdm_lookup_store)."
-        )
-    Nf, dt = int(domain_settings.Nf), float(domain_settings.data_dt)
-    path = wdm_lookup_store.lookup_table_path(None, table_dir, Nf, dt)
-    status = wdm_lookup_store.ensure_lookup_table(
-        path, Nf=Nf, dt=dt, force_backend=force_backend or general_info.force_backend
+    return wdm_lookup_store.find_or_build_lookup_table(
+        getattr(general_info, "file_store_dir", None),
+        Nf=int(domain_settings.Nf), dt=float(domain_settings.data_dt),
+        force_backend=force_backend or general_info.force_backend,
     )
-    return path, status
 
 
 def get_sobbh_lookup_comp(general_info, cfg):

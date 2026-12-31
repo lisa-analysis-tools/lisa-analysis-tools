@@ -4640,7 +4640,8 @@ class WDMLookupTable(WDMSettings):
             ``os.path.exists``). If it exists, the table is loaded; otherwise it is
             built and saved here.
         batch_size_gen: Number of table entries generated per synthetic WDM
-            transform batch (``-1`` means a single batch). Default ``20``.
+            transform batch (``-1`` means a single batch). Default ``20``. Not used
+            by ``"n_ref_complex"``.
         td_window: Optional time-domain window for the build. The ``n_ref`` build
             kinds require ``None`` (or all ones).
         verbose: Print build progress.
@@ -5373,22 +5374,23 @@ class WDMLookupTable(WDMSettings):
         td_window: Optional[np.ndarray] = None, time_layers: Optional[int] = None,
         verbose: bool = False,
     ) -> None:
-        """Plan A (complex variant) — same table layout as ``n_ref_only`` but built
-        with ONE ``is_complex=True`` WDM transform instead of two real ones.
+        """Plan A (complex variant): the same table layout as ``n_ref_only``, with one complex value
+        for its two quadratures, and built without a transform for each entry.
 
-        Identical accuracy and identical eval-side mapping to the real path
-        (the build's m-rotation / per-block parity-swap / ``(-1)^|k|``
-        baking is retained, applied to Re/Im of the single complex
-        transform). The single saving is the 2x build-time speedup from
-        replacing the (sin-carrier, cos-carrier) pair of WDM transforms
-        with one complex-WDM transform whose Re/Im carry both quadratures
-        of the response.
+        An entry is ONE pixel of the wavelet transform of a chirping cosine. That pixel is a linear
+        function of the signal, a sum over the samples with fixed weights
+        (:meth:`_pixel_weights`), so the whole table is a matrix product. A transform for each entry
+        gives the same numbers to 1e-14 of the largest one, and takes 500 times longer: it computes
+        ``Nf * time_layers`` pixels to keep one.
 
         The stored complex value satisfies
         ``Re(table_cx) == table_cos`` and ``Im(table_cx) == table_sin``
-        of the real path, so the existing real-path eval logic
+        of the real path (the build's m-rotation / per-block parity-swap / ``(-1)^|k|``
+        baking is retained), so the existing real-path eval logic
         (``build_kind == 'n_ref_only'`` branch in ``get_wdm_coeffs``) can
         consume the Re/Im split without modification.
+
+        ``batch_size_gen`` is not used.
         """
         if time_layers is None:
             time_layers = int(self.Nt)
@@ -5428,110 +5430,88 @@ class WDMLookupTable(WDMSettings):
                     "td_window=None (or an all-ones array)."
                 )
 
-        _sub_t_ref = _sub_n_ref * self.sub_settings.layer_dt
-        t_vals = self.xp.arange(self.sub_settings.N) * self.data_dt
-        t_diff = t_vals - _sub_t_ref
+        self.td_window = self.xp.ones(self.sub_settings.N) if td_window is None else td_window
 
-        total_f_fdot_vals = self.f_steps * self.fdot_steps
-        if self.run_fdot:
-            _f_grid, _fdot_grid = self.xp.meshgrid(self.f_vals, self.fdot_vals)
-            _f_vals = _f_grid.ravel()
-            _fdot_vals = _fdot_grid.ravel()
-        else:
-            _f_vals = self.f_vals.copy()
-            _fdot_vals = self.xp.zeros_like(_f_vals)
+        # The table depends on the duration of a layer, not on the sampling. A grid with very many
+        # layers (16000 for the fits of a year) is sampled more coarsely, which changes the table by
+        # 1e-7. Grids up to 1440 layers, those of the long runs, are used as they are.
+        grid = self.sub_settings
+        if self.Nf > 1440:
+            Nf = min(n for n in range(720, self.Nf + 1, 2) if self.Nf % n == 0)
+            grid = WDMSettings(Nf, time_layers, self.data_dt * (self.Nf // Nf),
+                               is_complex=True, force_backend=self.force_backend)
+        weights = self._pixel_weights(grid, self.m_ref, _sub_n_ref)
+        t_diff = self.xp.arange(grid.N) * grid.data_dt - _sub_n_ref * grid.layer_dt
 
-        if batch_size_gen == -1:
-            batch_size_gen = total_f_fdot_vals
-        batches = np.arange(0, total_f_fdot_vals, batch_size_gen)
-        if batches[-1] < total_f_fdot_vals:
-            batches = np.append(batches, np.array([total_f_fdot_vals]))
-
-        if td_window is None:
-            td_window = self.xp.ones_like(t_diff)
-        self.td_window = td_window
-
-        # Per-entry m_diff_block (which block of m_diffs each f_val sits in).
-        _block_per_fval = self.xp.repeat(self.m_diffs, self.norm_f_steps)
-        if self.run_fdot:
-            _block_per_entry = self.xp.tile(_block_per_fval, self.fdot_steps)
-        else:
-            _block_per_entry = _block_per_fval
-
-        _table_cx = self.xp.zeros((total_f_fdot_vals,), dtype=complex)
-
-        import time as _time
-        _n_batches = len(batches) - 1
-        _t_start = _time.perf_counter()
-        if verbose:
-            print(f"[build n_ref_complex] starting: {_n_batches} batches  "
-                  f"f_steps={self.f_steps}  fdot_steps={self.fdot_steps}  "
-                  f"total={total_f_fdot_vals}", flush=True)
-
-        for _bi, (st_batch, end_batch) in enumerate(zip(batches[:-1], batches[1:])):
-            _t_batch = _time.perf_counter()
-            inds = np.arange(st_batch, end_batch)
-
-            phase = 2 * np.pi * (
-                _f_vals[inds, None] * t_diff[None, :]
-                + 0.5 * _fdot_vals[inds, None] * t_diff[None, :] ** 2
-            )
-            # Single complex WDM transform: feeding the cos(phase) carrier
-            # to ``is_complex=True`` yields a coefficient whose Re equals
-            # the real cos-carrier WDM coefficient and Im equals the real
-            # sin-carrier WDM coefficient at the same pixel (Hilbert
-            # companion). This replaces the (sin, cos) pair of transforms
-            # in ``_build_lookup_table_n_ref`` for the 2x build speedup.
-            wave_in = self.xp.cos(phase)
-            wave_wdm = TDSignal(
-                wave_in,
-                TDSettings(self.sub_settings.N, self.sub_settings.data_dt, force_backend=self.force_backend),
-            ).wdmtransform(settings=self.sub_settings, window=self.td_window)
-
-            raw_pix = wave_wdm[:, self.m_ref, _sub_n_ref]
-            raw_cos = self.xp.real(raw_pix)
-            raw_sin = self.xp.imag(raw_pix)
-
-            # From here on the storage mirrors ``_build_lookup_table_n_ref``
-            # so the eval-side (real-path) logic in ``get_wdm_coeffs`` can
-            # consume Re/Im of ``table_cx`` as drop-in replacements for
-            # (cos_table, sin_table). Each step below has the same meaning
-            # as in the real build path; see that method for the detailed
-            # derivation comments.
-            _block_per_inds = _block_per_entry[inds].astype(int)
-            _k_is_odd = (_block_per_inds & 1) != 0
-            if self.is_m_ref_n_ref_even:
-                sin_rot = self.xp.where(_k_is_odd, -raw_cos, raw_sin)
-                cos_rot = self.xp.where(_k_is_odd,  raw_sin, raw_cos)
-            else:
-                sin_rot = self.xp.where(_k_is_odd,  raw_cos, raw_sin)
-                cos_rot = self.xp.where(_k_is_odd, -raw_sin, raw_cos)
-            _is_odd_per_inds = (
-                ((self.m_ref + _block_per_inds + self.n_ref) % 2) == 1
-            )
-            sin_pixel = self.xp.where(_is_odd_per_inds, cos_rot, sin_rot)
-            cos_pixel = self.xp.where(_is_odd_per_inds, sin_rot, cos_rot)
-            _block_sign = self.xp.where(_k_is_odd, -1.0, 1.0)
-            sin_pixel = sin_pixel * _block_sign
-            cos_pixel = cos_pixel * _block_sign
-            _table_cx[inds] = cos_pixel + 1j * sin_pixel
-
+        # sum_t w(t) cos(a + b), with a = 2 pi f t and b = pi fdot t^2, for all pairs (f, fdot):
+        # sum w cos(a) cos(b) is the same for fdot and -fdot, and sum w sin(a) sin(b) changes sign
+        size, where = self.xp.unique(self.xp.abs(self.fdot_vals), return_inverse=True)
+        f_vals, n_f = self.f_vals, self.f_steps
+        same = self.xp.zeros((2 * n_f, len(size)))
+        turned = self.xp.zeros_like(same)
+        for start in range(0, grid.N, 2048):
+            t, w = t_diff[start:start + 2048], weights[start:start + 2048]
+            a = 2 * np.pi * f_vals[:, None] * t
+            b = np.pi * size[:, None] * t**2
+            for total, of in ((same, self.xp.cos), (turned, self.xp.sin)):
+                left = of(a)
+                total += self.xp.concatenate([left * w.real, left * w.imag]) @ of(b).T
             if verbose:
-                _elapsed = _time.perf_counter() - _t_start
-                _per_batch = _elapsed / (_bi + 1)
-                _eta = _per_batch * (_n_batches - _bi - 1)
-                print(f"[build n_ref_complex] batch {_bi + 1:4d}/{_n_batches}  "
-                      f"inds=[{int(st_batch):5d}, {int(end_batch):5d})  "
-                      f"this_batch={_time.perf_counter() - _t_batch:.2f}s  "
-                      f"elapsed={_elapsed/60.0:5.2f}m  ETA={_eta/60.0:5.2f}m",
-                      flush=True)
+                print(f"[build n_ref_complex] {min(start + 2048, grid.N)} of {grid.N} samples", flush=True)
+        both = same[:, where] - self.xp.sign(self.fdot_vals) * turned[:, where]
+        raw_cos, raw_sin = (both[:n_f].T.ravel(), both[n_f:].T.ravel())
 
+        # From here on the storage mirrors ``_build_lookup_table_n_ref``
+        # so the eval-side (real-path) logic in ``get_wdm_coeffs`` can
+        # consume Re/Im of ``table_cx`` as drop-in replacements for
+        # (cos_table, sin_table). Each step below has the same meaning
+        # as in the real build path; see that method for the detailed
+        # derivation comments.
+        # Per-entry block: which block of m_diffs each f_val sits in.
+        _block = self.xp.tile(self.xp.repeat(self.m_diffs, self.norm_f_steps), self.fdot_steps).astype(int)
+        _k_is_odd = (_block & 1) != 0
+        if self.is_m_ref_n_ref_even:
+            sin_rot = self.xp.where(_k_is_odd, -raw_cos, raw_sin)
+            cos_rot = self.xp.where(_k_is_odd,  raw_sin, raw_cos)
+        else:
+            sin_rot = self.xp.where(_k_is_odd,  raw_cos, raw_sin)
+            cos_rot = self.xp.where(_k_is_odd, -raw_sin, raw_cos)
+        _is_odd = ((self.m_ref + _block + self.n_ref) % 2) == 1
+        _block_sign = self.xp.where(_k_is_odd, -1.0, 1.0)
+        sin_pixel = self.xp.where(_is_odd, cos_rot, sin_rot) * _block_sign
+        cos_pixel = self.xp.where(_is_odd, sin_rot, cos_rot) * _block_sign
+        _table_cx = cos_pixel + 1j * sin_pixel
         _table_cx = _table_cx.reshape(self.fdot_steps, self.f_steps).copy()
         assert _table_cx.shape == (self.fdot_vals.shape[0], self.f_vals.shape[0])
         self.table_cx = _table_cx
 
         if store_path is not None:
             self.to_file(store_path)
+
+    def _pixel_weights(self, grid: WDMSettings, m: int, n: int) -> np.ndarray:
+        """Weights ``w`` with ``sum(x * w)`` = the coefficient ``(m, n)`` of any real signal ``x``.
+
+        Layer ``m`` holds the frequencies up to one layer width from its centre, so the transforms of
+        a cosine and a sine of each of them give the weights.
+
+        Args:
+            grid: The wavelet grid, with ``is_complex=True``.
+            m: Frequency layer, not the first or the last one.
+            n: Time pixel.
+
+        Returns:
+            np.ndarray: Complex, one weight for each of the ``grid.N`` samples.
+        """
+        half, samples = grid.Nt // 2, self.xp.arange(grid.N)
+        weights = self.xp.zeros(grid.N, dtype=complex)
+        td = TDSettings(grid.N, grid.data_dt, force_backend=self.force_backend)
+        bins = self.xp.arange((m - 1) * half + 1, (m + 1) * half)
+        for start in range(0, len(bins), 16):
+            phase = 2 * np.pi / grid.N * ((bins[start:start + 16, None] * samples) % grid.N)
+            for wave in (self.xp.cos(phase), self.xp.sin(phase)):
+                pixel = TDSignal(wave, td).wdmtransform(settings=grid, window=self.xp.ones(grid.N))[:, m, n]
+                weights += 2 / grid.N * (pixel @ wave)
+        return weights
 
     @property
     def run_fdot(self) -> bool:

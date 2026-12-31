@@ -28,7 +28,7 @@ variant module) so the ``lite=True`` kwarg works on those classes too.
 Every preset shares :data:`_COMMON_LITE` (3 iterations, 4 walkers, every
 per-branch ladder at 2 rungs, 2 repeats per MBH / EMRI / SOBBH visit, CPU);
 then ``all_sources`` uses a fixed
-``720 x 180`` grid, a 1-10 mHz GB band and 2 GB repeats; ``gb_no_fg`` a
+``720 x 180`` grid, a 1.75-2.25 mHz GB band and 2 GB repeats; ``gb_no_fg`` a
 14-day span and 2 GB repeats; ``full_year_combined`` a 30-day span; ``vgb``
 a 14-day span; ``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. With
 synthetic data they take the default orbits on a grid of 600 s, to save memory
@@ -136,6 +136,9 @@ _COMMON_LITE_ENV = {
 # all_sources: fixed small grid — nf=720, nt=180 (the validated smoke shape;
 # ~7.5 d at dt=5 synthetic, ~3.75 d at the mojito dt=2.5 flip) — plus a
 # narrow GB band (small sub-band count) and few repeat proposals.
+# The band holds the first binary of the synthetic data, at 2 mHz. Its width sets
+# the time of the first step: the scan of the F-statistic, which finds the places
+# for new binaries, takes 50 to 80 s per mHz on one processor core.
 # NOTE: even lite, this fit takes 9 GB at its highest. 5 GB of it are the mode
 # amplitudes of the EMRIs: without that branch it is 3 GB. gb_no_fg_lite,
 # vgb_lite and the noise fits stay below 1 GB.
@@ -144,8 +147,8 @@ ALL_SOURCES_LITE = {
     "general.nf": 720,
     "general.nt": 180,
     "general.plot_iterations": 10,
-    "gb.min_freq": 1.0e-3,
-    "gb.max_freq": 1.0e-2,
+    "gb.min_freq": 1.75e-3,
+    "gb.max_freq": 2.25e-3,
     "gb.num_repeat_proposals": 2,
 }
 ALL_SOURCES_LITE_ENV = {

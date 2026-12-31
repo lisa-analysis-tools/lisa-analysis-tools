@@ -14636,13 +14636,19 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             dict or None: ``picked`` itself (fraction >= 1, or every row
             kept), a filtered copy, or ``None`` when no row survives.
         """
-        if self.rj_flip_fraction >= 1.0:
+        fraction = self.rj_flip_fraction
+        if self._n_replicas > 1 and not self.rj_removal_only:
+            # One-walker replica mode: a birth is tried only in the empty slots of this rank's
+            # partition, one of R (:meth:`_owned_rows_mask`). Deaths need the same factor, or
+            # every source is R times less likely than its posterior odds.
+            fraction /= self._n_replicas
+        if fraction >= 1.0:
             return picked
         xp = self.xp
         allowed = getattr(band_sorter, "_rj_flip_allowed", None)
         if allowed is None:
             n = int(band_sorter.num_sources)
-            n_keep = max(1, int(round(self.rj_flip_fraction * n)))
+            n_keep = max(1, int(round(fraction * n)))
             allowed = xp.zeros(n, dtype=bool)
             allowed[xp.random.permutation(n)[:n_keep]] = True
             band_sorter._rj_flip_allowed = allowed

@@ -1682,6 +1682,10 @@
  "LIKELIHOOD_SOURCE_ONLY": [
   "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('LIKELIHOOD_SOURCE_ONLY', False, bool)"
  ],
+ "LISATOOLS_LOOKUP_TABLE_DIR": [
+  "src/lisatools/wdm_lookup_store.py: os.environ.get('LISATOOLS_LOOKUP_TABLE_DIR')",
+  "src/lisatools/wdm_lookup_store.py: os.environ.get('LISATOOLS_LOOKUP_TABLE_DIR', '')"
+ ],
  "LISATOOLS_ORBITS_CACHE": [
   "src/lisatools/detector.py: os.environ.get('LISATOOLS_ORBITS_CACHE', '1')",
   "src/lisatools/response/tdionfly.py: os.environ.get('LISATOOLS_ORBITS_CACHE', '1')"
