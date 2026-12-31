@@ -45,7 +45,7 @@ jobs:
           done
           bash LISAanalysistools/install.sh > build.log 2>&1 || { tail -40 build.log; exit 1; }
           python -m pip install -q pytest
-          readelf -dW GBGPU/src/*/cgbgpu*.so BBHx/src/*/cbbhx*.so $(python -c 'import gbgpu_backend_cpu.cgbgpu as a, bbhx_backend_cpu.cbbhx as b; print(a.__file__, b.__file__)') 2>/dev/null | grep NEEDED | sort | uniq -c
+          readelf -dW $(python -c 'import gbgpu_backend_cpu.cgbgpu as a, bbhx_backend_cpu.cbbhx as b; print(a.__file__, b.__file__)') | grep NEEDED | sort | uniq -c
       - name: Run the tests, one process for each file
         run: |
           cd ${{ matrix.package }}
