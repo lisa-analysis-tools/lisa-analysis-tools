@@ -6142,6 +6142,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         state.pop("_device_copy_cache", None)
         return state
 
+    _told_phase_c = False
+
     def __init__(
         self,
         gb: GBGPU,
@@ -6481,6 +6483,13 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             raise ValueError(
                 f"sighet_gate_center must be 'random' or 'start'; got {sighet_gate_center!r}.")
         self.sighet_gate_center = str(sighet_gate_center)
+        if (self.sighet_gate_center == "random" and self.sighet_trust_phase_c > 0
+                and not GBSpecialBase._told_phase_c):
+            GBSpecialBase._told_phase_c = True      # one line for all moves
+            logger.info(
+                "Trust gate of the signal heterodyne: %g rad for every source, around a random "
+                "centre. GB_SIGHET_TRUST_PHASE_C=%g belongs to the old centre and is not used.",
+                self.sighet_trust_dphase_max, self.sighet_trust_phase_c)
         # ANCHOR CHECK (debug, GB_SIGHET_ANCHOR_CHECK=1): at block start,
         # after the reference build and ll_ref evaluation, score the SAME
         # anchor coordinates through the exact engine and compare. At the
@@ -18731,8 +18740,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         phase offset is the wrong gate shape and how to pick ``C_phase``.
 
         ``C_phase`` is ``sighet_trust_phase_c`` (``GB_SIGHET_TRUST_PHASE_C``;
-        the 9mo / 12mo launchers export 49, so the per-source gate is live
-        there); the clip bounds are ``sighet_trust_dphase`` and
+        the launchers export 49 for runs with the old centre); the clip bounds are ``sighet_trust_dphase`` and
         ``sighet_trust_dphase_max``. Only with ``sighet_gate_center="start"``.
         Called once per sig-het in-model block
         by :meth:`_run_in_model_repeats`.
