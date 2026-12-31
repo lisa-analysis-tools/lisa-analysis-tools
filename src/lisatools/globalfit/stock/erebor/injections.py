@@ -492,12 +492,13 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
         #    data-template overlap cos(2*phi0)). The chunked-het kernels
         #    already ARE the analysis convention, so there is nothing to
         #    flip.
-        #  * SHOULD close TODO(synthetic-amp-evolution): the ~0.7%-weighted
+        #  * The data match the template. Before, there was a ~0.7%-weighted
         #    residual between the synthetic stream and the analysis
         #    template (vgb 55-source initial ll ~ -82 vs ~0 on mojito) was
         #    attributed to generating the data with a DIFFERENT kernel than
         #    the one analysing it. Same family both sides removes that by
-        #    construction. NOT YET MEASURED -- verify with a synthetic
+        #    construction: a millionth of the power is left, measured in
+        #    tests/test_synthetic_binaries_null.py. A run does not need a
         #    truth-null read (expect ~0) before relying on it.
         #
         # t_ref = t_start matches what the analysis branch uses in synthetic

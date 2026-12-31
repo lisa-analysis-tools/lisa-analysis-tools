@@ -2724,11 +2724,9 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         """
         # Pre-proposal snapshot: coords + FINE lls + priors. eryn's propose
         # may mutate ``state`` in place, so this copy is the revert source
-        # and the alpha_2 reference. is_eryn_state_input: the working state
-        # is the module-ladder tmp_state (dict-constructed, no sub-states);
-        # the plain-GFState copy path would trip over its absent
-        # sub_state_bases, and the snapshot needs none of that machinery.
-        state_before = GFState(state, copy=True, is_eryn_state_input=True)
+        # and the alpha_2 reference. The working state is the module-ladder
+        # tmp_state (dict-constructed, no sub-states).
+        state_before = GFState(state, copy=True)
         fine_x = np.asarray(state_before.log_like)
 
         coarse_x = self.compute_coarse_log_like(
