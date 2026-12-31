@@ -492,12 +492,13 @@ def _rebuild_state_view(state, walker_block):
 def _report_no_templates(curr, name: str) -> None:
     """Say that the residuals are made without the templates of the branch ``name``.
 
-    A branch that was added without ``signal_gen`` has none: its own move looks after the
+    Those of the galactic and the verification binaries are subtracted when their moves are
+    built. A branch that was added without ``signal_gen`` has none: its own move looks after the
     residual. For any other source something is missing in its setup, which is a warning.
     """
-    simple = name in (getattr(curr, "_info_branches", None) or ())
+    expected = name in ("gb", "vgb") or name in (getattr(curr, "_info_branches", None) or ())
     logger.log(
-        logging.INFO if simple else logging.WARNING,
+        logging.INFO if expected else logging.WARNING,
         f"rebuild_residuals: branch {name!r} has neither a "
         "signal_gen entry nor a get_templates hook; skipped."
     )
