@@ -39,7 +39,8 @@ class QuietSmallFitTest(unittest.TestCase):
 
     def test_a_source_whose_templates_are_missing_still_warns(self):
         fit = SimpleNamespace(_info_branches=["line"])
-        for name, level in (("line", logging.INFO), ("emri", logging.WARNING)):
+        for name, level in (("line", logging.INFO), ("gb", logging.INFO), ("vgb", logging.INFO),
+                            ("emri", logging.WARNING)):
             with self.subTest(name), self.assertLogs(run.logger, level="INFO") as caught:
                 run._report_no_templates(fit, name)
             self.assertEqual(caught.records[0].levelno, level)
