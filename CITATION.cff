@@ -47,3 +47,40 @@ references:
         family-names: Katz
     year: 2026
     note: Placeholder -- chunked-heterodyne paper reference; update when on arXiv.
+  - type: article
+    key: VerificationBinariesKupfer2024
+    title: "LISA Galactic Binaries with Astrometry from Gaia DR3"
+    authors:
+      - given-names: Thomas
+        family-names: Kupfer
+      - given-names: Valeriya
+        family-names: Korol
+      - given-names: Tyson B.
+        family-names: Littenberg
+      - given-names: Sweta
+        family-names: Shah
+      - given-names: Etienne
+        family-names: Savalle
+      - given-names: Paul J.
+        family-names: Groot
+      - given-names: Thomas R.
+        family-names: Marsh
+      - given-names: Maude
+        family-names: Le Jeune
+      - given-names: Gijs
+        family-names: Nelemans
+      - given-names: Anna F.
+        family-names: Pala
+      - given-names: Antoine
+        family-names: Petiteau
+      - given-names: Gavin
+        family-names: Ramsay
+      - given-names: Danny
+        family-names: Steeghs
+      - given-names: Stanislav
+        family-names: Babak
+    year: 2024
+    journal: "The Astrophysical Journal 963, 100"
+    doi: 10.3847/1538-4357/ad2068
+    arxiv: "2302.12719"
+    note: The public table of verification binaries comes from Tables 1 and 2 of this paper (CC BY 4.0).

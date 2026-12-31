@@ -862,7 +862,12 @@ class LauncherRecipeTest(unittest.TestCase):
             self.assertEqual(names[i - 1:i + 3],
                              ["rj_warm_pe", "rj_fstat_pe", "rj_fstat_pe_residual",
                               "rj_prior_pe"], tag)
-        # the printout resolves both moves' modes, cadences, floors and draw shares
+        # the printout resolves both moves' modes, cadences, floors and draw
+        # shares: the F-stat share of the RJ draws and its split (0.9 to the
+        # live residual since 2026-10-18) as the launcher exports them
+        share = float(self.exports["9mo"]["GB_PE_RJ_FSTAT_FRACTION"])
+        split = float(self.exports["9mo"]["GB_PE_RJ_FSTAT_RESIDUAL_SPLIT"])
+        self.assertEqual((share, split), (0.45, 0.9))
         with mock.patch.dict(os.environ, self.exports["9mo"]):
             text = _R().describe_recipe(self.fits["9mo"])
         block = text.split("full_pe  kind=pe")[1]
@@ -870,10 +875,13 @@ class LauncherRecipeTest(unittest.TestCase):
         for want in ("rj_fstat_pe = GB-FREE residual", "fit ONCE", "SNR 6.5 (its own)",
                      "rj_fstat_pe_residual = LIVE residual",
                      "refit every 150 elapsed iterations",
-                     "the stage's declared floor", "P(draw)=0.225",
-                     "GB_PE_RJ_FSTAT_FRACTION=0.45", "GB_PE_RJ_FSTAT_RESIDUAL_SPLIT=0.5"):
+                     "the stage's declared floor",
+                     "GB_PE_RJ_FSTAT_FRACTION=0.45", "GB_PE_RJ_FSTAT_RESIDUAL_SPLIT=0.9"):
             self.assertIn(want, line)
-        self.assertEqual(line.count("P(draw)=0.225"), 2)
+        galaxy, residual = line.split(" | ")
+        self.assertIn("rj_fstat_pe = ", galaxy)
+        self.assertIn(f"P(draw)={share * (1 - split):.3f}", galaxy)
+        self.assertIn(f"P(draw)={share * split:.3f}", residual)
 
     def test_the_6mo_recipe_is_untouched(self):
         fit = self.fits["6mo"]

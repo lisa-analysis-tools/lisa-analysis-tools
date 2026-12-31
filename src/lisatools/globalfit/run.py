@@ -291,6 +291,53 @@ def check_store_branch_ndims(stored_ndims, config_ndims, backend_path):
         )
 
 
+def check_store_vgb_table(stored, vgb_info, backend_path, synthetic_data=False):
+    """Refuse to continue a run with another table of verification binaries.
+
+    The frequency and the position of a verification binary are fixed: they are not among the
+    stored samples, and samples of one table read with another are wrong without a message.
+
+    Args:
+        stored: ``GFHDFBackend.read_vgb_table()``. ``None`` for a store from before the public
+            table existed: its table is the mojito one.
+        vgb_info: The built ``vgb`` branch (``table_record``, ``fixed_params``), or ``None``.
+        backend_path: Store path, quoted into the message.
+        synthetic_data: The data are made for this run and hold galactic binaries or other
+            sources too. Before the record existed they left out the verification binaries.
+
+    Raises:
+        ValueError: The tables differ, or the synthetic data do.
+    """
+    record = getattr(vgb_info, "table_record", None)
+    if record is None:
+        return
+    if stored is None and synthetic_data:
+        raise ValueError(
+            f"Cannot resume {backend_path!r}: when it was started, synthetic data did not contain "
+            "the verification binaries. They do now, so the data are not the same. Start a new "
+            "store, or finish the run with the version of lisatools that started it."
+        )
+    if stored is None:
+        same, source = record["source"] != "public", "mojito"
+    else:
+        source = stored["source"]
+        # f0, right ascension and sine of the declination: the first columns of every basis
+        old, new = (np.asarray(x, dtype=float)[:, :3]
+                    for x in (stored["fixed_params"], vgb_info.fixed_params))
+        same = old.shape == new.shape and np.allclose(old, new, rtol=1e-9, atol=1e-12)
+    if same:
+        return
+    advice = {
+        "public": "Set fit.vgb.table = 'public' (VGB_TABLE=public)",
+        "mojito": "Set general.mojito_data_path (MOJITO_DATA_PATH) to the folder with that table",
+    }.get(source, "Restore that table")
+    raise ValueError(
+        f"Cannot resume {backend_path!r}: it was made with other verification binaries, from the "
+        f"{source} table. This run has {len(vgb_info.fixed_params)} from the {record['source']} "
+        f"table. {advice}, or start a new store."
+    )
+
+
 def _leaf_moves(moves):
     """Flatten combine moves (recursively; ``(move, weight)`` tuples unwrapped).
 
@@ -1435,6 +1482,11 @@ class GlobalFit:
                     check_store_branch_ndims(
                         _stored_ndims, self.curr.ndims, backend_path
                     )
+                check_store_vgb_table(
+                    backend.read_vgb_table(), self.curr.source_info.get("vgb"), backend_path,
+                    synthetic_data=getattr(self.curr.general_info, "data_mode", None) == "synthetic"
+                    and any(b in self.curr.source_info for b in ("gb", "mbh", "emri", "sobbh")),
+                )
 
         # Mid-iteration checkpoint (preemption protection): the sidecar
         # snapshot beats the HDF store when it was written at (or after) the
@@ -3003,6 +3055,16 @@ class GlobalFit:
         domain_settings = general_info.domain_settings
         if domain_settings is not None and int(backend.iteration) == 0:
             backend.write_domain_settings(domain_settings)
+        if int(backend.iteration) == 0:
+            infos = {name: self.curr.source_info.get(name) for name in branch_names}
+            backend.write_branch_records(
+                {name: info.get("transform") if isinstance(info, dict)
+                 else getattr(info, "transform", None) for name, info in infos.items()})
+
+        # Which verification binaries the leaves are. Checked in load_info.
+        vgb_info = self.curr.source_info.get("vgb")
+        if getattr(vgb_info, "table_record", None) and int(backend.iteration) == 0:
+            backend.write_vgb_table(vgb_info.table_record, vgb_info.fixed_params)
 
         # Noise-model identity: same shapes can hide a different likelihood
         # (unequal-arm vs equal-arm, wdm_psd_method, delay table, modulation).
@@ -3035,6 +3097,11 @@ class GlobalFit:
         if noise_identity:
             if int(backend.iteration) == 0:
                 backend.write_noise_model_identity(noise_identity)
+                _component = (general_info.sensitivity_init_kwargs or {}).get(
+                    "instrument_component_kwargs") or {}
+                if _component.get("ltts") is not None:
+                    backend.write_link_delays(
+                        _component["ltts"], domain_settings, noise_identity)
             else:
                 stored = backend.read_noise_model_identity()
                 if stored is None:

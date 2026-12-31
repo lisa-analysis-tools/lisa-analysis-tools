@@ -151,6 +151,14 @@ class LoaderMissingBricksTest(unittest.TestCase):
         # grid + orbits came from the first real brick
         self.assertIsInstance(step.orbits, _FakeOrbits)
 
+    def test_vgb_data_without_their_table(self):
+        """The data are used; the fit takes the public table (test_vgb_public_table)."""
+        _make_fake_mojito(self.tmp, vgb=True)
+        os.remove(os.path.join(self.tmp, "catalogues", "vgb_cat_mojito_lite_processed.hdf5"))
+        step = self._step(source_types=["VGB"], source_ids={})
+        self.assertEqual(step.catalogue, {"VGB": {}})
+        np.testing.assert_array_equal(step.data, np.ones((3, N_FAKE)))
+
     def test_no_brick_at_all_is_a_clear_error(self):
         _make_fake_mojito(self.tmp, sobhb_bricks=())
         with self.assertRaises(RuntimeError):
