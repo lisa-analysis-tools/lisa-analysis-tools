@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import itertools
 import logging
 import os
 import typing
@@ -1355,6 +1356,23 @@ def load_public_vgb_table(path: str = PUBLIC_VGB_TABLE) -> dict:
     }
 
 
+def public_vgb_table_origin(path: str = PUBLIC_VGB_TABLE) -> str:
+    """Where the public table comes from, with the dates: the lines ``Origin:`` of its header.
+
+    A fit that uses the table writes this to its log.
+
+    Example:
+        >>> from lisatools.globalfit.stock.erebor.vgb import public_vgb_table_origin
+        >>> public_vgb_table_origin()[:44]
+        'Kupfer et al., ApJ 963, 100 (March 2024), do'
+    """
+    with open(path, encoding="utf-8") as handle:
+        header = "".join(line[2:] for line in handle if line.startswith("# "))
+    first, *more = header[header.index("Origin: ") + len("Origin: "):].splitlines()
+    more = itertools.takewhile(lambda line: line.startswith("  "), more)
+    return " ".join([first, *(line.strip() for line in more)])
+
+
 def load_vgb_table(mojito_data_path, table: str = "auto") -> tuple:
     """The table of verification binaries that a fit uses, and which one it is.
 
@@ -1471,12 +1489,13 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
         catalogue, source = load_vgb_table(general_setup.mojito_data_path, vgb.table)
     if source == "public":
         logger.warning(
-            "Verification binaries: %s. Their polarization and phase are not known; the values in "
-            "the table are assumed.",
-            "the public table of Kupfer et al. (2024)" + (
-                "" if vgb.table == "public" else ", because the mojito table is not in "
-                f"{general_setup.mojito_data_path!r}"),
+            "Verification binaries: the %d of the public table%s. Their polarization and phase are "
+            "not known; the values in the table are assumed.",
+            sum(len(entry["ID"]) for entry in catalogue.values()),
+            "" if vgb.table == "public" else ", because the mojito table is not in "
+            f"{general_setup.mojito_data_path!r}",
         )
+        logger.warning("Origin of the public table: %s", public_vgb_table_origin())
         uncertain = _binaries_out_of_step(catalogue, general_setup.Tobs)
         if data_mode == "mojito" and uncertain:
             logger.warning(

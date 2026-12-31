@@ -22,6 +22,20 @@ Base and combination
     :members:
     :show-inheritance:
 
+Your own sampler for one branch
+++++++++++++++++++++++++++++++++++++
+
+``branch_view`` gives a function the residual without one branch, and writes the new parameters
+together with the residual. ``SliceMove`` is built on it and samples a branch that was added
+without a move. The page :doc:`../howto/three_ways_in` shows how to use them.
+
+.. automodule:: lisatools.globalfit.branchview
+    :members:
+
+.. automodule:: lisatools.globalfit.moves.slicemove
+    :members:
+    :show-inheritance:
+
 Add / remove — the single-source PE choreography
 ++++++++++++++++++++++++++++++++++++++++++++++++++++
 
