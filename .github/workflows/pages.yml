@@ -105,7 +105,8 @@ jobs:
     needs:
       - build_doc
       - select
-    if: needs.select.outputs.publish == 'true'
+    # Never from a fork
+    if: github.repository == 'lisa-analysis-tools/lisa-analysis-tools' && needs.select.outputs.publish == 'true'
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
