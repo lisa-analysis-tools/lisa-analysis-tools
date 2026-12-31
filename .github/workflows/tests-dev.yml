@@ -1,0 +1,89 @@
+# Tests for `dev`: builds the whole family from source, on the CPU, the way install.sh does,
+# and runs the test suite. `dev` depends on unreleased siblings, so an install from PyPI
+# (run-tests.yml) cannot test it.
+name: Tests on dev (from source)
+
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-dev-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Build the family and run the tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash # with pipefail, so that `| tee` does not hide a failure
+    env:
+      # As in install.sh: stay on the commits that are checked out.
+      GIT_PULL: "0"
+      # The kernels some galactic-binary tests and the tutorials need. On the CPU they cost
+      # little; only a CUDA build has to download something for them.
+      GBGPU_WITH_SHAREDMEM: "ON"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MPLBACKEND: Agg
+      JAX_PLATFORMS: cpu
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: LISAanalysistools
+          fetch-depth: 0 # the version number comes from the tags
+          persist-credentials: false
+      - name: Install python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install LAPACK and MPI
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config
+      - name: Build the family
+        run: |
+          git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
+          bash LISAanalysistools/install.sh
+      - name: Install what only the tests need
+        # domania: an independent wavelet transform, for test_wdm_domania_crosscheck
+        run: python -m pip install mpi4py pytest domania
+      - name: What was built
+        run: |
+          for d in GPUBackendTools Eryn LISAanalysistools BBHx GBGPU FastEMRIWaveforms; do
+            echo "$d $(git -C $d rev-parse --short HEAD) $(git -C $d log -1 --format=%cs)"
+          done | tee commits.txt
+          python -m pip freeze > freeze.txt
+          python -c 'import lisatools, eryn, bbhx, gbgpu, gpubackendtools; print("all import OK")'
+      - name: Run the tests
+        run: |
+          # These need 6 to 11 GB of memory each, and get the machine to themselves.
+          python LISAanalysistools/tests/run_each.py -j 3 --memory 6 --timeout 1200 --out report \
+            --alone test_mbh_windowed_signal_gen.py test_gb_wdm_comp_build.py \
+              test_emri_tof_feed.py test_sobbh_chunked_move.py test_sobbh_lookup_move.py
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Commits'; echo '```'; cat commits.txt; echo '```'
+            echo '### Tests'; cat report/summary.md
+          } >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results
+          path: |
+            report
+            freeze.txt
+            commits.txt

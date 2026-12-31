@@ -15,9 +15,10 @@ import unittest
 
 import numpy as np
 
-from lisatools.detector import EqualArmlengthOrbits
 from lisatools.response.directresponse import pyResponseTDI
 from lisatools.response.parallelbase import FastLISAResponseParallelModule
+
+from tests._orbits import small_orbits
 
 YRSID_SI = 31558149.763545603
 
@@ -83,11 +84,8 @@ class TestBatchedResponse(unittest.TestCase):
         ]
         cls.all_pols = np.asarray(pols)  # (nsky, num_time_samples)
 
-        # the CPU backend explicitly: a bare EqualArmlengthOrbits() picks CUDA on a GPU node,
-        # which the CPU responses below refuse (orbits/response backend assertion)
-        orbits = EqualArmlengthOrbits(force_backend="cpu")
-        # configuration is lazy (first use); no explicit configure() needed
-        cls.orbits = orbits
+        # on the CPU: orbits on a GPU are refused by the CPU responses below
+        cls.orbits = small_orbits()
 
     def _make_response(self):
         return pyResponseTDI(

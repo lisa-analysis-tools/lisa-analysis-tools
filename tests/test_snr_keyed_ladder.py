@@ -783,10 +783,9 @@ class KnobTest(unittest.TestCase):
 
 class DefaultOffGoldenTest(unittest.TestCase):
     """The knob at 0 (and unset, GoldenStreamTest) leaves the real EMRI move's stream
-    bit-identical to HEAD aaace7ab's golden: single process and the 4-rank fan-out."""
+    at HEAD aaace7ab's golden: single process and the 4-rank fan-out."""
 
     def test_the_knob_at_zero_is_the_golden_stream(self):
-        ref = np.load(P.GOLDEN)
         scen = dict(P.GOLDEN_SCENARIOS)
         off = dict(EMRI_LADDER_TOP_SNR="0", EMRI_LADDER_TOP_SNR_REFRESH="1",
                    EMRI_LADDER_TOP_SNR_REFRESH_PE="1", EMRI_LADDER_TMAX_MIN="4")
@@ -795,12 +794,8 @@ class DefaultOffGoldenTest(unittest.TestCase):
             scen[base + "_snr0"] = (single, nw, dict(env, **off), kw)
         with mock.patch.object(P, "GOLDEN_SCENARIOS", scen), _env():
             for base in ("single_off", "block4_off"):
-                got = P.golden_stream(base + "_snr0")
-                want = {k.split("/", 1)[1]: ref[k] for k in ref.files if k.startswith(base + "/")}
                 with self.subTest(scenario=base):
-                    self.assertEqual(sorted(got), sorted(want))
-                    for key in want:
-                        np.testing.assert_array_equal(got[key], want[key], err_msg=key)
+                    P.check_golden(base + "_snr0", base)
 
 
 if __name__ == "__main__":
