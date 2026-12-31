@@ -638,6 +638,21 @@ class GBSettings(Settings):
         fdot_astro_ratio_max: Half-width ``M`` of the ``fdot_astro_ratio ~
             U[-M, M]`` prior (physical ``fdot = fdot_gr * (1 + r)``). Env
             ``GB_FDOT_ASTRO_RATIO_MAX``. Default 5.0.
+        two_group_prior: One prior on ``(f0, Mc, fdot_astro_ratio)`` with two
+            groups, detached and mass-transferring binaries
+            (:class:`~lisatools.sampling.gb_two_groups.TwoGroupPrior`), in place
+            of the last two priors. Needs both of their switches. A store keeps
+            which prior it was made with. Env ``GB_TWO_GROUP_PRIOR``. Default
+            ``False``.
+        transferring_share: ``two_group_prior``: prior share of the
+            mass-transferring binaries. Default 0.5.
+        detached_mc_lims: ``two_group_prior``: chirp masses (Msol) of the
+            detached binaries, uniform. Default ``[0.1, 1.0]``.
+        detached_ratio_width: ``two_group_prior``: standard deviation of
+            ``fdot_astro_ratio`` of the detached binaries, around 0. Default 0.05.
+        transferring_mc_lims: ``two_group_prior``: chirp masses (Msol) of the
+            mass-transferring binaries, uniform; their ratio is uniform on
+            ``[-M, -1]``. Default ``[0.05, 0.35]``.
         dist_lims: Distance box (kpc) of slot 0 in the distance basis (no env;
             set the field). Default ``[0.001, 40.0]``.
         sky_dist_distribution: Explicit joint ``(dist, alpha, sin_delta)``
@@ -981,6 +996,19 @@ class GBSettings(Settings):
     # ``GB_FDOT_ASTRO_RATIO_MAX``.
     fdot_astro_ratio_max: float = dataclasses.field(
         default_factory=env_default("GB_FDOT_ASTRO_RATIO_MAX", 5.0, float)
+    )
+    # Detached and mass-transferring binaries as two groups of one prior on
+    # (f0, Mc, fdot_astro_ratio). See lisatools.sampling.gb_two_groups.
+    two_group_prior: bool = dataclasses.field(
+        default_factory=env_default("GB_TWO_GROUP_PRIOR", False, bool)
+    )
+    transferring_share: float = 0.5
+    detached_mc_lims: typing.List[float] = dataclasses.field(
+        default_factory=lambda: [0.1, 1.0]
+    )
+    detached_ratio_width: float = 0.05
+    transferring_mc_lims: typing.List[float] = dataclasses.field(
+        default_factory=lambda: [0.05, 0.35]
     )
     # Distance box [d_min, d_max] in kpc for slot 0 of the distance basis
     # (see :attr:`use_distance`): the amplitude is DERIVED from the sampled
@@ -1718,7 +1746,10 @@ class GBSetup(Setup, GBSettings):
         distance basis (production) slot 0 is the distance (kpc), the
         amplitude is derived, and ``(dist, alpha, sin_delta)`` carry the joint
         sky / distance prior (the 3-D Milky Way prior under
-        :attr:`GBSettings.use_galaxy_prior`).
+        :attr:`GBSettings.use_galaxy_prior`). With
+        :attr:`GBSettings.two_group_prior` the priors on ``(f0, Mc)`` and on
+        the ratio are one
+        :class:`~lisatools.sampling.gb_two_groups.TwoGroupPrior`.
 
         Fills, each only when unset: ``transform``
         (:func:`~lisatools.globalfit.stock.erebor.transforms.make_gb_transform_container`),
@@ -1772,6 +1803,12 @@ class GBSetup(Setup, GBSettings):
         _sub_seeds = self._build_sub_seeds(3)
 
         if self.priors is None:
+            if self.two_group_prior and not (
+                    self.use_chirp_mass and self.use_astrophysical_f0_mc_prior):
+                raise ValueError(
+                    "two_group_prior (GB_TWO_GROUP_PRIOR) needs use_chirp_mass and "
+                    "use_astrophysical_f0_mc_prior."
+                )
             if self.use_chirp_mass and self.use_astrophysical_f0_mc_prior:
                 # Joint tuple-key prior on (f0[mHz], Mc[Msol]) from the
                 # heatmap 6-component GMM fit.
@@ -1840,6 +1877,19 @@ class GBSetup(Setup, GBSettings):
                         -self.fdot_astro_ratio_max, self.fdot_astro_ratio_max
                     ),
                 }
+                if self.two_group_prior:
+                    from lisatools.sampling.gb_two_groups import TwoGroupPrior
+
+                    del priors_gb[("f0", "Mc")], priors_gb["fdot_astro_ratio"]
+                    priors_gb[("f0", "Mc", "fdot_astro_ratio")] = TwoGroupPrior(
+                        _f0_mc_prior.f0_lims_mHz, _f0_mc_prior.mc_lims,
+                        self.fdot_astro_ratio_max,
+                        transferring_share=self.transferring_share,
+                        detached_mc_lims=self.detached_mc_lims,
+                        transferring_mc_lims=self.transferring_mc_lims,
+                        detached_ratio_width=self.detached_ratio_width,
+                        seed=_sub_seeds[0],
+                    )
             elif self.use_chirp_mass:
                 if not self.m_chirp_lims:
                     raise ValueError(
