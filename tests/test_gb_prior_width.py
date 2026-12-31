@@ -80,7 +80,7 @@ class PriorInformationTest(unittest.TestCase):
 class RealStepTest(unittest.TestCase):
     """One binary, 30 days, fixed noise, only the in-model move, two temperatures.
 
-    At 3 mHz and SNR 20 the frequency derivative is measured to about 100 times
+    At 3 mHz and SNR 17 the frequency derivative is measured to about 100 times
     the width of its prior box, as for a binary near 1 mHz after nine months.
     """
 
@@ -158,7 +158,8 @@ class RealStepTest(unittest.TestCase):
         np.testing.assert_array_equal(
             proposed, self.PROPOSES * self.REPEATS * self.WALKERS)
         self.assertGreater((accepted / proposed).min(), 0.45, accepted / proposed)
-        np.testing.assert_allclose(np.sqrt(np.array(sub.h_h)[:, 0]), 20.0, atol=5.0)
+        # the data hold no noise; there <d|h> / sqrt(<h|h>) is 16.7, and a walker is about 1 away
+        np.testing.assert_allclose(np.sqrt(np.array(sub.h_h)[:, 0]), 16.7, atol=5.0)
 
 
 if __name__ == "__main__":
