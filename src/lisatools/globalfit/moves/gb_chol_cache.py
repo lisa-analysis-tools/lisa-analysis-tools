@@ -60,9 +60,9 @@ its source through every path that moves or relabels a GB leaf:
 * RJ birth: a new ID; death: the ID is retired (``_rj_flip_uids``);
   replace: a new ID (``_replace_uids``) -- it is a different source;
 * in-model moves change coords, not rows: the ID stays;
-* vertical (all-rungs) and tempering swaps relabel a ROW's rung/walker
-  (``BandSorter.exchange_cell_labels*``): the ID is a column of that row, so
-  it moves with the source by construction;
+* vertical and tempering swaps relabel a ROW's rung/walker
+  (``BandSorter.relabel_cells_batch`` / ``exchange_cell_labels``): the ID is a
+  column of that row, so it moves with the source by construction;
 * the write-back repack places each row's ID where its coords land
   (``GBSpecialBase._write_back_uids``);
 * GFState copies, the multi-rank walker slices and merges, the head's block
