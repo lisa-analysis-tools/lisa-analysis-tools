@@ -498,6 +498,15 @@ def self_comm():
     return MPI.COMM_SELF
 
 
+def world_size() -> int:
+    """How many MPI ranks this program was started with (1 without mpi4py)."""
+    try:
+        from mpi4py import MPI
+    except (ImportError, RuntimeError):  # RuntimeError: mpi4py finds no MPI library
+        return 1
+    return int(MPI.COMM_WORLD.Get_size())
+
+
 def _comm_type_shared(comm):
     """``COMM_TYPE_SHARED`` from ``comm`` (fake comms) or from mpi4py."""
     value = getattr(comm, "COMM_TYPE_SHARED", None)
