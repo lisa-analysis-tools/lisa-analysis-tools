@@ -622,7 +622,10 @@ class FitTest(unittest.TestCase):
 
 
 class EmptyRungsFitTest(unittest.TestCase):
-    """Four days of galactic binaries with the in-model move alone, no births.
+    """Four days of galactic binaries with the in-model move and the one that
+    proposes deaths and then runs its in-model blocks in batches; no births.
+    The wrong binary dies in it, and the batch then has other buffer slots than
+    the cells of the unit.
 
     Two walkers and six temperatures. Only some rungs start with a source, and
     the move gives a buffer slot only to those. The others are empty and have
@@ -648,7 +651,8 @@ class EmptyRungsFitTest(unittest.TestCase):
             GB_TEMPER_VERTICAL="1", GB_TEMPER_ALL_RUNGS="1", GB_TEMPER_VERTICAL_AT_REFIT="1",
             GB_SIGHET_REFRESH_EVERY="25", GB_TEMPER_CELL_ORDER="band", GB_RUN_FANCY_TEMPERING="0",
             GB_START_FACTOR="0", GB_INMODEL_PROPOSAL="observable", GB_INMODEL_OBSERVABLE_EIGEN="axis",
-            GB_CHOL_CACHE="1", SIGHET_INFOMAT="1", SIGHET_INFOMAT_ENGINE="lookup")
+            GB_CHOL_CACHE="1", SIGHET_INFOMAT="1", SIGHET_INFOMAT_ENGINE="lookup",
+            GB_RJ_FLIP_FRACTION="1")                                   # every death is proposed
         cls.transform = make_gb_transform_container(
             use_chirp_mass=True, use_fdot_astro=True, use_distance=True)
         x = dict(dist=[1.0, 1.2, 1.1, 1.0], f0=[*cls.F0, cls.WRONG], Mc=[0.3] * 4, phi0=[1.0, 2.0, 3.0, 4.0],
@@ -733,12 +737,13 @@ class EmptyRungsFitTest(unittest.TestCase):
         g.gb_injection_params = np.asarray(cls.transform.both_transforms(cls.x[:-1]))
         g.fixed_psd_params, g.edge_crop_wavelets = [15e-12, 3e-15], 10
         g.nwalkers, g.random_seed = 2, 1
-        gb.mode, gb.search_in_model, gb.search_prior_removal, gb.search_rj_replace = "search", True, False, False
+        gb.mode, gb.search_in_model, gb.search_prior_removal, gb.search_rj_replace = "search", True, True, False
         gb.ntemps, gb.betas = cls.NTEMPS, 0.6 ** np.arange(cls.NTEMPS)
         gb.nleaves_max, gb.num_repeat_proposals, gb.n_subbands = 4, 60, 256
         gb.likelihood = gb.sighet_ref_build = gb.sighet_anchor_engine = "lookup"
         gb.sighet_inmodel = True
-        fit.recipe = Recipe([Stage(name="gb_pe", kind="pe", moves=[Move("in_model", branch="gb")])])
+        fit.recipe = Recipe([Stage(name="gb_pe", kind="pe", moves=[
+            Move("in_model", branch="gb"), Move("rj_prior_removal", branch="gb")])])
         fit.build()
         info = fit.source_info["gb"]
         info.gb_wdm_comp = build_sighet_engine(
@@ -753,7 +758,8 @@ class EmptyRungsFitTest(unittest.TestCase):
         self.assertLess(np.abs(self.cold[-1][0] - self.F0[2]).min(), 1.5e-3)
         np.testing.assert_allclose(self.cold[-1][1], self.F0, atol=1.5e-3)
         census = [m for _, m in self.lines if m.startswith("[GB_VERT")]
-        self.assertGreater(len(census), 6)
+        for move in ("in_model", "rj_prior_removal"):
+            self.assertGreater(sum(m.startswith(f"[GB_VERT {move}]") for m in census), 6)
         for line in census:
             self.assertIn("ALL-RUNGS on, 0 pair(s) dropped as unpriceable", line)
         self.assertGreater(sum(int(re.search(r"(\d+) of two empty cells", m)[1]) for m in census), 20)
@@ -775,10 +781,10 @@ class EmptyRungsFitTest(unittest.TestCase):
         np.testing.assert_array_equal(first["start"][0], np.tile(configured, (len(first["start"][0]), 1)))
         temps, clock = first["end"]
         self.assertGreater(np.abs(temps - configured).max(), 1e-4)
-        self.assertEqual(clock.max(), 3)
+        self.assertEqual(clock.max(), 6)                      # two moves, three iterations
         np.testing.assert_array_equal(second["start"][0], temps)
         np.testing.assert_array_equal(second["start"][1], clock)
-        self.assertEqual(second["end"][1].max(), 4)
+        self.assertEqual(second["end"][1].max(), 8)
 
     def test_an_empty_cell_is_worth_the_window_of_its_walker(self):
         """At every pass of a unit, also after sources in other bands have moved."""
