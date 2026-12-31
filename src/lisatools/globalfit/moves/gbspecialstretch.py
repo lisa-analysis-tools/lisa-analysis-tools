@@ -55,6 +55,7 @@ where knobs are read and how to find them.
 from __future__ import annotations
 
 import collections
+import functools
 import glob
 import itertools
 import hashlib
@@ -76,6 +77,7 @@ from eryn.state import BranchSupplemental
 from gbgpu.gbgpu import GBGPU
 from gbgpu.utils.utility import get_N, get_fdot
 from scipy import stats
+from scipy.special import gammaln
 
 from ... import sensitivity
 from ...detector import sangria
@@ -3701,7 +3703,134 @@ def _grouped_flush_classes(merged, xp, num_bands, column_atomic):
     return _split_by_newborn(merged, xp)
 
 
-def _vert_ladder_pass(L, occupied, scorable, dbeta, log_u, xp, veto=None):
+class _FreePlaces:
+    """The free places of the rungs, and their part in the decision of a swap.
+
+    A proposal tries each of the ``L`` places of a rung at most once: a birth
+    when it is free, a death when it holds a source. It may leave places out
+    (``rj_flip_fraction``), as long as free and taken ones have the same chance.
+    With ``n`` sources this keeps the posterior times ``L! / (L - n)!``. A swap
+    of ONE band changes ``n`` on both rungs, so its ratio has the factor::
+
+        (L - n_c)! (L - n_h)! / ((L - n_c')! (L - n_h')!)
+
+    and no rung can get more than ``L`` sources. A swap of whole rungs, or of
+    sources whose number is fixed, does not have it. Until 2026-12-31 it was
+    missing here: a rung with fewer sources than its neighbours held too few,
+    and a swap could put more on a rung than it has places. The factor belongs
+    to the decision only, never to a likelihood.
+
+    WHEN BIRTHS FOLLOW IN THE SAME PROPOSAL, the free places of a band go along
+    with its sources, because they hold the births that are still to be tried.
+    A rung that gets ``g`` rows more than it gives then hands over ``g`` of its
+    free places in the bands that are not open now, drawn at random
+    (:meth:`GBSpecialBase._even_out_the_places`). So every rung keeps its ``L``
+    places, and no birth can be one too many. With ``e`` such places on a rung
+    there are ``e_c! / (g! (e_c - g)!)`` ways to choose them, and ``(e_h + g)! /
+    (g! e_h!)`` for the way back. The ratio of the swap has the quotient, which
+    is the factor above when ``n`` is ``L - e`` and the ROWS of a cell are
+    counted instead of its sources.
+
+    MANY BANDS SWAP IN ONE STEP, and the factor of each depends on the sources
+    that the others have moved. :meth:`accept` decides them as if one after the
+    other, in the order of the rows, each with the counts that the ones before
+    have left. That is exact, whatever the order, as long as it does not depend
+    on the outcome.
+
+    One walker on several ranks: a rank knows the births, deaths and swaps of the
+    other ranks only from the next proposal on, so ``n`` lacks them for the length
+    of one proposal.
+
+    Host arrays: the tables are small, and :meth:`accept` looks at its own result.
+
+    Args:
+        places (int): ``L``, the same for every rung (``nleaves_max``).
+        n (np.ndarray): ``(ntemps, nwalkers)``, live sources of the WHOLE rung,
+            or ``L - e`` when births follow.
+        held (np.ndarray, optional): ``(n_cols, ntemps)``, live sources (or rows)
+            per cell of the ladders of one block.
+        walker (np.ndarray, optional): ``(n_cols,)``, walker of each ladder.
+    """
+
+    def __init__(self, places, n, held=None, walker=None):
+        self.n = np.array(n, dtype=np.int64)
+        self.n_at_start = self.n.copy()
+        self.held, self.walker = held, walker
+        #: ln (L - n)! for n = 0 ... L, and infinity for L + 1: no such state
+        self._ln_free = _ln_factorial_of_the_free(int(places))
+
+    def accept(self, decide, gain, cold, hot):
+        """Decide the swaps of one step, one after the other.
+
+        All are decided at once, with the counts that follow from the decisions
+        before, and again until nothing changes. The first row is right after the
+        first round, the second one after the second: the end is what a loop over
+        the rows gives. It takes two or three rounds, because the factor hardly
+        depends on a few sources more or less.
+
+        Args:
+            decide (callable): ``ln_factor -> accepted``, for all rows, a new array.
+            gain (np.ndarray): ``(n,)``, how many sources the colder rung gains.
+            cold (tuple): ``(rung, walkers)`` of the colder side, ``walkers`` ``(n,)``.
+            hot (tuple): The same of the hotter side.
+
+        Returns:
+            np.ndarray: ``(n,)`` bool. :meth:`move` is to be called afterwards.
+        """
+        if not gain.any():
+            return decide(0.0)
+        ln = functools.partial(self._ln_free.take, mode="clip")
+        n_cold, n_hot = start_cold, start_hot = self.n[cold], self.n[hot]
+        moved_cold = self._moved_before(cold[1])
+        moved_hot = moved_cold if hot[1] is cold[1] else self._moved_before(hot[1])
+        accepted = None
+        while True:
+            with np.errstate(invalid="ignore"):     # a full rung among decisions still to change
+                ln_factor = ln(n_cold) - ln(n_cold + gain) + ln(n_hot) - ln(n_hot - gain)
+            before, accepted = accepted, decide(ln_factor)
+            if before is not None and (before == accepted).all():
+                return accepted
+            moved = accepted * gain
+            n_cold = start_cold + moved_cold(moved)
+            n_hot = start_hot - moved_hot(moved)
+
+    def _moved_before(self, w):
+        """A function: for each row the sum of ``moved`` over the rows before it with its walker."""
+        nw = self.n.shape[1]
+        if nw == 1:
+            return lambda moved: np.cumsum(moved) - moved
+        begins = np.append(0, np.cumsum(np.bincount(w, minlength=nw)))
+        if (w[1:] >= w[:-1]).all():                 # the ladders of a block are in order
+            order, first = slice(None), begins[w]
+        else:
+            order = np.argsort(w, kind="stable")
+            first = begins[w[order]]
+
+        def moved_before(moved):
+            total = np.cumsum(moved[order]) - moved[order]
+            out = np.empty_like(total)
+            out[order] = total - total[first]
+            return out
+        return moved_before
+
+    def move(self, moved, cold, hot):
+        """Count the sources that have gone from the hotter to the colder rung.
+
+        Args:
+            moved (np.ndarray): ``(n,)``, the gain of the accepted rows, 0 elsewhere.
+            cold, hot (tuple): As in :meth:`accept`.
+        """
+        for (t, w), sign in ((cold, 1), (hot, -1)):
+            self.n[t] += sign * np.bincount(w, moved, self.n.shape[1]).astype(np.int64)
+
+
+@functools.lru_cache(maxsize=8)
+def _ln_factorial_of_the_free(places):
+    """``ln (places - n)!`` for ``n = 0 ... places``, then infinity."""
+    return np.append(gammaln(places - np.arange(places + 1) + 1.0), np.inf)
+
+
+def _vert_ladder_pass(L, occupied, scorable, dbeta, log_u, xp, veto=None, places=None):
     """One pass of vertical swaps down every ladder, the hottest pair first.
 
     The pairs are ``(T-2, T-1), ..., (1, 2), (0, 1)``, each decided with the
@@ -3736,6 +3865,9 @@ def _vert_ladder_pass(L, occupied, scorable, dbeta, log_u, xp, veto=None):
         xp (module): Array module.
         veto (callable, optional): ``(t_cold, accepted) -> accepted``, called
             once per pair step; may only refuse.
+        places (_FreePlaces, optional): The sources per cell and per rung, for a
+            branch with births and deaths (NumPy arrays only). Its count per rung
+            is carried on; ``held`` is only read.
 
     Returns:
         tuple: ``came_from``, ``(n_cols, ntemps)`` int64, and the masks
@@ -3750,13 +3882,24 @@ def _vert_ladder_pass(L, occupied, scorable, dbeta, log_u, xp, veto=None):
     # the cell on the hotter rung of the pair
     cell = xp.full(n_cols, nt - 1, dtype=xp.int64)
     L_h, occ_h, known_h = (a[:, -1] for a in (L, occupied, scorable))
+    held_h = None if places is None else places.held[:, -1]
     for c in range(nt - 2, -1, -1):
         real = occ_h | occupied[:, c]
         known = known_h & scorable[:, c]
         prop = real & known
-        acc = prop & (dbeta[:, c] * (L_h - L[:, c]) >= log_u[:, c])
+        ratio = dbeta[:, c] * (L_h - L[:, c])
+        if places is None:
+            acc = prop & (ratio >= log_u[:, c])
+        else:
+            cold, hot = (c, places.walker), (c + 1, places.walker)
+            gain = np.where(prop, held_h - places.held[:, c], 0)
+            acc = places.accept(
+                lambda ln_factor: prop & (ratio + ln_factor >= log_u[:, c]), gain, cold, hot)
         if veto is not None:
             acc = veto(c, acc)
+        if places is not None:
+            places.move(np.where(acc, gain, 0), cold, hot)
+            held_h = np.where(acc, held_h, places.held[:, c])
         proposed[:, c], accepted[:, c] = prop, acc
         unpriced[:, c], empty[:, c] = real & ~known, ~real
         came_from[:, c + 1] = xp.where(acc, c, cell)
@@ -4175,6 +4318,14 @@ def _vert_all_rung_cached(cols, carrier, occupied, slots, num_bands, nwalkers,
     return (xp.zeros((n_cols, ntemps), dtype=xp.float64), live.copy(),
             xp.full((n_cols, ntemps), -1, dtype=xp.int64),
             xp.full(n_cols, xp.nan))
+
+
+def _sources_in(q, labels, counts, xp):
+    """Live sources of the cells ``q``, from the sorted ``labels`` and their ``counts``."""
+    if int(labels.shape[0]) == 0:
+        return xp.zeros(q.shape, dtype=xp.int64)
+    j = xp.clip(xp.searchsorted(labels, q), 0, int(labels.shape[0]) - 1)
+    return xp.where(labels[j] == q, counts[j], 0)
 
 
 def _vert_all_rung_tables(t_i, w_i, b_i, ntemps, nwalkers, num_bands,
@@ -11379,6 +11530,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # staged birth rows requires knowing which main-sorter rows belong
         # to this unit).
         self._unit_eligible = eligible
+        # the (walker, band) pairs of this unit, for the free places in a swap
+        self._unit_pairs = self.xp.zeros((int(band_sorter.nwalkers), int(self.num_bands)), dtype=bool)
+        self._unit_pairs[band_sorter.walker_inds[eligible], band_sorter.band_inds[eligible]] = True
         # Replace-move cap census (see _replace_cap_state): built lazily at
         # the unit's first replace round from the sorter's unit-open freqs
         # (exact there), then maintained on accepted swaps via the
@@ -19801,8 +19955,111 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         parts = " ".join(f"t{int(tt[i])}:{float(ll[i]):+.2f}" for i in order)
         return f"[GB_LADDER band {band} walker {walker}] {parts}"
 
+    def _alive_per_cell(self, band_sorter):
+        """The cells with live sources: ``(labels, counts)``, sorted by label."""
+        return self.xp.unique(
+            band_sorter.special_band_inds[band_sorter.inds], return_counts=True)
+
+    def _free_places(self, band_sorter, alive=None, cols=None):
+        """The :class:`_FreePlaces` of all rungs, ``None`` when no source can be born or die.
+
+        ``n`` counts the whole rung: also the sources of bands that are closed,
+        shut or in another block, because a birth can take any free place. In a
+        block of a move with births (:meth:`_births_follow`) the rows of a cell
+        are counted, sources and free places, and ``n`` is what is left of the
+        places without the free ones outside the unit.
+
+        Args:
+            band_sorter (BandSorter): The propose's sorter.
+            alive (tuple, optional): :meth:`_alive_per_cell`, when it is there already.
+            cols (xp.ndarray, optional): Ladders of a block, ``walker * num_bands +
+                band``. With it ``held`` and ``walker`` are filled.
+
+        Returns:
+            _FreePlaces or None: With host arrays.
+        """
+        if getattr(self, "preserve_leaf_identity", False):
+            return None
+        xp = self.xp
+        nt, nw = int(self.ntemps), int(band_sorter.nwalkers)
+        if cols is not None and self._births_follow():
+            nb, open_ = int(self.num_bands), self._unit_pairs
+            cell = (band_sorter.temp_inds * nw + band_sorter.walker_inds) * nb + band_sorter.band_inds
+            rows, free = (xp.bincount(c, minlength=nt * nw * nb).reshape(nt, nw, nb)
+                          for c in (cell, cell[~band_sorter.inds]))
+            w_col, b_col = cols // nb, cols % nb
+            return _FreePlaces(
+                band_sorter.nleaves_max,
+                band_sorter.nleaves_max - _to_numpy((free * ~open_[None]).sum(axis=-1)),
+                _to_numpy(rows[:, w_col, b_col].T), _to_numpy(w_col))
+        labels, counts = self._alive_per_cell(band_sorter) if alive is None else alive
+        n = np.zeros((nt, nw))
+        if int(labels.shape[0]):
+            t, w, _ = unpack_special_index(labels, nw)
+            n = _to_numpy(xp.bincount(
+                t * nw + w, weights=counts.astype(xp.float64), minlength=nt * nw)).reshape(nt, nw)
+        held = walker = None
+        if cols is not None:
+            w_col, b_col = cols // int(self.num_bands), cols % int(self.num_bands)
+            held = _to_numpy(_sources_in(pack_special_index(
+                xp.arange(nt)[None, :], w_col[:, None], b_col[:, None], nw), labels, counts, xp))
+            walker = _to_numpy(w_col)
+        return _FreePlaces(band_sorter.nleaves_max, n, held, walker)
+
+    def _births_follow(self):
+        """Does this unit still try births after a block of in-model steps?"""
+        return (getattr(self, "_unit_pairs", None) is not None and self.is_rj_prop
+                and not self.rj_removal_only and not self.rj_replace)
+
+    def _even_out_the_places(self, band_sorter, gained):
+        """Give every rung its ``nleaves_max`` places back after the swaps of a block.
+
+        A swap exchanges whole cells: the sources, and the free places with the
+        births still to be tried. A rung that has got ``g`` rows more than it has
+        given hands over ``g`` free places here, drawn at random, to the rungs of
+        the same walker that have fewer. They come from the bands outside the
+        unit: there either all births have been tried or none.
+
+        This is exact, with the factor of :class:`_FreePlaces`. The coordinates
+        of the free places are independent draws from one distribution, the same
+        for all rungs. Until 2026-12-31 the rungs were left with more or fewer
+        places, so that later births were too many or too few, and one of them
+        could be one too many for the rung.
+
+        TWO SIMPLER WAYS ARE WRONG. If the free places of a swapped cell stay on
+        their rung, sources and births that are still to be tried no longer match
+        in a cell. The same if places of the open bands are handed over.
+
+        Args:
+            band_sorter (BandSorter): The propose's main sorter; the labels of the
+                chosen free places are changed in place.
+            gained (np.ndarray): ``(ntemps, nwalkers)`` ints, how many rows each
+                rung has gained. Every column adds up to zero.
+        """
+        if not gained.any():
+            return
+        xp, nt, nw = self.xp, *gained.shape
+        w, b = band_sorter.walker_inds, band_sorter.band_inds
+        free, u = ~band_sorter.inds & ~self._unit_pairs[w, b], xp.random.rand(int(band_sorter.num_sources))
+        rung = band_sorter.temp_inds * nw + w
+        n_free = xp.bincount(rung[free], minlength=nt * nw)
+        take = xp.asarray(np.maximum(gained, 0).ravel())
+        # the ``take`` smallest random numbers of each rung; only few rows are sorted
+        for share in ((2 * take + 20) / xp.maximum(n_free, 1), xp.ones(nt * nw)):
+            rows = xp.where(free & (take[rung] > 0) & (u < share[rung]))[0]
+            rows = rows[xp.lexsort(xp.stack((u[rows], rung[rows])))]
+            place = xp.arange(rows.shape[0]) - xp.searchsorted(rung[rows], rung[rows])
+            rows = rows[place < take[rung[rows]]]
+            if int(rows.shape[0]) == int(gained[gained > 0].sum()):
+                break
+        rows = rows[xp.argsort(w[rows])]
+        to = xp.asarray(np.concatenate(
+            [np.arange(nt).repeat(np.maximum(-g, 0)) for g in gained.T]))
+        band_sorter.temp_inds[rows] = to
+        band_sorter.special_band_inds[rows] = band_sorter.get_special_band_index(to, w[rows], b[rows])
+
     def _vertical_block_table(self, band_sorter, buffer_obj, scheduler,
-                              slots, t_i, w_i, b_i):
+                              slots, t_i, w_i, b_i, alive=None):
         """The table of cells that one block's vertical passes work on.
 
         One row per (walker, band) column of the block's picked rows, one
@@ -19822,6 +20079,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             scheduler (BandScheduler or None): Source of the slot labels.
             slots (xp.ndarray): Buffer slot per row.
             t_i, w_i, b_i (xp.ndarray): Temperature / walker / band per row.
+            alive (tuple, optional): :meth:`_alive_per_cell`, when it is there already.
 
         Returns:
             tuple: ``(cols, carrier, occupied, cached, scorable, frozen,
@@ -19839,19 +20097,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             return (cols, carrier, picked, xp.zeros(carrier.shape),
                     picked.copy(), xp.zeros(carrier.shape, dtype=bool),
                     xp.full_like(carrier, -1), xp.full(carrier.shape[0], xp.nan))
-        uni, cnt = xp.unique(
-            band_sorter.special_band_inds[band_sorter.inds], return_counts=True)
-
-        def alive_counts(q):
-            """Alive sources per packed special. Whole-sorter, so it sees the
-            UNPICKED sources the block cannot."""
-            if int(uni.shape[0]) == 0:
-                return xp.zeros(q.shape, dtype=xp.int64)
-            j = xp.clip(xp.searchsorted(uni, q), 0, int(uni.shape[0]) - 1)
-            return xp.where(uni[j] == q, cnt[j], 0)
-
+        # whole-sorter, so it sees the UNPICKED sources the block cannot
+        labels, counts = self._alive_per_cell(band_sorter) if alive is None else alive
         cols, carrier, occupied = _vert_all_rung_tables(
-            t_i, w_i, b_i, *shape, alive_counts, xp)
+            t_i, w_i, b_i, *shape, lambda q: _sources_in(q, labels, counts, xp), xp)
         cached, scorable, ar_slot, bare = _vert_all_rung_cached(
             cols, carrier, occupied, slots, int(self.num_bands),
             int(band_sorter.nwalkers), buffer_obj, scheduler, xp)
@@ -19861,7 +20110,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _vertical_swap_sweep(self, band_sorter, band_temps, t_i, w_i, b_i,
                              slots, beta, ll_ref, ll_change_log, prop_counts,
                              acc_counts, cell_ll_state, ar, census=None,
-                             swap_census=None, cell_ll_base=None):
+                             swap_census=None, cell_ll_base=None, places=None):
         """One vertical pass down every ladder of the block. Accepted count.
 
         A pass takes ALL pairs of neighbouring rungs, from the hottest to the
@@ -19978,6 +20227,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 Default ``None`` (no cap gate).
             cell_ll_base (xp.ndarray): Per-row source-free slab likelihood.
                 Required despite the ``None`` default.
+            places (_FreePlaces, optional): The sources per cell and per rung
+                (:meth:`_free_places`), carried on in place. Default ``None``:
+                a branch with a fixed number of sources.
 
         Returns:
             int: Number of accepted swaps.
@@ -20017,11 +20269,15 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 logger.info("%s: %s", self.name, _line)
                 self._ladder_dbg_fired = True
         temps = band_temps[b_col]
-        u = xp.asarray(self._temper_rng.random((n_cols, nt - 1)))
-        came_from, prop, acc, unpriced, empty = _vert_ladder_pass(
-            L, occupied, scorable, temps[:, :-1] - temps[:, 1:], xp.log(u), xp,
-            veto=(None if swap_census is None else
-                  self._vertical_cap_veto(swap_census, w_col, b_col, census)))
+        u = self._temper_rng.random((n_cols, nt - 1))
+        veto = (None if swap_census is None else
+                self._vertical_cap_veto(swap_census, w_col, b_col, census))
+        # decided on the host: the table is small, and the decisions of a step
+        # depend on each other (_FreePlaces.accept)
+        came_from, prop, acc, unpriced, empty = (xp.asarray(a) for a in _vert_ladder_pass(
+            *(_to_numpy(a) for a in (L, occupied, scorable, temps[:, :-1] - temps[:, 1:])),
+            np.log(u), np, places=places,
+            veto=veto and (lambda c, mask: _to_numpy(veto(c, xp.asarray(mask))))))
         picked = carrier >= 0
         n_prop, n_acc, n_unpriced, n_empty, n_pairs = (
             int(v) for v in _to_numpy(xp.stack([m.sum() for m in (
@@ -20076,6 +20332,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 slot_new < 0, credit, ll_change_log[t_new, w, b])
         for table in (carrier, cached, occupied, scorable, frozen, ar_slot):
             table[col, t_new] = table[col, t_old]
+        if places is not None:
+            places.held = np.take_along_axis(places.held, _to_numpy(came_from), axis=1)
         rows = carrier[col, t_new]
         has = rows >= 0
         rows = rows[has]
@@ -21840,12 +22098,15 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                         f"{int(_vert_base.shape[0])} values for "
                         f"{int(slots.shape[0])} block slots."
                     )
-        # The table of cells the sweeps work on, in the same BLOCK scope.
-        _ar_state = None
+        # The table of cells the sweeps work on, in the same BLOCK scope, and the
+        # sources on every rung: births and deaths happen between the blocks.
+        _ar_state = _places = None
         if _vert_on:
             with _tspan(tm, "inmodel_vertical_allrung_setup"):
+                _alive = self._alive_per_cell(band_sorter)
                 _ar_state = self._vertical_block_table(
-                    band_sorter, buffer_obj, scheduler, slots, t_i, w_i, b_i)
+                    band_sorter, buffer_obj, scheduler, slots, t_i, w_i, b_i, alive=_alive)
+                _places = self._free_places(band_sorter, _alive, _ar_state[0])
                 self._vertical_note_wanted(_vert_census, _ar_state[2])
         # NOTE(vertical ll audit): the ratio reads ``ll_ref`` -- the cell
         # ll WITH its picked source in. Do NOT audit that against
@@ -21901,7 +22162,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     band_sorter, band_temps, t_i, w_i, b_i, slots, beta,
                     price, ll_change_log, prop_counts, acc_counts,
                     cell_ll_state, _ar_state, census=_vert_census,
-                    swap_census=_swap_cens, cell_ll_base=_vert_base)
+                    swap_census=_swap_cens, cell_ll_base=_vert_base, places=_places)
 
         # Device-resident accept-chain state (flushed ONCE per block in
         # ``imr_accept_flush`` below): per-proposal-kind counters
@@ -22911,6 +23172,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 if scheduler is not None and hasattr(scheduler, "relabel_slots"):
                     scheduler.relabel_slots(_rb_slots, _rb_specs)
                 _assert_active_slot_labels_unique(scheduler, self.name, xp)
+                if _places is not None and self._births_follow():
+                    self._even_out_the_places(band_sorter, _places.n - _places.n_at_start)
             _cn = _vert_census
             self._vertical_census_flush(_cn)
             # Bank this block's per-(band, rung) counts. The banked total is
@@ -23524,6 +23787,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             else None
         )
         ll_change_log_temp = cp.zeros((self.ntemps, self.nwalkers, self.num_bands))
+        # a swap of one band changes the number of sources on two rungs
+        _places = self._free_places(band_sorter.main_band_sorter)
 
         band_swaps_accepted = cp.zeros((len(self.band_edges) - 1, self.ntemps - 1), dtype=int)
         band_swaps_proposed = cp.zeros((len(self.band_edges) - 1, self.ntemps - 1), dtype=int)
@@ -23855,6 +24120,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 current_lls_orig = current_lls.copy()
                 # Dynamic per-cell occupancy: templates ride accepted swaps.
                 _occ_dyn = _occ_now.copy() if _skip_empty else None
+                if _places is not None:
+                    _held_h = _to_numpy(_occ_now).copy()
+                    _walkers_h = _to_numpy(walker_inds_now)
                 # PAIR-LOOP DE-SYNC (2026-08-27 tempering audit): the loop
                 # below paid ~10 host syncs per rung pair (~40k pairs per
                 # iteration): boolean-getitem gathers, .all()/.sum() pulls,
@@ -23948,7 +24216,14 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     # paccept = bi * (band_here_i1->swapped_like - band_here_i->current_like) + bi1 * (band_here_i->swapped_like - band_here_i1->current_like);
 
                     raccept = cp.log(cp.random.uniform(size=paccept.shape))
-                    sel = paccept > raccept
+                    if _places is None:
+                        sel = paccept > raccept
+                    else:
+                        _ratio, _ln_u = _to_numpy(paccept), _to_numpy(raccept)
+                        _cold, _hot = (i2, _walkers_h[:, i2]), (i1, _walkers_h[:, i1])
+                        _gain = _held_h[:, i1] - _held_h[:, i2]
+                        sel = cp.asarray(_places.accept(
+                            lambda ln_factor: _ratio + ln_factor > _ln_u, _gain, _cold, _hot))
                     # ONE host pull of the accept mask per pair; every
                     # host-side consumer below derives from it.
                     # ---- CAP GATE on the permuted swap ------------------
@@ -23993,6 +24268,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     _sel_h = _to_numpy(sel)
                     _sel_idx_h = np.where(_sel_h)[0]
                     _sel_idx = cp.asarray(_sel_idx_h)
+                    if _places is not None:
+                        _places.move(np.where(_sel_h, _gain, 0), _cold, _hot)
+                        _held_h[_sel_idx_h, i2 : i1 + 1] = _held_h[_sel_idx_h, i2 : i1 + 1][:, ::-1]
 
                     _be = (_occ_now[:, i1] == 0) & (_occ_now[:, i2] == 0)
                     _empty_census["pairs"] += _n_pairs
@@ -24366,6 +24644,13 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             return_counts=True,
             return_inverse=True,
         )
+
+        n_most, places = max(_to_numpy(uni_counts), default=0), work.inds.shape[-1]
+        if n_most > places:
+            raise RuntimeError(
+                f"{self.name}: a temperature of one walker holds {n_most} sources in {places} "
+                f"places ({str(self.branch_name).upper()}_NLEAVES_MAX). No birth and no swap may "
+                "do that, so the count of the free places is wrong.")
 
         leaf_inds_new_tmp = cp.arange(special_indices_finish.shape[0]) - uni_inds[uni_inverse]
         leaf_inds_new = cp.zeros_like(leaf_inds_new_tmp)
