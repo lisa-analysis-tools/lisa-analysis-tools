@@ -11,12 +11,15 @@ Words that these pages use, and that mean something special here.
 | extra | an optional part of a Python package, written in square brackets: `lisaanalysistools[gb]` |
 | F-statistic | a detection statistic for galactic binaries. lisatools uses it to propose new ones |
 | global fit | one fit of all signals and the noise together. LISA needs it because its signals overlap |
+| heterodyne | a fast way to compute a likelihood: compare with a reference template that is close, so that only slow differences remain |
 | information matrix | how sharply the likelihood falls off around a point. It gives good step sizes |
+| `lite` | at the end of a name: a stock fit made small enough for a laptop, to try things out |
 | LATW | the LISA Analysis Tools Workshop: the tutorials |
 | leaf | one source of a branch. A fit with 5000 galactic binaries has 5000 leaves in the branch `gb` |
 | mojito | a set of simulated LISA data. lisatools reads its files with the extra `mojito` |
 | move | one update of the state: propose new values, then accept or reject them |
 | residual | the data minus the templates of all sources |
+| reversible jump (RJ) | steps that add or remove a source, so that the number of sources is measured too |
 | stage | a part of a run with its own list of moves, for example a search and then the measurement |
 | state | the present parameters of all walkers, with their likelihoods |
 | stock fit | a ready-made configuration. You change its settings instead of writing your own |

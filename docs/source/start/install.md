@@ -11,7 +11,7 @@ this one.
 | Linux, or a Mac with an Apple processor | install from source (next section) |
 | Windows | do the same inside [WSL2](https://learn.microsoft.com/windows/wsl/install), Microsoft's Linux for Windows |
 | a Mac with an Intel processor | the same, but `SKIP_PHENTAX=1 bash LISAanalysistools/install.sh`. This leaves out one waveform of massive black holes: it needs a version of JAX that does not exist for this processor |
-| you want to follow the workshop | use the container of the [workshop repository](https://github.com/lisa-analysis-tools/LATW/tree/dev), which has everything in it |
+| you want to follow the workshop | use its container, which has everything in it: [the instructions](https://github.com/lisa-analysis-tools/LATW/blob/dev/INSTALL.md) |
 
 Python 3.12 or newer is needed. A GPU is not.
 
@@ -34,7 +34,8 @@ git clone -b dev https://github.com/lisa-analysis-tools/lisa-analysis-tools.git 
 bash LISAanalysistools/install.sh
 ```
 
-The script compiles several packages. It worked if it ends with `==> done`.
+The script compiles several packages. It downloads about 1 GB, takes a few minutes on a new computer and
+longer on an old one, and needs 4 GB on the disk. It worked if it ends with `==> done`.
 
 You can leave parts out. `SKIP_FEW=1` leaves out the EMRI waveforms and `SKIP_PHENTAX=1` one
 waveform of massive black holes; write them before `bash`.
@@ -65,10 +66,14 @@ not, or if `has_backend` does not exist, the wrong package is there: see
 
 ```sh
 pip install "lisaanalysistools[globalfit,gb,plot]==2.0.0b1"
-uv pip install --prerelease allow "lisaanalysistools[globalfit,gb,plot]==2.0.0b1"
+uv pip install "lisaanalysistools[globalfit,gb,plot]==2.0.0b1"        # uv 0.12 or newer
 ```
 
-Name the version, as above: pip and uv pass over beta versions unless you ask for them.
+Name the version, as above: pip and uv pass over beta versions unless you ask for them. Do not use
+`--prerelease allow` of uv: it takes unfinished versions of SciPy and Astropy as well.
+
+**Was version 1.2 installed, with a plug-in for the GPU?** Uninstall all old packages first, or files
+will be missing afterwards: see [Coming from version 1.2](../about/coming_from_1.2.md).
 
 | System | Python | |
 |---|---|---|
