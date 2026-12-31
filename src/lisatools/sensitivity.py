@@ -117,24 +117,43 @@ if TYPE_CHECKING:
 
 logger = getLogger(__name__)
 
-#: Counts already reported by :func:`_warn_zeroed_invc`. The analytic noise
-#: model diverges at f -> 0, so the same pixels are re-zeroed on every
-#: sensitivity rebuild (per walker, per PSD proposal) -- this is expected, not
-#: an anomaly, so it is reported at DEBUG only, once per distinct count
-#: (a *changed* count is new information; repeats are suppressed entirely).
-_INVC_ZEROED_REPORTED: set = set()
+#: Numbers of bins already reported by :func:`_report_dropped_bins`. A noise matrix is
+#: rebuilt for every walker and every noise proposal, so the same bins come up again and
+#: again. Another number of bins is news.
+_DROPPED_BINS_REPORTED: set = set()
 
 
-def _warn_zeroed_invc(n_bad: int) -> None:
-    """Report zeroed non-finite inverse-covariance elements (DEBUG, once per count)."""
-    if n_bad not in _INVC_ZEROED_REPORTED:
-        _INVC_ZEROED_REPORTED.add(n_bad)
-        logger.debug(
-            "sensitivity invC: zeroed %d non-finite element(s) (infinite-noise / "
-            "singular-covariance pixels -> zero weight; expected for the "
-            "analytic-PSD f=0 WDM layer).",
-            n_bad,
-        )
+def _report_dropped_bins(dropped: np.ndarray, settings) -> None:
+    """Say once that bins without a usable noise matrix are left out of the likelihood.
+
+    Such a bin counts neither in the inner products nor in the noise term. At zero
+    frequency this is expected, because the noise model diverges there. Anywhere else data
+    are lost: a warning.
+
+    Args:
+        dropped: ``True`` for each bin left out, shape ``settings.basis_shape_active``.
+        settings: The domain settings of the noise matrix.
+    """
+    n_dropped = int(dropped.sum())
+    if (n_dropped, dropped.size) in _DROPPED_BINS_REPORTED:
+        return
+    _DROPPED_BINS_REPORTED.add((n_dropped, dropped.size))
+    f_arr = np.asarray(asnumpy(settings.f_arr))
+    dropped = np.asarray(asnumpy(dropped))
+    if isinstance(settings, domains.STFTSettings):
+        dropped = dropped.T  # (time, frequency)
+    per_frequency = dropped.reshape(f_arr.size, -1).sum(axis=1)
+    above = (per_frequency > 0) & (f_arr > 0.0)
+    if not above.any():
+        logger.debug("noise matrix: %d bin(s) at zero frequency left out.", n_dropped)
+        return
+    logger.warning(
+        "The noise matrix cannot be inverted in %d of %d bins, between %.3e and %.3e Hz. "
+        "They are left out of the likelihood, with the data in them. Start the band at a "
+        "higher frequency (in the WDM domain at two layers or more), or look at the noise "
+        "model there.",
+        int(per_frequency[above].sum()), dropped.size, f_arr[above].min(), f_arr[above].max(),
+    )
 
 def _mat3x3_det_inv(C: np.ndarray, xp) -> tuple:
     """Determinant and inverse of a stack of 3x3 matrices, via the adjugate.
@@ -2057,9 +2076,9 @@ class SensitivityMatrixBase:
         # (mojito NOISE-brick) PSDs every pixel is finite -> no-op.
         bad = ~xp.isfinite(self._invC)
         if bool(xp.any(bad)):
-            n_bad = int(xp.count_nonzero(bad))
             self._invC = xp.where(bad, xp.zeros_like(self._invC), self._invC)
-            _warn_zeroed_invc(n_bad)
+            _report_dropped_bins(bad.any(axis=tuple(range(len(self.channel_shape)))),
+                                 self.basis_settings)
         det_bad = ~xp.isfinite(self._detC)
         if bool(xp.any(det_bad)):
             self._detC = xp.where(det_bad, xp.ones_like(self._detC), self._detC)
@@ -3919,9 +3938,8 @@ class XYZSensitivityBackend(SensitivityBackendBase, SensitivityMatrixBase):
         xp = self.xp
         bad = ~xp.isfinite(invC)
         if bool(xp.any(bad)):
-            n_bad = int(xp.count_nonzero(bad))
             invC = xp.where(bad, xp.zeros_like(invC), invC)
-            _warn_zeroed_invc(n_bad)
+            _report_dropped_bins(bad.any(axis=(0, 1)), self.basis_settings)
         det_bad = ~xp.isfinite(detC) | (detC <= 0)
         if bool(xp.any(det_bad)):
             detC = xp.where(det_bad, xp.ones_like(detC), detC)

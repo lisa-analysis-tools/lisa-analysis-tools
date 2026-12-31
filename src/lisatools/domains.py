@@ -4616,6 +4616,11 @@ class WDMLookupTable(WDMSettings):
     :class:`~lisatools.wdm_lookup_eval.WDMLookupEvaluator`. The table depends only
     on ``Nf`` and ``dt`` (the layer duration), not on ``Nt`` or the band.
 
+    It knows nothing about the ends of the data or their window. The first and last
+    time layers are therefore wrong: by order one in layer 0, 3e-2 in layer 5, 2e-3 in
+    layer 10, 4e-5 in layer 20. Leave out 20 layers at each end, as the stock fits do
+    (``edge_crop_wavelets``; ``tests/test_wdm_lookup_eval.py``).
+
     Production use (9-month / 12-month runs): the SOBBH lookup likelihood
     (``SOBBH_LIKELIHOOD=lookup``), the EMRI direct-to-WDM template
     (``EMRI_LIKELIHOOD=direct``) and the GB lookup engine read tables built by
@@ -4977,8 +4982,6 @@ class WDMLookupTable(WDMSettings):
 
     def __init__(self, settings: WDMSettings, nchannels: int, m_ref: int = None, norm_freq_single_layer: np.ndarray = None, m_diffs: np.ndarray = None, fdot_vals: np.ndarray = None, store_path: Optional[str] = None, batch_size_gen: Optional[int] = 20, td_window: Optional[np.ndarray] = None, verbose: bool = False, build_kind: Optional[str] = None, time_layers: Optional[int] = None):
         WDMSettings.__init__(self, *settings.args, **settings.kwargs)
-        # TODO: CHECK FIRST AND LAST TIME LAYERS DUE TO TIME WINDOWING?
-
         self.nchannels = nchannels
 
         # Provisional build_kind; from_file_internal may overwrite it from disk.
