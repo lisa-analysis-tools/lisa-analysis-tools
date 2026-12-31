@@ -50,6 +50,7 @@ def main(folder):
             kinds = ", ".join(f"{n} {k}" for k, n in kinds.items())
             top = f.name.removesuffix(".tar.gz")
             licence = [n for n in names if n == f"{top}/LICENSE"]
+            bad += [f"{f.name}: holds {n}, which is for the wheels" for n in names if "LICENSES_bundled" in n]
             if {n.split("/")[0] for n in names} != {top}:
                 bad.append(f"{f.name}: the top folder is not {top}")
         else:
@@ -63,7 +64,7 @@ def main(folder):
             bad.append(f"{f.name}: no licence file")
         if f.stat().st_size > LIMIT:
             bad.append(f"{f.name}: larger than 100 MB")
-        print(f"| {f.name} | {f.stat().st_size / 1024**2:.1f} | {kinds} | {', '.join(licence)[-60:]} |")
+        print(f"| {f.name} | {f.stat().st_size / 1024**2:.1f} | {kinds} | {', '.join(n.rsplit('/', 1)[-1] for n in licence)} |")
 
     # cuda12x and cuda13x may be installed together, so every pair of wheels of one Python counts
     pure = installs.pop(("py3", "any"), {})
