@@ -15,6 +15,9 @@ It is useful to
 - run a block that was written for [enchilada](https://github.com/nsgs-analysis-center/enchilada),
   whose design this is (Aaron Johnson). See the last section.
 
+[Tutorial 11](https://github.com/lisa-analysis-tools/LATW/blob/dev/tutorials/11_BlocksAndOneWalker.ipynb)
+of the workshop does the same with a galactic binary in LISA noise.
+
 Like the global fit itself, this is experimental, and the names may still change.
 
 > **Code on this page.** The blocks below are run in this order by a test
