@@ -34,7 +34,6 @@ import numpy as np
 from eryn.moves import Move
 from eryn.moves.tempering import make_ladder
 from eryn.prior import ProbDistContainer, uniform_dist
-from gbgpu.utils.utility import get_fdot, get_N
 
 from lisatools.domains import DomainSettingsBase, FDSettings, WDMSettings
 from lisatools.utils.constants import YRSID_SI
@@ -163,6 +162,8 @@ def get_n_based_band_edges(
             f"empty GB frequency range [{start_freq:.4e}, {end_freq:.4e}]."
         )
     df = 1.0 / float(Tobs)
+
+    from gbgpu.utils.utility import get_N
 
     def _n_at(f: float) -> float:
         return float(get_N(amp, f, Tobs, oversample=oversample).item())
@@ -2100,6 +2101,8 @@ class GBSetup(Setup, GBSettings):
         # grid. The WDM kernel only carries layers in [ind_min_f, ind_max_f];
         # putting band edges outside that range silently produces zero-fill
         # behaviour, so we trim to stay inside.
+        from gbgpu.utils.utility import get_N
+
         if isinstance(self.domain_settings, WDMSettings):
             wdm = self.domain_settings
             wdm_min = float(wdm.ind_min_f * wdm.layer_df)

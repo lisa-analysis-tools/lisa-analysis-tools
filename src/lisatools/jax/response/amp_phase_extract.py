@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
+from ..configure import configure_jax
+
 
 # --------------------------------------------------------------------
 # Extract amplitude / phase from complex M with sign-flip handling.
@@ -50,6 +52,7 @@ def extract_amplitude_and_phase(M: jnp.ndarray, phiR: jnp.ndarray
         ``-arg(M) + count * pi - (phiR mod 2 pi)``; call :func:`unwrap_phase`
         to get the production output.
     """
+    configure_jax()
     As_raw = jnp.abs(M)
     N = As_raw.shape[0]
 
@@ -113,6 +116,7 @@ def unwrap_phase(phase: jnp.ndarray) -> jnp.ndarray:
     Returns:
         jnp.ndarray: The unwrapped phase, shape ``(N,)``.
     """
+    configure_jax()
     diff = jnp.diff(phase)
     # round-to-nearest, ties-to-even -- matches C99 ``rint``/``round``
     # closely enough that the integer winding numbers agree on the

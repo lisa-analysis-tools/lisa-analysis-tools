@@ -49,13 +49,10 @@ https://github.com/OllieBurke/mojito-noise-sprint/blob/main/Mojito_Sprint/
 import dataclasses
 import logging
 import os
-from typing import Callable, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Optional, Sequence
 
 import h5py
-import matplotlib.pyplot as plt
 import numpy as np
-from mojito import MojitoL1File
-from MojitoProcessor import SignalProcessor as MPSignalProcessor
 from tqdm import tqdm
 
 from ..domains import DomainBase
@@ -68,7 +65,11 @@ from ..domains import (
     TDSignal,
     place_td_signal_on_grid,
 )
+from ..utils.optional import optional_import
 from ..utils.utility import get_array_module
+
+if TYPE_CHECKING:
+    from mojito import MojitoL1File
 
 logger = logging.getLogger(__name__)
 
@@ -464,7 +465,7 @@ class L1DataLoader:
                 raise e
         return params
 
-    def _open(self, file_path: str) -> MojitoL1File:
+    def _open(self, file_path: str) -> "MojitoL1File":
         """Open a brick as a context manager; subclasses return a ``MojitoL1File``.
 
         Raises:
@@ -1030,12 +1031,16 @@ class SignalProcessor:
             np.ndarray: Filtered ``(n_channels, n_times)`` array (``data`` is
             not modified).
         """
-        mp = MPSignalProcessor(self._to_mp_dict(), fs=self.fs)
+        mp = optional_import("MojitoProcessor", "mojito").SignalProcessor(
+            self._to_mp_dict(), fs=self.fs
+        )
         mp.filter(low=low, high=high, order=order, filter_type=filter_type, zero_phase=zero_phase)
         return self._from_mp_dict(mp.data)
 
     def _plot_filter(self, filtered, btype, order, filter_type, **kwargs):
         """Plot original vs filtered X channel."""
+        import matplotlib.pyplot as plt
+
         decimate_factor = kwargs.get("decimate_factor", 1000)
         plt.figure(figsize=(10, 4))
         plt.plot(
@@ -1189,7 +1194,9 @@ class SignalProcessor:
                 f"Target sampling frequency ({target_fs} Hz) must be less than current fs ({self.fs} Hz) for downsampling."
             )
 
-        mp = MPSignalProcessor(self._to_mp_dict(), fs=self.fs)
+        mp = optional_import("MojitoProcessor", "mojito").SignalProcessor(
+            self._to_mp_dict(), fs=self.fs
+        )
         mp.downsample(target_fs=target_fs, window=window, padtype=padtype)
         self.data = self._from_mp_dict(mp.data)
         self.fs = mp.fs
@@ -1287,6 +1294,8 @@ class SignalProcessor:
             trimmed_times = self.times[:trim_samples]
 
         if self.do_plots:
+            import matplotlib.pyplot as plt
+
             decimate_factor = kwargs.get(
                 "decimate_factor", 1000
             )  # Decimate for plotting if too many points
@@ -1663,9 +1672,9 @@ class L1ProcessingStep(L1DataLoader, BaseProcessingStep):
 
         self.orbits = orbits
 
-    def _open(self, file_path: str) -> MojitoL1File:
+    def _open(self, file_path: str) -> "MojitoL1File":
         """Open a brick as a ``mojito.MojitoL1File``."""
-        return MojitoL1File(file_path)
+        return optional_import("mojito", "mojito").MojitoL1File(file_path)
 
     def process(self, *args, **kwargs):
         """Apply identical processing to the main data and all individual timeseries.

@@ -6,9 +6,8 @@ replacements live in :mod:`lisatools.detector` (:class:`~lisatools.detector.L1Or
 ``JAXL1Orbits``) and :mod:`lisatools.sensitivity`. The only names the module defines are
 its imports and ``NUM_SPLINE_THREADS``.
 
-Importing it still requires ``jax``, ``cudakima`` and ``lisaconstants.indexing``, and turns
-on JAX 64-bit mode (``jax_enable_x64``). Nothing in ``lisatools``, its tests or the LATW
-tutorials imports it (the LATW atlas lists it as retired).
+Importing it still requires ``jax``, ``cudakima`` and ``lisaconstants.indexing``. Nothing in
+``lisatools``, its tests or the LATW tutorials imports it (the LATW atlas lists it as retired).
 
 TODO/DOCS: verify whether this file is still needed or should be removed; the
 wrapping/dips-masking logic specific to Mojito L1 frequency transfer functions in the
@@ -27,7 +26,6 @@ from scipy import interpolate
 from scipy.ndimage import gaussian_filter1d as np_gaussian_filter1d
 from scipy.signal import find_peaks
 
-jax.config.update("jax_enable_x64", True)
 
 try:
     import cupy as cp

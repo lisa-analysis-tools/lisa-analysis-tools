@@ -48,7 +48,7 @@ package.
 | `cutils/sobbh_lookup_kernel.{hpp,cu}` | The fused SOBBH direct-to-WDM lookup (`sobbh_lookup`, bound in `binding_detector.cxx`, `backend.sobbh_lookup`): response splines -> per-row `<d|h>`, `<h|h>` (mode 0) or the fill (mode 1) in one launch, on the shared `wdm_lookup_kernels.hh` helpers (B-spline table, quarter turn, spline derivatives). Python driver `SOBBHDirectWDM.kernel_inner_products` / `kernel_fill`; `SOBBH_LOOKUP_KERNEL` (auto / kernel / python). Tests `tests/test_sobbh_lookup_kernel.py`. |
 | `wdm_het.py` / `signal_het.py` | WDM chunk geometry / window / layer-grouping helpers; sparse-time signal-heterodyne helpers. |
 | `response/` | LISA-response Python frontends (absorbed from `fastlisaresponse`): `parallelbase`, `tdiconfig`, `directresponse` (`pyResponseTDI`, `ResponseWrapper`), `tdionfly` (`TDIonTheFly` family + GB/SOBBH/FD variants). |
-| `jax/` | Pure-JAX backend (`backend.py`, `jaxbase.py`, `orbits.py`) + `response/` and `wdm/` JAX mirrors. |
+| `jax/` | Pure-JAX backend (`backend.py`, `jaxbase.py`, `orbits.py`, `l1orbits.py`) + `response/` and `wdm/` JAX mirrors. `configure.py` (`configure_jax`) is the only place that changes JAX settings; every use of JAX goes through it, and no import does. |
 | `cutils/` | All C++/CUDA sources + nanobind bindings + public headers (see §5). |
 | `sources/` | Per-source waveform generators: `bbh/`, `emri/`, `gb/`, `sobbh/`, plus `waveformbase.py`, `defaultresponse.py`, `utils.py`. `bbh/gridaligned.py` (`GridAlignedPhenomTHMTDIWaveform`, the only generator with `supports_batch`) evaluates every walker on one shared absolute data lattice so `pyResponseTDI` can batch them; `batching.py` (`BatchedDomainSignalGen`) adapts it to a `signal_gen` returning one `DomainBase` with a leading source axis. Batching is opt-in via `supports_batch` (default-deny at the read site) and refusals raise `BatchNotLaunchable` (PR #81/#82, 2026-09). |
 | `sampling/` | Eryn-based MCMC pieces: `prior.py`, `likelihood.py`, `gmm.py`, `stopping.py`, `fstat_proposal.py` (`FStatProposal4D` grid+inverse-CDF proposal over GB intrinsics + RJ-birth container helpers; `StackedFStatProposal4D` keeps its cell log-weights on the grid's device but its flattened sampling CDF on the HOST since 2026-10-06 -- only `rvs` searchsorts it, same draws), `f0_mchirp_prior.py` (`F0McGMMSampling` astrophysical joint (f0, Mc) GB prior from the population heatmap GMM, box-truncated + renormalized), `moves/`. |
@@ -213,7 +213,12 @@ both (`#ifdef __CUDACC__`).
 - `lat_chunked_het_kernels.hh`, `lat_wdm_fft.hh` — templated chunked-het kernels + WDM FFT helpers (shared with GB/SOBBH downstream).
 - `galactic_response.{cu,hpp}` — galactic-grid transfer functions.
 - Public headers for downstream: `orbits_view.hpp` (`OrbitsView` POD), `lisatools_header_abi.hpp` (ABI version + `LISATOOLS_IS_WRAPPER_OWNER`), `Detector.hpp`, `PSD.hpp`, `LISAResponse.hh`, `binding_flr.hpp`.
-- `fd_domain.hh`/`wdm_settings.hh`/`wdm_domain.hh` are **deprecated include shims** → `domains.hpp`. The legacy Cython `pycppdetector.pyx` was deleted (72c38485; `pyproject.toml` `sdist.include` still names it); nanobind is the live path.
+- `fd_domain.hh`/`wdm_settings.hh`/`wdm_domain.hh` are **deprecated include shims** → `domains.hpp`. The legacy Cython `pycppdetector.pyx` was deleted (72c38485); nanobind is the live path.
+
+**Optional packages.** A package that is only in an extra of `pyproject.toml` is
+imported where it is used, with `optional_import(name, extra)` of
+`utils/optional.py`; FastEMRIWaveforms goes through `sources/emri/_few.py`.
+`tests/test_light_import.py` and `tests/test_dependencies.py` check this.
 
 **JAX subpackage.** `jax/response/` (`JaxAmpPhaseSource`, projection, tdi_config,
 amp_phase_extract) + `jax/wdm/` (wdm_settings/domain, wavelet_lookup,

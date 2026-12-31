@@ -34,15 +34,24 @@ from __future__ import annotations
 
 import numpy as np
 
-# frame helpers kept for settings files; the stock MBH basis is direct ICRS
-from bbhx.utils.transform import LISA_to_SSB, SSB_to_LISA, mT_q
 from eryn.utils import TransformContainer
 
 from lisatools.utils.constants import PC_SI
+from lisatools.utils.optional import optional_import
 
 # canonical home is ``stock/base`` (bbhx-free, so the noise branch can use
 # it too); re-exported here because this is where transform atoms live
 from ..base import ten_to_the_x  # noqa: F401
+
+# frame helpers kept for settings files; the stock MBH basis is direct ICRS
+_FROM_BBHX = ("LISA_to_SSB", "SSB_to_LISA", "mT_q")
+
+
+def __getattr__(name):
+    """Import the :mod:`bbhx` helpers when they are asked for."""
+    if name in _FROM_BBHX:
+        return getattr(optional_import("bbhx.utils.transform", "mbhb"), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def negate(x):

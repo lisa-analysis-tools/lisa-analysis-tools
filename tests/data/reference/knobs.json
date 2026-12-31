@@ -2400,8 +2400,12 @@
  "WINDOW_TUKEY_ALPHA": [
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('WINDOW_TUKEY_ALPHA', 0.05, float)"
  ],
+ "XLA_PYTHON_CLIENT_MEM_FRACTION": [
+  "src/lisatools/jax/configure.py: os.environ['XLA_PYTHON_CLIENT_MEM_FRACTION']"
+ ],
  "XLA_PYTHON_CLIENT_PREALLOCATE": [
-  "src/lisatools/detector.py: os.environ['XLA_PYTHON_CLIENT_PREALLOCATE']",
-  "src/lisatools/globalfit/communication/ranks.py: environ.setdefault('XLA_PYTHON_CLIENT_PREALLOCATE', 'false')"
+  "src/lisatools/globalfit/communication/ranks.py: environ.setdefault('XLA_PYTHON_CLIENT_PREALLOCATE', 'false')",
+  "src/lisatools/jax/configure.py: os.environ.get('XLA_PYTHON_CLIENT_PREALLOCATE', 'true')",
+  "src/lisatools/jax/configure.py: os.environ.setdefault('XLA_PYTHON_CLIENT_PREALLOCATE', 'false')"
  ]
 }

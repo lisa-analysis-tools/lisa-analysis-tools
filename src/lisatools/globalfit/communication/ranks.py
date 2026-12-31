@@ -480,6 +480,24 @@ class WalkerBlockLayout:
 # --------------------------------------------------------------------------
 
 
+def self_comm():
+    """``MPI.COMM_SELF``, or a stand-in for one process when mpi4py cannot be used.
+
+    mpi4py needs an MPI library on the machine. A fit on one process
+    (``fit.sample()``) does without both.
+
+    Returns:
+        mpi4py.MPI.Comm | FakeComm: A communicator of size one.
+    """
+    try:
+        from mpi4py import MPI
+    except (ImportError, RuntimeError):  # RuntimeError: mpi4py finds no MPI library
+        from .fakecomm import FakeWorld
+
+        return FakeWorld(1).comm(0)
+    return MPI.COMM_SELF
+
+
 def _comm_type_shared(comm):
     """``COMM_TYPE_SHARED`` from ``comm`` (fake comms) or from mpi4py."""
     value = getattr(comm, "COMM_TYPE_SHARED", None)
