@@ -3,7 +3,7 @@
 Both generators come from the stock builders with the 9-month settings: the direct template
 (``get_emri_direct_gen``, ``EMRI_LIKELIHOOD=direct``) and the slow waveform it stands for
 (``get_emri_wave_wrap``: the full mode sum, the response in the time domain, the transform).
-What matters is as in the long runs: the mode-selection threshold (``EMRI_EPS``, 1e-3), the
+What matters is as in the long runs of October 2026: the mode-selection threshold (1e-3), the
 integrator tolerance (1e-11), the wavelet grid (layers of 1 hour, a data step of 5 s), the
 response order and an epoch of the phases 26 days before the data.
 The data are 30 days instead of 9 months, the orbits of LISA are the packaged ones, and the
@@ -43,6 +43,8 @@ from tests.reference.fixed_inputs import (
 from tests.reference.test_emri_orbit import DAY, SOURCES, TOLERANCE, dense, harmonics
 
 NF, DT, NT, EDGE = 720, 5.0, 720, 60
+#: The record was made with this one. The default of the stock fits may be another.
+THRESHOLD = 1e-3
 
 #: The axis of the lookup table ends at this many (layer width) / (layer duration), 3.9e-8 Hz/s
 #: each. The table of the long runs goes to 8, and takes more than 20 minutes to build on a CPU.
@@ -83,7 +85,7 @@ def setup():
         source_runtime.resolve_emri_direct_cfg(emri, domain_settings=wdm, tdi_chan="XYZ"),
         nchannels=3, tdi_gen_str="2nd generation", tdi_chan="XYZ",
         data_mode="mojito",         # the phases start at the epoch of the catalogue
-        emri_response_order=int(emri.response_order), emri_mode_selection_threshold=emri.eps)
+        emri_response_order=int(emri.response_order), emri_mode_selection_threshold=THRESHOLD)
     general = SimpleNamespace(
         gpus=None, orbits=orbits(wdm.Tobs, before=DATA_T0 - MOJITO_REFERENCE_TIME),
         gpu_orbits=None, domain_settings=wdm, force_backend="cpu", data_t0=DATA_T0,
@@ -187,7 +189,7 @@ class EMRIReferenceTest(ReferenceTest):
         s = setup()
         templates()
         self.assertEqual(s.config["emri_likelihood"], "direct")
-        self.assertEqual(s.config["emri_mode_selection_threshold"], 1e-3)
+        self.assertEqual(s.config["emri_mode_selection_threshold"], THRESHOLD)
         self.assertEqual(s.fast.direct.few_gen.inspiral_kwargs["err"], TOLERANCE)
         self.assertEqual(s.wdm.layer_dt, 3600.0)
 
