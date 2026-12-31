@@ -279,8 +279,9 @@ class SingleWalkerTestGlobalFit(BlankGlobalFit):
         channels: Names of the channels, for blocks written for enchilada. Default X, Y, Z for three
             channels, and else A, E.
         seed: Seed of the random numbers that the blocks get.
-        **knobs: Any setting of the blank fit, for example ``use_gpu=True``, ``orbits=...``,
-            ``file_store_dir="..."``, or ``min_freq`` and ``max_freq`` for a part of the grid.
+        **knobs: Any setting of the blank fit, for example ``use_gpu=True``,
+            ``file_store_dir="..."``, ``orbits=...`` (on a GPU also ``gpu_orbits=...``), or
+            ``min_freq`` and ``max_freq`` for a part of the grid.
 
     Without a noise block, the noise is the fixed one of the blank fit (``fixed_psd_params``), which
     has three channels.

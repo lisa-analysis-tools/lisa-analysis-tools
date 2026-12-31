@@ -986,7 +986,11 @@ class GeneralSetup(Setup, GeneralSettings):
             self.orbits = orbits
             orbits_kwargs = orbits.kwargs
 
-            if self.force_backend == self.gpu_backend:
+            # A processor that got the orbits from the user has no class to rebuild them:
+            # init_orbit_information() treats them like ``general.orbits``.
+            if self.force_backend == self.gpu_backend and hasattr(
+                self.data_processor, "orbits_class"
+            ):
                 # Rebuild on the GPU backend via the orbits' reproducibility
                 # properties (stft_tof); ``kwargs`` carries armlength, t0 and
                 # frame, so ICRS orbit files round-trip correctly.
