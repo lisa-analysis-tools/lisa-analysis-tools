@@ -13,6 +13,7 @@ the pair before has left, as Eryn's ``temperature_swaps`` does.
                  (all arrangements of a small ladder, enumerated).
 ``LedgerTest``   labels, ledgers, slots and brackets against a plain model that
                  swaps one pair after the other.
+``UntriedPairsTest`` the warning about a pair that was never tried.
 ``FitTest``      after real blocks the credited likelihood is the one of the
                  residual.
 """
@@ -381,6 +382,50 @@ class LedgerTest(unittest.TestCase):
         np.testing.assert_allclose(credit, opened["led0"] + L.ravel()[cells] - opened["ll0"])
 
 
+class UntriedPairsTest(unittest.TestCase):
+    """The move says so when no swap was tried between two temperatures."""
+
+    LOG = "lisatools.globalfit.moves.gbspecialstretch"
+
+    def setUp(self):
+        self.move = GBSpecialStretchMove.__new__(GBSpecialStretchMove)
+        self.move.__dict__.update(_backend_name="lisatools_cpu", name="in_model",
+                                  gf_stage_name="full_pe")
+
+    def _wanted(self, occupied, all_rungs="1"):
+        with mock.patch.dict(os.environ, {"GB_TEMPER_ALL_RUNGS": all_rungs}):
+            self.move._vertical_note_wanted(np.array(occupied, dtype=bool))
+        return self.move._vert_ladder_wanted
+
+    def test_a_pair_has_something_to_swap_with_a_source_on_either_side(self):
+        occupied = [[1, 0, 0, 0, 1], [1, 1, 0, 0, 0]]
+        self.assertEqual(self._wanted(occupied).tolist(), [2, 1, 0, 1])
+        self.assertEqual(self._wanted(occupied).tolist(), [4, 2, 0, 2])      # the next block
+        self.move._vertical_ladder_reset()
+        self.assertEqual(self._wanted(occupied, all_rungs="0").tolist(), [1, 0, 0, 0])
+
+    def test_the_old_sweep_would_have_been_reported(self):
+        tried = np.array([[7, 0, 5, 0], [2, 0, 0, 0]])
+        with self.assertLogs(self.LOG, level="WARNING") as cm:
+            self.move._warn_untried_pairs(np.array([3, 3, 3, 3]), tried)
+        self.assertIn("stage full_pe: no swap was tried in this propose between the "
+                      "temperatures 1-2, 3-4, although there were sources to swap in 3/3 ladders",
+                      cm.output[0])
+
+    def test_once_per_stage(self):
+        wanted, tried = np.array([1]), np.zeros((4, 1))
+        with self.assertLogs(self.LOG, level="WARNING") as cm:
+            for stage in ("gb_search_1", "gb_search_1", "full_pe", "full_pe"):
+                self.move.gf_stage_name = stage
+                self.move._warn_untried_pairs(wanted, tried)
+        self.assertEqual(["gb_search_1" in m for m in cm.output], [True, False])
+
+    def test_silent_when_there_is_nothing_to_say(self):
+        with self.assertNoLogs(self.LOG, level="WARNING"):
+            self.move._warn_untried_pairs(np.array([3, 0]), np.array([[1, 0]]))
+            self.move._warn_untried_pairs(None, np.zeros((1, 2)))        # no vertical swaps at all
+
+
 class FitTest(unittest.TestCase):
     """A 2.5 day synthetic fit of four known binaries, two of them in one band.
 
@@ -445,8 +490,8 @@ class FitTest(unittest.TestCase):
         """A state that is credited to the wrong rung, or without the jump of its
         swap, shows up as a difference; from 1e-4 on the move warns and starts
         again from the residual."""
-        self.assertEqual([m for level, m in self.lines if level == "WARNING"
-                          and ("drift" in m or "measurement unavailable" in m)], [])
+        for sign in ("drift", "measurement unavailable", "no swap was tried"):
+            self.assertEqual([m for level, m in self.lines if level == "WARNING" and sign in m], [])
         np.testing.assert_allclose(self.credited, self.direct, rtol=0, atol=1e-6)
         self.assertGreater(np.ptp(np.array(self.credited)), 1.0)
 

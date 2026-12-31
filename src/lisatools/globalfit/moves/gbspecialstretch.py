@@ -19647,6 +19647,55 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             cur = getattr(self, attr, None)
             setattr(self, attr, blk.copy() if cur is None else cur + blk)
 
+    def _vertical_note_wanted(self, occupied) -> None:
+        """Bank which pairs of rungs of a new block have something to swap.
+
+        For :meth:`_warn_untried_pairs`. Taken from the block's table when the
+        block opens, on purpose not from the sweep: a sweep that leaves out a
+        pair, or does not run at all, cannot hide it.
+
+        Args:
+            occupied (xp.ndarray): ``(n_cols, ntemps)`` bool, the cells that
+                take part and hold a source. With ``GB_TEMPER_ALL_RUNGS`` a
+                source on either side is enough; without it both sides must be
+                picked.
+        """
+        cold, hot = occupied[:, :-1], occupied[:, 1:]
+        new = ((cold | hot) if _vert_all_rungs_on() else (cold & hot)).sum(axis=0)
+        old = getattr(self, "_vert_ladder_wanted", None)
+        self._vert_ladder_wanted = new if old is None else old + new
+
+    def _warn_untried_pairs(self, wanted, proposed) -> None:
+        """Say so when a pair of neighbouring rungs was never tried in a propose.
+
+        No state crosses such a pair. The rungs above it are cut off from the
+        cold chain, while the acceptance of all other pairs looks healthy: that
+        went unnoticed for three months. One warning per stage and move.
+
+        Args:
+            wanted (array-like or None): ``(ntemps - 1,)`` from
+                :meth:`_vertical_note_wanted`, summed over the ranks; ``None``
+                when no block ran with vertical swaps.
+            proposed (array-like): ``(num_bands, ntemps - 1)`` proposed swaps
+                of the propose, vertical and permuted ones.
+        """
+        if wanted is None:
+            return
+        wanted, tried = _to_numpy(wanted), _to_numpy(proposed).sum(axis=0)
+        missing = np.flatnonzero((wanted > 0) & (tried == 0))
+        stage = getattr(self, "gf_stage_name", None)
+        warned = self.__dict__.setdefault("_untried_pairs_warned", set())
+        if missing.size == 0 or stage in warned:
+            return
+        warned.add(stage)
+        logger.warning(
+            "[GB_TEMPER %s] stage %s: no swap was tried in this propose between "
+            "the temperatures %s, although there were sources to swap in %s "
+            "ladders. Nothing gets from the hotter side of such a pair to the "
+            "cold chain. (Said once per stage.)", self.name, stage,
+            ", ".join(f"{t}-{t + 1}" for t in missing),
+            "/".join(str(int(wanted[t])) for t in missing))
+
     def _vertical_ladder_reset(self) -> None:
         """Clear the per-propose vertical ladder counts.
 
@@ -19657,6 +19706,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         """
         self._vert_ladder_prop = None
         self._vert_ladder_acc = None
+        self._vert_ladder_wanted = None
         # The local per-block adaptation cadence counter rides with them:
         # left running it would make GB_TEMPER_VERT_ADAPT_EVERY count
         # blocks across the whole RUN, so which block inside a propose
@@ -21902,6 +21952,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 _ar_state = self._vertical_block_table(
                     band_sorter, buffer_obj, scheduler, _vert_base,
                     t_i, w_i, b_i)
+                self._vertical_note_wanted(_ar_state[2])
         # NOTE(vertical ll audit): the ratio reads ``ll_ref`` -- the cell
         # ll WITH its picked source in. Do NOT audit that against
         # ``band_likelihoods`` mid-block: that measures the slab with the
@@ -30379,6 +30430,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     getattr(self, "_vert_ladder_prop", None)),
                 "vert_ladder_acc": _gb_host(
                     getattr(self, "_vert_ladder_acc", None)),
+                "vert_ladder_wanted": _gb_host(
+                    getattr(self, "_vert_ladder_wanted", None)),
             }
         finally:
             self._exit_rank_block(saved)
@@ -33979,8 +34032,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # A block that ran no vertical sweep replies None -> treat as zeros.
         _vert_acc = np.zeros((num_bands, ntemps - 1), dtype=np.int64)
         _vert_prop = np.zeros((num_bands, ntemps - 1), dtype=np.int64)
+        _vert_wanted = np.zeros(ntemps - 1, dtype=np.int64)
         for rank in layout.compute_ranks:
             rep = replies_p[rank]
+            if rep.get("vert_ladder_wanted") is not None:
+                _vert_wanted += np.asarray(rep["vert_ladder_wanted"], dtype=np.int64)
             _vp, _va = rep.get("vert_ladder_prop"), rep.get("vert_ladder_acc")
             if _vp is None or _va is None:
                 continue
@@ -34124,6 +34180,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # both routes call the same ``_adapt_band_temps`` on the same array,
         # and adapting twice in one propose would take two ladder steps for
         # one measurement.
+        self._warn_untried_pairs(_vert_wanted, _vert_prop + band_swaps_proposed)
         if not _ladder_adapted and int(_vert_prop.sum()) > 0:
             self._vert_ladder_prop = _vert_prop
             self._vert_ladder_acc = _vert_acc
@@ -35293,6 +35350,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             _vadapt_on = _vadapt in ("1", "true", "on")
         if _vadapt_on:
             self._vertical_adapt_ladder(band_temps)
+        _vp = getattr(self, "_vert_ladder_prop", None)
+        self._warn_untried_pairs(
+            getattr(self, "_vert_ladder_wanted", None),
+            _to_numpy(band_swaps_proposed) + (0 if _vp is None else _to_numpy(_vp)))
         sub.band_info["band_temps"][:] = _to_numpy(band_temps)
         sub.band_info["band_num_binaries"][:] = band_info["band_counts"]
         sub.accumulate_proposals(
