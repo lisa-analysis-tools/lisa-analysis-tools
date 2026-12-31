@@ -436,6 +436,32 @@ def _zero_band_shutoff(band_info: dict, num_bands: int) -> None:
         1, BAND_SHUTOFF_EPOCH_UNSET, dtype=np.int64)
 
 
+def ensure_band_ladder_fields(band_info: dict) -> None:
+    """Allocate what a restart needs to go on with the adapted band ladders.
+
+    ``band_ladder_start`` ``(ntemps,)``
+        The configured inverse temperatures that ``band_temps`` was adapted
+        from. All zeros: unknown, the ladder was written before full passes of
+        swaps went down it, and is not to be trusted
+        (:meth:`GBState.settle_band_ladder`). NaN: a tool has written
+        ``band_temps``, and it is to be used as it is.
+    ``band_ladder_clock`` ``(num_bands,)``
+        In how many proposals each band has had a swap tried. The adaptation
+        slows down with it (``GBSpecialBase._adapt_band_temps``).
+
+    Both ride in ``band_info`` like the other ``band_*`` records, so they are
+    stored with every row and come back with it. Rows older than the arrays
+    read as zeros.
+
+    Args:
+        band_info (dict): The band-info record, modified in place.
+    """
+    for name, size, dtype in (("band_ladder_start", band_info["ntemps"], float),
+                              ("band_ladder_clock", band_info["num_bands"], int)):
+        if np.shape(band_info.get(name)) != (int(size),):
+            band_info[name] = np.zeros(int(size), dtype=dtype)
+
+
 def ensure_band_shutoff_fields(band_info: dict, num_bands: int) -> str:
     """Backfill/validate the per-band RJ shutoff valve state.
 
@@ -1765,6 +1791,8 @@ class GBState(ModuleSubState):
     ``band_num_proposed`` / ``_accepted`` / ``_proposed_rj`` /
     ``_accepted_rj`` ``(num_bands, ntemps)`` and ``band_swaps_proposed`` /
     ``_accepted`` ``(num_bands, ntemps - 1)`` (permuted and vertical swaps),
+    where the ladder comes from and how far its adaptation is
+    (:func:`ensure_band_ladder_fields`),
     the occupancy ``band_num_binaries`` ``(ntemps, nwalkers, num_bands)``, and
     the record families of the ``ensure_*`` helpers of this module (leaf caps,
     cap cells, the per-band and per-(walker, band) RJ shutoff valves, the
@@ -2013,6 +2041,7 @@ class GBState(ModuleSubState):
                 band_info, band_info["num_bands"],
                 per_walker=bool(leaf_caps and leaf_cap_per_walker))
             ensure_band_shutoff_fields(band_info, band_info["num_bands"])
+            ensure_band_ladder_fields(band_info)
             if leaf_caps:
                 ensure_cap_cell_fields(
                     band_info, band_info["num_cap_cells"],
@@ -2053,6 +2082,7 @@ class GBState(ModuleSubState):
                 "band_rj_shutoff": 1, "band_shutoff_since_revive": 1,
                 "band_shutoff_epoch": 1,
                 "band_cold_ll": 2,
+                "band_ladder_start": 1, "band_ladder_clock": 1,
                 "cap_cell_leaf_cap": 1, "cap_cell_iters": 1,
                 "cap_cell_best_ll": 1, "cap_cell_cold_ll": 2,
                 # the per-walker cap family (GB_LEAF_CAP_PER_WALKER)
@@ -2098,6 +2128,7 @@ class GBState(ModuleSubState):
             # a grid it was never measured on (see the function's docstring
             # for the full degradation table).
             ensure_band_shutoff_fields(bi, bi["num_bands"])
+            ensure_band_ladder_fields(bi)
             # RESUME path for the stage latch. Unlike the cap family this is
             # NOT an enable-by-broadcast seam: there is no shared 1-D stage
             # to widen, so turning the flag on over an existing store starts
@@ -2295,6 +2326,65 @@ class GBState(ModuleSubState):
 
             return _stored_nt
 
+    def settle_band_ladder(self, betas, branch_name="gb") -> None:
+        """The band ladders a run begins with: adapted ones are kept.
+
+        Called once by the move builders, after
+        :meth:`initialize_band_information`, when the stored rungs are as many
+        as the configured ones. Owner's decision of 2026-12-30: a restart goes
+        on with the ladders of the last stored row, together with the clock of
+        their adaptation, so that the next step is the one that an
+        uninterrupted run would take. The configured ladder is used instead
+
+        * in a fresh run;
+        * when the stored ladder has been adapted without full passes of swaps
+          down the ladder: every second pair was never tried and counted as
+          never accepted, which has pushed those temperatures together. A store
+          that has seen both begins with the configured ladder once and keeps
+          what it adapts from then on;
+        * when the configured ladder is not the one that the run began with:
+          somebody has changed it (rungs, hottest temperature, spacing);
+        * for single bands whose stored temperatures are not finite or do not
+          decrease.
+
+        A ladder that a tool has written into the store is kept
+        (:func:`ensure_band_ladder_fields`).
+
+        Args:
+            betas: The configured inverse temperatures ``(ntemps,)``.
+            branch_name: ``"gb"`` or ``"vgb"``, for the log.
+        """
+        bi = self.band_info
+        betas = np.asarray(betas, dtype=float)
+        stored, start, clock = (
+            bi[name] for name in ("band_temps", "band_ladder_start", "band_ladder_clock"))
+        keep = np.zeros(len(clock), dtype=bool)
+        if not np.any(stored):
+            pass                                                # a fresh run
+        elif not np.any(start):
+            logger.info(
+                "[LADDER %s] begins with the configured temperatures. The stored ones were "
+                "adapted without full passes of swaps down the ladder, and the store does not "
+                "say otherwise. From now on they are kept when the run restarts.", branch_name)
+        elif not np.isnan(start).any() and not np.allclose(start, betas, rtol=1e-9, atol=0.0):
+            logger.warning(
+                "[LADDER %s] the settings of the ladder have changed: inverse temperatures %s "
+                "when this run began, %s now. The adapted temperatures of the store are dropped "
+                "and the configured ones used.", branch_name,
+                np.array2string(start, precision=4), np.array2string(betas, precision=4))
+        else:
+            keep[:] = (np.isfinite(stored).all(axis=1) & (stored[:, 0] > 0)
+                       & (stored[:, -1] >= 0) & (np.diff(stored, axis=1) < 0).all(axis=1))
+            logger.info(
+                "[LADDER %s] the adapted temperatures of the last stored row are kept in %d of "
+                "%d bands, after %d to %d proposals with swaps. %d band(s) had values that are "
+                "not finite or do not decrease and begin with the configured ones.",
+                branch_name, int(keep.sum()), len(keep), int(clock.min()), int(clock.max()),
+                int((~keep).sum()))
+        stored[~keep] = betas
+        clock[~keep] = 0
+        start[:] = betas
+
     # TODO check: keep/remove/document -- no caller anywhere; superseded by accumulate_proposals / accumulate_swaps
     def update_band_information(
         self,
@@ -2363,6 +2453,16 @@ class GBState(ModuleSubState):
         """Accumulate ``(num_bands, ntemps - 1)`` tempering swap counts."""
         self._accumulate_into("band_swaps_proposed", proposed)
         self._accumulate_into("band_swaps_accepted", accepted)
+
+    def advance_ladder_clock(self, proposed) -> None:
+        """One more proposal for each band in which a swap was tried.
+
+        Args:
+            proposed: ``(num_bands, ntemps - 1)`` all swaps proposed in one
+                proposal of a move.
+        """
+        self._accumulate_into(
+            "band_ladder_clock", (np.asarray(proposed).sum(axis=1) > 0).astype(int))
 
     def reset_band_counters(self):
         """Zero all per-band proposal/acceptance/swap counters.

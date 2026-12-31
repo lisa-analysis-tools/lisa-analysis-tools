@@ -1242,7 +1242,7 @@ class LadderAdaptHostCountsTest(unittest.TestCase):
 
     def _fake_move(self):
         return SimpleNamespace(
-            time=5,
+            _ladder_clock=5,
             temperature_control=SimpleNamespace(
                 adaptation_lag=1e4, adaptation_time=100),
             xp=np,

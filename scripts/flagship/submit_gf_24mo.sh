@@ -4001,10 +4001,10 @@ export GB_NTEMPS=24
 # acceptance profile, then ~1.5): T0-T10 stay at 1.20 (T10 = 6.19), T11-T23
 # at 1.35 -> T23 ~ 306 (beta 3.3e-3), and the top rung is no longer pinned
 # (GB_LADDER_PIN_LAST=0 leaves it on the progression; 1.5 would land ~1,205).
-# ⚠ TAKES EFFECT ON A FRESH STORE ONLY (the 9mo run): band_temps lives in the
-# store and initialize_band_information restores it, and the LADDER PREFLIGHT
-# below compares the rung COUNT (24, unchanged), not the values -- so on the
-# resumed 6mo store these three are a silent no-op by design (no migration).
+# A RESTART KEEPS THE ADAPTED LADDERS of its store while these three are as
+# they were when the run began. Change them and the adapted ladders are dropped
+# for the new one, with a WARNING ("[LADDER gb] the settings of the ladder have
+# changed"). The rung COUNT (24) cannot be changed this way: the stored one wins.
 # Watch on the 9mo's first tar: [GB_VERT] adjacent swap acceptance per rung
 # pair (want 20-30 % across the hot half, no 15 % cliff at the top) and the
 # sources-per-walker profile over the ladder.

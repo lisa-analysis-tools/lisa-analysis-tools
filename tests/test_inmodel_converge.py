@@ -1558,7 +1558,7 @@ class VerticalLadderAdaptTest(unittest.TestCase):
         # _adapt_band_temps only reads .adaptation_lag / .adaptation_time.
         mv._temperature_control = SimpleNamespace(
             adaptation_lag=100.0, adaptation_time=10.0)
-        mv.time = 5
+        mv._ladder_clock = 5
         p = np.full((self.NB, self.NT - 1), 10, dtype=np.int64)
         a = np.full((self.NB, self.NT - 1), 5, dtype=np.int64)
         mv._vertical_ladder_bank(self._census(p, a))
@@ -1584,7 +1584,7 @@ class VerticalLadderAdaptTest(unittest.TestCase):
         # _adapt_band_temps only reads .adaptation_lag / .adaptation_time.
         mv._temperature_control = SimpleNamespace(
             adaptation_lag=100.0, adaptation_time=10.0)
-        mv.time = 5
+        mv._ladder_clock = 5
         z = np.zeros((self.NB, self.NT - 1), dtype=np.int64)
         mv._vertical_ladder_bank(self._census(z, z))
         bt = np.tile(np.array([1.0, 0.5, 0.25, 0.1]), (self.NB, 1))

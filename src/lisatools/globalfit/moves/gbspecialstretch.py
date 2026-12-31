@@ -23396,7 +23396,15 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Hyperbolic-decay adjustment of the inverse-temperature ladder from
         the just-collected swap acceptance ratios (hottest and coldest
         chains pinned) -- the standard eryn/ptemcee adaptation applied
-        band-by-band. No-op on the first proposal (``self.time == 0``).
+        band-by-band.
+
+        The clock of the decay belongs to the LADDER, as in eryn's
+        ``TemperatureControl``, not to the move: ``_ladder_clock`` holds, per
+        band, in how many proposals of any move a swap was tried
+        (``band_info["band_ladder_clock"]``, stored with every row). It
+        therefore goes on when a run restarts and when the next stage brings
+        new moves. A band whose clock is at 0, or in which no swap was tried,
+        keeps its ladder to the last bit.
 
         TODO: change temperature adaptation.
 
@@ -23416,8 +23424,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             band_swaps_proposed (array-like): Same shape, proposed swaps
                 (0 entries are treated as 1, so they adapt at ratio 0).
         """
-        if self.time <= 0:
-            return
         # ---- ARRAY-MODULE COERCION (job 627, rj_replace) -----------------
         # BOTH orchestrated callers pool their per-(band, rung) counts on
         # the HOST: the ranks ship them over MPI, so ``_propose_orchestrated``
@@ -23447,9 +23453,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         betas0 = band_temps.copy().T
         betas1 = betas0.copy()
 
+        clock = _xp.asarray(self._ladder_clock)
+        moves = (clock > 0) & (band_swaps_proposed.sum(axis=1) > 0)
+
         # Modulate temperature adjustments with a hyperbolic decay.
         decay = self.temperature_control.adaptation_lag / (
-            self.time + self.temperature_control.adaptation_lag
+            clock + self.temperature_control.adaptation_lag
         )
         kappa = decay / self.temperature_control.adaptation_time
 
@@ -23462,8 +23471,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         deltaTs *= _xp.exp(dSs)
         betas1[1:-1] = 1 / (_xp.cumsum(deltaTs, axis=0) + 1 / betas1[0])
 
-        dbetas = betas1 - betas0
-        band_temps += _xp.asarray(dbetas.T)
+        band_temps[moves] = betas1.T[moves]
+
+    #: proposals with swaps so far, per band, of the ladder in use; set from
+    #: the state at the start of every propose (see :meth:`_adapt_band_temps`)
+    _ladder_clock = 0
 
     def run_tempering(self, model, state, band_sorter, band_temps, *,
                       tmp_start=None, adapt_band_temps=True):
@@ -30104,6 +30116,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             work = self._work_branch(new_part)
             ntemps = int(self.ntemps)
             band_temps = self.xp.asarray((payload or {})["band_temps"])
+            self._ladder_clock = (payload or {}).get("ladder_clock", 0)
             self.mempool.free_all_blocks()
             # WHICH PASS of a multi-pass replace this command is (see
             # _replace_passes). ⚠ It has to come over the WIRE: the pass loop
@@ -33248,8 +33261,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ``tmp_start`` draws (ONE stream for the whole ensemble),
         ``_temper_cadence_fire`` (it mutates a shared class census, so it
         fires exactly once), ``_adapt_band_temps`` (ONE ladder, from the
-        SUMMED swap counters, with ``self.time`` still at its pre-increment
-        value), ``_update_band_shutoff`` (a MAX over all N walkers),
+        SUMMED swap counters), ``_update_band_shutoff`` (a MAX over all N walkers),
         ``self.time += 1``, the band-info writes and
         ``_update_band_leaf_caps``.
 
@@ -33643,6 +33655,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         work = self._work_branch(new_state)
         band_temps_host = np.array(
             state.sub_states[branch].band_info["band_temps"], copy=True)
+        self._ladder_clock = np.array(
+            state.sub_states[branch].band_info["band_ladder_clock"], copy=True)
 
         self.mempool.free_all_blocks()
 
@@ -33881,6 +33895,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 "state": slice_state(new_state, w0, w1, sub_states=[branch]),
                 "directive": directive,
                 "band_temps": band_temps_host,
+                "ladder_clock": self._ladder_clock,
                 "scan_schedule": _sched_block(w0, w1),
                 "engine_ntemps": int(engine_ntemps),
                 # Multi-pass replace: which candidate container THIS command
@@ -34073,11 +34088,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             # (run_tempering's GB_TEMPER_SKIP_EMPTY census is a local), so
             # the pooled [GB_TEMPER_SKIP] line cannot be built here yet.
 
-            # ONE ladder, adapted ONCE from the POOLED swap counters, with
-            # ``self.time`` still at its pre-increment value -- exactly the
-            # in-process call at the end of ``run_tempering``. A rank never
-            # adapts (it passes adapt_band_temps=False): the band ladder has
-            # no walker axis, so per-rank adaptation would diverge silently.
+            # ONE ladder, adapted ONCE from the POOLED swap counters --
+            # exactly the in-process call at the end of ``run_tempering``. A rank
+            # never adapts (it passes adapt_band_temps=False): the band ladder
+            # has no walker axis, so per-rank adaptation would diverge silently.
             # THE MODULE-LEVEL ``cp``, which is what ``_adapt_band_temps``
             # itself uses (``cp.maximum`` / ``cp.diff`` / ``cp.exp`` on these
             # very arrays): on a cupy box the ladder step must run on the
@@ -34366,9 +34380,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         num_active_leaves = work.inds[0].sum(axis=-1)
         logger.info(f"Number of active leaves in cold chain after proposal: {num_active_leaves}")
 
-        # ORDER IS LOAD-BEARING: ``_adapt_band_temps`` above read
-        # ``self.time`` at its pre-increment value, exactly as the
-        # in-process call did.
         self.time += 1
 
         # prop/acc counts: row 0 = RJ, row 1 = in-model; band_info wants
@@ -34376,6 +34387,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # block's walkers, so the head's sum over ranks is the N-walker
         # total and only the transpose is left.
         sub.band_info["band_temps"][:] = band_temps_host
+        sub.advance_ladder_clock(_vert_prop + band_swaps_proposed)
         sub.band_info["band_num_binaries"][:] = band_counts
         sub.accumulate_proposals(
             prop_counts_sum[0].T,
@@ -34865,6 +34877,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         work = self._work_branch(new_state)
 
         band_temps = cp.asarray(state.sub_states[self.branch_name].band_info["band_temps"].copy())
+        self._ladder_clock = _to_numpy(
+            state.sub_states[self.branch_name].band_info["band_ladder_clock"]).copy()
 
         if self.is_rj_prop:
             orig_store = new_state.log_like[0].copy()
@@ -35291,9 +35305,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         if _vadapt_on:
             self._vertical_adapt_ladder(band_temps)
         _vp = getattr(self, "_vert_ladder_prop", None)
-        self._warn_untried_pairs(
-            getattr(self, "_vert_ladder_wanted", None),
-            _to_numpy(band_swaps_proposed) + (0 if _vp is None else _to_numpy(_vp)))
+        _tried = _to_numpy(band_swaps_proposed) + (0 if _vp is None else _to_numpy(_vp))
+        self._warn_untried_pairs(getattr(self, "_vert_ladder_wanted", None), _tried)
+        sub.advance_ladder_clock(_tried)
         sub.band_info["band_temps"][:] = _to_numpy(band_temps)
         sub.band_info["band_num_binaries"][:] = band_info["band_counts"]
         sub.accumulate_proposals(

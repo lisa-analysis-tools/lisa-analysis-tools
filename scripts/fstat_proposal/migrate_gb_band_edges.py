@@ -28,6 +28,9 @@ here. This script rewrites, in place after a ``.bak`` copy:
 * ``band_cold_ll``    (step, nw, nb)      -> ``-inf`` (recomputed in-move)
 * ``band_swaps_proposed`` / ``band_swaps_accepted``     -> zeros (counters)
 * ``band_num_proposed`` / ``band_num_accepted`` (+_rj)  -> zeros (counters)
+* ``band_ladder_clock`` (step, nb)         -> zeros: the interpolated ladders
+                                             are kept by the next start, their
+                                             adaptation begins anew
 * ``band_num_binaries`` (step, nt, nw, nb) -> zeros (recomputed from the
                                              leaves by the move's BandSorter
                                              on the next proposal)
@@ -89,6 +92,8 @@ RESET_FILL = {
     "band_num_proposed_rj": 0,
     "band_num_accepted_rj": 0,
     "band_num_binaries": 0,
+    "band_ladder_clock": 0,    # the interpolated ladders are kept, their
+                               # adaptation starts again at full speed
     "band_leaf_cap": -1,       # sentinel: progressive caps re-arm + re-earn
     "band_cap_iters": 0,
     "band_best_ll": -np.inf,
@@ -102,6 +107,7 @@ RESET_FILL = {
 #   band_swaps_*          (step, nb, ntemps-1)      -> 1
 #   band_num_*(_rj)       (step, nb, ntemps)        -> 1
 #   band_num_binaries     (step, ntemps, nw, nb)    -> 3
+#   band_ladder_clock     (step, nb)                -> 1
 #   band_leaf_cap/_cap_iters/_best_ll (step, nb)    -> 1
 #   band_cold_ll          (step, nw, nb)            -> 2
 BAND_AXIS = {
@@ -113,6 +119,7 @@ BAND_AXIS = {
     "band_num_proposed_rj": 1,
     "band_num_accepted_rj": 1,
     "band_num_binaries": 3,
+    "band_ladder_clock": 1,
     "band_leaf_cap": 1,
     "band_cap_iters": 1,
     "band_best_ll": 1,
