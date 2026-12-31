@@ -774,7 +774,8 @@ class GeneralSetup(Setup, GeneralSettings):
 
         Runs after the data processor's orbits (if any) were installed. With
         ``orbits`` still ``None`` both fields get equal-arm orbits (the GPU
-        copy on ``force_backend``). ``orbits_frame`` then decides the frame.
+        copy on ``force_backend``). On a CPU run the orbits you set serve as both.
+        ``orbits_frame`` then decides the frame.
 
         Raises:
             ValueError: ``orbits`` is set but ``gpu_orbits`` is ``None`` on a
@@ -783,10 +784,14 @@ class GeneralSetup(Setup, GeneralSettings):
         if self.orbits is None:
             self.orbits = EqualArmlengthOrbits()
             self.gpu_orbits = EqualArmlengthOrbits(force_backend=self.force_backend)
-        else:
-            if self.gpu_orbits is None and self.force_backend == self.gpu_backend:
-                # TODO: make better
-                raise ValueError("If adding orbits, make sure to duplicate into GPU orbits.")
+        elif self.gpu_orbits is None:
+            if self.gpus is not None:
+                raise ValueError(
+                    "general.orbits is set for a GPU run without general.gpu_orbits: set "
+                    "that one too, to the same orbits built with force_backend=<the GPU "
+                    "backend>."
+                )
+            self.gpu_orbits = self.orbits
         if self.orbits_frame is not None:
             if self.orbits.frame != self.orbits_frame:
                 self.logger.info(f"{type(self.orbits).__name__}: from {self.orbits.frame} to "
@@ -960,7 +965,11 @@ class GeneralSetup(Setup, GeneralSettings):
             self.orbits = orbits
             orbits_kwargs = orbits.kwargs
 
-            if self.force_backend == self.gpu_backend:
+            # A processor that got the orbits from the user has no class to rebuild them:
+            # init_orbit_information() treats them like ``general.orbits``.
+            if self.force_backend == self.gpu_backend and hasattr(
+                self.data_processor, "orbits_class"
+            ):
                 # Rebuild on the GPU backend via the orbits' reproducibility
                 # properties (stft_tof); ``kwargs`` carries armlength, t0 and
                 # frame, so ICRS orbit files round-trip correctly.

@@ -544,6 +544,9 @@ class EreborFit(StockGlobalFit):
 
     general_settings_class: typing.ClassVar[type] = EreborGeneralSettings
 
+    #: False when no noise comes from the instrument model, whose lowest layers are singular.
+    uses_stock_noise = True
+
     _HEADLINE_KNOBS = StockGlobalFit._HEADLINE_KNOBS + (
         "tobs_target",
         "min_freq",
@@ -859,7 +862,7 @@ class EreborFit(StockGlobalFit):
         # The WDM audit's rule is min_freq >= 2 * layer_df.
         _layer_df = 1.0 / (2.0 * Nf * gs.dt)
         _ind_min_f = int(-(-float(gs.min_freq) // _layer_df))  # ceil
-        if _ind_min_f < 2:
+        if _ind_min_f < 2 and self.uses_stock_noise:
             logger.warning(
                 "min_freq=%.6g Hz resolves to WDM layer %d (layer_df=%.6g Hz). "
                 "Layer 1 borders DC, where the instrument model diverges and "
