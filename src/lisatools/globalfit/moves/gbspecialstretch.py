@@ -11523,10 +11523,20 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 ``add_counts`` (the live-cap transition budget) is a no-op
                 because nothing retires by budget here; cap re-entry works
                 through the live pick filter alone.
+
+                The in-model blocks get one too. The buffer is bound to the
+                block's own cells then, and the unit's scheduler, which still
+                names the cells of the first batch, would send the vertical
+                swaps to the slots of other cells.
                 """
 
                 def __init__(self, specials):
-                    self.active_slot_specials = specials
+                    self.active_slot_specials = self.slot_specials = specials
+                    self.slot_active = xp.ones(specials.shape, dtype=bool)
+
+                def knows(self, specials):
+                    """No cell waits for its turn: births and deaths are done."""
+                    return xp.zeros(specials.shape, dtype=bool)
 
                 def add_counts(self, specials, deltas):
                     """No-op (no finish budgets on the direct path)."""
@@ -11782,7 +11792,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                                     else _cls_reps[_cls_name]
                                 ),
                                 cell_ll_state=cell_ll_state,
-                                scheduler=scheduler,
+                                scheduler=_BatchView(chunk["specials"]),
                                 converge=_cv,
                             )
 
