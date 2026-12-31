@@ -191,6 +191,7 @@ from . import midit_checkpoint
 from .moves import FunctionMove, GFCombineMove, GlobalFitMove, MoveBuildContext
 from .postprocessing import GlobalFitPlotter, RunMetadata, SubmissionWriter, save_residuals
 from .recipe import Recipe
+from .run_record import check_data, restore_warm_start, write_run, write_warm_start
 from .state import GFState, make_cap_edges
 from .utils import BasicResidualacsLikelihood
 
@@ -298,7 +299,7 @@ def check_store_vgb_table(stored, vgb_info, backend_path, synthetic_data=False):
     stored samples, and samples of one table read with another are wrong without a message.
 
     Args:
-        stored: ``GFHDFBackend.read_vgb_table()``. ``None`` for a store from before the public
+        stored: The part ``branches/vgb/binaries`` of its record. ``None`` for a store from before the public
             table existed: its table is the mojito one.
         vgb_info: The built ``vgb`` branch (``table_record``, ``fixed_params``), or ``None``.
         backend_path: Store path, quoted into the message.
@@ -1483,7 +1484,7 @@ class GlobalFit:
                         _stored_ndims, self.curr.ndims, backend_path
                     )
                 check_store_vgb_table(
-                    backend.read_vgb_table(), self.curr.source_info.get("vgb"), backend_path,
+                    backend.read_record("branches/vgb/binaries"), self.curr.source_info.get("vgb"), backend_path,
                     synthetic_data=getattr(self.curr.general_info, "data_mode", None) == "synthetic"
                     and any(b in self.curr.source_info for b in ("gb", "mbh", "emri", "sobbh")),
                 )
@@ -2177,6 +2178,10 @@ class GlobalFit:
                     )
 
             if _backend_has_samples():
+                stored = GFHDFBackend(general_info.main_file_path).read_record(
+                    "noise/coarse_fiducial")
+                if stored is not None:
+                    return tuple(stored.get(name) for name in ("psd", "galfor", "sgwb"))
                 raise ValueError(
                     "Cannot resume a coarse_fiducial='initial' chain because "
                     f"its frozen parameter sidecar {path!r} is missing. "
@@ -2222,6 +2227,12 @@ class GlobalFit:
                     if "sgwb" in branches
                     else None
                 )
+
+            # The store records them: a resume needs the same weights.
+            general_info.coarse_fiducial_params = {
+                name: None if values is None else np.asarray(values, dtype=float)
+                for name, values in (("psd", psd_params), ("galfor", galfor_params),
+                                     ("sgwb", sgwb_params))}
 
         else:
             # Bartlett weights are exactly the cell sizes and have no
@@ -2935,12 +2946,13 @@ class GlobalFit:
         ``hdf_compression_opts``; ``save_plot_rank`` = the saver); ``reset``
         it when it is uninitialized OR initialized with zero saved iterations
         (an empty store keeps no stale shapes), routing each sub-state's
-        ``reset_kwargs`` to its own sub-backend; on a store with no saved
-        iteration write the domain settings; write (fresh) or compare
-        (resume) the noise-model identity, extended with the coarse fiducial
-        digest and the psd / galfor ``log_sampling`` flags; arm the
-        mid-iteration checkpoint when ``general.midit_checkpoint`` (off in the
-        9mo/12mo runs).
+        ``reset_kwargs`` to its own sub-backend; on a resume compare the
+        noise-model identity, extended with the coarse fiducial digest and the
+        psd / galfor ``log_sampling`` flags; write the record of the run
+        (:func:`~lisatools.globalfit.run_record.write_run`: grid, noise,
+        branches, and one session for this start); arm the mid-iteration
+        checkpoint when ``general.midit_checkpoint`` (off in the 9mo/12mo
+        runs).
 
         Args:
             state (GFState): The loaded state (its sub-states supply the
@@ -2978,6 +2990,7 @@ class GlobalFit:
             save_plot_rank=self.results_rank,
             sub_backend=self.engine_info.branch_backends,
             sub_state_bases=self.engine_info.branch_states,
+            hot_rows_every=getattr(self.curr.general_info, "hot_rows_every", 1),
         )
 
         extra_reset_kwargs = {}
@@ -3042,30 +3055,6 @@ class GlobalFit:
                 sub_reset_kwargs=sub_reset_kwargs,
                 **extra_reset_kwargs,
             )
-        # Persist the domain settings (FD / STFT / WDM) so a re-run can
-        # reconstruct everything from a single HDF5 file. ``general_info``
-        # already holds the resolved instances at this point.
-        #
-        # Key this on ``iteration == 0`` rather than only on the reset branch:
-        # an initialized backend may be a prior attempt that died before its
-        # first sample. Such an attempt can retain a stale settings block even
-        # though callers correctly treat the empty chain as fresh. Conversely,
-        # never replace the historical metadata of a chain that has samples;
-        # doing so could erase the evidence of a mismatched resume.
-        domain_settings = general_info.domain_settings
-        if domain_settings is not None and int(backend.iteration) == 0:
-            backend.write_domain_settings(domain_settings)
-        if int(backend.iteration) == 0:
-            infos = {name: self.curr.source_info.get(name) for name in branch_names}
-            backend.write_branch_records(
-                {name: info.get("transform") if isinstance(info, dict)
-                 else getattr(info, "transform", None) for name, info in infos.items()})
-
-        # Which verification binaries the leaves are. Checked in load_info.
-        vgb_info = self.curr.source_info.get("vgb")
-        if getattr(vgb_info, "table_record", None) and int(backend.iteration) == 0:
-            backend.write_vgb_table(vgb_info.table_record, vgb_info.fixed_params)
-
         # Noise-model identity: same shapes can hide a different likelihood
         # (unequal-arm vs equal-arm, wdm_psd_method, delay table, modulation).
         # Persist the semantic identity with a fresh chain; refuse to resume a
@@ -3095,14 +3084,7 @@ class GlobalFit:
             if _basis:
                 noise_identity = {**noise_identity, **_basis}
         if noise_identity:
-            if int(backend.iteration) == 0:
-                backend.write_noise_model_identity(noise_identity)
-                _component = (general_info.sensitivity_init_kwargs or {}).get(
-                    "instrument_component_kwargs") or {}
-                if _component.get("ltts") is not None:
-                    backend.write_link_delays(
-                        _component["ltts"], domain_settings, noise_identity)
-            else:
+            if int(backend.iteration) > 0:
                 stored = backend.read_noise_model_identity()
                 if stored is None:
                     non_default = (
@@ -3160,6 +3142,12 @@ class GlobalFit:
                             "fresh store or restore the original noise "
                             "configuration."
                         )
+
+        if int(backend.iteration) > 0:
+            check_data(backend, general_info)
+
+        # Nothing refused: write what the store does not say yet, and this start of the run.
+        write_run(backend, self.curr, noise_identity, seed=getattr(self, "_seed_base", None))
 
         # Arm mid-iteration checkpointing (sampling rank only -- this method
         # runs nowhere else). getattr defaults keep legacy pickled settings
@@ -3312,6 +3300,7 @@ class GlobalFit:
             store_path=self.curr.general_info.main_file_path,
             store_iteration0=int(getattr(self, "_resume_store_iteration", 0)),
         )
+        restore_warm_start(self.curr)
         setup_info_all = self.curr.settings_dict.setup_function(
             self.recipe, self.engine_info, self.curr, acs, priors, state
         )
@@ -3549,6 +3538,8 @@ class GlobalFit:
         acs, like_mix = self._build_acs_and_recipe(
             state, priors, after_first_likelihood=self._open_run_backend
         )
+        # The recipe has made or found the file by now. No rows are saved yet, so the head writes.
+        write_warm_start(self.run_backend, self.curr)
 
         # NULL_CHECK_ONLY: the initial-lnL line _build_acs_and_recipe just
         # logged IS the whole measurement, so stop HERE -- before the
@@ -3994,6 +3985,7 @@ class GlobalFit:
                 backend_path,
                 sub_backend=self.engine_info.branch_backends,
                 sub_state_bases=self.engine_info.branch_states,
+                hot_rows_every=getattr(self.curr.general_info, "hot_rows_every", 1),
             )
             plot_container = self.make_plot_container()
             self._release_rank_gpu_pool()

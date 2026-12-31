@@ -126,6 +126,7 @@ optional-dependencies.dev = [
 # citation registry. `lisatools_citations` -> lisatools.cmd.citations:main.
 # See `lisatools/utils/citations.py` and CITATION.cff at repo root.
 scripts.lisatools_citations = "lisatools.cmd.citations:main"
+scripts.lisatools_store = "lisatools.cmd.store:main"
 
 [tool.setuptools_scm]
 version_scheme = "no-guess-dev"
@@ -268,6 +269,8 @@ forbidden_modules = [ "lisatools.globalfit" ]
 ignored_imports = [
   "lisatools -> lisatools.globalfit.store",     # lisatools.open_store, loaded when it is asked for
   "lisatools.sampling.warmstart_proposal -> lisatools.globalfit.warmstart.proposal",
+  "lisatools.cmd.store -> lisatools.globalfit.run_record",     # the command lisatools_store
+  "lisatools.cmd.store -> lisatools.globalfit.store",
 ]
 
 [[tool.importlinter.contracts]]
