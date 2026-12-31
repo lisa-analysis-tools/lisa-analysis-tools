@@ -489,6 +489,21 @@ def _rebuild_state_view(state, walker_block):
     return slice_state(state, w0, w1, sub_states=[])
 
 
+def _report_no_templates(curr, name: str) -> None:
+    """Say that the residuals are made without the templates of the branch ``name``.
+
+    Those of the galactic and the verification binaries are subtracted when their moves are
+    built. A branch that was added without ``signal_gen`` has none: its own move looks after the
+    residual. For any other source something is missing in its setup, which is a warning.
+    """
+    expected = name in ("gb", "vgb") or name in (getattr(curr, "_info_branches", None) or ())
+    logger.log(
+        logging.INFO if expected else logging.WARNING,
+        f"rebuild_residuals: branch {name!r} has neither a "
+        "signal_gen entry nor a get_templates hook; skipped."
+    )
+
+
 def _branch_cap_edges(branch_info):
     """Leaf-cap CELL edges for a banded branch (user design 2026-08-15).
 
@@ -2715,15 +2730,12 @@ class GlobalFit:
             for name, source_info in self.curr.source_info.items():
                 if name not in self.curr.engine_info.branch_names:
                     continue
-                if name in ("psd", "galfor") or name in handled_by_signal_gen:
+                if name in ("psd", "galfor", "sgwb") or name in handled_by_signal_gen:
                     continue
                 try:
                     get_templates = source_info["get_templates"]
                 except (KeyError, TypeError):
-                    logger.warning(
-                        f"rebuild_residuals: branch {name!r} has neither a "
-                        "signal_gen entry nor a get_templates hook; skipped."
-                    )
+                    _report_no_templates(self.curr, name)
                     continue
 
                 templates_tmp = xp.asarray(

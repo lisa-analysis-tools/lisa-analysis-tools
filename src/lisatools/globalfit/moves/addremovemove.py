@@ -90,8 +90,8 @@ import numpy as np
 
 
 def _free_pool() -> None:
-    """No-op stand-in for ``cupy.get_default_memory_pool().free_all_blocks()`` on CPU."""
-    if _xp_is_cupy:
+    """``cupy.get_default_memory_pool().free_all_blocks()``, or nothing without a GPU."""
+    if _xp_is_cupy and not no_gpu_reason():
         xp.get_default_memory_pool().free_all_blocks()
 
 
@@ -322,7 +322,7 @@ from ...sampling.snrladder import (
     substate_leaf_snrs,
     top_snr_value,
 )
-from ...utils.device import sensitivity_to_current_device
+from ...utils.device import no_gpu_reason, sensitivity_to_current_device
 from ...utils.utility import asnumpy, get_array_module
 from .. import midit_checkpoint
 from . import eigen_refresh, eigen_table_persist

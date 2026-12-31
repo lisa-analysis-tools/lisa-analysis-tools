@@ -38,7 +38,8 @@ except (ModuleNotFoundError, ImportError):
 from . import domains
 from .datacontainer import DataResidualArray
 from .sensitivity import SensitivityMatrix, SensitivityMatrixBase, get_sensitivity
-from .utils.utility import get_array_module
+from .utils.constants import lisaLT
+from .utils.utility import asnumpy, get_array_module
 
 if TYPE_CHECKING:
     import matplotlib.pyplot as plt
@@ -50,6 +51,31 @@ if TYPE_CHECKING:
 # switch exists so a test can run the plain-expression spelling side by side and
 # MEASURE that, rather than take it on trust. Leave it True in production.
 _USE_INNER_PRODUCT_BUFFER = True
+
+
+def _as_signal(sig, basis_settings) -> domains.DomainBase:
+    """``sig`` as a signal of a domain; a raw array is one on ``basis_settings``."""
+    # accept DomainBase directly to avoid
+    # the DataResidualArray deprecation chatter; only wrap raw arrays.
+    if isinstance(sig, domains.DomainBase):
+        return sig
+    if isinstance(sig, DataResidualArray):
+        return sig.data_res_arr
+    if basis_settings is None:
+        raise ValueError(
+            "inner_product: raw-array inputs require ``basis_settings``."
+        )
+    if isinstance(sig, (list, tuple)):
+        # A per-channel list/tuple of 1D arrays (a documented input form,
+        # produced e.g. by ``info_matrix`` when it stacks the waveform
+        # derivatives channel-by-channel). Resolve the array module from
+        # the first channel and stack into a ``(nchannels, N)`` array.
+        xp = get_array_module(sig[0])
+        arr = xp.atleast_2d(xp.asarray(sig))
+    else:
+        xp = get_array_module(sig)
+        arr = xp.atleast_2d(sig)
+    return basis_settings.associated_class(arr, basis_settings)
 
 
 def inner_product(
@@ -147,31 +173,9 @@ def inner_product(
         >>> hh > 0
         True
     """
-    # initial input checks and setup -- accept DomainBase directly to avoid
-    # the DataResidualArray deprecation chatter; only wrap raw arrays.
-    def _coerce(sig):
-        if isinstance(sig, domains.DomainBase):
-            return sig
-        if isinstance(sig, DataResidualArray):
-            return sig.data_res_arr
-        if basis_settings is None:
-            raise ValueError(
-                "inner_product: raw-array inputs require ``basis_settings``."
-            )
-        if isinstance(sig, (list, tuple)):
-            # A per-channel list/tuple of 1D arrays (a documented input form,
-            # produced e.g. by ``info_matrix`` when it stacks the waveform
-            # derivatives channel-by-channel). Resolve the array module from
-            # the first channel and stack into a ``(nchannels, N)`` array.
-            xp = get_array_module(sig[0])
-            arr = xp.atleast_2d(xp.asarray(sig))
-        else:
-            xp = get_array_module(sig)
-            arr = xp.atleast_2d(sig)
-        return basis_settings.associated_class(arr, basis_settings)
-
-    sig1 = _coerce(sig1)
-    sig2 = _coerce(sig2)
+    # initial input checks and setup
+    sig1 = _as_signal(sig1, basis_settings)
+    sig2 = _as_signal(sig2, basis_settings)
 
     if sig1.nchannels != sig2.nchannels:
         raise ValueError(
@@ -770,6 +774,53 @@ def data_signal_full_source_and_noise_likelihood(
     return nlt + rslt
 
 
+def _warn_if_noise_vanishes(sig, optimal_snr, basis_settings=None, *args, **kwargs) -> None:
+    """Warn if much of an SNR comes from frequencies where the noise model goes to zero.
+
+    The analytic noise of the TDI channels goes to zero at zero frequency and, for arms of equal
+    length, at the multiples of ``1 / (4 L)`` = 30 mHz. A tiny part of a signal looks loud there,
+    for example what the abrupt ends of the data spread over all frequencies. The noise models are
+    not meant for these places: the requirements of LISA begin at 0.1 mHz, and its arms differ.
+
+    Only the functions that give a person an SNR call this, never a likelihood. A grid without
+    such frequencies costs one look at them, any other one or two more inner products.
+
+    Args:
+        sig: The signal, as ``sig1`` of :func:`inner_product`.
+        optimal_snr: Its optimal SNR, one per batch entry.
+        basis_settings, *args, **kwargs: As for :func:`inner_product`.
+    """
+    sig = _as_signal(sig, basis_settings)
+    xp, settings = get_array_module(sig.arr), sig.settings
+    f, null = getattr(settings, "f_arr", None), 1.0 / (4.0 * lisaLT)
+    # A grid in time has no frequencies, and an array of JAX may have no values yet.
+    if f is None or xp.__name__ not in ("numpy", "cupy"):
+        return
+    # The value for a single signal is a number, also on a GPU: go on with NumPy.
+    total = np.atleast_1d(asnumpy(optimal_snr))
+    for bad, where, remedy in (
+        (f < 1e-4, "below 0.1 mHz", "min_freq=1e-4)"),
+        ((f > 1e-4) & (abs(f - null * xp.rint(f / null)) < 1e-4),
+         "less than 0.1 mHz from a multiple of 30 mHz",
+         "max_freq=2.9e-2), or min_freq=3.1e-2 for a source above 30 mHz"),
+    ):
+        if not bool(bad.any()):
+            continue
+        rest = xp.where(bad[:, None] if isinstance(settings, domains.WDMSettings) else bad, 0.0, sig.arr)
+        rest = type(sig)(rest, settings)
+        without = np.sqrt(np.atleast_1d(asnumpy(inner_product(rest, rest, settings, *args, **kwargs).real)))
+        share = np.where(total > 0.0, 1.0 - (without / np.where(total > 0.0, total, 1.0)) ** 2, 0.0)
+        worst = int(np.argmax(share))
+        if share[worst] > 0.1:
+            warnings.warn(
+                f"Do not trust this SNR of {total[worst]:.1f}: {100 * share[worst]:.0f} % of its square comes "
+                f"from frequencies {where}, where the noise model goes to zero and is not meant to be used. "
+                f"Without them it is {without[worst]:.1f}. Leave them out of the grid of the signal and the "
+                f"noise, for example with FDSettings(..., {remedy}.",
+                stacklevel=3,
+            )
+
+
 def snr(
     sig1: np.ndarray | list | DataResidualArray,
     *args: Any,
@@ -781,6 +832,9 @@ def snr(
     The optimal signal-to-noise ratio of a signal is :math:`\sqrt{\langle a|a\rangle}`
     (``data=None``). If data are given, it is the detected SNR
     :math:`\mathrm{Re}\langle a|d\rangle/\sqrt{\langle a|a\rangle}`.
+
+    It warns if much of the SNR comes from frequencies where the noise model goes to zero
+    (below 0.1 mHz, and next to the multiples of 30 mHz).
 
     **GPU Capability**: Pass CuPy arrays rather than NumPy arrays.
 
@@ -810,6 +864,7 @@ def snr(
 
     # get optimal SNR
     opt_snr = np.sqrt(inner_product(sig1, sig1, *args, **kwargs).real)
+    _warn_if_noise_vanishes(sig1, opt_snr, *args, **kwargs)
     if data is None:
         return opt_snr
 

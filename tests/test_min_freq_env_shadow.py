@@ -126,6 +126,19 @@ class LayerOneIsRefused(_EnvGuard):
             msg=f"no DC-adjacency warning; got {cm.output}",
         )
 
+    def test_the_blank_fit_starts_where_its_noise_model_does(self):
+        """Its default band must not be one that the guard warns about, on any grid."""
+        from lisatools.globalfit.stock import erebor
+
+        log = "lisatools.globalfit.stock.erebor.fit"
+        for nf, expected in ((256, 1 / 1280.0), (128, 1 / 640.0), (1024, 3e-4)):
+            with self.subTest(nf=nf), self.assertNoLogs(log, level="WARNING"):
+                gs = erebor.get_stock("blank", nf=nf).make_general_settings()
+                self.assertAlmostEqual(gs.min_freq, expected, places=12)
+        with self.assertLogs(log, level="WARNING"):  # the band of the user is kept
+            gs = erebor.get_stock("blank", min_freq=3e-4).make_general_settings()
+        self.assertEqual(gs.min_freq, 3e-4)
+
     @staticmethod
     def _emit_via_make_general(fit, gs):
         """Drive the real code path that contains the guard."""

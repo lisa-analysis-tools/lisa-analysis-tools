@@ -75,6 +75,7 @@ Example:
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import logging
 import os
 import typing
@@ -92,6 +93,7 @@ from ..engine import (
     Settings,
     Setup,
 )
+from ..loginfo import init_logger
 from ..moves import FunctionMove, Move, MoveBuildContext
 from ..recipe import Recipe, Stage
 from ..run import GlobalFitSetup
@@ -378,6 +380,16 @@ class _InfoBranchSettings(Settings):
     """
 
     injection: typing.Optional[typing.Any] = None
+
+
+def _argument_names(function, number: int) -> typing.List[str]:
+    """The names of the first ``number`` arguments of ``function``, or ``[]`` if it has not so many."""
+    try:
+        arguments = inspect.signature(function).parameters.values()
+    except (TypeError, ValueError):  # no function, or one without a signature
+        return []
+    names = [a.name for a in arguments if a.kind in (a.POSITIONAL_ONLY, a.POSITIONAL_OR_KEYWORD)]
+    return names[:number] if len(names) >= number else []
 
 
 class StockGlobalFit(GlobalFitSetup):
@@ -757,10 +769,12 @@ class StockGlobalFit(GlobalFitSetup):
             nleaves_max: Simple path: maximum leaves. Default ``None`` -> 1.
             nleaves_min: Simple path: minimum leaves. Default ``None`` ->
                 ``nleaves_max`` (fixed-dimensional, always-on).
-            priors (ProbDistContainer | dict): Simple path (required): a
-                :class:`~eryn.prior.ProbDistContainer`, a ``{param_index:
-                distribution}`` dict, or an already-keyed ``{name: container}``
-                dict (see :meth:`_coerce_priors`).
+            priors (ProbDistContainer | dict): Simple path (required): one
+                distribution per parameter, as ``{index: distribution}`` or as
+                ``{parameter name: distribution}`` in the order of the parameters
+                (the names then appear in the output). Also a
+                :class:`~eryn.prior.ProbDistContainer`, or ``{name: container}``
+                with the name of the branch.
             moves: Moves to add for this branch (each anything
                 :meth:`add_move` accepts), placed with ``branch=name``. An
                 empty list turns the default move off.
@@ -787,7 +801,8 @@ class StockGlobalFit(GlobalFitSetup):
             TypeError: When neither a Settings instance nor ``ndim`` +
                 ``priors`` is given, ``settings`` is not a ``Settings``, or
                 ``branch_kwargs`` are passed alongside a Settings instance.
-            ValueError: When ``name`` clashes with an existing fit attribute.
+            ValueError: When ``name`` clashes with an existing fit attribute, or
+                ``priors`` does not fit the parameters.
 
         Example:
             .. code-block:: python
@@ -824,7 +839,7 @@ class StockGlobalFit(GlobalFitSetup):
                 ndim=ndim,
                 nleaves_max=nleaves_max,
                 nleaves_min=nleaves_min,
-                priors=self._coerce_priors(name, priors),
+                priors=self._coerce_priors(name, priors, ndim, signal_gen),
                 injection=injection,
                 signal_gen=signal_gen,
                 **branch_kwargs,
@@ -879,26 +894,52 @@ class StockGlobalFit(GlobalFitSetup):
         for mv in moves or ():
             self.add_move(mv, stage=stage, branch=name)
 
-    def _coerce_priors(self, name: str, priors) -> typing.Dict[str, ProbDistContainer]:
+    def _coerce_priors(
+        self, name: str, priors, ndim: int, signal_gen=None
+    ) -> typing.Dict[str, ProbDistContainer]:
         """Coerce the simple-path ``priors`` input to the ``{branch: container}`` form.
 
-        Accepts a :class:`~eryn.prior.ProbDistContainer`, a ``{param_index:
-        distribution}`` dict (wrapped in one), or the already-keyed
-        ``{branch_name: container}`` dict (returned unchanged).
+        Accepts what :meth:`add_branch` describes. The columns of named parameters are in
+        the order of the dictionary, and the template gets them in that order. So names that
+        are those of the arguments of the template must be in the same order.
 
         Raises:
             TypeError: For any other type.
+            ValueError: For keys that are not one per parameter, or in another order than
+                the arguments of the template.
         """
-        if isinstance(priors, ProbDistContainer):
-            return {name: priors}
-        if isinstance(priors, dict):
-            if priors and all(isinstance(k, int) for k in priors):
-                return {name: ProbDistContainer(priors)}
+        if isinstance(priors, dict) and isinstance(priors.get(name), ProbDistContainer):
             return priors
-        raise TypeError(
-            f"Branch {name!r}: priors must be a ProbDistContainer or a "
-            f"{{param_index: distribution}} dict, got {type(priors).__name__}."
-        )
+        if not isinstance(priors, (dict, ProbDistContainer)):
+            raise TypeError(
+                f"Branch {name!r}: priors must be a ProbDistContainer or a dict with one "
+                f"distribution per parameter, got {type(priors).__name__}."
+            )
+        arguments = _argument_names(signal_gen, ndim)
+        given = list(priors if isinstance(priors, dict) else priors.key_order)
+        problem = ""
+        if isinstance(priors, dict):
+            unknown = [k for k in given if isinstance(k, str) and k not in arguments]
+            if arguments and 0 < len(unknown) < len(given):
+                problem = f" The template has no argument {', '.join(unknown)}."
+            else:
+                try:
+                    priors = ProbDistContainer(priors)
+                except ValueError as error:
+                    problem = f" {error}"
+        if problem or priors.ndim != ndim:
+            names = f", for example those of the template: {', '.join(arguments)}" if arguments else ""
+            raise ValueError(
+                f"Branch {name!r} has {ndim} parameter(s), and its priors have the keys {given}. "
+                f"Give one distribution per parameter, with the keys {list(range(ndim))}, or with "
+                f"names{names}.{problem}"
+            )
+        if priors.key_order != arguments and set(priors.key_order) == set(arguments):
+            raise ValueError(
+                f"Branch {name!r}: the priors have the order {', '.join(priors.key_order)}, and the "
+                f"template takes {', '.join(arguments)}. Write them in the order of the template."
+            )
+        return {name: priors}
 
     def remove_branch(self, name: str) -> Settings:
         """Remove a branch block, and the recipe moves that sample it.
@@ -1133,6 +1174,9 @@ class StockGlobalFit(GlobalFitSetup):
             GeneralSetup: Built from :meth:`make_general_settings`.
         """
         if force or getattr(self, "_general_setup", None) is None:
+            # GeneralSetup makes the console of the log. What the settings warn about before that,
+            # such as missing data or no GPU, was lost in the first fit of a process.
+            init_logger(name="GeneralSetup", console=bool(getattr(self.general, "verbose", False)))
             self._general_setup = GeneralSetup(self.make_general_settings())
         return self._general_setup
 
