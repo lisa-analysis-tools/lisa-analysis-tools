@@ -485,6 +485,8 @@ class FitTest(unittest.TestCase):
             for model, state in fit.sample(store=False):
                 cls.credited.append(np.array(state.log_like).ravel())
                 cls.direct.append(np.array(model.analysis_container_arr.likelihood()).ravel())
+            cls.band_info = {k: np.array(v) for k, v in state.sub_states["vgb"].band_info.items()
+                             if k.startswith("band_swaps")}
 
     def test_the_credited_likelihood_is_the_one_of_the_residual(self):
         """A state that is credited to the wrong rung, or without the jump of its
@@ -504,7 +506,12 @@ class FitTest(unittest.TestCase):
             pairs = [p.split(": ") for p in line.split("per rung pair -- ")[1].split("; ")]
             self.assertEqual([p[0] for p in pairs], [f"T{i}-T{i + 1}" for i in range(self.NTEMPS - 1)])
             self.assertEqual(len({p[1].split("/")[1] for p in pairs}), 1, line)
-        self.assertGreater(sum(int(m.split("accepted ")[1].split()[0]) for m in census), 50)
+        total = [sum(int(m.split(f"{word} ")[1].split()[0]) for m in census)
+                 for word in ("proposed", "accepted")]
+        self.assertGreater(total[1], 50)
+        # and the store has them all
+        self.assertEqual([int(self.band_info[f"band_swaps_{word}"].sum())
+                          for word in ("proposed", "accepted")], total)
 
 
 if __name__ == "__main__":

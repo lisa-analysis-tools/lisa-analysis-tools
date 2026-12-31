@@ -34450,7 +34450,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             acc_counts_sum[1].T,
             is_rj=False,
         )
-        sub.accumulate_swaps(band_swaps_proposed, band_swaps_accepted)
+        # permuted swaps (run_tempering) and vertical ones: the store holds
+        # what was tried between two rungs, by whichever move
+        sub.accumulate_swaps(
+            band_swaps_proposed + _vert_prop, band_swaps_accepted + _vert_acc)
 
         # the final residual rebuild happened per block inside gb_finish;
         # every engine rung carries the cold-chain value
@@ -35369,6 +35372,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sub.accumulate_swaps(
             _to_numpy(band_swaps_proposed), _to_numpy(band_swaps_accepted)
         )
+        if _vp is not None:        # the vertical ones, see _propose_orchestrated
+            sub.accumulate_swaps(
+                _to_numpy(_vp), _to_numpy(self._vert_ladder_acc))
         # TODO: check rj numbers
 
         # new_state.log_like[:] = self.check_ll_inject(new_state)
