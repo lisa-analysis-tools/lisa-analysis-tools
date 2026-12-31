@@ -32,13 +32,22 @@ from tests.test_gf_substate_roundtrip import (
     NTEMPS,
     NUM_BANDS,
     NWALKERS,
-    make_state,
 )
+from tests.test_gf_substate_roundtrip import make_state as make_new_state
 
 NLEAVES, NDIM = BRANCH_SHAPES["gb"]
 MOVE_NAME = "gb_test"
 #: block of each compute rank at ``FakeWorld(3)`` / ``NWALKERS = 4``
 BLOCKS = {0: (0, 2), 1: (2, 4)}
+#: proposals with swaps that the ladder of each band has behind it
+CLOCK = np.arange(5, 5 + NUM_BANDS)
+
+
+def make_state(rng):
+    state = make_new_state(rng)
+    state.sub_states["gb"].band_info["band_ladder_clock"][:] = CLOCK
+    return state
+
 
 #: EXACTLY the reply keys ``_propose_orchestrated`` indexes, per command --
 #: read off every ``rep[...]`` / ``rep.get(...)`` access in the merge. The
@@ -396,7 +405,7 @@ def expected_ladder(band_temps, acc, prop, *, times):
     """``_adapt_band_temps`` applied ``times`` times on a fresh skeleton."""
     helper = gbs.GBSpecialBase.__new__(gbs.GBSpecialBase)
     helper._backend_name = "lisatools_cpu"
-    helper.time = 5
+    helper._ladder_clock = CLOCK
     helper.temperature_control = _TC()
     out = np.array(band_temps, copy=True)
     for _ in range(times):
@@ -566,6 +575,17 @@ class GBOrchestratorMergeTest(unittest.TestCase):
         # the pooled step is NOT two per-rank steps
         twice = expected_ladder(self.band_temps0, acc, prop, times=2)
         self.assertFalse(np.allclose(once, twice))
+
+    def test_the_clock_of_the_ladder_goes_to_the_ranks_and_on_by_one(self):
+        """The ranks take a step of their own after every block; the store gets
+        the clock with the ladder, so that a restart goes on from there."""
+        (new_state, _acc), moves = run_propose(self.state)
+        for move in moves.values():
+            np.testing.assert_array_equal(move.payloads[0]["ladder_clock"], CLOCK)
+        np.testing.assert_array_equal(
+            new_state.sub_states["gb"].band_info["band_ladder_clock"], CLOCK + 1)
+        np.testing.assert_array_equal(             # the state that came in is as it was
+            self.state.sub_states["gb"].band_info["band_ladder_clock"], CLOCK)
 
     def test_clock_shutoff_and_cap_statistics(self):
         (_new_state, _acc), moves = run_propose(self.state)
@@ -738,6 +758,7 @@ class GBOrchestratorMergeTest(unittest.TestCase):
         np.testing.assert_array_equal(bi["band_swaps_proposed"], 0)
         np.testing.assert_array_equal(bi["band_swaps_accepted"], 0)
         np.testing.assert_allclose(bi["band_temps"], self.band_temps0)
+        np.testing.assert_array_equal(bi["band_ladder_clock"], CLOCK)
         self.assertEqual(moves[0].time, 6)
 
     def test_one_compute_rank_through_the_orchestrate_env_knob(self):

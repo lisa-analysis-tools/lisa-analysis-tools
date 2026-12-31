@@ -1242,7 +1242,7 @@ class LadderAdaptHostCountsTest(unittest.TestCase):
 
     def _fake_move(self):
         return SimpleNamespace(
-            time=5,
+            _ladder_clock=5,
             temperature_control=SimpleNamespace(
                 adaptation_lag=1e4, adaptation_time=100),
             xp=np,
@@ -1392,12 +1392,7 @@ class AllRungTablesTest(unittest.TestCase):
         def alive_counts(spec):
             return np.vectorize(lambda s: live.get(int(s), 0))(spec)
 
-        # 4-tuple since 2026-09-26: n_alive came out alongside
-        # occupied so _vert_all_rung_cached can tell a SOLE-occupant
-        # picked cell (whose post-removal slab is the bare slab, and
-        # therefore the column's free empty-rung total) from a
-        # multi-leaf one (whose is not).
-        cols, carrier, occupied, n_alive = _vert_all_rung_tables(
+        cols, carrier, occupied = _vert_all_rung_tables(
             t_i, w_i, b_i, NT, NW, NB, alive_counts, np)
         self.assertEqual(cols.tolist(), [1 * NB + 3])
         self.assertEqual(carrier.tolist(), [[0, -1, -1, -1]])
@@ -1411,12 +1406,7 @@ class AllRungTablesTest(unittest.TestCase):
             _vert_all_rung_tables)
         NT, NW, NB = 4, 2, 5
         t_i = np.array([0]); w_i = np.array([0]); b_i = np.array([1])
-        # 4-tuple since 2026-09-26: n_alive came out alongside
-        # occupied so _vert_all_rung_cached can tell a SOLE-occupant
-        # picked cell (whose post-removal slab is the bare slab, and
-        # therefore the column's free empty-rung total) from a
-        # multi-leaf one (whose is not).
-        cols, carrier, occupied, n_alive = _vert_all_rung_tables(
+        cols, carrier, occupied = _vert_all_rung_tables(
             t_i, w_i, b_i, NT, NW, NB,
             lambda spec: np.ones_like(np.asarray(spec)), np)
         self.assertEqual(carrier.tolist(), [[0, -1, -1, -1]])
