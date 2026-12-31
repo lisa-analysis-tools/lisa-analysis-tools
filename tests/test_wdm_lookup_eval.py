@@ -231,5 +231,65 @@ class TablePortabilityTest(unittest.TestCase):
             self.assertGreater(np.abs(np.asarray(tc.table_cx) - A).max(), 1e-2 * np.abs(A).max())
 
 
+class TimeEdgeTest(unittest.TestCase):
+    """The first and last time layers of the data, where the table has no answer.
+
+    Every entry of the table is one pixel from the middle of a long carrier. A wavelet near
+    the start or the end of the data sees the carrier stop, or the window of the data. The
+    error falls from order one at the first layer to 4e-5 at layer 20, whatever the window
+    (two layers of taper in the fits). The fits leave out at least 20 layers at each end
+    (``default_edge_crop_wavelets``), so the table needs nothing special there.
+    """
+
+    TAPER = 2  # layers at each end, as ``window_taper_wavelets``
+
+    def error_per_layer(self, wdm, evaluator):
+        """Error of the lookup in each time layer, over the size of the signal in one layer."""
+        from lisatools.domains import TDSettings, TDSignal
+        from scipy.signal.windows import tukey
+
+        n, t = np.arange(wdm.Nt), np.arange(wdm.Nf * wdm.Nt) * wdm.data_dt
+        window = tukey(t.size, 2 * self.TAPER / wdm.Nt)
+        error, size = np.zeros(wdm.Nt), 0.0
+        for f_layers, phi0 in ((17.3, 0.7), (25.71, -2.0), (33.05, 1.3), (44.5, 3.0)):
+            phase = lambda time: 2 * np.pi * f_layers * wdm.layer_df * time + phi0
+            signal = TDSignal((window * np.cos(phase(t)))[None], TDSettings(t.size, wdm.data_dt, force_backend="cpu"))
+            truth = np.asarray(signal.transform(wdm).arr)[0]
+            f = np.full((wdm.Nt, 1), f_layers * wdm.layer_df)
+            m = np.asarray(evaluator.layers_for(f[:, 0], 2))
+            w, _ = evaluator.coeffs(1.0, phase(n * wdm.layer_dt)[:, None], f, 0.0, n[:, None], m)
+            size += np.median(np.sum(truth**2, axis=0))
+            truth[m - int(wdm.ind_min_f), n[:, None]] -= np.asarray(w)
+            error += np.sum(truth**2, axis=0)
+        return np.sqrt(error / size)
+
+    def test_the_crop_of_the_fits_is_wide_enough(self):
+        from lisatools.globalfit.stock.erebor.common import default_edge_crop_wavelets
+        from lisatools.wdm_lookup_eval import WDMLookupEvaluator
+
+        with tempfile.TemporaryDirectory() as folder:
+            wdm, table = build_tiny_table(folder)
+            error = self.error_per_layer(wdm, WDMLookupEvaluator(table, interp="cubic"))
+        crop = default_edge_crop_wavelets(2 * self.TAPER / wdm.Nt, wdm.Nt)
+        self.assertEqual(crop, 20)
+        self.assertLess(error[crop:-crop].max(), 1e-4)
+        self.assertGreater(min(error[0], error[-1]), 0.1)
+
+    def test_the_build_is_long_enough(self):
+        """The pixel in the middle of the build must not see its ends either: 32 layers are
+        good to 3e-4 of the largest entry (the table of the EMRIs and stellar-mass binaries),
+        128 to 1e-6 (galactic binaries)."""
+        tables = {}
+        with tempfile.TemporaryDirectory() as folder:
+            for layers in (32, 128, 256):
+                where = os.path.join(folder, str(layers))
+                os.mkdir(where)
+                _, table = build_tiny_table(where, eps_freq=0.05, eps_fdot=0.5, time_layers=layers)
+                tables[layers] = np.asarray(table.table_cx)
+        size = np.abs(tables[256]).max()
+        self.assertLess(np.abs(tables[32] - tables[256]).max() / size, 5e-4)
+        self.assertLess(np.abs(tables[128] - tables[256]).max() / size, 1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()

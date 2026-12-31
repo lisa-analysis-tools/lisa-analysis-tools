@@ -2776,7 +2776,8 @@ class GFState(eryn_State):
         *args: Forwarded to :class:`eryn.state.State` and to each sub-state
             constructor.
         is_eryn_state_input: When ``True``, treat ``possible_state`` as a
-            plain :class:`eryn.state.State` rather than a :class:`GFState`.
+            plain :class:`eryn.state.State` rather than a :class:`GFState`: a
+            copy of the main state only, without the sub-states.
         sub_state_bases: Mapping ``{branch_name: state_class}`` giving the
             sub-state class to instantiate for each branch (the
             ``EngineInfo.branch_states``). Ignored when copying a
@@ -2789,7 +2790,6 @@ class GFState(eryn_State):
         sub_state_bases (dict): ``{branch: sub-state class or None}``.
     """
 
-    # TODO: bandaid fix this
     def __init__(
         self,
         possible_state,
@@ -2804,7 +2804,8 @@ class GFState(eryn_State):
         if isinstance(possible_state, type(self)) and not is_eryn_state_input:
             self.sub_state_bases = possible_state.sub_state_bases
             for name in self.branches:
-                sub_state_base = self.sub_state_bases.get(name, None)
+                # None: a working state of a move, without sub-states
+                sub_state_base = (self.sub_state_bases or {}).get(name, None)
                 if sub_state_base is not None:
                     self.sub_states[name] = sub_state_base(
                         possible_state.sub_states[name], *args, **kwargs
@@ -2824,22 +2825,6 @@ class GFState(eryn_State):
                     )
                 else:
                     self.sub_states[name] = None
-
-        # elif sub_state_bases is None and is_eryn_state_input:
-        #     raise ValueError
-
-        # elif is_eryn_state_input:
-        #     self.sub_state_bases = sub_state_bases
-        #     for name in self.branches:
-        #         sub_state_base = sub_state_bases.get(name, None)
-        #         if sub_state_base is not None:
-        #             self.sub_states[name] = sub_state_base(
-        #                 None,
-        #                 *args,
-        #                 **kwargs
-        #             )
-        #         else:
-        #             self.sub_states[name] = None
 
 
 # TODO check: keep/remove/document -- only the legacy settings files in mojito_input/ and global_fit_input/ use it; not reached by the 9mo/12mo runs

@@ -496,7 +496,8 @@ def noise_likelihood_term(psd: SensitivityMatrixBase) -> float:
 
         \log{\mathcal{L}}_n = -\kappa \sum_k \log{\left|\det{C_k}\right|},
 
-    summed over the basis pixels :math:`k` whose ``psd.detC`` is finite and non-zero,
+    summed over the basis pixels :math:`k` whose ``psd.detC`` is finite and non-zero
+    (the matrix warns once if there are others above zero frequency),
     where :math:`\kappa` is the domain's
     :attr:`~lisatools.domains.DomainSettingsBase.logdet_factor`: ``1.0`` in the
     one-sided complex (FD / Whittle) convention and ``0.5`` for real-basis
@@ -526,7 +527,9 @@ def noise_likelihood_term(psd: SensitivityMatrixBase) -> float:
     assert (
         int(xp.sum(fix)) == int(np.prod(psd.shape[:-1])) or int(xp.sum(fix)) == 0
     ), f"sum fix: {int(xp.sum(fix))}; psd shape: {psd.shape}; basis shape: {psd.basis_settings.basis_shape}"
-    # TODO: check on this / add warning
+    # Bins without an inverse count in neither term. The matrix has said so when it was
+    # inverted (SensitivityMatrixBase._setup_det_and_inv): there inf and nan became 1, so
+    # that only a determinant of exactly zero is left to skip here.
     detC = psd.detC
     keep = (detC != 0.0) & (~xp.isinf(detC)) & (~xp.isnan(detC))
 

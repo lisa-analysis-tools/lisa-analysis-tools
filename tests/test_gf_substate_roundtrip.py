@@ -381,6 +381,14 @@ class GFSubStateRoundTripTest(unittest.TestCase):
                 np.any(state.sub_states[name].coords == -99.0), name
             )
 
+    def test_gfstate_without_substates_can_be_copied(self):
+        """A state made of coordinates only, as the moves use inside, has no sub-states."""
+        state = GFState({"mbh": self.rng.standard_normal((NTEMPS, NWALKERS, 1, 3))})
+        copied = GFState(state, copy=True)
+        self.assertEqual(copied.sub_states, {"mbh": None})
+        copied.branches["mbh"].coords[:] = 0.0
+        self.assertTrue(np.all(state.branches["mbh"].coords != 0.0))
+
     def test_cold_row_check_and_sync(self):
         """check_cold_row trips on divergence; sync_cold_row repairs it."""
         state = make_state(self.rng)
