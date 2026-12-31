@@ -68,6 +68,13 @@ lisatools changes the settings of JAX only when it uses JAX itself. Call
 **`nanobind: leaked ... instances` when Python ends.**
 Harmless. Python ended before some compiled objects were deleted.
 
+**`The following constants differ between lisaconstants and the version of astropy`.**
+Harmless here. The message names the version of astropy that it wants.
+
+**The SNR is far too large.**
+Your grid begins at f = 0, where the noise model goes to zero. Give the grid a `min_freq`, for example
+0.1 mHz.
+
 **`min_freq=... resolves to WDM layer 1 ...`.**
 The lowest frequencies of your fit touch the first layer of the wavelet grid, where the noise model
 has no finite value. Raise `min_freq` to the value in the message. This matters most if you also fit the
@@ -92,6 +99,10 @@ Finish a run with the version that started it.
 The template and the data do not agree, or a starting point is outside the priors.
 [Add a source](../howto/add_a_source.md), step 3, has a test for it: at the true values, and without
 noise, the log-likelihood must be zero.
+
+**`KeyError` with the name of your branch, from `add_branch` or `build`.**
+Priors with names need a container: `priors=ProbDistContainer({"f_mhz": ...})`, from `eryn.priors`. A
+bare dictionary works with the keys 0, 1, 2, and then the parameters have no names in the output.
 
 **`fit.run()` cannot import `mpi4py`, or does not find an MPI library.**
 Use `fit.sample()`, which needs neither, or install `mpi4py` ([Install](install.md#several-processes)).

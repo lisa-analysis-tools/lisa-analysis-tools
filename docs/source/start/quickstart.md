@@ -65,17 +65,21 @@ signal = binary(*TRUTH)
 print(signal.arr.shape)                           # (3 channels, frequencies)
 ```
 
-The *signal-to-noise ratio* (SNR) says how clearly LISA sees it:
+The *signal-to-noise ratio* (SNR) says how clearly LISA sees it. We compute it between 0.1 and 25 mHz. At
+the very lowest frequencies the noise model goes to zero, and a tiny part of the signal would look like
+a huge SNR there.
 
 ```python
 from lisatools.analysiscontainer import AnalysisContainer
 from lisatools.sensitivity import XYZ2SensitivityMatrix
 
-noise = XYZ2SensitivityMatrix(GRID, model="scirdv1")      # the noise of X, Y, Z and their correlations
-print(f"SNR = {AnalysisContainer(signal, noise).snr():.1f}")
+BAND = FDSettings(N=N // 2 + 1, df=1 / TOBS, min_freq=1e-4, max_freq=2.5e-2, force_backend="cpu")
+in_band = FDSignal(signal.arr, BAND)                      # keeps the frequencies of BAND
+noise = XYZ2SensitivityMatrix(BAND, model="scirdv1")      # the noise of X, Y, Z and their correlations
+print(f"SNR = {AnalysisContainer(in_band, noise).snr():.0f}")
 ```
 
-It prints `SNR = 31.2`. This binary is far louder than a typical one, so that four days of data are
+It prints `SNR = 31`. This binary is far louder than a typical one, so that four days of data are
 enough.
 
 An `AnalysisContainer` holds one set of data with its noise. It also gives likelihoods and inner
@@ -84,13 +88,12 @@ products. Here is what it compares, for channel X:
 ```python
 from lisatools.sensitivity import X2TDISens
 
-noise_x = get_sensitivity(GRID.f_arr[1:], sens_fn=X2TDISens, model="scirdv1", return_type="ASD")
-signal_x = 2 * np.abs(signal.arr[0, 1:]) * np.sqrt(GRID.df)
+noise_x = get_sensitivity(BAND.f_arr, sens_fn=X2TDISens, model="scirdv1", return_type="ASD")
+signal_x = 2 * np.abs(in_band.arr[0]) * np.sqrt(BAND.df)
 
 plt.figure(figsize=(6, 3.5))
-plt.loglog(GRID.f_arr[1:], noise_x, color="0.5", label="noise")
-plt.loglog(GRID.f_arr[1:], np.where(signal_x > 0, signal_x, np.nan), lw=2, label="binary")
-plt.xlim(1e-4, 5e-2)
+plt.loglog(BAND.f_arr, noise_x, color="0.5", label="noise")
+plt.loglog(BAND.f_arr, np.where(signal_x > 0, signal_x, np.nan), lw=2, label="binary")
 plt.ylim(1e-23, 1e-18)
 plt.xlabel("frequency [Hz]")
 plt.ylabel(r"channel X [1/$\sqrt{\mathrm{Hz}}$]")
@@ -101,8 +104,8 @@ plt.savefig("quickstart_binary.png", dpi=110)
 
 ![Channel X: the noise curve, and the binary as a narrow line at 5 mHz that rises above it](quickstart_binary.png)
 
-Divide the binary by the noise at each frequency, square, and add up: that is the square of the SNR
-in this channel.
+The line has a wide foot because the data begin and end abruptly. Divide the binary by the noise at
+each frequency, square, and add up: that is the square of the SNR in this channel.
 
 ## 3. Fit it
 
@@ -141,7 +144,7 @@ data.add_signal(binary(*TRUTH).transform(data.settings))
 - A *walker* is one complete, independent state of the fit. It has parameters for every source, and
   its own *residual*: the data minus all its templates. Here there are four.
 
-Now sample. Each round of the loop moves every walker once:
+Now sample. Each round of the loop moves every walker once. This takes about 20 seconds:
 
 ```python
 chain = []
@@ -154,8 +157,8 @@ for name, true, mean, spread in zip(["log10 amplitude", "f [mHz]", "phase"], TRU
     print(f"{name:16s} true {true:9.5f}   found {mean:9.5f} +- {spread:.5f}")
 ```
 
-This takes about 20 seconds. The true values should be within two or three times the spread. For
-the amplitude you can check the spread by hand: it should be close to 0.43 / SNR = 0.014.
+The true values should be within two or three times the spread. For the amplitude you can check the
+spread by hand: it should be close to 0.43 / SNR = 0.014.
 
 You did not choose a sampler, so the fit used its default for a new source, `SliceMove`, which needs
 no settings.

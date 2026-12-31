@@ -25,6 +25,7 @@
    latw/08_BackendsAndDevWorkflow
    latw/09_ReadAStore
    latw/10_JointEMGW
+   latw/11_BlocksAndOneWalker
 
 .. toctree::
    :maxdepth: 1

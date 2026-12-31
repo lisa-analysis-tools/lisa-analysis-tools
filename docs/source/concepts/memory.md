@@ -60,7 +60,6 @@ it is the residual and the noise; the rest are copies made while the run is prep
 8 GB, December 2026. macOS compresses memory when it runs short: a second run gave up to a quarter
 less. The larger number is shown.)
 
-
 To see what one walker takes with your own grid, before you start a long run:
 
 ```python
