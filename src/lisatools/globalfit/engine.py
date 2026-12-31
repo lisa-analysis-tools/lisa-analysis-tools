@@ -327,6 +327,10 @@ class GeneralSettings(Settings):
             ``True``; the 9mo/12mo launchers export ``MIDIT_CHECKPOINT=0``.
         midit_checkpoint_min_interval: Minimum seconds between checkpoint
             writes. Default 600.
+        on_other_data: What to do when a store would be continued with other
+            data, or on another grid, than it was made with: ``"refuse"``
+            (default) or ``"warn"``. See
+            :func:`~lisatools.globalfit.run_record.check_data`.
         hdf_compression: Store dataset compression. Default ``"gzip"``.
         hdf_compression_opts: Compression level. Default 4.
         nwalkers: Walkers (the stock fits: env ``NWALKERS``; production 4).
@@ -411,6 +415,9 @@ class GeneralSettings(Settings):
     # is one state pickle per interval; raise it for runs with very large
     # states, e.g. full-galaxy GB fits).
     midit_checkpoint_min_interval: float = 600.0
+    # What to do when a store is continued with other data or on another grid
+    # (run_record.check_data): "refuse" or "warn".
+    on_other_data: str = "refuse"
     # HDF backend chain compression (parallel-resources plan P2): gzip-4 by
     # default — level 9 costs the saver a lot of CPU for marginal size gains.
     hdf_compression: str = "gzip"

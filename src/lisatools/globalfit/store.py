@@ -25,6 +25,7 @@ Example:
 from __future__ import annotations
 
 import copy
+import json
 import os
 import time
 import warnings
@@ -33,8 +34,10 @@ from collections.abc import Mapping
 import h5py
 import numpy as np
 
+from ..detector import EqualArmlengthOrbits, ESAOrbits, L1Orbits
 from ..domains import DomainBase
 from ..sensitivity import (
+    UNEQUAL_ARM_LINKS,
     CompositeSensitivityBackend,
     GalForTimeModulation,
     LinkDelayTable,
@@ -50,8 +53,10 @@ from .hdfbackend import (
     PerLeafLadderHDFBackend,
     SOBBHHDFBackend,
 )
-from .named_transforms import build_transform
+from .named_transforms import build_transform, parameter_names
 from .residual_snapshot import snapshot_path
+from .run_record import LEFT_OUT, file_digest
+from .store_record import read_record, records
 
 __all__ = ["Branch", "NotInStore", "Store", "open_store"]
 
@@ -76,14 +81,6 @@ _SUB_BACKEND_OF_BRANCH = {
     "gb": GBHDFBackend, "vgb": GBHDFBackend, "mbh": MBHHDFBackend, "emri": EMRIHDFBackend,
     "sobbh": SOBBHHDFBackend, "psd": ModuleSubBackend, "galfor": ModuleSubBackend,
     "sgwb": ModuleSubBackend}
-
-#: Parameter names of stock branches whose store holds numbers or plot labels instead.
-_NAMES = {
-    "psd": ["Soms_d", "Sa_a"],
-    "galfor": ["amp", "fk", "alpha", "f_1", "f_2"],
-    "sgwb": ["log10_A", "alpha"],
-    "vgb": ["dist", "phi0", "cos_iota", "psi", "Mc", "fdot_astro_ratio"],
-}
 
 #: Branches that describe noise: they have no template.
 _NOISE = ("psd", "galfor", "sgwb")
@@ -260,6 +257,25 @@ def _default_transform(branch, names, identity) -> tuple[str, dict]:
         "its place if the sampled parameters are the physical ones.")
 
 
+def _branch_record(backend, branch) -> dict | None:
+    """How a branch is to be read, from its record. ``None`` for an older store."""
+    record = backend.read_record(f"branches/{branch}")
+    if record is not None:
+        arguments = backend.read_record(f"branches/{branch}/transform_arguments")
+        if arguments == LEFT_OUT:           # a copy for sharing
+            record["transform"], arguments = "", "{}"
+        record["transform_arguments"] = json.loads(arguments)
+        record["parameters"] = backend.read_record(f"branches/{branch}/parameters")
+    return record
+
+
+def _names(record, branch, stored, transform, ndim) -> list:
+    """The names of the sampled parameters: from the transform, the record, or what is usual."""
+    if transform is None and record is not None:
+        return [row["name"] for row in record["parameters"]]
+    return parameter_names(branch, stored, transform, ndim)[0]
+
+
 def _find_transform(branch, record, names, ndim, identity):
     """``(transform, None)``, or ``(None, NotInStore)`` with the reason to give when it is asked for."""
     try:
@@ -292,18 +308,6 @@ def _find_transform(branch, record, names, ndim, identity):
     except NotInStore as problem:
         return None, problem
     return transform, None
-
-
-def _parameter_names(branch, stored, transform, ndim) -> list:
-    """One name per sampled parameter."""
-    if transform is not None:
-        return [str(name) for name in transform.input_basis]
-    if all(isinstance(name, str) and "$" not in name for name in stored) and len(stored) == ndim:
-        cosines = {"qS": "cosqS", "qK": "cosqK"} if branch == "emri" else {}
-        return [cosines.get(name, str(name)) for name in stored]
-    if len(_NAMES.get(branch, ())) == ndim:
-        return list(_NAMES[branch])
-    return [f"parameter_{i}" for i in range(ndim)]
 
 
 # ----------------------------------------------------------------------
@@ -343,7 +347,8 @@ class Store(Mapping):
             self.path, lambda: self._facts(_reading_backend(self.path, name)))
         self.nwalkers = facts["nwalkers"]
         self._identity = facts["identity"]
-        records, own = facts["records"], sub_backends or {}
+        records = {branch: record for branch, record in facts["records"].items() if record}
+        own = sub_backends or {}
         for given in (transforms, sub_backends):
             if set(given or ()) - set(facts["branch_names"]):
                 raise ValueError(f"This store has only the branches {facts['branch_names']}.")
@@ -372,7 +377,7 @@ class Store(Mapping):
                     branch, records.get(branch), stored, ndim, self._identity)
             self._branches[branch] = Branch(
                 self, branch, ndim=ndim, nleaves_max=facts["nleaves_max"][branch],
-                parameters=_parameter_names(branch, stored, transform, ndim),
+                parameters=_names(records.get(branch), branch, stored, transform, ndim),
                 transform=transform, problem=problem)
         self.iterations = 0
         self.refresh()
@@ -385,7 +390,7 @@ class Store(Mapping):
             ndims={k: int(v) for k, v in backend.ndims.items()}, key_order=backend.key_order,
             nleaves_max={k: int(v) for k, v in backend.nleaves_max.items()},
             identity=backend.read_noise_model_identity() or {},
-            records=backend.read_branch_records())
+            records={str(b): _branch_record(backend, str(b)) for b in backend.branch_names})
 
     # -- a mapping of branches ------------------------------------------
 
@@ -417,6 +422,12 @@ class Store(Mapping):
             rows += [(name, *("-" if self._pandas.isna(v) else str(v) for v in
                               (row.first_iteration, row.end)), "yes" if row.finished else "no")
                      for name, row in stages.iterrows()]
+        sessions = self.sessions()
+        if len(sessions):
+            rows += [("",) * 4, ("session", "first iteration", "started", "lisatools")]
+            rows += [(str(number), str(row.first_iteration), row.started,
+                      row.lisatools + (", modified" if row.modified == "yes" else ""))
+                     for number, row in sessions.iterrows()]
         widths = [max(len(row[i]) for row in rows) for i in range(4)]
         lines += ["  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip()
                   for row in rows]
@@ -591,6 +602,76 @@ class Store(Mapping):
             rows, columns=["stage", "first_iteration", "end", "finished", "moves"])
         return table.astype({"first_iteration": "Int64", "end": "Int64"}).set_index("stage")
 
+    # -- what the run recorded about itself -------------------------------
+
+    def record(self, path=None):
+        """What the run recorded about itself: data, noise model, branches, versions, settings.
+
+        Args:
+            path: A part, such as ``"noise/model"`` or ``"sessions/000/versions"``. Left out, the
+                overview of all parts is returned.
+
+        Returns:
+            The content of the part (a dict, a text, an array, or a table), or the overview: one
+            row per part with its description, whether it must match when the run is continued,
+            and its size in bytes. The overview of a store from before the record is empty.
+
+        Raises:
+            NotInStore: The store does not have this part.
+            ValueError: The part is damaged.
+        """
+        def read(backend):
+            with backend.open() as f:
+                group = f[backend.name]
+                return records(group) if path is None else read_record(group, path)
+
+        found = self._read(read)
+        if path is None:
+            return self._pandas.DataFrame(
+                [{key: part[key] for key in ("path", "description", "use", "bytes")}
+                 for part in found], columns=["path", "description", "use", "bytes"],
+            ).set_index("path")
+        if found is None:
+            raise NotInStore(f"This store has no {path!r}; run.record() lists what it has.")
+        return self._pandas.DataFrame(found) if _is_table(found) else found
+
+    def sessions(self):
+        """The starts of the run.
+
+        Returns:
+            pandas.DataFrame: One row per start: ``first_iteration``, ``started`` (UTC),
+            ``lisatools`` (its version), ``commit`` and ``modified`` (of its checkout),
+            ``walkers`` and ``seed``. An iteration was made by the last session whose
+            ``first_iteration`` is not above it. Empty for a store from before the record.
+        """
+        rows = []
+        overview = self.record()
+        for path in overview.index[overview.index.str.fullmatch(r"sessions/\d+")]:
+            start, package = self.record(path), {"version": "", "commit": "", "modified": ""}
+            if f"{path}/versions" in overview.index:
+                package = self.record(f"{path}/versions").set_index("package").loc["lisatools"]
+            rows.append((int(path.split("/")[1]), start["first_row"], start["started"],
+                         package["version"], package["commit"], package["modified"],
+                         start["walkers"], start["seed"]))
+        return self._pandas.DataFrame(rows, columns=[
+            "session", "first_iteration", "started", "lisatools", "commit", "modified", "walkers",
+            "seed"]).set_index("session")
+
+    def settings(self, session=-1) -> dict:
+        """Every setting of the fit at one of its starts.
+
+        Args:
+            session: The number of the start; negative numbers count from the end.
+
+        Returns:
+            dict: ``"general"``, ``"branches"`` (one dict per branch) and ``"recipe"``. Objects
+            are given by their class, and large arrays by their shape and fingerprint.
+        """
+        numbers = self.sessions().index
+        if not -len(numbers) <= session < len(numbers):
+            raise NotInStore(f"This store has {len(numbers)} sessions.")
+        return json.loads(self.record(f"sessions/{numbers[session]:03d}/settings"))
+
     def to_csv(self, folder, discard=0, thin=1, basis="sampling") -> list:
         """Write the run as text tables.
 
@@ -629,12 +710,51 @@ class Store(Mapping):
             raise NotInStore("This store does not record the grid of the run.")
         return settings
 
+    def orbits(self, file=None):
+        """The orbits of the run, which its templates need.
+
+        Args:
+            file: The orbit file, if it does not come with lisatools. The store has its name and its
+                sha256, not the positions.
+
+        Returns:
+            Orbits: An object of the class that the run used.
+
+        Raises:
+            NotInStore: The file is needed, or the store does not record the orbits.
+            ValueError: ``file`` is not the one that the run used.
+        """
+        stored = self.record("data/orbits")
+        cls = {c.__name__: c for c in (EqualArmlengthOrbits, ESAOrbits, L1Orbits)}.get(stored["class"])
+        options = dict(frame=stored["frame"], force_backend=self._force_backend)
+        if cls is not None and stored["comes_with_lisatools"]:
+            if stored["armlength"] is not None:
+                options["armlength"] = stored["armlength"]
+            return cls(t0=stored["t0"], **options)
+        if file is None or cls is None:
+            raise NotInStore(f"The run used the orbits {self._orbit_file(stored)}, which are not in "
+                             "the store. Pass that file: orbits(file=...)")
+        if stored["sha256"] == LEFT_OUT:
+            warnings.warn("This copy of a store does not say which orbit file the run used, so yours "
+                          "is not checked.", stacklevel=2)
+        elif file_digest(file) != stored["sha256"]:
+            raise ValueError(f"{file} is not the orbit file of the run, which was "
+                             f"{self._orbit_file(stored)}.")
+        if stored["ltt_stride"] is not None:
+            options["ltt_stride"] = stored["ltt_stride"]
+        return cls(os.fspath(file), **options)
+
+    @staticmethod
+    def _orbit_file(stored):
+        return f"{stored['class']} from the file {stored['file']!r} (sha256 {stored['sha256']})"
+
     def noise_model(self, link_delays=None, modulation=None, **kwargs):
         """The noise model of the run, rebuilt from what the store records.
 
         The store records the kind of instrument noise, the light travel times, the method for the
-        wavelet variances, and the modulation of the galactic foreground. It does not record the TDI generation and the spectral shapes of the foreground and of a
-        background: those are the defaults of the stock fits unless you pass others.
+        wavelet variances, the TDI generation, and the spectral shape and the modulation of the
+        galactic foreground. In a store from before the record, the TDI generation and the shapes
+        are missing: then they are the defaults of the stock fits unless you pass others.
 
         Args:
             link_delays: Only for a run with unequal arms from before the store held the light
@@ -666,7 +786,7 @@ class Store(Mapping):
             pass
         elif kind == "UnequalArmInstrumentNoise":
             if link_delays is None:
-                link_delays = self._read(lambda b: b.read_link_delays())
+                link_delays = self._link_delays()
                 if link_delays is None:
                     raise NotInStore(
                         "The run used the light travel times of unequal arms, which are not in "
@@ -678,7 +798,10 @@ class Store(Mapping):
                         os.fspath(link_delays), stride=200, data_t0=record["data_t0"])
                 tables = (link_delays.t, link_delays.ltts) \
                     if isinstance(link_delays, LinkDelayTable) else (link_delays,)
-                if array_digest(*tables) != record["ltts_digest"]:
+                if record["ltts_digest"] == LEFT_OUT:
+                    warnings.warn("This copy of a store does not say which light travel times the "
+                                  "run used, so yours are not checked.", stacklevel=2)
+                elif array_digest(*tables) != record["ltts_digest"]:
                     raise ValueError(
                         "These light travel times are not the ones that the run used.")
             kwargs.update(instrument_component_cls=UnequalArmInstrumentNoise,
@@ -689,18 +812,39 @@ class Store(Mapping):
 
         name = record.get("galfor_modulation")
         if name:
+            if modulation is None:
+                stored = self._read(lambda b: b.read_record("noise/foreground_modulation"))
+                if stored is not None:
+                    modulation = GalForTimeModulation(name, stored["t0"], table=stored["table"])
             if not isinstance(modulation, GalForTimeModulation):
                 modulation = GalForTimeModulation(
                     os.fspath(modulation or name), t0=record["galfor_modulation_t0"])
-            if not os.path.isfile(modulation.path):
+            if modulation._given_table is None and not os.path.isfile(modulation.path):
                 raise NotInStore(f"The run used the foreground modulation {name!r}, which does "
                                  "not come with lisatools. Pass it: modulation=...")
             if array_digest(modulation._table()) != record["galfor_modulation_digest"]:
                 raise ValueError(f"{modulation.path} is not the modulation that the run used.")
             kwargs["galfor_modulation"] = modulation
+        settings = json.loads(self._read(lambda b: b.read_record("noise/settings")) or "{}")
+        for key in ("tdi_generation", "model_name", "instrument_fill_nans", "galfor_stochastic_fn",
+                    "sgwb_stochastic_fn"):
+            if isinstance(settings.get(key), (int, float, str)):
+                value = settings[key]           # the shapes are known to lisatools by their name
+                kwargs.setdefault(key, value.split(".")[-1] if isinstance(value, str) else value)
         return CompositeSensitivityBackend(
             self.domain_settings(), wdm_psd_method=record["wdm_psd_method"],
             force_backend=self._force_backend, **kwargs)
+
+    def _link_delays(self):
+        """The recorded light travel times, checked against the noise model they belong to."""
+        stored = self._read(lambda b: b.read_record("noise/light_travel_times"))
+        if stored is None:
+            return None
+        if (stored["ltts_digest"] != self._identity["ltts_digest"]
+                or stored["links"] != [str(link) for link in UNEQUAL_ARM_LINKS]):
+            raise ValueError(f"The light travel times in {self.path} do not belong to its noise "
+                             "model.")
+        return stored["delays"]
 
     def sensitivity(self, iteration=-1, walker=0, noise_model=None, **fixed):
         """The noise covariance of one walker at one iteration.
@@ -710,7 +854,7 @@ class Store(Mapping):
             walker: The walker.
             noise_model: The result of :meth:`noise_model`, which this calls when it is left out.
             **fixed: Physical parameters ``psd``, ``galfor`` or ``sgwb`` that the run did not
-                sample.
+                sample, in place of those it recorded.
 
         Returns:
             SensitivityMatrix: The covariance on the grid of the run.
@@ -724,6 +868,8 @@ class Store(Mapping):
             if name in self and name not in values:
                 sampled = self[name]._source(row, walker, 0)
                 values[name] = self[name]._to_physical(sampled[None], np.array([0]))[0]
+        levels = self._read(lambda b: b.read_record("noise/fixed_levels")) or {}
+        values = {**levels, **values}
         if "psd" not in values:
             raise NotInStore("The run kept the instrument noise fixed, and the store does not "
                              "record its level. Pass it: sensitivity(..., psd=[Soms_d, Sa_a]).")
@@ -859,8 +1005,7 @@ class Branch:
 
         Args:
             basis: ``"sampling"`` for what the fit samples, ``"physical"`` for the input of the
-                waveform. The docstrings of :mod:`lisatools.globalfit.stock.erebor.transforms`
-                give the units.
+                waveform. :meth:`units` gives their units.
         """
         if basis == "sampling":
             return list(self._parameters)
@@ -870,6 +1015,31 @@ class Branch:
             return list(self._parameters)
         return [str(name) for name in
                 getattr(self.transform, "physical_names", self.transform.output_basis)]
+
+    def units(self, basis="sampling") -> dict:
+        """The unit of each parameter, ``""`` for those without one or without a known one.
+
+        Args:
+            basis: As for :meth:`parameters`.
+        """
+        names = self.parameters(basis)
+        if basis == "physical" and self.transform is not None:
+            units = getattr(self.transform, "physical_units", [""] * len(names))
+        else:
+            units = parameter_names(self.name, names, self._given_transform, self.ndim)[1]
+        return dict(zip(names, units))
+
+    def priors(self):
+        """The prior of each sampled parameter.
+
+        Returns:
+            pandas.DataFrame: One row per parameter: ``unit``, ``prior`` (its kind; a joint prior
+            names its parameters), ``low``, ``high`` and ``period``.
+
+        Raises:
+            NotInStore: The store is from before the record.
+        """
+        return self._run.record(f"branches/{self.name}/parameters").set_index("name")
 
     def _to_physical(self, values, leaves):
         """Sampled parameters ``[source, parameter]`` as physical ones."""
@@ -1131,9 +1301,12 @@ class Branch:
             NotInStore: ``signal_gen`` is missing, or the slot is empty.
         """
         if signal_gen is None:
+            stored = self._run._read(lambda b: b.read_record("data/orbits"))
             raise NotInStore(
                 f"A store holds parameters, not templates. Pass the function that makes the "
-                f"template of {self.name!r} from its sampled parameters as signal_gen.")
+                f"template of {self.name!r} from its sampled parameters as signal_gen."
+                + (f" The run used the orbits {self._run._orbit_file(stored)}; run.orbits() gives "
+                   "them." if stored else ""))
         row, walker = self._run._row(iteration), self._run._check_walker(walker)
         values = self._source(row, walker, leaf)
         # As in the fit: only a transform with fixed values per source is applied beforehand.
@@ -1143,6 +1316,10 @@ class Branch:
         else:
             signal = signal_gen(*values)
         return _on_grid(signal, self._run.domain_settings())
+
+
+def _is_table(content) -> bool:
+    return isinstance(content, list) and bool(content) and isinstance(content[0], dict)
 
 
 def _slice(rows: range) -> slice:

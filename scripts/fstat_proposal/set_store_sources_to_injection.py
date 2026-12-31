@@ -744,7 +744,8 @@ def build_requests(f, args, branches, settings):
             raise ValueError(f"{b!r}: no chain/{b} in the main group")
         ndim = int(root["chain"][b].shape[-1])
         basis = vgb_basis_for(ndim, args.vgb_basis) if b == "vgb" else None
-        if b == "vgb" and "vgb_table" in root and root["vgb_table"].attrs["source"] == "public":
+        table = root.get("record/branches/vgb/binaries")
+        if b == "vgb" and table is not None and table.attrs["source"] == "public":
             from lisatools.globalfit.stock.erebor.vgb import PUBLIC_VGB_TABLE, load_public_vgb_table
 
             cat, path = load_public_vgb_table(), PUBLIC_VGB_TABLE

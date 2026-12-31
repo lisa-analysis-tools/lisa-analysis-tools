@@ -3653,7 +3653,7 @@ VGB_TRUTH_REL = None
 try:
     from lisatools.globalfit.stock.erebor.vgb import load_vgb_table
     # the table that the run used; a store without a record is from before the public one
-    _tab = f.get("global_fit/vgb_table")
+    _tab = f.get("global_fit/record/branches/vgb/binaries")
     _cat, _ = load_vgb_table(MOJITO_CAT_DIR, _tab.attrs["source"] if _tab is not None else "mojito")
     _v = np.asarray(_cat["vgb"]).item()
     VGB_F0 = np.asarray(_v["GW22FrequencySSBFrame"]) * 1e3   # mHz

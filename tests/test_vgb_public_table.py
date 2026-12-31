@@ -17,6 +17,7 @@ import numpy as np
 
 from lisatools.globalfit.hdfbackend import GFHDFBackend
 from lisatools.globalfit.run import check_store_vgb_table
+from lisatools.globalfit.run_record import write_binaries
 from lisatools.globalfit.stock import erebor
 from lisatools.globalfit.stock.erebor.vgb import (
     PUBLIC_VGB_TABLE,
@@ -264,10 +265,11 @@ class ContinueRun(Folder):
         backend = GFHDFBackend(path)
         with h5py.File(path, "w") as f:
             f.create_group(backend.name)
-        self.assertIsNone(backend.read_vgb_table())
+        self.assertIsNone(backend.read_record("branches/vgb/binaries"))
         info = self.info[name]
-        backend.write_vgb_table(info.table_record, info.fixed_params)
-        return backend.read_vgb_table()
+        with h5py.File(path, "a") as f:
+            write_binaries(f[backend.name], "vgb", info.table_record, info.fixed_params)
+        return backend.read_record("branches/vgb/binaries")
 
     def test_the_record(self):
         stored = self.stored("public")
