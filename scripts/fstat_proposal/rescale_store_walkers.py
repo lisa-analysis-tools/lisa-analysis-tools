@@ -72,7 +72,8 @@ only one of them is the walker axis. Every dataset is therefore matched
 against a FULL expected shape signature built from its group's own
 ``ntemps`` / ``nwalkers`` / ``nleaves_max`` / ``ndim`` attributes, and
 anything that matches no signature while still carrying an axis of length
-``nwalkers`` is a REFUSAL, not a guess -- see ``plan_rescale``.
+``nwalkers`` is a REFUSAL, not a guess -- see ``plan_rescale``. The records of
+how the run was made (:data:`RECORD_GROUPS`) are copied whole.
 
 Usage (dry run first -- nothing is written without ``--apply``)::
 
@@ -121,6 +122,13 @@ PER_WALKER_BAND_TABLES = (
     "band_shutoff_best_w", "band_shutoff_streak_w", "band_cold_logl_max_w",
     "band_cold_logl_w", "band_shutoff_reset_w", "band_cold_logl_peak_w",
 )
+
+#: Groups that record how the run was made: its grid (with the wavelet window), its noise
+#: model, the light travel times and the class and transform of each branch. Nothing in them
+#: depends on the walkers. They are copied whole and never judged by their shape: a table
+#: with one row per time column can have as many rows as the store by chance, and six links
+#: look like six walkers.
+RECORD_GROUPS = ("domain_settings", "noise_model_identity", "link_delays", "branches")
 
 
 # --------------------------------------------------------------------------
@@ -354,6 +362,14 @@ def plan_rescale(f, group, factor):
                     continue
                 classify(f"sub_backend/{branch}/{name}", obj, sig, nw_sub,
                          name)
+
+    def record(path, obj):
+        if isinstance(obj, h5py.Dataset):
+            entries.append(Entry(path, obj, None, False, "record of the run, copied whole"))
+
+    for name in RECORD_GROUPS:
+        if name in g:
+            g[name].visititems(lambda path, obj, name=name: record(f"{name}/{path}", obj))
 
     # COMPLETENESS. The loops above enumerate the layout this script knows;
     # a dataset added anywhere else would simply be dropped from the copy,
