@@ -585,6 +585,49 @@ class BranchInfoTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             fit.add_branch("line", ndim=2)  # no priors
 
+    @staticmethod
+    def _template(log10_amp, f_mhz):
+        """Stands for a template: only the names of its arguments matter here."""
+
+    def test_priors_with_the_names_of_the_parameters(self):
+        from eryn.priors import ProbDistContainer, UniformDistribution
+
+        one = UniformDistribution(0.0, 1.0)
+        for template in (self._template, None):
+            fit = self._fit()
+            fit.add_branch("line", ndim=2, signal_gen=template, priors={"log10_amp": one, "f_mhz": one})
+            self.assertIsInstance(fit.line.priors["line"], ProbDistContainer)
+            self.assertEqual(fit.line.priors["line"].key_order, ["log10_amp", "f_mhz"])
+        # names of one's own, and the dictionary with the name of the branch
+        fit = self._fit()
+        fit.add_branch("line", ndim=2, signal_gen=self._template, priors={"A": one, "f": one})
+        priors = {"line": ProbDistContainer({0: one, 1: one})}
+        fit.add_branch("other", ndim=2, priors={"other": priors["line"]})
+        self.assertIs(fit.other.priors["other"], priors["line"])
+
+    def test_wrong_priors_say_which_keys_are_right(self):
+        from eryn.priors import ProbDistContainer, UniformDistribution
+
+        one = UniformDistribution(0.0, 1.0)
+        right = r"\[0, 1\].*log10_amp, f_mhz"
+        for text, priors in (
+            (right, {"log10_amp": one, "f_hz": one}),  # misspelled
+            (right, {"log10_amp": one}),
+            (right, {0: one, 2: one}),
+            (right, {0: one, "f_mhz": one}),
+            (right, {}),
+            (right, {"lien": ProbDistContainer({0: one, 1: one})}),
+            (right, ProbDistContainer({0: one})),
+            ("the order", {"f_mhz": one, "log10_amp": one}),
+            ("the order", ProbDistContainer({"f_mhz": one, "log10_amp": one})),
+        ):
+            with self.subTest(priors=priors), self.assertRaisesRegex(ValueError, text):
+                self._fit().add_branch("line", ndim=2, signal_gen=self._template, priors=priors)
+        with self.assertRaisesRegex(ValueError, r"\[0, 1\]"):
+            self._fit().add_branch("line", ndim=2, priors={0: one})
+        with self.assertRaisesRegex(TypeError, "dict"):
+            self._fit().add_branch("line", ndim=2, priors=[one, one])
+
     def test_zero_noise_default_adjustable(self):
         from lisatools.globalfit.stock.erebor.injections import (
             SyntheticNoiseProcessingStep,
