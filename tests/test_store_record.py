@@ -376,6 +376,10 @@ class DataTest(Folder):
         for size in (1e-12, 1e-7):
             self.check(data={"factor": 1 + size})
 
+    def test_the_origin_of_the_grid_may_differ(self):
+        """Building a fit sets it to 0 or to the start of the data, as it comes."""
+        self.check(domain_settings=WDMSettings(**{**_stores.GRID, "t0": 7e6}, force_backend="cpu"))
+
     def test_other_data(self):
         for change, words in (({"data": {"factor": 1 + 1e-5}}, "rms of the channels"),
                               ({"data": {"start": 5.0}}, "start 0.0 -> 5.0"),

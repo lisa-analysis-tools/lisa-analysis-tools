@@ -172,7 +172,7 @@ def check_data(backend, general):
 
     The start, the cadence and the duration of the data must be equal, the rms of each channel up to
     :data:`SAME_RMS`, and so must the numbers that make the grid. A store without a record of its
-    data is not checked for them.
+    data is not checked for them; its noise-model identity has their start.
 
     Args:
         backend (GFHDFBackend): The store.
@@ -187,8 +187,10 @@ def check_data(backend, general):
     if grid is not None and general.domain_settings is not None:
         old, new = _grid(grid), _grid(general.domain_settings)
         for part in (lambda content: content, lambda content: content["kwargs"]):
+            # Not t0: the parts of a fit set it on the grid while they are built, to 0 or to the start
+            # of the data, so it depends on which parts there are. The start is compared below.
             numbers = {key: value for key, value in part(old).items() if np.ndim(value) == 0
-                       and not isinstance(value, dict)}
+                       and not isinstance(value, dict) and key != "t0"}
             found += [f"{key} {value} -> {part(new).get(key)}" for key, value in numbers.items()
                       if not _same(value, part(new).get(key), 1e-9)]
     old, new = backend.read_record("data/source"), _data_source(general)
