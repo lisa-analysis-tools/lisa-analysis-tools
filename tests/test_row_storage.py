@@ -217,6 +217,15 @@ class ResumeTest(Folder):
         self.assertTrue(promote_backup_if_store_unreadable(self.path))
         self.assertEqual(open_store(self.path)["gb"].kept_iterations(), [3, 4])
 
+        with h5py.File(self.path) as f:                         # row 4 is in the first place
+            chunk = f["global_fit/hot_rows/gb/chain"].id.get_chunk_info(0)
+        self.assertEqual(chunk.chunk_offset[0], 0)
+        with open(self.path, "r+b") as f:
+            f.seek(chunk.byte_offset + chunk.size // 2)
+            f.write(bytes(16))
+        with self.assertRaises(OSError):
+            _validate_resume_readable(self.path)
+
     def test_killed_at_any_moment(self):
         """The run goes on from a complete row, and loses one row at most."""
         script = os.path.join(self.folder, "crash.py")
@@ -333,6 +342,13 @@ class ToolsTest(Folder):
         self.assertEqual(open_store(self.path)["gb"].kept_iterations(), [3, 7, 9, 12, 13])
         for row in (3, 7, 9, 12, 13):
             self.assert_same_state(backend, row)
+
+    def test_going_back_before_a_row_that_was_kept(self):
+        """Row 7 was one of every 4. It comes again, as one that every 5 does not keep."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            reset_recipe_stage.main([self.path, "pe", "--iteration", "4", "--apply"])
+        add_rows(_stores.open_backend(self.path, NAMES), 8, 5)
+        self.assertEqual(open_store(self.path)["gb"].kept_iterations(), [3, 4, 9, 10, 11])
 
     def test_copies(self):
         with contextlib.redirect_stdout(io.StringIO()):

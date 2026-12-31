@@ -472,7 +472,7 @@ class WarmStartTest(Folder):
 class SurroundingsTest(unittest.TestCase):
     def test_the_environment(self):
         given = {"GB_FSTAT_REFIT_EVERY": "2", "SIGHET_TUKEY_ALPHA": "0.1", "LINE_AMPLITUD": "3",
-                 "OMP_NUM_THREADS": "1", "GB_API_TOKEN": "secret", "MY_PASSWORD": "secret",
+                 "OMP_NUM_THREADS": "1", "LINE_API_TOKEN": "secret", "GF_PASSWORD": "secret",
                  "MAIL": "me@home", "MBH_NOTE": "a\nb"}
         with mock.patch.dict(os.environ, given, clear=True):
             text = run_record.environment(["line", "mbh"])
