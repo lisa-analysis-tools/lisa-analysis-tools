@@ -11,6 +11,7 @@
 #include "domains.hpp"
 #include <string>
 #include <iostream>
+#include <exception>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
@@ -250,7 +251,13 @@ public:
     }
 
     ~GalacticGridWrap() {
-        gal_grid->free_gpu();
+        // free_gpu checks its CUDA calls with gpuErrchk, which can throw. An
+        // exception must not leave a destructor: it would end the process.
+        try {
+            gal_grid->free_gpu();
+        } catch (const std::exception &e) {
+            std::cerr << "GalacticGridWrap: " << e.what() << std::endl;
+        }
         delete gal_grid;
     }
 
