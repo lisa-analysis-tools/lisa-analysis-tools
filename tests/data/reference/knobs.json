@@ -1623,16 +1623,9 @@
   "src/lisatools/globalfit/monitor/_generator.py: os.environ.get('GF_MONITOR_USETEX', '0')"
  ],
  "GF_MOVE_TIMING": [
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
   "src/lisatools/utils/stagetimer.py: os.environ.get('GF_MOVE_TIMING', '0')"
  ],
  "GF_MOVE_TIMING_SYNC": [
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING_SYNC', '0')",
   "src/lisatools/utils/stagetimer.py: os.environ.get('GF_MOVE_TIMING_SYNC', '0')"
  ],
  "GF_PERSIST_STAGE_START": [
