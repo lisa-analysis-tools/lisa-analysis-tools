@@ -22,7 +22,7 @@ import unittest
 import numpy as np
 
 from lisatools.utils.constants import YRSID_SI
-PATH = os.environ.get("MOJITO_LIGHT_PATH", "/Users/mkatz/.mojito_cache/brickmarket/mojito_light_v1_0_0/")  # dir with catalogues/ and data/EMRI/L1/
+PATH = os.environ.get("MOJITO_LIGHT_PATH", os.path.expanduser("~/.mojito_cache/brickmarket/mojito_light_v1_0_0/"))  # dir with catalogues/ and data/EMRI/L1/
 REF = 97729089.327664          # catalogue reference epoch (MOJITO_REFERENCE_TIME)
 SRC = 1                        # catalogue ROW 1 (the L1 file index; ID field is 1-based)
 DT = 20.0

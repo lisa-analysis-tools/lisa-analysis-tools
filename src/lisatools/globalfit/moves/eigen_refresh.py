@@ -160,11 +160,10 @@ def temper_sigmas(sigmas_cold, betas):
     ``beta <= 0`` (a fully flattened rung) has no finite width; those rungs
     keep the cold sigma rather than producing ``inf``. The axis cap of
     :func:`_tables_from_info_batch` bounds the COLD sigma only: the widened
-    sigma is not re-capped here. The add/remove move caps its tempered rows
-    itself (``ResidualAddOneRemoveOneMove._eigen_tempered_rows``);
-    :class:`~lisatools.globalfit.moves.psdmove.PSDMove` uses the widened
-    sigma as returned. Either way a draw outside the prior box is rejected
-    by the prior.
+    sigma is not re-capped here. The callers do that with :func:`axis_caps`:
+    the add/remove move (``ResidualAddOneRemoveOneMove._eigen_tempered_rows``)
+    and :class:`~lisatools.globalfit.moves.psdmove.PSDMove`. A draw outside
+    the prior box is rejected by the prior.
 
     Args:
         sigmas_cold (array_like): Cold-chain sigmas; the leading axis
