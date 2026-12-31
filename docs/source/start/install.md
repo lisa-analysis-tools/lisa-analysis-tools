@@ -26,7 +26,8 @@ You need [conda](https://conda-forge.org/download/), and on a Mac the command li
 
 ```sh
 conda create -n lisatools -c conda-forge --override-channels \
-    python=3.12 cxx-compiler pkgconfig conda-forge/label/lapack_rc::liblapacke
+    python=3.12 cxx-compiler fortran-compiler cmake ninja pkgconfig \
+    conda-forge/label/lapack_rc::liblapacke
 conda activate lisatools
 
 git clone -b dev https://github.com/lisa-analysis-tools/lisa-analysis-tools.git LISAanalysistools
