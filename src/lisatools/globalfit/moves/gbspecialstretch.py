@@ -3207,7 +3207,10 @@ def _resolve_temper_cell_order(branch_name, kwarg_value, default="band"):
     and no contiguous staging slice keeps them together, so
     ``BandScheduler.column_atomic`` switches itself off. The default was
     ``"count"`` until 2026-09-25, which made the invariant an opt-in env
-    var; it is now the default and ``"count"`` warns. The v9 launchers
+    var. The constructor of the moves now takes ``"band"`` as the default
+    with vertical swaps and ``"count"`` without them, where nothing needs a
+    whole column. ``"count"`` with vertical swaps warns
+    (:meth:`GBSpecialBase._warn_if_columns_are_split`). The v9 launchers
     export ``GB_TEMPER_CELL_ORDER=band``.
 
     Args:
@@ -3234,17 +3237,11 @@ def _resolve_temper_cell_order(branch_name, kwarg_value, default="band"):
             f"temper_cell_order must be one of "
             f"{BandScheduler.CELL_ORDERS}, got {value!r}."
         )
-    if value != "band":
-        logger.warning(
-            "[GB_COLUMN] %s_TEMPER_CELL_ORDER=%r BREAKS the column rule: "
-            "under 'count' a (walker, band) column's cells are scattered "
-            "through cell_specials, so BandScheduler cannot stage or retire "
-            "them as a unit and partial columns WILL reach the computation "
-            "buffers. Use 'band' unless you are deliberately reproducing "
-            "pre-2026-09-25 scheduling.",
-            str(branch_name).upper(), value,
-        )
     return value
+
+
+#: Branches for which :meth:`GBSpecialBase._warn_if_columns_are_split` has warned.
+_SPLIT_COLUMNS_REPORTED: set = set()
 
 
 def _inmodel_accept_kernel_on() -> bool:
@@ -11320,6 +11317,25 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 "staging (%d staged)", self.name, n, int(len(out)))
         return out
 
+    def _warn_if_columns_are_split(self) -> None:
+        """Say once per branch that vertical swaps run with the cell order ``"count"``.
+
+        A vertical swap needs two temperatures of one ``(walker, band)`` column in the
+        buffer, and ``"count"`` scatters them. Nothing else needs a whole column.
+        """
+        if (
+            not getattr(self, "temper_vertical", False) or self.ntemps < 2
+            or getattr(self, "temper_cell_order", "count") == "band"
+            or self.branch_name in _SPLIT_COLUMNS_REPORTED
+        ):
+            return
+        _SPLIT_COLUMNS_REPORTED.add(self.branch_name)
+        logger.warning(
+            "[GB_COLUMN] vertical temperature swaps run with the cell order 'count', which "
+            "scatters the temperatures of a (walker, band) over the buffer: many swaps find "
+            "no partner. Set %s_TEMPER_CELL_ORDER=band.", str(self.branch_name).upper(),
+        )
+
     def _run_band_unit(self, model, band_sorter, subset, band_temps,
                        ll_change_log, prop_counts, acc_counts):
         """Drive one parity unit's cells through the sub-band buffer.
@@ -11382,6 +11398,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             _sched_specials = subset.special_band_inds[_countable]
         _sched_specials = self._staged_specials(
             _sched_specials, band_sorter.nwalkers)
+        self._warn_if_columns_are_split()
         scheduler = BandScheduler(
             _sched_specials, self.num_band_preload_total, xp=self.xp,
             cell_order=getattr(self, "temper_cell_order", "count"),
