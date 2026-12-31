@@ -1091,10 +1091,6 @@
   "src/lisatools/globalfit/run.py: os.environ.get('GB_PROPOSE_ORCHESTRATE', '0')"
  ],
  "GB_PROP_TIMING_SYNC": [
-  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
-  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
-  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
-  "src/lisatools/globalfit/moves/psdmove.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
   "src/lisatools/utils/stagetimer.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')"
  ],
  "GB_PSD_MIRROR_PARITY_PROPOSES": [
