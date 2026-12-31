@@ -236,6 +236,28 @@ REPL = [
      "# inherits it; the CLI twin is python -m lisatools.globalfit.monitor --add-info.\n"
      "# GF_MONITOR_ADD_INFO=none on the launch line drops it.\n"
      "export GF_MONITOR_ADD_INFO=${GF_MONITOR_ADD_INFO:-/shared/data/global_fit_output/gf_prod_6mo_v9_4gpu}\n", 1),
+    # ---- the lookup likelihood, exported here since 2026-10-23; the 6mo and
+    #      1yr scripts take the same values from the code defaults -------------
+    ("export SIGHET_INFOMAT_ENGINE=${SIGHET_INFOMAT_ENGINE-lookup}\n",
+     "export SIGHET_INFOMAT_ENGINE=${SIGHET_INFOMAT_ENGINE-lookup}\n"
+     "# GB_LIKELIHOOD=lookup (Settings field likelihood, GB and VGB blocks; built by\n"
+     "#   erebor.gb.build_gb_wdm_comp): the per-row GB likelihood -- RJ births /\n"
+     "#   removals and every score outside an in-model block -- runs GBGPU's fused\n"
+     "#   direct-to-WDM lookup scorer (GBLookupWDMComputations) instead of the\n"
+     "#   chunked-het kernel. Fills, swaps, the F-stat and the sig-het delegate stay\n"
+     "#   chunked-het. H100 harness (2026-10-05): 4.4 / 7.0 / 19 us per row at 180 /\n"
+     "#   360 / 720 d vs chunked 88 / 172 / 345; median 1-3e-5 nats, max 5e-3 nats\n"
+     "#   from the chunked value. Reads the GB lookup table of SIGHET_REF_BUILD=lookup.\n"
+     "#   WATCH: \"GB per-row likelihood: LOOKUP\" and \"VGB per-row likelihood: LOOKUP\"\n"
+     "#   at build. Back out on the launch line with GB_LIKELIHOOD=chunked.\n"
+     "# GB_LOOKUP_FILL=1 (field lookup_fill): with the lookup likelihood, the adds\n"
+     "#   and removals write the LOOKUP template into the residual too (GBGPU\n"
+     "#   gb_lookup_fill), so every template in the residual is the model the\n"
+     "#   likelihood scored; swaps and the F-stat grid scoring stay chunked-het\n"
+     "#   (no lookup kernel). The build line says \"fills LOOKUP\". Inert with\n"
+     "#   GB_LIKELIHOOD=chunked.\n"
+     "export GB_LIKELIHOOD=${GB_LIKELIHOOD:-lookup}\n"
+     "export GB_LOOKUP_FILL=${GB_LOOKUP_FILL:-1}\n", 1),
 ]
 for old, new, n in REPL:
     c = text.count(old)

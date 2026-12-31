@@ -23,6 +23,7 @@ tests against a synthetic store.
 
 from __future__ import annotations
 
+import ast
 import os
 import sys
 import tempfile
@@ -93,10 +94,29 @@ class MojitoInfoPathTest(unittest.TestCase):
 
     def test_the_silent_analytic_fallback_is_now_announced(self):
         """psd_truth_levels returns the round injection and says nothing;
-        with neither variable set the page has to say it instead."""
-        src = _monitor_src()
-        i = src.index("SOMS_INJ, SA_INJ = psd_truth_levels")
-        self.assertIn("MISSING.append", src[i:i + 1200])
+        with neither variable set the page has to say it instead. The
+        generator cannot be imported, so its one ``if`` statement for this
+        case is run on its own."""
+        tree = ast.parse(_monitor_src())
+        levels = next(i for i, n in enumerate(tree.body)
+                      if ast.unparse(n).startswith("SOMS_INJ, SA_INJ = psd_truth_levels("))
+        notes = [n for n in tree.body[levels:] if isinstance(n, ast.If)
+                 and ast.unparse(n.test).startswith("not (MOJITO_INFO_PATH")]
+        self.assertEqual(len(notes), 1)
+        code = compile(ast.Module(body=notes, type_ignores=[]), "note", "exec")
+        for info, data, n_notes in (("", "", 1), ("/x", "", 0), ("", "/x", 0)):
+            env = {k: v for k, v in os.environ.items() if k != "MOJITO_DATA_PATH"}
+            if data:
+                env["MOJITO_DATA_PATH"] = data
+            page = dict(os=os, MISSING=[], MOJITO_INFO_PATH=info,
+                        SOMS_INJ=1.5e-11, SA_INJ=3e-15)
+            with self.subTest(info=info, data=data), \
+                    mock.patch.dict(os.environ, env, clear=True):
+                exec(code, page)
+                self.assertEqual(len(page["MISSING"]), n_notes)
+                for note in page["MISSING"]:
+                    self.assertIn("MOJITO_INFO_PATH", note)
+                    self.assertIn("1.5e-11", note)
 
     def test_the_launcher_exports_it(self):
         sh = (Path(__file__).resolve().parents[1] / "scripts"
