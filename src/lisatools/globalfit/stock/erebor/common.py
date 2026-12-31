@@ -25,6 +25,8 @@ import logging
 import math
 import typing
 
+import numpy as np
+
 from lisatools.domains import WDMSettings
 from lisatools.sensitivity import tdi_generation_from_channel
 from lisatools.utils.device import no_gpu_reason
@@ -50,6 +52,19 @@ def cupy_available() -> bool:
             "USE_GPU=0 chooses the CPU without this message.", reason,
         )
     return not reason
+
+
+def _numpy_for_gb_moves() -> None:
+    """Give the moves of galactic binaries NumPy if CuPy is installed but has no GPU.
+
+    They make many arrays with the module-level name ``cp``, which is CuPy wherever it can be
+    imported. Without a GPU no fit of this process can use that.
+    """
+    from lisatools.globalfit.moves import gbbands, gbspecialstretch
+
+    for module in (gbbands, gbspecialstretch):
+        if module.gpu_available and no_gpu_reason():
+            module.cp = np
 
 
 # GPU_BACKEND values that mean "pick the CUDA wheel that matches this
@@ -143,6 +158,7 @@ def resolve_compute(
     if use_gpu is None:
         use_gpu = cupy_available()
     if not use_gpu:
+        _numpy_for_gb_moves()
         return None, "cpu"
     gpus = list(gpus) if gpus is not None else [0]
     return gpus, resolve_gpu_backend(gpu_backend)
