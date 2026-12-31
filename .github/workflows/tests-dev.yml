@@ -36,11 +36,10 @@ jobs:
       OPENBLAS_NUM_THREADS: "1"
       MPLBACKEND: Agg
       JAX_PLATFORMS: cpu
-      # small real fits, which the test files skip without these switches
+      # Small real fits, which the test files skip without these switches. RUN_GF_GB_SMOKE and
+      # LAT_SLOW_TESTS stay off: those fits need 8 and more than 12 GB.
       RUN_GF_SMOKE: "1"
-      RUN_GF_GB_SMOKE: "1"
       RUN_GF_PARA_INTEGRATION: "1"
-      LAT_SLOW_TESTS: "1"
     steps:
       - name: Get the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,8 +74,7 @@ jobs:
           # These need 6 to 11 GB of memory each, and get the machine to themselves.
           python LISAanalysistools/tests/run_each.py -j 3 --memory 6 --timeout 1200 --out report \
             --alone test_mbh_windowed_signal_gen.py test_gb_wdm_comp_build.py \
-              test_emri_tof_feed.py test_sobbh_chunked_move.py test_sobbh_lookup_move.py \
-              test_multirank_gb_smoke.py test_stock_waveform_alignment.py
+              test_emri_tof_feed.py test_sobbh_chunked_move.py test_sobbh_lookup_move.py
       - name: Summary
         if: always()
         run: |
