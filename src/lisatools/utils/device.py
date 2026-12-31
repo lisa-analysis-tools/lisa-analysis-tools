@@ -18,11 +18,13 @@ a ``cuda`` attribute) so call sites need no ``uses_cupy`` guards.
 
 from __future__ import annotations
 
+import functools
 from contextlib import nullcontext
 from typing import Optional, Sequence, Union
 
 __all__ = [
     "device_context",
+    "no_gpu_reason",
     "order_after_array",
     "pin_main_device",
     "current_device",
@@ -32,6 +34,28 @@ __all__ = [
     "synchronize",
     "jax_device_context",
 ]
+
+
+@functools.lru_cache(maxsize=1)
+def no_gpu_reason() -> str:
+    """Why there is no GPU to compute on, or ``""`` if there is one.
+
+    That CuPy can be imported does not say so: it can on a login node, too. This asks the CUDA
+    runtime, once per process. Do not call it before the rank has chosen its device
+    (:func:`lisatools.globalfit.communication.ranks.prepare_rank`): the runtime looks at
+    ``CUDA_VISIBLE_DEVICES`` only once.
+
+    Returns:
+        str: What CuPy says, for example ``"cudaErrorNoDevice: ..."``.
+    """
+    try:
+        import cupy
+    except ImportError:
+        return "CuPy is not installed"
+    try:
+        return "" if cupy.cuda.runtime.getDeviceCount() > 0 else "CuPy finds no device"
+    except Exception as error:  # CUDARuntimeError: no device, or a driver that is too old
+        return str(error) or type(error).__name__
 
 
 def _first_gpu(gpus: Union[int, Sequence[int], None]) -> Optional[int]:

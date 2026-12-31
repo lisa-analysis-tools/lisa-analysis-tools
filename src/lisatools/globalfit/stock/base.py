@@ -93,6 +93,7 @@ from ..engine import (
     Settings,
     Setup,
 )
+from ..loginfo import init_logger
 from ..moves import FunctionMove, Move, MoveBuildContext
 from ..recipe import Recipe, Stage
 from ..run import GlobalFitSetup
@@ -1173,6 +1174,9 @@ class StockGlobalFit(GlobalFitSetup):
             GeneralSetup: Built from :meth:`make_general_settings`.
         """
         if force or getattr(self, "_general_setup", None) is None:
+            # GeneralSetup makes the console of the log. What the settings warn about before that,
+            # such as missing data or no GPU, was lost in the first fit of a process.
+            init_logger(name="GeneralSetup", console=bool(getattr(self.general, "verbose", False)))
             self._general_setup = GeneralSetup(self.make_general_settings())
         return self._general_setup
 
