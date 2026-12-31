@@ -794,7 +794,7 @@ class ARunTest(StoreCase):
         return TDSignal(10**log10_amp * np.sin(phases),
                         TDSettings(N=cls.N, dt=cls.DT, t0=0.0, force_backend="cpu"))
 
-    def make_fit(self, delays=None, **general):
+    def make_fit(self, delays=None, line=True, **general):
         """The fit with its store in the test's folder. ``delays``: unequal arms."""
         from eryn.prior import ProbDistContainer, uniform_dist
 
@@ -817,9 +817,10 @@ class ARunTest(StoreCase):
         for name, value in general.items():
             setattr(fit.general, name, value)
         fit.psd.log_sampling, fit.galfor.log_sampling = True, False
-        fit.add_branch("line", ndim=2, signal_gen=self.line, moves=[move],
-                       priors=ProbDistContainer({"log10_amp": uniform_dist(-22.0, -20.0),
-                                                 "f_mhz": uniform_dist(2.0, 6.0)}))
+        if line:
+            fit.add_branch("line", ndim=2, signal_gen=self.line, moves=[move],
+                           priors=ProbDistContainer({"log10_amp": uniform_dist(-22.0, -20.0),
+                                                     "f_mhz": uniform_dist(2.0, 6.0)}))
         if delays is not None:
             fit.psd.instrument_component_cls = UnequalArmInstrumentNoise
             fit.psd.instrument_component_kwargs = {"ltts": delays}
@@ -935,6 +936,28 @@ class ARunTest(StoreCase):
             self.assertGreater(len(rows), 15)
             for name in rows:
                 self.assertEqual(old[name][:2].tobytes(), new[name][:2].tobytes(), name)
+
+    def test_the_coarse_likelihood_needs_only_the_store(self):
+        """Its weights belong to the noise levels at the first start, which a side file holds."""
+        def run(iterations):
+            # This likelihood is for noise only.
+            fit = self.make_fit(line=False, coarse_Q=4, coarse_fiducial="initial")
+            fit.build()
+            list(fit.sample(iterations=iterations))
+            return fit
+
+        fit = run(2)
+        side = pathlib.Path(fit.general_info.artifacts_file_dir, "coarse_wdm_initial_fiducial.npz")
+        with np.load(side) as saved:
+            levels = {name: saved[name] for name in ("psd", "galfor")}
+        weights = fit.general_info.coarse_wdm_statistic.Qeff
+        side.unlink()
+        again = run(1)
+        self.assertFalse(side.exists())
+        for name, values in levels.items():
+            np.testing.assert_array_equal(again.general_info.coarse_fiducial_params[name], values)
+        np.testing.assert_array_equal(again.general_info.coarse_wdm_statistic.Qeff, weights)
+        self.assertEqual(lisatools.open_store(self.path).iterations, 3)
 
     def test_several_ranks_write_them_once(self):
         """A head, a computing rank and a rank that only saves."""
