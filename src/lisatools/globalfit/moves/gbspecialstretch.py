@@ -11314,14 +11314,22 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Search mode only; outside it the valve does not exist and this
         is the identity.
 
+        The pairs that :meth:`_run_group_passes` has shut in THIS proposal
+        are not staged either. Their rows are not picked, so their cells
+        would never finish and would hold their slots until the unit ends:
+        with more cells than slots the open pairs behind them got no turn.
+
         Args:
             specials (xp.ndarray): Packed cell labels.
             nwalkers (int): The sorter's walker count (the packing width).
 
         Returns:
             xp.ndarray: ``specials`` without the cells of shut ``(walker, band)``
-            pairs (the move's ``_rj_band_shutoff_w``).
+            pairs (the move's ``_rj_band_shutoff_w`` and ``_group_shutoff_wb``).
         """
+        specials, _ = _drop_shut_specials(
+            specials, getattr(self, "_group_shutoff_wb", None),
+            nwalkers, self.xp)
         if not getattr(self, "search_mode", False):
             return specials
         out, n = _drop_shut_specials(
@@ -11395,6 +11403,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             _sched_specials = subset.special_band_inds[_countable]
         _sched_specials = self._staged_specials(
             _sched_specials, band_sorter.nwalkers)
+        if int(_sched_specials.shape[0]) == 0:
+            return                          # every pair of the unit is shut
         scheduler = BandScheduler(
             _sched_specials, self.num_band_preload_total, xp=self.xp,
             cell_order=getattr(self, "temper_cell_order", "count"),
