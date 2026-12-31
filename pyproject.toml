@@ -22,6 +22,9 @@ authors = [
 ]
 readme = "README.md"
 
+# In the published wheels also LICENSES_bundled.txt: publish.yml puts it there from tools/licenses/
+license-files = ["LICENSE*"]
+
 requires-python = ">= 3.12"
 
 # What the library needs. Packages for one kind of source, for the global fit, for the mojito
@@ -219,6 +222,8 @@ sdist.exclude = [
   ".pre-commit-config.yaml",
   "src/lisatools/_editable.py",
   "src/lisatools/git_version.py.in",
+  # The licences of libraries that only the wheels hold
+  "/tools/licenses/",
   # Kept in the repository only. The source distribution holds what the build needs, and
   # tools/check_wheels.py stops a release that holds more: scripts/ has the output of runs.
   "/constraints/",
