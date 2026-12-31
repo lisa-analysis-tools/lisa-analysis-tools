@@ -92,6 +92,19 @@ Persistence for the run: chains, leaf occupation, and the recipe's progress
     :show-inheritance:
     :ignore-module-all:
 
+Reading a store
++++++++++++++++++++++++
+
+``lisatools.open_store`` for everybody who wants to look at the output of a fit. The page
+:doc:`../howto/read_a_store` shows how it is used.
+
+.. automodule:: lisatools.globalfit.store
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.named_transforms
+    :members:
+
 Data in — preprocessing
 +++++++++++++++++++++++++++
 

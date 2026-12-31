@@ -1131,6 +1131,11 @@ class GBNoForegroundGlobalFit(EreborFit):
                 if gs.gb_injection_params is not None
                 else GB_INJECTION_PARAMS
             )
+            # Follow the run's compute setup. This used to be pinned to
+            # "cpu", which was harmless when the injection was a legacy
+            # per-source FD kernel but defeats the batched chunked-het
+            # generator: a whole-galaxy injection wants the GPU.
+            force_backend = gs.gpu_backend if gs.gpus is not None else "cpu"
             gs.data_processor_class = SyntheticGBProcessingStep
             gs.processor_init_kwargs = dict(
                 Tobs=self.wdm_grid[3],
@@ -1141,13 +1146,8 @@ class GBNoForegroundGlobalFit(EreborFit):
                 nchannels=gs.nchannels,
                 verbose=gs.verbose,
                 use_tdi2=tdi_generation_info(gs.tdi_chan)[0] == 2,
-                # Follow the run's compute setup. This used to be pinned to
-                # "cpu", which was harmless when the injection was a legacy
-                # per-source FD kernel but defeats the batched chunked-het
-                # generator: a whole-galaxy injection wants the GPU.
-                force_backend=(
-                    gs.gpu_backend if gs.gpus is not None else "cpu"
-                ),
+                force_backend=force_backend,
+                orbits=self.synthetic_data_orbits(gs, force_backend),
             )
             return
         raise ValueError(

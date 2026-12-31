@@ -56,7 +56,9 @@ jobs:
           git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
           bash LISAanalysistools/install.sh
       - name: Install what only the tests need
-        run: python -m pip install mpi4py pytest
+        # domania: an independent wavelet transform, for test_wdm_domania_crosscheck
+        # enchilada: the same blocks have to give the same chain, for test_single_walker_fit
+        run: python -m pip install mpi4py pytest domania "enchilada>=0.4,<0.5"
       - name: What was built
         run: |
           for d in GPUBackendTools Eryn LISAanalysistools BBHx GBGPU FastEMRIWaveforms; do

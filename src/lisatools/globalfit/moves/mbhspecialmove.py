@@ -351,8 +351,9 @@ class MBHSpecialMove(
             # TODO: need to fill in days on edges of windows
             t_start_ind = int((0.25 * YRSID_SI / 12.0 - 24.0 * 3600.0) / dt)  # 0
             if t_start_ind > len(At) - 2:
-                breakpoint()
-                raise ValueError
+                raise ValueError(
+                    f"The MBH search starts {t_start_ind * dt / 86400.0:.1f} days into the "
+                    f"data, but the data are only {_Tobs / 86400.0:.1f} days long.")
 
             t_lims = np.arange(t_start_ind, (t1.shape[0] - 1), delta) * dt
             # t_lims = np.array([0.0, 3600.0, Tobs - 3600.0, Tobs])

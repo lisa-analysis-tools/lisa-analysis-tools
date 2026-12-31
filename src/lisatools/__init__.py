@@ -14,6 +14,8 @@ Importing the package registers the LISA Analysis Tools compute backends with th
   name (``"cpu"``, ``"cuda12x"``, ...).
 - :func:`get_include`, :func:`get_cmake_module_path`: header / CMake paths for downstream
   native builds (GBGPU, BBHx, FastEMRIWaveforms).
+- :func:`~lisatools.globalfit.store.open_store`: read the output of a global fit. It is loaded
+  when it is first used.
 
 Example:
     >>> import lisatools
@@ -238,6 +240,20 @@ def get_first_backend(backend: "str | Sequence[str]") -> Backend:
 from .analysiscontainer import AnalysisContainer
 from .datacontainer import DataResidualArray
 from .sensitivity import SensitivityMatrix, get_sensitivity
+
+
+def __getattr__(name):
+    """Load what needs the global fit when it is asked for."""
+    if name == "open_store":
+        from .globalfit.store import open_store
+
+        return open_store
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted([*globals(), "open_store"])
+
 
 __all__ = [
     "AnalysisContainer",

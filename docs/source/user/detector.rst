@@ -63,9 +63,10 @@ with :class:`~lisatools.detector.L1Orbits` and ``frame="icrs"`` (the run frame).
 Stock Orbit Options
 *************************
 
-The packaged orbit files hold SSB-ecliptic positions, while the inherited default label is
-``frame="icrs"`` (see the Warning in :class:`~lisatools.detector.Orbits`); pass
-``frame="ecliptic"`` to make the label match the data.
+These orbits come with the package, in ecliptic coordinates. With ``frame="icrs"`` you get them
+in ICRS, for sky angles that are right ascension and declination. The stock global fits do that by
+themselves. The rotation has the same fixed obliquity as
+:func:`lisatools.sources.utils.ecliptic_to_icrs`, so angles and orbits go together exactly.
 
 .. autoclass:: lisatools.detector.EqualArmlengthOrbits
     :members:

@@ -1200,13 +1200,14 @@ void compute_logpdf(double* logpdf_out, int* component_index, double* points,
       if (tid == 0) {
         max_log_all = max_log_sum_arr[tid];
       }
-#ifdef __CUDACC__
       CUDA_SYNC_THREADS;
       // if ((blockIdx.x == 0) && (tid == 0)) printf("%d, %.10e\n",
       // component_here, max_log_all);
 
-      // subtract max from every value and take exp
+      // subtract max from every value and take exp (on the CPU as well, where
+      // one "thread" holds one component)
       log_sum_arr[tid] = exp(log_sum_arr[tid] - max_log_all);
+#ifdef __CUDACC__
       CUDA_SYNC_THREADS;
       for (unsigned int s = 1; s < blockDim.x; s *= 2) {
         if (tid % (2 * s) == 0) {

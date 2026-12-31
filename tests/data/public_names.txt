@@ -216,6 +216,7 @@
     MoveBuildContext
     Recipe
     Stage
+    branch_view
 [experimental] lisatools.globalfit.hdfbackend
     EMRIHDFBackend
     GBHDFBackend

@@ -9,6 +9,8 @@ User-facing recipe-layer API (one concept per level, each with a required
 * :class:`FunctionMove` — wraps a plain ``fn(model, state) -> (new_state,
   accepted)`` function (created automatically when you ``add_move`` a
   callable).
+* :func:`branch_view` — what a function needs to sample one branch: the residual
+  without it, the noise, the parameters, and ``commit`` for the new ones.
 * :class:`Stage` — one phase of the recipe (its moves propose together).
 * :class:`Recipe` — the declarative stage list AND the runtime step engine,
   one object (``fit.recipe`` is literally what runs).
@@ -37,6 +39,7 @@ Example:
         fit.run()                              # MPI run (GlobalFit.run_global_fit)
 """
 
+from .branchview import branch_view
 from .moves import FunctionMove, Move, MoveBuildContext
 from .recipe import Recipe, Stage
 
@@ -46,6 +49,7 @@ __all__ = [
     "MoveBuildContext",
     "Recipe",
     "Stage",
+    "branch_view",
 ]
 
 from ._experimental import warn_experimental  # noqa: E402
