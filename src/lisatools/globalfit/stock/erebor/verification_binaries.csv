@@ -1,0 +1,122 @@
+# Verification binaries: known binaries in the Galaxy that LISA is expected to detect.
+#
+# Source: T. Kupfer, V. Korol, T. B. Littenberg, S. Shah, E. Savalle, P. J. Groot, T. R. Marsh,
+#   M. Le Jeune, G. Nelemans, A. F. Pala, A. Petiteau, G. Ramsay, D. Steeghs and S. Babak,
+#   "LISA Galactic Binaries with Astrometry from Gaia DR3", The Astrophysical Journal 963, 100 (2024),
+#   doi:10.3847/1538-4357/ad2068, arXiv:2302.12719v3. Tables 1 and 2.
+# Origin: Kupfer et al., ApJ 963, 100 (March 2024), doi:10.3847/1538-4357/ad2068, arXiv:2302.12719v3 of 25 January 2024;
+#   positions of ZTFJ1905, SMSSJ0338, SDSSJ0106 and HD265435 from the authors' list of 19 February 2024,
+#   https://gitlab.in2p3.fr/LISA/lisa-verification-binaries (commit 7b50ad79).
+#   Table made for lisatools on 30 December 2026.
+# Licence: Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/
+# Please cite the paper if you use the table: lisatools_citations lisatools.globalfit.stock.erebor.vgb
+# Made by scripts/gb/make_public_vgb_table.py. Do not edit it by hand.
+#
+# Columns: period_s is the orbital period; the gravitational-wave frequency is 2 / period_s.
+#   ra_deg and dec_deg are ICRS. group is "verification" (seen within 3 months of LISA data) or
+#   "detectable" (within 48 months). An empty error means that the paper gives none.
+#   references are the numbers of the paper's Table 1, listed below.
+#
+# Changed from the paper:
+#   - The positions are converted from Galactic coordinates.
+#   - Four positions are misprinted in Table 1. Their right ascension and declination are those of the
+#     authors' own list, https://gitlab.in2p3.fr/LISA/lisa-verification-binaries (commit 7b50ad79):
+#       ZTFJ1905: latitude and longitude are swapped and in radians.
+#       SMSSJ0338: the sign of the declination was lost; SMSS is a southern survey.
+#       SDSSJ0106: the position is that of SDSS J0822.
+#       HD265435: the position is that of another binary, ZTF J2055.
+#   - TIC378898110 is in both groups of Table 1 and appears once here, as detectable.
+#
+# Assumed. The column "assumed" names the columns of a row that are not measured:
+#   - Values in brackets in the paper are assumed there, and are taken as they are.
+#   - Where the paper gives a range, the middle is taken; where it gives a lower limit, the limit.
+#   - polarization_deg and phase_deg are unknown for every binary: the middle of their range.
+#   - The table has no change of the frequency. lisatools uses the one that gravitational waves alone
+#     cause for the two masses. Binaries that exchange mass (AMCVn, UCXB) can have another one.
+#
+# References:
+#   [1] Strohmayer 2005, doi:10.1086/430439
+#   [2] Roelofs et al. 2010, doi:10.1088/2041-8205/711/2/L138
+#   [3] Burdge et al. 2019, doi:10.1038/s41586-019-1403-0
+#   [4] Burdge et al. 2020, doi:10.3847/2041-8213/abca91
+#   [5] Ramsay et al. 2002, doi:10.1046/j.1365-8711.2002.05471.x
+#   [6] Espaillat et al. 2005, doi:10.1086/427959
+#   [7] Brown et al. 2011, doi:10.1088/2041-8205/737/1/L23
+#   [8] Hermes et al. 2012, doi:10.1088/2041-8205/757/2/L21
+#   [9] Burdge et al. 2020, doi:10.3847/1538-4357/abc261
+#   [10] Green et al. 2018, doi:10.1093/mnras/sty1008
+#   [11] Skillman et al. 1999, doi:10.1086/316437
+#   [12] Roelofs et al. 2006, doi:10.1111/j.1365-2966.2005.09727.x
+#   [13] Fontaine et al. 2011, doi:10.1088/0004-637X/726/2/92
+#   [14] Kupfer et al. 2015, doi:10.1093/mnras/stv1609
+#   [15] Patterson et al. 2002, doi:10.1086/339450
+#   [16] Roelofs et al. 2007, doi:10.1086/520491
+#   [17] Brown et al. 2016, doi:10.3847/0004-637X/824/1/46
+#   [18] Kilic et al. 2014, doi:10.1093/mnrasl/slu093
+#   [19] Kosakowski et al. 2023, doi:10.3847/1538-4357/ad0ce9
+#   [20] Brown et al. 2022, doi:10.3847/1538-4357/ac72ac
+#   [21] Provencal et al. 1997, doi:10.1086/303971
+#   [22] Kilic et al. 2021, doi:10.3847/2041-8213/ac1e2b
+#   [23] Anderson et al. 2005, doi:10.1086/491587
+#   [24] Stella et al. 1987, doi:10.1086/184811
+#   [25] Chen et al. 2020, doi:10.3847/2041-8213/abae66
+#   [26] Burdge et al. 2023, doi:10.3847/2041-8213/ace7cf
+#   [27] Brown et al. 2020, doi:10.3847/2041-8213/ab8228
+#   [28] Burdge et al. 2019, doi:10.3847/2041-8213/ab53e5
+#   [29] Levitan et al. 2014, doi:10.1088/0004-637X/785/2/114
+#   [30] Green et al. 2024, doi:10.1093/mnras/stad3412
+#   [31] Wevers et al. 2016, doi:10.1093/mnrasl/slw141
+#   [32] Wood et al. 2002, doi:10.1046/j.1365-8711.2002.05484.x
+#   [33] Levitan et al. 2011, doi:10.1088/0004-637X/739/2/68
+#   [34] Howell et al. 1991, doi:10.1086/132819
+#   [35] Groot et al. 2001, doi:10.1086/323605
+#   [36] Kilic et al. 2011, doi:10.1111/j.1745-3933.2011.01044.x
+#   [37] Kilic et al. 2011, doi:10.1111/j.1745-3933.2011.01165.x
+#   [38] Kosakowski et al. 2023, doi:10.3847/1538-4357/acd187
+#   [39] Kilic et al. 2017, doi:10.1093/mnras/stx1886
+#   [40] Breedt et al. 2017, doi:10.1093/mnras/stx430
+#   [41] Brown et al. 2010, doi:10.1088/0004-637X/723/2/1072
+#   [42] Geier et al. 2013, doi:10.1051/0004-6361/201321395
+#   [43] Chandra et al. 2021, doi:10.3847/1538-4357/ac2145
+#   [44] Pelisoli et al. 2021, doi:10.1038/s41550-021-01413-0
+name,type,group,period_s,period_error_s,ra_deg,dec_deg,m1_msun,m2_msun,distance_pc,distance_error_pc,inclination_deg,polarization_deg,phase_deg,assumed,references
+HM Cnc,AMCVn,verification,321.529129,1e-05,121.5956,15.4586,0.55,0.27,7500,,38,90,180,distance_pc polarization_deg phase_deg,1 2
+ZTFJ1539,DWD,verification,414.7915404,2.9e-06,234.8839,50.4607,0.61,0.21,2469,1253,84.15,90,180,polarization_deg phase_deg,3
+ZTFJ2243,DWD,verification,527.934890,3.2e-05,340.9290,52.7016,0.349,0.384,1756,726,81.88,90,180,polarization_deg phase_deg,4
+V407 Vul,AMCVn,verification,569.396230,0.000126,288.6087,24.9457,0.8,0.177,2089,684,60,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,5
+ES Cet,AMCVn,verification,620.21125,0.0003,30.2177,-9.4088,0.8,0.161,1779,234,60,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,6
+SDSSJ0651,DWD,verification,765.206543,5.5e-05,102.8889,28.7398,0.247,0.49,958,370,86.9,90,180,polarization_deg phase_deg,7 8
+ZTFJ0538,DWD,verification,866.60331,0.00016,84.5113,19.8841,0.45,0.32,999,366,85.43,90,180,polarization_deg phase_deg,9
+SDSSJ1351,AMCVn,verification,939.0,7.2,207.9769,-6.7191,0.8,0.1,1530,755,60,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,10
+AM CVn,AMCVn,verification,1028.7322,0.0003,188.7276,37.6289,0.68,0.125,302,3,43,90,180,polarization_deg phase_deg,11 12
+ZTFJ1905,AMCVn,verification,1032.16441,0.00062,286.2972,31.5757,0.8,0.09,697,605,70,90,180,m1_msun m2_msun polarization_deg phase_deg,9
+SDSSJ1908,AMCVn,verification,1085.108,0.001,287.0711,39.6767,0.8,0.085,977,32,15,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,13 14
+HP Lib,AMCVn,verification,1102.70,0.05,233.9712,-14.2200,0.645,0.068,280,3,30,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,15 16
+SDSSJ0935,DWD,verification,1188,42,143.7789,44.1852,0.312,0.75,395,203,60,90,180,inclination_deg polarization_deg phase_deg,17 18
+J0526+5934,DWD,verification,1230.37467,7e-05,81.5433,59.5793,0.378,0.887,845,68,57.1,90,180,polarization_deg phase_deg,19
+J1239-2041,DWD,verification,1350.432,11.232,189.9598,-20.6951,0.291,0.68,972,272,71,90,180,polarization_deg phase_deg,20
+CR Boo,AMCVn,verification,1471.3056,0.05,207.2301,7.9600,0.885,0.066,351,5,30,90,180,m1_msun m2_msun polarization_deg phase_deg,16 21
+SDSSJ0634,DWD,verification,1591.4,28.9,98.7079,38.0645,0.452,0.209,433,16,37,90,180,polarization_deg phase_deg,22
+V803 Cen,AMCVn,verification,1596.4,1.2,200.9355,-41.7415,0.975,0.084,287,5,13.5,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,16 23
+4U1820-30,UCXB,detectable,685,4,275.9204,-30.3603,1.4,0.069,7972,277,60,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,24 25
+ZTFJ0127,DWD,detectable,822.680314,4.3e-05,21.9483,52.9704,0.75,0.19,1283,603,82.5,90,180,inclination_deg polarization_deg phase_deg,26
+SDSSJ2322,DWD,detectable,1201.4,5.9,350.6258,5.1617,0.34,0.17,859,206,60,90,180,m2_msun inclination_deg polarization_deg phase_deg,27
+PTFJ0533,DWD,detectable,1233.97298,0.00017,83.3836,2.1532,0.652,0.167,1173,390,72.8,90,180,polarization_deg phase_deg,28
+ZTFJ2029,DWD,detectable,1252.056499,4.1e-05,307.3429,15.5752,0.32,0.3,1095,644,86.64,90,180,polarization_deg phase_deg,9
+PTF1J1919,AMCVn,detectable,1347.354,0.02,289.7716,48.2517,0.8,0.066,1364,471,60,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,29
+TIC378898110,AMCVn,detectable,1347.96,,180.9110,-60.3802,0.8,0.1,309,2,74,90,180,m1_msun m2_msun polarization_deg phase_deg,30
+CXOGBSJ1751,AMCVn,detectable,1374.0,0.6,267.7819,-29.6771,0.8,0.064,1128,258,60,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,31
+ZTFJ0722,DWD,detectable,1422.548655,7.1e-05,110.5896,-18.6585,0.38,0.33,1461,785,89.66,90,180,polarization_deg phase_deg,9
+KL Dra,AMCVn,detectable,1501.806,0.03,291.1594,59.6963,0.76,0.057,930,91,60,90,180,inclination_deg polarization_deg phase_deg,32
+PTF1J0719,AMCVn,detectable,1606.2,1.2,109.8005,48.9762,0.8,0.053,840,201,60,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,33
+CP Eri,AMCVn,detectable,1740,84,47.6366,-9.7517,0.8,0.049,747,203,60,90,180,m1_msun m2_msun inclination_deg polarization_deg phase_deg,34 35
+SMSSJ0338,DWD,detectable,1836.1,31.9,54.5673,-81.6583,0.23,0.38,536,16,69,90,180,polarization_deg phase_deg,21
+J2322+2103,DWD,detectable,1918.08,21.60,350.5363,21.0647,0.291,0.75,1134,386,60,90,180,inclination_deg polarization_deg phase_deg,20
+SDSSJ0106,DWD,detectable,2345.76,1.73,16.7392,-10.0009,0.188,0.57,824,441,67,90,180,polarization_deg phase_deg,36
+SDSSJ1630,DWD,detectable,2388.0,6.0,247.6274,42.5516,0.298,0.76,848,167,60,90,180,inclination_deg polarization_deg phase_deg,37
+J1526-2711,DWD,detectable,2417.645,37.930,231.5046,-27.1992,0.37,0.4,625,75,60,90,180,m2_msun inclination_deg polarization_deg phase_deg,38
+SDSSJ1235,DWD,detectable,2970.432,4.320,188.9577,15.7219,0.35,0.27,446,28,27,90,180,polarization_deg phase_deg,39 40
+SDSSJ0923,DWD,detectable,3883.68,43.20,140.9402,30.4681,0.275,0.76,288,5,60,90,180,inclination_deg polarization_deg phase_deg,41
+CD-30 11223,sdB,detectable,4231.791855,0.000155,212.8173,-30.8844,0.54,0.79,355,7,82.9,90,180,polarization_deg phase_deg,42
+SDSSJ1337,DWD,detectable,5942.952,0.3,204.3553,39.8772,0.51,0.32,114,1,13,90,180,polarization_deg phase_deg,43
+HD265435,sdB,detectable,5945.917432,0.00028,103.3512,33.0595,0.63,1.01,461,12,64,90,180,polarization_deg phase_deg,44
