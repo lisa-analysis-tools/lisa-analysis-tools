@@ -5,6 +5,11 @@ CHOICES = {
     # estimation: the grid of the whole Galaxy, used in 4.5 % of the birth proposals, is left out;
     # its fit takes hours and 17 GB of every GPU. All these births come from the grid on the residual.
     "GB_PE_RJ_FSTAT_RESIDUAL_SPLIT": "1",
+    # EMRIs: keep more modes. In October 1e-3, which shifts the distance by 0.5 to 1.5 posterior
+    # widths at SNR 50. For now, to be discussed with the group. A template takes about 15 % longer
+    # in batches on an H100. For an EMRI that plunges inside the data (two of them in the 1-year
+    # run) the time is not measured; the setting of October comes back with --set EMRI_EPS=1e-3.
+    "EMRI_EPS": "1e-5",
 }
 
 
