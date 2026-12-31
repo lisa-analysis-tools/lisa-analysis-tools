@@ -158,7 +158,7 @@ class ObservableDrawTest(unittest.TestCase):
             gauss = (-0.5 * float(d @ np.linalg.inv(cov) @ d)
                      - 0.5 * np.log(np.linalg.det(2 * np.pi * cov)))
             jac = float(np.asarray(m.log_jacobian(X0))[0])
-            self.assertAlmostEqual(float(lp[0]), gauss - jac, places=6)
+            self.assertAlmostEqual(float(lp[0]), gauss - jac - np.log(1e3), places=6)
             # and the wrong sign is far away, so this is a real test
             self.assertGreater(abs(2 * jac), 10.0)
 
@@ -178,11 +178,29 @@ class ObservableDrawTest(unittest.TestCase):
             y = np.asarray(m.from_internal(z))
             log_h = (-0.5 * np.sum(((z - z0) / sd) ** 2, axis=1)
                      - np.sum(np.log(sd)) - 4.5 * np.log(2 * np.pi))
-            log_w = (c.logpdf(y) + np.asarray(m.log_jacobian(y)) - log_h)
+            # log_jacobian leaves out the factor between mHz and Hz
+            log_w = (c.logpdf(y) + np.asarray(m.log_jacobian(y)) + np.log(1e3) - log_h)
             integral = float(np.mean(np.exp(log_w)))
             # Monte Carlo, so a tolerance rather than an equality -- but a
             # flipped Jacobian sign lands this near e^64, not near 1.02.
             self.assertAlmostEqual(integral, 1.0, delta=0.02)
+
+    def test_the_density_is_normalized_in_the_sampled_parameters(self):
+        """From draws and densities alone, without the Jacobian of the map.
+
+        The mean of ``h / q`` over draws from ``q`` is 1 for every normalized
+        ``h``, here a Gaussian narrower than the draws. A birth or death is
+        accepted with ``q`` itself, so a constant factor counts.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            c, _, _, _ = _flagship_component(tmp)
+            x = c.rvs(20000)
+            scale = x.std(axis=0)
+            d = (x - x.mean(axis=0)) / scale
+            cov = 0.6 * np.cov(d.T)
+            log_h = (-0.5 * np.einsum("ni,ij,nj->n", d, np.linalg.inv(cov), d)
+                     - 0.5 * np.linalg.slogdet(2 * np.pi * cov)[1] - np.log(scale).sum())
+            self.assertAlmostEqual(float(np.mean(np.exp(log_h - c.logpdf(x)))), 1.0, delta=0.05)
 
     def test_draws_are_self_consistent_between_rvs_and_logpdf(self):
         """logpdf must be finite at every point rvs produces."""
