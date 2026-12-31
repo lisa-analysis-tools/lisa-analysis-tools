@@ -3,7 +3,11 @@
 The data come from the frequency-domain kernel (``SyntheticGBProcessingStep``), the template
 from the kernels that score a binary (``GB_LIKELIHOOD`` lookup or chunked). Until August 2026
 the data came from another code, and 0.7 per cent of the signal was left. Now it is a millionth,
-all of it at the ends of the data, which the fits leave out in part (``edge_crop_wavelets``).
+much of it near the ends of the data (the fits leave out the first and last 20 time layers).
+
+The other sources, measured the same way in December 2026 (90 days, one source each): massive
+black hole binaries 0, stellar-mass binaries 1e-7, EMRIs 1e-6 of the power. Their data come from
+the generators that ``test_stock_waveform_alignment.py`` compares with the templates.
 """
 
 import types

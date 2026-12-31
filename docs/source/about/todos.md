@@ -27,12 +27,6 @@ amplitude has passed through zero. One case is left: on a curved envelope, two z
 below 1e-7, `tests/test_zero_crossing.py`).
 *To settle it:* spline the real and imaginary part instead, if a coarser grid ever needs it.
 
-**Is the synthetic data now consistent with the analysis templates?**
-Synthetic galactic binaries used to differ from the analysis template by about 0.7 %. Both
-now come from the same family of kernels, which should have removed the difference
-(`globalfit/stock/erebor/injections.py`).
-*To settle it:* measure the starting log-likelihood of a synthetic fit at the injected values.
-
 ## Global fit
 
 **Which F-statistic grid should parameter estimation use?**
