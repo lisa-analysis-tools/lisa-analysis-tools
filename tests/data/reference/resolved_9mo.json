@@ -543,6 +543,11 @@
      "-1.5707863267948965",
      "1.5707863267948965"
     ],
+    "detached_mc_lims": [
+     "0.1",
+     "1.0"
+    ],
+    "detached_ratio_width": "0.05",
     "dist_lims": [
      "0.001",
      "40.0"
@@ -680,7 +685,13 @@
     "subtract_out_of_band": false,
     "t0": null,
     "tdi_setup": "XYZ",
+    "transferring_mc_lims": [
+     "0.05",
+     "0.35"
+    ],
+    "transferring_share": "0.5",
     "transform": null,
+    "two_group_prior": false,
     "use_astrophysical_f0_mc_prior": true,
     "use_chirp_mass": true,
     "use_galaxy_prior": true,
@@ -938,6 +949,11 @@
     "cap_stagger": false,
     "chirp_mass_basis": true,
     "delta_lims": [],
+    "detached_mc_lims": [
+     "0.1",
+     "1.0"
+    ],
+    "detached_ratio_width": "0.05",
     "dist_lims": [
      "0.001",
      "40.0"
@@ -1049,7 +1065,13 @@
     "table": "auto",
     "table_record": null,
     "tdi_setup": "XYZ",
+    "transferring_mc_lims": [
+     "0.05",
+     "0.35"
+    ],
+    "transferring_share": "0.5",
     "transform": null,
+    "two_group_prior": false,
     "use_astrophysical_f0_mc_prior": false,
     "use_chirp_mass": false,
     "use_galaxy_prior": true,

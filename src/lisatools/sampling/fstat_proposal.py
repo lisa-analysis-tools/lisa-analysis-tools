@@ -2877,7 +2877,7 @@ class UniformFloorMixture:
 
 def make_gb_rj_birth_container(intrinsic_dist, A_lims, use_cupy: bool = False,
                                fdot_astro_ratio_max=None, dist_lims=None,
-                               ratio_tight=None, tobs=None, mc_lims=None):
+                               ratio_tight=None, tobs=None, mc_lims=None, groups=None):
     """Wrap a 4-D intrinsic proposal into the 8/9-column GB RJ birth container.
 
     Mirrors the stock GMM birth container
@@ -2929,6 +2929,7 @@ def make_gb_rj_birth_container(intrinsic_dist, A_lims, use_cupy: bool = False,
             (the ``f_mid`` shear), pass ``1.0 / df``.
         mc_lims (sequence of float, optional): Chirp-mass prior box for
             :class:`FdotAxisBirth`; ``None`` -> ``[0.001, 1.0]``.
+        groups (TwoGroupPrior, optional): Forwarded to :class:`FdotAxisBirth`.
 
     Returns:
         eryn.priors.ProbDistContainer or RatioTightenedBirth: The birth container.
@@ -2975,7 +2976,7 @@ def make_gb_rj_birth_container(intrinsic_dist, A_lims, use_cupy: bool = False,
         priors_in[("f0", "Mc", "fdot_astro_ratio", "alpha", "sin_delta")] = (
             FdotAxisBirth(intrinsic_dist, tobs=float(tobs),
                           mc_lo=float(_mc[0]), mc_hi=float(_mc[-1]),
-                          ratio_max=M, use_cupy=use_cupy))
+                          ratio_max=M, use_cupy=use_cupy, groups=groups))
     else:
         priors_in[("f0", "Mc", "alpha", "sin_delta")] = intrinsic_dist
         if M is not None:
@@ -3208,6 +3209,9 @@ class FdotAxisBirth:
         seed (int, optional): RNG seed for the ``Mc`` draw. Default ``None``.
         use_cupy (bool, optional): Array module when no input fixes it.
             Default ``False``.
+        groups (TwoGroupPrior, optional): Draw ``Mc`` from this prior at the
+            drawn ``fdot`` (:meth:`~lisatools.sampling.gb_two_groups.TwoGroupPrior.draw_mc`)
+            instead of uniformly. Default ``None``.
         _defect (str, optional): Test-only defect name from :attr:`DEFECTS`.
             Default ``None``.
 
@@ -3228,7 +3232,7 @@ class FdotAxisBirth:
                "shear_rvs_only", "mc_full_box_rvs")
 
     def __init__(self, grid4, *, tobs, mc_lo, mc_hi, ratio_max,
-                 shear=0.5, seed=None, use_cupy=False, _defect=None):
+                 shear=0.5, seed=None, use_cupy=False, groups=None, _defect=None):
         if _defect not in self.DEFECTS:
             raise ValueError(
                 f"unknown _defect {_defect!r}; expected one of {self.DEFECTS}")
@@ -3239,6 +3243,7 @@ class FdotAxisBirth:
         self.M = float(ratio_max)
         self.shear = float(shear)
         self.use_cupy = bool(use_cupy)
+        self.groups = groups
         self._defect = _defect
         self._rng = np.random.default_rng(seed)
 
@@ -3323,7 +3328,11 @@ class FdotAxisBirth:
         # Mc is the FIBER coordinate: the likelihood is flat along it, so
         # it is prior-set rather than grid-informed. Uniform on the
         # feasible interval, which is exactly the set where |r| <= M.
-        mc = floor + xp.asarray(self._rng.random(n)) * (self.mc_hi - floor)
+        u = xp.asarray(self._rng.random(n))
+        if self.groups is None:
+            mc = floor + u * (self.mc_hi - floor)
+        else:
+            mc = self.groups.draw_mc(fdot, f0_hz, u)
         r = r_from_fdot(fdot, f0_hz, mc)
         out = xp.zeros((n, 5), dtype=xp.float64)
         out[:, 0] = f0_hz * 1e3
@@ -3363,6 +3372,9 @@ class FdotAxisBirth:
         q = xp.stack([f_mid_mHz, fdot, x[:, 3], x[:, 4]], axis=-1)
         with np.errstate(divide="ignore", invalid="ignore"):
             lp = xp.asarray(self.grid4.logpdf(q), dtype=xp.float64)
+            if self.groups is not None:
+                lp = lp + self.groups.logpdf_mc(mc, fdot, f0_hz) + xp.log(g)
+                return xp.where(xp.isfinite(lp), lp, -xp.inf)
             floor = self._floor(fdot, f0_hz, side="logpdf")
             width = self.mc_hi - floor
             if self._defect != "omit_mcwidth":

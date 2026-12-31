@@ -141,6 +141,7 @@ from eryn.utils import PeriodicContainer
 from eryn.utils.utility import groups_from_inds
 
 from ...diagnostic import inner_product
+from ...sampling.gb_two_groups import TwoGroupPrior, two_group_prior, without_groups
 from ...sampling.prior import FullGaussianMixtureModel, GBPriorWrap
 from ...sampling.gb_observable_basis import (
     OBSERVABLE_CD_FLOORS,
@@ -17672,6 +17673,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         for cols, dist in self.gpu_priors[self.branch_name].priors:
             if len(cols) == 1 and isinstance(dist, UniformDistribution):
                 info[int(cols[0])] = 12.0 / (float(dist.maximum) - float(dist.minimum)) ** 2
+            elif isinstance(dist, TwoGroupPrior):
+                info[np.asarray(cols)] = dist.information()
         if self._dist_col is not None:
             info[self._dist_col] = 0.0
         return self.xp.asarray(info)
@@ -18569,6 +18572,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         Order of the branches: the sky-Doppler jump when
         :meth:`_doppler_jump_should_fire` (``GB_DOPPLER_JUMP_EVERY``, off);
+        with the two-group prior, in ``GB_TWO_GROUP_STEP_FRACTION`` (0.2) of the
+        repeats, :meth:`~lisatools.sampling.gb_two_groups.TwoGroupPrior.step`;
         the observable step (:meth:`_maybe_observable_proposal`, the 9mo /
         12mo path); group stretch; else the info-matrix jump
         ``coords + jump_factor * dy * s`` with ``dy`` the factor contracted
@@ -18603,6 +18608,14 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         if self._doppler_jump_should_fire(coords):
             self._last_im_kind = "doppler"
             return self._doppler_jump_proposal(coords)
+        # A new frequency derivative with a chirp mass that fits it: the one step
+        # that changes the group of a binary. Only with the two-group prior.
+        groups = two_group_prior(self.gpu_priors.get(self.branch_name))
+        if groups is not None and np.random.rand() < _observable_knob(
+                "GB_TWO_GROUP_STEP_FRACTION", 0.2):
+            self._last_im_kind = "two_groups"
+            self._last_obs_axis_pick = None
+            return groups.step(coords, xp.random.rand(coords.shape[0], 4), 1.0 / self.df)
         obs = self._maybe_observable_proposal(coords, chol, band_sorter,
                                               source_ids)
         if obs is not None:
@@ -38191,6 +38204,7 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
             seed=self._birth_seed(k),
             # this move's own floor on a load; None = the cache as fitted
             peak_min_F=(None if stacked is not None else _own_F),
+            groups=two_group_prior(self.priors[self.branch_name]),
         )
         # Zero peaks (or a stage that produced nothing): the epoch stays
         # COMPLETE so this does not turn into a refit loop, and
@@ -38713,6 +38727,9 @@ def _gb_fdot_astro_ratio_max(move):
         return None
     priors = getattr(move, "priors", None)
     cont = priors.get(move.branch_name) if isinstance(priors, dict) else None
+    groups = two_group_prior(cont)
+    if groups is not None:
+        return groups.ratio_max
     d = getattr(cont, "priors_in", {}).get("fdot_astro_ratio") if cont else None
     return float(d.maximum) if d is not None else None
 
@@ -38789,7 +38806,7 @@ class GBSpecialRJSerialSearchMCMC(GBSpecialBase):
         if _gb_sampling_third_name(self) != "Mc":
             return get_fdot_mojito(f0_max, sign="-"), get_fdot_mojito(f0_max, sign="+")
         pr = self.priors[self.branch_name].priors_in
-        gmm = pr.get(("f0", "Mc"))
+        gmm = pr.get(("f0", "Mc")) or two_group_prior(self.priors[self.branch_name])
         if gmm is not None and getattr(gmm, "mc_lims", None) is not None:
             lo, hi = gmm.mc_lims
         elif "Mc" in pr:
@@ -38816,7 +38833,7 @@ class GBSpecialRJSerialSearchMCMC(GBSpecialBase):
         """
         third = _gb_sampling_third_name(self)
         uc = self.backend.uses_cupy
-        src = deepcopy(priors_global)[self.branch_name].priors_in
+        src = without_groups(deepcopy(priors_global)[self.branch_name].priors_in, uc)
         out = {}
         for key, dist in src.items():
             if key in ("f0", "fdot", "Mc", ("f0", "Mc"), ("f0", "fdot")):
@@ -39157,7 +39174,7 @@ def _para_mc_lims(move):
         tuple[float, float]: ``(Mc_min, Mc_max)``.
     """
     pr = move.priors[move.branch_name].priors_in
-    gmm = pr.get(("f0", "Mc"))
+    gmm = pr.get(("f0", "Mc")) or two_group_prior(move.priors[move.branch_name])
     if gmm is not None and getattr(gmm, "mc_lims", None) is not None:
         lo, hi = gmm.mc_lims
     elif "Mc" in pr:

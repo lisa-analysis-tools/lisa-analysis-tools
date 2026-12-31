@@ -1466,6 +1466,9 @@
  "GB_TEMPER_VERT_ADAPT_EVERY": [
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_TEMPER_VERT_ADAPT_EVERY', '1')"
  ],
+ "GB_TWO_GROUP_PRIOR": [
+  "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_TWO_GROUP_PRIOR', False, bool)"
+ ],
  "GB_UNIT_POOL_LOG_EVERY": [
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_UNIT_POOL_LOG_EVERY', '25')"
  ],

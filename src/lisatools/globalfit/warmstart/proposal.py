@@ -223,6 +223,10 @@ class WarmStartComponents:
             construction).
         gmm_ncomp (array-like, optional): Per-cluster component counts of a
             mixture set (partitions the flat component arrays).
+        groups (TwoGroupPrior, optional): The run's two-group prior. The chirp
+            mass is then left out of the components and drawn from this prior at
+            the drawn ``fdot``. For ``basis="observable"`` only; ignored for a
+            sampling set.
 
     Attributes:
         weights (np.ndarray): ``(n,)`` normalized mixture weights.
@@ -268,7 +272,7 @@ class WarmStartComponents:
                  mult=None, n_members=None, island_id=None,
                  f0_window_edges=None, meta: typing.Optional[dict] = None,
                  use_cupy: bool = False, seed: typing.Optional[int] = None,
-                 basis: str = "sampling", map_params=None, gmm_ncomp=None):
+                 basis: str = "sampling", map_params=None, gmm_ncomp=None, groups=None):
         if basis not in ("sampling", "observable"):
             raise ValueError(
                 f"basis must be 'sampling' or 'observable', got {basis!r}")
@@ -295,6 +299,13 @@ class WarmStartComponents:
             self.obs_map = _wb.build_map_from_stored_params(self._map_params)
         means = np.array(means, dtype=np.float64, copy=True)
         covs = np.array(covs, dtype=np.float64, copy=True)
+        self.groups = groups if self.basis == "observable" else None
+        if self.groups is not None:
+            # the marginal over the chirp mass; a standard normal keeps its place
+            fiber = self.obs_map.FIBER_INDEX
+            means[:, fiber] = covs[:, fiber, :] = covs[:, :, fiber] = 0.0
+            covs[:, fiber, fiber] = 1.0
+            bounded_cols = {c: lim for c, lim in (bounded_cols or {}).items() if int(c) != fiber}
         p = np.asarray(p, dtype=np.float64).ravel()
         if means.ndim != 2 or means.shape[1] != self.ndim:
             raise ValueError(
@@ -819,6 +830,10 @@ class WarmStartComponents:
                 # circular columns pass through the map untouched (indices
                 # 3/5/6 are identical in both bases), so wrapping them
                 # above is equivalent to wrapping them after.
+                if self.groups is not None:
+                    draws[:, self.obs_map.FIBER_INDEX] = self.groups.draw_mc(
+                        draws[:, 2], draws[:, 1] - self.obs_map._c_t * draws[:, 2],
+                        self._rng.random(n_mix))
                 draws = np.asarray(self.obs_map.from_internal(draws),
                                    dtype=np.float64)
             out[~is_floor] = draws
@@ -861,10 +876,16 @@ class WarmStartComponents:
             from . import basis as _wb
 
             z = self.obs_map.to_internal(x)
+            lp_z = 0.0
+            if self.groups is not None:
+                fiber = self.obs_map.FIBER_INDEX
+                lp_z = (self.groups.logpdf_mc(z[:, fiber], z[:, 2], x[:, 1] * 1e-3)
+                        + 0.5 * np.log(2.0 * np.pi))    # of the standard normal at 0
+                z[:, fiber] = 0.0
             # ln q_y(y) = ln q_z(z(y)) - ln|dy/dz|  -- see
             # basis.log_density_to_sampling for why it subtracts.
             lp_mix = _wb.log_density_to_sampling(
-                self._mixture_logpdf(z), x, self.obs_map)
+                self._mixture_logpdf(z) + lp_z, x, self.obs_map)
             lp_mix = xp.asarray(lp_mix)
         else:
             lp_mix = self._mixture_logpdf(x)

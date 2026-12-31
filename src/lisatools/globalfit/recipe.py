@@ -94,6 +94,7 @@ from lisatools.domains import FDSettings, WDMSettings
 from eryn.moves.tempering import TemperatureControl, make_ladder
 from eryn.prior import ProbDistContainer
 
+from ..sampling.gb_two_groups import two_group_prior
 from ..sources.utils import icrs_to_ecliptic, evolve_galactic_binary
 from ..utils.deprecation import deprecated
 from ..utils.utility import asnumpy
@@ -7643,6 +7644,7 @@ def build_gb_moves(
         floor_box=(_warm_floor_lo, _warm_floor_hi),
         floor_eps=float(os.environ.get("GB_WARM_START_FLOOR_EPS", "0.05")),
         p_floor=float(os.environ.get("GB_WARM_START_P_FLOOR", "0")),
+        groups=two_group_prior(priors["gb"]),
     )
     if include_search and _warm_path:
         from .warmstart.proposal import WarmStartComponents
@@ -7991,6 +7993,7 @@ def build_gb_moves(
             floor_eps=float(os.environ.get("GB_WARM_START_FLOOR_EPS", "0.05")),
             p_floor=0.0,
             circ_images=int(os.environ.get("GB_WARM_START_CIRC_IMAGES", "3")),
+            groups=two_group_prior(priors["gb"]),
         )
         _ps_cfg = ParaSearchConfig.from_settings(gb_info)
         _ps_root = para_search_epoch_root(general_info.main_file_path)
