@@ -40,6 +40,7 @@
    howto/one_walker
    howto/ranks_and_gpus
    howto/read_a_store
+   howto/work_in_a_fork
 
 .. toctree::
    :maxdepth: 2
