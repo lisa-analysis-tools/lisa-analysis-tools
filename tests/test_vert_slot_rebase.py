@@ -164,7 +164,7 @@ class BlockEndRebaseIntegrationTest(unittest.TestCase):
     (carriers in slots 1, 2, 3); row 0 -- the COLD cell -- is resident in
     slot 0 but not picked (its pick this round was a rejected birth). Its
     measured slab total is made very poor, so the rung-0 <-> rung-1 pair is
-    accepted with certainty (paccept >= 0) on the first even-parity sweep."""
+    accepted with certainty (paccept >= 0) in the first pass."""
 
     def _run(self, n_rep=2):
         h, v = _harness()

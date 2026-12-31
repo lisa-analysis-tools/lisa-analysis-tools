@@ -5,28 +5,22 @@ Implements ``docs/superpowers/specs/2026-09-25-vertical-swap-all-rungs-design.md
 source/band is picked or not"; "even if it does not have a source in that
 band it has a total likelihood ... and should get swapped accordingly").
 
-The picked-row sweep can only pair picked-vs-picked, so a rung holding an
-unpicked source -- or nothing -- was never a swap partner and a cold cell
-whose whole model is net-harmful had no eviction route.
+With picked rows alone a rung holding an unpicked source -- or nothing -- was
+never a swap partner and a cold cell whose whole model is net-harmful had no
+eviction route.
 
-Three things get tests here because the audit named them as the ways this
-goes silently wrong:
+This file has the parts: which rungs have a total, what a frozen row costs,
+how a bracket is handed over. The pass itself is in
+tests/test_vertical_ladder_pass.py, when it runs in
+tests/test_vertical_swap.py. Two ways in which this goes silently wrong:
 
 1. **empty<->empty pairs must never be proposed.** Identical totals give
    ``paccept == 0.0`` and ``acc = paccept >= log u`` accepts that
    unconditionally; at ntemps=24 a sparse column would contribute ~20
    always-accept pairs against 1-3 real ones and drive the band's measured
    acceptance to ~1, collapsing its ladder via ``_adapt_band_temps``.
-2. **disjointness.** A rung enumerated both as a carrier and independently
-   duplicates a source cell, and ``searchsorted(side="left")`` inside
-   ``exchange_cell_labels_batch`` then maps it to one arbitrary
-   destination -- a half-applied relabel that ``GB_INDEX_ASSERTS`` (off in
-   production) would have caught.
-3. **an unpriceable rung must be dropped, not guessed.** A wrong total is
+2. **an unpriceable rung must be dropped, not guessed.** A wrong total is
    a silently mis-weighted swap.
-
-Plus the gate: OFF by default, and the production picked-row path
-untouched when it is off.
 """
 
 from __future__ import annotations
@@ -60,68 +54,39 @@ class KnobTest(unittest.TestCase):
 
 
 class PairEnumerationTest(unittest.TestCase):
-    """:func:`_vert_all_rung_pairs` -- hazards 2 and the empty<->empty one."""
+    """Which pairs of a ladder a pass proposes (:func:`_vert_ladder_pass`)."""
 
-    def _pairs(self, carrier, occupied, parity, ntemps):
-        return g._vert_all_rung_pairs(
-            np.asarray(carrier), np.asarray(occupied), parity, ntemps, np)
-
-    def test_an_unpicked_but_occupied_rung_IS_a_partner(self):
-        """The whole point: carrier -1 does not disqualify a rung."""
-        carrier = [[0, -1, -1, -1]]
-        occupied = [[True, True, False, False]]
-        ci, tc, th = self._pairs(carrier, occupied, 0, 4)
-        self.assertIn((0, 1), list(zip(tc.tolist(), th.tolist())))
+    def _pairs(self, occupied, scorable=None):
+        """The proposed pairs of a pass in which none is accepted."""
+        occupied = np.asarray(occupied, dtype=bool)
+        full = np.ones(occupied.shape, dtype=bool)
+        n, nt = occupied.shape
+        proposed = g._vert_ladder_pass(
+            np.zeros((n, nt)), occupied, full if scorable is None else scorable, full,
+            np.ones((n, nt - 1)), np.ones((n, nt - 1)), np)[2]
+        return [(int(c), int(t), int(t) + 1) for c, t in np.argwhere(proposed)]
 
     def test_an_EMPTY_rung_is_a_partner_when_the_other_side_is_not(self):
         """A sole-occupant cold cell vs an empty hot rung is the eviction
         route that was missing."""
-        carrier = [[0, -1]]
-        occupied = [[True, False]]
-        ci, tc, th = self._pairs(carrier, occupied, 0, 2)
-        self.assertEqual(tc.tolist(), [0])
-        self.assertEqual(th.tolist(), [1])
+        self.assertEqual(self._pairs([[True, False]]), [(0, 0, 1)])
 
     def test_EMPTY_vs_EMPTY_is_never_proposed(self):
         """Hazard 2. paccept == 0.0 is accepted unconditionally and would
         drive the band's measured acceptance to ~1."""
-        carrier = [[-1] * 6]
-        occupied = [[False] * 6]
-        ci, tc, th = self._pairs(carrier, occupied, 0, 6)
-        self.assertEqual(ci.shape[0], 0)
+        self.assertEqual(self._pairs([[False] * 6]), [])
 
     def test_only_the_empty_empty_pairs_are_dropped(self):
-        carrier = [[0, -1, -1, -1, -1, -1]]
-        occupied = [[True, False, False, False, True, False]]
-        ci, tc, th = self._pairs(carrier, occupied, 0, 6)
-        got = set(zip(tc.tolist(), th.tolist()))
-        self.assertEqual(got, {(0, 1), (4, 5)})   # (2,3) is empty<->empty
+        self.assertEqual(self._pairs([[True, False, False, False, True, False]]),
+                         [(0, 0, 1), (0, 3, 4), (0, 4, 5)])
 
-    def test_parity_keeps_every_rung_in_at_most_one_pair(self):
-        """The disjointness contract exchange_cell_labels_batch requires."""
+    def test_the_whole_ladder_is_covered(self):
         nt = 8
-        occupied = [[True] * nt]
-        for parity in (0, 1):
-            ci, tc, th = self._pairs([[-1] * nt], occupied, parity, nt)
-            touched = tc.tolist() + th.tolist()
-            self.assertEqual(len(touched), len(set(touched)),
-                             f"parity {parity} reused a rung")
+        self.assertEqual(self._pairs([[True] * nt]), [(0, t, t + 1) for t in range(nt - 1)])
 
-    def test_both_parities_together_cover_the_whole_ladder(self):
-        nt = 8
-        seen = set()
-        for parity in (0, 1):
-            _, tc, th = self._pairs([[-1] * nt], [[True] * nt], parity, nt)
-            seen |= set(zip(tc.tolist(), th.tolist()))
-        self.assertEqual(seen, {(t, t + 1) for t in range(nt - 1)})
-
-    def test_columns_do_not_pair_with_each_other(self):
-        """Same walker, same band, adjacent temps -- never across columns."""
-        ci, tc, th = self._pairs([[-1, -1], [-1, -1]],
-                                 [[True, True], [True, True]], 0, 2)
-        self.assertEqual(ci.tolist(), [0, 1])
-        self.assertTrue(all(h == c + 1 for c, h in zip(tc.tolist(),
-                                                       th.tolist())))
+    def test_a_rung_without_a_total_is_dropped_not_guessed(self):
+        known = np.array([[True, True, False, True, True]])
+        self.assertEqual(self._pairs([[True] * 5], known), [(0, 0, 1), (0, 3, 4)])
 
 
 class ScoringTest(unittest.TestCase):
@@ -224,64 +189,54 @@ class TablesTest(unittest.TestCase):
         self.assertEqual(int(cols.shape[0]), 2)     # (0,2) and (1,3)
 
 
-class ProductionPathUntouchedTest(unittest.TestCase):
-    """The gate is worth nothing if the off path changed."""
+class WhichRungsTakePartTest(unittest.TestCase):
+    """``GB_TEMPER_ALL_RUNGS`` decides which rungs have a total; the pass is the same.
 
-    def test_the_picked_row_sweep_is_a_SEPARATE_method(self):
-        self.assertTrue(hasattr(g.GBSpecialBase, "_vertical_swap_sweep"))
-        self.assertTrue(
-            hasattr(g.GBSpecialBase, "_vertical_swap_sweep_all_rungs"))
+    One column of four rungs: rung 0 is picked, rung 1 holds a source that was
+    not picked, rungs 2 and 3 are empty. All four have a buffer slot.
+    """
 
-    def test_the_all_rung_state_is_None_unless_the_knob_is_on(self):
-        import inspect
-        src = inspect.getsource(g.GBSpecialBase._run_in_model_repeats)
-        self.assertIn("_ar_state = None", src)
-        self.assertIn("_vert_all_rungs_on()", src)
-        # The old sweep is still what runs when the state is None.
-        #
-        # Find the branch that actually CONTAINS the sweep rather than the
-        # first or last one: there are now three ``if _ar_state is not
-        # None:`` guards (label-window widening, the sweep, and the
-        # freeze-to-cache at the poll), and indexing by position made this
-        # test break the moment a fourth was added -- it was asserting
-        # about whichever guard happened to be last, not about the sweep.
-        _needle = "self._vertical_swap_sweep_all_rungs("
-        _j = src.index(_needle)
-        i = src.rindex("if _ar_state is not None:", 0, _j)
-        blk = src[i:i + 1200]
-        self.assertIn("self._vertical_swap_sweep_all_rungs(", blk)
-        self.assertIn("else:", blk)
-        self.assertIn("self._vertical_swap_sweep(", blk)
-        # and the all-rung call must come first in that if/else
-        self.assertLess(blk.index("_vertical_swap_sweep_all_rungs("),
-                        blk.index("else:"))
+    NT, NW, NB = 4, 2, 3
 
-    def test_the_label_window_is_widened_only_when_armed(self):
-        """GB_CELL_LABEL_DEFERRED is on by default and naming a cell
-        outside the window raises at the flush -- but widening it
-        unconditionally would change the off path."""
-        import inspect
-        src = inspect.getsource(g.GBSpecialBase._run_in_model_repeats)
-        i = src.index("_cell_window = False")
-        blk = src[i:i + 1400]
-        self.assertIn("if _ar_state is not None:", blk)
-        self.assertIn("begin_cell_label_window(_win_spec)", blk)
+    def _table(self, knob, scheduler=True):
+        from types import SimpleNamespace
 
-    def test_the_new_sweep_refuses_to_run_without_cell_ll_base(self):
-        """ll_ref alone is an add-delta against DIFFERENT residuals; the
-        ratio needs whole-cell totals."""
-        m = g.GBSpecialBase.__new__(g.GBSpecialBase)
-        # The guard must fire BEFORE any instance state is touched -- this
-        # object has no __init__ run, so anything else raises AttributeError
-        # and the test would pass for the wrong reason.
-        with self.assertRaises(ValueError):
-            g.GBSpecialBase._vertical_swap_sweep_all_rungs(
-                m, None, None, None, None, None, None, None, None, None,
-                None, None, None, 0, None, cell_ll_base=None)
+        from lisatools.globalfit.moves.gbbands import pack_special_index
+        move = g.GBSpecialStretchMove.__new__(g.GBSpecialStretchMove)
+        move.__dict__.update(_backend_name="lisatools_cpu", use_gpu=False, ntemps=self.NT,
+                             nwalkers=self.NW, num_bands=self.NB)
+        labels = pack_special_index(np.arange(self.NT), 1, 2, self.NW)
+        sorter = SimpleNamespace(special_band_inds=labels[:2], inds=np.ones(2, bool), nwalkers=self.NW)
+        buffer = _FakeBuffer(-np.arange(1.0, 5.0))
+        with mock.patch.dict(os.environ, {"GB_TEMPER_ALL_RUNGS": knob}):
+            table = move._vertical_block_table(
+                sorter, buffer, _FakeScheduler(labels) if scheduler else None,
+                np.array([-1.0]), np.array([0]), np.array([1]), np.array([2]))
+        return table, buffer
 
+    def test_on_every_rung_is_measured_in_one_call(self):
+        (cols, carrier, occupied, cached, scorable, frozen, slot), buffer = self._table("1")
+        self.assertEqual(cols.tolist(), [1 * self.NB + 2])
+        self.assertEqual(carrier.tolist(), [[0, -1, -1, -1]])
+        self.assertEqual(occupied.tolist(), [[True, True, False, False]])
+        self.assertTrue(scorable.all())
+        self.assertFalse(frozen.any())
+        self.assertEqual(cached.tolist(), [[0.0, -2.0, -3.0, -4.0]])
+        self.assertEqual(slot.tolist(), [[0, 1, 2, 3]])
+        self.assertEqual(buffer.calls, 1)
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_off_only_the_picked_rung_counts(self):
+        (_, carrier, occupied, _, scorable, _, _), buffer = self._table("0")
+        self.assertEqual(occupied.tolist(), [[True, False, False, False]])
+        self.assertEqual(scorable.tolist(), (carrier >= 0).tolist())
+        self.assertEqual(buffer.calls, 0)
+
+    def test_without_the_scheduler_there_are_no_slot_labels_to_measure_by(self):
+        """Job 654: every block fell back to the inference. The real fit in
+        tests/test_vertical_ladder_pass.py checks that a run passes the scheduler."""
+        (_, _, _, _, scorable, _, _), buffer = self._table("1", scheduler=False)
+        self.assertEqual(buffer.calls, 0)
+        self.assertFalse(scorable[0, 1])
 
 
 class _FakeBuffer:
@@ -463,46 +418,6 @@ class SlotLabelsComeFromTheSchedulerTest(unittest.TestCase):
                 "both need revisiting -- but two sources of slot labels "
                 "is the ambiguity that caused the job 654 regression.")
 
-    def test_the_measured_path_reads_the_labels_off_the_scheduler(self):
-        import inspect
-        from lisatools.globalfit.moves import gbspecialstretch as g
-        src = inspect.getsource(g._vert_all_rung_cached)
-        body = src[src.index("the measured path"):]
-        self.assertIn("scheduler.slot_specials", body)
-        self.assertNotIn("buffer_obj.slot_specials", body)
-
-    def test_every_production_call_site_passes_a_scheduler(self):
-        """The knob reaching nothing is the recurring failure mode."""
-        import inspect, re
-        from lisatools.globalfit.moves import gbspecialstretch as g
-        src = inspect.getsource(g)
-        calls = [m for m in re.finditer(r"_vert_all_rung_cached\(", src)]
-        # one definition + the production call(s)
-        self.assertGreaterEqual(len(calls), 2)
-        for m in calls[1:]:
-            chunk = src[m.end():m.end() + 400]
-            chunk = chunk[:chunk.index(")\n")] if ")\n" in chunk else chunk
-            self.assertIn("scheduler=", chunk,
-                          "a _vert_all_rung_cached call site omits "
-                          "scheduler=, so it silently prices nothing")
-
-    def test_run_in_model_repeats_is_always_given_the_scheduler(self):
-        """Job 654's sibling gap: _polish called it without a scheduler."""
-        import inspect, re
-        from lisatools.globalfit.moves import gbspecialstretch as g
-        src = inspect.getsource(g)
-        for m in re.finditer(r"self\._run_in_model_repeats\(", src):
-            chunk = src[m.end():m.end() + 900]
-            depth, end = 1, len(chunk)
-            for i, ch in enumerate(chunk):
-                depth += (ch == "(") - (ch == ")")
-                if depth == 0:
-                    end = i
-                    break
-            self.assertIn("scheduler=", chunk[:end],
-                          "a _run_in_model_repeats call omits scheduler=, "
-                          "so all-rung pricing is off for that path")
-
 
 class FrozenRungsArePricedFromCacheTest(unittest.TestCase):
     """A converged row keeps swapping; it just stops being re-priced.
@@ -591,28 +506,6 @@ class FrozenRungsArePricedFromCacheTest(unittest.TestCase):
         self.assertEqual(g._ar_freeze_rows(ar, np.array([0]), t_i, w_i, b_i,
                                            base, ll, self.NB, np), 0)
 
-    def test_an_accepted_swap_permutes_frozen_with_cached_and_carrier(self):
-        """Otherwise the arriving LIVE row is priced from a cache slot
-        that now holds someone else's total -- only for pairs where
-        exactly one side was frozen, which is the hard case to spot."""
-        cols, carrier, occ, cached, scor, frozen, ar_slot = self._ar()
-        ci = np.array([0]); t_c = np.array([0]); t_h = np.array([1])
-        cached[0, 0], cached[0, 1] = -9.0, -3.0
-        frozen[0, 0] = True
-        _s0, _s1 = int(ar_slot[0, 0]), int(ar_slot[0, 1])
-        for arr in (carrier, cached, occ, scor, frozen, ar_slot):
-            _h = arr[ci, t_h].copy()
-            arr[ci, t_h] = arr[ci, t_c]
-            arr[ci, t_c] = _h
-        self.assertTrue(bool(frozen[0, 1]), "the flag stayed behind")
-        self.assertFalse(bool(frozen[0, 0]))
-        self.assertAlmostEqual(float(cached[0, 1]), -9.0)
-        # ar_slot rides with them: the cell now CALLED rung t_c is the
-        # one whose sources sit in the slot that was rung t_h's. If this
-        # stays behind, the two-sided re-point relabels the wrong slot.
-        self.assertEqual(int(ar_slot[0, 0]), _s1)
-        self.assertEqual(int(ar_slot[0, 1]), _s0)
-
     def test_the_frozen_flag_does_NOT_clear_the_carrier(self):
         """t_i / beta must keep following an accepted swap for a frozen
         row: the cold-lnL observe picks cold slots with ``t_i == 0`` and
@@ -623,121 +516,48 @@ class FrozenRungsArePricedFromCacheTest(unittest.TestCase):
         self.assertEqual(int(ar[1][0, 0]), 0,
                          "carrier cleared; t_i would go stale")
 
-    def test_the_state_tuple_carries_seven_entries(self):
-        import inspect
-        src = inspect.getsource(g.GBSpecialBase._run_in_model_repeats)
-        self.assertIn("_ar_state = (_cols, _carrier, _occ, _cached, _scor,",
-                      src)
-        self.assertIn("_ar_frozen, _ar_slot)", src)
-        sweep = inspect.getsource(
-            g.GBSpecialBase._vertical_swap_sweep_all_rungs)
-        self.assertIn(
-            "cols, carrier, occupied, cached, scorable, frozen, ar_slot = ar",
-            sweep)
 
+class BracketHandOverTest(unittest.TestCase):
+    """:func:`_ar_move_cell_ll`, on the two cases that have been wrong before.
 
-class TwoSidedCellLabelRepointTest(unittest.TestCase):
-    """The credited-ledger bug: both sides of a swap must be relabelled.
-
-    USER RULING 2026-09-28 (item 1). ``_cell_ll_finalize`` credits
-    ``ll_change_log[spec_of_slot[slot]]``. Before this fix only CARRIER
-    slots were re-pointed, so an accepted swap with a RESIDENT
-    non-carrier partner left two slots claiming ONE label: that label
-    was credited twice and the other never. Measured cost on 6mo v9,
-    ``[GB_ORTHO_LL]`` rj_warm_search median against a 0.05 tolerance:
-    0.020 feature-off (job 643) -> 29.7 (654) -> 437.8 (655), with
-    ``vgb_pe`` flat at 4e-8 as the unaffected control.
-
-    THE MODEL used throughout. Two rungs of one column, labels X and Y.
-    Before the swap X's sources sit in slot 0 and Y's in slot 1, so
-    ``spec == [X, Y]``. ``exchange_cell_labels_batch`` trades the
-    labels, so afterwards the cell CALLED X is the one in slot 1 and the
-    cell called Y is the one in slot 0 -- i.e. the correct end state is
-    ``spec == [Y, X]``. ``carrier`` and ``ar_slot`` are already permuted
-    by the time the re-point runs, which is why each rung is described
-    here by its POST-swap slot.
+    Slot 0 holds the cell that opened as label X, slot 1 the one of Y; the two
+    cells have swapped. tests/test_vertical_ladder_pass.py checks whole passes.
     """
 
     X, Y = 1000, 2000
-    SLOTS = np.array([0, 1], dtype=np.int64)      # row -> slot, identity
 
-    def _repoint(self, *rungs, use_map=True):
-        """``rungs`` are (carrier_row, post_swap_slot, label) triples."""
-        spec = np.array([self.X, self.Y], dtype=np.int64)
-        for row, slot, lab in rungs:
-            g._ar_repoint_cell_ll(
-                spec, np.array([row]),
-                np.array([slot]) if use_map else None,
-                self.SLOTS, np.array([lab]), np)
-        return spec
+    def _state(self):
+        return {"spec": np.array([self.X, self.Y], dtype=np.int64),
+                "ll0": np.array([-100.0, -300.0]), "led0": np.array([-10.0, -30.0]),
+                "rep0": np.array([7, 9])}
 
-    @staticmethod
-    def _credits(spec):
-        """A fake ``_cell_ll_finalize``: one credit per slot, at the
-        label that slot claims."""
-        out = {}
-        for slot in range(len(spec)):
-            out[int(spec[slot])] = out.get(int(spec[slot]), 0) + 1
-        return out
+    def _move(self, st, to, frm, relabel, labels):
+        g._ar_move_cell_ll(st, np.array(to), np.array(frm), np.array(relabel), np.array(labels), np)
+        return {k: v.tolist() for k, v in st.items()}
 
-    def test_a_resident_NON_CARRIER_partner_is_relabelled(self):
-        # X kept a carrier (row 1, now in slot 1); Y has no carrier but
-        # its cell is resident in slot 0.
-        spec = self._repoint((1, 1, self.X), (-1, 0, self.Y))
-        self.assertEqual([int(v) for v in spec], [self.Y, self.X])
+    def test_two_slots_trade_the_whole_bracket(self):
+        """With ``spec`` alone the credit is short by the jump of the swap."""
+        self.assertEqual(
+            self._move(self._state(), [0, 1], [1, 0], [False, False], [self.Y, self.X]),
+            {"spec": [self.Y, self.X], "ll0": [-300.0, -100.0], "led0": [-30.0, -10.0], "rep0": [9, 7]})
 
-    def test_each_label_is_credited_EXACTLY_once(self):
-        spec = self._repoint((1, 1, self.X), (-1, 0, self.Y))
-        self.assertEqual(self._credits(spec), {self.X: 1, self.Y: 1})
+    def test_against_a_cell_without_a_slot_only_the_label_changes(self):
+        """Its opening value is unknown: the slot keeps its own."""
+        self.assertEqual(
+            self._move(self._state(), [0], [0], [True], [3000]),
+            {"spec": [3000, self.Y], "ll0": [-100.0, -300.0], "led0": [-10.0, -30.0], "rep0": [7, 9]})
 
-    def test_THE_BUG_one_label_credited_twice_and_one_never(self):
-        """The failing control: the carrier-only path, reproduced by
-        withholding the rung -> slot map."""
-        spec = self._repoint((1, 1, self.X), (-1, 0, self.Y),
-                             use_map=False)
-        self.assertEqual(self._credits(spec), {self.X: 2},
-                         "the old bug credits the carrier's label twice")
-        self.assertNotIn(self.Y, self._credits(spec))
+    def test_a_missing_field_is_skipped(self):
+        st = self._state()
+        st.pop("rep0")
+        self.assertEqual(self._move(st, [0, 1], [1, 0], [False, False], [self.Y, self.X])["spec"],
+                         [self.Y, self.X])
 
-    def test_a_TRULY_non_resident_partner_stays_one_sided(self):
-        """No bracket exists to relabel; skipping is correct, not a gap.
-        This is also the inference path, where ar_slot is all -1."""
-        spec = self._repoint((1, 1, self.X), (-1, -1, self.Y))
-        self.assertEqual(int(spec[1]), self.X)
-        self.assertEqual(int(spec[0]), self.X,
-                         "slot 0 has no bracket to fix here")
-
-    def test_two_carriers_are_unaffected_by_the_change(self):
-        """The in_model case: every resident cell has a carrier, so both
-        sides were re-pointed even before the fix. Must not change."""
-        with_map = self._repoint((1, 1, self.X), (0, 0, self.Y))
-        without = self._repoint((1, 1, self.X), (0, 0, self.Y),
-                                use_map=False)
-        self.assertEqual([int(v) for v in with_map], [self.Y, self.X])
-        np.testing.assert_array_equal(with_map, without)
-
-    def test_the_carrier_WINS_when_a_rung_has_both(self):
-        """slots[row] is live per-row bookkeeping; the all-rung map is
-        built once per block and can go stale across a rebind."""
-        spec = np.array([self.X, self.Y], dtype=np.int64)
-        g._ar_repoint_cell_ll(spec, np.array([0]), np.array([1]),
-                              self.SLOTS, np.array([self.X]), np)
-        self.assertEqual(int(spec[0]), self.X)
-        self.assertEqual(int(spec[1]), self.Y, "the stale map was used")
-
-    def test_the_sweep_calls_the_helper_for_BOTH_rungs(self):
-        import inspect
-        src = inspect.getsource(
-            g.GBSpecialBase._vertical_swap_sweep_all_rungs)
-        blk = src[src.index("TWO-SIDED re-point"):]
-        self.assertIn("_ar_repoint_cell_ll(", blk)
-        self.assertIn("for _t_new in (t_h, t_c):", blk)
-
-    def test_ar_slot_is_permuted_in_the_sweep(self):
-        import inspect
-        src = inspect.getsource(
-            g.GBSpecialBase._vertical_swap_sweep_all_rungs)
-        self.assertIn("ar_slot[ci, t_h] = ar_slot[ci, t_c]", src)
+    def test_the_slot_of_the_row_wins_over_the_map(self):
+        """slots[row] is live per-row bookkeeping; the map is built once per
+        block and can go stale across a rebind."""
+        slot = g._ar_slot_of_rung(np.array([[0, -1, -1]]), np.array([[5, 6, -1]]), np.array([4]), np)
+        self.assertEqual(slot.tolist(), [[4, 6, -1]])
 
 
 class SwapAndRefitInTheSameRepeatTest(unittest.TestCase):
@@ -745,14 +565,8 @@ class SwapAndRefitInTheSameRepeatTest(unittest.TestCase):
 
     USER RULING, verbatim: "i just want the swap and refit to happen the
     same iteration I guess", with the order WITHIN the repeat left as it
-    already is -- "sample -> refit -> swap". So this is a GATE on which
-    repeats sweep, not a reordering: no hoist of the refresh out of the
-    parity-half loop, because the refresh already runs at the end of the
-    last half and the sweep already runs after it.
-
-    (An earlier relayed spec asked for swap -> refit -> sample plus an
-    opening sweep. The user superseded it directly; there is no opening
-    sweep and nothing was hoisted.)
+    already is -- "sample -> refit -> swap". Which repeats of a block sweep is
+    run in tests/test_vertical_swap.py::WhenASweepRunsTest.
     """
 
     def setUp(self):
@@ -772,79 +586,6 @@ class SwapAndRefitInTheSameRepeatTest(unittest.TestCase):
             os.environ["GB_TEMPER_VERTICAL_AT_REFIT"] = v
             self.assertFalse(g._vert_at_refit_on(), v)
 
-    # -- the gate expression itself, as production evaluates it --------
-    @staticmethod
-    def _gate(vert_on, at_refit, sighet_active, refit_this_repeat):
-        return vert_on and not (
-            at_refit and sighet_active and not refit_this_repeat)
-
-    def test_with_the_knob_ON_only_refit_repeats_sweep(self):
-        self.assertTrue(self._gate(True, True, True, True))
-        self.assertFalse(self._gate(True, True, True, False))
-
-    def test_with_the_knob_OFF_every_repeat_sweeps(self):
-        """Bit-identical to today on both kinds of repeat."""
-        self.assertTrue(self._gate(True, False, True, True))
-        self.assertTrue(self._gate(True, False, True, False))
-
-    def test_an_EXACT_reference_engine_is_never_gated(self):
-        """chunked-het / FD never refresh, so a refit-gated sweep would
-        disable vertical swapping outright. The gate ANDs on
-        ``sighet_active`` precisely to avoid that."""
-        self.assertTrue(self._gate(True, True, False, False))
-        self.assertTrue(self._gate(True, True, False, True))
-
-    def test_the_gate_cannot_switch_vertical_swapping_ON(self):
-        self.assertFalse(self._gate(False, True, True, True))
-        self.assertFalse(self._gate(False, False, True, True))
-
-    # -- cadence over a block ------------------------------------------
-    def test_exactly_one_sweep_per_refresh_tick_over_100_repeats(self):
-        """every=25, n_rep=100: the refresh condition is
-        ``(move_i+1) % every == 0 and move_i+1 < n_rep``, so ticks are
-        repeats 24, 49, 74 -- repeat 99 is excluded by ``< n_rep``."""
-        every, n_rep = 25, 100
-        ticks = [i for i in range(n_rep)
-                 if (i + 1) % every == 0 and i + 1 < n_rep]
-        self.assertEqual(ticks, [24, 49, 74])
-        swept = [i for i in range(n_rep)
-                 if self._gate(True, True, True, i in ticks)]
-        self.assertEqual(swept, ticks)
-        self.assertEqual(len(swept), 3)
-
-    def test_the_LAST_repeat_never_sweeps_and_that_is_documented(self):
-        """``move_i + 1 < n_rep`` excludes it; the next block's own tick
-        covers the gap. Documented so it is not read as a bug."""
-        doc = g._vert_at_refit_on.__doc__
-        self.assertIn("LAST", doc)
-        self.assertIn("move_i + 1 < n_rep", doc)
-
-    # -- wiring --------------------------------------------------------
-    def test_production_gates_the_sweep_on_the_refit_flag(self):
-        import inspect
-        src = inspect.getsource(g.GBSpecialBase._run_in_model_repeats)
-        self.assertIn("_refit_this_repeat = False", src)
-        self.assertIn("_refit_this_repeat = True", src)
-        self.assertIn("_vert_at_refit and sighet_active "
-                      "and not _refit_this_repeat", src)
-        self.assertIn("if _vert_now:", src)
-
-    def test_the_flag_is_set_BEFORE_the_far_any_test(self):
-        """A tick on which nothing had drifted far enough is still a
-        tick; gating the swap on ``far.any()`` would make the swap
-        cadence depend on drift."""
-        import inspect
-        src = inspect.getsource(g.GBSpecialBase._run_in_model_repeats)
-        self.assertLess(src.index("_refit_this_repeat = True"),
-                        src.index("if bool(far.any()):"))
-
-    def test_the_sweep_count_is_printed(self):
-        import inspect
-        src = inspect.getsource(g.GBSpecialBase._run_in_model_repeats)
-        self.assertIn("_vert_sweeps = 0", src)
-        self.assertIn("_vert_sweeps += 1", src)
-        self.assertIn("sweep(s)", src)
-
     def test_BOTH_launchers_carry_the_new_cadence_and_knob(self):
         import pathlib
         root = pathlib.Path(__file__).resolve().parents[1]
@@ -855,161 +596,5 @@ class SwapAndRefitInTheSameRepeatTest(unittest.TestCase):
             self.assertIn("export GB_TEMPER_VERTICAL_AT_REFIT=1", src, name)
 
 
-class CreditedEqualsDirectAcrossASwapTest(unittest.TestCase):
-    """FINDING A (2026-09-28): the bracket must TRADE, not just re-point.
-
-    ``_cell_ll_finalize`` credits ``ll_change_log[spec] = led0 + (lls -
-    ll0)``. The picked-row sweep has always traded all four bracket
-    fields between the two slots and sat at 0.02 on job 643. The
-    all-rungs sweep re-pointed ``spec`` only and left ll0/led0/rep0 with
-    the slot, which drops the swap JUMP from the credited value -- so
-    [GB_ORTHO_LL] stayed at 438 / 340 on jobs 655 / 659 even after the
-    two-sided re-point landed and accepted swaps fell 26x, while moves
-    running no sweep at all measured ~0.005-0.009.
-    """
-
-    #: slot A holds cell A's sources, slot B holds cell B's.
-    A, B = 0, 1
-    X, Y = 1000, 2000          # labels: A opens as X, B opens as Y
-
-    def _state(self):
-        return {
-            "spec": np.array([self.X, self.Y], dtype=np.int64),
-            "ll0": np.array([-100.0, -300.0]),    # opening slab lls
-            "led0": np.array([-10.0, -30.0]),     # opening ledgers
-            "rep0": np.array([0, 0], dtype=np.int64),
-        }
-
-    @staticmethod
-    def _finalize(st, lls):
-        """The real credit rule, as _cell_ll_finalize applies it."""
-        return {int(st["spec"][s]): st["led0"][s] + (lls[s] - st["ll0"][s])
-                for s in range(len(lls))}
-
-    # current slab lls: each cell moved a little since open
-    LLS = np.array([-97.0, -295.0])       # A moved +3, B moved +5
-
-    def _direct(self):
-        """What ORTHO's `direct` measures after the labels swap: label Y
-        now denotes cell A, so its value relative to ITS OWN opening
-        baseline is led0_B + (lls_A - ll0_B), and symmetrically for X."""
-        st = self._state()
-        return {
-            self.Y: st["led0"][self.B] + (self.LLS[self.A]
-                                          - st["ll0"][self.B]),
-            self.X: st["led0"][self.A] + (self.LLS[self.B]
-                                          - st["ll0"][self.A]),
-        }
-
-    def test_the_FULL_TRADE_reproduces_direct(self):
-        st = self._state()
-        g._ar_trade_cell_ll(st, np.array([self.A]), np.array([self.B]), np)
-        got = self._finalize(st, self.LLS)
-        for lab, want in self._direct().items():
-            self.assertAlmostEqual(got[lab], want, places=9,
-                                   msg=f"label {lab}")
-
-    def test_SPEC_ONLY_is_short_by_exactly_the_swap_jump(self):
-        """The failing control: today's behaviour, and the size of the
-        error it leaves -- one slab jump, not a rounding difference."""
-        st = self._state()
-        st["spec"][self.A], st["spec"][self.B] = self.Y, self.X
-        got = self._finalize(st, self.LLS)
-        direct = self._direct()
-        jump = st["ll0"][self.A] - st["ll0"][self.B]     # 200.0
-        self.assertNotAlmostEqual(got[self.Y], direct[self.Y], places=3)
-        # short by the jump plus the ledger baseline difference
-        # direct - got = (led0_B - led0_A) + (ll0_A - ll0_B)
-        #              = ledger baseline difference + the swap JUMP
-        self.assertAlmostEqual(
-            direct[self.Y] - got[self.Y],
-            (st["led0"][self.B] - st["led0"][self.A]) + jump, places=9)
-        self.assertGreater(abs(direct[self.Y] - got[self.Y]), 100.0,
-                           "the error should be slab-sized")
-
-    def test_each_label_is_still_credited_exactly_once(self):
-        """The item-1 control must survive the item-A change."""
-        st = self._state()
-        g._ar_trade_cell_ll(st, np.array([self.A]), np.array([self.B]), np)
-        self.assertEqual(sorted(int(v) for v in st["spec"]),
-                         sorted((self.X, self.Y)))
-
-    def test_rep0_travels_with_the_bracket(self):
-        st = self._state()
-        st["rep0"][:] = [7, 9]
-        g._ar_trade_cell_ll(st, np.array([self.A]), np.array([self.B]), np)
-        self.assertEqual([int(v) for v in st["rep0"]], [9, 7])
-
-    def test_a_missing_field_is_skipped_not_fatal(self):
-        st = self._state(); st.pop("rep0")
-        g._ar_trade_cell_ll(st, np.array([self.A]), np.array([self.B]), np)
-        self.assertEqual(int(st["spec"][self.A]), self.Y)
-
-    def test_the_field_list_matches_the_picked_row_sweep(self):
-        """One list, so the two sweeps cannot drift apart again."""
-        import inspect
-        src = inspect.getsource(g.GBSpecialBase._vertical_swap_sweep)
-        self.assertIn('for key in ("spec", "ll0", "led0", "rep0"):', src)
-        self.assertEqual(g._CELL_LL_BRACKET_FIELDS,
-                         ("spec", "ll0", "led0", "rep0"))
-
-    def test_the_all_rungs_sweep_TRADES_when_both_slots_exist(self):
-        import inspect
-        src = inspect.getsource(
-            g.GBSpecialBase._vertical_swap_sweep_all_rungs)
-        self.assertIn("_ar_trade_cell_ll(st,", src)
-        self.assertIn("_both = (_s_c >= 0) & (_s_h >= 0)", src)
-
-    def test_the_one_sided_remainder_is_COUNTED(self):
-        """A truly non-resident partner has no bracket to trade with, so
-        that credit is still short by the jump. Documented and counted,
-        not silent."""
-        import inspect
-        src = inspect.getsource(
-            g.GBSpecialBase._vertical_swap_sweep_all_rungs)
-        self.assertIn('census["one_sided_bracket"]', src)
-
-
-class OpeningSweepTest(unittest.TestCase):
-    """FINDING B (2026-09-28): a 25-repeat block never reaches a tick.
-
-    ``in_model`` / ``in_model_fstat`` run n_rep = 25 with every = 25, and
-    the tick carries ``move_i + 1 < n_rep``, so the only candidate is the
-    final repeat and it is excluded. Job 659: all 320 in_model census
-    blocks printed "(0 sweep(s))", 0 proposed -- and those two moves are
-    ~2,800 s of the iteration.
-    """
-
-    @staticmethod
-    def _ticks(n_rep, every):
-        return [i for i in range(n_rep)
-                if (i + 1) % every == 0 and i + 1 < n_rep]
-
-    def test_a_25_repeat_block_has_NO_tick(self):
-        self.assertEqual(self._ticks(25, 25), [])
-
-    def test_which_is_why_the_opening_sweep_exists(self):
-        """open + ticks: a 25-repeat block sweeps only when it opens, twice: once per set
-        of pairs (tests/test_vertical_swap.py::EveryPairIsTriedTest runs such a block)."""
-        self.assertEqual(2 + len(self._ticks(25, 25)), 2)
-
-    def test_a_255_repeat_block_sweeps_open_plus_ten(self):
-        self.assertEqual(2 + len(self._ticks(255, 25)), 12)
-
-    def test_the_opening_sweep_is_wired_and_gated(self):
-        import inspect
-        src = inspect.getsource(g.GBSpecialBase._run_in_model_repeats)
-        blk = src[src.index("OPENING SWEEP"):]
-        self.assertIn(
-            "if _vert_on and _vert_at_refit and sighet_active and _half_pre:",
-            blk)
-        self.assertLess(src.index("OPENING SWEEP"),
-                        src.index("for move_i in range(n_rep"))
-
-    def test_it_does_NOT_fire_with_the_knob_off(self):
-        """Knob off must stay bit-identical to before item 2."""
-        import inspect
-        src = inspect.getsource(g.GBSpecialBase._run_in_model_repeats)
-        blk = src[src.index("OPENING SWEEP"):]
-        self.assertIn("_vert_at_refit", blk.split("\n            ")[0]
-                      + blk[:800])
+if __name__ == "__main__":
+    unittest.main()

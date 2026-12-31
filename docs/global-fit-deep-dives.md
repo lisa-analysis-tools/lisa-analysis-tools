@@ -572,8 +572,13 @@ runs inside `rj_fstat_search`):
   and the COLD count carry information. A worst-offender jump at temp 0
   after a tempering change means mis-credited ledgers (the pre-registered
   response was to turn the new path off).
-- `[GB_VERT]`: priced vs unpriceable pairs and acceptance (~50 %). `0/0 rows
-  over 0 sweeps` on every line is a dead counter, not a measured zero.
+- `[GB_VERT]`: priced vs unpriceable pairs and acceptance (~50 %). One sweep is
+  a full pass down the ladder, so every pair of neighbouring temperatures that
+  holds a source on either side is tried once per sweep. READ THE PAIRS, not
+  only the rate: until 2026-12-30 a sweep took every second pair, a block of 25
+  repeats made one sweep, and the line listed the pairs it had tried without a
+  word on the others. Lines from before that date that jump from `T0-T1` to
+  `T2-T3` mean that nothing passed between rungs 1 and 2.
 - The in-model acceptance (cold) 0.6-0.7; a drop to ~0.5 with 3-15x larger
   accepted steps was the Gram proposal scales widening correctly.
 
