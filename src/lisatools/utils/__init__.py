@@ -12,7 +12,7 @@ Submodules (none is imported here; import them directly):
   base class.
 - :mod:`~lisatools.utils.exceptions`: package exceptions.
 - :mod:`~lisatools.utils.citations`: citation registry (``lisatools_citations`` CLI).
-- :mod:`~lisatools.utils.stagetimer`: opt-in device-synced stage timing.
+- :mod:`~lisatools.utils.stagetimer`: how long the named stages of a computation take.
 - :mod:`~lisatools.utils.lisaconstants_header`: generator of ``lisaconstants_values.h``.
 - :mod:`~lisatools.utils.typing`: array type aliases.
 """
