@@ -1237,6 +1237,18 @@ def _parent_warm_start(gb) -> str:
                or os.environ.get("GB_WARM_START_COMPONENTS", "") or "").strip()
 
 
+def _report_no_warm_start(what: str) -> None:
+    """Say that ``what`` does not happen without a warm start.
+
+    ``GB_WARM_SELF`` is on by default, and most small fits have no warm start: a warning
+    only for someone who has set it.
+    """
+    logger.log(
+        logging.WARNING if os.environ.get("GB_WARM_SELF", "") else logging.INFO,
+        "[GB_WARM_SELF] the run has no parent warm start (GB_WARM_START_COMPONENTS "
+        "unset): there is no warm move to feed, so %s.", what)
+
+
 def make_warm_self_hook(curr, *, store_path: typing.Optional[str] = None):
     """The saver's :class:`WarmSelfHook`, or ``None`` when the saver does not build.
 
@@ -1268,10 +1280,7 @@ def make_warm_self_hook(curr, *, store_path: typing.Optional[str] = None):
     if bool(getattr(gb, "warm_self_at_entry", False)):
         return None
     if not _parent_warm_start(gb):
-        logger.warning(
-            "[GB_WARM_SELF] GB_WARM_SELF=1 but the run has no parent warm "
-            "start (GB_WARM_START_COMPONENTS unset): there is no warm move to "
-            "feed, so no self epochs are built.")
+        _report_no_warm_start("no self epochs are built")
         return None
     gi = curr.general_info
     path = store_path or gi.main_file_path
@@ -1573,10 +1582,7 @@ def make_head_builder(curr, backend=None, *,
     if not bool(getattr(gb, "warm_self_at_entry", False)):
         return None
     if not _parent_warm_start(gb):
-        logger.warning(
-            "[GB_WARM_SELF] GB_WARM_SELF=1 but the run has no parent warm "
-            "start (GB_WARM_START_COMPONENTS unset): there is no warm move to "
-            "feed, so the head builds no self epochs.")
+        _report_no_warm_start("the head builds no self epochs")
         return None
     gi = curr.general_info
     path = store_path or gi.main_file_path

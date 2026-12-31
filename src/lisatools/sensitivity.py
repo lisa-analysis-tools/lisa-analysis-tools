@@ -383,9 +383,12 @@ class Sensitivity(ABC):
         # proposal). ``_has_stochastic`` is the same condition
         # ``get_stochastic_contribution`` uses to decide whether to fill.
         if cls._has_stochastic(**kwargs):
-            stochastic_contribution = cls.stochastic_transform(
-                f, cls.get_stochastic_contribution(f, **kwargs), **kwargs
-            )
+            # As the instrument noise, a foreground can diverge at f = 0: inf or nan there,
+            # without a warning.
+            with np.errstate(divide="ignore", invalid="ignore"):
+                stochastic_contribution = cls.stochastic_transform(
+                    f, cls.get_stochastic_contribution(f, **kwargs), **kwargs
+                )
             function = kwargs.get("stochastic_function")
             if function is not None and check_stochastic(function).energy_density:
                 stochastic_contribution = stochastic_contribution * cls.background_factor

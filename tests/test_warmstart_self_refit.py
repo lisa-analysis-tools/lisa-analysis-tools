@@ -963,8 +963,8 @@ class MakeHookTest(unittest.TestCase):
 
     def test_off_and_on(self):
         self.assertIsNone(sr.make_warm_self_hook(self._curr(warm_self=False)))
-        with mock.patch.dict(os.environ, {"GB_WARM_START_COMPONENTS": ""}), \
-                self.assertLogs(sr.logger, level=logging.WARNING):
+        env = {"GB_WARM_SELF": "1", "GB_WARM_START_COMPONENTS": ""}  # asked for, and not possible
+        with mock.patch.dict(os.environ, env), self.assertLogs(sr.logger, level=logging.WARNING):
             self.assertIsNone(sr.make_warm_self_hook(
                 self._curr(warm_start_components="")))
         h = sr.make_warm_self_hook(self._curr())
