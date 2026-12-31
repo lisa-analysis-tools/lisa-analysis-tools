@@ -73,7 +73,7 @@ class EMRISettings(Settings):
             likelihood kwargs; ``None`` -> ``{}`` at branch prep.
         eps: FEW mode-selection threshold (``mode_selection_threshold``),
             delivered per call through the wave wrap's ``runtime_kwargs``.
-            ``None`` keeps FEW's own default (1e-5). Env ``EMRI_EPS``. Default 1e-3.
+            ``None`` keeps FEW's own default (1e-5). Env ``EMRI_EPS``. Default 1e-5.
         injection: ``(nleaves, 12)`` sampling-basis start/truth rows; filled
             from the catalogue by ``prepare_emri_branch``.
         info_matrix_gen: Optional external eigen-table builder for the eigen
@@ -186,7 +186,9 @@ class EMRISettings(Settings):
     # Mode-selection threshold (FEW's ``mode_selection_threshold``; ``eps`` was
     # its FEW 1.x name and is what everyone still calls it). Raising it drops
     # harmonics -> faster, less accurate; lowering it keeps more. The default
-    # is 1e-3, the value the launchers used. None keeps
+    # is 1e-5. The long runs of October 2026 used 1e-3, which shifts the distance
+    # by 0.5 to 1.5 posterior widths at SNR 50 (to be discussed with the group:
+    # 1e-5, or every l at the frequencies that 1e-3 keeps). None keeps
     # FEW's own per-call default (1e-5, ``few/waveform/base.py:143``) -- the
     # LAT constructor pin in ``lisatools.sources.emri.response`` does NOT
     # apply, because FEW passes its call-time default to the selector
@@ -198,7 +200,7 @@ class EMRISettings(Settings):
     # ``waveform_kwargs["mode_selection_threshold"]`` still wins over this
     # field as the source of the value.
     eps: Optional[float] = dataclasses.field(
-        default_factory=env_default("EMRI_EPS", 1e-3, float)
+        default_factory=env_default("EMRI_EPS", 1e-5, float)
     )
     injection: Optional[np.ndarray] = None  # AS here only for the starting state
     info_matrix_gen: Optional[Any] = None  # todo change name to info matrix or smth

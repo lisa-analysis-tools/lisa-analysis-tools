@@ -5317,7 +5317,11 @@ PYEOF
 # globalfit/hdfbackend.py). Corollary: a resumed store will NOT flag the
 # change, so it has to be recorded with the run.
 # Unset or empty reverts to the generator default (1e-5).
-# EMRI_EPS=1e-3 is the library default and not exported here.
+# 2026-12-31 (the owner): 1e-5 FOR NOW, to be discussed with the group. With 1e-3
+# most frequencies keep only their strongest l, and the distance shifts by 0.5 to
+# 1.5 posterior widths at SNR 50. In batches a template takes about 15 % longer on
+# an H100; for sources that plunge inside the data the cost is not measured yet.
+# EMRI_EPS=1e-5 is the library default and not exported here.
 
 # ============================================================================
 # EMRI LIKELIHOOD: DIRECT-TO-WDM (2026-10-02). Docs: docs/emri-direct-wdm.md

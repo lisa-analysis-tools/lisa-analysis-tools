@@ -72,7 +72,7 @@ class SettingsFieldTest(unittest.TestCase):
 
         env = {k: v for k, v in os.environ.items() if k != "EMRI_EPS"}
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertEqual(EMRISettings().eps, 1e-3)
+            self.assertEqual(EMRISettings().eps, 1e-5)
 
     def test_explicit_kwarg(self):
         from lisatools.globalfit.stock.erebor.emri import EMRISettings

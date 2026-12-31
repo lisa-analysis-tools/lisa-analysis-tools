@@ -198,7 +198,7 @@
   "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_EIGEN_TEMPER_SIGMAS', True, bool)"
  ],
  "EMRI_EPS": [
-  "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_EPS', 0.001, float)"
+  "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_EPS', 1e-05, float)"
  ],
  "EMRI_INNER_MOVE_KIND": [
   "src/lisatools/globalfit/stock/erebor/emri.py: env_default('EMRI_INNER_MOVE_KIND', 'eigen', str)"
