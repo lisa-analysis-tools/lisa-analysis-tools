@@ -43,7 +43,8 @@ Version 2.0 is not on PyPI yet. Install it from source, on Linux or macOS, in a 
 
 ```sh
 conda create -n lisatools -c conda-forge --override-channels \
-    python=3.12 cxx-compiler pkgconfig conda-forge/label/lapack_rc::liblapacke
+    python=3.12 cxx-compiler fortran-compiler cmake ninja pkgconfig \
+    conda-forge/label/lapack_rc::liblapacke
 conda activate lisatools
 git clone -b dev https://github.com/lisa-analysis-tools/lisa-analysis-tools.git LISAanalysistools
 bash LISAanalysistools/install.sh
