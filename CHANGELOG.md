@@ -132,6 +132,12 @@ These lines concern things that were never in a released version.
 - The laptop presets (`*_lite`) take less memory: `gb_no_fg_lite` 0.6 GB (4.6 GB before), and
   `all_sources_lite` 9 GB (more than 15 GB before). With synthetic data they use a grid of 600 s
   for the orbits, which changes the data by less than 1e-7.
+- The lookup tables for the waveforms of EMRIs, stellar-mass and galactic binaries are built in
+  seconds, not in 47 minutes or more. The numbers in them are the same to 1e-14. All runs of a user
+  share the tables for EMRIs and stellar-mass binaries, in `~/.cache/lisatools/lookup_tables` or
+  `LISATOOLS_LOOKUP_TABLE_DIR`. A run with a table in its own folder goes on with that one.
+- `all_sources_lite` looks for galactic binaries between 1.75 and 2.25 mHz, not between 1 and 10, so
+  that its first step takes minutes less.
 - `import lisatools` no longer switches JAX to 64-bit numbers. If you use JAX yourself, call
   `lisatools.jax.configure_jax()` first. (#113)
 - Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)
@@ -143,6 +149,11 @@ These lines concern things that were never in a released version.
 
 **Fixed**
 
+- One walker on several ranks (one walker in all, or `GF_GPU_ROUTING=1` with more ranks than walkers;
+  the table of ranks in the log says `REPLICAS`): a new galactic binary was tried in one of `R` empty
+  places, and a removal for every binary, with `R` the number of ranks for one walker. So each binary
+  counted as `R` times less likely than it was, and faint ones were missing. Other runs are not
+  concerned.
 - `EqualArmlengthOrbits` and `ESAOrbits` are in ecliptic coordinates and now say so. They were
   labelled `"icrs"`. With `frame="icrs"` they are rotated, and `orbits.in_frame("icrs")` does it for
   orbits that you have. Results change where a program asked for `frame="icrs"`, in stock fits

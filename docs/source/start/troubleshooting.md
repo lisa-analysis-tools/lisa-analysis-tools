@@ -75,6 +75,12 @@ noise.
 
 ## Global fit
 
+**The first start takes longer than the next ones.**
+A fit with galactic, stellar-mass or extreme mass-ratio binaries needs a table for its waveforms. The
+first start builds it, in some seconds, in the folder `.cache` of your home folder, and all later fits
+use it. `LISATOOLS_LOOKUP_TABLE_DIR` names another folder. EMRIs also download a file of 5.1 GB once.
+In every start, the first step of the fit compiles code and searches the data for galactic binaries.
+
 **A new run goes on from an old one.**
 A fit that finds a store in its folder continues it. Give each run its own `file_store_dir`.
 
