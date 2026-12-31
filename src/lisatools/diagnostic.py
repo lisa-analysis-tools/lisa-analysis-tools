@@ -209,12 +209,12 @@ def inner_product(
                 "Array in sig1, index 0 sets array module. Not all arrays match that module type (Numpy or Cupy)"
             )
 
-    if sig1.data_shape != sig2.data_shape:
+    basis = sig1.data_res_arr.settings
+
+    if basis.basis_shape_active != sig2.data_shape:
         raise ValueError(
             "The two signals are two different lengths. Must be the same length."
         )
-
-    basis = sig1.data_res_arr.settings
 
     # get psd weighting. ``XYZSensitivityBackend`` and friends are
     # ``SensitivityMatrixBase`` subclasses but not ``SensitivityMatrix``
@@ -291,29 +291,32 @@ def inner_product(
         "numpy", "cupy"
     )
 
+    # The same for every pair of channels, so looked up once.
+    inverse_psd = psd.invC
+    differential = psd.differential_component
+    masked = [
+        (sig, sig.frequency_layer_mask)
+        for sig in (sig1.data_res_arr, sig2.data_res_arr)
+        if hasattr(sig, "apply_frequency_layer_mask")
+    ]
+    masked = [(sig, mask) for sig, mask in masked if mask is not None]
+    if len(masked) == 2 and not np.array_equal(masked[0][1], masked[1][1]):
+        raise ValueError("If both signals have a frequency layer mask, they must be the same.")
+    apply_mask = masked[0][0].apply_frequency_layer_mask if masked else None
+
     tmp = []
     # account for hp and hx if included in time domain signal
     for op_set in operational_sets:
         factor = op_set["factor"]
         temp1 = _channel(sig1, op_set["sig1_ind"])
         temp2 = _channel(sig2, op_set["sig2_ind"])
-        inv_psd_tmp = psd.invC[op_set["psd_ind"]]
+        inv_psd_tmp = inverse_psd[op_set["psd_ind"]]
 
-        if hasattr(sig1.data_res_arr, "apply_frequency_layer_mask") or hasattr(sig2.data_res_arr, "apply_frequency_layer_mask"):
-            if hasattr(sig1.data_res_arr, "apply_frequency_layer_mask") and hasattr(sig2.data_res_arr, "apply_frequency_layer_mask"):
-                if sig1.data_res_arr.frequency_layer_mask is not None and sig2.data_res_arr.frequency_layer_mask is not None:
-                    if not np.array_equal(sig1.data_res_arr.frequency_layer_mask, sig2.data_res_arr.frequency_layer_mask):
-                        raise ValueError("If both signals have a frequency layer mask, they must be the same.")
-                func_apply = sig1.data_res_arr.apply_frequency_layer_mask
-            elif hasattr(sig1.data_res_arr, "apply_frequency_layer_mask") and sig1.data_res_arr.frequency_layer_mask is not None:
-                func_apply = sig1.data_res_arr.apply_frequency_layer_mask
-            elif hasattr(sig2.data_res_arr, "apply_frequency_layer_mask") and sig2.data_res_arr.frequency_layer_mask is not None:
-                func_apply = sig2.data_res_arr.apply_frequency_layer_mask
+        if apply_mask is not None:
+            temp1 = apply_mask(temp1)
+            temp2 = apply_mask(temp2)
+            inv_psd_tmp = apply_mask(inv_psd_tmp)
 
-            temp1 = func_apply(temp1)
-            temp2 = func_apply(temp2)
-            inv_psd_tmp = func_apply(inv_psd_tmp)  # should be the same for sig1 and sig2 if they have the method
-        
         # fix nan in first spot if it is there
         if True:  # inv_psd_tmp.ndim == 1 or :
             ind_start = 1 if np.any(np.isnan(inv_psd_tmp[0])) else 0
@@ -385,7 +388,7 @@ def inner_product(
         # Batched: reduce the basis (and channel-broadcast) axes only, so the
         # leading source axis survives as one inner product per source.
         _sum_axes = tuple(range(1, y.ndim)) if batched else None
-        tmp_out = factor * 4 * xp.sum(y, axis=_sum_axes) * psd.differential_component
+        tmp_out = factor * 4 * xp.sum(y, axis=_sum_axes) * differential
         # y = (
         #     func((sig_component_1.conj() * sig_component_2) + (sig_component_2.conj() * sig_component_1)) * inv_psd_component
         # )  # assumes right summation rule
