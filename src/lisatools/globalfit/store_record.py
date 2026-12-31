@@ -216,11 +216,13 @@ SECONDS = f"{RECORD}/seconds"
 def write_seconds(group, row, seconds):
     """Keep how long each move took in the iteration that made one row of the samples.
 
+    What is there for this row and later ones is from before the run went back, and is removed.
+
     Args:
         group (h5py.Group): The group of the run.
         row: Number of the row.
-        seconds (dict | None): ``{move: seconds}``. ``None``: they were not measured. Then the store
-            does not get this part, and a row of an earlier run that is written again loses its times.
+        seconds (dict | None): ``{move: seconds}``. ``None``: they were not measured. A store without
+            this part does not get it then.
     """
     part = group.get(SECONDS)
     if part is None:
@@ -237,7 +239,7 @@ def write_seconds(group, row, seconds):
     names, table = part["moves"], part["table"]
     if not seconds:
         if row < len(table):
-            table[row] = np.nan
+            table.resize(row, axis=0)
         return
     known = [_scalar(name) for name in names[()]]
     new = [name for name in seconds if name not in known]
@@ -245,7 +247,7 @@ def write_seconds(group, row, seconds):
         names.resize((len(known) + len(new),))
         names[len(known):] = new
         known += new
-    table.resize((max(row + 1, len(table)), len(known)))
+    table.resize((row + 1, len(known)))
     table[row] = [seconds.get(name, np.nan) for name in known]
 
 
@@ -254,8 +256,8 @@ def read_seconds(group):
 
     Returns:
         tuple: The names of the moves, and an array ``(rows, moves)`` with NaN where a move did not
-        run. It can have fewer rows than the samples, and more after a run went back to an earlier
-        row. No names, and no rows, when the times were never measured.
+        run. It can have fewer rows than the samples, and more just after a run went back to an
+        earlier row. No names, and no rows, when the times were never measured.
     """
     part = group.get(SECONDS)
     if part is None:

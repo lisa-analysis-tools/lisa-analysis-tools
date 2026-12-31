@@ -263,10 +263,13 @@ class SecondsTest(TimerCase):
             self.assertEqual(names, ["a", "b", "c"])
             np.testing.assert_array_equal(
                 table, [[nan] * 3, [1, 2, nan], [nan] * 3, [3, nan, 4]])
-            write_seconds(f, 1, None)                   # a run that went back and does not measure
-            write_seconds(f, 9, None)
-            np.testing.assert_array_equal(read_seconds(f)[1][1], [nan] * 3)
-            self.assertEqual(len(read_seconds(f)[1]), 4)
+            write_seconds(f, 1, {"b": 5.0})             # a run that went back
+            np.testing.assert_array_equal(read_seconds(f)[1], [[nan] * 3, [nan, 5, nan]])
+            write_seconds(f, 3, {"c": 6.0})
+            np.testing.assert_array_equal(read_seconds(f)[1][2:], [[nan] * 3, [nan, nan, 6]])
+            write_seconds(f, 1, None)                   # one that went back and does not measure
+            write_seconds(f, 2, None)
+            np.testing.assert_array_equal(read_seconds(f)[1], [[nan] * 3])
 
     def test_a_store_with_fewer_or_more_rows(self):
         _stores.make_store(self.path, 3, ["psd"])
@@ -277,7 +280,7 @@ class SecondsTest(TimerCase):
         with h5py.File(self.path, "a") as f:
             write_seconds(f["global_fit"], 7, {"a": 8.0})
         self.assertEqual(run.seconds_per_move().a.fillna(-1).tolist(), [-1, 1, -1])
-        self.assertEqual(run.seconds_per_move(discard=1, thin=2).index.tolist(), [2])
+        self.assertEqual(run.seconds_per_move(thin=2).a.to_dict(), {1: 1.0})
         self.assertNotIn("seconds", run.record().index)
 
     def test_it_is_small_and_goes_into_a_shared_copy(self):
