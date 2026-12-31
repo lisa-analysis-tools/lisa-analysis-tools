@@ -6,4 +6,6 @@ the legacy AET wrapper kept for back-compat. The global fit's GB likelihood runs
 (signal-heterodyne / WDM lookup computations), not through these classes.
 """
 
+__all__ = ["GBAETWaveform", "GBXYZTDIWaveform"]
+
 from .waveform import GBXYZTDIWaveform, GBAETWaveform

@@ -90,6 +90,7 @@ Persistence for the run: chains, leaf occupation, and the recipe's progress
 .. automodule:: lisatools.globalfit.hdfbackend
     :members:
     :show-inheritance:
+    :ignore-module-all:
 
 Reading a store
 +++++++++++++++++++++++

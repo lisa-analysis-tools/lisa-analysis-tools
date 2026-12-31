@@ -265,15 +265,17 @@ pip install '.[testing]'
 ```
 
 The tests live in the repository's `tests/` directory (they are not shipped with the package).
-To run them, open a terminal in the repository root and run the `unittest` module in
-`discover` mode, or one test module at a time:
+Run them from the repository root, where every test file gets a process of its own:
 
 ```sh
 $ git clone https://github.com/lisa-analysis-tools/lisa-analysis-tools.git
 $ cd lisa-analysis-tools
-$ python -m unittest discover
-$ python -m unittest tests.test_detector
+$ python tests/run_each.py -j 3 --tier library      # the library: about 3 minutes
+$ python tests/run_each.py -j 3 --tier globalfit    # the global fit: about 15 minutes
+$ python -m pytest tests/test_detector.py           # one file
 ```
+
+The third tier, `cluster`, needs more than 6 GB of memory, a GPU, or data that are not public.
 
 Several tests import the other stack packages (GBGPU, BBHx, FastEMRIWaveforms), and some use
 CuPy or the mojito data.

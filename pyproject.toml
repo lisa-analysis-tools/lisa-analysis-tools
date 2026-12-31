@@ -268,7 +268,6 @@ source_modules = [
 forbidden_modules = [ "lisatools.globalfit" ]
 ignored_imports = [
   "lisatools -> lisatools.globalfit.store",     # lisatools.open_store, loaded when it is asked for
-  "lisatools.sampling.warmstart_proposal -> lisatools.globalfit.warmstart.proposal",
   "lisatools.cmd.store -> lisatools.globalfit.compare",     # the command lisatools_store
   "lisatools.cmd.store -> lisatools.globalfit.run_record",
   "lisatools.cmd.store -> lisatools.globalfit.store",

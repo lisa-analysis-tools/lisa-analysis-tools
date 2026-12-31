@@ -30,7 +30,6 @@
 #   ORG=lisa-analysis-tools       # GitHub org for org-owned repos
 #   SKIP_FEW=1                    # skip FastEMRIWaveforms (EMRI users only)
 #   SKIP_PHENTAX=1                # skip phentax (MBH PhenomTHM)
-#   SKIP_LISA_ON_GPU=1            # skip retiring lisa-on-gpu (default)
 #   SKIP_GBT=1                    # pull GBT checkout but skip its recompile
 #   SKIP_BBHX=1                   # pull BBHx checkout but skip its recompile
 #   SKIP_GBGPU=1                  # pull GBGPU checkout but skip its (slow CUDA)
@@ -72,7 +71,6 @@ set -euo pipefail
 ORG="${ORG:-lisa-analysis-tools}"
 SKIP_FEW="${SKIP_FEW:-0}"
 SKIP_PHENTAX="${SKIP_PHENTAX:-0}"
-SKIP_LISA_ON_GPU="${SKIP_LISA_ON_GPU:-1}"
 SKIP_GBT="${SKIP_GBT:-0}"
 SKIP_BBHX="${SKIP_BBHX:-0}"
 SKIP_GBGPU="${SKIP_GBGPU:-0}"
@@ -289,12 +287,6 @@ if [ "$SKIP_FEW" != "1" ]; then
     # FEW's gpu_backend branch reads the shared GBT_LAPACKE_* option names
     # (commit f5f51416), so it takes the same flag set as everything else.
     editable_install "$DEV_ROOT/FastEMRIWaveforms" gpu_backend "${LAPACKE_FLAGS[@]}"
-fi
-
-# lisa-on-gpu is being retired — opt-in only.
-if [ "$SKIP_LISA_ON_GPU" != "1" ]; then
-    clone_or_reuse_sibling mikekatz04 lisa-on-gpu
-    editable_install "$DEV_ROOT/lisa-on-gpu" tdi_on_fly "${LAPACKE_FLAGS[@]}"
 fi
 
 echo ""
