@@ -123,12 +123,12 @@ PER_WALKER_BAND_TABLES = (
     "band_cold_logl_w", "band_shutoff_reset_w", "band_cold_logl_peak_w",
 )
 
-#: Groups that record how the run was made: its grid (with the wavelet window), its noise
-#: model, the light travel times and the class and transform of each branch. Nothing in them
-#: depends on the walkers. They are copied whole and never judged by their shape: a table
-#: with one row per time column can have as many rows as the store by chance, and six links
-#: look like six walkers.
-RECORD_GROUPS = ("domain_settings", "noise_model_identity", "link_delays", "branches")
+#: Groups that record how the run was made. Nothing in them depends on the walkers. They are
+#: copied whole and never judged by their shape: a table with one row per time column can have
+#: as many rows as the store by chance, and six links look like six walkers. ``record`` is
+#: copied as one object; the other two are groups of older stores (links into it in newer ones).
+RECORD = "record"
+RECORD_GROUPS = ("domain_settings", "noise_model_identity")
 
 
 # --------------------------------------------------------------------------
@@ -368,7 +368,7 @@ def plan_rescale(f, group, factor):
             entries.append(Entry(path, obj, None, False, "record of the run, copied whole"))
 
     for name in RECORD_GROUPS:
-        if name in g:
+        if isinstance(g.get(name, getlink=True), h5py.HardLink):
             g[name].visititems(lambda path, obj, name=name: record(f"{name}/{path}", obj))
 
     # COMPLETENESS. The loops above enumerate the layout this script knows;
@@ -379,7 +379,7 @@ def plan_rescale(f, group, factor):
     seen = set()
 
     def note(name, obj):
-        if isinstance(obj, h5py.Dataset):
+        if isinstance(obj, h5py.Dataset) and not name.startswith(f"{RECORD}/"):
             seen.add(name)
 
     g.visititems(note)
@@ -524,7 +524,7 @@ def build_rescaled(src_path, dst_path, group, factor, mode,
             _copy_attrs(fs, fd)
             # groups + attrs first, so attribute fixups below have a home
             def mk(name, obj):
-                if isinstance(obj, h5py.Group):
+                if isinstance(obj, h5py.Group) and not name.startswith(f"{group}/{RECORD}"):
                     _copy_attrs(obj, fd.require_group(name))
             fs.visititems(mk)
 
@@ -548,6 +548,10 @@ def build_rescaled(src_path, dst_path, group, factor, mode,
                 if verbose:
                     print(f"    {e.path:52s} axis={e.axis} rows={rows} "
                           f"{time.time() - t0:6.1f}s")
+
+            from lisatools.globalfit.store_record import copy_record
+
+            copy_record(fs[group], fd[group])
 
             # nwalkers attrs LAST: the plan read them, so they stay truthful
             # for the whole build and only then describe the new store.

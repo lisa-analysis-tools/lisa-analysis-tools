@@ -384,10 +384,14 @@ def plan_compaction(f, group, iteration, scan_chunks=True):
     stored_iteration = int(f[group].attrs.get("iteration", -1))
 
     def visit(name, obj):
+        if _in_record(name, group):
+            return
         if isinstance(obj, h5py.Group):
             groups.append(name)
             for key in obj:
                 link = obj.get(key, getlink=True)
+                if name == group and isinstance(link, h5py.SoftLink):
+                    continue                # copy_record makes them again
                 if not isinstance(link, h5py.HardLink):
                     warnings.append(
                         f"{name}/{key} is a {type(link).__name__}, not a hard "
@@ -447,6 +451,11 @@ def plan_compaction(f, group, iteration, scan_chunks=True):
 # --------------------------------------------------------------------------
 # rebuilding
 # --------------------------------------------------------------------------
+def _in_record(name, group):
+    """Whether ``name`` is in the record of the run, which is copied as one object."""
+    return f"{name}/".startswith(f"{group}/record/")
+
+
 def _copy_attrs(src, dst):
     for key in src.attrs:
         dst.attrs.create(key, src.attrs[key])
@@ -514,6 +523,9 @@ def build_compacted(src_path, dst_path, group, iteration,
             if verbose:
                 print(f"    [{i:>3}/{len(plan.datasets)}] {p.name} "
                       f"({p.old_rows} -> {p.new_rows} rows)", flush=True)
+        from lisatools.globalfit.store_record import copy_record
+
+        copy_record(src[group], dst[group])
         # The extent is now `iteration`; the recorded counter must agree, or
         # get_last_sample reads a row that is not there.
         dst[group].attrs["iteration"] = np.int64(iteration)
@@ -557,9 +569,9 @@ def _attr_problems(label, a, b):
     return problems
 
 
-def _inventory(f):
+def _inventory(f, group):
     out = {}
-    f.visititems(lambda n, o: out.__setitem__(
+    f.visititems(lambda n, o: None if _in_record(n, group) else out.__setitem__(
         n, "dataset" if isinstance(o, h5py.Dataset) else "group"))
     return out
 
@@ -597,7 +609,14 @@ def verify(src_path, dst_path, group, iteration,
             return [f"cannot plan the source: {exc}"]
         step = {p.name: p for p in plan.datasets}
 
-        inv_a, inv_b = _inventory(a), _inventory(b)
+        from lisatools.globalfit.store_record import read_record, records
+
+        if group in b and records(a[group]) != records(b[group]):
+            problems.append(f"{group}/record: not the same parts")
+        for part in records(b[group]) if group in b else ():
+            read_record(b[group], part["path"])     # raises when it does not fit its fingerprint
+
+        inv_a, inv_b = _inventory(a, group), _inventory(b, group)
         for name in sorted(set(inv_a) - set(inv_b)):
             problems.append(f"{name}: missing from the rebuild")
         for name in sorted(set(inv_b) - set(inv_a)):

@@ -31,6 +31,8 @@ import time
 import h5py
 import numpy as np
 
+from lisatools.globalfit.store_record import RECORD, copy_record
+
 # Datasets whose FIRST axis is the iteration axis and which are too big to
 # keep in full: only the last --keep rows are written. Matched by path
 # suffix. Everything else is copied whole.
@@ -140,6 +142,8 @@ def extract(src_path, dst_path, keep, fallback_path=None, cold_keep=None,
     stats = {"full": 0, "partial": 0, "bytes_in": 0}
 
     def visit(name, obj):
+        if name.startswith(f"global_fit/{RECORD}"):
+            return                      # copied as one object below
         if isinstance(obj, h5py.Group):
             g = dst.require_group(name)
             for k, v in obj.attrs.items():
@@ -199,6 +203,13 @@ def extract(src_path, dst_path, keep, fallback_path=None, cold_keep=None,
     for k, v in src.attrs.items():
         dst.attrs[k] = v
     src.visititems(visit)
+    if "global_fit" in src:
+        try:
+            copy_record(src["global_fit"], dst["global_fit"])
+        except OSError:
+            if fb is None:
+                raise
+            copy_record(fb["global_fit"], dst["global_fit"])
     if iteration is not None:
         dst["global_fit"].attrs["iteration"] = it
     if torn:
