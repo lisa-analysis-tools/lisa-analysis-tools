@@ -15,8 +15,16 @@ releases must not contain a digit: the version is counted from the nearest tag t
 ## Order
 
 GPUBackendTools, Eryn, lisa-analysis-tools, then BBHx and GBGPU, then the LATW tutorials. A release
-of this package is built with `gpubackendtools` from PyPI and stops at once if the version that
-`pyproject.toml` asks for is not there.
+of this package is built with `gpubackendtools` and `eryn` from PyPI and stops at once if the versions
+that `pyproject.toml` asks for are not there. The extras `gb` and `mbhb` can be installed as soon as
+GBGPU and BBHx are out, too. Until then pip says that it finds no such version.
+
+**Every tag goes back into the development branch before the next package asks for it.** `install.sh`
+and the tests on GitHub build the packages from their branches, and count the versions from the last
+tag there. So `v0.2.0b1` has to be in `spline` of GPUBackendTools before the requirements of this
+package are merged into `dev`, and `v2.0.0b1` has to be in `dev` here before those of BBHx and GBGPU are
+merged into their `dev`. Otherwise `install.sh` stops with "No matching distribution found for
+gpubackendtools>=0.2.0b1".
 
 ## Before the release
 
@@ -37,8 +45,9 @@ of this package is built with `gpubackendtools` from PyPI and stops at once if t
 4. **Approve.** When the job "All files of a release" is green, the job "Publish on PyPI" waits in
    the run: "Review deployments", `pypiconf`. **A version on PyPI can be withdrawn, never replaced.**
 5. **Check** in a new environment: `pip install lisaanalysistools==2.0.0b1`, then
-   `python tools/smoke_cpu.py`. With uv add `--prerelease allow`, or it does not find the beta
-   versions of the other packages.
+   `python tools/smoke_cpu.py`. uv up to 0.11 finds the beta versions of the other packages only if
+   you name them: `uv pip install lisaanalysistools==2.0.0b1 "eryn>=1.3.0b1" "gpubackendtools>=0.2.0b1"`.
+   Not `--prerelease allow`: that also takes the release candidates of SciPy, Astropy and all others.
 6. **Write the release page:** `gh release create v2.0.0b1 --verify-tag --prerelease --generate-notes`.
    This also publishes the documentation, after an approval of its own.
 7. Merge `main` back into `dev`, so that versions there count from the new tag.
