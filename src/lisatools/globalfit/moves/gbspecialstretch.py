@@ -24917,8 +24917,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sub.d_h[w_new[cold], leaf_new[cold]] = dh_c
         sub.h_h[w_new[cold], leaf_new[cold]] = hh_c
         # A source with a fixed f0 is in every propose, so one without a value
-        # here was never reached by any in-model step: it does not move.
-        if getattr(self, "_f0_col", 0) is None and np.isnan(hh_c).any():
+        # here was never reached by any in-model step: it does not move. When several
+        # ranks share a walker each of them sees the values of its own bands only.
+        if (getattr(self, "_f0_col", 0) is None and np.isnan(hh_c).any()
+                and getattr(self, "_owned_band_range", None) is None):
             never = tuple(np.unique(leaf_new[cold][np.isnan(hh_c)]).tolist())
             if never != getattr(self, "_never_scored_warned", ()):
                 self._never_scored_warned = never

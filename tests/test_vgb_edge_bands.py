@@ -26,6 +26,7 @@ from unittest import mock
 
 import numpy as np
 
+from lisatools.globalfit.moves import gbspecialstretch
 from lisatools.globalfit.moves.gbbands import closed_band_sources, open_band_range
 from lisatools.globalfit.moves.gbspecialstretch import (
     GBSpecialBase,
@@ -359,6 +360,27 @@ class EdgeBandFitTest(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(self.h_h)))
         self.assertGreater(np.abs(self.lnl_state).min(), 1e-3)
         np.testing.assert_allclose(self.lnl_state, self.lnl_direct, rtol=0, atol=1e-6)
+
+
+class NeverScoredWarningTest(unittest.TestCase):
+    """A binary that no step has reached is named, but not when another rank has its bands."""
+
+    def warned(self, owned):
+        move = SimpleNamespace(branch_name="vgb", name="vgb_pe", _f0_col=None, _owned_band_range=owned)
+        move._sorter_dh = move._sorter_hh = np.array([9.0, 9.0, np.nan])
+        sub = SimpleNamespace(d_h=np.full((1, 3), np.nan), h_h=np.full((1, 3), np.nan))
+        rows = (np.zeros(3, int), np.zeros(3, int), np.arange(3))
+        with self.assertLogs(gbspecialstretch.logger, level="WARNING") as caught:
+            gbspecialstretch.logger.warning("one line, so that there is one")
+            gbspecialstretch.GBSpecialBase._scatter_leaf_products(
+                move, SimpleNamespace(sub_states={"vgb": sub}), np.ones(3, bool), rows, rows)
+        return any("never been scored" in line for line in caught.output)
+
+    def test_named_with_one_rank(self):
+        self.assertTrue(self.warned(None))
+
+    def test_silent_when_ranks_share_the_walker(self):
+        self.assertFalse(self.warned((0, 5)))
 
 
 if __name__ == "__main__":
