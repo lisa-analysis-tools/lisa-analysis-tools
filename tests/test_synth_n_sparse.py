@@ -82,6 +82,11 @@ class ResolverTest(unittest.TestCase):
         self.assertLessEqual(gb_fd_shared_bytes(1024, 3), A100_LIMIT)
         self.assertEqual(_largest_fitting_n_sparse(3, A100_LIMIT), 1024)
 
+    def test_the_end_of_the_data_needs_room_too(self):
+        """The kernel holds one sample more than ``N_sparse``."""
+        self.assertEqual(_largest_fitting_n_sparse(3, gb_fd_shared_bytes(1025, 3)), 1024)
+        self.assertEqual(_largest_fitting_n_sparse(3, gb_fd_shared_bytes(1025, 3) - 1), 512)
+
     def test_cpu_backend_is_unbounded(self):
         """CPU holds the same working set on the heap -> preferred value."""
         self.assertEqual(

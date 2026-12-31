@@ -1,6 +1,9 @@
 """The stand-alone waveform of a galactic binary against the response in the time domain."""
 
+import sys
+import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -62,6 +65,34 @@ class GBWaveformTest(unittest.TestCase):
         whole = GBXYZTDIWaveform(tdi_chan="AE", orbits=self.orbits, force_backend="cpu")(self.source, NUM * DT, DT)
         first = int(round(wave.f_arr[0] * NUM * DT))
         np.testing.assert_allclose(np.array([A, E]), whole[:, first : first + len(A)], atol=1e-12 * np.abs(whole).max())
+
+
+class OldPackageTest(unittest.TestCase):
+    """The kernels of gbgpu 1 hold 2048 points. Asked for more, they write over other memory."""
+
+    def package(self, **names):
+        """A stand-in for gbgpu, and the list of the generators that it makes."""
+        made = []
+
+        class GBGPU:
+            def __init__(self, **kwargs):
+                made.append(kwargs)
+
+        module = types.ModuleType("gbgpu.gbgpu")
+        module.__dict__.update(GBGPU=GBGPU, __file__="/somewhere/gbgpu/gbgpu.py", **names)
+        return mock.patch.dict(sys.modules, {"gbgpu": types.ModuleType("gbgpu"), "gbgpu.gbgpu": module}), made
+
+    def test_an_old_package_is_refused(self):
+        package, made = self.package()
+        with package, self.assertRaisesRegex(ImportError, "needs gbgpu 2.0 or newer.*/somewhere/gbgpu.*pip install"):
+            GBXYZTDIWaveform(orbits=object(), force_backend="cpu")
+        self.assertEqual(made, [])
+
+    def test_a_new_package_is_taken(self):
+        package, made = self.package(num_slow_points=lambda *args: 32)
+        with package:
+            GBXYZTDIWaveform(orbits=object(), force_backend="cpu")
+        self.assertEqual(len(made), 1)
 
 
 if __name__ == "__main__":
