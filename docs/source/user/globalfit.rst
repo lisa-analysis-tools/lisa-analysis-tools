@@ -105,6 +105,12 @@ Reading a store
 .. automodule:: lisatools.globalfit.named_transforms
     :members:
 
+Comparing walkers
++++++++++++++++++++++++
+
+.. automodule:: lisatools.globalfit.compare
+    :members:
+
 Data in — preprocessing
 +++++++++++++++++++++++++++
 

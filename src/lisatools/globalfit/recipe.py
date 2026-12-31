@@ -2622,6 +2622,8 @@ def _arm_cap_headroom_grant(moves) -> None:
 class RJRecipeStep(BaseRecipeStep):
     """Reversible-jump recipe step that stops once GB leaf count plateaus.
 
+    Between walkers: carries the timing of the stages (``all``).
+
     THE PLATEAU RULE (:meth:`stopping_function`). With ``s`` the stage's
     first row (latched in :meth:`setup_run`) and ``n = backend.iteration``,
     nothing is evaluated until ``n - s > 2 * convergence_iter``. Then, over
