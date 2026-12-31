@@ -35,7 +35,9 @@ Production knobs: ``VGB_NTEMPS=8``, ``VGB_CHIRP_MASS_BASIS=1``,
 
 from __future__ import annotations
 
+import csv
 import dataclasses
+import itertools
 import logging
 import os
 import typing
@@ -44,6 +46,7 @@ import warnings
 import numpy as np
 from eryn.moves.tempering import make_ladder
 
+from lisatools.utils.citations import REFERENCE, Citable
 from lisatools.utils.constants import YRSID_SI
 
 from ...engine import GeneralSetup, Settings
@@ -808,6 +811,11 @@ class VGBSettings(GBSettings):
     lookup_fill: bool = dataclasses.field(
         default_factory=env_default("GB_LOOKUP_FILL", True, bool)
     )
+    # Which table of verification binaries: "auto" takes the mojito table where it is
+    # found and the public one otherwise. See :func:`load_vgb_table`. Env: VGB_TABLE.
+    table: str = dataclasses.field(default_factory=env_default("VGB_TABLE", "auto", str))
+    # {"source", "names"} of the table in use (resolved at prep). The store records it.
+    table_record: typing.Optional[dict] = None
     # (nleaves, len(fixed basis)) per-leaf fixed values in SAMPLING units
     # (f0 in mHz), ordered like the active fixed basis (vgb_fixed_basis);
     # feeds the per-leaf fill list.
@@ -860,7 +868,7 @@ class VGBSettings(GBSettings):
     )
 
 
-class VGBSetup(GBSetup):
+class VGBSetup(GBSetup, Citable):
     """:class:`Setup` for verification galactic binaries.
 
     Reuses the GB band structure / waveform kwargs / state-backend init;
@@ -872,6 +880,11 @@ class VGBSetup(GBSetup):
         gb_settings: The :class:`VGBSettings` block completed by
             :func:`prepare_vgb_branch` (``fixed_params`` required).
     """
+
+    @classmethod
+    def module_references(cls):
+        """The paper behind the public table (:func:`load_public_vgb_table`)."""
+        return [REFERENCE.LISATOOLS_PACKAGE, REFERENCE.VERIFICATION_BINARIES_KUPFER_2024]
 
     def init_band_structure(self):
         """GB band structure, then the VGB coarsening (or the preset grid).
@@ -1317,9 +1330,151 @@ def load_vgb_catalogue_file(mojito_data_path: str) -> dict:
     return {"vgb": entry}
 
 
+#: The public table that comes with lisatools; its header says where it is from.
+PUBLIC_VGB_TABLE = os.path.join(os.path.dirname(__file__), "verification_binaries.csv")
+_PUBLIC_VGB_COLUMNS = [
+    "name", "type", "group", "period_s", "period_error_s", "ra_deg", "dec_deg", "m1_msun",
+    "m2_msun", "distance_pc", "distance_error_pc", "inclination_deg", "polarization_deg",
+    "phase_deg", "assumed", "references",
+]
+
+
+def load_public_vgb_table(path: str = PUBLIC_VGB_TABLE) -> dict:
+    """Read the public table of verification binaries (Kupfer et al. 2024).
+
+    The columns are renamed and converted to those of the mojito catalogue, so that both take
+    the same way into a fit. The frequency is ``2 / period``. Chirp mass, amplitude and frequency
+    derivative follow from the two masses and the distance, for gravitational waves alone.
+    Polarization and phase are not known for any of them; the table has the middle of their range.
+
+    Args:
+        path: The table. Default: the one that comes with lisatools.
+
+    Returns:
+        dict: ``{"vgb": {column: np.ndarray}}`` like :func:`load_vgb_catalogue_file`, plus
+        ``GW22FrequencyError`` (Hz; ``nan`` where the paper gives none).
+
+    Raises:
+        ValueError: The columns of the file are not the expected ones.
+
+    Example:
+        >>> from lisatools.globalfit.stock.erebor.vgb import load_public_vgb_table
+        >>> table = load_public_vgb_table()["vgb"]
+        >>> len(table["ID"])
+        40
+    """
+    from gbgpu.utils.utility import get_fdot
+
+    from .transforms import gb_amp_from_dist
+
+    with open(path, newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(line for line in handle if not line.startswith("#")))
+    if not rows or rows[0] != _PUBLIC_VGB_COLUMNS:
+        raise ValueError(f"{path}: the columns have to be {', '.join(_PUBLIC_VGB_COLUMNS)}.")
+    for row in rows[1:]:
+        if len(row) != len(_PUBLIC_VGB_COLUMNS):
+            raise ValueError(
+                f"{path}: the row {row[:1]} has {len(row)} columns, not {len(_PUBLIC_VGB_COLUMNS)}."
+            )
+    text = dict(zip(rows[0], zip(*rows[1:])))
+
+    def column(name):
+        return np.array([float(value or "nan") for value in text[name]])
+
+    period, m1, m2 = column("period_s"), column("m1_msun"), column("m2_msun")
+    f0 = 2.0 / period
+    chirp_mass = (m1 * m2) ** 0.6 / (m1 + m2) ** 0.2
+    distance_kpc = column("distance_pc") * 1e-3
+    return {
+        "vgb": {
+            "ID": np.array(text["name"]),
+            "GW22FrequencySSBFrame": f0,
+            "GW22FrequencyError": f0 * column("period_error_s") / period,
+            "GW22FrequencyDerivativeSourceFrame": get_fdot(f=f0, Mc=chirp_mass),
+            "ChirpMassSSBFrame": chirp_mass,
+            "LuminosityDistance": distance_kpc * 1e-3,      # Mpc, as in the mojito catalogue
+            "Amplitude": gb_amp_from_dist(f0, chirp_mass, distance_kpc),
+            "RightAscension": np.deg2rad(column("ra_deg")),
+            "Declination": np.deg2rad(column("dec_deg")),
+            "InclinationAngle": np.deg2rad(column("inclination_deg")),
+            "PolarisationAngle": np.deg2rad(column("polarization_deg")),
+            "TrueAnomaly": np.deg2rad(column("phase_deg")),
+        }
+    }
+
+
+def public_vgb_table_origin(path: str = PUBLIC_VGB_TABLE) -> str:
+    """Where the public table comes from, with the dates: the lines ``Origin:`` of its header.
+
+    A fit that uses the table writes this to its log.
+
+    Example:
+        >>> from lisatools.globalfit.stock.erebor.vgb import public_vgb_table_origin
+        >>> public_vgb_table_origin()[:44]
+        'Kupfer et al., ApJ 963, 100 (March 2024), do'
+    """
+    with open(path, encoding="utf-8") as handle:
+        header = "".join(line[2:] for line in handle if line.startswith("# "))
+    first, *more = header[header.index("Origin: ") + len("Origin: "):].splitlines()
+    more = itertools.takewhile(lambda line: line.startswith("  "), more)
+    return " ".join([first, *(line.strip() for line in more)])
+
+
+def load_vgb_table(mojito_data_path, table: str = "auto") -> tuple:
+    """The table of verification binaries that a fit uses, and which one it is.
+
+    Args:
+        mojito_data_path: Folder of the mojito data (:func:`load_vgb_catalogue_file`).
+        table: ``"auto"``: the mojito table where it is found, else the public one.
+            ``"mojito"`` or ``"public"``: this one.
+
+    Returns:
+        tuple: ``(catalogue, source)`` with ``source`` ``"mojito"`` or ``"public"``.
+
+    Raises:
+        ValueError: An unknown ``table``.
+        FileNotFoundError: ``"mojito"``, and its table is not there.
+    """
+    if table not in ("auto", "mojito", "public"):
+        raise ValueError(f"vgb.table={table!r} (VGB_TABLE) is not 'auto', 'mojito' or 'public'.")
+    if table != "public":
+        try:
+            return load_vgb_catalogue_file(mojito_data_path or ""), "mojito"
+        except FileNotFoundError:
+            if table == "mojito":
+                raise
+    return load_public_vgb_table(), "public"
+
+
+def vgb_physical_rows(catalogue: dict) -> np.ndarray:
+    """The binaries of a table as ``(n, 9)`` physical GBGPU parameters, for an injection.
+
+    They go through the sampling basis, so that they are the starting points of the branch.
+    """
+    rows = np.array([gb_catalogue_to_sampling_basis(catalogue[k]) for k in sorted(catalogue)])
+    if rows.ndim == 3:
+        rows = rows.reshape(-1, rows.shape[-1])
+    tc = make_gb_transform_container(use_chirp_mass=False)
+    return np.atleast_2d(np.asarray(tc.both_transforms(rows), dtype=float))
+
+
+def _binaries_out_of_step(catalogue: dict, Tobs: float) -> list:
+    """Names of the binaries whose frequency is known to less than one step ``1 / Tobs``."""
+    out = []
+    for entry in catalogue.values():
+        error = entry.get("GW22FrequencyError")
+        if error is not None:
+            out += [str(name) for name, e in zip(entry["ID"], error) if e > 1.0 / Tobs]
+    return out
+
+
 def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
                        data_mode: str, synthetic_t_start: float | None = None):
-    """Resolve the VGB branch from the mojito VGB catalogue.
+    """Resolve the VGB branch from the table of verification binaries.
+
+    The table is the mojito VGB catalogue (loaded with the data, or read from its file) where it
+    is found, and the public one of Kupfer et al. (2024) otherwise; ``vgb.table`` chooses
+    (:func:`load_vgb_table`). ``vgb.table_record`` keeps which one it is, with the names.
 
     Builds the sampling-basis rows through the single GB factory convention
     (``gb_catalogue_to_sampling_basis`` -> container inverse) and splits
@@ -1330,10 +1485,11 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
     band structure bounds (a margin of one band each side, cut off at the
     limits of the data band).
 
-    ``data_mode="synthetic"``: the catalogue is read straight from the
-    (small) catalogue file — no L1 data needed — and the phase/frequency
+    ``data_mode="synthetic"``: the catalogue is read straight from its
+    (small) file — no L1 data needed — and the phase/frequency
     reference epoch is the synthetic stream start, matching the in-process
-    injection built by the variant's synthetic processor.
+    injection built by the variant's synthetic processor. The public table
+    names no epoch: its frequencies and phases hold at the start of the data.
 
     Also fills, when unset, the ``A_lims`` / ``fdot_lims`` / ``phi0_lims`` /
     ``iota_lims`` / ``psi_lims`` boxes around the catalogue, ``t0`` (``None``
@@ -1359,14 +1515,14 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
 
     Raises:
         ValueError: Another ``data_mode``, ``chirp_mass_basis`` without
-            ``sample_distance``, no VGB catalogue, a catalogue whose
+            ``sample_distance``, an unknown ``vgb.table``, a catalogue whose
             ``(f0, Mc, dist)`` does not reproduce its amplitudes, or a guard
             band that does not fit inside the data band.
     """
     if data_mode not in ("mojito", "synthetic"):
         raise ValueError(
-            "The VGB branch needs the mojito VGB catalogue "
-            f"(data_mode='mojito' or 'synthetic'); got data_mode={data_mode!r}."
+            "The VGB branch works with data_mode='mojito' or 'synthetic'; "
+            f"got data_mode={data_mode!r}."
         )
     if vgb.chirp_mass_basis and not vgb.sample_distance:
         # never silently ignore the knob (rule-0 failure mode)
@@ -1376,13 +1532,25 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
             "chirp-mass variant."
         )
     catalogue = (getattr(general_setup, "catalogue", None) or {}).get("VGB", {})
-    if not catalogue and data_mode == "synthetic":
-        catalogue = load_vgb_catalogue_file(general_setup.mojito_data_path)
-    if not catalogue:
-        raise ValueError(
-            "No VGB catalogue on the general setup: include 'VGB' in the "
-            "run's source types so the L1 loader populates catalogue['VGB']."
+    source = "mojito"
+    if not catalogue or vgb.table != "auto":
+        catalogue, source = load_vgb_table(general_setup.mojito_data_path, vgb.table)
+    if source == "public":
+        logger.warning(
+            "Verification binaries: the %d of the public table%s. Their polarization and phase are "
+            "not known; the values in the table are assumed.",
+            sum(len(entry["ID"]) for entry in catalogue.values()),
+            "" if vgb.table == "public" else ", because the mojito table is not in "
+            f"{general_setup.mojito_data_path!r}",
         )
+        logger.warning("Origin of the public table: %s", public_vgb_table_origin())
+        uncertain = _binaries_out_of_step(catalogue, general_setup.Tobs)
+        if data_mode == "mojito" and uncertain:
+            logger.warning(
+                "The fit keeps the frequency of a verification binary at its published value. For %d "
+                "of them this value is less precise than one frequency step (1 / Tobs), so the "
+                "fit can miss them: %s.", len(uncertain), ", ".join(uncertain),
+            )
 
     # (nleaves, 8) sampling-basis rows; leaf order = sorted catalogue keys
     # then file order within a key (the mojito loader stores (V)GB catalogue
@@ -1467,12 +1635,21 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
         vgb.fixed_params = rows[:, fixed_idx]
     vgb.ndim = len(vgb_sampled_basis(vgb))
     vgb.nleaves_min = vgb.nleaves_max = n
+    vgb.table_record = {
+        "source": source,
+        "names": [
+            name.decode() if isinstance(name, bytes) else str(name)
+            for k in sorted(catalogue.keys()) for name in np.atleast_1d(catalogue[k].get("ID", []))
+        ],
+    }
 
     if vgb.t0 in (None, 0.0):
         # phase/frequency reference epoch: the mojito catalogue epoch, or
         # the synthetic stream start (the synthetic processor injects the
         # same rows at that epoch, so truth-null holds identically).
-        if data_mode == "synthetic":
+        if source == "public" and getattr(general_setup, "data_t0", None) is not None:
+            vgb.t0 = float(general_setup.data_t0)
+        elif data_mode == "synthetic":
             vgb.t0 = float(synthetic_t_start if synthetic_t_start is not None
                            else 10_000.0)
         else:

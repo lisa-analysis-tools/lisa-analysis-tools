@@ -146,10 +146,12 @@ def _judge(m, bi, aca, occ):
         SimpleNamespace(analysis_container_arr=aca), _state(bi), _counts(occ))
 
 
-def _no_tol_env():
+def _no_tol_env(**extra):
     env = dict(os.environ)
     env.pop("GB_SEARCH_BAND_SHUTOFF_LL_TOL", None)
     env.pop("GB_SEARCH_BAND_SHUTOFF_REQUIRE_OCC", None)
+    env.pop("GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS", None)
+    env.update(extra)
     return mock.patch.dict(os.environ, env, clear=True)
 
 
@@ -167,10 +169,17 @@ _FIT = np.array([
     [[0, 1.00, 1.0, 0], [0, 1.0, 0.5, 0.6]],
 ], dtype=float)
 
-# THE OLD DECISIONS, pinned by hand from the residual-term judge (conv_iter 3,
-# tol 4): the step at which each (walker, band) shut, -1 = never.
-_SHUT_AT = np.array([[-1, 4, 7, -1],
-                     [-1, 3, 4, 7]])
+# The decisions, pinned by hand (conv_iter 3, tol 4): the step at which each
+# (walker, band) shut, -1 = never. Per walker, a pair shuts when it has
+# converged itself (the old residual-term judge). With the all-walker rule,
+# the default since 2026-10-17, a band shuts when every walker that holds a
+# source in it has converged: band 1 waits for walker 0 (step 4), band 2 for
+# walker 0 (step 7), and band 3 has walker 1 only (walker 0 holds nothing
+# there, so it has no vote and stays open).
+_SHUT_AT = {"0": np.array([[-1, 4, 7, -1],
+                           [-1, 3, 4, 7]]),
+            "1": np.array([[-1, 4, 7, -1],
+                           [-1, 4, 7, 7]])}
 _STREAK_END = np.array([[7, 6, 3, 7],
                         [7, 7, 6, 3]])
 _RESETS_END = np.array([[0, 0, 1, 0],
@@ -203,31 +212,41 @@ class FixedNoiseSameDecisionsTest(unittest.TestCase):
             values.append(bi["band_cold_logl_w"].copy())
         return shut_steps, values, bi
 
-    def _assert_pinned(self, shut_steps, bi):
+    def _assert_pinned(self, shut_steps, bi, shut_at):
         for t, shut in enumerate(shut_steps):
-            want = (_SHUT_AT >= 0) & (_SHUT_AT <= t)
+            want = (shut_at >= 0) & (shut_at <= t)
             np.testing.assert_array_equal(shut, want, err_msg=f"step {t}")
         np.testing.assert_array_equal(bi["band_shutoff_streak_w"], _STREAK_END)
         np.testing.assert_array_equal(bi["band_shutoff_reset_w"], _RESETS_END)
 
     def test_the_residual_term_reproduces_the_pinned_decisions(self):
         """The control: the pins ARE the old statistic's decisions."""
+        for rule, shut_at in _SHUT_AT.items():
+            with self.subTest(all_walkers=rule), _no_tol_env(
+                    GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS=rule):
+                shut_steps, values, bi = self._run(feed_residual=True)
+                self._assert_pinned(shut_steps, bi, shut_at)
+                self.assertLess(float(np.max(values[-1])), -HALF_NN + 1e-6)
+
+    def test_the_all_walker_rule_is_the_default(self):
         with _no_tol_env():
-            shut_steps, values, bi = self._run(feed_residual=True)
-        self._assert_pinned(shut_steps, bi)
-        self.assertLess(float(np.max(values[-1])), -HALF_NN + 1e-6)
+            shut_steps, _values, bi = self._run(feed_residual=False)
+        self._assert_pinned(shut_steps, bi, _SHUT_AT["1"])
 
     def test_the_gain_makes_identical_decisions_and_is_what_is_judged(self):
-        with _no_tol_env():
-            shut_steps, values, bi = self._run(feed_residual=False)
-        self._assert_pinned(shut_steps, bi)
-        # ...and the judged value is the GAIN: 1/2<d|d> - 1/2<r|r>, exactly
-        # 0 for an empty band and 500 (1 - (1 - f)^2) for a source band
-        for t in range(_FIT.shape[0]):
-            want = _gain(_FIT[t])
-            want[:, 0] = 0.0                 # band 0 holds no source
-            np.testing.assert_allclose(values[t], want, rtol=0, atol=1e-8,
-                                       err_msg=f"step {t}")
+        for rule, shut_at in _SHUT_AT.items():
+            with self.subTest(all_walkers=rule), _no_tol_env(
+                    GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS=rule):
+                shut_steps, values, bi = self._run(feed_residual=False)
+                self._assert_pinned(shut_steps, bi, shut_at)
+                # ...and the judged value is the GAIN: 1/2<d|d> - 1/2<r|r>,
+                # exactly 0 for an empty band and 500 (1 - (1 - f)^2) for a
+                # source band
+                for t in range(_FIT.shape[0]):
+                    want = _gain(_FIT[t])
+                    want[:, 0] = 0.0             # band 0 holds no source
+                    np.testing.assert_allclose(values[t], want, rtol=0,
+                                               atol=1e-8, err_msg=f"step {t}")
 
 
 class NoiseMoveTest(unittest.TestCase):

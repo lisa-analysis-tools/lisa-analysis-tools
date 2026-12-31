@@ -67,14 +67,12 @@ from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from inspect import Attribute
 from types import ModuleType
-from typing import Optional, Union, Tuple
+from typing import TYPE_CHECKING, Optional, Union, Tuple
 
 import numpy as np
 import numpy
 
 from eryn.state import BranchSupplemental
-from gbgpu.gbgpu import GBGPU
-from gbgpu.utils.utility import get_N, get_fdot
 from scipy import stats
 
 from ... import sensitivity
@@ -91,15 +89,10 @@ from ...analysiscontainer import (
 # directly (FDSignal / WDMSignal / TDSignal / STFTSignal).
 from ...domains import DomainSettingsBase, FDSettings, WDMSettings
 from ...sensitivity import SensitivityMatrixBase
+from ...utils.deprecation import deprecated
 from ...utils.parallelbase import LISAToolsParallelModule
 from ...utils.device import device_context, pin_main_device, to_current_device_cached
 from ...utils.utility import asnumpy
-from gbgpu.gb_likelihood import (
-    BandLikelihoodEngine,
-    FDBandLikelihoodEngine,
-    SwapLLResult,
-    WDMBandLikelihoodEngine,
-)
 from .gb_chol_cache import (
     chol_cache_enabled,
     get_chol_cache,
@@ -111,6 +104,9 @@ from ..communication.fanout import residual_hash
 from ..communication.ranks import derive_rank_seed
 from ..communication.walkerslice import slice_state
 from ..priors.gbpriors import get_fdot_mojito
+
+if TYPE_CHECKING:
+    from gbgpu.gbgpu import GBGPU
 
 # -*- coding: utf-8 -*-
 
@@ -139,7 +135,6 @@ from eryn.moves.eigenaxis import (
     project_out_direction,
 )
 from eryn.moves.multipletry import get_mt_computations, logsumexp
-from eryn.paraensemble import ParaEnsembleSampler
 from eryn.priors import ProbDistContainer, UniformDistribution
 from eryn.utils import PeriodicContainer
 from eryn.utils.utility import groups_from_inds
@@ -13782,6 +13777,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _update_band_shutoff(self, occ_max, state=None) -> None:
         """Occupancy-based shutoff update (USER KEY CHANGE 2026-08-15).
 
+        Between walkers: carries decisions, in the search (``group``).
+
         ``occ_max``: host int array (num_bands,) — COLD-CHAIN occupancy
         per band, MAX over walkers, measured once per iteration at
         propose end of the (single) designated move. Rules, exactly as
@@ -16740,6 +16737,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     band_sorter.build_infomat_index(
                         self._infomat_freqs_sorted, self._infomat_chol_sorted)
 
+    _shared_table_warned = False
+
     def _refresh_infomat_table(self, model, band_sorter):
         """Rebuild the shared cold-chain info-matrix Cholesky table.
 
@@ -16783,6 +16782,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             bool: True when a table was built; False when the cold chain
             holds no live source (both table attributes set to ``None``).
         """
+        if not self._shared_table_warned:  # this runs in every proposal
+            self._shared_table_warned = True
+            deprecated("The shared table of information matrices (GB_INFOMAT_PER_BLOCK=0)",
+                       "Set GB_INFOMAT_PER_BLOCK=1, so that every block computes its own.")
         cold = band_sorter.inds & (band_sorter.temp_inds == 0)
         n_cold = int(cold.sum())
         if n_cold == 0:
@@ -19740,6 +19743,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
     def _vertical_adapt_ladder(self, band_temps) -> bool:
         """Adapt the band temperature ladder from the VERTICAL swaps.
+
+        Between walkers: carries counts of accepted swaps (``all``).
 
         USER REQUEST 2026-09-24, and it closes a hole that
         ``{BRANCH}_RUN_FANCY_TEMPERING=0`` would otherwise open:
@@ -27177,6 +27182,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                                     band_counts) -> None:
         """Freeze a (walker, band) whose cold-chain lnL GAIN has converged.
 
+        Between walkers: carries decisions, in the search (``group``).
+
         USER RULING 2026-09-24, superseding the source-count criterion this
         started as: the quantity that has to converge is the **lnL of the
         (band, walker)**, not its leaf count. A count can sit still for
@@ -30631,6 +30638,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             if not np.abs(check).max() < 1e-4:
                 new_part.log_like[0] = self.check_ll_inject(model, band_sorter)
                 start_diffs = np.abs(new_part.log_like[0] - ll_after)
+            else:
+                self._warn_start_excess(start_diffs)
             sess.start_diffs = start_diffs
 
             num_active_leaves = work.inds[0].sum(axis=-1)  # cold chain only
@@ -35403,11 +35412,17 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         check = ll_after - new_state.log_like[0] - start_diffs
 
         logger.debug(f"Start check: {start_diffs=}, {check=}")
+        above = float((ll_after - new_state.log_like[0]).max())
+        if above > 1.0:  # not repaired below, which looks at the other sign only
+            logger.warning("%s: the residual's log-likelihood is up to %.3g above the stored one "
+                           "at the start of the proposal", self.name, above)
         if not np.abs(check).max() < 1e-4:
             # assert np.abs(check).max() < 1.0
             new_state.log_like[0] = self.check_ll_inject(model, band_sorter)
             #? update start diffs
             start_diffs = np.abs(new_state.log_like[0] - ll_after)
+        else:
+            self._warn_start_excess(start_diffs)
 
         # print("CHECKING 0:", store_max_diff, self.is_rj_prop)
         # self.check_ll_inject(new_state, verbose=True)
@@ -35854,6 +35869,28 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         self._fstat_nm_lanes = None
 
         return new_state, accepted
+
+    def _warn_start_excess(self, start_diffs):
+        """Warn when a proposal starts with a residual that fits better than stored.
+
+        The check at the start of a proposal rebuilds the residual when its
+        log-likelihood is BELOW the stored one by 5e-5 or more (the check doubles
+        a negative difference and compares it with 1e-4). A positive difference
+        cancels in that check: it goes into ``start_diffs``, which the later
+        drift checks subtract. Nothing is changed here, it is only made visible.
+
+        Args:
+            start_diffs (np.ndarray): ``(nwalkers,)`` absolute differences of a
+                start that was not rebuilt, so all that are not tiny are positive.
+        """
+        diffs = _to_numpy(start_diffs)
+        worst = int(np.argmax(diffs))
+        if diffs[worst] >= 5e-5:
+            logger.warning(
+                "%s%s: at the start of the proposal the log-likelihood of the residual is "
+                "above the stored one by up to %.3e (walker %d). The stored value is kept, "
+                "and the drift checks of this proposal leave the difference out.",
+                self._rank_tag(), self.name, float(diffs[worst]), worst)
 
     def check_ll_inject(self, model, band_sorter, verbose=False):
         """Rebuild the residual from the non-GB snapshot plus the sorter's cold sources.
@@ -36620,6 +36657,9 @@ _FORCED_FSTAT_EPOCH: dict = {}
 
 class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
     """RJ birth move that FITS its own F-stat grid inside ``setup()``.
+
+    Between walkers: carries the residual of one walker as a grid for births (``group``; ``all`` for
+    the grid of the whole galaxy, which is fitted once).
 
     The offline prep (``scripts/fstat_proposal/plot_fstat_proposal_mojito.py``
     -> ``*_comb.npz`` + ``*_peaks_stacked.npz``) becomes unnecessary: on the
@@ -38994,12 +39034,9 @@ class PriorTransformFn:
 
         f_min_here = self.f_min[groups_running]
         f_max_here = self.f_max[groups_running]
-        try:
-            coords[:, :, :, 1] = (coords[:, :, :, 1] - f_min_here[:, None, None]) / (
-                f_max_here[:, None, None] - f_min_here[:, None, None]
-            )
-        except:
-            breakpoint()
+        coords[:, :, :, 1] = (coords[:, :, :, 1] - f_min_here[:, None, None]) / (
+            f_max_here[:, None, None] - f_min_here[:, None, None]
+        )
 
         fdot_min_here = self.fdot_min[groups_running]
         fdot_max_here = self.fdot_max[groups_running]
@@ -39333,6 +39370,8 @@ class GBSpecialRJSerialSearchMCMC(GBSpecialBase):
         if self._fdot_astro_col is not None:
             _off.append(self._fdot_astro_col)
         gibbs_sampling_setup[np.array(_off)] = False
+        from eryn.paraensemble import ParaEnsembleSampler
+
         para_sampler = ParaEnsembleSampler(
             ndim,
             nwalkers,
@@ -39450,8 +39489,11 @@ class GBSpecialRJSerialSearchMCMC(GBSpecialBase):
             new_state.branches_coords, logp=new_state.log_prior
         )
 
-        if np.any(np.isinf(new_state.log_prior)):
-            breakpoint()
+        n_out = int((~self.xp.isfinite(new_state.log_prior)).sum())
+        if n_out:
+            raise ValueError(
+                f"[{self.name}] serial search, second stage: {n_out} of "
+                f"{new_state.log_prior.size} starting points have no finite prior.")
 
         para_sampler_2.run_mcmc(new_state, nsteps_2, burn=burn_2, progress=getattr(self, "progress", False))
 
@@ -40056,7 +40098,6 @@ class GBParaSearchRJMove(GBSpecialRJPriorMove):
 # the live search path.
 
 
-from lisatools.globalfit.gathergalaxy import gather_gb_samples
 from lisatools.globalfit.hdfbackend import GBHDFBackend, GFHDFBackend, MBHHDFBackend
 from lisatools.globalfit.state import GBState
 
@@ -40146,6 +40187,8 @@ class GBSpecialRJRefitMove(GBSpecialBase):
                 "GBSpecialRJRefitMove currently requires the FD basis "
                 "(GMM refit fits FD waveforms)."
             )
+        from lisatools.globalfit.gathergalaxy import gather_gb_samples
+
         fd = model.analysis_container_arr.f_arr.copy()
         groups = gather_gb_samples(
             fd,

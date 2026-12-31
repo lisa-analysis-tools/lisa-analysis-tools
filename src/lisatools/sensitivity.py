@@ -44,6 +44,25 @@ Stas Babak and Antoine Petiteau for the LDC team.
 
 from __future__ import annotations
 
+__all__ = [
+    "A1TDISens", "A2TDISens", "AE1SensitivityMatrix", "AE2SensitivityMatrix",
+    "AET1SensitivityMatrix", "AET2SensitivityMatrix", "annual_amplitude_envelope",
+    "annual_modulation_matrix", "AnnualModulatedGalacticForeground", "check_sensitivity",
+    "CompositeSensitivityBackend", "CompositeSensitivityMatrix", "CornishLISASens", "E1TDISens",
+    "E2TDISens", "estimate_noise_params_from_file", "FlatPSDFunction", "GalacticForeground",
+    "GalForTimeModulation", "generate_correlated_instrument_noise_td", "generate_foreground_td",
+    "get_sensitivity", "get_stock_sensitivity_from_str", "get_stock_sensitivity_matrix_options",
+    "get_stock_sensitivity_options", "InstrumentNoise", "LinkDelayTable", "LISASens",
+    "LISASensSensitivityMatrix", "MojitoNoiseEstimates", "MojitoNoiseSensitivityMatrix",
+    "NoiseComponent", "Sensitivity", "SensitivityBackendBase", "SensitivityMatrix",
+    "SensitivityMatrixBase", "SeparableComponent", "SGWB", "T1TDISens", "T2TDISens",
+    "UnequalArmInstrumentNoise", "UnequalArmXX2TDISens", "UnequalArmXY2TDISens",
+    "UnequalArmXZ2TDISens", "UnequalArmYY2TDISens", "UnequalArmYZ2TDISens", "UnequalArmZZ2TDISens",
+    "X1TDISens", "X2TDISens", "XY1TDISens", "XY2TDISens", "XYZ1SensitivityMatrix",
+    "XYZ2SensitivityMatrix", "XYZSensitivityBackend", "Y1TDISens", "Y2TDISens", "YZ1TDISens",
+    "YZ2TDISens", "Z1TDISens", "Z2TDISens", "ZX1TDISens", "ZX2TDISens",
+]
+
 import functools
 import hashlib
 import math
@@ -56,7 +75,6 @@ from copy import deepcopy
 from typing import Any, Callable, List, Optional, Sequence, Tuple, TYPE_CHECKING
 
 from logging import getLogger
-import matplotlib.pyplot as plt
 import numpy as np
 from scipy import interpolate
 from scipy.ndimage import gaussian_filter1d as np_gaussian_filter1d
@@ -75,7 +93,6 @@ except (ModuleNotFoundError, ImportError):
 
     cp_gaussian_filter1d = np_gaussian_filter1d
 
-from cudakima import AkimaInterpolant1D
 
 from . import detector as lisa_models
 from . import _unequal_arm_expressions as _ua_expr
@@ -90,10 +107,12 @@ from .stochastic import (
 )
 from .utils.constants import *
 from .utils.device import current_device, to_current_device
+from .utils.optional import optional_import
 from .utils.parallelbase import LISAToolsParallelModule
 from .utils.utility import AET, get_array_module
 
 if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
     from .utils.typing import NDArrayLike, ArrayModule
 
 logger = getLogger(__name__)
@@ -407,7 +426,7 @@ class Sensitivity(ABC):
         """
         xp = cls.get_xp(f)
         if isinstance(f, float):
-            f = xp.ndarray([f])
+            f = xp.array([f])
             squeeze = True
         else:
             squeeze = False
@@ -1970,8 +1989,8 @@ class SensitivityMatrixBase:
             # adjust for nans in off-diagonals (xp.isnan so this works on cupy;
             # ``inds``/``inds_bad`` below stay host arrays — they are Python-loop
             # batch/index bookkeeping, not device data)
-            for i in range(3):
-                for j in range(3):
+            for i in range(self.channel_shape[0]):
+                for j in range(self.channel_shape[1]):
                     if i != j:
                         tmp[xp.isnan(tmp[:, i, j]), i, j] = 0.0
 
@@ -2170,6 +2189,8 @@ class SensitivityMatrixBase:
             function, not a class, so passing a single Axes raises :class:`TypeError`
             before its ``inds`` check (a :class:`ValueError` as written) is reached.
         """
+        import matplotlib.pyplot as plt
+
         if (ax is None and fig is None) or (
             ax is not None and (isinstance(ax, list) or isinstance(ax, np.ndarray))
         ):
@@ -3128,7 +3149,7 @@ class XYZSensitivityBackend(SensitivityBackendBase, SensitivityMatrixBase):
 
         self.use_splines = use_splines
         self.spline_order = spline_order
-        self.spline_interpolant = AkimaInterpolant1D(
+        self.spline_interpolant = optional_import("cudakima", "globalfit").AkimaInterpolant1D(
             use_gpu=_use_gpu, threadsperblock=NUM_SPLINE_THREADS, order=spline_order
         )
 
@@ -4412,6 +4433,7 @@ class GalForTimeModulation:
             written on an absolute mission clock lines up with the 0-based domain
             ``t_arr``. Pass the data's first sample time for such tables. Default ``0.0``
             (table already relative to the data start).
+        table: The table itself; ``path`` is only its name then, and no file is read.
 
     Raises:
         ValueError: On first use, if the table is not 2D with 7 columns (or rows), is
@@ -4427,8 +4449,9 @@ class GalForTimeModulation:
             backend = CompositeSensitivityBackend(wdm_settings, galfor_modulation=mod)
     """
 
-    def __init__(self, path: str, t0: float = 0.0):
+    def __init__(self, path: str, t0: float = 0.0, table: Optional[np.ndarray] = None):
         path = str(path)
+        self._given_table = None if table is None else np.asarray(table, dtype=float)
         # A bare name (what a store's noise identity records) that is not in the
         # working directory means the packaged table.
         if os.path.basename(path) == path and not os.path.exists(path):
@@ -4472,7 +4495,9 @@ class GalForTimeModulation:
         if self._table_cache is not None:
             return self._table_cache
 
-        g = np.loadtxt(self.path)
+        g = getattr(self, "_given_table", None)
+        if g is None:
+            g = np.loadtxt(self.path)
         if g.ndim != 2:
             raise ValueError(
                 f"{self.path}: expected a 2-D modulation table, got shape {g.shape}."
@@ -5072,6 +5097,23 @@ class LinkDelayTable:
         """``(6,)`` mean over the whole table (the stationary approximation)."""
         return self.ltts.mean(axis=0)
 
+    @staticmethod
+    def slice_centres(settings: domains.DomainSettingsBase) -> np.ndarray:
+        """Centres of the time slices that :meth:`slice_averages` averages over.
+
+        Args:
+            settings: A domain with a time axis.
+
+        Returns:
+            np.ndarray: ``(Nt,)`` seconds from the start of the data, for every column of the
+            full grid, cropped or not.
+        """
+        nt_full = getattr(settings, "Nt", None)
+        layer_dt = getattr(settings, "layer_dt", None)
+        if nt_full is not None and layer_dt is not None:
+            return np.arange(int(nt_full), dtype=float) * float(layer_dt)
+        return asnumpy(settings.t_arr).astype(float).ravel()
+
     def slice_averages(self, settings: domains.DomainSettingsBase) -> np.ndarray:
         """``(Nt, 6)`` delays, each the mean over one domain time slice.
 
@@ -5105,12 +5147,7 @@ class LinkDelayTable:
         # while ``edge_crop_wavelets == 0`` (every noise-only fit to date),
         # a hard shape error the moment a cropped grid samples unequal arms
         # (all_sources / v8; observed 2026-08-28: 2121 vs Nt=2160).
-        nt_full = getattr(settings, "Nt", None)
-        layer_dt = getattr(settings, "layer_dt", None)
-        if nt_full is not None and layer_dt is not None:
-            centres = np.arange(int(nt_full), dtype=float) * float(layer_dt)
-        else:
-            centres = asnumpy(t_arr).astype(float).ravel()
+        centres = self.slice_centres(settings)
         nt = centres.size
         width = float(centres[1] - centres[0]) if nt > 1 else 1.0
         edges = np.concatenate([centres - 0.5 * width, [centres[-1] + 0.5 * width]])

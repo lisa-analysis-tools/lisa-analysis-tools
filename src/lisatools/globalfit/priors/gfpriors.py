@@ -27,6 +27,8 @@ ArrayType = np.ndarray | cp.ndarray
 from eryn.prior import ProbDistContainer, uniform_dist
 from eryn.utils import TransformContainer
 
+from ...utils.deprecation import deprecated
+
 
 # TODO check: keep/remove/document -- never instantiated; sole subclass GalacticBinaryPrior unused
 class BaseSourcePrior:
@@ -76,6 +78,7 @@ class BaseSourcePrior:
         return_gpu: bool = False,
         verbose: bool = False,
     ):
+        deprecated(type(self).__name__, "Use eryn.priors.ProbDistContainer.")
         self.source_name = source_name
         self.sampling_params = sampling_params
         self.physical_params = physical_params if physical_params is not None else sampling_params.copy()

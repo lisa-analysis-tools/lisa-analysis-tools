@@ -674,8 +674,7 @@ def _phentax_available():
     try:
         import jax  # noqa: F401
         import phentax  # noqa: F401
-        from lisatools.sources.bbh import waveform as _w
-        return _w.jax is not None
+        return True
     except Exception:
         return False
 

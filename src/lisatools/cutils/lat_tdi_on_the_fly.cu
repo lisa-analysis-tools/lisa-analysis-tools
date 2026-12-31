@@ -31,10 +31,6 @@
 #define NUM_THREADS_HERE 1
 #endif
 
-#ifndef N_PARAMS_MAX
-#define N_PARAMS_MAX 20
-#endif
-
 #ifndef NLINKS
 #define NLINKS 6
 #endif

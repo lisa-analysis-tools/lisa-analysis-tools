@@ -47,6 +47,12 @@ Stage timing (``lisatools.utils.stagetimer``)
     :members:
     :show-inheritance:
 
+Optional packages (``lisatools.utils.optional``)
+-------------------------------------------------
+
+.. automodule:: lisatools.utils.optional
+    :members:
+
 Type aliases (``lisatools.utils.typing``)
 ------------------------------------------
 

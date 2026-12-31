@@ -592,7 +592,9 @@ if not (VGB_SAMPLED_DIST or VGB_SAMPLED_CHIRP):
     raise RuntimeError(
         f"unrecognised VGB chain last-dim {_vgb_chain_ndim} "
         f"(expected 5 for DIST basis or 6 for CHIRP basis)")
-vgb_c = sub["vgb/chain"][:NIT, 0]                   # (it, W, 55, 5 or 6)
+# The cold chain, from the main group: with many walkers, a run with
+# general.hot_rows_every > 1 leaves rows out of sub_backend/vgb/chain.
+vgb_c = g["chain/vgb"][:NIT, 0, 0]                  # (it, W, 55, 5 or 6)
 vgb_hh = sub["vgb/h_h"][:NIT]                       # (it, W, 55)
 # TRAILING INCOMPLETE SUB-BACKEND ROWS (2026-08-15). The main backend and a
 # sub-backend are not flushed atomically: a snapshot can hold a row where
@@ -3651,8 +3653,10 @@ def cat_to_sampled9(entry):
 VGB_TRUTH = None        # (55, ndim) in the VGB sampled basis (5 or 6 cols)
 VGB_TRUTH_REL = None
 try:
-    from lisatools.globalfit.stock.erebor.vgb import load_vgb_catalogue_file
-    _cat = load_vgb_catalogue_file(MOJITO_CAT_DIR)
+    from lisatools.globalfit.stock.erebor.vgb import load_vgb_table
+    # the table that the run used; a store without a record is from before the public one
+    _tab = f.get("global_fit/record/branches/vgb/binaries")
+    _cat, _ = load_vgb_table(MOJITO_CAT_DIR, _tab.attrs["source"] if _tab is not None else "mojito")
     _v = np.asarray(_cat["vgb"]).item()
     VGB_F0 = np.asarray(_v["GW22FrequencySSBFrame"]) * 1e3   # mHz
     VGB_IDS = [i.decode() if isinstance(i, bytes) else str(i)
@@ -6578,7 +6582,7 @@ if TRU is not None:
 # pooled marginals and the zoomable posterior cloud) draws the same rows.
 VGB_SAMP_ROWS = _vgb_pool_rows(POOL_ITS_SAMPLES)
 VGB_SAMP_ITS = int(VGB_SAMP_ROWS.size)
-vgb_last = vgb_c[VGB_SAMP_ROWS].reshape(-1, 55, _vgb_chain_ndim)  # (S, 55, 5 or 6)
+vgb_last = vgb_c[VGB_SAMP_ROWS].reshape(-1, vgb_c.shape[2], _vgb_chain_ndim)  # (S, 55, 5 or 6)
 # ``vgb_hh`` gets trimmed to SUB_NIT rows above, and SUB_NIT can land at 0
 # on a very young store or one whose mid-flush left the whole VGB column
 # unwritten. ``vgb_hh[-1]`` then raises IndexError and the whole page dies.

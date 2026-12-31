@@ -33,6 +33,8 @@ Example:
 
 from __future__ import annotations
 
+__all__ = ["AnalysisContainer", "AnalysisContainerArray"]
+
 import math
 import os
 import warnings
@@ -40,11 +42,9 @@ from abc import ABC
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import logging
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
-from eryn.utils import TransformContainer
 from scipy import interpolate
 
 from .domains import DomainBase, DomainBaseArray, DomainSettingsBase
@@ -67,6 +67,7 @@ from .diagnostic import (
     residual_full_source_and_noise_likelihood,
     residual_source_likelihood_term,
 )
+from .jax.configure import configure_jax
 from .sensitivity import SensitivityMatrix, SensitivityMatrixBase
 from .utils.device import order_after_array
 from .utils.exceptions import WaveformDomainError
@@ -74,6 +75,10 @@ from .stochastic import FittedHyperbolicTangentGalacticForeground, StochasticCon
 from .utils.constants import *
 from .utils.utility import AET, get_array_module, asnumpy
 from .utils.exceptions import BatchNotLaunchable
+
+if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
+    from eryn.utils import TransformContainer
 
 
 # Type of ``AnalysisContainer.signal_gen``: one callable, or {model_name: callable}.
@@ -1783,7 +1788,7 @@ class AnalysisContainer:
         # vmap path -- pull jax lazily so the import isn't required
         # when use_vmap=False.
         try:
-            import jax
+            jax = configure_jax()
             import jax.numpy as jnp
         except (ImportError, ModuleNotFoundError) as e:
             raise RuntimeError(

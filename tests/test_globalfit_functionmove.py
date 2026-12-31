@@ -112,6 +112,39 @@ class FunctionMoveTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             fm.propose(SimpleNamespace(analysis_container_arr=None), _state())
 
+    def test_log_prior_of_a_fit_with_plain_branches(self):
+        from eryn.ensemble import EnsembleSampler
+        from eryn.priors import Normal, ProbDistContainer, UniformDistribution
+        from eryn.state import State
+
+        priors = {"a": ProbDistContainer({0: Normal(0.0, 1.0), 1: UniformDistribution(-9.0, 9.0)}),
+                  "b": ProbDistContainer({0: UniformDistribution(-2.0, 2.0)})}
+        random = np.random.RandomState(4)
+        shape = (NTEMPS, NWALKERS)
+        state = State({"a": random.randn(*shape, 3, 2), "b": random.randn(*shape, 1, 1) / 9},
+                      inds={"a": random.rand(*shape, 3) < 0.5, "b": np.ones((*shape, 1), bool)},
+                      log_like=np.zeros(shape), log_prior=np.zeros(shape))
+        expected = EnsembleSampler(
+            NWALKERS, {"a": 2, "b": 1}, lambda *args: 0.0, priors, nbranches=2,
+            branch_names=["a", "b"], nleaves_max={"a": 3, "b": 1},
+            tempering_kwargs={"ntemps": NTEMPS},
+        ).compute_log_prior(state.branches_coords, inds=state.branches_inds)
+
+        for own, all_branches, computed in ((["a", "b"], ["a", "b"], True),
+                                            (["a", "b"], ["a", "b", "psd"], False),
+                                            ([], ["a", "b"], False)):
+            fm = FunctionMove(module_level_move)
+            ctx = _ctx(_StubACS(np.zeros(NWALKERS)))
+            ctx.priors = priors
+            ctx.curr = SimpleNamespace(_info_branches=own,
+                                       engine_info=SimpleNamespace(branch_names=all_branches))
+            fm.materialize(ctx)
+            state.log_prior[:] = 0.0
+            new_state, _ = fm.propose(_model(fm.acs), state)
+            with self.subTest(own=own, all_branches=all_branches):
+                np.testing.assert_allclose(new_state.log_prior, expected if computed else 0.0,
+                                           rtol=1e-12)
+
     def test_pickle_drops_runtime_objects(self):
         fm = FunctionMove(module_level_move, branch="line")
         fm.materialize(_ctx(_StubACS(np.zeros(NWALKERS))))

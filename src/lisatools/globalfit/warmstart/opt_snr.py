@@ -27,15 +27,9 @@ Laptop rules: OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 OPENBLAS_NUM_THREADS=1 (set as defaults at import); peak RSS ~1 GB (orbit +
 waveform batches).
 
-Warning:
-    The gate's SNRs are not computed on the production sky. Its templates
-    use :class:`~lisatools.detector.DefaultOrbits` on the CPU with
-    ``frame="icrs"`` -- the packaged EQUAL-ARM orbit file, whose positions
-    are SSB ECLIPTIC although the object is labelled ICRS -- and are fed the
-    run's ICRS ``alpha`` / ``sin_delta``; GBGPU reads the sky angles in the
-    frame of the orbit positions, so every component is evaluated at a sky
-    rotated by the obliquity (and with equal-arm orbits, not the run's
-    unequal-arm L1 orbits). See :func:`component_opt_snr`.
+Note:
+    The gate's templates use :class:`~lisatools.detector.DefaultOrbits` in
+    ICRS: the sky of the run, but equal arms and not the run's L1 orbits.
 
 Example:
     By hand (needs the LAT source checkout for
@@ -162,14 +156,8 @@ def component_opt_snr(means: np.ndarray, store: str, noise: dict,
                       batch: int = 20000) -> np.ndarray:
     """Optimal SNR of each component mean under the fitted sensitivity.
 
-    Warning:
-        The orbits are :class:`~lisatools.detector.DefaultOrbits` (the
-        packaged equal-arm file) built with ``frame="icrs"``, but that
-        file's positions are SSB ecliptic; GBGPU reads the sky in the frame
-        of the positions, so the ICRS ``alpha`` / ``sin_delta`` of the means
-        are evaluated as ecliptic angles. The returned SNRs are therefore
-        those of a sky rotated by the obliquity (with equal-arm, not the
-        run's unequal-arm L1, orbits), not of the components' true sky.
+    With equal-arm orbits in ICRS, the frame of the means' ``alpha`` /
+    ``sin_delta``.
     """
     bt = _build_truth()
     from gbgpu.gbgpu import GBGPU

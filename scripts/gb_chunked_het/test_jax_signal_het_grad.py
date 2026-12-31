@@ -274,7 +274,7 @@ def main():
 
     # Validate against C++ central-diff
     import lisatools_backend_cpu.pycppdetector as _lat_pd
-import gbgpu_backend_cpu.cgbgpu as _be  # GBComputationGroupWrap lives here post-3L.7g
+    import gbgpu_backend_cpu.cgbgpu as _be  # GBComputationGroupWrap lives here post-3L.7g
     cpp = _be.GBComputationGroupWrapCPU()
     PARAM_EPS = np.array([
         params_test[0] * 1e-3, ctx["layer_df"] * 1e-3, 1e-18, 0.0,

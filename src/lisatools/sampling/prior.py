@@ -34,12 +34,7 @@ try:
 except (ModuleNotFoundError, ImportError) as e:
     pass
 
-import sys
 from typing import List, Optional, Tuple, Union
-
-sys.path.append("/data/mkatz/LISAanalysistools/lisaflow/flow/experiments/rvs/gf_search/")
-# from galaxy_ffdot import GalaxyFFdot
-# from galaxy import Galaxy
 
 try:
     import cupy as cp
@@ -723,10 +718,7 @@ class AmplitudeFromSNR:
 
         if xp == cp and not isinstance(self.fd, cp.ndarray):
             self.fd = xp.asarray(self.fd)
-        try:
-            inds_fd = xp.searchsorted(self.fd, f0, side="right") - 1
-        except:
-            breakpoint()
+        inds_fd = xp.searchsorted(self.fd, f0, side="right") - 1
         if walker_inds is None:
             walker_inds = xp.zeros_like(f0, dtype=int)
 
@@ -1172,23 +1164,6 @@ class FullGaussianMixtureModel(LISAToolsParallelModule):
             xp.argsort(inds_sort[unique_points])
         ]
         return logpdf_out
-        """# breakpoint()
-
-        # map to reduced domain
-        x_mapped = (self.map_input(points_sorted[:, None, :], self.mins[None, :, :], self.maxs[None, :, :]))[:, self.indexing]
-        
-        diff = x_mapped - self.means[None, :, :]
-        log_main_part = -1./2. * xp.einsum("...k,...k", diff, xp.einsum("...jk,...k->...j", self.invcovs, diff))
-        log_norm_factor = (k / 2) * xp.log(2 * np.pi) + (1 / 2) * xp.log(self.dets)
-        log_weighted_pdf = (xp.log(self.weights) + log_norm_factor)[None, :] + log_main_part
-        
-        logpdf_full_dist_tmp = logsumexp(log_weighted_pdf, axis=-1, xp=xp)
-        logpdf_full_dist = logpdf_full_dist_tmp[xp.argsort(inds_sort)]
-
-        breakpoint()
-        assert xp.allclose(logpdf_full_dist, logpdf_out)
-
-        return logpdf_full_dist"""
 
     def _logpdf_xp(self, x, batch_size: int = 4096):
         """xp mirror of the compiled ``compute_logpdf`` kernel.
@@ -1306,62 +1281,3 @@ class FullGaussianMixtureModel(LISAToolsParallelModule):
         new_points_mapped = self.map_back_frequency(new_points, mins_here, maxs_here)
 
         return new_points_mapped
-
-
-# class FlowDist:
-#     def __init__(self, config: dict, model: Union[Galaxy, GalaxyFFdot], fit: str, ndim: int):
-
-#         self.dist = model(config)
-#         self.dist.load_fit()
-
-#         param_min, param_max = np.loadtxt(fit)
-#         self.dist.set_min(param_min)
-#         self.dist.set_max(param_max)
-
-#         self.config = config
-#         self.fit = fit
-#         self.ndim = ndim
-
-#     def rvs(self, size: Optional[Union[int, tuple]]=(1,)) -> cp.ndarray:
-#         if isinstance(size, int):
-#             size = (size,)
-
-#         total_samp = int(np.prod(size))
-#         samples = self.dist.sample(total_samp).reshape(size + (self.ndim,))
-#         return samples
-
-#     def logpdf(self, x: cp.ndarray) -> cp.ndarray:
-#         assert x.shape[-1] == self.ndim
-#         log_prob = self.dist.log_prob(x.reshape(-1, self.ndim)).reshape(x.shape[:-1])
-#         return log_prob
-
-# class GalaxyFlowDist(FlowDist):
-#     def __init__(self):
-#         config = '/data/mkatz/LISAanalysistools/lisaflow/flow/experiments/configs/gbs/density_galaxy.yaml'
-#         model = Galaxy
-#         fit = '/data/mkatz/LISAanalysistools/lisaflow/flow/experiments/rvs/minmax_galaxy_sangria.txt'
-#         ndim = 3
-#         super().__init__(config, model, fit, ndim)
-
-#     def logpdf(self, x: cp.ndarray) -> cp.ndarray:
-#         # adjust amplitudes to exp
-#         x[:, 0] = np.log(x[:, 0])
-#         return super().logpdf(x)
-
-#     def rvs(self, size: Optional[Union[int, tuple]]=(1,)) -> cp.ndarray:
-#         if isinstance(size, int):
-#             size = (size,)
-
-#         samples = super().rvs(size=size)
-#         samples = samples.reshape(-1, samples.shape[-1])
-#         samples[:, 0] = np.exp(samples[:, 0])
-#         samples = samples.reshape(size + (samples.shape[-1],))
-#         return samples
-
-# class FFdotFlowDist(FlowDist):
-#     def __init__(self):
-#         config = '/data/mkatz/LISAanalysistools/lisaflow/flow/experiments/configs/gbs/density_f.yaml'
-#         model = GalaxyFFdot
-#         fit = '/data/mkatz/LISAanalysistools/lisaflow/flow/experiments/rvs/minmax_ffdot_sangria.txt'
-#         ndim = 2
-#         super().__init__(config, model, fit, ndim)

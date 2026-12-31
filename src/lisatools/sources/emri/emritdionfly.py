@@ -17,8 +17,8 @@ too, so the ``orbits`` MUST be loaded with ``frame="ecliptic"`` (the sky/polariz
 the orbits frame must agree; the previous version converted only the sky to ICRS while leaving
 ``psi`` ecliptic, a mixed frame that did not match the orbits). With
 ``frame="icrs_special"`` (the validated mojito recipe, used by the direct-to-WDM template) the
-sky is converted ecliptic -> ICRS for ``frame="icrs"`` orbits while ``psi`` stays the FEW one,
-matching the production ``ResponseWrapper`` path.
+sky is converted ecliptic -> ICRS and the orbits are used in ICRS, while ``psi`` stays the FEW
+one, matching the production ``ResponseWrapper`` path.
 
 **Per-mode inclination.** Each mode is fed with ``inc = 0``; the response kernel's
 ``(1 + cos^2 i)`` / ``2 cos i`` inclination factors then reduce to ``2``, which
@@ -30,12 +30,11 @@ from typing import Optional
 
 import numpy as np
 
-from few.utils.utility import get_polarization_angle, get_viewing_angles
-
 from lisatools.response.directresponse import ecliptic_to_icrs
 from lisatools.response.tdionfly import TDTDIonTheFly
 from lisatools.utils.constants import YRSID_SI
 
+from ._few import import_few
 from .domain import few_domain_guard
 
 
@@ -77,8 +76,8 @@ class EMRITDIonFly:
         wave_gen: a FEW waveform generator returning a sparse-mode holder when
             called with ``return_sparse_holder=True`` (e.g.
             :class:`few.waveform.FastKerrEccentricEquatorialFlux`).
-        orbits: LISA orbits whose frame matches ``frame``: **loaded with**
-            ``frame="ecliptic"`` for ``"ecliptic"``, ``frame="icrs"`` for ``"icrs_special"``
+        orbits: LISA orbits. ``"icrs_special"`` uses them in ICRS, whatever frame they were
+            made in; ``"ecliptic"`` needs ecliptic ones
             (see the frame convention in the module docstring).
         tdi_config: a :class:`~lisatools.response.tdiconfig.TDIConfig`.
         dt: sampling cadence [s].
@@ -142,6 +141,8 @@ class EMRITDIonFly:
         if n_fine is not None and int(n_fine) < 16:
             raise ValueError("n_fine must be >= 16")
         self.wave_gen = wave_gen
+        if frame == "icrs_special" and hasattr(orbits, "in_frame"):
+            orbits = orbits.in_frame("icrs")
         self.orbits = orbits
         self.tdi_config = tdi_config
         self.dt = dt
@@ -292,8 +293,9 @@ class EMRITDIonFly:
         # stays ecliptic (matching ecliptic orbits). frame="icrs_special": the
         # sky is converted ecliptic -> ICRS for the response, which runs against
         # ICRS orbits (the validated mojito recipe).
-        theta, phi = get_viewing_angles(qS, phiS, qK, phiK)
-        psi = get_polarization_angle(qS, phiS, qK, phiK)
+        few_angles = import_few("few.utils.utility")
+        theta, phi = few_angles.get_viewing_angles(qS, phiS, qK, phiK)
+        psi = few_angles.get_polarization_angle(qS, phiS, qK, phiK)
         if self.frame == "icrs_special":
             lam, beta = ecliptic_to_icrs(phiS, np.pi / 2 - qS)
         else:
@@ -372,8 +374,9 @@ class EMRITDIonFly:
             longitude / latitude: ecliptic ``(phiS, pi/2 - qS)`` for ``frame="ecliptic"``,
             converted to ICRS (RA, Dec) for ``frame="icrs_special"``.
         """
-        theta, phi = get_viewing_angles(qS, phiS, qK, phiK)
-        psi = get_polarization_angle(qS, phiS, qK, phiK)
+        few_angles = import_few("few.utils.utility")
+        theta, phi = few_angles.get_viewing_angles(qS, phiS, qK, phiK)
+        psi = few_angles.get_polarization_angle(qS, phiS, qK, phiK)
         if self.frame == "icrs_special":
             lam, beta = ecliptic_to_icrs(phiS, np.pi / 2 - qS)
         else:

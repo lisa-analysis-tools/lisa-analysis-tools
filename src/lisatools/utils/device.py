@@ -326,12 +326,19 @@ def jax_device_context(device: Optional[int], *, kind: str = "gpu"):
     """
     if device is None:
         return nullcontext()
+    from ..jax.configure import configure_jax, warn_once
+
     try:
-        import jax
-    except (ImportError, ModuleNotFoundError):
+        jax = configure_jax()
+    except ImportError:
         return nullcontext()
     try:
         return jax.default_device(jax.devices(kind)[int(device)])
-    except (RuntimeError, IndexError):
+    except (RuntimeError, IndexError) as exc:
         # JAX on CPU while cupy on GPU, or fewer JAX devices than cupy sees.
+        warn_once(
+            f"device {device}",
+            "JAX does not see %s %s and uses its default device, %s (%s).",
+            kind, device, jax.devices()[0], exc,
+        )
         return nullcontext()

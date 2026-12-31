@@ -114,7 +114,6 @@ from __future__ import annotations
 import logging
 import os
 import time
-import warnings
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from types import ModuleType
@@ -5667,16 +5666,23 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
             xp.ndarray or float: ``(num_bands_now,)`` (or ``(len(slots),)``)
             per-cell values with ``source_only``; the float PSD term with
             ``noise_only``; otherwise the per-cell source term plus the
-            scalar ``-sum(log|invC|)`` over the nonzero inverse-PSD entries
-            (a warning is raised for XYZ, where that term is not correct).
+            scalar ``-sum(log|invC|)`` over the nonzero inverse-PSD entries.
             The GB moves call it with ``source_only=True``.
 
         Raises:
             ValueError: ``slots`` without ``source_only``, or ``windows``
                 without ``slots``.
-            NotImplementedError: ``noise_only`` with XYZ channels.
+            NotImplementedError: XYZ channels without ``source_only``.
         """
         assert not (source_only and noise_only)
+        if self.tdi_channel_setup == "XYZ" and not source_only:
+            # The sum below is over single entries of the inverse PSD. The XYZ
+            # channels are correlated: their noise term is the determinant of
+            # the 3 x 3 matrix, which the run's containers compute.
+            raise NotImplementedError(
+                "SubBandBuffer.likelihood has no noise term for XYZ channels. "
+                "Use source_only=True, or the likelihood of the parent "
+                "AnalysisContainerArray.")
         if slots is not None and not source_only:
             raise ValueError(
                 "SubBandBuffer.likelihood(slots=...) requires source_only=True: "
@@ -5701,10 +5707,6 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         # Domain-generic inner product: <a|b> = 4 sum(a* invC b) * dc (dc =
         # basis measure; FD df, WDM pixel measure), trailing axes flattened
         # -- identical arithmetic per band, chunking only batches it.
-        if noise_only and self.tdi_channel_setup == "XYZ":
-            raise NotImplementedError(
-                "Noise-only likelihood requires log-determinant over "
-                "frequency for XYZ CSD.")
 
         nc = self.nchannels
         dc = float(self.settings.differential_component)
@@ -5818,10 +5820,7 @@ class SubBandBuffer(AnalysisContainerArray, LISAToolsParallelModule):
         if source_only:
             return source_term
 
-        # Diagonal noise_term fall_back # TODO check if this is sufficient not used currently anyway
-        if self.tdi_channel_setup == "XYZ":
-            warnings.warn("The current psd ll calculation is not correct for XYZ CSD channel setup.")
-
+        # the noise term of uncorrelated channels (XYZ is refused above)
         return source_term + psd_log_acc
 
     def _likelihood_slots(self, slots, band, psd_b, tmpl, _reduce, chunk,
@@ -6926,6 +6925,13 @@ class BandSorter(LISAToolsParallelModule):
         self.psd_mirror_parity_rows = int(psd_mirror_parity_rows)
 
         dc = deepcopy if copy else return_x
+        # tables with another first axis than the sources: the band grid, the
+        # walkers, the temperatures, the cold chain. Never cut, whatever their
+        # length: it can be the number of sources by chance.
+        not_per_source = (
+            "band_edges", "band_N_vals", "opt_snr_rej_samp_limit", "orig_inds",
+            "friends_coords_sorted", "friends_freqs_sorted",
+            "infomat_freqs_sorted", "infomat_chol_sorted")
         if hasattr(gb_branch, "num_sources"):
             _band_sorter = gb_branch
             self.force_backend = _band_sorter.force_backend
@@ -6943,6 +6949,7 @@ class BandSorter(LISAToolsParallelModule):
 
                     elif (
                         isinstance(value, self.xp.ndarray)
+                        and key not in not_per_source
                         and value.shape[0] == _band_sorter.num_sources
                     ):
                         if inds_subset is None:

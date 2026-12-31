@@ -91,12 +91,11 @@ except ModuleNotFoundError:
 # (or raw arrays via the AnalysisContainer/template APIs) directly.
 from lisatools.domains import FDSettings, WDMSettings
 
-from bbhx.utils.transform import SSB_to_LISA
-from gbgpu.gbgpu import GBGPU
 from eryn.moves.tempering import TemperatureControl, make_ladder
 from eryn.prior import ProbDistContainer
 
 from ..sources.utils import icrs_to_ecliptic, evolve_galactic_binary
+from ..utils.deprecation import deprecated
 from ..utils.utility import asnumpy
 from .moves import (
     FunctionMove,
@@ -1074,21 +1073,34 @@ class Recipe:
 
         Raises:
             ValueError: The recipe has no stages; a branch added with plain
-                branch info (``fit.add_branch``) is targeted by no move; or
+                branch info (``fit.add_branch``) is targeted by no move (with
+                ``moves`` left out it gets a
+                :class:`~lisatools.globalfit.moves.slicemove.SliceMove` in every
+                stage); or
                 any :meth:`Stage.setup` error (unknown stock name, move on a
                 disabled branch, empty stage).
         """
+        # Every branch appended with plain branch info must actually be
+        # adjusted by at least one move: the default one, if the user named none.
+        info_branches = tuple(getattr(ctx.curr, "_info_branches", ()) or ())
+        targeted = {m.branch for st in self.stages for m in st.moves if m.branch is not None}
+        missing = [b for b in info_branches if b not in targeted]
+        without = getattr(ctx.curr, "_default_move_branches", ())
+        for name in [b for b in missing if b in without]:
+            from .moves import SliceMove
+
+            logger.info("branch %r has no move of its own: SliceMove samples it.", name)
+            missing.remove(name)
+            if not self.stages:
+                self.add_stage(Stage("main", kind="pe"))
+            for st in self.stages:
+                st.moves.append(SliceMove(name))
         if not self.stages:
             raise ValueError(
                 "Recipe has no stages; add a Stage (or add_move, which "
                 "auto-creates a 'main' PE stage)."
             )
         self.stock_moves = dict(ctx.stock_moves)
-        # Every branch appended with plain branch info must actually be
-        # adjusted by at least one move.
-        info_branches = tuple(getattr(ctx.curr, "_info_branches", ()) or ())
-        targeted = {m.branch for st in self.stages for m in st.moves if m.branch is not None}
-        missing = [b for b in info_branches if b not in targeted]
         if missing:
             raise ValueError(
                 f"Branch(es) {missing} were added with branch info but no move "
@@ -2699,6 +2711,8 @@ def _arm_cap_headroom_grant(moves) -> None:
 
 class RJRecipeStep(BaseRecipeStep):
     """Reversible-jump recipe step that stops once GB leaf count plateaus.
+
+    Between walkers: carries the timing of the stages (``all``).
 
     THE PLATEAU RULE (:meth:`stopping_function`). With ``s`` the stage's
     first row (latched in :meth:`setup_run`) and ``n = backend.iteration``,
@@ -5755,6 +5769,72 @@ def _body_nwalkers(curr, acs, move_class) -> int:
     return n_local
 
 
+def _check_start_in_prior(coords, prior, rank, w0, w1):
+    """Raise when a starting binary lies outside the prior.
+
+    Args:
+        coords (np.ndarray): ``(n, ndim)`` sampling-basis coordinates.
+        prior (eryn.priors.ProbDistContainer): The branch's prior.
+        rank (int or None): This MPI rank, for the message.
+        w0 (int): First walker of this rank's block.
+        w1 (int): One past its last walker.
+
+    Raises:
+        ValueError: With the number of binaries outside; examples and the
+            ranges of the prior are logged first.
+    """
+    out = np.where(np.isinf(prior.logpdf(coords)))[0]
+    if len(out) == 0:
+        return
+    logger.error(
+        f"Found {len(out)} coordinates with inf logpdf under GB priors. "
+        f"Example inf coordinates: {coords[out[:5]]}")
+    logger.info("Prior bounds for GB parameters:")
+    for param_name, dist in prior.priors_in.items():
+        # joint and other special distributions have no single range
+        bounds = (f"[{dist.minimum},{dist.maximum}]" if hasattr(dist, "minimum")
+                  else type(dist).__name__)
+        logger.info(f"  {param_name}: {bounds}")
+    raise ValueError(
+        f"Rank {rank or 0}, walkers {w0} to {w1 - 1}: {len(out)} of {len(coords)} "
+        "starting binaries lie outside the prior. If injecting, try reducing spread.")
+
+
+def _subtract_fd_templates(gb, acs, params, data_index, factors, N_vals, waveform_kwargs):
+    """Add ``factors * template`` of each binary to the FD residuals of ``acs``.
+
+    Args:
+        gb (gbgpu.gbgpu.GBGPU): The waveform generator.
+        acs (AnalysisContainerArray): The residuals, changed in place.
+        params (np.ndarray): ``(n, 9)`` physical parameters.
+        data_index (xp.ndarray): ``(n,)`` int32 row (walker) of each binary.
+        factors (xp.ndarray): ``(n,)`` float64; ``-1`` subtracts.
+        N_vals (np.ndarray): ``(n,)`` template lengths, one per binary; an
+            ``"N"`` in ``waveform_kwargs`` is not used.
+        waveform_kwargs (dict): The branch's waveform settings (``T``, ``dt``,
+            the channels, ...).
+    """
+    # acs lays walkers out in contiguous blocks of ``len(gpu_splits[0])`` per GPU, so
+    # ``walker % num_per_gpu`` recovers the intra-split residual index inside
+    # generate_global_template. Required (and only valid) for >1 GPU; left None for a
+    # single GPU so GBGPU keeps its 1-GPU fast path. Mirrors
+    # GBSpecialBase.adjust_sources_in_residual_buffer.
+    num_per_gpu = (
+        len(acs.gpu_splits[0]) if (acs.gpus is not None and len(acs.gpus) > 1) else None
+    )
+    gb.generate_global_template(
+        params,
+        data_index,
+        acs.linear_data_arr,
+        data_length=acs.data_length,
+        factors=factors,
+        data_splits=acs.gpu_map,
+        num_per_gpu=num_per_gpu,
+        N=N_vals,
+        **{k: v for k, v in waveform_kwargs.items() if k != "N"},
+    )
+
+
 def _local_walker_block(curr, acs):
     """(w0, w1) of the global walkers this rank's ACA rows correspond to."""
     layout = getattr(curr, "rank_layout", None)
@@ -6704,22 +6784,8 @@ def build_gb_moves(
         coords_out_gb[:, 5] = coords_out_gb[:, 5] % (1 * np.pi)
         coords_out_gb[:, 6] = coords_out_gb[:, 6] % (2 * np.pi)
 
-        check = priors["gb"].logpdf(coords_out_gb)
-        if np.any(np.isinf(check)):
-
-            # check which prior is inf
-            inf_indices = np.where(np.isinf(check))[0]
-            inf_coords = coords_out_gb[inf_indices]
-            logger.error(f"Found {len(inf_indices)} coordinates with inf logpdf under GB priors. Example inf coordinates: {inf_coords[:5]}") 
-
-            logger.info("Prior bounds for GB parameters:")
-            for param_name, prior in priors["gb"].priors_in.items():
-                logger.info(f"  {param_name}: [{prior.min_val},{prior.max_val}]")
-            # NOTE (docstring audit 2026-10-19): stray debugger call left in a
-            # production path -- on this error path an MPI rank drops into pdb
-            # before the ValueError below. Reported, not removed.
-            breakpoint()
-            raise ValueError("Starting priors are inf. If injecting, try reducing spread.")
+        _check_start_in_prior(
+            coords_out_gb, priors["gb"], getattr(curr, "rank", None), w0, w1)
 
         coords_in_in = gb_info.transform.both_transforms(coords_out_gb)
 
@@ -6750,35 +6816,8 @@ def build_gb_moves(
 
         if isinstance(domain_settings, FDSettings):
             #* TODO: add test to make sure the generator matches the general information.
-            # NOTE (docstring audit 2026-10-19): ``waveform_kwargs`` below is
-            # not defined in this function -- an FD resume with GB leaves
-            # raises NameError here. Reported, not fixed.
-            template_in = deepcopy(acs.linear_data_arr)
-            # acs lays walkers out in contiguous blocks of ``len(gpu_splits[0])`` per
-            # GPU, so ``walker % num_per_gpu_walker`` recovers the intra-split residual
-            # index inside generate_global_template. Required (and only valid) for >1
-            # GPU; left None for single-GPU so GBGPU keeps its 1-GPU fast path. Mirrors
-            # GBSpecialBase.adjust_sources_in_residual_buffer. (stft_tof fix.)
-            num_per_gpu_walker = (
-                len(acs.gpu_splits[0]) if (acs.gpus is not None and len(acs.gpus) > 1) else None
-            )
-            gb.generate_global_template(
-                coords_in_in,
-                data_index,
-                acs.linear_data_arr,
-                data_length=acs.data_length,
-                factors=factors,
-                data_splits=acs.gpu_map,
-                num_per_gpu=num_per_gpu_walker,
-                N=N_vals,
-                **waveform_kwargs,
-            )
-            max_diff_templates = _xp.abs(template_in[0] - acs.linear_data_arr[0]).max()
-            del template_in
-            logger.debug(
-                f"Global GB template generated with max template in/out diff = "
-                f"{max_diff_templates:5e}"
-            )
+            _subtract_fd_templates(gb, acs, coords_in_in, data_index, factors, N_vals,
+                                   gb_info.waveform_kwargs)
         elif isinstance(domain_settings, WDMSettings):
             if gb_info.gb_wdm_comp is None:
                 raise ValueError(
@@ -8367,26 +8406,8 @@ def build_vgb_moves(
 
         logger.debug("Subtracting seeded VGB templates from the residuals")
         if isinstance(domain_settings, FDSettings):
-            num_per_gpu_walker = (
-                len(acs.gpu_splits[0])
-                if (acs.gpus is not None and len(acs.gpus) > 1)
-                else None
-            )
-            gb.generate_global_template(
-                coords_in_in,
-                data_index,
-                acs.linear_data_arr,
-                data_length=acs.data_length,
-                factors=factors,
-                data_splits=acs.gpu_map,
-                num_per_gpu=num_per_gpu_walker,
-                N=N_vals,
-                **{
-                    k: v
-                    for k, v in vgb_info.waveform_kwargs.items()
-                    if k != "N"
-                },
-            )
+            _subtract_fd_templates(gb, acs, coords_in_in, data_index, factors, N_vals,
+                                   vgb_info.waveform_kwargs)
         elif isinstance(domain_settings, WDMSettings):
             if vgb_info.gb_wdm_comp is None:
                 raise ValueError(
@@ -9352,6 +9373,7 @@ class GBMoveBuilder(SourceMoveBuilder):
         include_refit: bool = True,
         pe_move_names: typing.Optional[list] = None,
     ):
+        deprecated("GBMoveBuilder", "Use build_gb_moves.")
         super().__init__(branch_name="gb")
         self.Tmax = Tmax
         self.include_search = include_search
@@ -9383,6 +9405,7 @@ class VGBMoveBuilder(SourceMoveBuilder):
     branch_name = "vgb"
 
     def __init__(self, *, Tmax: float = 1e6):
+        deprecated("VGBMoveBuilder", "Use build_vgb_moves.")
         super().__init__(branch_name="vgb")
         self.Tmax = Tmax
 
@@ -9411,6 +9434,7 @@ class PSDMoveBuilder(SourceMoveBuilder):
         permute_every: int = 50,
         Tmax: float = 1e6,
     ):
+        deprecated("PSDMoveBuilder", "Use build_noise_moves.")
         super().__init__(branch_name=(sampled_branches or ["psd"])[0])
         self.sampled_branches = sampled_branches
         self.num_repeats = num_repeats

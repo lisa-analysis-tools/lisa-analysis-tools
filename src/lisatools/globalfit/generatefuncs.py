@@ -11,6 +11,10 @@ longer defined (``BBHWaveformFD``, ``mbh_params``, ``emri_params``,
 ``less_fill_style``), so they would raise ``NameError`` if called.
 """
 
+from ..utils.deprecation import deprecated
+
+deprecated(__name__, "A branch with a signal_gen needs none of these functions.")
+
 import os
 import pickle
 import warnings
@@ -267,7 +271,7 @@ def get_ll(data, psd, df, return_source_only_ll=False):
         return ll_total
 
 
-# TODO check: keep/remove/document -- no importer uses it (only a commented line in run.py prepare_main); body has breakpoint() and undefined less_fill_style
+# TODO check: keep/remove/document -- no importer uses it (only a commented line in run.py prepare_main); body has an undefined less_fill_style
 class GenerateCurrentState:
     """Callable that builds the per-walker data + PSD residuals for a given state.
 
@@ -409,7 +413,6 @@ class GenerateCurrentState:
                 raise ValueError("n_gen_in must be None, 'mbh', 'psd', or 'gb'.")
 
         else:
-            breakpoint()
             raise ValueError("n_gen_in must be None, string, or integer.")
 
         for which in info_dict.keys():

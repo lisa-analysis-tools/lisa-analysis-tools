@@ -120,10 +120,10 @@ Example:
 import hashlib
 import logging
 import os
+import sys
 from copy import deepcopy
 
 import numpy as np
-from mpi4py import MPI
 
 try:
     import cupy as xp
@@ -139,6 +139,9 @@ except (ModuleNotFoundError, ImportError):
 
 from logging import getLogger
 import typing
+
+if typing.TYPE_CHECKING:
+    from mpi4py import MPI
 
 from eryn.moves import CombineMove
 from eryn.state import BranchSupplemental
@@ -177,6 +180,7 @@ from .communication.ranks import (
     prefix_stdout,
     rank_tag,
     resolve_roles,
+    self_comm,
 )
 from .engine import (EngineInfo, GeneralSetup, GlobalFitEngine, GlobalFitInfo,
                      GlobalFitSettings, Setup)
@@ -187,6 +191,7 @@ from . import midit_checkpoint
 from .moves import FunctionMove, GFCombineMove, GlobalFitMove, MoveBuildContext
 from .postprocessing import GlobalFitPlotter, RunMetadata, SubmissionWriter, save_residuals
 from .recipe import Recipe
+from .run_record import check_data, restore_warm_start, write_run, write_warm_start
 from .state import GFState, make_cap_edges
 from .utils import BasicResidualacsLikelihood
 
@@ -285,6 +290,53 @@ def check_store_branch_ndims(stored_ndims, config_ndims, backend_path):
             "fdot_astro_ratio basis). Start a fresh backend or match the "
             "original config."
         )
+
+
+def check_store_vgb_table(stored, vgb_info, backend_path, synthetic_data=False):
+    """Refuse to continue a run with another table of verification binaries.
+
+    The frequency and the position of a verification binary are fixed: they are not among the
+    stored samples, and samples of one table read with another are wrong without a message.
+
+    Args:
+        stored: The part ``branches/vgb/binaries`` of its record. ``None`` for a store from before the public
+            table existed: its table is the mojito one.
+        vgb_info: The built ``vgb`` branch (``table_record``, ``fixed_params``), or ``None``.
+        backend_path: Store path, quoted into the message.
+        synthetic_data: The data are made for this run and hold galactic binaries or other
+            sources too. Before the record existed they left out the verification binaries.
+
+    Raises:
+        ValueError: The tables differ, or the synthetic data do.
+    """
+    record = getattr(vgb_info, "table_record", None)
+    if record is None:
+        return
+    if stored is None and synthetic_data:
+        raise ValueError(
+            f"Cannot resume {backend_path!r}: when it was started, synthetic data did not contain "
+            "the verification binaries. They do now, so the data are not the same. Start a new "
+            "store, or finish the run with the version of lisatools that started it."
+        )
+    if stored is None:
+        same, source = record["source"] != "public", "mojito"
+    else:
+        source = stored["source"]
+        # f0, right ascension and sine of the declination: the first columns of every basis
+        old, new = (np.asarray(x, dtype=float)[:, :3]
+                    for x in (stored["fixed_params"], vgb_info.fixed_params))
+        same = old.shape == new.shape and np.allclose(old, new, rtol=1e-9, atol=1e-12)
+    if same:
+        return
+    advice = {
+        "public": "Set fit.vgb.table = 'public' (VGB_TABLE=public)",
+        "mojito": "Set general.mojito_data_path (MOJITO_DATA_PATH) to the folder with that table",
+    }.get(source, "Restore that table")
+    raise ValueError(
+        f"Cannot resume {backend_path!r}: it was made with other verification binaries, from the "
+        f"{source} table. This run has {len(vgb_info.fixed_params)} from the {record['source']} "
+        f"table. {advice}, or start a new store."
+    )
 
 
 def _leaf_moves(moves):
@@ -819,6 +871,10 @@ class GlobalFit:
         progress (bool): ``general.progress``, or ``verbose`` when ``None``.
         sampler (GlobalFitEngine): Set by :meth:`prepare_main` /
             :meth:`prepare_compute`; likewise ``state``, ``priors``, ``acs``.
+        model (GlobalFitInfo): What the moves receive and :meth:`sample` yields
+            (set by :meth:`prepare`); ``model.analysis_container_arr`` holds
+            the residuals. ``None`` before.
+        state (GFState): The current state, in the loop of :meth:`sample` too.
         recipe (Recipe): The materialized recipe.
         run_backend (GFHDFBackend): The head's store (set by
             :meth:`_open_run_backend`).
@@ -837,7 +893,7 @@ class GlobalFit:
     """
 
     @classmethod
-    def resolve_rank_roles(cls, comm: MPI.Comm, main_rank: int = 0):
+    def resolve_rank_roles(cls, comm: "MPI.Comm", main_rank: int = 0):
         """Legacy-compat wrapper over ``communication.ranks.resolve_roles``.
 
         Kept for old callers of the ``(main_rank, results_rank, spare_ranks)``
@@ -869,7 +925,7 @@ class GlobalFit:
         head, saver, _compute = resolve_roles(comm.Get_size(), main_rank)
         return head, saver, []
 
-    def __init__(self, curr: GlobalFitSetup, comm: typing.Optional[MPI.Comm] = None):
+    def __init__(self, curr: GlobalFitSetup, comm: "typing.Optional[MPI.Comm]" = None):
         """Resolve the layout, role, communicators and logs (see the class docstring).
 
         Args:
@@ -877,11 +933,16 @@ class GlobalFit:
             comm: MPI communicator for parallel processing. ``None`` (the
                 single-process mode used by :meth:`sample`) resolves to
                 ``MPI.COMM_SELF``: this rank is main and saver in one, no
-                spares, synchronous backend saving.
+                spares, synchronous backend saving. Without mpi4py a stand-in
+                for one process is used
+                (:func:`~lisatools.globalfit.communication.ranks.self_comm`).
         """
 
-        self.comm = comm if comm is not None else MPI.COMM_SELF
+        self.comm = comm if comm is not None else self_comm()
         self.curr = curr
+        self.model = None  # set by prepare()
+        self._iteration = 0  # iterations made by sample(), over all calls
+        self._over = None  # why sample() cannot go on, once it cannot
         self.rank = self.comm.Get_rank()
         self.nwalkers: int = self.curr.general_info.nwalkers
         self.ntemps: int = self.curr.general_info.ntemps
@@ -938,7 +999,8 @@ class GlobalFit:
                 and hasattr(layout, "make_group_comm")):
             self.group_comm = layout.make_group_comm(self.fanout_comm)
             self.reps_comm = layout.make_reps_comm(self.fanout_comm)
-        if isinstance(self.comm, MPI.Comm) and self.comm.Get_size() > 1:
+        mpi = sys.modules.get("mpi4py.MPI")
+        if mpi is not None and isinstance(self.comm, mpi.Comm) and self.comm.Get_size() > 1:
             install_mpi_abort_on_error(self.comm)
 
         level = logging.DEBUG
@@ -955,7 +1017,8 @@ class GlobalFit:
         self.progress = self.verbose if _progress is None else bool(_progress)
         artifacts_dir = self.curr.general_info.artifacts_file_dir
         root_log, gf_log = _rank_log_filenames(layout, self.rank)
-        setup_root_file_handler(artifacts_dir, level=level, filename=root_log)
+        setup_root_file_handler(artifacts_dir, level=level, filename=root_log,
+                                rank=rank_tag(layout, self.rank))
         self.logger = init_logger(
             filename=gf_log, level=level, name=name, log_dir=artifacts_dir,
             console=self.verbose,
@@ -1421,6 +1484,11 @@ class GlobalFit:
                     check_store_branch_ndims(
                         _stored_ndims, self.curr.ndims, backend_path
                     )
+                check_store_vgb_table(
+                    backend.read_record("branches/vgb/binaries"), self.curr.source_info.get("vgb"), backend_path,
+                    synthetic_data=getattr(self.curr.general_info, "data_mode", None) == "synthetic"
+                    and any(b in self.curr.source_info for b in ("gb", "mbh", "emri", "sobbh")),
+                )
 
         # Mid-iteration checkpoint (preemption protection): the sidecar
         # snapshot beats the HDF store when it was written at (or after) the
@@ -2111,6 +2179,10 @@ class GlobalFit:
                     )
 
             if _backend_has_samples():
+                stored = GFHDFBackend(general_info.main_file_path).read_record(
+                    "noise/coarse_fiducial")
+                if stored is not None:
+                    return tuple(stored.get(name) for name in ("psd", "galfor", "sgwb"))
                 raise ValueError(
                     "Cannot resume a coarse_fiducial='initial' chain because "
                     f"its frozen parameter sidecar {path!r} is missing. "
@@ -2156,6 +2228,12 @@ class GlobalFit:
                     if "sgwb" in branches
                     else None
                 )
+
+            # The store records them: a resume needs the same weights.
+            general_info.coarse_fiducial_params = {
+                name: None if values is None else np.asarray(values, dtype=float)
+                for name, values in (("psd", psd_params), ("galfor", galfor_params),
+                                     ("sgwb", sgwb_params))}
 
         else:
             # Bartlett weights are exactly the cell sizes and have no
@@ -2869,12 +2947,13 @@ class GlobalFit:
         ``hdf_compression_opts``; ``save_plot_rank`` = the saver); ``reset``
         it when it is uninitialized OR initialized with zero saved iterations
         (an empty store keeps no stale shapes), routing each sub-state's
-        ``reset_kwargs`` to its own sub-backend; on a store with no saved
-        iteration write the domain settings; write (fresh) or compare
-        (resume) the noise-model identity, extended with the coarse fiducial
-        digest and the psd / galfor ``log_sampling`` flags; arm the
-        mid-iteration checkpoint when ``general.midit_checkpoint`` (off in the
-        9mo/12mo runs).
+        ``reset_kwargs`` to its own sub-backend; on a resume compare the
+        noise-model identity, extended with the coarse fiducial digest and the
+        psd / galfor ``log_sampling`` flags; write the record of the run
+        (:func:`~lisatools.globalfit.run_record.write_run`: grid, noise,
+        branches, and one session for this start); arm the mid-iteration
+        checkpoint when ``general.midit_checkpoint`` (off in the 9mo/12mo
+        runs).
 
         Args:
             state (GFState): The loaded state (its sub-states supply the
@@ -2912,6 +2991,7 @@ class GlobalFit:
             save_plot_rank=self.results_rank,
             sub_backend=self.engine_info.branch_backends,
             sub_state_bases=self.engine_info.branch_states,
+            hot_rows_every=getattr(self.curr.general_info, "hot_rows_every", 1),
         )
 
         extra_reset_kwargs = {}
@@ -2976,20 +3056,6 @@ class GlobalFit:
                 sub_reset_kwargs=sub_reset_kwargs,
                 **extra_reset_kwargs,
             )
-        # Persist the domain settings (FD / STFT / WDM) so a re-run can
-        # reconstruct everything from a single HDF5 file. ``general_info``
-        # already holds the resolved instances at this point.
-        #
-        # Key this on ``iteration == 0`` rather than only on the reset branch:
-        # an initialized backend may be a prior attempt that died before its
-        # first sample. Such an attempt can retain a stale settings block even
-        # though callers correctly treat the empty chain as fresh. Conversely,
-        # never replace the historical metadata of a chain that has samples;
-        # doing so could erase the evidence of a mismatched resume.
-        domain_settings = general_info.domain_settings
-        if domain_settings is not None and int(backend.iteration) == 0:
-            backend.write_domain_settings(domain_settings)
-
         # Noise-model identity: same shapes can hide a different likelihood
         # (unequal-arm vs equal-arm, wdm_psd_method, delay table, modulation).
         # Persist the semantic identity with a fresh chain; refuse to resume a
@@ -3019,9 +3085,7 @@ class GlobalFit:
             if _basis:
                 noise_identity = {**noise_identity, **_basis}
         if noise_identity:
-            if int(backend.iteration) == 0:
-                backend.write_noise_model_identity(noise_identity)
-            else:
+            if int(backend.iteration) > 0:
                 stored = backend.read_noise_model_identity()
                 if stored is None:
                     non_default = (
@@ -3079,6 +3143,12 @@ class GlobalFit:
                             "fresh store or restore the original noise "
                             "configuration."
                         )
+
+        if int(backend.iteration) > 0:
+            check_data(backend, general_info)
+
+        # Nothing refused: write what the store does not say yet, and this start of the run.
+        write_run(backend, self.curr, noise_identity, seed=getattr(self, "_seed_base", None))
 
         # Arm mid-iteration checkpointing (sampling rank only -- this method
         # runs nowhere else). getattr defaults keep legacy pickled settings
@@ -3231,6 +3301,7 @@ class GlobalFit:
             store_path=self.curr.general_info.main_file_path,
             store_iteration0=int(getattr(self, "_resume_store_iteration", 0)),
         )
+        restore_warm_start(self.curr)
         setup_info_all = self.curr.settings_dict.setup_function(
             self.recipe, self.engine_info, self.curr, acs, priors, state
         )
@@ -3468,6 +3539,8 @@ class GlobalFit:
         acs, like_mix = self._build_acs_and_recipe(
             state, priors, after_first_likelihood=self._open_run_backend
         )
+        # The recipe has made or found the file by now. No rows are saved yet, so the head writes.
+        write_warm_start(self.run_backend, self.curr)
 
         # NULL_CHECK_ONLY: the initial-lnL line _build_acs_and_recipe just
         # logged IS the whole measurement, so stop HERE -- before the
@@ -3913,6 +3986,7 @@ class GlobalFit:
                 backend_path,
                 sub_backend=self.engine_info.branch_backends,
                 sub_state_bases=self.engine_info.branch_states,
+                hot_rows_every=getattr(self.curr.general_info, "hot_rows_every", 1),
             )
             plot_container = self.make_plot_container()
             self._release_rank_gpu_pool()
@@ -4024,6 +4098,41 @@ class GlobalFit:
             self.rank, freed / 1e9, list(devices),
         )
 
+    def prepare(self) -> "GlobalFit":
+        """Load the data and build the residuals, the state and the moves; sample nothing.
+
+        Afterwards :attr:`model` and :attr:`state` are the objects that the loop over
+        :meth:`sample` hands out, so the residual can be changed before the first iteration::
+
+            run = fit.prepare()
+            run.model.analysis_container_arr.add_signal_to_residual(templates)
+            for model, state in run.sample(iterations=100):
+                ...
+
+        Returns:
+            GlobalFit: ``self``.
+
+        Raises:
+            RuntimeError: The communicator has more than one rank.
+        """
+        self._one_process_only("prepare()")
+        self.prepare_main()
+        self.model = self.sampler.get_model()
+        return self
+
+    def _one_process_only(self, what: str):
+        """Raise when the run has several ranks; ``what`` is the call that was made."""
+        if self.comm.Get_size() > 1 or not self.layout.is_single():
+            raise RuntimeError(
+                f"{what} is single-process; run under MPI with run_global_fit() "
+                "(sample() itself may be used inside code that does its own MPI)."
+            )
+
+    def close(self, why: str):
+        """Release the residuals and the state. A later :meth:`sample` raises ``why``."""
+        self._over = why
+        self.model = self.state = self.sampler = self.acs = self.live_ctx = None
+
     def sample(
         self,
         iterations: typing.Optional[int] = None,
@@ -4049,6 +4158,9 @@ class GlobalFit:
         owns it), so multi-stage recipes behave identically; the loop ends
         when the recipe finishes or ``iterations`` is exhausted.
 
+        The first call prepares the run, unless :meth:`prepare` was called. A
+        later call continues from :attr:`state` and the residuals in memory.
+
         Single-process only (``run_global_fit`` owns MPI): inside the loop you
         may do whatever you need — including your own MPI — as long as control
         returns synchronously.
@@ -4065,11 +4177,11 @@ class GlobalFit:
                 engine).
             progress: Show the engine's progress bar.
             store: Save steps to the HDF backend.
-            sync_log_like: After each yield, re-sync ``state.log_like`` from
-                the residual (the containers' likelihood) so in-loop residual
-                mutations flow into the tempering/persistence bookkeeping. If
-                you mutate ``coords`` in place, update ``state.log_prior``
-                yourself.
+            sync_log_like: Bring ``state.log_like`` up to date from the residual
+                (the containers' likelihood) once at the start and after each
+                yield, so that changes of the residual flow into the
+                tempering/persistence bookkeeping. If you mutate ``coords`` in
+                place, change the residual to match.
 
         Yields:
             tuple: ``(model, state)`` -- the engine's
@@ -4077,7 +4189,8 @@ class GlobalFit:
             :class:`~lisatools.globalfit.state.GFState` after the iteration.
 
         Raises:
-            RuntimeError: The communicator has more than one rank.
+            RuntimeError: The communicator has more than one rank, the recipe is
+                finished, or a later run of the same fit has replaced this one.
 
         Example:
             .. code-block:: python
@@ -4088,32 +4201,38 @@ class GlobalFit:
                 for model, state in fit.sample(iterations=10):
                     print(state.log_like[0])
         """
-        if self.comm.Get_size() > 1:
-            raise RuntimeError(
-                "sample() is single-process; run under MPI with run_global_fit() "
-                "(sample() itself may be used inside code that does its own MPI)."
-            )
-        self.prepare_main()
-        sampler, state = self.sampler, self.state
+        self._one_process_only("sample()")
+        if self._over is not None:
+            raise RuntimeError(self._over)
+        if self.model is None:
+            self.prepare()
         if iterations is None:
             iterations = self.curr.general_info.num_iterations
-        i = 0
+        sampler, model = self.sampler, self.model
+
+        def bring_up_to_date(state):
+            if sync_log_like:
+                state.log_like[:] = sampler.analysis_container_arr.likelihood(
+                    complex=False
+                )[None, :]
+
+        bring_up_to_date(self.state)  # the residual may have changed since prepare()
         try:
             for state in sampler.sample(
-                state, iterations=iterations, thin_by=thin_by, store=store, progress=progress
+                self.state, iterations=iterations, thin_by=thin_by, store=store, progress=progress
             ):
+                self.state = state
                 # Recipe stage-advance: run_mcmc drives this via stopping_fn;
                 # the engine's sample() generator does not, so drive it here
                 # at the same per-iteration cadence.
-                if self.recipe(i, state, sampler):
+                if self.recipe(self._iteration, state, sampler):
+                    self._over = "The recipe of this run is finished."
                     break
-                yield sampler.get_model(), state
-                if sync_log_like:
-                    state.log_like[:] = sampler.analysis_container_arr.likelihood(
-                        complex=False
-                    )[None, :]
-                i += 1
+                self._iteration += 1
+                yield model, state
+                if self._over is not None:
+                    raise RuntimeError(self._over)
+                bring_up_to_date(state)
         finally:
             # Resumable: a later run_mcmc/sample continues from the last state.
-            sampler._previous_state = state
-            self.live_ctx = None
+            sampler._previous_state = self.state

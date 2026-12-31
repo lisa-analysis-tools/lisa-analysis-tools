@@ -56,6 +56,8 @@ import sys
 import h5py
 import numpy as np
 
+from lisatools.globalfit.row_storage import refuse
+
 
 def ladder_for(k: int) -> np.ndarray:
     """The production beta ladder: 1/1.2**i, coldest rung pinned to 1e-4."""
@@ -106,6 +108,7 @@ def main(argv=None):
         if args.branch not in sub:
             ap.error(f"no sub_backend/{args.branch}; store has "
                      f"{list(sub)}")
+        refuse(g, args.branch, "changing the temperatures")
         br = sub[args.branch]
         if "band_temps" not in br:
             ap.error(f"branch {args.branch!r} has no band_temps -- it does "

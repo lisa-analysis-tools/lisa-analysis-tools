@@ -201,7 +201,7 @@ class FitterBoundedColsTest(unittest.TestCase):
     def test_bounded_meta_and_railed_mle(self):
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-        from lisatools.sampling.warmstart_proposal import WarmStartComponents
+        from lisatools.globalfit.warmstart.proposal import WarmStartComponents
 
         with tempfile.TemporaryDirectory() as td:
             store = os.path.join(td, "s.h5")

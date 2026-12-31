@@ -85,6 +85,23 @@ from ..utils.utility import AET, detrend, windowfun
 from .preprocessing import BaseProcessingStep
 
 
+def array_digest(*arrays) -> str:
+    """The fingerprint of the tables in a run's noise-model identity.
+
+    Args:
+        *arrays: Arrays of numbers; the shapes count too.
+
+    Returns:
+        str: The first 16 characters of a SHA-256 digest.
+    """
+    h = hashlib.sha256()
+    for a in arrays:
+        a = np.ascontiguousarray(np.asarray(a, dtype=float))
+        h.update(str(a.shape).encode())
+        h.update(a.tobytes())
+    return h.hexdigest()[:16]
+
+
 @dataclasses.dataclass
 class RankInfo:
     """MPI rank assignments for the global fit.
@@ -293,6 +310,10 @@ class GeneralSettings(Settings):
             this field (and are rebuilt on the GPU backend as ``gpu_orbits``
             on a GPU run); ``None`` with no processor orbits falls back to
             :class:`~lisatools.detector.EqualArmlengthOrbits`.
+        orbits_frame: Frame of the sky angles of the run's templates,
+            ``"ecliptic"`` or ``"icrs"``. Orbits in the other frame are
+            replaced by the same orbits in this one. ``None`` (the default
+            here; the stock fits have ``"icrs"``) leaves them as they are.
         gpu_orbits: The same orbits on the GPU backend (required alongside a
             user-supplied ``orbits`` on a GPU run).
         domain_settings: A :class:`~lisatools.domains.DomainSettingsBase`
@@ -310,6 +331,16 @@ class GeneralSettings(Settings):
             ``True``; the 9mo/12mo launchers export ``MIDIT_CHECKPOINT=0``.
         midit_checkpoint_min_interval: Minimum seconds between checkpoint
             writes. Default 600.
+        hot_rows_every: Keep only every so many-th row of the hot temperatures
+            of a large branch (``gb``), and always the latest, which the run
+            needs to go on. The cold chain has every row. Default 1 (every
+            row); 10 is recommended for long runs, whose store gets about five
+            times smaller. It may change when a run is continued. See
+            :mod:`~lisatools.globalfit.row_storage`.
+        on_other_data: What to do when a store would be continued with other
+            data, or on another grid, than it was made with: ``"refuse"``
+            (default) or ``"warn"``. See
+            :func:`~lisatools.globalfit.run_record.check_data`.
         hdf_compression: Store dataset compression. Default ``"gzip"``.
         hdf_compression_opts: Compression level. Default 4.
         nwalkers: Walkers (the stock fits: env ``NWALKERS``; production 4).
@@ -375,6 +406,7 @@ class GeneralSettings(Settings):
     main_file_key: Optional[str] = "parameter_estimation_main"
     past_file_for_start: Optional[str] = None
     orbits: Orbits | None = None
+    orbits_frame: str | None = None
     gpu_orbits: Orbits | None = None
     # Pass either a constructed DomainSettings instance or a factory
     # callable ``(times, dt, force_backend) -> DomainSettingsBase``. The
@@ -394,6 +426,12 @@ class GeneralSettings(Settings):
     # is one state pickle per interval; raise it for runs with very large
     # states, e.g. full-galaxy GB fits).
     midit_checkpoint_min_interval: float = 600.0
+    # Keep the hot temperatures of a large branch only every so many rows, and
+    # the latest (row_storage). 1 keeps every row; 10 is good for long runs.
+    hot_rows_every: int = 1
+    # What to do when a store is continued with other data or on another grid
+    # (run_record.check_data): "refuse" or "warn".
+    on_other_data: str = "refuse"
     # HDF backend chain compression (parallel-resources plan P2): gzip-4 by
     # default — level 9 costs the saver a lot of CPU for marginal size gains.
     hdf_compression: str = "gzip"
@@ -583,14 +621,6 @@ class GeneralSetup(Setup, GeneralSettings):
         """
         from ..sensitivity import GalForTimeModulation, LinkDelayTable
 
-        def _digest(*arrays) -> str:
-            h = hashlib.sha256()
-            for a in arrays:
-                a = np.ascontiguousarray(np.asarray(a, dtype=float))
-                h.update(str(a.shape).encode())
-                h.update(a.tobytes())
-            return h.hexdigest()[:16]
-
         comp_kwargs = sensitivity_init_kwargs.get("instrument_component_kwargs")
         ltts_digest = None
         if isinstance(comp_kwargs, dict) and "ltts_l1_file" in comp_kwargs:
@@ -614,7 +644,7 @@ class GeneralSetup(Setup, GeneralSettings):
                 )
             comp_kwargs["ltts"] = table
             sensitivity_init_kwargs["instrument_component_kwargs"] = comp_kwargs
-            ltts_digest = _digest(table.t, table.ltts)
+            ltts_digest = array_digest(table.t, table.ltts)
             self.logger.info(
                 "[unequal-arm] link-delay table %s: stride=%d, %d epochs over "
                 "[%.6e, %.6e] s (mission clock), anchored at data_t0=%.6e, "
@@ -652,7 +682,7 @@ class GeneralSetup(Setup, GeneralSettings):
         if isinstance(mod, GalForTimeModulation):
             tbl = mod._table()
             mod_path = os.path.basename(mod.path)
-            mod_digest = _digest(tbl)
+            mod_digest = array_digest(tbl)
             t_rel = tbl[:, 0] - mod.t0
             step = float(t_rel[1] - t_rel[0]) if t_rel.size > 1 else 0.0
             if t_rel[0] - step > 0.0 or t_rel[-1] + step < self.Tobs:
@@ -679,9 +709,9 @@ class GeneralSetup(Setup, GeneralSettings):
         if ltts_digest is None and "ltts" in comp_kwargs_now:
             lt = comp_kwargs_now["ltts"]
             ltts_digest = (
-                _digest(lt.t, lt.ltts)
+                array_digest(lt.t, lt.ltts)
                 if isinstance(lt, LinkDelayTable)
-                else _digest(lt)
+                else array_digest(lt)
             )
         inst_cls = sensitivity_init_kwargs.get("instrument_component_cls")
         wdm_method = (
@@ -756,11 +786,12 @@ class GeneralSetup(Setup, GeneralSettings):
         self.init_data_information()
 
     def init_orbit_information(self):
-        """Fill in missing orbit objects (fallback :class:`EqualArmlengthOrbits`).
+        """Fill in missing orbit objects, and put them in the frame of the templates' sky angles.
 
         Runs after the data processor's orbits (if any) were installed. With
         ``orbits`` still ``None`` both fields get equal-arm orbits (the GPU
-        copy on ``force_backend``).
+        copy on ``force_backend``). On a CPU run the orbits you set serve as both.
+        ``orbits_frame`` then decides the frame.
 
         Raises:
             ValueError: ``orbits`` is set but ``gpu_orbits`` is ``None`` on a
@@ -769,10 +800,24 @@ class GeneralSetup(Setup, GeneralSettings):
         if self.orbits is None:
             self.orbits = EqualArmlengthOrbits()
             self.gpu_orbits = EqualArmlengthOrbits(force_backend=self.force_backend)
-        else:
-            if self.gpu_orbits is None and self.force_backend == self.gpu_backend:
-                # TODO: make better
-                raise ValueError("If adding orbits, make sure to duplicate into GPU orbits.")
+        elif self.gpu_orbits is None:
+            if self.gpus is not None:
+                raise ValueError(
+                    "general.orbits is set for a GPU run without general.gpu_orbits: set "
+                    "that one too, to the same orbits built with force_backend=<the GPU "
+                    "backend>."
+                )
+            self.gpu_orbits = self.orbits
+        if self.orbits_frame is not None:
+            if self.orbits.frame != self.orbits_frame:
+                self.logger.info(f"{type(self.orbits).__name__}: from {self.orbits.frame} to "
+                                 f"{self.orbits_frame} coordinates, the frame of the sky angles.")
+            one_object = self.gpu_orbits is self.orbits
+            self.orbits = self.orbits.in_frame(self.orbits_frame)
+            if one_object:
+                self.gpu_orbits = self.orbits
+            elif self.gpu_orbits is not None:
+                self.gpu_orbits = self.gpu_orbits.in_frame(self.orbits_frame)
 
     def _resolve_domain_settings(
         self, times: np.ndarray, dt: float
@@ -936,7 +981,11 @@ class GeneralSetup(Setup, GeneralSettings):
             self.orbits = orbits
             orbits_kwargs = orbits.kwargs
 
-            if self.force_backend == self.gpu_backend:
+            # A processor that got the orbits from the user has no class to rebuild them:
+            # init_orbit_information() treats them like ``general.orbits``.
+            if self.force_backend == self.gpu_backend and hasattr(
+                self.data_processor, "orbits_class"
+            ):
                 # Rebuild on the GPU backend via the orbits' reproducibility
                 # properties (stft_tof); ``kwargs`` carries armlength, t0 and
                 # frame, so ICRS orbit files round-trip correctly.
