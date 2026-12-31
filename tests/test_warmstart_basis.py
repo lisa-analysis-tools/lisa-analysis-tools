@@ -132,7 +132,8 @@ class LogDensityTransportTest(unittest.TestCase):
         lj = np.array([0.25, -1.5, 3.0])
         x = np.zeros((3, 9))
         got = wb.log_density_to_sampling(log_q_z, x, _StubMap(lj))
-        np.testing.assert_allclose(got, log_q_z - lj, rtol=0, atol=0)
+        # 1000: mHz against Hz, which the map leaves out
+        np.testing.assert_allclose(got, log_q_z - lj - np.log(1e3), rtol=1e-14)
 
     def test_leaf_inds_reach_the_map(self):
         leaf = np.arange(3)
@@ -161,7 +162,7 @@ class LogDensityTransportTest(unittest.TestCase):
             got, _DeviceArray,
             "the result left the device -- the helper is not dispatching")
         np.testing.assert_allclose(got.get(),
-                                   np.array([-1.0, 2.0, 0.5]) - lj)
+                                   np.array([-1.0, 2.0, 0.5]) - lj - np.log(1e3))
 
     def test_a_host_only_call_still_returns_numpy(self):
         got = wb.log_density_to_sampling(
