@@ -626,7 +626,8 @@ class EmptyRungsFitTest(unittest.TestCase):
 
     Two walkers and six temperatures. Only some rungs start with a source, and
     the move gives a buffer slot only to those. The others are empty and have
-    none, as everywhere in the search of the long runs.
+    none, as everywhere in the search of the long runs. After three iterations
+    the run is started again from its store.
     """
 
     NTEMPS, F0 = 6, (7.42, 7.425, 7.62)            # mHz; the first two share a band
@@ -665,6 +666,8 @@ class EmptyRungsFitTest(unittest.TestCase):
 
         def load_info(self, *args, **kwargs):
             state = load(self, *args, **kwargs)
+            if cls.began:                              # the second start
+                return state
             branch = state.sub_states["gb"].branch
             branch.inds[:] = False
             for w, rungs in enumerate(cls.START):
@@ -685,18 +688,34 @@ class EmptyRungsFitTest(unittest.TestCase):
                 "bik,bijk,bjk->b", window, weight.reshape(n, nc, nc, -1), window))
             return sweep(self, *args, **kwargs)
 
+        def first_ladder(self, model, state):
+            """Notes the ladder that a process begins with."""
+            iterations = 1 if cls.began.get(3, {}).get("end") else 3
+            cls.began.setdefault(iterations, {}).setdefault("start", cls._ladder(state))
+            return dispatch(self, model, state)
+
+        dispatch = gbs.GBSpecialBase._propose_dispatch
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         with mock.patch.dict(os.environ, env), \
                 mock.patch("lisatools.detector.LINEAR_INTERP_TIMESTEP", 600.0), \
                 mock.patch.object(head, "load_info", load_info), \
                 mock.patch.object(gbs.GBSpecialBase, "_vertical_swap_sweep", checked_sweep):
-            fit = cls._fit(folder.name)
-            log.setLevel(logging.INFO)
-            for model, state in fit.sample(iterations=4, store=False):
-                branch = state.branches["gb"]
-                cls.cold.append([np.sort(np.array(f0[alive])) for f0, alive in zip(
-                    branch.coords[0][..., 1], branch.inds[0])])
+            cls.began = {}
+            with mock.patch.object(gbs.GBSpecialBase, "_propose_dispatch", first_ladder):
+                for iterations in (3, 1):
+                    fit = cls._fit(folder.name)
+                    log.setLevel(logging.INFO)
+                    for model, state in fit.sample(iterations=iterations, store=True):
+                        branch = state.branches["gb"]
+                        cls.cold.append([np.sort(np.array(f0[alive])) for f0, alive in zip(
+                            branch.coords[0][..., 1], branch.inds[0])])
+                    cls.began[iterations]["end"] = cls._ladder(state)
+
+    @staticmethod
+    def _ladder(state):
+        info = state.sub_states["gb"].band_info
+        return np.array(info["band_temps"]), np.array(info["band_ladder_clock"])
 
     @classmethod
     def _fit(cls, folder):
@@ -748,6 +767,18 @@ class EmptyRungsFitTest(unittest.TestCase):
         self.assertLess(max(gaps), 1e-7)
         self.assertEqual([m for level, m in self.lines if level == "WARNING" and (
             "drift" in m or "unavailable" in m or "no swap was tried" in m)], [])
+
+    def test_the_second_start_goes_on_with_the_adapted_ladder(self):
+        """tests/test_band_ladder_restart.py has the exceptions."""
+        first, second = self.began[3], self.began[1]
+        configured = 0.6 ** np.arange(self.NTEMPS)
+        np.testing.assert_array_equal(first["start"][0], np.tile(configured, (len(first["start"][0]), 1)))
+        temps, clock = first["end"]
+        self.assertGreater(np.abs(temps - configured).max(), 1e-4)
+        self.assertEqual(clock.max(), 3)
+        np.testing.assert_array_equal(second["start"][0], temps)
+        np.testing.assert_array_equal(second["start"][1], clock)
+        self.assertEqual(second["end"][1].max(), 4)
 
     def test_an_empty_cell_is_worth_the_window_of_its_walker(self):
         """At every pass of a unit, also after sources in other bands have moved."""

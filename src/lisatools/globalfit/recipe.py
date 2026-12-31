@@ -6354,8 +6354,10 @@ def build_gb_moves(
     ``GBGPU.generate_global_template``; WDM: ``gb_wdm_comp.fill_global_wdm``;
     a leaf outside the prior raises); the band tables are initialized on
     ``state.sub_states["gb"]`` (band temperatures, cap-cell edges, the
-    per-walker cap / stage / valve arrays when their settings are on), a
-    stored ladder WINS over the configured one (``gb_info.betas`` is
+    per-walker cap / stage / valve arrays when their settings are on); the
+    band temperatures of a stored run are kept
+    (:meth:`~lisatools.globalfit.state.GBState.settle_band_ladder`), and a
+    stored rung COUNT wins over the configured one (``gb_info.betas`` is
     rewritten); F-stat node grids are kept on the device only when a replace
     move is built (:func:`~lisatools.sampling.fstat_proposal.set_stacked_keep_nodes`);
     every returned move gets the temper-RNG seed base.
@@ -6730,12 +6732,13 @@ def build_gb_moves(
             getattr(gb_info, "search_shutoff_per_walker", False)
         ),
     )
-    # RUNG RECONCILIATION (2026-08-15, mirrors build_vgb_moves): a resumed
-    # store's ladder WINS over the configured one (initialize_band_information
-    # warns and returns the stored count). Without this, the explicit
-    # assignment below would blow up with a raw numpy broadcast error
-    # instead of the graceful path -- re-read the stored ladder and carry
-    # the resolved rung count into everything sized by it.
+    # RUNG RECONCILIATION (2026-08-15, mirrors build_vgb_moves): the rung
+    # COUNT of a resumed store wins over the configured one, because the
+    # stored sources sit on those rungs (initialize_band_information warns
+    # and returns the stored count): re-read the stored ladder and carry the
+    # resolved rung count into everything sized by it. With equal counts the
+    # adapted ladders of the store are kept, unless something speaks against
+    # it (GBState.settle_band_ladder).
     if int(_resolved_ntemps) != int(ntemps):
         logger.warning(
             "build_gb_moves: using the STORED %d-rung gb ladder over the "
@@ -6749,11 +6752,8 @@ def build_gb_moves(
             state.sub_states["gb"].band_info["band_temps"]
         ).copy()
         gb_info.betas = band_temps[0].copy()
-    # initialize_band_information is idempotent (it used to silently
-    # re-initialize on every call due to a broken initialized check, which
-    # this assignment relied on): the state may arrive here with band_temps
-    # zero-initialized by load_info, so set the actual ladder explicitly.
-    state.sub_states["gb"].band_info["band_temps"][:] = band_temps
+    else:
+        state.sub_states["gb"].settle_band_ladder(gb_betas, "gb")
     if adjust_temps:
         state.sub_states["gb"].band_info["band_temps"][:] = band_info_check["band_temps"][0, :]
 
@@ -8306,9 +8306,8 @@ def build_vgb_moves(
         leaf_caps=False,
     )
     if resolved_ntemps == ntemps:
-        # unchanged behaviour: the configured flat ladder is (re)written
-        # onto every band.
-        state.sub_states["vgb"].band_info["band_temps"][:] = band_temps
+        # the adapted ladders of a stored run are kept, as for gb
+        state.sub_states["vgb"].settle_band_ladder(vgb_info.betas, "vgb")
     else:
         # Adopt the stored ladder end to end: the branch's ``betas`` is
         # what run.py's ``_branch_ntemps`` and any later consumer read, so

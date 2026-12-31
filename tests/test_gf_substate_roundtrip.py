@@ -143,6 +143,10 @@ EXPECTED_SUB_SCHEMA = {
         "band_rj_shutoff": (NUM_BANDS,),
         "band_shutoff_since_revive": (1,),
         "band_shutoff_epoch": (1,),
+        # where the ladder comes from and the clock of its adaptation: with
+        # them a restart keeps the adapted ladder (2026-12-30)
+        "band_ladder_start": (NTEMPS,),
+        "band_ladder_clock": (NUM_BANDS,),
         **_tempered_schema("gb"),
     },
     "mbh": {

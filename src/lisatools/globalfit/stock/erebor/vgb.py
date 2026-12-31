@@ -1291,8 +1291,8 @@ def prepare_vgb_branch(vgb: VGBSettings, general_setup: GeneralSetup, *,
     Also fills, when unset, the ``A_lims`` / ``fdot_lims`` / ``phi0_lims`` /
     ``iota_lims`` / ``psi_lims`` boxes around the catalogue, ``t0`` (``None``
     or 0.0 -> ``MOJITO_REFERENCE_TIME`` on mojito data) and ``betas``
-    (``make_ladder(ndim, ntemps)``, ``VGB_NTEMPS`` rungs; a resumed store's
-    ``band_temps`` later wins in ``build_vgb_moves``); always sets
+    (``make_ladder(ndim, ntemps)``, ``VGB_NTEMPS`` rungs; the adapted ladders
+    of a stored run are kept in ``build_vgb_moves``); always sets
     ``tdi_setup`` / ``use_tdi2``, ``initialize_kwargs``, the chirp-basis
     ``additive_start_widths``, and resets ``gb_wdm_comp`` to ``None``. The band runs
     from one guard band below the lowest catalogue ``f0`` to one above the
