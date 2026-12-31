@@ -89,6 +89,7 @@ from ...analysiscontainer import (
 # directly (FDSignal / WDMSignal / TDSignal / STFTSignal).
 from ...domains import DomainSettingsBase, FDSettings, WDMSettings
 from ...sensitivity import SensitivityMatrixBase
+from ...utils.deprecation import deprecated
 from ...utils.parallelbase import LISAToolsParallelModule
 from ...utils.device import device_context, pin_main_device, to_current_device_cached
 from ...utils.utility import asnumpy
@@ -134,7 +135,6 @@ from eryn.moves.eigenaxis import (
     project_out_direction,
 )
 from eryn.moves.multipletry import get_mt_computations, logsumexp
-from eryn.paraensemble import ParaEnsembleSampler
 from eryn.priors import ProbDistContainer, UniformDistribution
 from eryn.utils import PeriodicContainer
 from eryn.utils.utility import groups_from_inds
@@ -16727,6 +16727,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     band_sorter.build_infomat_index(
                         self._infomat_freqs_sorted, self._infomat_chol_sorted)
 
+    _shared_table_warned = False
+
     def _refresh_infomat_table(self, model, band_sorter):
         """Rebuild the shared cold-chain info-matrix Cholesky table.
 
@@ -16770,6 +16772,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             bool: True when a table was built; False when the cold chain
             holds no live source (both table attributes set to ``None``).
         """
+        if not self._shared_table_warned:  # this runs in every proposal
+            self._shared_table_warned = True
+            deprecated("The shared table of information matrices (GB_INFOMAT_PER_BLOCK=0)",
+                       "Set GB_INFOMAT_PER_BLOCK=1, so that every block computes its own.")
         cold = band_sorter.inds & (band_sorter.temp_inds == 0)
         n_cold = int(cold.sum())
         if n_cold == 0:
@@ -35333,6 +35339,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         check = ll_after - new_state.log_like[0] - start_diffs
 
         logger.debug(f"Start check: {start_diffs=}, {check=}")
+        above = float((ll_after - new_state.log_like[0]).max())
+        if above > 1.0:  # not repaired below, which looks at the other sign only
+            logger.warning("%s: the residual's log-likelihood is up to %.3g above the stored one "
+                           "at the start of the proposal", self.name, above)
         if not np.abs(check).max() < 1e-4:
             # assert np.abs(check).max() < 1.0
             new_state.log_like[0] = self.check_ll_inject(model, band_sorter)
@@ -39142,6 +39152,8 @@ class GBSpecialRJSerialSearchMCMC(GBSpecialBase):
         if self._fdot_astro_col is not None:
             _off.append(self._fdot_astro_col)
         gibbs_sampling_setup[np.array(_off)] = False
+        from eryn.paraensemble import ParaEnsembleSampler
+
         para_sampler = ParaEnsembleSampler(
             ndim,
             nwalkers,

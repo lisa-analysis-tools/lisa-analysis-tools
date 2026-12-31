@@ -100,7 +100,7 @@ Priors (``lisatools.globalfit.priors``)
 ++++++++++++++++++++++++++++++++++++++++
 
 The GB galaxy sky / distance prior (``GB_USE_GALAXY_PRIOR``) and the mojito ``fdot`` helper.
-The unused ``priors.base`` and ``priors.gfpriors`` modules are listed in :doc:`legacy`.
+The unused ``priors.gfpriors`` module is listed in :doc:`legacy`.
 
 .. automodule:: lisatools.globalfit.priors.galaxy_sky_dist
     :members:

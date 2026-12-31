@@ -11,6 +11,10 @@ longer defined (``BBHWaveformFD``, ``mbh_params``, ``emri_params``,
 ``less_fill_style``), so they would raise ``NameError`` if called.
 """
 
+from ..utils.deprecation import deprecated
+
+deprecated(__name__, "A branch with a signal_gen needs none of these functions.")
+
 import os
 import pickle
 import warnings

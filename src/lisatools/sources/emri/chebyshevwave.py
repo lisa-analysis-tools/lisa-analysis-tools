@@ -9,6 +9,10 @@ and ``scripts/emri/emri_snr_correlation_test.py``.
 
 from __future__ import annotations
 
+from ...utils.deprecation import deprecated
+
+deprecated(__name__, "Use lisatools.sources.emri.wdm_direct.")
+
 import os
 import sys
 import typing

@@ -1,21 +1,22 @@
-Data / Residual / Signal Container
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-:class:`~lisatools.datacontainer.DataResidualArray` is the data / residual array wrapper of the
-frequency-domain workflow. :class:`~lisatools.analysiscontainer.AnalysisContainer` accepts one
-but stores its data as a :class:`~lisatools.domains.DomainBase` signal (:doc:`domains`); the
-WDM global fit passes domain signals directly.
-
-.. autoclass:: lisatools.datacontainer.DataResidualArray
-    :members:
-    :show-inheritance:
-
 Analysis Container
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The central likelihood object (data + sensitivity matrix + optional signal generator), and its
-many-walker, multi-GPU array form that every global-fit move scores against.
+many-walker, multi-GPU array form that every global-fit move scores against. The data are a
+domain signal: :class:`~lisatools.domains.FDSignal`, :class:`~lisatools.domains.WDMSignal`,
+:class:`~lisatools.domains.TDSignal` or :class:`~lisatools.domains.STFTSignal` (:doc:`domains`).
 
 .. automodule:: lisatools.analysiscontainer
+    :members:
+    :show-inheritance:
+    :ignore-module-all:
+
+DataResidualArray (deprecated)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The array wrapper from before the domain signals. It will be removed in lisatools 2.3. An
+:class:`~lisatools.analysiscontainer.AnalysisContainer` still accepts one until then.
+
+.. autoclass:: lisatools.datacontainer.DataResidualArray
     :members:
     :show-inheritance:

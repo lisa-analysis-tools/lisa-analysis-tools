@@ -1017,7 +1017,8 @@ class GlobalFit:
         self.progress = self.verbose if _progress is None else bool(_progress)
         artifacts_dir = self.curr.general_info.artifacts_file_dir
         root_log, gf_log = _rank_log_filenames(layout, self.rank)
-        setup_root_file_handler(artifacts_dir, level=level, filename=root_log)
+        setup_root_file_handler(artifacts_dir, level=level, filename=root_log,
+                                rank=rank_tag(layout, self.rank))
         self.logger = init_logger(
             filename=gf_log, level=level, name=name, log_dir=artifacts_dir,
             console=self.verbose,

@@ -2,7 +2,7 @@
 
 User ruling 2026-09-14: "All the warmstart code should be part of the
 globalfit/lisatools package" -- the former ``scripts/gb/warmstart_*.py``
-stage scripts and ``lisatools.sampling.warmstart_proposal`` now live here
+stage scripts and the proposal now live here
 (the old locations remain as thin shims).
 
 THE GB WARM START (the ``rj_warm_search`` / ``rj_warm_pe`` RJ birth moves,

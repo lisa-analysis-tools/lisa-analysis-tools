@@ -12,7 +12,6 @@ pipeline does not build :class:`DataResidualArray` objects; it only accepts one 
 from __future__ import annotations
 
 import math
-import warnings
 from abc import ABC
 from typing import TYPE_CHECKING, Any, List, Optional, Tuple
 
@@ -32,6 +31,7 @@ from . import domains
 from .sensitivity import SensitivityMatrix
 from .stochastic import FittedHyperbolicTangentGalacticForeground, StochasticContribution
 from .utils.constants import *
+from .utils.deprecation import deprecated
 from .utils.utility import AET, asnumpy, get_array_module
 
 if TYPE_CHECKING:
@@ -49,8 +49,8 @@ class DataResidualArray:
     Pass those directly to :class:`~lisatools.analysiscontainer.AnalysisContainer`
     (which still unwraps a :class:`DataResidualArray` transparently).
 
-    The class is kept so existing code keeps working; every construction emits a
-    :class:`DeprecationWarning`. The input is resolved as follows:
+    The class is kept so existing code keeps working, and will be removed in lisatools 2.3;
+    every construction emits a :class:`DeprecationWarning`. The input is resolved as follows:
 
     - another :class:`DataResidualArray`: its instance attributes are copied as they are
       (no transform, ``signal_domain`` / ``window`` are not applied);
@@ -121,13 +121,8 @@ class DataResidualArray:
         window: np.ndarray | cp.ndarray | None = None,
         **kwargs: dict,
     ) -> None:
-        warnings.warn(
-            "DataResidualArray is deprecated. Pass a DomainBase child "
-            "(FDSignal / WDMSignal / TDSignal / STFTSignal) directly to "
-            "AnalysisContainer and downstream APIs instead.",
-            DeprecationWarning,
-            stacklevel=2,
-        )
+        deprecated("DataResidualArray", "Use FDSignal, WDMSignal, TDSignal or STFTSignal of "
+                   "lisatools.domains; AnalysisContainer takes them directly.")
         self.data_res_in_orig_input = data_res_in
         if isinstance(data_res_in, DataResidualArray):
             for key, item in data_res_in.__dict__.items():

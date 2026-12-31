@@ -3,13 +3,15 @@
 These helpers read the retired ``current_info`` API (``gb_info`` /
 ``mbh_info`` / ``psd_info`` reader dicts, ``get_data_psd``,
 ``general_info["fd"]``) that :class:`~lisatools.globalfit.run.GlobalFitSetup`
-no longer provides, and nothing calls them. The module is still imported at
-load time by :mod:`lisatools.globalfit.hdfbackend` (for
-:class:`RunResultsProduction`, which it does not use). The running fit plots
+no longer provides, and nothing calls them. The running fit plots
 through eryn's ``PlotContainer``
 (:meth:`~lisatools.globalfit.run.GlobalFit.make_plot_container`); see
 :mod:`lisatools.globalfit.diagnosticplot` for the maintained plot producers.
 """
+
+from ..utils.deprecation import deprecated
+
+deprecated(__name__, "Use lisatools.globalfit.diagnosticplot.")
 
 import numpy as np
 
