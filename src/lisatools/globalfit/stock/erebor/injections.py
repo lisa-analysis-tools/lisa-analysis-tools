@@ -81,7 +81,9 @@ def gb_fd_shared_bytes(n_sparse: int, nchannels: int) -> int:
     the synthetic generator uses ``n_cp_sig = 0``, i.e. the direct path.
 
     Args:
-        n_sparse: Heterodyne FFT length ``N_sparse``.
+        n_sparse: Heterodyne FFT length ``N_sparse``. The kernels of
+            ``GBFDComputations`` hold one sample more, the end of the data,
+            so ask for ``N_sparse + 1`` there.
         nchannels: TDI channels (3 for XYZ).
 
     Returns:
@@ -132,7 +134,7 @@ def _resolve_synth_n_sparse(nchannels: int, force_backend: Optional[str]) -> int
 
     if explicit:
         n = int(explicit)
-        need = gb_fd_shared_bytes(n, nchannels)
+        need = gb_fd_shared_bytes(n + 1, nchannels)
         if limit is not None and need > limit:
             raise ValueError(
                 f"GB_SYNTH_N_SPARSE={n} needs {need / 1024:.0f} KB of shared "
@@ -151,10 +153,10 @@ def _resolve_synth_n_sparse(nchannels: int, force_backend: Optional[str]) -> int
         logger.info(
             "synthetic GB: N_sparse %d (not the preferred %d) -- %d channels "
             "would need %.0f KB of shared memory against this device's "
-            "%.0f KB/block. Accuracy is ~first order in N_sparse; set "
+            "%.0f KB/block. The error falls as 1 / N_sparse; set "
             "GB_SYNTH_N_SPARSE to override.",
             n, _SYNTH_N_SPARSE_PREFERRED, nchannels,
-            gb_fd_shared_bytes(_SYNTH_N_SPARSE_PREFERRED, nchannels) / 1024,
+            gb_fd_shared_bytes(_SYNTH_N_SPARSE_PREFERRED + 1, nchannels) / 1024,
             limit / 1024,
         )
     return n
@@ -164,7 +166,7 @@ def _largest_fitting_n_sparse(nchannels: int, limit: int) -> int:
     """Largest power-of-two ``N_sparse`` within ``limit``, capped at the
     preferred value. Powers of two because the kernel FFTs this length."""
     n = _SYNTH_N_SPARSE_PREFERRED
-    while n > 64 and gb_fd_shared_bytes(n, nchannels) > limit:
+    while n > 64 and gb_fd_shared_bytes(n + 1, nchannels) > limit:
         n //= 2
     return n
 
@@ -508,18 +510,22 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
             force_backend=force_backend,
         )
         # N_sparse is THE accuracy knob and the comp's own default (256) is
-        # far too coarse for an injection. Measured against a converged
-        # GBTDIonTheFly reference (itself exact: 16k vs 64k spline nodes
-        # agree to 3e-19), |a-b|^2/|b|^2 on the stock 2-source table:
+        # far too coarse for an injection. Error |a-b|^2/|b|^2 of the time
+        # series against GBTDIonTheFly on 16384 times, for the stock 2-source
+        # table (December 2026):
         #
-        #     N_sparse    256     512    1024    2048    4096    8192
-        #     Tobs =  4d  5.4e-3  2.7e-3 1.3e-3  6.6e-4  3.2e-4  1.5e-4
-        #     Tobs = 30d                         1.6e-4  8.2e-5  4.1e-5
+        #     N_sparse             256     512     1024    2048    4096
+        #     Tobs =  4d  all      5.6e-4  2.8e-4  1.4e-4  7.1e-5  3.2e-5
+        #                 inside   8.0e-6  2.0e-6  5.0e-7  1.2e-7  3.2e-8
+        #     Tobs = 90d  all      5.7e-4  2.8e-4  1.4e-4  7.1e-5  3.6e-5
+        #                 inside   8.2e-6  2.0e-6  5.1e-7  1.3e-7  3.2e-8
         #
-        # First-order convergence (halves per doubling), and it gets BETTER
-        # with Tobs, so 2048 is <= 1.6e-4 at the 90-d production baseline --
-        # comfortably past the ~5.6e-4 the retired legacy FD kernel managed
-        # against the same reference. Raise it if a run needs more.
+        # "inside" leaves out 3 per cent of the time at each end, as a fit in
+        # the WDM domain does (edge crop). What is missing are the frequencies
+        # outside of the N_sparse bins around each source: the data start and
+        # stop abruptly, and the wings of that fall slowly. On these bins the
+        # template is good to better than 1e-5 for months of data. Raise
+        # N_sparse if a run needs more.
         #
         # ...but ONLY if it fits. The FD kernel keeps its whole per-source
         # working set in SHARED memory, so N_sparse is capped by the device,
