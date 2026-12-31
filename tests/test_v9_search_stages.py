@@ -26,6 +26,8 @@ import unittest
 
 import numpy as np
 
+from tests._gb_source import source_text
+
 sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     "scripts", "fstat_proposal"))
@@ -615,11 +617,9 @@ class ReviewFixesTest(unittest.TestCase):
         blocks while the log said it ran, and the first block was sampled
         under a different proposal from the rest. Pinned at the source level
         because exercising it needs a real MPI fan-out."""
-        import inspect
-
         from lisatools.globalfit.moves import gbspecialstretch as g
 
-        src = inspect.getsource(g)
+        src = source_text(g)
         self.assertIn('"replace_pass_source": getattr(', src,
                       "the pass source is not put INTO the rank payload")
         self.assertIn('self._replace_pass_source = (payload or {}).get(\n'

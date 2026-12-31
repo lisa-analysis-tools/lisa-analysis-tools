@@ -26,6 +26,8 @@ import unittest
 
 import numpy as np
 
+from tests._gb_source import source_text
+
 
 class _Clock:
     """``_fstat_clock``'s tick logic, lifted off the move without its ctor."""
@@ -168,11 +170,9 @@ class MultiRankShipTest(unittest.TestCase):
     """Ranks never see a combine, so the stamp rides in the payload."""
 
     def test_clock_vals_ships_and_applies_gf_iteration(self):
-        import inspect
-
         from lisatools.globalfit.moves import gbspecialstretch
 
-        src = inspect.getsource(gbspecialstretch)
+        src = source_text(gbspecialstretch)
         self.assertIn('"gf_iteration": (None if getattr(self, "gf_iteration"', src)
         self.assertIn('self.gf_iteration = int(cv["gf_iteration"])', src)
 
