@@ -64,6 +64,21 @@ Per-branch settings
 
 Each source class owns its parameter basis and its own knob block.
 
+**Where the verification binaries come from.** The ``vgb`` branch fits binaries that are known from
+telescopes. Without the mojito data, it uses the 40 binaries of
+`Kupfer et al. (2024) <https://doi.org/10.3847/1538-4357/ad2068>`_, in a table that comes with
+lisatools (``globalfit/stock/erebor/verification_binaries.csv``). Its header says what is measured and
+what is assumed. If the folder ``general.mojito_data_path`` holds the table of the mojito data, that one is
+used. ``fit.vgb.table = "public"`` (``VGB_TABLE=public``) always takes the public one. Please cite the
+paper if you use it.
+
+A store keeps its table: a run cannot be continued with the other one.
+
+The fit keeps the frequency and the position of these binaries at the values of the table. For data that
+are not made from the same table, this has two consequences. A binary whose published period is not
+precise enough is missed; the log names them. And the fit starts at an assumed polarization and phase, so
+give the starting points a wide scatter, for example ``VGB_START_FACTOR=0.3``.
+
 .. automodule:: lisatools.globalfit.stock.erebor.gb
     :members:
     :show-inheritance:

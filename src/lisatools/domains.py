@@ -3767,6 +3767,10 @@ class WDMSettings(DomainSettingsBase):
 
     def _mask_cache_device_tag(self) -> Optional[int]:
         """Current CUDA device id for the layer-mask caches; ``None`` on CPU."""
+        # Decided by the name that was fixed at construction: ``self.xp`` looks the
+        # backend up in the registry each time, which costs more than the mask.
+        if "cuda" not in self._backend_name:
+            return None
         cuda = getattr(self.xp, "cuda", None)
         if cuda is None:
             return None
@@ -3922,7 +3926,7 @@ class WDMSettings(DomainSettingsBase):
                 ``ValueError`` branch for 1-D input is never reached).
             NotImplementedError: For a full-grid array with more than two dimensions.
         """
-        if self.frequency_layer_mask is None or arr.shape[-2] == self.Nf_active:
+        if arr.shape[-2] == self.Nf_active or self.frequency_layer_mask is None:
             return arr
         elif arr.ndim == 1:
             raise ValueError("arr must be at least 2D to apply frequency layer mask.")

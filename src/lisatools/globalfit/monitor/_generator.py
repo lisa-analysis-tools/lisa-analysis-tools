@@ -3651,8 +3651,10 @@ def cat_to_sampled9(entry):
 VGB_TRUTH = None        # (55, ndim) in the VGB sampled basis (5 or 6 cols)
 VGB_TRUTH_REL = None
 try:
-    from lisatools.globalfit.stock.erebor.vgb import load_vgb_catalogue_file
-    _cat = load_vgb_catalogue_file(MOJITO_CAT_DIR)
+    from lisatools.globalfit.stock.erebor.vgb import load_vgb_table
+    # the table that the run used; a store without a record is from before the public one
+    _tab = f.get("global_fit/vgb_table")
+    _cat, _ = load_vgb_table(MOJITO_CAT_DIR, _tab.attrs["source"] if _tab is not None else "mojito")
     _v = np.asarray(_cat["vgb"]).item()
     VGB_F0 = np.asarray(_v["GW22FrequencySSBFrame"]) * 1e3   # mHz
     VGB_IDS = [i.decode() if isinstance(i, bytes) else str(i)
@@ -6578,7 +6580,7 @@ if TRU is not None:
 # pooled marginals and the zoomable posterior cloud) draws the same rows.
 VGB_SAMP_ROWS = _vgb_pool_rows(POOL_ITS_SAMPLES)
 VGB_SAMP_ITS = int(VGB_SAMP_ROWS.size)
-vgb_last = vgb_c[VGB_SAMP_ROWS].reshape(-1, 55, _vgb_chain_ndim)  # (S, 55, 5 or 6)
+vgb_last = vgb_c[VGB_SAMP_ROWS].reshape(-1, vgb_c.shape[2], _vgb_chain_ndim)  # (S, 55, 5 or 6)
 # ``vgb_hh`` gets trimmed to SUB_NIT rows above, and SUB_NIT can land at 0
 # on a very young store or one whose mid-flush left the whole VGB column
 # unwritten. ``vgb_hh[-1]`` then raises IndexError and the whole page dies.

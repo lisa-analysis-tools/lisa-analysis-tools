@@ -744,7 +744,12 @@ def build_requests(f, args, branches, settings):
             raise ValueError(f"{b!r}: no chain/{b} in the main group")
         ndim = int(root["chain"][b].shape[-1])
         basis = vgb_basis_for(ndim, args.vgb_basis) if b == "vgb" else None
-        cat, path = load_catalogue(settings["l1_folder"], cls, ids)
+        if b == "vgb" and "vgb_table" in root and root["vgb_table"].attrs["source"] == "public":
+            from lisatools.globalfit.stock.erebor.vgb import PUBLIC_VGB_TABLE, load_public_vgb_table
+
+            cat, path = load_public_vgb_table(), PUBLIC_VGB_TABLE
+        else:
+            cat, path = load_catalogue(settings["l1_folder"], cls, ids)
         inj, labels, names = injection_rows(b, cat, vgb_basis=basis)
         reqs.append((b, inj, args.walker, args.leaf, args.all_walkers, args.all_leaves, names))
         meta[b] = (labels, names, path)

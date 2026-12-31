@@ -516,6 +516,7 @@ class FullYearCombinedGlobalFit(EreborFit):
                 source_ids={k: list(v) for k, v in gs.mojito_source_ids.items()},
                 nchannels=gs.nchannels,
                 force_backend=inj_backend,
+                orbits=self.synthetic_data_orbits(gs, inj_backend),
                 verbose=gs.verbose,
                 do_plots=False,
                 tdi_chan=gs.tdi_chan,

@@ -310,6 +310,10 @@ class GeneralSettings(Settings):
             this field (and are rebuilt on the GPU backend as ``gpu_orbits``
             on a GPU run); ``None`` with no processor orbits falls back to
             :class:`~lisatools.detector.EqualArmlengthOrbits`.
+        orbits_frame: Frame of the sky angles of the run's templates,
+            ``"ecliptic"`` or ``"icrs"``. Orbits in the other frame are
+            replaced by the same orbits in this one. ``None`` (the default
+            here; the stock fits have ``"icrs"``) leaves them as they are.
         gpu_orbits: The same orbits on the GPU backend (required alongside a
             user-supplied ``orbits`` on a GPU run).
         domain_settings: A :class:`~lisatools.domains.DomainSettingsBase`
@@ -392,6 +396,7 @@ class GeneralSettings(Settings):
     main_file_key: Optional[str] = "parameter_estimation_main"
     past_file_for_start: Optional[str] = None
     orbits: Orbits | None = None
+    orbits_frame: str | None = None
     gpu_orbits: Orbits | None = None
     # Pass either a constructed DomainSettings instance or a factory
     # callable ``(times, dt, force_backend) -> DomainSettingsBase``. The
@@ -765,11 +770,12 @@ class GeneralSetup(Setup, GeneralSettings):
         self.init_data_information()
 
     def init_orbit_information(self):
-        """Fill in missing orbit objects (fallback :class:`EqualArmlengthOrbits`).
+        """Fill in missing orbit objects, and put them in the frame of the templates' sky angles.
 
         Runs after the data processor's orbits (if any) were installed. With
         ``orbits`` still ``None`` both fields get equal-arm orbits (the GPU
         copy on ``force_backend``). On a CPU run the orbits you set serve as both.
+        ``orbits_frame`` then decides the frame.
 
         Raises:
             ValueError: ``orbits`` is set but ``gpu_orbits`` is ``None`` on a
@@ -786,6 +792,16 @@ class GeneralSetup(Setup, GeneralSettings):
                     "backend>."
                 )
             self.gpu_orbits = self.orbits
+        if self.orbits_frame is not None:
+            if self.orbits.frame != self.orbits_frame:
+                self.logger.info(f"{type(self.orbits).__name__}: from {self.orbits.frame} to "
+                                 f"{self.orbits_frame} coordinates, the frame of the sky angles.")
+            one_object = self.gpu_orbits is self.orbits
+            self.orbits = self.orbits.in_frame(self.orbits_frame)
+            if one_object:
+                self.gpu_orbits = self.orbits
+            elif self.gpu_orbits is not None:
+                self.gpu_orbits = self.gpu_orbits.in_frame(self.orbits_frame)
 
     def _resolve_domain_settings(
         self, times: np.ndarray, dt: float
