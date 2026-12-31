@@ -341,9 +341,9 @@ class GeneralSettings(Settings):
             for the GPUs; the run is slower). ``None`` (default) takes the
             environment setting ``GF_STAGE_TIMING`` when the run starts, or
             else ``"off"``. With ``"on"`` and ``"exact"`` the log has a
-            ``[GF_TIMING]`` line for each move, and the table of
-            :mod:`~lisatools.utils.stagetimer` is printed when the process ends.
-            The samples do not depend on it.
+            ``[GF_TIMING]`` line for each move, the store has the seconds of
+            each move, and the table of :mod:`~lisatools.utils.stagetimer` is
+            printed when the process ends. The samples do not depend on it.
         hdf_compression: Store dataset compression. Default ``"gzip"``.
         hdf_compression_opts: Compression level. Default 4.
         nwalkers: Walkers (the stock fits: env ``NWALKERS``; production 4).

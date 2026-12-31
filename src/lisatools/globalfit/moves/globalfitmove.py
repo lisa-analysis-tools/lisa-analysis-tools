@@ -759,8 +759,10 @@ class GFCombineMove(CombineMove, GlobalFitMove):
     (:mod:`lisatools.utils.stagetimer`, ``general.stage_timing``), inside one
     for the recipe stage. With the timer on, :meth:`propose` also prints one
     ``[GF_TIMING]`` line per wrapped move per iteration (wall time, peak RSS,
-    cupy pool) plus a ``move=__total__`` per-iteration line. With ``"exact"``
-    each move carries the time of its own kernels.
+    cupy pool) plus a ``move=__total__`` per-iteration line, and gives the
+    seconds of each move to the store with the row
+    (``state.gf_seconds``). With ``"exact"`` each move carries the time of
+    its own kernels.
 
     ``random_choice=True`` draws ONE wrapped move per step (uniformly, with
     replacement, from ``model.random``) instead of running all of them in a
@@ -997,9 +999,13 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             self._check_substate_consistency(state)
 
         # A nested combine is a stage of the timer already, as one of the moves.
+        self._gf_seconds = {}
         name = str(getattr(self, "gf_stage_name", "?"))
         with stagetimer.stage(name) if is_stage else contextlib.nullcontext():
             state, accepted = self._propose_moves(model, state)
+        if is_stage:  # the saver writes it with the row
+            timing = stagetimer.get_mode() != "off"
+            state.gf_seconds = self._gf_seconds if timing else None
 
         if had_sub_states:
             if getattr(state, "sub_states", None) is None:
@@ -1507,6 +1513,9 @@ class GFCombineMove(CombineMove, GlobalFitMove):
         with stagetimer.stage(name) as block:
             self._gf_precondition(move, model)
             state, accepted = move.propose(model, state)
+        seconds = getattr(self, "_gf_seconds", None)
+        if seconds is not None:
+            seconds[name] = seconds.get(name, 0.0) + block.seconds
         return state, accepted, block.seconds
 
     def _run_sequence(self, model, state, moves):

@@ -131,7 +131,11 @@ One switch times a run, from the stages of its recipe to the response inside a l
 The samples are the same for all three. With the switch on,
 
 - the log has a line ``[GF_TIMING]`` for every move of every iteration;
-- each process prints a table when it ends, with every stage below the one that it is part of.
+- each process prints a table when it ends, with every stage below the one that it is part of;
+- the store keeps the seconds of each move with the row, about 100 bytes per iteration::
+
+      run = lisatools.open_store(path)
+      run.seconds_per_move().mean()
 
 The log lines ``[GB_TIMING]`` and ``[PSD_TIMING]``, with the parts of a single proposal, are always there;
 ``"exact"`` makes them exact as well. In your own code, ``with stage("name"):`` from
