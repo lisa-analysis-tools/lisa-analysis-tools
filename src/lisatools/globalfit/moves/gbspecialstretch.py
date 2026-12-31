@@ -3706,10 +3706,11 @@ def _grouped_flush_classes(merged, xp, num_bands, column_atomic):
 class _FreePlaces:
     """The free places of the rungs, and their part in the decision of a swap.
 
-    Births are tried in the free places of a rung, deaths for its sources, both
-    in the same share (all of them, or ``rj_flip_fraction``). With ``n`` sources
-    in ``L`` places this keeps the posterior times ``L! / (L - n)!``. A swap of
-    ONE band changes ``n`` on both rungs, so its ratio has the factor::
+    A proposal tries each of the ``L`` places of a rung at most once: a birth
+    when it is free, a death when it holds a source. It may leave places out
+    (``rj_flip_fraction``), as long as free and taken ones have the same chance.
+    With ``n`` sources this keeps the posterior times ``L! / (L - n)!``. A swap
+    of ONE band changes ``n`` on both rungs, so its ratio has the factor::
 
         (L - n_c)! (L - n_h)! / ((L - n_c')! (L - n_h')!)
 
@@ -3755,7 +3756,7 @@ class _FreePlaces:
         depends on a few sources more or less.
 
         Args:
-            decide (callable): ``ln_factor -> accepted``, for all rows.
+            decide (callable): ``ln_factor -> accepted``, for all rows, a new array.
             gain (np.ndarray): ``(n,)``, how many sources the colder rung gains.
             cold (tuple): ``(rung, walkers)`` of the colder side, ``walkers`` ``(n,)``.
             hot (tuple): The same of the hotter side.
@@ -3763,30 +3764,41 @@ class _FreePlaces:
         Returns:
             np.ndarray: ``(n,)`` bool. :meth:`move` is to be called afterwards.
         """
-        ln_factor = np.zeros(len(gain))
-        rows = np.flatnonzero(gain)
-        if rows.size == 0:
-            return decide(ln_factor)
-        gain = gain[rows]
-        sides = []
-        for (t, w), sign in ((cold, 1), (hot, -1)):
-            w = w[rows]
-            order = np.argsort(w, kind="stable")
-            sides.append((self.n[t, w], sign, order, np.searchsorted(w[order], w[order])))
-        accepted, moved = None, np.zeros_like(gain)
+        if not gain.any():
+            return decide(0.0)
+        ln = functools.partial(self._ln_free.take, mode="clip")
+        n_cold, n_hot = start_cold, start_hot = self.n[cold], self.n[hot]
+        moved_cold = self._moved_before(cold[1])
+        moved_hot = moved_cold if hot[1] is cold[1] else self._moved_before(hot[1])
+        accepted = None
         while True:
-            # the counts of both rungs, before each swap and after it
-            now = [n + sign * _moved_before(moved, order, first) for n, sign, order, first in sides]
             with np.errstate(invalid="ignore"):     # a full rung among decisions still to change
-                ln_factor[rows] = sum(self._ln(n) for n in now) - sum(
-                    self._ln(n + sign * gain) for n, (_, sign, _, _) in zip(now, sides))
+                ln_factor = ln(n_cold) - ln(n_cold + gain) + ln(n_hot) - ln(n_hot - gain)
             before, accepted = accepted, decide(ln_factor)
-            if before is not None and np.array_equal(before, accepted):
+            if before is not None and (before == accepted).all():
                 return accepted
-            moved = np.where(accepted[rows], gain, 0)
+            moved = accepted * gain
+            n_cold = start_cold + moved_cold(moved)
+            n_hot = start_hot - moved_hot(moved)
 
-    def _ln(self, n):
-        return self._ln_free[np.clip(n, 0, len(self._ln_free) - 1)]
+    def _moved_before(self, w):
+        """A function: for each row the sum of ``moved`` over the rows before it with its walker."""
+        nw = self.n.shape[1]
+        if nw == 1:
+            return lambda moved: np.cumsum(moved) - moved
+        begins = np.append(0, np.cumsum(np.bincount(w, minlength=nw)))
+        if (w[1:] >= w[:-1]).all():                 # the ladders of a block are in order
+            order, first = slice(None), begins[w]
+        else:
+            order = np.argsort(w, kind="stable")
+            first = begins[w[order]]
+
+        def moved_before(moved):
+            total = np.cumsum(moved[order]) - moved[order]
+            out = np.empty_like(total)
+            out[order] = total - total[first]
+            return out
+        return moved_before
 
     def move(self, moved, cold, hot):
         """Count the sources that have gone from the hotter to the colder rung.
@@ -3795,20 +3807,8 @@ class _FreePlaces:
             moved (np.ndarray): ``(n,)``, the gain of the accepted rows, 0 elsewhere.
             cold, hot (tuple): As in :meth:`accept`.
         """
-        np.add.at(self.n, cold, moved)
-        np.subtract.at(self.n, hot, moved)
-
-
-def _moved_before(moved, order, first):
-    """For each row the sum of ``moved`` over the rows before it with the same walker.
-
-    ``order`` sorts the rows by walker, ``first`` is where the walker of each
-    sorted row begins.
-    """
-    before = np.cumsum(moved[order]) - moved[order]
-    out = np.empty_like(before)
-    out[order] = before - before[first]
-    return out
+        for (t, w), sign in ((cold, 1), (hot, -1)):
+            self.n[t] += sign * np.bincount(w, moved, self.n.shape[1]).astype(np.int64)
 
 
 @functools.lru_cache(maxsize=8)

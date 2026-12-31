@@ -4,7 +4,6 @@ Births are tried in the free places of a rung. So the number of sources ``n`` in
 the weight ``L! / (L - n)!``, and a swap of one band, which changes ``n`` on two rungs, must know it.
 """
 
-import contextlib
 import logging
 import os
 import tempfile
@@ -124,6 +123,98 @@ class ModelTest(unittest.TestCase):
         np.testing.assert_allclose(self._sources_per_rung(factor=True), exact, atol=0.12)
         # without the factor the rungs become more alike
         self.assertLess(self._sources_per_rung(factor=False)[0], exact[0] - 0.5)
+
+
+class FitTest(unittest.TestCase):
+    """Three days of galactic binaries with the schedule of the long runs, on the CPU.
+
+    Births and deaths staged by the scheduler (``GB_RJ_DIRECT_BATCH=0``), a buffer for two ladders,
+    vertical swaps through all rungs. There are six places per rung and walker, and the hot rungs
+    fill half of them: without the factor a swap soon puts a seventh source on a rung, and the run
+    stops when the sources are written back.
+    """
+
+    PLACES, NTEMPS, WALKERS, ROWS = 6, 7, 2, 8
+    ENV = dict(
+        USE_GPU="0", GB_DEBUG="0", DATA_BAND_LAYERS="8", GB_SUBBAND_DIVISOR="8", GB_BAND_UNIT_STRIDE="9",
+        GB_CAP_DIVISOR="1", GB_CAP_STAGGER="1", GB_LEAF_CAP_START="", GB_OPT_SNR_LIMIT="0",
+        GB_RJ_DIRECT_BATCH="0", GB_RJ_GROUPED_INMODEL="1", GB_PE_RJ_REPLACE="0", GB_RJ_PHASE_MAXIMIZE="0",
+        GB_TEMPER_VERTICAL="1", GB_TEMPER_ALL_RUNGS="1", GB_TEMPER_VERTICAL_AT_REFIT="1",
+        GB_TEMPER_CELL_ORDER="band", GB_RUN_FANCY_TEMPERING="0", GB_SIGHET_REFRESH_EVERY="25",
+        GB_INMODEL_REPEATS_NEWBORN="30", GB_INMODEL_REPEATS_SURVIVOR="25", GB_START_FACTOR="0",
+        GB_RJ_FLIP_FRACTION="1", GB_INMODEL_PROPOSAL="observable", GB_INMODEL_OBSERVABLE_EIGEN="axis",
+        GB_CHOL_CACHE="1", SIGHET_INFOMAT="1", SIGHET_INFOMAT_ENGINE="lookup", GB_INDEX_ASSERTS="1")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lines, cls.sources, cls.tried = [], [], []
+        cls.enterClassContext(mock.patch.dict(os.environ, cls.ENV))
+        cls.enterClassContext(mock.patch("lisatools.detector.LINEAR_INTERP_TIMESTEP", 600.0))     # memory
+        write_back = gbs.GBSpecialBase._write_back_state
+
+        def visited(self, state, sorter):
+            """Which rows of the open bands had a birth or a death tried."""
+            inside = (sorter.band_inds > 0) & (sorter.band_inds < self.num_bands - 1)
+            cls.tried.append((int(inside.sum()), int((inside & sorter.has_run_rj).sum())))
+            return write_back(self, state, sorter)
+
+        cls.enterClassContext(mock.patch.object(gbs.GBSpecialBase, "_write_back_state", visited))
+        handler = logging.Handler(level=logging.INFO)
+        handler.emit = lambda record: cls.lines.append((record.levelname, record.getMessage()))
+        log = logging.getLogger(LOG)
+        log.addHandler(handler)
+        cls.addClassCleanup(log.removeHandler, handler)
+        cls.addClassCleanup(log.setLevel, log.level)
+        with tempfile.TemporaryDirectory() as folder:
+            fit = cls._fit(folder)
+            log.setLevel(logging.INFO)
+            for _, state in fit.sample(store=False):
+                cls.sources.append(np.array(state.sub_states["gb"].branch.inds).sum(axis=-1))
+
+    @classmethod
+    def _fit(cls, folder):
+        from lisatools.globalfit.moves import Move
+        from lisatools.globalfit.recipe import Recipe, Stage
+        from lisatools.globalfit.stock.erebor.gb import build_gb_wdm_comp, build_sighet_engine
+        from lisatools.globalfit.stock.erebor.variants.gb_no_fg import GBNoForegroundGlobalFit
+
+        fit = GBNoForegroundGlobalFit(debug=True, nwalkers=cls.WALKERS, data_mode="synthetic",
+                                      file_store_dir=folder + os.sep, make_diagnostic_plots=False)
+        g, gb = fit.general, fit.gb
+        g.num_iterations, g.random_seed, g.fixed_psd_params = cls.ROWS, 1, [15e-12, 3e-15]
+        g.gb_injection_params = [[2e-22, 7.45e-3, 1e-16, 0.0, 1.0, 1.2, 0.9, 1.0, 0.3],
+                                 [3e-22, 7.55e-3, 1e-16, 0.0, 2.0, 0.6, 0.4, 3.0, -0.3]]
+        gb.ntemps, gb.betas = cls.NTEMPS, np.array([1, 0.3, 0.1, 0.03, 0.01, 1e-3, 1e-5])
+        gb.nleaves_max, gb.n_subbands, gb.num_repeat_proposals = cls.PLACES, 2 * cls.NTEMPS, 25
+        gb.likelihood = gb.sighet_ref_build = gb.sighet_anchor_engine = "lookup"
+        gb.sighet_inmodel = True
+        fit.recipe = Recipe([Stage(name="gb_pe", kind="pe", moves=[Move("rj_prior_pe", branch="gb")])])
+        fit.build()
+        info = fit.source_info["gb"]
+        info.gb_wdm_comp = build_sighet_engine(
+            info, build_gb_wdm_comp(info, fit.general_info, branch="gb"), branch="gb")
+        return fit
+
+    def test_no_rung_gets_more_sources_than_places(self):
+        self.assertEqual(len(self.sources), self.ROWS)
+        self.assertLessEqual(np.max(self.sources), self.PLACES)
+        self.assertGreater(np.mean(self.sources[-4:]), 1.5)              # and there are many of them
+
+    def test_every_place_is_tried_once(self):
+        """The factor rests on this: births and deaths have the same chance, here one try per place."""
+        self.assertEqual(len(self.tried), self.ROWS)
+        for rows, tried in self.tried:
+            self.assertGreater(rows, 0)
+            self.assertEqual(tried, rows)
+
+    def test_the_credited_likelihood_does_not_have_the_factor(self):
+        """Per group of bands: the credited change against the change of the residual."""
+        found = [float(m.split(" max ")[1].split()[0]) for _, m in self.lines
+                 if m.startswith("[GB_ORTHO_LL") and " max " in m]
+        self.assertGreater(len(found), 5 * self.ROWS)
+        self.assertLess(max(found), 0.2)
+        swaps = [m for _, m in self.lines if m.startswith("[GB_VERT")]
+        self.assertGreater(sum(int(m.split("accepted ")[1].split()[0]) for m in swaps), 50)
 
 
 if __name__ == "__main__":
