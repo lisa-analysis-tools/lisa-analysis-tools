@@ -845,11 +845,12 @@ class BandScheduler:
             # Initial staging is column-aligned too: take WHOLE columns
             # while they fit. A buffer narrower than one column cannot host
             # a vertical pair at all, so in that case fall back to the
-            # per-cell packing rather than stage nothing.
+            # per-cell packing rather than stage nothing. The same when the
+            # slots of these first columns would be too few for a later one.
             _sizes = self._col_end - self._col_start
             _cum = xp.cumsum(_sizes)
             _fit = int((_cum <= int(n_subbands)).sum())
-            if _fit >= 1:
+            if _fit >= 1 and int(_cum[_fit - 1]) >= int(_sizes.max()):
                 n_slots = int(_cum[_fit - 1])
                 self._next_col = _fit
             else:
@@ -945,7 +946,8 @@ class BandScheduler:
 
         Under column-atomic staging a column retires only when all its
         active slots are finished, and only whole pending columns are
-        staged.
+        staged. A pending column that needs more slots than are free waits;
+        the free slots are off until then, and count again in later calls.
 
         Args:
             frozen_specials (xp.ndarray, optional): Special indices of cells
@@ -1002,13 +1004,17 @@ class BandScheduler:
         if n_finished == 0:
             return xp.zeros(0, dtype=int), xp.zeros(0, dtype=int)
 
-        finished_slots = xp.arange(self.n_slots)[finished]
+        # The slots that are off are free too: the column that comes next did
+        # not fit into them before. (Until 2026-12-31 they stayed off, and the
+        # unit could end before its last columns were staged.)
+        free_slots = xp.arange(self.n_slots)[finished | ~self.slot_active]
+        n_free = int(free_slots.shape[0])
 
         if self.column_atomic:
             # Stage WHOLE columns into the freed slots -- never a partial
             # one, for the same reason. Columns are contiguous in
             # cell_specials, so this is a slice.
-            _room, _take = n_finished, 0
+            _room, _take = n_free, 0
             while self._next_col + _take < self.n_cols:
                 _c = self._next_col + _take
                 _sz = int(self._col_end[_c] - self._col_start[_c])
@@ -1027,15 +1033,16 @@ class BandScheduler:
             n_replace = int(new_cells.shape[0])
         else:
             n_pending = self.n_cells - self._next_cell
-            n_replace = min(n_finished, n_pending)
+            n_replace = min(n_free, n_pending)
             new_cells = self._next_cell + xp.arange(n_replace)
             self._next_cell += n_replace
 
-        inds_fill = finished_slots[:n_replace]
+        inds_fill = free_slots[:n_replace]
         self.slot_cell[inds_fill] = new_cells
 
         # slots beyond the replacements retire
-        self.slot_active[finished_slots[n_replace:]] = False
+        self.slot_active[inds_fill] = True
+        self.slot_active[free_slots[n_replace:]] = False
         return inds_fill, self.cell_specials[new_cells]
 
     def relabel_slots(self, slots, new_specials) -> None:
