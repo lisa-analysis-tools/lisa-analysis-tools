@@ -135,6 +135,8 @@ These lines concern things that were never in a released version.
   an error. (#151)
 - Two `FDSettings` are equal if they have the same bins. `max_freq=None` used to be equal to every
   band. (#151)
+- With CuPy but no GPU in the machine, a global fit goes on with the CPU and says so. It used to stop
+  unless `USE_GPU=0` was set. (#151)
 - `erebor.blank` starts at the lowest frequency where its noise model has a value: 0.78 mHz on the
   default grid. The layer below was left out of the likelihood before, too. (#151)
 - `add_branch` takes priors with the names of the parameters as keys, and refuses names in another
