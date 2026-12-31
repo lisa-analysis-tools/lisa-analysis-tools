@@ -561,7 +561,7 @@ class ConvergeBlockTest(unittest.TestCase):
         t = np.arange(nt)
         w = np.zeros(nt, dtype=int)
         b = np.ones(nt, dtype=int)
-        n_src = 8
+        n_src = nt                          # one label per source, as in the real sorter
         rng = np.random.RandomState(3)
         coords = np.zeros((n_src, 4))
         coords[:, 0] = rng.uniform(-0.5, 0.5, n_src)
