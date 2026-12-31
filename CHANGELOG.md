@@ -61,6 +61,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   `run.sample(...)`. (#115)
 - `lisatools.open_store("my_run.h5")` reads the output of a fit: samples as tables with named columns,
   likelihoods, noise, residuals. (#116)
+- `fit.general.stage_timing = "on"` measures how long the parts of a run take, from its stages to the
+  response inside a likelihood; `lisatools.utils.stagetimer` does the same for your own code. (#80,
+  `Majoburo`)
 - Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
 - The verification binaries of Kupfer et al. (2024), used where the mojito data are missing. (#124)
 
@@ -123,6 +126,8 @@ These lines concern things that were never in a released version.
 - Galactic binaries: in the moves with many repeats, every pair of neighbouring temperatures
   exchanges. It was every other pair. (#106)
 - `WDMSettings` refuses an odd `Nf` or `Nt`. An odd `Nf` lost part of the signal. (#108)
+- One switch for all timers, `GF_STAGE_TIMING`: `off`, `on` or `exact`. `GF_MOVE_TIMING`,
+  `GF_MOVE_TIMING_SYNC`, `GB_PROP_TIMING_SYNC` and `MBHTDIONFLY_TIMING` are deprecated names for it.
 - `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#114)
 - Errors where the program used to stop in the Python debugger. (#114)
 - A stock move followed by a function of your own may count acceptances in different types. (#114)
