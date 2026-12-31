@@ -25,6 +25,7 @@ Settings and signals (``lisatools.domains``)
 .. automodule:: lisatools.domains
     :members:
     :show-inheritance:
+    :ignore-module-all:
     :exclude-members: get_fd_window_for_wdm, wavelet
 
 Per-domain computation groups (``lisatools.domaincomputation``)

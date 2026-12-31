@@ -86,6 +86,8 @@ def _xp_of(arr):
 class WalkerDifferenceJumpMove(MHMove):
     """Symmetric cross-walker difference jump; inactive rows take ``fallback``.
 
+    Between walkers: carries states (``group``, see "What walkers tell each other" in the docs).
+
     The add/remove move installs, per leaf visit, the active rows and the
     partner pool with :meth:`set_partners` (:meth:`clear_partners` = every row
     takes the fallback). After each :meth:`get_proposal` the per-row

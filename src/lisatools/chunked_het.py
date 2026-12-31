@@ -121,6 +121,31 @@ _QUAD_SIGN_CHUNKED_SWAP_ADD = +1.0
 _QUAD_SIGN_CHUNKED_SWAP_CROSS = +1.0
 
 
+#: Sizes of the arrays in the kernels: ``FAST_WDM_*_MAX`` in ``cutils/lat_chunked_het_kernels.hh``.
+#: A larger ``N_cp_orbit`` needs no check: the kernels then read the orbits without their cache.
+KERNEL_LIMITS = {
+    "CPU": {"N_sparse": 4096, "Nt_sub": 4096, "N_cp_sig": 2048},
+    "GPU": {"N_sparse": 512, "Nt_sub": 1024, "N_cp_sig": 48},
+}
+
+
+def check_kernel_limits(gpu, **sizes):
+    """Refuse sizes that are larger than the arrays in the kernels, which do not check them.
+
+    Args:
+        gpu (bool): Whether the kernels run on a GPU.
+        **sizes: ``N_sparse``, ``Nt_sub`` and ``N_cp_sig``.
+
+    Raises:
+        ValueError: If a size does not fit.
+    """
+    where = "GPU" if gpu else "CPU"
+    for name, size in sizes.items():
+        if size > KERNEL_LIMITS[where][name]:
+            raise ValueError(f"{name}={size} does not fit: the kernels hold at most "
+                             f"{KERNEL_LIMITS[where][name]} on a {where}.")
+
+
 class WDMComputationsBase(LISAToolsParallelModule):
     """Source-class-agnostic WDM-domain chunked-heterodyne likelihood base.
 
@@ -359,6 +384,8 @@ class WDMComputationsBase(LISAToolsParallelModule):
             f"N_sparse={self.N_sparse} must be a power of two.")
         assert 2 ** self.log2_Nt_sub == self.Nt_sub, (
             f"Nt_sub={self.Nt_sub} must be a power of two.")
+        check_kernel_limits(self.backend.uses_cupy, N_sparse=self.N_sparse,
+                            Nt_sub=self.Nt_sub, N_cp_sig=self.N_cp_sig)
         # NOTE: this power-of-two requirement, combined with Nt never being
         # one, is what forces every uniform chunking to compute ~1.9x the
         # pixels actually needed on CPU. See the "CPU two-size chunks" TODO

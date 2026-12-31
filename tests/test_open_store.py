@@ -24,8 +24,10 @@ from lisatools.globalfit.hdfbackend import (
     ModuleSubBackend,
     stamp_move_order,
 )
+from lisatools.globalfit.run_record import write_run
 from lisatools.globalfit.state import ModuleSubState
 from lisatools.globalfit.store import NotInStore
+from lisatools.globalfit.store_record import read_record, write_record
 from lisatools.sensitivity import (
     CompositeSensitivityBackend,
     LinkDelayTable,
@@ -357,7 +359,7 @@ class OlderStoresTest(StoreCase):
         old = os.path.join(self.folder, "old_testing.h5")
         make_store(old, ROWS, records=False)
         with h5py.File(old) as f:
-            self.assertNotIn("branches", f["global_fit"])
+            self.assertNotIn("record", f["global_fit"])
         run, old = lisatools.open_store(self.path), lisatools.open_store(old)
         for name in NAMES:
             with self.subTest(name):
@@ -402,10 +404,9 @@ class OlderStoresTest(StoreCase):
     def test_a_transform_without_a_name(self):
         from eryn.utils import TransformContainer
 
-        backend = make_store(self.path, 2, ["line"], records=False)
         own = TransformContainer(["log10_amp", "f_mhz"], ["amp", "f_mhz"],
                                  {"amp": np.exp2}, key_map={"log10_amp": "amp"})
-        backend.write_branch_records({"line": own})
+        make_store(self.path, 2, ["line"], branches={"line": {"transform": own}})
         with self.assertRaisesRegex(NotInStore, "cannot name"):
             lisatools.open_store(self.path)["line"].samples(basis="physical")
         run = lisatools.open_store(self.path, transforms={"line": own})
@@ -415,10 +416,14 @@ class OlderStoresTest(StoreCase):
 
     def test_nothing_in_a_file_can_name_other_code(self):
         make_store(self.path, 2, ["line"])
-        for change in ({"transform": "os.system"},
-                       {"transform": "mbh", "transform_arguments": '{"other": 1}'}):
+        for name, arguments in (("os.system", "{}"), ("mbh", '{"other": 1}')):
             with h5py.File(self.path, "a") as f:
-                f["global_fit/branches/line"].attrs.update(change)
+                run, where = f["global_fit"], "branches/line"
+                record = {**read_record(run, where), "transform": name}
+                del run[f"record/{where}"]
+                write_record(run, where, record, "changed")
+                write_record(run, f"{where}/transform_arguments", arguments, "changed")
+                write_record(run, f"{where}/parameters", [{"name": "a"}, {"name": "b"}], "changed")
             run = lisatools.open_store(self.path)
             self.assertGreater(len(run["line"].samples()), 0)
             with self.assertRaisesRegex(NotInStore, "this lisatools cannot build"):
@@ -492,13 +497,14 @@ class NoiseTest(StoreCase):
         from lisatools.globalfit.engine import array_digest
 
         tables = (delays.t, delays.ltts) if isinstance(delays, LinkDelayTable) else (delays,)
-        self.identity(instrument_component="UnequalArmInstrumentNoise", unequal_arm=True,
-                      wdm_psd_method=method, data_t0=getattr(delays, "data_t0", 0.0),
-                      ltts_digest=array_digest(*tables))
-        backend = open_backend(self.path, ["psd"])
-        backend.write_link_delays(delays, backend.read_domain_settings(),
-                                  backend.read_noise_model_identity())
-        return backend
+        if os.path.exists(self.path):
+            os.remove(self.path)
+        return make_store(
+            self.path, 2, ["psd"], identity={
+                **_stores.IDENTITY, "instrument_component": "UnequalArmInstrumentNoise",
+                "unequal_arm": True, "wdm_psd_method": method,
+                "data_t0": getattr(delays, "data_t0", 0.0), "ltts_digest": array_digest(*tables)},
+            sensitivity_init_kwargs={"instrument_component_kwargs": {"ltts": delays}})
 
     def test_the_light_travel_times_in_the_store(self):
         """They give the same covariance as the table of the run, to the last bit."""
@@ -508,7 +514,7 @@ class NoiseTest(StoreCase):
         for delays, shape in ((LinkDelayTable(t, breathing, data_t0=5000.0), (16, 6)),
                               (breathing[:16], (16, 6)), (breathing[0], (6,))):
             for method in ("fold", "layer_calibrated"):
-                backend = self.unequal_arms(delays, method)
+                self.unequal_arms(delays, method)
                 run = lisatools.open_store(self.path)
                 sampled = run["psd"].samples(discard=1).iloc[0, 3:].to_numpy(float)
                 theirs = CompositeSensitivityBackend(
@@ -516,37 +522,36 @@ class NoiseTest(StoreCase):
                     instrument_component_kwargs={"ltts": delays}, wdm_psd_method=method)(
                         "test", psd.both_transforms(sampled))
                 np.testing.assert_array_equal(run.sensitivity(-1, 0).sens_mat, theirs.sens_mat)
-                self.assertEqual(backend.read_link_delays().shape, shape)
-        with h5py.File(self.path) as f:
-            self.assertEqual(f["global_fit/link_delays"].attrs["links"].tolist(),
-                             [12, 23, 31, 13, 32, 21])
+                self.assertEqual(run.record("noise/light_travel_times")["delays"].shape, shape)
+        self.assertEqual(run.record("noise/light_travel_times")["links"],
+                         ["12", "23", "31", "13", "32", "21"])
 
         backend = self.unequal_arms(LinkDelayTable(t, breathing, data_t0=5000.0))
-        with h5py.File(self.path) as f:                 # the clock is the one of the table
-            times = f["global_fit/link_delays/times"][()]
-        np.testing.assert_array_equal(times, 5000.0 + 80.0 * np.arange(16))
+        record = backend.read_record("noise/light_travel_times")
+        np.testing.assert_array_equal(          # the clock is the one of the table
+            record["times"], 5000.0 + 80.0 * np.arange(16))
         column = (t >= 5000 + 80 * 4.5) & (t < 5000 + 80 * 5.5)
-        np.testing.assert_allclose(backend.read_link_delays()[5], breathing[column].mean(axis=0),
-                                   rtol=1e-14)
+        np.testing.assert_allclose(record["delays"][5], breathing[column].mean(axis=0), rtol=1e-14)
 
     def test_wrong_light_travel_times_in_the_store(self):
         t = np.arange(0.0, 3000.0, 100.0)
         delays = LinkDelayTable(t, 8.3 + 1e-4 * np.add.outer(t / 1e3, np.arange(6)))
         other = LinkDelayTable(t, delays.ltts + 1e-3)
 
-        def changed_number(backend):
-            with h5py.File(self.path, "a") as f:
-                f["global_fit/link_delays/delays"][3, 2] += 1e-9
+        def changed_number(run):
+            run["record/noise/light_travel_times/delays"][3, 2] += 1e-9
 
-        def of_another_run(backend):
-            backend.write_link_delays(other, backend.read_domain_settings(),
-                                      {**backend.read_noise_model_identity(), "ltts_digest": "x"})
+        def of_another_run(run):
+            record = {**read_record(run, "noise/light_travel_times"), "ltts_digest": "x"}
+            del run["record/noise/light_travel_times"]
+            write_record(run, "noise/light_travel_times", record, "changed")
 
-        for plant in (changed_number, of_another_run):
+        for plant, message in ((changed_number, "is damaged"), (of_another_run, "do not belong")):
             expected = lisatools.open_store(self.unequal_arms(delays).filename).sensitivity()
-            plant(open_backend(self.path, ["psd"]))
+            with h5py.File(self.path, "a") as f:
+                plant(f["global_fit"])
             run = lisatools.open_store(self.path)
-            with self.subTest(plant.__name__), self.assertRaisesRegex(ValueError, "damaged, or"):
+            with self.subTest(plant.__name__), self.assertRaisesRegex(ValueError, message):
                 run.sensitivity()
             # What is passed wins, after its own check.
             mine = run.sensitivity(noise_model=run.noise_model(link_delays=delays))
@@ -561,6 +566,7 @@ class NoiseTest(StoreCase):
         delays = LinkDelayTable(t, 8.3 + 1e-4 * np.add.outer(t / 1e3, np.arange(6)))
         self.identity(instrument_component="UnequalArmInstrumentNoise", unequal_arm=True,
                       ltts_digest=array_digest(delays.t, delays.ltts))
+        _stores.make_older(self.path)
         run = lisatools.open_store(self.path)
         with self.assertRaisesRegex(NotInStore, r"noise_model\(link_delays="):
             run.sensitivity()
@@ -605,13 +611,21 @@ class NoiseTest(StoreCase):
         run = lisatools.open_store(self.path)
         with self.assertRaisesRegex(NotInStore, "kept the instrument noise fixed"):
             run.sensitivity()
-        self.assertEqual(run.sensitivity(psd=[1.5e-11, 3e-15]).sens_mat.shape,
-                         (3, 3, *run.domain_settings().basis_shape_active))
+        given = run.sensitivity(psd=[1.5e-11, 3e-15])
+        self.assertEqual(given.sens_mat.shape, (3, 3, *run.domain_settings().basis_shape_active))
+
+        make_store(recorded := os.path.join(self.folder, "recorded.h5"), 2, ["line"],
+                   fixed_psd_kwargs={"psd_params": [1.5e-11, 3e-15], "galfor_params": None})
+        run = lisatools.open_store(recorded)
+        np.testing.assert_array_equal(run.sensitivity().sens_mat, given.sens_mat)
+        self.assertGreater(np.nanmax(run.sensitivity(psd=[3e-11, 3e-15]).sens_mat),
+                           np.nanmax(given.sens_mat))
 
     def test_no_record(self):
         make_store(self.path, 2, ["psd"])
         with h5py.File(self.path, "a") as f:
-            del f["global_fit/noise_model_identity"], f["global_fit/domain_settings"]
+            for name in ("record", "noise_model_identity", "domain_settings"):
+                del f["global_fit"][name]
         run = lisatools.open_store(self.path)
         for read, word in ((run.noise_model, "noise model"), (run.domain_settings, "grid")):
             with self.assertRaisesRegex(NotInStore, f"does not record .*{word}"):
@@ -708,12 +722,18 @@ class WhileARunWritesTest(StoreCase):
         """A run would have to wait for a lock."""
         make_store(self.path, 2, ["gb"])
         run = lisatools.open_store(self.path)
-        write = [sys.executable, "-c", f"import h5py; h5py.File({self.path!r}, 'a').close()"]
+        code = f"import h5py; h5py.File({self.path!r}, 'a').close()"
+        # scripts/diagnostics/gf_last_iteration.py, which another test imports, switches locks off.
+        env = {key: v for key, v in os.environ.items() if key != "HDF5_USE_FILE_LOCKING"}
+
+        def write():
+            return subprocess.run([sys.executable, "-c", code], capture_output=True, env=env).returncode
+
         for backend in (run.backend, run["gb"].backend):
             with backend.open():
-                self.assertEqual(subprocess.run(write, capture_output=True).returncode, 0)
+                self.assertEqual(write(), 0)
         with h5py.File(self.path, "r"):                 # the same with a lock
-            self.assertNotEqual(subprocess.run(write, capture_output=True).returncode, 0)
+            self.assertNotEqual(write(), 0)
             self.assertEqual(len(run.log_like()), 2)    # and reading works next to it
 
     def test_a_run_in_another_process(self):
@@ -774,7 +794,7 @@ class ARunTest(StoreCase):
         return TDSignal(10**log10_amp * np.sin(phases),
                         TDSettings(N=cls.N, dt=cls.DT, t0=0.0, force_backend="cpu"))
 
-    def make_fit(self, delays=None):
+    def make_fit(self, delays=None, line=True, **general):
         """The fit with its store in the test's folder. ``delays``: unequal arms."""
         from eryn.prior import ProbDistContainer, uniform_dist
 
@@ -794,10 +814,13 @@ class ARunTest(StoreCase):
         fit.general.nf = fit.general.nt = 64
         fit.general.orbits = fit.general.gpu_orbits = small_orbits()
         fit.general.unequal_arm = False
+        for name, value in general.items():
+            setattr(fit.general, name, value)
         fit.psd.log_sampling, fit.galfor.log_sampling = True, False
-        fit.add_branch("line", ndim=2, signal_gen=self.line, moves=[move],
-                       priors=ProbDistContainer({"log10_amp": uniform_dist(-22.0, -20.0),
-                                                 "f_mhz": uniform_dist(2.0, 6.0)}))
+        if line:
+            fit.add_branch("line", ndim=2, signal_gen=self.line, moves=[move],
+                           priors=ProbDistContainer({"log10_amp": uniform_dist(-22.0, -20.0),
+                                                     "f_mhz": uniform_dist(2.0, 6.0)}))
         if delays is not None:
             fit.psd.instrument_component_cls = UnequalArmInstrumentNoise
             fit.psd.instrument_component_kwargs = {"ltts": delays}
@@ -815,7 +838,7 @@ class ARunTest(StoreCase):
         fit, state = self.fit(3)
         self.assertEqual(fit.general_info.main_file_path, self.path)
         run = lisatools.open_store(self.path)
-        records = run.backend.read_branch_records()
+        records = {name: run.record(f"branches/{name}") for name in run}
         self.assertEqual({k: (v["sub_backend"], v["transform"]) for k, v in records.items()},
                          {"psd": ("ModuleSubBackend", "psd_log"), "line": ("", "none"),
                           "galfor": ("ModuleSubBackend", "none")})
@@ -847,14 +870,11 @@ class ARunTest(StoreCase):
         with self.assertRaisesRegex(NotInStore, "no source in leaf 1"):
             run["line"].template(self.line, leaf=1)
 
-        # A second run continues the store, also when an older version wrote it.
+        # A second run continues the store.
         table = run["psd"].samples()
-        with h5py.File(self.path, "a") as f:
-            del f["global_fit/branches"]
         self.fit(2)
         self.assertEqual(run.refresh(), 5)
         pandas.testing.assert_frame_equal(run["psd"].samples().iloc[:len(table)], table)
-        self.assertEqual(run.backend.read_branch_records(), {})
         with self.assertWarnsRegex(UserWarning, "does not belong to this store"):
             with np.load(snapshot := self.path[:-3] + "_residual_snapshot.npz") as old:
                 np.savez(snapshot, **{**old, "store_row": 1})
@@ -871,7 +891,7 @@ class ARunTest(StoreCase):
         delays = self.breathing()
         fit, state = self.fit(3, delays=delays)
         run = lisatools.open_store(self.path)
-        self.assertEqual(run.backend.read_link_delays().shape, (64, 6))
+        self.assertEqual(run.record("noise/light_travel_times")["delays"].shape, (64, 6))
         for walker in range(4):
             again = lisatools.AnalysisContainer(run.residual(walker=walker),
                                                 run.sensitivity(walker=walker)).likelihood()
@@ -881,14 +901,63 @@ class ARunTest(StoreCase):
             run.noise_model()("test", levels).sens_mat,
             fit.general_info.sensitivity_backend("test", levels).sens_mat)
 
-        # A store without them, from an older version, is continued and stays without them.
-        with h5py.File(self.path, "a") as f:
-            del f["global_fit/link_delays"]
-        self.fit(1, delays=delays)
-        self.assertEqual(run.refresh(), 4)
-        self.assertIsNone(run.backend.read_link_delays())
-        with self.assertRaisesRegex(NotInStore, r"noise_model\(link_delays="):
-            run.sensitivity()
+    def test_an_older_store_is_continued(self):
+        """It gets the record at the first start, and a session at the next. No row changes."""
+        delays = self.breathing()
+        self.fit(2, delays=delays)
+        _stores.make_older(self.path)
+        reference = os.path.join(self.folder, "reference.h5")
+        shutil.copy(self.path, reference)
+
+        other = LinkDelayTable(delays.t, delays.ltts + 1e-3)
+        with self.assertRaisesRegex(ValueError, "noise-model identity differs"):
+            self.fit(1, delays=other)
+        with self.assertRaisesRegex(ValueError, "min_freq .*ON_OTHER_DATA=warn"):
+            self.fit(1, delays=delays, min_freq=1.7e-3)
+        everything = _stores.everything
+        self.assertEqual(everything(self.path, without=()), everything(reference, without=()))
+
+        for start in (2, 3):
+            self.fit(1, delays=delays)
+            run = lisatools.open_store(self.path)
+            self.assertEqual(list(run.sessions().first_iteration), list(range(2, start + 1)))
+        self.assertRegex(run.record("sessions/000")["earlier_rows"], "rows 0 to 1 .* not known")
+        self.assertEqual(run.record("noise/light_travel_times")["delays"].shape, (64, 6))
+        self.assertEqual(run.sensitivity(0).sens_mat.shape[0], 3)
+        with h5py.File(reference) as old, h5py.File(self.path) as new:
+            old, new = old["global_fit"], new["global_fit"]
+            for group in ("domain_settings", "noise_model_identity"):
+                self.assertEqual(everything(self.path, f"global_fit/{group}"),
+                                 everything(reference, f"global_fit/{group}"))
+            rows = []
+            old.visititems(lambda name, node: rows.append(name)
+                           if isinstance(node, h5py.Dataset) and node.maxshape[:1] == (None,)
+                           else None)
+            self.assertGreater(len(rows), 15)
+            for name in rows:
+                self.assertEqual(old[name][:2].tobytes(), new[name][:2].tobytes(), name)
+
+    def test_the_coarse_likelihood_needs_only_the_store(self):
+        """Its weights belong to the noise levels at the first start, which a side file holds."""
+        def run(iterations):
+            # This likelihood is for noise only.
+            fit = self.make_fit(line=False, coarse_Q=4, coarse_fiducial="initial")
+            fit.build()
+            list(fit.sample(iterations=iterations))
+            return fit
+
+        fit = run(2)
+        side = pathlib.Path(fit.general_info.artifacts_file_dir, "coarse_wdm_initial_fiducial.npz")
+        with np.load(side) as saved:
+            levels = {name: saved[name] for name in ("psd", "galfor")}
+        weights = fit.general_info.coarse_wdm_statistic.Qeff
+        side.unlink()
+        again = run(1)
+        self.assertFalse(side.exists())
+        for name, values in levels.items():
+            np.testing.assert_array_equal(again.general_info.coarse_fiducial_params[name], values)
+        np.testing.assert_array_equal(again.general_info.coarse_wdm_statistic.Qeff, weights)
+        self.assertEqual(lisatools.open_store(self.path).iterations, 3)
 
     def test_several_ranks_write_them_once(self):
         """A head, a computing rank and a rank that only saves."""
@@ -898,11 +967,11 @@ class ARunTest(StoreCase):
         from tests._orbits import small_orbits
 
         small_orbits()                                  # made once, before the threads start
-        roles, writers, write = {}, [], GFHDFBackend.write_link_delays
+        roles, writers = {}, []
 
-        def counted(backend, *args):
+        def counted(*args, **kwargs):
             writers.append(1)
-            return write(backend, *args)
+            return write_run(*args, **kwargs)
 
         def rank_body(rank, comm):
             fit = self.make_fit(delays=self.breathing())
@@ -911,7 +980,7 @@ class ARunTest(StoreCase):
             fit.build()
             GlobalFit(fit, comm).run_global_fit()
 
-        with mock.patch.object(GFHDFBackend, "write_link_delays", counted):
+        with mock.patch("lisatools.globalfit.run.write_run", counted):
             FakeWorld(3, timeout=120.0).run(rank_body)
         self.assertEqual(sorted(roles.values()), ["compute", "head", "saver"])
         self.assertEqual(len(writers), 1)
@@ -921,10 +990,10 @@ class ARunTest(StoreCase):
     def test_a_store_with_the_records_continues(self):
         self.fit(1)
         run = lisatools.open_store(self.path)
-        records, table = run.backend.read_branch_records(), run["psd"].samples()
+        records, table = run.record(), run["psd"].samples()
         self.fit(1)
         self.assertEqual(run.refresh(), 2)
-        self.assertEqual(run.backend.read_branch_records(), records)
+        pandas.testing.assert_frame_equal(run.record().loc[records.index], records)
         pandas.testing.assert_frame_equal(run["psd"].samples().iloc[:len(table)], table)
 
 

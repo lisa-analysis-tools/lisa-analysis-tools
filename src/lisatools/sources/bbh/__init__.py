@@ -10,6 +10,11 @@ constants, and the grid-aligned batched generators
 :class:`~lisatools.sources.bbh.waveform.BBHSNRWaveform` then works).
 """
 
+__all__ = [
+    "BBHSNRWaveform", "GridAlignedPhenomTHMTDIWaveform", "MBH_PHENOM_DEFAULT_WAVEFORM_KWARGS",
+    "PhenomTHMTDIOnFlyWaveform", "PhenomTHMTDIWaveform", "WindowedGridAlignedMBHWaveform",
+]
+
 from .waveform import (  # noqa: F401
     MBH_PHENOM_DEFAULT_BUFFER_TIME,
     MBH_PHENOM_DEFAULT_FFT_BATCH_SIZE,

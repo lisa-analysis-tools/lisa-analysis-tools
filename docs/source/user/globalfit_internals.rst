@@ -31,6 +31,90 @@ Rank layout and communication
     :members:
     :show-inheritance:
 
+What walkers tell each other
+++++++++++++++++++++++++++++
+
+The walkers of a run are not independent: some moves read more than their own walker. This is why two
+sets of walkers of one run that agree prove little (:mod:`lisatools.globalfit.compare`), and two runs
+with different random seeds do.
+
+The last column is for the day when the walkers of a run are split into separate groups: ``group``
+means that a mechanism should then read only its own group, ``all`` that it may read every walker,
+because it carries no states. There is no such setting now. Every mechanism reads all walkers, and a
+number of groups that can only be 1 would say nothing. The docstring of each owner has the same line,
+beginning with "Between walkers".
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 28 28 10
+
+   * - Mechanism
+     - Owner
+     - Carries
+     - Scope
+   * - Partners of the difference jump
+     - ``WalkerDifferenceJumpMove``
+     - states
+     - group
+   * - Widths of the source steps, from the chains
+     - ``_eigen_adapt_rung_samples`` in ``addremovemove``
+     - states, as widths
+     - group
+   * - Warm start refitted from this run
+     - ``warmstart.self_refit``
+     - a fit to the states
+     - group
+   * - Births from the F-statistic of a live residual
+     - ``GBSpecialRJFStatGridMove``
+     - the residual of one walker
+     - group
+   * - Births from the F-statistic of the whole galaxy
+     - ``GBSpecialRJFStatGridMove``
+     - a grid that is fitted once
+     - all
+   * - Finished and empty bands, in the search
+     - ``_update_search_band_shutoff``, ``_update_band_shutoff``
+     - decisions
+     - group
+   * - Cold state copied to a hot temperature, in the search
+     - ``rotate_cold_into_hot``
+     - states
+     - group
+   * - Temperature ladders
+     - ``pooled_ladder_step``, ``_vertical_adapt_ladder``
+     - counts of swaps
+     - all
+   * - Ends of stages
+     - ``RJRecipeStep``
+     - timing
+     - all
+
+What a store says about its run
++++++++++++++++++++++++++++++++
+
+.. automodule:: lisatools.globalfit.run_record
+    :members:
+
+.. automodule:: lisatools.globalfit.store_record
+    :members:
+
+The size of a store
++++++++++++++++++++
+
+Nearly all of the store of a large fit is the parameters of ``gb`` at all temperatures. For long runs we
+recommend to keep every 10th row of them::
+
+    fit.general.hot_rows_every = 10         # or HOT_ROWS_EVERY=10
+
+A store of 2000 rows with 24 temperatures, 4 walkers and 20000 slots then has about 5 GB instead of
+26 GB. The cold chain keeps every row, and the latest row is always there at all temperatures, so the
+run can be stopped and continued at any time. The number can be changed when a run is continued; the
+session record says which one was in force. A version of lisatools from before this option cannot
+continue such a store: it stops and says that the last row is incomplete.
+
+.. automodule:: lisatools.globalfit.row_storage
+    :members:
+
 Residual snapshot
 ++++++++++++++++++
 
@@ -64,7 +148,7 @@ Priors (``lisatools.globalfit.priors``)
 ++++++++++++++++++++++++++++++++++++++++
 
 The GB galaxy sky / distance prior (``GB_USE_GALAXY_PRIOR``) and the mojito ``fdot`` helper.
-The unused ``priors.base`` and ``priors.gfpriors`` modules are listed in :doc:`legacy`.
+The unused ``priors.gfpriors`` module is listed in :doc:`legacy`.
 
 .. automodule:: lisatools.globalfit.priors.galaxy_sky_dist
     :members:

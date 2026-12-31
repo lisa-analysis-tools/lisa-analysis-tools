@@ -108,6 +108,12 @@ class EreborGeneralSettings(GeneralSettings):
             (:func:`~lisatools.globalfit.communication.ranks.rank_build_seed`).
         backup_iter: Save-step cadence of the running backup copy of the store
             (1 = every save). Env ``BACKUP_ITER``. Default 1; launchers 10.
+        hot_rows_every: Keep every so many-th row of the hot temperatures of
+            ``gb`` in the store, and always the latest. Env ``HOT_ROWS_EVERY``.
+            Default 1 (every row); 10 is recommended for long runs.
+        on_other_data: ``"refuse"`` or ``"warn"`` when a store would be
+            continued with other data or on another grid. Env
+            ``ON_OTHER_DATA``. Default ``"refuse"``.
         main_file_key: Store-name suffix (no env): the main HDF store is
             ``<file_store_dir>/<base_file_name>_<main_file_key>.h5``. Default
             ``"testing"``.
@@ -278,6 +284,10 @@ class EreborGeneralSettings(GeneralSettings):
     # the store itself; only a store damaged by a kill during a write falls
     # back to the copy. Production scripts export BACKUP_ITER=10 (2026-09-14).
     backup_iter: int = dataclasses.field(default_factory=env_default("BACKUP_ITER", 1, int))
+    # Keep every so many-th row of the hot temperatures, and the latest (env HOT_ROWS_EVERY).
+    hot_rows_every: int = dataclasses.field(default_factory=env_default("HOT_ROWS_EVERY", 1, int))
+    # Continue a store with other data than it was made with (env ON_OTHER_DATA).
+    on_other_data: str = dataclasses.field(default_factory=env_default("ON_OTHER_DATA", "refuse", str))
     main_file_key: str = "testing"
     # Diagnostic plotting during the run. MAKE_DIAGNOSTIC_PLOTS=0 disables the eryn
     # diagnostic plots entirely (fastest, and dodges plot-only crashes);

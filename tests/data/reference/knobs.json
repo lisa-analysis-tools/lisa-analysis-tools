@@ -1520,6 +1520,7 @@
   "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_WARM_START_COMPONENTS', '')",
   "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_WARM_START_COMPONENTS', '')",
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_WARM_START_COMPONENTS', '')",
+  "src/lisatools/globalfit/run_record.py: os.environ.get('GB_WARM_START_COMPONENTS')",
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_WARM_START_COMPONENTS', '', str)",
   "src/lisatools/globalfit/warmstart/self_refit.py: os.environ.get('GB_WARM_START_COMPONENTS', '')"
  ],
@@ -1549,6 +1550,7 @@
   "src/lisatools/globalfit/warmstart/match_referee.py: os.environ.get('GB_WARM_START_REFEREE_CHUNK_GB', DEFAULT_CHUNK_GB)"
  ],
  "GB_WARM_START_SOURCE_STORE": [
+  "src/lisatools/globalfit/run_record.py: os.environ.get('GB_WARM_START_SOURCE_STORE', '')",
   "src/lisatools/globalfit/warmstart/build.py: os.environ.get('GB_WARM_START_SOURCE_STORE', '')"
  ],
  "GB_WARM_START_SOURCE_TOBS": [
@@ -1651,6 +1653,9 @@
  ],
  "GPU_BACKEND": [
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('GPU_BACKEND', 'auto', str)"
+ ],
+ "HOT_ROWS_EVERY": [
+  "src/lisatools/globalfit/stock/erebor/fit.py: env_default('HOT_ROWS_EVERY', 1, int)"
  ],
  "INCLUDE_NOISE": [
   "src/lisatools/globalfit/stock/erebor/variants/blank.py: env_default('INCLUDE_NOISE', False, bool)"
@@ -1945,6 +1950,9 @@
  "OMP_NUM_THREADS": [
   "src/lisatools/globalfit/warmstart/match_referee.py: os.environ.setdefault('OMP_NUM_THREADS', '1')",
   "src/lisatools/globalfit/warmstart/opt_snr.py: os.environ.setdefault('OMP_NUM_THREADS', '1')"
+ ],
+ "ON_OTHER_DATA": [
+  "src/lisatools/globalfit/stock/erebor/fit.py: env_default('ON_OTHER_DATA', 'refuse', str)"
  ],
  "OPENBLAS_NUM_THREADS": [
   "src/lisatools/globalfit/warmstart/match_referee.py: os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')",

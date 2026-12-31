@@ -4,8 +4,7 @@ Sampling Tools
 MCMC pieces built on ``eryn``: priors, the GB F-statistic birth machinery and proposal bases,
 batched Gaussian-mixture fits, per-leaf ladders, stopping criteria and custom inner moves.
 Nothing is re-exported by ``lisatools.sampling``; import the modules directly. The legacy
-modules ``sampling.likelihood``, ``sampling.utility`` and ``sampling.warmstart_proposal`` are
-listed in :doc:`legacy`.
+modules ``sampling.likelihood`` and ``sampling.utility`` are listed in :doc:`legacy`.
 
 Priors
 ---------------

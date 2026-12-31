@@ -417,7 +417,7 @@ valve datasets lazily).
 | repo (branch) | the modules the fit touches | map |
 |---|---|---|
 | GBGPU (`dev`) | `gbgpu.py` (waveform), `gbcomps.py` (`GBWDMComputations`, chunked-het), `gbsignalhetcomputations.py` (sig-het: the in-model likelihood engine, `SIGHET_*` knobs), `gblookupcomputations.py` (lookup reference / Gram, `SIGHET_REF_BUILD=lookup`), `gb_likelihood.py` | `../GBGPU/docs/codebase-map.md` |
-| BBHx (`dev`) | `waveformbuild.py`, `mbhphentax.py` (MBH), `sobbhtdionfly.py`, `sobbhcomps.py` (SOBBH chunked) | `../BBHx/docs/codebase-map.md` |
+| BBHx (`dev`) | `waveformbuild.py`, `mbhtdionfly.py` (MBH), `sobbhtdionfly.py`, `sobbhcomps.py` (SOBBH chunked) | `../BBHx/docs/codebase-map.md` |
 | FastEMRIWaveforms (`gpu_backend`) | `waveform/`, `trajectory/`, `amplitude/`, `summation/` | no map yet |
 | Eryn (`dev`) | `moves/` (`tempering.py`, `rj.py`, `stretch.py`, `eigenaxis.py`, `ridgegibbs.py`, `combine.py`), `backends/`, `state.py` | `../Eryn/docs/codebase-map.md` |
 | GPUBackendTools (`spline`) | backends, `Interpolate` | `../GPUBackendTools/docs/codebase-map.md` |

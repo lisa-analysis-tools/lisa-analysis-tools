@@ -40,6 +40,7 @@
    howto/one_walker
    howto/ranks_and_gpus
    howto/read_a_store
+   howto/work_in_a_fork
 
 .. toctree::
    :maxdepth: 2
@@ -82,5 +83,6 @@ the LATW repository itself:
    :maxdepth: 1
    :caption: About:
 
+   about/stability
    about/known_issues
    about/todos

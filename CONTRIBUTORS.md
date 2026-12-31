@@ -1,11 +1,27 @@
 # Contributors
-================
 
-Below is a list of those who have contributed code or data to the releases of LISA Analysis Tools. Note this is not an exhaustive list of those who have contributed to `lisatools` development for each version, as often people are also involved via extensive discussion and paper writing.
+These people have written code in this repository, on any of its branches, up to December 2026.
+The list comes from the git history, in alphabetical order. It leaves out the many who helped with
+discussions, tests, data and papers; if you miss a name, yours or another, please open an issue.
 
-- LISA Analysis Tools v1.2 (Kerr eccentric equatorial waveforms added)
-	* [Michael Katz](https://github.com/mikekatz04)
-	* [Lorenzo Speri](https://github.com/lorenzsp)
-	* [Ollie Burke](https://github.com/OllieBurke)
-	* [Christian Chapman-Bird](https://github.com/cchapmanbird) 
-	* [Maxime Pigou](https://github.com/mpigou)
+- Diganta Bandopadhyay
+- Ollie Burke
+- Christian Chapman-Bird
+- Michael Coughlin
+- Matthew Digman
+- Jonah George
+- Aaron Johnson
+- Nikos Karnesis
+- Michael Katz
+- Federico Pozzoli
+- Coen Rondeel
+- Robert Rosati
+- Maria Rosell
+- Alessandro Santini
+- Lorenzo Speri
+- Michael Tauraso
+- acorreia61201, gabefreedman and pandoranp (names as in the history)
+
+Parts of the code come from other packages, whose contributors are listed there: the LISA response
+from [lisa-on-gpu](https://github.com/mikekatz04/lisa-on-gpu), and the build system and the
+citation tool after [FastEMRIWaveforms](https://github.com/BlackHolePerturbationToolkit/FastEMRIWaveforms).

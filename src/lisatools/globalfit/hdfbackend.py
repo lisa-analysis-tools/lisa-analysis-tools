@@ -1,6 +1,5 @@
 """Specialized ``eryn`` HDF5 backends for the global fit (GB / MBH / EMRI / GF)."""
 
-import json
 import os
 import shutil
 import time
@@ -20,7 +19,7 @@ from ..domains import (
 )
 from ..sensitivity import UNEQUAL_ARM_LINKS, LinkDelayTable, UnequalArmInstrumentNoise
 from ..utils.utility import asnumpy
-from .plot import RunResultsProduction
+from . import row_storage
 from .state import (
     EMRIState,
     GBState,
@@ -29,13 +28,19 @@ from .state import (
     ModuleSubState,
     SOBBHState,
 )
-from .named_transforms import transform_record
+from .run_record import write_grid, write_noise_model
+from .store_record import RECORD, read_record
 
 import logging
 
 logger = logging.getLogger(__name__)
 
 logger = getLogger(__name__)
+
+__all__ = [
+    "EMRIHDFBackend", "GBHDFBackend", "GFHDFBackend", "MBHHDFBackend", "ModuleSubBackend",
+    "PerLeafLadderHDFBackend", "SOBBHHDFBackend",
+]
 
 #: on-disk storage-format version written by GFHDFBackend.reset. 2 = the
 #: cold-chain storage rework (main backend stores only the engine ladder;
@@ -50,7 +55,9 @@ GF_FORMAT_VERSION = 2
 # properties that round-trip its constructor. We persist those, plus a
 # class-name discriminator, so the backend can rebuild the exact
 # DomainSettings instance from disk later. No string-level "fd"/"wdm"
-# flag — the discriminator is the class name itself.
+# flag — the discriminator is the class name itself. The record is
+# ``record/data/grid`` (run_record.write_grid); older stores have the
+# group ``domain_settings``.
 # ----------------------------------------------------------------------
 
 
@@ -61,60 +68,12 @@ _DOMAIN_SETTINGS_CLASSES = {
 }
 
 
-def _domain_attr_value(v):
-    """Coerce a kwarg value into something HDF5-friendly (or skip None)."""
-    if v is None:
-        return None
-    if isinstance(v, (str, bytes, bool, int, float, np.floating, np.integer)):
-        return v
-    if isinstance(v, np.ndarray):
-        return v
-    if type(v).__module__.split(".")[0] == "cupy":
-        # A GPU run's WDM ``window`` / ``omega``: store the host copy. Before
-        # 2026-10-19 these fell through to the ``str`` below, which wrote a
-        # truncated repr ("[0. 0. 0. ... 0. 0. 0.]") that no reader can use.
-        return asnumpy(v)
-    # Fall back to string repr for backends / orbits / etc. The user can
-    # reconstruct those separately; we just want the round-trip to not
-    # crash.
-    return str(v)
-
-
 def _write_domain_settings(group: h5py.Group, settings: DomainSettingsBase) -> None:
-    """Persist a :class:`DomainSettingsBase` into ``group`` under ``"domain_settings"``.
-
-    Stores the class name plus the ``args`` / ``kwargs`` from the
-    instance. For WDM the array-shaped kwargs (``window`` / ``omega``)
-    are written as datasets; everything else lives in attributes.
-    """
-    if "domain_settings" in group:
-        del group["domain_settings"]
-    ds_group = group.create_group("domain_settings")
-    ds_group.attrs["class_name"] = type(settings).__name__
-
-    args_group = ds_group.create_group("args")
-    for i, val in enumerate(settings.args):
-        coerced = _domain_attr_value(val)
-        if coerced is None:
-            continue
-        if isinstance(coerced, np.ndarray):
-            args_group.create_dataset(str(i), data=coerced)
-        else:
-            args_group.attrs[str(i)] = coerced
-
-    kwargs_group = ds_group.create_group("kwargs")
-    for key, val in settings.kwargs.items():
-        if key == "force_backend":
-            # The device is the READER's choice (read_domain_settings'
-            # ``force_backend``); a stored backend object is only a repr.
-            continue
-        coerced = _domain_attr_value(val)
-        if coerced is None:
-            continue
-        if isinstance(coerced, np.ndarray):
-            kwargs_group.create_dataset(key, data=coerced)
-        else:
-            kwargs_group.attrs[key] = coerced
+    """Record the grid of the run in ``group``, in place of an earlier one."""
+    for name in (f"{RECORD}/data/grid", "domain_settings"):
+        if name in group:
+            del group[name]
+    write_grid(group, settings)
 
 
 def _read_domain_settings(
@@ -125,9 +84,11 @@ def _read_domain_settings(
     Returns ``None`` if the group does not contain a serialised settings
     block (e.g. older files).
     """
-    if "domain_settings" not in group:
+    ds_group = group.get(f"{RECORD}/data/grid")
+    if ds_group is None or "fingerprint" not in ds_group.attrs:
+        ds_group = group.get("domain_settings")     # the place of versions before the record
+    if ds_group is None:
         return None
-    ds_group = group["domain_settings"]
     class_name = ds_group.attrs.get("class_name")
     if isinstance(class_name, bytes):
         class_name = class_name.decode()
@@ -273,6 +234,7 @@ def _validate_resume_readable(path: str) -> None:
         # Comparing inds (rather than "is the row all zeros") is what keeps
         # this free of false positives: a branch that legitimately holds zero
         # leaves early in a run has all-False inds on BOTH sides, which agree.
+        row_storage.require_row(root, row)
         main_inds = root.get("inds")
         if main_inds is not None:
             for branch in root["sub_backend"]:
@@ -283,7 +245,7 @@ def _validate_resume_readable(path: str) -> None:
                 if m.shape[0] <= row or s.shape[0] <= row:
                     continue
                 a = np.asarray(m[row])
-                b = np.asarray(s[row])
+                b = np.asarray(row_storage.read(root, branch, "inds", row))
                 # main: (ntemps_main, nsamplers, nwalkers, nleaves) -> cold row
                 # sub : (ntemps_sub, nwalkers, nleaves)             -> cold row
                 while a.ndim > b.ndim - 1:
@@ -789,6 +751,9 @@ class GFHDFBackend(eryn_HDFBackend):
             subclass.
         save_plot_rank: Rank to forward save jobs to, and the recipe-group
             stamps (:data:`ROUTED_STORE_WRITES`) with them.
+        hot_rows_every: How often a row of the hot temperatures of a large
+            branch is kept for good (``general.hot_rows_every``, see
+            :mod:`~lisatools.globalfit.row_storage`). Default 1, every row.
         **kwargs: Forwarded to :class:`eryn.backends.HDFBackend`.
 
     Raises:
@@ -807,6 +772,7 @@ class GFHDFBackend(eryn_HDFBackend):
         sub_backend=None,
         sub_state_bases=None,
         save_plot_rank=None,
+        hot_rows_every=1,
         **kwargs,
     ):
 
@@ -859,6 +825,7 @@ class GFHDFBackend(eryn_HDFBackend):
             # "gb" and "vgb" branches; default class attr is "gb").
             for key, sub in self.sub_backend.items():
                 sub.sub_name = key
+                sub.hot_rows_every = int(hot_rows_every)
 
         self.sub_state_bases = sub_state_bases
         self.recipe_added = False
@@ -904,184 +871,40 @@ class GFHDFBackend(eryn_HDFBackend):
                 return None
             return _read_domain_settings(f[self.name], force_backend=force_backend)
 
-    def write_vgb_table(self, record: dict, fixed_params) -> None:
-        """Record which verification binaries the leaves of the ``vgb`` branch are.
+    def read_record(self, path: str):
+        """One part of the record of the run, such as ``"noise/light_travel_times"``.
 
-        Their frequency and position are fixed, so the samples mean nothing without them. A
-        resume compares them (:func:`lisatools.globalfit.run.check_store_vgb_table`).
-
-        Args:
-            record: ``{"source", "names"}`` (``VGBSettings.table_record``).
-            fixed_params: One row per leaf: f0 (mHz), right ascension, sine of the declination
-                and, in one basis, the chirp mass.
+        See :mod:`~lisatools.globalfit.store_record`. ``None`` when the store does not have it.
         """
-        with self.open("a") as f:
-            grp = f[self.name]
-            if "vgb_table" in grp:
-                del grp["vgb_table"]
-            sub = grp.create_group("vgb_table")
-            sub.attrs["source"] = record["source"]
-            sub.create_dataset(
-                "names", data=np.array(record["names"], dtype=object), dtype=h5py.string_dtype()
-            )
-            sub.create_dataset("fixed_params", data=np.asarray(fixed_params, dtype=float))
-
-    def read_vgb_table(self) -> Optional[dict]:
-        """``{"source", "names", "fixed_params"}`` of :meth:`write_vgb_table`, or ``None``."""
         with self.open() as f:
-            if self.name not in f or "vgb_table" not in f[self.name]:
-                return None
-            sub = f[self.name]["vgb_table"]
-            return dict(
-                source=str(sub.attrs["source"]),
-                names=[name.decode() for name in sub["names"][:]],
-                fixed_params=sub["fixed_params"][:],
-            )
+            return read_record(f[self.name], path) if self.name in f else None
 
     def write_noise_model_identity(self, identity: dict) -> None:
-        """Record the semantic noise-model identity beside the domain settings.
+        """Record the semantic noise-model identity (plain scalars), in place of an earlier one.
 
-        Plain scalar attrs (instrument component class, WDM PSD method, delay
-        table / modulation digests, data epoch). A resume compares them so a
-        store sampled under one likelihood is never silently continued under
-        another whose arrays merely have the same shapes. Idempotent.
+        Instrument component class, WDM PSD method, delay table / modulation digests, data
+        epoch. A resume compares them so a store sampled under one likelihood is never silently
+        continued under another whose arrays merely have the same shapes.
         """
         with self.open("a") as f:
             grp = f[self.name]
-            if "noise_model_identity" in grp:
-                del grp["noise_model_identity"]
-            sub = grp.create_group("noise_model_identity")
-            for key, value in identity.items():
-                sub.attrs[key] = value
+            for name in (f"{RECORD}/noise/model", "noise_model_identity"):
+                if name in grp:
+                    del grp[name]
+            write_noise_model(grp, identity)
 
     def read_noise_model_identity(self) -> Optional[dict]:
         """Read back the stored noise-model identity (``None`` if absent)."""
-        with self.open() as f:
-            if self.name not in f or "noise_model_identity" not in f[self.name]:
+        identity = self.read_record("noise/model")
+        if identity is not None:
+            return identity
+        with self.open() as f:        # the place of versions before the record
+            old = f.get(f"{self.name}/noise_model_identity")
+            if old is None:
                 return None
-            sub = f[self.name]["noise_model_identity"]
-            out = {}
-            for key, value in sub.attrs.items():
-                if isinstance(value, bytes):
-                    value = value.decode()
-                elif isinstance(value, np.bool_):
-                    value = bool(value)
-                elif isinstance(value, np.floating):
-                    value = float(value)
-                elif isinstance(value, np.integer):
-                    value = int(value)
-                elif isinstance(value, np.str_):
-                    value = str(value)
-                out[key] = value
-            return out
-
-    def write_link_delays(self, delays, settings: DomainSettingsBase, identity: dict) -> None:
-        """Record the light travel times that an unequal-arm noise model uses.
-
-        With them, the noise can be rebuilt without the file that they came from. One group
-        ``link_delays`` next to the noise-model identity, with the dataset ``delays``: ``(6,)``
-        seconds in the order of the attribute ``links``, or one such row per time column of the
-        grid, averaged over the column as the noise model does it. ``times`` holds the centres
-        of the columns on the clock of ``data_t0``, an attribute like the fingerprints
-        ``digest`` (of this group) and ``ltts_digest`` (of the noise-model identity it belongs
-        to). A run does not read them. Replaces an earlier record.
-
-        Args:
-            delays: The ``ltts`` of the run's
-                :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise`.
-            settings: The grid of the run.
-            identity: The run's noise-model identity.
-        """
-        from .engine import array_digest
-
-        used = np.asarray(UnequalArmInstrumentNoise(delays)._resolve_ltts(settings), dtype=float)
-        data_t0 = float(getattr(delays, "data_t0", identity["data_t0"]))
-        times = (np.empty(0) if used.ndim == 1
-                 else LinkDelayTable.slice_centres(settings) + data_t0)
-        with self.open("a") as f:
-            if "link_delays" in f[self.name]:
-                del f[self.name]["link_delays"]
-            group = f[self.name].create_group("link_delays")
-            group.create_dataset("delays", data=used)
-            group.create_dataset("times", data=times)
-            group.attrs.update(
-                links=UNEQUAL_ARM_LINKS, data_t0=data_t0, digest=array_digest(times, used),
-                ltts_digest=identity["ltts_digest"])
-
-    def read_link_delays(self) -> Optional[np.ndarray]:
-        """The light travel times that :meth:`write_link_delays` recorded.
-
-        Returns:
-            np.ndarray | None: ``(6,)`` or ``(Nt, 6)`` seconds, which
-            :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise` takes as ``ltts``; ``None``
-            for equal arms and for a store written before the record existed.
-
-        Raises:
-            ValueError: They do not fit their fingerprint, or belong to another noise model.
-        """
-        from .engine import array_digest
-
-        with self.open() as f:
-            group = f[self.name].get("link_delays")
-            if group is None:
-                return None
-            delays, times, attrs = group["delays"][()], group["times"][()], dict(group.attrs)
-        identity = self.read_noise_model_identity() or {}
-        if (array_digest(times, delays) != attrs["digest"]
-                or attrs["ltts_digest"] != identity.get("ltts_digest")
-                or list(attrs["links"]) != list(UNEQUAL_ARM_LINKS)):
-            raise ValueError(
-                f"The light travel times in {self.filename} are damaged, or do not belong to its "
-                "noise model.")
-        return delays
-
-    def write_branch_records(self, transforms: dict) -> None:
-        """Record how each branch is to be read: its sub-backend class and its transform.
-
-        One group ``branches/<branch>`` with three attributes: ``sub_backend`` (the class
-        name, ``""`` for a branch without one), ``transform`` (see
-        :func:`~lisatools.globalfit.named_transforms.transform_record`) and
-        ``transform_arguments`` (as JSON). A run does not read them;
-        :func:`lisatools.open_store` does, and falls back to the branch names without them.
-        Replaces an earlier record.
-
-        Args:
-            transforms: ``{branch: transform or None}``.
-        """
-        records = {}
-        for branch, transform in transforms.items():
-            name, arguments = transform_record(transform)
-            try:
-                text = json.dumps(arguments)
-                if len(text) > 60000:       # an HDF5 attribute holds 64 kB
-                    raise ValueError(f"{len(text)} bytes of arguments do not fit")
-            except (TypeError, ValueError) as exc:
-                logger.warning("the store will not say how branch %r is transformed: %s",
-                               branch, exc)
-                name, text = "", "{}"
-            sub_backend = (self.sub_backend or {}).get(branch)
-            records[branch] = {"transform": name, "transform_arguments": text,
-                               "sub_backend": type(sub_backend).__name__ if sub_backend else ""}
-        with self.open("a") as f:
-            group = f[self.name]
-            if "branches" in group:
-                del group["branches"]
-            for branch, record in records.items():
-                group.create_group(f"branches/{branch}").attrs.update(record)
-
-    def read_branch_records(self) -> dict:
-        """What :meth:`write_branch_records` wrote.
-
-        Returns:
-            dict: ``{branch: {"sub_backend", "transform", "transform_arguments"}}`` with the
-            arguments as a dict; empty for a store written before the record existed.
-        """
-        with self.open() as f:
-            groups = f[self.name].get("branches", {})
-            records = {branch: dict(groups[branch].attrs) for branch in groups}
-        for record in records.values():
-            record["transform_arguments"] = json.loads(record["transform_arguments"])
-        return records
+            return {key: value.decode() if isinstance(value, bytes)
+                    else value.item() if isinstance(value, np.generic) else value
+                    for key, value in old.attrs.items()}
 
     @property
     def reset_kwargs(self):
@@ -1189,6 +1012,9 @@ class GFHDFBackend(eryn_HDFBackend):
                 sub_backend_tmp.reset(*sub_args, **sub_backend_kwargs)
 
         with self.open("a") as f:
+            for family in ("chain", "inds"):
+                for name in f[self.name][family]:
+                    row_storage.one_row_per_chunk(f[self.name][family], name)
             f[self.name].attrs["has_recipe"] = False
             # storage-format discriminator: 2 = cold-chain main backend with
             # per-branch tempered sub-backends (the cold-chain storage
@@ -1591,6 +1417,13 @@ class GFHDFBackend(eryn_HDFBackend):
                          step_name, exc)
             _it = None
         with self.open("a") as f:
+            if _it:
+                # The store tools go back to the end of a stage.
+                try:
+                    row_storage.keep_for_good(f[self.name], _it - 1)
+                except (LookupError, OSError) as exc:
+                    logger.warning("the last row of %s is not kept at all temperatures: %s",
+                                   step_name, exc)
             recipe_group = f[self.name]["recipe"]
             recipe_step_group = recipe_group[step_name]
             recipe_step_group.attrs["status"] = True
@@ -1798,6 +1631,7 @@ class ModuleSubBackend(eryn_HDFBackend):
 
     state_class = ModuleSubState
     sub_name: str = None
+    hot_rows_every: int = 1
 
     def _group(self, f):
         """This branch's HDF5 group inside an open file handle."""
@@ -1838,6 +1672,7 @@ class ModuleSubBackend(eryn_HDFBackend):
                     compression=self.compression,
                     compression_opts=self.compression_opts,
                 )
+                row_storage.one_row_per_chunk(grp, name)
 
     @property
     def reset_kwargs(self):
@@ -1898,6 +1733,9 @@ class ModuleSubBackend(eryn_HDFBackend):
                     grp, state.sub_states[self.sub_name], arrays, missing, iteration
                 )
 
+            if set(row_storage.NAMES) <= set(arrays):
+                row_storage.save(g, self.sub_name, iteration, arrays, self.hot_rows_every)
+                arrays = {k: v for k, v in arrays.items() if k not in row_storage.NAMES}
             for name, arr in arrays.items():
                 grp[name][iteration] = arr
 
@@ -2042,6 +1880,8 @@ class ModuleSubBackend(eryn_HDFBackend):
                 raise ValueError(f"No {name} in this backend.")
             if name in self.state_class.static_names:
                 return grp[name][:]
+            if name in row_storage.NAMES:
+                return row_storage.read(g, self.sub_name, name, slice_vals)
             return grp[name][slice_vals]
 
     def get_a_sample(self, it):
@@ -2053,7 +1893,9 @@ class ModuleSubBackend(eryn_HDFBackend):
         with self.open() as f:
             grp = self._group(f)
             static = set(self.state_class.static_names)
-            arrays = {key: grp[key][slice_vals] for key in grp if key not in static}
+            arrays = {key: row_storage.read(f[self.name], self.sub_name, key, slice_vals)
+                      if key in row_storage.NAMES else grp[key][slice_vals]
+                      for key in grp if key not in static}
             # ``static`` may name datasets a pre-existing file never wrote
             # (cap_edges, 2026-08-15) -- from_stored fills those in.
             statics = {key: grp[key][:] for key in static if key in grp}

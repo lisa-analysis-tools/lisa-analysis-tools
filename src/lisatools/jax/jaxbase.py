@@ -7,9 +7,8 @@ outputs back to the consumer's array module (:meth:`JaxBase._from_jax`:
 numpy, or cupy through DLPack when the consumer's ``xp`` is cupy). Its
 global-fit user is the phentax MBH generator
 :class:`~lisatools.sources.bbh.waveform.PhenomTHMWaveformBase` (production
-MBH waveforms). :mod:`lisatools.utils.jaxbase` re-exports it. JAX is imported
-and set up (:func:`~lisatools.jax.configure.configure_jax`) when the first
-object is made.
+MBH waveforms). JAX is imported and set up
+(:func:`~lisatools.jax.configure.configure_jax`) when the first object is made.
 
 (An earlier version also carried a per-(callable, device) compile-shape
 registry for threaded multi-GPU dispatch; those protocol methods are no

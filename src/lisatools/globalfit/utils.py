@@ -21,6 +21,7 @@ import numpy as np
 
 from ..detector import EqualArmlengthOrbits, LISAModel, Orbits, sangria
 from ..sensitivity import SensitivityMatrix, get_sensitivity
+from ..utils.deprecation import deprecated
 
 
 class BasicResidualacsLikelihood:
@@ -88,7 +89,7 @@ class NewSensitivityMatrix:
         noise_model: LISAModel,
         sens_fns: tp.Union[SensitivityMatrix, tp.List[str]],
     ):
-
+        deprecated("NewSensitivityMatrix", "Use lisatools.sensitivity.CompositeSensitivityMatrix.")
         self.orbits = orbits
         self.noise_model = noise_model
         self.sens_fns = sens_fns
@@ -168,6 +169,7 @@ def new_sens_mat(name, psd_params, f_arr, galfor_params=None):
     Returns:
         :class:`SensitivityMatrix` of shape ``(2, len(f_arr))``.
     """
+    deprecated("new_sens_mat", "Use lisatools.sensitivity.CompositeSensitivityMatrix.")
     orbits = EqualArmlengthOrbits()
     A_params = psd_params[:2]
     E_params = psd_params[2:]
@@ -237,6 +239,7 @@ class AllSetupInfoTransfer:
     """
 
     def __init__(self, setup_1, setup_2):
+        deprecated("AllSetupInfoTransfer", "Use a Recipe of stages and moves.")
         # TODO: cleanup
         for key in ["name", "in_model_moves", "rj_moves"]:
             if key != "name":
@@ -360,6 +363,7 @@ class SetupInfoTransfer:
         in_model_moves=[],
         rj_moves=[],
     ):
+        deprecated("SetupInfoTransfer", "Use a Recipe of stages and moves.")
         self.name = name
         self.in_model_moves = in_model_moves
         self.rj_moves = rj_moves

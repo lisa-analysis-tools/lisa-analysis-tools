@@ -60,6 +60,13 @@ Example:
 
 from __future__ import annotations
 
+__all__ = [
+    "all_sources", "all_sources_lite", "blank", "full_year_combined", "full_year_combined_lite",
+    "gb_no_fg", "gb_no_fg_lite", "get_stock", "get_stock_options", "noise_galfor_mojito",
+    "noise_mojito", "noise_only", "noise_only_lite", "noise_sgwb", "noise_sgwb_lite", "vgb",
+    "vgb_lite",
+]
+
 # --- back-compat: the full public surface of the old erebor.py module ------
 from ...engine import GeneralSetup, Settings, Setup  # noqa: F401
 from ..base import StockRegistry

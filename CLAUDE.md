@@ -84,7 +84,7 @@ signatures, the standing rulings, the readout format).
 
 ## Build & Install
 
-The project uses `scikit-build-core` (configured in `pyproject.toml`) and CMake (`CMakeLists.txt`) — **do not use `setup.py` directly**.
+The project uses `scikit-build-core` (configured in `pyproject.toml`) and CMake (`CMakeLists.txt`). There is no `setup.py`.
 
 ```sh
 # Editable dev install (CPU; auto-detects CUDA toolkit if present)
@@ -103,10 +103,9 @@ CUDA-enabled builds are separate plugin wheels (`lisaanalysistools-cudaXXx`). Ea
 Tests live in `tests/` and use `unittest`:
 
 ```sh
-# Run the full suite from the repo root (the CI form is the second line);
-# there is no `python -m lisatools.tests` (tests/ is not in the package)
-python -m unittest discover
-python -m unittest tests/test*
+# One process per file, from the repo root (tests/ is not in the package). Tiers: library,
+# globalfit, cluster (large memory, a GPU or private data). Without --tier: all files, as in CI.
+python tests/run_each.py -j 3 --tier library
 
 # Run a single test file / case / method
 python -m unittest tests.test_detector
@@ -159,8 +158,8 @@ In Python code, the `xp` pattern is used widely — modules do `try: import cupy
 `src/lisatools/`:
 - `detector.py` — `Orbits` Python frontends wrapping the backend `OrbitsWrap` class: `L1Orbits` (file-based unequal-arm orbits; what the stock global fits load), `ESAOrbits`, `EqualArmlengthOrbits` (`DefaultOrbits` is its subclass); plus the instrument-noise models (`LISAModel`, ...).
 - `sensitivity.py` — `SensitivityMatrix`, `get_sensitivity`, noise/PSD models.
-- `datacontainer.py` — `DataResidualArray`: container abstracting data/residual/template arrays and their connection to sensitivity matrices.
-- `analysiscontainer.py` — `AnalysisContainer`: combines a `DataResidualArray` + `SensitivityMatrix` + signal generator; central object for likelihood computations.
+- `datacontainer.py` — `DataResidualArray`: deprecated; use the signal classes of `domains.py`.
+- `analysiscontainer.py` — `AnalysisContainer`: combines a domain signal (`FDSignal`, `WDMSignal`, ...) + `SensitivityMatrix` + signal generator; central object for likelihood computations.
 - `diagnostic.py` — inner products and likelihood terms used by `AnalysisContainer`.
 - `domains.py` — frequency / time-frequency domain settings (`DomainSettingsBase` etc.).
 - `stochastic.py` — stochastic foreground models (e.g. `FittedHyperbolicTangentGalacticForeground`).
@@ -311,6 +310,5 @@ Downstream waveform packages (GBGPU, BBHx, FastEMRIWaveforms) consume LAT header
 ## Notes for Working in This Tree
 
 - The repository root contains many untracked dev artifacts (notebooks, `.npy`, `.png`, `back_*.py`, `fix_*.py`, scratch `.txt` files). These are personal scratch and not part of the package — don't modify or rely on them. Package code lives under `src/lisatools/` and `tests/`.
-- `Makefile` at the repo root is leftover from a previous project (`lisacattools`) — ignore it; build with `pip` / `cmake` as described above.
 - When editing native code, remember the `.cu → .cxx` copy step: a change to `Detector.cu` rebuilds both CPU and GPU targets.
 - When adding Python code that needs to work on both CPU and GPU, follow the `xp` pattern (resolve the array module from an input array via `get_array_module`) rather than importing `cupy` unconditionally.

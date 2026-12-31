@@ -32,6 +32,8 @@ import argparse
 import h5py
 import numpy as np
 
+from lisatools.globalfit.row_storage import kept_rows, read
+
 MSUN_S = 4.925490947641267e-6  # GM_sun / c^3 [s]
 
 
@@ -90,9 +92,10 @@ def main():
 
         swaps_a = gb["band_swaps_accepted"]   # (it, [1,] bands, ntemps-1)
         swaps_p = gb["band_swaps_proposed"]
-        chain = gb["chain"]                   # (it, nt, nw, nleaves, 9)
-        inds = gb["inds"]                     # (it, nt, nw, nleaves)
-        ntemps = chain.shape[1]
+        ntemps = gb["chain"].shape[1]         # (it, nt, nw, nleaves, 9)
+        kept = set(kept_rows(gf, "gb", nit).tolist())
+        if len(kept) < nit:
+            print(f"the store keeps the hot temperatures of {len(kept)} rows; the others are skipped")
         n_r = min(args.rungs, ntemps)
 
         def _sw(arr, it):
@@ -121,8 +124,10 @@ def main():
             acc0 = int(sum(da[b, 0] for b in bands))
             prop0 = int(sum(dp[b, 0] for b in bands))
 
-            c = np.asarray(chain[it])
-            al = np.asarray(inds[it]).astype(bool)
+            if it not in kept:
+                continue
+            c = read(gf, "gb", "chain", it)
+            al = read(gf, "gb", "inds", it).astype(bool)
             f0 = c[..., 1] * 1e-3
             off = (f0 - truth_hz) / dbin
             near = al & (off >= args.near[0]) & (off <= args.near[1])
@@ -147,8 +152,8 @@ def main():
                   + "  ".join(rungs))
 
         # closing summary: where does the CORRECT solution live?
-        c = np.asarray(chain[nit - 1])
-        al = np.asarray(inds[nit - 1]).astype(bool)
+        c = read(gf, "gb", "chain", nit - 1)
+        al = read(gf, "gb", "inds", nit - 1).astype(bool)
         f0 = c[..., 1] * 1e-3
         off = (f0 - truth_hz) / dbin
         near = al & (off >= args.near[0]) & (off <= args.near[1])

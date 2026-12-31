@@ -27,6 +27,11 @@ documented builder that reproduces it exactly is
 ``use_tdionfly=False`` fallback only.
 """
 
+__all__ = [
+    "build_sobbh_stock_waveform", "get_sobbh_response_wrapper", "get_sobbh_tdionfly_gen",
+    "SOBBHTDIonFlyWaveWrap", "SOBBHWaveform", "SOBBHWaveWrap",
+]
+
 from .waveform import (  # noqa: F401
     SOBBHWaveform,
     phase,
