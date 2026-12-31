@@ -534,6 +534,22 @@ class GBOrchestratorMergeTest(unittest.TestCase):
         self.assertIn(f"between the temperatures {NTEMPS - 2}-{NTEMPS - 1}, although there were "
                       "sources to swap in 15 ladders", said[0])
 
+    def test_the_store_counts_vertical_and_permuted_swaps(self):
+        """With the permuted swaps off the counters of the store stayed zero."""
+        proposed = 8 * np.arange(1, NTEMPS)
+        alone = self._with_vertical_swaps([5] * (NTEMPS - 1), proposed, temper_fire=False)
+        np.testing.assert_array_equal(
+            alone["band_swaps_proposed"], np.tile(3 * proposed, (NUM_BANDS, 1)))
+        np.testing.assert_array_equal(
+            alone["band_swaps_accepted"], np.tile(3 * proposed // 2, (NUM_BANDS, 1)))
+        self.state = make_state(np.random.default_rng(7))
+        both = self._with_vertical_swaps([5] * (NTEMPS - 1), proposed)
+        np.testing.assert_array_equal(
+            both["band_swaps_proposed"], np.tile(20 + 3 * proposed, (NUM_BANDS, 1)))
+        np.testing.assert_array_equal(
+            both["band_swaps_accepted"],
+            np.tile(3 * np.arange(1, NTEMPS) + 3 * proposed // 2, (NUM_BANDS, 1)))
+
     def test_permuted_swaps_count_as_tries(self):
         with self.assertNoLogs(gbs.logger, level="WARNING"):
             self._with_vertical_swaps([5] * (NTEMPS - 1), np.zeros(NTEMPS - 1, dtype=int))
