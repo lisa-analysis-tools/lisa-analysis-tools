@@ -128,6 +128,10 @@ class EMRIModeConventionTest(unittest.TestCase):
             from few.waveform import FastKerrEccentricEquatorialFlux
         except Exception as exc:  # pragma: no cover
             raise unittest.SkipTest(f"needs few: {exc}")
+        from tests.reference.test_emri import missing_file
+
+        if missing_file():          # it is not downloaded by a test
+            raise unittest.SkipTest(missing_file())
         gen = FastKerrEccentricEquatorialFlux(
             force_backend="cpu", inspiral_kwargs={"DENSE_STEPPING": 0, "max_init_len": int(1e4)},
             sum_kwargs={"pad_output": True})

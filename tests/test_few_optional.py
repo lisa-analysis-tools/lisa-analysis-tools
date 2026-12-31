@@ -12,9 +12,8 @@ FAKE_FEW = {
     "few/__init__.py": "__version__ = '9.9'\nfrom .trajectory import dopr853\n",
     "few/trajectory/__init__.py": "",
     "few/trajectory/dopr853.py": "import numpy as np\nnp.random.seed(5)\n",
-    "few/utils/__init__.py": "",
-    "few/utils/utility.py": "def get_viewing_angles(*a):\n    return 0.0, 0.0\n",
     "few/waveform/__init__.py": "",
+    "few/waveform/base.py": "",
     "few/waveform/waveform.py": "GenerateEMRIWaveform = None\n",
 }
 
@@ -99,7 +98,7 @@ class RandomStateTest(unittest.TestCase):
     def test_the_first_import_keeps_the_random_state(self):
         run_child("""
             import numpy as np
-            from lisatools.sources.emri._few import import_few
+            from lisatools.sources.emri.few_interface import import_few
 
             np.random.seed(1234)
             np.random.randn(3)                      # an odd number: the spare normal is kept too
@@ -114,7 +113,7 @@ class RandomStateTest(unittest.TestCase):
 
     def test_a_released_few_is_refused_with_its_version(self):
         run_child("""
-            from lisatools.sources.emri._few import require_few
+            from lisatools.sources.emri.few_interface import require_few
             try:
                 require_few()
             except ImportError as exc:
