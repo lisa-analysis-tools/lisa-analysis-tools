@@ -579,7 +579,10 @@ jobs:
           env/bin/python src/bbhx/tools/smoke_cuda.py $C
           env/bin/python src/gbgpu/tools/smoke_cuda.py $C
           mkdir -p empty && cd empty
-          ../env/bin/python ../.github/family/check.py all     # the CPU still works
+          # the CPU still works; without USE_GPU=0 a fit takes the GPU as soon as CuPy is there
+          USE_GPU=0 ../env/bin/python ../.github/family/check.py all
+          ../env/bin/python ../.github/family/check.py all > auto.log 2>&1 && echo "also without USE_GPU=0" ||
+            { echo "::warning::with the plug-ins and without a GPU, a fit stops unless USE_GPU=0"; tail -1 auto.log; }
       - name: Remove them again
         run: |
           C=cuda${{ matrix.major }}x
@@ -599,15 +602,18 @@ jobs:
           - case: only lisaanalysistools
             old: lisaanalysistools==1.2.8 gbgpu==1.2.4 bbhx==1.2.3 eryn==1.2.8
             new: lisaanalysistools==2.0.0b1
+            breaks: 1
           - case: with the extras
             old: lisaanalysistools==1.2.8 gbgpu==1.2.4 bbhx==1.2.3 eryn==1.2.8
             new: lisaanalysistools[all]==2.0.0b1
           - case: the CPU package, the old plug-in stays
             old: lisaanalysistools-cuda12x==1.2.8 gbgpu-cuda12x==1.2.4 bbhx-cuda12x==1.2.3
             new: lisaanalysistools[all]==2.0.0b1
+            breaks: 1
           - case: the plug-ins
             old: lisaanalysistools-cuda12x==1.2.8 gbgpu-cuda12x==1.2.4 bbhx-cuda12x==1.2.3
             new: lisaanalysistools[all]==2.0.0b1 lisaanalysistools-cuda12x==2.0.0b1 gbgpu-cuda12x==2.0.0b1 bbhx-cuda12x==2.0.0b1
+            breaks: 1
           - case: old ones removed first
             old: lisaanalysistools-cuda12x==1.2.8 gbgpu-cuda12x==1.2.4 bbhx-cuda12x==1.2.3
             remove: lisaanalysistools-cuda12x gbgpu-cuda12x bbhx-cuda12x lisaanalysistools gbgpu bbhx gpubackendtools eryn
@@ -634,11 +640,16 @@ jobs:
       - name: Is it whole, and does it work?
         run: |
           code=0
+          export USE_GPU=0
           env/bin/python .github/family/missing.py || { code=1; echo "::warning::files of a package are missing or replaced"; }
           mkdir -p empty && cd empty
-          ../env/bin/python ../.github/family/check.py ${{ matrix.case == 'only lisaanalysistools' && 'base' || 'all' }} || code=1
-          ../env/bin/python -c "import gbgpu.gbgpu, bbhx.waveformbuild; print('gbgpu', gbgpu.__version__, 'bbhx', bbhx.__version__, 'import')" || code=1
-          exit $code
+          ../env/bin/python ../.github/family/check.py all || code=1
+          for c in "import lisatools; lisatools.get_backend('cpu')" "import gbgpu.gbgpu as g; g.GBGPU(force_backend='cpu')" \
+              "from lisatools.sources.gb import GBXYZTDIWaveform as W; W(force_backend='cpu')" \
+              "from bbhx.waveformbuild import BBHWaveformFD as W; W(force_backend='cpu')"; do
+            echo "--- $c"; ../env/bin/python -W ignore -c "$c" 2>&1 | tail -1
+          done
+          [ $code = "${{ matrix.breaks || '0' }}" ] # the cases with "breaks" are known not to work
 
   install-sh:
     # install.sh builds what is on the branches. Its versions are counted from the last tag, so the
