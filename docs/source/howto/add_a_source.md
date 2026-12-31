@@ -5,8 +5,7 @@ physicist with a waveform. You need no knowledge of the engine.
 
 The global fit is experimental, and this interface will change.
 
-> **Code on this page.** Every block was run in this order on 29 December 2026, on a laptop CPU,
-> with the `dev` branch at commit `e25ff72f`.
+> **Code on this page.** Every block was run in this order on 30 December 2026, on a laptop CPU.
 
 ## What you need
 
@@ -14,11 +13,12 @@ The global fit is experimental, and this interface will change.
 |---|---|
 | a template function | takes your parameters, returns a signal in the TDI channels X, Y, Z |
 | priors | one distribution per parameter |
-| a move | a function that proposes new parameters and accepts or rejects them |
+| a starting point | parameters near the source |
+
+You do not need a sampler. If you have one, see [Three ways in](three_ways_in.md).
 
 In the global fit, a source type is called a *branch*. Each *walker* is a complete state of the
-fit with its own *residual*: the data minus the templates of every source. The rule for your
-move is short: **when you change the parameters, change the residual to match.**
+fit with its own *residual*: the data minus the templates of every source.
 
 ## 1. The template
 
@@ -54,48 +54,7 @@ spacing and the start time must match the data.
 For a real source, start from h₊ and h×. `lisatools.response.ResponseWrapper` turns them into
 X, Y, Z; LATW tutorial 05 shows how. Tutorial 06 shows the built-in sources.
 
-## 2. The move
-
-```python
-STEP = np.array([4e-3, 1e-5])                     # typical size of one step, per parameter
-
-
-def log_prior(p):
-    return sum(float(PRIORS[i].logpdf(p[i])) for i in range(len(p)))
-
-
-def line_move(model, state):
-    residuals = model.analysis_container_arr      # one container per walker
-    coords = state.branches["line"].coords        # [temperature, walker, source, parameter]
-    accepted = np.zeros(state.log_like.shape)
-
-    for w in range(coords.shape[1]):
-        r = residuals[w]
-        old = coords[0, w, 0].copy()
-        new = old + STEP * model.random.randn(old.size)
-        prior_change = log_prior(new) - log_prior(old)
-        if not np.isfinite(prior_change):
-            continue                              # outside the prior: reject
-
-        before = float(r.likelihood(complex=False))
-        r.add_signal_to_data({"line": old})            # put the old template back ...
-        r.subtract_signal_from_data({"line": new})     # ... and take the new one out
-        after = float(r.likelihood(complex=False))
-
-        if np.log(model.random.rand()) < after - before + prior_change:
-            coords[0, w, 0] = new
-            accepted[0, w] = 1
-        else:                                     # rejected: undo
-            r.add_signal_to_data({"line": new})
-            r.subtract_signal_from_data({"line": old})
-
-    return state, accepted
-```
-
-After your move, the fit computes the stored log-likelihood from the residual. Adjust `STEP`
-until roughly 20 to 50 % of the steps are accepted.
-
-## 3. Build the fit
+## 2. Build the fit
 
 ```python
 from lisatools.globalfit.stock import erebor
@@ -103,12 +62,11 @@ from lisatools.globalfit.stock import erebor
 TRUTH = np.array([-22.0, 3.0])
 
 
-def make_fit(move, folder):
+def make_fit(folder):
     fit = erebor.blank(nwalkers=4, ntemps=1, file_store_dir=folder,
                        make_diagnostic_plots=False)
     fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=line_template,
-                   injection=TRUTH[None, :],      # start close to here; leave out to start from the prior
-                   moves=[move])
+                   injection=TRUTH[None, :])      # start close to here
     fit.build()
 
     # The blank fit has data that are all zero. Add the signal we want to find.
@@ -117,49 +75,52 @@ def make_fit(move, folder):
     return fit
 ```
 
-`signal_gen` is the template function. The fit calls it to subtract your source at the start, and
-the two residual calls in your move use it too.
+`signal_gen` is the template function. The fit calls it to subtract your source from the
+residuals, at the start and after every change of the parameters.
+
+`injection` gives the starting point, one row per source. Leave it out to start from the prior.
+For several sources of the same kind, pass `nleaves_max=2` and two rows.
 
 `include_noise=True` in `erebor.blank` adds simulated instrument noise. To use your own data,
 pass `data_processor_class=UserDataProcessor`; the docstring of
 `lisatools.globalfit.stock.erebor.variants.blank` has an example.
 
-## 4. Check before you sample
+## 3. Check before you sample
 
-Start exactly at the true values with a move that does nothing. The residual is then empty, so
-**every log-likelihood must be zero**, up to rounding. If it is not, the template and the data do
-not agree: look at the grid, the units and the start time.
+Start exactly at the true values and look at the fit before the first iteration. The residual is
+then empty, so **every log-likelihood must be zero**, up to rounding. If it is not, the template
+and the data do not agree: look at the grid, the units and the start time.
 
 ```python
 import os
 
-
-def do_nothing(model, state):
-    return state, None
-
-
 os.environ["LINE_START_FACTOR"] = "0"             # branch name in capitals: start at the injection
-for model, state in make_fit(do_nothing, "check_run").sample(iterations=1, store=False):
-    print(state.log_like[0])
+run = make_fit("check_run").prepare()             # everything is ready, nothing is sampled
+print(run.state.log_like[0])                      # four zeros
 del os.environ["LINE_START_FACTOR"]               # back to a small scatter around it
 ```
 
-## 5. Run
+## 4. Run
 
 ```python
-fit = make_fit(line_move, "line_run")
+fit = make_fit("line_run")
 chain = []
-for model, state in fit.sample(iterations=2000, store=False):
+for model, state in fit.sample(iterations=100, store=False):
     chain.append(state.branches["line"].coords[0, :, 0].copy())     # [walker, parameter]
-chain = np.array(chain)
+chain = np.array(chain[10:])                      # leave out the beginning
+print(chain.mean(axis=(0, 1)), chain.std(axis=(0, 1)))
 ```
 
-This takes about four minutes. After the first quarter, the chain should sit at the true values,
--22 and 3 mHz, with a spread of about 0.0035 in the first parameter and 6.5e-6 mHz in the second.
+This takes about a minute. The chain should sit at the true values, -22 and 3 mHz, with a spread of
+about 0.0035 in the first parameter and 6.5e-6 mHz in the second.
 
 Without `store=False`, each iteration is also written to a file:
 
 ```python
+fit = make_fit("stored_run")
+for model, state in fit.sample(iterations=3):
+    pass
+
 from lisatools.globalfit.hdfbackend import GFHDFBackend
 
 reader = GFHDFBackend(fit.general_info.main_file_path)
@@ -168,24 +129,37 @@ print(reader.get_chain()["line"].shape)           # [iteration, temperature, wal
 
 Use a new folder for each new run. A fit that finds an earlier run in its folder continues it.
 
+## What samples your source
+
+You named no move, so the fit uses its default, `SliceMove`. It has no settings. At each
+iteration it updates every source of every walker once per parameter, by slice sampling: it
+draws a new point on a line through the present one, among the points that are probable enough.
+The lines follow the differences between the walkers, which adapts them to the shape and the
+size of your posterior.
+
+It suits a smooth posterior with a handful of parameters and one or a few sources. It is a
+sampler, not a search: started far away, it may never find the source. Points where your
+template function fails should raise `lisatools.utils.exceptions.WaveformDomainError`; they are
+then rejected.
+
+To use your own sampler, pass `moves=[...]`. [Three ways in](three_ways_in.md) shows how, and
+also how to change the residual before the first iteration.
+
 ## What is awkward today
 
-- **You must write the move.** There is no default one, and a branch without a move is refused.
-- **The loop hands you the residual only after the first iteration.** You cannot adjust it
-  before that. You can change the data between `build()` and `sample()`, as in step 3. That
-  changes them for every walker in the same way.
 - **The template cannot ask the fit for its grid.** It is handed over before the fit is built,
   so the grid is written out twice, here in `N` and `DT`.
-- **A function as a move has no temperature ladder.** All temperatures share one residual per
-  walker, so use `ntemps=1`.
-- **`state.log_prior` is not updated for you.** That does not matter for flat priors. Otherwise
-  set it in your move.
+- **The default move and your functions have no temperature ladder.** All temperatures share one
+  residual per walker, so use `ntemps=1`.
+- **The number of sources is fixed for the default move.** A changing number needs a move of
+  your own.
 - **Two similar names have opposite signs.** On one walker's container, `add_signal_to_data`
   adds. On the array of all walkers, `add_signal_to_residual` *subtracts* the template.
-- **With several MPI ranks, a function sees only some walkers.** Use one process and
-  `fit.sample()`. See [Ranks and GPUs in a proposal](ranks_and_gpus.md).
+- **With several MPI ranks, a function sees only some walkers,** and the default move stops with
+  an error. Use one process and `fit.sample()`. See
+  [Ranks and GPUs in a proposal](ranks_and_gpus.md).
 - **Branches must be added before the run starts.** Moves can be added while it is running.
-- **Nothing checks your branch for you yet,** beyond the test in step 4.
+- **Nothing checks your branch for you yet,** beyond the test in step 3.
 
 ## When this is not enough
 
