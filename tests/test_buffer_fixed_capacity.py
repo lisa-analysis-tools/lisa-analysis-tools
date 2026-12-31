@@ -12,7 +12,8 @@ CPU-only unit tests for the fixed-capacity GB RJ staging buffer:
   rebind, after which ``get_index`` can only ever return bound slots;
 * the FD per-slot window-start store — capacity-sized, front-written by
   the specials setter;
-* the ``GB_BUFFER_FIXED_CAPACITY`` env gate
+* the ``GB_BUFFER_FIXED_CAPACITY`` env gate, and its part for the tempering
+  buffers, ``GB_BUFFER_FIXED_CAPACITY_TWIN``
   (``gbspecialstretch._buffer_fixed_capacity_active``);
 * the bounded :class:`BandView` (``n_bands`` front limit).
 
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -68,6 +70,8 @@ def _make_capacity_buffer(
     # Band edges start well above 0 so every window start index stays >= 0.
     buf.band_edges = df * (100.0 + 50.0 * np.arange(n_bands + 1))
     buf.num_bands = n_bands
+    # FD samples per band: the specials setter passes them to rj_band_window.
+    buf.band_N_vals = np.full(n_bands, 128)
     buf._basis_settings = settings
     buf._fd_store_length_value = store_len
     buf._parent_ind_min = None
@@ -218,6 +222,20 @@ class NoStaleSpecialsTest(unittest.TestCase):
         now = np.asarray(self.buf.get_index(self.specials))
         np.testing.assert_array_equal(now, np.arange(6))
 
+    def test_band_window_of_each_slot(self):
+        """Exact band edges on a fixed-dimension buffer, N/4 samples wider on
+        an RJ buffer."""
+        buf = self.buf
+        bands = np.asarray(buf.unique_band_combos)[:, 2]
+        lo, hi = buf.band_edges[bands], buf.band_edges[bands + 1]
+        np.testing.assert_allclose(buf.frequency_lims, [lo, hi], rtol=1e-14)
+        buf.is_rj = True
+        with mock.patch.dict(os.environ, {"GB_BAND_WINDOW_STRICT": "0"}):
+            buf.special_indices_unique = self.specials
+        widen = 128 / 4 * buf.df
+        np.testing.assert_allclose(
+            buf.frequency_lims, [lo - widen, hi + widen], rtol=1e-14)
+
     def test_get_index_hard_errors_in_placeholder_window(self):
         self.buf.resize_to(4)
         with self.assertRaises(AssertionError):
@@ -319,17 +337,25 @@ class EnvGateTest(unittest.TestCase):
         finally:
             self._restore_env(old)
 
-    def test_template_twin_buffers_excluded(self):
-        old = self._with_env("1")
-        try:
-            self.assertFalse(
-                self._call(self._RJSorter(), {"use_template_arr": True})
-            )
-            self.assertTrue(
-                self._call(self._RJSorter(), {"use_template_arr": False})
-            )
-        finally:
-            self._restore_env(old)
+    def test_tempering_buffers_have_their_own_switch(self):
+        """Buffers with a template twin have a fixed capacity too, since
+        2026-08-27; ``GB_BUFFER_FIXED_CAPACITY_TWIN=0`` leaves them out."""
+        twin, plain = {"use_template_arr": True}, {"use_template_arr": False}
+        for main, own, want_twin, want_plain in (
+            ("1", None, True, True),
+            ("1", "1", True, True),
+            ("1", "0", False, True),
+            ("0", "1", False, False),
+        ):
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith("GB_BUFFER_FIXED_CAPACITY")}
+            env["GB_BUFFER_FIXED_CAPACITY"] = main
+            if own is not None:
+                env["GB_BUFFER_FIXED_CAPACITY_TWIN"] = own
+            with self.subTest(main=main, twin=own), \
+                    mock.patch.dict(os.environ, env, clear=True):
+                self.assertIs(self._call(self._RJSorter(), twin), want_twin)
+                self.assertIs(self._call(self._RJSorter(), plain), want_plain)
 
 
 class BoundedBandViewTest(unittest.TestCase):
