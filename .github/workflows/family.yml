@@ -386,9 +386,10 @@ jobs:
           mkdir -p empty && cd empty
           ../all/bin/python ../family/check.py all
           ../all/bin/python ../checkout/docs/run_pages.py
-          ../all/bin/python ../checkout/scripts/diagnostics/memory_of_a_fit.py gb_no_fg_lite vgb_lite \
-            all_sources_lite --without emri --iterations 2 --out fits.md
-          cat fits.md >> "$GITHUB_STEP_SUMMARY"
+          M=../checkout/scripts/diagnostics/memory_of_a_fit.py
+          ../all/bin/python $M gb_no_fg_lite vgb_lite --iterations 3 --out fits.md
+          ../all/bin/python $M all_sources_lite --without emri --iterations 2 --out all.md
+          cat fits.md all.md >> "$GITHUB_STEP_SUMMARY"
       - name: The two commands
         if: ${{ !cancelled() }}
         run: |
@@ -425,7 +426,7 @@ jobs:
           path: |
             report
             freeze-*.txt
-            empty/fits.md
+            empty/*.md
 
   install-macos:
     name: ${{ matrix.system.name }} ${{ matrix.python }} ${{ matrix.tool }}
