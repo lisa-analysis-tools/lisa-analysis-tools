@@ -554,6 +554,9 @@ class EreborFit(StockGlobalFit):
 
     general_settings_class: typing.ClassVar[type] = EreborGeneralSettings
 
+    #: False when no noise comes from the instrument model, whose lowest layers are singular.
+    uses_stock_noise = True
+
     _HEADLINE_KNOBS = StockGlobalFit._HEADLINE_KNOBS + (
         "tobs_target",
         "min_freq",
@@ -869,7 +872,7 @@ class EreborFit(StockGlobalFit):
         # The WDM audit's rule is min_freq >= 2 * layer_df.
         _layer_df = 1.0 / (2.0 * Nf * gs.dt)
         _ind_min_f = int(-(-float(gs.min_freq) // _layer_df))  # ceil
-        if _ind_min_f < 2:
+        if _ind_min_f < 2 and self.uses_stock_noise:
             logger.warning(
                 "min_freq=%.6g Hz resolves to WDM layer %d (layer_df=%.6g Hz). "
                 "Layer 1 borders DC, where the instrument model diverges and "
@@ -949,6 +952,25 @@ class EreborFit(StockGlobalFit):
             dict: ``{"normalize": False}`` in the base.
         """
         return dict(normalize=False)
+
+    @staticmethod
+    def synthetic_data_orbits(gs: EreborGeneralSettings, force_backend: str):
+        """The orbits to make synthetic data with: those of the templates.
+
+        Args:
+            gs: The general block: its ``orbits`` / ``gpu_orbits`` if the user gave some, else
+                equal-arm orbits, in the frame ``orbits_frame``.
+            force_backend: Backend of the generators.
+
+        Returns:
+            Orbits: The orbits.
+        """
+        from lisatools.detector import EqualArmlengthOrbits
+
+        orbits = gs.orbits if force_backend == "cpu" else gs.gpu_orbits
+        if orbits is None:
+            return EqualArmlengthOrbits(force_backend=force_backend, frame=gs.orbits_frame)
+        return orbits.in_frame(gs.orbits_frame)
 
     def set_default_processor(self, gs: EreborGeneralSettings) -> None:
         """Default data source: mojito L1 loader on ``gs.source_types``.

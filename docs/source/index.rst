@@ -36,6 +36,8 @@
    :caption: How to:
 
    howto/add_a_source
+   howto/three_ways_in
+   howto/one_walker
    howto/ranks_and_gpus
    howto/read_a_store
 

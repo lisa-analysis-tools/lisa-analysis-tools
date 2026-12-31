@@ -852,6 +852,7 @@ class AllSourcesGlobalFit(EreborFit):
             # mojito path above). Production transients are reclaimed once
             # at the build->sampling transition (see run.py::setup_acs).
             force_backend = gs.gpu_backend if gs.gpus is not None else "cpu"
+            orbits = self.synthetic_data_orbits(gs, force_backend)
             specs = []
             binaries = []   # galactic binaries, then verification binaries: one row each
             if "gb" in self._branch_names:
@@ -862,12 +863,9 @@ class AllSourcesGlobalFit(EreborFit):
                 )
                 binaries.append(np.atleast_2d(np.asarray(params, dtype=float)))
             if "vgb" in self._branch_names:
-                # The binaries of the public table, the same as in prepare_vgb_branch. With the
-                # mojito table, synthetic data have never held them; it stays like this, so that
-                # such a run can be continued.
-                table, table_source = load_vgb_table(gs.mojito_data_path, self.vgb.table)
-                if table_source == "public":
-                    binaries.append(vgb_physical_rows(table))
+                # The same binaries as in prepare_vgb_branch
+                table, _ = load_vgb_table(gs.mojito_data_path, self.vgb.table)
+                binaries.append(vgb_physical_rows(table))
             if binaries:
                 specs.append(
                     (
@@ -877,6 +875,7 @@ class AllSourcesGlobalFit(EreborFit):
                             tdi_chan=gs.tdi_chan,
                             use_tdi2=use_tdi2,
                             force_backend=force_backend,
+                            orbits=orbits,
                         ),
                     )
                 )
@@ -945,6 +944,7 @@ class AllSourcesGlobalFit(EreborFit):
                             noise_sa_a=gs.noise_sa_a,
                             noise_seed=gs.noise_seed,
                             tdi_generation=gs.tdi_gen,
+                            orbits=orbits,
                         ),
                     )
                 )

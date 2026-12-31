@@ -2,6 +2,10 @@
 
     python scripts/gb/make_public_vgb_table.py                 # gets the paper from arXiv
     python scripts/gb/make_public_vgb_table.py --source DIR    # its source, already unpacked
+    python scripts/gb/make_public_vgb_table.py --check         # is there a newer paper or list?
+
+The table does not change by itself: a run depends on it, and records which one it used. Run the
+check before a release.
 
 Everything in the table comes from the paper of Kupfer et al. (2024), whose text and tables are
 published under CC BY 4.0. This script reads the two tables in the LaTeX source on arXiv, version 3:
@@ -13,6 +17,7 @@ names. The header of the table says what was changed and what is assumed.
 import argparse
 import hashlib
 import io
+import json
 import os
 import re
 import tarfile
@@ -54,6 +59,10 @@ Source: T. Kupfer, V. Korol, T. B. Littenberg, S. Shah, E. Savalle, P. J. Groot,
   M. Le Jeune, G. Nelemans, A. F. Pala, A. Petiteau, G. Ramsay, D. Steeghs and S. Babak,
   "LISA Galactic Binaries with Astrometry from Gaia DR3", The Astrophysical Journal 963, 100 (2024),
   doi:10.3847/1538-4357/ad2068, arXiv:2302.12719v3. Tables 1 and 2.
+Origin: Kupfer et al., ApJ 963, 100 (March 2024), doi:10.3847/1538-4357/ad2068, arXiv:2302.12719v3 of 25 January 2024;
+  positions of ZTFJ1905, SMSSJ0338, SDSSJ0106 and HD265435 from the authors' list of 19 February 2024,
+  {authors_list} (commit {commit}).
+  Table made for lisatools on 30 December 2026.
 Licence: Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/
 Please cite the paper if you use the table: lisatools_citations lisatools.globalfit.stock.erebor.vgb
 Made by scripts/gb/make_public_vgb_table.py. Do not edit it by hand.
@@ -207,11 +216,32 @@ def make(tex, bbl):
     return "\n".join(lines) + "\n"
 
 
+def check():
+    """Say whether the paper or the authors' list has changed since this table was made."""
+    paper, version = re.search(r"([\d.]+)v(\d+)$", URL).groups()
+    with urllib.request.urlopen(f"https://export.arxiv.org/api/query?id_list={paper}", timeout=60) as reply:
+        newest = re.search(rf"{re.escape(paper)}v(\d+)", reply.read().decode()).group(1)
+    host, project = re.fullmatch(r"(https://[^/]+)/(.+)", AUTHORS_LIST).groups()
+    api = f"{host}/api/v4/projects/{project.replace('/', '%2F')}/repository/commits?per_page=1"
+    with urllib.request.urlopen(api, timeout=60) as reply:
+        last = json.load(reply)[0]
+    same = newest == version and last["id"].startswith(AUTHORS_LIST_COMMIT)
+    print(f"arXiv:{paper}: version {version} is used, {newest} is the newest.\n"
+          f"Authors' list: {AUTHORS_LIST_COMMIT} is used, {last['id'][:8]} of "
+          f"{last['committed_date'][:10]} is the newest.\n"
+          + ("The table is up to date." if same else "There is a newer source. Look at what changed."))
+    return 0 if same else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--source", help="Folder with sample631.tex and sample631.bbl.")
     parser.add_argument("--output", default=OUTPUT)
+    parser.add_argument("--check", action="store_true",
+                        help="Only say whether there is a newer version of the sources.")
     args = parser.parse_args()
+    if args.check:
+        raise SystemExit(check())
     files = {}
     if args.source:
         for name in ("sample631.tex", "sample631.bbl"):

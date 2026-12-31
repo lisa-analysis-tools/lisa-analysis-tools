@@ -83,6 +83,8 @@ class BlankGeneralSettings(EreborGeneralSettings):
         min_freq: Data-band floor [Hz]. Default ``3e-4``.
         max_freq: Data-band ceiling [Hz]. Default ``8e-3``.
         window_tukey_alpha: Default ``0.0``.
+        window_taper_wavelets: Default ``0``: your data are used as they are.
+            Env ``WINDOW_TAPER_WAVELETS``.
         edge_crop_wavelets: Default ``0``.
         nwalkers: Env ``NWALKERS``. Default ``4``.
         ntemps: Engine ladder rungs (meaningful here: simple-API branches
@@ -109,6 +111,9 @@ class BlankGeneralSettings(EreborGeneralSettings):
     min_freq: float = 3e-4
     max_freq: float = 8e-3
     window_tukey_alpha: float = 0.0  # rectangular; the WDM draw ignores the window
+    window_taper_wavelets: int = dataclasses.field(  # > 0 would replace the alpha
+        default_factory=env_default("WINDOW_TAPER_WAVELETS", 0, int)
+    )
     edge_crop_wavelets: typing.Optional[int] = 0  # no time crop -> draw matches grid
     nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS", 4, int))
     # blank intentionally keeps a REAL engine ladder: simple-API branches

@@ -269,7 +269,7 @@ class ConstellationPhaseTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.orbits = _orbits()
-        cls.orbits_icrs_label = _orbits(frame="icrs")
+        cls.orbits_icrs = _orbits(frame="icrs")
 
     def test_equal_arm_phase_is_omega_t(self):
         from bbhx.utils.constants import ConstOmega
@@ -283,11 +283,12 @@ class ConstellationPhaseTest(unittest.TestCase):
         from lisatools.sampling.moves.skymodehop import _icrs_to_ecliptic_cartesian
         from lisatools.utils.constants import EPS_RAD
 
-        # the same (ecliptic) file labelled ICRS: the builder applies R_x(eps)
+        # the same orbits in ICRS: the builder turns them back
         a = ConstellationPhase.from_orbits(self.orbits)
-        b = ConstellationPhase.from_orbits(self.orbits_icrs_label)
+        b = ConstellationPhase.from_orbits(self.orbits_icrs)
         t = np.array([0.3, 0.6]) * YRSID_SI
-        self.assertGreater(np.abs(_wrap(a(t) - b(t), 2 * np.pi)).max(), 1e-3)
+        self.assertLess(np.abs(_wrap(a(t) - b(t), 2 * np.pi)).max(), 1e-10)
+        self.assertGreater(np.abs(self.orbits_icrs.get_pos(t, 1) - self.orbits.get_pos(t, 1)).max(), 1e9)
         v = np.array([[0.0, 1.0, 0.0]])
         np.testing.assert_allclose(_icrs_to_ecliptic_cartesian(v), [[0.0, np.cos(EPS_RAD), -np.sin(EPS_RAD)]])
 

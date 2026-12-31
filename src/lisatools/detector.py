@@ -6,7 +6,7 @@ Orbits (spacecraft positions, velocities, link unit vectors and light travel tim
   configured grid (lazily, on first use) and wraps the backend ``OrbitsWrap`` that the
   response / sensitivity kernels consume (:attr:`Orbits.pycppdetector`).
 - :class:`EqualArmlengthOrbits` / :class:`DefaultOrbits` and :class:`ESAOrbits`: the
-  packaged stock orbit files (SSB-ecliptic data, see the Warning in :class:`Orbits`).
+  packaged orbit files, in ecliptic coordinates unless ``frame="icrs"`` is given.
 - :class:`L1Orbits`: orbits read from a Mojito L1 file (separate position and LTT grids).
   This is the class the global-fit production runs load from the Mojito NOISE file, with
   ``frame="icrs"`` (the stock fits' ``general.orbits_frame``,
@@ -33,7 +33,7 @@ from __future__ import annotations
 import os
 import warnings
 from abc import ABC, abstractmethod
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from typing import Any, List, Optional, Tuple
 
@@ -95,6 +95,45 @@ def icrs_to_ecliptic(positions_icrs: np.ndarray) -> np.ndarray:
 
     return positions_ecliptic
 
+
+#: Matrix from ecliptic to ICRS components: a turn about the x axis by the obliquity ``EPS_RAD``,
+#: as :func:`lisatools.sources.utils.ecliptic_to_icrs` does it with sky angles.
+_ECLIPTIC_TO_ICRS = np.array([
+    [1.0, 0.0, 0.0],
+    [0.0, np.cos(EPS_RAD), -np.sin(EPS_RAD)],
+    [0.0, np.sin(EPS_RAD), np.cos(EPS_RAD)],
+])
+
+
+def _rotate(vectors: np.ndarray, frame_in: str, frame_out: str) -> np.ndarray:
+    """Vectors ``(..., 3)`` of the frame ``frame_in`` in the frame ``frame_out``."""
+    if frame_in == frame_out:
+        return vectors
+    # these are row vectors, so the transposed matrix is on the right
+    return vectors @ (_ECLIPTIC_TO_ICRS.T if frame_out == "icrs" else _ECLIPTIC_TO_ICRS)
+
+
+def _measured_frame(x: np.ndarray, v: np.ndarray) -> Optional[str]:
+    """The frame of orbit data, from the plane in which LISA goes around the Sun.
+
+    That plane is the ecliptic. Its normal is the z axis in ecliptic coordinates, and is tilted by
+    23.4 degrees in ICRS.
+
+    Args:
+        x: Positions of the three spacecraft at one time, ``(3, 3)``.
+        v: Their velocities.
+
+    Returns:
+        str or None: ``"ecliptic"``, ``"icrs"``, or ``None`` if the plane fits neither to 5 degrees.
+    """
+    normal = np.cross(np.mean(x, axis=0), np.mean(v, axis=0))
+    size = np.linalg.norm(normal)
+    for frame in ("ecliptic", "icrs"):
+        if _rotate(normal, frame, "ecliptic")[2] > np.cos(np.radians(5.0)) * size:
+            return frame
+    return None
+
+
 class Orbits(LISAToolsParallelModule, ABC):
     """LISA Orbit Base Class.
 
@@ -120,12 +159,12 @@ class Orbits(LISAToolsParallelModule, ABC):
             see :class:`~lisatools.utils.parallelbase.LISAToolsParallelModule`. ``None``
             picks the first available of ``cuda13x``, ``cuda12x``, ``cuda11x``, ``cpu``.
         t0: Start time in seconds added to the file's sample times. Default ``0.0``.
-        frame: Reference frame of the orbit data, either ``"ecliptic"`` (SSB ecliptic) or
-            ``"icrs"`` (equatorial). Default ``"icrs"`` (the global-fit run frame). The base
-            class applies no conversion: ``frame`` labels the data, and sky coordinates fed
-            to any response built on these orbits must be expressed in the same frame;
-            consumers can check ``orbits.frame`` to enforce this. :class:`L1Orbits` does
-            convert: its Mojito data are ICRS and ``frame="ecliptic"`` rotates them at load.
+        frame: The frame of the positions, velocities and unit vectors that you get:
+            ``"ecliptic"`` (default) or ``"icrs"``, both with the solar-system barycentre at
+            the origin. The file is rotated if it has the other frame. Sky angles must be in the
+            same frame: ecliptic longitude and latitude, or right ascension and declination.
+            The polarization angle goes with them
+            (:func:`~lisatools.sources.utils.ecliptic_to_icrs` converts all three).
         t_arr: Explicit grid to configure onto, within the file's time span. Default
             ``None``.
         dt: Grid step in seconds over the file's span. Default ``None``.
@@ -138,19 +177,17 @@ class Orbits(LISAToolsParallelModule, ABC):
         ValueError: If ``frame`` is not ``"ecliptic"`` / ``"icrs"``, ``armlength`` is not a
             ``float``, or a packaged file cannot be fetched.
 
-    Warning:
-        The packaged stock files (``equalarmlength-orbits.h5``, ``esa-trailing-orbits.h5``)
-        hold SSB-ecliptic positions (the constellation barycentre stays in the ``z = 0``
-        plane), but :class:`EqualArmlengthOrbits` / :class:`ESAOrbits` inherit the
-        ``frame="icrs"`` default, so their label does not match the data unless
-        ``frame="ecliptic"`` is passed. With the ``"icrs"`` label,
-        :meth:`get_constellation_angles` also rotates the (already ecliptic) positions.
+    Note:
+        Which frame a file has is measured, from the plane of the orbit around the Sun. A file
+        that fits neither frame gives a warning and is not rotated.
 
     Example:
         >>> from lisatools.detector import EqualArmlengthOrbits
-        >>> orbits = EqualArmlengthOrbits(force_backend="cpu", frame="ecliptic")
+        >>> orbits = EqualArmlengthOrbits(force_backend="cpu")
         >>> orbits.armlength
         2500000000.0
+        >>> orbits.frame, orbits.in_frame("icrs").frame
+        ('ecliptic', 'icrs')
         >>> orbits.LINKS
         [12, 23, 31, 13, 32, 21]
     """
@@ -161,7 +198,7 @@ class Orbits(LISAToolsParallelModule, ABC):
         armlength: Optional[float] = 2.5e9,
         force_backend: Optional[str] = None,
         t0: Optional[float] = 0.0,
-        frame: str = "icrs",
+        frame: str = "ecliptic",
         t_arr: Optional[np.ndarray] = None,
         dt: Optional[float] = None,
         linear_interp_setup: bool = True,
@@ -192,7 +229,10 @@ class Orbits(LISAToolsParallelModule, ABC):
 
     @property
     def frame(self) -> str:
-        """Reference frame of the orbit data (``"ecliptic"`` or ``"icrs"``)."""
+        """Frame of the positions, velocities and unit vectors (``"ecliptic"`` or ``"icrs"``).
+
+        Fixed when the orbits are made; :meth:`in_frame` gives them in the other frame.
+        """
         return self._frame
 
     @frame.setter
@@ -202,7 +242,30 @@ class Orbits(LISAToolsParallelModule, ABC):
             raise ValueError(
                 f"frame must be 'ecliptic' or 'icrs', got {frame!r}."
             )
+        if getattr(self, "_frame", frame) != frame:
+            raise ValueError("The frame of existing orbits cannot change; use in_frame().")
         self._frame = frame
+
+    def in_frame(self, frame: str) -> Orbits:
+        """These orbits in the frame ``frame``: this object, or a new one that is rotated.
+
+        A new object reads its file again when it is first used, onto the same grid.
+
+        Args:
+            frame: ``"ecliptic"`` or ``"icrs"``.
+
+        Returns:
+            Orbits: Orbits of the same class.
+        """
+        if frame == self.frame:
+            return self
+        out = copy(self)
+        del out._frame
+        out.frame = frame
+        out._configure_kwargs = dict(self._configure_kwargs)
+        out.configured = False
+        out._setup()
+        return out
 
     @property
     def args(self):
@@ -261,10 +324,15 @@ class Orbits(LISAToolsParallelModule, ABC):
         return [int(str(link_i)[1]) for link_i in self.LINKS]
 
     def _setup(self) -> None:
-        """Read in orbital data from file and store."""
+        """Read the attributes of the file, and find out which frame its data have."""
         with self.open() as f:
             for key in f.attrs.keys():
                 setattr(self, key + "_base", f.attrs[key])
+            self._file_frame = _measured_frame(f["tcb"]["x"][0], f["tcb"]["v"][0])
+        if self._file_frame is None:
+            warnings.warn(f"{self.filename}: the plane of the orbit is neither that of ecliptic nor "
+                          f"that of ICRS coordinates. The data are used as {self.frame}, unchanged.")
+            self._file_frame = self.frame
 
     @property
     def filename(self) -> str:
@@ -340,24 +408,24 @@ class Orbits(LISAToolsParallelModule, ABC):
 
     @property
     def n_base(self) -> np.ndarray:
-        """Normal unit vectors towards receiver along links from file."""
+        """Normal unit vectors towards receiver along links from file, in :attr:`frame`."""
         with self.open() as f:
             n = f["tcb"]["n"][:]
-        return n
+        return _rotate(n, self._file_frame, self.frame)
 
     @property
     def x_base(self) -> np.ndarray:
-        """Spacecraft position from file."""
+        """Spacecraft position from file, in :attr:`frame`."""
         with self.open() as f:
             x = f["tcb"]["x"][:]
-        return x
+        return _rotate(x, self._file_frame, self.frame)
 
     @property
     def v_base(self) -> np.ndarray:
-        """Spacecraft velocities from file."""
+        """Spacecraft velocities from file, in :attr:`frame`."""
         with self.open() as f:
             v = f["tcb"]["v"][:]
-        return v
+        return _rotate(v, self._file_frame, self.frame)
 
     @property
     def t(self) -> np.ndarray:
@@ -498,6 +566,10 @@ class Orbits(LISAToolsParallelModule, ABC):
                 interpolation with a constant time step (``LINEAR_INTERP_TIMESTEP``).
         """
 
+        # in_frame() makes the same grid again
+        self._configure_kwargs = dict(
+            t_arr=t_arr, dt=dt, linear_interp_setup=linear_interp_setup
+        )
         x_orig = self.t_base
 
         # everything up base on input
@@ -721,8 +793,7 @@ class Orbits(LISAToolsParallelModule, ABC):
     def get_pos(self, t: float | np.ndarray, sc: int | np.ndarray) -> np.ndarray:
         """Compute spacecraft position as a function of time.
 
-        Computes with the c++ backend (:attr:`pycppdetector`), in the orbit data's
-        :attr:`frame`.
+        Computes with the c++ backend (:attr:`pycppdetector`), in :attr:`frame`.
 
         Args:
             t: Time(s) in seconds: a Python ``float`` or an ``xp.ndarray`` on this object's
@@ -887,10 +958,9 @@ class Orbits(LISAToolsParallelModule, ABC):
         sc2_pos = np.atleast_2d(sc2_pos)
         sc3_pos = np.atleast_2d(sc3_pos)
 
-        if hasattr(self, "frame") and self.frame == "icrs":
-            # convert to ecliptic coordinates if needed
+        if self.frame == "icrs":
             all_positions = np.stack([sc1_pos, sc2_pos, sc3_pos], axis=1)  # shape (n_times, 3, 3)
-            all_positions_ecliptic = icrs_to_ecliptic(all_positions)
+            all_positions_ecliptic = self._icrs_to_ecliptic(all_positions)
             sc1_pos = all_positions_ecliptic[:, 0, :]
             sc2_pos = all_positions_ecliptic[:, 1, :]
             sc3_pos = all_positions_ecliptic[:, 2, :]
@@ -924,6 +994,10 @@ class Orbits(LISAToolsParallelModule, ABC):
         return alpha, beta
 
 
+    def _icrs_to_ecliptic(self, positions: np.ndarray) -> np.ndarray:
+        """Undo the rotation of :attr:`x_base` for ICRS positions ``(n_times, 3, 3)``."""
+        return _rotate(positions, "icrs", "ecliptic")
+
     @property
     def ptr(self) -> int:
         """Pointer to the C++ ``Orbits`` object of a freshly built :attr:`pycppdetector`."""
@@ -946,9 +1020,8 @@ class EqualArmlengthOrbits(Orbits):
     Orbit file: ``equalarmlength-orbits.h5`` (packaged under ``lisatools/orbit_files``).
     Used for quick-start work and as the
     :class:`DefaultOrbits` of the stock :class:`LISAModel` objects; production global fits
-    load :class:`L1Orbits` from the Mojito data instead. The file's positions are
-    SSB-ecliptic while the inherited default label is ``frame="icrs"`` (see the Warning in
-    :class:`Orbits`).
+    load :class:`L1Orbits` from the Mojito data instead. In ecliptic coordinates, unless you
+    pass ``frame="icrs"``.
 
     Args:
         *args: Positional arguments for :class:`Orbits` after ``filename`` (``armlength``,
@@ -959,7 +1032,7 @@ class EqualArmlengthOrbits(Orbits):
     Example:
         >>> from lisatools.detector import EqualArmlengthOrbits
         >>> orbits = EqualArmlengthOrbits(
-        ...     force_backend="cpu", frame="ecliptic", linear_interp_setup=False, dt=86400.0
+        ...     force_backend="cpu", linear_interp_setup=False, dt=86400.0
         ... )
         >>> orbits.ltt.shape[1]
         6
@@ -976,9 +1049,8 @@ class EqualArmlengthOrbits(Orbits):
 class ESAOrbits(Orbits):
     """ESA Orbits.
 
-    Orbit file: ``esa-trailing-orbits.h5`` (packaged under ``lisatools/orbit_files``). The
-    file's positions are SSB-ecliptic while the inherited default label is ``frame="icrs"``
-    (see the Warning in :class:`Orbits`).
+    Orbit file: ``esa-trailing-orbits.h5`` (packaged under ``lisatools/orbit_files``). In
+    ecliptic coordinates, unless you pass ``frame="icrs"``.
 
     Args:
         *args: Positional arguments for :class:`Orbits` after ``filename``.
@@ -1078,6 +1150,10 @@ class L1Orbits(Orbits):
             "ltt_stride": self.ltt_stride,
         }
         
+    def _icrs_to_ecliptic(self, positions):
+        """As at load (:meth:`_setup`), with astropy."""
+        return icrs_to_ecliptic(positions)
+
     def open(self):
         """Open the Mojito L1 file.
 
@@ -1113,6 +1189,9 @@ class L1Orbits(Orbits):
             # Load spacecraft positions and their time array
             pos_icrs = f.orbits.positions[:]  # Shape: (N_pos_times, 3, 3)
             vel_icrs = f.orbits.velocities[:]  # Shape: (N_pos_times, 3, 3)
+            if _measured_frame(pos_icrs[0], vel_icrs[0]) != "icrs":
+                warnings.warn(f"{self.filename}: LISA does not orbit the Sun in the ecliptic if these "
+                              "positions are ICRS, as those of Mojito files should be.")
             if self.frame == "ecliptic":
                 # ICRS -> ecliptic is a pure barycentric rotation, so
                 # velocities rotate with the same transformation as
