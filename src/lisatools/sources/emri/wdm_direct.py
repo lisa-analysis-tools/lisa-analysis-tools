@@ -1127,7 +1127,7 @@ class EMRIDirectWDM:
         wdm_set (WDMSettings): target :class:`~lisatools.domains.WDMSettings` (the full grid;
             pixel ``n`` is centred at ``data_t0 + n * layer_dt``).
         orbits (Orbits): as for :class:`~lisatools.sources.emri.emritdionfly.EMRITDIonFly`
-            (``frame="icrs"`` orbits: the template uses the ``icrs_special`` frame).
+            with ``frame="icrs_special"``: used in ICRS.
         tdi_config (TDIConfig): the TDI configuration (``nchannels`` sets the output channels).
         t_start (float): FEW reference epoch (trajectory clock origin), e.g.
             ``MOJITO_REFERENCE_TIME``.
@@ -1209,7 +1209,8 @@ class EMRIDirectWDM:
                  pixel_edge=8, num_m_layers=2, interp="spline", force_backend="cpu", feed="knots",
                  response="spline", response_grid=None, sparse_dt=None, lookup=None, f_band=None):
         self.few_gen, self.table, self.wdm = few_gen, table, wdm_set
-        self.orbits, self.tdi_config = orbits, tdi_config
+        self.orbits = orbits.in_frame("icrs") if hasattr(orbits, "in_frame") else orbits
+        self.tdi_config = tdi_config
         self.t_start, self.data_t0 = float(t_start), float(data_t0)
         self.Nt_sub, self.pixel_edge = int(Nt_sub), int(pixel_edge)
         self.mode_batch = None if mode_batch is None else int(mode_batch)   # None: all modes in one batch

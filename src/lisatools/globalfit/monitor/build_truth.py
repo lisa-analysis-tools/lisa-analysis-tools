@@ -921,19 +921,12 @@ def main(argv=None):
             (:func:`resolve_catalogue`).
         RuntimeError: When the store has no usable noise row.
 
-    Warning:
-        The ANALYTIC-orbits path (no usable mojito L1 brick, or
-        ``--analytic-orbits``) builds :class:`~lisatools.detector.DefaultOrbits`
-        on CPU with the ``"icrs"`` frame label over the stock equal-arm orbit
-        file, whose positions are SSB ECLIPTIC (the label does not convert
-        them), and feeds GBGPU the catalogue's ICRS right ascension /
-        declination.
-        GBGPU reads the sky angles in the frame of the orbit positions, so on
-        that path every SNR (and ``det``) is computed for a sky rotated by the
-        obliquity (~23.4 deg), on top of the analytic-ephemeris error the
-        banner already warns about. Such a set is stamped
-        ``orbits="analytic"``. The default mojito L1 path (ICRS orbit data,
-        ``frame="icrs"``) is frame-consistent.
+    Note:
+        Without a usable mojito L1 brick, or with ``--analytic-orbits``, the
+        orbits are :class:`~lisatools.detector.DefaultOrbits` in ICRS, and the
+        set is stamped ``orbits="analytic"``. Sets made that way before lisatools
+        2.0 have the wrong sky as well: the orbits were ecliptic, and the
+        catalogue's angles are ICRS.
     """
     ap = make_parser()
     a = ap.parse_args(argv)
@@ -1011,10 +1004,6 @@ def main(argv=None):
                 "##                                                     \n"
                 "##  Pass --analytic-orbits to silence this and mean it.\n"
                 "########################################################\n")
-        # WARNING (frames): the stock DefaultOrbits file is SSB ecliptic despite
-        # the "icrs" label, while catalogue_phys hands GBGPU ICRS RA/Dec, so
-        # every SNR on this path is for a sky rotated by the obliquity. See the
-        # Warning in this function's docstring.
         orb = lisa_models.DefaultOrbits(force_backend="cpu", frame="icrs")
     else:
         print(f"orbits: mojito L1 {orb_src}")
