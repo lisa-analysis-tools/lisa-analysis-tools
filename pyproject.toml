@@ -27,8 +27,8 @@ requires-python = ">= 3.12"
 # What the library needs. Packages for one kind of source, for the global fit, for the mojito
 # data and for plots are in the extras below; lisatools imports those when it uses them.
 dependencies = [
-  "eryn",                                  # lisatools.sampling
-  "gpubackendtools>=0.1.1",                # the backends
+  "eryn>=1.3.0b1",                         # lisatools.sampling
+  "gpubackendtools>=0.2.0b1",              # the backends
   "h5py",
   "lisaconstants==2.0.2",
   "numpy",
@@ -56,6 +56,7 @@ classifiers = [
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Scientific/Engineering :: Astronomy",
 ]
 
@@ -77,12 +78,14 @@ optional-dependencies.doc = [
 # The extras for users. There is none for EMRIs: they need a build of FastEMRIWaveforms that is
 # not on PyPI (install.sh makes it). The PyPI package "lisatools" is a different project and
 # must not be listed anywhere here: it installs over this package.
+# Packages of the family need a lower limit: without one pip takes an old version from PyPI, which
+# installs without a complaint and does not work with this one.
 
 # Galactic binaries (gb and vgb branches, lisatools.sources.gb).
-optional-dependencies.gb = [ "gbgpu" ]
+optional-dependencies.gb = [ "gbgpu>=2.0.0b1" ]
 
 # Black hole binaries (mbh and sobbh branches, lisatools.sources.bbh).
-optional-dependencies.mbhb = [ "bbhx", "phentax" ]
+optional-dependencies.mbhb = [ "bbhx>=2.0.0b1", "phentax" ]
 
 # The global fit itself (lisatools.globalfit); add the extras of its sources and data.
 optional-dependencies.globalfit = [

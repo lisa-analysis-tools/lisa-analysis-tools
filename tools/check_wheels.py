@@ -4,7 +4,7 @@
     python tools/check_wheels.py DIRECTORY --release VERSION    and that a release is complete
 
 For each file: it holds what it must and nothing else, and it is not too large for PyPI. No
-data may be in it but the four files listed in DATA_FILES. A plug-in requires the matching
+data may be in it but the files listed in DATA_FILES. A plug-in requires the matching
 versions of the other packages. A Linux module needs only the libraries that are expected,
 and the CPU code for x86-64 has no AVX instructions, since the wheels have to run on every
 processor of the baseline x86-64-v2 (LISATOOLS_MARCH=portable in CMakeLists.txt).
@@ -35,6 +35,7 @@ SIZE_LIMIT = 100 * 1024**2  # PyPI refuses larger files
 
 DATA_FILES = {
     "lisatools/galfor_modulation/modulation_unequal.dat",
+    "lisatools/globalfit/stock/erebor/verification_binaries.csv",
     "lisatools/orbit_files/equalarmlength-orbits.h5",
     "lisatools/orbit_files/equalarmlength-orbits-best-fit-to-esa.h5",
     "lisatools/orbit_files/esa-trailing-orbits.h5",
@@ -42,9 +43,9 @@ DATA_FILES = {
 SOURCE = re.compile(r"\.(py|cu|cxx|hh|hpp|h|cmake|in|typed)$|(^|/)CMakeLists\.txt$")
 
 SDIST_TOP = {
-    "CHANGELOG", "CITATION.cff", "CLAUDE.md", "CMakeLists.txt", "CONTRIBUTING.md",
-    "CONTRIBUTORS.md", "LICENSE", "PKG-INFO", "README.md", "RELEASING.md", "pyproject.toml",
-    "src", "tools",
+    "CHANGELOG", "CHANGELOG.md", "CITATION.cff", "CLAUDE.md", "CMakeLists.txt",
+    "CONTRIBUTING.md", "CONTRIBUTORS.md", "LICENSE", "PKG-INFO", "README.md", "RELEASING.md",
+    "pyproject.toml", "src", "tools",
 }  # fmt: skip
 
 # Read by the native builds of BBHx and GBGPU, from lisatools.get_include()
