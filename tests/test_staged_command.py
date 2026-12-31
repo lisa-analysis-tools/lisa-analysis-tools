@@ -84,5 +84,35 @@ class ScriptTest(unittest.TestCase):
             self.assertIn("NUM_ITERATIONS=7 ", text)
 
 
+class CommandTest(unittest.TestCase):
+    COMMAND = ["-m", "lisatools.cmd.globalfit"]
+
+    def test_the_recipe_of_a_run_is_that_of_its_launcher(self):
+        launcher = (ROOT / "scripts" / "flagship" / "submit_gf_9mo.sh").read_text()
+        exports = [line for line in launcher.split("\n") if re.match(r"export [A-Z0-9_]+=", line)]
+        by_hand = subprocess.run(
+            ["bash", "-c", "\n".join(["STORE_DIR=/tmp/none/", *exports, f'exec "{sys.executable}" -W ignore {SCRIPT} --print-recipe'])],
+            capture_output=True, text=True, cwd=ROOT, timeout=600, env={**os.environ, **PIN})
+        self.assertEqual(by_hand.returncode, 0, by_hand.stderr[-3000:])
+        done = run(*self.COMMAND, "--run", "9mo", "--print-recipe", **PIN)
+        self.assertEqual(done.stdout, by_hand.stdout)
+        self.assertIn("stage 5/5  full_pe", done.stdout)
+        self.assertNotIn("PSD_START_PARAMS", done.stderr)
+
+    def test_what_is_set_in_the_shell_counts(self):
+        done = run(*self.COMMAND, "--run", "9mo", "--describe", NWALKERS="7")
+        self.assertRegex(done.stdout, r"(?m)^ +nwalkers = 7$")
+        self.assertIn("gf_prod_9mo_v9", re.search(r"(?m)^ +file_store_dir = .*$", done.stdout).group())
+        self.assertIn("PSD_START_PARAMS", done.stderr)          # the note about the previous run
+
+    def test_what_is_refused(self):
+        for arguments, message in ((["--run", "9mo"], "submit_gf_9mo.sh"),
+                                   (["--run", "8mo", "--describe"], "known: 12mo, 18mo, 24mo, 3mo, 6mo, 9mo"),
+                                   (["--describe", "--print-recipe"], "not allowed with")):
+            done = run(*self.COMMAND, *arguments)
+            self.assertEqual(done.returncode, 2, arguments)
+            self.assertIn(message, " ".join(done.stderr.split()))
+
+
 if __name__ == "__main__":
     unittest.main()

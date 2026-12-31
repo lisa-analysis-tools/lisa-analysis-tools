@@ -1,7 +1,8 @@
 """The staged run: noise+foreground search -> GB search -> GB PE, with VGBs.
 
 :func:`build_fit` returns the composed fit, :func:`describe_recipe` its recipe as text. The
-script ``scripts/fstat_proposal/run_combined_staged.py``, which the launchers start, runs it. The files: ``settings`` reads the environment, ``moves`` has
+command ``lisatools_globalfit`` and the script ``scripts/fstat_proposal/run_combined_staged.py``,
+which the launchers start, run it. The files: ``settings`` reads the environment, ``moves`` has
 the moves and the stop rule that only this run needs, ``compose`` makes the stages,
 ``describe`` prints them, and ``command`` starts the run.
 

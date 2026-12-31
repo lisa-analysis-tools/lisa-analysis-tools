@@ -1,4 +1,4 @@
-"""What the script of the launchers does."""
+"""What the command ``lisatools_globalfit`` and the script of the launchers do."""
 from __future__ import annotations
 
 import logging
