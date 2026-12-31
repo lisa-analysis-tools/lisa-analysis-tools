@@ -64,6 +64,8 @@ TIMES = np.array([0.0, 30.0, 38.0, 46.0]) * DAY
 AMPLITUDES = 1e-5
 #: This many harmonics of each source, the largest ones.
 HARMONICS = 6
+#: Where the templates are made. ``few_versions.py`` puts the name of a GPU backend here.
+BACKEND = "cpu"
 
 
 def missing_file():
@@ -77,33 +79,41 @@ def missing_file():
     return ""
 
 
-@functools.lru_cache(maxsize=1)
-def setup():
+def generators(Nt=NT, backend="cpu"):
+    """The direct and the slow generator of the stock builders, for ``Nt`` hours of data."""
     from lisatools import wdm_lookup_store
     from lisatools.domains import TDSettings
     from lisatools.globalfit.recipe import MOJITO_REFERENCE_TIME
     from lisatools.globalfit.stock.erebor import source_runtime
 
-    wdm = wdm_grid(NF, NT, DT, EDGE)
+    wdm = wdm_grid(NF, Nt, DT, EDGE, backend=backend)
     emri = production("emri")
     config = dict(
         source_runtime.resolve_emri_direct_cfg(emri, domain_settings=wdm, tdi_chan="XYZ"),
         nchannels=3, tdi_gen_str="2nd generation", tdi_chan="XYZ",
         data_mode="mojito",         # the phases start at the epoch of the catalogue
         emri_response_order=int(emri.response_order), emri_mode_selection_threshold=emri.eps)
+    lisa = orbits(wdm.Tobs, before=DATA_T0 - MOJITO_REFERENCE_TIME, backend=backend)
     general = SimpleNamespace(
-        gpus=None, orbits=orbits(wdm.Tobs, before=DATA_T0 - MOJITO_REFERENCE_TIME),
-        gpu_orbits=None, domain_settings=wdm, force_backend="cpu", data_t0=DATA_T0,
-        Tobs=wdm.Tobs, dt=DT, data_td_settings=TDSettings(wdm.N, DT, force_backend="cpu"))
+        gpus=None if backend == "cpu" else [0], orbits=lisa, gpu_orbits=lisa, domain_settings=wdm,
+        force_backend=backend, data_t0=DATA_T0, Tobs=wdm.Tobs, dt=DT,
+        data_td_settings=TDSettings(wdm.N, DT, force_backend=backend))
     with tempfile.TemporaryDirectory() as folder:
         recipe = dict(fdot_max_factor=FDOT_MAX)
         path = wdm_lookup_store.lookup_table_path(None, folder, NF, DT, recipe=recipe)
         config["emri_direct_table"] = wdm_lookup_store.build_lookup_table(path, Nf=NF, dt=DT, recipe=recipe)
         fast = source_runtime.get_emri_direct_gen(general, config)
+    return SimpleNamespace(fast=fast, slow=source_runtime.get_emri_wave_wrap(general, config),
+                           general=general, config=config)
+
+
+@functools.lru_cache(maxsize=1)
+def setup():
+    """The generators, with the grid and the noise of the data, which stay on the CPU."""
+    wdm = wdm_grid(NF, NT, DT, EDGE)
     noise = noise_backend(wdm).matrix_from_params(
         "walker_0", np.array(PSD_LEVELS), galfor_params=GALFOR_LEVELS)
-    return SimpleNamespace(wdm=wdm, fast=fast, slow=source_runtime.get_emri_wave_wrap(general, config),
-                           covariance=noise.sens_mat.real, general=general, config=config)
+    return SimpleNamespace(wdm=wdm, covariance=noise.sens_mat.real, **vars(generators(NT, BACKEND)))
 
 
 def product(a, b, channel=None):
@@ -128,16 +138,18 @@ def sizes(h):
 
 @functools.lru_cache(maxsize=1)
 def templates():
-    """``(fast, slow, ok)``, the templates ``(3 sources, 3, Nf_active, Nt_active)``.
+    """``(fast, slow, ok)``, the templates ``(3 sources, 3, Nf_active, Nt_active)``, NumPy arrays.
 
     ``ok`` has a fourth entry, for a source that starts inside the plunge.
     """
+    from lisatools.utils.utility import asnumpy
+
     s = setup()
     outside = SOURCES[0].copy()
     outside[3] = 2.0
     fast, ok = s.fast.templates(np.concatenate([SOURCES, outside[None]]))
-    slow = np.stack([np.asarray(s.slow(*row).arr).reshape(fast.shape[1:]) for row in SOURCES])
-    return np.asarray(fast)[:3], slow, ok
+    slow = np.stack([asnumpy(s.slow(*row).arr).reshape(fast.shape[1:]) for row in SOURCES])
+    return asnumpy(fast)[:3], slow, ok
 
 
 def compute():

@@ -8,8 +8,12 @@ The two cannot be installed together. Each writes its results to a file, through
     python -m tests.reference.few_versions --compare few2.pkl few3.pkl
 
 ``--plain FILE`` writes the orbits and waveforms of any FEW 2, without the interface, to see what
-its own releases changed. All of it needs the file of mode amplitudes (5.1 GB) and runs on the
-CPU. ``.github/workflows/few3.yml`` does it on GitHub, started by hand.
+its own releases changed. All of it needs the file of mode amplitudes (5.1 GB).
+``.github/workflows/few3.yml`` does it on GitHub, on the CPU, started by hand.
+
+``--write FILE --backend cuda12x`` makes the waveforms and templates on a GPU; FEW integrates the
+orbits on the CPU in any case. ``--verdict few2.pkl few3.pkl`` prints one line for each test, with
+its limit. The speed on a GPU is in ``few_speed.py``.
 
 The tests are named T1 to T10; what is timed, S1, S2 and S4. The sources and the settings are
 those of ``test_emri.py``.
@@ -19,7 +23,10 @@ import argparse
 import contextlib
 import os
 import pickle
+import sys
+import threading
 import time
+import traceback
 
 import numpy as np
 
@@ -32,6 +39,10 @@ DT = 5.0
 #: The modes of every source at a threshold of 1e-3 with FEW 2 are pinned from its file.
 THRESHOLDS = (1e-3, 1e-5)
 TIMES = np.linspace(0.0, 1.0, 201)
+#: Random sources for T10, for the amplitudes between the steps and, for T8, to be started by FEW;
+#: and for each time that is measured, seconds and repeats. ``--small`` makes them small, to try
+#: the tool.
+SIZES = dict(selection=120, knots=60, domain=3000, seconds=2.0, repeats=5)
 #: Length of the orbits, and tolerance of the integrator. The last one is to tell the errors of
 #: the steps, which it makes small, from differences in what is integrated.
 STRETCHES = {"data": (SPAN, 1e-11), "9mo": (0.75 * YEAR, 1e-11), "2yr": (2 * YEAR, 1e-11),
@@ -49,6 +60,19 @@ def random_sources(n, seed=3):
                      np.arccos(rng.uniform(-1, 1)), rng.uniform(0, 2 * np.pi), np.arccos(rng.uniform(-1, 1)),
                      rng.uniform(0, 2 * np.pi), *rng.uniform(0, 2 * np.pi, 3)])
     return np.array(rows)
+
+
+def end_with_parent(parent):
+    """Runs first in every worker process of ``few_speed.py``: end it when ``parent`` is gone.
+
+    When the parent is killed, a worker waits for its next task for ever and keeps its memory.
+    """
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(0.5)
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def lap(name, start):
@@ -117,7 +141,7 @@ def longest_step(steps):
         _few3.STEPS = kept
 
 
-def knots(model, n=60):
+def knots(model):
     """Error of the amplitudes between the steps for many sources, over the data and 9 months.
 
     The templates take the amplitudes from a spline through the steps of the integrator. Per
@@ -131,7 +155,7 @@ def knots(model, n=60):
     out = {}
     for name in ("data", "9mo"):
         rows = []
-        for row in random_sources(n):
+        for row in random_sources(SIZES["knots"]):
             options = dict(T=STRETCHES[name][0], dt=DT, mode_selection_threshold=1e-3)
             H = mode_data(model, row, **options)
             t = np.linspace(0, 0.999 * H.t_arr[-1], 100)
@@ -146,11 +170,11 @@ def knots(model, n=60):
     return out
 
 
-def selection(model, n=120):
+def selection(model):
     """T10 for many sources: the list, those after a change of ``p0`` in the last digits, and the
     list when FEW gets the amplitudes at equal intervals of time instead of the steps."""
     out = []
-    for row in random_sources(n):
+    for row in random_sources(SIZES["selection"]):
         lists = []
         for j in range(4):
             moved = row.copy()
@@ -181,7 +205,7 @@ def domain():
     points = rng.uniform([0.0, 1.2, 0.0], [1.0, 20.0, 0.95], (9000, 3))
     points = np.concatenate([points, rng.uniform([0.0, 20.0, 0.0], [0.999, 210.0, 0.95], (1000, 3))])
     masks = {x: emri_kerr_domain_mask(*points.T, x) for x in (1.0, -1.0)}
-    accepted = {x: np.array([refusal(row_at(point, x))[0] == "accepted" for point in points[:3000]])
+    accepted = {x: np.array([refusal(row_at(point, x))[0] == "accepted" for point in points[:SIZES["domain"]]])
                 for x in (1.0, -1.0)}
     return dict(points=points, masks=masks, accepted=accepted)
 
@@ -285,10 +309,10 @@ def raw_amplitudes(model, pinned):
     return _host(result.amplitudes)[0][[order[tuple(m)] for m in pinned[0]]] * result.mass_distance_amplitude_scale_factor
 
 
-def templates(table):
-    """T6, T7: the direct template and the slow waveform of ``test_emri.py`` on the wavelet grid."""
+@contextlib.contextmanager
+def lookup_table(table):
+    """Use the lookup table in the file ``table``, and build it there when it is missing."""
     from lisatools import wdm_lookup_store
-    from tests.reference import test_emri
 
     build = wdm_lookup_store.build_lookup_table
 
@@ -297,12 +321,19 @@ def templates(table):
 
     wdm_lookup_store.build_lookup_table = once
     try:
-        setup = test_emri.setup()
-        fast, slow, ok = test_emri.templates()
+        yield
     finally:
         wdm_lookup_store.build_lookup_table = build
-    return dict(fast=np.asarray(_host(fast)), slow=np.asarray(slow), accepted=ok,
-                covariance=setup.covariance), setup
+
+
+def templates():
+    """T6, T7: the direct template and the slow waveform of ``test_emri.py`` on the wavelet grid."""
+    from tests.reference import test_emri
+
+    setup = test_emri.setup()
+    fast, slow, ok = test_emri.templates()
+    return dict(fast=fast, slow=slow, accepted=ok, covariance=setup.covariance,
+                kernel=not setup.fast.direct._kernel_fallback_warned)
 
 
 def speed(model):
@@ -320,8 +351,9 @@ def speed(model):
     return out
 
 
-def best(call, repeats=5, seconds=2.0):
+def best(call):
     """The shortest of a few averages, in seconds per call."""
+    seconds, repeats = SIZES["seconds"], SIZES["repeats"]
     call()
     n, start = 0, time.perf_counter()
     while time.perf_counter() - start < seconds / repeats:
@@ -346,43 +378,56 @@ def first_orbit():
     return time.time() - start
 
 
-def write(path, pinned=None, table=None, quick=False):
+def write(path, pinned=None, table=None, quick=False, backend="cpu"):
     start = time.time()
     first_orbit()
     lap("first orbit", start)
     from lisatools.sources.emri import _few3
     from lisatools.sources.emri.few_interface import import_few, mode_model
+    from tests.reference import test_emri
 
-    results = {"version": getattr(import_few("few"), "__version__", "unknown")}
-    results["orbits"], results["angles"], results["domain"] = orbits(), angles(), domain()
-    lap("orbits, angles and domain", start)
+    results = {"version": getattr(import_few("few"), "__version__", "unknown"), "backend": backend, "failed": {}}
+
+    def part(name, call):
+        """A part that fails is noted, and the others still count."""
+        try:
+            results[name] = call()
+        except Exception as error:      # noqa: BLE001
+            traceback.print_exc()
+            results["failed"][name] = repr(error)
+        lap(name, start)
+
+    part("orbits", orbits)
+    part("angles", angles)
+    part("domain", domain)
     if not quick:
         if pinned:
             with open(pinned, "rb") as fh:
                 pinned = pickle.load(fh)["pinned"]
-        results["templates"], setup = templates(table)
-        lap("templates", start)
+        test_emri.BACKEND = backend
+        with lookup_table(table):
+            setup = test_emri.setup()
         generator = setup.slow.wave_gen.waveform_gen
         model = mode_model(generator)
-        results["harmonics"] = harmonics(model, pinned)
-        results["pinned"] = pinned or [results["harmonics"][i]["modes"] for i in range(len(SOURCES))]
-        lap("harmonics", start)
-        results["waveforms"] = waveforms(generator, results["pinned"])
-        results["own_retrograde"] = own_retrograde(generator, results["pinned"])
-        results["raw_amplitudes"] = raw_amplitudes(model, results["pinned"])
-        lap("waveforms", start)
-        results["errors"] = errors(model)
-        results["speed"] = speed(model)
-        lap("errors and speed", start)
-        results["selection"], results["knots"] = selection(model), knots(model)
+        part("templates", templates)
+        part("harmonics", lambda: harmonics(model, pinned))
+        results["pinned"] = modes = pinned or [results["harmonics"][i]["modes"] for i in range(len(SOURCES))]
+        part("waveforms", lambda: waveforms(generator, modes))
+        part("own_retrograde", lambda: own_retrograde(generator, modes))
+        part("raw_amplitudes", lambda: raw_amplitudes(model, modes))
+        part("errors", lambda: errors(model))
+        part("speed", lambda: speed(model))
+        part("selection", lambda: selection(model))
+        part("knots", lambda: knots(model))
         if _few3.fits():
             with longest_step(0):       # as FEW 3 does it by itself
-                results["own steps"] = dict(selection=selection(model), knots=knots(model), speed=speed(model),
-                                            harmonics=harmonics(model, results["pinned"]), orbits=orbits())
-        lap("selection and steps", start)
+                part("own steps", lambda: dict(selection=selection(model), knots=knots(model), speed=speed(model),
+                                               harmonics=harmonics(model, modes), orbits=orbits()))
     with open(path, "wb") as fh:
         pickle.dump(results, fh)
     print("wrote", path)
+    if results["failed"]:
+        sys.exit("failed: " + "; ".join(f"{name}: {error}" for name, error in results["failed"].items()))
 
 
 def write_plain(path, pinned):
@@ -488,8 +533,107 @@ def spline_error(few):
     return (np.abs(few["splined"] - few["amplitudes"]) / size).max()
 
 
+def heading(old, new):
+    return "FastEMRIWaveforms " + " against ".join(
+        f"{few['version']} on {few.get('backend', 'cpu')} ({name})" for name, few in (("old", old), ("new", new)))
+
+
+def verdicts(old, new):
+    """``(test, what, value, limit, ok)`` for each of T1 to T10."""
+    three = range(len(SOURCES))
+    product = weighted(old["templates"]["covariance"]) if "templates" in old else None
+
+    def each(call):
+        return np.max([call(i) for i in three])     # nan if one is
+
+    def phases(i):
+        a, b = (few["orbits"][f"2yr/{i}"] for few in (old, new))
+        shift = (b["t"] - a["t"])[:, None] * np.gradient(a["phases"], a["t"], axis=0)
+        return np.abs(a["phases"] + shift - b["phases"])[:, [0, 2]].max()
+
+    def amplitudes(i):
+        a, b = (few["harmonics"][i]["amplitudes"] for few in (old, new))
+        n = min(len(a), len(b))
+        return (np.abs(a[:n] - b[:n]) / np.abs(a[:n]).max(axis=0)).max()
+
+    def raw():
+        a = old["harmonics"][0]["amplitudes"][0]
+        return (np.abs(new["raw_amplitudes"] + a) / np.abs(a)).max()
+
+    def angle():
+        psi, _, psi3, *_ = new["angles"].T
+        return np.abs(np.sin(psi - psi3)).max()
+
+    def mismatch(a, b):
+        return 1 - product(a, b) / np.sqrt(product(a, a) * product(b, b))
+
+    def between(kind):
+        return lambda: each(lambda i: mismatch(old["templates"][kind][i], new["templates"][kind][i]))
+
+    def loglike(i):
+        change = old["templates"]["fast"][i] - new["templates"]["fast"][i]
+        return 0.5 * product(change, change)
+
+    def not_typed():
+        good = "a good row"
+        return sum(kind != ("accepted" if name == good else "refused") for name, (kind, _) in new["errors"].items())
+
+    def shares():
+        rows = zip(old["knots"]["data"], new["knots"]["data"])
+        return np.max([sum(share for x, y in ((a, b), (b, a)) for mode, share in x.items() if mode not in y)
+                       for (_, _, a), (_, _, b) in rows])
+
+    tests = [
+        ("T1", "dense output against the evaluation of FEW, new [rad]", 1e-10,
+         lambda: np.max([o["dense"] for o in new["orbits"].values()])),
+        ("T2", "orbital phases over 2 years [rad]", 1e-5, lambda: each(phases)),
+        ("T3", "amplitudes of the modes, relative", 1e-6, lambda: each(amplitudes)),
+        ("T3", "raw amplitudes of FEW 3 plus the old ones, relative", 1e-6, raw),
+        ("T4", "spherical harmonics", 1e-12, lambda: each(
+            lambda i: np.abs(old["harmonics"][i]["ylms"] - new["harmonics"][i]["ylms"]).max())),
+        ("T5", "polarisation angle modulo pi [rad]", 1e-12, angle),
+        ("T6", "slow waveform, mismatch in time", 1e-6, lambda: each(
+            lambda i: 1 - overlap(old["waveforms"][i], new["waveforms"][i]))),
+        ("T6", "slow waveform, mismatch on the wavelet grid", 1e-6, between("slow")),
+        ("T7", "direct template, mismatch", 1e-5, between("fast")),
+        ("T7", "direct template, change of the log-likelihood at the injection", 0.1, lambda: each(loglike)),
+        ("T7", "direct template against the slow waveform, old, mismatch", 1e-4, lambda: each(
+            lambda i: mismatch(old["templates"]["slow"][i], old["templates"]["fast"][i]))),
+        ("T7", "direct template against the slow waveform, new, mismatch", 1e-4, lambda: each(
+            lambda i: mismatch(new["templates"]["slow"][i], new["templates"]["fast"][i]))),
+        ("T7", "files of the two in which the compiled kernel did not make the direct template", 0,
+         lambda: sum(not few["templates"]["kernel"] for few in (old, new))),
+        ("T8", "points of 20000 where the domain masks differ", 0, lambda: sum(
+            int((old["domain"]["masks"][x] != new["domain"]["masks"][x]).sum()) for x in (1.0, -1.0))),
+        ("T9", "sources outside the domain without the typed error, or a good one after them that fails, new", 0,
+         not_typed),
+        ("T10", "sources of the three with another list of modes at 1e-3", 0, lambda: sum(
+            old["harmonics"][i]["selected"][1e-3] != new["harmonics"][i]["selected"][1e-3] for i in three)),
+        ("T10", "random sources with another list, from equal intervals of time", 0, lambda: sum(
+            a != b for (_, a), (_, b) in zip(old["selection"], new["selection"]))),
+        ("T10", "share in the power of modes that only one list has", 2e-3, shares),
+    ]
+    for name, what, limit, call in tests:
+        try:
+            value = call()
+            yield name, what, f"{value:.3g}", f"{limit:g}", bool(value <= limit)    # nan is not ok
+        except Exception as error:      # noqa: BLE001 - a part that failed when the file was written
+            if new.get("angles", 0) is None and name in ("T3", "T5") and ("raw" in what or name == "T5"):
+                continue                # FEW 2 has neither
+            yield name, what, f"not measured, {error!r}", f"{limit:g}", False
+
+
+def print_verdicts(rows):
+    """One line per row of :func:`verdicts`. Returns whether all of them are ok."""
+    good = True
+    for name, what, value, limit, ok in rows:
+        print(f"{name:4s} {'ok    ' if ok else 'NOT OK'} {what}: {value} (limit {limit})")
+        good &= ok
+    return good
+
+
 def compare(old, new):
-    print(f"# FastEMRIWaveforms {old['version']} (old) against {new['version']} (new)")
+    print(f"# {heading(old, new)}")
     if "domain" not in old or "domain" not in new:
         compare_orbits(old, new)
         if "waveforms" in old and "waveforms" in new:
@@ -574,15 +718,24 @@ if __name__ == "__main__":
     parser.add_argument("--pinned", metavar="FILE", help="take the lists of modes from this file of FEW 2")
     parser.add_argument("--table", metavar="FILE", help="lookup table, built there when it is missing")
     parser.add_argument("--quick", action="store_true", help="only what needs no amplitudes")
+    parser.add_argument("--small", action="store_true", help="few sources and short times, to try the tool")
     parser.add_argument("--start", action="store_true", help="print the time to the first orbit")
+    parser.add_argument("--backend", default="cpu", help="where the waveforms are made, for example cuda12x")
     parser.add_argument("--compare", nargs=2, metavar=("OLD", "NEW"))
+    parser.add_argument("--verdict", nargs=2, metavar=("OLD", "NEW"), help="one line for each test")
     options = parser.parse_args()
+    if options.small:
+        SIZES.update(selection=4, knots=2, domain=100, seconds=0.1, repeats=1)
     with contextlib.suppress(BrokenPipeError):
         if options.write:
-            write(options.write, options.pinned, options.table, options.quick)
+            write(options.write, options.pinned, options.table, options.quick, options.backend)
         if options.start:
             print(f"- first orbit after {first_orbit():.1f} s")
         if options.plain:
             write_plain(options.plain, options.pinned)
         if options.compare:
             compare(*(pickle.load(open(path, "rb")) for path in options.compare))
+        if options.verdict:
+            old, new = (pickle.load(open(path, "rb")) for path in options.verdict)
+            print(heading(old, new))
+            print_verdicts(verdicts(old, new))
