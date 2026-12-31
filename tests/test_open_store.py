@@ -722,12 +722,18 @@ class WhileARunWritesTest(StoreCase):
         """A run would have to wait for a lock."""
         make_store(self.path, 2, ["gb"])
         run = lisatools.open_store(self.path)
-        write = [sys.executable, "-c", f"import h5py; h5py.File({self.path!r}, 'a').close()"]
+        code = f"import h5py; h5py.File({self.path!r}, 'a').close()"
+        # scripts/diagnostics/gf_last_iteration.py, which another test imports, switches locks off.
+        env = {key: v for key, v in os.environ.items() if key != "HDF5_USE_FILE_LOCKING"}
+
+        def write():
+            return subprocess.run([sys.executable, "-c", code], capture_output=True, env=env).returncode
+
         for backend in (run.backend, run["gb"].backend):
             with backend.open():
-                self.assertEqual(subprocess.run(write, capture_output=True).returncode, 0)
+                self.assertEqual(write(), 0)
         with h5py.File(self.path, "r"):                 # the same with a lock
-            self.assertNotEqual(subprocess.run(write, capture_output=True).returncode, 0)
+            self.assertNotEqual(write(), 0)
             self.assertEqual(len(run.log_like()), 2)    # and reading works next to it
 
     def test_a_run_in_another_process(self):
