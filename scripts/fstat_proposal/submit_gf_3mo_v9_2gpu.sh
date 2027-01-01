@@ -4223,12 +4223,12 @@ export MAXLOGL_FREEZE_CONVERGED=0
 #
 # ---- PREFLIGHT: the knobs above must actually be CONSUMED ------------------
 # A preflight proves the NAME resolves, not that any code path reads it. Six
-# separate defects this month had that shape. Both knobs are read by the
-# DRIVER (not the package), with literal names, so a grep of the driver source
+# separate defects this month had that shape. Both knobs are read by the staged
+# run (lisatools.globalfit.staged), with literal names, so a grep of its files
 # is the honest check -- and it is what catches a stale checkout.
-_DRIVER=scripts/fstat_proposal/run_combined_staged.py
+_DRIVER=src/lisatools/globalfit/staged
 for _k in GB_SEARCH_SAMPLE_NOISE_ALL_STAGES STAGE_SKIP_NOISE_VGB; do
-  if ! grep -q "${_k}" "${_DRIVER}"; then
+  if ! grep -rq --include="*.py" "${_k}" "${_DRIVER}"; then
     echo "[3MO-PREFLIGHT] REFUSING: ${_k} is not read anywhere in"
     echo "[3MO-PREFLIGHT]   ${_DRIVER}"
     echo "[3MO-PREFLIGHT] The exported value would be SILENTLY IGNORED and"

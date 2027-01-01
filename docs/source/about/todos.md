@@ -55,7 +55,7 @@ was never measured.
 **Should the other sources take part in the galactic-binary seed stage?**
 They are left out to save time, on the assumption that an unconverged model of them does not
 bias the start. That was judged at six months of data and not at longer spans
-(`scripts/fstat_proposal/run_combined_staged.py`).
+(`seed_stage` in `globalfit/staged/compose.py`).
 *To settle it:* run the stage both ways from one start.
 
 **Should a weighted stage draw its moves without replacement?**
