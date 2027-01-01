@@ -248,6 +248,8 @@ These lines concern things that were never in a released version.
   own, and all wrote into one file. `fit.sample(comm=MPI.COMM_SELF)` allows it, for fits in folders of their own.
 - `MIN_FREQ` and `MAX_FREQ` also set the band of the fits `blank`, `noise_only`, `noise_sgwb` and `vgb`, and
   of their small versions. These fits ignored the two variables.
+- `run_settings.log` in the artifacts folder holds the settings of each source. It had `<PSDSetup>` in their place,
+  and the monitor page read no reference time of the galactic binaries from it and used a fixed one.
 
 ### Known issues
 
