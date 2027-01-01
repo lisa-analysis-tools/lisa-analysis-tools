@@ -22,6 +22,13 @@ as strong as in X, where it should nearly vanish. The global fit uses X, Y and Z
 *To settle it:* find the source of the amplitude of that curve, choose one meaning, and convert
 stored amplitudes.
 
+**Five parameters for a foreground that shows fewer.**
+In small synthetic noise fits the knee `fk` gathers near its lower limit of 0.8 mHz when the slope `alpha` may be steeper
+than 5. Probably a steep `alpha` already cuts the spectrum off, and the knee has nothing left to do. The
+spectrum is found all the same; single parameters should not be quoted (`GALFOR_PRIOR_RANGE` in
+`globalfit/stock/erebor/noise.py`).
+*To settle it:* a form with fewer parameters, or a prior that links `alpha`, `f_1` and `fk`.
+
 **Is the zero-crossing test right?**
 `new_extract_amplitude_and_phase` in `cutils/lat_tdi_on_the_fly.cu` finds the samples where an
 amplitude has passed through zero. One case is left: on a curved envelope, two zeros less than 10 to
