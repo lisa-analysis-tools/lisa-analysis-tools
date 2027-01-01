@@ -65,8 +65,7 @@ static CUDA_DEVICE void sobbh_lookup_point(const SOBBHLookupArgs &A, int r, int 
         amp[c] = a;
         f[c] = fc;
         fdot[c] = fdc;
-        cph[c] = cos(ph);
-        sph[c] = sin(ph);
+        wdm_sincos(ph, &sph[c], &cph[c]);
         live[c] = (a != 0.0);
         if (live[c])
         {
@@ -123,14 +122,18 @@ static CUDA_DEVICE void sobbh_lookup_point(const SOBBHLookupArgs &A, int r, int 
         if (A.full_invC)
         {
             const double *C = &A.invC[(size_t)A.noise_index[r] * nch * nch * plane + pix];
+            // symmetric: each pair of channels is read once
             for (int c = 0; c < nch; c += 1)
             {
                 double dc = d[(size_t)c * plane];
-                for (int c2 = 0; c2 < nch; c2 += 1)
+                double icc = C[(size_t)(c * nch + c) * plane];
+                *dh += dc * icc * w[c];
+                *hh += w[c] * icc * w[c];
+                for (int c2 = c + 1; c2 < nch; c2 += 1)
                 {
-                    double icc = C[(size_t)(c * nch + c2) * plane];
-                    *dh += dc * icc * w[c2];
-                    *hh += w[c] * icc * w[c2];
+                    icc = C[(size_t)(c * nch + c2) * plane];
+                    *dh += icc * (dc * w[c2] + d[(size_t)c2 * plane] * w[c]);
+                    *hh += 2.0 * w[c] * icc * w[c2];
                 }
             }
         }
