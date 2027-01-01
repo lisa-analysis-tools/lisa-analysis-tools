@@ -59,7 +59,7 @@ jobs:
           git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
           # ONLY ON THIS TEST BRANCH: the open pull requests of the other packages, under the
           # names that install.sh checks out
-          for x in "GPUBackendTools batch-2 spline" "Eryn batch-2 dev" "BBHx batch-2 dev" "GBGPU batch-2 dev"; do
+          for x in "GPUBackendTools newcomer-2 spline" "Eryn newcomer-2 dev" "BBHx newcomer-2 dev" "GBGPU newcomer-2 dev"; do
             set -- $x
             git clone -q -b "$2" "https://github.com/lisa-analysis-tools/$1.git"
             git -C "$1" checkout -q -B "$3"
