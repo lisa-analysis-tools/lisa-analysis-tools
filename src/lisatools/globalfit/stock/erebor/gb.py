@@ -549,12 +549,12 @@ def default_sighet_nt_layer(wdm) -> int:
     a year are 137 hours apart, too few to follow the ratio of two templates.
 
     Args:
-        wdm: The wavelet settings of the run (``Nf``, ``Nt``, ``dt``).
+        wdm (WDMSettings): The wavelet settings of the run.
 
     Returns:
         int: 64 or -1, as ``sighet_nt_layer``.
     """
-    return 64 if wdm.Nf * wdm.Nt * wdm.dt <= 64 * 36 * 3600.0 else -1
+    return 64 if wdm.Tobs <= 64 * 36 * 3600.0 else -1
 
 
 def build_sighet_engine(info, comp, *, branch: str):

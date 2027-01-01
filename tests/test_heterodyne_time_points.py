@@ -3,9 +3,9 @@
 import os
 import sys
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
+from lisatools.domains import WDMSettings
 from lisatools.globalfit.stock.erebor.gb import default_sighet_nt_layer
 from lisatools.globalfit.stock.erebor.variants.gb_no_fg import GBNoFgGBSettings
 from lisatools.globalfit.stock.erebor.vgb import VGBSettings
@@ -17,8 +17,8 @@ def points(days):
     """What GBGPU makes of the default, on the grid of ``days`` of data."""
     from gbgpu.gbsignalhetcomputations import _resolve_nt_layer
 
-    wdm = SimpleNamespace(Nf=1440, Nt=days * 24, dt=2.5)
-    return _resolve_nt_layer(default_sighet_nt_layer(wdm), wdm.Nf, wdm.Nt, wdm.Nt - 40, wdm.dt,
+    wdm = WDMSettings(Nf=1440, Nt=days * 24, dt=2.5)
+    return _resolve_nt_layer(default_sighet_nt_layer(wdm), wdm.Nf, wdm.Nt, wdm.Nt - 40, wdm.data_dt,
                              v3_n_nodes=64, v4_knots=128, v4_band=16, m_half=2,
                              device_shared_limit=None)
 
