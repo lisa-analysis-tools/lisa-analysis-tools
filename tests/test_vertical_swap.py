@@ -293,7 +293,8 @@ class VerticalSweepTest(unittest.TestCase):
         )
 
     def test_per_cell_ledgers_follow_the_model(self):
-        """ll_change_log / counters are keyed by cell and must trade too."""
+        """ll_change_log / counters are keyed by cell. The counters trade, and a label is
+        credited its steps and the jump to the cell that it has now."""
         fx = _SweepFixture(ll=[-100.0, -10.0, -100.0, -100.0])
         w0, b0 = fx.w[0], fx.b[0]
         fx.ll_change[0, w0, b0] = 7.0     # cold cell's credit
@@ -302,8 +303,8 @@ class VerticalSweepTest(unittest.TestCase):
         fx.prop[1][1, w0, b0] = 5
         n = fx.sweep()
         self.assertGreaterEqual(n, 1)
-        self.assertEqual(fx.ll_change[0, w0, b0], 9.0)
-        self.assertEqual(fx.ll_change[1, w0, b0], 7.0)
+        self.assertEqual(fx.ll_change[0, w0, b0], (-10.0 + 9.0) - -100.0)
+        self.assertEqual(fx.ll_change[1, w0, b0], (-100.0 + 7.0) - -10.0)
         self.assertEqual(fx.prop[1][0, w0, b0], 5)
         self.assertEqual(fx.prop[1][1, w0, b0], 3)
 
