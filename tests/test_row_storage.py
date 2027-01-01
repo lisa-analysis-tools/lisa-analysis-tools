@@ -182,6 +182,19 @@ class HotRowsTest(Folder):
             for row in kept:
                 self.assert_same_state(backend, row)
 
+    def test_a_run_that_was_stopped_between_the_two_halves_of_a_save(self):
+        """First the cold chain is saved, then the sub-stores. Without them the row does not count."""
+        names = ["gb", "psd"]           # gb is the first one that is read
+        for every in (1, 4):
+            with self.subTest(every=every):
+                backend = make_store(self.path, 6, every, names)
+                for sub in backend.sub_backend.values():
+                    sub.save_step = lambda *args, **kwargs: None
+                _stores.save(backend, 6, names)
+                self.assertEqual(backend.iteration, 7)
+                self.assertEqual(open_store(self.path).iterations, 6)
+                os.remove(self.path)
+
     def test_the_end_of_a_stage_is_kept(self):
         make_store(self.all, 9)
         backend = make_store(self.path, 0, every=10)
