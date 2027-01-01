@@ -246,6 +246,8 @@ These lines concern things that were never in a released version.
   stage uses, under `recipe` in `run.settings()`.
 - `fit.sample()` under `mpiexec` with several processes stops with a message. Each process ran a fit of its
   own, and all wrote into one file. `fit.sample(comm=MPI.COMM_SELF)` allows it, for fits in folders of their own.
+- `MIN_FREQ` and `MAX_FREQ` also set the band of the fits `blank`, `noise_only`, `noise_sgwb` and `vgb`, and
+  of their small versions. These fits ignored the two variables.
 
 ### Known issues
 

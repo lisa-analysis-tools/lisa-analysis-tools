@@ -80,10 +80,10 @@ class BlankGeneralSettings(EreborGeneralSettings):
         dt: Sample spacing [s]. Default ``5.0``.
         nf: WDM frequency layers. Default ``256``.
         nt: WDM time layers. Default ``256``.
-        min_freq: Data-band floor [Hz]. Default ``None``: 0.3 mHz, or two wavelet
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``None``: 0.3 mHz, or two wavelet
             layers above zero if that is higher (0.78 mHz on the default grid). The
             noise model has no usable value below.
-        max_freq: Data-band ceiling [Hz]. Default ``8e-3``.
+        max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``8e-3``.
         window_tukey_alpha: Default ``0.0``.
         window_taper_wavelets: Default ``0``: your data are used as they are.
             Env ``WINDOW_TAPER_WAVELETS``.
@@ -110,8 +110,8 @@ class BlankGeneralSettings(EreborGeneralSettings):
     dt: float = 5.0
     nf: typing.Optional[int] = 256
     nt: typing.Optional[int] = 256
-    min_freq: typing.Optional[float] = None
-    max_freq: float = 8e-3
+    min_freq: typing.Optional[float] = dataclasses.field(default_factory=env_default("MIN_FREQ", None, float))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 8e-3, float))
     window_tukey_alpha: float = 0.0  # rectangular; the WDM draw ignores the window
     window_taper_wavelets: int = dataclasses.field(  # > 0 would replace the alpha
         default_factory=env_default("WINDOW_TAPER_WAVELETS", 0, int)

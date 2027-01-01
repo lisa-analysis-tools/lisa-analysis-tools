@@ -21,7 +21,8 @@ import os
 import unittest
 
 PRODUCTION_VARIANTS = ("all_sources", "full_year_combined")
-ALL_VARIANTS = PRODUCTION_VARIANTS + ("gb_no_fg", "noise_mojito")
+ALL_VARIANTS = PRODUCTION_VARIANTS + ("gb_no_fg", "noise_mojito", "noise_galfor_mojito",
+                                      "blank", "noise_only", "noise_sgwb", "vgb")
 
 
 class _EnvGuard(unittest.TestCase):
@@ -72,7 +73,10 @@ class MinFreqEnvReachesVariants(_EnvGuard):
         os.environ.pop("MAX_FREQ", None)
         for name, lo, hi in (("all_sources", 2.5e-4, 2.5e-2),
                              ("noise_mojito", 2.5e-4, 2.5e-2),
-                             ("full_year_combined", 1e-4, 2.5e-2)):
+                             ("full_year_combined", 1e-4, 2.5e-2),
+                             ("noise_only", 3e-4, 8e-3),
+                             ("noise_sgwb", 3e-4, 8e-3),
+                             ("vgb", 2e-4, 7e-3)):
             with self.subTest(variant=name):
                 gs = erebor.get_stock(name).general
                 self.assertAlmostEqual(float(gs.min_freq), lo, places=12)
@@ -103,7 +107,9 @@ class LayerOneIsRefused(_EnvGuard):
         from lisatools.globalfit.stock import erebor
 
         os.environ.pop("MIN_FREQ", None)
-        for name in ALL_VARIANTS + ("noise_only", "noise_sgwb", "vgb"):
+        for name in ALL_VARIANTS:
+            if name == "blank":                 # finds the layer itself, in the build
+                continue
             with self.subTest(variant=name):
                 fit = erebor.get_stock(name)
                 self.assertGreaterEqual(math.ceil(fit.general.min_freq / fit.layer_df), 2)

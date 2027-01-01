@@ -155,8 +155,8 @@ class NoiseGeneralSettings(EreborGeneralSettings):
         dt: Sample spacing [s]. Default ``5.0``.
         nf: WDM frequency layers. Default ``768``.
         nt: WDM time layers. Default ``1024``.
-        min_freq: Data-band floor [Hz]. Default ``3e-4``.
-        max_freq: Data-band ceiling [Hz]. Default ``8e-3``.
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``3e-4``.
+        max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``8e-3``.
         window_tukey_alpha: Default ``0.0`` (rectangular).
         edge_crop_wavelets: Default ``0`` (no crop; the synthetic draw fills
             the full grid).
@@ -202,8 +202,8 @@ class NoiseGeneralSettings(EreborGeneralSettings):
     dt: float = 5.0
     nf: typing.Optional[int] = 768
     nt: typing.Optional[int] = 1024
-    min_freq: float = 3e-4
-    max_freq: float = 8e-3
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 3e-4, float))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 8e-3, float))
     window_tukey_alpha: float = 0.0  # rectangular; the WDM draw ignores the window
     edge_crop_wavelets: typing.Optional[int] = 0  # no time crop -> draw matches grid
     nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS", 4, int))
