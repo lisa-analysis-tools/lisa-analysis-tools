@@ -138,6 +138,13 @@ jobs:
           for r in GPUBackendTools GBGPU BBHx Eryn; do
             python LISAanalysistools/trial_docs/run_pages.py $r/README.md $(find $r/docs/source -name '*.rst' -o -name '*.md' | sort) || touch failed
           done 2>&1 | tee executed/pages.txt
+      - name: Every name on the pages exists
+        if: inputs.pages == 'yes' && !cancelled()
+        run: |
+          for r in GPUBackendTools GBGPU BBHx; do
+            echo "== $r"
+            python -W ignore LISAanalysistools/trial_docs/names.py $r/README.md $r/examples/*.ipynb $(find $r/docs/source -name '*.rst')
+          done | tee executed/names.txt
       - name: The tests of GBGPU that touch the tutorial
         if: inputs.pages == 'yes' && !cancelled()
         run: |
