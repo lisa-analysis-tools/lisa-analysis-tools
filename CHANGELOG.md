@@ -252,6 +252,8 @@ These lines concern things that were never in a released version.
   and the monitor page read no reference time of the galactic binaries from it and used a fixed one.
 - The monitor page of a fit without noise or without galactic binaries is the short page, with a line that says so.
   Such a fit ended in a `KeyError`.
+- The full monitor page works for a fit with the public table of 40 verification binaries, and for a band that ends
+  below 3 mHz. It was written for the 55 of the mojito table.
 
 ### Known issues
 
