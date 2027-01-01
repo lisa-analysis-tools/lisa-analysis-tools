@@ -204,6 +204,9 @@ These lines concern things that were never in a released version.
 - A run that is continued with another number of walkers, temperatures or places for sources is refused,
   with both numbers. It used to stop with an error about the shapes of arrays, after it had written into
   the store.
+- A run of `blank`, `noise_only`, `noise_sgwb` or `vgb` that was started with `MIN_FREQ` or `MAX_FREQ` in the
+  environment is refused when you continue it: these fits did not read the variables, and do now. Unset them
+  to go on.
 
 **Removed**
 
@@ -260,8 +263,10 @@ These lines concern things that were never in a released version.
   and refuses a store that was made with two.
 - A fit warns when a stage of its recipe is never reached, and when no move samples a kind of source.
 - `psd.num_prop_repeats` and `galfor.num_prop_repeats` count without a GPU too. The noise moves made 5
-  steps there, whatever the settings said. The laptop presets set 5. The store has the number that each
-  stage uses, under `recipe` in `run.settings()`.
+  steps there, whatever the settings said. So without a GPU `noise_only` makes 10 steps of each, and
+  `noise_sgwb` also 50 of the background (`sgwb.num_prop_repeats`). The laptop presets set 5 for all three.
+  The store has the numbers of each stage, under `recipe` in `run.settings()`: `steps` in one iteration, or
+  `steps_per_repetition` for a search, which repeats its moves until the likelihood does not improve any more.
 - `fit.sample()` under `mpiexec` with several processes stops with a message. Each process ran a fit of its
   own, and all wrote into one file. `fit.sample(comm=MPI.COMM_SELF)` allows it, for fits in folders of their own.
 - `MIN_FREQ` and `MAX_FREQ` also set the band of the fits `blank`, `noise_only`, `noise_sgwb` and `vgb`, and
