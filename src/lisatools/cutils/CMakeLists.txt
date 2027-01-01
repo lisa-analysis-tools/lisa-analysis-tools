@@ -39,6 +39,10 @@ endif()
 
 include(${GBT_CMAKE_TOOLS})
 set(HERE_CUDA_ARCH ${LISATOOLS_CUDA_ARCH})
+set(HERE_CUDA_LTO ${LISATOOLS_CUDA_LTO})
+if(HERE_CUDA_LTO AND NOT COMMAND enable_device_lto)
+  message(FATAL_ERROR "LISATOOLS_CUDA_LTO needs a newer gpubackendtools.")
+endif()
 
 # * * * * * * * * * * * * * * * * * * * *
 # * * Definition of compiled backends * *

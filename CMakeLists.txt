@@ -63,6 +63,10 @@ set_property(
 # )
 # see fix below
 
+# LISATOOLS_CUDA_LTO optimizes the GPU code across source files: see enable_device_lto
+# in cmake_functions.cmake of gpubackendtools.
+option(LISATOOLS_CUDA_LTO "Link-time optimization of the GPU code" OFF)
+
 set(
   LISATOOLS_MARCH "native"
   CACHE STRING "Value of the -march compiler option if supported by compiler"
