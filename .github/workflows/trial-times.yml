@@ -28,17 +28,17 @@ jobs:
           git clone -q -b fd-closed-form $U/GBGPU.git gbgpu; git clone -q -b physics-checks $U/BBHx.git bbhx
           python -m venv base; B=base/bin/python
           $B -m pip install -q numpy nanobind==2.12.0 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants==2.0.2 \
-            pyyaml requests scipy jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba astropy mpmath pandas
+            pyyaml requests scipy jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba astropy mpmath pandas jax pytest
           L=(-C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG)
           export PATH=$PWD/base/bin:$PATH
           $B -m pip install -q --no-build-isolation --no-deps ./gbt "${L[@]}" -C cmake.define.GBT_WITH_GPU=OFF
           $B -m pip install -q --no-build-isolation --no-deps ./eryn
           SITE=$($B -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
-          for s in "old f990cc1" "c1 a4313f9" "c2 aa954dd" "c3 b03860e" "x1 b03860e"; do
+          for s in "old f990cc1" "c3 2808004"; do
             set -- $s; v=$1
             $B -m venv env_$v; P=env_$v/bin/python
             echo $SITE > $($P -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/shared.pth
-            git clone -q lat lat_$v; git -C lat_$v checkout -q $2
+            git clone -q lat lat_$v; git -C lat_$v fetch -q $U/lisa-analysis-tools.git tdi-fewer-evaluations && git -C lat_$v checkout -q $2
             [ $v = x1 ] && patch -d lat_$v -p1 < lat/tools/trial/one_division.patch
             for x in "lat_$v LISATOOLS" "gbgpu GBGPU" "bbhx BBHX"; do
               set -- $x
@@ -46,21 +46,14 @@ jobs:
             done
             $P -c "import lisatools, gbgpu, bbhx; print('$v', lisatools.__file__)"
           done
-      - name: Times and results
+      - name: The new test
         run: |
-          cd ~/w; mkdir -p r1 r2
-          for v in old c1 c2 c3 x1; do env_$v/bin/python -W ignore lat/tools/trial/times.py $v r1 lat_c3/scripts/gb | grep -v gb_table; done
-          for v in x1 c3 c2 c1 old; do env_$v/bin/python -W ignore lat/tools/trial/times.py $v r2 lat_c3/scripts/gb > /dev/null; done
-          for r in r1 r2; do base/bin/python lat/tools/trial/times_cmp.py $r old c1 c2 c3 x1; done
-      - name: Against 40 digits
-        run: |
-          cd ~/w
-          env_old/bin/python -W ignore lat/tools/trial/precise.py p_old truth.npy
-          for v in c3 x1; do env_$v/bin/python -W ignore lat/tools/trial/precise.py p_$v; echo "== $v"; base/bin/python lat/tools/trial/precise_cmp.py p_old.npy p_$v.npy truth.npy p_old_f0.npy; done
+          cd ~/w/lat_c3
+          JAX_PLATFORMS=cpu ../env_c3/bin/python -m pytest -q -p no:cacheprovider tests/test_tdi_fly_against_jax.py
       - name: What the time goes into
         run: |
           cd ~/w
           for v in old c3; do for what in "galactic binaries, TDI" "stellar-mass" "spline response" "chunked" "step at"; do
-            sudo perf record -q -e cpu-clock -F 500 -o perf.data env OMP_NUM_THREADS=1 PYTHONPATH= $PWD/env_$v/bin/python -W ignore lat/tools/trial/times.py $v r1 lat_c3/scripts/gb "$what" > /dev/null 2>&1 || true
-            echo "== $v, $what"; sudo perf report -q -i perf.data --sort dso,symbol --stdio 2>/dev/null | grep -vE "^$|^#" | head -12
+            sudo perf record -q -e cpu-clock -F 500 -o perf.data env OMP_NUM_THREADS=1 PYTHONPATH= $PWD/env_$v/bin/python -W ignore lat/tools/trial/times.py $v / lat_c3/scripts/gb "$what" > /dev/null 2>&1 || true
+            echo "== $v, $what"; sudo perf report -q -i perf.data --sort dso --stdio 2>/dev/null > rep.txt || true; grep -E "libm\.so|cgbgpu|cbbhx|pycppdetector|interp" rep.txt || true
           done; done
