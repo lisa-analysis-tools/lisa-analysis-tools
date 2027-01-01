@@ -29,7 +29,7 @@ jobs:
           sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config > /dev/null
           lscpu | grep "Model name"
           U=https://github.com/lisa-analysis-tools; mkdir -p ~/w && cd ~/w
-          git clone -q -b trial-repeated-work $U/lisa-analysis-tools.git trial
+          git clone -q -b trial-repeated-jax $U/lisa-analysis-tools.git trial
           git clone -q -b fewer-evaluations $U/lisa-analysis-tools.git lat
           git clone -q -b tidy $U/GPUBackendTools.git gbt; git clone -q -b tidy $U/Eryn.git eryn
           git clone -q -b fewer-evaluations $U/GBGPU.git gbgpu; git clone -q -b fewer-evaluations $U/BBHx.git bbhx
