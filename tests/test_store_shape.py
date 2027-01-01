@@ -6,6 +6,7 @@ import unittest
 
 import h5py
 
+from eryn.priors import UniformDistribution
 from lisatools.globalfit.stock import erebor
 from tests._orbits import small_orbits
 from tests.test_vgb_public_table import invented_table
@@ -62,6 +63,14 @@ class StoreShapeTest(unittest.TestCase):
             for _ in fit(2).sample(iterations=1):
                 pass
             self.assertRegex(self.refused(fit(3)), r"2 temperatures, and this run has 3 \(general\.ntemps")
+
+    def test_kinds_of_sources(self):
+        fit = self.fit()
+        fit.remove_branch("galfor")
+        self.assertRegex(self.refused(fit), "the branch 'galfor', and this run has none.*new store")
+        fit = self.fit()
+        fit.add_branch("mine", ndim=1, priors={0: UniformDistribution(0.0, 1.0)}, moves=[lambda model, state: state])
+        self.assertRegex(self.refused(fit), "no branch 'mine', and this run has one")
 
     def test_the_reason_comes_before_the_numbers(self):
         """A store of the layout before December 2026 cannot be continued with its old numbers either."""

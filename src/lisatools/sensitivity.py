@@ -258,6 +258,21 @@ def _sym3x3_det_inv(C: np.ndarray, xp) -> tuple:
     return det, inv
 
 
+def _check_stochastic_arguments(stochastic_params=(), stochastic_kwargs=None, stochastic_function=None, **others):
+    """Refuse a misspelt name, and a number in place of the tuple."""
+    for name in others:
+        if name.startswith("stochastic"):
+            raise TypeError(
+                f"Unknown argument {name!r}. There are stochastic_params, stochastic_kwargs and "
+                "stochastic_function."
+            )
+    if isinstance(stochastic_params, (int, float)):
+        raise TypeError(
+            "stochastic_params is a tuple, also with one number: for the galactic foreground write "
+            f"stochastic_params=({stochastic_params},), the length of the data in seconds."
+        )
+
+
 NUM_SPLINE_THREADS = 256
 
 class Sensitivity(ABC):
@@ -450,8 +465,10 @@ class Sensitivity(ABC):
         """Whether :meth:`get_stochastic_contribution` would produce a non-zero term.
 
         True when ``stochastic_params`` or ``stochastic_kwargs`` is non-empty or
-        ``stochastic_function`` is set; other keywords are ignored.
+        ``stochastic_function`` is set; other keywords are ignored, except misspelt ones:
+        without an error the curve would have no stochastic term.
         """
+        _check_stochastic_arguments(stochastic_params, **kwargs)
         return bool(
             (stochastic_params is not None and tuple(stochastic_params) != tuple())
             or (stochastic_kwargs is not None and stochastic_kwargs != {})
@@ -1614,6 +1631,7 @@ class LISASens(Sensitivity):
             sens = 0.0
 
         # will add zero if ignored
+        _check_stochastic_arguments(**kwargs)
         sens += cls.get_stochastic_contribution(f, **kwargs)
         return sens
 
@@ -2995,7 +3013,7 @@ def get_stock_sensitivity_from_str(sensitivity: str) -> Sensitivity:
     """
     if sensitivity not in __stock_sens_options__:
         raise ValueError(
-            "Requested string sensitivity is not available. See lisatools.sensitivity documentation."
+            f"There is no noise curve {sensitivity!r}. The names are: {', '.join(__stock_sens_options__)}."
         )
     return globals()[sensitivity]
 

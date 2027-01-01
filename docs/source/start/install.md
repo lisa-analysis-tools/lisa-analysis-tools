@@ -10,7 +10,7 @@ this one.
 |---|---|
 | Linux, or a Mac with an Apple processor | install from source (next section) |
 | Windows | do the same inside [WSL2](https://learn.microsoft.com/windows/wsl/install), Microsoft's Linux for Windows |
-| a Mac with an Intel processor | the same, but `SKIP_PHENTAX=1 bash LISAanalysistools/install.sh`. This leaves out one waveform of massive black holes: it needs a version of JAX that does not exist for this processor |
+| a Mac with an Intel processor | the same with two changes. Write `numba` at the end of the `conda create` line: pip has it no longer for this processor. And `SKIP_PHENTAX=1 bash LISAanalysistools/install.sh`. This leaves out one waveform of massive black holes: it needs a version of JAX that does not exist for this processor |
 | you want to follow the workshop | use its container, which has everything in it: [the instructions](https://github.com/lisa-analysis-tools/LATW/blob/dev/INSTALL.md) |
 
 Python 3.12 or newer is needed. A GPU is not.

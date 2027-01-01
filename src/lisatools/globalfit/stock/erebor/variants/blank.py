@@ -7,17 +7,17 @@ or drive the fit as a generator with ``fit.sample()``.
 
 Usage::
 
-    from eryn.prior import uniform_dist
+    from eryn.priors import UniformDistribution
     from lisatools.globalfit.stock import erebor
 
-    fit = erebor.blank(nwalkers=4, ntemps=2)
+    fit = erebor.blank(nwalkers=4, ntemps=1)
 
     def my_move(model, state):
         aca = model.analysis_container_arr   # read residual, adjust, write back
         return state, None
 
     fit.add_branch(
-        "line", ndim=2, priors={0: uniform_dist(1e-3, 8e-3), 1: uniform_dist(0, 1)},
+        "line", ndim=2, priors={0: UniformDistribution(1e-3, 8e-3), 1: UniformDistribution(0, 1)},
         moves=[my_move],
     )
     fit.run()   # the added branch is stored by the default storage machinery
@@ -176,14 +176,14 @@ class BlankGlobalFit(EreborFit):
     Example:
         .. code-block:: python
 
-            from eryn.prior import uniform_dist
+            from eryn.priors import UniformDistribution
             from lisatools.globalfit.stock import erebor
 
             def nudge(model, state):
                 return state, None
 
-            fit = erebor.blank(nwalkers=4, ntemps=2, include_noise=True)
-            fit.add_branch("line", ndim=1, priors={0: uniform_dist(0.0, 1.0)},
+            fit = erebor.blank(nwalkers=4, ntemps=1, include_noise=True)
+            fit.add_branch("line", ndim=1, priors={0: UniformDistribution(0.0, 1.0)},
                            moves=[nudge])
             for model, state in fit.sample(iterations=3, store=False):
                 print(state.log_like.shape)

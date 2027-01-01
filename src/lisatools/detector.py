@@ -1956,7 +1956,7 @@ def get_default_lisa_model_from_str(model: str) -> LISAModel:
     """
     if model not in __stock_list_models_name__:
         raise ValueError(
-            "Requested string model is not available. See lisatools.detector documentation."
+            f"There is no noise model {model!r}. The names are: {', '.join(__stock_list_models_name__)}."
         )
     return globals()[model]
 

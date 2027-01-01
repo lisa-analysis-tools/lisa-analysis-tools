@@ -84,6 +84,8 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 
 - Wheels for CUDA 13. (#110)
 - Extras `gb`, `mbhb`, `globalfit`, `mojito`, `plot` and `all`. (#113)
+- On a Mac with an Intel processor, `install.sh` asks for `numba` at once. It stopped after minutes, with
+  the error of another package.
 - For groups that work in a fork: `install.sh` takes single packages from it, a weekly report says
   what is in conflict, and a page has the commands. (#140)
 
@@ -118,6 +120,10 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `GBAETWaveform` returned the channel X as its third channel, not T. (#114)
 - `generate_noise_fd` works without the argument `func`, and a noise model refuses an unknown `unit`.
   (#156)
+- A misspelt `stochastic_params`, for example `stochastic_param`, is an error. The curve came out without the
+  galactic foreground, without a word. Years in place of seconds give a warning.
+- Errors about an unknown noise model or curve list the names. Those about two grids, two numbers of
+  channels, a folder in place of a store, or a store with other kinds of sources say what to change.
 - `lisatools.has_backend` answers for `"cuda"` and `"gpu"`, and says `False` for a backend that does
   not load. (#113)
 - Noise curves on a Fourier grid no longer print warnings about a division by zero, also with the

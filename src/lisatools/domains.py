@@ -688,8 +688,8 @@ class DomainBase:
             DomainBase: ``self`` (or the copy when ``copy=True``).
 
         Raises:
-            ValueError: If ``sign`` is not +1 / -1, the settings classes differ,
-                the grid spacings differ, or a WDM template box does not fit.
+            ValueError: If ``sign`` is not +1 / -1, the settings classes or the numbers of
+                channels differ, the grid spacings differ, or a WDM template box does not fit.
             TypeError: If ``template`` is not a :class:`DomainBase`.
         """
         if sign not in (+1, -1):
@@ -709,6 +709,10 @@ class DomainBase:
             raise ValueError(
                 f"Template domain ({type(t_settings).__name__}) does not match "
                 f"data domain ({type(s_settings).__name__})."
+            )
+        if template.nchannels != target.nchannels:
+            raise ValueError(
+                f"The template has {template.nchannels} channel(s), and the data have {target.nchannels}."
             )
 
         if isinstance(s_settings, FDSettings):

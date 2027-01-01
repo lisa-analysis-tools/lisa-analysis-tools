@@ -15,10 +15,10 @@ Priors
     :exclude-members: AmplitudeFrequencySNRPrior, AmplitudeFromSNR, GBPriorWrap, map_input, log_det_J
 
 .. automodule:: lisatools.sampling.f0_mchirp_prior
-
-.. automodule:: lisatools.sampling.gb_two_groups
     :members:
     :show-inheritance:
+
+.. automodule:: lisatools.sampling.gb_two_groups
     :members:
     :show-inheritance:
 

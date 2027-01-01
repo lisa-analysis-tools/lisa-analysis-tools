@@ -70,6 +70,11 @@ def metropolis(model, state):
     return state, accepted
 ```
 
+**The size of the steps** decides how well this samples. Change one parameter at a time until `view.log_like` is
+lower by one half: the change is a good step, or a little too large if the parameters depend on each other. Count
+the accepted steps. Between a fifth and a half of them is good. If it is one in a hundred, the chain hardly moves,
+and its spread means nothing.
+
 The view does the bookkeeping of one branch:
 
 | Call | What you get |

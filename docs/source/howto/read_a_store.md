@@ -239,7 +239,7 @@ only for some iterations, to save space. `run["gb"].kept_iterations()` lists the
 
 For sources, ask for the signal-to-noise ratio: `samples(inner_products=True)` adds the columns
 `d_h` and `h_h`, and the square root of `h_h` is the optimal ratio. Branches that you added
-yourself do not have them.
+yourself do not have them, and no `acceptance` either: count the accepted steps in your move.
 
 ## 5. The noise and the grid
 

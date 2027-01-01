@@ -139,6 +139,14 @@ echo ""
 # Base build deps
 # ----------------------------------------------------------------------
 if [ "$PULL_ONLY" != "1" ]; then
+    # pip has no numba for a Mac with an Intel processor any more, and compiling it fails after minutes
+    if [ "$(uname -sm)" = "Darwin x86_64" ] && ! python -c "import numba" 2>/dev/null; then
+        echo "ERROR: on a Mac with an Intel processor, install numba with conda first:" >&2
+        echo "         conda install -c conda-forge --override-channels numba" >&2
+        exit 1
+    fi
+    # The first start of cmake can take longer on a Mac than the build is ready to wait
+    cmake --version || true
     pip install --upgrade pip
     pip install \
         scikit_build_core uv uv_build setuptools_scm pybind11 nanobind \

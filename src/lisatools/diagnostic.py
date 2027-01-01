@@ -232,11 +232,19 @@ def inner_product(
 
     else:
         if psd.basis_settings != basis:
-            raise ValueError("PSD basis is not equivalent to signal basis.")
+            raise ValueError(
+                "PSD basis is not equivalent to signal basis: the noise is on another grid "
+                f"({type(psd.basis_settings).__name__}, shape {psd.basis_settings.basis_shape_active}) than the "
+                f"signal ({type(basis).__name__}, shape {basis.basis_shape_active}). Make both with the same "
+                "settings object."
+            )
         
         for i in list(psd.channel_shape):
             if i != nchannels:
-                raise ValueError("Number of channels in PSD not equal to number of channels in signal.")
+                raise ValueError(
+                    "Number of channels in PSD not equal to number of channels in signal: "
+                    f"{type(psd).__name__} has {i}, and the signal has {nchannels}."
+                )
 
     operational_sets = []
 
