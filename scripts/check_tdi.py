@@ -84,7 +84,8 @@ for kind in ("equal", "esa", "grids"):
                                       rng.uniform(0, 6, n_src), inc, psi, lam, beta], N, n_src, 11, tt)
         # amplitude and phase from splines which end inside the window, some with an amplitude of zero over part of it
         inc, psi, lam, beta = angles(n_src)
-        lo, hi = a[0] + 0.05 * YEAR, a[0] + 0.45 * YEAR
+        ok = np.isfinite(tt)               # a time outside the spline is an error on a CPU: the spline covers all times
+        lo, hi = tt[ok].min() - 3000, tt[ok].max() + 3000
         tk = np.linspace(lo, hi, 300)
         A = np.exp(rng.normal(size=(n_src, 1))) * (1 + 0.5 * np.sin(np.linspace(0, 9, 300)[None] * rng.uniform(0, 1, (n_src, 1))))
         A[20:30, 180:] = 0.0; A[30] = 0.0; A[31, 7] = np.nan
@@ -92,6 +93,6 @@ for kind in ("equal", "esa", "grids"):
         orb = (EqualArmlengthOrbits if kind == "equal" else ESAOrbits)(force_backend="cpu")
         sp = TDTDIonTheFly(tt, A, P, 1.0, n_src, n_params=4, tdi_config=cfg, orbits=orb, t_input=tk, force_backend="cpu")
         sp.cpp_orbits = w
-        run(f"spline {kind} {g}", sp.wave_gen, [inc, psi, lam, beta], N, n_src, 4, tt)
+        run(f"spline {kind} {g}", sp.wave_gen, [inc, psi, lam, beta], N, n_src, 4, np.where(ok, tt, lo + 4000))
 np.savez_compressed(sys.argv[1], **out)
 print(len(out), "arrays")

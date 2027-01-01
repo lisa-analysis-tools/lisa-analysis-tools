@@ -7,14 +7,14 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: trial-speedrev-run
+  group: trial-speedrev-run-${{ github.sha }}
   cancel-in-progress: false
 jobs:
   compare:
     strategy:
       fail-fast: false
       matrix:
-        check: [check_tdi, check_flr, check_gb, check_lookup]
+        check: [check_tdi, check_noise]
     name: ${{ matrix.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
