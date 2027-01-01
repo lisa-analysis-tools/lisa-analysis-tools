@@ -1,0 +1,32 @@
+im_d_14 run.py --days 14 --moves in_model --start truth --warm 40 --rows 140 --repeats 25
+im_x_14 run.py --days 14 --moves in_model --start truth --warm 1 --rows 140 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+im_d_30 run.py --days 30 --moves in_model --start truth --warm 40 --rows 140 --repeats 25
+im_x_30 run.py --days 30 --moves in_model --start truth --warm 1 --rows 140 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+im_d_91 run.py --days 91 --moves in_model --start truth --warm 40 --rows 140 --repeats 25
+im_x_91 run.py --days 91 --moves in_model --start truth --warm 1 --rows 140 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+im_d_182 run.py --days 182 --moves in_model --start truth --warm 40 --rows 140 --repeats 25
+im_x_182 run.py --days 182 --moves in_model --start truth --warm 1 --rows 140 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+im_d_365 run.py --days 365 --moves in_model --start truth --warm 40 --rows 140 --repeats 25
+im_x_365 run.py --days 365 --moves in_model --start truth --warm 1 --rows 140 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+snr_d_30 run.py --days 30 --snr-scale 0.6831 --moves in_model --start truth --warm 40 --rows 140 --repeats 25
+snr_x_30 run.py --days 30 --snr-scale 0.6831 --moves in_model --start truth --warm 1 --rows 140 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+snr_d_91 run.py --days 91 --snr-scale 0.3922 --moves in_model --start truth --warm 40 --rows 140 --repeats 25
+snr_x_91 run.py --days 91 --snr-scale 0.3922 --moves in_model --start truth --warm 1 --rows 140 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+snr_d_182 run.py --days 182 --snr-scale 0.2774 --moves in_model --start truth --warm 40 --rows 140 --repeats 25
+snr_x_182 run.py --days 182 --snr-scale 0.2774 --moves in_model --start truth --warm 1 --rows 140 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+snr_d_365 run.py --days 365 --snr-scale 0.1958 --moves in_model --start truth --warm 40 --rows 140 --repeats 25
+snr_x_365 run.py --days 365 --snr-scale 0.1958 --moves in_model --start truth --warm 1 --rows 140 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+audit_14 run.py --days 14 --moves in_model --start truth --warm 1 --rows 60 --repeats 25 --audit GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+audit_91 run.py --days 91 --moves in_model --start truth --warm 1 --rows 60 --repeats 25 --audit GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+rj_dup_d run.py --days 14 --moves pe --start dup --rows 300 GB_RJ_TRACE=1
+rj_dup_x run.py --days 14 --moves pe --start dup --rows 300 GB_RJ_TRACE=1 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+rj_truth_d run.py --days 14 --moves pe --start truth --rows 300 GB_RJ_TRACE=1
+rj_truth_x run.py --days 14 --moves pe --start truth --rows 300 GB_RJ_TRACE=1 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+long_d_1 run.py --days 14 --moves search+pe --start empty --rows 1000 --seed 1 --steps 0 GB_RJ_TRACE=1
+long10_d_1 run.py --days 14 --moves search+pe --start empty --nleaves 10 --rows 1000 --seed 1 --steps 0 GB_RJ_TRACE=1
+long_x_1 run.py --days 14 --moves search+pe --start empty --rows 1000 --seed 1 --steps 0 GB_RJ_TRACE=1 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+long10_x_1 run.py --days 14 --moves search+pe --start empty --nleaves 10 --rows 1000 --seed 1 --steps 0 GB_RJ_TRACE=1 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+long_d_2 run.py --days 14 --moves search+pe --start empty --rows 1000 --seed 2 --steps 0 GB_RJ_TRACE=1
+long10_d_2 run.py --days 14 --moves search+pe --start empty --nleaves 10 --rows 1000 --seed 2 --steps 0 GB_RJ_TRACE=1
+long_x_2 run.py --days 14 --moves search+pe --start empty --rows 1000 --seed 2 --steps 0 GB_RJ_TRACE=1 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+long10_x_2 run.py --days 14 --moves search+pe --start empty --nleaves 10 --rows 1000 --seed 2 --steps 0 GB_RJ_TRACE=1 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
