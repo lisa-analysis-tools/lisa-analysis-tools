@@ -616,7 +616,8 @@ class GBNoFgGeneralSettings(EreborGeneralSettings):
             normalization. Default ``True`` (fixed PSD).
         gb_injection_params: Synthetic mode: GB rows ``(N, 9)`` in the GBGPU
             basis ``[A, f0, fdot, fddot, phi0, iota, psi, lam, beta]``.
-            ``None`` -> the stock two-source table.
+            ``None`` -> three binaries in the band
+            (``injections.GB_NO_FG_INJECTION_PARAMS``).
     """
 
     # foreground-free band restriction; env-backed so MIN_FREQ/MAX_FREQ
@@ -645,8 +646,8 @@ class GBNoFgGeneralSettings(EreborGeneralSettings):
     likelihood_source_only: bool = True
     # data_mode="synthetic" injects these GB rows in-process instead of
     # loading the mojito galaxy: ``(num_sources, 9)`` in the GBGPU basis
-    # ``[A, f0, fdot, fddot, phi0, iota, psi, lam, beta]``. None -> the
-    # stock two-source table (injections.GB_INJECTION_PARAMS).
+    # ``[A, f0, fdot, fddot, phi0, iota, psi, lam, beta]``. None -> three
+    # binaries in the band (injections.GB_NO_FG_INJECTION_PARAMS).
     gb_injection_params: typing.Optional[typing.Any] = None
 
 
@@ -778,6 +779,33 @@ def _nth_highest_catalogue_f0(mojito_data_path: str, n_th: int) -> float:
     return float(np.sort(f0[np.argpartition(f0, -n_th)[-n_th:]])[0])
 
 
+#: Inverse temperatures of four galactic-binary chains. Neighbours are close enough to
+#: exchange, and at the hottest a template that the data do not need can leave.
+SMALL_GB_LADDER = (1.0, 0.5, 0.2, 0.05)
+
+
+def default_gb_ladder(ntemps: int) -> np.ndarray:
+    """The inverse temperatures of ``ntemps`` galactic-binary chains.
+
+    With many temperatures: steps of 1.2, and the last one sees hardly anything but the
+    prior (``1e-4``). If these steps do not come down to 0.05 before the last one (fewer
+    than 19 temperatures), the last two would never exchange, so a small ladder runs from
+    1 to 0.05 along :data:`SMALL_GB_LADDER`.
+
+    Args:
+        ntemps: Number of temperatures.
+
+    Returns:
+        np.ndarray: ``(ntemps,)``, falling, the first one 1.
+    """
+    betas = 1.0 / 1.2 ** np.arange(ntemps)
+    if ntemps > 1 and betas[-2] <= SMALL_GB_LADDER[-1]:
+        betas[-1] = 1e-4
+        return betas
+    steps = np.linspace(0, len(SMALL_GB_LADDER) - 1, ntemps)
+    return np.exp(np.interp(steps, range(len(SMALL_GB_LADDER)), np.log(SMALL_GB_LADDER)))
+
+
 def prepare_gb_branch(gb, general_setup, *, data_mode, synthetic_t_start):
     """gb_no_fg-style GB branch prep: band derivation + f0/fdot/nleaves/betas.
 
@@ -794,7 +822,7 @@ def prepare_gb_branch(gb, general_setup, *, data_mode, synthetic_t_start):
     ``center_freq``; FD: the data band or ``fd_bandwidth``); ``oversample``;
     ``nleaves_max`` (:func:`_resolve_nleaves_max` when unset); TDI setup;
     ``initialize_kwargs``; and, when ``betas`` is unset, the GB ladder
-    ``betas = 1 / 1.2**k`` for ``k < ntemps`` with the last rung ``1e-4``.
+    (:func:`default_gb_ladder`).
 
     Args:
         gb (GBNoFgGBSettings): The deepcopied GB block.
@@ -938,9 +966,7 @@ def prepare_gb_branch(gb, general_setup, *, data_mode, synthetic_t_start):
     if gb.betas is None:
         # GB's OWN ladder, sized by the per-branch knob (the engine runs
         # cold-chain only)
-        betas = 1.0 / 1.2 ** np.arange(gb.ntemps)
-        betas[-1] = 1e-4
-        gb.betas = betas
+        gb.betas = default_gb_ladder(gb.ntemps)
     gb.gb_wdm_comp = None
     return gb
 
@@ -1146,12 +1172,12 @@ class GBNoForegroundGlobalFit(EreborFit):
             # In-process GB injection — no external data needed. With no
             # catalogue the true-point seeding in setup_recipe is a no-op
             # and the sampler starts from prior draws / RJ births.
-            from ..injections import GB_INJECTION_PARAMS, SyntheticGBProcessingStep
+            from ..injections import GB_NO_FG_INJECTION_PARAMS, SyntheticGBProcessingStep
 
             params = (
                 gs.gb_injection_params
                 if gs.gb_injection_params is not None
-                else GB_INJECTION_PARAMS
+                else GB_NO_FG_INJECTION_PARAMS
             )
             # Follow the run's compute setup. This used to be pinned to
             # "cpu", which was harmless when the injection was a legacy
