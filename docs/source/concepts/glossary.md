@@ -1,6 +1,7 @@
 # Glossary
 
-Words that these pages use, and that mean something special here.
+Words that these pages use, and that mean something special here. [How the global fit
+works](how_the_global_fit_works.md) explains most of them in one story.
 
 | Word | Meaning |
 |---|---|
