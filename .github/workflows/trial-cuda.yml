@@ -85,34 +85,43 @@ jobs:
                       if a == b and r0.get(n) == r1.get(n): continue
                       print(f"{short(n):72s} {r0.get(n, '-')} -> {r1.get(n, '-')}   {g('all')}   {g('dp')}   {g('div')}   {g('call')}   {g('mem')}")
           EOF
+          ls -la *.o; which cuobjdump
+          cuobjdump -sass -arch sm_90 new.LISAResponse.o 2>&1 | grep -E "Function|error" | head -5
+          cuobjdump -elf -arch sm_90 new.LISAResponse.o 2>&1 | grep -A3 EIATTR_REGCOUNT | head -8
           /opt/python/cp312-cp312/bin/python count.py
-      - name: Build the packages as pip does
+      - name: Build the packages as the wheels are built
         run: |
           set -euo pipefail
-          cd /w; export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH CC=gcc CXX=g++ CUDAHOSTCXX=g++ CUDACXX=$CUDA/bin/nvcc
-          /opt/python/cp312-cp312/bin/python -m venv env; source env/bin/activate
-          export PIP_CONSTRAINT=/w/lat/constraints/sprint.txt CUDAFLAGS="--threads 2"
+          cd /w; /opt/python/cp312-cp312/bin/python -m venv env; source env/bin/activate
+          export PIP_CONSTRAINT=/w/lat/constraints/sprint.txt
           pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants pyyaml requests scipy \
             jsonschema nvidia-ml-py platformdirs pydantic rich tqdm wrapt
-          F=(-C cmake.define.GBT_LAPACKE_DETECT_WITH=AUTO -C "cmake.define.CMAKE_PREFIX_PATH=/usr")
-          for x in "gbt GBT" "lat LISATOOLS" "gbgpu GBGPU" "bbhx BBHX"; do
-            set -- $x; t=$SECONDS
-            pip install -v --no-build-isolation --no-deps ./$1 "${F[@]}" -C cmake.define.$2_WITH_GPU=ON -C cmake.define.$2_CUDA_ARCH="${{ matrix.cuda.arch }}" \
-              > $1.log 2>&1 || { grep -iE "error|regcount" $1.log | head -20; tail -30 $1.log; exit 1; }
-            echo "$1: built in $((SECONDS - t)) s"
+          # the CPU packages with the compiler of the image: the CUDA builds read headers and sources from them
+          for x in "gbt GBT" "lat LISATOOLS" "bbhx BBHX" "gbgpu GBGPU"; do
+            set -- $x
+            pip install --no-build-isolation --no-deps ./$1 -C cmake.define.$2_WITH_GPU=OFF -C cmake.define.GBT_LAPACKE_FETCH=ON > cpu_$1.log 2>&1 || { tail -30 cpu_$1.log; exit 1; }
           done
-          find env -name "*.so" -path "*cuda*" -not -path "*/nvidia*" | xargs ls -la
+          export PATH=$CUDA/bin:$PATH CC=/opt/rh/gcc-toolset-13/root/usr/bin/gcc CXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++
+          export CUDAHOSTCXX=$CXX CUDACXX=$CUDA/bin/nvcc CUDAFLAGS="--threads 2"
+          for x in "gbt GBT" "lat LISATOOLS" "bbhx BBHX" "gbgpu GBGPU"; do
+            set -- $x; t=$SECONDS; rm -rf $1/build
+            pip wheel -v --no-build-isolation --no-deps -w wheels ./$1 -C cmake.define.$2_WITH_GPU=ONLY -C cmake.define.$2_CUDA_ARCH="${{ matrix.cuda.arch }}" \
+              > $1.log 2>&1 || { grep -iE "error|regcount" $1.log | head -20; tail -30 $1.log; exit 1; }
+            echo "$1 for CUDA ${{ matrix.cuda.major }}: built in $((SECONDS - t)) s"
+          done
+          mkdir plug; for w in wheels/*.whl; do python -m zipfile -e $w plug; done
+          find plug -name "*.so" | xargs ls -la
       - name: Do the modules load
         run: |
-          cd /tmp; source /w/env/bin/activate; export LD_LIBRARY_PATH=$CUDA/lib64
-          for so in $(find /w/env -name "*.so" -path "*backend_cuda*"); do
+          cd /w; source env/bin/activate; export LD_LIBRARY_PATH=$CUDA/lib64
+          for so in $(find plug -name "*.so" -path "*cuda*"); do
             python - "$so" <<'EOF'
           import importlib.util, os, sys
           p = sys.argv[1]; n = os.path.basename(p).split(".")[0]
           try:
               m = importlib.util.module_from_spec(importlib.util.spec_from_file_location(n, p)); m.__spec__.loader.exec_module(m)
-              print("loads:", p.split("site-packages/")[1], "set_partners" if any(hasattr(getattr(m, k), "set_partners") for k in dir(m)) else "")
+              print("loads:", p, "set_partners" if any(hasattr(getattr(m, k), "set_partners") for k in dir(m)) else "")
           except Exception as e:
-              print("DOES NOT LOAD:", p.split("site-packages/")[1], repr(e)[:300])
+              print("DOES NOT LOAD:", p, repr(e)[:300])
           EOF
           done
