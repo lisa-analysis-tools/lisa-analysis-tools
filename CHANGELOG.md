@@ -240,6 +240,9 @@ These lines concern things that were never in a released version.
   `gb_ridge_gibbs` and `vgb_ridge_gibbs` now, as the long runs do. A recipe of your own needs them too;
   a warning says so. (#161)
 - `gb_no_fg` with synthetic data had no binary in its band, so that nothing moved. It has three. (#161)
+- A fit whose first map of birth places is empty makes another one after 10 iterations. `all_sources`
+  makes this map in its first iteration, when the noise can still be far too high, and if that hid all
+  galactic binaries, none was looked for again. (#161)
 - `gb_no_fg`, continued or started with binaries, left out the lookup tables and the signal heterodyne
   without a word. An iteration took 100 times longer. `vgb` left out the tables. (#161)
 - **The response to a stochastic background was 4.8 times too weak in TDI 2, and 1.2 times in TDI

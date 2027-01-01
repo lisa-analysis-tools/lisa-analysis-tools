@@ -36668,7 +36668,9 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
     called immediately before ``rj_proposal_distribution`` is read), so the
     decision logic below is what keeps the expensive path off every hit:
 
-    * ``fstat_refit_every <= 0`` (default): fit exactly once, ever.
+    * ``fstat_refit_every <= 0`` (default): fit exactly once, ever. Only an
+      epoch without a peak is followed by another one, after
+      :attr:`_FSTAT_EMPTY_REFIT_EVERY` iterations.
     * otherwise: refit when the REFIT CLOCK has advanced that many ticks
       since the last fit. The clock (:meth:`_fstat_clock`) counts ELAPSED
       global-fit ITERATIONS (the ``gf_iteration`` stamp of the stage
@@ -37562,6 +37564,11 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
             return True
         return False
 
+    #: A move that fits once tries again after so many iterations if it found no peak.
+    #: In a fit that starts with noise from the prior, the first grid is made before the
+    #: noise has come down, and may be empty although the data hold binaries.
+    _FSTAT_EMPTY_REFIT_EVERY = 10
+
     def _fstat_fit_decision(self):
         """Pure decision helper -> ``(action, epoch)``.
 
@@ -37578,7 +37585,9 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
         every propose, the clock would never be consulted and the move could
         never refit out of it.
 
-        With something installed: ``skip`` for a fit-once move, under
+        With something installed: ``skip`` for a fit-once move (unless its
+        epoch has no peak: then the next one comes after
+        ``_FSTAT_EMPTY_REFIT_EVERY`` iterations), under
         ``fstat_refit_only_forced``, or while the refit clock is within
         ``fstat_refit_every`` of the last fit; else ``fit`` of the next
         epoch. With nothing installed: ``fit`` epoch 0 on an empty root, a
@@ -37593,8 +37602,11 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
         """
         if (self.rj_proposal_distribution is not None
                 or getattr(self, "_fstat_zero_peak_epoch", None) is not None):
-            if self.fstat_refit_every <= 0:
-                return "skip", self._fstat_epoch
+            every = self.fstat_refit_every
+            if every <= 0:
+                if getattr(self, "_fstat_zero_peak_epoch", None) is None:
+                    return "skip", self._fstat_epoch
+                every = self._FSTAT_EMPTY_REFIT_EVERY
             if getattr(self, "fstat_refit_only_forced", False):
                 # the galfor ratchet owns the refit clock: only a nudge's
                 # HARD arm (consumed after this decision) opens an epoch
@@ -37604,8 +37616,7 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
             # reached the cadence in production (starved by full_pe
             # random_choice, the short gb_search stage, and per-launch
             # resets).
-            if (self._fstat_clock() - self._fstat_last_fit_hit
-                    < self.fstat_refit_every):
+            if self._fstat_clock() - self._fstat_last_fit_hit < every:
                 return "skip", self._fstat_epoch
             return "fit", (self._fstat_epoch or 0) + 1
         k_latest = self._latest_epoch()
