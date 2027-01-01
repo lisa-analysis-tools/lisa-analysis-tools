@@ -1,0 +1,52 @@
+# A trial, not for merging: results of two states of the code on random and on extreme inputs.
+name: Trial, review of fewer-evaluations, comparison
+on:
+  push:
+    branches: [trial-speedrev-run]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: trial-speedrev-run
+  cancel-in-progress: false
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [check_tdi, check_flr, check_gb, check_lookup]
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    env: { OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", JAX_PLATFORMS: cpu, GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: Install
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q; sudo apt-get install -y -q liblapacke libopenmpi-dev openmpi-bin > /dev/null
+          gh run download 53111173959 -R ${{ github.repository }} -n wheels -D wheels
+          python -m venv base; B=base/bin/python
+          git clone -q https://github.com/lisa-analysis-tools/lisa-analysis-tools.git lat; git -C lat checkout -q e0ca8bc0
+          export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
+          $B -m pip install -q numpy h5py lisaconstants pyyaml requests scipy jsonschema matplotlib seaborn corner chainconsumer nvidia-ml-py platformdirs pydantic rich tqdm wrapt \
+            multispline numba astropy pandas jax pytest phentax mpi4py mpmath
+          $B -m pip install -q --no-deps wheels/base/*.whl
+          SITE=$($B -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+          for v in old new; do
+            $B -m venv env_$v; echo $SITE > $(env_$v/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/shared.pth
+            env_$v/bin/python -m pip install -q --no-deps --ignore-installed wheels/$v/*.whl
+          done
+      - name: Compare
+        run: |
+          set -o pipefail
+          for v in old new; do env_$v/bin/python -W ignore scripts/${{ matrix.check }}.py $v.npz 2>&1 | tail -40; ls -la $v.npz; done
+          base/bin/python scripts/compare.py old.npz new.npz | tee ${{ matrix.check }}.txt
+          env_new/bin/python -W ignore scripts/same_state.py new.npz ${{ matrix.check }} | tee -a ${{ matrix.check }}.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: "${{ matrix.check }}", path: "${{ matrix.check }}.txt" }
