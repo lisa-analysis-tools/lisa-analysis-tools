@@ -351,7 +351,7 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
             int base_link = tdi_config.tdi_base_link[unit_i];
             int base_link_index = orbits.get_link_ind(base_link);
             int channel = tdi_config.channels[unit_i];
-            double sign = tdi_config.tdi_signs_in[unit_i];
+            double sign = is_okay ? tdi_config.tdi_signs_in[unit_i] : 0.0;
             delay = t;
             for (int sub_i = 0; sub_i < unit_length; sub_i += 1)
             {
@@ -454,7 +454,6 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
             interp_single(&link_delayed_out, input, half_point_count, integer_delay, fraction, A_arr, deps, E_arr, start_input_ind);
 
             link_delayed_out *= sign;
-            if (!is_okay) link_delayed_out = 0.0;
 
             // if ((channel == 0) && (unit_i == 2) & (i > 237790)){
 
@@ -775,10 +774,9 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
             interp(&hp_del_rec, &hc_del_rec, input, half_point_count, integer_delay_rec, fraction_rec, A_arr, deps, E_arr, start_input_ind, i, link_i);
             interp(&hp_del_em, &hc_del_em, input, half_point_count, integer_delay_em, fraction_em, A_arr, deps, E_arr, start_input_ind, i, link_i);
 
-            pre_factor = 1. / (1. - k_dot_n);
+            pre_factor = (is_okay ? 1. : 0.) / (1. - k_dot_n);
             large_factor = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
             y_gw[batch_ind * NLINKS * num_delays + link_i * num_delays + i] = pre_factor * large_factor;
-            if (!is_okay) y_gw[batch_ind * NLINKS * num_delays + link_i * num_delays + i] = 0.0;
             CUDA_SYNC_THREADS;
         }
     }
