@@ -283,10 +283,9 @@ Cold lnL per walker per row (`global_fit/log_like[:, 0, 0, :]`), max / mean
 - A resume's "initial log likelihood (after recipe setup)" must match the
   stored last row within ~1 nat per walker; tens to hundreds = a time /
   frame / residual bug in a changed waveform path (the EMRI full->direct
-  switch was ~0.2 nat per walker). Nothing checks this automatically:
-  `setup_acs(rebuild_residuals=True)` overwrites `state.log_like` on resume
-  with no stored-vs-recomputed guard, so diff the lines against the stored
-  row by hand on every relaunch that changed a waveform path.
+  switch was ~0.2 nat per walker). Every resume compares them
+  (`run_record.check_log_like`): grep `log-likelihood of the last row`. The line
+  has the largest difference; it is a WARNING above 1, and the run goes on.
 
 ### 3.4 The GB population
 

@@ -335,7 +335,8 @@ class GeneralSettings(Settings):
         on_other_data: What to do when a store would be continued with other
             data, or on another grid, than it was made with: ``"refuse"``
             (default) or ``"warn"``. See
-            :func:`~lisatools.globalfit.run_record.check_data`.
+            :func:`~lisatools.globalfit.run_record.check_data` and
+            :func:`~lisatools.globalfit.run_record.check_log_like`.
         hdf_compression: Store dataset compression. Default ``"gzip"``.
         hdf_compression_opts: Compression level. Default 4.
         nwalkers: Walkers (the stock fits: env ``NWALKERS``; production 4).

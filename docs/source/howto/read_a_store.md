@@ -308,6 +308,11 @@ the light travel times. Its `README` lists what is missing. The samples are in i
 A fit can only be continued with the data that its file was made with. If you are sure that other data
 are right, set `fit.general.on_other_data = "warn"`.
 
+Each start also computes the log-likelihood of the last stored iteration anew. The log has the largest
+difference from the stored one, with a warning if it is above 1: then the data, the noise or the
+templates are not computed as before. The run goes on. It stops only for synthetic data in a file from a
+version that did not record its data.
+
 ## 8. Do the walkers agree?
 
 Two sets of walkers should describe the same sky:
