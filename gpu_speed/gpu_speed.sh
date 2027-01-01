@@ -1,28 +1,36 @@
 #!/bin/bash
-# How much faster is the GPU code of the galactic binaries if nvcc may optimize across source files?
+# How much faster is the GPU code of a global fit if nvcc may optimize across source files, and with
+# fewer evaluations of amplitude and phase in the response? Times every call that costs time on the
+# GPU in a long run, with the settings of the launchers, for each variant of the code.
 #
-#   bash gpu_speed.sh WORKDIR        (the two .py files must lie next to it)
+#   bash gpu_speed.sh WORKDIR        (the three .py files must lie next to it)
 #
-# Run it on a node with one GPU and access to the internet, after gpu_check.sh, with the CUDA module
-# loaded and the environment of gpu_check.sh active (conda activate gpucheck). That environment is
-# only read: every variant is built from its own clones into an environment of its own in WORKDIR,
-# which must be new or empty. About 20 minutes. Send back WORKDIR/speed.txt; if something failed,
-# the folder WORKDIR/logs as well. Then WORKDIR can be deleted.
+# Run it on a node with one GPU, 8 cores or more and access to the internet, after gpu_check.sh, with
+# the CUDA module loaded and the environment of gpu_check.sh active (conda activate gpucheck). That
+# environment is only read: every variant is built from its own clones into an environment of its own
+# in WORKDIR, which must be new or empty. About 30 minutes. Send back WORKDIR/speed.txt and
+# WORKDIR/speed.json; if something failed, the folder WORKDIR/logs as well. Then delete WORKDIR.
 #
 # The variants, all for the architecture of this GPU only, from the same sources:
 #   now         as the packages are built today: every .cu file on its own
 #   lto         the same with the new build options *_CUDA_LTO: optimized across files at the link
-#   whole       the GPU code of GBGPU as one file, without -rdc
+#   fewer       built as "now", but the response evaluates half of the amplitudes and phases, and
+#               each light travel time once (branch tdi-fewer-evaluations of lisatools)
+#   fewer-lto   both
+#   whole       "now", but all GPU code of GBGPU compiled as one file, without -rdc
 #   raw         one kernel, the TDI on the fly, compiled by CuPy (cupy.RawModule)
 #   raw-direct  the same without virtual methods for the amplitude and phase of the binary
-#   now-again   "now" once more at the end: what differs between the two is noise
+#   now-again   three calls of "now" once more at the end: what differs is noise of the machine
+# A call is timed only for the variants that can change it. FastEMRIWaveforms is not needed: the
+# EMRI calls get ready-made amplitudes and phases. All data are synthetic.
 #
+# VARIANTS="now lto" builds only these; "now" is always needed.
 # ONE_BUILD=1 builds one after the other, for a node with little memory.
 # TEST_WITHOUT_GPU=1 is for trying the script: it builds for ARCH (default 90) if there is an nvcc,
 # and runs a few small calls on the CPU.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
-for f in speed_calls.py raw_module.py; do [ -f "$HERE/$f" ] || { echo "$f is missing next to this script"; exit 1; }; done
+for f in speed_calls.py speed_table.py raw_module.py; do [ -f "$HERE/$f" ] || { echo "$f is missing next to this script"; exit 1; }; done
 W=${1:?usage: gpu_speed.sh WORKDIR}; mkdir -p "$W" || exit 1; W=$(cd "$W" && pwd)
 [ -z "$(ls -A "$W")" ] || { echo "$W is not empty"; exit 1; }
 TEST=${TEST_WITHOUT_GPU:-0}
@@ -69,21 +77,32 @@ say "architecture $A, $CORES cores"
 
 # ---- 2. the sources
 get() {  # repository, branch
-    git clone -q --depth 1 -b "$2" "https://github.com/lisa-analysis-tools/$1.git" "$W/src/$1" 2> "$L/clone_$1.log" || stop "clone_$1"
+    git clone -q --depth 10 -b "$2" "https://github.com/lisa-analysis-tools/$1.git" "$W/src/$1" 2> "$L/clone_$1.log" || stop "clone_$1"
     say "$1 $2 $(git -C "$W/src/$1" rev-parse --short HEAD)"
 }
 get GPUBackendTools device-lto
-get lisa-analysis-tools device-lto
-get GBGPU trial-device-lto          # device-lto, and the option to compile all in one file
+get lisa-analysis-tools trial-lto-fewer      # the option of device-lto, then the commits of tdi-fewer-evaluations
+get GBGPU trial-device-lto                   # device-lto, and the option to compile all in one file
+mv "$W/src/lisa-analysis-tools" "$W/src/lisatools-fewer"
+git clone -q "$W/src/lisatools-fewer" "$W/src/lisatools" 2> /dev/null && git -C "$W/src/lisatools" checkout -q \
+    "$(git -C "$W/src/lisatools" log --format=%H --grep='^Build option LISATOOLS_CUDA_LTO' -1)" || stop clone_lisa-analysis-tools
+say "lisatools without them: $(git -C "$W/src/lisatools" log -1 --format='%h %s')"
+VARIANTS=${VARIANTS:-now lto fewer fewer-lto whole}
 
-# ---- 3. one environment for each variant. It sees the packages of the active environment, but not
-# its editable installs: those are found through .pth files, which Python does not read for a folder
-# that is itself named in a .pth file.
+# ---- 3. one environment for each variant. It sees the packages of the active environment. Editable
+# installs are found through .pth files, which Python does not read for a folder that is itself named
+# in a .pth file: those of Eryn, BBHx, phentax are copied, those of the three packages here are not.
 SITE=$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
-ERYN=$(python -c 'import eryn, os; print(os.path.dirname(os.path.dirname(eryn.__file__)))' 2> /dev/null) || stop eryn
-for v in now lto whole; do
+{ echo "$SITE"
+  for f in "$SITE"/*.pth; do
+      case $(basename "$f" | tr '[:upper:]' '[:lower:]') in
+          *lisaanalysistools* | *lisatools* | *gbgpu* | *gpubackendtools* | distutils-precedence.pth) ;;
+          *) cat "$f"; echo ;;
+      esac
+  done; } > "$W/shared.pth"
+for v in $VARIANTS; do
     "$BASE" -m venv "$W/env_$v" > "$L/env_$v.log" 2>&1 || stop "env_$v"
-    printf '%s\n%s\n' "$SITE" "$ERYN" > "$("$W/env_$v/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/shared.pth"
+    cp "$W/shared.pth" "$("$W/env_$v/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/shared.pth"
     # link-time optimization needs CMake 3.25
     "$W/env_$v/bin/python" -m pip install -q --ignore-installed --no-deps "cmake>=3.25" ninja >> "$L/env_$v.log" 2>&1 || stop "env_$v"
 done
@@ -101,60 +120,72 @@ build() {  # name, environment, repository, prefix of the options, further optio
         -C cmake.define.GBT_LAPACKE_DETECT_WITH="${GBT_LAPACKE_DETECT_WITH:-PKGCONFIG}" ${flags[@]+"${flags[@]}"} \
         > "$L/build_$name.log" 2>&1 || { touch "$L/failed_$name"; return 1; }
     local so; so=$(find "$W/build_$name" -name '*.so' -path '*cuda*' | head -1)
-    say "$name: built in $((SECONDS - t)) s, GPU module $(du -k "$so" 2> /dev/null | cut -f1) KiB, $(grep -q -- '-dlto' "$W/build_$name/build.ninja" && echo with || echo without) -dlto"
+    say "$name: built in $((SECONDS - t)) s, GPU module $(du -k "${so:-/dev/null}" | cut -f1) KiB, $(grep -q -- '-dlto' "$W/build_$name/build.ninja" && echo with || echo without) -dlto"
 }
 into() {  # wheel, environments
     local name=$1 v; shift
     for v in "$@"; do
-        "$W/env_$v/bin/python" -m pip install -q --no-deps --ignore-installed "$W/wheels/$name"/*.whl >> "$L/env_$v.log" 2>&1 || stop "env_$v"
+        "$W/env_$v/bin/python" -m pip install -q --no-deps --ignore-installed "$W/wheels/$name"/*.whl >> "$L/env_$v.log" 2>&1 || return 1
     done
 }
-ok() { for n in "$@"; do [ -e "$L/failed_$n" ] && stop "build_$n"; done; }
-build gbt now GPUBackendTools GBT; ok gbt; into gbt now lto whole      # one .cu file: nothing to gain
-build lisatools now lisa-analysis-tools LISATOOLS & next
-build lisatools-lto lto lisa-analysis-tools LISATOOLS LISATOOLS_CUDA_LTO=ON &
-wait; ok lisatools lisatools-lto; into lisatools now whole; into lisatools-lto lto
-build gbgpu now GBGPU GBGPU & next
-build gbgpu-lto lto GBGPU GBGPU GBGPU_CUDA_LTO=ON & next
-build gbgpu-whole whole GBGPU GBGPU GBGPU_CUDA_WHOLE=ON &
-wait; ok gbgpu; into gbgpu now
-[ -e "$L/failed_gbgpu-lto" ] && say "gbgpu-lto could not be built, see logs/build_gbgpu-lto.log" || into gbgpu-lto lto
-[ -e "$L/failed_gbgpu-whole" ] && say "gbgpu-whole could not be built, see logs/build_gbgpu-whole.log" || into gbgpu-whole whole
+build gbt now GPUBackendTools GBT || stop build_gbt
+into gbt $VARIANTS || stop env_now      # one .cu file: nothing to gain from the optimization across files
+for v in $VARIANTS; do
+    src=lisatools; o=; g=
+    case $v in *lto) o=LISATOOLS_CUDA_LTO=ON; g=GBGPU_CUDA_LTO=ON;; whole) g=GBGPU_CUDA_WHOLE=ON;; esac
+    case $v in fewer*) src=lisatools-fewer;; esac
+    # GBGPU compiles the sources of the lisatools that is installed in its environment; the one of
+    # "whole" is the one of "now"
+    { if [ $v = whole ]; then
+          until [ -e "$L/ready_now" ] || [ -e "$L/failed_now" ]; do sleep 2; done; into lisatools-now whole
+      else
+          build lisatools-$v $v $src LISATOOLS $o && into lisatools-$v $v && touch "$L/ready_$v"
+      fi && build gbgpu-$v $v GBGPU GBGPU $g && into gbgpu-$v $v || touch "$L/failed_$v"; } & next
+done
+wait
+[ -e "$L/failed_now" ] && stop "build_$([ -e "$L/failed_lisatools-now" ] && echo lisatools || echo gbgpu)-now"
 
 # ---- 5. the calls
 export GB_LOOKUP_TABLE_DIR=$W/tables; mkdir "$GB_LOOKUP_TABLE_DIR"
 cd "$W" || exit 1
 S=$W/src
-calls() {  # variant, environment, further arguments
-    local v=$1 env=$2; shift 2
-    "$W/env_$env/bin/python" -W ignore "$HERE/speed_calls.py" run "$v" --out "$W/results" --testbox "$S/lisa-analysis-tools/scripts/gb" \
-        --packages "$W/env_$env" --backend "$BACKEND" $QUICK "$@" > "$L/run_$v.log" 2>&1
+calls() {  # variant, environment, log, further arguments
+    local v=$1 env=$2 name=$3 log=$L/$3.log t=$SECONDS; shift 3
+    ${RUN_IN[@]+"${RUN_IN[@]}"} "$W/env_$env/bin/python" -W ignore "$HERE/speed_calls.py" "$v" --out "$W/results" \
+        --lisatools "$S/lisatools" --packages "$W/env_$env" --backend "$BACKEND" $QUICK "$@" > "$log" 2>&1
     local code=$?
-    say "calls of '$v': exit $code, $(grep -c ' ms$' "$L/run_$v.log") times"; grep '^== ' "$L/run_$v.log" >> "$OUT"
-    [ $code = 0 ] || tail -12 "$L/run_$v.log" | cut -c1-300 >> "$OUT"
+    say "$name: exit $code, $(grep -c ' ms$' "$log") times, $((SECONDS - t)) s"; grep '^== ' "$log" >> "$OUT"
+    [ $code = 0 ] || tail -12 "$log" | cut -c1-300 >> "$OUT"
 }
-calls now now
-[ -e "$L/failed_gbgpu-lto" ] || calls lto lto
-[ -e "$L/failed_gbgpu-whole" ] || calls whole whole
+RUN_IN=()
+for v in $VARIANTS; do
+    if [ -e "$L/failed_$v" ]; then say "'$v' could not be built, see logs/build_lisatools-$v.log and build_gbgpu-$v.log"; else calls $v $v run_$v; fi
+done
 if [ "$TEST" = 1 ]; then
     say "raw, raw-direct: left out, they need a GPU"
 else
     for v in raw raw-direct; do
-        calls $v now --cutils "$S/GPUBackendTools/src/gpubackendtools/cutils" "$S/lisa-analysis-tools/src/lisatools/cutils" "$S/GBGPU/src/gbgpu/cutils"
+        calls $v now run_$v --cutils "$S/GPUBackendTools/src/gpubackendtools/cutils" "$S/lisatools/src/lisatools/cutils" "$S/GBGPU/src/gbgpu/cutils"
     done
 fi
-calls now-again now
-{ echo; "$W/env_now/bin/python" "$HERE/speed_calls.py" table "$W/results"; echo; } 2>&1 | tee -a "$OUT"
+calls now-again now run_now-again
 
-# ---- 6. what the time goes into, if the profiler of CUDA is there
-if [ "$TEST" != 1 ] && command -v nsys > /dev/null; then
-    timeout 600 nsys profile -t cuda -o "$W/profile" "$W/env_now/bin/python" -W ignore "$HERE/speed_calls.py" run profile \
-        --out "$W/results" --testbox "$S/lisa-analysis-tools/scripts/gb" --backend "$BACKEND" > "$L/profile.log" 2>&1
-    say "profile of 'now': exit $?; kernels first, then the calls to CUDA"
-    for report in cuda_gpu_kern_sum cuda_api_sum; do
-        nsys stats -q -r $report --format csv "$(ls "$W"/profile.*rep | head -1)" 2>> "$L/profile.log" | grep . | head -14 | cut -c1-220 >> "$OUT"
-    done
+# ---- 6. what the time goes into, if the profiler of CUDA is here
+if command -v nsys > /dev/null; then
+    profile() {  # variant, its parts
+        local v=$1 report; shift
+        "$W/env_$v/bin/python" -m pip install -q --no-deps nvtx > "$L/nvtx_$v.log" 2>&1      # if CuPy has no named ranges
+        RUN_IN=(nsys profile -t cuda,nvtx --sample=none --cpuctxsw=none -o "$W/profile_$v")
+        calls $v $v profile_$v --profile --parts "$@"; RUN_IN=()
+        report=$(ls "$W/profile_$v".*rep 2> /dev/null | head -1)
+        nsys export --type sqlite -o "$W/profile_$v.sqlite" "$report" >> "$L/profile_$v.log" 2>&1 &&
+            "$W/env_now/bin/python" "$HERE/speed_table.py" profile "$W/profile_$v.sqlite" "$W/results/profile_$v.json" >> "$L/profile_$v.log" 2>&1 ||
+            { say "no profile of '$v':"; tail -5 "$L/profile_$v.log" | cut -c1-300 >> "$OUT"; }
+    }
+    profile now tdi gb spline emri sobbh mbh noise
+    [ -d "$W/env_fewer-lto" ] && [ ! -e "$L/failed_fewer-lto" ] && profile fewer-lto tdi gb
 else
-    say "no profile: nsys is not here"
+    say "no profile: nsys is not here. The column 'idle' stays empty; 'fixed' is the measure for what is not computing"
 fi
+{ echo; "$W/env_now/bin/python" "$HERE/speed_table.py" table "$W/results" "$W/speed.json"; echo; } 2>&1 | tee -a "$OUT"
 say "done in $(( (SECONDS - START) / 60 )) minutes"
