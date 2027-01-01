@@ -31,7 +31,8 @@ jobs:
           python -m venv base; B=base/bin/python
           $B -m pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants pyyaml requests scipy \
             jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt
-          F=(-C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG)
+          F=(-C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG)   # the packages run on other machines than this one: no "native"
+          for m in GBT LISATOOLS GBGPU BBHX; do F+=(-C cmake.define.${m}_MARCH=x86-64-v3); done
           export PATH=$PWD/base/bin:$PATH; mkdir -p wheels/base wheels/old wheels/new
           $B -m pip wheel -q --no-build-isolation --no-deps -w wheels/base ./eryn
           $B -m pip wheel -q --no-build-isolation --no-deps -w wheels/base ./gbt "${F[@]}" -C cmake.define.GBT_WITH_GPU=OFF
@@ -52,70 +53,3 @@ jobs:
           find wheels -type f | xargs ls -la
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: wheels, path: ~/w/wheels }
-  stack:
-    runs-on: ubuntu-latest
-    container: quay.io/pypa/manylinux_2_28_x86_64
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix: { cuda: [{ v: 13-0, d: "13.0", archs: "75 80 90" }, { v: 12-4, d: "12.4", archs: "70 80" }] }
-    defaults: { run: { shell: bash } }
-    env: { V: "${{ matrix.cuda.v }}", CUDA: "/usr/local/cuda-${{ matrix.cuda.d }}" }
-    steps:
-      - name: Compilers and sources
-        run: |
-          dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
-          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V libcusparse-devel-$V libcublas-devel-$V
-          dnf config-manager --set-enabled powertools; dnf install -y -q lapack-devel
-          U=https://github.com/lisa-analysis-tools; mkdir -p /w; cd /w
-          git clone -q $U/lisa-analysis-tools.git lat_new; git clone -q $U/GBGPU.git gbgpu_new; git clone -q $U/BBHx.git bbhx_new; git clone -q -b tidy $U/GPUBackendTools.git gbt
-          for r in lat gbgpu bbhx; do cp -r ${r}_new ${r}_old; done
-          git -C lat_old checkout -q f990cc1d; git -C lat_new checkout -q e0ca8bc0; git -C gbgpu_old checkout -q 12fa78cc; git -C gbgpu_new checkout -q 7a0a410
-          git -C bbhx_old checkout -q 94f4e74; git -C bbhx_new checkout -q 855ba8c
-      - name: Frames
-        run: |
-          set -uo pipefail
-          cd /w; export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH
-          G=(); for a in ${{ matrix.cuda.archs }}; do G+=("--generate-code=arch=compute_$a,code=[sm_$a]"); done
-          # the register limits of the build files, as they are
-          grep -rn "maxrregcount\|nvlink\|Xnvlink" lat_new/CMakeLists.txt lat_new/src/lisatools/cutils/CMakeLists.txt gbgpu_new/CMakeLists.txt gbgpu_new/src/gbgpu/cutils/CMakeLists.txt | head -20
-          one() { nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -Xcompiler -fPIC -D__CUDA_COMPILATION__ "${G[@]}" \
-              -I/w/lat_$1/src/lisatools/cutils -I/w/gbt/src/gpubackendtools/cutils -I/w/gbgpu_$1/src/gbgpu/cutils -I/w/bbhx_$1/src/bbhx/cutils -I/usr/include/lapacke -c $2 -o $3 > $3.log 2>&1 || grep -m5 error $3.log; grep -i "warning" $3.log | sort | uniq -c | head -5; }
-          for s in old new; do
-            C=/w/lat_$s/src/lisatools/cutils
-            for f in lat_tdi_on_the_fly lat_spline_tdi_waveform Detector sobbh_lookup_kernel LISAResponse; do one $s $C/$f.cu $s.$f.o & done; wait
-            one $s /w/gbgpu_$s/src/gbgpu/cutils/gb_tdi_on_the_fly.cu $s.gb_tdi_on_the_fly.o &
-            one $s /w/bbhx_$s/src/bbhx/cutils/sobbh_tdi_on_the_fly.cu $s.sobbh_tdi_on_the_fly.o & wait
-          done
-          one new /w/gbt/src/gpubackendtools/cutils/Interpolate.cu Interpolate.o
-          ls -la *.o
-          A=($(echo ${{ matrix.cuda.archs }})); for a in "${A[@]}"; do
-            for s in old new; do
-              nvcc -ccbin g++ -Xcompiler -fPIC -dlink --generate-code=arch=compute_$a,code=[sm_$a] $s.lat_tdi_on_the_fly.o $s.Detector.o $s.gb_tdi_on_the_fly.o Interpolate.o -o $s.dlink.$a.o > $s.dlink.$a.log 2>&1; echo "dlink $s $a: $?"; head -5 $s.dlink.$a.log
-            done
-          done
-          cat > stack.py <<'PY'
-          import re, subprocess, sys
-          def info(o, arch):
-              e = subprocess.run(["cuobjdump", "-elf", "-arch", arch, o], capture_output=True, text=True).stdout
-              frame, least = {}, {}
-              for m in re.finditer(r"function: ([^\s(]+)[^\n]*?\n?[^\n]*?frame size: (0x[0-9a-f]+|\d+)", e): frame[m[1]] = int(m[2], 0)
-              for m in re.finditer(r"function: ([^\s(]+)[^\n]*?\n?[^\n]*?min stack size: (0x[0-9a-f]+|\d+)", e): least[m[1]] = int(m[2], 0)
-              return frame, least, e
-          def short(n): return subprocess.run(["c++filt", n], capture_output=True, text=True).stdout.split("(")[0].strip()[-80:]
-          keep = re.compile("xI0")
-          for arch in sys.argv[1:]:
-              print(f"\n== sm_{arch}: bytes of stack of each function, old -> new (frame; least needed)")
-              for f in ("lat_tdi_on_the_fly", "Detector", "lat_spline_tdi_waveform", "sobbh_lookup_kernel", "LISAResponse", "gb_tdi_on_the_fly", "sobbh_tdi_on_the_fly", f"dlink.{arch}"):
-                  (f0, l0, e0), (f1, l1, e1) = (info(f"{s}.{f}.o", f"sm_{arch}") for s in ("old", "new"))
-                  if not f1: print(f, "no frames read; attributes:", sorted(set(re.findall(r"EIATTR_\w+", e1)))[:30]); continue
-                  for n in sorted(set(f0) | set(f1), key=short):
-                      a, b = (f0.get(n), l0.get(n)), (f1.get(n), l1.get(n))
-                      if (a[0] or b[0] or a[1] or b[1]): print(f"{f:26s} {short(n):80s} {a[0]} -> {b[0]};  {a[1]} -> {b[1]}")
-          PY
-          /opt/python/cp312-cp312/bin/python stack.py ${{ matrix.cuda.archs }}
-          cuobjdump -elf -arch sm_80 new.lat_tdi_on_the_fly.o 2>/dev/null | grep -A3 -m3 "FRAME_SIZE\|STACK" | head -20
-          mkdir -p out; cp *.log out/; for s in old new; do cuobjdump -elf -arch sm_80 $s.lat_tdi_on_the_fly.o > out/$s.lat.elf.txt; cuobjdump -sass -arch sm_80 $s.lat_tdi_on_the_fly.o > out/$s.lat.sass.txt; done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with: { name: "stack-${{ matrix.cuda.v }}", path: /w/out }
