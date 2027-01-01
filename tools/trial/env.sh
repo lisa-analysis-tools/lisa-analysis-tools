@@ -9,7 +9,7 @@ with h5py.File(sys.argv[1] + "/INSTRUMENT/L1/NOISE_stub.h5", "w") as f: f["ltts/
 with h5py.File(sys.argv[1] + "/COMBINED/L1/COMBINED_stub.h5", "w") as f: f["x"] = 0
 PY
 echo "export PATH=$here/stub:\$PATH" > $w/activate
-sed -e "s#^activate.*#activate = $w/activate#" -e "s#^output.*#output = $w/out#" -e "s#^mojito.*#mojito = $w/mojito#" $(dirname $2)/site.cfg > $w/site.cfg
+sed -e "s#^activate.*#activate = $w/activate#" -e "s#^output.*#output = $w/out#" -e "s#^mojito.*#mojito = $w/mojito#" -e "s#^partition .*#partition = two#" -e "s#^partition_two_nodes.*#partition_two_nodes = four#" $(dirname $2)/site.cfg > $w/site.cfg
 python $2 run 3mo --dry --site $w/site.cfg
 f=$w/out/gf_prod_3mo_walkers4; sets=$(sed -n 's/^Settings given with the job: //p' $f/changes.txt)
 env DUMP=$3 PATH=$here/stub:$PATH $sets EMRI_DIRECT_RESPONSE=spline STORE_DIR=$f/ NWALKERS=4 NGPUS=2 bash $f/launcher.sh

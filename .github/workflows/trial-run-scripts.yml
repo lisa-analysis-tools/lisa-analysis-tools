@@ -31,7 +31,7 @@ jobs:
           git clone -q -b gpu_backend https://github.com/BlackHolePerturbationToolkit/FastEMRIWaveforms.git
           export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
           python -m pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants scipy pyyaml requests jsonschema nvidia-ml-py platformdirs pydantic rich tqdm wrapt
-          python -m pip install -q matplotlib seaborn corner chainconsumer multispline numba astropy pandas jax mpi4py mojito mojito-processor scikit-learn "phentax @ git+https://github.com/asantini29/phentax.git"
+          python -m pip install -q matplotlib seaborn corner chainconsumer multispline numba astropy pandas jax mpi4py mojito mojito-processor scikit-learn cudakima "phentax @ git+https://github.com/asantini29/phentax.git"
           for x in GPUBackendTools Eryn lat GBGPU BBHx FastEMRIWaveforms; do
             python -m pip install -q --no-build-isolation --no-deps -C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG -e ./$x > build.log 2>&1 || { tail -40 build.log; exit 1; }
             echo "$x $(git -C $x rev-parse --short HEAD) ${SECONDS}s"

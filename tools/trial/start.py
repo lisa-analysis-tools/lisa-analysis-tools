@@ -79,6 +79,7 @@ old_build = d.build_fit
 def build_fit():
     fit = old_build()
     fit.general.gb_injection_params = B3
+    fit.general.t_start = fit.general.synthetic_t_start = 1.0e8    # inside the table of the foreground
     return fit
 
 
