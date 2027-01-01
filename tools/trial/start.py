@@ -66,9 +66,14 @@ more = dict(x.split("=", 1) for x in sys.argv[3:])
 os.environ.update({**env, **SMALL, **more})
 out = sys.argv[2]
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 B3 = np.array([[1.0e-22, 7.45e-3, 1e-15, 0, 1.0, 0.6, 0.4, 1.5, 0.3], [0.7e-22, 7.56e-3, 1e-15, 0, 2.0, 1.0, 1.0, 4.0, -0.6],
                [1.2e-22, 7.68e-3, 1e-15, 0, 3.0, 2.3, 0.7, 2.7, 0.1]])
 
+if os.environ.get("TRIAL_SHIFT"):    # the same three, at another frequency (mHz) and with other amplitudes
+    B3[:, 2] *= (1 + float(os.environ["TRIAL_SHIFT"]) * 1e-3 / B3[:, 1]) ** (11 / 3)
+    B3[:, 1] += float(os.environ["TRIAL_SHIFT"]) * 1e-3
+B3[:, 0] *= [float(x) for x in os.environ.get("TRIAL_AMP", "1,1,1").split(",")]
 spec = importlib.util.spec_from_file_location("combined_driver", os.path.join(ROOT, "scripts/fstat_proposal/run_combined_staged.py"))
 d = importlib.util.module_from_spec(spec); sys.modules["combined_driver"] = d; spec.loader.exec_module(d)
 spec = importlib.util.spec_from_file_location("rc", os.path.join(os.path.dirname(os.path.abspath(__file__)), "canonical.py"))
@@ -84,6 +89,8 @@ def build_fit():
 
 
 d.build_fit = build_fit
+if os.environ.get("HOOK_OUT"):
+    import hook
 from lisatools.globalfit.recipe import Recipe
 
 old_setup = Recipe.setup

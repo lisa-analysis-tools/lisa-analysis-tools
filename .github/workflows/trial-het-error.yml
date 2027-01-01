@@ -1,16 +1,16 @@
 # A trial, not for merging: the staged driver with the settings of the 3-month launcher, small, on synthetic data.
-name: Trial, the check of the cells and the swaps
+name: Trial, the error of the heterodyne
 on:
   push:
-    branches: [trial-cell-ll]
+    branches: [trial-het-error]
 permissions:
   contents: read
-concurrency: { group: trial-cell-ll, cancel-in-progress: true }
+concurrency: { group: trial-het-error, cancel-in-progress: true }
 jobs:
   new:
     strategy:
       fail-fast: false
-      matrix: { side: [new], case: [before, noswap, after] }
+      matrix: { side: [new], case: [d14, d90, d90low, d90loud] }
     name: ${{ matrix.side }} ${{ matrix.case }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -26,7 +26,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q gfortran liblapacke-dev pkg-config libopenmpi-dev openmpi-bin > /dev/null
           U=https://github.com/lisa-analysis-tools
-          if [ ${{ matrix.side }} = new ]; then B=batch-2; cp -r trial lat; [ ${{ matrix.case }} = after ] || git -C lat checkout -q origin/batch-2 -- src/lisatools/globalfit/moves/gbspecialstretch.py; else B=milestone-aspen; git clone -q -b repaired-runs $U/lisa-analysis-tools.git lat; fi
+          if [ ${{ matrix.side }} = new ]; then B=batch-2; cp -r trial lat; else B=milestone-aspen; git clone -q -b repaired-runs $U/lisa-analysis-tools.git lat; fi
           for r in GPUBackendTools Eryn GBGPU BBHx; do git clone -q -b $B $U/$r.git; done
           git clone -q -b gpu_backend https://github.com/BlackHolePerturbationToolkit/FastEMRIWaveforms.git
           export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
@@ -47,8 +47,17 @@ jobs:
           export GB_LOOKUP_TABLE_DIR=$PWD/../tables LISATOOLS_LOOKUP_TABLE_DIR=$PWD/../tables
           T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=4 GF_MONITOR_RANK=0 GF_MONITOR_AFTER_SAVE=0 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup NUM_ITERATIONS=20 GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
           [ ${{ matrix.side }} = new ] || x="$x SOBBH_LOOKUP_TABLE_PATH=$(ls $PWD/../tables/wdm_lookup_emri*NF720*)"
-          [ ${{ matrix.case }} != noswap ] || x="$x GB_TEMPER_VERTICAL=0"
+          export HOOK_OUT=$PWD/../out/hook.jsonl HOOK_VARIANTS=nt_x2,nt_x4,nt_half,nodes128,knots256,band32,fd2048,ncp512,mhalf3,ref_fd,tukey
+          L="MBHB_IDS= SOBHB_IDS= TOBS_TARGET=7776000 SIGHET_NT_LAYER=60 NWALKERS=2 GB_NUM_REPEAT_PROPOSALS=25 GB_SEARCH_2_NUM_REPEAT_PROPOSALS=25 GB_INMODEL_REPEATS_NEWBORN=25 GB_INMODEL_REPEATS_SURVIVOR=25 GB_INMODEL_CONVERGE_ITERS=20 GB_INMODEL_CONVERGE_ITERS_SURVIVOR=19 GB_INMODEL_CONVERGE_MAX=100 PE_INMODEL_REPEATS=25 NUM_ITERATIONS=17"
+          export DAYS=90
+          case ${{ matrix.case }} in
+            d14) DAYS=14;;
+            d90) x="$x $L TRIAL_AMP=0.4,0.4,0.4";;
+            d90loud) x="$x $L TRIAL_AMP=2,2,2";;
+            d90low) x="$x $L TRIAL_AMP=3,3,3 TRIAL_SHIFT=-4.5 GB_MIN_FREQ=2.86e-3 GB_MAX_FREQ=3.28e-3";;
+          esac
           timeout 10000 python -W ignore $T ../out/env.bin ../out/moves.json $x > ../out/log.txt 2>&1 || r=$?
+          python ../trial/tools/trial/an.py ../out/hook.jsonl || true
           echo "exit $r"; grep "GF_TIMING.*__total__\|RUN COMPLETE\|MOVES WRITTEN\|Error\|error:" ../out/log.txt | cut -c1-300 | tail -40; [ $r = 0 ] || tail -60 ../out/log.txt | cut -c1-400; exit $r
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
