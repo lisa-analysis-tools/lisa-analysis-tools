@@ -110,11 +110,7 @@ class MBHSettings(Settings):
         num_prop_repeats: Inner-move repeats per leaf visit. Plain default 200
             here; ``SourceMBHSettings`` makes it env-backed
             (``MBH_NUM_PROP_REPEATS``, default 25).
-        mbh_search_file_key: Legacy search temp-file key. Read only by the
-            legacy ``global_fit_input/emri_mbh_psd_global_fit_setting.py`` and
-            ``global_fit_input/mbh_only_global_fit_settings.py``, which import
-            the deleted ``lisatools.globalfit.galaxyglobal``; nothing on the
-            stock path reads it.
+        mbh_search_file_key: Name of a file of the old search. Nothing reads it.
         injection: ``(nleaves, 11)`` sampling-basis start / truth rows; filled
             from the catalogue (or the synthetic injections) by
             ``prepare_mbh_branch``, after the merger-window filter.
