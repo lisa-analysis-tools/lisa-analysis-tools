@@ -55,7 +55,7 @@ import time
 
 from . import (build_monitor, build_short_monitor, build_truth_set,
                check_truth, default_out_path, default_short_out_path,
-               describe_run)
+               describe_run, short_page_instead)
 from ._add_info import ENV as ADD_ENV
 from ._add_info import parse_add_info
 from .snapshot import build_snapshot
@@ -253,6 +253,9 @@ def main(argv=None):
         if a.short_page:
             build_short_monitor(run_dir, out)
         else:
+            why = short_page_instead(run_dir)
+            if why:
+                print(f"[monitor] NOTE: {why}", file=sys.stderr)
             build_monitor(run_dir, out, in_process=not a.subprocess, add_info=add_info)
         print(f"[monitor] wrote {out} in {time.perf_counter() - st:.1f} s")
 

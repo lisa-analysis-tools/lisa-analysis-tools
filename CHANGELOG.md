@@ -250,6 +250,8 @@ These lines concern things that were never in a released version.
   of their small versions. These fits ignored the two variables.
 - `run_settings.log` in the artifacts folder holds the settings of each source. It had `<PSDSetup>` in their place,
   and the monitor page read no reference time of the galactic binaries from it and used a fixed one.
+- The monitor page of a fit without noise or without galactic binaries is the short page, with a line that says so.
+  Such a fit ended in a `KeyError`.
 
 ### Known issues
 
