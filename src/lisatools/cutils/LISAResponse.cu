@@ -110,8 +110,15 @@ void find_start_inds(int start_inds[], int unit_length[], double *t_arr, double 
     *length = i + 1;
 }
 
-// Lagrange fractional-delay prefactor A(e) = prod_{i=1}^{h-1} (i + e)(i + 1 - e) / (i (i + 1))
-// (A(0) = 1), evaluated EXACTLY. It used to be linearly interpolated from a 1001-entry table
+// Lagrange interpolation at the fractional delay e, from the h samples on either side:
+//     A(e) * ((1 - e) up_0 + e down_0 + e (1 - e) sum_{j=1}^{h-1} E_j (up_j / (j + e) + down_j / (j + 1 - e))),
+//     A(e) = prod_{j=1}^{h-1} (j + e) (j + 1 - e) / (j (j + 1)),    A(0) = 1.
+// Every denominator is a factor of A(e). So the product and the sum are built together, without a division:
+//     P_j = P_{j-1} (j + e) (j + 1 - e)
+//     S_j = S_{j-1} (j + e) (j + 1 - e) + P_{j-1} E_j (up_j (j + 1 - e) + down_j (j + e))
+// and the numbers j (j + 1) are left for one factor that is the same for every sample, lagrange_norm.
+//
+// A(e) has to be exact. It used to be linearly interpolated from a 1001-entry table
 // (A_arr, deps): a fractional-delay-dependent relative GAIN error up to 1.7e-7 on every
 // delayed term, which TDI does not cancel while it cancels the signal at low frequency --
 // measured (2026-10-02, TDI-2 XYZ, equal-arm, order 8) as a relative TDI error of ~3-7e-2 at
@@ -119,106 +126,31 @@ void find_start_inds(int start_inds[], int unit_length[], double *t_arr, double 
 // sampling step (it follows the fractional delays). The table arguments stay in the
 // signatures (unused) so the bindings do not change.
 CUDA_CALLABLE_MEMBER
-double lagrange_prefactor(int h, double e)
+double lagrange_norm(int h)
 {
-    double A = 1.0;
-    for (int i = 1; i < h; i += 1)
-    {
-        A *= (i + e) * (i + 1 - e) / ((double)i * (double)(i + 1));
-    }
-    return A;
-}
-
-CUDA_CALLABLE_MEMBER
-void interp_single(double *result, double *input, int h, int d, double e, double *E_arr, int start_input_ind)
-{
-    double A = lagrange_prefactor(h, e);
-
-    double B = 1.0 - e;
-    double C = e;
-    double D = e * (1.0 - e);
-
-    double sum = 0.0;
-    double temp_up, temp_down;
-    // printf("in: %d %d\n", d, start_input_ind);
+    double norm = 1.0;
     for (int j = 1; j < h; j += 1)
     {
-
-        // get constants
-
-        double E = E_arr[j - 1];
-
-        double F = j + e;
-        double G = j + (1 - e);
-
-        // printf("mid: %d %d %d\n", j, d, start_input_ind);
-
-        // perform calculation
-        temp_up = input[d + 1 + j - start_input_ind];
-        temp_down = input[d - j - start_input_ind];
-        sum += E * (temp_up / F + temp_down / G);
+        norm *= (double)j * (double)(j + 1);
     }
-    temp_up = input[d + 1 - start_input_ind];
-    temp_down = input[d - start_input_ind];
-    // printf("out: %d %d\n", d, start_input_ind);
-    *result = A * (B * temp_up + C * temp_down + D * sum);
+    return 1.0 / norm;
 }
 
+// T is double or cmplx: the plus and the cross polarization have the same delays and weights.
+template <typename T>
 CUDA_CALLABLE_MEMBER
-void interp(double *result_hp, double *result_hc, cmplx *input, int h, int d, double e, double *E_arr, int start_input_ind, int i, int link_i)
+T interp(const T *input, int h, int d, double e, double norm, const double *E_arr)
 {
-    /*
-    double A = 1.0;
-    for (int i = 1; i < h; i += 1){
-        A *= (i + e) * (i + 1 - e);
-    }
-    double denominator = factorials[h - 1] * factorials[h];
-    A /= denominator;
-    */
-
-    double A = lagrange_prefactor(h, e);
-
-    double B = 1.0 - e;
-    double C = e;
-    double D = e * (1.0 - e);
-
-    double sum_hp = 0.0;
-    double sum_hc = 0.0;
-    cmplx temp_up, temp_down;
-    // if ((i == 100) && (link_i == 0)) printf("%d %e %e %e %e %e\n", d, e, A, B, C, D);
-    // printf("in: %d %d\n", d, start_input_ind);
+    double P = 1.0;
+    T S = 0.0;
     for (int j = 1; j < h; j += 1)
     {
-
-        // get constants
-
-        /*
-        double first_term = factorials[h - 1] / factorials[h - 1 - j];
-        double second_term = factorials[h] / factorials[h + j];
-        double value = first_term * second_term;
-
-        value = value * pow(-1.0, (double)j);
-        */
-
-        double E = E_arr[j - 1];
-
         double F = j + e;
         double G = j + (1 - e);
-
-        // perform calculation
-        temp_up = input[d + 1 + j - start_input_ind];
-        temp_down = input[d - j - start_input_ind];
-
-        // if ((i == 100) && (link_i == 0)) printf("mid: %d %d %d %e %e %e %e %e %e %e\n", j, d + 1 + j - start_input_ind, d - j - start_input_ind, temp_up, temp_down, E, F, G);
-        sum_hp += E * (temp_up.real() / F + temp_down.real() / G);
-        sum_hc += E * (temp_up.imag() / F + temp_down.imag() / G);
+        S = S * (F * G) + (P * E_arr[j - 1]) * (input[d + 1 + j] * G + input[d - j] * F);
+        P *= F * G;
     }
-    temp_up = input[d + 1 - start_input_ind];
-    temp_down = input[d - start_input_ind];
-    // printf("out: %d %d\n", d, start_input_ind);
-    *result_hp = A * (B * temp_up.real() + C * temp_down.real() + D * sum_hp);
-    *result_hc = A * (B * temp_up.imag() + C * temp_down.imag() + D * sum_hc);
-    // if ((i == 100) && (link_i == 0)) printf("end: %e %e\n", *result_hp, *result_hc);
+    return norm * (P * ((1.0 - e) * input[d + 1] + e * input[d]) + (e * (1.0 - e)) * S);
 }
 
 #define NUM_PARS 33
@@ -290,6 +222,7 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
 
     int point_count = order + 1;
     int half_point_count = int(point_count / 2);
+    double norm_interp = lagrange_norm(half_point_count);
     int start2, increment2;
 
     double t0_offset = t0_arr[batch_ind];
@@ -426,9 +359,7 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
             double *input = &input_links[base_link_index * num_inputs];
 #endif
             // printf("bef: %d %d %d\n", channel, i, unit_i);
-            interp_single(&link_delayed_out, input, half_point_count, integer_delay, fraction, E_arr, start_input_ind);
-
-            link_delayed_out *= sign;
+            link_delayed_out = sign * interp(input, half_point_count, integer_delay - start_input_ind, fraction, norm_interp, E_arr);
 
             // if ((channel == 0) && (unit_i == 2) & (i > 237790)){
 
@@ -587,6 +518,7 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
     CUDA_SYNC_THREADS;
     int point_count = order + 1;
     int half_point_count = int(point_count / 2);
+    double norm_interp = lagrange_norm(half_point_count);
     double t0_offset = t0_arr[batch_ind];
 #ifdef __CUDACC__
     start = blockIdx.y;
@@ -629,7 +561,6 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
             double xi_p, xi_c;
             double k_dot_n, k_dot_x_rec, k_dot_x_em;
             double t, L, delay_rec, delay_em;
-            double hp_del_rec, hp_del_em, hc_del_rec, hc_del_em;
 
             double large_factor, pre_factor;
             double clipped_delay_rec, clipped_delay_em, out, fraction_rec, fraction_em;
@@ -734,11 +665,12 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
             cmplx *input = input_in;
 #endif
 
-            interp(&hp_del_rec, &hc_del_rec, input, half_point_count, integer_delay_rec, fraction_rec, E_arr, start_input_ind, i, link_i);
-            interp(&hp_del_em, &hc_del_em, input, half_point_count, integer_delay_em, fraction_em, E_arr, start_input_ind, i, link_i);
+            // the real part is h+, the imaginary part is hx
+            cmplx h_difference = interp(input, half_point_count, integer_delay_em - start_input_ind, fraction_em, norm_interp, E_arr)
+                - interp(input, half_point_count, integer_delay_rec - start_input_ind, fraction_rec, norm_interp, E_arr);
 
             pre_factor = 1. / (1. - k_dot_n);
-            large_factor = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
+            large_factor = h_difference.real() * xi_p + h_difference.imag() * xi_c;
             y_gw[batch_ind * NLINKS * num_delays + link_i * num_delays + i] = pre_factor * large_factor;
             CUDA_SYNC_THREADS;
         }
