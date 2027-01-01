@@ -490,6 +490,8 @@ class Store(Mapping):
                 live = backend.get_inds(branch_names=[branch], slice_vals=rows, temp_index=0)
                 try:
                     mirrored = sub.get_value("inds", slice_vals=(rows, 0))
+                except NotKept:         # the run was stopped before it saved this half
+                    return True
                 except ValueError:      # an old sub-store without it
                     continue
                 if not np.array_equal(live[branch], mirrored):
