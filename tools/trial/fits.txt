@@ -1,25 +1,39 @@
 # SHARD OUTNAME FIT-or-run.py [arguments]; big*: one at a time, two*: two at a time, others four
-set6 set_final_1 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 1 --ntemps 4
-set5 set_open_1 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 1 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set5 set_final_2 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 2 --ntemps 4
-set6 set_open_2 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 2 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set6 set_final_3 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 3 --ntemps 4
-set5 set_open_3 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 3 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set5 set_final_4 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 4 --ntemps 4
-set6 set_open_4 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 4 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set6 set_final_5 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 5 --ntemps 4
-set5 set_open_5 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 5 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set5 set_final_6 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 6 --ntemps 4
-set6 set_open_6 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 6 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set6 set_final_7 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 7 --ntemps 4
-set5 set_open_7 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 7 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set5 set_final_8 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 8 --ntemps 4
-set6 set_open_8 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 8 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set6 set_final_9 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 9 --ntemps 4
-set5 set_open_9 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 9 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set5 set_final_10 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 10 --ntemps 4
-set6 set_open_10 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 10 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set6 set_final_11 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 11 --ntemps 4
-set5 set_open_11 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 11 --ntemps 4 GB_BAND_WINDOW_STRICT=0
-set5 set_final_12 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 12 --ntemps 4
-set6 set_open_12 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 12 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+noi n_st_1 noise_only_lite --rows 200
+noi n_ei_1 noise_only_lite --rows 200 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+noi n_ge_1 noise_only_lite --rows 200 GALFOR_INNER_MOVE_KIND=eigen
+noi n_st_2 noise_only_lite --rows 200
+noi n_ei_2 noise_only_lite --rows 200 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+noi n_ge_2 noise_only_lite --rows 200 GALFOR_INNER_MOVE_KIND=eigen
+noi n_st_3 noise_only_lite --rows 200
+noi n_ei_3 noise_only_lite --rows 200 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+noi n_ge_3 noise_only_lite --rows 200 GALFOR_INNER_MOVE_KIND=eigen
+noi n_st_4 noise_only_lite --rows 200
+noi n_ei_4 noise_only_lite --rows 200 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+noi n_ge_4 noise_only_lite --rows 200 GALFOR_INNER_MOVE_KIND=eigen
+noi n_st_5 noise_only_lite --rows 200
+noi n_ei_5 noise_only_lite --rows 200 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+noi n_ge_5 noise_only_lite --rows 200 GALFOR_INNER_MOVE_KIND=eigen
+noi n_st_6 noise_only_lite --rows 200
+noi n_ei_6 noise_only_lite --rows 200 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+noi n_ge_6 noise_only_lite --rows 200 GALFOR_INNER_MOVE_KIND=eigen
+noi n_st_7 noise_only_lite --rows 200
+noi n_ei_7 noise_only_lite --rows 200 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+noi n_ge_7 noise_only_lite --rows 200 GALFOR_INNER_MOVE_KIND=eigen
+noi n_st_8 noise_only_lite --rows 200
+noi n_ei_8 noise_only_lite --rows 200 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+noi n_ge_8 noise_only_lite --rows 200 GALFOR_INNER_MOVE_KIND=eigen
+nog g_st_1 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
+nog g_ei_1 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+nog g_st_2 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
+nog g_ei_2 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+nog g_st_3 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
+nog g_ei_3 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+nog g_st_4 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
+nog g_ei_4 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+nog g_st_5 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
+nog g_ei_5 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+nog g_st_6 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
+nog g_ei_6 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
+big7 a_lite3 all_sources_lite --rows 30
+big8 a_lite3e all_sources_lite --rows 30 PSD_INNER_MOVE_KIND=eigen GALFOR_INNER_MOVE_KIND=eigen
