@@ -104,12 +104,15 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 
 - The packages for CUDA 11, and those for CUDA on arm64.
 - `GBBandLogLConvergeStopping`, `DetermineGBGroups` and `GetLastGBState` from `lisatools.sampling`.
+- `Orbits.ptr`, which always failed. (#156)
 
 ### Fixed
 
 - `info_matrix` with one step for each parameter and a selection in `deriv_inds` used the steps of
   other parameters. (#114)
 - `GBAETWaveform` returned the channel X as its third channel, not T. (#114)
+- `generate_noise_fd` works without the argument `func`, and a noise model refuses an unknown `unit`.
+  (#156)
 - `lisatools.has_backend` answers for `"cuda"` and `"gpu"`, and says `False` for a backend that does
   not load. (#113)
 - Noise curves on a Fourier grid no longer print warnings about a division by zero, also with the
