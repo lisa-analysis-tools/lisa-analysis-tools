@@ -2061,9 +2061,14 @@ def _observable_knob(name, default):
 def _eigen_mode_from_env(var) -> str:
     """Read an ``*_INMODEL_OBSERVABLE_EIGEN`` knob. ONE implementation.
 
-    ``0`` / ``off`` (default) | ``1`` / ``axis`` | ``full``; anything else
-    warns and stays off. Shared verbatim by the GB and VGB knobs so their
+    ``1`` / ``axis`` (default) | ``full`` | ``0`` / ``off`` / empty; anything
+    else warns and is ``axis``. Shared verbatim by the GB and VGB knobs so their
     semantics cannot drift apart.
+
+    ``off`` was the default until January 2027. Its steps change all coordinates
+    at once, each with a width of its own. Two weeks of data do not measure the
+    frequency derivative: that width was 40 to 110 times the prior's, 98 % of
+    the steps ended outside the prior, and nothing moved.
 
     Args:
         var (str): Environment variable name.
@@ -2071,7 +2076,7 @@ def _eigen_mode_from_env(var) -> str:
     Returns:
         str: ``"off"``, ``"axis"`` or ``"full"``.
     """
-    raw = os.environ.get(var, "0").strip().lower()
+    raw = os.environ.get(var, "axis").strip().lower()
     if raw in ("", "0", "off"):
         return "off"
     if raw in ("1", "axis"):
@@ -2079,8 +2084,8 @@ def _eigen_mode_from_env(var) -> str:
     if raw == "full":
         return "full"
     logger.warning(
-        "%s=%r not recognized (0/off, 1/axis, full); using 'off'", var, raw)
-    return "off"
+        "%s=%r not recognized (0/off, 1/axis, full); using 'axis'", var, raw)
+    return "axis"
 
 
 def _observable_eigen_mode() -> str:
@@ -2099,11 +2104,11 @@ def _observable_eigen_mode() -> str:
     ``f_mid`` and the fiber IS the ``Mc`` axis, which is projected out
     exactly).
 
-    ``0`` / ``off`` (default): the current diagonal draw, bit-identical
-    (RNG stream included). ``full``: one joint correlated step across all
+    ``0`` / ``off``: every coordinate on its own (the default until January
+    2027). ``full``: one joint correlated step across all
     axes per repeat -- the modern, whitened version of the legacy
     full-covariance draw, all coordinates moving per repeat like today.
-    ``1`` / ``axis``: ONE whitened eigen-axis per repeat. The v9 launchers
+    ``1`` / ``axis`` (default): ONE whitened eigen-axis per repeat. The v9 launchers
     export ``GB_INMODEL_OBSERVABLE_EIGEN=axis``.
 
     Returns:
@@ -17931,7 +17936,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _obs_eigen_mode(self) -> str:
         """``off`` / ``axis`` / ``full`` for this branch's eigen knob.
 
-        GB reads ``GB_INMODEL_OBSERVABLE_EIGEN`` (default ``off``; launchers
+        GB reads ``GB_INMODEL_OBSERVABLE_EIGEN`` (default and launchers
         ``axis``); VGB overrides with ``VGB_INMODEL_OBSERVABLE_EIGEN``. Part
         of the chol-cache key (:meth:`_chol_cache`).
 
@@ -36070,7 +36075,7 @@ class VGBSpecialStretchMove(GBSpecialBase):
     ``GB_STRETCH_PROBABILITY`` / ``GB_JUMP_FACTOR`` (see the note in
     :class:`GBSpecialBase`). VGB-specific env knobs:
     ``VGB_INMODEL_PROPOSAL`` (default ``observable``; launchers
-    ``observable``), ``VGB_INMODEL_OBSERVABLE_EIGEN`` (default ``off``;
+    ``observable``), ``VGB_INMODEL_OBSERVABLE_EIGEN`` (default ``axis``;
     launchers ``axis``) and ``VGB_INMODEL_OBSERVABLE_JUMP`` (default 1.0;
     launchers 1.0).
 
@@ -36163,7 +36168,7 @@ class VGBSpecialStretchMove(GBSpecialBase):
         return _vgb_inmodel_proposal_kind()
 
     def _obs_eigen_mode(self) -> str:
-        """``VGB_INMODEL_OBSERVABLE_EIGEN``: off (default) | axis | full.
+        """``VGB_INMODEL_OBSERVABLE_EIGEN``: axis (default) | full | off.
 
         The 9mo / 12mo launchers export ``axis``.
         """
@@ -36663,7 +36668,9 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
     called immediately before ``rj_proposal_distribution`` is read), so the
     decision logic below is what keeps the expensive path off every hit:
 
-    * ``fstat_refit_every <= 0`` (default): fit exactly once, ever.
+    * ``fstat_refit_every <= 0`` (default): fit exactly once, ever. Only an
+      epoch without a peak is followed by another one, after
+      :attr:`_FSTAT_EMPTY_REFIT_EVERY` iterations.
     * otherwise: refit when the REFIT CLOCK has advanced that many ticks
       since the last fit. The clock (:meth:`_fstat_clock`) counts ELAPSED
       global-fit ITERATIONS (the ``gf_iteration`` stamp of the stage
@@ -37557,6 +37564,11 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
             return True
         return False
 
+    #: A move that fits once tries again after so many iterations if it found no peak.
+    #: In a fit that starts with noise from the prior, the first grid is made before the
+    #: noise has come down, and may be empty although the data hold binaries.
+    _FSTAT_EMPTY_REFIT_EVERY = 10
+
     def _fstat_fit_decision(self):
         """Pure decision helper -> ``(action, epoch)``.
 
@@ -37573,7 +37585,9 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
         every propose, the clock would never be consulted and the move could
         never refit out of it.
 
-        With something installed: ``skip`` for a fit-once move, under
+        With something installed: ``skip`` for a fit-once move (unless its
+        epoch has no peak: then the next one comes after
+        ``_FSTAT_EMPTY_REFIT_EVERY`` iterations), under
         ``fstat_refit_only_forced``, or while the refit clock is within
         ``fstat_refit_every`` of the last fit; else ``fit`` of the next
         epoch. With nothing installed: ``fit`` epoch 0 on an empty root, a
@@ -37588,8 +37602,11 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
         """
         if (self.rj_proposal_distribution is not None
                 or getattr(self, "_fstat_zero_peak_epoch", None) is not None):
-            if self.fstat_refit_every <= 0:
-                return "skip", self._fstat_epoch
+            every = self.fstat_refit_every
+            if every <= 0:
+                if getattr(self, "_fstat_zero_peak_epoch", None) is None:
+                    return "skip", self._fstat_epoch
+                every = self._FSTAT_EMPTY_REFIT_EVERY
             if getattr(self, "fstat_refit_only_forced", False):
                 # the galfor ratchet owns the refit clock: only a nudge's
                 # HARD arm (consumed after this decision) opens an epoch
@@ -37599,8 +37616,7 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
             # reached the cadence in production (starved by full_pe
             # random_choice, the short gb_search stage, and per-launch
             # resets).
-            if (self._fstat_clock() - self._fstat_last_fit_hit
-                    < self.fstat_refit_every):
+            if self._fstat_clock() - self._fstat_last_fit_hit < every:
                 return "skip", self._fstat_epoch
             return "fit", (self._fstat_epoch or 0) + 1
         k_latest = self._latest_epoch()

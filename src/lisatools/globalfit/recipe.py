@@ -261,7 +261,7 @@ def warm_pe_move_overrides() -> dict:
 
     Returns:
         dict: ``{"phase_maximize": False, "run_swaps": True,
-        "temper_every_proposes": int(GB_TEMPER_EVERY_PROPOSES, default "3"),
+        "temper_every_proposes": int(GB_TEMPER_EVERY_PROPOSES, default "1"),
         "leaf_cap_update": False}``; used for ``rj_warm_pe`` and for
         ``rj_para_search_pe`` (``GB_PARA_SEARCH=1`` only).
     """
@@ -269,7 +269,7 @@ def warm_pe_move_overrides() -> dict:
         phase_maximize=False,
         run_swaps=True,
         temper_every_proposes=int(
-            os.environ.get("GB_TEMPER_EVERY_PROPOSES", "3")),
+            os.environ.get("GB_TEMPER_EVERY_PROPOSES", "1")),
         leaf_cap_update=False,
     )
 
@@ -5199,7 +5199,7 @@ class GBFillGlobalSignalGen:
 
     # -- lazy comp -------------------------------------------------------
     def _comp(self):
-        """``source_info.gb_wdm_comp``, building (and caching there) a ``GBWDMComputations`` on WDM.
+        """``source_info.gb_wdm_comp``, building (and caching there) the engine of the settings on WDM.
 
         Raises:
             NotImplementedError: No comp and a non-WDM domain.
@@ -5208,7 +5208,8 @@ class GBFillGlobalSignalGen:
         if comp is not None:
             return comp
         from lisatools.domains import WDMSettings
-        from gbgpu.gbcomps import GBWDMComputations
+
+        from .stock.erebor.gb import build_gb_wdm_comp
 
         gi = self.general_info
         si = self.source_info
@@ -5217,27 +5218,9 @@ class GBFillGlobalSignalGen:
                 "GBFillGlobalSignalGen lazy comp build is WDM-only; on FD "
                 "the branch installs its own generator handles."
             )
-        _wdm = gi.domain_settings
-        _wdm.t0 = float(getattr(gi, "data_t0", 0.0))
-        tdi_gen = 2 if getattr(si, "use_tdi2", True) else 1
-        comp = GBWDMComputations(
-            _wdm,
-            t_ref=si.t0,
-            Nt_sub=int(si.nt_sub),
-            n_pad=int(si.n_pad),
-            N_sparse=int(si.n_sparse),
-            N_cp_sig=int(si.n_cp_sig),
-            N_cp_orbit=int(si.n_cp_orbit),
-            # SINGLE-SOURCE WINDOW (2026-07-31 audit): the run's resolved
-            # data-window alpha, NOT the comp's internal FAST_WDM default --
-            # the two only agreed by coincidence of defaults. The sig-het
-            # wrapper inherits this via resolved_tukey_alpha.
-            tukey_alpha=float(getattr(gi, "window_alpha", 0.0)),
-            orbits=gi.gpu_orbits,
-            tdi_config=f"{tdi_gen}{'nd' if tdi_gen == 2 else 'st'} generation",
-            force_backend=gi.force_backend,
-            tdi_type="XYZ",
-        )
+        # The same engine as the moves build: this one is first when the state
+        # already holds binaries, and the moves then keep it.
+        comp = build_gb_wdm_comp(si, gi, branch=self.branch)
         si.gb_wdm_comp = comp  # shared with the move setup (same guard there)
         return comp
 
@@ -6558,6 +6541,34 @@ def _warn_closed_band_sources(f0_hz, band_edges) -> int:
     return n
 
 
+def check_ridge_move(recipe, info, name: str) -> None:
+    """Take the ridge move out of ``recipe`` where there is no ridge; say so when it is missing.
+
+    Distance, chirp mass and the ratio of the frequency derivative change together along one
+    line without any change of the template (:mod:`lisatools.sampling.ridge_fiber`). The
+    in-model steps of the galactic binaries leave this direction out, so without the move
+    ``name`` a binary keeps the chirp mass that it was born with, or started with.
+
+    Args:
+        recipe (Recipe): The recipe of the run, before its moves are made. Edited in place.
+        info (Setup): The branch setup, for :func:`ridge_gibbs_eligible`.
+        name: ``"gb_ridge_gibbs"`` or ``"vgb_ridge_gibbs"``.
+    """
+    there = name in recipe.move_names()
+    if not ridge_gibbs_eligible(info):
+        for stage in recipe.stages:
+            if name in stage.move_names():
+                recipe.pop_move(name, stage=stage.name)
+        if there:
+            logger.info("%s is left out: GB_RIDGE_GIBBS=0, or the sampled parameters have no "
+                        "distance, chirp mass and ratio together.", name)
+    elif not there:
+        logger.warning(
+            "No move changes the chirp mass of a %s: the other steps keep it. Add %r after the "
+            "last move of the binaries (fit.add_move).",
+            "verification binary" if name.startswith("vgb") else "galactic binary", name)
+
+
 def build_gb_moves(
     engine_info: Setup,
     curr: CurrentInfoGlobalFit,
@@ -6654,7 +6665,7 @@ def build_gb_moves(
       ``rj_prior_removal`` built, the band-temperature swaps run in it.
     * ``GB_TEMPER_ALL_MOVES``: ``"1"``; in search mode, swaps run in all
       three cycle RJ moves.
-    * ``GB_TEMPER_EVERY_PROPOSES``: ``"3"``; PE tempering cadence (production 1).
+    * ``GB_TEMPER_EVERY_PROPOSES``: ``"1"``; PE tempering cadence (production 1).
     * ``GB_PE_MOVES_STRICT``: ``"0"``; strict-PE configuration of the
       pe-named moves (the v9 driver sets 1).
     * ``GB_OPT_SNR_LIMIT_SEARCH`` / ``GB_OPT_SNR_LIMIT_PE``: fall back to
@@ -7787,11 +7798,13 @@ def build_gb_moves(
     # SEVERAL swap-enabled GB moves (rj_fstat_pe / rj_prior_pe /
     # rj_fstat_mcmc / rj_refit), which historically meant multiple band
     # swap stages per iteration. The cadence makes tempering a per-branch
-    # budget: at most once per GB_TEMPER_EVERY_PROPOSES (default 3) TOTAL
+    # budget: at most once per GB_TEMPER_EVERY_PROPOSES (default 1) TOTAL
     # GBSpecial* propose() calls, whichever swap-enabled move crosses the
-    # budget first. Search-named moves keep cadence 1 (temper each
+    # budget first. The default was 3 until January 2027: a ready-made fit has
+    # ONE such move, so its temperatures exchanged at every third iteration only.
+    # Search-named moves keep cadence 1 (temper each
     # iteration, inside rj_prior_removal per GB_TEMPER_ON_REMOVAL).
-    _pe_temper_every = int(os.environ.get("GB_TEMPER_EVERY_PROPOSES", "3"))
+    _pe_temper_every = int(os.environ.get("GB_TEMPER_EVERY_PROPOSES", "1"))
     _pe_strict = os.environ.get("GB_PE_MOVES_STRICT", "0") == "1"
     _pe_cap_off = (
         {"leaf_cap_start": None, "leaf_cap_update": False} if _pe_strict else {}

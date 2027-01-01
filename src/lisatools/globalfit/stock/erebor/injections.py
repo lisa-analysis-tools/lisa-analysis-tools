@@ -394,6 +394,16 @@ GB_INJECTION_PARAMS = np.array(
     ]
 )
 
+# The binaries of ``gb_no_fg``, whose narrow band (7.36 to 7.78 mHz) holds none of
+# the two above. Their signal-to-noise ratio is 16 to 25 in two weeks of data.
+GB_NO_FG_INJECTION_PARAMS = np.array(
+    [
+        [1.0e-22, 7.45e-3, 1.0e-15, 0.0, 1.0, 0.6, 0.4, 1.5, 0.3],
+        [0.7e-22, 7.56e-3, 1.0e-15, 0.0, 2.0, 1.0, 1.0, 4.0, -0.6],
+        [1.2e-22, 7.68e-3, 1.0e-15, 0.0, 3.0, 2.3, 0.7, 2.7, 0.1],
+    ]
+)
+
 
 class SyntheticGBProcessingStep(BaseProcessingStep):
     """In-process synthetic GB injection.

@@ -28,7 +28,7 @@ Four requirements, and where each stands:
 3. in-model MAY cross the edge, up to N/4 outside -- NOT enforced before
    this change: the window was ~1080x too wide (see
    ``UnitCollisionCharacterisationTest``). Fixed by
-   ``GB_BAND_WINDOW_STRICT`` (default "0"; v7 arms it).
+   ``GB_BAND_WINDOW_STRICT`` (default "1" since January 2027).
 4. a cross-edge in-model move is allowed only while the DESTINATION
    sub-band's occupancy is under cap + headroom -- the destination was
    never actually consulted at divisor 1 (the cell lookup returned the
@@ -124,6 +124,13 @@ class RJStrictSubBandWindowTest(_Knob, unittest.TestCase):
         np.testing.assert_array_equal(lo, BAND_EDGES[:-1])
         np.testing.assert_array_equal(hi, BAND_EDGES[1:])
 
+    def test_the_default_is_the_armed_window(self):
+        os.environ.pop("GB_BAND_WINDOW_STRICT", None)
+        lo, hi = rj_band_window(
+            BAND_EDGES, BAND_N_VALS, np.arange(NUM_BANDS), LAYER_DF, is_rj=True)
+        np.testing.assert_array_equal(lo, BAND_EDGES[:-1])
+        np.testing.assert_array_equal(hi, BAND_EDGES[1:])
+
     def test_armed_rejects_a_birth_just_outside_the_edge(self):
         """An RJ birth one FD bin past the band edge must be out of support."""
         os.environ["GB_BAND_WINDOW_STRICT"] = "1"
@@ -156,6 +163,7 @@ class KnobOffIsBitIdenticalTest(_Knob, unittest.TestCase):
     """Knob off == the historical expression, to the bit."""
 
     def test_off_reproduces_the_legacy_widening(self):
+        os.environ["GB_BAND_WINDOW_STRICT"] = "0"
         b = np.arange(NUM_BANDS)
         lo, hi = rj_band_window(
             BAND_EDGES, BAND_N_VALS, b, LAYER_DF, is_rj=True)
@@ -174,6 +182,7 @@ class UnitCollisionCharacterisationTest(_Knob, unittest.TestCase):
     """
 
     def test_legacy_widening_is_Nt_over_2_times_too_wide(self):
+        os.environ["GB_BAND_WINDOW_STRICT"] = "0"
         b = np.array([0])
         lo, hi = rj_band_window(
             BAND_EDGES, BAND_N_VALS, b, LAYER_DF, is_rj=True)

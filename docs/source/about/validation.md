@@ -100,7 +100,7 @@ slower.
 | A source in noise, sampled by the default move `SliceMove` | mean and covariance as in the exact posterior | `test_slice_move.py` |
 | A sine wave and the unknown level of the noise together | mean and width as in the exact joint posterior | `test_single_walker_fit.py` |
 | Five galactic binaries in three days of data, births and deaths on, three random seeds | three of the five found by every walker | measured once |
-| Three galactic binaries in two weeks of data, empty start | every walker finds the three frequencies. The number of binaries is still wrong after 30 iterations | [the run to read](../concepts/how_the_global_fit_works.md#and-the-result) |
+| Three galactic binaries in two weeks of data, empty start, twelve random seeds with four walkers each | after 60 iterations 47 of the 48 walkers have these three and no others. The last one has a fourth | [the run to read](../concepts/how_the_global_fit_works.md#and-the-result) |
 
 **Published**, with an earlier version of this fit, which differs in many parts from the present one: *Sangria*, a public set of
 simulated LISA data with one year of black holes, galactic binaries and unknown noise. All 15 massive black hole binaries of the

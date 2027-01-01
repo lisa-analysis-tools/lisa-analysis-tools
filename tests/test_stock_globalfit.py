@@ -853,7 +853,7 @@ class LiteVariantTest(unittest.TestCase):
         # general.ntemps is retired (the engine runs cold-chain only); the
         # lite preset sizes the PER-BRANCH ladders instead
         self.assertEqual(fit.general.ntemps, 1)
-        self.assertEqual(fit.gb.ntemps, 2)
+        self.assertEqual(fit.gb.ntemps, 4)
         self.assertEqual(fit.mbh.ntemps, 2)
         self.assertEqual(fit.psd.ntemps, 2)
         self.assertIs(fit.general.use_gpu, False)
@@ -903,10 +903,10 @@ class LiteVariantTest(unittest.TestCase):
             fit = erebor.get_stock("gb_no_fg_lite")
             self.assertEqual(fit.general.nwalkers, 16)       # env beats lite 4
             self.assertEqual(fit.general.num_iterations, 9)  # env beats lite 3
-            self.assertEqual(fit.gb.ntemps, 2)               # no env -> lite 2
+            self.assertEqual(fit.gb.ntemps, 4)               # no env -> lite 4
         with _EnvGuard(GB_NTEMPS="5"):
             fit = erebor.get_stock("gb_no_fg_lite")
-            self.assertEqual(fit.gb.ntemps, 5)               # env beats lite 2
+            self.assertEqual(fit.gb.ntemps, 5)               # env beats lite 4
 
     def test_use_gpu_env_overrules_lite(self):
         # USE_GPU is folded into the general env>lite mechanism (no longer a
@@ -949,10 +949,13 @@ class SyntheticFallbackTest(unittest.TestCase):
         self.assertIs(gs.data_processor_class, SyntheticCombinedProcessingStep)
 
     def test_explicit_synthetic_keeps_stock_tables(self):
-        fit = erebor.all_sources_lite(data_mode="synthetic")
-        fit.resolve_data_source()
-        self.assertEqual(fit.general.synthetic_injections, "stock")
-        self.assertIsNone(fit.general.gb_injection_params)
+        from lisatools.globalfit.stock.erebor.injections import GB_NO_FG_INJECTION_PARAMS
+
+        for name, table in (("all_sources", None), ("all_sources_lite", GB_NO_FG_INJECTION_PARAMS)):
+            fit = erebor.get_stock(name, data_mode="synthetic")
+            fit.resolve_data_source()
+            self.assertEqual(fit.general.synthetic_injections, "stock")
+            np.testing.assert_array_equal(fit.general.gb_injection_params, table)
 
     def test_user_gb_table_wins_over_prior_mode(self):
         table = np.array([[1e-22, 3e-3, 1e-16, 0.0, 0.0, 0.5, 0.4, 1.0, 0.2]])

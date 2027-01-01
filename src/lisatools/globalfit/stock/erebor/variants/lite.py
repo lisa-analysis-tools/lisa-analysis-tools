@@ -2,8 +2,8 @@
 
 Each registered stock model gets a ``*_lite`` twin whose ONLY difference is
 the lite preset: every knob turned down to a small, CPU-friendly smoke
-configuration (short WDM grid, ~3 iterations, 4 walkers x 2 temps, few GB
-repeat proposals, CPU compute). Two equivalent spellings::
+configuration (short WDM grid, ~3 iterations, 4 walkers, 2 temperatures or 4
+for galactic binaries, few GB repeat proposals, CPU compute). Two equivalent spellings::
 
     fit = erebor.all_sources_lite()          # the registered twin
     fit = erebor.all_sources(lite=True)      # the kwarg on the full model
@@ -26,9 +26,10 @@ attached to the FULL variant classes here (rather than edited into each
 variant module) so the ``lite=True`` kwarg works on those classes too.
 
 Every preset shares :data:`_COMMON_LITE` (3 iterations, 4 walkers, every
-per-branch ladder at 2 rungs, 2 repeats per MBH / EMRI / SOBBH visit, 5 steps of
-a noise move, CPU); then ``all_sources`` uses a fixed ``720 x 180`` grid, a
-1.75-2.25 mHz GB band and 2 GB repeats; ``gb_no_fg`` a 14-day span and 2 GB
+per-branch ladder at 2 rungs and the one of the galactic binaries at 4, 2 repeats
+per MBH / EMRI / SOBBH visit, 5 steps of
+a noise move, CPU); then ``all_sources`` uses a fixed ``720 x 180`` grid, the
+GB band and synthetic binaries of ``gb_no_fg`` and 2 GB repeats; ``gb_no_fg`` a 14-day span and 2 GB
 repeats; ``full_year_combined`` a 30-day span; ``vgb`` a 14-day span;
 ``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. With
 synthetic data they take the default orbits on a grid of 600 s, to save memory
@@ -50,6 +51,7 @@ Example:
 
 from __future__ import annotations
 
+from ..injections import GB_NO_FG_INJECTION_PARAMS
 from .all_sources import AllSourcesGlobalFit
 from .full_year_combined import FullYearCombinedGlobalFit
 from .gb_no_fg import GBNoForegroundGlobalFit
@@ -90,7 +92,9 @@ _COMMON_LITE = {
     "general.nwalkers": 4,
     # per-branch ladders (general.ntemps is retired: the engine runs
     # cold-chain only; entries for branches a variant lacks are skipped)
-    "gb.ntemps": 2,
+    # Two chains of galactic binaries would be too far apart to exchange. Four are at the
+    # inverse temperatures 1, 0.5, 0.2 and 0.05 (gb_no_fg.default_gb_ladder).
+    "gb.ntemps": 4,
     "vgb.ntemps": 2,
     "mbh.ntemps": 2,
     "emri.ntemps": 2,
@@ -143,9 +147,11 @@ _COMMON_LITE_ENV = {
 # all_sources: fixed small grid — nf=720, nt=180 (the validated smoke shape;
 # ~7.5 d at dt=5 synthetic, ~3.75 d at the mojito dt=2.5 flip) — plus a
 # narrow GB band (small sub-band count) and few repeat proposals.
-# The band holds the first binary of the synthetic data, at 2 mHz. Its width sets
-# the time of the first step: the scan of the F-statistic, which finds the places
-# for new binaries, takes 50 to 80 s per mHz on one processor core.
+# The band and the synthetic binaries are those of gb_no_fg: three that one week of
+# data can show. (Until January 2027 the band was at 2 mHz. A binary of the same
+# amplitude is too faint there, and no move did anything.) The width of the band
+# sets the time of the first step: the scan of the F-statistic, which finds the
+# places for new binaries, takes 50 to 80 s per mHz on one processor core.
 # NOTE: even lite, this fit takes 9 GB at its highest. 5 GB of it are the mode
 # amplitudes of the EMRIs: without that branch it is 3 GB. gb_no_fg_lite,
 # vgb_lite and the noise fits stay below 1 GB.
@@ -154,13 +160,15 @@ ALL_SOURCES_LITE = {
     "general.nf": 720,
     "general.nt": 180,
     "general.plot_iterations": 10,
-    "gb.min_freq": 1.75e-3,
-    "gb.max_freq": 2.25e-3,
+    "general.gb_injection_params": GB_NO_FG_INJECTION_PARAMS,
+    "gb.min_freq": 7.36e-3,
+    "gb.max_freq": 7.78e-3,
     "gb.num_repeat_proposals": 2,
 }
 ALL_SOURCES_LITE_ENV = {
     **_COMMON_LITE_ENV,
-    # general.nf / general.nt are the fixed-grid override (not env-backed).
+    # general.nf / general.nt are the fixed-grid override (not env-backed), and
+    # general.gb_injection_params has no variable either.
     "general.plot_iterations": "PLOT_ITERATIONS",
     "gb.min_freq": "GB_MIN_FREQ",
     "gb.max_freq": "GB_MAX_FREQ",
@@ -266,7 +274,7 @@ class AllSourcesLiteGlobalFit(AllSourcesGlobalFit):
     description = (
         "Laptop-smoke twin of all_sources: the same six branches and "
         "machinery on a small WDM grid (nf=720, nt=180), 3 iterations, "
-        "4 walkers x 2 temps, narrow GB band, CPU. Scale any knob back up "
+        "4 walkers x 2 temps (4 for gb), narrow GB band, CPU. Scale any knob back up "
         "to reach the full model (and vice-versa via all_sources(lite=True))."
     )
 
@@ -284,7 +292,7 @@ class GBNoForegroundLiteGlobalFit(GBNoForegroundGlobalFit):
     option_name = "gb_no_fg_lite"
     description = (
         "Laptop-smoke twin of gb_no_fg: two-week span, 3 iterations, "
-        "4 walkers x 2 temps, 2 GB repeat proposals, CPU."
+        "4 walkers x 4 temps, 2 GB repeat proposals, CPU."
     )
 
     def __init__(self, **knobs):

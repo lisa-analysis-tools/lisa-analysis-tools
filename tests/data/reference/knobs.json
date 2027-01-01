@@ -343,7 +343,7 @@
   "src/lisatools/sampling/fstat_gridfit.py: os.environ.get('FSTAT_PEAK_WEIGHTING', 'fstat')"
  ],
  "FSTAT_PEAK_WEIGHT_ALPHA": [
-  "src/lisatools/sampling/fstat_gridfit.py: os.environ.get('FSTAT_PEAK_WEIGHT_ALPHA', '1.0')"
+  "src/lisatools/sampling/fstat_gridfit.py: os.environ.get('FSTAT_PEAK_WEIGHT_ALPHA', '0.5')"
  ],
  "FSTAT_PEAK_WEIGHT_ALPHA_AFTER_EPOCH": [
   "src/lisatools/sampling/fstat_gridfit.py: os.environ.get('FSTAT_PEAK_WEIGHT_ALPHA_AFTER_EPOCH', '1')"
@@ -372,7 +372,7 @@
   "src/lisatools/sampling/fstat_gridfit.py: os.environ.get('FSTAT_STAGEB_GROUP_MAX_GB', '8.0')"
  ],
  "FSTAT_STAGEB_NSKY_MAX": [
-  "src/lisatools/sampling/fstat_gridfit.py: os.environ.get('FSTAT_STAGEB_NSKY_MAX', '0')"
+  "src/lisatools/sampling/fstat_gridfit.py: os.environ.get('FSTAT_STAGEB_NSKY_MAX', '512')"
  ],
  "FSTAT_STAGEB_NSKY_MIN": [
   "src/lisatools/sampling/fstat_gridfit.py: os.environ.get('FSTAT_STAGEB_NSKY_MIN', '64')"
@@ -531,7 +531,7 @@
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_BAND_UNIT_STRIDE', 9, int)"
  ],
  "GB_BAND_WINDOW_STRICT": [
-  "src/lisatools/globalfit/moves/gbbands.py: os.environ.get('GB_BAND_WINDOW_STRICT', '0')"
+  "src/lisatools/globalfit/moves/gbbands.py: os.environ.get('GB_BAND_WINDOW_STRICT', '1')"
  ],
  "GB_BUFFER_CACHE_MAX": [
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_BUFFER_CACHE_MAX', '8')"
@@ -1447,8 +1447,8 @@
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_TEMPER_COMPACT_ROWS', '0')"
  ],
  "GB_TEMPER_EVERY_PROPOSES": [
-  "src/lisatools/globalfit/recipe.py: os.environ.get('GB_TEMPER_EVERY_PROPOSES', '3')",
-  "src/lisatools/globalfit/recipe.py: os.environ.get('GB_TEMPER_EVERY_PROPOSES', '3')"
+  "src/lisatools/globalfit/recipe.py: os.environ.get('GB_TEMPER_EVERY_PROPOSES', '1')",
+  "src/lisatools/globalfit/recipe.py: os.environ.get('GB_TEMPER_EVERY_PROPOSES', '1')"
  ],
  "GB_TEMPER_ON_REMOVAL": [
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_TEMPER_ON_REMOVAL', '1')"
@@ -2105,8 +2105,8 @@
   "src/lisatools/globalfit/stock/erebor/vgb.py: env_default('SIGHET_MAX_R', 0.0, float)"
  ],
  "SIGHET_NT_LAYER": [
-  "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('SIGHET_NT_LAYER', 64, int)",
-  "src/lisatools/globalfit/stock/erebor/vgb.py: env_default('SIGHET_NT_LAYER', 64, int)"
+  "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('SIGHET_NT_LAYER', None, int)",
+  "src/lisatools/globalfit/stock/erebor/vgb.py: env_default('SIGHET_NT_LAYER', None, int)"
  ],
  "SIGHET_N_CP": [
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('SIGHET_N_CP', 256, int)",

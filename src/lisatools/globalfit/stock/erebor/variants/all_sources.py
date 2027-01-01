@@ -546,8 +546,8 @@ class AllSourcesGlobalFit(EreborFit):
 
     Default recipe (the driver replaces it in production): stage ``full_pe``
     (kind ``pe``) with ``psd_pe``, ``galfor_pe`` (``sgwb_pe``), ``sobbh_pe``,
-    ``mbh_pe``, ``emri_pe``, ``vgb_pe``, ``rj_fstat_pe``, and
-    ``share_temperature_control=False``.
+    ``mbh_pe``, ``emri_pe``, ``vgb_pe``, ``vgb_ridge_gibbs``, ``rj_fstat_pe``,
+    ``gb_ridge_gibbs``, and ``share_temperature_control=False``.
 
     Build hooks: :meth:`resolve_data_source` (noise source and levels),
     :meth:`adjust_general` (mojito grid flip), :meth:`set_default_processor`
@@ -681,7 +681,7 @@ class AllSourcesGlobalFit(EreborFit):
         return branches
 
     def default_recipe(self) -> Recipe:
-        """One stage ``full_pe``: noise, sobbh, mbh, emri, ``vgb_pe``, ``rj_fstat_pe``.
+        """One stage ``full_pe``: noise, sobbh, mbh, emri, the verification binaries, ``rj_fstat_pe``.
 
         Not what production runs: the driver replaces ``fit.recipe`` with its
         staged search + PE recipe before the build.
@@ -711,7 +711,9 @@ class AllSourcesGlobalFit(EreborFit):
                         Move("mbh_pe", branch="mbh"),
                         Move("emri_pe", branch="emri"),
                         Move("vgb_pe", branch="vgb"),
+                        Move("vgb_ridge_gibbs", branch="vgb"),
                         Move("rj_fstat_pe", branch="gb"),
+                        Move("gb_ridge_gibbs", branch="gb"),
                     ],
                     combine_kwargs=dict(share_temperature_control=False),
                 ),

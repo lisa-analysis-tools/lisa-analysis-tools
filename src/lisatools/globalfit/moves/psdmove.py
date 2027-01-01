@@ -32,8 +32,8 @@ fields, default 12; branches sampled by ONE move must share a size, else the bui
 raises), repeats per
 propose ``{PSD,GALFOR,SGWB}_NUM_PROP_REPEATS`` (settings default 10, SGWB 50;
 ``full_pe`` raises them to ``PE_INMODEL_REPEATS=25`` at entry), the inner
-proposal ``{P}_INNER_MOVE_KIND`` (unset -> ``eigen`` for a block of fewer than
-three walkers), the eigen tables ``{P}_EIGEN_INFO`` (settings
+proposal ``{P}_INNER_MOVE_KIND`` (unset -> ``eigen`` for a block of fewer walkers than
+three, or than twice the number of parameters), the eigen tables ``{P}_EIGEN_INFO`` (settings
 default ``expected`` for psd and galfor, ``ll`` for sgwb), ``{P}_EIGEN_SCOPE``, ``{P}_EIGEN_TEMPER_SIGMAS``, ``{P}_EIGEN_REFRESH``,
 ``{P}_EIGEN_EPS_REL``, the batched scorer ``PSD_BATCH``, and the debug plot hook
 ``{P}_DEBUG*``; see :class:`PSDMove`.
@@ -3291,7 +3291,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         return state, acc
 
     # ---- inner proposal: stretch or eigen-axis MH ----------------------------
-    def _resolve_inner_kind(self, nwalkers_block, nwalkers_run=None) -> str:
+    def _resolve_inner_kind(self, nwalkers_block, nwalkers_run=None, ndim=1) -> str:
         """Resolve the inner proposal kind for one propose.
 
         ``nwalkers_block`` is the per-rank BLOCK width this propose is
@@ -3299,9 +3299,15 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         off — a 1-walker block cannot stretch even on a many-walker run).
         ``nwalkers_run`` is the RUN's total walker count (defaults to
         ``nwalkers_block`` for single-process / non-fanout callers); it is
-        logged for context only. The ``inner_move_kind is None`` default
+        logged for context only. ``ndim`` is the number of parameters that
+        this move samples. The ``inner_move_kind is None`` default
         resolves off the BLOCK width (2026-09-17 ruling): ``"eigen"`` when
-        the block holds fewer than three walkers, else ``"stretch"``. The
+        the block holds fewer than three walkers, or fewer than twice as many
+        as parameters, else ``"stretch"``. A stretch stays in the plane
+        through the walkers of its temperature. Four walkers span three
+        dimensions of the five of the foreground, and in ``noise_only_lite``
+        they agreed on a place that was 10 to 75 below the best log-likelihood
+        (the rule until January 2027). The
         stretch's complement is the LOCAL block under the walker-block layout
         (cross-rank complement pooling is WP8, not built), so a 1-walker block
         has no complement at all and a 2-walker block's complement is a single
@@ -3316,7 +3322,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
             nwalkers_run = nwalkers_block
         kind = self.inner_move_kind
         if kind is None:
-            kind = "eigen" if int(nwalkers_block) < 3 else "stretch"
+            kind = "eigen" if int(nwalkers_block) < max(3, 2 * int(ndim)) else "stretch"
         kind = str(kind).strip().lower()
         if kind not in ("eigen", "stretch"):
             prefix = self.fanout_knob_prefix()
@@ -3334,8 +3340,8 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         if not getattr(self, "_inner_kind_logged", False):
             logger.info(
                 "[%s] resolved PSD inner proposal kind -> %r (block nwalkers=%d, "
-                "run nwalkers=%d)", self.fanout_knob_prefix(), kind,
-                int(nwalkers_block), int(nwalkers_run),
+                "run nwalkers=%d, parameters=%d)", self.fanout_knob_prefix(), kind,
+                int(nwalkers_block), int(nwalkers_run), int(ndim),
             )
             self._inner_kind_logged = True
         return kind
@@ -3931,10 +3937,10 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
 
         # inner proposal resolution: eigen-axis MH (one-walker default) or
         # the vanilla eryn stretch, from THIS block's module-ladder walker
-        # count -- must run after the begin replay above (the tables score
+        # count and parameters -- must run after the begin replay above (the tables score
         # merged rows that need the fixed-component covariances) and after
         # nt_mod/nwalkers_mod are known. The default kind keys off THIS
-        # BLOCK's walker count (a block of fewer than three walkers has no
+        # BLOCK's walker count (a block of few walkers has no
         # usable stretch complement); nwalkers_run is logged for context --
         # see _resolve_inner_kind.
         nwalkers_run = (
@@ -3955,7 +3961,8 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
             self._inner_kind = "ensemble"
         else:
             self._inner_kind = self._resolve_inner_kind(
-                nwalkers_mod, nwalkers_run=nwalkers_run
+                nwalkers_mod, nwalkers_run=nwalkers_run,
+                ndim=sum(tmp_branches_coords[b].shape[-1] for b in noise_branches),
             )
             if self._inner_kind == "eigen":
                 if self._eigen_visits % self.eigen_refresh_every == 0:
