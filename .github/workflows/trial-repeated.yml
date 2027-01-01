@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parts: ["gb", "spline,emri,sobbh", "mbh_response,mbh_likelihood", "noise"]
+        parts: ["gb", "sobbh", "mbh_likelihood", "noise"]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     defaults: { run: { shell: bash } }
@@ -21,7 +21,7 @@ jobs:
       - name: Build with line numbers
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q gfortran liblapacke-dev pkg-config linux-tools-common linux-tools-$(uname -r) > /dev/null
+          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config linux-tools-common linux-tools-$(uname -r) > /dev/null
           lscpu | grep "Model name"
           U=https://github.com/lisa-analysis-tools; mkdir -p ~/w && cd ~/w
           git clone -q -b trial-repeated-work $U/lisa-analysis-tools.git lat
@@ -29,7 +29,7 @@ jobs:
           git clone -q -b fd-closed-form $U/GBGPU.git gbgpu; git clone -q -b physics-checks $U/BBHx.git bbhx
           export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
           python -m pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants \
-            pyyaml requests scipy jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba astropy pandas jax pytest phentax
+            pyyaml requests scipy jsonschema matplotlib corner chainconsumer nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba astropy pandas jax pytest phentax mpi4py
           export CXXFLAGS="-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer" CFLAGS="-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer"
           F=(-C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG -C cmake.build-type=RelWithDebInfo -C "cmake.define.CMAKE_CXX_FLAGS_RELWITHDEBINFO=-O3 -g -DNDEBUG" -C install.strip=false)
           python -m pip install -q --no-build-isolation --no-deps ./eryn
@@ -44,7 +44,7 @@ jobs:
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
           perf record -q -k CLOCK_MONOTONIC -e cpu-clock -F 999 --call-graph fp -o perf.data \
             $PY -W ignore lat/tools/trial/profile_calls.py "${{ matrix.parts }}" marks.json 6 2>&1 | tail -60
-          perf script --no-demangle -F time,ip,sym,symoff,dso -i perf.data 2>/dev/null | $PY lat/tools/trial/read_profile.py marks.json | tee profile.txt | head -700
+          perf script --no-demangle --no-inline -F time,ip,sym,symoff,dso -i perf.data 2>/dev/null | $PY lat/tools/trial/read_profile.py marks.json | tee profile.txt | head -700
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: "profile-${{ strategy.job-index }}", path: ~/w/profile.txt }
