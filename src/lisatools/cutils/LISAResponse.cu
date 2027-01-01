@@ -110,8 +110,15 @@ void find_start_inds(int start_inds[], int unit_length[], double *t_arr, double 
     *length = i + 1;
 }
 
-// Lagrange fractional-delay prefactor A(e) = prod_{i=1}^{h-1} (i + e)(i + 1 - e) / (i (i + 1))
-// (A(0) = 1), evaluated EXACTLY. It used to be linearly interpolated from a 1001-entry table
+// Lagrange interpolation at the fractional delay e, from the h samples on either side:
+//     A(e) * ((1 - e) up_0 + e down_0 + e (1 - e) sum_{j=1}^{h-1} E_j (up_j / (j + e) + down_j / (j + 1 - e))),
+//     A(e) = prod_{j=1}^{h-1} (j + e) (j + 1 - e) / (j (j + 1)),    A(0) = 1.
+// Every denominator is a factor of A(e). So the product and the sum are built together, without a division:
+//     P_j = P_{j-1} (j + e) (j + 1 - e)
+//     S_j = S_{j-1} (j + e) (j + 1 - e) + P_{j-1} E_j (up_j (j + 1 - e) + down_j (j + e))
+// and the numbers j (j + 1) are left for one factor that is the same for every sample, lagrange_norm.
+//
+// A(e) has to be exact. It used to be linearly interpolated from a 1001-entry table
 // (A_arr, deps): a fractional-delay-dependent relative GAIN error up to 1.7e-7 on every
 // delayed term, which TDI does not cancel while it cancels the signal at low frequency --
 // measured (2026-10-02, TDI-2 XYZ, equal-arm, order 8) as a relative TDI error of ~3-7e-2 at
@@ -119,106 +126,31 @@ void find_start_inds(int start_inds[], int unit_length[], double *t_arr, double 
 // sampling step (it follows the fractional delays). The table arguments stay in the
 // signatures (unused) so the bindings do not change.
 CUDA_CALLABLE_MEMBER
-double lagrange_prefactor(int h, double e)
+double lagrange_norm(int h)
 {
-    double A = 1.0;
-    for (int i = 1; i < h; i += 1)
-    {
-        A *= (i + e) * (i + 1 - e) / ((double)i * (double)(i + 1));
-    }
-    return A;
-}
-
-CUDA_CALLABLE_MEMBER
-void interp_single(double *result, double *input, int h, int d, double e, double *A_arr, double deps, double *E_arr, int start_input_ind)
-{
-    double A = lagrange_prefactor(h, e);
-
-    double B = 1.0 - e;
-    double C = e;
-    double D = e * (1.0 - e);
-
-    double sum = 0.0;
-    double temp_up, temp_down;
-    // printf("in: %d %d\n", d, start_input_ind);
+    double norm = 1.0;
     for (int j = 1; j < h; j += 1)
     {
-
-        // get constants
-
-        double E = E_arr[j - 1];
-
-        double F = j + e;
-        double G = j + (1 - e);
-
-        // printf("mid: %d %d %d\n", j, d, start_input_ind);
-
-        // perform calculation
-        temp_up = input[d + 1 + j - start_input_ind];
-        temp_down = input[d - j - start_input_ind];
-        sum += E * (temp_up / F + temp_down / G);
+        norm *= (double)j * (double)(j + 1);
     }
-    temp_up = input[d + 1 - start_input_ind];
-    temp_down = input[d - start_input_ind];
-    // printf("out: %d %d\n", d, start_input_ind);
-    *result = A * (B * temp_up + C * temp_down + D * sum);
+    return 1.0 / norm;
 }
 
+// T is double or cmplx: the plus and the cross polarization have the same delays and weights.
+template <typename T>
 CUDA_CALLABLE_MEMBER
-void interp(double *result_hp, double *result_hc, cmplx *input, int h, int d, double e, double *A_arr, double deps, double *E_arr, int start_input_ind, int i, int link_i)
+T interp(const T *input, int h, int d, double e, double norm, const double *E_arr)
 {
-    /*
-    double A = 1.0;
-    for (int i = 1; i < h; i += 1){
-        A *= (i + e) * (i + 1 - e);
-    }
-    double denominator = factorials[h - 1] * factorials[h];
-    A /= denominator;
-    */
-
-    double A = lagrange_prefactor(h, e);
-
-    double B = 1.0 - e;
-    double C = e;
-    double D = e * (1.0 - e);
-
-    double sum_hp = 0.0;
-    double sum_hc = 0.0;
-    cmplx temp_up, temp_down;
-    // if ((i == 100) && (link_i == 0)) printf("%d %e %e %e %e %e\n", d, e, A, B, C, D);
-    // printf("in: %d %d\n", d, start_input_ind);
+    double P = 1.0;
+    T S = 0.0;
     for (int j = 1; j < h; j += 1)
     {
-
-        // get constants
-
-        /*
-        double first_term = factorials[h - 1] / factorials[h - 1 - j];
-        double second_term = factorials[h] / factorials[h + j];
-        double value = first_term * second_term;
-
-        value = value * pow(-1.0, (double)j);
-        */
-
-        double E = E_arr[j - 1];
-
         double F = j + e;
         double G = j + (1 - e);
-
-        // perform calculation
-        temp_up = input[d + 1 + j - start_input_ind];
-        temp_down = input[d - j - start_input_ind];
-
-        // if ((i == 100) && (link_i == 0)) printf("mid: %d %d %d %e %e %e %e %e %e %e\n", j, d + 1 + j - start_input_ind, d - j - start_input_ind, temp_up, temp_down, E, F, G);
-        sum_hp += E * (temp_up.real() / F + temp_down.real() / G);
-        sum_hc += E * (temp_up.imag() / F + temp_down.imag() / G);
+        S = S * (F * G) + (P * E_arr[j - 1]) * (input[d + 1 + j] * G + input[d - j] * F);
+        P *= F * G;
     }
-    temp_up = input[d + 1 - start_input_ind];
-    temp_down = input[d - start_input_ind];
-    // printf("out: %d %d\n", d, start_input_ind);
-    *result_hp = A * (B * temp_up.real() + C * temp_down.real() + D * sum_hp);
-    *result_hc = A * (B * temp_up.imag() + C * temp_down.imag() + D * sum_hc);
-    // if ((i == 100) && (link_i == 0)) printf("end: %e %e\n", *result_hp, *result_hc);
+    return norm * (P * ((1.0 - e) * input[d + 1] + e * input[d]) + (e * (1.0 - e)) * S);
 }
 
 #define NUM_PARS 33
@@ -226,7 +158,6 @@ void interp(double *result_hp, double *result_hc, cmplx *input, int h, int d, do
 #define BUFFER_SIZE 1000
 #define MAX_UNITS 200
 
-#define MAX_A_VALS 1001
 #define MAX_ORDER 40
 
 CUDA_KERNEL
@@ -251,7 +182,6 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
     CUDA_SHARED double last_delay;
     CUDA_SHARED int start_input_ind;
     CUDA_SHARED int end_input_ind;
-    CUDA_SHARED double A_arr[MAX_A_VALS];
     CUDA_SHARED double E_arr[MAX_ORDER];
 
 #ifdef __CUDACC__
@@ -262,22 +192,6 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
     increment = 1;
 // #pragma  omp parallel for
 #endif
-#ifdef __CUDACC__
-#else
-// #pragma  omp parallel for
-#endif
-
-#ifdef __CUDACC__
-#else
-// #pragma  omp parallel for
-#endif
-    for (int i = start; i < num_A; i += increment)
-    {
-        A_arr[i] = A_in[i];
-        // if (threadIdx.x == 1) printf("%e %e %e\n", k[i], u[i], v[i]);
-    }
-    CUDA_SYNC_THREADS;
-
 #ifdef __CUDACC__
 #else
 // #pragma  omp parallel for
@@ -308,6 +222,7 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
 
     int point_count = order + 1;
     int half_point_count = int(point_count / 2);
+    double norm_interp = lagrange_norm(half_point_count);
     int start2, increment2;
 
     double t0_offset = t0_arr[batch_ind];
@@ -326,6 +241,9 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
     {
 
         t = t_arr[i] + t0_arr[batch_ind];
+        // A sample outside of the orbit tables is 0.
+        bool is_okay = orbits.has(t);
+        double t_ltt = orbits.nearest_time(t);
 
         // Per-sample light-travel-time cache; see the note at its use below.
         // Sized by NLINKS (LISAResponse.hh) rather than a literal 6 so it
@@ -344,7 +262,7 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
             int base_link = tdi_config.tdi_base_link[unit_i];
             int base_link_index = orbits.get_link_ind(base_link);
             int channel = tdi_config.channels[unit_i];
-            double sign = tdi_config.tdi_signs_in[unit_i];
+            double sign = is_okay ? tdi_config.tdi_signs_in[unit_i] : 0.0;
             delay = t;
             for (int sub_i = 0; sub_i < unit_length; sub_i += 1)
             {
@@ -387,14 +305,14 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
                     int link_ind = orbits.get_link_ind(combination_link);
                     if (link_ind < 0 || link_ind >= NLINKS)
                     {
-                        delay -= orbits.get_light_travel_time(t, combination_link);
+                        delay -= orbits.get_light_travel_time(t_ltt, combination_link);
                     }
                     else
                     {
                         if (!ltt_cached[link_ind])
                         {
                             ltt_cache[link_ind] =
-                                orbits.get_light_travel_time(t, combination_link);
+                                orbits.get_light_travel_time(t_ltt, combination_link);
                             ltt_cached[link_ind] = true;
                         }
                         delay -= ltt_cache[link_ind];
@@ -444,9 +362,7 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
             double *input = &input_links[base_link_index * num_inputs];
 #endif
             // printf("bef: %d %d %d\n", channel, i, unit_i);
-            interp_single(&link_delayed_out, input, half_point_count, integer_delay, fraction, A_arr, deps, E_arr, start_input_ind);
-
-            link_delayed_out *= sign;
+            link_delayed_out = sign * interp(input, half_point_count, integer_delay - start_input_ind, fraction, norm_interp, E_arr);
 
             // if ((channel == 0) && (unit_i == 2) & (i > 237790)){
 
@@ -544,7 +460,6 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
 #ifdef __CUDACC__
     CUDA_SHARED cmplx input[BUFFER_SIZE];
 #endif
-    CUDA_SHARED double A_arr[MAX_A_VALS];
     CUDA_SHARED double E_arr[MAX_ORDER];
     CUDA_SHARED double first_delay;
     CUDA_SHARED double last_delay;
@@ -587,13 +502,6 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
     }
     CUDA_SYNC_THREADS;
 
-    for (int i = start; i < num_A; i += increment)
-    {
-        A_arr[i] = A_in[i];
-        // if (threadIdx.x == 1) printf("%e %e %e\n", k[i], u[i], v[i]);
-    }
-    CUDA_SYNC_THREADS;
-
     for (int i = start; i < (order + 1) / 2 - 1; i += increment)
     {
         E_arr[i] = E_in[i];
@@ -613,7 +521,10 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
     CUDA_SYNC_THREADS;
     int point_count = order + 1;
     int half_point_count = int(point_count / 2);
+    double norm_interp = lagrange_norm(half_point_count);
     double t0_offset = t0_arr[batch_ind];
+    // A TDI sample needs the links from up to 7 light travel times before it, and some on both sides to interpolate
+    double reach = 10.0 * orbits.armlength * C_inv + half_point_count / sampling_frequency;
 #ifdef __CUDACC__
     start = blockIdx.y;
     increment = gridDim.y;
@@ -655,7 +566,6 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
             double xi_p, xi_c;
             double k_dot_n, k_dot_x_rec, k_dot_x_em;
             double t, L, delay_rec, delay_em;
-            double hp_del_rec, hp_del_em, hc_del_rec, hc_del_em;
 
             double large_factor, pre_factor;
             double clipped_delay_rec, clipped_delay_em, out, fraction_rec, fraction_em;
@@ -664,19 +574,24 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
 
             t = t_data[i] + t0_arr[batch_ind];
             t_rec = t;
-            L = orbits.get_light_travel_time(t_rec, link);
+            // Further outside of the orbit tables than reach, the projection is 0. The spacecraft are then taken
+            // where they are at the nearest time, so that the places in the waveform (below) stay next to those of
+            // the other threads.
+            double t_near = orbits.nearest_time(t_rec, reach);
+            bool is_okay = (t_near == t_rec);
+            L = orbits.get_light_travel_time_extended(t_near, link);
             t_em = t_rec - L;
             Vec out_vec(0.0, 0.0, 0.0);
             double norm = 0.0;
             double n_temp;
 
-            out_vec = orbits.get_pos(t_rec, sc_r);
+            out_vec = orbits.get_pos_extended(t_near, sc_r);
             x_rec[0] = out_vec.x;
             x_rec[1] = out_vec.y;
             x_rec[2] = out_vec.z;
 
             // changed this t -> t_em
-            out_vec = orbits.get_pos(t_em, sc_e);
+            out_vec = orbits.get_pos_extended(t_near - L, sc_e);
             x_em[0] = out_vec.x;
             x_em[1] = out_vec.y;
             x_em[2] = out_vec.z;
@@ -760,11 +675,12 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
             cmplx *input = input_in;
 #endif
 
-            interp(&hp_del_rec, &hc_del_rec, input, half_point_count, integer_delay_rec, fraction_rec, A_arr, deps, E_arr, start_input_ind, i, link_i);
-            interp(&hp_del_em, &hc_del_em, input, half_point_count, integer_delay_em, fraction_em, A_arr, deps, E_arr, start_input_ind, i, link_i);
+            // the real part is h+, the imaginary part is hx
+            cmplx h_difference = interp(input, half_point_count, integer_delay_em - start_input_ind, fraction_em, norm_interp, E_arr)
+                - interp(input, half_point_count, integer_delay_rec - start_input_ind, fraction_rec, norm_interp, E_arr);
 
-            pre_factor = 1. / (1. - k_dot_n);
-            large_factor = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
+            pre_factor = (is_okay ? 1. : 0.) / (1. - k_dot_n);
+            large_factor = h_difference.real() * xi_p + h_difference.imag() * xi_c;
             y_gw[batch_ind * NLINKS * num_delays + link_i * num_delays + i] = pre_factor * large_factor;
             CUDA_SYNC_THREADS;
         }

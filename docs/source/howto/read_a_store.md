@@ -32,7 +32,7 @@ Tables come back as [pandas](https://pandas.pydata.org) data frames. The figures
 Skip this step if you have a file. The fit below looks for three things in six hours of simulated
 data: the level of the instrument noise, the foreground of unresolved galactic binaries, and a sine
 wave that stands for a source. How to add a source is explained in
-[Add a source](add_a_source.md).
+[Add a source](add_a_source.md), and how to change a fit in [Configure a run](configure_a_run.md).
 
 ```python
 import numpy as np
@@ -239,7 +239,7 @@ only for some iterations, to save space. `run["gb"].kept_iterations()` lists the
 
 For sources, ask for the signal-to-noise ratio: `samples(inner_products=True)` adds the columns
 `d_h` and `h_h`, and the square root of `h_h` is the optimal ratio. Branches that you added
-yourself do not have them.
+yourself do not have them, and no `acceptance` either: count the accepted steps in your move.
 
 ## 5. The noise and the grid
 

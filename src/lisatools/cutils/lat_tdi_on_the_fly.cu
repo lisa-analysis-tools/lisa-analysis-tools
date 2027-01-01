@@ -157,6 +157,17 @@ void LISATDIonTheFly::fill_link_arrays(int *link_Space_craft_rec, int *link_Spac
     }
     CUDA_SYNC_THREADS;
 }
+// The delays of a term are sums of the light travel times of the six links, all at time t.
+CUDA_DEVICE
+void LISATDIonTheFly::get_all_light_travel_times(double *ltt, double t)
+{
+    for (int i = 0; i < NLINKS; i += 1)
+    {
+        int link = orbits->get_link_from_arr(i);
+        ltt[orbits->get_link_ind(link)] = orbits->get_light_travel_time(t, link);
+    }
+}
+
 CUDA_DEVICE
 void LISATDIonTheFly::get_tdi_Xf(cmplx *tdi_channels_arr, double *params, double *t_data, int N, int bin_i, int *link_Space_craft_rec, int *link_Space_craft_em, Vec k, Vec u, Vec v)
 {
@@ -206,35 +217,44 @@ void LISATDIonTheFly::get_tdi_Xf(cmplx *tdi_channels_arr, double *params, double
 //     }
 // }
 
-void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *params, Vec k, Vec u, Vec v, int *link_Space_craft_rec, int *link_Space_craft_em, int bin_i)
+// The channels are sums over the TDI terms. Inclination and polarization angle enter only through
+// two weights of the source: channel = weight_p * plus + weight_c * cross, with
+// get_polarization_weights. Here are the two sums, which are the work.
+//
+// On a GPU this and get_tdi_Xf_single_cached stay functions of their own. Inlined, they give their
+// callers the need for more than the 128 registers that the kernel of the lookup likelihood
+// (GBGPU, gb_lookup_get_ll_kernel) may use, and the device linker then refuses GBGPU.
+#ifdef __CUDACC__
+__noinline__
+#endif
+CUDA_DEVICE
+void LISATDIonTheFly::get_tdi_plus_cross_single(cmplx *plus, cmplx *cross, double t, double *params, Vec k, Vec u, Vec v, int *link_Space_craft_rec, int *link_Space_craft_em, int bin_i)
 {
     Vec x_rec;
     Vec x_em;
     Vec n;
-    double delay_rec, phase_change;
+    double delay_rec;
     double delay_em;
     double xi_p;
     double xi_c;
     double k_dot_n, k_dot_x_rec, k_dot_x_em;
     double L;
-    double hp_del_rec, hp_del_em, hc_del_rec, hc_del_em;
-    cmplx I(0.0, 1.0);
-    double pre_factor, large_factor_real, large_factor_imag;
-
-    tdi_channel[0] = 0.0;
-    tdi_channel[1] = 0.0;
-    tdi_channel[2] = 0.0;
+    double pre_factor;
     int sc_r, sc_e;
     double total_delay;
     double time_eval, time_rec, time_em;
     double norm;
-    cmplx tmp_channel_output[3];
-    tmp_channel_output[0] = 0.0;
-    tmp_channel_output[1] = 0.0;
-    tmp_channel_output[2] = 0.0;
-    int window = 0;
-    bool is_okay = true;
-    for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
+    cmplx plus_here[3], cross_here[3];
+    for (int channel = 0; channel < 3; channel += 1)
+    {
+        plus_here[channel] = 0.0;
+        cross_here[channel] = 0.0;
+    }
+    // a sample outside of the orbit tables is 0
+    bool is_okay = orbits->has(t);
+    double ltt[NLINKS];
+    get_all_light_travel_times(ltt, t);
+    for (int unit_i = 0; is_okay && (unit_i < tdi_config->num_units); unit_i += 1)
     {
         int unit_start = tdi_config->unit_starts[unit_i];
         int unit_length = tdi_config->unit_lengths[unit_i];
@@ -249,63 +269,25 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
             
             int combination_index = unit_start + sub_i;
             int combination_link = tdi_config->tdi_link_combinations[combination_index];
-            // int combination_link_index;
-            // if (combination_link == -11)
-            // {
-            //     combination_link_index = -1;
-            // }
-            // else
-            // {
-            //     combination_link_index = orbits->get_link_ind(combination_link);
-            // }
 
             if (combination_link != -11)
             {
-                total_delay += orbits->get_light_travel_time(t, combination_link);
+                total_delay += ltt[orbits->get_link_ind(combination_link)];
             }
         }
         
         time_eval = t - total_delay;
         time_rec = time_eval;
 
-        window = orbits->get_window(time_rec, orbits->ltt_t0, orbits->ltt_dt, orbits->ltt_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        window = orbits->get_window(time_eval, orbits->ltt_t0, orbits->ltt_dt, orbits->ltt_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        window = orbits->get_window(time_rec, orbits->sc_t0, orbits->sc_dt, orbits->sc_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        window = orbits->get_window(time_eval, orbits->sc_t0, orbits->sc_dt, orbits->sc_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        
-        L = orbits->get_light_travel_time(time_rec, base_link);
+        L = orbits->get_light_travel_time_extended(time_rec, base_link);
         time_em = time_rec - L;
 
         sc_r = link_Space_craft_rec[base_link_index];
         sc_e = link_Space_craft_em[base_link_index];
 
         
-        x_rec = orbits->get_pos(time_rec, sc_r);
-        x_em = orbits->get_pos(time_em, sc_e);
+        x_rec = orbits->get_pos_extended(time_rec, sc_r);
+        x_em = orbits->get_pos_extended(time_em, sc_e);
         n = x_rec - x_em; // # TODO: check if this right
         norm = sqrt(n.dot(n));
         n = n / norm;
@@ -330,25 +312,27 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
 
         xi_projections(&xi_p, &xi_c, u, v, n);
 
-        phase_change = 0.0; // the real part
-        get_hp_hc(&hp_del_rec, &hc_del_rec, delay_rec, params, phase_change, bin_i);
-        get_hp_hc(&hp_del_em, &hc_del_em, delay_em, params, phase_change, bin_i);
-        
-        large_factor_real = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
-        
-        phase_change = M_PI / 2.0; // the real part
-        get_hp_hc(&hp_del_rec, &hc_del_rec, delay_rec, params, phase_change, bin_i);
-        get_hp_hc(&hp_del_em, &hc_del_em, delay_em, params, phase_change, bin_i);
-        
-        large_factor_imag = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
-        tmp_channel_output[channel] += sign * pre_factor * (large_factor_real + I * large_factor_imag);
+        cmplx term = (sign * pre_factor)
+            * (get_strain(delay_em, params, bin_i) - get_strain(delay_rec, params, bin_i));
+        plus_here[channel] += xi_p * term;
+        cross_here[channel] += xi_c * term;
     }
-    if (is_okay)
+    for (int channel = 0; channel < 3; channel += 1)
     {
-        for (int channel = 0; channel < 3; channel += 1)
-        {
-            tdi_channel[channel] = tmp_channel_output[channel];
-        }
+        plus[channel] = plus_here[channel];
+        cross[channel] = cross_here[channel];
+    }
+}
+
+CUDA_DEVICE
+void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *params, Vec k, Vec u, Vec v, int *link_Space_craft_rec, int *link_Space_craft_em, int bin_i)
+{
+    cmplx plus[3], cross[3], weight_p, weight_c;
+    get_polarization_weights(&weight_p, &weight_c, params);
+    get_tdi_plus_cross_single(plus, cross, t, params, k, u, v, link_Space_craft_rec, link_Space_craft_em, bin_i);
+    for (int channel = 0; channel < 3; channel += 1)
+    {
+        tdi_channel[channel] = weight_p * plus[channel] + weight_c * cross[channel];
     }
 }
 
@@ -364,6 +348,9 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
 // get_tdi_heterodyned. Mirror the originals but swap raw orbit lookups
 // (orbits->get_*) for cached cubic-spline evaluations (cache_get_*).
 // ============================================================================
+#ifdef __CUDACC__
+__noinline__
+#endif
 CUDA_DEVICE
 void LISATDIonTheFly::get_tdi_Xf_single_cached(
     cmplx *tdi_channel, double t, double *params,
@@ -372,13 +359,13 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
     OrbitsSplineCache *cache)
 {
     Vec x_rec, x_em, n;
-    double delay_rec, phase_change, delay_em;
+    double delay_rec, delay_em;
     double xi_p, xi_c;
     double k_dot_n, k_dot_x_rec, k_dot_x_em;
     double L;
-    double hp_del_rec, hp_del_em, hc_del_rec, hc_del_em;
-    cmplx I(0.0, 1.0);
-    double pre_factor, large_factor_real, large_factor_imag;
+    double pre_factor;
+    cmplx weight_p, weight_c;
+    get_polarization_weights(&weight_p, &weight_c, params);
 
     tdi_channel[0] = 0.0;
     tdi_channel[1] = 0.0;
@@ -391,6 +378,12 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
     tmp_channel_output[0] = 0.0;
     tmp_channel_output[1] = 0.0;
     tmp_channel_output[2] = 0.0;
+    double ltt[NLINKS];
+    for (int i = 0; i < NLINKS; i += 1)
+    {
+        int link = orbits->get_link_from_arr(i);
+        ltt[_orbit_cache_link_index(link)] = cache_get_light_travel_time(cache, t, link);
+    }
     for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
     {
         int unit_start  = tdi_config->unit_starts[unit_i];
@@ -407,18 +400,15 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
             int combination_link  = tdi_config->tdi_link_combinations[combination_index];
             if (combination_link != -11)
             {
-                total_delay += cache_get_light_travel_time(cache, t, combination_link);
+                total_delay += ltt[_orbit_cache_link_index(combination_link)];
             }
         }
 
         time_eval = t - total_delay;
         time_rec  = time_eval;
 
-        // Bounds checks against orbits' raw global tables are not needed:
-        // by construction the cache is built from t-values inside the
-        // source's valid orbit window, so any t inside the chunk is in
-        // bounds. Compare to the original which sets is_okay=false on
-        // get_window == -1.
+        // No check: the kernels make the splines only for a chunk that the orbit tables hold. They go on for the
+        // light travel times before its first sample.
 
         L       = cache_get_light_travel_time(cache, time_rec, base_link);
         time_em = time_rec - L;
@@ -447,17 +437,8 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
 
         xi_projections(&xi_p, &xi_c, u, v, n);
 
-        phase_change = 0.0;
-        get_hp_hc(&hp_del_rec, &hc_del_rec, delay_rec, params, phase_change, bin_i);
-        get_hp_hc(&hp_del_em,  &hc_del_em,  delay_em,  params, phase_change, bin_i);
-        large_factor_real = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
-
-        phase_change = M_PI / 2.0;
-        get_hp_hc(&hp_del_rec, &hc_del_rec, delay_rec, params, phase_change, bin_i);
-        get_hp_hc(&hp_del_em,  &hc_del_em,  delay_em,  params, phase_change, bin_i);
-        large_factor_imag = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
-
-        tmp_channel_output[channel] += sign * pre_factor * (large_factor_real + I * large_factor_imag);
+        tmp_channel_output[channel] += sign * pre_factor * (xi_p * weight_p + xi_c * weight_c)
+            * (get_strain(delay_em, params, bin_i) - get_strain(delay_rec, params, bin_i));
     }
     for (int channel = 0; channel < 3; channel += 1)
     {
@@ -638,6 +619,38 @@ void LISATDIonTheFly::get_tdi_raw(
 }
 
 
+// The same for the plus and the cross sums of get_tdi_plus_cross_single, both (nchannels, N):
+// one call serves every inclination and polarization angle.
+CUDA_DEVICE
+void LISATDIonTheFly::get_tdi_raw_plus_cross(
+    cmplx *plus_arr, cmplx *cross_arr, double *phi_ref,
+    double *params, double *t_arr, int N, int bin_i, int nchannels)
+{
+    CUDA_SHARED int link_Space_craft_rec[NLINKS];
+    CUDA_SHARED int link_Space_craft_em[NLINKS];
+
+    fill_link_arrays(link_Space_craft_rec, link_Space_craft_em);
+    CUDA_SYNC_THREADS;
+    Vec k(0.0, 0.0, 0.0);
+    Vec u(0.0, 0.0, 0.0);
+    Vec v(0.0, 0.0, 0.0);
+    get_sky_vectors(&k, &u, &v, params);
+    for (int i = THREAD_START_X; i < N; i += BLOCK_INCR_X)
+    {
+        cmplx plus[3], cross[3];
+        get_tdi_plus_cross_single(plus, cross, t_arr[i], params, k, u, v,
+                                  link_Space_craft_rec, link_Space_craft_em, bin_i);
+        for (int channel = 0; channel < nchannels; channel += 1)
+        {
+            plus_arr[channel * N + i] = plus[channel];
+            cross_arr[channel * N + i] = cross[channel];
+        }
+        phi_ref[i] = get_phase_ref(t_arr[i], params, bin_i);
+    }
+    CUDA_SYNC_THREADS;
+}
+
+
 CUDA_DEVICE
 void LISATDIonTheFly::get_tdi_raw_cached(
     cmplx *tdi_channels_arr, double *phi_ref,
@@ -716,31 +729,36 @@ double LISATDIonTheFly::get_phase(double t, double *params, int bin_i)
 #endif
 }
 
+// With hp0 = -A (1 + cos^2 inc) cos(phase) and hx0 = -2 A cos(inc) sin(phase), turned by psi:
+//     h+ = hp0 cos(2 psi) - hx0 sin(2 psi),    hx = hp0 sin(2 psi) + hx0 cos(2 psi).
+// The imaginary part of a channel is the same with the phase moved by pi / 2. Real and
+// imaginary part together are a weight, which depends only on the source, times A exp(-i phase).
 CUDA_DEVICE
-void LISATDIonTheFly::get_hp_hc(double *hp, double *hc, double t, double *params, double phase_change, int bin_i)
+void LISATDIonTheFly::get_polarization_weights(cmplx *weight_p, cmplx *weight_c, double *params)
+{
+    double cosiota = cos(params[inc_index]);
+    double cos2psi = cos(2.0 * params[psi_index]);
+    double sin2psi = sin(2.0 * params[psi_index]);
+    double plus = -(1.0 + cosiota * cosiota);
+    double cross = 2.0 * cosiota;
+
+    *weight_p = cmplx(plus * cos2psi, cross * sin2psi);
+    *weight_c = cmplx(plus * sin2psi, -cross * cos2psi);
+}
+
+CUDA_DEVICE
+cmplx LISATDIonTheFly::get_strain(double t, double *params, int bin_i)
 {
     double amp = get_amp(t, params, bin_i);
     double phase = get_phase(t, params, bin_i);
-    double psi = params[psi_index];
-    double inc = params[inc_index];
-    
-    double inc_p = (1. + cos(inc) * cos(inc)) / 2.;
-    double inc_c = cos(inc);
-    
-    // *hp = amp * (inc_p * cos(2. * psi) * cos(phase + phase_change) - inc_c * sin(2. * psi) * sin(phase + phase_change));
-    // *hc = amp * (-inc_p * sin(2. * psi) * cos(phase + phase_change) - inc_c * cos(2. * psi) * sin(phase + phase_change));  
-    double cos2psi = cos(2.0 * psi);
-    double sin2psi = sin(2.0 * psi);
-    double cosiota = cos(inc);
-
-    double hSp = -cos(phase + phase_change) * amp * (1.0 + cosiota * cosiota);
-    double hSc = -sin(phase + phase_change) * 2.0 * amp * cosiota;
-
-    *hp = hSp * cos2psi - hSc * sin2psi;
-    *hc = hSp * sin2psi + hSc * cos2psi;
-    // printf("FLYIN: %.12e %.12e %.12e %.12e\n", amp, phase, inc, psi);
-            
-
+#ifdef __CUDA_ARCH__
+    double sin_phase, cos_phase;
+    sincos(phase, &sin_phase, &cos_phase);
+#else
+    double sin_phase = sin(phase);
+    double cos_phase = cos(phase);
+#endif
+    return cmplx(amp * cos_phase, -amp * sin_phase);
 }
 
 
@@ -1114,7 +1132,8 @@ void LISATDIonTheFly::new_extract_amplitude_and_phase(int *count, bool *fix_coun
     CUDA_SYNC_THREADS;
     for (int i = (start + 1); i < Ns - 1; i += incr)
     {   
-        is_min = (As[i] < As[i - 1]) && (As[i] < As[i + 1]);
+        // <= : the two samples around a zero can be equally large
+        is_min = (As[i] < As[i - 1]) && (As[i] <= As[i + 1]);
 
         // printf("CHECKIT2 %d %e %d\n", i, As[i], is_min);
         if (is_min)
@@ -1124,10 +1143,9 @@ void LISATDIonTheFly::new_extract_amplitude_and_phase(int *count, bool *fix_coun
             dA3 = -As[i + 1] + As[i - 1] + 2.0*As[i];  //second derivative if i first negative value
             test1 = (abs(dA2/dA1) < 0.1);
             test2 = (abs(dA3/dA1) < 0.1);
-            // TODO: check this. 
-            if (test1)
+            // Both hold when sample i is close to the zero. The straighter reading is right.
+            if (test1 && (fabs(dA2) <= fabs(dA3)))
             {
-                // NEED TO BE CAREFUL HERE
                 count[i + 1] = 1;
             }
             else if (test2)
@@ -1147,17 +1165,10 @@ void LISATDIonTheFly::new_extract_amplitude_and_phase(int *count, bool *fix_coun
     // re-do the whole length [start, Ns-1) and race on the same shared
     // addresses; harmless on CPU where incr == 1 but huge wasted work on
     // GPU and a memory-consistency risk).
-    for (int i = start; i < Ns - 1; i += incr)
+    for (int i = start; i < Ns; i += incr)
     {
         flip[i] = pow(-1., count[i]);
         pjump[i] = count[i] * M_PI;
-    }
-    CUDA_SYNC_THREADS;
-
-    if (THREAD_ZERO)
-    {
-        flip[Ns-1]  = flip[Ns-2];
-        pjump[Ns-1] = pjump[Ns-2];
     }
     CUDA_SYNC_THREADS;
 

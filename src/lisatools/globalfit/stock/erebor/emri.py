@@ -21,7 +21,7 @@ from typing import Any, Optional
 import numpy as np
 from eryn.moves import Move
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 
 from ....sampling.prior import EMRIKerrDomainPrior
 from ....sampling.snrladder import top_snr_value
@@ -30,6 +30,7 @@ from ...engine import Settings, Setup
 from ...hdfbackend import EMRIHDFBackend
 from ...loginfo import init_logger
 from ..base import env_default
+from ...moves.eigen_refresh import eigen_info_route
 from ...state import EMRIState
 from .transforms import make_emri_transform_container
 
@@ -50,7 +51,7 @@ class EMRISettings(Settings):
     Env knobs are ``EMRI_<FIELD>``; the launcher values below are those of
     ``submit_gf_9mo_v9.sh`` / ``submit_gf_12mo.sh``. Other launcher EMRI
     knobs (``EMRI_PERMUTE_EVERY``, ``EMRI_COLD_TO_HOT_EVERY``,
-    ``EMRI_EIGEN_INFO``, ``EMRI_START_FACTOR``, ``EMRI_CHECK_LL``,
+    ``EMRI_START_FACTOR``, ``EMRI_CHECK_LL``,
     ``EMRI_IDS``) are read by the move / recipe / driver, and the
     ``EMRI_LIKELIHOOD`` / ``EMRI_DIRECT_*`` / ``EMRI_NUM_PROP_REPEATS`` /
     warm-start knobs are fields of ``SourceEMRISettings``.
@@ -61,8 +62,7 @@ class EMRISettings(Settings):
             (``prepare_emri_branch`` turns an empty list into ``None``; a
             direct :class:`EMRISetup` needs ``None`` or a 2-list).
         m2_lims: Secondary-mass box (Msol); default ``[1, 200]``.
-        ntemps: Per-leaf ladder rungs. Env ``EMRI_NTEMPS``. Default 24;
-            launchers 12.
+        ntemps: Per-leaf ladder rungs. Env ``EMRI_NTEMPS``. Default 12.
         a_lims: Spin box; default ``[0.01, 0.999]``.
         p0_lims: Initial semi-latus rectum box; default ``[2, 100]``.
         e0_lims: Initial eccentricity box; default ``[0.001, 0.8]``. A joint
@@ -73,15 +73,13 @@ class EMRISettings(Settings):
             likelihood kwargs; ``None`` -> ``{}`` at branch prep.
         eps: FEW mode-selection threshold (``mode_selection_threshold``),
             delivered per call through the wave wrap's ``runtime_kwargs``.
-            ``None`` keeps FEW's own default (1e-5). Env ``EMRI_EPS``;
-            launchers 1e-3.
+            ``None`` keeps FEW's own default (1e-5). Env ``EMRI_EPS``. Default 1e-5.
         injection: ``(nleaves, 12)`` sampling-basis start/truth rows; filled
             from the catalogue by ``prepare_emri_branch``.
         info_matrix_gen: Optional external eigen-table builder for the eigen
             inner move, ``builder(move, leaf, widths) -> (axes, sigmas)``
             (installed as the move's ``eigen_table_builder``); ``None`` keeps
-            the move's own information-matrix route (``EMRI_EIGEN_INFO``,
-            launchers ``gram``).
+            the move's own method (``eigen_info``).
         fill_values: Transform fills ``[xI0, Phi_theta0]`` — one pair for every
             leaf or an ``(nleaves, 2)`` per-leaf table (``xI0`` is the
             prograde / retrograde flag). ``None`` -> resolved per leaf from the
@@ -94,15 +92,22 @@ class EMRISettings(Settings):
             (:func:`~lisatools.globalfit.stock.erebor.common.make_default_inner_moves`).
         inner_move_kind: ``"eigen"`` (information-matrix eigen-axis jump) or
             ``"stretch"``. Env ``EMRI_INNER_MOVE_KIND``. Default ``"eigen"``.
-        eigen_refresh_every: Leaf visits between eigen-table rebuilds. Env
-            ``EMRI_EIGEN_REFRESH``. Default 100; launchers 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``EMRI_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"gram"``, inner products of the template derivatives, or ``"ll"``,
+            second differences of the log likelihood (also the fallback when the
+            branch's likelihood has no batched templates, or on an error).
+            Env ``EMRI_EIGEN_INFO``. Default ``"gram"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_table_scope: Where tables are built: ``"walker_max"`` (one table
             at the max-lnL cold walker) or ``"per_walker"`` (one per
             (temperature, walker) point). Env ``EMRI_EIGEN_SCOPE``. Default
             ``"walker_max"``; launchers ``walker_max``.
         num_prop_repeats: Inner-move repeats per leaf visit. Plain default 10
             here; ``SourceEMRISettings`` makes it env-backed
-            (``EMRI_NUM_PROP_REPEATS``, default 2; launchers 25).
+            (``EMRI_NUM_PROP_REPEATS``, default 25).
         emri_search_file_key: Legacy search temp-file key; no reader.
         ladder_reset_on_resume: On resume, replace every stored per-leaf ladder
             with the configured one (logged per leaf). Env
@@ -110,9 +115,9 @@ class EMRISettings(Settings):
         ladder_reanchor_nats: Lost-rung guard: a rung more than this many nats
             below its leaf's cold rung (beyond the expected tempering drop) is
             re-anchored to the cold state; 0 disables. Env
-            ``EMRI_LADDER_REANCHOR_NATS``. Default 200.0; launchers 100.
+            ``EMRI_LADDER_REANCHOR_NATS``. Default 100.
         ladder_tmax: Top temperature of the default ladder (``None`` =
-            uncapped ~25 % spacing). Env ``EMRI_LADDER_TMAX``; launchers 625.
+            uncapped ~25 % spacing). Env ``EMRI_LADDER_TMAX``. Default 625.
         ladder_top_snr: SNR-keyed per-leaf ladders: ``> 0`` gives leaf ``j``
             ``Tmax = clip((SNR_j / ladder_top_snr)^2, ladder_tmax_min,
             ladder_tmax)``; 0 = off; on/true/yes = 2.0. Env
@@ -127,30 +132,28 @@ class EMRISettings(Settings):
             ``EMRI_LADDER_TOP_SNR_REFRESH_PE``. Default ``False``.
         eigen_jump_mix: Fraction of eigen draws taken at ``eigen_jump_factor``
             x the table step (0 = plain ``EigenAxisMove``). Env
-            ``EMRI_EIGEN_JUMP_MIX``. Default 0.0; launchers 0.1.
+            ``EMRI_EIGEN_JUMP_MIX``. Default 0.1.
         eigen_jump_factor: Step multiplier of those draws. Env
             ``EMRI_EIGEN_JUMP_FACTOR``. Default 3.0; launchers 3.0.
         eigen_axis_adapt: Adapt each table axis's step scale to the chain's
             robust width along it (floor = the matrix sigma). Env
-            ``EMRI_EIGEN_AXIS_ADAPT``. Default ``False``; launchers 1.
+            ``EMRI_EIGEN_AXIS_ADAPT``. Default ``True``.
         eigen_adapt_pool: Adapt from the union of all walkers' rung ensembles
             (walker-block fan-out) instead of the rank's own walker; needs
-            ``eigen_axis_adapt``. Env ``EMRI_EIGEN_ADAPT_POOL``. Default
-            ``False``; launchers 1.
+            ``eigen_axis_adapt``. Env ``EMRI_EIGEN_ADAPT_POOL``. Default ``True``.
         eigen_temper_sigmas: Rung ``k`` steps with ``sigma / sqrt(beta_k)``
             (capped) instead of the cold sigma. Env
-            ``EMRI_EIGEN_TEMPER_SIGMAS``. Default ``False``; launchers 1.
+            ``EMRI_EIGEN_TEMPER_SIGMAS``. Default ``True``.
         eigen_adapt_max_factor: Cap of an adapted sigma, as a multiple of the
             information-matrix sigma (``<= 0`` or ``inf`` = no cap). Env
             ``EMRI_EIGEN_ADAPT_MAX_FACTOR``. Default 100.0; launchers 100.
         eigen_axis_acc_log: Per-axis cold / hot acceptance log, once per table
-            refresh (telemetry only). Env ``EMRI_EIGEN_AXIS_ACC_LOG``. Default
-            ``False``; launchers 1.
+            refresh (telemetry only). Env ``EMRI_EIGEN_AXIS_ACC_LOG``. Default ``True``.
         eigen_axis_acc_tune: Acceptance-driven per-axis step controller (an
             axis below ``eigen_axis_acc_min`` cold acceptance has its step
             divided by ``eigen_axis_acc_factor``, above ``eigen_axis_acc_max``
             multiplied; fixed between refreshes). Env
-            ``EMRI_EIGEN_AXIS_ACC_TUNE``. Default ``False``; launchers 1.
+            ``EMRI_EIGEN_AXIS_ACC_TUNE``. Default ``True``.
         eigen_axis_acc_min: Controller lower acceptance target. Env
             ``EMRI_EIGEN_AXIS_ACC_MIN``. Default 0.1; launchers 0.1.
         eigen_axis_acc_max: Controller upper acceptance target. Env
@@ -159,8 +162,7 @@ class EMRISettings(Settings):
             ``EMRI_EIGEN_AXIS_ACC_FACTOR``. Default 2.0; launchers 2.
         de_jump_mix: Stack weight of the cross-walker difference jump
             (:class:`~lisatools.sampling.moves.walkerdiffjump.WalkerDifferenceJumpMove`);
-            0 = not in the stack. Env ``EMRI_DE_JUMP_MIX``. Default 0.0;
-            launchers 0.2.
+            0 = not in the stack. Env ``EMRI_DE_JUMP_MIX``. Default 0.2.
         de_jump_mode_frac: Share of ``gamma = 1`` mode jumps in that move.
             Env ``EMRI_DE_JUMP_MODE_FRAC``. Default 0.5; launchers 0.5.
 
@@ -176,14 +178,17 @@ class EMRISettings(Settings):
     logm1_lims: typing.List[float] = dataclasses.field(default_factory=list)
     m2_lims: typing.List[float] = dataclasses.field(default_factory=list)
     # per-leaf ladder size for the add/remove move (engine is cold-chain only)
-    ntemps: int = dataclasses.field(default_factory=env_default("EMRI_NTEMPS", 24, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("EMRI_NTEMPS", 12, int))
     a_lims: typing.List[float] = dataclasses.field(default_factory=list)
     p0_lims: typing.List[float] = dataclasses.field(default_factory=list)
     e0_lims: typing.List[float] = dataclasses.field(default_factory=list)
     waveform_kwargs: Optional[dict] = None
     # Mode-selection threshold (FEW's ``mode_selection_threshold``; ``eps`` was
     # its FEW 1.x name and is what everyone still calls it). Raising it drops
-    # harmonics -> faster, less accurate; lowering it keeps more. None keeps
+    # harmonics -> faster, less accurate; lowering it keeps more. The default
+    # is 1e-5. The long runs of October 2026 used 1e-3, which shifts the distance
+    # by 0.5 to 1.5 posterior widths at SNR 50 (to be discussed with the group:
+    # 1e-5, or every l at the frequencies that 1e-3 keeps). None keeps
     # FEW's own per-call default (1e-5, ``few/waveform/base.py:143``) -- the
     # LAT constructor pin in ``lisatools.sources.emri.response`` does NOT
     # apply, because FEW passes its call-time default to the selector
@@ -195,7 +200,7 @@ class EMRISettings(Settings):
     # ``waveform_kwargs["mode_selection_threshold"]`` still wins over this
     # field as the source of the value.
     eps: Optional[float] = dataclasses.field(
-        default_factory=env_default("EMRI_EPS", None, float)
+        default_factory=env_default("EMRI_EPS", 1e-5, float)
     )
     injection: Optional[np.ndarray] = None  # AS here only for the starting state
     info_matrix_gen: Optional[Any] = None  # todo change name to info matrix or smth
@@ -212,11 +217,11 @@ class EMRISettings(Settings):
     inner_move_kind: str = dataclasses.field(
         default_factory=env_default("EMRI_INNER_MOVE_KIND", "eigen", str)
     )
-    # leaf-visit cadence for the eigen inner-move table refresh — SPARSE:
-    # EMRI likelihood rows are per-row dense (~1 s), so a table build is
-    # minutes; it happens on the first visit and then every N-th
     eigen_refresh_every: int = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_REFRESH", 100, int)
+        default_factory=env_default("EMRI_EIGEN_REFRESH", 10, int)
+    )
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("EMRI_EIGEN_INFO", "gram", eigen_info_route)
     )
     # table scope: per-row-dense likelihood -> ONE table, built at the
     # max-lnL cold-chain walker
@@ -239,13 +244,13 @@ class EMRISettings(Settings):
     # the rung's expected tempering drop) is re-anchored to the cold state.
     # 0 disables. See ResidualAddOneRemoveOneMove._reanchor_lost_rungs.
     ladder_reanchor_nats: float = dataclasses.field(
-        default_factory=env_default("EMRI_LADDER_REANCHOR_NATS", 200.0, float)
+        default_factory=env_default("EMRI_LADDER_REANCHOR_NATS", 100.0, float)
     )
     # Cap on the default ladder's top temperature (None = eryn's uncapped
     # ~25 % spacing, T ~ 120 at 8 rungs). See common.default_source_ladder
     # for why a loud source wants ~10. Ignored when ``betas`` is explicit.
     ladder_tmax: Optional[float] = dataclasses.field(
-        default_factory=env_default("EMRI_LADDER_TMAX", None, float)
+        default_factory=env_default("EMRI_LADDER_TMAX", 625.0, float)
     )
     # ---- SNR-keyed per-leaf ladders (user ruling 2026-10-18; default OFF) ---
     # > 0: each leaf's ladder is make_ladder(ndim, ntemps, Tmax=T_leaf) with
@@ -279,7 +284,7 @@ class EMRISettings(Settings):
     # eigen_jump_factor x the table width (0 = every draw bit-identical to the
     # plain EigenAxisMove). See lisatools.sampling.moves.eigenjumpmix.
     eigen_jump_mix: float = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_JUMP_MIX", 0.0, float)
+        default_factory=env_default("EMRI_EIGEN_JUMP_MIX", 0.1, float)
     )
     eigen_jump_factor: float = dataclasses.field(
         default_factory=env_default("EMRI_EIGEN_JUMP_FACTOR", 3.0, float)
@@ -292,7 +297,7 @@ class EMRISettings(Settings):
     # (EMRI_EIGEN_ADAPT_VISITS 50 / EMRI_EIGEN_ADAPT_MIN_VISITS 10). See
     # ResidualAddOneRemoveOneMove._eigen_adapt_table.
     eigen_axis_adapt: bool = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_AXIS_ADAPT", False, bool)
+        default_factory=env_default("EMRI_EIGEN_AXIS_ADAPT", True, bool)
     )
     # Eigen inner move (user ruling 2026-10-15, "just do 1 for now"):
     # under the walker-block fan-out, adapt every rank's step scale from the
@@ -302,7 +307,7 @@ class EMRISettings(Settings):
     # buffer, bit-identical. See
     # ResidualAddOneRemoveOneMove._note_eigen_pool_sample.
     eigen_adapt_pool: bool = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_ADAPT_POOL", False, bool)
+        default_factory=env_default("EMRI_EIGEN_ADAPT_POOL", True, bool)
     )
     # Eigen inner move (same ruling): rung k steps with sigma / sqrt(beta_k)
     # (capped at the table's own cap) instead of the cold sigma at every
@@ -310,7 +315,7 @@ class EMRISettings(Settings):
     # sigma, bit-identical. See
     # ResidualAddOneRemoveOneMove._eigen_visit_rung_scale.
     eigen_temper_sigmas: bool = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_TEMPER_SIGMAS", False, bool)
+        default_factory=env_default("EMRI_EIGEN_TEMPER_SIGMAS", True, bool)
     )
     # Safety cap of the step-scale adaptation (ruling 2026-10-15, after the
     # 12mo's first tar: rung chains straddling discrete degenerate solutions
@@ -326,7 +331,7 @@ class EMRISettings(Settings):
     # rungs, per table axis), logged once per table refresh. Telemetry only:
     # no proposal changes. See ResidualAddOneRemoveOneMove._note_inner_outcome.
     eigen_axis_acc_log: bool = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_AXIS_ACC_LOG", False, bool)
+        default_factory=env_default("EMRI_EIGEN_AXIS_ACC_LOG", True, bool)
     )
     # Acceptance-driven per-axis step controller on top of the adaptation:
     # after each refresh window an axis whose COLD acceptance fell below
@@ -336,7 +341,7 @@ class EMRISettings(Settings):
     # refreshes (each repeat sweep stays a frozen symmetric kernel). Off =
     # bit-identical. See ResidualAddOneRemoveOneMove._eigen_axis_tune_table.
     eigen_axis_acc_tune: bool = dataclasses.field(
-        default_factory=env_default("EMRI_EIGEN_AXIS_ACC_TUNE", False, bool)
+        default_factory=env_default("EMRI_EIGEN_AXIS_ACC_TUNE", True, bool)
     )
     eigen_axis_acc_min: float = dataclasses.field(
         default_factory=env_default("EMRI_EIGEN_AXIS_ACC_MIN", 0.1, float)
@@ -351,7 +356,7 @@ class EMRISettings(Settings):
     # weight; 0 = not in the stack, bit-identical) and its share of gamma = 1
     # mode jumps. See lisatools.sampling.moves.walkerdiffjump.
     de_jump_mix: float = dataclasses.field(
-        default_factory=env_default("EMRI_DE_JUMP_MIX", 0.0, float)
+        default_factory=env_default("EMRI_DE_JUMP_MIX", 0.2, float)
     )
     de_jump_mode_frac: float = dataclasses.field(
         default_factory=env_default("EMRI_DE_JUMP_MODE_FRAC", 0.5, float)
@@ -483,18 +488,18 @@ class EMRISetup(Setup):
         # freezes the sampler): the catalogue spans M in [3.92e5, 1e7],
         # m2 up to 127.7, p0 down to 2.12.
         priors_emri = {
-            input_basis[0]: uniform_dist(np.log(3e5), np.log(1.5e7)),  # log m1
-            input_basis[1]: uniform_dist(1, 200),  # m2
-            input_basis[2]: uniform_dist(0.01, 0.999),  # a
-            input_basis[3]: uniform_dist(2.0, 100.0),  # p0
-            input_basis[4]: uniform_dist(0.001, 0.8),  # e0
-            input_basis[5]: uniform_dist(0.01, 100.0),  # dist in Gpc
-            input_basis[6]: uniform_dist(-0.99999, 0.99999),  # qS
-            input_basis[7]: uniform_dist(0.0, 2 * np.pi),  # phiS
-            input_basis[8]: uniform_dist(-0.99999, 0.99999),  # qK
-            input_basis[9]: uniform_dist(0.0, 2 * np.pi),  # phiK
-            input_basis[10]: uniform_dist(0.0, 2 * np.pi),  # Phi_phi0
-            input_basis[11]: uniform_dist(0.0, 2 * np.pi),  # Phi_r0
+            input_basis[0]: UniformDistribution(np.log(3e5), np.log(1.5e7)),  # log m1
+            input_basis[1]: UniformDistribution(1, 200),  # m2
+            input_basis[2]: UniformDistribution(0.01, 0.999),  # a
+            input_basis[3]: UniformDistribution(2.0, 100.0),  # p0
+            input_basis[4]: UniformDistribution(0.001, 0.8),  # e0
+            input_basis[5]: UniformDistribution(0.01, 100.0),  # dist in Gpc
+            input_basis[6]: UniformDistribution(-0.99999, 0.99999),  # qS
+            input_basis[7]: UniformDistribution(0.0, 2 * np.pi),  # phiS
+            input_basis[8]: UniformDistribution(-0.99999, 0.99999),  # qK
+            input_basis[9]: UniformDistribution(0.0, 2 * np.pi),  # phiK
+            input_basis[10]: UniformDistribution(0.0, 2 * np.pi),  # Phi_phi0
+            input_basis[11]: UniformDistribution(0.0, 2 * np.pi),  # Phi_r0
         }
 
         limits = ["logm1_lims", "m2_lims", "a_lims", "p0_lims", "e0_lims"]
@@ -503,7 +508,7 @@ class EMRISetup(Setup):
                 self.logger.info(
                     f"Setting prior for parameter {i} using limits {getattr(self, lims)}"
                 )
-                priors_emri[input_basis[i]] = uniform_dist(*getattr(self, lims))
+                priors_emri[input_basis[i]] = UniformDistribution(*getattr(self, lims))
 
         # Joint (a, p0, e0) FEW domain-of-validity cut on top of the boxes:
         # combinations the Kerr ecc-eq grid cannot generate get logpdf -inf

@@ -23,6 +23,7 @@ the launchers' gb_search_2 defaults 30 repeats / 1-pass group window (Mike
 left on ``GB_FSTAT_REFIT_EVERY=2`` (every cycle).
 """
 import contextlib
+import dataclasses
 import glob
 import os
 import re
@@ -275,10 +276,20 @@ class LauncherDefaultsTest(unittest.TestCase):
     def test_search_1_keeps_the_every_cycle_refit(self):
         for p in _launchers():
             text = open(p).read()
-            m = re.search(r"^export GB_FSTAT_REFIT_EVERY=(\S+)", text, re.M)
+            # the flagship launchers say in a comment that 2 is the library default
+            m = (re.search(r"^export GB_FSTAT_REFIT_EVERY=(\S+)", text, re.M)
+                 or re.search(r"^# GB_FSTAT_REFIT_EVERY=(\S+) is the library default", text, re.M))
             self.assertIsNotNone(m, os.path.basename(p))
             self.assertEqual(m.group(1), "2", os.path.basename(p))
             self.assertIsNone(_default(text, "GB_SEARCH_1_FSTAT_REFIT_EVERY"), os.path.basename(p))
+
+    def test_the_library_default_is_the_launchers_value(self):
+        from lisatools.globalfit.stock.erebor.variants.gb_no_fg import GBNoFgGBSettings
+
+        with env(GB_FSTAT_REFIT_EVERY=None):
+            f = next(f for f in dataclasses.fields(GBNoFgGBSettings)
+                     if f.name == "fstat_refit_every")
+            self.assertEqual(f.default_factory(), 2)
 
 
 if __name__ == "__main__":

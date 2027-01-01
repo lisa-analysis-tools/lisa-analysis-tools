@@ -19,8 +19,8 @@ The shared helpers here prepare both branches for the noise variants and for
 :func:`read_noise_model_identity`, :func:`galfor_params_to_physical` and
 :func:`psd_truth_levels`.
 
-Production 9mo / 12mo (``all_sources``): ``UNEQUAL_ARM=1`` (unequal-arm
-instrument noise fed by the NOISE brick's link delays), ``PSD_LOG_SAMPLING``
+Production 9mo / 12mo (``all_sources``): ``unequal_arm`` (the default; instrument
+noise with the NOISE brick's link delays), ``PSD_LOG_SAMPLING``
 unset (linear psd basis), ``GALFOR_LOG_SAMPLING=1``,
 ``GALFOR_ALPHA_MAX=20``, ``GALFOR_FK_PRIOR`` / ``GALFOR_F1_PRIOR`` /
 ``GALFOR_F2_PRIOR`` set, ``GALFOR_MODULATION_PATH`` (a tabulated foreground
@@ -43,7 +43,7 @@ from typing import Any, Optional
 
 import numpy as np
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 from eryn.utils import TransformContainer
 
 from lisatools.detector import EqualArmlengthOrbits
@@ -55,6 +55,7 @@ from ...named_transforms import named_transform
 from ...state import ModuleSubState
 from ...loginfo import init_logger
 from ..base import env_default, ten_to_the_x
+from ...moves.eigen_refresh import eigen_info_route
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,7 @@ PSD_PRIOR_RANGE = ((6.0e-12, 20.0e-11), (1.0e-15, 20.0e-14))
 
 
 def psd_prior_dict(log_sampling: bool = False) -> dict:
-    """``{label: uniform_dist}`` for the 2-param instrument PSD branch.
+    """``{label: UniformDistribution}`` for the 2-param instrument PSD branch.
 
     ``log_sampling`` switches the sampling basis to ``ln(Soms_d), ln(Sa_a)``
     over the same physical support (:data:`PSD_PRIOR_RANGE`); pair it with
@@ -76,19 +77,19 @@ def psd_prior_dict(log_sampling: bool = False) -> dict:
         log_sampling: Uniform in ``ln`` instead of linear. Default ``False``.
 
     Returns:
-        dict: Two :func:`~eryn.prior.uniform_dist` entries keyed by LaTeX
+        dict: Two :class:`~eryn.priors.UniformDistribution` entries keyed by LaTeX
         labels (``Soms_d`` first, ``Sa_a`` second), ready for
-        :class:`~eryn.prior.ProbDistContainer`.
+        :class:`~eryn.priors.ProbDistContainer`.
     """
     (oms_lo, oms_hi), (tm_lo, tm_hi) = PSD_PRIOR_RANGE
     if not log_sampling:
         return {
-            r"$S_{\rm oms}$": uniform_dist(oms_lo, oms_hi),  # Soms_d
-            r"$S_{\rm tm}$": uniform_dist(tm_lo, tm_hi),  # Sa_a
+            r"$S_{\rm oms}$": UniformDistribution(oms_lo, oms_hi),  # Soms_d
+            r"$S_{\rm tm}$": UniformDistribution(tm_lo, tm_hi),  # Sa_a
         }
     return {
-        r"$\ln S_{\rm oms}$": uniform_dist(np.log(oms_lo), np.log(oms_hi)),
-        r"$\ln S_{\rm tm}$": uniform_dist(np.log(tm_lo), np.log(tm_hi)),
+        r"$\ln S_{\rm oms}$": UniformDistribution(np.log(oms_lo), np.log(oms_hi)),
+        r"$\ln S_{\rm tm}$": UniformDistribution(np.log(tm_lo), np.log(tm_hi)),
     }
 
 
@@ -153,7 +154,6 @@ class PSDSettings(Settings):
     ``(Soms_d, Sa_a)`` model, so the variants use the ``ndim=2`` subclass
     ``NoisePSDSettings`` (``variants/noise.py``; ``all_sources`` aliases it as
     ``AllSourcesPSDSettings``). Reached as ``fit.psd``; env knobs ``PSD_<FIELD>``.
-    ``PSD_EIGEN_INFO`` (launchers ``fisher``) is read by the move, not here.
 
     Attributes:
         ntemps: The psd move's own ladder size. Env ``PSD_NTEMPS``. Default 12.
@@ -170,7 +170,7 @@ class PSDSettings(Settings):
             converts a linear ``[Soms_d, Sa_a]`` injection).
         nknots: Not read anywhere (spline-PSD placeholder).
         num_prop_repeats: Inner proposals per PSDMove call. Env
-            ``PSD_NUM_PROP_REPEATS``. Default 50; launchers 10.
+            ``PSD_NUM_PROP_REPEATS``. Default 10.
         instrument_component_cls: Instrument-noise component class for the
             :class:`~lisatools.sensitivity.CompositeSensitivityBackend`;
             ``None`` -> the backend default (``InstrumentNoise``). Production
@@ -187,8 +187,15 @@ class PSDSettings(Settings):
         inner_move_kind: PSDMove inner proposal, ``"eigen"`` or ``"stretch"``;
             ``None`` resolves from the walker count. Env
             ``PSD_INNER_MOVE_KIND``.
-        eigen_refresh_every: Proposes between eigen-table refreshes. Env
-            ``PSD_EIGEN_REFRESH``. Default 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``PSD_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"expected"``, the expected information matrix of the noise model
+            (old spelling ``"fisher"``), or ``"ll"``, second differences of the log
+            likelihood (also the fallback on an error).
+            Env ``PSD_EIGEN_INFO``. Default ``"expected"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_eps_rel: Information-matrix finite-difference step (fraction
             of each prior-box width). Env ``PSD_EIGEN_EPS_REL``. Default 1e-4.
         ensemble_search: Tiled per-walker inner ensemble in SEARCH stages
@@ -217,7 +224,7 @@ class PSDSettings(Settings):
     # TODO check: keep/remove/document -- field has no reader anywhere (spline-PSD placeholder)
     nknots: Optional[int] = None
     num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("PSD_NUM_PROP_REPEATS", 50, int)
+        default_factory=env_default("PSD_NUM_PROP_REPEATS", 10, int)
     )
     # Instrument-noise model choice for this branch — swap it the way a source
     # branch swaps its waveform. ``None`` -> the backend default
@@ -250,6 +257,9 @@ class PSDSettings(Settings):
     )
     eigen_refresh_every: int = dataclasses.field(
         default_factory=env_default("PSD_EIGEN_REFRESH", 10, int)
+    )
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("PSD_EIGEN_INFO", "expected", eigen_info_route)
     )
     eigen_eps_rel: float = dataclasses.field(
         default_factory=env_default("PSD_EIGEN_EPS_REL", 1e-4, float)
@@ -307,7 +317,8 @@ class PSDSetup(Setup):
         Fills (only when unset): ``initialize_kwargs``, ``priors``
         (:func:`psd_prior_dict` in the basis :func:`check_psd_log_sampling`
         allows), ``transform`` (log basis only), ``betas``
-        (``make_ladder(10 * ndim, Tmax=inf, ntemps=ntemps)``) and
+        (``make_ladder(10 * ndim, Tmax=inf, ntemps=ntemps)``; without ``Tmax``
+        for two temperatures) and
         ``other_tempering_kwargs`` (``permute=False``).
 
         Raises:
@@ -334,8 +345,11 @@ class PSDSetup(Setup):
 
         if self.betas is None:
             # the psd move's own ladder, sized by the ntemps knob (an
-            # explicit betas array wins and defines its own ntemps)
-            betas = make_ladder(self.ndim * 10, Tmax=np.inf, ntemps=self.ntemps)
+            # explicit betas array wins and defines its own ntemps). The hottest
+            # sees only the prior. The data measure the noise so well that the
+            # cold one never exchanges with that, so two are neighbours instead.
+            betas = make_ladder(self.ndim * 10, ntemps=self.ntemps,
+                                Tmax=np.inf if self.ntemps > 2 else None)
             self.betas = betas
 
         if self.other_tempering_kwargs is None:
@@ -560,7 +574,7 @@ def galfor_prior_ranges(*, alpha_max=None, freq_range=None, fk_range=None,
 def galfor_prior_dict(log_sampling: bool = False, *, alpha_max=None,
                       freq_range=None, fk_range=None, f1_range=None,
                       f2_range=None) -> dict:
-    """``{index: uniform_dist}`` for the 5-param galactic-foreground branch.
+    """``{index: UniformDistribution}`` for the 5-param galactic-foreground branch.
 
     ``log_sampling`` switches ``amp, fk, f_1, f_2`` (:data:`GALFOR_LOG_PARAMS`)
     to ``log10`` over the same physical support (:data:`GALFOR_PRIOR_RANGE`);
@@ -595,7 +609,7 @@ def galfor_prior_dict(log_sampling: bool = False, *, alpha_max=None,
         f2_range (tuple, optional): See :func:`galfor_prior_ranges`.
 
     Returns:
-        dict: ``{0..4: uniform_dist}`` in :data:`GALFOR_BASIS` order, in the
+        dict: ``{0..4: UniformDistribution}`` in :data:`GALFOR_BASIS` order, in the
         sampling basis.
     """
     # ``freq_range`` (env ``GALFOR_FREQ_PRIOR``): the fk / f_1 / f_2 box, see
@@ -607,7 +621,7 @@ def galfor_prior_dict(log_sampling: bool = False, *, alpha_max=None,
     for i, (name, (lo, hi)) in enumerate(zip(GALFOR_BASIS, ranges)):
         if log_sampling and name in GALFOR_LOG_PARAMS:
             lo, hi = np.log10(lo), np.log10(hi)
-        priors[i] = uniform_dist(lo, hi)
+        priors[i] = UniformDistribution(lo, hi)
     return priors
 
 
@@ -778,9 +792,8 @@ class GalForSettings(Settings):
     Reached as ``fit.galfor``; env knobs ``GALFOR_<FIELD>``. The prior box
     knobs (``GALFOR_ALPHA_MAX``, ``GALFOR_FREQ_PRIOR``, ``GALFOR_FK_PRIOR``,
     ``GALFOR_F1_PRIOR``, ``GALFOR_F2_PRIOR``) are read by
-    :func:`galfor_prior_ranges`, the modulation knobs
-    (``GALFOR_MODULATION_PATH`` / ``_T0``) by the variant's general block,
-    and ``GALFOR_EIGEN_INFO`` (launchers ``fisher``) by the move.
+    :func:`galfor_prior_ranges`, and the modulation knobs
+    (``GALFOR_MODULATION_PATH`` / ``_T0``) by the variant's general block.
 
     Attributes:
         ntemps: The galfor move's own ladder size. Env ``GALFOR_NTEMPS``.
@@ -794,19 +807,25 @@ class GalForSettings(Settings):
         nleaves_min: Always 1.
         ndim: 5 (:data:`GALFOR_BASIS`).
         num_prop_repeats: Inner proposals per PSDMove call. Env
-            ``GALFOR_NUM_PROP_REPEATS``. Default 50; launchers 10.
+            ``GALFOR_NUM_PROP_REPEATS``. Default 10.
         stochastic_fn: Foreground spectral model for the sensitivity backend;
             ``None`` -> ``HyperbolicTangentGalacticForeground``.
         modulation: Foreground time modulation object; ``None`` -> the
             general block's ``galfor_modulation_path`` table, or stationary.
         log_sampling: Sample ``log10`` of ``amp, fk, f_1, f_2`` (alpha
-            linear). Env ``GALFOR_LOG_SAMPLING``. Default ``False``;
-            launchers 1.
+            linear). Env ``GALFOR_LOG_SAMPLING``. Default ``True``.
         inner_move_kind: PSDMove inner proposal, ``"eigen"`` or ``"stretch"``;
             ``None`` resolves from the walker count. Env
             ``GALFOR_INNER_MOVE_KIND``.
-        eigen_refresh_every: Proposes between eigen-table refreshes. Env
-            ``GALFOR_EIGEN_REFRESH``. Default 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``GALFOR_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"expected"``, the expected information matrix of the noise model
+            (old spelling ``"fisher"``), or ``"ll"``, second differences of the log
+            likelihood (also the fallback on an error).
+            Env ``GALFOR_EIGEN_INFO``. Default ``"expected"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_eps_rel: Information-matrix finite-difference step (fraction of
             each prior-box width). Env ``GALFOR_EIGEN_EPS_REL``. Default 1e-4.
         ensemble_search: Tiled per-walker inner ensemble in SEARCH stages
@@ -833,7 +852,7 @@ class GalForSettings(Settings):
     nleaves_min: int = 1
     ndim: int = 5
     num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("GALFOR_NUM_PROP_REPEATS", 50, int)
+        default_factory=env_default("GALFOR_NUM_PROP_REPEATS", 10, int)
     )
     # Spectral / modulation model choice for this branch — swap it the way a
     # source branch swaps its waveform (``fit.galfor.stochastic_fn = ...``).
@@ -849,7 +868,7 @@ class GalForSettings(Settings):
     # still receives linear parameters. Each of the four spans 4-12 decades,
     # where linear proposals crawl. Knob: ``GALFOR_LOG_SAMPLING``.
     log_sampling: bool = dataclasses.field(
-        default_factory=env_default("GALFOR_LOG_SAMPLING", False, bool)
+        default_factory=env_default("GALFOR_LOG_SAMPLING", True, bool)
     )
     # Inner proposal of the PSDMove sampling this block: `eigen` (per-rung
     # info-matrix axes; the one-walker default) or `stretch` (needs >= 2
@@ -859,6 +878,9 @@ class GalForSettings(Settings):
     )
     eigen_refresh_every: int = dataclasses.field(
         default_factory=env_default("GALFOR_EIGEN_REFRESH", 10, int)
+    )
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("GALFOR_EIGEN_INFO", "expected", eigen_info_route)
     )
     eigen_eps_rel: float = dataclasses.field(
         default_factory=env_default("GALFOR_EIGEN_EPS_REL", 1e-4, float)
@@ -1022,7 +1044,7 @@ def validate_coarse_settings(gs, *, all_source: bool) -> None:
     Noise-only rules are the historical ones (CPU backend replacement); an
     all-source run must opt into a sidecar mode explicitly, because coarse
     scoring there changes the PSD/GALFOR transition kernel, not just speed.
-    Production (``COARSE_Q=1``, ``COARSE_GPU_MODE=off``) passes trivially.
+    The defaults (``COARSE_Q=1``, ``COARSE_GPU_MODE=off``) pass trivially.
 
     Args:
         gs (EreborGeneralSettings): The general block (``coarse_Q``,
@@ -1146,76 +1168,86 @@ def resolve_noise_file(
         return None
 
 
+def uses_unequal_arms(gs) -> bool:
+    """Whether the run models unequal arms: ``unequal_arm``, on TDI generation 2.
+
+    There is no unequal-arm noise model for TDI generation 1. The fit and the
+    synthetic data ask here, so that both use the same model.
+    """
+    return bool(getattr(gs, "unequal_arm", False)) and int(gs.tdi_gen) == 2
+
+
 def wire_unequal_arm_psd(gs, psd) -> None:
-    """UNEQUAL_ARM=1: unequal-arm instrument noise fed by the brick's ``/ltts``.
+    """``unequal_arm``: the instrument noise of the run gets the real arm lengths.
 
-    Swaps the psd branch's equal-arm ``InstrumentNoise`` for
-    :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise`, whose six link
-    light-travel times are read from the mojito NOISE brick's ``/ltts`` group
-    and averaged per WDM time column (``LinkDelayTable``). Only plain
-    scalars/paths go on the settings tree here; the
-    :class:`~lisatools.sensitivity.LinkDelayTable` itself is built by
-    ``GeneralSetup._resolve_deferred_noise_model`` once the data epoch
-    (``data_t0``) is authoritative. Mojito data only: synthetic/sangria carry
-    no delay table and are refused loudly.
+    Selects :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise` for the noise
+    model of the run, on the psd branch or, without one, on the fixed noise model.
+    The light travel times of the six links come from
 
-    Shared by ``all_sources`` and the noise-only variants so the two paths stay
-    in lockstep; reads ``gs.unequal_arm_stride`` / ``gs.wdm_psd_method`` /
-    ``gs.mojito_data_path`` / ``gs.noise_file`` and mutates ``psd`` in place.
-    (``all_sources`` actually calls its own identical copy,
-    ``AllSourcesGlobalFit._wire_unequal_arm``; production ``UNEQUAL_ARM=1``,
-    ``UNEQUAL_ARM_STRIDE=200``, ``WDM_PSD_METHOD=layer_calibrated``.)
+    1. the mojito NOISE brick (its ``/ltts`` group), when the data are mojito data
+       and there is a brick with that group. This is the table the data were made
+       with;
+    2. otherwise the run's own orbits
+       (:func:`~lisatools.sensitivity.link_delays_of_span`). With the default
+       equal-arm orbits of synthetic data this is the equal-arm noise.
+
+    Only paths and flags go on the settings tree here;
+    ``GeneralSetup._resolve_deferred_noise_model`` reads the delays once the time of
+    the data is known. Shared by ``all_sources`` and the noise fits.
+
+    It leaves the noise model alone when :func:`uses_unequal_arms` says no, or when
+    ``psd.instrument_component_cls`` is a class of your own.
 
     Args:
         gs (EreborGeneralSettings): The general block (``data_mode``,
             ``mojito_data_path``, ``noise_file``, ``unequal_arm_stride``,
-            ``wdm_psd_method``).
-        psd (PSDSettings): The psd branch block; its ``instrument_component_cls`` (if
-            unset) and ``instrument_component_kwargs`` (``ltts_l1_file``,
-            ``ltts_stride``, ``wdm_psd_method`` via ``setdefault``) are set.
+            ``wdm_psd_method``, ``tdi_gen``).
+        psd (PSDSettings, optional): The psd branch block. Its
+            ``instrument_component_cls`` (if unset) and
+            ``instrument_component_kwargs`` are set. ``None``: the same two keys of
+            ``gs.sensitivity_init_kwargs`` are set.
 
     Raises:
-        ValueError: No psd branch, non-mojito data, or a brick without
-            ``/ltts``.
-        FileNotFoundError: No NOISE brick found.
+        FileNotFoundError: ``gs.noise_file`` names a file that does not exist.
     """
     import h5py
 
     from lisatools.sensitivity import UnequalArmInstrumentNoise
 
-    if psd is None:
-        raise ValueError(
-            "unequal_arm=1 requires the psd branch (it swaps the psd "
-            "branch's instrument component)."
-        )
-    if gs.data_mode != "mojito":
-        raise ValueError(
-            f"unequal_arm=1 requires data_mode='mojito' (got "
-            f"{gs.data_mode!r}): the per-link delay table is read from "
-            "the mojito NOISE brick's /ltts group, and synthetic/sangria "
-            "data carries none."
-        )
-    noise_file = resolve_noise_file(gs.mojito_data_path, gs.noise_file)
-    if noise_file is None:
-        raise FileNotFoundError(
-            "unequal_arm=1 but no mojito NOISE brick was found: set "
-            "general.noise_file / NOISE_FILE or add "
-            f"data/INSTRUMENT/L1/NOISE_* under {gs.mojito_data_path!r}."
-        )
-    with h5py.File(noise_file, "r") as fh:
-        if "ltts" not in fh:
-            raise ValueError(
-                f"unequal_arm=1 but {noise_file!r} has no /ltts group; "
-                "use a NOISE brick that carries the per-link delays."
-            )
-    if psd.instrument_component_cls is None:
-        psd.instrument_component_cls = UnequalArmInstrumentNoise
-    kwargs = dict(psd.instrument_component_kwargs or {})
-    kwargs.setdefault("ltts_l1_file", noise_file)
-    kwargs.setdefault("ltts_stride", int(gs.unequal_arm_stride))
+    if not uses_unequal_arms(gs):
+        return
+    base = dict(gs.sensitivity_init_kwargs or {}) if psd is None else None
+    read = base.get if psd is None else (lambda key: getattr(psd, key))
+    component = read("instrument_component_cls")
+    if component is None:
+        component = UnequalArmInstrumentNoise
+    elif not (isinstance(component, type) and issubclass(component, UnequalArmInstrumentNoise)):
+        logger.info("[unequal-arm] the noise model stays %r, as set.", component)
+        return
+    kwargs = dict(read("instrument_component_kwargs") or {})
+    if not {"ltts", "ltts_l1_file", "ltts_from_orbits"} & set(kwargs):
+        brick = (resolve_noise_file(gs.mojito_data_path, gs.noise_file)
+                 if gs.data_mode == "mojito" else None)
+        if brick is not None:
+            with h5py.File(brick, "r") as fh:
+                if "ltts" not in fh:
+                    logger.warning("[unequal-arm] %s has no /ltts group; the arm lengths "
+                                   "come from the run's orbits.", brick)
+                    brick = None
+        if brick is not None:
+            kwargs["ltts_l1_file"] = brick
+        else:
+            kwargs["ltts_from_orbits"] = True
+    if "ltts_l1_file" in kwargs:
+        kwargs.setdefault("ltts_stride", int(gs.unequal_arm_stride))
     if gs.wdm_psd_method:
         kwargs.setdefault("wdm_psd_method", gs.wdm_psd_method)
-    psd.instrument_component_kwargs = kwargs
+    chosen = dict(instrument_component_cls=component, instrument_component_kwargs=kwargs)
+    if psd is None:
+        gs.sensitivity_init_kwargs = {**base, **chosen}
+    else:
+        for key, value in chosen.items():
+            setattr(psd, key, value)
 
 
 def noise_params_from_file(

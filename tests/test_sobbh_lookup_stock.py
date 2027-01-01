@@ -165,15 +165,13 @@ class LookupCompBuildTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def test_no_path_and_no_run_folder_raises(self):
+    def test_no_path_and_no_run_folder_uses_the_shared_table(self):
         from lisatools.globalfit.stock.erebor import source_runtime as sr
 
-        gi = _general_info(self.wdm)  # no file_store_dir: nowhere to keep a built table
-        with self.assertRaises(ValueError) as cm:
-            sr.get_sobbh_lookup_comp(gi, _cfg(""))
-        msg = str(cm.exception)
-        self.assertIn("SOBBH_LOOKUP_TABLE_PATH", msg)
-        self.assertIn("file_store_dir", msg)
+        with (mock.patch.dict(os.environ, LISATOOLS_LOOKUP_TABLE_DIR="/shared"),
+              mock.patch("lisatools.wdm_lookup_store.ensure_lookup_table", lambda path, **kw: "found")):
+            path, status = sr.resolve_sobbh_lookup_table(_general_info(self.wdm), _cfg(""))
+        self.assertEqual((os.path.dirname(path), status), ("/shared", "found"))
 
     def test_builds_lookup_comp_and_caches_it(self):
         from lisatools.globalfit.stock.erebor import source_runtime as sr
@@ -262,23 +260,23 @@ class LookupTableResolutionTest(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIsInstance(comp, SOBBHLookupComputations)
 
-    def test_missing_canonical_table_is_built_and_saved_in_the_run_folder(self):
+    def test_missing_table_is_built_once_for_all_run_folders(self):
         from lisatools.globalfit.stock.erebor import source_runtime as sr
 
-        folder = self._run_folder()
-        canonical = self._canonical(folder)
+        folder, shared = self._run_folder(), self._run_folder()
         gi = _general_info(self.wdm)
         gi.file_store_dir = folder
         calls, build = self._stub_build()
-        with mock.patch("lisatools.wdm_lookup_store.build_lookup_table", build):
+        with (mock.patch.dict(os.environ, LISATOOLS_LOOKUP_TABLE_DIR=shared),
+              mock.patch("lisatools.wdm_lookup_store.build_lookup_table", build)):
             path, status = sr.resolve_sobbh_lookup_table(gi, _cfg(""))
-            self.assertEqual((path, status), (canonical, "built"))
-            self.assertEqual(calls, [(canonical, int(self.wdm.Nf), float(self.wdm.data_dt))])
-            self.assertTrue(os.path.exists(canonical))
-            # a restart (another general_info) finds it: no second build
+            self.assertEqual((os.path.dirname(path), status), (shared, "built"))
+            self.assertEqual(calls, [(path, int(self.wdm.Nf), float(self.wdm.data_dt))])
+            self.assertEqual(os.listdir(folder), [])
+            # a run in another folder finds it: no second build
             gi2 = _general_info(self.wdm)
-            gi2.file_store_dir = folder
-            self.assertEqual(sr.resolve_sobbh_lookup_table(gi2, _cfg("")), (canonical, "found"))
+            gi2.file_store_dir = self._run_folder()
+            self.assertEqual(sr.resolve_sobbh_lookup_table(gi2, _cfg("")), (path, "found"))
             self.assertEqual(len(calls), 1)
             sr.get_sobbh_lookup_comp(gi2, _cfg(""))
 

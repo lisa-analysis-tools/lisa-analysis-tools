@@ -23,13 +23,14 @@ from typing import Any, Optional
 import numpy as np
 from eryn.moves import Move
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 
 from ....sampling.snrladder import top_snr_value
 from ...engine import Settings, Setup
 from ...hdfbackend import SOBBHHDFBackend
 from ...loginfo import init_logger
 from ..base import env_default
+from ...moves.eigen_refresh import eigen_info_route
 from ...state import SOBBHState
 from .transforms import make_sobbh_transform_container
 
@@ -52,7 +53,7 @@ class SOBBHSettings(Settings):
     names as on :class:`~lisatools.globalfit.stock.erebor.emri.EMRISettings`
     have the same meaning (see there for the long form). Other launcher SOBBH
     knobs (``SOBBH_PERMUTE_EVERY``, ``SOBBH_COLD_TO_HOT_EVERY``,
-    ``SOBBH_EIGEN_INFO``, ``SOBBH_START_FACTOR``, ``SOBBH_CHECK_LL*``) are
+    ``SOBBH_START_FACTOR``, ``SOBBH_CHECK_LL*``) are
     read by the move / recipe; ``SOBBH_LIKELIHOOD`` / ``SOBBH_LOOKUP_*`` /
     ``SOBBH_NUM_PROP_REPEATS`` / ``SOBBH_M_BAND_HALF_WIDTH`` are fields of
     ``SourceSOBBHSettings``.
@@ -63,8 +64,7 @@ class SOBBHSettings(Settings):
         logm2_lims: Same for ``ln(m2 / Msol)``; default ``[ln 2, ln 100]``.
         s1_lims: Aligned primary spin box; default ``[-0.99, 0.99]``.
         s2_lims: Aligned secondary spin box; default ``[-0.99, 0.99]``.
-        ntemps: Per-leaf ladder rungs. Env ``SOBBH_NTEMPS``. Default 4;
-            launchers 8.
+        ntemps: Per-leaf ladder rungs. Env ``SOBBH_NTEMPS``. Default 8.
         f_low_lims: GW-frequency box (Hz) at the reference epoch; default
             ``[1e-3, 1e-1]``.
         waveform_kwargs: Waveform / likelihood kwargs (``None`` -> filled at
@@ -73,7 +73,7 @@ class SOBBHSettings(Settings):
             from the catalogue at branch prep).
         info_matrix_gen: Optional external eigen-table builder
             ``builder(move, leaf, widths) -> (axes, sigmas)``; ``None`` keeps
-            the move's own route (``SOBBH_EIGEN_INFO``, launchers ``gram``).
+            the move's own method (``eigen_info``).
         fill_values: Unused by the stock SOBBH transform (kept for parity
             with EMRI); default empty array.
         betas: Explicit per-leaf ladder; ``None`` ->
@@ -82,46 +82,47 @@ class SOBBHSettings(Settings):
             ``inner_move_kind`` and the jump knobs.
         inner_move_kind: ``"eigen"`` or ``"stretch"``. Env
             ``SOBBH_INNER_MOVE_KIND``. Default ``"eigen"``.
-        eigen_refresh_every: Leaf visits between eigen-table rebuilds. Env
-            ``SOBBH_EIGEN_REFRESH``. Default 10; launchers 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``SOBBH_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"gram"``, inner products of the template derivatives, or ``"ll"``,
+            second differences of the log likelihood (also the fallback when the
+            branch's likelihood has no batched templates, or on an error).
+            Env ``SOBBH_EIGEN_INFO``. Default ``"gram"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_table_scope: ``"per_walker"`` (one table per (temperature,
-            walker) point) or ``"walker_max"``. Env ``SOBBH_EIGEN_SCOPE``.
-            Default ``"per_walker"``; launchers ``walker_max``.
+            walker) point) or ``"walker_max"``. Env ``SOBBH_EIGEN_SCOPE``. Default ``"walker_max"``.
         num_prop_repeats: Inner-move repeats per leaf visit. Plain default 10
             here; ``SourceSOBBHSettings`` makes it env-backed
-            (``SOBBH_NUM_PROP_REPEATS``, default 2; launchers 25).
+            (``SOBBH_NUM_PROP_REPEATS``, default 25).
         sobbh_search_file_key: Legacy search temp-file key; no reader.
         ladder_reset_on_resume: Env ``SOBBH_LADDER_RESET_ON_RESUME``. Default
             ``False``.
         ladder_reanchor_nats: Lost-rung guard threshold (nats; 0 = off). Env
-            ``SOBBH_LADDER_REANCHOR_NATS``. Default 200.0; launchers 60.
+            ``SOBBH_LADDER_REANCHOR_NATS``. Default 60.
         ladder_tmax: Default-ladder top temperature (``None`` = uncapped). Env
-            ``SOBBH_LADDER_TMAX``; launchers 6.
+            ``SOBBH_LADDER_TMAX``. Default 6.
         ladder_top_snr: SNR-keyed ladders (0 = off). Env
             ``SOBBH_LADDER_TOP_SNR``. Default 0.0.
         ladder_tmax_min: Env ``SOBBH_LADDER_TMAX_MIN``. Default 4.0.
         ladder_top_snr_refresh: Env ``SOBBH_LADDER_TOP_SNR_REFRESH``. Default 0.
         ladder_top_snr_refresh_pe: Env ``SOBBH_LADDER_TOP_SNR_REFRESH_PE``.
             Default ``False``.
-        eigen_jump_mix: Env ``SOBBH_EIGEN_JUMP_MIX``. Default 0.0; launchers 0.1.
+        eigen_jump_mix: Env ``SOBBH_EIGEN_JUMP_MIX``. Default 0.1.
         eigen_jump_factor: Env ``SOBBH_EIGEN_JUMP_FACTOR``. Default 3.0;
             launchers 3.0.
-        eigen_axis_adapt: Env ``SOBBH_EIGEN_AXIS_ADAPT``. Default ``False``;
-            launchers 1.
-        eigen_adapt_pool: Env ``SOBBH_EIGEN_ADAPT_POOL``. Default ``False``;
-            launchers 1.
-        eigen_temper_sigmas: Env ``SOBBH_EIGEN_TEMPER_SIGMAS``. Default
-            ``False``; launchers 1.
+        eigen_axis_adapt: Env ``SOBBH_EIGEN_AXIS_ADAPT``. Default ``True``.
+        eigen_adapt_pool: Env ``SOBBH_EIGEN_ADAPT_POOL``. Default ``True``.
+        eigen_temper_sigmas: Env ``SOBBH_EIGEN_TEMPER_SIGMAS``. Default ``True``.
         eigen_adapt_max_factor: Env ``SOBBH_EIGEN_ADAPT_MAX_FACTOR``. Default
             100.0; launchers 100.
-        eigen_axis_acc_log: Env ``SOBBH_EIGEN_AXIS_ACC_LOG``. Default
-            ``False``; launchers 1.
-        eigen_axis_acc_tune: Env ``SOBBH_EIGEN_AXIS_ACC_TUNE``. Default
-            ``False``; launchers 1.
+        eigen_axis_acc_log: Env ``SOBBH_EIGEN_AXIS_ACC_LOG``. Default ``True``.
+        eigen_axis_acc_tune: Env ``SOBBH_EIGEN_AXIS_ACC_TUNE``. Default ``True``.
         eigen_axis_acc_min: Env ``SOBBH_EIGEN_AXIS_ACC_MIN``. Default 0.1.
         eigen_axis_acc_max: Env ``SOBBH_EIGEN_AXIS_ACC_MAX``. Default 0.5.
         eigen_axis_acc_factor: Env ``SOBBH_EIGEN_AXIS_ACC_FACTOR``. Default 2.0.
-        de_jump_mix: Env ``SOBBH_DE_JUMP_MIX``. Default 0.0; launchers 0.2.
+        de_jump_mix: Env ``SOBBH_DE_JUMP_MIX``. Default 0.2.
         de_jump_mode_frac: Env ``SOBBH_DE_JUMP_MODE_FRAC``. Default 0.5.
     """
 
@@ -130,7 +131,7 @@ class SOBBHSettings(Settings):
     s1_lims: typing.List[float] = dataclasses.field(default_factory=list)
     s2_lims: typing.List[float] = dataclasses.field(default_factory=list)
     # per-leaf ladder size for the add/remove move (engine is cold-chain only)
-    ntemps: int = dataclasses.field(default_factory=env_default("SOBBH_NTEMPS", 4, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("SOBBH_NTEMPS", 8, int))
     f_low_lims: typing.List[float] = dataclasses.field(default_factory=list)
     waveform_kwargs: Optional[dict] = None
     injection: Optional[np.ndarray] = None
@@ -150,15 +151,18 @@ class SOBBHSettings(Settings):
     inner_move_kind: str = dataclasses.field(
         default_factory=env_default("SOBBH_INNER_MOVE_KIND", "eigen", str)
     )
-    # leaf-visit cadence for the eigen inner-move table refresh (the SOBBH
-    # information matrix costs ~0.7 s on the batched chunked scorer)
     eigen_refresh_every: int = dataclasses.field(
         default_factory=env_default("SOBBH_EIGEN_REFRESH", 10, int)
     )
-    # table scope: SOBBH's batched chunked scorer makes per-(temperature,
-    # walker) information matrices affordable — every point its own table
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("SOBBH_EIGEN_INFO", "gram", eigen_info_route)
+    )
+    # table scope: "walker_max" (default) takes one table per rung, at the
+    # walker with the highest likelihood; "per_walker" gives every
+    # (temperature, walker) point its own table, which SOBBH's batched
+    # scorer makes affordable
     eigen_table_scope: str = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_SCOPE", "per_walker", str)
+        default_factory=env_default("SOBBH_EIGEN_SCOPE", "walker_max", str)
     )
     num_prop_repeats: Optional[int] = 10
     # TODO check: keep/remove/document -- field has no reader anywhere (legacy search temp-file key)
@@ -171,12 +175,12 @@ class SOBBHSettings(Settings):
         default_factory=env_default("SOBBH_LADDER_RESET_ON_RESUME", False, bool)
     )
     ladder_reanchor_nats: float = dataclasses.field(
-        default_factory=env_default("SOBBH_LADDER_REANCHOR_NATS", 200.0, float)
+        default_factory=env_default("SOBBH_LADDER_REANCHOR_NATS", 60.0, float)
     )
     # Cap on the default ladder's top temperature (None = eryn's uncapped
     # ~25 % spacing, T ~ 150 at 8 rungs). See common.default_source_ladder.
     ladder_tmax: Optional[float] = dataclasses.field(
-        default_factory=env_default("SOBBH_LADDER_TMAX", None, float)
+        default_factory=env_default("SOBBH_LADDER_TMAX", 6.0, float)
     )
     # SNR-keyed per-leaf ladders (ruling 2026-10-18; default OFF): same meaning
     # as the EMRISettings fields of the same names (SOBBH_LADDER_TOP_SNR /
@@ -194,7 +198,7 @@ class SOBBHSettings(Settings):
         default_factory=env_default("SOBBH_LADDER_TOP_SNR_REFRESH_PE", False, bool)
     )
     eigen_jump_mix: float = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_JUMP_MIX", 0.0, float)
+        default_factory=env_default("SOBBH_EIGEN_JUMP_MIX", 0.1, float)
     )
     eigen_jump_factor: float = dataclasses.field(
         default_factory=env_default("SOBBH_EIGEN_JUMP_FACTOR", 3.0, float)
@@ -202,15 +206,15 @@ class SOBBHSettings(Settings):
     # Same meaning as EMRISettings.eigen_axis_adapt (SOBBH_EIGEN_AXIS_ADAPT;
     # SOBBH_EIGEN_ADAPT_VISITS / SOBBH_EIGEN_ADAPT_MIN_VISITS on the move).
     eigen_axis_adapt: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_AXIS_ADAPT", False, bool)
+        default_factory=env_default("SOBBH_EIGEN_AXIS_ADAPT", True, bool)
     )
     # Same meaning as EMRISettings.eigen_adapt_pool / eigen_temper_sigmas
     # (SOBBH_EIGEN_ADAPT_POOL / SOBBH_EIGEN_TEMPER_SIGMAS; ruling 2026-10-15).
     eigen_adapt_pool: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_ADAPT_POOL", False, bool)
+        default_factory=env_default("SOBBH_EIGEN_ADAPT_POOL", True, bool)
     )
     eigen_temper_sigmas: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_TEMPER_SIGMAS", False, bool)
+        default_factory=env_default("SOBBH_EIGEN_TEMPER_SIGMAS", True, bool)
     )
     # Same meaning as EMRISettings.eigen_adapt_max_factor
     # (SOBBH_EIGEN_ADAPT_MAX_FACTOR, default 100; <= 0 or inf = no cap).
@@ -221,10 +225,10 @@ class SOBBHSettings(Settings):
     # (SOBBH_EIGEN_AXIS_ACC_LOG / _TUNE / _MIN / _MAX / _FACTOR,
     # SOBBH_DE_JUMP_MIX / _MODE_FRAC).
     eigen_axis_acc_log: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_LOG", False, bool)
+        default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_LOG", True, bool)
     )
     eigen_axis_acc_tune: bool = dataclasses.field(
-        default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_TUNE", False, bool)
+        default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_TUNE", True, bool)
     )
     eigen_axis_acc_min: float = dataclasses.field(
         default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_MIN", 0.1, float)
@@ -236,7 +240,7 @@ class SOBBHSettings(Settings):
         default_factory=env_default("SOBBH_EIGEN_AXIS_ACC_FACTOR", 2.0, float)
     )
     de_jump_mix: float = dataclasses.field(
-        default_factory=env_default("SOBBH_DE_JUMP_MIX", 0.0, float)
+        default_factory=env_default("SOBBH_DE_JUMP_MIX", 0.2, float)
     )
     de_jump_mode_frac: float = dataclasses.field(
         default_factory=env_default("SOBBH_DE_JUMP_MODE_FRAC", 0.5, float)
@@ -358,17 +362,17 @@ class SOBBHSetup(Setup):
             input_basis (list[str]): The 11 sampling-basis names.
         """
         priors_sobbh = {
-            input_basis[0]: uniform_dist(np.log(2.0), np.log(100.0)),     # logm1 (M_sun)
-            input_basis[1]: uniform_dist(np.log(2.0), np.log(100.0)),     # logm2
-            input_basis[2]: uniform_dist(-0.99, 0.99),                    # s1z
-            input_basis[3]: uniform_dist(-0.99, 0.99),                    # s2z
-            input_basis[4]: uniform_dist(0.01, 10.0),                     # dist (Gpc)
-            input_basis[5]: uniform_dist(-1.0, 1.0),                      # cosinc
-            input_basis[6]: uniform_dist(1.0e-3, 1.0e-1),                 # f_low (Hz)
-            input_basis[7]: uniform_dist(0.0, 2 * np.pi),                 # phiS
-            input_basis[8]: uniform_dist(-1.0, 1.0),                      # cosqS
-            input_basis[9]: uniform_dist(0.0, np.pi),                     # psi
-            input_basis[10]: uniform_dist(0.0, 2 * np.pi),                # phi0
+            input_basis[0]: UniformDistribution(np.log(2.0), np.log(100.0)),     # logm1 (M_sun)
+            input_basis[1]: UniformDistribution(np.log(2.0), np.log(100.0)),     # logm2
+            input_basis[2]: UniformDistribution(-0.99, 0.99),                    # s1z
+            input_basis[3]: UniformDistribution(-0.99, 0.99),                    # s2z
+            input_basis[4]: UniformDistribution(0.01, 10.0),                     # dist (Gpc)
+            input_basis[5]: UniformDistribution(-1.0, 1.0),                      # cosinc
+            input_basis[6]: UniformDistribution(1.0e-3, 1.0e-1),                 # f_low (Hz)
+            input_basis[7]: UniformDistribution(0.0, 2 * np.pi),                 # phiS
+            input_basis[8]: UniformDistribution(-1.0, 1.0),                      # cosqS
+            input_basis[9]: UniformDistribution(0.0, np.pi),                     # psi
+            input_basis[10]: UniformDistribution(0.0, 2 * np.pi),                # phi0
         }
 
         limits = ["logm1_lims", "logm2_lims", "s1_lims", "s2_lims", "f_low_lims"]
@@ -380,7 +384,7 @@ class SOBBHSetup(Setup):
                 self.logger.info(
                     f"Setting prior for parameter {i} ({input_basis[i]}) using limits {cfg}"
                 )
-                priors_sobbh[input_basis[i]] = uniform_dist(*cfg)
+                priors_sobbh[input_basis[i]] = UniformDistribution(*cfg)
 
         self.priors = {"sobbh": ProbDistContainer(priors_sobbh)}
 

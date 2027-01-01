@@ -585,7 +585,7 @@ def waveform_generate_amp_phase(
 
     * ``gw_amp = A = (2 M eta x)/D`` -- the **intrinsic** GW strain amplitude,
       WITHOUT the inclination factors ``(1+cos^2 i)`` / ``2 cos i``. Those are
-      applied downstream by the response's ``get_hp_hc`` from the ``inc``
+      applied downstream by the response's ``get_polarization_weights`` from the ``inc``
       parameter (exactly as the legacy folds them into ``hp``/``hx``).
     * ``gw_phase = 2*Phi`` -- the GW phase. The response builds
       ``hp ~ A (1+cos^2 i) cos(gw_phase)`` and

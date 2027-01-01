@@ -31,7 +31,7 @@ from typing import Any, Optional
 import numpy as np
 from eryn.moves import Move
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 
 from ....sampling.prior import LogUniformLinear
 from ....sampling.snrladder import top_snr_value
@@ -39,6 +39,7 @@ from ...engine import Settings, Setup
 from ...hdfbackend import MBHHDFBackend
 from ...loginfo import init_logger
 from ..base import env_default
+from ...moves.eigen_refresh import eigen_info_route
 from ...state import MBHState
 from .transforms import make_mbh_transform_container
 
@@ -60,7 +61,7 @@ class MBHSettings(Settings):
     ``MBH_<FIELD>`` except where named below; the launcher values are those of
     ``submit_gf_9mo_v9.sh`` / ``submit_gf_12mo.sh`` (the two agree on every
     ``MBH_*`` knob except ``MBH_SOURCE_WARM_START_IDS``). Other launcher MBH knobs
-    (``MBH_PERMUTE_EVERY``, ``MBH_COLD_TO_HOT_EVERY``, ``MBH_EIGEN_INFO``,
+    (``MBH_PERMUTE_EVERY``, ``MBH_COLD_TO_HOT_EVERY``,
     ``MBH_START_FACTOR``, ``MBH_CHECK_LL``, ``MBHB_IDS``) are read by the move,
     the recipe or the driver. The fields of the :class:`~lisatools.globalfit.engine.Settings`
     base (``transform``, ``priors``, ``periodic``, ``initialize_kwargs``, ...)
@@ -70,8 +71,7 @@ class MBHSettings(Settings):
         waveform_kwargs: Per-call waveform kwargs of the MBH move; ``None`` ->
             ``{}`` at branch prep (a bare :class:`MBHSetup` falls back to the
             legacy BBHx ``modes=[(2, 2)], length=1024``).
-        ntemps: Per-leaf ladder rungs. Env ``MBH_NTEMPS``. Default 24;
-            launchers 8.
+        ntemps: Per-leaf ladder rungs. Env ``MBH_NTEMPS``. Default 8.
         betas: Explicit per-leaf ladder (wins over ``ntemps`` /
             ``ladder_tmax``); ``None`` ->
             :func:`~lisatools.globalfit.stock.erebor.common.default_source_ladder`.
@@ -94,21 +94,23 @@ class MBHSettings(Settings):
             ``MBH_SKY_MOVE_LONG_WEIGHT``. Default 0.02; launchers 0.02. Each
             weight must lie in ``[0, 1]`` and their sum below 1 (the
             ``inner_move_kind`` stack takes the remainder); 0 disables a kind.
-        eigen_refresh_every: Leaf visits between eigen-table rebuilds (first
-            visit, then every N-th). Env ``MBH_EIGEN_REFRESH``. Default 100;
-            launchers 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``MBH_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"gram"``, inner products of the template derivatives, or ``"ll"``,
+            second differences of the log likelihood (also the fallback when the
+            branch's likelihood has no batched templates, or on an error).
+            Env ``MBH_EIGEN_INFO``. Default ``"gram"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_table_scope: Where tables are built: ``"walker_max"`` (one table
             at the max-lnL cold walker) or ``"per_walker"``. Env
             ``MBH_EIGEN_SCOPE``. Default ``"walker_max"``; launchers
             ``walker_max``.
         num_prop_repeats: Inner-move repeats per leaf visit. Plain default 200
             here; ``SourceMBHSettings`` makes it env-backed
-            (``MBH_NUM_PROP_REPEATS``, default 2; launchers 25).
-        mbh_search_file_key: Legacy search temp-file key. Read only by the
-            legacy ``global_fit_input/emri_mbh_psd_global_fit_setting.py`` and
-            ``global_fit_input/mbh_only_global_fit_settings.py``, which import
-            the deleted ``lisatools.globalfit.galaxyglobal``; nothing on the
-            stock path reads it.
+            (``MBH_NUM_PROP_REPEATS``, default 25).
+        mbh_search_file_key: Name of a file of the old search. Nothing reads it.
         injection: ``(nleaves, 11)`` sampling-basis start / truth rows; filled
             from the catalogue (or the synthetic injections) by
             ``prepare_mbh_branch``, after the merger-window filter.
@@ -118,9 +120,9 @@ class MBHSettings(Settings):
         ladder_reanchor_nats: Lost-rung guard threshold in nats (a rung that
             far below its leaf's cold rung, beyond the expected tempering
             drop, is re-anchored to the cold state); 0 disables. Env
-            ``MBH_LADDER_REANCHOR_NATS``. Default 200.0; launchers 0 (off).
+            ``MBH_LADDER_REANCHOR_NATS``. Default 0 (off).
         ladder_tmax: Top temperature of the default ladder (``None`` =
-            uncapped ~25 % spacing). Env ``MBH_LADDER_TMAX``; launchers 10.
+            uncapped ~25 % spacing). Env ``MBH_LADDER_TMAX``. Default 10.
         ladder_top_snr: SNR-keyed per-leaf ladders (``> 0``: leaf ``j`` gets
             ``Tmax = clip((SNR_j / ladder_top_snr)^2, ladder_tmax_min,
             ladder_tmax)``); 0 = off. Env ``MBH_LADDER_TOP_SNR``. Default 0.0
@@ -133,26 +135,22 @@ class MBHSettings(Settings):
             ``MBH_LADDER_TOP_SNR_REFRESH_PE``. Default ``False``.
         eigen_jump_mix: Fraction of eigen draws taken at ``eigen_jump_factor``
             x the table step (the eigen part of the stack only, never the sky
-            hops). Env ``MBH_EIGEN_JUMP_MIX``. Default 0.0; launchers 0.1.
+            hops). Env ``MBH_EIGEN_JUMP_MIX``. Default 0.1.
         eigen_jump_factor: Step multiplier of those draws. Env
             ``MBH_EIGEN_JUMP_FACTOR``. Default 3.0; launchers 3.0.
         eigen_axis_adapt: Adapt each table axis's step scale to the chain's
-            robust width along it. Env ``MBH_EIGEN_AXIS_ADAPT``. Default
-            ``False``; launchers 1.
+            robust width along it. Env ``MBH_EIGEN_AXIS_ADAPT``. Default ``True``.
         eigen_adapt_pool: Adapt from the union of all walkers' rung ensembles
-            (walker-block fan-out). Env ``MBH_EIGEN_ADAPT_POOL``. Default
-            ``False``; launchers 1.
+            (walker-block fan-out). Env ``MBH_EIGEN_ADAPT_POOL``. Default ``True``.
         eigen_temper_sigmas: Rung ``k`` steps with ``sigma / sqrt(beta_k)``
-            (capped). Env ``MBH_EIGEN_TEMPER_SIGMAS``. Default ``False``;
-            launchers 1.
+            (capped). Env ``MBH_EIGEN_TEMPER_SIGMAS``. Default ``True``.
         eigen_adapt_max_factor: Cap of an adapted sigma as a multiple of the
             information-matrix sigma (``<= 0`` or ``inf`` = no cap). Env
             ``MBH_EIGEN_ADAPT_MAX_FACTOR``. Default 100.0; launchers 100.
         eigen_axis_acc_log: Per-axis cold / hot acceptance log, once per table
-            refresh. Env ``MBH_EIGEN_AXIS_ACC_LOG``. Default ``False``;
-            launchers 1.
+            refresh. Env ``MBH_EIGEN_AXIS_ACC_LOG``. Default ``True``.
         eigen_axis_acc_tune: Acceptance-driven per-axis step controller. Env
-            ``MBH_EIGEN_AXIS_ACC_TUNE``. Default ``False``; launchers 1.
+            ``MBH_EIGEN_AXIS_ACC_TUNE``. Default ``True``.
         eigen_axis_acc_min: Controller lower acceptance target. Env
             ``MBH_EIGEN_AXIS_ACC_MIN``. Default 0.1 (launchers unset).
         eigen_axis_acc_max: Controller upper acceptance target. Env
@@ -162,7 +160,7 @@ class MBHSettings(Settings):
         de_jump_mix: Stack weight of the cross-walker difference jump
             (:class:`~lisatools.sampling.moves.walkerdiffjump.WalkerDifferenceJumpMove`;
             the eigen part of the stack, never the sky hops); 0 = not in the
-            stack. Env ``MBH_DE_JUMP_MIX``. Default 0.0; launchers 0.1.
+            stack. Env ``MBH_DE_JUMP_MIX``. Default 0.1.
         de_jump_mode_frac: Share of ``gamma = 1`` mode jumps in that move. Env
             ``MBH_DE_JUMP_MODE_FRAC``. Default 0.5 (launchers unset).
         proposal_frame: The coordinates the inner moves PROPOSE in (ruling
@@ -173,8 +171,7 @@ class MBHSettings(Settings):
             Metropolis factor; the eigen tables, the adaptation, the
             controller and the jump partners live in that frame). Read by
             ``ResidualAddOneRemoveOneMove._proposal_frame``, which raises on any
-            other value. Env ``MBH_PROPOSAL_FRAME``. Default ``"sampling"``;
-            launchers ``lisa``.
+            other value. Env ``MBH_PROPOSAL_FRAME``. Default ``"lisa"``.
         proposal_frame_map: The frame map of ``"lisa"``: a
             :class:`~lisatools.sampling.moves.skymodehop.LISAFrameMap` on
             ``alpha / sin_delta / psi / t_plunge`` with the run's
@@ -195,7 +192,7 @@ class MBHSettings(Settings):
 
     waveform_kwargs: Optional[dict] = None
     # per-leaf ladder size for the add/remove move (engine is cold-chain only)
-    ntemps: int = dataclasses.field(default_factory=env_default("MBH_NTEMPS", 24, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("MBH_NTEMPS", 8, int))
     betas: Optional[np.ndarray] = None
     inner_moves: Optional[typing.List[Move]] = None
     # default inner-move stack when ``inner_moves`` is unset: "eigen"
@@ -221,11 +218,11 @@ class MBHSettings(Settings):
     sky_move_long_weight: float = dataclasses.field(
         default_factory=env_default("MBH_SKY_MOVE_LONG_WEIGHT", 0.02, float)
     )
-    # leaf-visit cadence for the eigen inner-move table refresh — SPARSE:
-    # MBH likelihood rows are per-row dense (~1.4 s), so a table build is
-    # minutes; it happens on the first visit and then every N-th
     eigen_refresh_every: int = dataclasses.field(
-        default_factory=env_default("MBH_EIGEN_REFRESH", 100, int)
+        default_factory=env_default("MBH_EIGEN_REFRESH", 10, int)
+    )
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("MBH_EIGEN_INFO", "gram", eigen_info_route)
     )
     # table scope: per-row-dense likelihood -> ONE table, built at the
     # max-lnL cold-chain walker
@@ -245,12 +242,12 @@ class MBHSettings(Settings):
         default_factory=env_default("MBH_LADDER_RESET_ON_RESUME", False, bool)
     )
     ladder_reanchor_nats: float = dataclasses.field(
-        default_factory=env_default("MBH_LADDER_REANCHOR_NATS", 200.0, float)
+        default_factory=env_default("MBH_LADDER_REANCHOR_NATS", 0.0, float)
     )
     # Cap on the default ladder's top temperature (None = eryn's uncapped
     # ~25 % spacing, T ~ 150 at 8 rungs). See common.default_source_ladder.
     ladder_tmax: Optional[float] = dataclasses.field(
-        default_factory=env_default("MBH_LADDER_TMAX", None, float)
+        default_factory=env_default("MBH_LADDER_TMAX", 10.0, float)
     )
     # SNR-keyed per-leaf ladders (ruling 2026-10-18; default OFF): same meaning
     # as the EMRISettings fields of the same names (MBH_LADDER_TOP_SNR /
@@ -268,7 +265,7 @@ class MBHSettings(Settings):
         default_factory=env_default("MBH_LADDER_TOP_SNR_REFRESH_PE", False, bool)
     )
     eigen_jump_mix: float = dataclasses.field(
-        default_factory=env_default("MBH_EIGEN_JUMP_MIX", 0.0, float)
+        default_factory=env_default("MBH_EIGEN_JUMP_MIX", 0.1, float)
     )
     eigen_jump_factor: float = dataclasses.field(
         default_factory=env_default("MBH_EIGEN_JUMP_FACTOR", 3.0, float)
@@ -277,15 +274,15 @@ class MBHSettings(Settings):
     # MBH_EIGEN_ADAPT_VISITS / MBH_EIGEN_ADAPT_MIN_VISITS on the move). The
     # sky-mode hops are not eigen moves and are unaffected.
     eigen_axis_adapt: bool = dataclasses.field(
-        default_factory=env_default("MBH_EIGEN_AXIS_ADAPT", False, bool)
+        default_factory=env_default("MBH_EIGEN_AXIS_ADAPT", True, bool)
     )
     # Same meaning as EMRISettings.eigen_adapt_pool / eigen_temper_sigmas
     # (MBH_EIGEN_ADAPT_POOL / MBH_EIGEN_TEMPER_SIGMAS; ruling 2026-10-15).
     eigen_adapt_pool: bool = dataclasses.field(
-        default_factory=env_default("MBH_EIGEN_ADAPT_POOL", False, bool)
+        default_factory=env_default("MBH_EIGEN_ADAPT_POOL", True, bool)
     )
     eigen_temper_sigmas: bool = dataclasses.field(
-        default_factory=env_default("MBH_EIGEN_TEMPER_SIGMAS", False, bool)
+        default_factory=env_default("MBH_EIGEN_TEMPER_SIGMAS", True, bool)
     )
     # Same meaning as EMRISettings.eigen_adapt_max_factor
     # (MBH_EIGEN_ADAPT_MAX_FACTOR, default 100; <= 0 or inf = no cap).
@@ -297,10 +294,10 @@ class MBHSettings(Settings):
     # _MODE_FRAC); the DE jump rides the eigen part of the stack, never the
     # sky hops.
     eigen_axis_acc_log: bool = dataclasses.field(
-        default_factory=env_default("MBH_EIGEN_AXIS_ACC_LOG", False, bool)
+        default_factory=env_default("MBH_EIGEN_AXIS_ACC_LOG", True, bool)
     )
     eigen_axis_acc_tune: bool = dataclasses.field(
-        default_factory=env_default("MBH_EIGEN_AXIS_ACC_TUNE", False, bool)
+        default_factory=env_default("MBH_EIGEN_AXIS_ACC_TUNE", True, bool)
     )
     eigen_axis_acc_min: float = dataclasses.field(
         default_factory=env_default("MBH_EIGEN_AXIS_ACC_MIN", 0.1, float)
@@ -312,7 +309,7 @@ class MBHSettings(Settings):
         default_factory=env_default("MBH_EIGEN_AXIS_ACC_FACTOR", 2.0, float)
     )
     de_jump_mix: float = dataclasses.field(
-        default_factory=env_default("MBH_DE_JUMP_MIX", 0.0, float)
+        default_factory=env_default("MBH_DE_JUMP_MIX", 0.1, float)
     )
     de_jump_mode_frac: float = dataclasses.field(
         default_factory=env_default("MBH_DE_JUMP_MODE_FRAC", 0.5, float)
@@ -321,15 +318,15 @@ class MBHSettings(Settings):
     # "keep the same sampling/waveform parameters on the MBHB, but when we do
     # the sampling moves, move in the LISA reference frame ... Only the move
     # that produces the new coordinates should be moved in the LISA frame"):
-    # "sampling" (default: the ICRS sampling basis, bit-identical) or "lisa"
-    # (every inner move -- eigen, jump mixture, cross-walker jump, stretch --
+    # "sampling" (the ICRS sampling basis) or "lisa" (the default:
+    # every inner move -- eigen, jump mixture, cross-walker jump, stretch --
     # proposes in (lam_L, sinbeta_L, psi_L, t_L), mapped back to ICRS with
     # the frame Jacobian in the Metropolis factor; the tables, the
     # adaptation, the controller and the jump partners work in that frame;
     # the sky-mode hops already do). Stamped onto the move with the frame
     # map below (MBH_PROPOSAL_FRAME; ResidualAddOneRemoveOneMove._frame_proposal).
     proposal_frame: str = dataclasses.field(
-        default_factory=env_default("MBH_PROPOSAL_FRAME", "sampling", str)
+        default_factory=env_default("MBH_PROPOSAL_FRAME", "lisa", str)
     )
     # The frame map of "lisa" (a LISAFrameMap on alpha / sin_delta / psi /
     # t_plunge with the run's constellation phase); COMPUTED by
@@ -419,20 +416,20 @@ class MBHSetup(Setup):
         self.logger.debug("Decide how to treat fdot prior")
         if self.priors is None:
             priors_mbh = {
-                "logM": uniform_dist(np.log(1e5), np.log(1e8)),
+                "logM": UniformDistribution(np.log(1e5), np.log(1e8)),
                 # LINEAR-column log-uniform: the transform ``mT_Q`` reads Q as
                 # m1/m2 >= 1. eryn's ``log_uniform`` samples/scores in ln-space
                 # (support [0, 2.30] here) -- see LogUniformLinear's docstring.
                 "Q": LogUniformLinear(1.0, 10.0),
-                "s1z": uniform_dist(-0.99999999, +0.99999999),
-                "s2z": uniform_dist(-0.99999999, +0.99999999),
-                "dist": uniform_dist(1, 150.0), # uniform_dist(0.01, 1000.0),
-                "phi_ref": uniform_dist(0.0, 2 * np.pi),
-                "cos_iota": uniform_dist(-1.0 + 1e-6, 1.0 - 1e-6),
-                "psi": uniform_dist(0.0, np.pi), #is this right?
-                "alpha": uniform_dist(0.0, 2 * np.pi),
-                "sin_delta": uniform_dist(-1.0 + 1e-6, 1.0 - 1e-6),
-                "t_plunge": uniform_dist(0.0, self.Tobs + 3600.0),
+                "s1z": UniformDistribution(-0.99999999, +0.99999999),
+                "s2z": UniformDistribution(-0.99999999, +0.99999999),
+                "dist": UniformDistribution(1, 150.0), # UniformDistribution(0.01, 1000.0),
+                "phi_ref": UniformDistribution(0.0, 2 * np.pi),
+                "cos_iota": UniformDistribution(-1.0 + 1e-6, 1.0 - 1e-6),
+                "psi": UniformDistribution(0.0, np.pi), #is this right?
+                "alpha": UniformDistribution(0.0, 2 * np.pi),
+                "sin_delta": UniformDistribution(-1.0 + 1e-6, 1.0 - 1e-6),
+                "t_plunge": UniformDistribution(0.0, self.Tobs + 3600.0),
             }
 
             self.priors = {"mbh": ProbDistContainer(priors_mbh)}

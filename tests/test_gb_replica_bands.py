@@ -72,6 +72,53 @@ class OwnedRowsMaskTest(unittest.TestCase):
         np.testing.assert_array_equal(m._owned_band_row_mask(np.arange(6)), [0, 0, 1, 1, 0, 0])
 
 
+class BirthDeathBalanceTest(unittest.TestCase):
+    """Births and deaths are tried equally often, however many ranks share a walker.
+
+    With odds ``a`` for every source, each slot is filled with probability ``a / (1 + a)``.
+    Until 31 December 2026 a rank tried births in its part of the empty slots, one of R, and
+    deaths for all its sources: with two ranks every source was half as likely.
+    """
+
+    def _filled(self, n_ranks, flip=1.0, slots=40, bands=6, odds=0.4, proposes=3000):
+        from types import SimpleNamespace
+
+        ranks = []
+        for r, band_range in enumerate(replica_band_ranges(bands, n_ranks)):
+            m = GBSpecialBase.__new__(GBSpecialBase)
+            m._backend_name, m.rj_flip_fraction, m.rj_removal_only = "lisatools_cpu", flip, False
+            m._apply_replica_payload({} if n_ranks == 1 else
+                                     {"band_range": band_range, "replica": (r, n_ranks)})
+            ranks.append((m, band_range))
+        alive, total = np.zeros(0, dtype=int), 0          # the bands of the sources, in order
+        for _ in range(proposes):
+            merged = []
+            for m, (first, stop) in ranks:
+                full = np.arange(slots) < len(alive)
+                band = np.random.randint(bands, size=slots)       # where a birth would be
+                band[full] = alive
+                sorter = SimpleNamespace(xp=np, num_sources=slots, inds=full.copy(),
+                                         band_inds=band, leaf_inds=np.arange(slots))
+                rows = m._owned_rows_mask(sorter)
+                rows = np.ones(slots, dtype=bool) if rows is None else rows
+                rows &= full | (np.random.permutation(slots) < flip * slots)   # births: thinned early
+                picked = m._apply_rj_flip_fraction(sorter, {"ids": np.where(rows)[0]})
+                ids = np.zeros(0, dtype=int) if picked is None else picked["ids"]
+                births = ids[~full[ids]]
+                sorter.inds[ids[full[ids]]] = False
+                sorter.inds[births[np.random.uniform(size=len(births)) < odds]] = True
+                merged.append(band[sorter.inds & (band >= first) & (band < stop)])
+            alive = np.sort(np.concatenate(merged))
+            total += len(alive)
+        return total / proposes / slots
+
+    def test_the_number_of_sources_does_not_depend_on_the_ranks(self):
+        np.random.seed(3)
+        for n_ranks, flip in ((1, 0.5), (2, 1.0), (2, 0.5), (3, 1.0)):
+            with self.subTest(ranks=n_ranks, flip=flip):
+                self.assertAlmostEqual(self._filled(n_ranks, flip), 0.4 / 1.4, delta=0.015)
+
+
 class TemperingOpenCloseMaskTest(unittest.TestCase):
     """``run_tempering``'s full-width cold-chain OPEN/CLOSE ``extra_bool``.
 

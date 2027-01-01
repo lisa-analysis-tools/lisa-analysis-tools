@@ -14,8 +14,9 @@ FAST test is *the* guard that keeps the two copies in sync: if either side ever
 drifts, it fails.
 
 SLOW (``LAT_SLOW_TESTS=1``): build ``all_sources_lite`` once and assert each
-aligned stock class, given only the run essentials, reproduces the branch
-``signal_gen`` output to machine precision.
+aligned stock class, given only the run essentials, reproduces the exact generator of
+the branch to machine precision, and the branch ``signal_gen``: the same, or a template
+from a lookup table, which has to match it.
 """
 
 import inspect
@@ -242,8 +243,15 @@ class SlowWaveformEquivalenceTest(unittest.TestCase):
     def _row_and_params(self, branch):
         info = self.curr.source_info[branch]
         row = np.asarray(info.injection[0], dtype=float)
-        params_in = info.transform.both_transforms(row)
+        # leaf 0: some branches (EMRI) have fixed parameters of their own for each leaf
+        params_in = info.transform.both_transforms(row, leaf_inds=np.asarray(0))
         return info, row, params_in
+
+    def _assert_close(self, fast, exact, name, mismatch):
+        a, b = self._arr(fast), self._arr(exact)
+        mm = 1.0 - float(np.sum(a * b) / np.sqrt(np.sum(a * a) * np.sum(b * b)))
+        print(f"[{name}] mm vs production = {mm:.3e}")
+        self.assertLess(mm, mismatch, f"{name}: mm {mm:.3e} vs production")
 
     # -- per-branch equivalence --------------------------------------------
     def test_mbh_equivalence(self):
@@ -286,7 +294,7 @@ class SlowWaveformEquivalenceTest(unittest.TestCase):
 
         gi, cfg = self._essentials()
         info, row, params_in = self._row_and_params("emri")
-        ref = info.signal_gen(*row)
+        ref = info.signal_gen(*row, leaf_inds=np.asarray(0))
         out_N = int(round(gi.Tobs / gi.dt))
         emri = EMRITDIWaveform(
             T=out_N * gi.dt / YRSID_SI,
@@ -307,7 +315,9 @@ class SlowWaveformEquivalenceTest(unittest.TestCase):
             nchannels=cfg["nchannels"],
             offset_int=0,
         )
-        out = wrap(*params_in)
+        # The fit may leave out more modes (EMRI_EPS) than the class does by default (1e-5).
+        threshold = cfg["emri_mode_selection_threshold"]
+        out = wrap(*params_in, **({} if threshold is None else {"mode_selection_threshold": threshold}))
         if cfg["emri_likelihood"] == "direct":
             # 2026-10-03: the default EMRI_LIKELIHOOD=auto resolves to the
             # direct-to-WDM lookup template on this WDM / XYZ run, so the branch
@@ -317,10 +327,7 @@ class SlowWaveformEquivalenceTest(unittest.TestCase):
             from lisatools.globalfit.stock.erebor.source_runtime import get_emri_wave_wrap
 
             self._assert_equiv(get_emri_wave_wrap(gi, cfg)(*params_in), out, "emri")
-            a, b = self._arr(ref), self._arr(out)
-            mm = 1.0 - float(np.sum(a * b) / np.sqrt(np.sum(a * a) * np.sum(b * b)))
-            print(f"[emri direct] mm vs production = {mm:.3e}")
-            self.assertLess(mm, 1e-4, f"emri direct: mm {mm:.3e} vs production")
+            self._assert_close(ref, out, "emri direct", mismatch=1e-4)
             return
         self._assert_equiv(ref, out, "emri")
 
@@ -348,6 +355,14 @@ class SlowWaveformEquivalenceTest(unittest.TestCase):
             nchannels=cfg["nchannels"],
         )
         out = wave(*params_in)
+        if cfg["sobbh_likelihood"] == "lookup":
+            # As for the EMRIs: by default the branch signal_gen is the template from the lookup
+            # table, and the aligned class is the generator that the move checks it against.
+            from lisatools.globalfit.stock.erebor.source_runtime import get_sobbh_wave_wrap
+
+            self._assert_equiv(get_sobbh_wave_wrap(gi, cfg)(*params_in), out, "sobbh")
+            self._assert_close(ref, out, "sobbh lookup", mismatch=1e-5)
+            return
         self._assert_equiv(ref, out, "sobbh")
 
     def test_gb_xyz_matches_generate_global_template(self):
@@ -366,7 +381,7 @@ class SlowWaveformEquivalenceTest(unittest.TestCase):
         )
         out = np.asarray(wave(row, Tobs, dt))
 
-        # Direct generate_global_template call (SyntheticGBProcessingStep convention).
+        # Direct generate_global_template call.
         target_N = int(round(Tobs / dt))
         data_length = target_N // 2 + 1
         gb = GBGPU(force_backend="cpu", orbits=EqualArmlengthOrbits(force_backend="cpu"))
@@ -377,11 +392,11 @@ class SlowWaveformEquivalenceTest(unittest.TestCase):
             gb.xp.zeros(1, dtype=gb.xp.int32),
             template_flat,
             start_freq_ind=0,
-            T=Tobs,
+            N=GBXYZTDIWaveform.WIDTH,
+            T=target_N * dt,
             dt=dt,
             tdi_channel_setup="XYZ",
             tdi2=True,
-            oversample=1,
             data_length=data_length,
         )
         ref = np.asarray(template_flat.reshape(3, data_length))

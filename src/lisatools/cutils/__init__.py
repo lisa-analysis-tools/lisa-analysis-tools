@@ -219,7 +219,6 @@ class LISAToolsBackend:
             :class:`LISAToolsBackendMethods`.
     """
 
-    # TODO: not ClassVar?
     OrbitsWrap: object
     Orbits: object
     check_orbits: typing.Callable[(...), None]

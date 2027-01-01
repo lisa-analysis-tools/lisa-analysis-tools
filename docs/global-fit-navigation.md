@@ -57,7 +57,7 @@ Vocabulary (the user's words; use them):
 | **row** = **stored iteration** | one saved state in the store; `global_fit.attrs["iteration"]` is the count. |
 | **band** / **sub-band** | the GB frequency bands (1232 at 6-9 months); the unit of GB work, tempering and gating. |
 | **pair** | a (walker, band) pair; the unit the per-walker RJ valve judges. |
-| **rung** | one temperature of a branch's internal ladder (GB 24, VGB 8, PSD / galfor 12, MBH 8, EMRI 12, SOBBH 8 on the 9mo / 12mo launchers; code defaults MBH / EMRI 24, SOBBH 4, VGB 12). The main store holds the cold chain only. |
+| **rung** | one temperature of a branch's internal ladder (defaults: GB 24, VGB 8, PSD / galfor 12, MBH 8, EMRI 12, SOBBH 8). The main store holds the cold chain only. |
 | **valve** / **gate** | a mechanism that stops work in a band or pair once it has converged (section 4). |
 | **epoch** | one F-stat grid fit (`gb_fstat_fit/shared_search/epoch_NNNN/`). |
 | **q** | always the binary mass ratio. Never reuse it for anything else (user ruling). |
@@ -81,7 +81,7 @@ Vocabulary (the user's words; use them):
 
 The cheap, reliable entry points are the **module docstrings** (every module
 added since September opens with a "why this exists" paragraph: `legs.py`,
-`noise_ratchet.py`, `residual_snapshot.py`, `midit_checkpoint.py`,
+`noise_ratchet.py`, `residual_snapshot.py`,
 `wdm_lookup_store.py`, every tool under `scripts/fstat_proposal/`, every
 monitor module) and the **design specs** under `docs/superpowers/specs/`
 (section 9).
@@ -177,7 +177,7 @@ Three spellings occur: `env_default("K", ...)` (stock fields),
 | `gbbands.py`, `gb_likelihood.py`, `gb_chol_cache.py` | band sorter / scheduler / sub-band buffer; the GB likelihood engine; the host-side in-model proposal factor cache (`GB_CHOL_CACHE`). |
 | `addremovemove.py` | `ResidualAddOneRemoveOneMove`: the per-leaf add/remove scheme for MBH / EMRI / SOBBH, the eigen tables (`_build_eigen_table`, `_gram_info`), the per-leaf ladders, the eigen step-scale adaptation (`_eigen_adapt_table` + the per-leaf ring buffer `_note_eigen_adapt_sample`; `{BRANCH}_EIGEN_AXIS_ADAPT`, below). |
 | `mbhbatchedmove.py`, `emridirectmove.py`, `sobbhspecialmove.py` | the fast scoring paths (batched windowed MBH, direct-to-WDM EMRI, lookup SOBBH); defaults since 2026-09-30 / 10-03. `docs/emri-direct-wdm.md`, `docs/sobbh-wdm-lookup.md`. |
-| `psdmove.py` | `PSDMove`: psd / galfor / sgwb (one instance each), `PSD_BATCH`, `forced_noise_step` (ratchet), the noise Fisher. |
+| `psdmove.py` | `PSDMove`: psd / galfor / sgwb (one instance each), `PSD_BATCH`, `forced_noise_step` (ratchet), the expected information matrix of the noise. |
 | `eigen_refresh.py`, `eigen_table_persist.py` | eigen tables from an information matrix and their sidecar pkl (with `{BRANCH}_EIGEN_AXIS_ADAPT` on, the entry also carries `sigmas_fisher`); the step-scale adaptation helpers (`cold_unit_deviations`, `empirical_axis_widths`, `adapt_axis_sigmas`, `axis_caps`, `carried_axis_widths`). Route map: `docs/eigen-info-routes.md`. |
 | `walkerfanout.py` | `WalkerFanoutMixin`, the head <-> compute-rank fan-out mixin (`fanout_propose`, live attrs, pooled ladder adaptation). (`multigpumove.py`, `MultiGPUMoveBase`, is unused legacy: no subclass, no importer.) |
 | `gbspecialstretch.GBParaSearchRJMove` + `warmstart/para_search.py` | `rj_para_search_pe`, the GB parallel residual search (user ruling 2026-10-16, `docs/gb-para-search.md`): every compute rank searches its own walker's residual, one GB per sub-band (comb-seeded F-stat PT to per-band convergence, a cluster split for 2+ sources, a full-likelihood stage, SNR gate 5), the head merges the walkers' finds into one observable-basis GMM epoch under `<run_dir>/warmstart/parasearch/` and the move's RJ births draw from it (one-draw lag, PE stages only, op `gb_para_search`, payload key `"para_search"`). Offline: `python -m lisatools.globalfit.warmstart.para_search --store ... --walker w`. |
@@ -208,15 +208,15 @@ narrowest axis where hot rungs straddle sky- / phase-degenerate solutions).
 
 | knob | where | default | meaning |
 |---|---|---|---|
-| `{EMRI,MBH,SOBBH}_EIGEN_AXIS_ADAPT` | Settings field `eigen_axis_adapt` (emri.py / mbh.py / sobbh.py) -> `SingleSourcePEBuilder` -> move kwarg | `False` | master switch; off = every table bit-identical, no buffer, no log line |
+| `{EMRI,MBH,SOBBH}_EIGEN_AXIS_ADAPT` | Settings field `eigen_axis_adapt` (emri.py / mbh.py / sobbh.py) -> `SingleSourcePEBuilder` -> move kwarg | `True` | master switch; off = every table bit-identical, no buffer, no log line |
 | `{EMRI,MBH,SOBBH}_EIGEN_ADAPT_VISITS` | move `eigen_adapt_visits` | 50 | ring-buffer length in leaf visits (x rungs x the rank's walkers) |
 | `{EMRI,MBH,SOBBH}_EIGEN_ADAPT_MIN_VISITS` | move `eigen_adapt_min_visits` | 10 | buffered visits before a refresh adapts (until then the information-matrix table) |
-| `{EMRI,MBH,SOBBH}_EIGEN_ADAPT_POOL` | Settings field `eigen_adapt_pool` -> stamped onto the move by `source_runtime.build_source_moves` | `False` | with `_EIGEN_AXIS_ADAPT` on, every rank adapts from the UNION of all walkers' rung ensembles, shipped by the head each propose (walker-block fan-out only; no-op under `GF_GPU_ROUTING=1`) |
-| `{EMRI,MBH,SOBBH}_EIGEN_TEMPER_SIGMAS` | Settings field `eigen_temper_sigmas` -> stamped likewise | `False` | rung k steps `sigma / sqrt(beta_k)`, capped at the table cap, never below the cold sigma; the stored / persisted table stays cold |
+| `{EMRI,MBH,SOBBH}_EIGEN_ADAPT_POOL` | Settings field `eigen_adapt_pool` -> stamped onto the move by `source_runtime.build_source_moves` | `True` | with `_EIGEN_AXIS_ADAPT` on, every rank adapts from the UNION of all walkers' rung ensembles, shipped by the head each propose (walker-block fan-out only; no-op under `GF_GPU_ROUTING=1`) |
+| `{EMRI,MBH,SOBBH}_EIGEN_TEMPER_SIGMAS` | Settings field `eigen_temper_sigmas` -> stamped likewise | `True` | rung k steps `sigma / sqrt(beta_k)`, capped at the table cap, never below the cold sigma; the stored / persisted table stays cold |
 | `{EMRI,MBH,SOBBH}_EIGEN_ADAPT_MAX_FACTOR` | Settings field `eigen_adapt_max_factor` -> stamped likewise | 100 | the adapted width may exceed the Fisher sigma by at most this factor (applied before the Fisher floor, also to a scale adopted from the sidecar at a relaunch; `<= 0` / `inf` = uncapped); inert unless `_EIGEN_AXIS_ADAPT` is on |
-| `{EMRI,MBH,SOBBH}_EIGEN_AXIS_ACC_LOG` | Settings field `eigen_axis_acc_log` -> stamped likewise | `False` | per-axis proposals / acceptances of the eigen move (cold vs hot rungs), one line per refresh per rank, plus the widened axes' acceptance on the adaptation line; telemetry only (2026-10-18, `docs/emri-sampling-audit.md`; launchers: 1 for all three) |
-| `{EMRI,MBH,SOBBH}_EIGEN_AXIS_ACC_TUNE` (+ `_ACC_MIN` 0.1 / `_ACC_MAX` 0.5 / `_ACC_FACTOR` 2) | Settings fields -> stamped likewise | `False` | the acceptance controller: an axis below `_ACC_MIN` cold acceptance over a refresh window is divided by `_ACC_FACTOR` (floor the Fisher sigma), above `_ACC_MAX` multiplied (ceiling the adapted width); multiplier in the sidecar (`axis_tune`); launchers: 1 for all three |
-| `{EMRI,MBH,SOBBH}_DE_JUMP_MIX` / `_DE_JUMP_MODE_FRAC` | Settings fields `de_jump_mix` / `de_jump_mode_frac` -> the inner-move stack (`common.make_default_inner_moves`) | 0 / 0.5 | the cross-walker difference jump (`sampling/moves/walkerdiffjump.py`): stack weight and gamma = 1 share; partners = the other walker group's start-of-propose rung ensembles (groups by walker-index parity, alternating by iteration), shipped in the propose payload (`de_pool`); launchers: mix EMRI 0.2 / MBH 0.1 / SOBBH 0.2, mode frac EMRI 0.5 |
+| `{EMRI,MBH,SOBBH}_EIGEN_AXIS_ACC_LOG` | Settings field `eigen_axis_acc_log` -> stamped likewise | `True` | per-axis proposals / acceptances of the eigen move (cold vs hot rungs), one line per refresh per rank, plus the widened axes' acceptance on the adaptation line; telemetry only (2026-10-18, `docs/emri-sampling-audit.md`; launchers: 1 for all three) |
+| `{EMRI,MBH,SOBBH}_EIGEN_AXIS_ACC_TUNE` (+ `_ACC_MIN` 0.1 / `_ACC_MAX` 0.5 / `_ACC_FACTOR` 2) | Settings fields -> stamped likewise | `True` | the acceptance controller: an axis below `_ACC_MIN` cold acceptance over a refresh window is divided by `_ACC_FACTOR` (floor the Fisher sigma), above `_ACC_MAX` multiplied (ceiling the adapted width); multiplier in the sidecar (`axis_tune`); launchers: 1 for all three |
+| `{EMRI,MBH,SOBBH}_DE_JUMP_MIX` / `_DE_JUMP_MODE_FRAC` | Settings fields `de_jump_mix` / `de_jump_mode_frac` -> the inner-move stack (`common.make_default_inner_moves`) | EMRI and SOBBH 0.2, MBH 0.1 / 0.5 | the cross-walker difference jump (`sampling/moves/walkerdiffjump.py`): stack weight and gamma = 1 share; partners = the other walker group's start-of-propose rung ensembles (groups by walker-index parity, alternating by iteration), shipped in the propose payload (`de_pool`); launchers: mix EMRI 0.2 / MBH 0.1 / SOBBH 0.2, mode frac EMRI 0.5 |
 | `{EMRI,MBH,SOBBH}_LADDER_TOP_SNR` (+ `_LADDER_TMAX_MIN` 4, `_LADDER_TOP_SNR_REFRESH` 0, `_LADDER_TOP_SNR_REFRESH_PE` off) | Settings fields `ladder_top_snr` / `ladder_tmax_min` / `ladder_top_snr_refresh` / `ladder_top_snr_refresh_pe` -> `recipe.resolve_snr_keyed_ladders` (construction) and the move kwargs (`_maybe_update_snr_ladders`, the last step of `fanout_prepare_state`) | 0 (off) | SNR-keyed per-leaf ladders (ruling 2026-10-18): leaf k gets `make_ladder(ndim, ntemps, Tmax=clip((SNR_k / TOP)^2, TMAX_MIN, {BRANCH}_LADDER_TMAX))`, with SNR_k = sqrt(h_h) at the max-lnL cold walker; `_LADDER_TMAX` is the ceiling then; on / true / yes = 2.0. Built at a fresh store's construction (deferred to a leaf's first recorded SNR) and at `_LADDER_RESET_ON_RESUME=1`; a plain resume keeps the stored ladders. The refresh rebuilds a leaf whose SNR moved > 20 % every N proposes, between proposes, search stages only unless `_REFRESH_PE=1` (adaptive). The rung count stays per branch, so a leaf below the ceiling gets a denser ladder. Migration: `rerung_store_branches.py --top-snr [--ntemps-from-tmax]`. Not in any launcher. `docs/emri-sampling-audit.md`, last section |
 
 The scale changes only at a table refresh (`{BRANCH}_EIGEN_REFRESH`), so
@@ -230,11 +230,10 @@ the cadence knob also sets the adaptation cadence.
 | `ModuleSubState` -> `GBState`, `PerLeafLadderState` -> `MBHState` / `EMRIState` / `SOBBHState` | `globalfit/state.py` | each branch's full tempered ensemble; "the sub-state IS the schema" (`conventions.md`). `GBState.band_info` holds every per-band / per-pair array (the valves). |
 | `GFHDFBackend`, `ModuleSubBackend` | `globalfit/hdfbackend.py` | the store writer/reader; `save_step`, `add_recipe`, `completed_recipe_step` (stage stamps, routed through the saver since 5bf31e7b), `write_saved_after`, `_validate_resume_readable`, the running backup copy. |
 | the store layout | section 5 | |
-| `midit_checkpoint.py` | `globalfit/` | mid-iteration pickle of the state (`MIDIT_CHECKPOINT`; OFF on the legged search launch lines). The rewind trap is in its docstring. |
 | `residual_snapshot.py` | `globalfit/` | `<store>_residual_snapshot.npz` every `GF_RESIDUAL_SNAPSHOT_EVERY` rows (default 3, not in the launcher; 0 = off), every cold walker since 1f1289cf; what the monitor's residual panels draw. |
 | `legs.py` | `globalfit/` | `LegCursor`, `leg_ends_from_names`; resume by the saved-after NAME. |
 | `noise_ratchet.py` | `globalfit/` | the galfor ratchet (nudge / hold / release). Dropped from production 2026-10-03; the 6mo store's `gb_search_3` still carries it. |
-| `wdm_lookup_store.py` | `lisatools/` | find-or-build of the EMRI / SOBBH lookup tables (`EMRI_DIRECT_TABLE`, run-folder canonical name, lock + atomic rename). |
+| `wdm_lookup_store.py` | `lisatools/` | find-or-build of the EMRI / SOBBH lookup tables (`EMRI_DIRECT_TABLE`, else the file in the run folder, else one that all runs of a user share in `LISATOOLS_LOOKUP_TABLE_DIR`, by default `~/.cache/lisatools/lookup_tables`; lock + atomic rename). |
 
 ### 2.7 Run loop, ranks, GPUs
 
@@ -400,7 +399,7 @@ job's best. 0 = the build propose uses its own epoch. Tests:
 
 All dry-run by default, all meant for a STOPPED store, all with a "why this
 exists" docstring. `reset_recipe_stage.py` (re-open / rewind a stage; sets
-the midit checkpoint aside), `copy_store_leaf.py` (copy one source leaf
+a leftover checkpoint file of an older version aside), `copy_store_leaf.py` (copy one source leaf
 between walkers on every rung; built for the stuck EMRI 3 walker-0 case),
 `set_store_sources_to_injection.py` (put chosen VGB / MBHB / SOBBH / EMRI
 (walker, leaf) pairs back at the catalogue injection on every rung of the
@@ -568,7 +567,6 @@ or the nleaves plateau (`GB_PLATEAU_ITERS`), or both; `full_pe` never ends
                                              the primary, and a restore from it would resurrect the discarded rows
   gf_prod_9mo_testing_extract.h5             only in snapshot tars: same layout, big chains only in the keep window
   gf_prod_9mo_testing_residual_snapshot.npz  data + every cold walker's residual (float32, active WDM box)
-  gf_prod_9mo_testing_midit_checkpoint.pkl   only with MIDIT_CHECKPOINT=1
   *_eigen_tables.pkl                          the eigen-table sidecar
   gb_fstat_fit/shared_search/epoch_NNNN/     DONE.json (wall_seconds, n_peaks, clock) + the grid payload (not in tars unless --add-fstat)
   warmstart/<parent>_refereed.npz            the GB warm-start mixture
@@ -652,7 +650,7 @@ sites in the tree are a fair proxy for importance.
 | `[GB_ACCEPT rj-split <move>] ...` / `[GB_ACCEPT in_model]` | `gbspecialstretch.py` | births / deaths proposed vs accepted per rung and cold, PER RANK |
 | `[GB_IMGROUP <move>] pass k: cold dlnL +x over N occupied sub-band(s); shut/open` | `gbspecialstretch.py` | the level-2 passes of the pure in-model moves |
 | `[GB_IMCONV ...]` | `gbspecialstretch.py` | level-1 convergence census (survivors / newborns, at-floor fraction); emitted by the RJ moves' repeat blocks only, never by the pure `in_model*` moves |
-| `[GB_VERT] ...` | `gbspecialstretch.py` | vertical swap census (priced / unpriceable pairs, acceptance) |
+| `[GB_VERT] ...` | `gbspecialstretch.py` | vertical swap census (priced / unpriceable pairs, acceptance, accepted/tried per pair of temperatures) |
 | `[GB_CELL_LL]`, `[GB_ORTHO_LL]`, `incremental ll drift X after proposal; rebuilding log_like from the residual`, `ll AUDIT`, `DELTA-vs-DELTA` | `gbspecialstretch.py` | GB bookkeeping / sig-het accuracy audits. Stored lnL is rebuilt from the residual every propose, so the drift line measures the ledger, not the store. |
 | `[GB_CHOL_CACHE] refreshed N sources in X s` / hits / misses / `DISABLED` | `gb_chol_cache.py` | the proposal-factor cache; `DISABLED` must never appear |
 | `[GB_STALE_POOL`, `active buffer slot(s) share a cell label` | `gbspecialstretch.py` | must never appear (slot-map guards) |
@@ -674,10 +672,10 @@ sites in the tree are a fair proxy for importance.
 | `[EMRI_LADDER] leaf N: re-anchored K rung(s) to the cold state (walker w rungs a-b, X-Y nats below cold; threshold T + expected tempering drop ...)` (also `[MBH_LADDER]`, `[SOBBH_LADDER]`) | `addremovemove.py::_reanchor_lost_rungs`, each rank for its own walkers (global indices) | the lost-rung guard firing (`{BRANCH}_LADDER_REANCHOR_NATS`, default 200, 0 = off); search and PE. A steady stream at the top rung of a make_ladder ladder means the margin is too small for that source |
 | `[MBH] cold->hot rotate event n (stage kind search, every 200 proposals): offset k over W walkers -- N (walker, leaf) cold points copied into rung h` (also `[EMRI]`, `[SOBBH]`) | `addremovemove.py::_maybe_rotate_cold_into_hot`, on the HEAD before the state is sliced (`WalkerFanoutMixin.fanout_prepare_state`) | the search-stage cross-walker exchange (user rulings 2026-10-14): every `{BRANCH}_COLD_TO_HOT_EVERY` proposals (125 = 5 proposes of 25 repeats, "every 5 iterations"; was 200; 0 = off) each walker's cold chain is copied into the hottest sampled rung of walker w + k, k = 1 + event mod (nwalkers - 1), never itself; only in search kinds (source_search, gb_search_seed/1/2), never `full_pe`. In the gb_search stages a source move proposes once per CYCLE, so that is every 5 cycles there and every 5 rounds in source_search. The copied rung is scored at the next leaf visit; a better point swaps down, a lost one is re-anchored by the guard above. The clock restarts at 0 on a resume |
 | `[EMRI_LADDER] resume keeps the STORED per-leaf ladders` / `... RESET_ON_RESUME=1: REPLACING ...` + `leaf N ladder reset: old [...] -> new [...]` | `recipe.py::resolve_resumed_ladders` | what a resume did with the stored per-leaf ladders (`{BRANCH}_LADDER_RESET_ON_RESUME`, one-off launch-line knob) |
+| `[LADDER gb]` / `[LADDER vgb]` | `state.py::GBState.settle_band_ladder` | once per start: which band temperatures the run begins with. `kept in N of M bands` = those of the last stored row, with the clock of their adaptation (`band_ladder_clock`). `begins with the configured temperatures` = a store from before 2026-12-30, whose ladders were adapted without full passes of swaps; once per store. The WARNING `the settings of the ladder have changed` = `{GB,VGB}_NTEMPS` / `GB_LADDER_*` / `betas` give another ladder than at the start of the run (`band_ladder_start`): the adapted one is dropped |
 | `[EMRI_LADDER] leaf N: SNR S -> T_max T (top SNR 2.0, ceiling 625 -> 625.0), ladder [1 ... b], ratio r over n rungs (<why>; optimal SNR at walker w)` / `... no SNR recorded yet ...` / `... refresh baseline SNR ...` | `recipe.py::resolve_snr_keyed_ladders` (build, reset), `addremovemove.py::_maybe_update_snr_ladders` (deferred construction, refresh) | the SNR-keyed per-leaf ladders (`{BRANCH}_LADDER_TOP_SNR`, off by default); `<why>` is fresh store / RESET_ON_RESUME / construction, deferred / refresh: SNR X at the last build, +-P % |
 | `[MBH_BATCH]`, `[EMRI_DIRECT]`, `[SOBBH_FILL]`, `[SOBBH_LOOKUP]` | the source moves | batched MBH window telemetry (a `gen_failed=` field or a `waveform generation FAILED at runtime` WARNING = rows phentax could not generate, scored at the floor; the parameters are in the warning; `outside_box=N (...: rejected at the floor)` = rows whose in-data merger falls outside the locked kept box, scored at the floor since 2026-10-16 so a truncated template can never enter the state -- `MBH_REJECT_OUTSIDE_BOX=0` restores the old truncated scoring; the job 769 phantom is in the deep-dives signature table), EMRI trajectory pool, SOBBH fill / lookup table builds (a build line after startup = a wrong device) |
 | `[FANOUT]`, `[FANOUT_DIGEST]` | `communication/`, `walkerfanout.py` | head-vs-rank straggle; the bit-identity digest (`GF_FANOUT_DIGEST`) |
-| `[MIDIT_CKPT]` | `midit_checkpoint.py` | checkpoint writes; the resume line is `RESUMING from mid-iteration checkpoint` in `run.py` (no tag) |
 | `[GB_PARA_SEARCH] rank r walker w: N bands searched, M converged in a/b/c steps ...` / `epoch k built: W walkers, F finds -> C components after de-dup ...` / `epoch k build FAILED` / `rank r adopted epoch k` / `[GB_PARA_SEARCH rj_para_search_pe] rN this propose used epoch k ...` | `warmstart/para_search.py` (every rank's search), `GBParaSearchRJMove` (the head's build, every rank's adoption and census) | `GB_PARA_SEARCH=1` only: the per-walker search (steps, finds, gates, walls), the build every rank waited for, the epoch each propose drew from; full list in `docs/gb-para-search.md` section 7 |
 | `[GF_MONITOR_RANK]`, `[GF_MONITOR]`, `[STORE-WRITE]`, `[REPLICA_PE]`, `[GALFOR_RATCHET]`, `[REF]`, `[PSD_BATCH]`, `[COARSE_AUDIT]` | monitor rank, saver, recipe, psdmove | as named |
 | `different from the current device` (cupy PerformanceWarning), `GPUassert`, `illegal memory access`, `Traceback`, `OutOfMemory`, `MPI-ABORT` | anywhere | the first greps of every health check |
@@ -719,7 +717,8 @@ sites in the tree are a fair proxy for importance.
   `: "${VAR:=d}"` and bare `export VAR`; names carry digits.
 - **A resume ignores a changed knob in several places**: `NWALKERS` (the store
   carries it; never change it on a resume), a branch's rung count
-  (`resume_ladder_wins`; use `rerung_store_branches.py`), the F-stat peak
+  (`resume_ladder_wins`; use `rerung_store_branches.py`; for gb
+  `rerunge_gb_ladder.py`), the F-stat peak
   threshold of an already-fitted epoch (delete `fstat_grid_peaks_stacked.npz`
   to re-select), the recipe (section 2.2). `GF_PERSIST_STAGE_START=1` keeps
   stage clocks across a resume and resets them at each boundary.

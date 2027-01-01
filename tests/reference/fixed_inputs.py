@@ -6,7 +6,7 @@ data and returns ``{name: values}``. The committed values are
 ``tests/data/reference/numerics_<engine>.json``, together with the versions and the
 machine that made them. Regenerate them, after a reviewed change of the numbers::
 
-    python -m tests.reference.fixed_inputs --write noise gb sobbh mbh
+    python -m tests.reference.fixed_inputs --write noise gb sobbh mbh emri_orbit emri
 
 Tolerance: 1e-12 relative on the machine and versions of the record, looser elsewhere
 (``RTOL_ELSEWHERE``; all packages compile with ``-march=native``, so another processor
@@ -33,23 +33,24 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DATA = os.path.join(ROOT, "tests", "data", "reference")
-ENGINES = ("noise", "gb", "sobbh", "mbh")
+ENGINES = ("noise", "gb", "sobbh", "mbh", "emri_orbit", "emri")
 
 RTOL_SAME_MACHINE = 1e-12
 #: Set from how far a change of rounding alone moves each record. Parameters changed in
 #: their last digit: GB 2e-7, SOBBH 3e-8, MBH 8e-11. The GB control points moved by a
 #: millisecond: 1e-6, in the source at 1.3 mHz. The phases are differences of numbers near
 #: 1e7 rad, and at low frequency the quiet X + Y + Z combination magnifies what is left.
-RTOL_ELSEWHERE = {"noise": 1e-9, "gb": 1e-5, "sobbh": 1e-6, "mbh": 1e-7}
+RTOL_ELSEWHERE = {"noise": 1e-9, "gb": 1e-5, "sobbh": 1e-6, "mbh": 1e-7,
+                  "emri_orbit": 1e-8, "emri": 1e-8}
 
 #: What the stock builders import, as in the R1 records.
 NEEDS = ("eryn", "gbgpu", "bbhx", "few", "phentax", "mpi4py", "mojito")
 
 #: The outside packages that can move the last digits. phentax does not carry its commit in
 #: the version, so that is read separately.
-_OUTSIDE = ("numpy", "scipy", "numba", "jax", "jaxlib", "phentax")
+_OUTSIDE = ("numpy", "scipy", "numba", "jax", "jaxlib", "phentax", "astropy")
 #: Our own compiled packages: recorded, but another version does not loosen the tolerance.
-_OURS = ("gbgpu", "bbhx", "gpubackendtools", "eryn")
+_OURS = ("gbgpu", "bbhx", "gpubackendtools", "eryn", "fastemriwaveforms")
 
 
 def _processor():
@@ -90,6 +91,16 @@ def scaled(values, scale):
             "scale": np.broadcast_to(np.asarray(scale, dtype=float), np.shape(values))}
 
 
+def elsewhere(values, rtol):
+    """Values, or the result of :func:`scaled`, with a tolerance of their own on another machine.
+
+    ``None``: not compared there. For what depends on the steps of an adaptive integrator. The
+    steps react to rounding, so another processor takes other ones, along the same orbit.
+    """
+    entry = values if isinstance(values, dict) else scaled(values, np.abs(values))
+    return {**entry, "elsewhere": rtol}
+
+
 def norms(array, axis=-1):
     """Root sum of squares along ``axis``: a short summary that keeps the dynamic range."""
     return np.sqrt(np.sum(np.abs(np.asarray(array)) ** 2, axis=axis))
@@ -124,14 +135,15 @@ def wdm_grid(Nf, Nt, dt, edge, t0=0.0):
                        force_backend="cpu")
 
 
-def orbits(Tobs):
+def orbits(Tobs, before=0.0):
     """ESA orbits on the usual 50 s grid, but only around the data.
 
-    The default grid covers the whole 8.8-year file and takes 2 GB for each copy.
+    The default grid covers the whole 8.8-year file and takes 2 GB for each copy. ``before``:
+    seconds of signal ahead of the data, for a source that starts at an earlier epoch.
     """
     from lisatools.detector import ESAOrbits
 
-    t = DATA_T0 + np.arange(-86400.0, Tobs + 86400.0, 50.0)
+    t = DATA_T0 + np.arange(-86400.0 - before, Tobs + 86400.0, 50.0)
     out = ESAOrbits(t_arr=t, linear_interp_setup=False, force_backend="cpu")
     out.t       # configures now: the engines replace the grid of orbits not yet configured
     return out
@@ -263,14 +275,21 @@ def write(engine):
 
 # ---- comparison
 
-def differences(old, new, rtol):
-    """One line per entry of ``old`` that ``new`` does not reproduce."""
+def differences(old, new, rtol, own_rtol=False):
+    """One line per entry of ``old`` that ``new`` does not reproduce.
+
+    ``own_rtol``: an entry that has a tolerance for another machine uses it (:func:`elsewhere`).
+    """
     out = [f"{k}: not recorded" for k in new if k not in old]
     for name, want in old.items():
         if name not in new:
             out.append(f"{name}: no longer computed")
             continue
-        got, scale = new[name], None
+        got, scale, limit = new[name], None, rtol
+        if own_rtol and isinstance(got, dict) and "elsewhere" in got:
+            limit = got["elsewhere"]
+            if limit is None:
+                continue
         if isinstance(want, dict):
             scale = np.abs(np.asarray(want["scale"], dtype=float))
             want, got = want["values"], got["values"]
@@ -284,7 +303,7 @@ def differences(old, new, rtol):
             scale = np.abs(want) if scale is None else scale
             error = np.abs(got - want)
             # ``not <=`` so that a NaN counts as a difference
-            bad = ~(error <= rtol * scale)
+            bad = ~(error <= limit * scale)
         if bad.any():
             i = tuple(int(j[0]) for j in np.nonzero(bad)) if want.ndim else ()
             size = ""
@@ -312,7 +331,8 @@ class ReferenceTest(unittest.TestCase):
                    if here.get(k) != v]
         loosen = any(not c.startswith(_OURS + ("python",)) for c in changed)
         rtol = RTOL_ELSEWHERE[engine] if loosen else RTOL_SAME_MACHINE
-        found = differences(record["values"], {k: _plain(v) for k, v in values.items()}, rtol)
+        found = differences(record["values"], {k: _plain(v) for k, v in values.items()}, rtol,
+                            own_rtol=loosen)
         if found:
             self.fail(f"{engine}: {len(found)} of {len(record['values'])} entries differ from "
                       f"the record (tolerance {rtol:g})\n  " + "\n  ".join(found[:40])

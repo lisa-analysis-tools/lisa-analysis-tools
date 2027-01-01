@@ -307,7 +307,7 @@ extra_argv=_passthru)
         f"{os.path.basename(run_dir.rstrip('/'))}_monitor"
         f"{'_short' if a.short_page else ''}.html")
 
-    from . import build_monitor, build_short_monitor
+    from . import build_monitor, build_short_monitor, short_page_instead
     from ._add_info import parse_add_info
 
     add_info = (parse_add_info(a.add_info, base_run_dir=run_dir)
@@ -321,6 +321,9 @@ extra_argv=_passthru)
         if a.short_page:
             build_short_monitor(run_dir, out, mojito=_moj)
         else:
+            why = short_page_instead(run_dir)
+            if why:
+                print(f"[from_tar] NOTE: {why}", file=sys.stderr)
             # ONE PYTHON: no child interpreter. See build_monitor_in_process.
             build_monitor(run_dir, out, timeout=a.timeout, mojito=_moj,
                           in_process=not a.subprocess, add_info=add_info)

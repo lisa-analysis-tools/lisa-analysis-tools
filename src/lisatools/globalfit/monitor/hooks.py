@@ -7,8 +7,7 @@ Two entry points:
   and the snapshot tar
   (:func:`~lisatools.globalfit.monitor.snapshot.build_snapshot`) for one run
   directory. In the 9mo/12mo jobs it runs on the dedicated monitor rank
-  (``GF_MONITOR_RANK=1``) inside the memory-guarded child of
-  :mod:`~lisatools.globalfit.monitor.buildguard` (its default target).
+  (``GF_MONITOR_RANK=1``).
 - :func:`after_save` with :class:`MonitorWatchdog` -- the saver-rank hook,
   called by the saver loop
   (:func:`~lisatools.globalfit.hdfbackend.save_to_backend_asynchronously_and_plot`)
