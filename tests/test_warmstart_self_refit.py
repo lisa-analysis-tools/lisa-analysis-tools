@@ -48,6 +48,8 @@ from unittest import mock
 import h5py
 import numpy as np
 
+from tests._gb_source import source_text
+
 from lisatools.globalfit import hdfbackend as hb
 from lisatools.globalfit import recipe
 from lisatools.globalfit.warmstart import self_refit as sr
@@ -626,7 +628,7 @@ class MoveWiringTest(_TmpDir):
         i_apply = srv.index('self._warm_self_apply((payload or {}).get("warm_self"))')
         i_res = srv.index("self.rj_proposal_distribution[self.branch_name]")
         self.assertLess(i_apply, i_res)
-        census = inspect.getsource(self.gbs.GBSpecialBase)
+        census = source_text(self.gbs.GBSpecialBase)
         self.assertIn("self._warm_self_note(sp)", census)
 
 

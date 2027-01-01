@@ -32,6 +32,8 @@ import copy
 
 import numpy as np
 
+from tests._gb_source import source_text
+
 from lisatools.globalfit.state import (SEARCH_SHUTOFF_WINDOW_FIELDS,
                                        ensure_search_shutoff_fields,
                                        ensure_search_shutoff_window)
@@ -415,9 +417,8 @@ class ColdBandLnLTrackerTest(unittest.TestCase):
 
     def test_no_move_attribute_holds_the_arrays(self):
         """Regression guard for the ownership ruling."""
-        import inspect
         import lisatools.globalfit.moves.gbspecialstretch as g
-        src = inspect.getsource(g.GBSpecialBase)
+        src = source_text(g.GBSpecialBase)
         for banned in ("self._shutoff_best =", "self._cold_logl_max =",
                        "self._cold_logl_now =", "self._shutoff_resets ="):
             self.assertNotIn(
@@ -467,9 +468,8 @@ class MultiRankPeakFoldTest(unittest.TestCase):
                       "must ride the reply the head actually merges")
 
     def test_the_head_folds_every_block_at_its_offset(self):
-        import inspect
         import lisatools.globalfit.moves.gbspecialstretch as g
-        src = inspect.getsource(g)
+        src = source_text(g)
         self.assertIn('_rp = rep.get("cold_lnl_peak")', src)
         self.assertIn("np.maximum(_gv.peak[w0:w1], _rp, out=_gv.peak[w0:w1])",
                       src)
@@ -753,9 +753,8 @@ class Level3ShutPairsRunNothingTest(unittest.TestCase):
     def test_the_RJ_subset_still_skips_it_independently(self):
         """The RJ path has applied this valve since before the ruling;
         the new mask does not replace it."""
-        import inspect
         import lisatools.globalfit.moves.gbspecialstretch as g
-        src = inspect.getsource(g)
+        src = source_text(g)
         self.assertIn('_shut_w = getattr(self, "_rj_band_shutoff_w", None)',
                       src)
 
@@ -1026,10 +1025,9 @@ class ShutCellsAreNeverSTAGEDTest(unittest.TestCase):
         """The filter's coverage argument depends on it: cell_specials
         is assigned once, from this input, so every later cell
         (advance/refill, the all-rung swap tables) descends from it."""
-        import inspect
         import lisatools.globalfit.moves.gbspecialstretch as g
         self.assertEqual(
-            inspect.getsource(g).count("scheduler = BandScheduler("), 1)
+            source_text(g).count("scheduler = BandScheduler("), 1)
 
     def test_the_count_is_logged_per_unit(self):
         import inspect

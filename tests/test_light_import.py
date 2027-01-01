@@ -146,7 +146,7 @@ class LazyMovesTest(unittest.TestCase):
         for name in moves.__all__:
             cls = getattr(moves, name)
             self.assertIs(pickle.loads(pickle.dumps(cls)), cls)
-        for name in ("addremovemove", "gbbands", "psdmove"):
+        for name in ("addremovemove", "gb", "psdmove"):
             self.assertEqual(getattr(moves, name).__name__, f"lisatools.globalfit.moves.{name}")
         with self.assertRaises(AttributeError):
             moves.no_such_move
