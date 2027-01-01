@@ -20,6 +20,10 @@
 # environment of its own (part 7). Part 5 looks at the temperature swaps of the galactic binaries,
 # part 6 at their new waveform, part 8 at the state that comes after this one. Between the two, warm_density.py tests the density of births from the
 # warm start (#134), and table_gpu.py builds the lookup tables of EMRIs and stellar-mass binaries (#146).
+#
+# ROUND=2 bash gpu_check.sh WORKDIR2    does the same for the second round of changes, the branches
+# batch-2 of all five packages (faster kernels, the ends of the orbit tables, the ready-made fits),
+# without parts 7 and 8. It can follow the first check in the same session, in a second new environment.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 for f in swap_prices.py waveform_gpu.py warm_density.py table_gpu.py; do [ -f "$HERE/$f" ] || { echo "$f is missing next to this script"; exit 1; }; done
@@ -40,11 +44,17 @@ get() {  # repository, branch, folder, name
     git -C "$W/$3" checkout -q -B "$4"
     say "$3 $2 $(git -C "$W/$3" rev-parse --short HEAD)"
 }
-get GPUBackendTools tidy GPUBackendTools spline
-get Eryn tidy Eryn dev
-get lisa-analysis-tools gpu-ready LISAanalysistools dev
-get BBHx physics-checks BBHx dev
-get GBGPU fd-closed-form GBGPU dev
+case "${ROUND:-1}" in
+    1) gbt=tidy; eryn=tidy; lat=gpu-ready; bbhx=physics-checks; gbgpu=fd-closed-form;;
+    2) gbt=batch-2; eryn=batch-2; lat=batch-2; bbhx=batch-2; gbgpu=batch-2;;
+    *) echo "ROUND is 1 or 2"; exit 1;;
+esac
+say "round ${ROUND:-1}"
+get GPUBackendTools $gbt GPUBackendTools spline
+get Eryn $eryn Eryn dev
+get lisa-analysis-tools $lat LISAanalysistools dev
+get BBHx $bbhx BBHx dev
+get GBGPU $gbgpu GBGPU dev
 say "$(nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | head -1)"
 CUDA=$(nvcc --version | sed -n 's/.*release \([0-9]*\)\..*/\1/p')
 say "nvcc $(nvcc --version | sed -n 's/.*release \([0-9.]*\).*/\1/p')"
@@ -289,6 +299,8 @@ python -W ignore "$HERE/waveform_gpu.py" > "$L/waveform.log" 2>&1
 code=$?; grep -E '^==' "$L/waveform.log" >> "$OUT"
 say "waveform: exit $code, lines with NOT OK: $(grep -c 'NOT OK' "$L/waveform.log")"
 [ $code = 0 ] || tail -15 "$L/waveform.log" >> "$OUT"
+
+[ "${ROUND:-1}" = 1 ] || { say "done"; exit 0; }      # the rest belongs to the first round
 
 # ---- 7. BBHx 1.2.6, built against the published lisatools
 if [ "$CUDA" = 12 ]; then
