@@ -1,4 +1,4 @@
-"""The small fit of the page "How the global fit works", with one change at a time. A trial, not for merging.
+"""The small fit of the page "How the global fit works", with one change at a time.
 
     run.py --out NAME.npz [--days 14] [--start truth|dup|empty] [--moves in_model|pe|search+pe] [--rows 30] [KEY=VALUE ...]
 
@@ -24,6 +24,7 @@ p.add_argument("--steps", type=int, default=1, help="0: do not store the single 
 p.add_argument("--warm", type=int, default=0, help="this many rows with one-axis steps (EIGEN=axis, JUMP=1.5) before the settings of KEY=VALUE")
 p.add_argument("--audit", action="store_true", help="also the exact likelihood of every step")
 p.add_argument("--nleaves", type=int, default=0, help="places for binaries per walker (0: the default, 100)")
+p.add_argument("--plain", action="store_true", help="leave the engine that a start with binaries gets by itself")
 p.add_argument("--dir", default="")
 p.add_argument("env", nargs="*")
 a = p.parse_args()
@@ -111,6 +112,13 @@ def start(self, *args, **kwargs):
 
 
 owner.load_info = start
+if a.start != "empty" and not a.plain:
+    # A state that holds binaries makes the residual first, and with it a plain chunked engine; the lookup and the signal
+    # heterodyne are then left out without a word.  Put them in first, so that every start has the likelihood of the page.
+    from lisatools.globalfit.stock.erebor.gb import build_gb_wdm_comp, build_sighet_engine
+    fit.build()
+    info = fit.source_info["gb"]
+    info.gb_wdm_comp = build_sighet_engine(info, build_gb_wdm_comp(info, fit.general_info, branch="gb"), branch="gb")
 
 # ---- every in-model step
 steps, asked, row_now = [], {}, [0]
