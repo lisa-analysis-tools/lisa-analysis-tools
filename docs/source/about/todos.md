@@ -17,6 +17,8 @@ energy density this is repaired: it gets the exact response, 4.8x²sin²x and 19
 been made with it and its amplitude is a free number. So the same amplitude stands for a foreground
 that is four times stronger in TDI 1.5 than in TDI 2, and the stock curve
 `FittedHyperbolicTangentGalacticForeground` is probably four times too weak in TDI 2.
+In the channels A and E of TDI 2 the foreground also lacks the factor 3/2 against X, and in T it is
+as strong as in X, where it should nearly vanish. The global fit uses X, Y and Z.
 *To settle it:* find the source of the amplitude of that curve, choose one meaning, and convert
 stored amplitudes.
 

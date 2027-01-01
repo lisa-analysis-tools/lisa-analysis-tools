@@ -9,6 +9,7 @@ import unittest
 
 import numpy as np
 
+from lisatools import sensitivity
 from lisatools.sensitivity import X1TDISens, X2TDISens, XY1TDISens, XY2TDISens
 from lisatools.stochastic import (
     SGWB_HSCALE,
@@ -81,6 +82,34 @@ class BackgroundResponseTest(unittest.TestCase):
             with self.subTest(generation=(1.5, 2)[i]):
                 np.testing.assert_allclose(
                     response(channel, PowerLawSGWB, -12.0, 0.0), self.cross[:, i], rtol=0.02)
+
+    def test_a_e_and_t_against_plane_waves(self):
+        """``S_A = S_X - S_XY``, and ``S_T = S_X + 2 S_XY``, which nearly vanishes."""
+        for i, generation in enumerate((1, 2)):
+            A, T = self.power[:, i] - self.cross[:, i], self.power[:, i] + 2 * self.cross[:, i]
+            for name in "AE":
+                with self.subTest(channel=name, generation=generation):
+                    channel = getattr(sensitivity, f"{name}{generation}TDISens")
+                    np.testing.assert_allclose(response(channel, PowerLawSGWB, -12.0, 0.0), A, rtol=0.02)
+            with self.subTest(channel="T", generation=generation):
+                got = response(getattr(sensitivity, f"T{generation}TDISens"), PowerLawSGWB, -12.0, 0.0)
+                np.testing.assert_allclose(got, 0.0, atol=0)
+                self.assertLess(np.abs(T / A).max(), 0.02)
+
+    def test_every_class_of_x_y_z_has_the_same_response(self):
+        """Also those for unequal arms, which have a ``get_Sn`` of their own."""
+        for names, like in (
+            (("Y2TDISens", "Z2TDISens", "UnequalArmXX2TDISens", "UnequalArmYY2TDISens", "UnequalArmZZ2TDISens"),
+             X2TDISens),
+            (("YZ2TDISens", "ZX2TDISens", "UnequalArmXY2TDISens", "UnequalArmXZ2TDISens", "UnequalArmYZ2TDISens"),
+             XY2TDISens),
+            (("Y1TDISens", "Z1TDISens"), X1TDISens), (("YZ1TDISens", "ZX1TDISens"), XY1TDISens),
+        ):
+            for name in names:
+                with self.subTest(channel=name):
+                    np.testing.assert_allclose(
+                        response(getattr(sensitivity, name), PowerLawSGWB, -12.0, 0.0),
+                        response(like, PowerLawSGWB, -12.0, 0.0), rtol=1e-12)
 
     def test_the_foreground_keeps_its_response(self):
         """Its amplitude is a free number, and stored fits have been made with this response."""
