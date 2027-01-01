@@ -219,10 +219,10 @@ These lines concern things that were never in a released version.
 - More than three months of data: the signal heterodyne takes a point in time for every 35 hours, not
   64 in all (`sighet_nt_layer`). For a year of data its errors are 14 times smaller, in the same time.
   (#161)
-- The galactic foreground has the prior of the long runs: the slope alpha up to 20 (5 before), `f_1` from
-  0.1 mHz and `f_2` from 0.8 mHz (0.01 mHz before). `GALFOR_ALPHA_MAX`, `GALFOR_F1_PRIOR` and the others
-  still change it. A run that was started with the old limits is refused if its foreground lies outside
-  the new ones; the message has the variables that bring the old ones back.
+- The slope alpha of the galactic foreground goes up to 20, as in the long runs. It was 5.
+  `GALFOR_ALPHA_MAX` still changes it, and a run that was started with 5 can be continued.
+- A run is refused when you continue it with narrower limits for the foreground, and a walker lies outside
+  them. It used to go on without a word. The message has the variables to look at.
 - `import lisatools` no longer switches JAX to 64-bit numbers. If you use JAX yourself, call
   `lisatools.jax.configure_jax()` first. (#113)
 - Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)

@@ -166,10 +166,9 @@ def _check(vals, window, name) -> None:
                 f"written after that date.\n"
                 f"[NOISE-PIN]  (b) the basis was resolved wrongly -- pass "
                 f"--psd-basis / --galfor-basis explicitly.\n"
-                f"[NOISE-PIN]  (c) the store is from before January 2027, when "
-                f"the default limits of galfor were wider (f_1 and f_2 "
-                f"from 1e-5 Hz). GALFOR_F1_PRIOR=1e-5,1e-2 and "
-                f"GALFOR_F2_PRIOR=1e-5,1e-2 bring them back, here and in the run."
+                f"[NOISE-PIN]  (c) the run of the store had wider galfor limits. "
+                f"Compare GALFOR_ALPHA_MAX, GALFOR_FREQ_PRIOR, GALFOR_FK_PRIOR, "
+                f"GALFOR_F1_PRIOR and GALFOR_F2_PRIOR."
             )
 
 

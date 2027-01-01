@@ -22,8 +22,8 @@ The shared helpers here prepare both branches for the noise variants and for
 Production 9mo / 12mo (``all_sources``): ``unequal_arm`` (the default; instrument
 noise with the NOISE brick's link delays), ``PSD_LOG_SAMPLING``
 unset (linear psd basis), ``GALFOR_LOG_SAMPLING=1``,
-the default limits of the foreground (:data:`GALFOR_PRIOR_RANGE`; the launchers
-export the same numbers), ``GALFOR_MODULATION_PATH`` (a tabulated foreground
+``GALFOR_ALPHA_MAX=20``, ``GALFOR_FK_PRIOR`` / ``GALFOR_F1_PRIOR`` /
+``GALFOR_F2_PRIOR`` set, ``GALFOR_MODULATION_PATH`` (a tabulated foreground
 time modulation, ``modulation_unequal.dat``) with ``GALFOR_MODULATION_T0=data``,
 ``PSD_NUM_PROP_REPEATS`` / ``GALFOR_NUM_PROP_REPEATS`` = 10. The noise is
 PINNED at launch (``PSD_START_PARAMS`` from ``warmstart.noise_pin`` and a
@@ -386,7 +386,8 @@ class PSDSetup(Setup):
 # ranges (f_1 in 1..1e7, f_2 in 50..8000) were the slope-unit numbers and
 # EXCLUDED the physical values, so a foreground fit could not place the knee
 # in band: f_1 railed at its floor, and alpha -> 0 plus a shrinking amp
-# compensated by flattening ``(f/f_1)**alpha`` into a constant.
+# compensated by flattening ``(f/f_1)**alpha`` into a constant. The floors
+# below reach 1e-5 Hz for both.
 #
 # The CEILINGS are 1e-2 (fk, f_1) / 1e-2 (f_2), an order above the top of the
 # analysis band, and they are load-bearing: above ~1e-2 Hz both shape factors
@@ -419,30 +420,44 @@ class PSDSetup(Setup):
 # per unit amp, so the sampler drove amp down to ~1e-45 and railed at the
 # floor. Three decades either side of the measured value.
 #
-# THE FLOORS of the three frequencies are 0.8 mHz (fk, f_2) and 0.1 mHz (f_1), and
-# the slope goes up to 20 (user rulings 2026-09-24 and 2026-10-09 for the long
-# runs, 2027-01-01 for every fit). Until January 2027 f_1 and f_2 began at 0.01 mHz
-# and the slope ended at 5, where it sat at the limit in long runs.
+# THE KNEE FLOOR IS 0.8 mHz (user ruling 2026-09-24: "set the knee frequency
+# galfor prior bounds from 0.8 mHz to 10 mHz"). ``fk`` alone among the three
+# frequency parameters keeps a 1e-5 floor no longer -- 0.01 mHz is three
+# decades below anything the confusion foreground can physically knee at,
+# and the whole lower half of that range is unphysical support the sampler
+# still had to start in and walk out of. The ceiling is unchanged: 10 mHz
+# IS the 1e-2 the paragraph above argues for, so this is a floor change
+# only.
 #
 # ⚠ WHY A FLOOR MATTERS HERE and not just as tidiness. ``run.py`` starts
 # galfor from ``priors["galfor"].rvs``, and the basis is uniform-in-log10
-# under GALFOR_LOG_SAMPLING=1 -- so with a 1e-5 floor of fk, 1.9 of its 3 decades
+# under GALFOR_LOG_SAMPLING=1 -- so with a 1e-5 floor, 1.9 of the 3 decades
 # were below 0.8 mHz: 63% of walkers started with the knee under the whole
 # analysis band and ``0.5(1 + tanh(-(f - fk)/f_2)) -> 0`` across it. That is
 # the same class of failure the f_1 ceiling caused on the two-year run,
 # approached from the other end: a large fraction of the prior mass sits
 # where the model has no shape left, and a stretch proposal does not escape
-# it.
+# it. The new floor is 1.1 decades wide against the ceiling, all of it in
+# band.
 #
-# ⚠ A store that was made with wider limits can hold positions outside these
-# ones, at ``log_prior = -inf``. ``run.check_store_foreground`` refuses to
-# continue it, and ``warmstart.noise_pin`` refuses a noise PIN from it.
+# ⚠ RESUME HAZARD, and the one thing to check before reusing a store: a
+# chain already sitting below 0.8 mHz is OUTSIDE the new support, so on the
+# next launch its walkers price at ``log_prior = -inf``.
+# ``run.check_store_foreground`` refuses to continue such a store, for any
+# change of these limits. The same applies to a noise PIN taken from such a
+# store, which ``warmstart.noise_pin`` refuses, by name and with the reason.
+#
+# THE SLOPE goes up to 20, as in the long runs (until January 2027 it was 5, and alpha
+# sat at that limit there). The published fits
+# (``FittedHyperbolicTangentGalacticForeground``, three months to ten years) are inside
+# these limits. The flagship launchers set narrower floors for f_1 (0.1 mHz) and f_2
+# (0.8 mHz).
 GALFOR_PRIOR_RANGE = (
     (1e-47, 1e-41),  # amp
-    (0.8e-3, 1e-2),  # fk (knee)
+    (0.8e-3, 1e-2),  # fk (knee): 0.8 mHz .. 10 mHz, user ruling 2026-09-24
     (1e-3, 20.0),  # alpha
-    (1e-4, 1e-2),  # f_1
-    (0.8e-3, 1e-2),  # f_2
+    (1e-5, 1e-2),  # f_1
+    (1e-5, 1e-2),  # f_2
 )
 GALFOR_BASIS = ("amp", "fk", "alpha", "f_1", "f_2")
 # Everything except the power-law index spans decades and is strictly
@@ -499,22 +514,29 @@ def galfor_prior_ranges(*, alpha_max=None, freq_range=None, fk_range=None,
     move the prior without moving the checks (a pin inside the new prior would
     otherwise be refused by the old box).
 
-    The default is :data:`GALFOR_PRIOR_RANGE`: fk and f_2 0.8 to 10 mHz, f_1 0.1 to
-    10 mHz, alpha up to 20. The flagship launchers export the same numbers.
-
-    ``alpha_max`` (env ``GALFOR_ALPHA_MAX``) changes ONLY the upper limit of alpha.
+    ``alpha_max`` (env ``GALFOR_ALPHA_MAX``) moves ONLY the alpha upper cap, 20.
     ``freq_range`` (env ``GALFOR_FREQ_PRIOR="lo,hi"`` in Hz) moves the THREE
     frequency columns :data:`GALFOR_FREQ_PARAMS` (fk, f_1, f_2) to one shared
-    box. ``fk_range`` / ``f1_range`` / ``f2_range`` (env ``GALFOR_FK_PRIOR`` /
-    ``GALFOR_F1_PRIOR`` / ``GALFOR_F2_PRIOR``) then override ONE column each.
-    Unset, every knob leaves the bound bit-identical. A kwarg beats its env.
+    box -- user ruling 2026-10-08 for the 9mo / 1yr runs: "(fk, f1, f2) ...
+    from 1e-4 to 1e-2" (the stock box is fk 0.8-10 mHz, f_1 / f_2 10 uHz-10
+    mHz). ``fk_range`` / ``f1_range`` / ``f2_range`` (env ``GALFOR_FK_PRIOR`` /
+    ``GALFOR_F1_PRIOR`` / ``GALFOR_F2_PRIOR``) then override ONE column each
+    -- user ruling 2026-10-09: "adjust the foreground prior for f_k and f_2 to
+    go from 0.8 mHz to 10 mHz. Keep f_1 as is." Unset, every knob leaves the
+    bound bit-identical. A kwarg beats its env.
 
-    Positions of a store outside these limits have ``log_prior = -inf``, so such a
-    store is not continued (``run.check_store_foreground``).
+    ⚠ RESUME HAZARD, as for the stock box: a chain whose fk / f_1 / f_2 sits
+    outside the new support prices at ``log_prior = -inf`` on the next launch.
+    ``run.check_store_foreground`` refuses to continue it. The 9mo / 1yr
+    stores start fresh; the 6mo relaunch keeps the stock box.
+
+    Production launchers: ``GALFOR_ALPHA_MAX=20`` (also the default),
+    ``GALFOR_FK_PRIOR=0.8e-3,1e-2``, ``GALFOR_F1_PRIOR=1e-4,1e-2``,
+    ``GALFOR_F2_PRIOR=0.8e-3,1e-2`` (``GALFOR_FREQ_PRIOR`` unset).
 
     Args:
         alpha_max (float, optional): Upper cap of ``alpha``; ``None`` -> env
-            ``GALFOR_ALPHA_MAX`` -> the default 20.
+            ``GALFOR_ALPHA_MAX`` -> the stock 20.
         freq_range (tuple, optional): Shared ``(lo, hi)`` (Hz) box for fk,
             f_1 and f_2; ``None`` -> env ``GALFOR_FREQ_PRIOR``.
         fk_range (tuple, optional): ``(lo, hi)`` (Hz) for fk alone; ``None``
@@ -563,9 +585,10 @@ def galfor_prior_dict(log_sampling: bool = False, *, alpha_max=None,
     ``alpha`` is an O(1) power-law index and stays linear. Pair it with
     :func:`make_galfor_log_transform_container`.
 
-    ``alpha_max`` (env ``GALFOR_ALPHA_MAX``; default the module range's 20)
-    changes ONLY the alpha upper cap. It was 5 until January 2027, and alpha sat at
-    that limit in long runs (2026-09-04).
+    ``alpha_max`` (env ``GALFOR_ALPHA_MAX``; default the module range's 20) moves
+    ONLY the alpha upper cap. It was 5 until January 2027, and alpha sat at that limit
+    in long runs (2026-09-04). A store made with 5 can be continued: its values stay
+    inside.
 
     **Base-10, not natural log** (2026-08): these four span 4-12 decades and
     every one of them is quoted in decades in the literature and in run logs,

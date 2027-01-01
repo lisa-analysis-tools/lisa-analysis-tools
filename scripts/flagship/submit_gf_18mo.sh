@@ -664,7 +664,7 @@ export GALFOR_ALPHA_MAX=20.0
 # ---- FLAGSHIP: GALFOR FREQUENCY PRIOR (user ruling 2026-10-08) ------------
 # "adjust the frequency parameters (fk, f1, f2) in the foreground model ...
 # in its prior ... to go from 1e-4 to 1e-2": the three frequency columns
-# share one box, 0.1-10 mHz.
+# share one box, 0.1-10 mHz (stock: fk 0.8-10 mHz, f_1 / f_2 10 uHz-10 mHz).
 # One resolver (galfor_prior_ranges) feeds the prior, the start-pin window
 # and the noise-pin refusal, so the GALFOR_START_PARAMS pin (fk 2.53 mHz,
 # f_1 10 mHz, f_2 1.41 mHz) is inside the box. Fresh store only: a chain
@@ -672,8 +672,8 @@ export GALFOR_ALPHA_MAX=20.0
 # 2026-10-09 (Mike): "adjust the foreground prior for f_k and f_2 to go from
 # 0.8 mHz to 10 mHz. Keep f_1 as is." -- per-column boxes, in Hz; f_1 keeps the
 # 2026-10-08 box. The start pin (fk 2.53 mHz, f_1 10 mHz, f_2 1.41 mHz) is inside.
-# Since January 2027 alpha and these three are the library defaults. They are exported
-# all the same: stored runs are continued with them.
+# Only the limits of alpha and fk are also the library defaults. Those of f_1 and f_2
+# are set here. All are exported: stored runs are continued with them.
 export GALFOR_FK_PRIOR=${GALFOR_FK_PRIOR:-0.8e-3,1e-2}
 export GALFOR_F1_PRIOR=${GALFOR_F1_PRIOR:-1e-4,1e-2}
 export GALFOR_F2_PRIOR=${GALFOR_F2_PRIOR:-0.8e-3,1e-2}

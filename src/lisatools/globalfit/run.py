@@ -474,10 +474,10 @@ def check_store_foreground(state, galfor_info, backend_path):
         raise ValueError(
             f"Cannot resume {backend_path!r}: {outside} of the {len(positions)} positions of the galactic "
             "foreground in its last row (walkers at all temperatures) are outside the limits of the prior "
-            "of this run. The limits were wider until January 2027. To go on with those of that time, "
-            "set the environment variables GALFOR_ALPHA_MAX=5, GALFOR_F1_PRIOR=1e-5,1e-2 and "
-            "GALFOR_F2_PRIOR=1e-5,1e-2. If the run had limits of its own, set them again. Or start a new "
-            "store in another folder (general.file_store_dir, FILE_STORE_DIR).")
+            "of this run, so its limits are not those that the store was made with. Set them as they were: "
+            "the environment variables GALFOR_ALPHA_MAX, GALFOR_FREQ_PRIOR, GALFOR_FK_PRIOR, GALFOR_F1_PRIOR "
+            "and GALFOR_F2_PRIOR, or fit.galfor.priors. Or start a new store in another folder "
+            "(general.file_store_dir, FILE_STORE_DIR).")
 
 
 def _leaf_moves(moves):
@@ -1350,9 +1350,9 @@ class GlobalFit:
                     f"2026-08-13 (ea7790f3), which pulled the galfor "
                     f"fk/f_1/f_2 ceilings in from the old slope-unit values "
                     f"-- such a point is not reachable inside today's box; "
-                    f"(c) the point comes from a run with the wider galfor "
-                    f"limits from before January 2027 (alpha up to 5, f_1 and f_2 "
-                    f"from 1e-5 Hz; the GALFOR_*_PRIOR variables bring them back). "
+                    f"(c) the point comes from a run with wider galfor limits "
+                    f"(GALFOR_ALPHA_MAX, GALFOR_FREQ_PRIOR, GALFOR_FK_PRIOR, "
+                    f"GALFOR_F1_PRIOR, GALFOR_F2_PRIOR). "
                     f"``python -m lisatools.globalfit.warmstart.noise_pin`` "
                     f"performs both conversions and this check for you."
                 )

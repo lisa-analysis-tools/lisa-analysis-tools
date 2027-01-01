@@ -1054,7 +1054,7 @@ class NoisePinEndToEndTest(unittest.TestCase):
     """
 
     PSD = [1.4669894e-11, 4.5655124e-15]
-    GAL = [9.4438957e-45, 3.4227289e-03, 1.63, 5.1e-4, 1.2e-3]
+    GAL = [9.4438957e-45, 3.4227289e-03, 1.63, 5.1e-4, 7.2e-4]
 
     def _store(self, tmp, basis):
         import h5py
@@ -1277,19 +1277,21 @@ class GalforKneePriorTest(unittest.TestCase):
         from lisatools.globalfit.warmstart.noise_pin import _check, _windows
 
         self.assertEqual(_windows("galfor")[1], self._fk())
-        good = [1e-44, 3.0e-3, 1.6, 5.1e-4, 1.2e-3]
+        good = [1e-44, 3.0e-3, 1.6, 5.1e-4, 7.2e-4]
         _check(good, _windows("galfor"), "GALFOR_START_PARAMS")  # no raise
         low = list(good)
         low[1] = 1.0e-4          # 0.1 mHz -- legal before today, not now
         with self.assertRaises(SystemExit):
             _check(low, _windows("galfor"), "GALFOR_START_PARAMS")
 
-    def test_a_pin_from_before_january_2027_is_refused_with_the_reason(self):
+    def test_a_pin_of_a_run_with_wider_limits_is_refused_with_the_reason(self):
         from lisatools.globalfit.warmstart.noise_pin import _check, _windows
 
-        with self.assertRaises(SystemExit) as cm:
-            _check([1e-44, 3.0e-3, 1.6, 5.1e-4, 7.2e-4], _windows("galfor"), "GALFOR_START_PARAMS")
-        self.assertIn("GALFOR_F2_PRIOR=1e-5,1e-2", str(cm.exception))
+        pin = [1e-44, 3.0e-3, 1.6, 5.1e-4, 7.2e-4]
+        _check(pin, _windows("galfor"), "GALFOR_START_PARAMS")
+        with env(GALFOR_F2_PRIOR="0.8e-3,1e-2"), self.assertRaises(SystemExit) as cm:
+            _check(pin, _windows("galfor"), "GALFOR_START_PARAMS")
+        self.assertIn("GALFOR_F2_PRIOR", str(cm.exception))
 
     def test_the_slope_goes_to_twenty(self):
         from lisatools.globalfit.stock.erebor.noise import (
@@ -1328,11 +1330,11 @@ class NoisePinSeedingTest(unittest.TestCase):
     def test_log_sampled_galfor_is_log10_except_alpha(self):
         obj = self._seeder(True, "galfor")
         out = obj._seed_noise_start_coords(
-            "galfor", "1e-44,1e-3,1.7,5e-4,2e-3", np.zeros((1, 1, 1, 5)))
+            "galfor", "1e-44,1e-3,1.7,5e-4,5e-4", np.zeros((1, 1, 1, 5)))
         got = out[0, 0, 0]
         np.testing.assert_allclose(
             got, [np.log10(1e-44), np.log10(1e-3), 1.7,
-                  np.log10(5e-4), np.log10(2e-3)])
+                  np.log10(5e-4), np.log10(5e-4)])
 
     def test_every_walker_and_rung_starts_at_the_SAME_point(self):
         """A pin is meant to BE a pin: START_FACTOR scatter would defeat the

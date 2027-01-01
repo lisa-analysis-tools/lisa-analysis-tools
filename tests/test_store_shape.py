@@ -70,7 +70,7 @@ class StoreShapeTest(unittest.TestCase):
             self.assertRegex(self.refused(fit(3)), r"2 temperatures, and this run has 3 \(general\.ntemps")
 
     def test_a_foreground_outside_the_prior(self):
-        """A store from before January 2027, when f_2 began at 0.01 mHz. One hot walker is enough."""
+        """The limits are narrower than those of the store. One hot walker is enough."""
         with tempfile.TemporaryDirectory(prefix="gf_shape_") as folder:
             shutil.copytree(self.folder, folder, dirs_exist_ok=True)
 
@@ -79,15 +79,16 @@ class StoreShapeTest(unittest.TestCase):
                 fit.general.file_store_dir = folder
                 return fit
 
-            allowed = fit()
-            allowed.build()
-            with h5py.File(allowed.general_info.main_file_path, "a") as store:
+            first = fit()
+            first.build()
+            with h5py.File(first.general_info.main_file_path, "a") as store:
+                store["global_fit/sub_backend/galfor/chain"][-1, :, :, 0, 4] = np.log10(2e-3)
                 store["global_fit/sub_backend/galfor/chain"][-1, -1, 2, 0, 4] = np.log10(3.4e-4)
-            message = self.refused(fit())
+            with mock.patch.dict(os.environ, GALFOR_F2_PRIOR="0.8e-3,1e-2"):
+                message = self.refused(fit())
             self.assertRegex(message, r"1 of the 8 positions .* outside the limits of the prior")
-            self.assertRegex(message, r"GALFOR_ALPHA_MAX=5, GALFOR_F1_PRIOR=1e-5,1e-2 and GALFOR_F2_PRIOR=1e-5,1e-2")
-            with mock.patch.dict(os.environ, GALFOR_F2_PRIOR="1e-5,1e-2"):
-                fit().prepare()
+            self.assertIn("GALFOR_F2_PRIOR", message)
+            fit().prepare()
 
     def test_kinds_of_sources(self):
         fit = self.fit()

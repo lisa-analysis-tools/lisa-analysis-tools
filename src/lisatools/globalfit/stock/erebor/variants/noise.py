@@ -20,8 +20,7 @@ Data (one knob, ``data_mode`` / env ``DATA_MODE``):
   pure-instrument fit.
 * ``"synthetic"`` — a self-consistent WDM-domain realization Cholesky-drawn
   from the *injected* composite covariance (instrument + foreground
-  [+ SGWB]), so the fit recovers the injected instrument noise. Of the foreground
-  it finds the spectrum, not the parameters (see :data:`GALFOR_INJECTION`).
+  [+ SGWB]), so the fit recovers the injected truths exactly.
 
 By default each branch has its own
 :class:`~lisatools.globalfit.moves.psdmove.PSDMove` on its own ladder inside
@@ -82,8 +81,7 @@ from ..stochastic import SGWBSettings, SGWBSetup
 logger = logging.getLogger(__name__)
 
 # Injection truths. These parameterize the covariance the synthetic data are
-# drawn from. All but f_2 of the foreground sit inside the sampled priors, so the
-# fit should recover them.
+# drawn from AND sit inside the sampled priors, so the fit should recover them.
 PSD_INJECTION = [15e-12, 3e-15]  # (Soms_d, Sa_a), sqrt units
 # f_1 / f_2 are in the MODEL's basis (Hz), i.e. the arguments
 # ``HyperbolicTangentGalacticForeground.specific_Sh_function`` actually takes
@@ -96,9 +94,6 @@ PSD_INJECTION = [15e-12, 3e-15]  # (Soms_d, Sa_a), sqrt units
 # roll-off and the tanh knee at kHz and left the injected foreground a pure
 # f^(-7/3) power law with no bend anywhere in the LISA band (a factor 2.4e3
 # error in S_gal at 3 mHz, 1.6e19 at 8 mHz).
-# ⚠ f_2 = 0.34 mHz lies BELOW the prior, which begins at 0.8 mHz since January 2027
-# (``erebor.noise.GALFOR_PRIOR_RANGE``). The nearest spectrum that the prior allows
-# has fk at its lower limit and differs from this one by up to 6 % of the total noise.
 GALFOR_INJECTION = [
     3.26651613e-44,  # amp
     2.09278117e-03,  # fk (knee) [Hz]

@@ -22,10 +22,6 @@ checked is on the [TODO page](todos.md) instead.
   their moves do not keep detailed balance. Do not use their rows for results.
 - **Galactic binaries need one MPI rank per GPU** with the default likelihood. Its copy for a second GPU
   in the same process is not complete. A fit that would need one stops at the start and says so.
-- **The foreground in the synthetic data of `noise_only` and `noise_sgwb` lies outside the prior.** The width
-  `f_2` of its bend is 0.34 mHz, and the prior begins at 0.8 mHz. The fit finds the instrument noise, and the
-  spectrum of the foreground to within 6 % of the total noise, but not its five parameters. For a fit that can
-  find them, take another foreground: `fit.general.galfor_injection = [2e-44, 2.5e-3, 3.0, 2e-3, 2e-3]`.
 - **EMRIs need a development branch of FastEMRIWaveforms.** Fits with EMRIs do not run on
   the released package.
 - **Massive black hole binaries compile at the start.** JAX compiles the waveform for every new number
