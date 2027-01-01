@@ -305,7 +305,8 @@ else
     say "BBHx 1.2.6: left out, the published lisatools 1.2.8 is for CUDA 12 only, this is CUDA $CUDA"
 fi
 
-# ---- 8. the state after this one (#150): a swap of the galactic binaries counts the free places.
+# ---- 8. the state after this one: a swap of the galactic binaries counts the free places (#150), and
+# no ladder is left without a turn (#153).
 # Only Python differs, so nothing is built again. It comes last: if it fails, the rest still counts.
 cd "$W/LISAanalysistools" || exit 1
 if ! git fetch -q origin gpu-next 2> /dev/null; then
@@ -319,7 +320,7 @@ else
     say "next state, swaps: exit $code, lines with NOT OK: $(grep -c 'NOT OK' "$L/next_swaps.log")"
     [ $code = 0 ] || tail -15 "$L/next_swaps.log" >> "$OUT"
     python -W ignore -m pytest -q -p no:cacheprovider tests/test_free_places.py tests/test_vertical_swap.py \
-        tests/test_vertical_ladder_pass.py > "$L/next_tests.log" 2>&1
+        tests/test_vertical_ladder_pass.py tests/test_scheduler_ladders.py > "$L/next_tests.log" 2>&1
     say "next state, tests: $(tail -1 "$L/next_tests.log")"
     git checkout -q dev
 fi
