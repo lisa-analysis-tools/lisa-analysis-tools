@@ -18,7 +18,7 @@ Times the REAL production scoring paths (no re-implementation of either):
 
 Per configuration it reports s/row (an UN-instrumented pass), a device-synced
 stage split (a second pass with ``lisatools.utils.device.synchronize`` at every
-stage boundary, accumulated through ``lisatools.utils.stagetimer.record``), the
+stage boundary, accumulated through ``lisatools.utils.stagetimer.add``), the
 first-call (JIT) time kept OUT of s/row, memory (CuPy pool, JAX
 ``memory_stats``, device-level peak from a ``cudaMemGetInfo`` sampler thread),
 OOM (recorded, and B stops increasing), and an ACCURACY guard: max |logL
@@ -362,7 +362,8 @@ class StageClock:
     that synchronizes the device before and after the call, so asynchronous
     CUDA/XLA work is charged to the stage that launched it; ``unwrap_all``
     deletes the instance attributes (the class methods show through again).
-    Every stage span is also recorded into ``lisatools.utils.stagetimer``.
+    The spans are also in the table of ``lisatools.utils.stagetimer``, which is
+    on as long as a clock is installed.
     """
 
     def __init__(self, sync, prefix):
@@ -387,8 +388,9 @@ class StageClock:
                 dt = time.perf_counter() - t0
                 clock.acc[key] += dt
                 clock.cnt[key] += 1
-                stagetimer.record(f"{clock.prefix}/{key}", dt)
+                stagetimer.add(f"{clock.prefix}/{key}", dt)
 
+        stagetimer.set_mode("on")
         setattr(obj, name, timed)
         self._installed.append((obj, name, prev))
 
@@ -402,6 +404,7 @@ class StageClock:
             except AttributeError:
                 pass
         self._installed = []
+        stagetimer.set_mode("off")
 
 
 class MemProbe:
@@ -1015,7 +1018,8 @@ def run_stock(ctx, move, rows, idx, mem):
                     evict_stock_gen(gen)
                 gen = sg = None  # the closure cell too: nothing keeps the generator alive
                 gc.collect()
-            rec["stagetimer"] = stagetimer.report_timing(reset=True)
+            rec["stagetimer"] = stagetimer.report()
+            stagetimer.reset()
             out.append(rec)
     return out
 
@@ -1135,7 +1139,8 @@ def run_batched(ctx, acs, windowed, adapter, ref_gen, rows, idx, cold, mem, stat
         finally:
             move = None
             gc.collect()
-        rec["stagetimer"] = stagetimer.report_timing(reset=True)
+        rec["stagetimer"] = stagetimer.report()
+        stagetimer.reset()
         out.append(rec)
     return out
 

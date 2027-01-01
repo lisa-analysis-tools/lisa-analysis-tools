@@ -28,7 +28,8 @@ small per-round chain) are named so the split can be read without
 subtraction.
 
 The sync caveat still applies to the SHARES (not to the total): the
-default timer does not synchronize (``GB_PROP_TIMING_SYNC=0`` in v7), so
+default timer does not synchronize (``GB_PROP_TIMING_SYNC=0`` in v7,
+now ``GF_STAGE_TIMING``), so
 a phase containing a sync point absorbs queued device work from earlier
 phases -- ``fill_indmap_data`` measured 598 s and was really 45 s.
 Splitting an interior is exactly where that bites, so the sub-spans must
@@ -52,9 +53,12 @@ from __future__ import annotations
 import inspect
 import types
 import unittest
+from unittest import mock
 
+import gpubackendtools.stagetimer
 import numpy as np
 
+from lisatools.utils import stagetimer
 
 # Every sub-stage this decomposition introduces. All NESTED.
 _NEW_STAGES = (
@@ -89,14 +93,6 @@ def _mod():
     from lisatools.globalfit.moves import gbspecialstretch
 
     return gbspecialstretch
-
-
-class _CountingSync:
-    def __init__(self):
-        self.n = 0
-
-    def __call__(self):
-        self.n += 1
 
 
 def _stub_move(timer=None, n=64, cap_mask=None, alive=None):
@@ -232,23 +228,29 @@ class PrecomputeSubSpanTest(unittest.TestCase):
         np.testing.assert_array_equal(a["ids"], b["ids"])
 
     def test_sync_fires_at_every_substage_boundary(self):
-        # GB_PROP_TIMING_SYNC=1 -> the operator's ONE trustworthy propose:
+        # stage timing "exact" -> the operator's ONE trustworthy propose:
         # every sub-span boundary drains the device, so each number is that
         # phase's own kernel time rather than a drain of earlier phases.
         gs = _mod()
-        sync = _CountingSync()
-        tm = gs._ProposeTimer(sync_fn=sync)
-        stub, subset, sorter = _stub_move(timer=tm)
-        stub._precompute(object(), sorter, subset)
+        self.addCleanup(stagetimer.set_mode, stagetimer.get_mode())
+        stagetimer.set_mode("exact")
+        with mock.patch.object(gpubackendtools.stagetimer, "wait") as wait:
+            tm = gs._ProposeTimer()
+            stub, subset, sorter = _stub_move(timer=tm)
+            stub._precompute(object(), sorter, subset)
         # 5 sub-spans, opened and closed.
-        self.assertGreaterEqual(sync.n, 10)
+        self.assertGreaterEqual(wait.call_count, 10)
 
     def test_default_path_adds_no_sync(self):
         gs = _mod()
-        tm = gs._ProposeTimer()          # sync_fn=None -- production
-        self.assertIsNone(tm._sync)
-        stub, subset, sorter = _stub_move(timer=tm)
-        stub._precompute(object(), sorter, subset)
+        self.addCleanup(stagetimer.set_mode, stagetimer.get_mode())
+        for mode in ("off", "on"):
+            stagetimer.set_mode(mode)
+            with mock.patch.object(gpubackendtools.stagetimer, "wait") as wait:
+                tm = gs._ProposeTimer()
+                stub, subset, sorter = _stub_move(timer=tm)
+                stub._precompute(object(), sorter, subset)
+            wait.assert_not_called()
         self.assertIn("fstat_ctr_solve", tm.stages)
 
     def test_empty_unit_returns_none_without_spans(self):
@@ -336,7 +338,7 @@ class RjRoundCentreChainTest(unittest.TestCase):
 
     def test_keep_gate_closes_before_the_birth_lookup(self):
         # bool(keep.any()) + the boolean fancy-index gathers are the FIRST
-        # syncs after rj_prior_gate: under GB_PROP_TIMING_SYNC=0 they drain
+        # syncs after rj_prior_gate: unless the stage timing is "exact" they drain
         # the prior gate's queued kernels. They must be costed on their own
         # so that drain is not billed to the centre lookup.
         i_gate = self.src.index('"rj_ctr_keep_gate"')
@@ -374,79 +376,6 @@ class LaneAdapterTimerTest(unittest.TestCase):
         src = inspect.getsource(_RoutedBandEngine.make_fstat_nm_lanes)
         self.assertIn('"fstat_nm_h2d"', src)
         self.assertIn('"fstat_nm_lane_score"', src)
-
-
-class SyncModeTest(unittest.TestCase):
-    """``GB_PROP_TIMING_SYNC=all`` drains EVERY run device.
-
-    ``deviceSynchronize`` drains only the CURRENT device. With the
-    multi-device F-stat NM lanes armed (``GB_FSTAT_NM_MULTIDEV=1``, the v7
-    default) a current-device-only sync leaves the other GPU's queue
-    outstanding, so even the sync-on decomposition would misattribute.
-    """
-
-    def test_none_when_disabled(self):
-        gs = _mod()
-        self.assertIsNone(gs._prop_timer_sync_fn(object(), [0, 1], "0"))
-
-    def test_current_device_mode(self):
-        gs = _mod()
-        calls = []
-        xp = types.SimpleNamespace(
-            cuda=types.SimpleNamespace(
-                runtime=types.SimpleNamespace(
-                    deviceSynchronize=lambda: calls.append("cur")),
-                Device=None,
-            )
-        )
-        fn = gs._prop_timer_sync_fn(xp, [0, 1], "1")
-        fn()
-        self.assertEqual(calls, ["cur"])
-
-    def test_all_device_mode_visits_every_gpu(self):
-        gs = _mod()
-        calls = []
-
-        class _Dev:
-            def __init__(self, i):
-                self.i = i
-
-            def __enter__(self):
-                calls.append(("enter", self.i))
-                return self
-
-            def __exit__(self, *a):
-                calls.append(("exit", self.i))
-                return False
-
-        xp = types.SimpleNamespace(
-            cuda=types.SimpleNamespace(
-                runtime=types.SimpleNamespace(
-                    deviceSynchronize=lambda: calls.append("sync")),
-                Device=_Dev,
-            )
-        )
-        fn = gs._prop_timer_sync_fn(xp, [0, 1], "all")
-        fn()
-        self.assertEqual(
-            calls,
-            [("enter", 0), "sync", ("exit", 0),
-             ("enter", 1), "sync", ("exit", 1)],
-        )
-
-    def test_all_mode_without_gpus_falls_back(self):
-        gs = _mod()
-        calls = []
-        xp = types.SimpleNamespace(
-            cuda=types.SimpleNamespace(
-                runtime=types.SimpleNamespace(
-                    deviceSynchronize=lambda: calls.append("cur")),
-                Device=None,
-            )
-        )
-        fn = gs._prop_timer_sync_fn(xp, [], "all")
-        fn()
-        self.assertEqual(calls, ["cur"])
 
 
 if __name__ == "__main__":

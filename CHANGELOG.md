@@ -72,6 +72,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   that were written for `enchilada`. (#126)
 - A prior for galactic binaries with two groups, detached and mass-transferring. It is off by default:
   `fit.gb.two_group_prior = True`. (#143)
+- `fit.general.stage_timing = "on"` measures how long the parts of a run take, from its stages to the
+  response inside a likelihood; `lisatools.utils.stagetimer` does the same for your own code. (#80,
+  `Majoburo`)
 - Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
 - The verification binaries of Kupfer et al. (2024), used where the mojito data are missing. (#124)
 
@@ -193,6 +196,8 @@ These lines concern things that were never in a released version.
   default grid. The layer below was left out of the likelihood before, too. (#151)
 - `add_branch` takes priors with the names of the parameters as keys, and refuses names in another
   order than the arguments of the template. (#151)
+- One switch for all timers, `GF_STAGE_TIMING`: `off`, `on` or `exact`. `GF_MOVE_TIMING`,
+  `GF_MOVE_TIMING_SYNC`, `GB_PROP_TIMING_SYNC` and `MBHTDIONFLY_TIMING` are deprecated names for it.
 - `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#114)
 - Errors where the program used to stop in the Python debugger. (#114)
 - A stock move followed by a function of your own may count acceptances in different types. (#114)

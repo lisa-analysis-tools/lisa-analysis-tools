@@ -44,8 +44,7 @@ Stage timing (``lisatools.utils.stagetimer``)
 ----------------------------------------------
 
 .. automodule:: lisatools.utils.stagetimer
-    :members:
-    :show-inheritance:
+    :members: stage, set_mode, get_mode, mode_from_environment, report, summary, reset, add, set_devices, wait, report_on_sigterm, StageTimer
 
 Optional packages (``lisatools.utils.optional``)
 -------------------------------------------------

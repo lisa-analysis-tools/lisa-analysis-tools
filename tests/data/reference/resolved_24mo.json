@@ -1257,6 +1257,7 @@
     "EMRI",
     "SOBHB"
    ],
+   "stage_timing": null,
    "submission_parent_folder": null,
    "synthesize_missing_bricks": false,
    "synthetic_injection_seed": 1234,

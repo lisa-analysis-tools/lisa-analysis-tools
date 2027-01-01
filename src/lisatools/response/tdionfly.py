@@ -164,7 +164,6 @@ from gpubackendtools import wrapper
             
 from ..utils.citations import REFERENCE, Citable
 from ..utils.parallelbase import LISAToolsParallelModule
-from ..utils.stagetimer import TIMING, TIMERS, TIMER_COUNTS
 from ..utils.stagetimer import stage as _stage
 from .tdiconfig import TDIConfig
 
@@ -263,9 +262,9 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
         super().__init__(force_backend=force_backend)
 
         # setup orbits
-        with _stage("3a_orbits_setter", self.xp):
+        with _stage("3a_orbits_setter"):
             self.orbits = orbits
-        with _stage("3b_tdi_config_setter", self.xp):
+        with _stage("3b_tdi_config_setter"):
             self.tdi_config = tdi_config
         # setup TDI info
         
@@ -311,11 +310,11 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
 
         # Reuses an identically-configured Orbits instead of re-splining the
         # orbit tables on every waveform call. See _get_configured_orbits.
-        with _stage("3a1_get_configured_orbits", self.xp):
+        with _stage("3a1_get_configured_orbits"):
             self._orbits = _get_configured_orbits(orbits)
 
         # pycppdetector_args triggers lazy configuration if needed.
-        with _stage("3a2_OrbitsWrap", self.xp):
+        with _stage("3a2_OrbitsWrap"):
             self.cpp_orbits = self.backend.OrbitsWrap(*self._orbits.pycppdetector_args)
     
     @classmethod
@@ -369,7 +368,7 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
         assert int(np.prod(self.t_arr.shape)) == self.N * self.num_sub
 
         _wg = self.wave_gen
-        with _stage("4b_run_wave_tdi_kernel", self.xp):
+        with _stage("4b_run_wave_tdi_kernel"):
             _wg.run_wave_tdi_wrap(
                 tdi_channels_arr,
                 tdi_amp, tdi_phase,
@@ -395,7 +394,7 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
     
     def _timed_from_tdi_output(self, tdi_output, fill_splines=False):
         """:meth:`from_tdi_output` inside the ``4c_from_tdi_output_splines`` stage timer."""
-        with _stage("4c_from_tdi_output_splines", self.xp):
+        with _stage("4c_from_tdi_output_splines"):
             return self.from_tdi_output(tdi_output, fill_splines=fill_splines)
 
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> FDTDIOutput:
@@ -484,7 +483,7 @@ class TDTDIonTheFly(TDIonTheFly):
             phase = self.xp.atleast_2d(self.xp.asarray(phase))
 
             # TODO: improve when gbt is fixed up
-            with _stage("3c_ampphase_spline_build", self.xp):
+            with _stage("3c_ampphase_spline_build"):
                 amp = CubicSplineInterpolant(t_input.copy(), amp, force_backend=self.backend.name.split("_")[-1])
                 phase = CubicSplineInterpolant(t_input.copy(), phase, force_backend=self.backend.name.split("_")[-1])
             
@@ -517,7 +516,7 @@ class TDTDIonTheFly(TDIonTheFly):
     @property
     def wave_gen(self) -> callable:
         """A new backend ``TDSplineTDIWaveformWrap`` over the amp / phase splines (per access)."""
-        with _stage("4a_wave_gen_wrap_build", self.xp):
+        with _stage("4a_wave_gen_wrap_build"):
             self.cpp_amp = self.backend.CubicSplineWrap(*self.amp.cpp_class_args)
             self.cpp_phase = self.backend.CubicSplineWrap(*self.phase.cpp_class_args)
             self._wave_gen = self.backend.TDSplineTDIWaveformWrap(self.cpp_orbits, self.cpp_tdi_config, self.cpp_amp, self.cpp_phase)

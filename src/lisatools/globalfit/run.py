@@ -172,6 +172,7 @@ from ..sensitivity import (
     InstrumentNoise,
     UnequalArmInstrumentNoise,
 )
+from ..utils import stagetimer
 from ..utils.device import device_context, pin_main_device
 from ..utils.utility import asnumpy
 from .communication.ranks import (
@@ -1102,6 +1103,10 @@ class GlobalFit:
         self.rank = self.comm.Get_rank()
         self.nwalkers: int = self.curr.general_info.nwalkers
         self.ntemps: int = self.curr.general_info.ntemps
+        # The stage timer of this process, and the GPUs that "exact" waits for.
+        timing = getattr(self.curr.general_info, "stage_timing", None)
+        stagetimer.set_mode(stagetimer.mode_from_environment() if timing is None else timing)
+        stagetimer.set_devices(getattr(self.curr.general_info, "gpus", None))
         self.all_ranks = list(range(self.comm.Get_size()))
         self.head_rank = self.curr.rank_info.head_rank
         # Layout: resolved before the build by prepare_rank (drivers /

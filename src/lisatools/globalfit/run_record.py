@@ -30,10 +30,12 @@ import h5py
 import numpy as np
 
 from ..sampling.gb_two_groups import two_group_prior
+from ..utils.stagetimer import get_mode
 from .named_transforms import parameter_names, transform_record
 from .store_record import (
     MUST_MATCH,
     RECORD,
+    SECONDS,
     differences,
     fingerprint,
     is_complete,
@@ -55,6 +57,7 @@ noise/                the noise model and the tables that it needs
 branches/NAME/        the parameters of a branch: names, units, priors, how they become physical ones
 sessions/000, 001 ..  one for each start of the run: its first row, versions of the code, settings,
                       environment, ranks and devices, and what changed since the start before it
+seconds/              how long each move took, for each row; only if the run measured it
 
 The hot temperatures of a large branch may be kept only for every so many-th row and the latest: then
 hot_rows/BRANCH (outside this group) says which. sessions/... has the number that was in force.
@@ -520,6 +523,7 @@ def _add_session(group, run, first_row, seed, changes, old):
         "walkers": int(general.nwalkers),
         "seed": seed if seed is not None else getattr(general, "random_seed", None),
         "hot_rows_every": int(getattr(general, "hot_rows_every", 1)),
+        "stage_timing": get_mode(),
         "earlier_rows": f"rows 0 to {first_row - 1} were made by a version that is not known"
                         if old else None},
         "One start of the run")
@@ -919,6 +923,8 @@ def _copy_record(group, new):
         about = group[f"{RECORD}/{path}"]
         write_record(new, path, content, part["description"], must_match=part["use"] == MUST_MATCH,
                      units=_notes(about, "units"), axes=_notes(about, "axes"))
+    if SECONDS in group:
+        group.copy(SECONDS, new.require_group(RECORD))
     if RECORD in new:
         lines = "".join(f"- {what}\n" for what in dict.fromkeys(missing))
         write_record(new, "README", README + _README_OF_A_COPY + lines, "What is where")

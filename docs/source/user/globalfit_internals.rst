@@ -115,6 +115,36 @@ continue such a store: it stops and says that the last row is incomplete.
 .. automodule:: lisatools.globalfit.row_storage
     :members:
 
+How long the parts of a run take
+++++++++++++++++++++++++++++++++
+
+One switch times a run, from the stages of its recipe to the response inside a likelihood::
+
+    fit.general.stage_timing = "on"         # or GF_STAGE_TIMING=on
+
+- ``"off"`` is the default.
+- ``"on"`` measures the time on the host. It costs a few microseconds per stage. A GPU works while the
+  host goes on, so the time of a kernel counts for the stage in which somebody waits for its result.
+- ``"exact"`` waits for all GPUs of the process at every stage. Each stage then has the time of its own
+  kernels, and the run is slower.
+
+The samples are the same for all three. With the switch on,
+
+- the log has a line ``[GF_TIMING]`` for every move of every iteration;
+- each process prints a table when it ends, with every stage below the one that it is part of;
+- the store keeps the seconds of each move with the row, about 100 bytes per iteration::
+
+      run = lisatools.open_store(path)
+      run.seconds_per_move().mean()
+
+The log lines ``[GB_TIMING]`` and ``[PSD_TIMING]``, with the parts of a single proposal, are always there;
+``"exact"`` makes them exact as well. In your own code, ``with stage("name"):`` from
+:mod:`lisatools.utils.stagetimer` adds a stage.
+
+The switch replaces ``GF_MOVE_TIMING=1`` (now ``on``) and ``GF_MOVE_TIMING_SYNC=1``,
+``GB_PROP_TIMING_SYNC=1`` and ``MBHTDIONFLY_TIMING=1`` (now ``exact``). The old names still work for now,
+but each one now switches everything on.
+
 Residual snapshot
 ++++++++++++++++++
 

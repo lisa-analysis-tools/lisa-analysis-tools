@@ -31,7 +31,7 @@ one propose under the multi-rank walker-block fan-out:
 - single process (``fit.sample`` or one compute rank): ``_propose_legacy``.
 
 Module-level contents, in file order: the propose timer (:class:`_ProposeTimer`,
-``[GB_TIMING]`` lines, ``GB_PROP_TIMING_SYNC``), the band-unit scan schedule
+``[GB_TIMING]`` lines), the band-unit scan schedule
 (``GB_BAND_UNIT_STRIDE``, ``GB_BAND_UNIT_START_PER_WALKER``, ``GB_BAND_UNIT_DIR_PER_WALKER``),
 leaf-cap / cap-cell helpers (``GB_CAP_*``, off in production), F-stat per-walker band-skip
 and fingerprint readers, the in-model proposal selectors (``GB_INMODEL_PROPOSAL``,
@@ -94,6 +94,7 @@ from ...sensitivity import SensitivityMatrixBase
 from ...utils.deprecation import deprecated
 from ...utils.parallelbase import LISAToolsParallelModule
 from ...utils.device import device_context, pin_main_device, to_current_device_cached
+from ...utils.stagetimer import StageTimer
 from ...utils.utility import asnumpy
 from .gb_chol_cache import (
     chol_cache_enabled,
@@ -295,140 +296,46 @@ from .gbbands import (
 )
 
 
-class _ProposeTimer:
-    """Accumulating wall-clock stage timer for one GB ``propose()`` call.
+class _ProposeTimer(StageTimer):
+    """The times of one GB or noise proposal, for its ``[GB_TIMING]`` line.
 
-    Localizes where a proposal spends its time (GPU-efficiency diagnosis):
-    stages are accumulated with :meth:`span` and reported as a single
-    sorted INFO line at the end of the propose. Overhead is a pair of
-    ``perf_counter`` calls per span, so it stays on by default.
+    Localizes where a proposal spends its time. It always measures: a stage costs two clock
+    readings. Its stages are also part of the table of the process when the stage timer is on
+    (``general.stage_timing``, :mod:`lisatools.utils.stagetimer`).
 
-    On a CuPy backend the numbers are HOST wall time per stage. Because
-    kernel launches are asynchronous, device work is attributed to the
-    stage that *forces* the sync (the next ``_to_numpy`` / ``.item()`` /
-    explicit synchronize). Set ``GB_PROP_TIMING_SYNC=1`` to synchronize the
-    device at every span boundary instead — slightly slower overall, but
-    each stage then carries exactly its own kernel time. ``=all`` does the
-    same across EVERY run device, which is what a multi-GPU box needs
-    (``deviceSynchronize`` drains only the current device, so with the
-    F-stat NM lanes fanned across both GPUs ``=1`` still leaves a queue
-    outstanding). See :func:`_prop_timer_sync_fn`. Either view is
-    diagnostic: if host time dominates in stages with tiny kernels
-    (``inmodel_repeats`` with few cells), the run is launch-overhead-bound
-    (too few sub-bands/cells per launch to keep the GPU busy).
+    On a GPU the numbers are HOST wall time per stage. Kernel launches are asynchronous, so that
+    device work is attributed to the stage that *forces* the sync (the next ``_to_numpy`` /
+    ``.item()`` / explicit synchronize). With the stage timer on ``"exact"`` (earlier
+    ``GB_PROP_TIMING_SYNC=all``) every stage waits for EVERY run device at its boundaries: slower
+    overall, but each stage then carries exactly its own kernel time. Either view is
+    diagnostic: if host time dominates in stages with tiny kernels (``inmodel_repeats`` with
+    few cells), the run is launch-overhead-bound (too few sub-bands/cells per launch to keep
+    the GPU busy).
 
-    Built once per propose by the orchestrator, the legacy propose and the
-    per-rank session; also used by :mod:`~lisatools.globalfit.moves.gbbands` and
+    Built once per propose by the orchestrator, the legacy propose and the per-rank session;
+    also used by :mod:`~lisatools.globalfit.moves.gbbands` and
     :mod:`~lisatools.globalfit.moves.psdmove`.
-
-    Args:
-        sync_fn (callable, optional): Called with no arguments at every span
-            boundary (from :func:`_prop_timer_sync_fn`). Default ``None`` = no
-            device sync (production).
-
-    Attributes:
-        stages (dict): ``{stage name: accumulated seconds}``.
-        counts (dict): ``{counter name: accumulated int}``.
     """
 
-    __slots__ = ("stages", "counts", "_sync")
+    __slots__ = ()
 
-    def __init__(self, sync_fn=None):
-        self.stages: dict = {}
-        self.counts: dict = {}
-        self._sync = sync_fn
+    #: The stages that are in no other one; only they count for ``tracked``. Nested ones
+    #: (buffer_build inside run_proposal, the _FSTAT_CTR_SUBSTAGES, ...) are printed as well,
+    #: but would be counted twice. ``fstat_grid_fit``, the refit of the F-stat grid once per
+    #: epoch, runs OUTSIDE run_proposal (_run_fstat_fit); see tests/test_fstat_grid_fit_timing.py.
+    top = (
+        "sorter_build", "friend_index", "resid_open_close", "ll_checks",
+        "run_proposal", "run_tempering", "write_back", "sorter_rebuild",
+        "band_info", "ll_inject_final", "ll_inject_drift", "mempool_free",
+        "fstat_grid_fit",
+    )
 
-    @contextmanager
-    def span(self, name: str):
-        """Context manager that adds the wall time of its body to ``stages[name]``.
-
-        Calls the sync function (if any) on entry and on exit.
-
-        Args:
-            name: Stage name; repeated spans of one name accumulate.
-        """
-        if self._sync is not None:
-            self._sync()
-        t0 = time.perf_counter()
-        try:
-            yield
-        finally:
-            if self._sync is not None:
-                self._sync()
-            self.stages[name] = self.stages.get(name, 0.0) + (
-                time.perf_counter() - t0
-            )
-
-    def count(self, name: str, n: int = 1) -> None:
-        """Add ``n`` (as an int) to the counter ``name`` (e.g. ``"cells"``)."""
-        self.counts[name] = self.counts.get(name, 0) + int(n)
-
-    def add(self, name: str, dt: float) -> None:
-        """Add ``dt`` seconds to ``stages[name]``.
-
-        Checkpoint-style accumulation for span-free callers, e.g. the ``_mark``
-        boundaries inside ``_run_rj_step`` and :func:`_tmark_end`.
-        """
-        self.stages[name] = self.stages.get(name, 0.0) + float(dt)
-
-    def snapshot(self) -> dict:
-        """Plain-dict copy of the accumulated stages/counts.
-
-        What a compute rank ships back in a fan-out reply (the head merges
-        the per-rank stage dicts into the one ``[GB_TIMING]`` line); pickles
-        cleanly and cannot alias the live timer.
-        """
-        return {"stages": dict(self.stages), "counts": dict(self.counts)}
+    #: The name of :meth:`stage` in the moves.
+    span = StageTimer.stage
 
     def report(self, total: float, top=None) -> str:
-        """Format the ``[GB_TIMING]`` line body.
-
-        Every stage is printed (sorted by descending time), but only the stages
-        named in ``top`` count toward ``tracked``; ``untracked`` is
-        ``total`` minus ``tracked``, clipped at 0. Counters follow after a ``|``.
-
-        Args:
-            total: Wall time of the whole propose (s).
-            top (tuple[str, ...], optional): Top-level stage names. Default
-                ``None`` uses the built-in tuple below (nested spans such as the
-                F-stat centre sub-stages are excluded so they are not counted twice).
-
-        Returns:
-            str: ``"total=..s tracked=..s untracked=..s | stage=..s ... | counter=n ..."``.
-        """
-        # Top-level stages only: nested spans (buffer_build inside
-        # run_proposal, ...) are reported but excluded from the
-        # tracked/untracked accounting via the default ``top`` tuple.
-        top = top or (
-            "sorter_build", "friend_index", "resid_open_close", "ll_checks",
-            "run_proposal", "run_tempering", "write_back", "sorter_rebuild",
-            "band_info", "ll_inject_final", "ll_inject_drift", "mempool_free",
-            # Once-per-epoch F-stat grid refit: real propose time that runs
-            # OUTSIDE run_proposal (_run_fstat_fit). Untracked before
-            # 2026-08-28, where it read as a 651-700 s / 37% accounting hole
-            # on the two proposes that refit -- see
-            # tests/test_fstat_grid_fit_timing.py.
-            "fstat_grid_fit",
-            # NOTE: the rj_fstat_centers decomposition (_FSTAT_CTR_SUBSTAGES)
-            # is deliberately ABSENT here. Those stages are NESTED inside
-            # run_proposal / inside the rj_fstat_centers window itself;
-            # tracking them would double-count seconds run_proposal already
-            # carries. They still PRINT -- ``items`` below is every stage,
-            # not just the tracked ones -- which is all the visibility a
-            # nested stage needs. (fstat_grid_fit is in this list for the
-            # opposite reason: it is real propose time OUTSIDE every other
-            # top-level span.)
-        )
-        items = sorted(self.stages.items(), key=lambda kv: -kv[1])
-        tracked = sum(v for k, v in self.stages.items() if k in top)
-        parts = [f"{k}={v:.3f}s" for k, v in items]
-        cparts = [f"{k}={v}" for k, v in sorted(self.counts.items())]
-        return (
-            f"total={total:.3f}s tracked={tracked:.3f}s "
-            f"untracked={max(total - tracked, 0.0):.3f}s | "
-            + " ".join(parts)
-            + (" | " + " ".join(cparts) if cparts else "")
-        )
+        """The ``[GB_TIMING]`` line without its tag; ``top`` replaces :attr:`top`."""
+        return self.line(total, top or self.top)
 
 
 def _assert_labels_flushed(band_sorter, where: str) -> None:
@@ -472,10 +379,8 @@ def _tmark_start(tm):
     """Open a checkpoint-style timing mark (``span`` without a with-block).
 
     For stages whose body is too large to re-indent into a ``with``, or
-    that straddle an if/else. Mirrors :meth:`_ProposeTimer.span` exactly,
-    including its sync discipline (a no-op unless ``GB_PROP_TIMING_SYNC`` is
-    ``1`` or ``all``, so by default the mark carries HOST time -- the quantity a
-    launch-overhead change is meant to move). Pair with :func:`_tmark_end`.
+    that straddle an if/else. Waits for the devices when a span would. Pair
+    with :func:`_tmark_end`.
 
     Args:
         tm (_ProposeTimer or None): The propose-level timer.
@@ -484,11 +389,7 @@ def _tmark_start(tm):
         float or None: The ``time.perf_counter`` reading at the mark, ``None`` when ``tm``
         is None.
     """
-    if tm is None:
-        return None
-    if tm._sync is not None:
-        tm._sync()
-    return time.perf_counter()
+    return None if tm is None else tm.start()
 
 
 def _tmark_end(tm, name: str, t0):
@@ -501,11 +402,8 @@ def _tmark_end(tm, name: str, t0):
         name: Stage name to accumulate into.
         t0 (float or None): The value :func:`_tmark_start` returned.
     """
-    if tm is None or t0 is None:
-        return
-    if tm._sync is not None:
-        tm._sync()
-    tm.add(name, time.perf_counter() - t0)
+    if tm is not None and t0 is not None:
+        tm.stop(name, t0)
 
 
 # ---------------------------------------------------------------------------
@@ -548,22 +446,21 @@ def _tmark_end(tm, name: str, t0):
 # that the small per-round chain stays separable from the unit-open one.
 #
 # READING THE NUMBERS -- every sub-stage means something DIFFERENT under
-# the two sync modes. This is a general property of the timer, NOT a claim
-# about this bucket (whose total is independently confirmed above):
+# the modes of the stage timer (GF_STAGE_TIMING). This is a general property
+# of the timer, NOT a claim about this bucket (whose total is independently
+# confirmed above):
 #
-#   GB_PROP_TIMING_SYNC=0 (production default, free): HOST wall between
-#     boundaries. A sub-stage that contains a sync point (a ``bool()`` /
-#     ``int()`` / ``float()`` on a device array, a boolean fancy index, an
-#     ``asnumpy``) absorbs the drain of everything queued before it, so its
+#   off (default) or on: HOST wall between boundaries. A sub-stage that
+#     contains a sync point (a ``bool()`` / ``int()`` / ``float()`` on a
+#     device array, a boolean fancy index, an ``asnumpy``) absorbs the drain of everything queued before it, so its
 #     number is an upper bound on that phase's own cost. The precedent is
 #     ``fill_indmap_data``: 598 s measured, 45 s real.
-#   GB_PROP_TIMING_SYNC=1 (current device) / =all (every run device): the
-#     device is drained at every boundary, so each sub-stage carries
-#     exactly its own kernel time.
+#   exact: every run device is drained at every boundary, so each sub-stage
+#     carries exactly its own kernel time.
 #
 # Since the INTERIOR split is the whole point here, and the interior is
 # where the async attribution actually bites, the first read of these
-# numbers should be a GB_PROP_TIMING_SYNC=all propose -- not to look for a
+# numbers should be a GF_STAGE_TIMING=exact propose -- not to look for a
 # missing bucket, but so the shares within the 1,331 s are trustworthy.
 #
 # All of these are NESTED inside ``run_proposal`` (or, for the per-round
@@ -610,55 +507,6 @@ _FSTAT_CTR_SUBSTAGES = (
     "rj_ctr_death_lookup",
     "rj_ctr_death_dens",
 )
-
-
-def _prop_timer_sync_fn(xp, gpus, mode):
-    """Resolve ``GB_PROP_TIMING_SYNC`` into a span-boundary sync callable.
-
-    * ``"0"`` (default, PRODUCTION) -> ``None``. A span costs two
-      ``perf_counter`` calls and nothing else: no device sync is added
-      anywhere on the default path, so instrumentation is free and the
-      run's behaviour is unchanged.
-    * ``"1"`` -> ``xp.cuda.runtime.deviceSynchronize``: drain the CURRENT
-      device at every boundary, so each stage carries its own kernel time.
-    * ``"all"`` -> drain EVERY run device in ``gpus``. ``deviceSynchronize``
-      is current-device-only, and with the multi-device F-stat NM lanes
-      armed (``GB_FSTAT_NM_MULTIDEV=1``, the v7 default) the sibling GPU's
-      queue survives a ``"1"`` sync -- so even the sync-on decomposition
-      would push that lane's work into a later phase. Falls back to the
-      current-device sync when no device list is available.
-
-    Kept as a module-level function (not a lambda in ``propose``) so the
-    three modes are unit-testable without a GPU. Called at every timer build
-    (orchestrated propose, legacy propose, rank session) with the value of
-    ``GB_PROP_TIMING_SYNC`` (default ``"0"``); the launchers leave it unset.
-
-    Args:
-        xp (module): Array module; ``xp.cuda.runtime.deviceSynchronize`` is used
-            for modes ``"1"`` / ``"all"`` (so those need cupy).
-        gpus (list[int] or None): Run devices (``model.analysis_container_arr.gpus``).
-        mode (str): The knob value; ``""``, ``"0"``, ``"off"``, ``"false"`` mean off.
-
-    Returns:
-        callable or None: The sync callable, or ``None`` when off.
-    """
-    mode = str(mode).strip().lower()
-    if mode in ("", "0", "off", "false"):
-        return None
-    _cur = xp.cuda.runtime.deviceSynchronize
-    if mode != "all":
-        return _cur
-    devs = [int(g) for g in (gpus or [])]
-    if not devs:
-        return _cur
-
-    def _sync_all_devices():
-        """Drain every device in ``devs`` (``GB_PROP_TIMING_SYNC=all``)."""
-        for _d in devs:
-            with xp.cuda.Device(_d):
-                _cur()
-
-    return _sync_all_devices
 
 
 # TODO check: keep/remove/document -- only caller needs GB_SEARCH_CAP_HEADROOM>0 (default 0, launchers unset)
@@ -12550,7 +12398,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # and only one of them runs in a given configuration. Both contain
         # a forced D2H (``asnumpy``), so even under GB_PROP_TIMING_SYNC=0
         # they are comparatively honest -- but they still absorb whatever
-        # was queued before them; use GB_PROP_TIMING_SYNC=all to separate.
+        # was queued before them; use GF_STAGE_TIMING=exact to separate.
         # NOTE route_fstat_ll's own route_host_stage / route_dispatch /
         # route_assemble spans read ``holder._prop_timer``, which the parent
         # ACA does NOT carry -- so the [GB_TIMING] ``route_dispatch`` number
@@ -14929,24 +14777,16 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # Checkpoint timing INSIDE the rj step (the 85%-of-propose black
         # box): host wall between marks. Launches are async, so by default
         # device work lands on whichever mark forces the next sync;
-        # GB_PROP_TIMING_SYNC=1 syncs at EVERY mark so each stage carries
+        # GF_STAGE_TIMING=exact syncs at EVERY mark so each stage carries
         # exactly its own kernel time (same contract as _ProposeTimer.span).
         _tm_rj = getattr(self, "_prop_timer", None)
-        _rj_sync = getattr(_tm_rj, "_sync", None)
-        if _rj_sync is not None:
-            _rj_sync()
-        _t_mark = time.perf_counter()
+        _t_mark = _tmark_start(_tm_rj)
 
         def _mark(_name):
             """Add the wall time since the previous mark to stage ``_name``."""
             nonlocal _t_mark
-            if _tm_rj is None:
-                return
-            if _rj_sync is not None:
-                _rj_sync()
-            _now = time.perf_counter()
-            _tm_rj.add(_name, _now - _t_mark)
-            _t_mark = _now
+            if _tm_rj is not None:
+                _t_mark = _tm_rj.stop(_name, _t_mark)
 
         xp = self.xp
         ids = picked["ids"]
@@ -30396,24 +30236,13 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _gb_new_timer(self, model):
         """``propose``'s per-propose stage timer, per rank.
 
-        On a CuPy backend the timer syncs the ACA's devices per span
-        according to ``GB_PROP_TIMING_SYNC`` (default 0; unset in the 9mo /
-        12mo launchers).
-
         Args:
             model: The rank's engine model.
 
         Returns:
             _ProposeTimer: A fresh timer.
         """
-        _tm_sync = None
-        if self.backend.uses_cupy:
-            _tm_sync = _prop_timer_sync_fn(
-                self.xp,
-                getattr(model.analysis_container_arr, "gpus", None),
-                os.environ.get("GB_PROP_TIMING_SYNC", "0"),
-            )
-        return _ProposeTimer(sync_fn=_tm_sync)
+        return _ProposeTimer()
 
     def _gb_neutral_shapes(self, sess):
         """``(B, ntemps, num_bands)`` for a neutral block's zero replies.
@@ -33742,8 +33571,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ``leaf_cap_update`` move the cap gate (caps armed) or the valve-stash
         hand-over (caps off, the 9mo / 12mo case), the stage latch and the
         per-walker valve judge (:meth:`_update_search_band_shutoff`). Env
-        knobs read here: ``GB_PROP_TIMING_SYNC`` (default 0),
-        ``GB_BUFFER_PERSIST`` (default 1) and ``GB_COLD_RESEED_EVERY``
+        knobs read here: ``GB_BUFFER_PERSIST`` (default 1) and ``GB_COLD_RESEED_EVERY``
         (unset = off).
 
         Args:
@@ -33761,20 +33589,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         self._ladder_dbg_fired = False
 
         # Per-propose stage timing (GPU-efficiency diagnosis): one INFO line
-        # per propose with the sorted stage breakdown. GB_PROP_TIMING_SYNC=1
-        # synchronizes the CURRENT device at every span boundary so device
-        # work is attributed to the launching stage; =all drains every run
-        # device, which is what a multi-GPU box needs before any sub-stage
-        # number can be trusted (see _prop_timer_sync_fn and the
-        # _FSTAT_CTR_SUBSTAGES note). =0 (default) adds no sync at all.
-        _tm_sync = None
-        if self.backend.uses_cupy:
-            _tm_sync = _prop_timer_sync_fn(
-                self.xp,
-                getattr(model.analysis_container_arr, "gpus", None),
-                os.environ.get("GB_PROP_TIMING_SYNC", "0"),
-            )
-        self._prop_timer = tm = _ProposeTimer(sync_fn=_tm_sync)
+        # per propose with the sorted stage breakdown (see _ProposeTimer).
+        self._prop_timer = tm = _ProposeTimer()
         # PER-PROPOSE TRANSIENT, not move state. The cold-band-lnL arrays
         # are owned by the GB SUB-STATE (band_info); this is only a view
         # over them, resolved once per propose and dropped at the end,
@@ -34999,20 +34815,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         self._ladder_dbg_fired = False
 
         # Per-propose stage timing (GPU-efficiency diagnosis): one INFO line
-        # per propose with the sorted stage breakdown. GB_PROP_TIMING_SYNC=1
-        # synchronizes the CURRENT device at every span boundary so device
-        # work is attributed to the launching stage; =all drains every run
-        # device, which is what a multi-GPU box needs before any sub-stage
-        # number can be trusted (see _prop_timer_sync_fn and the
-        # _FSTAT_CTR_SUBSTAGES note). =0 (default) adds no sync at all.
-        _tm_sync = None
-        if self.backend.uses_cupy:
-            _tm_sync = _prop_timer_sync_fn(
-                self.xp,
-                getattr(model.analysis_container_arr, "gpus", None),
-                os.environ.get("GB_PROP_TIMING_SYNC", "0"),
-            )
-        self._prop_timer = tm = _ProposeTimer(sync_fn=_tm_sync)
+        # per propose with the sorted stage breakdown (see _ProposeTimer).
+        self._prop_timer = tm = _ProposeTimer()
         # PER-PROPOSE TRANSIENT, not move state. The cold-band-lnL arrays
         # are owned by the GB SUB-STATE (band_info); this is only a view
         # over them, resolved once per propose and dropped at the end,

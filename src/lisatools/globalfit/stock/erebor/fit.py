@@ -116,6 +116,9 @@ class EreborGeneralSettings(GeneralSettings):
         on_other_data: ``"refuse"`` or ``"warn"`` when a store would be
             continued with other data or on another grid. Env
             ``ON_OTHER_DATA``. Default ``"refuse"``.
+        stage_timing: ``"off"``, ``"on"`` or ``"exact"``: measure how long the
+            stages of the run take. Default ``None``: env ``GF_STAGE_TIMING``,
+            read when the run starts, or else ``"off"``.
         main_file_key: Store-name suffix (no env): the main HDF store is
             ``<file_store_dir>/<base_file_name>_<main_file_key>.h5``. Default
             ``"testing"``.

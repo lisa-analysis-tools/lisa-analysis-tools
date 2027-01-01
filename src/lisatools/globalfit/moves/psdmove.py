@@ -361,8 +361,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         ``PSD`` / ``GALFOR`` / ``SGWB`` after the sampled branch;
         ``{P}_DEBUG``, ``{P}_DEBUG_DIR``, ``{P}_DEBUG_PLOT_WALKER``,
         ``{P}_DEBUG_EVERY`` (the residual-vs-model plot hook; ``FG_*`` aliases the
-        galfor prefix); ``GB_PROP_TIMING_SYNC`` (device sync in the
-        ``[PSD_TIMING]`` span timer, default ``0``).
+        galfor prefix).
 
     Example:
         The stock layer builds the instances; a recipe names them:
@@ -3879,17 +3878,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         from types import SimpleNamespace
 
         _t_prop0 = time.perf_counter()
-        # GB_PROP_TIMING_SYNC=1 attributes device time to the span that
-        # launched it rather than the one that forces the sync (same
-        # semantics as the GB moves). Resolved defensively: PSDMove has no
-        # guaranteed ``xp``/``backend``, and a timer must never be able to
-        # take down a propose.
-        _sync = None
-        if os.environ.get("GB_PROP_TIMING_SYNC", "0") == "1":
-            _xp = getattr(self, "xp", None)
-            if getattr(getattr(self, "backend", None), "uses_cupy", False) and _xp is not None:
-                _sync = _xp.cuda.runtime.deviceSynchronize
-        self._prop_timer = _tm = _ProposeTimer(sync_fn=_sync)
+        self._prop_timer = _tm = _ProposeTimer()
 
         model_branches = self._noise_model_branches(state)
         noise_branches = self._resolve_sampled(state)

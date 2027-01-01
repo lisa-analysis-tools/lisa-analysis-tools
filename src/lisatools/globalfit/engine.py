@@ -358,6 +358,14 @@ class GeneralSettings(Settings):
             (default) or ``"warn"``. See
             :func:`~lisatools.globalfit.run_record.check_data` and
             :func:`~lisatools.globalfit.run_record.check_log_like`.
+        stage_timing: Measure how long the stages of the run take: ``"off"``,
+            ``"on"`` (the time on the host) or ``"exact"`` (every stage waits
+            for the GPUs; the run is slower). ``None`` (default) takes the
+            environment setting ``GF_STAGE_TIMING`` when the run starts, or
+            else ``"off"``. With ``"on"`` and ``"exact"`` the log has a
+            ``[GF_TIMING]`` line for each move, the store has the seconds of
+            each move, and the table of :mod:`~lisatools.utils.stagetimer` is
+            printed when the process ends. The samples do not depend on it.
         hdf_compression: Store dataset compression. Default ``"gzip"``.
         hdf_compression_opts: Compression level. Default 4.
         nwalkers: Walkers (the stock fits: env ``NWALKERS``; production 4).
@@ -439,6 +447,9 @@ class GeneralSettings(Settings):
     # What to do when a store is continued with other data or on another grid
     # (run_record.check_data): "refuse" or "warn".
     on_other_data: str = "refuse"
+    # The switch of the stage timer: "off", "on" or "exact"; None: GF_STAGE_TIMING
+    # when the run starts (utils.stagetimer).
+    stage_timing: str | None = None
     # HDF backend chain compression (parallel-resources plan P2): gzip-4 by
     # default — level 9 costs the saver a lot of CPU for marginal size gains.
     hdf_compression: str = "gzip"
