@@ -26,9 +26,10 @@ attached to the FULL variant classes here (rather than edited into each
 variant module) so the ``lite=True`` kwarg works on those classes too.
 
 Every preset shares :data:`_COMMON_LITE` (3 iterations, 4 walkers, every
-per-branch ladder at 2 rungs and the one of the galactic binaries at 4, 2 repeats per MBH / EMRI / SOBBH visit, 5 steps of
-a noise move, CPU); then ``all_sources`` uses a fixed ``720 x 180`` grid, a
-1.75-2.25 mHz GB band and 2 GB repeats; ``gb_no_fg`` a 14-day span and 2 GB
+per-branch ladder at 2 rungs and the one of the galactic binaries at 4, 2 repeats
+per MBH / EMRI / SOBBH visit, 5 steps of
+a noise move, CPU); then ``all_sources`` uses a fixed ``720 x 180`` grid, the
+GB band and synthetic binaries of ``gb_no_fg`` and 2 GB repeats; ``gb_no_fg`` a 14-day span and 2 GB
 repeats; ``full_year_combined`` a 30-day span; ``vgb`` a 14-day span;
 ``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. With
 synthetic data they take the default orbits on a grid of 600 s, to save memory
@@ -147,10 +148,10 @@ _COMMON_LITE_ENV = {
 # ~7.5 d at dt=5 synthetic, ~3.75 d at the mojito dt=2.5 flip) — plus a
 # narrow GB band (small sub-band count) and few repeat proposals.
 # The band and the synthetic binaries are those of gb_no_fg: three that one week of
-# data can show. (At 2 mHz, where the band was until January 2027, the noise of the
-# foreground hides a binary of the same amplitude, and no move did anything.) The
-# width of the band sets the time of the first step: the scan of the F-statistic,
-# which finds the places for new binaries, takes 50 to 80 s per mHz on one processor core.
+# data can show. (Until January 2027 the band was at 2 mHz. A binary of the same
+# amplitude is too faint there, and no move did anything.) The width of the band
+# sets the time of the first step: the scan of the F-statistic, which finds the
+# places for new binaries, takes 50 to 80 s per mHz on one processor core.
 # NOTE: even lite, this fit takes 9 GB at its highest. 5 GB of it are the mode
 # amplitudes of the EMRIs: without that branch it is 3 GB. gb_no_fg_lite,
 # vgb_lite and the noise fits stay below 1 GB.

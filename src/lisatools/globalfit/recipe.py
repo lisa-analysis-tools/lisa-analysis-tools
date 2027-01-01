@@ -7801,7 +7801,8 @@ def build_gb_moves(
     # budget: at most once per GB_TEMPER_EVERY_PROPOSES (default 1) TOTAL
     # GBSpecial* propose() calls, whichever swap-enabled move crosses the
     # budget first. The default was 3 until January 2027: a ready-made fit has
-    # ONE such move, so its temperatures exchanged at every third iteration only. Search-named moves keep cadence 1 (temper each
+    # ONE such move, so its temperatures exchanged at every third iteration only.
+    # Search-named moves keep cadence 1 (temper each
     # iteration, inside rj_prior_removal per GB_TEMPER_ON_REMOVAL).
     _pe_temper_every = int(os.environ.get("GB_TEMPER_EVERY_PROPOSES", "1"))
     _pe_strict = os.environ.get("GB_PE_MOVES_STRICT", "0") == "1"
