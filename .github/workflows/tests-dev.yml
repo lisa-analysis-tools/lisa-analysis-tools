@@ -92,7 +92,7 @@ jobs:
       - name: Install
         run: |
           python -m pip install wheels/*.whl ./Eryn \
-            jupyter nbclient nbformat matplotlib corner chainconsumer astropy \
+            jupyter nbclient nbformat matplotlib corner chainconsumer astropy==7.2.0 \
             myst-parser nbsphinx pypandoc sphinx sphinx-rtd-theme sphinx-tippy \
             git+https://github.com/asantini29/phentax.git
           python -m pip freeze > freeze.txt
@@ -102,6 +102,7 @@ jobs:
         run: |
           python LISAanalysistools/trial_docs/execute_notebooks.py --minutes 40 --out executed ${{ inputs.notebooks }} || touch failed
           cat executed/results.md
+          python LISAanalysistools/trial_docs/measure.py | tee executed/measure.txt
       - name: Run the code of the pages
         if: inputs.pages == 'yes' && !cancelled()
         run: |
