@@ -54,7 +54,7 @@ The log is `r3mo_walkers4_JOB.log` in the output folder. In the first minutes th
 python scripts/runs/compare.py FOLDER_OF_THE_RUN
 ```
 
-shows the stages with their number of steps, the time of a step, the number of binaries and the highest memory on a GPU. It needs
+shows the stages with their number of stored steps, the time of a step, the number of binaries and the highest memory on a GPU. It needs
 the environment of the runs, and can be used while the run writes.
 
 **How long it takes is not known.** No run of this kind was made on GPUs of this type. Expect several jobs. The stages are the

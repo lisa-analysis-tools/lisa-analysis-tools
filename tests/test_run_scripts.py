@@ -210,13 +210,17 @@ class Compare(unittest.TestCase):
             for name in ("search", "full_pe"):
                 recipe.add_recipe_component(None, name=name)
             backend.add_recipe(recipe)
+            # a newer file that the page of a run leaves there
+            open(os.path.join(folder, "small_testing_extract.h5"), "w").close()
             with open(os.path.join(folder, "slurm_stdout_1.log"), "w") as f:
-                f.write("".join(f"[GF_TIMING] stage=search move=__total__ it={i} wall_s=10.0 rss_mb=1\n" for i in range(4)))
+                for i in range(4):
+                    f.write(f"[GF_TIMING] stage=search move=a it={i} wall_s=1.0\n"
+                            f"2027-01-01 10:00:{10 * i:02d},123 - lisatools - INFO - [SAVE] save_step 0.00 s (handoff)\n")
             out, compare = io.StringIO(), load("compare")
             with mock.patch.object(sys, "argv", ["compare.py", folder]), contextlib.redirect_stdout(out):
                 compare.main()
         self.assertIn("stages: search 6 rows from row 0, not finished", out.getvalue())
-        self.assertIn("search: 3 steps, 0.0 h, 10 s on average", out.getvalue())
+        self.assertIn("search: 3 rows timed, 0.0 h, 10 s for a row", out.getvalue())
 
 
 if __name__ == "__main__":

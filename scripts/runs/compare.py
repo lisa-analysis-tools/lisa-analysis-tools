@@ -8,6 +8,7 @@ are missing are left out of the table. Nothing is written. The completeness need
 binaries, ``gb_truth_*.npz``, which the monitor page puts into the folder of a run; ``--truth`` names one.
 """
 import argparse
+import datetime
 import glob
 import json
 import os
@@ -22,10 +23,12 @@ SNR_BINS = (0, 6, 7, 8, 10, 1e9)
 
 
 def store_of(folder):
-    names = [n for n in glob.glob(os.path.join(folder, "*.h5")) if re.search(r"_(testing|extract)\.h5$", n)]
-    if not names:
-        sys.exit(f"no store in {folder}")
-    return max(names, key=os.path.getmtime)
+    # the store, and the extract only without one: the page of a run writes an extract beside its store
+    for kind in ("testing", "extract"):
+        names = glob.glob(os.path.join(folder, f"*_{kind}.h5"))
+        if names:
+            return max(names, key=os.path.getmtime)
+    sys.exit(f"no store in {folder}")
 
 
 def stages(path):
@@ -50,13 +53,19 @@ def refits(folder):
 
 
 def times(folder):
-    """Seconds of every step by stage, from the [GF_TIMING] lines of all jobs."""
+    """Seconds from one stored row to the next by stage, from the logs of all jobs."""
     out = {}
     for name in sorted(glob.glob(os.path.join(folder, "slurm_stdout_*.log"))):
+        stage = last = None                   # the first row of a job has no row before it: it compiles and loads
         with open(name, errors="replace") as f:
-            wall = [m.groups() for m in (re.search(r"stage=(\S+) move=__total__ .*wall_s=([\d.]+)", x) for x in f) if m]
-        for stage, s in wall[1:]:             # the first step of a job compiles and loads
-            out.setdefault(stage, []).append(float(s))
+            for line in f:
+                if line.startswith("[GF_TIMING] stage="):
+                    stage = line.split()[1][len("stage="):]
+                elif "[SAVE] save_step" in line:
+                    now = datetime.datetime.fromisoformat(line[:19])
+                    if last:
+                        out.setdefault(stage, []).append((now - last).total_seconds())
+                    last = now
     return out
 
 
@@ -153,8 +162,8 @@ def main():
                   + ", ".join(f"row {r['rows'][k + 1]}: {np.diff(total)[k]:.1f}" for k in down))
         for stage, t in times(folder).items():
             mean = np.mean(t)
-            print(f"{stage}: {len(t)} steps, {np.sum(t) / 3600:.1f} h, {mean:.0f} s on average "
-                  f"(half of them below {np.median(t):.0f}), {86400 / mean * r['nw']:.0f} samples per day")
+            print(f"{stage}: {len(t)} rows timed, {np.sum(t) / 3600:.1f} h, {mean:.0f} s for a row "
+                  f"(half of them below {np.median(t):.0f}), {86400 / max(mean, 1) * r['nw']:.0f} samples per day")
         peak, size = peak_memory(folder)
         if size:
             print(f"highest memory on one GPU: {peak:.1f} of {size:.0f} GB")
