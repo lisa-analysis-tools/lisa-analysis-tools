@@ -58,6 +58,35 @@ __all__ = ["PROPOSE_OP", "WalkerFanoutMixin", "pooled_ladder_step"]
 
 PROPOSE_OP = "propose"
 
+#: Per-process ``[GF_MEM]`` throttle (2026-10-20, the 9mo job-795 OOM: node B
+#: died with no host-memory line in any log). Built on first use.
+_MEMTEL = None
+
+
+def _mem_telemetry(move) -> None:
+    """``[GF_MEM] r<rank> rss X GB node_avail Y GB`` from the fan-out serve path.
+
+    At most one line per ~10 min per process, or sooner when this process's
+    RSS or the node's MemAvailable moved by more than 2 GB since its last line
+    (``monitor._memprobe.MemTelemetry``). Two small ``/proc`` reads per call;
+    nothing at all off Linux. Never raises into the move.
+    """
+    global _MEMTEL
+    try:
+        if _MEMTEL is None:
+            from ..monitor._memprobe import MemTelemetry
+
+            _MEMTEL = MemTelemetry()
+        fan = getattr(move, "fanout", None)
+        rank = getattr(fan, "rank", None) if fan is not None else None
+        if rank is None:
+            rank = getattr(move, "gf_rank", None)
+        line = _MEMTEL.maybe_line(f"r{rank}" if rank is not None else "r?")
+        if line:
+            logger.info(line)
+    except Exception:  # noqa: BLE001 -- telemetry must never cost a propose
+        pass
+
 
 def pooled_ladder_step(tc, betas0, acc, prop):
     """One head-side ladder adaptation from pooled swap tallies; advances ``tc.time``.
@@ -545,6 +574,7 @@ class WalkerFanoutMixin:
         return result
 
     def gf_serve(self, op, payload, clock, model):
+        _mem_telemetry(self)
         if op != PROPOSE_OP:
             handler = None if str(op).startswith("_") else getattr(self, f"serve_{op}", None)
             if handler is None:

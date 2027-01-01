@@ -842,9 +842,49 @@ def _backup_group():
     return _BACKUP_G or None
 
 
+def _over_read_cap(ds, sel):
+    """A reason string when ``ds[sel]`` would return more than
+    ``GF_MONITOR_READ_CAP_GB`` (default 4; 0 = no cap) of memory, else None.
+
+    THE READ BUDGET (2026-10-20, after the 9mo job-795 OOM; see
+    docs/monitor-memory-audit.md). No read on this page needs more than a few
+    hundred MB at production shapes -- but ``_safe`` / ``_opt`` read
+    ``[:NIT]`` and ``_row`` any selection of WHATEVER dataset they are handed,
+    and one ``[:NIT]`` of ``sub_backend/gb/chain`` (138 MB a row on the 9mo
+    grid) would be ~200 GB. The size comes from h5py's own selection
+    arithmetic, before any byte is read; a refused read costs that panel, with
+    the reason on the page.
+    """
+    import os as _os
+
+    try:
+        cap = float(_os.environ.get("GF_MONITOR_READ_CAP_GB", "") or 4.0)
+    except ValueError:
+        cap = 4.0
+    if cap <= 0:
+        return None
+    try:
+        from h5py._hl import selections as _hsel
+
+        n = int(np.prod(_hsel.select(ds.shape, sel, ds).mshape, dtype=np.int64)) * int(
+            ds.dtype.itemsize)
+    except Exception:                                    # noqa: BLE001 - no estimate, no veto
+        return None
+    if n <= cap * 2 ** 30:
+        return None
+    return (f"{ds.name} read refused: {n / 2 ** 30:.1f} GB is over the "
+            f"{cap:g} GB GF_MONITOR_READ_CAP_GB budget")
+
+
 def _safe(node, key, default=None, label=None):
     try:
-        return node[key][:NIT] if NIT else node[key][()]
+        _ds = node[key]
+        _sel = slice(None, NIT) if NIT else ()
+        _big = _over_read_cap(_ds, _sel)
+        if _big is not None:
+            MISSING.append(f"{label or key}: {_big}")
+            return default
+        return _ds[_sel]
     except Exception as e:
         # Torn in the live copy -> try the run's backup before giving up.
         bg = _backup_group()
@@ -901,7 +941,12 @@ def _row(name, sel):
     would render as the model losing all of its sources.
     """
     try:
-        return g[name][sel]
+        _ds = g[name]
+        _big = _over_read_cap(_ds, sel)
+        if _big is not None:
+            _TORN_ROWS.append(f"{name} {sel!r} SKIPPED ({_big})")
+            return None
+        return _ds[sel]
     except OSError:
         pass
     r0 = sel[0]
@@ -1005,6 +1050,10 @@ def _opt(node, key):
     if ds is None:
         return None
     try:
+        _big = _over_read_cap(ds, slice(None, NIT) if NIT else ())
+        if _big is not None:
+            MISSING.append(f"{key}: {_big}")
+            return None
         arr = ds[:NIT] if NIT else ds[()]
     except Exception:
         # Torn chunk in a snapshot copied mid-save. A per-walker diagnostic
@@ -1069,7 +1118,28 @@ CAPS_W = _opt(sub, "gb/cap_cell_leaf_cap_w")
 
 
 logpaths = discover_run_logs(RUN_DIR)
-log_text = "".join(open(p, errors="replace").read() for p in logpaths)
+# STREAMED AND FILTERED (2026-10-20, the 9mo job-795 OOM): this used to be
+#     "".join(open(p, errors="replace").read() for p in logpaths)
+# -- every run log whole in one str (2 bytes/char here: the progress bars force
+# UCS-2), joined, then splitlines()'d twice below: ~5x the log bytes on disk at
+# peak, growing with the run. Every consumer of ``log_text`` matches one line
+# carrying a literal tag, so only those lines are kept (``_logs.LOG_KEEP_TOKENS``
+# lists them; add a new consumer's tag there). Imported here, not at the top:
+# ``lisatools.globalfit.monitor`` is already loaded by the _identity import
+# above, and _logs is stdlib only, so the style ordering noted at the top of
+# this file is untouched.
+from lisatools.globalfit.monitor._logs import read_tagged_lines  # noqa: E402
+
+log_text, LOG_SCAN = read_tagged_lines(logpaths)
+print(f"[monitor] run logs: {LOG_SCAN['files']} file(s), "
+      f"{LOG_SCAN['bytes'] / 1e9:.2f} GB / {LOG_SCAN['lines']:,} lines scanned, "
+      f"{LOG_SCAN['kept']:,} lines kept ({len(log_text) / 1e6:.1f} M chars; "
+      f"{LOG_SCAN['folded']:,} [GB_VERT / [GB_CELL_LL lines folded)")
+if LOG_SCAN["capped"]:
+    MISSING.append(
+        f"log-parsed panels cover the newest tagged lines only: "
+        f"{LOG_SCAN['capped']:.0f} MB of the oldest were dropped at the "
+        f"GF_MONITOR_LOG_TEXT_CAP_MB ceiling.")
 # REWIND-AWARE (2026-08-19): the run log is CUMULATIVE across launches. On a
 # rewound store the segments before the final relaunch describe the DISCARDED
 # trajectory, and every log-parsed panel (band shutoffs, RJ split, acceptance,
@@ -1085,7 +1155,7 @@ if REWOUND and log_text:
         _pos = log_text.rfind("\n", 0, _pos) + 1
         MISSING.append(
             "log-parsed panels cut to the final launch segment (pre-rewind "
-            f"log history discarded, {_pos/1e6:.1f} MB skipped).")
+            f"log history discarded, {_pos/1e6:.1f} M chars of tagged lines skipped).")
         log_text = log_text[_pos:]
 
 # ---- the artifacts directory, found rather than guessed --------------------
@@ -3290,6 +3360,14 @@ only fill in: where it fills first is where the search settled first.</div></div
 
 if _occ_wb is not None:
     del _occ_wb
+# MEMORY (2026-10-20): the rest of the per-(row, walker, band) valve family is
+# done with too -- each is (NIT, nwalkers, nbands) float64, ~58 MB at 1,478 rows
+# on the 1,232-band grid, and as module globals they otherwise live until the
+# page is written. Popped, not ``del``-ed: a test that runs a slice of this
+# file may never have bound some of them.
+for _vname in ("_shut_w", "_cmax", "_cnow", "_strk", "_rset", "_stage_w", "CAPS_W",
+               "_be_G", "_be_Gg", "_be_sw"):
+    globals().pop(_vname, None)
 
 # One injection point, and it is CONCATENATED onto the previous panel's line
 # in the HTML rather than given lines of its own: with all three features off
@@ -3948,15 +4026,29 @@ def snapshot_wdm_to_fd(arr, wdm, full, fds, channels=None):
     sees. ``channels`` (a slice) converts only those channels -- the
     X-only call (``slice(0, 1)``) builds a third of the transform's
     full-length temporaries. Returns ``(nchannels, fds.N)`` complex.
+
+    ONE CHANNEL AT A TIME (2026-10-20, docs/monitor-memory-audit.md): the
+    inverse transform's temporaries scale with the channels converted together.
+    Converting all three at once took the 9mo page to a 7.1 GB footprint
+    (measured, laptop) on a 224 MB padded grid. Each channel is transformed on
+    its own either way, so the result is the same.
     """
     from lisatools.domains import WDMSignal
 
     a = np.asarray(arr)
     if channels is not None:
         a = a[channels]
-    pad = np.zeros((a.shape[0], int(full.Nf), int(full.Nt)))
-    pad[:, wdm.active_slice_f, wdm.active_slice_t] = a
-    return np.asarray(WDMSignal(pad, full).wdm_to_fd(settings=fds).arr)
+    out = None
+    for c in range(a.shape[0]):
+        pad = np.zeros((1, int(full.Nf), int(full.Nt)))
+        pad[:, wdm.active_slice_f, wdm.active_slice_t] = a[c:c + 1]
+        fd = np.asarray(WDMSignal(pad, full).wdm_to_fd(settings=fds).arr)
+        del pad
+        if out is None:
+            out = np.empty((a.shape[0],) + fd.shape[1:], dtype=fd.dtype)
+        out[c] = fd[0]
+        del fd
+    return out
 
 
 def load_residual_snapshot(path, keep_walkers=None):

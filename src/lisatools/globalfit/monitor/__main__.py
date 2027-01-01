@@ -1,7 +1,8 @@
 """Build the monitor page, and optionally the snapshot tar, in one command.
 
-    python -m lisatools.globalfit.monitor [--snapshot] [--build-truth] \\
-        RUN_DIR [OUT.html]
+    python -m lisatools.globalfit.monitor [--snapshot] [--short-page] \\
+        [--build-truth] [--add-info OTHER_RUN_DIR ...] RUN_DIR [OUT.html] \\
+        [-- BUILD_TRUTH_ARGS...]
 
 Two directions, two entry points:
 
@@ -46,6 +47,36 @@ it is needed: the mojito tree is resolved from ``MOJITO_INFO_PATH``, the
 run's own settings, the legacy ``MOJITO_*`` vars or the standard
 cluster/laptop paths, and handed to build_truth for both the catalogue
 and the L1 orbit bricks.
+
+The other flags: ``--short`` (the short tar ``RUN_DIR_short.tar.gz``
+instead of the full one; in-run ``GF_MONITOR_SNAPSHOT_SHORT=1``),
+``--output-data`` (ONLY the data tar ``RUN_DIR_output_data.tar.gz``: the
+store extract, the residual snapshot and the run's WDM lookup tables, no
+logs and no page; what a postprocessing reader such as LATW tutorial 09
+needs),
+``--snapshot-only`` (the tar, no page; in-run ``GF_MONITOR_PAGE=0``),
+``--add-fstat`` (also ship the F-stat epoch caches; in-run
+``GF_MONITOR_SNAPSHOT_FSTAT=1``), ``--keep N`` / ``--cold-keep N``
+(warm / cold iterations kept in the snapshot's store extract; defaults 5
+and 12, or 1 and 1 with ``--short``), ``--subprocess`` (render in a child
+interpreter; same output) and ``--catalogue`` / ``--l1-brick`` (forwarded
+to ``--build-truth``). The command prints the truth-set status and the
+run's state (:func:`~lisatools.globalfit.monitor.describe_run`) first. Exit
+status 0, 1 when a requested snapshot failed, 2 on a usage error.
+
+Example:
+    .. code-block:: bash
+
+        # the full page beside the run folder, plus the snapshot tar
+        python -m lisatools.globalfit.monitor /data/gf_prod_9mo_v9 --snapshot
+
+        # overlay the 6-month run on the comparison figures
+        python -m lisatools.globalfit.monitor /data/gf_prod_9mo_v9 \\
+            --add-info /data/gf_prod_6mo_v9_4gpu
+
+        # build the truth set first, with an explicit catalogue
+        python -m lisatools.globalfit.monitor /data/gf_prod_9mo_v9 \\
+            --build-truth --catalogue /data/mojito_cache/catalogues
 """
 
 import argparse
@@ -86,6 +117,10 @@ def _parser():
     OUTPUT PATH. ``--build-truth --catalogue /path/...`` set
     ``out="--catalogue"``, which is how a real cluster invocation went
     wrong. argparse rejects what it does not know, which is the point.
+
+    Returns:
+        argparse.ArgumentParser: The CLI parser (description = this
+        module's docstring).
     """
     ap = argparse.ArgumentParser(
         prog="python -m lisatools.globalfit.monitor",
@@ -178,6 +213,19 @@ def _parser():
 
 
 def main(argv=None):
+    """Run the CLI (see the module docstring).
+
+    Everything after a ``--`` token is passed to ``build_truth`` untouched
+    (with ``--catalogue`` / ``--l1-brick`` appended when given).
+
+    Args:
+        argv (list[str], optional): Arguments without the program name.
+            Default ``None`` reads :data:`sys.argv`.
+
+    Returns:
+        int: Exit status: 0, or 1 when a requested snapshot failed (a usage
+        error exits 2 through argparse).
+    """
     argv = list(sys.argv[1:] if argv is None else argv)
     # SPLIT ON `--` BEFORE PARSING, do not use argparse.REMAINDER.
     # REMAINDER absorbs everything from the first token it does not
