@@ -749,19 +749,28 @@ def _steps(recipe, stage) -> dict:
     """The steps that each noise and single-source move of a stage makes in one iteration.
 
     They are the ``num_prop_repeats`` of the branch, unless the stage declares a number of its own.
+    A search for the best likelihood repeats its moves until nothing improves any more. How often is
+    not known before, so its moves are under ``steps_per_repetition``; the acceptance counts in the
+    store have all steps.
     """
+    from .moves.globalfitmove import MaxLogLCombineMove
     from .recipe import iter_move_tree, move_branches
 
     built = {entry["name"]: entry["adjust"] for entry in getattr(recipe, "recipe", None) or []}
     step = built.get(getattr(stage, "name", None))
     own = getattr(step, "pe_repeats", None) or {}
+    moves = list(iter_move_tree(getattr(step, "moves", None)))
+    joint = {id(move) for search in moves if isinstance(search, MaxLogLCombineMove)
+             for move in iter_move_tree(search.moves)}
     steps = {}
-    for move in iter_move_tree(getattr(step, "moves", None) if step is not None else None):
-        if getattr(move, "num_repeats", None) is not None and move_branches(move):
-            name = getattr(move, "gf_move_name", None) or getattr(move, "name", type(move).__name__)
-            steps[str(name)] = int(next((own[b] for b in move_branches(move) if b in own),
-                                        move.num_repeats))
-    return {"steps": steps} if steps else {}
+    for move in moves:
+        if getattr(move, "num_repeats", None) is None or not move_branches(move):
+            continue
+        name = getattr(move, "gf_move_name", None) or getattr(move, "name", type(move).__name__)
+        repeats = id(move) in joint or getattr(move, "max_logl_mode", False)
+        steps.setdefault("steps_per_repetition" if repeats else "steps", {})[str(name)] = int(
+            next((own[b] for b in move_branches(move) if b in own), move.num_repeats))
+    return steps
 
 
 def _fields(value) -> dict:
