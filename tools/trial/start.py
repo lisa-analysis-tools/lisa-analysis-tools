@@ -130,6 +130,9 @@ def setup(self, *a, **k):
 
 
 Recipe.setup = setup
+if os.environ.get("TRIAL_OLD_STORE"):    # synthetic data of October had no verification binaries; the mojito data always had them
+    import lisatools.globalfit.run as run_module
+    run_module.check_store_vgb_table = lambda *a, **k: None
 from mpi4py import MPI
 from lisatools.globalfit.communication.ranks import install_mpi_abort_on_error
 from lisatools.globalfit.monitor import rank as monitor_rank
