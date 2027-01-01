@@ -1,0 +1,99 @@
+# Tests for `dev` and `main`: builds the whole family from source, on the CPU, the way install.sh
+# does, and runs the test suite. The siblings are not released yet, so an install from PyPI cannot
+# test it.
+name: Trial, the EMRI record again
+
+on:
+  push:
+    branches: [trial-emri-record]
+
+permissions:
+  contents: read
+
+
+jobs:
+  record:
+    name: Build the family and run the tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy: {fail-fast: false, matrix: {n: [1, 2, 3, 4, 5]}}
+    defaults:
+      run:
+        shell: bash # with pipefail, so that `| tee` does not hide a failure
+    env:
+      # As in install.sh: stay on the commits that are checked out.
+      GIT_PULL: "0"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MPLBACKEND: Agg
+      JAX_PLATFORMS: cpu
+      FEW_FILE_DOWNLOAD_DIR: ${{ github.workspace }}/few-data
+      # Small real fits, which the test files skip without these switches
+      RUN_GF_SMOKE: "1"
+      RUN_GF_GB_SMOKE: "1"
+      LAT_SLOW_TESTS: "1"
+      RUN_GF_PARA_INTEGRATION: "1"
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: LISAanalysistools
+          fetch-depth: 0 # the version number comes from the tags
+          persist-credentials: false
+      - name: Install python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install LAPACK and MPI
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config
+      - name: Build the family
+        run: |
+          git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
+          # ONLY ON THIS TEST BRANCH: the open pull requests of the other packages, under the
+          # names that install.sh checks out
+          for x in "GPUBackendTools batch-2 spline" "Eryn batch-2 dev" "BBHx batch-2 dev" "GBGPU batch-2 dev"; do
+            set -- $x
+            git clone -q -b "$2" "https://github.com/lisa-analysis-tools/$1.git"
+            git -C "$1" checkout -q -B "$3"
+          done
+          bash LISAanalysistools/install.sh
+      - name: Install what only the tests need
+        # domania: an independent wavelet transform, for test_wdm_domania_crosscheck
+        # enchilada: the same blocks have to give the same chain, for test_single_walker_fit
+        run: python -m pip install mpi4py pytest domania "enchilada>=0.4,<0.5"
+      - name: What was built
+        run: |
+          for d in GPUBackendTools Eryn LISAanalysistools BBHx GBGPU FastEMRIWaveforms; do
+            echo "$d $(git -C $d rev-parse --short HEAD) $(git -C $d log -1 --format=%cs)"
+          done | tee commits.txt
+          python -m pip freeze > freeze.txt
+          python -c 'import lisatools, eryn, bbhx, gbgpu, gpubackendtools; print("all import OK")'
+      # The files of FastEMRIWaveforms: 5.2 GB, nearly all of it the mode amplitudes. They are
+      # public, from Zenodo or the Black Hole Perturbation Toolkit. Only a push saves them:
+      # a repository can keep 10 GB, and pull requests can read what `dev` has saved.
+      - name: Data files of EMRIs, if they were kept
+        id: few-data
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: few-data
+          key: few-data-${{ hashFiles('FastEMRIWaveforms/src/few/files/registry.yml') }}
+      - name: Download the data files of EMRIs
+        if: steps.few-data.outputs.cache-hit != 'true'
+        run: mkdir few-data && few_files fetch
+      - name: Keep the data files of EMRIs
+        if: github.event_name == 'push' && steps.few-data.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: few-data
+          key: ${{ steps.few-data.outputs.cache-primary-key }}
+      - name: Write the record
+        run: |
+          cd LISAanalysistools
+          grep -m1 'model name' /proc/cpuinfo
+          python -m tests.reference.fixed_inputs --write emri
+          git diff --stat; git diff | grep '^[-+]' | cut -c1-200 | head -60
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: "emri-${{ matrix.n }}", path: LISAanalysistools/tests/data/reference/numerics_emri.json}
