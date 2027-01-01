@@ -150,6 +150,10 @@ REMOVED_ENV: typing.Dict[str, str] = {
         "of its store; to lose less work, let it store rows more often (see 'How "
         "often a run saves' in the stock global fits page of the documentation)"
     ),
+    **dict.fromkeys(("GB_LADDER_HOT_RATIO", "GB_LADDER_HOT_FROM", "GB_LADDER_PIN_LAST"), (
+        "no ready-made fit ever used it. GB_NTEMPS gives the number of temperatures of the "
+        "galactic binaries, and fit.gb.betas the temperatures themselves"
+    )),
 }
 
 _REMOVED_ENV_WARNED = set()

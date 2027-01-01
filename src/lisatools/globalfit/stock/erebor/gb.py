@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import os
 import typing
 import warnings
 from typing import Any, Optional
@@ -38,7 +37,7 @@ from eryn.priors import ProbDistContainer, UniformDistribution
 from lisatools.domains import DomainSettingsBase, FDSettings, WDMSettings
 from lisatools.utils.constants import YRSID_SI
 
-from ..base import env_default
+from ..base import env_default, env_resolve
 from ...engine import Settings, Setup
 from ...hdfbackend import GBHDFBackend
 from ...loginfo import init_logger
@@ -1841,7 +1840,7 @@ class GBSetup(Setup, GBSettings):
         ``other_tempering_kwargs`` (``adaptation_time=2, permute=True``),
         ``initialize_kwargs``, ``waveform_kwargs``, ``group_proposal_kwargs``
         (plus its ``setdefault`` keys) and ``search_kwargs``. The ``betas``
-        fallback (a 24-rung ladder with the ``GB_LADDER_*`` env knobs) is
+        fallback (24 rungs at the ratio ``GB_LADDER_RATIO``, default 1.2) is
         never reached on the stock paths, because ``prepare_gb_branch`` /
         ``prepare_vgb_branch`` always fill ``betas`` first (the GB stock
         ladder: ``GB_NTEMPS`` rungs at ratio 1.2 with the top rung pinned to
@@ -2019,69 +2018,10 @@ class GBSetup(Setup, GBSettings):
             self.priors = {"gb": _gb_prior}
 
         if self.betas is None:
-            # TODO check: keep/remove/document -- unreachable on stock paths; GB_LADDER_* inert
-            # snrs_ladder = np.array(
-            #     [1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 7.5, 10.0,
-            #      15.0, 20.0, 35.0, 50.0, 75.0, 125.0, 250.0, 5e2]
-            # )
-            ntemps_pe = 24 # len(snrs_ladder)
-            # betas =  1 / snrs_ladder ** 2  # make_ladder(ndim * 10, Tmax=5e6, ntemps=ntemps_pe)
-            #
-            # TWO-SLOPE LADDER (user ruling 2026-09-27). Defaults below
-            # reproduce the historical single-slope ladder EXACTLY
-            # (ratio 1.2 throughout, last rung pinned to 1e-4), so nothing
-            # changes for any run that does not set the knobs.
-            #
-            # WHY A SECOND SLOPE IS AVAILABLE. Measured on 6mo v9 job 650:
-            # adjacent-rung swap acceptance climbs monotonically 31.2%
-            # (T0-T1) -> 71.1% (T20-T21), i.e. the hot half is spaced far
-            # too FINELY -- replica exchange wants ~20-30%, so rungs
-            # T10-T22 buy 60-71% where 30% would do. Then T22 (beta
-            # 1.765e-2, T=55.3) jumps straight to the pinned T23 (beta
-            # 1e-4, T=10,000), a 176x gap, and that rung holds 64.5
-            # sources/walker against T22's 933 -- 93% shed -- and couples
-            # at 15.4%. The 3mo run measured the same cliff at 181x with
-            # 95.8% shed.
-            #
-            # Fitting sources/walker against ln(T) over T0..T22 gives
-            # ``2284 - 313*ln(T)``, which reaches zero near T ~ 1460. The
-            # hottest working rung is T=55, so roughly a factor of 26 of
-            # USABLE temperature is skipped before the pinned rung
-            # overshoots it by 7x. Spending the hot half's excess
-            # acceptance on range closes both gaps at once.
-            #
-            #   GB_LADDER_RATIO       cold-half ratio           (1.2)
-            #   GB_LADDER_HOT_RATIO   hot-half ratio, 0 = off   (0 -> same)
-            #   GB_LADDER_HOT_FROM    first rung of the hot half (10)
-            #   GB_LADDER_PIN_LAST    beta for the top rung, 0 = leave it
-            #                         on the geometric progression (1e-4)
-            #
-            # A RESTART KEEPS THE ADAPTED LADDERS of its store as long as
-            # these knobs give the ladder that the run began with. When they
-            # give another one, the adapted ladders are dropped and the new
-            # one is used, with a warning (GBState.settle_band_ladder). Only
-            # the rung COUNT cannot be changed that way: the stored one wins.
-            def _env_f(name, default):
-                try:
-                    return float(os.environ.get(name, "") or default)
-                except ValueError:
-                    return float(default)
-
-            _ratio = _env_f("GB_LADDER_RATIO", 1.2)
-            _hot_ratio = _env_f("GB_LADDER_HOT_RATIO", 0.0)
-            _hot_from = int(_env_f("GB_LADDER_HOT_FROM", 10))
-            _pin_last = _env_f("GB_LADDER_PIN_LAST", 1e-4)
-
-            if _hot_ratio > 0.0 and 0 < _hot_from < ntemps_pe:
-                _steps = np.zeros(ntemps_pe)
-                _steps[1:_hot_from + 1] = np.log(_ratio)
-                _steps[_hot_from + 1:] = np.log(_hot_ratio)
-                betas = np.exp(-np.cumsum(_steps))
-            else:
-                betas = 1 / _ratio ** np.arange(ntemps_pe)
-            if _pin_last > 0.0:
-                betas[-1] = _pin_last
-            self.betas = betas
+            # Only for a block that is set up by itself: the ready-made fits fill ``betas``
+            # before (``gb_no_fg.default_gb_ladder``), with these numbers for 24 temperatures.
+            self.betas = 1 / env_resolve("GB_LADDER_RATIO", 1.2, float) ** np.arange(24)
+            self.betas[-1] = 1e-4
 
         if self.other_tempering_kwargs is None:
             self.other_tempering_kwargs = dict(adaptation_time=2, permute=True)

@@ -234,6 +234,8 @@ These lines concern things that were never in a released version.
 
 - The mid-iteration checkpoint of the global fit (`general.midit_checkpoint`). A run goes on from the
   last row of its store. (#108)
+- `GB_LADDER_HOT_RATIO`, `GB_LADDER_HOT_FROM` and `GB_LADDER_PIN_LAST`. They had no effect in any ready-made
+  fit, and a warning says so if one is set. The temperatures are the same as before.
 
 **Fixed**
 

@@ -3991,29 +3991,9 @@ echo "[VGB-OBS-EIGEN] VGB_INMODEL_OBSERVABLE_EIGEN='${VGB_INMODEL_OBSERVABLE_EIG
 # probes ran a degenerate [1.0, 1e-4] ladder for days on exactly that. The
 # LADDER PREFLIGHT below turns the silent case into a refusal to start.
 export GB_NTEMPS=24
-# ---- GB LADDER RE-SPACING (user ruling 2026-10-07: "Set these values in the
-# v9 script") ----------------------------------------------------------------
-# Measured on 6mo job 650 (and the 3mo run): the stock ladder is geometric at
-# 1.20 from T0 to T22 (beta 1.765e-2, T 56.7), then T23 is PINNED at beta
-# 1e-4 (T 10,000) -- a 176x gap that holds 258 sources against T22's 3,731
-# and couples at 15.4 %, while every other adjacent pair couples at 31-71 %
-# (the hot half is spaced far too finely; replica exchange wants ~20-30 %).
-# Sources/walker against ln(T) over T0..T22 reaches zero near T ~ 1,460, so
-# ~a factor of 26 of usable temperature is skipped before the pinned rung
-# overshoots it 7x. First step of the two-step plan (1.35, measure the
-# acceptance profile, then ~1.5): T0-T10 stay at 1.20 (T10 = 6.19), T11-T23
-# at 1.35 -> T23 ~ 306 (beta 3.3e-3), and the top rung is no longer pinned
-# (GB_LADDER_PIN_LAST=0 leaves it on the progression; 1.5 would land ~1,205).
-# A RESTART KEEPS THE ADAPTED LADDERS of its store while these three are as
-# they were when the run began. Change them and the adapted ladders are dropped
-# for the new one, with a WARNING ("[LADDER gb] the settings of the ladder have
-# changed"). The rung COUNT (24) cannot be changed this way: the stored one wins.
-# Watch on the 9mo's first tar: [GB_VERT] adjacent swap acceptance per rung
-# pair (want 20-30 % across the hot half, no 15 % cliff at the top) and the
-# sources-per-walker profile over the ladder.
-export GB_LADDER_HOT_RATIO=${GB_LADDER_HOT_RATIO:-1.35}
-export GB_LADDER_HOT_FROM=${GB_LADDER_HOT_FROM:-10}
-export GB_LADDER_PIN_LAST=${GB_LADDER_PIN_LAST:-0}
+# The temperatures of these 24 chains (gb_no_fg.default_gb_ladder): steps of 1.2, and the
+# last one at beta 1e-4. GB_LADDER_HOT_RATIO, GB_LADDER_HOT_FROM and GB_LADDER_PIN_LAST, which
+# stood here, never had an effect and were removed in January 2027.
 # Concurrent per-device shard dispatch (code default since 2026-08-13;
 # explicit here for the run record). =0 restores serial dispatch if the
 # drift/[GB_CELL_LL] checks ever implicate concurrency.

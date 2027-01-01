@@ -22,9 +22,6 @@ checked is on the [TODO page](todos.md) instead.
   their moves do not keep detailed balance. Do not use their rows for results.
 - **Galactic binaries need one MPI rank per GPU** with the default likelihood. Its copy for a second GPU
   in the same process is not complete. A fit that would need one stops at the start and says so.
-- **Three galactic-binary ladder settings have no effect in the stock fits.**
-  `GB_LADDER_HOT_RATIO`, `GB_LADDER_HOT_FROM` and `GB_LADDER_PIN_LAST` are read only when
-  no ladder was given, and the stock fits always give one.
 - **EMRIs need a development branch of FastEMRIWaveforms.** Fits with EMRIs do not run on
   the released package.
 - **Massive black hole binaries compile at the start.** JAX compiles the waveform for every new number

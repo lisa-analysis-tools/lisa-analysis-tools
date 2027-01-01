@@ -842,10 +842,9 @@ def prepare_gb_branch(gb, general_setup, *, data_mode, synthetic_t_start):
 
     Note:
         Because this fills an unset ``betas`` (the stock GB blocks leave it
-        unset), the two-slope ladder fallback in
+        unset), the ladder of
         :meth:`~lisatools.globalfit.stock.erebor.gb.GBSetup.init_sampling_info`
-        (``GB_LADDER_HOT_RATIO`` / ``GB_LADDER_HOT_FROM`` /
-        ``GB_LADDER_PIN_LAST``) is never reached on the stock paths.
+        is never reached on the stock paths.
     """
     if gb.t0 is None:
         gb.t0 = GB_MOJITO_T_REF if data_mode == "mojito" else float(synthetic_t_start)
