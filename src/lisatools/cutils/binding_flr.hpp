@@ -102,14 +102,20 @@ class TDIConfigWrap : public ReturnPointerBase{
     TDIConfig *tdi_config;
     TDIConfigWrap(array_type<int>unit_starts_, array_type<int>unit_lengths_, array_type<int>tdi_base_link_, array_type<int>tdi_link_combinations_, array_type<double>tdi_signs_in_, array_type<int>channels_, int num_units_, int num_channels_)
     {
-        // TODO: add check for length of all units
         int *_unit_starts = return_pointer_and_check_length(unit_starts_, "unit_starts", num_units_, 1);
         int *_unit_lengths = return_pointer_and_check_length(unit_lengths_, "unit_lengths", num_units_, 1);
 
-        int *_tdi_base_link = return_pointer(tdi_base_link_, "tdi_base_link");
+        int *_tdi_base_link = return_pointer_and_check_length(tdi_base_link_, "tdi_base_link", num_units_, 1);
         int *_tdi_link_combinations = return_pointer(tdi_link_combinations_, "tdi_link_combinations");
-        double *_tdi_signs_in = return_pointer(tdi_signs_in_, "tdi_signs_in");
-        int *_channels = return_pointer(channels_, "channels");
+        double *_tdi_signs_in = return_pointer_and_check_length(tdi_signs_in_, "tdi_signs_in", num_units_, 1);
+        int *_channels = return_pointer_and_check_length(channels_, "channels", num_units_, 1);
+#if !defined(__CUDA_COMPILATION__) && !defined(__CUDACC__)
+        // on a GPU the starts and lengths cannot be read here
+        for (int i = 0; i < num_units_; i += 1)
+            if (_unit_starts[i] < 0 || _unit_lengths[i] < 0
+                || static_cast<size_t>(_unit_starts[i] + _unit_lengths[i]) > tdi_link_combinations_.size())
+                throw std::invalid_argument("tdi_link_combinations: too short for unit_starts and unit_lengths.");
+#endif
         tdi_config = new TDIConfig(_unit_starts, _unit_lengths, _tdi_base_link, _tdi_link_combinations, _tdi_signs_in, _channels,  num_units_, num_channels_);
     };
     ~TDIConfigWrap(){

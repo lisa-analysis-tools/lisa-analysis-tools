@@ -1027,11 +1027,6 @@ class Orbits(LISAToolsParallelModule, ABC):
         """Undo the rotation of :attr:`x_base` for ICRS positions ``(n_times, 3, 3)``."""
         return _rotate(positions, "icrs", "ecliptic")
 
-    @property
-    def ptr(self) -> int:
-        """Pointer to the C++ ``Orbits`` object of a freshly built :attr:`pycppdetector`."""
-        return self.pycppdetector.ptr
-
     @classmethod
     def supported_backends(cls):
         """Return the backends this orbit class supports, in order of preference.

@@ -44,15 +44,7 @@ class SharedBytesMirrorTest(unittest.TestCase):
         if wrap_cls is None:
             self.skipTest("GBTDIonTheFlyWrap not exposed on this build")
         try:
-            # Build the TDIConfigWrap directly: TDIConfig.pytdiconfig goes
-            # through backend.pyTDIConfig, which this build does not expose
-            # (the backend name is TDIConfigWrap).
-            import lisatools
-
-            tdi_wrap = lisatools.get_backend("cpu").TDIConfigWrap(
-                *tdi.pytdiconfig_args
-            )
-            wrap = wrap_cls(orbits.pycppdetector, tdi_wrap, 1.0, 0.0)
+            wrap = wrap_cls(orbits.pycppdetector, tdi.pytdiconfig, 1.0, 0.0)
         except Exception as exc:  # pragma: no cover - wrap plumbing differs
             self.skipTest(f"could not construct GBTDIonTheFlyWrap ({exc})")
 
