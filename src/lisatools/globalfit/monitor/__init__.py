@@ -10,8 +10,7 @@ Where it runs:
 
 - In the 9mo/12mo jobs, on the dedicated monitor rank
   (``GF_MONITOR_RANK=1``, :mod:`~lisatools.globalfit.monitor.rank`): every
-  ``GF_MONITOR_ITER`` (10) saves, with ``GF_MONITOR_AFTER_SAVE=1``, a
-  memory-guarded child process (:mod:`~lisatools.globalfit.monitor.buildguard`)
+  ``GF_MONITOR_ITER`` (10) saves, with ``GF_MONITOR_AFTER_SAVE=1``, it
   runs :func:`~lisatools.globalfit.monitor.hooks.build_products`, which calls
   :func:`build_monitor` and then the snapshot builder
   (:func:`~lisatools.globalfit.monitor.snapshot.build_snapshot`). Without a
