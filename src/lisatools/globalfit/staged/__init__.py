@@ -60,8 +60,8 @@ Run (one GPU)::
 Smoke mode (COMBINED_SMOKE=1) shrinks every axis and turns the GB/VGB debug
 verifications on -- see the knob table at the bottom of this docstring.
 
-Key env knobs
--------------
+Key env knobs::
+
     COMBINED_SMOKE=1     small band / few iterations / debug on
     GB_ONLY=1            erebor.gb_no_fg composition: gb is the ONLY sampled
                          branch (fixed injection PSD, source-only lnL); the

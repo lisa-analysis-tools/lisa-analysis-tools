@@ -101,14 +101,14 @@ What a store says about its run
 The size of a store
 +++++++++++++++++++
 
-Nearly all of the store of a large fit is the parameters of ``gb`` at all temperatures. For long runs we
-recommend to keep every 10th row of them::
+Nearly all of the store of a large fit is the parameters of ``gb`` at all temperatures. So the store keeps
+every 10th row of them and the latest. Small stores keep every row. To keep every row of a large one as well::
 
-    fit.general.hot_rows_every = 10         # or HOT_ROWS_EVERY=10
+    fit.general.hot_rows_every = 1          # or HOT_ROWS_EVERY=1
 
 A store of 2000 rows with 24 temperatures, 4 walkers and 20000 slots then has about 5 GB instead of
 26 GB. The cold chain keeps every row, and the latest row is always there at all temperatures, so the
-run can be stopped and continued at any time. The number can be changed when a run is continued; the
+run can be stopped and continued at any time. What a run has not kept cannot be brought back. The number can be changed when a run is continued; the
 session record says which one was in force. A version of lisatools from before this option cannot
 continue such a store: it stops and says that the last row is incomplete.
 

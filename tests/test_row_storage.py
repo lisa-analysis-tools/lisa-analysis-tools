@@ -1,6 +1,7 @@
 """Large rows: one per chunk, and the hot temperatures only for some rows when asked for."""
 
 import contextlib
+import dataclasses
 import io
 import os
 import pathlib
@@ -59,6 +60,21 @@ def add_rows(backend, rows, every, names=NAMES):
         sub.hot_rows_every = every
     for row in range(backend.iteration, backend.iteration + rows):
         _stores.save(backend, row, names)
+
+
+class DefaultTest(unittest.TestCase):
+    def test_every_tenth_row(self):
+        """The ready-made fits and a fit without them have the same default."""
+        from lisatools.globalfit.engine import GeneralSettings
+        from lisatools.globalfit.stock import erebor
+
+        field = {f.name: f for f in dataclasses.fields(GeneralSettings)}["hot_rows_every"]
+        self.assertEqual(field.default, 10)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("HOT_ROWS_EVERY", None)
+            self.assertEqual(erebor.get_stock("gb_no_fg_lite").general.hot_rows_every, 10)
+            os.environ["HOT_ROWS_EVERY"] = "1"
+            self.assertEqual(erebor.get_stock("gb_no_fg_lite").general.hot_rows_every, 1)
 
 
 class Folder(unittest.TestCase):
