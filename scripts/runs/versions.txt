@@ -1,6 +1,6 @@
 # The other packages that the runs use: name in Python, repository, branch, commit.
 # `python scripts/runs/launch.py versions dev` writes the newest commits of a branch into this file.
-gpubackendtools  lisa-analysis-tools/GPUBackendTools                  beta-2       094e3088
+gpubackendtools  lisa-analysis-tools/GPUBackendTools                  beta-2       094e3086
 eryn             lisa-analysis-tools/Eryn                             batch-2      c6bff51f
 gbgpu            lisa-analysis-tools/GBGPU                            batch-2      da0a2c3e
 bbhx             lisa-analysis-tools/BBHx                             batch-2      85ac3947
