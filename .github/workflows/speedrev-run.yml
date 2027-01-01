@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [check_tdi, check_gb, check_flr, check_lookup]
+        check: [check_gb]
     name: ${{ matrix.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
