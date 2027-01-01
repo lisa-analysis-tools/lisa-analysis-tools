@@ -20,6 +20,11 @@ def run(state, out, parts):
             super().__init__(a)
             self.nf, self.nt, self.dt = self.tb.grid_args(90, laptop=False)     # the layers of the fits, 90 days
 
+            class Copies(dict):                 # on the CPU a kept result can be a view of a buffer that is used again
+                def __setitem__(self, k, v):
+                    super().__setitem__(k, np.array(v))
+            self.results = Copies()
+
         def save(self):
             pass
 
