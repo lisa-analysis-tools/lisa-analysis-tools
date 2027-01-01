@@ -923,6 +923,38 @@ def _lisatools_importable():
 
 
 @unittest.skipUnless(_lisatools_importable(), "lisatools (the driver's imports) not importable")
+class GBCheckTest(unittest.TestCase):
+    """The check of the galactic-binary settings, which every launcher makes before it starts a run.
+
+    It looks for functions by name, and for words in the text of the moves. So it can refuse every
+    run when only the place of the code has changed.
+    """
+
+    @staticmethod
+    def _check(name):
+        text = _text(name).split("# ---- V9 FEATURE PREFLIGHT", 1)[1]
+        return text.split("python - <<'PYEOF' || exit 2\n", 1)[1].split("\nPYEOF\n", 1)[0]
+
+    def _run(self, **changed):
+        env = {k: v for k, v in _exports(_path("9mo")).items() if k.startswith("GB_")}
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("GB_")}, **env, **changed}
+        return subprocess.run([sys.executable, "-W", "ignore", "-c", self._check("9mo")], cwd=ROOT,
+                              env=env, capture_output=True, text=True, timeout=600)
+
+    def test_it_is_the_same_in_every_launcher(self):
+        self.assertEqual(len({self._check(name) for name in ORDER}), 1)
+
+    def test_it_lets_a_run_start(self):
+        out = self._run()
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr[-3000:])
+
+    def test_it_refuses_a_setting_that_does_not_arrive(self):
+        out = self._run(GB_INMODEL_GROUP_SCALE="")
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr[-3000:])
+        self.assertIn("INMODEL_GROUP_SCALE", out.stdout)
+
+
+@unittest.skipUnless(_lisatools_importable(), "lisatools (the driver's imports) not importable")
 @unittest.skipIf(os.environ.get("FLAGSHIP_SKIP_RECIPE") == "1", "FLAGSHIP_SKIP_RECIPE=1")
 class RecipeCompositionTest(unittest.TestCase):
     """``run_combined_staged.py --print-recipe`` under each launcher's exports."""

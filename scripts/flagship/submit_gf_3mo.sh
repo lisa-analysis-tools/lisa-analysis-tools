@@ -1465,8 +1465,10 @@ import inspect
 # NOTE the fancy-tempering name is built from an f-string
 # (f"{BRANCH}_RUN_FANCY_TEMPERING"), so the literal is not in the source --
 # probe the SUFFIX, which is what the f-string contains.
+# the moves are spread over several files (g._PARTS); an older install has one
+_gb_src = "".join(inspect.getsource(m) for m in getattr(g, "_PARTS", (g,)))
 _src_checks = [
-    ("_RUN_FANCY_TEMPERING", inspect.getsource(g),
+    ("_RUN_FANCY_TEMPERING", _gb_src,
      "the permuted swaps would stay ON and the ladder would keep adapting "
      "from them -- v9 expects them OFF with the ladder adapting from the "
      "VERTICAL swaps instead"),
