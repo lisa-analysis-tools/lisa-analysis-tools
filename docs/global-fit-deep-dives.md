@@ -574,8 +574,11 @@ runs inside `rj_fstat_search`):
   fits it stayed within its tolerance in every run with swaps.
   `[GB_CELL_LL]` compares the steps of a cell with the measured change. Until
   January 2027 it did not know of the jump of a swapped cell and warned after
-  many swaps. What it reports now is the error of the signal heterodyne; `ll AUDIT`
-  has the same number per block.
+  many swaps. What is left comes from two places, and `ll AUDIT` shows both per
+  block: the error of the signal heterodyne (small), and in `gb_search_1` the
+  maximisation over the initial phase. It takes `<h|h>` as the same for every
+  phase, which is not exact, so the value that the chain keeps can be off by a
+  small share of `<h|h>` until the block ends. Other stages do not maximise.
 - `[GB_VERT]`: priced vs unpriceable pairs and acceptance (~50 %). One sweep is
   a full pass down the ladder, so every pair of neighbouring temperatures that
   holds a source on either side is tried once per sweep. READ THE PAIRS, not
