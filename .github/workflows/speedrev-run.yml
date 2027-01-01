@@ -14,7 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [check_gb]
+        check: [check_tdi]
+        mixed: [yes]
     name: ${{ matrix.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -41,11 +42,22 @@ jobs:
             $B -m venv env_$v; echo $SITE > $(env_$v/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/shared.pth
             env_$v/bin/python -m pip install -q --no-deps --ignore-installed wheels/$v/*.whl
           done
+          # packages of one state beside packages of the other, as somebody has who updates one of them only
+          for v in "lat_new new old" "lat_old old new"; do
+            read -r e a b <<< "$v"
+            $B -m venv env_$e; echo $SITE > $(env_$e/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/shared.pth
+            env_$e/bin/python -m pip install -q --no-deps --ignore-installed wheels/$a/lisa*.whl wheels/$b/gbgpu*.whl wheels/$b/bbhx*.whl
+          done
       - name: Compare
         run: |
           set -o pipefail
           for v in old new; do env_$v/bin/python -W ignore scripts/${{ matrix.check }}.py $v.npz 2>&1 | tail -40; ls -la $v.npz; done
           base/bin/python scripts/compare.py old.npz new.npz | tee ${{ matrix.check }}.txt
+          if [ -n "${{ matrix.mixed }}" ]; then for v in lat_new lat_old; do
+            env_$v/bin/python -W ignore scripts/${{ matrix.check }}.py $v.npz 2>&1 | tail -5
+            echo "== $v, the other packages of the other state, against old"; base/bin/python scripts/compare.py old.npz $v.npz | grep -v "same bits"
+          done; fi
+          base/bin/python -W ignore scripts/detail.py old.npz new.npz | tee -a ${{ matrix.check }}.txt
           env_new/bin/python -W ignore scripts/same_state.py new.npz ${{ matrix.check }} | tee -a ${{ matrix.check }}.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
