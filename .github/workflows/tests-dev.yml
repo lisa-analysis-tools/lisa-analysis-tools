@@ -1,131 +1,22 @@
-# Tests for `dev`: builds the whole family from source, on the CPU, the way install.sh does,
-# and runs the test suite. `dev` depends on unreleased siblings, so an install from PyPI
-# (run-tests.yml) cannot test it.
+# TRIAL BRANCH, not for merging: notebooks and pages of GBGPU, BBHx, GPUBackendTools and Eryn
+# with the code of the coming release, on the CPU.
 name: Tests on dev (from source)
-
 on:
-  pull_request:
-    branches: [dev]
-  push:
-    branches: [dev]
   workflow_dispatch:
-
+    inputs:
+      notebooks:
+        description: "notebooks to execute (globs), or none"
+        default: "GPUBackendTools/examples/*.ipynb GBGPU/examples/*.ipynb BBHx/examples/*.ipynb"
+      pages:
+        description: "pages and sites: yes or no"
+        default: "yes"
 permissions:
   contents: read
-
-concurrency:
-  group: tests-dev-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  tests:
-    name: Build the family and run the tests
+  notebooks:
+    name: Execute the notebooks and the pages
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    defaults:
-      run:
-        shell: bash # with pipefail, so that `| tee` does not hide a failure
-    env:
-      # As in install.sh: stay on the commits that are checked out.
-      GIT_PULL: "0"
-      CMAKE_BUILD_PARALLEL_LEVEL: "4"
-      OMP_NUM_THREADS: "1"
-      OPENBLAS_NUM_THREADS: "1"
-      MPLBACKEND: Agg
-      JAX_PLATFORMS: cpu
-      FEW_FILE_DOWNLOAD_DIR: ${{ github.workspace }}/few-data
-      # Small real fits, which the test files skip without these switches
-      RUN_GF_SMOKE: "1"
-      RUN_GF_GB_SMOKE: "1"
-      LAT_SLOW_TESTS: "1"
-      RUN_GF_PARA_INTEGRATION: "1"
-    steps:
-      - name: Get the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: LISAanalysistools
-          fetch-depth: 0 # the version number comes from the tags
-          persist-credentials: false
-      - name: Install python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Install LAPACK and MPI
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config
-      - name: Build the family
-        run: |
-          git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
-          # ONLY ON THIS TEST BRANCH: the open pull requests of the other packages, under the
-          # names that install.sh checks out
-          for x in "GPUBackendTools tidy spline" "Eryn tidy dev" "BBHx physics-checks dev" "GBGPU fd-closed-form dev"; do
-            set -- $x
-            git clone -q -b "$2" "https://github.com/lisa-analysis-tools/$1.git"
-            git -C "$1" checkout -q -B "$3"
-          done
-          bash LISAanalysistools/install.sh
-      - name: Install what only the tests need
-        # domania: an independent wavelet transform, for test_wdm_domania_crosscheck
-        # enchilada: the same blocks have to give the same chain, for test_single_walker_fit
-        run: python -m pip install mpi4py pytest domania "enchilada>=0.4,<0.5"
-      - name: What was built
-        run: |
-          for d in GPUBackendTools Eryn LISAanalysistools BBHx GBGPU FastEMRIWaveforms; do
-            echo "$d $(git -C $d rev-parse --short HEAD) $(git -C $d log -1 --format=%cs)"
-          done | tee commits.txt
-          python -m pip freeze > freeze.txt
-          python -c 'import lisatools, eryn, bbhx, gbgpu, gpubackendtools; print("all import OK")'
-      # The files of FastEMRIWaveforms: 5.2 GB, nearly all of it the mode amplitudes. They are
-      # public, from Zenodo or the Black Hole Perturbation Toolkit. Only a push saves them:
-      # a repository can keep 10 GB, and pull requests can read what `dev` has saved.
-      - name: Data files of EMRIs, if they were kept
-        id: few-data
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: few-data
-          key: few-data-${{ hashFiles('FastEMRIWaveforms/src/few/files/registry.yml') }}
-      - name: Download the data files of EMRIs
-        if: steps.few-data.outputs.cache-hit != 'true'
-        run: mkdir few-data && few_files fetch
-      - name: Keep the data files of EMRIs
-        if: github.event_name == 'push' && steps.few-data.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: few-data
-          key: ${{ steps.few-data.outputs.cache-primary-key }}
-      - name: Run the tests
-        run: |
-          # These need 6 to 11 GB of memory each, and get the machine to themselves.
-          python LISAanalysistools/tests/run_each.py -j 3 --memory 6 --timeout 1200 --out report \
-            --alone test_mbh_windowed_signal_gen.py test_gb_wdm_comp_build.py test_emri.py \
-              test_emri_tof_feed.py test_sobbh_chunked_move.py test_sobbh_lookup_move.py \
-              test_stock_waveform_alignment.py
-          # The data files are there, so the EMRI templates must have been compared.
-          grep "^reference/test_emri[[:space:]]" report/all.tsv | grep -v skipped
-      - name: Summary
-        if: always()
-        run: |
-          {
-            echo '### Commits'; echo '```'; cat commits.txt; echo '```'
-            echo '### Tests'; cat report/summary.md
-          } >> "$GITHUB_STEP_SUMMARY" || true
-      - name: Keep the results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: test-results
-          path: |
-            report
-            freeze.txt
-            commits.txt
-
-  # What someone gets who does not install everything. Optional packages must stay optional:
-  # nothing here has FastEMRIWaveforms, BBHx, GBGPU or JAX.
-  light-install:
-    name: Install the package alone and with the extra for the global fit
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 300
     defaults:
       run:
         shell: bash
@@ -133,88 +24,115 @@ jobs:
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
-      MPLBACKEND: Agg
+      JAX_PLATFORMS: cpu
+      B: docs-pass
     steps:
-      - name: Get the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: LISAanalysistools
-          fetch-depth: 0 # the version number comes from the tags
+          fetch-depth: 0
           persist-credentials: false
-      - name: Install python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install LAPACK
+      - name: Install LAPACK and pandoc
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q gfortran liblapacke-dev pkg-config
-      - name: Build gpubackendtools, Eryn and lisatools
-        id: build
+          sudo apt-get install -y -q gfortran liblapacke-dev pkg-config pandoc
+      - name: Get the siblings
+        id: key
         run: |
-          # Same branches as install.sh. Their releases on PyPI are too old for dev.
-          git clone -q --branch spline https://github.com/lisa-analysis-tools/GPUBackendTools.git
-          git clone -q --branch dev https://github.com/lisa-analysis-tools/Eryn.git
+          for r in GPUBackendTools Eryn BBHx GBGPU; do
+            git clone -q -b "$B" "https://github.com/lisa-analysis-tools/$r.git"
+          done
+          for r in GPUBackendTools Eryn LISAanalysistools BBHx GBGPU; do
+            echo "$r $(git -C $r rev-parse --short HEAD) $(git -C $r log -1 --format=%cs)"
+          done | tee commits.txt
+          k=$(for r in GPUBackendTools LISAanalysistools BBHx GBGPU; do
+            git -C $r rev-parse HEAD:src HEAD:CMakeLists.txt HEAD:pyproject.toml; done | sha256sum | cut -c1-20)
+          echo "key=family-$k" >> "$GITHUB_OUTPUT"
+      - name: Wheels, if they were built before
+        id: wheels
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: wheels
+          key: ${{ steps.key.outputs.key }}
+      - name: Build the wheels
+        if: steps.wheels.outputs.cache-hit != 'true'
+        run: |
           export PIP_CONSTRAINT="$PWD/LISAanalysistools/constraints/sprint.txt"
           python -m pip install scikit_build_core setuptools_scm nanobind numpy Cython h5py uv_build
-          for package in GPUBackendTools Eryn LISAanalysistools; do
-            python -m pip wheel --no-deps --no-build-isolation -w wheels "./$package" \
-              --config-settings=cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG
-            # lisatools is compiled against the headers of gpubackendtools
-            if [ "$package" = GPUBackendTools ]; then python -m pip install wheels/*.whl; fi
+          python -m pip install -q $(python - <<'P'
+          import tomllib
+          out = set()
+          for r in ("GPUBackendTools", "LISAanalysistools", "BBHx", "GBGPU", "Eryn"):
+              for d in tomllib.load(open(f"{r}/pyproject.toml", "rb"))["project"]["dependencies"]:
+                  name = d.split(";")[0].strip()
+                  if not name.startswith(("gpubackendtools", "lisaanalysistools", "eryn", "exceptiongroup")):
+                      out.add(name)
+          print(" ".join(sorted(out)))
+          P
+          )
+          for x in "GPUBackendTools GBT" "LISAanalysistools LISATOOLS" "BBHx BBHX" "GBGPU GBGPU"; do
+            set -- $x
+            start=$SECONDS
+            python -m pip wheel --no-deps --no-build-isolation -w wheels "./$1" \
+              --config-settings=cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG \
+              --config-settings=cmake.define.$2_MARCH=x86-64-v3
+            python -m pip install wheels/$(echo "$1" | tr 'A-Z' 'a-z')*.whl
+            if [ "$1" = GPUBackendTools ]; then python -m pip install --no-deps ./Eryn; fi
+            echo "$1 built in $((SECONDS - start)) s" | tee -a commits.txt
           done
-          ls wheels
-      - name: The package alone
+      - name: Keep the wheels
+        if: steps.wheels.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: wheels
+          key: ${{ steps.key.outputs.key }}
+      - name: Install
         run: |
-          python -m venv base
-          base/bin/python -m pip install wheels/*.whl pytest
-          base/bin/python -m pip freeze > freeze-base.txt
-          cd LISAanalysistools
-          ../base/bin/python - <<'EOF'
-          import importlib.util
-          optional = ("few", "bbhx", "gbgpu", "jax", "phentax", "mpi4py", "mojito", "cudakima", "astropy")
-          there = [name for name in optional if importlib.util.find_spec(name)]
-          assert not there, f"this job is meant to run without {there}"
-          import lisatools
-          print(lisatools.__version__, lisatools.get_backend("cpu").name)
-          EOF
-          ../base/bin/python tests/run_each.py -j 2 --out ../report-base \
-            tests/test_dependencies.py tests/test_light_import.py tests/test_few_optional.py \
-            tests/test_backend_lookup.py tests/test_jax_backend.py tests/test_configure_jax.py \
-            tests/test_detector.py tests/test_orbits.py tests/test_orbits_config_cache.py \
-            tests/test_tdi_dense.py tests/test_wdm_domain_cpp.py tests/test_wdm_subbox.py
-      - name: With the extra for the global fit
-        if: always() && steps.build.outcome == 'success'
+          python -m pip install wheels/*.whl ./Eryn \
+            jupyter nbclient nbformat matplotlib corner chainconsumer astropy \
+            myst-parser nbsphinx pypandoc sphinx sphinx-rtd-theme sphinx-tippy \
+            git+https://github.com/asantini29/phentax.git
+          python -m pip freeze > freeze.txt
+          cd / && python -c 'import lisatools, eryn, bbhx, gbgpu, gpubackendtools, phentax; print(lisatools.__file__, "all import OK")'
+      - name: Execute the notebooks
+        if: inputs.notebooks != 'none'
         run: |
-          python -m venv globalfit
-          lisatools=$(ls "$PWD"/wheels/lisaanalysistools-*.whl)
-          globalfit/bin/python -m pip install wheels/gpubackendtools-*.whl wheels/eryn-*.whl \
-            "lisaanalysistools[globalfit] @ file://$lisatools" pytest
-          globalfit/bin/python -m pip freeze > freeze-globalfit.txt
-          cd LISAanalysistools
-          # test_globalfit_sample builds and runs a small erebor.blank fit
-          RUN_GF_SMOKE=1 ../globalfit/bin/python tests/run_each.py --out ../report-globalfit \
-            tests/test_globalfit_sample.py tests/test_light_import.py tests/test_few_optional.py
-      - name: Who may import whom
-        if: always() && steps.build.outcome == 'success'
+          python LISAanalysistools/trial_docs/execute_notebooks.py --minutes 40 --out executed ${{ inputs.notebooks }} || touch failed
+          cat executed/results.md
+      - name: Run the code of the pages
+        if: inputs.pages == 'yes' && !cancelled()
         run: |
-          base/bin/python -m pip install "import-linter>=2.18"
-          cd LISAanalysistools
-          ../base/bin/lint-imports --no-cache
+          mkdir -p executed
+          for r in GPUBackendTools GBGPU BBHx Eryn; do
+            python LISAanalysistools/trial_docs/run_pages.py $r/README.md $(find $r/docs/source -name '*.rst' -o -name '*.md' | sort) || touch failed
+          done 2>&1 | tee executed/pages.txt
+      - name: Build the sites
+        if: inputs.pages == 'yes' && !cancelled()
+        run: |
+          for r in GPUBackendTools GBGPU BBHx Eryn; do
+            (cd $r/docs/source && sphinx-build -q -b html -D nbsphinx_execute=never -w ../../../executed/sphinx_$r.txt . ../../../sites/$r) || { touch failed; echo "$r: no site"; }
+            echo "$r: $(grep -c WARNING executed/sphinx_$r.txt) warnings"
+          done
       - name: Summary
         if: always()
         run: |
-          {
-            echo '### The package alone'; cat report-base/summary.md
-            echo '### With [globalfit]'; cat report-globalfit/summary.md
-          } >> "$GITHUB_STEP_SUMMARY" || true
-      - name: Keep the results
-        if: always()
+          { echo '```'; cat commits.txt; echo '```'; cat executed/results.md
+            echo '```'; grep -E "^===|FAILED|^Failed|^All" executed/pages.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: light-install-results
+          name: docs-pass
           path: |
-            report-base
-            report-globalfit
-            freeze-base.txt
-            freeze-globalfit.txt
+            executed
+            commits.txt
+            freeze.txt
+      - if: always() && inputs.pages == 'yes'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sites
+          path: sites
+      - if: always()
+        run: test ! -e failed
