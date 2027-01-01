@@ -36,6 +36,14 @@ The library is missing in the environment, or the environment is not active. Cre
 `conda create` line of [Install](install.md), which includes `pkgconfig` and `liblapacke`. As a last
 resort, let the build download its own copy: `GBT_LAPACKE_FETCH=ON bash LISAanalysistools/install.sh`.
 
+**`Could not find CMake with version >=3.23`, although it is installed.**
+The first start of a program can take long on a Mac, and the build waits only some seconds. Run
+`install.sh` again. If it does not help, the environment is not active.
+
+**The build compiles hundreds of files of LAPACK.**
+It did not find the one of the environment. Look at `which cmake`: if it is not in the folder of the environment, other
+programs come first, for example those of Homebrew. Open a new terminal, and activate the environment last.
+
 **`could not fast-forward ... to origin/dev`.**
 You changed one of the folders, and the script does not overwrite your work. Save your changes on a
 branch of your own, or set `GIT_PULL=0`.
@@ -44,8 +52,8 @@ branch of your own, or set `GIT_PULL=0`.
 The version on PyPI does not have what lisatools uses. Run `install.sh` without `SKIP_FEW=1`.
 
 **`Backend 'lisatools_cuda12x' is unavailable`.**
-Read the lines above it: they say whether the GPU code, CuPy or the CUDA libraries are missing. Also
-check that `nvidia-smi` shows the same CUDA version.
+The rest of the message says whether the GPU code, CuPy or the CUDA libraries are missing. Also check
+that `nvidia-smi` shows the same CUDA version.
 
 ## Running
 

@@ -212,12 +212,12 @@ class EMRIKerrDomainPrior(ProbDistContainer):
     Example:
         .. code-block:: python
 
-            from eryn.prior import uniform_dist
+            from eryn.priors import UniformDistribution
             from lisatools.sampling.prior import EMRIKerrDomainPrior
 
             # columns (logm1, m2, a, p0, e0) as in the stock basis; the cut reads 2, 3, 4
             prior = EMRIKerrDomainPrior(
-                {i: uniform_dist(lo, hi) for i, (lo, hi) in enumerate(boxes)},
+                {i: UniformDistribution(lo, hi) for i, (lo, hi) in enumerate(boxes)},
                 a_index=2, p0_index=3, e0_index=4, xI_fill=1.0,
             )
             x = prior.rvs(size=100)  # (100, 5), every row inside the FEW domain

@@ -236,7 +236,10 @@ def env_resolve(var: str, default, cast=str):
         if low in _BOOL_FALSE:
             return False
         raise ValueError(f"Environment variable {var}={raw!r} is not a valid boolean.")
-    return cast(raw)
+    try:
+        return cast(raw)
+    except ValueError as error:
+        raise ValueError(f"Environment variable {var}={raw!r}: {error}") from error
 
 
 def env_is_set(var: str) -> bool:
@@ -844,12 +847,12 @@ class StockGlobalFit(GlobalFitSetup):
         Example:
             .. code-block:: python
 
-                from eryn.prior import uniform_dist
+                from eryn.priors import UniformDistribution
 
-                fit = erebor.blank(nwalkers=4, ntemps=2)
+                fit = erebor.blank(nwalkers=4, ntemps=1)
                 fit.add_branch(
                     "line", ndim=2,
-                    priors={0: uniform_dist(0.0, 1.0), 1: uniform_dist(-1.0, 1.0)},
+                    priors={0: UniformDistribution(0.0, 1.0), 1: UniformDistribution(-1.0, 1.0)},
                     signal_gen=my_line_template,   # fn(*params) -> DomainBase
                     moves=[my_line_move],          # fn(model, state)
                 )

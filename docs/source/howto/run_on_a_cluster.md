@@ -130,9 +130,20 @@ mpiexec -n "$SLURM_NTASKS" python -u my_fit.py
 - **Do not bind GPUs to tasks** (`--gpus-per-task`, `--gpu-bind`). lisatools gives each process its GPU, and for that
   each has to see all of them. If your cluster always binds, leave `GPUS` out: then each process takes the only
   one that it sees.
-- **Several computers:** `GPUS` lists those of *one* computer. Processes have to go to the computers in turn:
-  two computers with two GPUs each are `--nodes=2 --gres=gpu:2 --ntasks=5 --distribution=cyclic`, with
-  `GPUS=0,1`. This works, but depends on the MPI of the cluster. Get one computer running first.
+- **Several computers:** `GPUS` lists those of *one* computer. Processes have to go to the computers in turn, so
+  that each gets as many as it has GPUs, and one of them the saver. Two computers with two GPUs each are
+  `--nodes=2 --gres=gpu:2 --ntasks=5`, with `GPUS=0,1` and `NWALKERS=4`. "In turn" is said to the program that
+  starts the processes:
+
+  | | |
+  |---|---|
+  | `srun` | `#SBATCH --distribution=cyclic` |
+  | `mpiexec` of Open MPI | `mpiexec --map-by node -n 5 ...` |
+  | `mpiexec` of Intel MPI | `export I_MPI_JOB_RESPECT_PROCESS_PLACEMENT=0`, then `mpiexec -ppn 1 -n 5 ...` |
+
+  Without it, three computing processes land on the first computer, and the start stops with `3 compute ranks but
+  the per-node GPU pool [0, 1] supports at most 2`. Look at the table of the dry run below, inside the job, before you
+  use the GPUs: `node=` has to change from line to line. Get one computer running first.
 - `srun python -u my_fit.py` in place of `mpiexec` is what some clusters want.
 
 **Check the job without a GPU.** With `GF_LAYOUT_DRY_RUN=1`, `run_global.py` prints who would do what, and
@@ -265,7 +276,7 @@ If one process fails, it stops all others, and the others print errors as well. 
 |---|---|---|
 | `OutOfMemoryError` | the memory of the GPU is full | see [Memory](#memory) |
 | `Killed`, `oom-kill` | the main memory is full | fewer processes on a computer, `--mem=0`, or leave out the EMRIs |
-| `... compute ranks but the per-node GPU pool [0] supports at most 1` | more processes than GPUs plus one | `-n` is the number of GPUs plus one |
+| `... compute ranks but the per-node GPU pool [0] supports at most 1` | more processes than GPUs plus one; or, on several computers, processes that do not go to them in turn | `-n` is the number of GPUs plus one; [the placement](#2-the-job-script) |
 | `nwalkers=4 is not divisible by the 3 compute ranks` | | take a multiple |
 | `device pool ids ... index the inherited CUDA_VISIBLE_DEVICES` | Slurm shows each process only its own GPU | no `--gpus-per-task`, or leave `GPUS` out |
 | `This process drives 4 GPUs ... works with one GPU per process only` | too few processes: one has got all GPUs | start one for each GPU, and one more |

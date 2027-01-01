@@ -336,7 +336,7 @@ def check_store_shape(backend, nwalkers, engine_ntemps, ntemps, nleaves, backend
         backend_path: Store path, quoted into the message.
 
     Raises:
-        ValueError: One of the numbers differs. The message has every one that does.
+        ValueError: One of the numbers differs, or the branches do. The message has every difference.
     """
     with backend.open() as f:
         group = f[backend.name]
@@ -346,6 +346,8 @@ def check_store_shape(backend, nwalkers, engine_ntemps, ntemps, nleaves, backend
                         if "ntemps" in sub.attrs}
     found = [] if stored_walkers == int(nwalkers) else [
         f"{stored_walkers} walkers, and this run has {int(nwalkers)} (general.nwalkers, NWALKERS)"]
+    found += [f"the branch {name!r}, and this run has none" for name in stored_leaves if name not in nleaves]
+    found += [f"no branch {name!r}, and this run has one" for name in nleaves if name not in stored_leaves]
     if stored_engine != int(engine_ntemps):
         found.append(f"{stored_engine} temperatures, and this run has {int(engine_ntemps)} (general.ntemps, NTEMPS)")
     for what, field, stored, now in (("temperatures", "ntemps", stored_temps, ntemps),
@@ -358,7 +360,7 @@ def check_store_shape(backend, nwalkers, engine_ntemps, ntemps, nleaves, backend
             found.append(f"{number} {what} for {name!r}, and this run has {int(now[name])} ({name}.{field})")
     if found:
         raise ValueError(
-            f"Cannot resume {backend_path!r}: it was made with {'; with '.join(found)}. These numbers are fixed "
+            f"Cannot resume {backend_path!r}: it was made with {'; with '.join(found)}. These are fixed "
             "for the life of a store. Set them back, or start a new store in another folder "
             "(general.file_store_dir, FILE_STORE_DIR).")
 

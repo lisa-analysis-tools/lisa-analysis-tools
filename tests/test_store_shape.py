@@ -4,6 +4,7 @@ import hashlib
 import tempfile
 import unittest
 
+from eryn.priors import UniformDistribution
 from lisatools.globalfit.stock import erebor
 from tests._orbits import small_orbits
 
@@ -59,6 +60,14 @@ class StoreShapeTest(unittest.TestCase):
             for _ in fit(2).sample(iterations=1):
                 pass
             self.assertRegex(self.refused(fit(3)), r"2 temperatures, and this run has 3 \(general\.ntemps")
+
+    def test_kinds_of_sources(self):
+        fit = self.fit()
+        fit.remove_branch("galfor")
+        self.assertRegex(self.refused(fit), "the branch 'galfor', and this run has none.*new store")
+        fit = self.fit()
+        fit.add_branch("mine", ndim=1, priors={0: UniformDistribution(0.0, 1.0)}, moves=[lambda model, state: state])
+        self.assertRegex(self.refused(fit), "no branch 'mine', and this run has one")
 
     def test_the_same_numbers_go_on(self):
         self.assertEqual(len(list(self.fit().sample(iterations=1))), 1)

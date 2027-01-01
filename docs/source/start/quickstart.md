@@ -23,7 +23,9 @@ print(f"LISA is most sensitive near {1e3 * f[best]:.0f} mHz, at a strain of {cur
 ```
 
 `LISASens` is the usual curve, averaged over the sky. `scirdv1` is the noise level of the mission
-requirements. Other levels, such as `sangria`, are in `lisatools.detector`.
+requirements. Other levels, such as `sangria`, are in `lisatools.detector`. This is the instrument alone.
+`stochastic_params=(3.15e7,)` adds the many galactic binaries that cannot be told apart, for a year of
+data: see [Sensitivity](../user/sensitivity.rst).
 
 ## 2. The signal of a galactic binary
 
