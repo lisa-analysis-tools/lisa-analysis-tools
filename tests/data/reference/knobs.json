@@ -1648,7 +1648,7 @@
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('GPU_BACKEND', 'auto', str)"
  ],
  "HOT_ROWS_EVERY": [
-  "src/lisatools/globalfit/stock/erebor/fit.py: env_default('HOT_ROWS_EVERY', 1, int)"
+  "src/lisatools/globalfit/stock/erebor/fit.py: env_default('HOT_ROWS_EVERY', 10, int)"
  ],
  "INCLUDE_NOISE": [
   "src/lisatools/globalfit/stock/erebor/variants/blank.py: env_default('INCLUDE_NOISE', False, bool)"
