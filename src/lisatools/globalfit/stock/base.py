@@ -750,7 +750,7 @@ class StockGlobalFit(GlobalFitSetup):
             # Nobody would read it here
             if hasattr(self.general, name):
                 raise AttributeError(f"{name!r} is a setting of fit.general. Write fit.general.{name} = ...")
-            if close := did_you_mean(name, type(self)._HEADLINE_KNOBS):
+            if close := did_you_mean(name, type(self)._HEADLINE_KNOBS, cutoff=0.9):
                 raise AttributeError(f"{type(self).__name__} has no setting {name!r}.{close}")
         super().__setattr__(name, value)
 

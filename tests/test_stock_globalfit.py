@@ -315,10 +315,10 @@ class PickleTest(unittest.TestCase):
 
     def test_roundtrip_after_mutation(self):
         fit = erebor.get_stock("gb_no_fg", nwalkers=13)
-        fit.gb.a_lims = [1e-25, 1e-20]
+        fit.gb.A_lims = [1e-25, 1e-20]
         fit.add_move("rj_fstat_mcmc", branch="gb", stage="gb_pe")
         clone = self._roundtrip(fit)
-        self.assertEqual(clone.gb.a_lims, [1e-25, 1e-20])
+        self.assertEqual(clone.gb.A_lims, [1e-25, 1e-20])
 
 
 class RankWiringLifetimeTest(unittest.TestCase):

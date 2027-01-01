@@ -195,9 +195,9 @@ class Setup:
         self.df = 1.0 / self.Tobs
 
 
-def did_you_mean(name: str, names) -> str:
+def did_you_mean(name: str, names, cutoff: float = 0.7) -> str:
     """``" Did you mean 'ntemps'?"`` for a name that is close to one of ``names``, else ``""``."""
-    close = difflib.get_close_matches(name, names, n=1, cutoff=0.7)
+    close = difflib.get_close_matches(name, names, n=1, cutoff=cutoff)
     return f" Did you mean {close[0]!r}?" if close else ""
 
 
