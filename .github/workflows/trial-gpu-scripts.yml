@@ -1,0 +1,40 @@
+# Trial, not for merging: the programs of the GPU check, run on the CPU with the second round of changes.
+name: Trial, the GPU scripts on a CPU
+on:
+  push:
+    branches: [trial-gpu-scripts]
+permissions:
+  contents: read
+jobs:
+  scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults: {run: {shell: bash}}
+    env: {GIT_PULL: "0", SKIP_FEW: "1", CMAKE_BUILD_PARALLEL_LEVEL: "4", OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MPLBACKEND: Agg, JAX_PLATFORMS: cpu}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {path: LISAanalysistools, fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12"}
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config
+      - run: |
+          git -C LISAanalysistools checkout -q -B dev
+          for x in "GPUBackendTools spline" "Eryn dev" "BBHx dev" "GBGPU dev"; do
+            set -- $x
+            git clone -q -b batch-2 "https://github.com/lisa-analysis-tools/$1.git"; git -C "$1" checkout -q -B "$2"
+          done
+          bash LISAanalysistools/install.sh && python -m pip install pytest mpi4py
+      - if: always()
+        working-directory: LISAanalysistools
+        run: python -W ignore gpu_check/known_binaries.py cpu
+      - if: always()
+        working-directory: LISAanalysistools
+        run: python -W ignore gpu_check/warm_density.py
+      - if: always()
+        working-directory: LISAanalysistools
+        run: python -W ignore gpu_check/waveform_gpu.py cpu
+      - if: always()
+        working-directory: LISAanalysistools
+        run: python -W ignore gpu_check/swap_prices.py cpu | grep -E '^==|NOT OK'
