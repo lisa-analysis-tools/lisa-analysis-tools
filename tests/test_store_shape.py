@@ -1,10 +1,15 @@
-"""Continuing a run with another number of walkers, temperatures or places is refused, with both numbers."""
+"""Continuing a run is refused with another number of walkers, temperatures or places, with both numbers,
+and with a foreground that the prior does not allow."""
 
 import hashlib
+import os
+import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import h5py
+import numpy as np
 
 from eryn.priors import UniformDistribution
 from lisatools.globalfit.stock import erebor
@@ -63,6 +68,27 @@ class StoreShapeTest(unittest.TestCase):
             for _ in fit(2).sample(iterations=1):
                 pass
             self.assertRegex(self.refused(fit(3)), r"2 temperatures, and this run has 3 \(general\.ntemps")
+
+    def test_a_foreground_outside_the_prior(self):
+        """The limits are narrower than those of the store. One hot walker is enough."""
+        with tempfile.TemporaryDirectory(prefix="gf_shape_") as folder:
+            shutil.copytree(self.folder, folder, dirs_exist_ok=True)
+
+            def fit():
+                fit = self.fit()
+                fit.general.file_store_dir = folder
+                return fit
+
+            first = fit()
+            first.build()
+            with h5py.File(first.general_info.main_file_path, "a") as store:
+                store["global_fit/sub_backend/galfor/chain"][-1, :, :, 0, 4] = np.log10(2e-3)
+                store["global_fit/sub_backend/galfor/chain"][-1, -1, 2, 0, 4] = np.log10(3.4e-4)
+            with mock.patch.dict(os.environ, GALFOR_F2_PRIOR="0.8e-3,1e-2"):
+                message = self.refused(fit())
+            self.assertRegex(message, r"1 of the 8 positions .* outside the limits of the prior")
+            self.assertIn("GALFOR_F2_PRIOR", message)
+            fit().prepare()
 
     def test_kinds_of_sources(self):
         fit = self.fit()

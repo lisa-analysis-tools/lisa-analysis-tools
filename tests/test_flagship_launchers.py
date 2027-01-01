@@ -773,8 +773,7 @@ class EveryOtherKnobIsTheNineMonthsTest(unittest.TestCase):
     def test_the_v930_production_defaults_hold_everywhere(self):
         line = {"EMRI_TRAJ_WORKERS": "8", "MBH_WINDOW_DECIMATE": "2",
                 "SOBBH_CHECK_LL": "0", "MBH_CHECK_LL": "0", "EMRI_CHECK_LL": "0",
-                "GF_PERSIST_STAGE_START": "1", "GB_LADDER_HOT_RATIO": "1.35",
-                "GB_LADDER_HOT_FROM": "10", "GB_LADDER_PIN_LAST": "0",
+                "GF_PERSIST_STAGE_START": "1",
                 "GB_SEARCH_STAGES": "1,2", "GB_SEARCH_1_SOURCE_EVERY": "1",
                 "GB_SEARCH_2_SOURCE_EVERY": "1", "GB_SEARCH_2_NOISE_MODE": "cycle_end",
                 "GB_SEARCH_2_RESET_VALVES": "1", "STAGE_REPLICA_PE": "0", "GALFOR_RATCHET": "0",

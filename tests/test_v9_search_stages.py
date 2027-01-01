@@ -1284,12 +1284,21 @@ class GalforKneePriorTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             _check(low, _windows("galfor"), "GALFOR_START_PARAMS")
 
-    def test_alpha_is_untouched_by_the_knee_ruling(self):
+    def test_a_pin_of_a_run_with_wider_limits_is_refused_with_the_reason(self):
+        from lisatools.globalfit.warmstart.noise_pin import _check, _windows
+
+        pin = [1e-44, 3.0e-3, 1.6, 5.1e-4, 7.2e-4]
+        _check(pin, _windows("galfor"), "GALFOR_START_PARAMS")
+        with env(GALFOR_F2_PRIOR="0.8e-3,1e-2"), self.assertRaises(SystemExit) as cm:
+            _check(pin, _windows("galfor"), "GALFOR_START_PARAMS")
+        self.assertIn("GALFOR_F2_PRIOR", str(cm.exception))
+
+    def test_the_slope_goes_to_twenty(self):
         from lisatools.globalfit.stock.erebor.noise import (
             GALFOR_BASIS, GALFOR_PRIOR_RANGE)
 
         self.assertEqual(GALFOR_PRIOR_RANGE[GALFOR_BASIS.index("alpha")],
-                         (1e-3, 5.0))
+                         (1e-3, 20.0))
 
 
 class NoisePinSeedingTest(unittest.TestCase):

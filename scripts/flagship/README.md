@@ -79,7 +79,10 @@ table + template build (the test suite runs it too).
 An export that only repeats the library default is left out: the comment
 `# KNOB=value is the library default and not exported here.` marks its place. It can
 still be set on the launch line (`KNOB=value ./scripts/flagship/submit_gf_<run>.sh`);
-for one run, use `extra_exports` in `runs.py`.
+for one run, use `extra_exports` in `runs.py`. `GALFOR_ALPHA_MAX` and `GALFOR_FK_PRIOR`
+are the exception: they are library defaults and still exported, next to the other limits
+of the foreground prior (`GALFOR_F1_PRIOR`, `GALFOR_F2_PRIOR`), because stored runs are
+continued with them.
 
 ## Launching
 

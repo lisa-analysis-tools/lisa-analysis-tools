@@ -2,11 +2,12 @@
 
 import os
 import unittest
+import warnings
 from unittest import mock
 
 import numpy as np
 
-from lisatools.globalfit.stock import erebor
+from lisatools.globalfit.stock import base, erebor
 from lisatools.globalfit.stock.erebor.variants.gb_no_fg import default_gb_ladder
 
 
@@ -41,6 +42,18 @@ class LadderTest(unittest.TestCase):
         want = 1 / 1.2 ** np.arange(24)
         want[-1] = 1e-4
         np.testing.assert_array_equal(default_gb_ladder(24), want)
+
+    def test_three_settings_of_old_launchers_are_named(self):
+        """They never had an effect. A script that still sets them gets one warning for each."""
+        old = {"GB_LADDER_HOT_RATIO": "1.35", "GB_LADDER_HOT_FROM": "10", "GB_LADDER_PIN_LAST": "0"}
+        with mock.patch.dict(os.environ, old), mock.patch.object(base, "_REMOVED_ENV_WARNED", set()), \
+                warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            erebor.get_stock("gb_no_fg")
+        said = [str(w.message) for w in seen if "GB_LADDER_" in str(w.message)]
+        self.assertEqual(len(said), 3, said)
+        for name in old:
+            self.assertTrue(any(s.startswith(f"{name}=") and "has no effect" in s for s in said), name)
 
 
 if __name__ == "__main__":

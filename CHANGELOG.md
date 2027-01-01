@@ -219,6 +219,10 @@ These lines concern things that were never in a released version.
 - More than three months of data: the signal heterodyne takes a point in time for every 35 hours, not
   64 in all (`sighet_nt_layer`). For a year of data its errors are 14 times smaller, in the same time.
   (#161)
+- The slope alpha of the galactic foreground goes up to 20, as in the long runs. It was 5.
+  `GALFOR_ALPHA_MAX` still changes it, and a run that was started with 5 can be continued.
+- A run is refused when you continue it with narrower limits for the foreground, and a walker lies outside
+  them. It used to go on without a word. The message has the variables to look at.
 - `import lisatools` no longer switches JAX to 64-bit numbers. If you use JAX yourself, call
   `lisatools.jax.configure_jax()` first. (#113)
 - Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)
@@ -234,6 +238,8 @@ These lines concern things that were never in a released version.
 
 - The mid-iteration checkpoint of the global fit (`general.midit_checkpoint`). A run goes on from the
   last row of its store. (#108)
+- `GB_LADDER_HOT_RATIO`, `GB_LADDER_HOT_FROM` and `GB_LADDER_PIN_LAST`. They had no effect in any ready-made
+  fit, and a warning says so if one is set. The temperatures are the same as before.
 
 **Fixed**
 

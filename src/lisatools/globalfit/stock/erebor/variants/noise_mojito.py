@@ -324,7 +324,7 @@ class MojitoNoiseGalForGlobalFit(MojitoNoiseGlobalFit):
       no "true" ``(amp, fk, alpha, f_1, f_2)`` for a real GB residual, so a
       galfor parameter offset here is a statement about model adequacy, not
       about recovery. Watch whether ``alpha`` rails at its cap
-      (``GALFOR_ALPHA_MAX``): a railed slope means the tanh form cannot take
+      (20, or ``GALFOR_ALPHA_MAX``): a railed slope means the tanh form cannot take
       the confusion's shape.
 
     Usage::
