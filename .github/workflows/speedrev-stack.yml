@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: { cuda: [{ v: 13-0, d: "13.0", archs: "75 80 90" }, { v: 12-4, d: "12.4", archs: "70 80" }] }
+      matrix: { cuda: [{ v: 13-0, d: "13.0", archs: "80 90" }, { v: 12-4, d: "12.4", archs: "80" }] }
     defaults: { run: { shell: bash } }
     env: { V: "${{ matrix.cuda.v }}", CUDA: "/usr/local/cuda-${{ matrix.cuda.d }}" }
     steps:
@@ -40,17 +40,32 @@ jobs:
               -I/w/lat_$1/src/lisatools/cutils -I/w/gbt/src/gpubackendtools/cutils -I/w/gbgpu_$1/src/gbgpu/cutils -I/w/bbhx_$1/src/bbhx/cutils -I/usr/include/lapacke -c $2 -o $3 > $3.log 2>&1 || grep -m5 error $3.log; grep -i "warning" $3.log | sort | uniq -c | head -5; }
           for s in old new; do
             C=/w/lat_$s/src/lisatools/cutils
-            for f in lat_tdi_on_the_fly lat_spline_tdi_waveform Detector sobbh_lookup_kernel LISAResponse; do one $s $C/$f.cu $s.$f.o & done; wait
-            one $s /w/gbgpu_$s/src/gbgpu/cutils/gb_tdi_on_the_fly.cu $s.gb_tdi_on_the_fly.o &
+            for f in lat_tdi_on_the_fly lat_spline_tdi_waveform Detector; do one $s $C/$f.cu $s.$f.o & done
             one $s /w/bbhx_$s/src/bbhx/cutils/sobbh_tdi_on_the_fly.cu $s.sobbh_tdi_on_the_fly.o & wait
-          done
-          one new /w/gbt/src/gpubackendtools/cutils/Interpolate.cu Interpolate.o
-          ls -la *.o
-          A=($(echo ${{ matrix.cuda.archs }})); for a in "${A[@]}"; do
-            for s in old new; do
-              nvcc -ccbin g++ -Xcompiler -fPIC -dlink --generate-code=arch=compute_$a,code=[sm_$a] $s.lat_tdi_on_the_fly.o $s.Detector.o $s.gb_tdi_on_the_fly.o Interpolate.o -o $s.dlink.$a.o > $s.dlink.$a.log 2>&1; echo "dlink $s $a: $?"; head -5 $s.dlink.$a.log
-            done
-          done
+          done > build.txt 2>&1
+          one new /w/gbt/src/gpubackendtools/cutils/Interpolate.cu Interpolate.o >> build.txt 2>&1; ls *.o
+          # a small program: does the linker count the stack of a virtual function that is called through its base?
+          mkdir toy; cat > toy/a.h <<'H'
+          struct B { __device__ virtual double f(double x, int n); int k; };
+          struct D : B { __device__ double f(double x, int n) override; };
+          struct S : B { __device__ double f(double x, int n) override; };
+          __device__ double call(B *b, double x, int n);
+          H
+          cat > toy/call.cu <<'H'
+          #include "a.h"
+          __device__ double B::f(double x, int n) { return 0.0; }
+          __noinline__ __device__ double call(B *b, double x, int n) { return b->f(x, n) + 1.0; }
+          H
+          cat > toy/kernel.cu <<'H'
+          #include "a.h"
+          __device__ double D::f(double x, int n) { volatile double w[200]; for (int i = 0; i < 200; i++) w[i] = x * i; double s = 0; for (int i = 0; i < n; i++) s += w[(i * 7) % 200]; return s; }
+          __device__ double S::f(double x, int n) { return x * n; }
+          __global__ void large(double *o, int n) { D d; d.k = 1; o[0] = call(&d, o[1], n); }
+          __global__ void small(double *o, int n) { S d; d.k = 1; o[0] = call(&d, o[1], n); }
+          __device__ double rec(double x, int n) { volatile double w[10]; w[n % 10] = x; return n < 1 ? x : rec(w[(n + 1) % 10] + w[n % 10], n - 1) * 2; }
+          __global__ void recursion(double *o, int n) { o[0] = rec(o[1], n); }
+          int main() { double *o = nullptr; large<<<1, 1>>>(o, 3); small<<<1, 1>>>(o, 3); recursion<<<1, 1>>>(o, 3); return 0; }
+          H
           cat > stack.py <<'PY'
           import re, subprocess, sys
           def info(o, arch):
@@ -58,21 +73,29 @@ jobs:
               frame, least = {}, {}
               for m in re.finditer(r"function: ([^\s(]+)[^\n]*?\n?[^\n]*?frame size: (0x[0-9a-f]+|\d+)", e): frame[m[1]] = int(m[2], 0)
               for m in re.finditer(r"function: ([^\s(]+)[^\n]*?\n?[^\n]*?min stack size: (0x[0-9a-f]+|\d+)", e): least[m[1]] = int(m[2], 0)
-              return frame, least, e
+              return frame, least
           def short(n): return subprocess.run(["c++filt", n], capture_output=True, text=True).stdout.split("(")[0].strip()[-80:]
-          keep = re.compile("xI0")
-          for arch in sys.argv[1:]:
-              print(f"\n== sm_{arch}: bytes of stack of each function, old -> new (frame; least needed)")
-              for f in ("lat_tdi_on_the_fly", "Detector", "lat_spline_tdi_waveform", "sobbh_lookup_kernel", "LISAResponse", "gb_tdi_on_the_fly", "sobbh_tdi_on_the_fly", f"dlink.{arch}"):
-                  (f0, l0, e0), (f1, l1, e1) = (info(f"{s}.{f}.o", f"sm_{arch}") for s in ("old", "new"))
-                  if not f1: print(f, "no frames read; attributes:", sorted(set(re.findall(r"EIATTR_\w+", e1)))[:30]); continue
-                  for n in sorted(set(f0) | set(f1), key=short):
-                      a, b = (f0.get(n), l0.get(n)), (f1.get(n), l1.get(n))
-                      if (a[0] or b[0] or a[1] or b[1]): print(f"{f:26s} {short(n):80s} {a[0]} -> {b[0]};  {a[1]} -> {b[1]}")
+          arch, pairs = sys.argv[1], [x.split(",") for x in sys.argv[2:]]
+          for old, new in pairs:
+              (f0, l0), (f1, l1) = info(old, f"sm_{arch}"), info(new, f"sm_{arch}")
+              print(f"\n== sm_{arch} {old} -> {new}: bytes of stack of each function (frame; for a kernel: what the linker found for everything below it)")
+              for n in sorted(set(f0) | set(f1), key=short):
+                  print(f"{short(n):80s} {f0.get(n)} -> {f1.get(n)};  {l0.get(n)} -> {l1.get(n)}")
           PY
-          /opt/python/cp312-cp312/bin/python stack.py ${{ matrix.cuda.archs }}
-          cuobjdump -elf -arch sm_80 new.lat_tdi_on_the_fly.o 2>/dev/null | grep -A3 -m3 "FRAME_SIZE\|STACK" | head -20
-          mkdir -p out; cp *.log out/; for s in old new; do cuobjdump -elf -arch sm_80 $s.lat_tdi_on_the_fly.o > out/$s.lat.elf.txt; cuobjdump -sass -arch sm_80 $s.lat_tdi_on_the_fly.o > out/$s.lat.sass.txt; done
+          for a in ${{ matrix.cuda.archs }}; do
+            D=(-ccbin g++ -Xcompiler -fPIC --generate-code=arch=compute_$a,code=[sm_$a])
+            nvcc "${D[@]}" -rdc=true -O3 -c toy/call.cu -o toy/call.$a.o; nvcc "${D[@]}" -rdc=true -O3 -c toy/kernel.cu -o toy/kernel.$a.o
+            nvcc "${D[@]}" -dlink toy/call.$a.o toy/kernel.$a.o -o toy/dlink.$a.o; echo "toy $a: $?"
+            nvcc "${D[@]}" -O3 toy/call.$a.o toy/kernel.$a.o -o toy/prog.$a -lcudart_static -ldl -lrt -lpthread 2>&1 | head -5
+            for s in old new; do
+              nvcc "${D[@]}" -dlink $s.lat_tdi_on_the_fly.o $s.Detector.o $s.lat_spline_tdi_waveform.o Interpolate.o -o $s.lat.$a.o 2>&1 | head -10
+              nvcc "${D[@]}" -dlink $s.lat_tdi_on_the_fly.o $s.Detector.o $s.sobbh_tdi_on_the_fly.o Interpolate.o -o $s.bbhx.$a.o 2>&1 | head -10
+            done
+            /opt/python/cp312-cp312/bin/python stack.py $a toy/dlink.$a.o,toy/dlink.$a.o old.lat.$a.o,new.lat.$a.o old.bbhx.$a.o,new.bbhx.$a.o
+          done
+          cuobjdump -elf -arch sm_80 toy/dlink.80.o | grep -iE "stack|EIATTR" | sort | uniq -c | head -40
+          cuobjdump -elf -arch sm_80 toy/dlink.80.o | grep -A4 -iE "MIN_STACK|MAX_STACK" | head -40
+          mkdir -p out; cp build.txt out/; cuobjdump -elf -arch sm_80 toy/dlink.80.o > out/toy.elf.txt; cuobjdump -elf -arch sm_80 new.lat.80.o > out/lat.elf.txt; cuobjdump -sass -arch sm_80 toy/dlink.80.o > out/toy.sass.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: { name: "stack-${{ matrix.cuda.v }}", path: /w/out }
