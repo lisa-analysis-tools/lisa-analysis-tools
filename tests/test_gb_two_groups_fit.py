@@ -26,7 +26,10 @@ class RecoveryTest(unittest.TestCase):
         GB_INMODEL_PROPOSAL="observable", GB_INMODEL_OBSERVABLE_EIGEN="axis", GB_CHOL_CACHE="1",
         GB_INFOMAT_PER_BLOCK="1", SIGHET_INFOMAT_ENGINE="lookup", GB_RJ_GROUPED_INMODEL="1",
         GB_INMODEL_REPEATS_NEWBORN="25", GB_INMODEL_REPEATS_SURVIVOR="25", GB_PE_RJ_REPLACE="0",
-        GB_OPT_SNR_LIMIT="0", GB_LEAF_CAP_START="", GB_SIGHET_TRUST_PHASE_C="0", GB_RJ_PHASE_MAXIMIZE="0")
+        GB_OPT_SNR_LIMIT="0", GB_LEAF_CAP_START="", GB_SIGHET_TRUST_PHASE_C="0", GB_RJ_PHASE_MAXIMIZE="0",
+        # No exchange between the chains: _assertChainsGive takes them as independent. With exchange in
+        # every iteration (the default since January 2027) its error is half the scatter between seeds.
+        GB_RUN_FANCY_TEMPERING="0")
     WALKERS, ROWS, BURN = 4, 6, 2
 
     @classmethod
