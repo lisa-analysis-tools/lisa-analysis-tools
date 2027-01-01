@@ -29,19 +29,18 @@ branch is the same shared code the specialized variant runs:
 * **GB** = the ``gb_no_fg`` setup (``prepare_gb_branch`` + ``setup_gb_moves``:
   chunked-het WDM likelihood with the sig-het in-model engine, catalogue
   true-point seeding in ``GB_MODE=pe``, dynamic ``nleaves_max``), with the GB
-  band widened to ``[1e-4, 2.5e-2]`` Hz by default (``GB_MIN_FREQ`` /
-  ``GB_MAX_FREQ``; the launchers use ``[5.5e-4, 2.2e-2]``). The driver sets
+  band widened to ``[5.5e-4, 2.2e-2]`` Hz by default (``GB_MIN_FREQ`` /
+  ``GB_MAX_FREQ``). The driver sets
   ``GB_MODE=search`` (zero-leaf start, RJ births).
 * **VGB** = the ``vgb`` setup (``prepare_vgb_branch`` + ``setup_vgb_moves``):
   fixed-dimensional verification binaries, ``vgb_pe`` (+ ``vgb_ridge_gibbs``).
 * **PSD / galfor** = the ``noise`` setup (``prepare_psd_branch`` /
   ``prepare_galfor_branch`` + ``noise_sensitivity_init_kwargs`` threading the
   per-branch noise-model choice onto the CompositeSensitivityBackend); each
-  branch gets its own ``PSDMove`` (``psd_pe``, ``galfor_pe``). With
-  ``UNEQUAL_ARM=1`` (the launchers' setting) the instrument component is
-  :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise` fed by the NOISE
-  brick's per-link delays; the class default (``0``) keeps the equal-arm
-  component.
+  branch gets its own ``PSDMove`` (``psd_pe``, ``galfor_pe``). The instrument
+  component is :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise`, with
+  the per-link delays of the mojito NOISE brick or else of the run's orbits;
+  ``UNEQUAL_ARM=0`` selects the equal-arm component.
 * **MBH / EMRI / SOBBH** = the shared
   :mod:`~lisatools.globalfit.stock.erebor.source_runtime` setup (identical to
   ``full_year_combined``): engine-side ``SourceSignalGen`` residual
@@ -94,6 +93,8 @@ from ..noise import (
     GalForSetup,
     PSDSetup,
     noise_sensitivity_init_kwargs,
+    uses_unequal_arms,
+    wire_unequal_arm_psd,
     prepare_galfor_branch,
     prepare_psd_branch,
 )
@@ -158,16 +159,15 @@ class AllSourcesGBSettings(GBNoFgGBSettings):
 
     Attributes:
         min_freq: GB band floor [Hz] before the inward layer snap. Env
-            ``GB_MIN_FREQ``. Default ``1e-4``; launchers ``5.5e-4``.
-        max_freq: GB band ceiling [Hz]. Env ``GB_MAX_FREQ``. Default
-            ``2.5e-2``; launchers ``2.2e-2``.
+            ``GB_MIN_FREQ``. Default ``5.5e-4``.
+        max_freq: GB band ceiling [Hz]. Env ``GB_MAX_FREQ``. Default ``2.2e-2``.
     """
 
     min_freq: float = dataclasses.field(
-        default_factory=env_default("GB_MIN_FREQ", 1e-4, float)
+        default_factory=env_default("GB_MIN_FREQ", 5.5e-4, float)
     )
     max_freq: float = dataclasses.field(
-        default_factory=env_default("GB_MAX_FREQ", 2.5e-2, float)
+        default_factory=env_default("GB_MAX_FREQ", 2.2e-2, float)
     )
 
 
@@ -199,8 +199,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
             the mojito flip); ``None`` derives the grid from ``tobs_target``.
             The production driver clears it when ``TOBS_TARGET`` is set.
         nt: Fixed WDM time-layer count. Default ``2160``; cleared likewise.
-        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``1e-4``;
-            launchers ``2.5e-4``.
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``2.5e-4``.
         max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``2.5e-2``;
             launchers ``2.5e-2``.
         window_tukey_alpha: Tukey window parameter. Default ``0.0``
@@ -260,19 +259,18 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
             absolute epoch [s]. Env ``GALFOR_MODULATION_T0``. Default
             ``None``; launchers ``data``.
         coarse_Q: Coarse WDM noise-likelihood factor (``1`` = off). Env
-            ``COARSE_Q``. Default ``8``; launchers ``1``.
-        coarse_gpu_mode: Coarse-likelihood mode. Env ``COARSE_GPU_MODE``.
-            Default ``"delayed_acceptance"`` (exact two-stage); launchers
-            ``off``.
-        unequal_arm: Use :class:`~lisatools.sensitivity.UnequalArmInstrumentNoise`
-            with the NOISE brick's six link delays (mojito only). Env
-            ``UNEQUAL_ARM``. Default ``False``; launchers ``1``.
-        unequal_arm_stride: Decimation of the 2.5 s per-link delay table.
+            ``COARSE_Q``. Default ``1``.
+        coarse_gpu_mode: Coarse-likelihood mode. Env ``COARSE_GPU_MODE``. Default ``"off"``.
+        unequal_arm: Model the instrument noise with the real length of each arm
+            (:class:`~lisatools.sensitivity.UnequalArmInstrumentNoise`). The light
+            travel times come from the mojito NOISE brick, or from the run's
+            orbits when the data have no such table; synthetic noise is drawn
+            with the same ones. Env ``UNEQUAL_ARM``. Default ``True``.
+        unequal_arm_stride: Decimation of the brick's 2.5 s delay table.
             Env ``UNEQUAL_ARM_STRIDE``. Default ``200``; launchers ``200``.
         wdm_psd_method: Backend-wide WDM PSD evaluation: ``None`` (the
             backend's exact ``"fold"``), ``"layer_constant"`` or
-            ``"layer_calibrated"``. Env ``WDM_PSD_METHOD``. Default ``None``;
-            launchers ``layer_calibrated``.
+            ``"layer_calibrated"``. Env ``WDM_PSD_METHOD``. Default ``"layer_calibrated"``.
         fit_sgwb: Add a power-law ``sgwb`` branch fit with psd / galfor. Env
             ``FIT_SGWB``. Default ``False`` (the stock data processors inject
             no SGWB).
@@ -300,7 +298,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # (1.3874 measured, 0.21% agreement). MIN_FREQ=4e-4 -> layer 3 predicts
     # alpha -> 1.049.
     min_freq: float = dataclasses.field(
-        default_factory=env_default("MIN_FREQ", 1e-4, float)
+        default_factory=env_default("MIN_FREQ", 2.5e-4, float)
     )
     max_freq: float = dataclasses.field(
         default_factory=env_default("MAX_FREQ", 2.5e-2, float)
@@ -419,14 +417,11 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
         default_factory=env_default("GALFOR_MODULATION_T0", None, str)
     )
 
-    # --- coarse real-WDM noise likelihood: ON BY DEFAULT here (user ruling
-    #     2026-08-28, "make the coarse the default ... faster PSD fitting is
-    #     always good"). Overrides the EreborGeneralSettings defaults, which
-    #     stay off/1 -- the noise-only variants REFUSE a coarse mode (they use
-    #     the CPU backend-replacement path), so this must not move on the
-    #     shared base.
+    # --- coarse real-WDM noise likelihood: OFF by default since 2.0, as in
+    #     the 9- to 24-month runs (it was on here from 2026-08-28). Switch it
+    #     on with COARSE_Q=8 COARSE_GPU_MODE=delayed_acceptance.
     #
-    #     Mode is `delayed_acceptance` in EVERY stage (user ruling
+    #     `delayed_acceptance` is the mode to use in EVERY stage (user ruling
     #     2026-08-28, accuracy over speed: "make sure accuracy is right since
     #     it is really a small part of the time"). DA is EXACT -- stage 1
     #     screens on the coarse surrogate, stage 2 corrects with the exact
@@ -446,23 +441,20 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     #     Every noise move republishes the exact FINE covariance before it
     #     returns, in BOTH modes, so source moves never see coarse state.
     #
-    #     COARSE_Q=8 matches the probe leg so the configuration that gets
-    #     measured is the configuration that ships; scripts/noise/coarse_q_scan.py
+    #     COARSE_Q=8 is the value that was measured; scripts/noise/coarse_q_scan.py
     #     tunes it (bigger Q = cheaper surrogate but lower stage-1 survival,
     #     which costs efficiency, never correctness).
-    #     Off switch: COARSE_GPU_MODE=off (or COARSE_Q=1).
-    coarse_Q: int = dataclasses.field(default_factory=env_default("COARSE_Q", 8, int))
+    coarse_Q: int = dataclasses.field(default_factory=env_default("COARSE_Q", 1, int))
     coarse_gpu_mode: str = dataclasses.field(
-        default_factory=env_default("COARSE_GPU_MODE", "delayed_acceptance", str)
+        default_factory=env_default("COARSE_GPU_MODE", "off", str)
     )
 
-    # --- unequal-arm instrument noise (env UNEQUAL_ARM=1) ---
-    # Swap the equal-arm InstrumentNoise for UnequalArmInstrumentNoise, the
-    # six link light travel times read from the mojito NOISE brick's /ltts
-    # group and averaged per WDM time column (LinkDelayTable). Mojito data
-    # only: synthetic/sangria carry no delay table and are refused loudly.
+    # --- unequal-arm instrument noise (env UNEQUAL_ARM) ---
+    # The six link light travel times come from the mojito NOISE brick's /ltts
+    # group, else from the run's orbits (stock/erebor/noise.py::
+    # wire_unequal_arm_psd), and are averaged per WDM time column.
     unequal_arm: bool = dataclasses.field(
-        default_factory=env_default("UNEQUAL_ARM", False, bool)
+        default_factory=env_default("UNEQUAL_ARM", True, bool)
     )
     # Decimation of the tabulated per-link delays (brick tabulates one sample
     # per 2.5 s; the delays vary on month timescales).
@@ -475,7 +467,7 @@ class AllSourcesGeneralSettings(EreborGeneralSettings):
     # calibrates the ~200x cheaper layer-center evaluation; see
     # sensitivity.py for its validity self-check).
     wdm_psd_method: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("WDM_PSD_METHOD", None, str)
+        default_factory=env_default("WDM_PSD_METHOD", "layer_calibrated", str)
     )
 
     # --- opt-in SGWB branch (env FIT_SGWB=1) ---
@@ -554,8 +546,8 @@ class AllSourcesGlobalFit(EreborFit):
 
     Default recipe (the driver replaces it in production): stage ``full_pe``
     (kind ``pe``) with ``psd_pe``, ``galfor_pe`` (``sgwb_pe``), ``sobbh_pe``,
-    ``mbh_pe``, ``emri_pe``, ``rj_fstat_pe``; stage ``vgb_pe`` with
-    ``vgb_pe``. Both stages use ``share_temperature_control=False``.
+    ``mbh_pe``, ``emri_pe``, ``vgb_pe``, ``vgb_ridge_gibbs``, ``rj_fstat_pe``,
+    ``gb_ridge_gibbs``, and ``share_temperature_control=False``.
 
     Build hooks: :meth:`resolve_data_source` (noise source and levels),
     :meth:`adjust_general` (mojito grid flip), :meth:`set_default_processor`
@@ -689,7 +681,7 @@ class AllSourcesGlobalFit(EreborFit):
         return branches
 
     def default_recipe(self) -> Recipe:
-        """Stages ``full_pe`` (noise, sobbh, mbh, emri, ``rj_fstat_pe``) and ``vgb_pe``.
+        """One stage ``full_pe``: noise, sobbh, mbh, emri, the verification binaries, ``rj_fstat_pe``.
 
         Not what production runs: the driver replaces ``fit.recipe`` with its
         staged search + PE recipe before the build.
@@ -699,7 +691,9 @@ class AllSourcesGlobalFit(EreborFit):
         # (user ruling 2026-08-27: the cheap branch banks its progress
         # before the minutes-per-leaf MBH/EMRI proposals put the iteration
         # at risk on a preemption-prone partition; move order is not a
-        # sampling statement), then gb.
+        # sampling statement), then the verification binaries
+        # (fixed-dimensional, no RJ) and gb. All in ONE stage, as in the
+        # long runs: a ``pe`` stage never ends, so nothing runs after it.
         noise_moves = [
             Move("psd_pe", branch="psd"),
             Move("galfor_pe", branch="galfor"),
@@ -716,16 +710,11 @@ class AllSourcesGlobalFit(EreborFit):
                         Move("sobbh_pe", branch="sobbh"),
                         Move("mbh_pe", branch="mbh"),
                         Move("emri_pe", branch="emri"),
+                        Move("vgb_pe", branch="vgb"),
+                        Move("vgb_ridge_gibbs", branch="vgb"),
                         Move("rj_fstat_pe", branch="gb"),
+                        Move("gb_ridge_gibbs", branch="gb"),
                     ],
-                    combine_kwargs=dict(share_temperature_control=False),
-                ),
-                # Verification binaries run in their own dedicated stage
-                # (fixed-dimensional 5D branch, same-leaf stretch, no RJ).
-                Stage(
-                    name="vgb_pe",
-                    kind="pe",
-                    moves=[Move("vgb_pe", branch="vgb")],
                     combine_kwargs=dict(share_temperature_control=False),
                 ),
             ]
@@ -807,6 +796,7 @@ class AllSourcesGlobalFit(EreborFit):
                 noise_sa_a=gs.noise_sa_a,
                 noise_seed=gs.noise_seed,
                 tdi_generation=tdi_generation_info(gs.tdi_chan)[0],
+                unequal_arm=uses_unequal_arms(gs),
                 synthesize_missing=gs.synthesize_missing_bricks,
                 tdi_chan=gs.tdi_chan,
                 tdi_gen_str=gs.tdi_gen_str,
@@ -945,6 +935,7 @@ class AllSourcesGlobalFit(EreborFit):
                             noise_seed=gs.noise_seed,
                             tdi_generation=gs.tdi_gen,
                             orbits=orbits,
+                            unequal_arm=uses_unequal_arms(gs),
                         ),
                     )
                 )
@@ -991,7 +982,8 @@ class AllSourcesGlobalFit(EreborFit):
         """Last variant hook: coarse checks, unequal-arm wiring, sensitivity kwargs.
 
         Validates the coarse-likelihood settings, wires the unequal-arm
-        instrument noise when ``unequal_arm`` (:meth:`_wire_unequal_arm`),
+        instrument noise when ``unequal_arm``
+        (:func:`~lisatools.globalfit.stock.erebor.noise.wire_unequal_arm_psd`),
         and builds ``gs.sensitivity_init_kwargs`` with
         :func:`~lisatools.globalfit.stock.erebor.noise.noise_sensitivity_init_kwargs`
         from the psd / galfor blocks, the foreground modulation (path and
@@ -1004,7 +996,7 @@ class AllSourcesGlobalFit(EreborFit):
         validate_coarse_settings(gs, all_source=True)
         psd = getattr(self, "psd", None) if "psd" in self._branch_names else None
         if gs.unequal_arm:
-            self._wire_unequal_arm(gs, psd)
+            wire_unequal_arm_psd(gs, psd)
 
         extra = dict(self._sgwb_sens_kwargs(gs))
         if gs.wdm_psd_method:
@@ -1048,69 +1040,6 @@ class AllSourcesGlobalFit(EreborFit):
             galfor_modulation_t0=modulation_t0,
             extra=extra,
         )
-
-    def _wire_unequal_arm(self, gs: AllSourcesGeneralSettings, psd) -> None:
-        """UNEQUAL_ARM=1: unequal-arm instrument noise fed by the brick's /ltts.
-
-        Only plain scalars/paths go on the settings tree here; the
-        :class:`~lisatools.sensitivity.LinkDelayTable` itself is built by
-        ``GeneralSetup._resolve_deferred_noise_model`` once the data epoch
-        (``data_t0``) is authoritative.
-
-        Sets ``psd.instrument_component_cls`` (when unset) and adds
-        ``ltts_l1_file``, ``ltts_stride`` and ``wdm_psd_method`` to
-        ``psd.instrument_component_kwargs`` (existing keys win). Duplicates
-        :func:`~lisatools.globalfit.stock.erebor.noise.wire_unequal_arm_psd`
-        (the noise variants' copy).
-
-        Args:
-            gs: The build-time general block.
-            psd: The psd branch block, or ``None``.
-
-        Raises:
-            ValueError: Without a psd branch, outside mojito mode, or when the
-                NOISE brick has no ``/ltts`` group.
-            FileNotFoundError: When no NOISE brick is found.
-        """
-        import h5py
-
-        from lisatools.sensitivity import UnequalArmInstrumentNoise
-
-        from ..noise import resolve_noise_file
-
-        if psd is None:
-            raise ValueError(
-                "unequal_arm=1 requires the psd branch (it swaps the psd "
-                "branch's instrument component)."
-            )
-        if gs.data_mode != "mojito":
-            raise ValueError(
-                f"unequal_arm=1 requires data_mode='mojito' (got "
-                f"{gs.data_mode!r}): the per-link delay table is read from "
-                "the mojito NOISE brick's /ltts group, and synthetic/sangria "
-                "data carries none."
-            )
-        noise_file = resolve_noise_file(gs.mojito_data_path, gs.noise_file)
-        if noise_file is None:
-            raise FileNotFoundError(
-                "unequal_arm=1 but no mojito NOISE brick was found: set "
-                "general.noise_file / NOISE_FILE or add "
-                f"data/INSTRUMENT/L1/NOISE_* under {gs.mojito_data_path!r}."
-            )
-        with h5py.File(noise_file, "r") as fh:
-            if "ltts" not in fh:
-                raise ValueError(
-                    f"unequal_arm=1 but {noise_file!r} has no /ltts group; "
-                    "use a NOISE brick that carries the per-link delays."
-                )
-        if psd.instrument_component_cls is None:
-            psd.instrument_component_cls = UnequalArmInstrumentNoise
-        kwargs = dict(psd.instrument_component_kwargs or {})
-        kwargs.setdefault("ltts_l1_file", noise_file)
-        kwargs.setdefault("ltts_stride", int(gs.unequal_arm_stride))
-        if gs.wdm_psd_method:
-            kwargs.setdefault("wdm_psd_method", gs.wdm_psd_method)
-        psd.instrument_component_kwargs = kwargs
 
     def _sgwb_sens_kwargs(self, gs: AllSourcesGeneralSettings) -> dict:
         """``{"sgwb_stochastic_fn": ...}`` with an sgwb branch, else ``{}``."""
@@ -1167,7 +1096,7 @@ class AllSourcesGlobalFit(EreborFit):
 
     def _prepare_sgwb(self, sgwb: AllSourcesSGWBSettings, general_setup: GeneralSetup):
         """SGWB prep: wide uniform priors (``log10_A`` in [-16, -9], ``alpha`` in [-1, 2])."""
-        from eryn.prior import ProbDistContainer, uniform_dist
+        from eryn.priors import ProbDistContainer, UniformDistribution
 
         if sgwb.initialize_kwargs is None:
             sgwb.initialize_kwargs = {}
@@ -1176,7 +1105,7 @@ class AllSourcesGlobalFit(EreborFit):
             # (-22, -18) default would exclude it).
             sgwb.priors = {
                 "sgwb": ProbDistContainer(
-                    {0: uniform_dist(-16.0, -9.0), 1: uniform_dist(-1.0, 2.0)}
+                    {0: UniformDistribution(-16.0, -9.0), 1: UniformDistribution(-1.0, 2.0)}
                 )
             }
         if sgwb.injection is None:
@@ -1245,8 +1174,8 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
     built only when the recipe asks for it: GB when any requested stock
     name starts with ``rj_`` or ``gb_``; VGB for any ``vgb*`` name; one
     ``<name>_pe`` / ``<name>_search`` pair per noise branch
-    (:func:`~lisatools.globalfit.recipe.build_noise_moves`, 5 repeats on
-    CPU, the branch's ``num_prop_repeats`` on GPU); MBH / EMRI / SOBBH when
+    (:func:`~lisatools.globalfit.recipe.build_noise_moves`, with the branch's
+    ``num_prop_repeats``); MBH / EMRI / SOBBH when
     ``<branch>_pe`` is requested. Then :meth:`Recipe.setup
     <lisatools.globalfit.recipe.Recipe.setup>` materializes every stage.
 
@@ -1293,12 +1222,8 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
             continue
         if not any(n.startswith(name) for n in requested):
             continue
-        # CPU runs use few repeats (laptop smokes); GPU runs default to the
-        # branch settings' num_prop_repeats
-        num_repeats = 5 if gpus is None else None
         search_move, pe_move = build_noise_moves(
-            engine_info, curr, acs, priors,
-            sampled_branches=sampled, num_repeats=num_repeats,
+            engine_info, curr, acs, priors, sampled_branches=sampled,
         )
         stock_moves[f"{name}_pe"] = pe_move
         stock_moves[f"{name}_search"] = search_move

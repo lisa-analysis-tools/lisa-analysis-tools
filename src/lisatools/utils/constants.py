@@ -24,7 +24,14 @@ __all__ = [
     "ConstOmega", "lisaL", "lisaLT", "Sloc", "Ssci", "Soth", "Mjup", "EPS_RAD", "fstar",
 ]
 
-import lisaconstants as lc
+import warnings
+
+with warnings.catch_warnings():
+    # lisaconstants warns at its first import if a constant differs from the one of the
+    # installed astropy. With astropy 8 that is the vacuum permeability, which nothing here
+    # uses. Any other constant is worth the warning.
+    warnings.filterwarnings("ignore", message="The following constants differ .*: VACUUM_PERMEABILITY\\. ")
+    import lisaconstants as lc
 
 # Values in the comments are lisaconstants 2.0.2's (the pinned version). The
 # C/C++/CUDA side reads the same numbers from the generated

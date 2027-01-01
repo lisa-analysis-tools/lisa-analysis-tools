@@ -24,7 +24,7 @@ except (ModuleNotFoundError, ImportError):
 
 ArrayType = np.ndarray | cp.ndarray
 
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 from eryn.utils import TransformContainer
 
 from ...utils.deprecation import deprecated
@@ -43,7 +43,7 @@ class BaseSourcePrior:
         sampling_params (List[str]): Parameters in the sampling basis.
         param_priors (Dict[Union[str, Tuple[str, ...]], Union[Callable, Any]]):
             Dictionary mapping sampling params to either initialized general distributions
-            (objects with .logpdf) or callable prior functions (like uniform_dist).
+            (objects with .logpdf) or callable prior functions (like UniformDistribution).
         param_prior_inputs (Optional[Union[Dict, List[List[Any]]]]): Inputs for
             the callables in `param_priors`. Dict mapping is preferred for safety.
             May be omitted only if all priors are already initialized (have .logpdf).
@@ -276,7 +276,7 @@ class UniformSourcePrior(BaseSourcePrior):
     
     This class wraps `BaseSourcePrior`. Instead of passing initialized prior 
     distribution objects, the user provides a dictionary of bounds `(min, max)`.
-    The class automatically maps these to Eryn's `uniform_dist` callables.
+    The class automatically maps these to Eryn's `UniformDistribution` callables.
 
     Args:
         source_name (str): Identifier for the source (e.g., 'gb', 'mbhb').
@@ -317,8 +317,8 @@ class UniformSourcePrior(BaseSourcePrior):
         return_gpu: bool = False,
         verbose: bool = False,
     ):
-        # Map boundaries to uniform_dist callables
-        param_priors = {k: uniform_dist for k in param_limits.keys()}
+        # Map boundaries to UniformDistribution callables
+        param_priors = {k: UniformDistribution for k in param_limits.keys()}
         param_prior_inputs = {k: list(v) for k, v in param_limits.items()}
 
         super().__init__(

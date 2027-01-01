@@ -116,6 +116,52 @@ class ScopeResolutionTest(unittest.TestCase):
         self.assertTrue(_Move()._eigen_temper_sigmas())
 
 
+class HotStepsStayInsideThePriorTest(unittest.TestCase):
+    """A hot rung steps farther than the cold one, but never more than one prior width."""
+
+    WIDTHS = np.array([4.0, 2.0])
+
+    def tables(self):
+        from types import SimpleNamespace
+
+        from eryn.priors import ProbDistContainer, UniformDistribution
+
+        from lisatools.globalfit.moves.psdmove import PSDMove
+
+        class Move:
+            NOISE_BRANCHES = ("galfor",)
+            _fixed_noise_coords = {}
+            eigen_eps_rel = 1e-3
+            priors = {"galfor": ProbDistContainer(
+                {0: UniformDistribution(0.0, 4.0), 1: UniformDistribution(0.0, 2.0)})}
+            temperature_control = SimpleNamespace(betas=np.array([1.0, 0.25, 1e-6]))
+            _refresh_eigen_tables = PSDMove._refresh_eigen_tables
+
+            def _eigen_inner_move(self):
+                return SimpleNamespace(set_axes=lambda name, axes, sigmas: setattr(self, "out", (axes, sigmas)))
+
+            _eigen_scope = staticmethod(lambda: "cold_per_walker")
+            _eigen_info = staticmethod(lambda branch: "ll")
+            _eigen_temper_sigmas = staticmethod(lambda: True)
+
+            def compute_psd_rows(self, walkers, psd, galfor, sgwb):
+                # the first parameter is measured to 0.04, the second hardly at all
+                return -0.5 * (((galfor - 1.0) / np.array([0.04, 30.0])) ** 2).sum(axis=1)
+
+        move = Move()
+        move._refresh_eigen_tables({"galfor": np.ones((3, 1, 1, 2))})
+        return move.out
+
+    def test_the_step_of_every_rung(self):
+        from eryn.moves.eigenaxis import axis_prior_bounds
+
+        axes, sigmas = self.tables()
+        share = sigmas[:, 0, 0] / axis_prior_bounds(axes[:, 0, 0], self.WIDTHS)
+        measured, free = np.argmin(share[0]), np.argmax(share[0])
+        np.testing.assert_allclose(share[:, measured], [0.01, 0.02, 1.0], rtol=1e-3)
+        np.testing.assert_allclose(share[:, free], 1.0, rtol=1e-9)
+
+
 class ExpansionPointSelectionTest(unittest.TestCase):
     """The slice that picks the expansion points, pinned directly.
 

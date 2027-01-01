@@ -1,0 +1,126 @@
+# Compares FastEMRIWaveforms 3 from PyPI with the branch of version 2 that the long runs use,
+# through lisatools and value by value (tests/reference/few_versions.py). On the CPU.
+# Started by hand: it takes about half an hour, and nothing else depends on it.
+name: FastEMRIWaveforms 3 against 2
+
+on:
+  workflow_dispatch:
+    inputs:
+      few3:
+        description: Version of FastEMRIWaveforms 3
+        default: 3.0.0rc0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: few3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Compare the two versions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash # with pipefail
+    env:
+      FEW3: ${{ inputs.few3 || '3.0.0rc0' }}
+      GIT_PULL: "0"
+      SKIP_FEW: "1" # each version goes into an environment of its own
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MPLBACKEND: Agg
+      JAX_PLATFORMS: cpu
+      FEW_FILE_DOWNLOAD_DIR: ${{ github.workspace }}/few-data
+      FEW_FILE_INTEGRITY_CHECK: never # checked once, at the download
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: LISAanalysistools
+          fetch-depth: 0 # the version number comes from the tags
+          persist-credentials: false
+      - name: Install python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install LAPACK and MPI
+        run: |
+          lscpu | grep "Model name"
+          sudo apt-get update -q
+          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config
+      - name: Build the family without FastEMRIWaveforms
+        run: |
+          git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
+          bash LISAanalysistools/install.sh
+          python -m pip install mpi4py pytest
+      - name: Three environments with a FastEMRIWaveforms each
+        run: |
+          git clone -q --branch gpu_backend https://github.com/BlackHolePerturbationToolkit/FastEMRIWaveforms.git
+          for name in branch last2 new3; do python -m venv --system-site-packages $name; done
+          branch/bin/python -m pip install --no-build-isolation ./FastEMRIWaveforms \
+            --config-settings=cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG
+          last2/bin/python -m pip install "fastemriwaveforms==2.*"
+          new3/bin/python -m pip install "fastemriwaveforms==$FEW3"
+          for name in branch last2 new3; do
+            mkdir -p few-data
+            echo "$name $($name/bin/python -c 'import few, numpy, numba; print(few.__version__, "numpy", numpy.__version__, "numba", numba.__version__)')"
+          done | tee versions.txt
+      - name: Data files of EMRIs, if they were kept
+        id: few-data
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: few-data
+          key: few-data-${{ hashFiles('FastEMRIWaveforms/src/few/files/registry.yml') }}
+      - name: Download the data files of EMRIs
+        if: steps.few-data.outputs.cache-hit != 'true'
+        run: FEW_FILE_INTEGRITY_CHECK=once branch/bin/few_files fetch
+      - name: Time to the first orbit, twice for each
+        run: |
+          cd LISAanalysistools
+          for name in branch branch new3 new3; do
+            echo "$name $(../$name/bin/python -W ignore -m tests.reference.few_versions --start)"
+          done | tee ../start.txt
+      - name: Results of the branch
+        run: |
+          cd LISAanalysistools
+          ../branch/bin/python -W ignore -m tests.reference.few_versions --write ../branch.pkl --table ../table.h5
+          ../branch/bin/python -W ignore -m tests.reference.few_versions --plain ../branch-plain.pkl --pinned ../branch.pkl
+      - name: Results of the last release of version 2
+        run: |
+          cd LISAanalysistools
+          ../last2/bin/python -W ignore -m tests.reference.few_versions --plain ../last2-plain.pkl --pinned ../branch.pkl
+      - name: Results of version 3
+        run: |
+          cd LISAanalysistools
+          ../new3/bin/python -W ignore -m tests.reference.few_versions --write ../new3.pkl --table ../table.h5 --pinned ../branch.pkl
+      - name: Compare
+        run: |
+          cd LISAanalysistools
+          {
+            echo "What was installed, and the start of a process, first without and then with the results"
+            echo "of the compiler on the disk:"; echo '```'; cat ../versions.txt ../start.txt; echo '```'
+            for pair in "branch new3" "branch-plain last2-plain" "last2-plain new3"; do
+              set -- $pair
+              python -W ignore -m tests.reference.few_versions --compare ../$1.pkl ../$2.pkl
+              echo
+            done
+          } | tee ../report.md
+          cat ../report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: The tests of EMRIs with version 3
+        run: |
+          cd LISAanalysistools
+          ../new3/bin/python -W ignore -m pytest -q -rs -p no:cacheprovider tests/test_few_interface.py \
+            tests/reference/test_emri_orbit.py tests/reference/test_emri.py | tee ../tests.txt
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: few3-report
+          path: |
+            report.md
+            tests.txt
+            versions.txt

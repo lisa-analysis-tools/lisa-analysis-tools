@@ -42,7 +42,7 @@ from bbhx.waveforms.phenomhm import PhenomHMAmpPhase
 from eryn.backends import HDFBackend
 from eryn.ensemble import EnsembleSampler
 from eryn.moves import StretchMove
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 from eryn.state import State
 from eryn.utils import TransformContainer
 
@@ -214,7 +214,7 @@ def run_mbh_search(gpu, settings, rank, time_split, total_time_splits, best_poin
 
     t_ref_lims_here = t_ref_lims[start_here : end_here + 1]
     priors_in = deepcopy(priors_input.priors_in)
-    priors_in[10] = uniform_dist(t_ref_lims_here[0], t_ref_lims_here[-1])
+    priors_in[10] = UniformDistribution(t_ref_lims_here[0], t_ref_lims_here[-1])
     priors = {"mbh": ProbDistContainer(priors_in)}
 
     A, E, T = AET(X, Y, Z)

@@ -39,6 +39,12 @@ def _wdm_settings():
     return WDMSettings(Nf=8, Nt=16, dt=10.0, force_backend="cpu")
 
 
+def _fd_settings():
+    from lisatools.domains import FDSettings
+
+    return FDSettings(N=64, df=1.0e-6, force_backend="cpu")
+
+
 def _make_acs(ws, n, nch=3, seed=0):
     """``n`` real WDM containers with DISTINCT XYZ (3x3) inverse-PSD slabs."""
     from lisatools.analysiscontainer import AnalysisContainer
@@ -190,6 +196,60 @@ def _make_min_buffer(mirror, n_bound=4, capacity=6, nch=3, walkers=(2, 0, 1, 2))
         np.arange(n_bound, dtype=int),
     ], axis=1)
     return buf, ws
+
+
+class ResolveMirrorTest(unittest.TestCase):
+    """``resolve_psd_shared_mirror``: automatic, forced on, forced off."""
+
+    def setUp(self):
+        try:
+            from lisatools.globalfit.moves import gbbands
+        except (ImportError, ModuleNotFoundError) as exc:  # pragma: no cover
+            self.skipTest(f"lisatools test deps not installed: {exc}")
+        self.gbbands = gbbands
+        self.resolve = gbbands.resolve_psd_shared_mirror
+        self.wdm = _wdm_settings()
+        self.fd = _fd_settings()
+
+    @staticmethod
+    def _comp(kernels=True, backend="gbgpu_cpu", wrapped=False):
+        cls = type("Comp", (), {"_PSD_MIRROR_KERNELS": kernels})
+        comp = cls()
+        comp.backend = type("Backend", (), {"name": backend})()
+        if wrapped:  # the lookup and the signal heterodyne carry the kernels inside
+            outer = type("Outer", (), {})()
+            outer.chunked = comp
+            return outer
+        return comp
+
+    def test_on_where_it_works(self):
+        for value in (None, True):
+            for wrapped in (False, True):
+                self.assertIs(self.resolve(value, self.wdm, self._comp(wrapped=wrapped)), True)
+
+    def test_off_when_asked(self):
+        self.assertIs(self.resolve(False, self.wdm, self._comp()), False)
+
+    def test_where_it_cannot_work(self):
+        cases = {
+            "frequency domain": (self.fd, None, NotImplementedError),
+            "jax": (self.wdm, self._comp(backend="gbgpu_jax"), NotImplementedError),
+            "old kernels": (self.wdm, self._comp(kernels=False), RuntimeError),
+            "no computation object": (self.wdm, None, RuntimeError),
+        }
+        for name, (settings, comp, error) in cases.items():
+            with self.subTest(name):
+                self.assertIs(self.resolve(None, settings, comp), False)
+                self.assertIs(self.resolve(False, settings, comp), False)
+                with self.assertRaises(error):
+                    self.resolve(True, settings, comp)
+
+    def test_old_kernels_are_reported(self):
+        self.gbbands._warn_no_mirror_kernels.cache_clear()
+        with self.assertLogs(self.gbbands.logger, "WARNING") as logs:
+            self.resolve(None, self.wdm, self._comp(kernels=False))
+            self.resolve(None, self.wdm, self._comp(kernels=False))
+        self.assertEqual(len(logs.records), 1)
 
 
 class BufferAllocationMirrorTest(unittest.TestCase):

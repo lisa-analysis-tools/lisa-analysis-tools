@@ -159,7 +159,8 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
     vector comes from the interpolated spacecraft positions; and the unit
     adds ``sign / (1 - k.n)`` times the emitter-minus-receiver difference of
     :func:`get_hp_hc` projected with :func:`xi_projections`, as a complex
-    number (real part at phase offset 0, imaginary at ``pi / 2``).
+    number (real part at phase offset 0, imaginary at ``pi / 2``). A sample
+    at a time outside of the orbit tables is zero.
 
     The implementation unrolls the ``num_units`` outer loop at Python
     trace time (the TDIConfig arrays are concrete numpy ints). The
@@ -209,7 +210,7 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
             if comb_link == -11:
                 # ``-11`` is the C++ sentinel for "no delay in this slot".
                 continue
-            total_delay = total_delay + orbits.get_light_travel_time(
+            total_delay = total_delay + orbits.get_light_travel_time_extended(
                 t, comb_link
             )
 
@@ -217,15 +218,15 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         time_rec = time_eval
 
         # Base-link LTT and the receiver/emitter spacecraft for ``base_link``.
-        L = orbits.get_light_travel_time(time_rec, base_link)
+        L = orbits.get_light_travel_time_extended(time_rec, base_link)
         time_em = time_rec - L
 
         bli = orbits.get_link_ind(base_link)
         sc_r = int(orbits.sc_r[bli])
         sc_e = int(orbits.sc_e[bli])
 
-        x_rec = orbits.get_pos(time_rec, sc_r)
-        x_em = orbits.get_pos(time_em, sc_e)
+        x_rec = orbits.get_pos_extended(time_rec, sc_r)
+        x_em = orbits.get_pos_extended(time_em, sc_e)
         n = x_rec - x_em
         n = n / jnp.linalg.norm(n, axis=-1, keepdims=True)
 
@@ -253,7 +254,7 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         contrib = sign * pre_factor * (large_real + 1j * large_imag)
         accum_per_channel[channel] = accum_per_channel[channel] + contrib
 
-    return jnp.stack(accum_per_channel, axis=-1)
+    return jnp.where(orbits.has(t)[..., None], jnp.stack(accum_per_channel, axis=-1), 0.0)
 
 
 # --------------------------------------------------------------------

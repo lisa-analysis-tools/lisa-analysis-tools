@@ -13,8 +13,7 @@ repaid the full first-visit build for every leaf of every branch.
 
 This module writes the derived tables (plus the per-leaf visit counter
 that drives the refresh cadence) to ONE pickle sidecar next to the run's
-store, ``<store minus .h5>_eigen_tables.pkl``, in the spirit of the
-mid-iteration checkpoint that sits in the same directory. Writes are
+store, ``<store minus .h5>_eigen_tables.pkl``. Writes are
 atomic (tmp + :func:`os.replace`) and a resume adopts an entry only when
 the guards that would make the table the WRONG SHAPE or the wrong physics
 agree (:func:`_guards_ok`): the array shapes, ``ndim``, scope, the proposal
@@ -106,10 +105,7 @@ def persist_enabled():
 def sidecar_path(store_path):
     """``<store minus .h5>_eigen_tables.pkl``, or ``None`` w/o a store.
 
-    Derived exactly like
-    :func:`lisatools.globalfit.midit_checkpoint.checkpoint_path` (same
-    ``splitext`` of the same ``general_info.main_file_path``), so the
-    eigen sidecar lands beside the midit pkl and the store's own backup.
+    The sidecar lands beside the store and its running backup.
 
     Args:
         store_path (str or None): The run's HDF store path.

@@ -30,7 +30,7 @@ CLUSTER = {
     "test_emri_tof_feed.py", "test_gb_wdm_comp_build.py", "test_mbh_windowed_signal_gen.py",
     "test_sobbh_chunked_move.py", "test_sobbh_lookup_move.py",
     # need mojito data, or the output of a run
-    "test_global_fit_signal_gen_mojito.py", "test_ltt_averaging.py", "test_monitor_from_tar_e2e.py",
+    "test_global_fit_signal_gen_mojito.py", "test_monitor_from_tar_e2e.py",
     # minutes long; switched on with RUN_GF_PARA_INTEGRATION=1 and RUN_GF_GB_SMOKE=1
     "test_gb_para_search_integration.py", "test_multirank_gb_smoke.py",
 }

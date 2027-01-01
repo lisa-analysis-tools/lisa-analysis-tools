@@ -18,6 +18,10 @@ Priors
     :members:
     :show-inheritance:
 
+.. automodule:: lisatools.sampling.gb_two_groups
+    :members:
+    :show-inheritance:
+
 GB F-statistic birth proposals
 -------------------------------
 
@@ -76,7 +80,7 @@ Inner moves (``lisatools.sampling.moves``)
 
 The inner moves of the MBH / EMRI / SOBBH add/remove moves: the eigen-axis move with a
 wider-step share, the cross-walker difference jump, and the MBH sky-mode hops with the
-LISA-frame proposal map (``MBH_PROPOSAL_FRAME=lisa`` in the production launchers).
+LISA-frame proposal map (``MBH_PROPOSAL_FRAME=lisa``, the default).
 
 .. automodule:: lisatools.sampling.moves.eigenjumpmix
     :members:

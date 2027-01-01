@@ -232,7 +232,8 @@ payload the pooled adaptation already ships (shared arrays, ~0 extra bytes).
 
 ## The adjustments as built
 
-All code defaults are OFF or 0, so stock runs are bit-identical. That is
+All code defaults were OFF or 0 when this was written, so stock runs were
+bit-identical (since 2.0 the defaults are the launcher values below). That is
 pinned twice: the golden stream of `tests/test_eigen_pool_temper.py`, and
 `tests/test_emri_sampling_audit.py::TelemetryGoldenTest`, where B1 ON is
 also bit-identical. The v9 launchers turn the blocks on (B7).
@@ -356,7 +357,7 @@ flagship template (`scripts/flagship/launcher.sh.in`) carry the block, and the
 rebuilt (`build.py`, `--check` clean). The 3mo v9 twin carries no EMRI export
 and is unchanged. Exported values:
 
-| knob | value | code default |
+| knob | value | code default before 2.0 |
 |---|---|---|
 | `EMRI_EIGEN_AXIS_ACC_LOG`, `MBH_EIGEN_AXIS_ACC_LOG`, `SOBBH_EIGEN_AXIS_ACC_LOG` | 1 | 0 |
 | `EMRI_EIGEN_AXIS_ACC_TUNE` | 1 | 0 |

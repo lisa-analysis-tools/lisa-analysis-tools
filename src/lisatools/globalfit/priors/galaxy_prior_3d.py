@@ -22,7 +22,7 @@ random draws; the generator is created from OS entropy).
 import math
 
 import numpy as np
-from eryn.prior import ProbDistContainer
+from eryn.priors import ProbDistContainer
 
 
 # Sun -> galactic center distance [kpc]; matches the Lamberts et al. 2019 /

@@ -14,7 +14,8 @@ live store -- run this once before resubmitting:
 Writes a .bak first. Sets the stored band_temps to the proper ladder for
 the STORED rung count (1 rung -> [1.0]; k rungs -> 1/1.2**i with the last
 at 1e-4), for every stored iteration row so the resume row is correct
-regardless of which iteration the backend restores from.
+regardless of which iteration the backend restores from. The ladder is marked
+as written by hand, so the next start keeps it.
 
 NOTE: all VGB samples stored BEFORE this fix are the SNR-gated prior,
 not posteriors (and 36/55 leaves were frozen at init by the GB SNR>=5
@@ -22,11 +23,15 @@ gate, also fixed in the same commit). Post-fix iterations re-equilibrate
 from the stored coords, which start at/near truth -- expect the movers
 to contract onto real posteriors within a few iterations.
 """
+import os
 import shutil
 import sys
 
 import h5py
 import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rerunge_gb_ladder import mark_ladder_as_written_by_hand  # noqa: E402
 
 
 def main(path, nrungs_target=None):
@@ -64,6 +69,7 @@ def main(path, nrungs_target=None):
                 _recreate(name, (nit, nbands, k), 0.0)
             for name in ("band_swaps_accepted", "band_swaps_proposed"):
                 _recreate(name, (nit, nbands, max(k - 1, 0)), 0.0)
+        mark_ladder_as_written_by_hand(vg, nit, k, nbands)
         print(f"band_temps rungs {nrungs} -> {k}: ladder {ladder} "
               f"(last stored row was {before})")
     print("done -- resubmit the run; VGB likelihood is live again.")

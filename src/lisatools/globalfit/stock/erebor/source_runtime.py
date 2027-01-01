@@ -410,7 +410,8 @@ def _build_gb_comp_replica(comp, xp, device, primary_device):
         node; the documented rollback of the 1-node ``NGPUS=2`` shape), or a
         lone compute rank on a multi-GPU node (``mpiexec -n 1``, or the
         in-process driver with ``GPUS=0,1``).
-        The production layouts (``NGPUS=4``, and ``NGPUS=8 GF_GPU_ROUTING=1``)
+        ``gb.check_one_gpu_per_process`` stops such a run at build. The production
+        layouts (``NGPUS=4``, and ``NGPUS=8 GF_GPU_ROUTING=1``)
         give every compute rank one GPU and never build a replica. Not fixed
         (2026-10-22; G2 review): a fix would record the lookup arguments and
         the anchor engine, or re-attach the prototype's ``_ref_lookup``.
@@ -580,7 +581,7 @@ class SourceMBHSettings(MBHSettings):
     Attributes:
         num_prop_repeats: Inner-move repeats per leaf visit (the expose / fold
             round trip and the ``prev_logl`` batch are paid once per visit).
-            Env ``MBH_NUM_PROP_REPEATS``. Default 2; launchers 25.
+            Env ``MBH_NUM_PROP_REPEATS``. Default 25.
         ndim: Sampling dimension, 11.
         use_tdionfly: Waveform path: ``False`` = legacy phentax
             ``PhenomTHMTDIWaveform`` (:func:`get_mbh_phenom_gen`), ``True`` =
@@ -611,7 +612,9 @@ class SourceMBHSettings(MBHSettings):
         window_decimate: Batched window lattice DECIMATION factor (not the
             mass ratio): generate, respond and WDM-transform at
             ``decimate * dt`` on ``Nf / decimate`` layers. Env
-            ``MBH_WINDOW_DECIMATE``. Default 1; launchers 2.
+            ``MBH_WINDOW_DECIMATE``. Default ``None``: 2 for data
+            sampled at 2.5 s or faster, else 1. (Light binaries need the full
+            rate of data sampled at 5 s.)
         buffer_time: Response buffer (s) zeroed at the lattice head. Default
             15000.0.
         waveform_duration: phentax generation window (s); ``None`` = the full
@@ -628,8 +631,7 @@ class SourceMBHSettings(MBHSettings):
         mbh_merger_time_buffer: Merger-window filter: a catalogue MBHB is kept
             iff ``observation_start <= t_merge < observation_end + buffer``
             (s); the ``t_plunge`` prior's upper edge follows it. Env
-            ``MBH_MERGER_TIME_BUFFER``. Default 7 days; launchers 1209600 (14
-            days).
+            ``MBH_MERGER_TIME_BUFFER``. Default 14 days.
         source_warm_start_store: Seed store of the source warm start
             (:mod:`lisatools.globalfit.warmstart.sources`): on a FRESH store,
             a leaf whose catalogue id is in the seed store with seed optimal
@@ -666,7 +668,7 @@ class SourceMBHSettings(MBHSettings):
     # round-trip and the prev_logl batch are paid once per visit, so more
     # repeats amortize the add/remove overhead across more proposals.
     num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("MBH_NUM_PROP_REPEATS", 2, int)
+        default_factory=env_default("MBH_NUM_PROP_REPEATS", 25, int)
     )
     ndim: int = 11
     # Waveform path: legacy phentax (False, default) vs TDI-on-the-fly.
@@ -726,9 +728,10 @@ class SourceMBHSettings(MBHSettings):
     # (2 days, layer 960 s, band 0.25-25 mHz; kept layers vs no decimation):
     # decimation 2 mismatch <= 1.5e-9 at 6e5 and 6e6 Msun; decimation 4 4.7e-9 at
     # 6e6 but 5.7e-5 with a 0.7 % norm loss at 6e5 Msun (its higher-mode ringdown
-    # passes the 50 mHz coarse Nyquist). 1 = the data lattice.
-    window_decimate: int = dataclasses.field(
-        default_factory=env_default("MBH_WINDOW_DECIMATE", 1, int)
+    # passes the 50 mHz coarse Nyquist). 1 = the data lattice. None (default) is
+    # resolved from the data step and Nf, see _mbh_window_decimation.
+    window_decimate: Optional[int] = dataclasses.field(
+        default_factory=env_default("MBH_WINDOW_DECIMATE", None, int)
     )
     buffer_time: float = 15_000.0
     # phentax generation window (None -> full data span).
@@ -744,14 +747,14 @@ class SourceMBHSettings(MBHSettings):
     # An MBH is only added to the sampler if its merger lands within the
     # observed data plus this buffer past the end (seconds): keep iff
     # ``observation_start <= t_merge < observation_end +
-    # mbh_merger_time_buffer``. Default 7 days:
-    # a source merging up to a week after the data end still has its late
+    # mbh_merger_time_buffer``. Default 14 days:
+    # a source merging up to two weeks after the data end still has its late
     # inspiral in the data, so it is kept (user, 2026-09-30: drop an MBH only
     # where the data itself is dropped). The ``t_plunge`` prior's upper edge
     # follows this buffer so every admitted source sits inside its own prior.
     # (Merger-window filtering is MBH-only for now.)
     mbh_merger_time_buffer: float = dataclasses.field(
-        default_factory=env_default("MBH_MERGER_TIME_BUFFER", 7 * 86400.0, float)
+        default_factory=env_default("MBH_MERGER_TIME_BUFFER", 14 * 86400.0, float)
     )
     # ---- SOURCE WARM START (user 2026-10-08; lisatools.globalfit.warmstart.sources).
     # On a FRESH store, each leaf whose catalogue id is in the seed store with
@@ -800,7 +803,7 @@ class SourceEMRISettings(EMRISettings):
 
     Attributes:
         num_prop_repeats: Inner-move repeats per leaf visit. Env
-            ``EMRI_NUM_PROP_REPEATS``. Default 2; launchers 25.
+            ``EMRI_NUM_PROP_REPEATS``. Default 25.
         ndim: Sampling dimension, 12.
         response_order: ResponseWrapper Lagrange order of the production wrap.
             Default 40.
@@ -814,10 +817,11 @@ class SourceEMRISettings(EMRISettings):
         batch_max_size: Rows per direct generation (each row holds a full-grid
             ``(3, Nf, Nt)`` float64 accumulator). Env ``EMRI_BATCH_MAX_SIZE``.
             Default 8; launchers 8.
-        direct_table: n_ref WDM lookup-table path; ``None`` / empty = the
-            canonical file in the run folder (``general.file_store_dir``),
-            built and saved there when missing. Env ``EMRI_DIRECT_TABLE``.
-            Launchers empty.
+        direct_table: n_ref WDM lookup-table path, built there when missing;
+            ``None`` / empty = the table in the run folder
+            (``general.file_store_dir``) if there is one, else the one that
+            the user's runs share, built first when missing. Env
+            ``EMRI_DIRECT_TABLE``. Launchers empty.
         direct_response: TDI-on-the-fly kernel of the direct template:
             ``"dense"`` (``TDDenseTDIWaveform``) or ``"spline"``. Env
             ``EMRI_DIRECT_RESPONSE``. Default ``"dense"``; launchers ``dense``.
@@ -835,7 +839,7 @@ class SourceEMRISettings(EMRISettings):
     """
 
     num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("EMRI_NUM_PROP_REPEATS", 2, int)
+        default_factory=env_default("EMRI_NUM_PROP_REPEATS", 25, int)
     )
     ndim: int = 12
     response_order: int = 40
@@ -857,9 +861,10 @@ class SourceEMRISettings(EMRISettings):
     )
     # The n_ref WDM lookup table on the run's Nf and dt. None (default): the canonical
     # file in the run's folder (general.file_store_dir; on the 6-month grid
-    # wdm_lookup_emri_cx_NF1440_DT2p5_TL32_fd8x0p01_nld2.h5); a path points to a specific
-    # table. Either way it is BUILT AND SAVED there when missing (once: restarts find it;
-    # lisatools.wdm_lookup_store.ensure_lookup_table).
+    # wdm_lookup_emri_cx_NF1440_DT2p5_TL32_fd8x0p01_nld2.h5; the launchers build it there),
+    # else the table that the user's runs share, built in seconds when missing
+    # (lisatools.wdm_lookup_store.find_or_build_lookup_table). A path points to a specific
+    # table, built there when missing.
     direct_table: typing.Optional[str] = dataclasses.field(
         default_factory=env_default("EMRI_DIRECT_TABLE", None, str)
     )
@@ -907,7 +912,7 @@ class SourceSOBBHSettings(SOBBHSettings):
 
     Attributes:
         num_prop_repeats: Inner-move repeats per leaf visit. Env
-            ``SOBBH_NUM_PROP_REPEATS``. Default 2; launchers 25.
+            ``SOBBH_NUM_PROP_REPEATS``. Default 25.
         ndim: Sampling dimension, 11.
         use_tdionfly: Exact generator: ``True`` = ``SOBBHTDIonFly``
             (:class:`~lisatools.globalfit.stock.erebor.wrappers.SOBBHTDIonFlyWaveWrap`),
@@ -938,15 +943,15 @@ class SourceSOBBHSettings(SOBBHSettings):
         m_band_half_width: Scoring band half-width (WDM layers) of the move's
             fast comp. The chunked comp uses it; the lookup comp ignores it
             (``lookup_num_m_layers`` sets its band). Env
-            ``SOBBH_M_BAND_HALF_WIDTH``. Default 1; launchers 3 (inert under
-            ``lookup``).
+            ``SOBBH_M_BAND_HALF_WIDTH``. Default 3 (the converged width).
         fill_m_band_half_width: Band half-width of the engine-side template
             fill (:func:`get_sobbh_chunked_signal_gen`; wide on purpose, the
             fill truncation lands in the shared residual). Used by the chunked
             comp, ignored by the lookup comp. Env
             ``SOBBH_FILL_M_BAND_HALF_WIDTH``. Default 8.
-        lookup_table_path: n_ref lookup table; empty = find or build the run
-            folder's canonical table (:func:`resolve_sobbh_lookup_table`). Must
+        lookup_table_path: n_ref lookup table; empty = the one in the run folder
+            or the one that the user's runs share, built first when missing
+            (:func:`resolve_sobbh_lookup_table`). Must
             carry the run's layer duration ``Nf * dt``. Env
             ``SOBBH_LOOKUP_TABLE_PATH``. Default ``""``; launchers empty.
         lookup_num_m_layers: Layers each side of the carrier per pixel. Env
@@ -971,7 +976,7 @@ class SourceSOBBHSettings(SOBBHSettings):
     """
 
     num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("SOBBH_NUM_PROP_REPEATS", 2, int)
+        default_factory=env_default("SOBBH_NUM_PROP_REPEATS", 25, int)
     )
     ndim: int = 11
     use_tdionfly: bool = dataclasses.field(
@@ -1044,7 +1049,7 @@ class SourceSOBBHSettings(SOBBHSettings):
         default_factory=env_default("SOBBH_N_PAD", 4, int)
     )
     m_band_half_width: int = dataclasses.field(
-        default_factory=env_default("SOBBH_M_BAND_HALF_WIDTH", 1, int)
+        default_factory=env_default("SOBBH_M_BAND_HALF_WIDTH", 3, int)
     )
     # band half-width for the RESIDUAL/template fill (the engine-installed
     # chunked signal_gen). Wider than the scoring band on purpose: fill
@@ -1603,7 +1608,7 @@ def prepare_mbh_branch(mbh, general_setup: GeneralSetup, gs):
             sky hops (:func:`make_mbh_inner_moves`).
     """
     from eryn.moves import StretchMove
-    from eryn.prior import ProbDistContainer, uniform_dist
+    from eryn.priors import ProbDistContainer, UniformDistribution
 
     from ....sampling.prior import LogUniformLinear
 
@@ -1678,19 +1683,19 @@ def prepare_mbh_branch(mbh, general_setup: GeneralSetup, gs):
         mbh.priors = {
             "mbh": ProbDistContainer(
                 {
-                    "logM": uniform_dist(*mbh.logM_prior),
+                    "logM": UniformDistribution(*mbh.logM_prior),
                     # LINEAR-column log-uniform (Q = m1/m2 >= 1); eryn's
                     # ``log_uniform`` is ln-space -- see LogUniformLinear.
                     "Q": LogUniformLinear(1.0, 10.0),
-                    "s1z": uniform_dist(-0.999999, 0.999999),
-                    "s2z": uniform_dist(-0.999999, 0.999999),
-                    "dist": uniform_dist(*mbh.dist_prior),
-                    "phi_ref": uniform_dist(0.0, 2 * np.pi),
-                    "cos_iota": uniform_dist(-1.0 + 1e-6, 1.0 - 1e-6),
-                    "psi": uniform_dist(0.0, np.pi),
-                    "alpha": uniform_dist(0.0, 2 * np.pi),
-                    "sin_delta": uniform_dist(-1.0 + 1e-6, 1.0 - 1e-6),
-                    "t_plunge": uniform_dist(t_rel_min, t_plunge_hi),
+                    "s1z": UniformDistribution(-0.999999, 0.999999),
+                    "s2z": UniformDistribution(-0.999999, 0.999999),
+                    "dist": UniformDistribution(*mbh.dist_prior),
+                    "phi_ref": UniformDistribution(0.0, 2 * np.pi),
+                    "cos_iota": UniformDistribution(-1.0 + 1e-6, 1.0 - 1e-6),
+                    "psi": UniformDistribution(0.0, np.pi),
+                    "alpha": UniformDistribution(0.0, 2 * np.pi),
+                    "sin_delta": UniformDistribution(-1.0 + 1e-6, 1.0 - 1e-6),
+                    "t_plunge": UniformDistribution(t_rel_min, t_plunge_hi),
                 }
             )
         }
@@ -2049,6 +2054,21 @@ def _mbh_batched_blockers(mbh, domain_settings, *, explicit_batched) -> list:
     return out
 
 
+def _mbh_window_decimation(cfg: dict, general_info) -> int:
+    """The window's decimation on the run's grid.
+
+    ``None`` in ``cfg`` (the default of ``MBH_WINDOW_DECIMATE``) means 2 when the data are
+    sampled every 2.5 s or faster, else 1: a lattice coarser than 5 s loses the merger of
+    light binaries. It is 1 as well when half the number of layers would be odd, for which
+    there is no WDM grid.
+    """
+    value = cfg.get("mbh_window_decimate", 1)
+    if value is not None:
+        return int(value)
+    fine = float(general_info.dt) <= 2.5 * (1.0 + 1e-9)
+    return 2 if fine and int(general_info.domain_settings.Nf) % 4 == 0 else 1
+
+
 def resolve_mbh_batched_cfg(mbh, *, domain_settings) -> dict:
     """Plain-value MBH scoring-path config, with the batched-mode consistency rules.
 
@@ -2083,7 +2103,8 @@ def resolve_mbh_batched_cfg(mbh, *, domain_settings) -> dict:
         dict: ``mbh_likelihood`` (``"batched"`` / ``"full"``),
         ``mbh_batch_max_size``, ``mbh_window_before`` / ``_after`` / ``_pad``
         / ``_margin`` (s), ``mbh_waveform_duration`` (s or ``None``) and
-        ``mbh_window_decimate`` (1 on the full path).
+        ``mbh_window_decimate`` (1 on the full path; ``None``: chosen from the
+        data's sampling step, :func:`_mbh_window_decimation`).
 
     Raises:
         ValueError: An unknown ``MBH_LIKELIHOOD``, ``MBH_WINDOW_DECIMATE < 1``,
@@ -2100,8 +2121,8 @@ def resolve_mbh_batched_cfg(mbh, *, domain_settings) -> dict:
     pad = float(mbh.window_pad_days) * 86400.0
     margin = float(mbh.window_margin_days) * 86400.0
     duration = mbh.waveform_duration
-    decimate = int(getattr(mbh, "window_decimate", 1))
-    if decimate < 1:
+    decimate = getattr(mbh, "window_decimate", None)
+    if decimate is not None and int(decimate) < 1:
         raise ValueError(f"MBH_WINDOW_DECIMATE must be >= 1; got {decimate}")
     if mode != "full":
         blockers = _mbh_batched_blockers(
@@ -2229,7 +2250,7 @@ def resolve_emri_direct_cfg(emri, *, domain_settings, tdi_chan) -> dict:
     those reasons -- or an unidentifiable run domain -- applies, then ``full`` with ONE
     INFO line naming them (as ``MBH_LIKELIHOOD=auto``). The returned ``emri_likelihood``
     is the RESOLVED mode, never ``auto``. The lookup table is not required to exist: the
-    getter finds it (``EMRI_DIRECT_TABLE`` or the run folder's canonical file) or builds
+    getter finds it (``EMRI_DIRECT_TABLE``, the run folder's file or the shared one) or builds
     and saves it.
 
     Args:
@@ -2671,7 +2692,7 @@ def get_mbh_phenom_gen(general_info, cfg):
         # decimation factor here keeps the two epochs identical.
         waveform_t0, snap = snap_waveform_t0_to_lattice(
             waveform_t0, general_info.data_t0,
-            general_info.dt * int(cfg.get("mbh_window_decimate", 1)),
+            general_info.dt * _mbh_window_decimation(cfg, general_info),
         )
     gen = get_mbh_phenom_wave_gen(
         data_td_settings=general_info.data_td_settings,
@@ -2807,7 +2828,7 @@ def get_mbh_windowed_gen(general_info, cfg):
     orbits = _device_local_orbits(base_orbits, xp, primary)
     wdm = _device_local_domain_settings(general_info.domain_settings, xp, primary)
     pk = cfg["mbh_phenom_kwargs"]
-    decimation = int(cfg.get("mbh_window_decimate", 1))   # MBH_WINDOW_DECIMATE
+    decimation = _mbh_window_decimation(cfg, general_info)   # MBH_WINDOW_DECIMATE
     # Device-local orbits/settings key the device; the cfg values that shape
     # the generator key the configuration (a cfg change must not be served a
     # stale generator).
@@ -3150,9 +3171,10 @@ def get_emri_direct_gen(general_info, cfg):
     run's FULL wavelet grid and cropped to the run domain's active box
     (:class:`~lisatools.sources.emri.direct_signal_gen.EMRIDirectWDMSignalGen`).
 
-    The lookup table is ``EMRI_DIRECT_TABLE`` or, unset, the canonical file in the run's
-    folder (``general_info.file_store_dir``); when missing it is built and saved there
-    first (one builder under a lock file, the other ranks wait), so a restart finds it.
+    The lookup table is ``EMRI_DIRECT_TABLE``, built there when missing. Unset, it is the one in
+    the run's folder (``general_info.file_store_dir``) or, if there is none, the one that all runs
+    of the user share (:func:`lisatools.wdm_lookup_store.find_or_build_lookup_table`), built first
+    when missing (one builder under a lock file, the other ranks wait).
 
     Production (``EMRI_LIKELIHOOD=direct``, ``EMRI_DIRECT_RESPONSE=dense``,
     ``EMRI_TRAJ_WORKERS=8``): the scorer of ``EMRIDirectLikeMove`` and the
@@ -3173,6 +3195,7 @@ def get_emri_direct_gen(general_info, cfg):
     from lisatools import wdm_lookup_store
     from lisatools.domains import WDMLookupTable, WDMSettings
     from lisatools.sources.emri.direct_signal_gen import EMRIDirectWDMSignalGen
+    from lisatools.sources.emri.few_interface import mode_model
     from lisatools.sources.emri.wdm_direct import EMRIDirectWDM
 
     xp, dev, orbits, domain_settings = _wrap_device_and_orbits(general_info)
@@ -3189,17 +3212,20 @@ def get_emri_direct_gen(general_info, cfg):
             f"(general.domain_settings is {type(domain_settings).__name__})."
         )
     wrap = get_emri_wave_wrap(general_info, cfg)
-    few_gen = wrap.wave_gen.waveform_gen.waveform_generator
+    few_gen = mode_model(wrap.wave_gen.waveform_gen)
     force_backend = general_info.force_backend
     data_t0 = general_info.data_t0
     # the production wrap's phase epoch: catalogue REF (mojito), else the data start
     ref = MOJITO_REFERENCE_TIME if cfg["data_mode"] == "mojito" else data_t0
     Nf, dt = int(domain_settings.Nf), float(domain_settings.data_dt)
-    table_path = wdm_lookup_store.lookup_table_path(
-        cfg["emri_direct_table"], getattr(general_info, "file_store_dir", None), Nf, dt)
     with device_context(xp, dev):
-        status = wdm_lookup_store.ensure_lookup_table(
-            table_path, Nf=Nf, dt=dt, force_backend=force_backend)
+        if cfg["emri_direct_table"]:
+            table_path = wdm_lookup_store.lookup_table_path(cfg["emri_direct_table"], None, Nf, dt)
+            status = wdm_lookup_store.ensure_lookup_table(
+                table_path, Nf=Nf, dt=dt, force_backend=force_backend)
+        else:
+            table_path, status = wdm_lookup_store.find_or_build_lookup_table(
+                getattr(general_info, "file_store_dir", None), Nf=Nf, dt=dt, force_backend=force_backend)
         logger.info("[EMRI_DIRECT] lookup table %s (%s).", table_path, status)
         table = WDMLookupTable.from_file(table_path, force_backend=force_backend)
         if int(table.Nf) != Nf or abs(float(table.data_dt) - dt) > 1e-9:
@@ -3376,11 +3402,12 @@ def resolve_sobbh_lookup_table(general_info, cfg, *, force_backend=None):
 
     ``SOBBH_LOOKUP_TABLE_PATH`` set: that file (``status = "explicit"``; it must exist, and
     the caller checks its LAYER duration against the run's -- any ``(Nf, dt)`` with the same
-    ``Nf * dt`` serves, the table depends on the layer duration only). Unset: the canonical
-    n_ref table of the run folder (``general_info.file_store_dir``; the EMRI recipe, so it is
-    the SAME file ``EMRI_LIKELIHOOD=direct`` uses), found there (``"found"``) or built and
-    saved there first (``"built"``, one builder under a lock file while other ranks wait,
-    ``"waited"``; :mod:`lisatools.wdm_lookup_store`), so a restart never rebuilds it.
+    ``Nf * dt`` serves, the table depends on the layer duration only). Unset: the table in the
+    run folder (``general_info.file_store_dir``) or, if there is none, the one that all runs of
+    the user share, ``"found"`` or built first (``"built"``, one builder under a lock file while
+    other ranks wait, ``"waited"``). It has the EMRI recipe, so it is the SAME file that
+    ``EMRI_LIKELIHOOD=direct`` uses
+    (:func:`lisatools.wdm_lookup_store.find_or_build_lookup_table`).
 
     Args:
         general_info (GeneralSetup): The built general setup
@@ -3394,8 +3421,7 @@ def resolve_sobbh_lookup_table(general_info, cfg, *, force_backend=None):
         tuple[str, str]: ``(absolute path, status)``.
 
     Raises:
-        ValueError: An explicit path that does not exist, or no path and no
-            run folder.
+        ValueError: An explicit path that does not exist.
     """
     from lisatools import wdm_lookup_store
 
@@ -3410,19 +3436,11 @@ def resolve_sobbh_lookup_table(general_info, cfg, *, force_backend=None):
                 " s), or unset it to find-or-build the run folder's own table."
             )
         return path, "explicit"
-    table_dir = getattr(general_info, "file_store_dir", None)
-    if not table_dir:
-        raise ValueError(
-            "SOBBH_LIKELIHOOD=lookup needs a lookup table: set SOBBH_LOOKUP_TABLE_PATH, or run "
-            "with a run folder (general_info.file_store_dir) where the canonical n_ref table is "
-            "found or built and saved (lisatools.wdm_lookup_store)."
-        )
-    Nf, dt = int(domain_settings.Nf), float(domain_settings.data_dt)
-    path = wdm_lookup_store.lookup_table_path(None, table_dir, Nf, dt)
-    status = wdm_lookup_store.ensure_lookup_table(
-        path, Nf=Nf, dt=dt, force_backend=force_backend or general_info.force_backend
+    return wdm_lookup_store.find_or_build_lookup_table(
+        getattr(general_info, "file_store_dir", None),
+        Nf=int(domain_settings.Nf), dt=float(domain_settings.data_dt),
+        force_backend=force_backend or general_info.force_backend,
     )
-    return path, status
 
 
 def get_sobbh_lookup_comp(general_info, cfg):

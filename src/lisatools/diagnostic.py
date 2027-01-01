@@ -38,7 +38,8 @@ except (ModuleNotFoundError, ImportError):
 from . import domains
 from .datacontainer import DataResidualArray
 from .sensitivity import SensitivityMatrix, SensitivityMatrixBase, get_sensitivity
-from .utils.utility import get_array_module
+from .utils.constants import lisaLT
+from .utils.utility import asnumpy, get_array_module
 
 if TYPE_CHECKING:
     import matplotlib.pyplot as plt
@@ -50,6 +51,31 @@ if TYPE_CHECKING:
 # switch exists so a test can run the plain-expression spelling side by side and
 # MEASURE that, rather than take it on trust. Leave it True in production.
 _USE_INNER_PRODUCT_BUFFER = True
+
+
+def _as_signal(sig, basis_settings) -> domains.DomainBase:
+    """``sig`` as a signal of a domain; a raw array is one on ``basis_settings``."""
+    # accept DomainBase directly to avoid
+    # the DataResidualArray deprecation chatter; only wrap raw arrays.
+    if isinstance(sig, domains.DomainBase):
+        return sig
+    if isinstance(sig, DataResidualArray):
+        return sig.data_res_arr
+    if basis_settings is None:
+        raise ValueError(
+            "inner_product: raw-array inputs require ``basis_settings``."
+        )
+    if isinstance(sig, (list, tuple)):
+        # A per-channel list/tuple of 1D arrays (a documented input form,
+        # produced e.g. by ``info_matrix`` when it stacks the waveform
+        # derivatives channel-by-channel). Resolve the array module from
+        # the first channel and stack into a ``(nchannels, N)`` array.
+        xp = get_array_module(sig[0])
+        arr = xp.atleast_2d(xp.asarray(sig))
+    else:
+        xp = get_array_module(sig)
+        arr = xp.atleast_2d(sig)
+    return basis_settings.associated_class(arr, basis_settings)
 
 
 def inner_product(
@@ -113,7 +139,8 @@ def inner_product(
             wrapped as ``SensitivityMatrix(basis, [psd], *psd_args, **psd_kwargs)``:
             a ``str`` or :class:`~lisatools.sensitivity.Sensitivity` class is evaluated
             with :func:`~lisatools.sensitivity.get_sensitivity`, a 1D array is used as the
-            PSD values. Default ``"LISASens"``.
+            PSD values. Default ``"LISASens"``. A matrix has to be Hermitian, as every
+            noise covariance is: for ``<h|h>`` each pair of channels is read once.
         psd_args: Positional arguments for the wrapped PSD (non-matrix ``psd`` only).
         psd_kwargs: Keyword arguments for the wrapped PSD (non-matrix ``psd`` only).
         normalize: ``False`` (default): no normalization. ``True``: divide by
@@ -147,31 +174,11 @@ def inner_product(
         >>> hh > 0
         True
     """
-    # initial input checks and setup -- accept DomainBase directly to avoid
-    # the DataResidualArray deprecation chatter; only wrap raw arrays.
-    def _coerce(sig):
-        if isinstance(sig, domains.DomainBase):
-            return sig
-        if isinstance(sig, DataResidualArray):
-            return sig.data_res_arr
-        if basis_settings is None:
-            raise ValueError(
-                "inner_product: raw-array inputs require ``basis_settings``."
-            )
-        if isinstance(sig, (list, tuple)):
-            # A per-channel list/tuple of 1D arrays (a documented input form,
-            # produced e.g. by ``info_matrix`` when it stacks the waveform
-            # derivatives channel-by-channel). Resolve the array module from
-            # the first channel and stack into a ``(nchannels, N)`` array.
-            xp = get_array_module(sig[0])
-            arr = xp.atleast_2d(xp.asarray(sig))
-        else:
-            xp = get_array_module(sig)
-            arr = xp.atleast_2d(sig)
-        return basis_settings.associated_class(arr, basis_settings)
-
-    sig1 = _coerce(sig1)
-    sig2 = _coerce(sig2)
+    # initial input checks and setup
+    # <h|h>: the matrix is Hermitian, so the pairs (i, j) and (j, i) have the same real part
+    each_pair_once = sig1 is sig2 and not complex
+    sig1 = _as_signal(sig1, basis_settings)
+    sig2 = sig1 if each_pair_once else _as_signal(sig2, basis_settings)
 
     if sig1.nchannels != sig2.nchannels:
         raise ValueError(
@@ -225,38 +232,43 @@ def inner_product(
 
     else:
         if psd.basis_settings != basis:
-            raise ValueError("PSD basis is not equivalent to signal basis.")
+            raise ValueError(
+                "PSD basis is not equivalent to signal basis: the noise is on another grid "
+                f"({type(psd.basis_settings).__name__}, shape {psd.basis_settings.basis_shape_active}) than the "
+                f"signal ({type(basis).__name__}, shape {basis.basis_shape_active}). Make both with the same "
+                "settings object."
+            )
         
         for i in list(psd.channel_shape):
             if i != nchannels:
-                raise ValueError("Number of channels in PSD not equal to number of channels in signal.")
+                raise ValueError(
+                    "Number of channels in PSD not equal to number of channels in signal: "
+                    f"{type(psd).__name__} has {i}, and the signal has {nchannels}."
+                )
 
     operational_sets = []
 
     if len(psd.channel_shape) == 2:
         assert psd.shape[0] == psd.shape[1] == sig1.nchannels == sig2.nchannels
 
-        # this avoids 9 inner products for 6 (with symmetry)
         for i in range(psd.shape[0]):
-            # for j in range(i, psd.shape[1]):
-            #     factor = 1.0 if i == j else 2.0
-            #     operational_sets.append(
-            #         dict(factor=factor, sig1_ind=i, sig2_ind=j, psd_ind=(i, j))
-            #     )
-            # TODO: this could be faster?
-            for j in range(psd.shape[1]):  # i, psd.shape[1]):
-                factor = 1.0  #  if i == j else -1.0  # 2.0
+            for j in range(i if each_pair_once else 0, psd.shape[1]):
+                factor = 2.0 if each_pair_once and j > i else 1.0
                 operational_sets.append(
                     dict(factor=factor, sig1_ind=i, sig2_ind=j, psd_ind=(i, j))
                 )
 
     elif len(psd.channel_shape) == 1:
-        assert psd.shape[0] == sig1.nchannels == sig2.nchannels
-        for i in range(psd.shape[0]):
-            operational_sets.append(dict(factor=1.0, sig1_ind=i, sig2_ind=i, psd_ind=i))
+        # one noise curve serves every channel
+        assert psd.shape[0] in (1, nchannels)
+        for i in range(nchannels):
+            psd_ind = i if psd.shape[0] > 1 else 0
+            operational_sets.append(
+                dict(factor=1.0, sig1_ind=i, sig2_ind=i, psd_ind=psd_ind)
+            )
 
     else:
-        raise ValueError("# TODO")
+        raise ValueError(f"The noise has the channel shape {psd.channel_shape}, which has to have one or two axes.")
 
     if complex:
         func = lambda x: x
@@ -629,7 +641,9 @@ def batched_residual_full_source_and_noise_likelihoods(
             ``data_shape``). Used **only** by the ``PSD_DEBUG_CHECKS``
             validation; pass ``None`` when the checks are off so the caller
             can release the covariance stack before this call.
-        invC_batch: Inverse covariance, shape ``(nch, nch, nw, *basis)``.
+        invC_batch: Inverse covariance, shape ``(nch, nch, nw, *basis)``, or for three channels
+            and a real symmetric matrix ``(6, nw, *basis)``, in the order of
+            :data:`~lisatools.sensitivity.UPPER_PAIRS`.
         detC_batch: Determinant, shape ``(nw, *basis)``.
         settings (DomainSettingsBase): Domain settings providing
             ``differential_component`` and (optionally) ``logdet_factor``.
@@ -652,13 +666,19 @@ def batched_residual_full_source_and_noise_likelihoods(
     # --- source term: same pair loop / op order as inner_product --------
     diff = settings.differential_component
     src_sum = None
-    for i in range(nch):
-        for j in range(nch):
-            y = xp.real(
-                xp.conj(res_batch[:, i]) * res_batch[:, j] * invC_batch[i, j]
-            )
-            contrib = 4 * y.reshape(nw, -1).sum(axis=-1) * diff
-            src_sum = contrib if src_sum is None else src_sum + contrib
+    if invC_batch.ndim == detC_batch.ndim + 1:      # each pair of channels once
+        from .sensitivity import UPPER_PAIRS
+
+        terms = [(i, j, invC_batch[p], 4 if i == j else 8) for p, (i, j) in enumerate(UPPER_PAIRS)]
+    else:
+        terms = [(i, j, invC_batch[i, j], 4) for i in range(nch) for j in range(nch)]
+    for i, j, inv_ij, weight in terms:
+        if xp.iscomplexobj(res_batch) or xp.iscomplexobj(inv_ij):
+            y = xp.real(xp.conj(res_batch[:, i]) * res_batch[:, j] * inv_ij)
+        else:
+            y = res_batch[:, i] * res_batch[:, j] * inv_ij
+        contrib = weight * y.reshape(nw, -1).sum(axis=-1) * diff
+        src_sum = contrib if src_sum is None else src_sum + contrib
     src = -1 / 2.0 * src_sum
 
     # --- noise term: same guards as noise_likelihood_term ---------------
@@ -770,6 +790,53 @@ def data_signal_full_source_and_noise_likelihood(
     return nlt + rslt
 
 
+def _warn_if_noise_vanishes(sig, optimal_snr, basis_settings=None, *args, **kwargs) -> None:
+    """Warn if much of an SNR comes from frequencies where the noise model goes to zero.
+
+    The analytic noise of the TDI channels goes to zero at zero frequency and, for arms of equal
+    length, at the multiples of ``1 / (4 L)`` = 30 mHz. A tiny part of a signal looks loud there,
+    for example what the abrupt ends of the data spread over all frequencies. The noise models are
+    not meant for these places: the requirements of LISA begin at 0.1 mHz, and its arms differ.
+
+    Only the functions that give a person an SNR call this, never a likelihood. A grid without
+    such frequencies costs one look at them, any other one or two more inner products.
+
+    Args:
+        sig: The signal, as ``sig1`` of :func:`inner_product`.
+        optimal_snr: Its optimal SNR, one per batch entry.
+        basis_settings, *args, **kwargs: As for :func:`inner_product`.
+    """
+    sig = _as_signal(sig, basis_settings)
+    xp, settings = get_array_module(sig.arr), sig.settings
+    f, null = getattr(settings, "f_arr", None), 1.0 / (4.0 * lisaLT)
+    # A grid in time has no frequencies, and an array of JAX may have no values yet.
+    if f is None or xp.__name__ not in ("numpy", "cupy"):
+        return
+    # The value for a single signal is a number, also on a GPU: go on with NumPy.
+    total = np.atleast_1d(asnumpy(optimal_snr))
+    for bad, where, remedy in (
+        (f < 1e-4, "below 0.1 mHz", "min_freq=1e-4)"),
+        ((f > 1e-4) & (abs(f - null * xp.rint(f / null)) < 1e-4),
+         "less than 0.1 mHz from a multiple of 30 mHz",
+         "max_freq=2.9e-2), or min_freq=3.1e-2 for a source above 30 mHz"),
+    ):
+        if not bool(bad.any()):
+            continue
+        rest = xp.where(bad[:, None] if isinstance(settings, domains.WDMSettings) else bad, 0.0, sig.arr)
+        rest = type(sig)(rest, settings)
+        without = np.sqrt(np.atleast_1d(asnumpy(inner_product(rest, rest, settings, *args, **kwargs).real)))
+        share = np.where(total > 0.0, 1.0 - (without / np.where(total > 0.0, total, 1.0)) ** 2, 0.0)
+        worst = int(np.argmax(share))
+        if share[worst] > 0.1:
+            warnings.warn(
+                f"Do not trust this SNR of {total[worst]:.1f}: {100 * share[worst]:.0f} % of its square comes "
+                f"from frequencies {where}, where the noise model goes to zero and is not meant to be used. "
+                f"Without them it is {without[worst]:.1f}. Leave them out of the grid of the signal and the "
+                f"noise, for example with FDSettings(..., {remedy}.",
+                stacklevel=3,
+            )
+
+
 def snr(
     sig1: np.ndarray | list | DataResidualArray,
     *args: Any,
@@ -781,6 +848,9 @@ def snr(
     The optimal signal-to-noise ratio of a signal is :math:`\sqrt{\langle a|a\rangle}`
     (``data=None``). If data are given, it is the detected SNR
     :math:`\mathrm{Re}\langle a|d\rangle/\sqrt{\langle a|a\rangle}`.
+
+    It warns if much of the SNR comes from frequencies where the noise model goes to zero
+    (below 0.1 mHz, and next to the multiples of 30 mHz).
 
     **GPU Capability**: Pass CuPy arrays rather than NumPy arrays.
 
@@ -810,6 +880,7 @@ def snr(
 
     # get optimal SNR
     opt_snr = np.sqrt(inner_product(sig1, sig1, *args, **kwargs).real)
+    _warn_if_noise_vanishes(sig1, opt_snr, *args, **kwargs)
     if data is None:
         return opt_snr
 
@@ -827,7 +898,7 @@ def h_var_p_eps(
     parameter_transforms: Optional[TransformContainer] = None,
     waveform_args: Optional[tuple] = (),
     waveform_kwargs: Optional[dict] = {},
-) -> np.ndarray:  # TODO: check this
+) -> np.ndarray:
     """Generate the waveform with parameter ``params[index]`` shifted by ``step``.
 
     The shifted parameter vector (a copy) is mapped through ``parameter_transforms`` (if
@@ -935,7 +1006,7 @@ def dh_dlambda(
 
         ind_max = np.min([h_I_up_eps.shape[1], h_I_down_eps.shape[1]])
 
-        # TODO: check what error scales as.
+        # the error scales as eps^2
         dh_I = (h_I_up_eps[:, :ind_max] - h_I_down_eps[:, :ind_max]) / (2 * eps)
         # Time thta it takes for one variable: approx 5 minutes
 

@@ -57,21 +57,22 @@ def extract_amplitude_and_phase(M: jnp.ndarray, phiR: jnp.ndarray
     N = As_raw.shape[0]
 
     # Local-min mask on the interior (i in [1, N-2]).
-    # is_min[i] = As[i] < As[i-1] and As[i] < As[i+1] (i = 1..N-2)
+    # is_min[i] = As[i] < As[i-1] and As[i] <= As[i+1] (i = 1..N-2)
     interior_prev = As_raw[:-2]
     interior_curr = As_raw[1:-1]
     interior_next = As_raw[2:]
-    is_min = (interior_curr < interior_prev) & (interior_curr < interior_next)
+    is_min = (interior_curr < interior_prev) & (interior_curr <= interior_next)
 
     dA1 = interior_next + interior_prev - 2.0 * interior_curr
     dA2 = -interior_next + interior_prev - 2.0 * interior_curr
     dA3 = -interior_next + interior_prev + 2.0 * interior_curr
 
-    # ``test1`` -> count++ at i+1; ``test2`` -> count++ at i.
+    # ``test1`` -> count++ at i+1; ``test2`` -> count++ at i. Where both hold, the
+    # smaller second derivative decides.
     # Use ``where`` to dodge division-by-zero when dA1 == 0 at a smooth
     # interior point (in that case the inequality ``< 0.1`` is False).
     safe_dA1 = jnp.where(dA1 != 0.0, dA1, 1.0)
-    test1 = is_min & (jnp.abs(dA2 / safe_dA1) < 0.1)
+    test1 = is_min & (jnp.abs(dA2 / safe_dA1) < 0.1) & (jnp.abs(dA2) <= jnp.abs(dA3))
     test2 = is_min & ~test1 & (jnp.abs(dA3 / safe_dA1) < 0.1)
 
     # Per-sample bump array: shift test1 by +1 in the i-index space and
@@ -86,8 +87,6 @@ def extract_amplitude_and_phase(M: jnp.ndarray, phiR: jnp.ndarray
     flip = jnp.where(count % 2 == 0, 1.0, -1.0)
     pjump = count.astype(As_raw.dtype) * jnp.pi
 
-    # As[Ns-1] = flip[Ns-2] * |M[Ns-1]| handled implicitly: flip is
-    # constant beyond the last increment so flip[-1] == flip[-2].
     As = flip * As_raw
 
     v = jnp.remainder(phiR, 2.0 * jnp.pi)

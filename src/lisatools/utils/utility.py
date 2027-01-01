@@ -240,7 +240,7 @@ def tukey(N, alpha, xp=None):
         ~in_window_edge
     ) * 1.0
     tukey_out = xp.zeros(N, dtype=float)
-    # TODO: check this works for odd functions
+    # for an odd N both halves hold the sample in the middle
     tukey_out[: tmp.shape[0]] = tmp
     tukey_out[-tmp.shape[0] :] = tmp[::-1]
 
@@ -354,42 +354,31 @@ def generate_noise_fd(
         df: Frequency domain bin size (``1 / (N * dt)``), Hz. Must be a Python ``float``.
         *sensitivity_args: Positional arguments forwarded to ``func`` after the frequencies.
         func: Function ``func(freqs, *sensitivity_args, **sensitivity_kwargs)`` returning the
-            PSD (1/Hz) at each frequency. Pass it explicitly, see Warning.
+            PSD (1/Hz) at each frequency. Default ``None``:
+            :func:`lisatools.sensitivity.get_sensitivity`.
         **sensitivity_kwargs: Keyword arguments forwarded to ``func``.
 
     Returns:
         np.ndarray: Complex noise realization, shape ``(N,)``.
 
     Raises:
-        ValueError: If ``N`` is not an ``int`` or ``df`` is not a ``float`` (the ``df``
-            message wrongly says "N must be an integer").
-
-    Warning:
-        The ``func=None`` default is meant to fall back to
-        :func:`lisatools.sensitivity.get_sensitivity`, but the import it uses
-        (``from .sensitivity import ...``, relative to ``lisatools.utils``) does not resolve,
-        so ``func=None`` raises ``ImportError``.
+        ValueError: If ``N`` is not an ``int`` or ``df`` is not a ``float``.
 
     Example:
         .. code-block:: python
 
-            from lisatools.sensitivity import get_sensitivity
             from lisatools.utils.utility import generate_noise_fd
 
-            # get_sensitivity accepts a raw frequency array as its first argument
-            noise = generate_noise_fd(
-                10000, 1e-5, func=get_sensitivity, sens_fn="A1TDISens", model="sangria"
-            )
+            noise = generate_noise_fd(10000, 1e-5, sens_fn="A1TDISens", model="sangria")
     """
     if not isinstance(N, int):
-        raise ValueError(f"N must be an integer. See documentation for more information.")
+        raise ValueError("N must be an integer. See documentation for more information.")
 
     if not isinstance(df, float):
-        raise ValueError(f"N must be an integer. See documentation for more information.")
+        raise ValueError("df must be a float. See documentation for more information.")
 
     if func is None:
-        # TODO: make this better
-        from .sensitivity import get_sensitivity
+        from ..sensitivity import get_sensitivity  # here, because sensitivity imports this module
 
         func = get_sensitivity
 

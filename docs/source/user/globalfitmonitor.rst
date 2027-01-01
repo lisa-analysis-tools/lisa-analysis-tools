@@ -4,8 +4,7 @@ Global Fit Monitor
 The monitor turns a run directory (the ``*testing*.h5`` store, the logs, the run settings) into
 a self-contained HTML status page and a snapshot tarball, both written beside the run folder.
 In the 9-month and 12-month jobs a dedicated monitor rank (``GF_MONITOR_RANK=1``) builds them
-every ``GF_MONITOR_ITER`` saves in a memory-guarded child process; offline, two commands do the
-same:
+every ``GF_MONITOR_ITER`` saves; offline, two commands do the same:
 
 .. code-block:: bash
 
@@ -17,7 +16,7 @@ same:
 
 The page generator itself (``_generator.py``) is a script that is executed, never imported, so
 it has no API entry here; the other underscore modules (``_short``, ``_logs``, ``_add_info``,
-``_store_extract``, ``_identity``, ``_memprobe``, ``_png``) are private helpers of the package. See
+``_store_extract``, ``_identity``, ``_png``) are private helpers of the package. See
 ``docs/global-fit-deep-dives.md`` for how a run is examined.
 
 Page builders (``lisatools.globalfit.monitor``)
@@ -48,10 +47,6 @@ In-run hooks
 --------------
 
 .. automodule:: lisatools.globalfit.monitor.rank
-    :members:
-    :show-inheritance:
-
-.. automodule:: lisatools.globalfit.monitor.buildguard
     :members:
     :show-inheritance:
 

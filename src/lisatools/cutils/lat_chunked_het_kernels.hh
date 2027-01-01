@@ -36,7 +36,7 @@
 //
 // **Dependencies pulled in below**:
 //   - `global.hpp` -> `gbt_global.h` -> `cmplx` typedef + CUDA macros
-//   - `lat_wdm_fft.hh` -> `wdm_spline_radix2_fft`, `wdm_fft_dispatch`
+//   - `lat_wdm_fft.hh` -> `wdm_spline_radix2_fft`
 //   - `lat_tdi_on_the_fly.hh` -> `LISATDIonTheFly`, `OrbitsSplineCache`,
 //     `Orbits`, `Vec`, `NLINKS`, `fit_cubic_spline_pcr`,
 //     `fit_cubic_spline_thomas`, `CUBIC_SPLINE_LINEAR_SPACING`
@@ -48,7 +48,7 @@
 // ============================================================================
 
 #include "global.hpp"           // -> gbt_global.h -> cmplx + CUDA macros
-#include "lat_wdm_fft.hh"       // wdm_spline_radix2_fft, wdm_fft_dispatch
+#include "lat_wdm_fft.hh"       // wdm_spline_radix2_fft
 #include "lat_tdi_on_the_fly.hh" // LISATDIonTheFly, OrbitsSplineCache, Orbits
 // GBT's Interpolate.hh provides `fit_cubic_spline_thomas` (CPU) and
 // `fit_cubic_spline_pcr` (GPU). We deliberately do NOT `#include` it
@@ -1268,9 +1268,6 @@ void wdm_het_get_ll_kernel(
     double *partial_dh      = (double *) &layer_buf[(size_t) nchannels * Nt_sub];
     double *partial_hh      = &partial_dh[NUM_THREADS_HERE];
     double *partial_dh_im   = &partial_hh[NUM_THREADS_HERE];
-    // cufftdx scratch (only used by wdm_fft_dispatch when LISA_USE_CUFFTDX
-    // is defined; sized as the max across instantiated FFT lengths).
-    char   *fft_scratch     = (char *) &partial_dh_im[NUM_THREADS_HERE];
 #else
     // CPU stubs: stack arrays sized at the compile-time maxima.
     cmplx  fd_chunk_buf_cpu [FAST_WDM_NCHANNELS_MAX * FAST_WDM_N_SPARSE_MAX];
@@ -1283,7 +1280,6 @@ void wdm_het_get_ll_kernel(
     double *partial_dh      = partial_dh_cpu;
     double *partial_hh      = partial_hh_cpu;
     double *partial_dh_im   = partial_dh_im_cpu;
-    char   *fft_scratch     = nullptr;  // unused on CPU
 #endif
 
     const double layer_df = 1.0 / (2.0 * (double) Nf * dt);
@@ -1399,7 +1395,10 @@ void wdm_het_get_ll_kernel(
             // window [chunk_t0, chunk_t0 + T_chunk]. All threads cooperate
             // (PCR solver on GPU, Thomas on CPU). Skipped when N_cp_orbit==0.
             OrbitsSplineCache *orbit_cache_ptr = nullptr;
-            if (use_orbit_cache) {
+            // A chunk that the orbit tables do not hold as a whole reads the
+            // tables themselves, which refuse the times outside.
+            if (use_orbit_cache && orbits->has(chunk_t0)
+                && orbits->has(chunk_t0 + T_chunk)) {
                 populate_orbit_spline_cache(
                     &orbit_cache_storage, orbits,
                     chunk_t0, T_chunk, N_cp_orbit,
@@ -1484,9 +1483,9 @@ void wdm_het_get_ll_kernel(
             // Per-channel forward FFT. wdm_spline_radix2_fft ends with a
             // CUDA_SYNC_THREADS internally, so no inter-channel sync needed.
             for (int c = 0; c < nchannels; ++c) {
-                wdm_fft_dispatch(&fd_chunk_buf[c * N_sparse],
-                                  N_sparse, log2_N_sparse,
-                                  /*inverse=*/false, fft_scratch);
+                wdm_spline_radix2_fft(&fd_chunk_buf[c * N_sparse],
+                                      N_sparse, log2_N_sparse,
+                                      /*inverse=*/false);
             }
             // fd_chunk_buf now holds the chunk-FD; reuse for every m below.
 
@@ -1534,9 +1533,9 @@ void wdm_het_get_ll_kernel(
                 // ---- 6) iFFT per channel (in place in layer_buf, length Nt_sub) ----
                 // Per-channel iFFT (FFT helper has its own trailing sync).
                 for (int c = 0; c < nchannels; ++c) {
-                    wdm_fft_dispatch(&layer_buf[c * Nt_sub],
-                                      Nt_sub, log2_Nt_sub,
-                                      /*inverse=*/true, fft_scratch);
+                    wdm_spline_radix2_fft(&layer_buf[c * Nt_sub],
+                                          Nt_sub, log2_Nt_sub,
+                                          /*inverse=*/true);
                 }
 
                 // ---- 7+8) FUSED parity + inner-product accumulator ----
@@ -1722,14 +1721,11 @@ void wdm_het_fill_global_kernel(
     extern CUDA_SHARED char shared_mem[];
     cmplx  *fd_chunk_buf = (cmplx *) shared_mem;
     cmplx  *layer_buf    = &fd_chunk_buf[(size_t) nchannels * N_sparse];
-    // cufftdx scratch (unused unless LISA_USE_CUFFTDX is defined).
-    char   *fft_scratch  = (char *) &layer_buf[(size_t) nchannels * Nt_sub];
 #else
     cmplx  fd_chunk_buf_cpu[FAST_WDM_NCHANNELS_MAX * FAST_WDM_N_SPARSE_MAX];
     cmplx  layer_buf_cpu   [FAST_WDM_NCHANNELS_MAX * FAST_WDM_NT_SUB_MAX];
     cmplx  *fd_chunk_buf = fd_chunk_buf_cpu;
     cmplx  *layer_buf    = layer_buf_cpu;
-    char   *fft_scratch  = nullptr;
 #endif
 
     const double layer_df = 1.0 / (2.0 * (double) Nf * dt);
@@ -1838,9 +1834,9 @@ void wdm_het_fill_global_kernel(
             // Per-channel forward FFT. wdm_spline_radix2_fft ends with a
             // CUDA_SYNC_THREADS internally, so no inter-channel sync needed.
             for (int c = 0; c < nchannels; ++c) {
-                wdm_fft_dispatch(&fd_chunk_buf[c * N_sparse],
-                                  N_sparse, log2_N_sparse,
-                                  /*inverse=*/false, fft_scratch);
+                wdm_spline_radix2_fft(&fd_chunk_buf[c * N_sparse],
+                                      N_sparse, log2_N_sparse,
+                                      /*inverse=*/false);
             }
             // fd_chunk_buf now holds the chunk-FD; reuse below.
 
@@ -1889,9 +1885,9 @@ void wdm_het_fill_global_kernel(
                 // ---- 6) iFFT length Nt_sub per channel (in place in layer_buf) ----
                 // Per-channel iFFT (FFT helper has its own trailing sync).
                 for (int c = 0; c < nchannels; ++c) {
-                    wdm_fft_dispatch(&layer_buf[c * Nt_sub],
-                                      Nt_sub, log2_Nt_sub,
-                                      /*inverse=*/true, fft_scratch);
+                    wdm_spline_radix2_fft(&layer_buf[c * Nt_sub],
+                                          Nt_sub, log2_Nt_sub,
+                                          /*inverse=*/true);
                 }
 
                 // ---- 7) parity factor + atomicAdd into template_fill ----
@@ -2007,8 +2003,6 @@ void wdm_het_swap_ll_kernel(
     double *partial_ar      = &partial_rr  [NUM_THREADS_HERE];
     double *partial_dh_a_im = &partial_ar  [NUM_THREADS_HERE];
     double *partial_ar_im   = &partial_dh_a_im[NUM_THREADS_HERE];
-    // cufftdx scratch (unused unless LISA_USE_CUFFTDX is defined).
-    char   *fft_scratch     = (char *) &partial_ar_im[NUM_THREADS_HERE];
 #else
     cmplx  fd_chunk_buf_a_cpu[FAST_WDM_NCHANNELS_MAX * FAST_WDM_N_SPARSE_MAX];
     cmplx  fd_chunk_buf_r_cpu[FAST_WDM_NCHANNELS_MAX * FAST_WDM_N_SPARSE_MAX];
@@ -2026,7 +2020,6 @@ void wdm_het_swap_ll_kernel(
     double *partial_ar      = partial_ar_cpu;
     double *partial_dh_a_im = partial_dh_a_im_cpu;
     double *partial_ar_im   = partial_ar_im_cpu;
-    char   *fft_scratch     = nullptr;
 #endif
 
     const double layer_df = 1.0 / (2.0 * (double) Nf * dt);
@@ -2146,9 +2139,9 @@ void wdm_het_swap_ll_kernel(
             CUDA_SYNC_THREADS;
             // Per-channel forward FFT for ADD (helper has trailing sync).
             for (int c = 0; c < nchannels; ++c) {
-                wdm_fft_dispatch(&fd_chunk_buf_a[c * N_sparse],
-                                  N_sparse, log2_N_sparse,
-                                  /*inverse=*/false, fft_scratch);
+                wdm_spline_radix2_fft(&fd_chunk_buf_a[c * N_sparse],
+                                      N_sparse, log2_N_sparse,
+                                      /*inverse=*/false);
             }
 
             // ---- Build REM chunk-FD into fd_chunk_buf_r ----
@@ -2198,9 +2191,9 @@ void wdm_het_swap_ll_kernel(
             CUDA_SYNC_THREADS;
             // Per-channel forward FFT for REM (helper has trailing sync).
             for (int c = 0; c < nchannels; ++c) {
-                wdm_fft_dispatch(&fd_chunk_buf_r[c * N_sparse],
-                                  N_sparse, log2_N_sparse,
-                                  /*inverse=*/false, fft_scratch);
+                wdm_spline_radix2_fft(&fd_chunk_buf_r[c * N_sparse],
+                                      N_sparse, log2_N_sparse,
+                                      /*inverse=*/false);
             }
 
             // ============================================================
@@ -2239,9 +2232,9 @@ void wdm_het_swap_ll_kernel(
                 CUDA_SYNC_THREADS;
                 // Per-channel iFFT (FFT helper has its own trailing sync).
                 for (int c = 0; c < nchannels; ++c) {
-                    wdm_fft_dispatch(&layer_buf[c * Nt_sub],
-                                      Nt_sub, log2_Nt_sub,
-                                      /*inverse=*/true, fft_scratch);
+                    wdm_spline_radix2_fft(&layer_buf[c * Nt_sub],
+                                          Nt_sub, log2_Nt_sub,
+                                          /*inverse=*/true);
                 }
                 // The quadrature cache doubles the per-thread register block
                 // (24 doubles at GPU defaults). If occupancy ever regresses
@@ -2289,9 +2282,9 @@ void wdm_het_swap_ll_kernel(
                 CUDA_SYNC_THREADS;
                 // Per-channel iFFT (FFT helper has its own trailing sync).
                 for (int c = 0; c < nchannels; ++c) {
-                    wdm_fft_dispatch(&layer_buf[c * Nt_sub],
-                                      Nt_sub, log2_Nt_sub,
-                                      /*inverse=*/true, fft_scratch);
+                    wdm_spline_radix2_fft(&layer_buf[c * Nt_sub],
+                                          Nt_sub, log2_Nt_sub,
+                                          /*inverse=*/true);
                 }
 
                 // ---- Accumulate 5 partials using w_add_reg + freshly-parity'd w_r ----
@@ -2516,9 +2509,8 @@ void wdm_het_get_fstat_ll_kernel(
     // ONLY in phi0. The analytic TDI this kernel builds is an EXACT phasor in
     // phi0, so only TWO waveform generations are needed:
     //
-    //   get_hp_hc (lat_tdi_on_the_fly.cu:724) forms the complex sample from
-    //   the [phase_change = 0, pi/2] quadrature pair as
-    //       (-cos(Phi) , +sin(Phi))  ->  -e^{-i Phi}
+    //   get_strain (lat_tdi_on_the_fly.cu) gives A e^{-i Phi}, which the TDI
+    //   sample multiplies by weights that depend only on iota and psi,
     //   with Phi = ucb_phase = -phi0 + 2 pi (f0 dt + ...) (LDC convention, the
     //   leading MINUS on phi0 -- gb_tdi_on_the_fly.cu:186). Hence
     //       tdi(phi0) = e^{+i phi0} tdi(0)     [exact]
@@ -2585,9 +2577,6 @@ void wdm_het_get_fstat_ll_kernel(
     // 4 N + 10 M = 14 partial buffers, each blockDim.x wide.
     double *partial_N = (double *) &layer_buf[(size_t) nchannels * Nt_sub];
     double *partial_M = &partial_N[(size_t) N_FILTERS * NUM_THREADS_HERE];
-    // cufftdx scratch (unused unless LISA_USE_CUFFTDX is defined).
-    char   *fft_scratch = (char *) &partial_M[(size_t) ((N_FILTERS * (N_FILTERS + 1)) / 2)
-                                              * NUM_THREADS_HERE];
 #else
     cmplx  fd_chunk_buf_cpu[N_FILTERS][FAST_WDM_NCHANNELS_MAX * FAST_WDM_N_SPARSE_MAX];
     cmplx  layer_buf_cpu   [FAST_WDM_NCHANNELS_MAX * FAST_WDM_NT_SUB_MAX];
@@ -2598,7 +2587,6 @@ void wdm_het_get_fstat_ll_kernel(
     cmplx  *layer_buf       = layer_buf_cpu;
     double *partial_N       = partial_N_cpu;
     double *partial_M       = partial_M_cpu;
-    char   *fft_scratch     = nullptr;
 #endif
 
     // Orbit spline-cache buffers (used only if N_cp_orbit > 0). Exactly the
@@ -2691,7 +2679,10 @@ void wdm_het_get_fstat_ll_kernel(
             // cooperate (PCR solver on GPU, Thomas on CPU). Skipped when
             // N_cp_orbit == 0. Mirrors wdm_het_get_ll_kernel.
             OrbitsSplineCache *orbit_cache_ptr = nullptr;
-            if (use_orbit_cache) {
+            // A chunk that the orbit tables do not hold as a whole reads the
+            // tables themselves, which refuse the times outside.
+            if (use_orbit_cache && orbits->has(chunk_t0)
+                && orbits->has(chunk_t0 + T_chunk)) {
                 populate_orbit_spline_cache(
                     &orbit_cache_storage, orbits,
                     chunk_t0, T_chunk, N_cp_orbit,
@@ -2787,9 +2778,9 @@ void wdm_het_get_fstat_ll_kernel(
 
                 // ---- 3) FFT length N_sparse per channel (helper has trailing sync) ----
                 for (int c = 0; c < nchannels; ++c) {
-                    wdm_fft_dispatch(&fd_chunk_buf[fi_b][c * N_sparse],
-                                      N_sparse, log2_N_sparse,
-                                      /*inverse=*/false, fft_scratch);
+                    wdm_spline_radix2_fft(&fd_chunk_buf[fi_b][c * N_sparse],
+                                          N_sparse, log2_N_sparse,
+                                          /*inverse=*/false);
                 }
             } // end build-FD per filter
 
@@ -2843,9 +2834,9 @@ void wdm_het_get_fstat_ll_kernel(
 
                     // ---- 5) iFFT length Nt_sub per channel (helper has trailing sync) ----
                     for (int c = 0; c < nchannels; ++c) {
-                        wdm_fft_dispatch(&layer_buf[c * Nt_sub],
-                                          Nt_sub, log2_Nt_sub,
-                                          /*inverse=*/true, fft_scratch);
+                        wdm_spline_radix2_fft(&layer_buf[c * Nt_sub],
+                                              Nt_sub, log2_Nt_sub,
+                                              /*inverse=*/true);
                     }
 
                     // ---- 6) parity factor; stage w_i[c, n_loc] in regs ----
@@ -3218,12 +3209,10 @@ inline void wdm_het_fill_global_impl(
     // Shared-mem layout (must match wdm_het_fill_global_kernel):
     //   fd_chunk_buf [nchannels * N_sparse] cmplx  -- chunk-FD (built ONCE per chunk)
     //   layer_buf    [nchannels * Nt_sub]   cmplx  -- per-m_layer scratch
-    //   fft_scratch  [wdm_cufftdx_max_scratch()] bytes  -- 0 unless cufftdx is on
     // (no per-thread partials -- fill_global writes directly via atomicAdd.)
     const size_t shared_bytes =
         (size_t) nchannels * (size_t) N_sparse * sizeof(cmplx) +
-        (size_t) nchannels * (size_t) Nt_sub   * sizeof(cmplx) +
-        wdm_cufftdx_max_scratch();
+        (size_t) nchannels * (size_t) Nt_sub   * sizeof(cmplx);
 
     // Upload host-side wrapper structs (Orbits / TDIConfig / WDMSettings) to
     // device -- PER CALL, freed after the sync. These were function-local
@@ -3331,12 +3320,10 @@ inline void wdm_het_get_ll_impl(
     //   partial_dh   [blockDim.x]           double
     //   partial_hh   [blockDim.x]           double
     //   partial_dh_im[blockDim.x]           double  -- fused phase-max quadrature
-    //   fft_scratch  [wdm_cufftdx_max_scratch()] bytes  -- 0 unless cufftdx is on
     const size_t shared_bytes =
         (size_t) nchannels * (size_t) N_sparse * sizeof(cmplx) +
         (size_t) nchannels * (size_t) Nt_sub   * sizeof(cmplx) +
-        (size_t) 3 * (size_t) NUM_THREADS_HERE * sizeof(double) +
-        wdm_cufftdx_max_scratch();
+        (size_t) 3 * (size_t) NUM_THREADS_HERE * sizeof(double);
 
     // Per-call upload + free (no ``static`` cache): see the comment in
     // wdm_het_fill_global_impl -- the static cache races under GIL-released
@@ -3442,12 +3429,10 @@ inline void wdm_het_swap_ll_impl(
     //   7 * blockDim.x doubles (dh_a, dh_r, aa, rr, ar, dh_a_im, ar_im
     //     partial-sum buffers -- the last two are the fused phase-max
     //     quadratures)
-    //   fft_scratch    [wdm_cufftdx_max_scratch()] bytes -- 0 unless cufftdx is on
     const size_t shared_bytes =
         (size_t) 2 * (size_t) nchannels * (size_t) N_sparse * sizeof(cmplx) +
         (size_t) nchannels * (size_t) Nt_sub * sizeof(cmplx) +
-        (size_t) 7 * (size_t) NUM_THREADS_HERE * sizeof(double) +
-        wdm_cufftdx_max_scratch();
+        (size_t) 7 * (size_t) NUM_THREADS_HERE * sizeof(double);
 
     // Per-call upload + free (no ``static`` cache): see the comment in
     // wdm_het_fill_global_impl -- the static cache races under GIL-released
@@ -3547,7 +3532,6 @@ inline void wdm_het_get_fstat_ll_impl(
     //   layer_buf            [nchannels * Nt_sub]   cmplx -- per-(m, fi) scratch
     //   partial_N            [ 4 * blockDim.x]      double (4 basis filters)
     //   partial_M            [10 * blockDim.x]      double (upper-tri of 4x4 M)
-    //   fft_scratch          [wdm_cufftdx_max_scratch()] bytes -- 0 unless cufftdx is on
     // ~67 KB unfolded / ~44 KB folded at Nt_sub=N_sparse=256, blockDim=64 --
     // when over the default 48 KB limit we raise the cap via
     // cudaFuncSetAttribute below.
@@ -3555,8 +3539,7 @@ inline void wdm_het_get_fstat_ll_impl(
     const size_t shared_bytes =
         (size_t) n_fd_bufs_launch * (size_t) nchannels * (size_t) N_sparse * sizeof(cmplx) +
         (size_t) nchannels * (size_t) Nt_sub * sizeof(cmplx) +
-        (size_t) 14        * (size_t) NUM_THREADS_HERE * sizeof(double) +
-        wdm_cufftdx_max_scratch();
+        (size_t) 14        * (size_t) NUM_THREADS_HERE * sizeof(double);
     if (shared_bytes > 48u * 1024u) {
         gpuErrchk(cudaFuncSetAttribute(
             wdm_het_get_fstat_ll_kernel<SourceT>,

@@ -17,9 +17,7 @@ from ..domains import (
     STFTSettings,
     WDMSettings,
 )
-from ..sensitivity import UNEQUAL_ARM_LINKS, LinkDelayTable, UnequalArmInstrumentNoise
-from ..utils.utility import asnumpy
-from . import midit_checkpoint, row_storage
+from . import row_storage
 from .state import (
     EMRIState,
     GBState,
@@ -562,9 +560,8 @@ def save_to_backend_asynchronously_and_plot(
             large the sampler waits for the previous copy: 60-80 s per
             iteration on a 14 GB store (24% of a 5.4 min PE iteration),
             0.5 s on a 1.5 GB one. The production scripts now export
-            ``BACKUP_ITER=10`` (``general_info.backup_iter``); the
-            mid-iteration checkpoint (600 s) still bounds the loss of a
-            torn store to that interval.
+            ``BACKUP_ITER=10`` (``general_info.backup_iter``), so a torn
+            store loses at most ten rows.
         coalesce_threshold: Queue depth above which intermediate states are
             dropped in favour of the newest.
         warm_self_hook: Optional
@@ -728,7 +725,28 @@ def save_to_backend_asynchronously_and_plot(
     return
 
 
-class GFHDFBackend(eryn_HDFBackend):
+class _SharedFile:
+    """Opens the store also when another thread of this process has it open for a moment.
+
+    Between processes this is a file lock, and Eryn waits for it. Within one process HDF5
+    refuses at once. All ranks of a :class:`~lisatools.globalfit.communication.fakecomm.FakeWorld`
+    are threads of one process.
+    """
+
+    _WAIT_FOR_THREADS = 5.0  # seconds
+
+    def open(self, mode="r"):
+        deadline = time.monotonic() + self._WAIT_FOR_THREADS
+        while True:
+            try:
+                return super().open(mode)
+            except OSError as error:
+                if "already open" not in str(error) or time.monotonic() > deadline:
+                    raise
+            time.sleep(0.01)
+
+
+class GFHDFBackend(_SharedFile, eryn_HDFBackend):
     """``eryn`` HDF backend extended with per-branch sub-backends and recipe tracking.
 
     Each branch (``gb``, ``mbh``, ...) may register its own backend class via
@@ -1122,10 +1140,6 @@ class GFHDFBackend(eryn_HDFBackend):
             mb = float("nan")
         logger.info("[SAVE] save_step %.2f s (%s; h5 now %.1f MB)",
                     time.perf_counter() - t0, mode, mb)
-        # Mid-iteration checkpoint bookkeeping: a real save landed (sync
-        # write, or handed to the saver rank), so checkpoints written from
-        # here on belong to the NEXT iteration; earlier ones go stale.
-        midit_checkpoint.note_saved()
 
     def _has_saver_rank(self) -> bool:
         """Whether this process hands its store writes to a dedicated saver rank.
@@ -1616,7 +1630,7 @@ def _uniform_value(arr, dtype):
     return np.asarray(first).astype(dtype)[()]
 
 
-class ModuleSubBackend(eryn_HDFBackend):
+class ModuleSubBackend(_SharedFile, eryn_HDFBackend):
     """Generic per-branch sub-backend writing under ``sub_backend/<branch>``.
 
     "The sub-state IS the schema": this backend has no dataset table of its

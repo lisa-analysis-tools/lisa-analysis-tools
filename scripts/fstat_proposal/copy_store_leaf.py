@@ -21,10 +21,10 @@ What a resume reads, and therefore what is copied
 1. ``promote_backup_if_store_unreadable``: the ``*_running_backup_copy.h5``
    twin replaces the store ONLY when the store fails
    ``_validate_resume_readable``.
-2. ``midit_checkpoint.load_for_resume``: a ``*_midit_checkpoint.pkl`` written
-   at or after the store's last row WINS over the store, so an edit to the h5
-   would be silently ignored. ``--apply`` refuses while one exists unless
-   ``--reset-midit`` moves it aside (the launchers default it off).
+2. Only in lisatools before 2.0: a ``*_midit_checkpoint.pkl`` written at or
+   after the store's last row WINS over the store, so an edit to the h5 would be
+   silently ignored. ``--apply`` refuses while one exists unless
+   ``--reset-midit`` moves it aside. From 2.0 on a resume ignores the file.
 3. ``backend.get_last_sample()``: row ``iteration - 1`` of the main group
    (``chain/<b>``, ``inds/<b>``, ``log_like``, ``log_prior``, ``betas``) and
    of every ``sub_backend/<b>`` dataset (``PerLeafLadderState.from_stored``:
@@ -751,7 +751,7 @@ def main(argv=None):
     midit = sidecar_paths(store)["midit"]
     if os.path.exists(midit) and not args.reset_midit:
         print(f"\nREFUSING: {midit} exists and would override the edited store at resume "
-              "(midit_checkpoint.load_for_resume). Re-run with --reset-midit to move it aside.")
+              "(lisatools before 2.0). Re-run with --reset-midit to move it aside.")
         return 2
     targets = [plan] + ([twin_plan] if twin_plan is not None else [])
     for p in targets:

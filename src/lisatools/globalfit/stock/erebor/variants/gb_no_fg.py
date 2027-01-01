@@ -20,7 +20,8 @@ The installed version of ``global_fit_input/gb_no_foreground_global_fit_settings
   start at true catalogue points, SNR > 3 subset, in ``GB_MODE=pe``);
   ``"synthetic"`` injects ``general.gb_injection_params`` in-process.
 * Recipe: one PE stage ``gb_pe`` with ``rj_fstat_pe`` (the F-stat birth RJ
-  move, which carries the in-model repeat blocks internally). Any GB stock
+  move, which carries the in-model repeat blocks internally) and
+  ``gb_ridge_gibbs`` (distance against chirp mass). Any GB stock
   move name built by :func:`~lisatools.globalfit.recipe.build_gb_moves` can
   be added (``rj_prior_pe``, ``rj_fstat_mcmc``, ...; ``rj_refit`` only exists
   with a refit file).
@@ -69,6 +70,7 @@ from ....recipe import (
     Recipe,
     Stage,
     build_gb_moves,
+    check_ridge_move,
     gb_catalogue_to_sampling_basis,
     select_gb_injection_subset_by_snr,
     setup_state_for_injection,
@@ -77,7 +79,13 @@ from ....recipe import (
 from ...base import env_default, env_resolve
 from ..common import tdi_generation_info
 from ..fit import EreborFit, EreborGeneralSettings
-from ..gb import GBSettings, GBSetup, build_gb_wdm_comp, build_sighet_engine
+from ..gb import (
+    GBSettings,
+    GBSetup,
+    build_gb_wdm_comp,
+    build_sighet_engine,
+    check_one_gpu_per_process,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +181,7 @@ class GBNoFgGBSettings(GBSettings):
             band, capped by ``nleaves_max_cap`` (100 without a catalogue or on
             FD); launchers ``20000``.
         num_repeat_proposals: In-model repeats per proposal. Env
-            ``GB_NUM_REPEAT_PROPOSALS``. Default ``100``; launchers ``25``.
+            ``GB_NUM_REPEAT_PROPOSALS``. Default ``25``.
         periodic: Periodic sampling parameters ``{"gb": {"phi0": 2 pi,
             "psi": pi, "alpha": 2 pi}}``.
         t0: GB phase / frequency reference epoch [s]. ``None`` (default) ->
@@ -226,27 +234,27 @@ class GBNoFgGBSettings(GBSettings):
         n_cp_orbit: Chunked-het orbit spline nodes. Env
             ``CHUNKED_N_CP_ORBIT``. Default ``32``.
         search_in_model: Search mode: insert a pure ``in_model`` move before
-            the removal move. Env ``GB_SEARCH_IN_MODEL``. Default ``False``;
-            launchers ``1``.
+            the removal move. Env ``GB_SEARCH_IN_MODEL``. Default ``True``.
         fstat_fit_in_move: Fit the F-stat birth grids inside the RJ move
             against the live residual. Env ``GB_FSTAT_FIT_IN_MOVE``. Default
             ``True``.
         fstat_refit_every: Refit the F-stat grids every N global-fit
-            iterations (0 = never). Env ``GB_FSTAT_REFIT_EVERY``. Default
-            ``40``; launchers ``2``.
+            iterations (0 = never). Env ``GB_FSTAT_REFIT_EVERY``. Default ``2``.
         fstat_fit_dir: F-stat fit cache directory; ``""`` (default) ->
             ``gb_fstat_fit`` beside the store. Env ``GB_FSTAT_FIT_DIR``.
         sighet_inmodel: Score in-model proposals with the sig-het engine
             (:func:`~lisatools.globalfit.stock.erebor.gb.build_sighet_engine`).
             Env ``GB_SIGHET_INMODEL``. Default ``True``.
-        sighet_nt_layer: Sig-het time-layer stride. Env ``SIGHET_NT_LAYER``.
-            Default ``64``; launchers ``180`` (9mo) / ``240`` (12mo).
+        sighet_nt_layer: Sig-het sparse time-grid size. Env ``SIGHET_NT_LAYER``.
+            Default ``None``: 64 up to three months of data, one point every 35 hours beyond
+            (:func:`~lisatools.globalfit.stock.erebor.gb.default_sighet_nt_layer`);
+            launchers ``180`` (9mo) / ``240`` (12mo).
         sighet_n_sparse_fd: Sig-het FD sparse count. Env
             ``SIGHET_N_SPARSE_FD``. Default ``1024``.
         sighet_max_r: Heterodyne-ratio clip (0 = off; diagnostic only). Env
             ``SIGHET_MAX_R``. Default ``0.0``.
         sighet_n_cp: Sig-het spline nodes (-1 auto, 0 direct). Env
-            ``SIGHET_N_CP``. Default ``-1``; launchers ``256``.
+            ``SIGHET_N_CP``. Default 256.
         sighet_v3_nodes: V3 ratio-spline nodes (0 off, -1 adaptive). Env
             ``SIGHET_V3_NODES``. Default ``64``.
         sighet_v4_knots: V4 fixed knots (0 off). Env ``SIGHET_V4_KNOTS``.
@@ -259,10 +267,19 @@ class GBNoFgGBSettings(GBSettings):
         sighet_v4_band: V4 banded half-band (0 = PCR solve). Env
             ``SIGHET_V4_BAND``. Default ``16``.
         sighet_ref_build: Carrier reference source, ``"fd"`` or ``"lookup"``.
-            Env ``SIGHET_REF_BUILD``. Default ``"fd"``; launchers ``lookup``.
+            Env ``SIGHET_REF_BUILD``. Default ``"lookup"``.
         sighet_anchor_engine: Exact ln L behind the anchor offset,
-            ``"chunked"`` or ``"lookup"``. Env ``SIGHET_ANCHOR_ENGINE``.
-            Default ``"chunked"``; launchers ``lookup``.
+            ``"chunked"`` or ``"lookup"``. Env ``SIGHET_ANCHOR_ENGINE``. Default ``"lookup"``.
+        sighet_infomat_engine: How GBGPU builds the information matrix behind the
+            in-model proposal: ``"default"`` (GBGPU's own choice) or ``"lookup"``
+            (inner products of the template derivatives from the lookup table;
+            needs ``sighet_ref_build="lookup"``). Env ``SIGHET_INFOMAT_ENGINE``. Default ``"lookup"``.
+        infomat_per_block: Build the proposal's information matrices for the
+            sources of each block, and not one shared table per proposal. Env
+            ``GB_INFOMAT_PER_BLOCK``. Default ``True``.
+        chol_cache: Keep each source's proposal factor from block to block
+            (:mod:`~lisatools.globalfit.moves.gb_chol_cache`). Env
+            ``GB_CHOL_CACHE``. Default ``True``.
         likelihood: Per-row GB likelihood of the chunked delegate,
             ``"chunked"`` or ``"lookup"``. Env ``GB_LIKELIHOOD``. Default
             ``"lookup"`` (every launcher; see
@@ -311,7 +328,7 @@ class GBNoFgGBSettings(GBSettings):
         default_factory=env_default("GB_NLEAVES_MAX", None, int)
     )
     num_repeat_proposals: int = dataclasses.field(
-        default_factory=env_default("GB_NUM_REPEAT_PROPOSALS", 100, int)
+        default_factory=env_default("GB_NUM_REPEAT_PROPOSALS", 25, int)
     )
     periodic: dict = dataclasses.field(default_factory=_default_gb_periodic)
     # Phase/frequency reference epoch. None -> resolved at build from the
@@ -411,9 +428,9 @@ class GBNoFgGBSettings(GBSettings):
     # the live residual on its first hit, so a run needs no offline
     # plot_fstat_proposal_mojito.py prep. Scalars only (deepcopy/pickle-safe).
     # Pure in-model move inserted between the fstat-birth and removal moves
-    # (GB_MODE=search only). Off by default -- opt in with GB_SEARCH_IN_MODEL=1.
+    # (GB_MODE=search only). On by default; GB_SEARCH_IN_MODEL=0 leaves it out.
     search_in_model: bool = dataclasses.field(
-        default_factory=env_default("GB_SEARCH_IN_MODEL", False, bool)
+        default_factory=env_default("GB_SEARCH_IN_MODEL", True, bool)
     )
     fstat_fit_in_move: bool = dataclasses.field(
         # Default ON (2026-08-12 user ruling): the in-move fit against the
@@ -421,35 +438,27 @@ class GBNoFgGBSettings(GBSettings):
         default_factory=env_default("GB_FSTAT_FIT_IN_MOVE", True, bool)
     )
     fstat_refit_every: int = dataclasses.field(
-        # Refit the F-stat birth grid every 40 global-fit ITERATIONS (user
-        # ruling 2026-09-21; the clock counts iterations in every stage
-        # since the 2026-09-18 fix, so this number means the same thing in
-        # gb_search and full_pe). Matches the production value exported by
-        # submit_gf_6mo_v8.sh, so the library default and the runs agree.
-        # 0 = fit once and never refit, the old default -- which left the
-        # birth grid pinned to the initial residual for the whole run.
-        default_factory=env_default("GB_FSTAT_REFIT_EVERY", 40, int)
+        # Refit the F-stat birth grid every 2 global-fit ITERATIONS, the value
+        # the launchers used, so the library default and the runs agree. The
+        # clock counts iterations in every stage (fix of 2026-09-18), so this
+        # number means the same thing in gb_search and full_pe; the PE stages
+        # have their own cadence (GB_FSTAT_REFIT_EVERY_PE). 0 = fit once and
+        # never refit, which leaves the birth grid pinned to the initial
+        # residual for the whole run.
+        default_factory=env_default("GB_FSTAT_REFIT_EVERY", 2, int)
     )
     fstat_fit_dir: str = dataclasses.field(
         default_factory=env_default("GB_FSTAT_FIT_DIR", "", str)
     )
     # Sig-het in-model scoring (chunked-het delegate for RJ/fills/swaps).
-    # TODO(sighet cleanup): these three knobs are the temporary switch for the
-    # signal-heterodyne in-model likelihood. Sig-het is CPU-only right now
-    # (GBSignalHetComputations.supported_backends()==["cpu"]; the CUDA kernels
-    # in gb_tdi_on_the_fly.cu still `#ifdef __CUDACC__ throw` -- see
-    # gb_signal_het_get_ll_wrap ~L1878). Once the sig-het GPU kernels land,
-    # revisit: promote sighet_inmodel to the default in-model path (the
-    # compression is the point) and fold nt_layer / n_sparse_fd into the
-    # validated chunked-het size block above rather than a separate knob group.
     sighet_inmodel: bool = dataclasses.field(
         # Default ON (2026-08-12 user ruling): sig-het v5 is the production
         # in-model likelihood; the WDMSettings isinstance guard keeps FD
         # runs on their own path.
         default_factory=env_default("GB_SIGHET_INMODEL", True, bool)
     )
-    sighet_nt_layer: int = dataclasses.field(
-        default_factory=env_default("SIGHET_NT_LAYER", 64, int)
+    sighet_nt_layer: typing.Optional[int] = dataclasses.field(
+        default_factory=env_default("SIGHET_NT_LAYER", None, int)
     )
     sighet_n_sparse_fd: int = dataclasses.field(
         default_factory=env_default("SIGHET_N_SPARSE_FD", 1024, int)
@@ -466,7 +475,7 @@ class GBNoFgGBSettings(GBSettings):
     # per ~4 days of Tobs, clamped [32, 256]); 0 = direct per-point
     # evaluation (legacy); >1 = explicit count.
     sighet_n_cp: int = dataclasses.field(
-        default_factory=env_default("SIGHET_N_CP", -1, int)
+        default_factory=env_default("SIGHET_N_CP", 256, int)
     )
     # Signal-het V3: ratio-spline candidate build (r modeled directly from
     # n raw evals per candidate; no FFT/polyphase/division). 0 = off (v2
@@ -518,21 +527,33 @@ class GBNoFgGBSettings(GBSettings):
         # 16 = banded-gate default (1e-11 vs PCR, never slower).
         default_factory=env_default("SIGHET_V4_BAND", 16, int)
     )
-    # Sig-het v5 carrier REFERENCE source: "fd" (the FD transform, default) or
-    # "lookup" -- read the reference c0 / c1 from the GB WDM lookup table instead
+    # Sig-het v5 carrier REFERENCE source: "fd" (the FD transform) or
+    # "lookup" (default) -- read the reference c0 / c1 from the GB WDM lookup table instead
     # (GBGPU >= 84f06bf, ``attach_lookup_reference``: the carrier-only reference is
     # the unit-envelope tone the table stores; ~55x cheaper per reference, scores
     # equal to the FD build to the table's ~1e-6). Table: ``lookup_table_path``, else
     # the GB recipe table in ``lookup_table_dir`` (default ~/.cache/gb_lookup_tables).
     # Shared env, like every sighet_* field: SIGHET_REF_BUILD.
     sighet_ref_build: str = dataclasses.field(
-        default_factory=env_default("SIGHET_REF_BUILD", "fd", str)
+        default_factory=env_default("SIGHET_REF_BUILD", "lookup", str)
     )
     # Exact ln L behind the carrier anchor offset (SIGHET_ANCHOR_CORRECT): "chunked"
-    # (default) or "lookup" (needs sighet_ref_build="lookup"; ~10x cheaper per
+    # or "lookup" (default; needs sighet_ref_build="lookup"; ~10x cheaper per
     # reference, exact to the table). Env: SIGHET_ANCHOR_ENGINE.
     sighet_anchor_engine: str = dataclasses.field(
-        default_factory=env_default("SIGHET_ANCHOR_ENGINE", "chunked", str)
+        default_factory=env_default("SIGHET_ANCHOR_ENGINE", "lookup", str)
+    )
+    # Information matrix of the in-model proposal: GBGPU's method ("lookup" needs
+    # sighet_ref_build="lookup"), where it is built, and whether factors are kept.
+    # Env: SIGHET_INFOMAT_ENGINE (shared with VGB), GB_INFOMAT_PER_BLOCK, GB_CHOL_CACHE.
+    sighet_infomat_engine: str = dataclasses.field(
+        default_factory=env_default("SIGHET_INFOMAT_ENGINE", "lookup", str)
+    )
+    infomat_per_block: bool = dataclasses.field(
+        default_factory=env_default("GB_INFOMAT_PER_BLOCK", True, bool)
+    )
+    chol_cache: bool = dataclasses.field(
+        default_factory=env_default("GB_CHOL_CACHE", True, bool)
     )
     # Per-row GB likelihood of the chunked delegate (RJ births / removals and
     # every score outside an in-model block): "lookup" (default) or "chunked" --
@@ -597,7 +618,8 @@ class GBNoFgGeneralSettings(EreborGeneralSettings):
             normalization. Default ``True`` (fixed PSD).
         gb_injection_params: Synthetic mode: GB rows ``(N, 9)`` in the GBGPU
             basis ``[A, f0, fdot, fddot, phi0, iota, psi, lam, beta]``.
-            ``None`` -> the stock two-source table.
+            ``None`` -> three binaries in the band
+            (``injections.GB_NO_FG_INJECTION_PARAMS``).
     """
 
     # foreground-free band restriction; env-backed so MIN_FREQ/MAX_FREQ
@@ -626,8 +648,8 @@ class GBNoFgGeneralSettings(EreborGeneralSettings):
     likelihood_source_only: bool = True
     # data_mode="synthetic" injects these GB rows in-process instead of
     # loading the mojito galaxy: ``(num_sources, 9)`` in the GBGPU basis
-    # ``[A, f0, fdot, fddot, phi0, iota, psi, lam, beta]``. None -> the
-    # stock two-source table (injections.GB_INJECTION_PARAMS).
+    # ``[A, f0, fdot, fddot, phi0, iota, psi, lam, beta]``. None -> three
+    # binaries in the band (injections.GB_NO_FG_INJECTION_PARAMS).
     gb_injection_params: typing.Optional[typing.Any] = None
 
 
@@ -759,6 +781,33 @@ def _nth_highest_catalogue_f0(mojito_data_path: str, n_th: int) -> float:
     return float(np.sort(f0[np.argpartition(f0, -n_th)[-n_th:]])[0])
 
 
+#: Inverse temperatures of four galactic-binary chains. Neighbours are close enough to
+#: exchange, and at the hottest a template that the data do not need can leave.
+SMALL_GB_LADDER = (1.0, 0.5, 0.2, 0.05)
+
+
+def default_gb_ladder(ntemps: int) -> np.ndarray:
+    """The inverse temperatures of ``ntemps`` galactic-binary chains.
+
+    With many temperatures: steps of 1.2, and the last one sees hardly anything but the
+    prior (``1e-4``). If these steps do not come down to 0.05 before the last one (fewer
+    than 19 temperatures), the last two would never exchange, so a small ladder runs from
+    1 to 0.05 along :data:`SMALL_GB_LADDER`.
+
+    Args:
+        ntemps: Number of temperatures.
+
+    Returns:
+        np.ndarray: ``(ntemps,)``, falling, the first one 1.
+    """
+    betas = 1.0 / 1.2 ** np.arange(ntemps)
+    if ntemps > 1 and betas[-2] <= SMALL_GB_LADDER[-1]:
+        betas[-1] = 1e-4
+        return betas
+    steps = np.linspace(0, len(SMALL_GB_LADDER) - 1, ntemps)
+    return np.exp(np.interp(steps, range(len(SMALL_GB_LADDER)), np.log(SMALL_GB_LADDER)))
+
+
 def prepare_gb_branch(gb, general_setup, *, data_mode, synthetic_t_start):
     """gb_no_fg-style GB branch prep: band derivation + f0/fdot/nleaves/betas.
 
@@ -775,7 +824,7 @@ def prepare_gb_branch(gb, general_setup, *, data_mode, synthetic_t_start):
     ``center_freq``; FD: the data band or ``fd_bandwidth``); ``oversample``;
     ``nleaves_max`` (:func:`_resolve_nleaves_max` when unset); TDI setup;
     ``initialize_kwargs``; and, when ``betas`` is unset, the GB ladder
-    ``betas = 1 / 1.2**k`` for ``k < ntemps`` with the last rung ``1e-4``.
+    (:func:`default_gb_ladder`).
 
     Args:
         gb (GBNoFgGBSettings): The deepcopied GB block.
@@ -793,10 +842,9 @@ def prepare_gb_branch(gb, general_setup, *, data_mode, synthetic_t_start):
 
     Note:
         Because this fills an unset ``betas`` (the stock GB blocks leave it
-        unset), the two-slope ladder fallback in
+        unset), the ladder of
         :meth:`~lisatools.globalfit.stock.erebor.gb.GBSetup.init_sampling_info`
-        (``GB_LADDER_HOT_RATIO`` / ``GB_LADDER_HOT_FROM`` /
-        ``GB_LADDER_PIN_LAST``) is never reached on the stock paths.
+        is never reached on the stock paths.
     """
     if gb.t0 is None:
         gb.t0 = GB_MOJITO_T_REF if data_mode == "mojito" else float(synthetic_t_start)
@@ -919,9 +967,7 @@ def prepare_gb_branch(gb, general_setup, *, data_mode, synthetic_t_start):
     if gb.betas is None:
         # GB's OWN ladder, sized by the per-branch knob (the engine runs
         # cold-chain only)
-        betas = 1.0 / 1.2 ** np.arange(gb.ntemps)
-        betas[-1] = 1e-4
-        gb.betas = betas
+        gb.betas = default_gb_ladder(gb.ntemps)
     gb.gb_wdm_comp = None
     return gb
 
@@ -931,7 +977,8 @@ class GBNoForegroundGlobalFit(EreborFit):
 
     One branch, ``gb`` (:class:`GBNoFgGBSettings`), on the 6-25 mHz data
     band with a fixed instrument PSD (``general.fixed_psd_params``). Default
-    recipe: stage ``gb_pe`` (kind ``pe``) with ``rj_fstat_pe``. Data: the
+    recipe: stage ``gb_pe`` (kind ``pe``) with ``rj_fstat_pe`` and
+    ``gb_ridge_gibbs``. Data: the
     mojito L1 GB galaxy (``DATA_MODE=mojito``, default) or an in-process GB
     injection (``"synthetic"``). Used by the production driver only with
     ``GB_ONLY=1``; registered as ``gb_no_fg`` with the laptop twin
@@ -963,7 +1010,7 @@ class GBNoForegroundGlobalFit(EreborFit):
 
             fit = erebor.gb_no_fg(nwalkers=4, data_mode="synthetic")
             fit.add_move("rj_prior_pe", branch="gb", stage="gb_pe")
-            print(fit.list_moves())                # "[pe] gb_pe:" rj_fstat_pe, rj_prior_pe
+            print(fit.list_moves())                # "[pe] gb_pe:" and the three moves
             fit.build()
             for model, state in fit.sample(iterations=5, store=False):
                 pass
@@ -1029,10 +1076,11 @@ class GBNoForegroundGlobalFit(EreborFit):
         return {"gb": GBNoFgGBSettings()}
 
     def default_recipe(self) -> Recipe:
-        """One PE stage ``gb_pe`` with ``rj_fstat_pe``."""
+        """One PE stage ``gb_pe`` with ``rj_fstat_pe`` and ``gb_ridge_gibbs``."""
         # Smoke-validated default: ONLY the RJ birth proposal rj_fstat_pe
         # (F-stat grid births under the default GB_FSTAT_FIT_IN_MOVE; it
-        # carries the in-model repeat blocks internally). Add
+        # carries the in-model repeat blocks internally), and the move along
+        # the line of distance and chirp mass, which its steps leave out. Add
         # Move("rj_fstat_mcmc"/"rj_refit", branch="gb") for the full PE
         # stack, or *_search names in a kind="search" stage.
         return Recipe(
@@ -1040,7 +1088,8 @@ class GBNoForegroundGlobalFit(EreborFit):
                 Stage(
                     name="gb_pe",
                     kind="pe",
-                    moves=[Move("rj_fstat_pe", branch="gb")],
+                    moves=[Move("rj_fstat_pe", branch="gb"),
+                           Move("gb_ridge_gibbs", branch="gb")],
                     combine_kwargs=dict(share_temperature_control=False),
                 )
             ]
@@ -1124,12 +1173,12 @@ class GBNoForegroundGlobalFit(EreborFit):
             # In-process GB injection — no external data needed. With no
             # catalogue the true-point seeding in setup_recipe is a no-op
             # and the sampler starts from prior draws / RJ births.
-            from ..injections import GB_INJECTION_PARAMS, SyntheticGBProcessingStep
+            from ..injections import GB_NO_FG_INJECTION_PARAMS, SyntheticGBProcessingStep
 
             params = (
                 gs.gb_injection_params
                 if gs.gb_injection_params is not None
-                else GB_INJECTION_PARAMS
+                else GB_NO_FG_INJECTION_PARAMS
             )
             # Follow the run's compute setup. This used to be pinned to
             # "cpu", which was harmless when the injection was a legacy
@@ -1378,10 +1427,18 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
     ):
         gb_info.gb_wdm_comp = build_gb_wdm_comp(gb_info, general_info, branch="gb")
 
-        # Sig-het in-model scoring: the move receives a
-        # GBSignalHetComputations wrapping the chunked comp; RJ / fills /
-        # swaps keep the chunked-het path (pure type dispatch).
-        if getattr(gb_info, "sighet_inmodel", False):
+    # Sig-het in-model scoring: the move receives a
+    # GBSignalHetComputations wrapping the chunked comp; RJ / fills /
+    # swaps keep the chunked-het path (pure type dispatch). On its own, because
+    # the engine is there already when the state was loaded with binaries
+    # (a continued run, or a start at the catalogue).
+    if isinstance(general_info.domain_settings, WDMSettings) and getattr(
+        gb_info, "sighet_inmodel", False
+    ):
+        from gbgpu.gbsignalhetcomputations import GBSignalHetComputations
+
+        if not isinstance(gb_info.gb_wdm_comp, GBSignalHetComputations):
+            check_one_gpu_per_process(gb_info, general_info.gpus, branch="gb")
             # The v5 gating and the EDGE-EXCLUSION INVARIANT checks plus the
             # for_band_engine call live in ONE shared builder with the VGB
             # branch (erebor.gb.build_sighet_engine) so the two engines can
@@ -1646,6 +1703,7 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
 
         compose_para_search(recipe)
 
+    check_ridge_move(recipe, gb_info, "gb_ridge_gibbs")
     requested = recipe.stock_names()
     include_search = any(name.endswith("_search") for name in requested)
     include_refit = any(name.startswith("rj_refit") for name in requested)
