@@ -2061,9 +2061,14 @@ def _observable_knob(name, default):
 def _eigen_mode_from_env(var) -> str:
     """Read an ``*_INMODEL_OBSERVABLE_EIGEN`` knob. ONE implementation.
 
-    ``0`` / ``off`` (default) | ``1`` / ``axis`` | ``full``; anything else
-    warns and stays off. Shared verbatim by the GB and VGB knobs so their
+    ``1`` / ``axis`` (default) | ``full`` | ``0`` / ``off`` / empty; anything
+    else warns and is ``axis``. Shared verbatim by the GB and VGB knobs so their
     semantics cannot drift apart.
+
+    ``off`` was the default until January 2027. Its steps change all coordinates
+    at once, each with a width of its own. Two weeks of data do not measure the
+    frequency derivative: that width was 40 to 110 times the prior's, 98 % of
+    the steps ended outside the prior, and nothing moved.
 
     Args:
         var (str): Environment variable name.
@@ -2071,7 +2076,7 @@ def _eigen_mode_from_env(var) -> str:
     Returns:
         str: ``"off"``, ``"axis"`` or ``"full"``.
     """
-    raw = os.environ.get(var, "0").strip().lower()
+    raw = os.environ.get(var, "axis").strip().lower()
     if raw in ("", "0", "off"):
         return "off"
     if raw in ("1", "axis"):
@@ -2079,8 +2084,8 @@ def _eigen_mode_from_env(var) -> str:
     if raw == "full":
         return "full"
     logger.warning(
-        "%s=%r not recognized (0/off, 1/axis, full); using 'off'", var, raw)
-    return "off"
+        "%s=%r not recognized (0/off, 1/axis, full); using 'axis'", var, raw)
+    return "axis"
 
 
 def _observable_eigen_mode() -> str:
@@ -2099,11 +2104,11 @@ def _observable_eigen_mode() -> str:
     ``f_mid`` and the fiber IS the ``Mc`` axis, which is projected out
     exactly).
 
-    ``0`` / ``off`` (default): the current diagonal draw, bit-identical
-    (RNG stream included). ``full``: one joint correlated step across all
+    ``0`` / ``off``: every coordinate on its own (the default until January
+    2027). ``full``: one joint correlated step across all
     axes per repeat -- the modern, whitened version of the legacy
     full-covariance draw, all coordinates moving per repeat like today.
-    ``1`` / ``axis``: ONE whitened eigen-axis per repeat. The v9 launchers
+    ``1`` / ``axis`` (default): ONE whitened eigen-axis per repeat. The v9 launchers
     export ``GB_INMODEL_OBSERVABLE_EIGEN=axis``.
 
     Returns:
@@ -17931,7 +17936,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _obs_eigen_mode(self) -> str:
         """``off`` / ``axis`` / ``full`` for this branch's eigen knob.
 
-        GB reads ``GB_INMODEL_OBSERVABLE_EIGEN`` (default ``off``; launchers
+        GB reads ``GB_INMODEL_OBSERVABLE_EIGEN`` (default and launchers
         ``axis``); VGB overrides with ``VGB_INMODEL_OBSERVABLE_EIGEN``. Part
         of the chol-cache key (:meth:`_chol_cache`).
 
@@ -36070,7 +36075,7 @@ class VGBSpecialStretchMove(GBSpecialBase):
     ``GB_STRETCH_PROBABILITY`` / ``GB_JUMP_FACTOR`` (see the note in
     :class:`GBSpecialBase`). VGB-specific env knobs:
     ``VGB_INMODEL_PROPOSAL`` (default ``observable``; launchers
-    ``observable``), ``VGB_INMODEL_OBSERVABLE_EIGEN`` (default ``off``;
+    ``observable``), ``VGB_INMODEL_OBSERVABLE_EIGEN`` (default ``axis``;
     launchers ``axis``) and ``VGB_INMODEL_OBSERVABLE_JUMP`` (default 1.0;
     launchers 1.0).
 
@@ -36163,7 +36168,7 @@ class VGBSpecialStretchMove(GBSpecialBase):
         return _vgb_inmodel_proposal_kind()
 
     def _obs_eigen_mode(self) -> str:
-        """``VGB_INMODEL_OBSERVABLE_EIGEN``: off (default) | axis | full.
+        """``VGB_INMODEL_OBSERVABLE_EIGEN``: axis (default) | full | off.
 
         The 9mo / 12mo launchers export ``axis``.
         """
