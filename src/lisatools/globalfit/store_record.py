@@ -12,6 +12,9 @@ Each part is a group or a dataset with four attributes:
 * ``fingerprint`` of the content. It is written last, so a part without it was cut off by a crash.
   It counts as missing and is written again.
 
+The seconds of each move (:func:`write_seconds`) are the exception: they grow with the rows, so they
+have no fingerprint, and are there only when the run measured them.
+
 Numbers and short texts are attributes; arrays, tables and long texts are datasets (UTF-8, which
 ``h5dump`` and HDFView show as text). An array says its ``units`` and its ``axes``.
 
@@ -200,6 +203,66 @@ def _table(rows):
     for i, row in enumerate(rows):
         table[i] = tuple(row.values())
     return table
+
+
+# ----------------------------------------------------------------------
+# The seconds of each move, the one part that grows with the rows
+# ----------------------------------------------------------------------
+
+#: One column per move and one row per stored iteration. It has no fingerprint: it is never complete.
+SECONDS = f"{RECORD}/seconds"
+
+
+def write_seconds(group, row, seconds):
+    """Keep how long each move took in the iteration that made one row of the samples.
+
+    What is there for this row and later ones is from before the run went back, and is removed.
+
+    Args:
+        group (h5py.Group): The group of the run.
+        row: Number of the row.
+        seconds (dict | None): ``{move: seconds}``. ``None``: they were not measured. A store without
+            this part does not get it then.
+    """
+    part = group.get(SECONDS)
+    if part is None:
+        if not seconds:
+            return
+        part = group.create_group(SECONDS)
+        part.attrs.update(description="Seconds that each move took, for each row of the samples",
+                          use=INFORMATION, format=FORMAT)
+        part.create_dataset("moves", shape=(0,), maxshape=(None,), chunks=(64,), dtype=_TEXT)
+        # Not compressed: a compressed chunk moves whenever a row is added, and its old place is lost.
+        table = part.create_dataset("table", shape=(0, 0), maxshape=(None, None), chunks=(64, 16),
+                                    dtype="f4", fillvalue=np.nan)
+        table.attrs.update(units="s", axes="row, move")
+    names, table = part["moves"], part["table"]
+    if not seconds:
+        if row < len(table):
+            table.resize(row, axis=0)
+        return
+    known = [_scalar(name) for name in names[()]]
+    new = [name for name in seconds if name not in known]
+    if new:
+        names.resize((len(known) + len(new),))
+        names[len(known):] = new
+        known += new
+    table.resize((row + 1, len(known)))
+    table[row] = [seconds.get(name, np.nan) for name in known]
+
+
+def read_seconds(group):
+    """What :func:`write_seconds` has kept.
+
+    Returns:
+        tuple: The names of the moves, and an array ``(rows, moves)`` with NaN where a move did not
+        run. It can have fewer rows than the samples, and more just after a run went back to an
+        earlier row. No names, and no rows, when the times were never measured.
+    """
+    part = group.get(SECONDS)
+    if part is None:
+        return [], np.empty((0, 0), dtype="f4")
+    return [_scalar(name) for name in part["moves"][()]], part["table"][()]
 
 
 # ----------------------------------------------------------------------

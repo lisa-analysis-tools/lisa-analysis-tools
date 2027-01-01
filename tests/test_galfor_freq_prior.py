@@ -11,6 +11,7 @@ outside the prior dict -- the start-pin window in ``run.py`` and the
 new prior would be refused by the old one.
 """
 import os
+import re
 import unittest
 
 import numpy as np
@@ -40,6 +41,28 @@ class _EnvMixin:
 class GalforFreqPriorTest(_EnvMixin, unittest.TestCase):
     def test_the_three_frequency_columns_are_fk_f1_f2(self):
         self.assertEqual(GALFOR_FREQ_PARAMS, ("fk", "f_1", "f_2"))
+
+    def test_the_launchers_set_f_1_and_f_2_only(self):
+        """Their limits of alpha and fk are the defaults; those of f_1 and f_2 are narrower."""
+        default = galfor_prior_ranges()
+        template = os.path.join(os.path.dirname(__file__), "..", "scripts", "flagship", "launcher.sh.in")
+        with open(template) as fh:
+            exports = re.findall(r"^export (GALFOR_(?:ALPHA_MAX|\w+_PRIOR))=(?:\$\{\w+:-)?([^}\s]+)", fh.read(), re.M)
+        self.assertEqual({name for name, _ in exports}, set(self.KNOBS) - {"GALFOR_FREQ_PRIOR"})
+        os.environ.update(exports)
+        differ = [n for n, a, b in zip(GALFOR_BASIS, default, galfor_prior_ranges()) if a != b]
+        self.assertEqual(differ, ["f_1", "f_2"])
+
+    def test_the_published_foregrounds_are_inside(self):
+        """From three months to ten years, and with them the synthetic data of the noise fits."""
+        from lisatools.globalfit.stock.erebor.variants.noise import GALFOR_INJECTION
+        from lisatools.stochastic import FittedHyperbolicTangentGalacticForeground as Fitted
+
+        published = [[Fitted.amp, fk, Fitted.alpha, f_1, f_2]
+                     for fk, f_1, f_2 in list(zip(Fitted.knee, Fitted.F1, Fitted.F2))[1:]]
+        for values in [*published, GALFOR_INJECTION]:
+            for name, value, (lo, hi) in zip(GALFOR_BASIS, values, galfor_prior_ranges()):
+                self.assertTrue(lo < value < hi, (name, value, lo, hi))
 
     def test_default_is_the_stock_support(self):
         self.assertEqual(galfor_prior_ranges(), tuple(tuple(map(float, r)) for r in GALFOR_PRIOR_RANGE))
@@ -73,7 +96,7 @@ class GalforFreqPriorTest(_EnvMixin, unittest.TestCase):
         for i in FREQ_COLS:
             self.assertAlmostEqual(d[i].minimum, -4.0, places=12)
             self.assertAlmostEqual(d[i].maximum, -2.0, places=12)
-        self.assertEqual(d[GALFOR_BASIS.index("alpha")].maximum, 5.0)      # alpha stays linear
+        self.assertEqual(d[GALFOR_BASIS.index("alpha")].maximum, 20.0)     # alpha stays linear
 
     def test_composes_with_the_alpha_cap(self):
         os.environ["GALFOR_FREQ_PRIOR"] = "1e-4,1e-2"

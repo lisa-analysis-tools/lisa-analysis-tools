@@ -8,7 +8,7 @@
 #      tracer + table + inner products in row blocks), rows per call ROWS: warm get_ll / fill per
 #      row count, the resp / pn / trac / look / inner split, the GPU pool, and against the chunked
 #      comp (run alongside the FIRST lookup only) its time and ch/look, max|dll|; the response's
-#      stage profile (MBHTDIONFLY_TIMING); one JSON line per row count in ${OUT}/speed.jsonl.
+#      stage profile (GF_STAGE_TIMING=exact); one JSON line per row count in ${OUT}/speed.jsonl.
 #   2. sobbh_lookup_gate.py: accuracy against the dense TD->WDM transform of the same response,
 #      per catalogue-like source (mismatch, norm ratio, dlogL; the Python template, == the kernel
 #      to 1e-10) and for the comp's scoring path (max |lnL lookup - exact| over GATE_ROWS rows),
@@ -67,7 +67,7 @@ for days in ${DAYS}; do
     first=0
     log="${OUT}/speed_${days}d_${lk}.log"
     echo "[durations] ${days} d (Nt ${nt}): speed, lookup=${lk}, rows ${ROWS} -> ${log}"
-    MBHTDIONFLY_TIMING=1 python scripts/sobbh/sobbh_lookup_speed_gpu.py --backend "${BACKEND}" \
+    GF_STAGE_TIMING=exact python scripts/sobbh/sobbh_lookup_speed_gpu.py --backend "${BACKEND}" \
       --nt "${nt}" --rows "${ROWS}" --repeats "${REPS}" --kernel "${lk}" --table "${TABLE}" \
       --edge "${EDGE}" --foreground "${FOREGROUND}" \
       --out "${OUT}/speed.jsonl" ${extra[@]+"${extra[@]}"} ${SPEED_ARGS} 2>&1 | grep -v "${quiet}" > "${log}" \

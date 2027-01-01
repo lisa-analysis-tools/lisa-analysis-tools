@@ -72,6 +72,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   that were written for `enchilada`. (#126)
 - A prior for galactic binaries with two groups, detached and mass-transferring. It is off by default:
   `fit.gb.two_group_prior = True`. (#143)
+- `fit.general.stage_timing = "on"` measures how long the parts of a run take, from its stages to the
+  response inside a likelihood; `lisatools.utils.stagetimer` does the same for your own code. (#80,
+  `Majoburo`)
 - Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
 - The verification binaries of Kupfer et al. (2024), used where the mojito data are missing. (#124)
 
@@ -193,6 +196,8 @@ These lines concern things that were never in a released version.
   default grid. The layer below was left out of the likelihood before, too. (#151)
 - `add_branch` takes priors with the names of the parameters as keys, and refuses names in another
   order than the arguments of the template. (#151)
+- One switch for all timers, `GF_STAGE_TIMING`: `off`, `on` or `exact`. `GF_MOVE_TIMING`,
+  `GF_MOVE_TIMING_SYNC`, `GB_PROP_TIMING_SYNC` and `MBHTDIONFLY_TIMING` are deprecated names for it.
 - `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#114)
 - Errors where the program used to stop in the Python debugger. (#114)
 - A stock move followed by a function of your own may count acceptances in different types. (#114)
@@ -219,6 +224,10 @@ These lines concern things that were never in a released version.
 - More than three months of data: the signal heterodyne takes a point in time for every 35 hours, not
   64 in all (`sighet_nt_layer`). For a year of data its errors are 14 times smaller, in the same time.
   (#161)
+- The slope alpha of the galactic foreground goes up to 20, as in the long runs. It was 5.
+  `GALFOR_ALPHA_MAX` still changes it, and a run that was started with 5 can be continued.
+- A run is refused when you continue it with narrower limits for the foreground, and a walker lies outside
+  them. It used to go on without a word. The message has the variables to look at.
 - `import lisatools` no longer switches JAX to 64-bit numbers. If you use JAX yourself, call
   `lisatools.jax.configure_jax()` first. (#113)
 - Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)
@@ -234,6 +243,8 @@ These lines concern things that were never in a released version.
 
 - The mid-iteration checkpoint of the global fit (`general.midit_checkpoint`). A run goes on from the
   last row of its store. (#108)
+- `GB_LADDER_HOT_RATIO`, `GB_LADDER_HOT_FROM` and `GB_LADDER_PIN_LAST`. They had no effect in any ready-made
+  fit, and a warning says so if one is set. The temperatures are the same as before.
 
 **Fixed**
 

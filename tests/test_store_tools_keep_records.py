@@ -24,6 +24,7 @@ from lisatools.globalfit.monitor import _store_extract
 from lisatools.globalfit.recipe import Recipe
 from lisatools.globalfit.run_record import write_run
 from lisatools.globalfit.store import open_store
+from lisatools.globalfit.store_record import write_seconds
 from lisatools.sensitivity import LinkDelayTable
 from tests import _stores
 
@@ -52,6 +53,8 @@ def make_store(path, delays):
     recipe = Recipe([])
     recipe.add_recipe_component(None, name="pe")
     backend.add_recipe(recipe)
+    with backend.open("a") as f:
+        write_seconds(f["global_fit"], 1, {"in_model": 2.5})
     backend.grow(COLUMNS - ROWS, None)
 
 

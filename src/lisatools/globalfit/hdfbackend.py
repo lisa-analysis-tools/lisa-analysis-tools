@@ -27,7 +27,7 @@ from .state import (
     SOBBHState,
 )
 from .run_record import write_grid, write_noise_model
-from .store_record import RECORD, read_record
+from .store_record import RECORD, read_record, write_seconds
 
 import logging
 
@@ -1079,6 +1079,8 @@ class GFHDFBackend(_SharedFile, eryn_HDFBackend):
                 _stage = getattr(state, "gf_stage_name", None)
                 if _order and _stage:
                     stamp_move_order(g, _stage, _order)
+
+            write_seconds(g, iteration, getattr(state, "gf_seconds", None))
 
             if self.sub_backend is not None:
                 # resize all the arrays accordingly

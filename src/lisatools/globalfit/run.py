@@ -172,6 +172,7 @@ from ..sensitivity import (
     InstrumentNoise,
     UnequalArmInstrumentNoise,
 )
+from ..utils import stagetimer
 from ..utils.device import device_context, pin_main_device
 from ..utils.utility import asnumpy
 from .communication.ranks import (
@@ -448,6 +449,36 @@ def check_store_two_group_prior(stored, gb_info, backend_path):
         what = ("the numbers of the two-group prior of the galactic binaries have changed: "
                 f"{', '.join(changed)}. Set them as they were")
     raise ValueError(f"Cannot resume {backend_path!r}: {what}, {advice}")
+
+
+def check_store_foreground(state, galfor_info, backend_path):
+    """Refuse to continue a run with positions of the foreground outside the limits of its prior.
+
+    Such a position has a prior of zero, and the run would go on without a word: the walker takes the
+    first proposal inside the limits, however bad it is, or its impossible values are stored again.
+
+    Args:
+        state (GFState): The last row of the store.
+        galfor_info: The built ``galfor`` branch (``priors``, in the sampled parameters), or ``None``.
+        backend_path: Store path, quoted into the message.
+
+    Raises:
+        ValueError: A walker, at any temperature, is outside.
+    """
+    prior = (getattr(galfor_info, "priors", None) or {}).get("galfor")
+    if prior is None or "galfor" not in state.branches:
+        return
+    branch = getattr(state.sub_states.get("galfor"), "branch", None) or state.branches["galfor"]
+    positions = np.asarray(branch.coords)[np.asarray(branch.inds)]
+    outside = int((~np.isfinite(prior.logpdf(positions))).sum())
+    if outside:
+        raise ValueError(
+            f"Cannot resume {backend_path!r}: {outside} of the {len(positions)} positions of the galactic "
+            "foreground in its last row (walkers at all temperatures) are outside the limits of the prior "
+            "of this run, so its limits are not those that the store was made with. Set them as they were: "
+            "the environment variables GALFOR_ALPHA_MAX, GALFOR_FREQ_PRIOR, GALFOR_FK_PRIOR, GALFOR_F1_PRIOR "
+            "and GALFOR_F2_PRIOR, or fit.galfor.priors. Or start a new store in another folder "
+            "(general.file_store_dir, FILE_STORE_DIR).")
 
 
 def _leaf_moves(moves):
@@ -1072,6 +1103,10 @@ class GlobalFit:
         self.rank = self.comm.Get_rank()
         self.nwalkers: int = self.curr.general_info.nwalkers
         self.ntemps: int = self.curr.general_info.ntemps
+        # The stage timer of this process, and the GPUs that "exact" waits for.
+        timing = getattr(self.curr.general_info, "stage_timing", None)
+        stagetimer.set_mode(stagetimer.mode_from_environment() if timing is None else timing)
+        stagetimer.set_devices(getattr(self.curr.general_info, "gpus", None))
         self.all_ranks = list(range(self.comm.Get_size()))
         self.head_rank = self.curr.rank_info.head_rank
         # Layout: resolved before the build by prepare_rank (drivers /
@@ -1236,8 +1271,8 @@ class GlobalFit:
         so a looser window that merely caught order-of-magnitude basis
         mistakes would wave through a point that kills the run.
 
-        ``GALFOR_ALPHA_MAX`` and ``GALFOR_FREQ_PRIOR`` move the box exactly as
-        ``galfor_prior_dict`` does (one resolver, ``galfor_prior_ranges``).
+        The ``GALFOR_*`` variables move the box exactly as ``galfor_prior_dict``
+        does (one resolver, ``galfor_prior_ranges``).
         Returns ``()`` for an unknown branch (no check).
 
         Args:
@@ -1312,14 +1347,17 @@ class GlobalFit:
                     f"{branch.upper()}_START_PARAMS[{i}] = {vals[i]:.6g} is "
                     f"outside the {branch} branch's PRIOR support "
                     f"[{lo:.3g}, {hi:.3g}], so every walker and every rung "
-                    f"would start at log_prior = -inf. Two likely causes: "
+                    f"would start at log_prior = -inf. Likely causes: "
                     f"(a) these knobs take LINEAR values and a raw chain row "
                     f"from a log-sampled run was pasted in (convert first: "
                     f"exp for psd, 10** for galfor's amp/fk/f_1/f_2; alpha "
                     f"is linear in both bases); (b) the source run predates "
                     f"2026-08-13 (ea7790f3), which pulled the galfor "
                     f"fk/f_1/f_2 ceilings in from the old slope-unit values "
-                    f"-- such a point is not reachable inside today's box. "
+                    f"-- such a point is not reachable inside today's box; "
+                    f"(c) the point comes from a run with wider galfor limits "
+                    f"(GALFOR_ALPHA_MAX, GALFOR_FREQ_PRIOR, GALFOR_FK_PRIOR, "
+                    f"GALFOR_F1_PRIOR, GALFOR_F2_PRIOR). "
                     f"``python -m lisatools.globalfit.warmstart.noise_pin`` "
                     f"performs both conversions and this check for you."
                 )
@@ -1442,10 +1480,10 @@ class GlobalFit:
             cold chain; sub-states: each branch's full ladder).
 
         Raises:
-            ValueError: A branch ndim or band grid differs from the store,
-                ``past_file_for_start`` does not exist, or a noise pin is
-                malformed / outside the prior. The store's format-version gate
-                (``check_format_version``) refuses pre-v2 stores.
+            ValueError: A branch ndim or band grid differs from the store, its
+                foreground is outside the prior, ``past_file_for_start`` does not
+                exist, or a noise pin is malformed / outside the prior. The store's
+                format-version gate (``check_format_version``) refuses pre-v2 stores.
         """
         self.logger.debug("need to adjust file path")
         # TODO: update to generalize
@@ -1548,6 +1586,7 @@ class GlobalFit:
                     self.curr.ndims,
                     backend_path,
                 )
+                check_store_foreground(state, self.curr.source_info.get("galfor"), backend_path)
 
                 # Guard against resuming a backend whose banded-branch band
                 # grid no longer matches the run config (e.g.
@@ -1625,6 +1664,7 @@ class GlobalFit:
             )
             _restart_backend.check_format_version("past_file_for_start")
             state = _restart_backend.get_last_sample()  # .get_a_sample(0)
+            check_store_foreground(state, self.curr.source_info.get("galfor"), file_for_restart)
 
             # TODO: adjust this so it is automated
             _nt_gb = self._branch_ntemps("gb")

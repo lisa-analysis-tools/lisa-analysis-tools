@@ -119,9 +119,6 @@
   "GB_INMODEL_SETUP_BATCH": "2048",
   "GB_INMODEL_TRACE": "0",
   "GB_JUMP_FACTOR": "1.2",
-  "GB_LADDER_HOT_FROM": "10",
-  "GB_LADDER_HOT_RATIO": "1.35",
-  "GB_LADDER_PIN_LAST": "0",
   "GB_LEAF_CAP_MIN_ITERS": "3",
   "GB_LEAF_CAP_REQUIRE_IMPROVEMENT": "1",
   "GB_LEAF_CAP_START": "",
@@ -1235,6 +1232,7 @@
     "EMRI",
     "SOBHB"
    ],
+   "stage_timing": null,
    "submission_parent_folder": null,
    "synthesize_missing_bricks": false,
    "synthetic_injection_seed": 1234,

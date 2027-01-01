@@ -827,17 +827,8 @@
  "GB_LADDER_DEBUG_WALKER": [
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_LADDER_DEBUG_WALKER', '0')"
  ],
- "GB_LADDER_HOT_FROM": [
-  "src/lisatools/globalfit/stock/erebor/gb.py: _env_f('GB_LADDER_HOT_FROM', 10)"
- ],
- "GB_LADDER_HOT_RATIO": [
-  "src/lisatools/globalfit/stock/erebor/gb.py: _env_f('GB_LADDER_HOT_RATIO', 0.0)"
- ],
- "GB_LADDER_PIN_LAST": [
-  "src/lisatools/globalfit/stock/erebor/gb.py: _env_f('GB_LADDER_PIN_LAST', 0.0001)"
- ],
  "GB_LADDER_RATIO": [
-  "src/lisatools/globalfit/stock/erebor/gb.py: _env_f('GB_LADDER_RATIO', 1.2)"
+  "src/lisatools/globalfit/stock/erebor/gb.py: env_resolve('GB_LADDER_RATIO', 1.2, float)"
  ],
  "GB_LAYER_CHI2": [
   "src/lisatools/globalfit/run.py: os.environ.get('GB_LAYER_CHI2')"
@@ -1091,10 +1082,7 @@
   "src/lisatools/globalfit/run.py: os.environ.get('GB_PROPOSE_ORCHESTRATE', '0')"
  ],
  "GB_PROP_TIMING_SYNC": [
-  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
-  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
-  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')",
-  "src/lisatools/globalfit/moves/psdmove.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')"
+  "src/lisatools/utils/stagetimer.py: os.environ.get('GB_PROP_TIMING_SYNC', '0')"
  ],
  "GB_PSD_MIRROR_PARITY_PROPOSES": [
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_PSD_MIRROR_PARITY_PROPOSES', 0, int)"
@@ -1633,21 +1621,19 @@
   "src/lisatools/globalfit/monitor/_generator.py: os.environ.get('GF_MONITOR_USETEX', '0')"
  ],
  "GF_MOVE_TIMING": [
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING', '0')"
+  "src/lisatools/utils/stagetimer.py: os.environ.get('GF_MOVE_TIMING', '0')"
  ],
  "GF_MOVE_TIMING_SYNC": [
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_MOVE_TIMING_SYNC', '0')"
+  "src/lisatools/utils/stagetimer.py: os.environ.get('GF_MOVE_TIMING_SYNC', '0')"
  ],
  "GF_PERSIST_STAGE_START": [
   "src/lisatools/globalfit/recipe.py: os.environ.get('GF_PERSIST_STAGE_START', '0')"
  ],
  "GF_PRINT_RECIPE": [
   "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GF_PRINT_RECIPE')"
+ ],
+ "GF_STAGE_TIMING": [
+  "src/lisatools/utils/stagetimer.py: os.environ.get('GF_STAGE_TIMING', '')"
  ],
  "GF_SUBSTATE_CHECK": [
   "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GF_SUBSTATE_CHECK', '1')"

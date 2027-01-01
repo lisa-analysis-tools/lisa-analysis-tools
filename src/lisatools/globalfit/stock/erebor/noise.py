@@ -442,16 +442,20 @@ class PSDSetup(Setup):
 #
 # ⚠ RESUME HAZARD, and the one thing to check before reusing a store: a
 # chain already sitting below 0.8 mHz is OUTSIDE the new support, so on the
-# next launch its walkers price at ``log_prior = -inf``. Nothing in the
-# noise-model identity covers prior RANGES, so this will not be refused for
-# you -- grep a candidate store's galfor fk column before resuming it, or
-# start that branch fresh. The same applies to a noise PIN taken from such a
-# store, which ``warmstart.noise_pin`` DOES refuse, by name and with the
-# reason.
+# next launch its walkers price at ``log_prior = -inf``.
+# ``run.check_store_foreground`` refuses to continue such a store, for any
+# change of these limits. The same applies to a noise PIN taken from such a
+# store, which ``warmstart.noise_pin`` refuses, by name and with the reason.
+#
+# THE SLOPE goes up to 20, as in the long runs (until January 2027 it was 5, and alpha
+# sat at that limit there). The published fits
+# (``FittedHyperbolicTangentGalacticForeground``, three months to ten years) are inside
+# these limits. The flagship launchers set narrower floors for f_1 (0.1 mHz) and f_2
+# (0.8 mHz).
 GALFOR_PRIOR_RANGE = (
     (1e-47, 1e-41),  # amp
     (0.8e-3, 1e-2),  # fk (knee): 0.8 mHz .. 10 mHz, user ruling 2026-09-24
-    (1e-3, 5.0),  # alpha
+    (1e-3, 20.0),  # alpha
     (1e-5, 1e-2),  # f_1
     (1e-5, 1e-2),  # f_2
 )
@@ -510,7 +514,7 @@ def galfor_prior_ranges(*, alpha_max=None, freq_range=None, fk_range=None,
     move the prior without moving the checks (a pin inside the new prior would
     otherwise be refused by the old box).
 
-    ``alpha_max`` (env ``GALFOR_ALPHA_MAX``) raises ONLY the alpha upper cap.
+    ``alpha_max`` (env ``GALFOR_ALPHA_MAX``) moves ONLY the alpha upper cap, 20.
     ``freq_range`` (env ``GALFOR_FREQ_PRIOR="lo,hi"`` in Hz) moves the THREE
     frequency columns :data:`GALFOR_FREQ_PARAMS` (fk, f_1, f_2) to one shared
     box -- user ruling 2026-10-08 for the 9mo / 1yr runs: "(fk, f1, f2) ...
@@ -522,17 +526,17 @@ def galfor_prior_ranges(*, alpha_max=None, freq_range=None, fk_range=None,
     bound bit-identical. A kwarg beats its env.
 
     ⚠ RESUME HAZARD, as for the stock box: a chain whose fk / f_1 / f_2 sits
-    outside the new support prices at ``log_prior = -inf`` on the next launch,
-    and nothing in the noise-model identity covers prior ranges. The 9mo / 1yr
+    outside the new support prices at ``log_prior = -inf`` on the next launch.
+    ``run.check_store_foreground`` refuses to continue it. The 9mo / 1yr
     stores start fresh; the 6mo relaunch keeps the stock box.
 
-    Production launchers: ``GALFOR_ALPHA_MAX=20``,
+    Production launchers: ``GALFOR_ALPHA_MAX=20`` (also the default),
     ``GALFOR_FK_PRIOR=0.8e-3,1e-2``, ``GALFOR_F1_PRIOR=1e-4,1e-2``,
     ``GALFOR_F2_PRIOR=0.8e-3,1e-2`` (``GALFOR_FREQ_PRIOR`` unset).
 
     Args:
         alpha_max (float, optional): Upper cap of ``alpha``; ``None`` -> env
-            ``GALFOR_ALPHA_MAX`` -> the stock 5.0.
+            ``GALFOR_ALPHA_MAX`` -> the stock 20.
         freq_range (tuple, optional): Shared ``(lo, hi)`` (Hz) box for fk,
             f_1 and f_2; ``None`` -> env ``GALFOR_FREQ_PRIOR``.
         fk_range (tuple, optional): ``(lo, hi)`` (Hz) for fk alone; ``None``
@@ -581,14 +585,10 @@ def galfor_prior_dict(log_sampling: bool = False, *, alpha_max=None,
     ``alpha`` is an O(1) power-law index and stays linear. Pair it with
     :func:`make_galfor_log_transform_container`.
 
-    ``alpha_max`` (env ``GALFOR_ALPHA_MAX``; default the module range's 5.0)
-    raises ONLY the alpha upper cap. Diagnostic (2026-09-04): in the 3-month
-    v8 run alpha rails against 5.0 while the instrument PSD is biased ~1.4x --
-    the foreground appears to want a steeper shape than the cap allows, so the
-    mismatch may be leaking into the instrument PSD. Widening the cap lets the
-    slope explore; nothing else in the prior changes, and the default leaves
-    every other run bit-identical. Resuming a chain under the wider cap is
-    safe -- railed alpha values stay inside the new support.
+    ``alpha_max`` (env ``GALFOR_ALPHA_MAX``; default the module range's 20) moves
+    ONLY the alpha upper cap. It was 5 until January 2027, and alpha sat at that limit
+    in long runs (2026-09-04). A store made with 5 can be continued: its values stay
+    inside.
 
     **Base-10, not natural log** (2026-08): these four span 4-12 decades and
     every one of them is quoted in decades in the literature and in run logs,
