@@ -119,7 +119,7 @@ Nobody knows how many galactic binaries can be told apart. So their number is a 
 - A birth at random parameters would hardly ever fit. So the fit first searches the data with the
   *F-statistic*, a detection statistic on a grid of frequencies and sky positions, and then proposes
   births where it has found peaks. This map takes a while. It is made again every few iterations.
-- A binary needs an optimal signal-to-noise ratio of at least 5, in a search stage 8. What is fainter belongs
+- The template of a binary needs a signal-to-noise ratio of at least 5, in a search stage 8. What is fainter belongs
   to the foreground.
 
 The place has no meaning: binary number 7 at one iteration can be another one at the next. Identify
@@ -143,7 +143,7 @@ What ends a stage depends on its kind:
 
 | `kind` | It ends |
 |---|---|
-| `search` | when its moves say that the likelihood does not improve any more |
+| `search` | when its moves say that the likelihood does not improve any more. They are repeated inside one iteration, which therefore takes longer |
 | `rj`, `gb_search` | when the number of sources has stopped growing |
 | `pe` | never. It goes on until the run has made its number of iterations. So a stage after it is not reached |
 
@@ -155,6 +155,15 @@ they do not show that a source would have been found without help. You can add a
 [Change a stage or a move](../howto/configure_a_run.md#change-a-stage-or-a-move). The long runs of the
 developers have five stages, which a script puts together
 (`scripts/fstat_proposal/run_combined_staged.py`).
+
+**Which samples to use.** Those of the estimation stage, temperature 0, after all walkers have become flat. Iterations
+are counted from the start of the run, so leave out the search as well:
+
+```python
+def settled_samples(run, branch, stage, burn_in):
+    first = run.stages().loc[stage, "first_iteration"]
+    return run[branch].samples(discard=int(first) + burn_in)
+```
 
 ## What runs where
 
@@ -228,8 +237,8 @@ are the ones to look for, shortened and without the time and the name of the mod
 |---|---|
 | 1 | The starting point: one number for each of the four walkers. They are equal because all four start without a source. The log-likelihood is negative here because the noise is fixed |
 | 2, 3 | The search for places where a birth is worth a try. *Epoch* counts these maps, and a peak is a candidate. Most of the time of this small run is spent here |
-| 4 | What became of the births and deaths in this iteration. 295 births were tried over all walkers and temperatures. 212 were good enough to be compared with the data, and 83 were too faint (`snr`). 7 were accepted; of the 47 at temperature 0 (`cold`), 2 were. Nothing has died yet |
-| 5 | The accepted share of all steps: births and deaths (`rj`), and changes of the parameters of binaries that are there (`in-model`). `n` is the number of tries |
+| 4 | What became of the births and deaths in this iteration. 295 births were tried, at all temperatures of all walkers that this process has: in a run with several processes, each has a log of its own. 212 were good enough to be compared with the data, and 83 were too faint (`snr`). 7 were accepted. At temperature 0 (`cold`), 47 were good enough and 2 accepted. Nothing has died yet. The number of accepted deaths counts all temperatures |
+| 5 | The accepted share of all steps: births and deaths (`rj`), and changes of the parameters of binaries that are there (`in-model`). `n` is the number of tries, here with those that were too faint: 74 at temperature 0 |
 | 6 | The iteration is in the store. The time between two such lines is the time of one iteration |
 | 7 | The rule that ends a search: the largest number of binaries (`nleaves`) has not grown in the last 5 iterations, so the stage is over |
 | 8 | The next stage begins. Step 0 was the first |
@@ -256,8 +265,8 @@ print(run.stages())
 print(run.log_like().iloc[[0, 5, 10, 20, 29]].round(1))
 print(run.n_sources().iloc[[0, 5, 10, 20, 29]])
 
-table = run["gb"].samples(discard=29, basis="physical")          # the last iteration
-f_mhz = 1e3 * table.set_index("walker")["f0"]
+table = settled_samples(run, "gb", "gb_pe", burn_in=18)     # here only the last iteration
+f_mhz = table.set_index("walker")["f0"]
 print(f_mhz.sort_values().round(3).groupby("walker").apply(list))
 ```
 

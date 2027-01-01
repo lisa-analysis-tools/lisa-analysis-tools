@@ -87,6 +87,11 @@ def get_global_fit_settings():
     return fit.build()
 ```
 
+```sh
+GF_LEGACY_RANK_LAYOUT=0 mpiexec -n 5 \
+    python LISAanalysistools/scripts/run_global.py -sfp my_settings.py
+```
+
 Do not start a script with `fit.sample()` under `mpiexec`. It is meant for one process: each of them would run
 a whole fit of its own, and all would write into the same file.
 
@@ -161,7 +166,7 @@ The files are in the folder of the run:
 | `*_testing.h5` | the store: all results. [Read the output of a fit](read_a_store.md) |
 | `*_artifacts/global_fit.log` | the start: who does what, new or continued |
 | `*_artifacts/globalfit_run.log` | what the head does, step by step. The other processes have `globalfit_run.rank1.log` and so on |
-| `*_artifacts/run_settings.log` | all settings |
+| `*_artifacts/run_settings.log` | the general settings. Those of the sources are in the store, see [What did a run really use?](configure_a_run.md#what-did-a-run-really-use) |
 | `*_testing_residual_snapshot.npz` | data and residuals of one of the last iterations |
 | `*_testing_running_backup_copy.h5` | a copy of the store, in case the store is damaged in the middle of a write |
 
@@ -173,8 +178,9 @@ Look at these things, in this order:
    folder.
 3. **`nvidia-smi`** on the computer of the job. Every GPU has a process and is busy. If all processes are on GPU
    0, `GPUS` is missing.
-4. **`initial log likelihood:`** in `globalfit_run.log`, one number for each walker. They are finite, and not
-   wildly different.
+4. **`initial log likelihood:`** in `globalfit_run.log`, one number for each walker. They are finite. If the
+   sources start at given parameters, the numbers are nearly equal. Noise parameters start at random values: then
+   differences of some ten thousand are normal at first, and shrink in the first iterations.
 5. **The first `[SAVE]`** line. Before it, the first iteration compiles code, builds tables and searches
    for galactic binaries. That takes longer than any later one. From the second on, the time between two `[SAVE]` lines
    is the time of an iteration. Multiply it by the number that you want.
@@ -272,7 +278,7 @@ If one process fails, it stops all others, and the others print errors as well. 
 
 [Troubleshooting](../start/troubleshooting.md) has the messages that are not about clusters. If yours is in neither list,
 open an [issue](https://github.com/lisa-analysis-tools/lisa-analysis-tools/issues) with the first `Traceback`, the top of
-`global_fit.log` and `run_settings.log`.
+`global_fit.log` and the output of `lisatools_store`.
 
 ## More
 

@@ -20,7 +20,7 @@ works](how_the_global_fit_works.md) explains most of them in one story.
 | ladder | the set of temperatures of one kind of source |
 | `lite` | at the end of a name: a stock fit made small enough for a laptop, to try things out |
 | LATW | the LISA Analysis Tools Workshop: the tutorials |
-| leaf | one source of a branch. A fit with 5000 galactic binaries has 5000 leaves in the branch `gb` |
+| leaf | a place for one source of a branch. It can be empty: a walker has more places for galactic binaries than binaries |
 | mojito | a set of simulated LISA data. lisatools reads its files with the extra `mojito` |
 | move | one update of the state: propose new values, then accept or reject them |
 | rank | one of the processes of a job. The word comes from MPI, with which they talk |
@@ -32,8 +32,9 @@ works](how_the_global_fit_works.md) explains most of them in one story.
 | store | the HDF5 file into which a run writes its samples |
 | TDI | time-delay interferometry: the combination of laser signals that removes the laser noise. Its channels are X, Y, Z, or A, E, T |
 | template | the signal that LISA would record from a source with given parameters |
-| temperature | a copy of the fit with a flattened likelihood, which explores more freely. A ladder of them helps the cold one, which is the real posterior |
+| temperature | a copy of one source, or of one band of galactic binaries, that sees a flattened likelihood and so explores more freely. Hot copies help the cold one, temperature 0, whose samples are the real posterior |
 | walker | one complete, independent state of the fit, with parameters for every source and its own residual |
+| warm start | beginning a fit, or proposing births, with the help of an earlier result |
 | WDM | a wavelet transform, named after Wilson, Daubechies and Meyer. It shows a signal in time and frequency at once. The global fits work in it |
 
 The abbreviations for the sources: `gb` galactic binaries, `vgb` verification binaries (known from

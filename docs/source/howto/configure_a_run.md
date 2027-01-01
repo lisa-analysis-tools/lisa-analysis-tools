@@ -34,7 +34,7 @@ fit = erebor.noise_only_lite(data_mode="synthetic", nwalkers=6)     # settings a
 
 fit.general.num_iterations = 5                                      # or one by one
 fit.general.file_store_dir = "my_run"
-fit.psd.num_prop_repeats = 20
+fit.psd.ntemps = 3
 
 for model, state in fit.sample():
     print(state.log_like[0].round())
@@ -48,6 +48,8 @@ and `fit.galfor` (the foreground of the galactic binaries). Nothing heavy happen
 > **A misspelt attribute is not noticed.** `fit.general.nwalker = 8` makes a new attribute that nobody
 > reads. A misspelt *argument*, `erebor.noise_only_lite(nwalker=8)`, is an error. If in doubt, print
 > `fit.describe(full=True)` and look for your value.
+
+Use one fit in a Python session. A second one writes into the log of the first as well.
 
 `fit.sample()` is for one process. With `fit.run()` in its place the script also works under `mpiexec`
 with several processes, see [Run on a cluster](run_on_a_cluster.md).
@@ -65,7 +67,7 @@ def get_global_fit_settings():
     fit = erebor.noise_only_lite(data_mode="synthetic", nwalkers=6)
     fit.general.num_iterations = 5
     fit.general.file_store_dir = "my_run"
-    fit.psd.num_prop_repeats = 20
+    fit.psd.ntemps = 3
     return fit.build()
 ```
 
@@ -107,8 +109,8 @@ Three things to know:
 
 - **A name that nobody reads is ignored without a message.** That is so for a typing error, and for the
   few settings that have no variable: `general.random_seed` everywhere, and `general.min_freq` and
-  `general.max_freq` in `blank`, `noise_only`, `noise_sgwb` and `vgb`. The store shows whether a variable
-  had an effect, see [What did a run really use?](#what-did-a-run-really-use)
+  `general.max_freq` in `blank`, `noise_only`, `noise_sgwb` and `vgb`, also in their `_lite` versions.
+  [Below](#what-did-a-run-really-use) is how to find out.
 - **The variables are read when a fit is made.** `erebor.NAME(...)` copies a fit that was made when
   `erebor` was imported. So a variable that you set later, inside Python, comes too late. In a notebook use
   `erebor.get_stock("NAME", ...)`, which makes a new fit.
@@ -174,7 +176,7 @@ The defaults are those of `all_sources`, the fit with every kind of source. Othe
 | `general.num_iterations`<br>`NUM_ITERATIONS` | `500` | Iterations of *this start*. If you continue a run, it makes this many more |
 | `general.file_store_dir`<br>`FILE_STORE_DIR` | `"./gf_output/"` | The folder of the run. If it holds a store already, that run is continued. So one folder for each run |
 | `general.base_file_name`<br>`BASE_FILE_NAME` | `"global_fit_smoke_test"` | The beginning of all file names |
-| `general.random_seed`<br>(no variable) | `103209` | For a second, independent run take another number |
+| `general.random_seed`<br>(no variable) | `103209` | Start of a part of the random numbers. Take another one for a second, independent run. The same number does *not* repeat a run: the starting points differ |
 | `general.verbose`<br>`VERBOSE` | `False` | Show the log on the screen. The log files have it in any case |
 | `general.make_diagnostic_plots`<br>`MAKE_DIAGNOSTIC_PLOTS` | `True` | Figures every 100 iterations, in the folder of the run. Without them it is a little faster |
 | `general.hot_rows_every`<br>`HOT_ROWS_EVERY` | `1` | The hot temperatures of the galactic binaries take most of a store. `10` keeps them at every tenth iteration only. You need them to study the sampling, not for the results |
@@ -195,7 +197,7 @@ The defaults are those of `all_sources`, the fit with every kind of source. Othe
 | `gb.num_repeat_proposals`<br>`GB_NUM_REPEAT_PROPOSALS` | `25` | Steps for each galactic binary in one iteration |
 | `gb.fstat_refit_every`<br>`GB_FSTAT_REFIT_EVERY` | `2` | The map of places where new binaries are proposed is made again after so many iterations. It takes much of the time. `0`: only once |
 | `gb.n_subbands`<br>`GB_N_SUBBANDS` | `1024` | So many frequency windows of galactic binaries are on a GPU at once. **The first thing to lower if the memory of the GPU is full**, and to raise if it is not |
-| `mbh.num_prop_repeats`<br>`MBH_NUM_PROP_REPEATS` | `25` | Steps for each massive black hole binary in one iteration. The same for `emri` and `sobbh`, and with the default 10 for `psd` and `galfor` |
+| `mbh.num_prop_repeats`<br>`MBH_NUM_PROP_REPEATS` | `25` | Steps for each massive black hole binary in one iteration. The same for `emri` and `sobbh`, and with the default 10 for `psd` and `galfor`, where it counts only on a GPU |
 | `emri.eps`<br>`EMRI_EPS` | `1e-5` | The weakest modes of an EMRI are left out, up to about this fraction of its power. Larger is faster and less exact: see [Validation](../about/validation.md) |
 
 **The length of the data.** Some fits have a fixed grid, with `general.nf` frequencies times `general.nt`
@@ -256,7 +258,9 @@ fit.add_move("vgb_pe", branch="vgb", stage="full_pe")
 ```
 
 A new stage has a name, a kind and moves. Here a search for the best noise level comes before the
-estimation. It takes some seconds and the start is much better:
+estimation. It takes some seconds and the start is much better. The search repeats
+its moves *inside one iteration* until the likelihood does not improve any more, so this iteration takes longer
+than the others:
 
 ```python
 from lisatools.globalfit import Move, Stage
@@ -301,41 +305,56 @@ developers. Your own move goes in with the same `add_move`: see [Three ways in](
 
 ## What did a run really use?
 
-Do not trust the script, ask the store. Every start of a run writes down all settings, the
-environment variables that the code reads, and the versions of the packages:
+Every start of a run writes down all settings, the environment variables that the code reads, and the
+versions of the packages. So nobody has to remember them:
 
 ```python
 import lisatools
 
 run = lisatools.open_store("two_stages/noise_smoke_test_testing.h5")
 settings = run.settings()
-print(settings["general"]["nwalkers"], settings["branches"]["psd"]["num_prop_repeats"])
-print(settings["recipe"])                                    # the stages and moves
-print(run.record("sessions/000/environment"))                # the variables
-print(run.stages())                                          # which stage ran when
+print(settings["general"]["nwalkers"], settings["branches"]["psd"]["ntemps"])
+print(settings["recipe"])                           # the stages and moves
+print(run.record("sessions/000/environment"))       # the variables
 ```
 
-If the run was continued, there is a session for every start, and a list of what changed:
+`lisatools_store FILE` prints an overview on a command line.
+
+This is what was *asked for*. What was *done* is in the store as well:
 
 ```python
-fit = two_stages(iterations=2)                      # the same folder, so it goes on
-fit.psd.num_prop_repeats = 30
-for model, state in fit.sample():
+print(run.stages())                                 # which stage ran when
+print(run["psd"].acceptance()[["in_model_proposed", "in_model_accepted"]])      # steps
+print(run["psd"].temperatures())                     # 1/T, for the noise
+grid = run.domain_settings()
+print(grid.min_freq, grid.max_freq, grid.Tobs)      # the band in Hz, the length in seconds
+```
+
+In a fit with galactic binaries, `run.n_sources()` belongs to this list too.
+
+If the run was continued, there is a *session* for every start, and a list of what changed since the
+start before it:
+
+```python
+for model, state in two_stages(iterations=2).sample():         # the same folder, so it goes on
     pass
 
 run = lisatools.open_store("two_stages/noise_smoke_test_testing.h5")
+print(run.sessions()["first_iteration"])
 print(run.record("sessions/001/changes"))
 ```
 
 ```text
 settings.general.num_iterations: 12 -> 2
-settings.branches.psd.num_prop_repeats: 10 -> 30
 ```
 
-`lisatools_store FILE` prints the same on a command line. The same settings are also in a text file in
-the folder of the run, `*_artifacts/run_settings.log`.
+**Did my variable have an effect?** `environment` lists a variable also when this fit does not read it. So
+look at the setting itself before you start: `print(fit.general.min_freq)`. For a job, put
+`print(fit.describe(full=True))` into the script, in front of `fit.run()`. Then the output of the job has the
+value of every setting.
 
-If a variable is in `environment` and there is no such line under `settings` in `changes`, it had no effect.
+**One setting does nothing on a CPU.** Without a GPU, the moves of the noise and of the foreground make 5 steps in
+each iteration, whatever `psd.num_prop_repeats` and `galfor.num_prop_repeats` say.
 
 ## What can be changed in a run that has begun
 

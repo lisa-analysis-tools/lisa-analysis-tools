@@ -86,7 +86,9 @@ spin 0.5, eccentricity 0.3), compared with 1e-7:
 | 1e-4 | 1.4e-3 | 2.7 widths |
 | **1e-5, the default** | 1.5e-4 | 0.9 widths |
 
-The last column is an upper bound: it holds for the combination of parameters that reacts most.
+The last column is an upper bound: it holds for the combination of parameters that reacts most. It is SNR × √(2 × mismatch), so
+it grows with the SNR, and at SNR 20 the default costs at most 0.35 widths. For a loud source take a smaller `emri.eps`, which is
+slower.
 
 ## Simulated sources come back
 
@@ -94,7 +96,7 @@ The last column is an upper bound: it holds for the combination of parameters th
 |---|---|---|
 | One galactic binary at 5 mHz, SNR 8 to 60, data of 90 to 720 days, against an exact sampler with a simple model of the signal | the width of the frequency derivative is 1.00 to 1.02 times the exact one (± 0.01) | `test_sighet_gate_center.py` tests the rule |
 | One known binary with SNR 20, against its exact posterior | every mean within 0.04 widths, about two standard errors | `test_vgb_kept_matrix.py` tests the rule |
-| One galactic binary at 10, 5 and 3 mHz with the prior for two groups of binaries, against a separate sampler | chirp mass and distance within 0.08 widths; share of the falling group 0.19 instead of 0.23 in the worst case | measured once; `test_gb_two_groups.py` tests the prior |
+| One galactic binary at 10, 5 and 3 mHz, with the optional prior for two groups (detached binaries, and those whose frequency falls because one star loses mass to the other), against a separate sampler | chirp mass and distance within 0.08 widths; probability of the second group 0.19 instead of 0.23 in the worst case | measured once; `test_gb_two_groups.py` tests the prior |
 | A source in noise, sampled by the default move `SliceMove` | mean and covariance as in the exact posterior | `test_slice_move.py` |
 | A sine wave and the unknown level of the noise together | mean and width as in the exact joint posterior | `test_single_walker_fit.py` |
 | Five galactic binaries in three days of data, births and deaths on, three random seeds | three of the five found by every walker | measured once |
@@ -172,7 +174,7 @@ the chain.
 **Results of older versions**
 
 The tests above have found errors in development versions of 2026 that changed results: births and deaths of galactic binaries
-with a warm start, frequency derivatives whose posterior was up to 13 % too narrow, and verification binaries that did not move. If you have a run
+in runs that began with the results of an earlier run (a *warm start*), frequency derivatives whose posterior was up to 13 % too narrow, and verification binaries that did not move. If you have a run
 from before January 2027, read the section for users of a
 development version in the
 [changelog](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/CHANGELOG.md) before you use it.
