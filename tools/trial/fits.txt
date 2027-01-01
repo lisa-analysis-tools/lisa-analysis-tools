@@ -1,13 +1,25 @@
 # SHARD OUTNAME FIT-or-run.py [arguments]; big*: one at a time, two*: two at a time, others four
-big5 s_gb1 gb_no_fg --rows 15 general.tobs_target=30*86400.0
-big5 s_gb3 gb_no_fg --rows 15 general.tobs_target=30*86400.0 GB_TEMPER_EVERY_PROPOSES=3
-big5 s_gbf gb_no_fg --rows 15 general.tobs_target=30*86400.0 GB_TEMPER_CENSUS_HOIST=1 GB_TEMPER_COMPACT_ROWS=1
-big5 s_gbd gb_no_fg --rows 15 general.tobs_target=30*86400.0 GB_RJ_DIRECT_BATCH=0
-big5 s_v vgb --rows 10 general.tobs_target=30*86400.0
-big5 s_vf vgb --rows 10 general.tobs_target=30*86400.0 GB_TEMPER_CENSUS_HOIST=1 GB_TEMPER_COMPACT_ROWS=1
-big5 s_v25 vgb --rows 10 general.tobs_target=30*86400.0 vgb.num_repeat_proposals=25
-big6 a_lite2 all_sources_lite --rows 20
-two7 gb_lite2 gb_no_fg_lite --rows 40
-two7 v_lite2 vgb_lite --rows 40
-two7 n_lite2 noise_only_lite --rows 100
-two7 n_sgwb2 noise_sgwb_lite --rows 100
+set6 set_final_1 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 1 --ntemps 4
+set5 set_open_1 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 1 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set5 set_final_2 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 2 --ntemps 4
+set6 set_open_2 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 2 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set6 set_final_3 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 3 --ntemps 4
+set5 set_open_3 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 3 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set5 set_final_4 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 4 --ntemps 4
+set6 set_open_4 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 4 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set6 set_final_5 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 5 --ntemps 4
+set5 set_open_5 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 5 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set5 set_final_6 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 6 --ntemps 4
+set6 set_open_6 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 6 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set6 set_final_7 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 7 --ntemps 4
+set5 set_open_7 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 7 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set5 set_final_8 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 8 --ntemps 4
+set6 set_open_8 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 8 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set6 set_final_9 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 9 --ntemps 4
+set5 set_open_9 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 9 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set5 set_final_10 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 10 --ntemps 4
+set6 set_open_10 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 10 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set6 set_final_11 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 11 --ntemps 4
+set5 set_open_11 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 11 --ntemps 4 GB_BAND_WINDOW_STRICT=0
+set5 set_final_12 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 12 --ntemps 4
+set6 set_open_12 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 12 --ntemps 4 GB_BAND_WINDOW_STRICT=0
