@@ -1468,6 +1468,19 @@ class StockGlobalFit(GlobalFitSetup):
             )
         runner.close("This run was replaced by a later run of the same fit.")
 
+    def _one_process_only(self, call: str, comm) -> None:
+        """Refuse ``fit.<call>()`` in a program with several MPI ranks."""
+        from ..communication.ranks import world_size
+
+        ranks = world_size() if comm is None else int(comm.Get_size())
+        layout = getattr(self, "rank_layout", None)
+        if ranks > 1 or (layout is not None and not layout.is_single()):
+            raise RuntimeError(
+                f"fit.{call}() works in one process, and this program has several MPI "
+                "ranks. Use fit.run() for a run on all of them, or "
+                f"fit.{call}(comm=MPI.COMM_SELF) when this rank alone runs the fit."
+            )
+
     def prepare(self, comm=None):
         """Load the data and build the residuals and the state; sample nothing yet.
 
@@ -1513,23 +1526,15 @@ class StockGlobalFit(GlobalFitSetup):
                 for model, state in run.sample(iterations=3, store=False):
                     print(state.log_like)
         """
-        from ..communication.ranks import world_size
         from ..run import GlobalFit
 
-        ranks = world_size() if comm is None else int(comm.Get_size())
-        layout = getattr(self, "rank_layout", None)
-        if ranks > 1 or (layout is not None and not layout.is_single()):
-            raise RuntimeError(
-                "fit.prepare() works in one process, and this program has several MPI "
-                "ranks. Use fit.run() for a run on all of them, or "
-                "fit.prepare(comm=MPI.COMM_SELF) when this rank alone runs the fit."
-            )
+        self._one_process_only("prepare", comm)
         self._replace_runner()
         self.build()
         self._runner = GlobalFit(self, comm).prepare()
         return self._runner
 
-    def sample(self, iterations=None, **sample_kwargs):
+    def sample(self, iterations=None, *, comm=None, **sample_kwargs):
         """Generator run mode: build (if needed), then yield ``(model, state)`` per iteration.
 
         The emcee-style loop, one level up from the engine's own ``sample``::
@@ -1549,6 +1554,9 @@ class StockGlobalFit(GlobalFitSetup):
         Args:
             iterations (int, optional): Iterations to run. Default ``None`` ->
                 ``general.num_iterations``.
+            comm (mpi4py.MPI.Comm, optional): As for :meth:`prepare`: pass
+                ``MPI.COMM_SELF`` in a program with several ranks when this rank
+                alone runs the fit, in a folder of its own.
             **sample_kwargs: Forwarded to :meth:`GlobalFit.sample
                 <lisatools.globalfit.run.GlobalFit.sample>`: ``thin_by``,
                 ``progress``, ``store``, ``sync_log_like``.
@@ -1566,11 +1574,16 @@ class StockGlobalFit(GlobalFitSetup):
                 for model, state in fit.sample(iterations=3, store=False, progress=False):
                     print(state.log_like)
         """
+        self._one_process_only("sample", comm)
+        return self._sample(iterations, comm, sample_kwargs)
+
+    def _sample(self, iterations, comm, sample_kwargs):
+        """The generator that :meth:`sample` returns."""
         self._replace_runner("sample()")
         self.build()
         from ..run import GlobalFit
 
-        gf = GlobalFit(self, comm=None)
+        gf = GlobalFit(self, comm=comm)
         self._runner = gf
         try:
             yield from gf.sample(iterations=iterations, **sample_kwargs)

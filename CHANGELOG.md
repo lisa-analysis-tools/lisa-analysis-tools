@@ -241,6 +241,8 @@ These lines concern things that were never in a released version.
 - `psd.num_prop_repeats` and `galfor.num_prop_repeats` count without a GPU too. The noise moves made 5
   steps there, whatever the settings said. The laptop presets set 5. The store has the number that each
   stage uses, under `recipe` in `run.settings()`.
+- `fit.sample()` under `mpiexec` with several processes stops with a message. Each process ran a fit of its
+  own, and all wrote into one file. `fit.sample(comm=MPI.COMM_SELF)` allows it, for fits in folders of their own.
 
 ### Known issues
 
