@@ -24,6 +24,7 @@ p.add_argument("--steps", type=int, default=1, help="0: do not store the single 
 p.add_argument("--warm", type=int, default=0, help="this many rows with one-axis steps (EIGEN=axis, JUMP=1.5) before the settings of KEY=VALUE")
 p.add_argument("--audit", action="store_true", help="also the exact likelihood of every step")
 p.add_argument("--nleaves", type=int, default=0, help="places for binaries per walker (0: the default, 100)")
+p.add_argument("--limit-fdot", action="store_true", help="the default step, but fdot not wider than its prior")
 p.add_argument("--plain", action="store_true", help="leave the engine that a start with binaries gets by itself")
 p.add_argument("--dir", default="")
 p.add_argument("env", nargs="*")
@@ -174,6 +175,16 @@ def trace(self, rep, kind, curr, new, chol, factors, beta, ll_ref, new_ll, delta
 
 if a.steps:
     base._inmodel_trace = trace
+if a.limit_fdot:
+    scales = base._observable_step_scales
+    GR = 96 / 5 * np.pi ** (8 / 3) * (BINARIES[:, 1].mean()) ** (11 / 3) * (TRUTH[:, 2].mean() * 4.925490947641267e-06) ** (5 / 3)
+
+    def limited(self, chol, ids, ndim):
+        w = np.array(scales(self, chol, ids, ndim))
+        w[:, 2] = (1 / w[:, 2] ** 2 + 12 / (10 * GR) ** 2) ** -0.5       # column 2 of the internal basis: fdot; the ratio has a box of 10
+        return w
+
+    base._observable_step_scales = limited
 
 rows, lnl, per_rung = [], [], []
 for it, (model, state) in enumerate(fit.sample()):
