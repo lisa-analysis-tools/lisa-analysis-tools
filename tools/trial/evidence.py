@@ -14,6 +14,7 @@ opt = lambda n, d: type(d)(sys.argv[sys.argv.index(n) + 1]) if n in sys.argv els
 DAYS, OUT = sys.argv[1], sys.argv[2]
 NSTEP, SEED, M, FLOOR = opt("--steps", 6000), opt("--seed", 1), opt("--rungs", 48), opt("--floor", 5.0)
 REP = opt("--replicas", 2)
+BETA = opt("--beta", 1.0)                 # evidence of L^beta: a hot rung. The same as noise that is 1 / beta times as large; the floor stays
 BIN = opt("--binary", 2)                  # which of the three binaries is in the data
 argv, sys.argv = sys.argv, ["look.py", DAYS, BIN]
 here = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +36,7 @@ band = (info.f0_lims[0] * 1e3, info.f0_lims[1] * 1e3)
 N = M * REP                               # chains: every s, REP times
 k0 = int(band[0] * 1e-3 / look.layer_df) - 2; W = int(band[1] * 1e-3 / look.layer_df) + 3 - k0      # absolute layers k0 ... k0 + W - 1
 data, invC = data[:, k0 - lo:k0 - lo + W].copy(), np.ascontiguousarray(invC[:, :, k0 - lo:k0 - lo + W])
+invC *= BETA; FLOOR *= BETA ** 0.5
 print("layers", k0, W, "of", lo, Nf, flush=True)
 slab = np.empty((N, 3, W, Nt)); noise = np.ascontiguousarray(np.broadcast_to(invC, (1, 3, 3, W, Nt))).copy()
 

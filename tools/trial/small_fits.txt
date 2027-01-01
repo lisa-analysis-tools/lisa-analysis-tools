@@ -1,4 +1,6 @@
-ev_14_b0_1 evidence.py 14 OUT --steps 4500 --rungs 40 --replicas 1 --seed 1 --binary 0
-ev_14_b0_2 evidence.py 14 OUT --steps 4500 --rungs 40 --replicas 1 --seed 2 --binary 0
-ev_14_b1_1 evidence.py 14 OUT --steps 4500 --rungs 40 --replicas 1 --seed 1 --binary 1
-ev_14_b1_2 evidence.py 14 OUT --steps 4500 --rungs 40 --replicas 1 --seed 2 --binary 1
+lad_10_1 run.py --days 14 --only 2 --walkers 8 --moves pe --start truth --nleaves 10 --betas 1,0.5,0.2,0.05 --fixed-ladder --rows 3000 --seed 1 --steps 0 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5 GB_RJ_FLIP_FRACTION=1
+lad_10_2 run.py --days 14 --only 2 --walkers 8 --moves pe --start truth --nleaves 10 --betas 1,0.5,0.2,0.05 --fixed-ladder --rows 3000 --seed 2 --steps 0 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5 GB_RJ_FLIP_FRACTION=1
+lad_100_1 run.py --days 14 --only 2 --walkers 8 --moves pe --start truth --nleaves 100 --betas 1,0.5,0.2,0.05 --fixed-ladder --rows 3000 --seed 1 --steps 0 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5 GB_RJ_FLIP_FRACTION=1
+lad_100_2 run.py --days 14 --only 2 --walkers 8 --moves pe --start truth --nleaves 100 --betas 1,0.5,0.2,0.05 --fixed-ladder --rows 3000 --seed 2 --steps 0 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5 GB_RJ_FLIP_FRACTION=1
+ev_14_beta0.5 evidence.py 14 OUT --steps 4000 --rungs 36 --replicas 1 --seed 1 --beta 0.5
+ev_14_beta0.2 evidence.py 14 OUT --steps 4000 --rungs 36 --replicas 1 --seed 1 --beta 0.2

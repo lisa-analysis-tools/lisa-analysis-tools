@@ -24,6 +24,7 @@ p.add_argument("--steps", type=int, default=1, help="0: do not store the single 
 p.add_argument("--warm", type=int, default=0, help="this many rows with one-axis steps (EIGEN=axis, JUMP=1.5) before the settings of KEY=VALUE")
 p.add_argument("--audit", action="store_true", help="also the exact likelihood of every step")
 p.add_argument("--nleaves", type=int, default=0, help="places for binaries per walker (0: the default, 100)")
+p.add_argument("--fixed-ladder", action="store_true", help="the temperatures stay as given")
 p.add_argument("--shift", type=float, default=0.0, help="mHz added to all frequencies and to the band; the chirp masses stay")
 p.add_argument("--limit-fdot", action="store_true", help="the default step, but fdot not wider than its prior")
 p.add_argument("--plain", action="store_true", help="leave the engine that a start with binaries gets by itself")
@@ -185,6 +186,8 @@ def trace(self, rep, kind, curr, new, chol, factors, beta, ll_ref, new_ll, delta
                       accept=np.array(accept) & (why == 0), t=np.array(t_i), w=np.array(w_i), why=why, axis=axis))
 
 
+if a.fixed_ladder:
+    base._adapt_band_temps = lambda self, *args, **kwargs: None
 if a.steps:
     base._inmodel_trace = trace
 if a.limit_fdot:
