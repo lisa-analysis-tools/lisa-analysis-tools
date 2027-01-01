@@ -138,6 +138,11 @@ jobs:
           for r in GPUBackendTools GBGPU BBHx Eryn; do
             python LISAanalysistools/trial_docs/run_pages.py $r/README.md $(find $r/docs/source -name '*.rst' -o -name '*.md' | sort) || touch failed
           done 2>&1 | tee executed/pages.txt
+      - name: The tests of GBGPU that touch the tutorial
+        if: inputs.pages == 'yes' && !cancelled()
+        run: |
+          python -m pip install pytest
+          cd GBGPU && python -W ignore -m pytest -q tests/test_tutorial.py 2>&1 | tail -3 | tee ../executed/tests.txt
       - name: Build the sites
         if: inputs.pages == 'yes' && !cancelled()
         run: |
