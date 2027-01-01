@@ -1,0 +1,23 @@
+--- a/src/lisatools/cutils/Detector.cu
++++ b/src/lisatools/cutils/Detector.cu
+@@ -168,15 +168,12 @@
+   int sc_ind = get_sc_ind(sc);
+ 
+-  // x (pos = 0), ndim = 3
+-  double x_out =
+-      interpolate(t, x_arr, sc_t0, sc_dt, window, nspacecraft, sc_ind, 3, 0);
+-  // y (pos = 1), ndim = 3
+-  double y_out =
+-      interpolate(t, x_arr, sc_t0, sc_dt, window, nspacecraft, sc_ind, 3, 1);
+-  // z (pos = 2), ndim = 3
+-  double z_out =
+-      interpolate(t, x_arr, sc_t0, sc_dt, window, nspacecraft, sc_ind, 3, 2);
++  double* down = &x_arr[(window * nspacecraft + sc_ind) * 3];
++  double* up = down + nspacecraft * 3;
++  double part = (t - (sc_t0 + sc_dt * window)) / sc_dt;
++  double x_out = down[0] + (up[0] - down[0]) * part;
++  double y_out = down[1] + (up[1] - down[1]) * part;
++  double z_out = down[2] + (up[2] - down[2]) * part;
+   return Vec(x_out, y_out, z_out);
+ }
+ 

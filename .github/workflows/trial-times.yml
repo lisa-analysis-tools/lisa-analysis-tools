@@ -1,0 +1,66 @@
+# A trial, not for merging: the TDI on the fly before and after each commit, on one core.
+name: Trial of the times of the TDI on the fly
+on:
+  push:
+    branches: [trial-tdi-times]
+permissions:
+  contents: read
+concurrency:
+  group: trial-tdi-times
+  cancel-in-progress: true
+jobs:
+  times:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    env: { OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", CMAKE_BUILD_PARALLEL_LEVEL: "4", SETUPTOOLS_SCM_PRETEND_VERSION: 2.0.0.dev0 }
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: Build five states
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gfortran liblapacke-dev pkg-config linux-tools-common linux-tools-$(uname -r) > /dev/null
+          lscpu | grep "Model name"
+          U=https://github.com/lisa-analysis-tools; mkdir -p ~/w && cd ~/w
+          git clone -q -b trial-tdi-times $U/lisa-analysis-tools.git lat
+          git clone -q -b tidy $U/GPUBackendTools.git gbt; git clone -q -b tidy $U/Eryn.git eryn
+          git clone -q -b fd-closed-form $U/GBGPU.git gbgpu; git clone -q -b physics-checks $U/BBHx.git bbhx
+          python -m venv base; B=base/bin/python
+          $B -m pip install -q numpy nanobind==2.12.0 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants==2.0.2 \
+            pyyaml requests scipy jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba astropy mpmath pandas
+          L=(-C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG)
+          export PATH=$PWD/base/bin:$PATH
+          $B -m pip install -q --no-build-isolation --no-deps ./gbt "${L[@]}" -C cmake.define.GBT_WITH_GPU=OFF
+          $B -m pip install -q --no-build-isolation --no-deps ./eryn
+          SITE=$($B -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+          for s in "old f990cc1" "c1 a4313f9" "c2 aa954dd" "c3 b03860e" "x1 b03860e"; do
+            set -- $s; v=$1
+            $B -m venv env_$v; P=env_$v/bin/python
+            echo $SITE > $($P -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/shared.pth
+            git clone -q lat lat_$v; git -C lat_$v checkout -q $2
+            [ $v = x1 ] && patch -d lat_$v -p1 < lat/tools/trial/one_division.patch
+            for x in "lat_$v LISATOOLS" "gbgpu GBGPU" "bbhx BBHX"; do
+              set -- $x
+              $P -m pip install -q --no-build-isolation --no-deps --ignore-installed ./$1 "${L[@]}" -C cmake.define.$2_WITH_GPU=OFF > build.log 2>&1 || { tail -40 build.log; exit 1; }
+            done
+            $P -c "import lisatools, gbgpu, bbhx; print('$v', lisatools.__file__)"
+          done
+      - name: Times and results
+        run: |
+          cd ~/w; mkdir -p r1 r2
+          for v in old c1 c2 c3 x1; do env_$v/bin/python -W ignore lat/tools/trial/times.py $v r1 lat_c3/scripts/gb | grep -v gb_table; done
+          for v in x1 c3 c2 c1 old; do env_$v/bin/python -W ignore lat/tools/trial/times.py $v r2 lat_c3/scripts/gb > /dev/null; done
+          for r in r1 r2; do base/bin/python lat/tools/trial/times_cmp.py $r old c1 c2 c3 x1; done
+      - name: Against 40 digits
+        run: |
+          cd ~/w
+          env_old/bin/python -W ignore lat/tools/trial/precise.py p_old truth.npy
+          for v in c3 x1; do env_$v/bin/python -W ignore lat/tools/trial/precise.py p_$v; echo "== $v"; base/bin/python lat/tools/trial/precise_cmp.py p_old.npy p_$v.npy truth.npy p_old_f0.npy; done
+      - name: What the time goes into
+        run: |
+          cd ~/w
+          for v in old c3; do for what in "galactic binaries, TDI" "stellar-mass" "spline response" "chunked" "step at"; do
+            sudo perf record -q -e cpu-clock -F 500 -o perf.data env OMP_NUM_THREADS=1 PYTHONPATH= $PWD/env_$v/bin/python -W ignore lat/tools/trial/times.py $v r1 lat_c3/scripts/gb "$what" > /dev/null 2>&1 || true
+            echo "== $v, $what"; sudo perf report -q -i perf.data --sort dso,symbol --stdio 2>/dev/null | grep -vE "^$|^#" | head -12
+          done; done
