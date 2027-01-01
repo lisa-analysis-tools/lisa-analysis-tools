@@ -23,7 +23,8 @@ from lisatools.domains import WDMSettings
 from lisatools.globalfit import run_record
 from lisatools.globalfit import store as store_module
 from lisatools.globalfit.engine import array_digest
-from lisatools.globalfit.run_record import LEFT_OUT, check_data, copy_for_sharing, write_run
+from lisatools.globalfit.run_record import (LEFT_OUT, check_data, check_log_like, copy_for_sharing,
+                                            write_run)
 from lisatools.globalfit.store import NotInStore, open_store
 from lisatools.globalfit.store_record import (
     INFORMATION,
@@ -384,8 +385,12 @@ class DataTest(Folder):
         for change, words in (({"data": {"factor": 1 + 1e-5}}, "rms of the channels"),
                               ({"data": {"start": 5.0}}, "start 0.0 -> 5.0"),
                               ({"data": {"duration": 1300.0}}, "duration"),
-                              ({"domain_settings": WDMSettings(**{**_stores.GRID, "min_freq": 0.02},
-                                                               force_backend="cpu")}, "min_freq")):
+                              *(({"domain_settings": WDMSettings(**{**_stores.GRID, **limit},
+                                                                 force_backend="cpu")}, words)
+                                for limit, words in (({"min_freq": 0.02}, "min_freq 0.01 -> 0.02"),
+                                                     ({"min_freq": None}, "min_freq 0.01 -> None"),
+                                                     ({"max_freq": 0.05}, "max_freq None -> 0.05"),
+                                                     ({"min_time": 100.0}, "min_time None -> 100.0")))):
             with self.subTest(words), self.assertRaisesRegex(ValueError, words) as caught:
                 self.check(**change)
             self.assertIn("ON_OTHER_DATA=warn", str(caught.exception))
@@ -399,6 +404,40 @@ class DataTest(Folder):
         with self.assertRaisesRegex(ValueError, "dt 5.0 -> 2.5"):
             self.check(records=False, domain_settings=WDMSettings(
                 **{**_stores.GRID, "dt": 2.5}, force_backend="cpu"))
+
+
+class LogLikeTest(Folder):
+    """The log-likelihood of the last row, as it is stored and as a new start computes it."""
+
+    def check(self, change, records=True, **general):
+        make_store(self.path, 1, ["psd"], records=records)
+        backend = open_backend(self.path, ["psd"])
+        stored = np.array(backend.get_last_sample().log_like[0])
+        try:
+            check_log_like(backend, a_run(["psd"], **general).general_info, stored, stored + change)
+        finally:
+            os.remove(self.path)
+
+    def test_the_largest_difference_is_always_logged(self):
+        for records in (True, False):
+            with self.assertLogs(run_record.logger, "INFO") as logged:
+                self.check([1e-3, -0.25, 0.0], records, data_mode="synthetic")
+            self.assertEqual([record.levelname for record in logged.records], ["INFO"])
+            self.assertRegex(logged.output[0], r"is 0\.25, for walker 1")
+
+    def test_a_run_is_warned_and_goes_on(self):
+        """Real data, data that were compared, and a run that is told to go on."""
+        for records, general in ((True, {"data_mode": "synthetic"}), (False, {"data_mode": "mojito"}),
+                                 (False, {}), (False, {"data_mode": "synthetic", "on_other_data": "warn"})):
+            for change in ([0.0, 0.0, -7.0], [0.0, 0.0, np.nan]):
+                with self.subTest(records=records, **general), \
+                        self.assertLogs(run_record.logger, "WARNING") as logged:
+                    self.check(change, records, **general)
+                self.assertRegex(logged.output[0], "for walker 2.*other data, other settings of the noise")
+
+    def test_synthetic_data_that_the_store_does_not_name(self):
+        with self.assertRaisesRegex(ValueError, "is 7, for walker 0.*did not record.*ON_OTHER_DATA=warn"):
+            self.check([-7.0, 0.0, 0.0], records=False, data_mode="synthetic")
 
 
 class OrbitsTest(Folder):

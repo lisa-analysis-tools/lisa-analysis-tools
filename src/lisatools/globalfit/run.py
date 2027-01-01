@@ -191,7 +191,8 @@ from .loginfo import dump_settings, init_logger, setup_root_file_handler
 from .moves import FunctionMove, GFCombineMove, GlobalFitMove, MoveBuildContext
 from .postprocessing import GlobalFitPlotter, RunMetadata, SubmissionWriter, save_residuals
 from .recipe import Recipe
-from .run_record import check_data, restore_warm_start, write_run, write_warm_start
+from .run_record import (check_data, check_log_like, restore_warm_start, write_run,
+                         write_warm_start)
 from .state import GFState, make_cap_edges
 from .utils import BasicResidualacsLikelihood
 
@@ -1471,6 +1472,8 @@ class GlobalFit:
                 # rows this job appends start here (the residual snapshot
                 # labels itself with the store row, not the job's count)
                 self._resume_store_iteration = int(backend.iteration)
+                # compared with the one that this start computes (prepare_main)
+                self._stored_log_like = np.array(state.log_like[0], copy=True)
                 # Guard against resuming a backend whose per-branch sampled
                 # dimensionality no longer matches the run config -- the most
                 # likely cause is toggling GB_USE_ASTROPHYSICAL_F0_MC_PRIOR /
@@ -2872,7 +2875,7 @@ class GlobalFit:
         (an empty store keeps no stale shapes), routing each sub-state's
         ``reset_kwargs`` to its own sub-backend; on a resume compare the
         noise-model identity, extended with the coarse fiducial digest and the
-        psd / galfor ``log_sampling`` flags; write the record of the run
+        psd / galfor ``log_sampling`` flags; leave the record of the run to :meth:`prepare_main`
         (:func:`~lisatools.globalfit.run_record.write_run`: grid, noise,
         branches, and one session for this start).
 
@@ -2888,7 +2891,8 @@ class GlobalFit:
         Raises:
             ValueError: Resuming a store whose recorded noise-model identity
                 differs from the configured one (or that predates the record
-                while the configuration asks for a non-default noise model).
+                while the configuration asks for a non-default noise model), or
+                that was made with other data or on another grid.
         """
         backend_path = self.curr.general_info.main_file_path
         general_info = self.curr.general_info
@@ -3068,8 +3072,8 @@ class GlobalFit:
         if int(backend.iteration) > 0:
             check_data(backend, general_info)
 
-        # Nothing refused: write what the store does not say yet, and this start of the run.
-        write_run(backend, self.curr, noise_identity, seed=getattr(self, "_seed_base", None))
+        # Nothing is written here: the log-likelihood is compared first (prepare_main).
+        self._noise_identity = noise_identity
 
         self.run_backend = backend
         return backend
@@ -3322,6 +3326,10 @@ class GlobalFit:
         ``self.run_backend`` / ``self.live_ctx`` are set; ``run_global_fit``
         and :meth:`sample` both start from here.
 
+        On a resume the log-likelihood is compared with the stored one
+        (:func:`~lisatools.globalfit.run_record.check_log_like`). Only then is
+        this start written into the store.
+
         Details of the head-only part, after the shared setup: with
         ``NULL_CHECK_ONLY`` it releases the spares and the compute ranks and
         returns (nothing else is built); else it builds the GB warm-start
@@ -3443,7 +3451,13 @@ class GlobalFit:
         acs, like_mix = self._build_acs_and_recipe(
             state, priors, after_first_likelihood=self._open_run_backend
         )
-        # The recipe has made or found the file by now. No rows are saved yet, so the head writes.
+        stored = getattr(self, "_stored_log_like", None)
+        if stored is not None:
+            check_log_like(self.run_backend, self.curr.general_info, stored, state.log_like[0])
+        # Nothing refused: write what the store does not say yet, and this start of the run. No rows
+        # are saved yet, so the head writes.
+        write_run(self.run_backend, self.curr, self._noise_identity, seed=self._seed_base)
+        # The recipe has made or found the file by now.
         write_warm_start(self.run_backend, self.curr)
 
         # NULL_CHECK_ONLY: the initial-lnL line _build_acs_and_recipe just
