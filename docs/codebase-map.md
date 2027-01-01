@@ -163,8 +163,9 @@ Registered variants (`globalfit/stock/erebor/variants/`): `blank`, `gb_no_fg`,
 (single-process or under `mpiexec` — rank layout and GPU knobs in
 [`docs/global-fit-launch.md`](global-fit-launch.md); the legacy
 `run_mpi_global_fit.py`/`pipeline.py` stack was removed 2026-07). The
-production runs use `scripts/fstat_proposal/run_combined_staged.py` instead
-([`docs/global-fit-navigation.md`](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/docs/global-fit-navigation.md)). The legacy
+production runs use `scripts/fstat_proposal/run_combined_staged.py` instead,
+whose code is `globalfit/staged/` (command: `lisatools_globalfit`;
+[`docs/global-fit-navigation.md`](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/docs/global-fit-navigation.md)). The legacy
 `global_fit_input/*.py` and `mojito_input/*.py` settings files are
 compatibility stubs — **do not grow them back**.
 

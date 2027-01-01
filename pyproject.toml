@@ -126,6 +126,7 @@ optional-dependencies.dev = [
 # citation registry. `lisatools_citations` -> lisatools.cmd.citations:main.
 # See `lisatools/utils/citations.py` and CITATION.cff at repo root.
 scripts.lisatools_citations = "lisatools.cmd.citations:main"
+scripts.lisatools_globalfit = "lisatools.cmd.globalfit:main"
 scripts.lisatools_store = "lisatools.cmd.store:main"
 
 [tool.setuptools_scm]

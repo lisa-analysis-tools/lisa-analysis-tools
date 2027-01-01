@@ -15,7 +15,7 @@ SOURCE = ROOT / "src" / "lisatools"
 #: Only the run and the command-line tools configure logging.
 MAY_CONFIGURE = {"__init__.py", "globalfit/loginfo.py", "globalfit/monitor/__main__.py",
                  "globalfit/monitor/_generator.py", "globalfit/monitor/rank.py",
-                 "globalfit/warmstart/para_search.py"}
+                 "globalfit/staged/command.py", "globalfit/warmstart/para_search.py"}
 
 
 def pattern(path, name):

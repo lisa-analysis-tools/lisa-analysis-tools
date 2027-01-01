@@ -1013,9 +1013,10 @@ class DescribeRecipeTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("RESOLVED RECIPE", out.getvalue())
         import inspect
-        src = inspect.getsource(sys.modules[_R().__name__])
-        main = src[src.index('if __name__ == "__main__":'):]
-        self.assertLess(main.index("--print-recipe"), main.index("from mpi4py import MPI"))
+
+        from lisatools.globalfit.staged.command import command
+        src = inspect.getsource(command)
+        self.assertLess(src.index('if "--print-recipe" in argv'), src.index("from mpi4py import MPI"))
 
 
 if __name__ == "__main__":
