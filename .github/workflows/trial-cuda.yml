@@ -1,0 +1,118 @@
+# A trial, not for merging: builds lisatools, GBGPU and BBHx of the branches fewer-evaluations with nvcc, for the
+# architectures of the wheels, and lists registers and instructions of the changed functions before and after.
+# Nothing is published.
+name: Trial, CUDA builds of fewer-evaluations
+on:
+  push:
+    branches: [trial-repeated-cuda]
+permissions:
+  contents: read
+concurrency:
+  group: trial-repeated-cuda
+  cancel-in-progress: true
+jobs:
+  cuda:
+    runs-on: ubuntu-latest
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        cuda:
+          - { major: 12, minor: 4, arch: "70;75;80;86;90" }
+          - { major: 13, minor: 0, arch: "75;80;86;90" }
+    env:
+      V: ${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+      CUDA: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}
+      SETUPTOOLS_SCM_PRETEND_VERSION: 2.0.0.dev0
+      CMAKE_BUILD_PARALLEL_LEVEL: "3"
+    defaults: { run: { shell: bash } }
+    steps:
+      - name: Compilers
+        run: |
+          dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
+          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V cuda-cuobjdump-$V libcusparse-devel-$V libcublas-devel-$V
+          dnf config-manager --set-enabled powertools; dnf install -y -q lapack-devel
+      - name: Sources
+        run: |
+          set -euo pipefail
+          U=https://github.com/lisa-analysis-tools; mkdir -p /w; cd /w
+          get() { for i in 1 2 3; do git clone -q -b $2 $U/$1.git $3 && return; sleep 15; done; exit 1; }
+          get GPUBackendTools tidy gbt; get lisa-analysis-tools fewer-evaluations lat; get GBGPU fewer-evaluations gbgpu
+          get BBHx fewer-evaluations bbhx; get Eryn tidy eryn
+          for r in gbt lat gbgpu bbhx; do echo "$r $(git -C $r log -1 --format='%h %s')"; done
+      - name: Registers and instructions of the changed functions, before and after
+        run: |
+          set -uo pipefail
+          cd /w; export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH
+          cp -r lat lat_old; git -C lat_old checkout -q 55d6498; cp -r gbgpu gbgpu_old; git -C gbgpu_old checkout -q 12fa78c
+          A="80 90"; G=(); for a in $A; do G+=("--generate-code=arch=compute_$a,code=[compute_$a,sm_$a]"); done
+          one() {  # lisatools, GBGPU, source, object
+            nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -Xcompiler -fPIC -D__CUDA_COMPILATION__ "${G[@]}" \
+              -I/w/$1/src/lisatools/cutils -I/w/gbt/src/gpubackendtools/cutils -I/w/$2/src/gbgpu/cutils -I/usr/include/lapacke -c $3 -o $4 > $4.log 2>&1 || grep -m5 error $4.log; }
+          for s in old new; do
+            l=lat; g=gbgpu; [ $s = old ] && { l=lat_old; g=gbgpu_old; }
+            C=/w/$l/src/lisatools/cutils
+            for f in LISAResponse lat_tdi_on_the_fly lat_spline_tdi_waveform sobbh_lookup_kernel Detector; do one $l $g $C/$f.cu $s.$f.o & done; wait
+            one $l $g /w/$g/src/gbgpu/cutils/gb_tdi_on_the_fly.cu $s.gb_tdi_on_the_fly.o
+          done
+          cat > /w/count.py <<'EOF'
+          import re, subprocess, sys
+          def functions(o, arch):
+              regs, count, name = {}, {}, None
+              e = subprocess.run(["cuobjdump", "-elf", "-arch", arch, o], capture_output=True, text=True).stdout
+              for m in re.finditer(r"function: ([^\s(]+)[^\n]*\n?[^\n]*?register count: (\d+)", e):
+                  regs[m[1]] = int(m[2])
+              s = subprocess.run(["cuobjdump", "-sass", "-arch", arch, o], capture_output=True, text=True).stdout
+              for line in s.splitlines():
+                  m = re.match(r"\s*Function : (\S+)", line)
+                  if m: name = m[1]; count[name] = dict(all=0, dp=0, div=0, call=0, mem=0); continue
+                  m = re.search(r"/\*[0-9a-f]{4,}\*/\s+(?:@!?U?P\S+\s+)?([A-Z][A-Z0-9_.]*)", line)
+                  if m and name:
+                      op, c = m[1], count[name]; c["all"] += 1
+                      c["dp"] += op.startswith(("DFMA", "DMUL", "DADD")); c["div"] += op.startswith("MUFU.RCP64"); c["call"] += op.startswith("CALL")
+                      c["mem"] += op.startswith(("LDG", "STG", "LD.", "ST."))
+              return regs, count
+          def short(n): return subprocess.run(["c++filt", n], capture_output=True, text=True).stdout.split("(")[0].strip()[-70:]
+          keep = re.compile(r"TDI_delay|response|get_tdi_plus|Xf_single|channels_kernel|channels_point|lookup|v5_|fstat|make_reference|find_pos|get_pos|light_travel|spline_run")
+          for arch in ("sm_80", "sm_90"):
+              print(f"\n{arch}: {'':64s} registers   instructions   double   1/x   calls   global memory   (before -> after)")
+              for f in ("LISAResponse", "Detector", "lat_tdi_on_the_fly", "lat_spline_tdi_waveform", "sobbh_lookup_kernel", "gb_tdi_on_the_fly"):
+                  (r0, c0), (r1, c1) = (functions(f"{s}.{f}.o", arch) for s in ("old", "new"))
+                  for n in sorted(set(c0) | set(c1), key=short):
+                      if not keep.search(n): continue
+                      a, b = c0.get(n), c1.get(n); g = lambda k: f"{a[k] if a else '-'} -> {b[k] if b else '-'}"
+                      if a == b and r0.get(n) == r1.get(n): continue
+                      print(f"{short(n):72s} {r0.get(n, '-')} -> {r1.get(n, '-')}   {g('all')}   {g('dp')}   {g('div')}   {g('call')}   {g('mem')}")
+          EOF
+          /opt/python/cp312-cp312/bin/python count.py
+      - name: Build the packages as pip does
+        run: |
+          set -euo pipefail
+          cd /w; export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH CC=gcc CXX=g++ CUDAHOSTCXX=g++ CUDACXX=$CUDA/bin/nvcc
+          /opt/python/cp312-cp312/bin/python -m venv env; source env/bin/activate
+          export PIP_CONSTRAINT=/w/lat/constraints/sprint.txt CUDAFLAGS="--threads 2"
+          pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants pyyaml requests scipy \
+            jsonschema nvidia-ml-py platformdirs pydantic rich tqdm wrapt
+          F=(-C cmake.define.GBT_LAPACKE_DETECT_WITH=AUTO -C "cmake.define.CMAKE_PREFIX_PATH=/usr")
+          for x in "gbt GBT" "lat LISATOOLS" "gbgpu GBGPU" "bbhx BBHX"; do
+            set -- $x; t=$SECONDS
+            pip install -v --no-build-isolation --no-deps ./$1 "${F[@]}" -C cmake.define.$2_WITH_GPU=ON -C cmake.define.$2_CUDA_ARCH="${{ matrix.cuda.arch }}" \
+              > $1.log 2>&1 || { grep -iE "error|regcount" $1.log | head -20; tail -30 $1.log; exit 1; }
+            echo "$1: built in $((SECONDS - t)) s"
+          done
+          find env -name "*.so" -path "*cuda*" -not -path "*/nvidia*" | xargs ls -la
+      - name: Do the modules load
+        run: |
+          cd /tmp; source /w/env/bin/activate; export LD_LIBRARY_PATH=$CUDA/lib64
+          for so in $(find /w/env -name "*.so" -path "*backend_cuda*"); do
+            python - "$so" <<'EOF'
+          import importlib.util, os, sys
+          p = sys.argv[1]; n = os.path.basename(p).split(".")[0]
+          try:
+              m = importlib.util.module_from_spec(importlib.util.spec_from_file_location(n, p)); m.__spec__.loader.exec_module(m)
+              print("loads:", p.split("site-packages/")[1], "set_partners" if any(hasattr(getattr(m, k), "set_partners") for k in dir(m)) else "")
+          except Exception as e:
+              print("DOES NOT LOAD:", p.split("site-packages/")[1], repr(e)[:300])
+          EOF
+          done
