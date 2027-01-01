@@ -23,11 +23,36 @@
 
 CUDA_DEVICE
 int Orbits::get_window(double t, double t0, double dt, int N) {
-  int out = int((t - t0) / dt);
-  if ((out < 0) || (out >= N))
-    return -1;
-  else
-    return out;
+  int window;
+  double part;
+  return get_place(t, t0, dt, N, &window, &part) ? window : -1;
+}
+
+CUDA_DEVICE
+bool Orbits::has_pos(double t) {
+  return get_window(t, sc_t0, sc_dt, sc_N) != -1;
+}
+
+CUDA_DEVICE
+bool Orbits::has(double t) {
+  return has_pos(t) && (get_window(t, ltt_t0, ltt_dt, ltt_N) != -1);
+}
+
+CUDA_DEVICE
+double Orbits::first_time() { return (sc_t0 > ltt_t0) ? sc_t0 : ltt_t0; }
+
+CUDA_DEVICE
+double Orbits::last_time() {
+  double sc_last = sc_t0 + (sc_N - 1) * sc_dt;
+  double ltt_last = ltt_t0 + (ltt_N - 1) * ltt_dt;
+  return (sc_last < ltt_last) ? sc_last : ltt_last;
+}
+
+CUDA_DEVICE
+double Orbits::nearest_time(double t) {
+  double first = first_time();
+  double last = last_time();
+  return (t < first) ? first : ((t > last) ? last : t);
 }
 
 CUDA_DEVICE
@@ -81,13 +106,17 @@ int Orbits::get_sc_ind(int sc) {
 
 // Linear interpolation: the window of t on the uniform grid of a table and the place in it, from 0 to
 // 1, come from one division. They are the same for all columns. False if t is not on the grid.
+// The rows are t0, t0 + dt, ..., t0 + (N - 1) * dt. The last one ends the last interval. A thousandth
+// of a step more is allowed at both ends, for times that were rounded.
 CUDA_DEVICE
 bool Orbits::get_place(double t, double t0, double dt, int N, int* window,
                        double* part) {
   double x = (t - t0) / dt;
+  if (!((x > -1e-3) && (x < N - 1 + 1e-3))) return false;
   *window = int(x);
+  if (*window == N - 1) *window = N - 2;
   *part = x - *window;
-  return (*window >= 0) && (*window < N);
+  return *window >= 0;
 }
 
 CUDA_DEVICE

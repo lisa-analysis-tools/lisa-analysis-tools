@@ -572,7 +572,7 @@ class Orbits(LISAToolsParallelModule, ABC):
         Args:
             t_arr: New time array; must lie inside the file's time span (asserted). Its step
                 is taken from the first two entries.
-            dt: New time step. Will take the time duration to be that of the input data.
+            dt: New time step. The grid goes as far as the file, in whole steps.
             linear_interp_setup: If ``True``, it will create a dense grid designed for linear
                 interpolation with a constant time step (``LINEAR_INTERP_TIMESTEP``).
         """
@@ -588,11 +588,7 @@ class Orbits(LISAToolsParallelModule, ABC):
             # setup spline
             make_cpp = True
             dt = LINEAR_INTERP_TIMESTEP
-            Tobs = self.t_base[-1]
-            Nobs = int(Tobs / dt)
-            t_arr = self.t0 + np.arange(Nobs) * dt
-            if t_arr[-1] < self.t_base[-1]:
-                t_arr = np.concatenate([t_arr, self.t_base[-1:]])
+            t_arr = self._times_in_steps(dt)
         elif t_arr is not None:
             # check array inputs and fill dt
             assert np.all(t_arr >= self.t_base[0]) and np.all(t_arr <= self.t_base[-1])
@@ -602,11 +598,7 @@ class Orbits(LISAToolsParallelModule, ABC):
         elif dt is not None:
             # fill array based on dt and base t
             make_cpp = True
-            Tobs = self.t_base[-1]
-            Nobs = int(Tobs / dt)
-            t_arr = self.t0 + np.arange(Nobs) * dt
-            if t_arr[-1] < self.t_base[-1]:
-                t_arr = np.concatenate([t_arr, self.t_base[-1:]])
+            t_arr = self._times_in_steps(dt)
 
         else:
             make_cpp = False
@@ -665,6 +657,16 @@ class Orbits(LISAToolsParallelModule, ABC):
         else:
             self.pycppdetector_args = None
             self.dt = dt
+
+    def _times_in_steps(self, dt) -> np.ndarray:
+        """From the start of the file in steps of ``dt``, as far as the file goes.
+
+        The compiled code finds its row from the start and the step. The end of the file is therefore
+        only a row if it lies on a step.
+        """
+        t_file = self.t_base
+        steps = int((t_file[-1] - t_file[0]) / dt + 1e-6)      # 1e-6: a quotient that was rounded down
+        return self.t0 + np.arange(steps + 1) * dt
 
     def _on_grid(self, arr, t_new) -> np.ndarray:
         """A table of the file at the times ``t_new``, with a cubic spline for each column."""
@@ -781,7 +783,8 @@ class Orbits(LISAToolsParallelModule, ABC):
 
         Returns:
             float or xp.ndarray: Light travel time(s) in seconds; a scalar for
-            ``(float, int)`` input, otherwise an array shaped like ``t``.
+            ``(float, int)`` input, otherwise an array shaped like ``t``. Zero for a time
+            outside of the configured grid.
 
         Raises:
             ValueError: For any other combination of input types (e.g. a numpy ``t`` on a GPU
@@ -832,7 +835,7 @@ class Orbits(LISAToolsParallelModule, ABC):
 
         Returns:
             xp.ndarray: Position(s) in metres, shape ``(len(t), 3)``; ``(3,)`` for
-            ``(float, int)`` input.
+            ``(float, int)`` input. Zero for a time outside of the configured grid.
 
         Raises:
             ValueError: For any other combination of input types (including arrays from the
@@ -886,7 +889,7 @@ class Orbits(LISAToolsParallelModule, ABC):
 
         Returns:
             xp.ndarray: Unit vector(s), shape ``(len(t), 3)``; ``(3,)`` for ``(float, int)``
-            input.
+            input. Zero for a time outside of the configured grid.
 
         Raises:
             ValueError: For any other combination of input types.
@@ -943,8 +946,8 @@ class Orbits(LISAToolsParallelModule, ABC):
         Adapted from @Federico Pozzoli.
 
         Args:
-            t: Time(s) in seconds: a Python ``float`` (clamped, with a warning, to the start of
-                the spacecraft grid when earlier) or an array (all entries must be on the
+            t: Time(s) in seconds: a Python ``float`` (moved, with a warning, to the nearer end of
+                the spacecraft grid when outside) or an array (all entries must be on the
                 grid).
 
         Returns:
@@ -952,25 +955,21 @@ class Orbits(LISAToolsParallelModule, ABC):
             ``np.ndarray`` of shape ``(len(t),)``.
 
         Raises:
-            ValueError: If an array ``t`` has entries before the start of the spacecraft grid.
+            ValueError: If an array ``t`` has entries outside of the spacecraft grid.
         """
         squeeze = isinstance(t, float)
-        if isinstance(t, float) and t < self.sc_t[0]:
-            msg = (
-                f"Time {t} is before the start of the spacecraft time grid {self.sc_t[0]}. "
-                "Setting `t` to the start of the grid for this computation."
-                )
-            logger.warning(msg)
-                           
-            t = self.sc_t[0]
-        
-        elif isinstance(t, (np.ndarray, self.xp.ndarray)) and np.any(t < self.sc_t[0]):
-            msg = (
-                    f"Some times in `t` are before the start of the spacecraft time grid `t_0 = {self.sc_t[0]} s`. "
-                    "If providing an array, make sure all times are within the spacecraft time grid: "
-                    f"{self.sc_t[0]} s to {self.sc_t[-1]} s."
-                )
-            raise ValueError(msg)
+        first, last = float(self.sc_t[0]), float(self.sc_t[-1])
+        if isinstance(t, float) and not first <= t <= last:
+            nearest = min(max(t, first), last)
+            logger.warning(
+                f"Time {t} is outside of the spacecraft time grid, {first} s to {last} s. Using {nearest} s."
+            )
+            t = nearest
+
+        elif isinstance(t, (np.ndarray, self.xp.ndarray)) and (np.any(t < first) or np.any(t > last)):
+            raise ValueError(
+                f"Some times in `t` are outside of the spacecraft time grid, {first} s to {last} s."
+            )
 
         sc1_pos = self.get_pos(t, sc=1)
         sc2_pos = self.get_pos(t, sc=2)

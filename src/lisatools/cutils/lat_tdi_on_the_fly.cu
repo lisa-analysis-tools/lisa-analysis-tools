@@ -282,14 +282,14 @@ void LISATDIonTheFly::get_tdi_plus_cross_single(cmplx *plus, cmplx *cross, doubl
         sc_e = link_Space_craft_em[base_link_index];
 
         if (!orbits->find_light_travel_time(&L, time_rec, base_link)
-            || !orbits->find_pos(&x_rec, time_rec, sc_r))
+            || !orbits->find_pos(&x_rec, time_rec, sc_r)
+            || !orbits->find_pos(&x_em, time_rec - L, sc_e))
         {
-            // out of bounds
+            // outside of the orbit tables
             is_okay = false;
             break;
         }
         time_em = time_rec - L;
-        x_em = orbits->get_pos(time_em, sc_e);
         n = x_rec - x_em; // # TODO: check if this right
         norm = sqrt(n.dot(n));
         n = n / norm;
@@ -380,6 +380,9 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
     tmp_channel_output[0] = 0.0;
     tmp_channel_output[1] = 0.0;
     tmp_channel_output[2] = 0.0;
+    // The splines were made only if the orbit tables hold the whole chunk (see the kernels). What a sample needs
+    // from before the start of the tables is checked here, for all units at once.
+    if (t < cache->t_first) return;
     double ltt[NLINKS];
     for (int i = 0; i < NLINKS; i += 1)
     {
@@ -408,12 +411,6 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
 
         time_eval = t - total_delay;
         time_rec  = time_eval;
-
-        // Bounds checks against orbits' raw global tables are not needed:
-        // by construction the cache is built from t-values inside the
-        // source's valid orbit window, so any t inside the chunk is in
-        // bounds. Compare to the original which sets is_okay=false on
-        // get_window == -1.
 
         L       = cache_get_light_travel_time(cache, time_rec, base_link);
         time_em = time_rec - L;
