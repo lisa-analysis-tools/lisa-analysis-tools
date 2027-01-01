@@ -139,7 +139,8 @@ def inner_product(
             wrapped as ``SensitivityMatrix(basis, [psd], *psd_args, **psd_kwargs)``:
             a ``str`` or :class:`~lisatools.sensitivity.Sensitivity` class is evaluated
             with :func:`~lisatools.sensitivity.get_sensitivity`, a 1D array is used as the
-            PSD values. Default ``"LISASens"``.
+            PSD values. Default ``"LISASens"``. A matrix has to be Hermitian, as every
+            noise covariance is: for ``<h|h>`` each pair of channels is read once.
         psd_args: Positional arguments for the wrapped PSD (non-matrix ``psd`` only).
         psd_kwargs: Keyword arguments for the wrapped PSD (non-matrix ``psd`` only).
         normalize: ``False`` (default): no normalization. ``True``: divide by
