@@ -217,6 +217,10 @@ void LISATDIonTheFly::get_tdi_Xf(cmplx *tdi_channels_arr, double *params, double
 //     }
 // }
 
+// The channels are sums over the TDI terms. Inclination and polarization angle enter only through
+// two weights of the source: channel = weight_p * plus + weight_c * cross, with
+// get_polarization_weights. Here are the two sums, which are the work.
+//
 // On a GPU this and get_tdi_Xf_single_cached stay functions of their own. Inlined, they give their
 // callers the need for more than the 128 registers that the kernel of the lookup likelihood
 // (GBGPU, gb_lookup_get_ll_kernel) may use, and the device linker then refuses GBGPU.
@@ -224,7 +228,7 @@ void LISATDIonTheFly::get_tdi_Xf(cmplx *tdi_channels_arr, double *params, double
 __noinline__
 #endif
 CUDA_DEVICE
-void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *params, Vec k, Vec u, Vec v, int *link_Space_craft_rec, int *link_Space_craft_em, int bin_i)
+void LISATDIonTheFly::get_tdi_plus_cross_single(cmplx *plus, cmplx *cross, double t, double *params, Vec k, Vec u, Vec v, int *link_Space_craft_rec, int *link_Space_craft_em, int bin_i)
 {
     Vec x_rec;
     Vec x_em;
@@ -236,20 +240,16 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
     double k_dot_n, k_dot_x_rec, k_dot_x_em;
     double L;
     double pre_factor;
-    cmplx weight_p, weight_c;
-    get_polarization_weights(&weight_p, &weight_c, params);
-
-    tdi_channel[0] = 0.0;
-    tdi_channel[1] = 0.0;
-    tdi_channel[2] = 0.0;
     int sc_r, sc_e;
     double total_delay;
     double time_eval, time_rec, time_em;
     double norm;
-    cmplx tmp_channel_output[3];
-    tmp_channel_output[0] = 0.0;
-    tmp_channel_output[1] = 0.0;
-    tmp_channel_output[2] = 0.0;
+    cmplx plus_here[3], cross_here[3];
+    for (int channel = 0; channel < 3; channel += 1)
+    {
+        plus_here[channel] = 0.0;
+        cross_here[channel] = 0.0;
+    }
     bool is_okay = true;
     double ltt[NLINKS];
     get_all_light_travel_times(ltt, t);
@@ -314,15 +314,27 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
 
         xi_projections(&xi_p, &xi_c, u, v, n);
 
-        tmp_channel_output[channel] += sign * pre_factor * (xi_p * weight_p + xi_c * weight_c)
+        cmplx term = (sign * pre_factor)
             * (get_strain(delay_em, params, bin_i) - get_strain(delay_rec, params, bin_i));
+        plus_here[channel] += xi_p * term;
+        cross_here[channel] += xi_c * term;
     }
-    if (is_okay)
+    for (int channel = 0; channel < 3; channel += 1)
     {
-        for (int channel = 0; channel < 3; channel += 1)
-        {
-            tdi_channel[channel] = tmp_channel_output[channel];
-        }
+        plus[channel] = is_okay ? plus_here[channel] : cmplx(0.0, 0.0);
+        cross[channel] = is_okay ? cross_here[channel] : cmplx(0.0, 0.0);
+    }
+}
+
+CUDA_DEVICE
+void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *params, Vec k, Vec u, Vec v, int *link_Space_craft_rec, int *link_Space_craft_em, int bin_i)
+{
+    cmplx plus[3], cross[3], weight_p, weight_c;
+    get_polarization_weights(&weight_p, &weight_c, params);
+    get_tdi_plus_cross_single(plus, cross, t, params, k, u, v, link_Space_craft_rec, link_Space_craft_em, bin_i);
+    for (int channel = 0; channel < 3; channel += 1)
+    {
+        tdi_channel[channel] = weight_p * plus[channel] + weight_c * cross[channel];
     }
 }
 
@@ -606,6 +618,38 @@ void LISATDIonTheFly::get_tdi_raw(
 #endif
     for (int i = start; i < N; i += incr)
     {
+        phi_ref[i] = get_phase_ref(t_arr[i], params, bin_i);
+    }
+    CUDA_SYNC_THREADS;
+}
+
+
+// The same for the plus and the cross sums of get_tdi_plus_cross_single, both (nchannels, N):
+// one call serves every inclination and polarization angle.
+CUDA_DEVICE
+void LISATDIonTheFly::get_tdi_raw_plus_cross(
+    cmplx *plus_arr, cmplx *cross_arr, double *phi_ref,
+    double *params, double *t_arr, int N, int bin_i, int nchannels)
+{
+    CUDA_SHARED int link_Space_craft_rec[NLINKS];
+    CUDA_SHARED int link_Space_craft_em[NLINKS];
+
+    fill_link_arrays(link_Space_craft_rec, link_Space_craft_em);
+    CUDA_SYNC_THREADS;
+    Vec k(0.0, 0.0, 0.0);
+    Vec u(0.0, 0.0, 0.0);
+    Vec v(0.0, 0.0, 0.0);
+    get_sky_vectors(&k, &u, &v, params);
+    for (int i = THREAD_START_X; i < N; i += BLOCK_INCR_X)
+    {
+        cmplx plus[3], cross[3];
+        get_tdi_plus_cross_single(plus, cross, t_arr[i], params, k, u, v,
+                                  link_Space_craft_rec, link_Space_craft_em, bin_i);
+        for (int channel = 0; channel < nchannels; channel += 1)
+        {
+            plus_arr[channel * N + i] = plus[channel];
+            cross_arr[channel * N + i] = cross[channel];
+        }
         phi_ref[i] = get_phase_ref(t_arr[i], params, bin_i);
     }
     CUDA_SYNC_THREADS;
