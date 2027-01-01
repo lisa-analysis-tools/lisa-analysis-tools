@@ -31,16 +31,19 @@
    :maxdepth: 1
    :caption: How to
 
+   howto/configure_a_run
+   howto/run_on_a_cluster
+   howto/read_a_store
    howto/add_a_source
    howto/three_ways_in
    howto/one_walker
    howto/ranks_and_gpus
-   howto/read_a_store
 
 .. toctree::
    :maxdepth: 1
    :caption: Concepts
 
+   concepts/how_the_global_fit_works
    concepts/memory
    concepts/glossary
 
@@ -93,5 +96,6 @@
    about/whats_new
    about/coming_from_1.2
    about/stability
+   about/validation
    about/known_issues
    about/todos

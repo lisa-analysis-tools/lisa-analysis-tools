@@ -121,7 +121,7 @@ What an additional walker costs depends on the layout:
 - **One walker per GPU:** one more GPU.
 - **Several walkers on one GPU:** they share the windows. The run needs more memory, or more time.
 
-If a run does not fit:
+[Run on a cluster](../howto/run_on_a_cluster.md) has the job script. If a run does not fit:
 
 1. Make the grid of the orbits coarser (table above).
 2. Lower `gb.n_subbands`.

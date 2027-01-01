@@ -168,6 +168,11 @@ no settings.
 - **Your own source or sampler:** [Add a source](../howto/add_a_source.md) and
   [Three ways in](../howto/three_ways_in.md).
 - **More sources and the response:** LATW tutorials 04 to 06, in this documentation.
-- **The large fits:** LATW tutorials 01 to 03, then [Memory and scaling](../concepts/memory.md).
+- **What happens in a larger fit:** [How the global fit works](../concepts/how_the_global_fit_works.md).
+- **Change a ready-made fit:** [Configure a run](../howto/configure_a_run.md).
+- **A computer with GPUs:** [Run on a cluster](../howto/run_on_a_cluster.md), then
+  [Memory and scaling](../concepts/memory.md).
+- **The large fits:** LATW tutorials 01 to 03.
+- **Can I trust it?** [Validation](../about/validation.md).
 - **A word you do not know:** the [Glossary](../concepts/glossary.md).
 - **Something failed:** [Troubleshooting](troubleshooting.md).
