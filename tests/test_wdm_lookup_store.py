@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from unittest import mock
+
+import numpy as np
 
 #: a tiny build (seconds): 4 offsets/layer x 6 layers x 3 fdot rows on an Nf=32 grid
 TINY = dict(eps_freq=0.25, eps_fdot=0.5, fdot_max_factor=1.0, batch_size=16)
@@ -124,6 +129,115 @@ class EnsureTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "OOM"):
                 self._ensure()
         self.assertEqual(os.listdir(os.path.dirname(self.path)), [])
+
+    def test_a_lock_of_a_process_that_died_here_is_taken_over_at_once(self):
+        dead = subprocess.Popen([sys.executable, "-c", ""])
+        dead.wait()
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path + ".lock", "w") as lock:
+            lock.write(f"{socket.gethostname()} {dead.pid}\n")
+        self.assertEqual(self._ensure(poll=0.05), "built")
+
+
+class SharedTableTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.shared, self.run_dir = (os.path.join(self.tmp.name, x) for x in ("shared", "run"))
+        os.makedirs(self.run_dir)
+        patch = mock.patch.dict(os.environ, LISATOOLS_LOOKUP_TABLE_DIR=self.shared)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _find(self, recipe=TINY, Nf=NF, dt=DT):
+        from lisatools.wdm_lookup_store import find_or_build_lookup_table
+
+        return find_or_build_lookup_table(self.run_dir, Nf=Nf, dt=dt, recipe=recipe)
+
+    def test_built_once_for_all_runs(self):
+        path, status = self._find()
+        self.assertEqual((status, os.path.dirname(path)), ("built", self.shared))
+        self.run_dir += "2"
+        self.assertEqual(self._find(), (path, "found"))
+
+    def test_a_table_in_the_folder_of_the_run_wins(self):
+        from lisatools.wdm_lookup_store import build_lookup_table, lookup_table_path
+
+        own = lookup_table_path(None, self.run_dir, NF, DT, TINY)
+        build_lookup_table(own, Nf=NF, dt=DT, recipe=TINY)
+        self.assertEqual(self._find(), (own, "found"))
+        self.assertFalse(os.path.exists(self.shared))
+
+    def test_everything_that_changes_the_table_changes_its_name(self):
+        import lisatools.wdm_lookup_store as store
+
+        paths = []
+        with mock.patch.object(store, "ensure_lookup_table", lambda path, **kw: "found"):
+            for change in ({}, dict(m_ref=20), dict(eps_freq=0.5), dict(eps_fdot=0.25),
+                           dict(fdot_max_factor=2.0), dict(num_layers_diff=1), dict(time_layers=64)):
+                paths.append(self._find(dict(TINY, **change))[0])
+            paths += [self._find(Nf=64)[0], self._find(dt=5.0)[0]]
+            with mock.patch.object(store, "TABLE_VERSION", 0):
+                paths.append(self._find()[0])
+            self.assertEqual(self._find(dict(TINY, batch_size=1))[0], paths[0])  # no change of content
+        self.assertEqual(len(set(paths)), len(paths))
+
+    def test_a_folder_that_cannot_be_written_is_replaced_by_that_of_the_run(self):
+        open(self.shared, "w").close()                    # a file, where the folder should be
+        with self.assertLogs("lisatools.wdm_lookup_store", "WARNING"):
+            path, status = self._find()
+        self.assertEqual((status, os.path.dirname(path)), ("built", self.run_dir))
+
+    def test_several_processes_at_once_build_one_table(self):
+        code = ("import sys, logging; logging.basicConfig(level='INFO')\n"
+                "from lisatools.wdm_lookup_store import find_or_build_lookup_table as f\n"
+                f"print(*f(None, Nf={NF}, dt={DT}, recipe={TINY!r}))")
+        jobs = [subprocess.Popen([sys.executable, "-W", "ignore", "-c", code], text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) for _ in range(3)]
+        found = [job.communicate()[0].split() for job in jobs]
+        self.assertEqual(len({path for path, _ in found}), 1)
+        self.assertEqual([status for _, status in found].count("built"), 1)
+        self.assertEqual(len(os.listdir(self.shared)), 1)
+
+
+class ContentTest(unittest.TestCase):
+    """An entry is one pixel of the wavelet transform of a chirping cosine."""
+
+    def test_entries_against_the_transform(self):
+        from lisatools.domains import TDSettings, TDSignal, WDMLookupTable, WDMSettings
+
+        for m_ref, time_layers in ((21, 32), (20, 32)):
+            settings = WDMSettings(Nf=48, Nt=64, dt=DT, force_backend="cpu")
+            offsets, blocks, m_ref = WDMLookupTable.apply_eps_frequency(0.25, settings, m_ref=m_ref)
+            chirps = np.array([-3.0, -0.4, 0.0, 0.4, 1.7]) * settings.layer_df / settings.layer_dt
+            with tempfile.TemporaryDirectory() as folder:
+                table = WDMLookupTable(settings, 1, m_ref=m_ref, norm_freq_single_layer=offsets,
+                                       m_diffs=blocks, fdot_vals=chirps, build_kind="n_ref_complex",
+                                       store_path=os.path.join(folder, "t.h5"), time_layers=time_layers)
+            sub = table.sub_settings
+            t = np.arange(sub.N) * DT - table.t_ref
+            wave = np.cos(2 * np.pi * (table.f_vals[None, :, None] + 0.5 * chirps[:, None, None] * t) * t)
+            pixel = TDSignal(wave.reshape(-1, sub.N), TDSettings(sub.N, DT, force_backend="cpu")
+                             ).wdmtransform(settings=sub, window=np.ones(sub.N))[:, m_ref, table.n_ref]
+            # the sign and the order of the two quadratures depend on the block, their sizes do not
+            pixel = pixel.reshape(table.table_cx.shape)
+            self.assertLess(np.abs(np.abs(table.table_cx) - np.abs(pixel)).max(), 1e-12 * np.abs(pixel).max())
+            pairs = np.sort(np.abs([[table.table_cx.real, table.table_cx.imag], [pixel.real, pixel.imag]]), axis=1)
+            self.assertLess(np.abs(pairs[0] - pairs[1]).max(), 1e-12 * np.abs(pixel).max())
+
+    def test_many_layers_are_sampled_more_coarsely(self):
+        from lisatools.domains import WDMLookupTable
+        from lisatools.wdm_lookup_store import build_lookup_table
+
+        tables = []
+        with tempfile.TemporaryDirectory() as folder:
+            for Nf, dt in ((1440, 2.5), (2880, 1.25)):      # layers of the same duration
+                path = build_lookup_table(os.path.join(folder, f"{Nf}.h5"), Nf=Nf, dt=dt, recipe=dict(
+                    eps_freq=0.25, eps_fdot=2.0))
+                tables.append(WDMLookupTable.from_file(path, force_backend="cpu"))
+        self.assertEqual((tables[1].Nf, tables[1].data_dt), (2880, 1.25))
+        largest = np.abs(tables[0].table_cx).max()
+        self.assertLess(np.abs(tables[1].table_cx - tables[0].table_cx).max(), 1e-6 * largest)
 
 
 if __name__ == "__main__":

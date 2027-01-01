@@ -7,6 +7,10 @@ applied by the PE step on entry, not a process-global knob: sobbh / mbh keep
 their search-stage counts until full_pe starts, emri and the noise moves are
 never touched, and a move of a listed branch that carries neither repeat
 attribute is reported rather than silently skipped.
+
+The noise moves are checked with the real class, as ``build_noise_moves``
+makes it: it has ``sampled_branches`` and no ``branch_name``, and a stand-in
+with a ``branch_name`` once hid that the declaration never reached it.
 """
 
 import contextlib
@@ -57,7 +61,8 @@ def _tree():
                          opt_snr_rej_samp_limit=5.0)
     vgb = SimpleNamespace(name="vgb_pe", branch_name="vgb", num_repeat_proposals=1,
                           opt_snr_rej_samp_limit=0.0)
-    psd = SimpleNamespace(name="psd_pe", branch_name="psd", num_repeats=10)
+    # a noise move names its branches in ``sampled_branches`` (see RealNoiseMoveTest)
+    psd = SimpleNamespace(name="psd_pe", sampled_branches=["psd"], num_repeats=10)
     combine = SimpleNamespace(moves=[psd, sobbh, mbh, emri, gb, vgb])
     return [combine], dict(sobbh=sobbh, mbh=mbh, emri=emri, gb=gb, vgb=vgb, psd=psd)
 
@@ -129,6 +134,141 @@ class ApplyInModelRepeatsTest(unittest.TestCase):
         tree, _ = _tree()
         with self.assertRaises(ValueError):
             apply_inmodel_repeats(tree, {"gb": 0})
+
+
+class _FakeACS:
+    """The few attributes ``PSDMove.__init__`` reads of the containers."""
+
+    gpus = None
+    xp = np
+
+    def __init__(self, nwalkers):
+        self._acs = [SimpleNamespace(sens_mat=None) for _ in range(nwalkers)]
+        self.linear_data_arr = [np.zeros(8, dtype=complex)]
+        self.linear_psd_arr = [np.ones(8)]
+
+    def __len__(self):
+        return len(self._acs)
+
+    def __getitem__(self, i):
+        return self._acs[i]
+
+
+def _noise_pe_move(*branches, num_repeats=10):
+    """The estimation move ``build_noise_moves`` makes for ``branches``."""
+    from eryn.prior import ProbDistContainer, uniform_dist
+
+    from lisatools.globalfit.recipe import build_noise_moves
+
+    ndims = {"psd": 2, "galfor": 5}
+    curr = SimpleNamespace(
+        general_info=SimpleNamespace(
+            nwalkers=4, ntemps=3, gpus=None, sensitivity_backend=None),
+        source_info={b: SimpleNamespace(betas=np.array([1.0, 0.5, 0.1]), ntemps=3,
+                                        transform=None, num_prop_repeats=num_repeats)
+                     for b in ndims})
+    priors = {b: ProbDistContainer({i: uniform_dist(0.0, 1.0) for i in range(n)})
+              for b, n in ndims.items()}
+    _, pe = build_noise_moves(SimpleNamespace(ndims=ndims), curr, _FakeACS(4), priors,
+                              sampled_branches=list(branches))
+    return pe
+
+
+class RealNoiseMoveTest(unittest.TestCase):
+    """The declaration reaches the noise moves the stock fit builds."""
+
+    PRODUCTION = {b: 25 for b in ("gb", "vgb", "sobbh", "mbh", "emri", "psd", "galfor")}
+    LOG = "lisatools.globalfit.recipe"
+
+    def tearDown(self):
+        _clear_peak_floor_override()
+
+    def test_both_noise_moves_get_the_declared_count(self):
+        from lisatools.globalfit.recipe import PERecipeStep
+
+        tree, m = _tree()
+        psd, galfor = _noise_pe_move("psd"), _noise_pe_move("galfor")
+        self.assertFalse(hasattr(psd, "branch_name"))
+        self.assertEqual((psd.num_repeats, galfor.num_repeats), (10, 10))
+        tree[0].moves = [psd, galfor] + [x for k, x in m.items() if k != "psd"]
+        step = PERecipeStep(moves=tree, stage_name="full_pe", pe_repeats=self.PRODUCTION)
+        self.assertEqual((psd.num_repeats, galfor.num_repeats), (10, 10))   # not before entry
+        with self.assertLogs(self.LOG, level="INFO") as cm:
+            step.note_recipe_step(7)
+        self.assertEqual((psd.num_repeats, galfor.num_repeats), (25, 25))
+        text = "\n".join(cm.output)
+        self.assertIn("psd pe move 10 -> 25", text)
+        self.assertIn("galfor pe move 10 -> 25", text)
+        self.assertFalse([r for r in cm.records if r.levelname == "WARNING"], text)
+
+    def test_only_the_listed_noise_branch_changes(self):
+        from lisatools.globalfit.recipe import apply_inmodel_repeats
+
+        psd, galfor = _noise_pe_move("psd"), _noise_pe_move("galfor")
+        changed = apply_inmodel_repeats([SimpleNamespace(moves=[psd, galfor])], {"galfor": 25})
+        self.assertEqual((psd.num_repeats, galfor.num_repeats), (10, 25))
+        self.assertEqual(changed, {"galfor pe move": (10, 25)})
+
+    def test_the_count_is_used_by_the_body_on_every_compute_rank(self):
+        """The step runs on the head only; a rank's own move object still has
+        the built count and must follow the head's for the propose it serves."""
+        from lisatools.globalfit.moves import walkerfanout as WF
+        from lisatools.globalfit.recipe import apply_inmodel_repeats
+
+        head, rank = _noise_pe_move("psd"), _noise_pe_move("psd")
+        apply_inmodel_repeats([head], {"psd": 25})
+        live = head.fanout_live_payload()
+        self.assertEqual(live, {"num_repeats": 25})
+        seen = []
+        rank.fanout_branches = ()
+        rank._begin_propose = lambda model, state, resolve_inner=True: SimpleNamespace(
+            tmp_state=state, tmp_model=model, tm=None)
+        rank.run_move_for_loop = lambda model, state, n: (seen.append(n) or state, None)
+        rank._finish_propose = lambda state, ctx, tmp, accepted: (
+            state, np.zeros((1, 1), dtype=bool))
+        payload = {"state": SimpleNamespace(sub_states={}),
+                   "extra": {**head.fanout_payload_extra(), "_live_attrs": live}}
+        rank.gf_serve(WF.PROPOSE_OP, payload, {"seq": 1}, None)
+        self.assertEqual(seen, [25])
+        self.assertEqual(rank.num_repeats, 10)               # its own value is restored
+
+    def test_a_joint_move_with_one_count_for_its_branches(self):
+        from lisatools.globalfit.recipe import apply_inmodel_repeats
+
+        joint = _noise_pe_move("psd", "galfor")
+        self.assertEqual(apply_inmodel_repeats([joint], {"psd": 25, "galfor": 25}),
+                         {"psd+galfor pe move": (10, 25)})
+        self.assertEqual(joint.num_repeats, 25)
+
+    def test_a_joint_move_with_different_counts_is_refused_at_set_up(self):
+        from lisatools.globalfit.recipe import PERecipeStep, apply_inmodel_repeats
+
+        joint, (sobbh,) = _noise_pe_move("psd", "galfor"), [_tree()[1]["sobbh"]]
+        want = {"sobbh": 25, "psd": 25, "galfor": 15}
+        with self.assertRaisesRegex(ValueError, "psd.*galfor.*differ"):
+            apply_inmodel_repeats([sobbh, joint], want)
+        self.assertEqual((sobbh.num_repeats, joint.num_repeats), (10, 10))   # nothing changed
+        with self.assertRaisesRegex(ValueError, "psd.*galfor.*differ"):
+            PERecipeStep(moves=[sobbh, joint], stage_name="full_pe", pe_repeats=want)
+
+    def test_a_joint_move_with_one_listed_branch_is_reported(self):
+        from lisatools.globalfit.recipe import apply_inmodel_repeats
+
+        joint = _noise_pe_move("psd", "galfor")
+        with self.assertLogs(self.LOG, level="WARNING") as cm:
+            apply_inmodel_repeats([joint], {"psd": 25})
+        self.assertEqual(joint.num_repeats, 25)
+        self.assertTrue(any("also samples galfor" in line for line in cm.output))
+
+    def test_a_listed_branch_without_a_move_is_reported(self):
+        from lisatools.globalfit.recipe import apply_inmodel_repeats
+
+        psd = _noise_pe_move("psd")
+        with self.assertLogs(self.LOG, level="WARNING") as cm:
+            apply_inmodel_repeats([psd], {"psd": 25, "galfor": 25, "emri": 25})
+        self.assertEqual(psd.num_repeats, 25)
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn("no move of this stage samples: galfor, emri", cm.output[0])
 
 
 class PEStepAppliesRepeatsTest(unittest.TestCase):

@@ -780,9 +780,6 @@ class SixMonthV9DeltaTest(unittest.TestCase):
             # 2026-10-07: stage clocks survive a resume, reset at each
             # boundary (v8 predates the knob)
             "GF_PERSIST_STAGE_START",
-            # 2026-10-07: the GB ladder re-spacing (hot half at 1.35 from
-            # T10, top rung unpinned); fresh stores only, v8 predates it
-            "GB_LADDER_HOT_RATIO", "GB_LADDER_HOT_FROM", "GB_LADDER_PIN_LAST",
             # 2026-10-08: MBH / EMRI eigen tables refresh every 10 visits
             # (Gram from the fast templates; v8 refreshed its ll tables at 100)
             "MBH_EIGEN_REFRESH", "EMRI_EIGEN_REFRESH",
@@ -2023,9 +2020,6 @@ class ThreeMonthV9TwinTest(unittest.TestCase):
             # 2026-10-07: stage clocks survive a resume (reset at each
             # boundary); the 3mo v9 script does not export it
             "GF_PERSIST_STAGE_START",
-            # 2026-10-07: the GB ladder re-spacing (fresh stores only); the
-            # 3mo v9 script keeps the stock ladder
-            "GB_LADDER_HOT_RATIO", "GB_LADDER_HOT_FROM", "GB_LADDER_PIN_LAST",
         } | set(self.NOT_CARRIED)
         keys = (set(self.three) | set(self.six)) - {"_", "SHLVL", "PWD"}
         diff = {k for k in keys
@@ -3310,10 +3304,6 @@ class V930ProductionDefaultsTest(unittest.TestCase):
         # not on the line; added the same day by ruling ("keep
         # GF_PERSIST_STAGE_START, but it should reset at the end of a stage")
         "GF_PERSIST_STAGE_START": "1",
-        # not on the line; ruling 2026-10-07 "Set these values in the v9
-        # script" -- the GB ladder re-spacing, effective on a fresh store
-        "GB_LADDER_HOT_RATIO": "1.35", "GB_LADDER_HOT_FROM": "10",
-        "GB_LADDER_PIN_LAST": "0",
         # ruling 2026-10-08: "update them now with fast waveforms to do the
         # same thing as the sobhbs psd and galfor" (was 100)
         "MBH_EIGEN_REFRESH": "10", "EMRI_EIGEN_REFRESH": "10",

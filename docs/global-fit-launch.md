@@ -93,9 +93,9 @@ error, not a rounding fallback, when driven directly through `build_layout`
 | `GF_ONE_WALKER_REPLICAS` | `1` | Escape hatch, name kept for existing runbooks: `0`/`false`/empty refuses **any** layout with `R > 1` (not just the one-walker case it originally guarded), naming `RANKS_PER_BLOCK=1` as the alternative. Any other value allows replicas. |
 | `{BRANCH}_LIKELIHOOD_FANOUT` (`MBH_`, `EMRI_`, `SOBBH_`, `PSD_`, `GALFOR_`, `SGWB_`) | `1` | replica mode only: `0` = the head scores every likelihood row itself for that family (replicas still replay the residual/noise mutations and still serve GB). |
 | `{P}_INNER_MOVE_KIND` (`PSD_`, `GALFOR_`, `SGWB_`) | `eigen` when the rank's walker BLOCK holds fewer than 3 walkers (one-walker replica mode, and any walker-block layout with 1-2 walkers per rank, e.g. `NGPUS=4 NWALKERS=4`), `stretch` otherwise | the PSDMove inner proposal. The stretch's complement is the rank's LOCAL block (cross-rank pooling is WP8), so `stretch` with a 1-walker block is a hard error and a 2-walker block would only move along a line; an explicit value always wins. |
-| `{P}_EIGEN_REFRESH` | `10` | proposes between per-rung eigen table refreshes (eigen kind). |
+| `{P}_EIGEN_REFRESH` | `10` | proposals of the branch's move between two builds of its eigen tables, whichever method builds them (every branch). |
 | `{P}_EIGEN_EPS_REL` | `1e-4` | finite-difference step for the eigen tables, fraction of the prior box. |
-| `{BRANCH}_EIGEN_INFO` (`SOBBH_`, `EMRI_`, `MBH_`: `ll` / `gram`; `PSD_`, `GALFOR_`, `SGWB_`: `ll` / `fisher`) | `ll` (code); the 9mo / 12mo launchers set `gram` for MBH / EMRI / SOBBH and `fisher` for PSD / galfor | which information matrix the eigen tables are built from: likelihood second differences (default), the Gram matrix of the move's own templates (`gram`, tuned by `{BRANCH}_EIGEN_GRAM_TARGET`, default `1e-3`), or the expected noise Fisher (`fisher`). Opt-in in the code; any failure falls back to `ll`. Rank-local like every eigen table. See [`docs/eigen-info-routes.md`](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/docs/eigen-info-routes.md). |
+| `{BRANCH}_EIGEN_INFO` (`SOBBH_`, `EMRI_`, `MBH_`: `gram` / `ll`; `PSD_`, `GALFOR_`, `SGWB_`: `expected` / `ll`) | `gram` for MBH / EMRI / SOBBH, `expected` for PSD / galfor, `ll` for SGWB | which information matrix the eigen tables are built from: the Gram matrix of the move's own templates (`gram`, tuned by `{BRANCH}_EIGEN_GRAM_TARGET`, default `1e-3`), the expected information matrix of the noise model (`expected`; old spelling `fisher`), or likelihood second differences (`ll`, also the fallback on any failure). Rank-local like every eigen table. See [`docs/eigen-info-routes.md`](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/docs/eigen-info-routes.md). |
 
 - **`FSTAT_SIGHET_MULTIDEV=1` is inert under the walker-block layout.** It
   fans the F-stat scorer out over a rank's OWN devices, and the current
@@ -264,9 +264,6 @@ Plan 3/4 fan-out mixins' module docstrings for the code-level detail.
   but the swap counters it adapts from are now summed across ranks by the
   head orchestrator before the one `_adapt_band_temps` call (design spec
   line 234; WP5 Architecture, fan-out 2 merge step).
-- **Mid-iteration checkpoint granularity** for the addremove family drops
-  from per-leaf to per-propose (the per-leaf `midit_checkpoint.maybe_write`
-  is guarded off inside a rank body and moved to the head's merge step).
 - **Eigen, info-matrix and F-stat reference tables are rank-local
   proposal-shaped tables** (still valid MH); the eigen sidecar is written by
   the head only. `GB_INFOMAT_PER_BLOCK=1` (`infomat_per_block`) retires the

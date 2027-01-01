@@ -496,8 +496,8 @@ cmplx TDDenseTDIWaveform::strain_term(int s, int b, int seg, double t, double *P
     double cr = ar[0] + dx * (ar[1] + dx * (ar[2] + dx * ar[3]));
     double ci = ai[0] + dx * (ai[1] + dx * (ai[2] + dx * ai[3]));
     double ph = sub_mkn[3 * s] * Phi3[0] + sub_mkn[3 * s + 1] * Phi3[1] + sub_mkn[3 * s + 2] * Phi3[2];
-    double cph = cos(ph);
-    double sph = sin(ph);
+    double sph, cph;
+    wdm_sincos(ph, &sph, &cph);
     // amp_factor * c * exp(-i ph)
     return cmplx(amp_factor * (cr * cph + ci * sph), amp_factor * (ci * cph - cr * sph));
 }
@@ -528,17 +528,10 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
     get_sky_vectors(&k, &u, &v, params_b);
     int nch = tdi_config->num_channels;
 
-    // polarisation weights of the complex (analytic) strain: with
-    // z = amp e^{-i phase}, the TDI unit term of get_tdi_Xf_single is
-    // sign * pre * (xi_p A_p + xi_c A_c) (z_em - z_rec)  (see get_hp_hc)
-    double inc = params_b[inc_index];
-    double psi = params_b[psi_index];
-    double cinc = cos(inc);
-    double c2p = cos(2.0 * psi);
-    double s2p = sin(2.0 * psi);
-    cmplx I(0.0, 1.0);
-    cmplx A_p = -(1.0 + cinc * cinc) * c2p + I * (2.0 * cinc * s2p);
-    cmplx A_c = -(1.0 + cinc * cinc) * s2p - I * (2.0 * cinc * c2p);
+    // with z = amp e^{-i phase}, the TDI unit term, as in get_tdi_Xf_single, is
+    // sign * pre * (xi_p A_p + xi_c A_c) (z_em - z_rec)
+    cmplx A_p, A_c;
+    get_polarization_weights(&A_p, &A_c, params_b);
 
     // carrier reference phase at spacecraft-1 time (get_phase_ref)
     {
@@ -569,8 +562,10 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
         }
     }
 
-    bool is_okay = true;
-    for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
+    bool is_okay = orbits->has(t);
+    double ltt[NLINKS];
+    get_all_light_travel_times(ltt, t);
+    for (int unit_i = 0; is_okay && (unit_i < tdi_config->num_units); unit_i += 1)
     {
         int unit_start = tdi_config->unit_starts[unit_i];
         int unit_length = tdi_config->unit_lengths[unit_i];
@@ -585,22 +580,16 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
             int combination_link = tdi_config->tdi_link_combinations[unit_start + sub_i];
             if (combination_link != -11)
             {
-                total_delay += orbits->get_light_travel_time(t, combination_link);
+                total_delay += ltt[orbits->get_link_ind(combination_link)];
             }
         }
         double time_rec = t - total_delay;
-        if ((orbits->get_window(time_rec, orbits->ltt_t0, orbits->ltt_dt, orbits->ltt_N) == -1)
-            || (orbits->get_window(time_rec, orbits->sc_t0, orbits->sc_dt, orbits->sc_N) == -1))
-        {
-            is_okay = false;
-            break;
-        }
-        double L = orbits->get_light_travel_time(time_rec, base_link);
+        double L = orbits->get_light_travel_time_extended(time_rec, base_link);
         double time_em = time_rec - L;
         int sc_r = link_Space_craft_rec[base_link_index];
         int sc_e = link_Space_craft_em[base_link_index];
-        Vec x_rec = orbits->get_pos(time_rec, sc_r);
-        Vec x_em = orbits->get_pos(time_em, sc_e);
+        Vec x_rec = orbits->get_pos_extended(time_rec, sc_r);
+        Vec x_em = orbits->get_pos_extended(time_em, sc_e);
         Vec n = x_rec - x_em;
         double norm = sqrt(n.dot(n));
         n = n / norm;
@@ -628,9 +617,13 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
             cmplx acc(0.0, 0.0);
             for (int s = sub_lo; s < sub_hi; s += 1)
             {
+                int partner = (sub_partner != nullptr) ? sub_partner[s] : -1;
+                if (partner == -2) continue;
                 cmplx zr = (seg_r >= 0) ? strain_term(s, b, seg_r, delay_rec, P3r) : cmplx(0.0, 0.0);
                 cmplx ze = (seg_e >= 0) ? strain_term(s, b, seg_e, delay_em, P3e) : cmplx(0.0, 0.0);
-                acc += w_e * ze - w_r * zr;
+                cmplx dz = w_e * ze - w_r * zr;
+                acc += dz;
+                if (partner >= 0) acc += partner_ratio[s] * gcmplx::conj(dz);
             }
             tdi_channels_arr[((size_t)b * nch + channel) * N + i] += G * acc;
         }
@@ -638,9 +631,17 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
         {
             for (int s = sub_lo; s < sub_hi; s += 1)
             {
+                int partner = (sub_partner != nullptr) ? sub_partner[s] : -1;
+                if (partner == -2) continue;
                 cmplx zr = (seg_r >= 0) ? strain_term(s, b, seg_r, delay_rec, P3r) : cmplx(0.0, 0.0);
                 cmplx ze = (seg_e >= 0) ? strain_term(s, b, seg_e, delay_em, P3e) : cmplx(0.0, 0.0);
-                tdi_channels_arr[((size_t)s * nch + channel) * N + i] += G * (w_e * ze - w_r * zr);
+                cmplx dz = w_e * ze - w_r * zr;
+                tdi_channels_arr[((size_t)s * nch + channel) * N + i] += G * dz;
+                if (partner >= 0)
+                {
+                    tdi_channels_arr[((size_t)partner * nch + channel) * N + i] +=
+                        G * (partner_ratio[s] * gcmplx::conj(dz));
+                }
             }
         }
     }
@@ -727,10 +728,10 @@ void td_dense_post_kernel(TDDenseTDIWaveform *w, int buffer_length, char *global
 CUDA_KERNEL
 void td_dense_construct_kernel(TDDenseTDIWaveform *obj, Orbits *orbits, TDIConfig *tdi_config, int n_temp, int K,
     int num_sub, double amp_factor, int *sub_temp, int *sub_mkn, int *n_knots, double *t_knots,
-    double *phase_coeffs, double *amp_re, double *amp_im)
+    double *phase_coeffs, double *amp_re, double *amp_im, int *sub_partner, cmplx *partner_ratio)
 {
     new (obj) TDDenseTDIWaveform(orbits, tdi_config, n_temp, K, num_sub, amp_factor, sub_temp, sub_mkn,
-        n_knots, t_knots, phase_coeffs, amp_re, amp_im);
+        n_knots, t_knots, phase_coeffs, amp_re, amp_im, sub_partner, partner_ratio);
 }
 #endif
 
@@ -748,7 +749,8 @@ void td_dense_run_wave_tdi_wrap(TDDenseTDIWaveform *w, cmplx *tdi_channels_arr,
     TDDenseTDIWaveform *d_wave;
     gpuErrchk(cudaMalloc(&d_wave, sizeof(TDDenseTDIWaveform)));
     td_dense_construct_kernel<<<1, 1>>>(d_wave, d_orbits, d_tdi_config, w->n_temp, w->K, w->num_sub, w->amp_factor,
-        w->sub_temp, w->sub_mkn, w->n_knots, w->t_knots, w->phase_coeffs, w->amp_re, w->amp_im);
+        w->sub_temp, w->sub_mkn, w->n_knots, w->t_knots, w->phase_coeffs, w->amp_re, w->amp_im,
+        w->sub_partner, w->partner_ratio);
     cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
 
@@ -807,7 +809,8 @@ void td_dense_run_channels_wrap(TDDenseTDIWaveform *w, cmplx *tdi_channels_arr,
     TDDenseTDIWaveform *d_wave;
     gpuErrchk(cudaMalloc(&d_wave, sizeof(TDDenseTDIWaveform)));
     td_dense_construct_kernel<<<1, 1>>>(d_wave, d_orbits, d_tdi_config, w->n_temp, w->K, w->num_sub, w->amp_factor,
-        w->sub_temp, w->sub_mkn, w->n_knots, w->t_knots, w->phase_coeffs, w->amp_re, w->amp_im);
+        w->sub_temp, w->sub_mkn, w->n_knots, w->t_knots, w->phase_coeffs, w->amp_re, w->amp_im,
+        w->sub_partner, w->partner_ratio);
     cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
     int n_temp_grid = (w->n_temp < 65535) ? w->n_temp : 65535;
@@ -851,7 +854,7 @@ static CUDA_DEVICE void wdm_lookup_sum_point(const WDMLookupSumArgs &A, int s, i
     unsigned long long *n_look, unsigned long long *n_drop)
 {
     if (n >= A.n_stop[s]) return;
-    const double two_pi = 6.283185307179586476925286766559;
+    const double inv_two_pi = 1.0 / 6.283185307179586476925286766559;
     double t = A.t0 + (double)n * A.layer_dt;
 
     // exact carrier (held -- derivatives zero -- outside the trajectory)
@@ -866,8 +869,8 @@ static CUDA_DEVICE void wdm_lookup_sum_point(const WDMLookupSumArgs &A, int s, i
         bool held = (t < tk[0]) || (t > tk[nk - 1]);
         double tc = (t < tk[0]) ? tk[0] : ((t > tk[nk - 1]) ? tk[nk - 1] : t);
         int seg = wdm_spline_segment(tk, nk, tc);
-        double h = tk[seg + 1] - tk[seg];
-        double sv = (tc - tk[seg]) / h;
+        double inv_h = 1.0 / (tk[seg + 1] - tk[seg]);
+        double sv = (tc - tk[seg]) * inv_h;
         const double *cb = &A.phase_coeffs[((size_t)b * (A.K - 1) + seg) * 24];
         const int *mk = &A.sub_mkn[3 * s];
         for (int p = 0; p < 3; p += 1)
@@ -877,8 +880,8 @@ static CUDA_DEVICE void wdm_lookup_sum_point(const WDMLookupSumArgs &A, int s, i
             car += mk[p] * v;
             if (!held)
             {
-                car1 += mk[p] * (d1 / h);
-                car2 += mk[p] * (d2 / (h * h));
+                car1 += mk[p] * (d1 * inv_h);
+                car2 += mk[p] * (d2 * inv_h * inv_h);
             }
         }
     }
@@ -896,8 +899,8 @@ static CUDA_DEVICE void wdm_lookup_sum_point(const WDMLookupSumArgs &A, int s, i
         wdm_spline_derivs(&A.res_y[off - seg], &A.res_c1[off - seg], &A.res_c2[off - seg], &A.res_c3[off - seg],
             seg, dx, &r, &r1, &r2);
         double ph = r + car;
-        double f = (r1 + car1) / two_pi;
-        double fdot = (r2 + car2) / two_pi;
+        double f = (r1 + car1) * inv_two_pi;
+        double fdot = (r2 + car2) * inv_two_pi;
         if (f < 0.0)            // a -m partner: cos is even
         {
             ph = -ph;
@@ -913,8 +916,8 @@ static CUDA_DEVICE void wdm_lookup_sum_point(const WDMLookupSumArgs &A, int s, i
         int td[4];
         double wd[4];
         if (!wdm_table_fdot_axis(A.tab, fdot, td, wd)) continue;   // off the fdot axis: every layer 0
-        double cph = cos(ph);
-        double sph = sin(ph);
+        double sph, cph;
+        wdm_sincos(ph, &sph, &cph);
         int ms = (int)(f / A.layer_df);                  // truncation, as numpy .astype(int)
         double *out_rc = &A.out[((size_t)row * A.nch + ch) * n_m * (size_t)A.Nt];
         for (int dm = -A.num_m_layers; dm <= A.num_m_layers; dm += 1)

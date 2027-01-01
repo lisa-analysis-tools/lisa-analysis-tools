@@ -31,16 +31,6 @@ Rank layout and communication
     :members:
     :show-inheritance:
 
-Mid-iteration checkpoint
-++++++++++++++++++++++++++
-
-On by code default (``MIDIT_CHECKPOINT``); both production launchers export
-``MIDIT_CHECKPOINT=0``.
-
-.. automodule:: lisatools.globalfit.midit_checkpoint
-    :members:
-    :show-inheritance:
-
 What walkers tell each other
 ++++++++++++++++++++++++++++
 

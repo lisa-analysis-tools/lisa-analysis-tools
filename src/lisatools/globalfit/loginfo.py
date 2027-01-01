@@ -310,8 +310,13 @@ def dump_settings(settings, artifacts_dir):
         for source_name, source_setup in settings.source_info.items():
             lines.append(f"")
             lines.append(f"  [{source_name}]")
-            if dataclasses.is_dataclass(source_setup):
-                for field in dataclasses.fields(source_setup):
+            # The setup of a source carries the fields of the settings that it was
+            # built from, with the values in use; the field names are theirs.
+            described = source_setup
+            if not dataclasses.is_dataclass(source_setup):
+                described = getattr(source_setup, "settings", None)
+            if dataclasses.is_dataclass(described):
+                for field in dataclasses.fields(described):
                     value = getattr(source_setup, field.name, None)
                     lines.append(f"    {field.name}: {_format_value(value)}")
             else:

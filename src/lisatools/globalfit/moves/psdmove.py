@@ -30,11 +30,11 @@ two); the noise is pinned at launch, so no noise-search stage runs and the
 Knobs: ladder size ``PSD_NTEMPS`` / ``GALFOR_NTEMPS`` / ``SGWB_NTEMPS`` (settings
 fields, default 12; branches sampled by ONE move must share a size, else the build
 raises), repeats per
-propose ``{PSD,GALFOR,SGWB}_NUM_PROP_REPEATS`` (settings default 50; launchers 10;
+propose ``{PSD,GALFOR,SGWB}_NUM_PROP_REPEATS`` (settings default 10, SGWB 50;
 ``full_pe`` raises them to ``PE_INMODEL_REPEATS=25`` at entry), the inner
-proposal ``{P}_INNER_MOVE_KIND`` (unset -> ``eigen`` for a block of fewer than
-three walkers), the eigen tables ``{P}_EIGEN_INFO`` (``ll`` default; launchers
-``fisher``), ``{P}_EIGEN_SCOPE``, ``{P}_EIGEN_TEMPER_SIGMAS``, ``{P}_EIGEN_REFRESH``,
+proposal ``{P}_INNER_MOVE_KIND`` (unset -> ``eigen`` for a block of fewer walkers than
+three, or than twice the number of parameters), the eigen tables ``{P}_EIGEN_INFO`` (settings
+default ``expected`` for psd and galfor, ``ll`` for sgwb), ``{P}_EIGEN_SCOPE``, ``{P}_EIGEN_TEMPER_SIGMAS``, ``{P}_EIGEN_REFRESH``,
 ``{P}_EIGEN_EPS_REL``, the batched scorer ``PSD_BATCH``, and the debug plot hook
 ``{P}_DEBUG*``; see :class:`PSDMove`.
 """
@@ -81,7 +81,9 @@ from ...domains import (
 )
 from ...sensitivity import (
     _XYZ_ELEMENT_SENS,
+    UPPER_PAIRS,
     _mat3x3_det_inv,
+    _sym3x3_det_inv,
     CompositeSensitivityBackend,
     GalacticForeground,
     InstrumentNoise,
@@ -286,27 +288,27 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         build_threads: CPU threads for per-walker sensitivity builds (see
             :attr:`build_threads`). Default 1.
         coarse_runtime (CoarseWDMRuntime, optional): The all-source coarse sidecar
-            (``COARSE_GPU_MODE``); ``None`` (default, and the 9mo / 12mo runs)
+            (``COARSE_GPU_MODE``); ``None`` (default)
             leaves every route on the fine likelihood.
         inner_move_kind: the in-model proposal, ``"eigen"`` (eryn
             ``EigenAxisMove`` on per-rung information-matrix tables) or
             ``"stretch"``; ``None`` resolves from the walker count (see
             :meth:`_resolve_inner_kind`). Settings field ``inner_move_kind``,
             env ``{PSD,GALFOR,SGWB}_INNER_MOVE_KIND``.
-        eigen_refresh_every: proposes between eigen table refreshes (Settings
-            field, env ``{P}_EIGEN_REFRESH``). Default 10.
+        eigen_refresh_every: proposals between two builds of the eigen tables
+            (Settings field, env ``{P}_EIGEN_REFRESH``). Default 10.
         eigen_eps_rel: finite-difference step of both information-matrix
             routes (likelihood second differences, and the covariance
-            differences of the ``"fisher"`` route), as a fraction of each
+            differences of the ``"expected"`` route), as a fraction of each
             prior-box width (Settings field, env ``{P}_EIGEN_EPS_REL``). Default
             1e-4.
-        eigen_info: information-matrix route of the eigen tables, ``"ll"``
-            (likelihood second differences, the default) or ``"fisher"``
-            (the expected noise Fisher, :meth:`_noise_fisher`; PSD_BATCH
-            route only, falls back to ``"ll"`` on any error). Applies to
-            every branch this move samples; ``None`` reads
-            ``{BRANCH}_EIGEN_INFO`` per branch (``PSD_EIGEN_INFO``,
-            ``GALFOR_EIGEN_INFO``, ``SGWB_EIGEN_INFO``), then ``"ll"``. See
+        eigen_info: information-matrix route of the eigen tables,
+            ``"expected"`` (the expected information matrix of the noise
+            model, :meth:`_noise_fisher`; PSD_BATCH route only, falls back to
+            ``"ll"`` on any error) or ``"ll"`` (likelihood second
+            differences). One name for every branch this move samples, or
+            ``{branch: name}`` (what the stock fits pass); ``None`` reads
+            ``{BRANCH}_EIGEN_INFO`` per branch, then ``"ll"``. See
             ``docs/eigen-info-routes.md``.
         ensemble_search: Arm the tiled per-walker ensemble search in
             search-kind stages (:meth:`run_move_ensemble_search`; settings field,
@@ -473,9 +475,10 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         # move fed by per-rung likelihood-difference info matrices (one-walker
         # default). Resolved per propose from the module ladder's walker count.
         self.inner_move_kind = inner_move_kind
-        self.eigen_refresh_every = max(1, int(eigen_refresh_every or 10))
+        self.eigen_refresh_every = (
+            10 if eigen_refresh_every is None else max(1, int(eigen_refresh_every)))
         self.eigen_eps_rel = float(eigen_eps_rel or 1e-4)
-        # None defers to {BRANCH}_EIGEN_INFO at refresh time (_eigen_info)
+        # None defers to {BRANCH}_EIGEN_INFO at table-build time (_eigen_info)
         self.eigen_info = eigen_info
         self._inner_kind = None
         self._inner_kind_logged = False
@@ -1898,8 +1901,26 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
                 comp.covariance(settings) for comp in backend.extra_components
             ],
         )
+        xp = settings.xp
+        rt["upper"] = all(
+            self._is_real_symmetric(m, xp)
+            for m in (B_oms, B_acc, rt["galfor_mod"], rt["sgwb_mod"], *rt["extra_covs"])
+        )
         self._batch_runtime[device] = rt
         return rt
+
+    @staticmethod
+    def _is_real_symmetric(matrix, xp) -> bool:
+        """Whether a ``(3, 3, ...)`` stack is real and, up to rounding, symmetric (``None``: yes)."""
+        if matrix is None:
+            return True
+        m = xp.asarray(matrix)
+        if m.shape[:2] != (3, 3) or xp.iscomplexobj(m):
+            return False
+        return not any(
+            bool(xp.any(xp.abs(m[i, j] - m[j, i]) > 1e-12 * xp.sqrt(xp.abs(m[i, i] * m[j, j]))))
+            for i, j in ((0, 1), (0, 2), (1, 2))
+        )
 
     def _batched_stochastic_mag(self, settings, param_rows, stoch_fn, Xsens, xp):
         """Per-walker stochastic-only magnitudes, batched.
@@ -1997,25 +2018,28 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
 
         The batched twin of :meth:`SeparableComponent.covariance` for the
         magnitude-on-every-element components (galfor / sgwb): ``C`` is
-        ``(nch, nch, nb, *basis)``; ``mag`` is ``(nb, Nf)`` for the WDM
+        ``(nch, nch, nb, *basis)``, or ``(6, nb, *basis)`` with the upper
+        pairs only; ``mag`` is ``(nb, Nf)`` for the WDM
         basis (broadcast along the trailing time axis) or ``(nb, *basis)``
         generally."""
         from ...sensitivity import _basis_time_axis
 
-        nch = C.shape[0]
-        nbasis = C.ndim - 3
+        if C.shape[:2] == (3, 3):
+            elements = [(C[i, j], i, j) for i in range(3) for j in range(3)]
+            nbasis = C.ndim - 3
+        else:
+            elements = [(C[p], i, j) for p, (i, j) in enumerate(UPPER_PAIRS)]
+            nbasis = C.ndim - 2
         if mag.ndim - 1 < nbasis:
             mag = mag[..., None]  # WDM column -> broadcast over time
         if mod is None:
-            for i in range(nch):
-                for j in range(nch):
-                    C[i, j] += mag
+            for element, i, j in elements:
+                element += mag
             return
         mod = xp.asarray(mod)
         if mod.ndim == 2:
-            for i in range(nch):
-                for j in range(nch):
-                    C[i, j] += mag * mod[i, j]
+            for element, i, j in elements:
+                element += mag * mod[i, j]
             return
         if mod.ndim == 3:
             time_axis = _basis_time_axis(settings)
@@ -2026,15 +2050,16 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
             ntime = mod.shape[2]
             shape = [1] * (1 + nbasis)  # broadcast against (nb, *basis)
             shape[1 + time_axis] = ntime
-            for i in range(nch):
-                for j in range(nch):
-                    C[i, j] += mag * mod[i, j].reshape(shape)
+            for element, i, j in elements:
+                element += mag * mod[i, j].reshape(shape)
             return
         raise ValueError("modulation must be 2D (nch,nch) or 3D (nch,nch,Ntime).")
 
-    def _batched_covariance(self, rt, psd_phys, galfor_phys, sgwb_phys, xp):
+    def _batched_covariance(self, rt, psd_phys, galfor_phys, sgwb_phys, xp, upper=False):
         """The PSD_BATCH noise covariance ``C[3, 3, nb, *basis]``, one slice
-        per physical-basis row, on the device of ``rt``.
+        per physical-basis row, on the device of ``rt``. With ``upper`` only
+        the six pairs of channels of :data:`~lisatools.sensitivity.UPPER_PAIRS`,
+        ``C[6, nb, *basis]``.
 
         ``rt`` is :meth:`_batch_device_runtime` (the cached instrument bases,
         stochastic models and modulations of one device). ``psd_phys`` is
@@ -2042,8 +2067,8 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         here); ``galfor_phys`` / ``sgwb_phys`` are ``(nb, ndim)`` rows or
         ``None`` for an absent branch. The ONE model both
         :meth:`_score_split_batch` (the scorer) and
-        :meth:`_noise_fisher` (the ``"fisher"`` eigen route) evaluate, so the
-        Fisher is the curvature of exactly the likelihood being sampled.
+        :meth:`_noise_fisher` (the ``"expected"`` eigen route) evaluate, so the
+        matrix is the curvature of exactly the likelihood being sampled.
         """
         settings = rt["settings"]
         nb = int(np.shape(psd_phys)[0])
@@ -2053,11 +2078,18 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         # fast path, LISAModel stores the squared levels)
         Soms2 = xp.asarray(np.asarray(psd_phys[:, 0], dtype=float) ** 2)
         Sa2 = xp.asarray(np.asarray(psd_phys[:, 1], dtype=float) ** 2)
-        bshape = (1, 1, nb) + (1,) * basis_nd
-        C = (
-            rt["B_oms"][:, :, None] * Soms2.reshape(bshape)
-            + rt["B_acc"][:, :, None] * Sa2.reshape(bshape)
-        )
+        if upper:
+            bshape = (nb,) + (1,) * basis_nd
+            C = xp.empty((len(UPPER_PAIRS), nb) + rt["B_oms"].shape[2:])
+            for p, (i, j) in enumerate(UPPER_PAIRS):
+                xp.multiply(rt["B_oms"][i, j], Soms2.reshape(bshape), out=C[p])
+                C[p] += rt["B_acc"][i, j] * Sa2.reshape(bshape)
+        else:
+            bshape = (1, 1, nb) + (1,) * basis_nd
+            C = (
+                rt["B_oms"][:, :, None] * Soms2.reshape(bshape)
+                + rt["B_acc"][:, :, None] * Sa2.reshape(bshape)
+            )
         if galfor_phys is not None:
             mag = self._batched_stochastic_mag(
                 settings, galfor_phys, rt["galfor_fn"], rt["Xsens"], xp
@@ -2069,7 +2101,11 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
             )
             self._add_modulated_mag(C, mag, rt["sgwb_mod"], settings, xp)
         for cov in rt["extra_covs"]:
-            C += cov[:, :, None]
+            if upper:
+                for p, (i, j) in enumerate(UPPER_PAIRS):
+                    C[p] += cov[i, j]
+            else:
+                C += cov[:, :, None]
         return C
 
     def _noise_fisher(self, branch, points, pt_walker, other, widths):
@@ -2188,10 +2224,12 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         rt = self._batch_device_runtime(device)
         settings = rt["settings"]
         nb = len(walkers)
-        C = self._batched_covariance(rt, psd_phys, galfor_phys, sgwb_phys, xp)
+        # the matrix is symmetric: each pair of channels once (the debug check wants all nine)
+        upper = rt["upper"] and not psd_debug_checks_enabled()
+        C = self._batched_covariance(rt, psd_phys, galfor_phys, sgwb_phys, xp, upper=upper)
 
         # batched det/inv + the same sanitization as _setup_det_and_inv
-        detC, invC = _mat3x3_det_inv(C, xp)
+        detC, invC = (_sym3x3_det_inv if upper else _mat3x3_det_inv)(C, xp)
         C_nbytes = C.nbytes
         # C is only consumed by the PSD_DEBUG_CHECKS validation; with the
         # checks off, drop our reference here so the allocator can reuse the
@@ -3253,7 +3291,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         return state, acc
 
     # ---- inner proposal: stretch or eigen-axis MH ----------------------------
-    def _resolve_inner_kind(self, nwalkers_block, nwalkers_run=None) -> str:
+    def _resolve_inner_kind(self, nwalkers_block, nwalkers_run=None, ndim=1) -> str:
         """Resolve the inner proposal kind for one propose.
 
         ``nwalkers_block`` is the per-rank BLOCK width this propose is
@@ -3261,9 +3299,15 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         off — a 1-walker block cannot stretch even on a many-walker run).
         ``nwalkers_run`` is the RUN's total walker count (defaults to
         ``nwalkers_block`` for single-process / non-fanout callers); it is
-        logged for context only. The ``inner_move_kind is None`` default
+        logged for context only. ``ndim`` is the number of parameters that
+        this move samples. The ``inner_move_kind is None`` default
         resolves off the BLOCK width (2026-09-17 ruling): ``"eigen"`` when
-        the block holds fewer than three walkers, else ``"stretch"``. The
+        the block holds fewer than three walkers, or fewer than twice as many
+        as parameters, else ``"stretch"``. A stretch stays in the plane
+        through the walkers of its temperature. Four walkers span three
+        dimensions of the five of the foreground, and in ``noise_only_lite``
+        they agreed on a place that was 10 to 75 below the best log-likelihood
+        (the rule until January 2027). The
         stretch's complement is the LOCAL block under the walker-block layout
         (cross-rank complement pooling is WP8, not built), so a 1-walker block
         has no complement at all and a 2-walker block's complement is a single
@@ -3278,7 +3322,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
             nwalkers_run = nwalkers_block
         kind = self.inner_move_kind
         if kind is None:
-            kind = "eigen" if int(nwalkers_block) < 3 else "stretch"
+            kind = "eigen" if int(nwalkers_block) < max(3, 2 * int(ndim)) else "stretch"
         kind = str(kind).strip().lower()
         if kind not in ("eigen", "stretch"):
             prefix = self.fanout_knob_prefix()
@@ -3296,8 +3340,8 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         if not getattr(self, "_inner_kind_logged", False):
             logger.info(
                 "[%s] resolved PSD inner proposal kind -> %r (block nwalkers=%d, "
-                "run nwalkers=%d)", self.fanout_knob_prefix(), kind,
-                int(nwalkers_block), int(nwalkers_run),
+                "run nwalkers=%d, parameters=%d)", self.fanout_knob_prefix(), kind,
+                int(nwalkers_block), int(nwalkers_run), int(ndim),
             )
             self._inner_kind_logged = True
         return kind
@@ -3368,19 +3412,22 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         return str(raw).strip().lower() not in ("0", "false", "no", "")
 
     def _eigen_info(self, branch):
-        """Information-matrix route for ``branch``'s eigen tables
-        (lower-cased): ``eigen_info`` attribute > ``{BRANCH}_EIGEN_INFO`` env
-        > ``"ll"``.
+        """Information-matrix route for ``branch``'s eigen tables.
 
-        ``"fisher"``: the expected noise Fisher (:meth:`_noise_fisher`);
-        anything else: likelihood second differences. The attribute applies
-        to every branch this move samples; the env is read per branch
-        (``PSD_EIGEN_INFO``, ``GALFOR_EIGEN_INFO``, ``SGWB_EIGEN_INFO``).
+        ``eigen_info`` attribute (one name, or ``{branch: name}``) >
+        ``{BRANCH}_EIGEN_INFO`` env > ``"ll"``.
+
+        ``"expected"``: the expected information matrix of the noise model
+        (:meth:`_noise_fisher`); anything else: likelihood second differences.
         """
+        from .eigen_refresh import eigen_info_route
+
         val = getattr(self, "eigen_info", None)
+        if isinstance(val, dict):
+            val = val.get(branch)
         if val is None:
-            val = os.environ.get(f"{str(branch).upper()}_EIGEN_INFO", "ll")
-        return str(val).strip().lower()
+            val = os.environ.get(f"{str(branch).upper()}_EIGEN_INFO") or "ll"
+        return eigen_info_route(val)
 
     def _refresh_eigen_tables(self, tmp_branches_coords):
         """Per-branch eigen tables, installed on the eigen inner move.
@@ -3390,18 +3437,19 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         or the legacy ``per_temp`` (every rung at walker 0).
 
         Information matrix per point, by :meth:`_eigen_info` per branch:
-        ``"ll"`` (default) -- likelihood second differences; ``call_ll`` for
+        ``"ll"`` -- likelihood second differences; ``call_ll`` for
         branch ``b`` varies only ``b``'s parameters, the other sampled
         branches sit at their own point values (rows arrive as whole
         ``n_pts``-point blocks, the batching invariant of
         ``information_matrix_from_ll``) and the fixed branches at the cold
         row; scoring goes through :meth:`compute_psd_rows`, so it scatters
-        too. ``"fisher"`` -- the expected Fisher (:meth:`_noise_fisher`) at
+        too. ``"expected"`` -- the expected matrix (:meth:`_noise_fisher`) at
         the same points with the same held branches; on any error it warns
         and takes the ll route.
         """
         from .eigen_refresh import (
             _tables_from_info_batch,
+            axis_caps,
             eigen_tables_from_ll_batch,
             prior_box_bounds,
             prior_box_widths,
@@ -3454,8 +3502,8 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
                 )
 
             axes = None
-            if self._eigen_info(b) == "fisher":
-                # {BRANCH}_EIGEN_INFO=fisher: the expected Fisher at the SAME
+            if self._eigen_info(b) == "expected":
+                # the expected information matrix of the noise model at the SAME
                 # expansion points, the other noise branches held where
                 # call_ll holds them (sampled: their own point rows; fixed:
                 # the cold row; absent: None). Any failure -> the ll route.
@@ -3473,10 +3521,10 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
                             other[k] = None
                     info = self._noise_fisher(b, point[b], pt_walker, other, widths)
                     axes, sigmas = _tables_from_info_batch(info, widths)
-                    logger.info("[eigen_refresh] %s: noise Fisher tables at %d point(s) "
+                    logger.info("[eigen_refresh] %s: expected-information tables at %d point(s) "
                                 "in %.2f s", b, n_pts, time.perf_counter() - _t0)
                 except Exception as exc:  # degrade to the likelihood route
-                    logger.warning("[eigen_refresh] %s noise Fisher failed (%r); using "
+                    logger.warning("[eigen_refresh] %s expected information matrix failed (%r); using "
                                    "likelihood second differences", b, exc)
                     axes = None
             if axes is None:
@@ -3498,9 +3546,13 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
                     sigmas[None, :, None], (ntemps, nwalkers, 1, ndim_b)
                 )
                 if self._eigen_temper_sigmas():
-                    sig4 = temper_sigmas(
+                    # A hot rung steps farther, but never beyond the prior,
+                    # where every draw would be thrown away. The cold sigma
+                    # is the floor, as in the add/remove move.
+                    wide = temper_sigmas(
                         sig4, np.asarray(self.temperature_control.betas)
                     )
+                    sig4 = np.maximum(sig4, np.minimum(wide, axis_caps(axes5, widths)))
                 sig4 = np.ascontiguousarray(sig4)
             else:
                 axes5 = np.broadcast_to(
@@ -3885,10 +3937,10 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
 
         # inner proposal resolution: eigen-axis MH (one-walker default) or
         # the vanilla eryn stretch, from THIS block's module-ladder walker
-        # count -- must run after the begin replay above (the tables score
+        # count and parameters -- must run after the begin replay above (the tables score
         # merged rows that need the fixed-component covariances) and after
         # nt_mod/nwalkers_mod are known. The default kind keys off THIS
-        # BLOCK's walker count (a block of fewer than three walkers has no
+        # BLOCK's walker count (a block of few walkers has no
         # usable stretch complement); nwalkers_run is logged for context --
         # see _resolve_inner_kind.
         nwalkers_run = (
@@ -3909,7 +3961,8 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
             self._inner_kind = "ensemble"
         else:
             self._inner_kind = self._resolve_inner_kind(
-                nwalkers_mod, nwalkers_run=nwalkers_run
+                nwalkers_mod, nwalkers_run=nwalkers_run,
+                ndim=sum(tmp_branches_coords[b].shape[-1] for b in noise_branches),
             )
             if self._inner_kind == "eigen":
                 if self._eigen_visits % self.eigen_refresh_every == 0:

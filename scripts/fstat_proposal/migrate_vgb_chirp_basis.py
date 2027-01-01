@@ -87,11 +87,9 @@ Both sidecars hold 5-column vgb state and are QUARANTINED into
 ``pre_chirp_migration/`` next to the store, together with the store's own
 backup:
 
-* ``<base>_midit_checkpoint.pkl`` -- the mid-iteration checkpoint. It
-  BEATS the HDF store on resume when it is at least as new, and although
-  ``GlobalFit._midit_checkpoint_validate`` would reject it on the coords
-  ndim check, "rejected" is a silent fallback: quarantining makes the
-  migration the only possible resume path.
+* ``<base>_midit_checkpoint.pkl`` -- the mid-iteration checkpoint of lisatools
+  before 2.0, which BEATS the HDF store on a resume with such a version when it
+  is at least as new. Later versions ignore it.
 * ``<base>_running_backup_copy.h5`` -- the rolling backup. This is the
   dangerous one: ``promote_backup_if_store_unreadable`` promotes it over
   the primary if the primary ever looks unreadable, which would silently
@@ -386,7 +384,7 @@ def quarantine_sidecars(h5_path: str) -> list:
 
     base, _ = os.path.splitext(h5_path)
     candidates = [
-        base + "_midit_checkpoint.pkl",       # midit_checkpoint.checkpoint_path
+        base + "_midit_checkpoint.pkl",       # lisatools before 2.0
         h5_path[:-3] + "_running_backup_copy.h5" if h5_path.endswith(".h5")
         else base + "_running_backup_copy.h5",
         h5_path[:-3] + "_running_backup_copy.h5.tmp" if h5_path.endswith(".h5")

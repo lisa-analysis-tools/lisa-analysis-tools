@@ -32,41 +32,9 @@ import numpy as np
 
 from lisatools.response.directresponse import ecliptic_to_icrs
 from lisatools.response.tdionfly import TDTDIonTheFly
-from lisatools.utils.constants import YRSID_SI
 
-from ._few import import_few
 from .domain import few_domain_guard
-
-
-class _SkipFew(Exception):
-    """Internal: a precomputed holder replaces the FEW call."""
-
-
-def host_holder(H):
-    """Host (numpy) copy of a FEW SparseInfoHolder.
-
-    On a GPU FEW generator the holder's arrays are cupy; the TOF feed, the harmonic tracks
-    and the mode bookkeeping are small host-side computations (the response itself runs on
-    the TOF backend), so everything downstream reads this copy.
-
-    Args:
-        H: FEW ``SparseInfoHolder`` (``return_sparse_holder=True`` output).
-
-    Returns:
-        types.SimpleNamespace: ``t_arr``, ``teuk_modes``, ``phases``, ``freqs``, ``ylms``,
-        ``ls``, ``ms``, ``ks``, ``ns`` as numpy arrays (``phases`` / ``freqs`` ``None`` when
-        absent) and ``integrate_backwards`` as a bool.
-    """
-    import types
-
-    def _h(x):
-        return x.get() if hasattr(x, "get") else (np.asarray(x) if x is not None else None)
-
-    return types.SimpleNamespace(
-        t_arr=_h(H.t_arr), teuk_modes=_h(H.teuk_modes), phases=_h(getattr(H, "phases", None)),
-        freqs=_h(getattr(H, "freqs", None)), ylms=_h(H.ylms), ls=_h(H.ls), ms=_h(H.ms), ks=_h(H.ks),
-        ns=_h(H.ns), integrate_backwards=bool(getattr(H, "integrate_backwards", False)),
-    )
+from .few_interface import host_holder, mode_data, polarization_angle, viewing_angles
 
 
 class EMRITDIonFly:
@@ -293,70 +261,30 @@ class EMRITDIonFly:
         # stays ecliptic (matching ecliptic orbits). frame="icrs_special": the
         # sky is converted ecliptic -> ICRS for the response, which runs against
         # ICRS orbits (the validated mojito recipe).
-        few_angles = import_few("few.utils.utility")
-        theta, phi = few_angles.get_viewing_angles(qS, phiS, qK, phiK)
-        psi = few_angles.get_polarization_angle(qS, phiS, qK, phiK)
-        if self.frame == "icrs_special":
-            lam, beta = ecliptic_to_icrs(phiS, np.pi / 2 - qS)
-        else:
-            lam = phiS
-            beta = np.pi / 2 - qS
+        _, _, psi, lam, beta = self.sky(qS, phiS, qK, phiK)
 
-        # FEW's T is in YEARS (few/waveform/base.py:173); self.T is seconds.
-        T_years = float(self.T) / YRSID_SI
+        T, new_t = float(self.T), None
         if self.n_fine is not None:
             if "inspiral_kwargs" in kwargs:
                 raise ValueError("EMRITDIonFly(n_fine=...) owns inspiral_kwargs; do not pass them")
             new_t = self._fine_times()
-            T_years = max(float(self.T), float(new_t[-1])) / YRSID_SI
-            kwargs = dict(kwargs)
-            kwargs["inspiral_kwargs"] = {"upsample": True, "fix_t": True, "new_t": new_t}
+            T = max(T, float(new_t[-1]))
 
-        # FEW merges call-time inspiral_kwargs into the generator PERMANENTLY
-        # (few/waveform/base.py:236); snapshot and restore so a shared generator
-        # (e.g. the cached legacy ResponseWrapper's) never inherits new_t/upsample.
-        _ik = getattr(self.wave_gen, "inspiral_kwargs", None)
-        _ik_saved = dict(_ik) if isinstance(_ik, dict) else None
-
-        # Out-of-domain (a, p0, e0) raises bare ValueError/AssertionError in
-        # FEW; re-raise typed so the sampler can score the point at -1e300.
         if holder is not None:
             # a precomputed FEW sparse holder on THIS fine grid (EMRIDirectWDM's one FEW
             # call): no second FEW call
             if self.n_fine is None:
                 raise ValueError("EMRITDIonFly(holder=...) needs the fine grid it was made on (t_fine/n_fine)")
-            Kerr_wave = holder
-        try:
-            if holder is not None:
-                raise _SkipFew()
+        else:
+            # Out-of-domain (a, p0, e0) raises bare ValueError/AssertionError in
+            # FEW; re-raise typed so the sampler can score the point at -1e300.
             with few_domain_guard():
-                Kerr_wave = self.wave_gen(
-                    m1,
-                    m2,
-                    a,
-                    p0,
-                    e0,
-                    x0,
-                    theta,
-                    phi,
-                    dist=dist,
-                    Phi_phi0=Phi_phi0,
-                    Phi_theta0=Phi_theta0,
-                    Phi_r0=Phi_r0,
-                    T=T_years,
-                    dt=self.dt,
-                    return_sparse_holder=True,
-                    include_minus_mkn=include_minus_mkn,
-                    **kwargs,
-                )
-        except _SkipFew:
-            pass
-        finally:
-            if _ik_saved is not None:
-                _ik.clear()
-                _ik.update(_ik_saved)
+                holder = mode_data(
+                    self.wave_gen,
+                    (m1, m2, a, p0, e0, x0, dist, qS, phiS, qK, phiK, Phi_phi0, Phi_theta0, Phi_r0),
+                    T=T, dt=self.dt, times=new_t, include_minus_mkn=include_minus_mkn, **kwargs)
 
-        t_arr_in, mode_amp, mode_phase, t_arr_tdi = self.prepare_feed(Kerr_wave, include_minus_mkn)
+        t_arr_in, mode_amp, mode_phase, t_arr_tdi = self.prepare_feed(holder, include_minus_mkn)
         return self.run_response([(t_arr_in, mode_amp, mode_phase, t_arr_tdi, psi, lam, beta)])
 
     def sky(self, qS, phiS, qK, phiK):
@@ -370,13 +298,13 @@ class EMRITDIonFly:
 
         Returns:
             tuple: ``(theta, phi, psi, lam, beta)``: FEW's viewing angles and polarization
-            (from FEW ``get_viewing_angles`` / ``get_polarization_angle``), and the sky
+            (:func:`~lisatools.sources.emri.few_interface.viewing_angles`,
+            :func:`~lisatools.sources.emri.few_interface.polarization_angle`), and the sky
             longitude / latitude: ecliptic ``(phiS, pi/2 - qS)`` for ``frame="ecliptic"``,
             converted to ICRS (RA, Dec) for ``frame="icrs_special"``.
         """
-        few_angles = import_few("few.utils.utility")
-        theta, phi = few_angles.get_viewing_angles(qS, phiS, qK, phiK)
-        psi = few_angles.get_polarization_angle(qS, phiS, qK, phiK)
+        theta, phi = viewing_angles(qS, phiS, qK, phiK)
+        psi = polarization_angle(qS, phiS, qK, phiK)
         if self.frame == "icrs_special":
             lam, beta = ecliptic_to_icrs(phiS, np.pi / 2 - qS)
         else:

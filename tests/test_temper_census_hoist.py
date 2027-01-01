@@ -116,6 +116,7 @@ def _run_stage(hoist: str, seed: int = SEED, pattern: str = "sparse"):
     move.num_bands = len(np.asarray(fx["band_edges"])) - 1
     move.band_units = 1
     move.time = 1
+    move._ladder_clock = 1
     move._prop_timer = _ProposeTimer()
     move._prop_buffer_cache = {}
 

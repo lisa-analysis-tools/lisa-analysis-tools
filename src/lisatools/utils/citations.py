@@ -18,8 +18,8 @@ and overrides :meth:`Citable.module_references`:
 
 Then users can do ``MyAnalysis.citation()`` to get the rendered BibTeX
 for those references, or run ``lisatools_citations lisatools.analysiscontainer``
-from the shell (:mod:`lisatools.cmd.citations`). No package class subclasses
-:class:`Citable` yet, so the CLI currently prints the package reference for any module.
+from the shell (:mod:`lisatools.cmd.citations`). For a module without a :class:`Citable` class the
+command prints the reference of the package.
 
 If the citation pattern outgrows this minimal implementation (e.g. we
 start needing per-author ORCID, multi-arxiv identifiers, software vs
@@ -88,7 +88,7 @@ class Reference:
     """Minimal citation record. Maps to one entry under ``references:`` in CITATION.cff.
 
     Args:
-        key: Registry key (the CITATION.cff ``key``; see :class:`REFERENCE`).
+        key: Registry key (the CITATION.cff ``abbreviation``; see :class:`REFERENCE`).
         title: Title. Default ``""``.
         type: ``"software"`` renders as ``@software``, anything else as ``@article``. Default
             ``"article"``.
@@ -116,24 +116,26 @@ class Reference:
         """Build from one CITATION.cff ``references`` mapping.
 
         Args:
-            d: The mapping; ``key`` is required, every other field is optional.
+            d: The mapping; ``abbreviation`` is required, every other field is optional. An
+                identifier ``arXiv:...`` gives :attr:`arxiv`.
 
         Returns:
             Reference: The parsed reference.
 
         Raises:
-            KeyError: When ``d`` has no ``key``.
+            KeyError: When ``d`` has no ``abbreviation``.
         """
         return cls(
-            key=d["key"],
+            key=d["abbreviation"],
             title=d.get("title", ""),
             type=d.get("type", "article"),
             authors=[Author.from_dict(a) for a in d.get("authors", []) or []],
             year=d.get("year"),
             journal=d.get("journal", ""),
             doi=d.get("doi", ""),
-            arxiv=d.get("arxiv", ""),
-            note=d.get("note", ""),
+            arxiv=next((i["value"].split(":", 1)[1] for i in d.get("identifiers", []) or []
+                        if i["value"].lower().startswith("arxiv:")), ""),
+            note=d.get("notes", ""),
         )
 
     def to_bibtex(self) -> str:
@@ -162,14 +164,14 @@ class Reference:
 class REFERENCE(str, enum.Enum):
     """Stable keys for the references in CITATION.cff.
 
-    Add to this enum (matching the ``key`` in CITATION.cff) when introducing
+    Add to this enum (matching the ``abbreviation`` in CITATION.cff) when introducing
     a new shared reference; downstream classes import the enum member
     instead of stringly-typed keys.
     """
 
     LISATOOLS_PACKAGE = "LISAToolsPackage"
     GLOBAL_FIT_KATZ_2024 = "GlobalFitKatz2024"
-    WDM_HETERODYNE = "WDMheterodyne"
+    LISA_RESPONSE_KATZ_2022 = "LISAResponseKatz2022"
     VERIFICATION_BINARIES_KUPFER_2024 = "VerificationBinariesKupfer2024"
 
 

@@ -769,7 +769,7 @@ class Level3ShutPairsRunNothingTest(unittest.TestCase):
         import lisatools.globalfit.moves.gbspecialstretch as g
         # rows for (w=1, b=2) only -- (w=0, b=1) is shut and unpicked
         t_i = np.array([0, 1]); w_i = np.array([1, 1]); b_i = np.array([2, 2])
-        cols, carrier, occ, nal = g._vert_all_rung_tables(
+        cols, carrier, occ = g._vert_all_rung_tables(
             t_i, w_i, b_i, 3, self.NW, self.NB,
             lambda q: np.ones(q.shape, dtype=np.int64), np)
         self.assertEqual([int(c) for c in cols], [1 * self.NB + 2])

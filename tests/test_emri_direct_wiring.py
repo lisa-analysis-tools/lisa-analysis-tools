@@ -314,16 +314,24 @@ class DirectGetterTest(unittest.TestCase):
         other = self.sr.get_emri_direct_gen(self.gi, dict(self.cfg, emri_mode_selection_threshold=1e-5))
         self.assertIsNot(other, gen)
 
-    def test_table_is_ensured_at_the_pointer_or_in_the_run_folder(self):
-        """A pointer is found-or-built where it points; unset, the canonical file in the
-        run's folder -- the same path on every restart."""
+    def test_table_is_ensured_at_the_pointer_in_the_run_folder_or_shared(self):
+        """A pointer is found-or-built where it points; unset, the file in the run's folder
+        if there is one, else the shared table."""
         self.sr.get_emri_direct_gen(self.gi, self.cfg)
         self.assertEqual(self.ensured[-1][0], "/t.h5")
         self.assertEqual((self.ensured[-1][1]["Nf"], self.ensured[-1][1]["dt"]), (32, 10.0))
-        self.sr._WAVE_WRAP_CACHE.clear()
-        self.sr.get_emri_direct_gen(self.gi, dict(self.cfg, emri_direct_table=None))
-        self.assertEqual(self.ensured[-1][0],
-                         "/run/folder/wdm_lookup_emri_cx_NF32_DT10_TL32_fd8x0p01_nld2.h5")
+        name = "wdm_lookup_emri_cx_NF32_DT10_TL32_fd8x0p01_nld2"
+        with tempfile.TemporaryDirectory() as run, tempfile.TemporaryDirectory() as shared:
+            self.gi.file_store_dir = run
+            with mock.patch.dict(os.environ, LISATOOLS_LOOKUP_TABLE_DIR=shared):
+                self.sr._WAVE_WRAP_CACHE.clear()
+                self.sr.get_emri_direct_gen(self.gi, dict(self.cfg, emri_direct_table=None))
+                self.assertRegex(self.ensured[-1][0], f"^{shared}/{name}_[0-9a-f]{{8}}.h5$")
+                own = os.path.join(run, name + ".h5")
+                open(own, "w").close()
+                self.sr._WAVE_WRAP_CACHE.clear()
+                self.sr.get_emri_direct_gen(self.gi, dict(self.cfg, emri_direct_table=None))
+                self.assertEqual(self.ensured[-1][0], own)
 
     def test_synthetic_epoch_is_the_data_start(self):
         self.sr.get_emri_direct_gen(self.gi, dict(self.cfg, data_mode="synthetic"))

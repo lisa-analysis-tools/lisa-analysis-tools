@@ -35,10 +35,10 @@ Entry points:
 
 Stock knobs (set up in :mod:`lisatools.globalfit.run`): ``COARSE_Q`` (``1`` = off),
 ``COARSE_GPU_MODE`` (``off`` / ``auto`` / ``search_approx`` /
-``delayed_acceptance``), ``COARSE_USE_WS``, ``COARSE_FIDUCIAL``. The ``all_sources``
-stock variant defaults to ``COARSE_Q=8`` with ``COARSE_GPU_MODE=delayed_acceptance``;
-the 9-month and 12-month launchers set ``COARSE_Q=1`` and ``COARSE_GPU_MODE=off``, so
-this module is not on their likelihood path.
+``delayed_acceptance``), ``COARSE_USE_WS``, ``COARSE_FIDUCIAL``. Every stock fit
+defaults to ``COARSE_Q=1`` with ``COARSE_GPU_MODE=off``, so this module is not on the
+likelihood path unless a run asks for it (``COARSE_Q=8
+COARSE_GPU_MODE=delayed_acceptance`` on an all-source run).
 """
 
 from __future__ import annotations

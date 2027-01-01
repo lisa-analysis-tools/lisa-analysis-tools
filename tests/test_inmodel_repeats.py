@@ -75,7 +75,7 @@ class InmodelRepeatKnobTest(unittest.TestCase):
                 self.assertEqual(
                     _inmodel_repeats_mode_defaults("gb", 100), (100, 100)
                 )
-                # lite presets (num_repeat_proposals=2) must stay cheap
+                # a small number stays small
                 self.assertEqual(
                     _inmodel_repeats_mode_defaults("gb", 2), (2, 2)
                 )

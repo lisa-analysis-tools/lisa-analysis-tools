@@ -60,6 +60,7 @@ except (ModuleNotFoundError, ImportError):
 from . import detector as lisa_models
 from .datacontainer import DataResidualArray
 from .diagnostic import (
+    _warn_if_noise_vanishes,
     data_signal_full_source_and_noise_likelihood,
     data_signal_source_likelihood_term,
     inner_product,
@@ -764,8 +765,9 @@ class AnalysisContainer:
     def loglog(self) -> Tuple[plt.Figure, plt.Axes]:
         """Produce loglog plot of both source and sensitivity information.
 
-        Draws ``f |d(f)|`` per channel over the sensitivity matrix's
-        ``loglog(char_strain=True)`` panels. FD data only.
+        Draws the characteristic strain ``2 f |d(f)|`` of each channel over the noise
+        amplitude ``sqrt(f S(f))`` of the sensitivity matrix (see
+        :attr:`lisatools.domains.DomainBase.char_strain`). FD data only.
 
         Returns:
             tuple[plt.Figure, plt.Axes]: Matplotlib figure and axes object in a 2-tuple.
@@ -776,24 +778,24 @@ class AnalysisContainer:
         assert isinstance(self._data.settings, domains.FDSettings)
         fig, ax = self.sens_mat.loglog(char_strain=True)
         f_arr = self._data.f_arr
+        char_strain = self._data.char_strain
         if self.sens_mat.ndim == 3:
             # 3x3 most likely
             for i in range(self.sens_mat.shape[0]):
                 for j in range(i, self.sens_mat.shape[1]):
-                    # char strain
                     ax[i * self.sens_mat.shape[1] + j].loglog(
                         f_arr,
-                        f_arr * np.abs(self._data[i]),
+                        char_strain[i],
                     )
                     ax[i * self.sens_mat.shape[1] + j].loglog(
                         f_arr,
-                        f_arr * np.abs(self._data[j]),
+                        char_strain[j],
                     )
         else:
             for i in range(self.sens_mat.shape[0]):
                 ax[i].loglog(
                     f_arr,
-                    f_arr * np.abs(self._data[i]),
+                    char_strain[i],
                 )
         return (fig, ax)
 
@@ -823,7 +825,9 @@ class AnalysisContainer:
         Returns:
             float: SNR value.
         """
-        return self.inner_product(**kwargs).real ** (1 / 2)
+        value = self.inner_product(**kwargs).real ** (1 / 2)
+        _warn_if_noise_vanishes(self._data, value, **{**kwargs, "psd": self.sens_mat})
+        return value
 
     def _slice_to_template(
         self, template: Union[DomainBase, DataResidualArray]
@@ -996,6 +1000,7 @@ class AnalysisContainer:
         self.non_marg_d_h = non_marg_d_h
 
         opt_snr = np.sqrt(h_h.real)
+        _warn_if_noise_vanishes(sliced_template, opt_snr, psd=sliced_sens_mat, **kwargs_in)
         det_snr = d_h.real / opt_snr
         return (opt_snr, det_snr)
 
@@ -3108,7 +3113,6 @@ class AnalysisContainerArray:
             if self.gpus is not None:
                 self.xp.cuda.runtime.setDevice(gpu)
 
-            # TODO: should I not store this in memory?!?!?
             intra_split_index = np.where(self.gpu_splits[split] == i)[0][0]
             start_index = intra_split_index * (
                 np.prod(self.shape_sens) * self.psd_data_length
