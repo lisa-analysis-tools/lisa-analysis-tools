@@ -264,7 +264,7 @@ def inner_product(
             )
 
     else:
-        raise ValueError("# TODO")
+        raise ValueError(f"The noise has the channel shape {psd.channel_shape}, which has to have one or two axes.")
 
     if complex:
         func = lambda x: x

@@ -488,38 +488,11 @@ class TDTDIonTheFly(TDIonTheFly):
                 amp = CubicSplineInterpolant(t_input.copy(), amp, force_backend=self.backend.name.split("_")[-1])
                 phase = CubicSplineInterpolant(t_input.copy(), phase, force_backend=self.backend.name.split("_")[-1])
             
-        elif isinstance(amp, CubicSpline_scipy):
-            raise NotImplementedError
-            assert isinstance(phase, CubicSpline_scipy)
-
-            self.spline_length = phase.c.shape[-1] + 1
-
-            phase_y = phase.c[3, :].copy()
-            phase_c1 = phase.c[2, :].copy()
-            phase_c2 = phase.c[1, :].copy()
-            phase_c3 = phase.c[0, :].copy()
-
-            amp_y = amp.c[3, :].copy()
-            amp_c1 = amp.c[2, :].copy()
-            amp_c2 = amp.c[1, :].copy()
-            amp_c3 = amp.c[0, :].copy()
-
-            # convert to pointers
-            targs, twkargs = wrapper(t, phase_y, phase_c1, phase_c2, phase_c3, amp_y, amp_c1, amp_c2, amp_c3)
-            (_t, _phase_y, _phase_c1, _phase_c2, _phase_c3, _amp_y, _amp_c1, _amp_c2, _amp_c3) = targs
-            phase = self.backend.pyCubicSplineWrap(_t, _phase_y, _phase_c1, _phase_c2, _phase_c3, self.num_sub, self.n_params, self.spline_length, CUBIC_SPLINE_LINEAR_SPACING)
-            amp = self.backend.pyCubicSplineWrap(_t, _amp_y, _amp_c1, _amp_c2, _amp_c3, self.num_sub, self.n_params, self.spline_length, CUBIC_SPLINE_LINEAR_SPACING)
-
-        elif isinstance(amp, CubicSplineInterpolant):
-            assert isinstance(phase, CubicSplineInterpolant)
-            raise NotImplementedError(
-                "CubicSplineInterpolant amp/phase input is not yet wired into "
-                "TDIonTheFly; pass scipy.CubicSpline objects (handled above) "
-                "or pre-built pyCubicSplineWrap instances instead."
-            )
+        elif isinstance(amp, (CubicSpline_scipy, CubicSplineInterpolant)):
+            raise NotImplementedError("Give amp and phase as arrays, and their times as t_input, not as splines.")
 
         else:
-            raise ValueError("# TODO: fix this.")
+            raise ValueError(f"amp and phase have to be NumPy or CuPy arrays, not {type(amp).__name__}.")
         
         self.t_arr = self.xp.atleast_2d(self.xp.asarray(t))
 
@@ -914,32 +887,14 @@ class FDTDIonTheFly(TDIonTheFly):
             
 
         elif isinstance(amp, CubicSpline_scipy):
-            assert isinstance(freq, CubicSpline_scipy)
-            raise NotImplementedError
-            self.spline_length = freq.c.shape[-1] + 1
-
-            freq_y = freq.c[3, :].copy()
-            freq_c1 = freq.c[2, :].copy()
-            freq_c2 = freq.c[1, :].copy()
-            freq_c3 = freq.c[0, :].copy()
-
-            amp_y = amp.c[3, :].copy()
-            amp_c1 = amp.c[2, :].copy()
-            amp_c2 = amp.c[1, :].copy()
-            amp_c3 = amp.c[0, :].copy()
-
-            # convert to pointers
-            targs, twkargs = wrapper(t, freq_y, freq_c1, freq_c2, freq_c3, amp_y, amp_c1, amp_c2, amp_c3)
-            (_t, _freq_y, _freq_c1, _freq_c2, _freq_c3, _amp_y, _amp_c1, _amp_c2, _amp_c3) = targs
-            freq = self.backend.pyCubicSplineWrap(_t, _freq_y, _freq_c1, _freq_c2, _freq_c3, self.num_sub, self.n_params, self.spline_length, CUBIC_SPLINE_LINEAR_SPACING)
-            amp = self.backend.pyCubicSplineWrap(_t, _amp_y, _amp_c1, _amp_c2, _amp_c3, self.num_sub, self.n_params, self.spline_length, CUBIC_SPLINE_LINEAR_SPACING)
+            raise NotImplementedError("Give amp and freq as arrays, and their times as t_input, not as splines of scipy.")
 
         elif isinstance(amp, CubicSplineInterpolant):
             assert isinstance(freq, CubicSplineInterpolant)
             # f = freq.y, t = freq.x
 
         else:
-            raise ValueError("# TODO: fix this.")
+            raise ValueError(f"amp and freq have to be NumPy or CuPy arrays, not {type(amp).__name__}.")
         
         self.t_arr = self.xp.atleast_2d(self.xp.asarray(t))
         
