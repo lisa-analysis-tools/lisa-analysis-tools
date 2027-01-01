@@ -22,5 +22,5 @@ jobs:
           for w in old new after noinline; do
             nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -Xcompiler -fPIC -D__CUDA_COMPILATION__ "--generate-code=arch=compute_80,code=[compute_80,sm_80]" "--generate-code=arch=compute_90,code=[compute_90,sm_90]" \
               -I$w -I../../../../gbt/src/gpubackendtools/cutils -I../../../src/lisatools/cutils -c $w/LISAResponse.cu -o $w.o 2>&1 | grep -m5 error || true
-            for a in sm_80 sm_90; do echo "== $w $a"; cuobjdump -elf -arch $a $w.o | grep -A1 -E "function: " | grep -oE "function: [A-Za-z0-9_]{1,30}|register count: [0-9]+" | paste - - || true; done
+            for a in sm_80 sm_90; do echo "== $w $a"; cuobjdump -elf -arch $a $w.o | grep -oE "function: [A-Za-z0-9_]{1,30}|register count: [0-9]+" | awk '/function/ {f = $2} /count/ {if (!(f in seen)) {seen[f] = 1; print f, $3}}' | grep -E "TDI_delay|response|interp|first"; done
           done
