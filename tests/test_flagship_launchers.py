@@ -884,6 +884,35 @@ class LevelsTest(unittest.TestCase):
                     self.assertRegex(src, rf"(?m)^export {knob}=\$\{{{knob}:-{re.escape(want)}\}}")
 
 
+class NoiseSettingsCheckTest(unittest.TestCase):
+    """A run without a parent checks that the code reads its three noise settings.
+
+    It looks for their names in the text of the code, so it can refuse every run when only the
+    place of the code has changed.
+    """
+
+    @staticmethod
+    def _check(text):
+        start = text.index("# ---- PREFLIGHT: the knobs above must actually be CONSUMED")
+        return text[start:text.index("unset _DRIVER _k", start)]
+
+    def _run(self, check):
+        return subprocess.run(["bash", "-c", check], cwd=ROOT, capture_output=True, text=True)
+
+    def test_it_lets_a_run_start(self):
+        self.assertTrue(NO_PARENT)
+        for name in NO_PARENT:
+            with self.subTest(run=name):
+                out = self._run(self._check(_text(name)))
+                self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_it_refuses_a_setting_that_nothing_reads(self):
+        check = self._check(_text(NO_PARENT[0])).replace("STAGE_SKIP_NOISE_VGB", "STAGE_SKIP_NOISE_VGBX")
+        out = self._run(check)
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("STAGE_SKIP_NOISE_VGBX is not read", out.stdout)
+
+
 # ---------------------------------------------------------------------------
 def _lisatools_importable():
     try:

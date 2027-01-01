@@ -4437,12 +4437,12 @@ export MAXLOGL_PER_WALKER=${MAXLOGL_PER_WALKER:-1}
 export MAXLOGL_FREEZE_CONVERGED=${MAXLOGL_FREEZE_CONVERGED:-0}
 # ---- PREFLIGHT: the knobs above must actually be CONSUMED ------------------
 # A preflight proves the NAME resolves, not that any code path reads it. All
-# three are read by the DRIVER (not the package), with literal names, so a grep
-# of the driver source is the honest check -- and it is what catches a stale
-# checkout.
-_DRIVER=scripts/fstat_proposal/run_combined_staged.py
+# three are read by the staged run (lisatools.globalfit.staged), with literal
+# names, so a grep of its files is the honest check -- and it is what catches a
+# stale checkout.
+_DRIVER=src/lisatools/globalfit/staged
 for _k in STAGE_FORCE_NOISE_SEARCH STAGE_SKIP_NOISE_VGB 'GB_SEARCH_{N}_NOISE_MODE'; do
-  if ! grep -qF "${_k}" "${_DRIVER}"; then
+  if ! grep -rqF --include="*.py" "${_k}" "${_DRIVER}"; then
     echo "[FLAGSHIP-PREFLIGHT] REFUSING: ${_k} is not read anywhere in"
     echo "[FLAGSHIP-PREFLIGHT]   ${_DRIVER}"
     echo "[FLAGSHIP-PREFLIGHT] The exported value would be SILENTLY IGNORED and"
