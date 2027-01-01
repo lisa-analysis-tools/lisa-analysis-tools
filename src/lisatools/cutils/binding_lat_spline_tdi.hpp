@@ -143,6 +143,13 @@ class TDDenseTDIWaveformWrap : public LISATDIonTheFlyWrap {
         delete waveform;
     };
 
+    // see TDDenseTDIWaveform::sub_partner
+    inline void set_partners(array_type<int> sub_partner, array_type<std::complex<double>> partner_ratio)
+    {
+        waveform->sub_partner = return_pointer_and_check_length(sub_partner, "sub_partner", waveform->num_sub, 1);
+        waveform->partner_ratio = (cmplx*)return_pointer_and_check_length(partner_ratio, "partner_ratio", waveform->num_sub, 1);
+    }
+
     inline void run_wave_tdi_wrap(
         array_type<std::complex<double>> tdi_channels_arr,
         array_type<double> tdi_amp, array_type<double> tdi_phase, array_type<double> phi_ref,

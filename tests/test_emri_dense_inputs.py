@@ -39,8 +39,16 @@ class DenseInputsTest(unittest.TestCase):
         t = np.sort(np.concatenate([rng.uniform(t_k[0], t_k[-1], 400), t_k,
                                     t_k[-2] + rng.uniform(0, 1, 20) * (t_k[-1] - t_k[-2])]))
         tracks = harmonic_tracks_from_holder(H, integ, t, a=a, xI0=xI0, phase_only=True)
-        tk2, C, mkn, are, aim = dense_inputs_from_holder(H, integ, a=a, xI0=xI0)
+        inputs = dense_inputs_from_holder(H, integ, a=a, xI0=xI0)
+        tk2, C, mkn, are, aim = inputs
         np.testing.assert_array_equal(tk2, t_k)
+        # the harmonics with -m, -k, -n: a constant times the conjugate amplitude
+        partner, ratio = inputs.partners
+        np.testing.assert_array_equal(partner, [3, 4, -1, -2, -2])
+        for s in (0, 1):
+            np.testing.assert_array_equal(mkn[partner[s]], -mkn[s])
+            want = ratio[s] * (are[s] - 1j * aim[s])
+            np.testing.assert_allclose(are[partner[s]] + 1j * aim[partner[s]], want, rtol=1e-11, atol=0)
         self.assertEqual(len(tracks), mkn.shape[0])
         Phi = dense_phase_eval(t_k, C, t)                                   # (T, 3)
         seg = np.clip(np.searchsorted(t_k, t, side="right") - 1, 0, t_k.size - 2)

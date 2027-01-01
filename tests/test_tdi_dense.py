@@ -183,6 +183,40 @@ class TDDenseTest(unittest.TestCase):
         np.testing.assert_allclose(sum_t, np.stack([per_t[0:3].sum(axis=0), per_t[3:5].sum(axis=0)]), rtol=0,
                                    atol=1e-13 * np.abs(want).max())
 
+    def _with_partners(self, be, partners):
+        """Two templates; (3, 0, 1) and (2, 0, 1) have their (-m, -k, -n) in the list, (2, 0, 0) has not."""
+        from lisatools.detector import EqualArmlengthOrbits
+        from lisatools.response.tdiconfig import TDIConfig
+        from lisatools.response.tdionfly import TDDenseTDIonTheFly
+
+        K, rng = self.t_k.size, np.random.default_rng(4)
+        amp = (rng.normal(size=(5, K - 1, 4)) + 1j * rng.normal(size=(5, K - 1, 4))) * np.array([1.0, 1e-6, 1e-12, 1e-18])
+        ratio = np.array([0.0, 0.3 - 0.8j, 0.0, -1.7 + 0.2j, 0.0])
+        amp[2], amp[4] = ratio[1] * amp[1].conj(), ratio[3] * amp[3].conj()
+        mkn = np.array([[2, 0, 0], [3, 0, 1], [-3, 0, -1], [2, 0, 1], [-2, 0, -1]])
+        return TDDenseTDIonTheFly(
+            np.tile(np.linspace(self.t_eval[0], self.t_k[-1] + 500.0, 400), (2, 1)), np.array([0, 3, 5]), mkn,
+            np.tile(self.t_k, (2, 1)), np.full(2, K),
+            np.tile(_dense_linear(self.t_k, self._fund(self.t_k))[None], (2, 1, 1, 1)), amp.real, amp.imag,
+            amp_factor=0.5, tdi_config=TDIConfig("2nd generation", force_backend=be),
+            orbits=EqualArmlengthOrbits(force_backend=be), force_backend=be,
+            partners=(np.array([-1, 2, -2, 4, -2]), ratio) if partners else None)
+
+    def test_partners_from_one_evaluation(self):
+        """A harmonic made from the strain of its (-m, -k, -n) equals the one that is evaluated."""
+        one, both = (self._with_partners("cpu", p) for p in (False, True))
+        self.assertTrue(hasattr(both.wave_gen, "set_partners"))
+        for kw in (dict(), dict(sum_subs=True), dict(sum_subs=True, stop_taper=5000.0)):
+            a, b = (np.asarray(d.channels(self.params, **kw)) for d in (one, both))
+            self.assertTrue(np.all(np.abs(a).max(axis=(1, 2)) > 0.0))
+            np.testing.assert_allclose(b, a, rtol=0, atol=1e-12 * np.abs(a).max(), err_msg=str(kw))
+        # the ratio is used: with a wrong one the partners are wrong, the others are not
+        both.partner_ratio *= 2.0
+        both.wave_gen.set_partners(both.partner, both.partner_ratio)
+        a, b = (np.asarray(d.channels(self.params)) for d in (one, both))
+        wrong = np.abs(b - a).max(axis=(1, 2)) > 1e-3 * np.abs(a).max(axis=(1, 2))
+        np.testing.assert_array_equal(wrong, [False, False, True, False, True])
+
 
 class TDDenseGPUParityTest(TDDenseTest):
     """GPU build of the dense kernel == its CPU build (skips without a GPU backend)."""
@@ -234,6 +268,18 @@ class TDDenseGPUParityTest(TDDenseTest):
             a, b = np.asarray(a), np.asarray(b.get())
             np.testing.assert_allclose(b, a, rtol=1e-10, atol=1e-10 * np.max(np.abs(a)),
                                        err_msg=f"sum_subs={sum_subs} stop_taper={taper}")
+
+    def test_gpu_partners_equal_cpu(self):
+        """Harmonics made from the strain of their partner, GPU == CPU."""
+        import lisatools
+
+        try:
+            lisatools.get_backend("gpu")
+        except Exception:
+            self.skipTest("no GPU backend")
+        a, b = (self._with_partners(be, True).channels(self.params) for be in ("cpu", "gpu"))
+        a, b = np.asarray(a), np.asarray(b.get())
+        np.testing.assert_allclose(b, a, rtol=1e-10, atol=1e-10 * np.max(np.abs(a)))
 
 
 if __name__ == "__main__":

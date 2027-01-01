@@ -617,6 +617,21 @@ def _accumulate_harmonic_batch_loop(acc, table, tracks, tracer, n_ok, tail_td, *
     return stats
 
 
+class DenseInputs(tuple):
+    """The five arrays of :func:`dense_inputs_from_holder`, with the harmonics that come in pairs.
+
+    Attributes:
+        partners (tuple): ``(partner (S,), ratio (S,))`` as in
+            :class:`lisatools.response.tdionfly.TDDenseTDIonTheFly`.
+    """
+
+    def __new__(cls, arrays, partners=None):
+        """The tuple ``arrays``, with the attribute ``partners``."""
+        self = super().__new__(cls, arrays)
+        self.partners = partners
+        return self
+
+
 def dense_inputs_from_holder(holder, integrator, *, a, xI0):
     """Inputs of :class:`lisatools.response.tdionfly.TDDenseTDIonTheFly` for one template.
 
@@ -636,7 +651,7 @@ def dense_inputs_from_holder(holder, integrator, *, a, xI0):
         xI0 (float): Inclination cosine (``< 0`` maps to ``(-a, +1)``).
 
     Returns:
-        tuple: ``(t_k, phase_coeffs, mkn, amp_re, amp_im)``; ``t_k`` on the FEW clock.
+        DenseInputs: ``(t_k, phase_coeffs, mkn, amp_re, amp_im)``; ``t_k`` on the FEW clock.
     """
     if xI0 < 0:
         a, xI0 = -a, -xI0
@@ -662,13 +677,19 @@ def dense_inputs_from_holder(holder, integrator, *, a, xI0):
         are.append((y.real * cr[:, :, j] - y.imag * ci[:, :, j]).T)
         aim.append((y.real * ci[:, :, j] + y.imag * cr[:, :, j]).T)
         mkn.append((ms[j], ks[j], ns[j]))
+    partner, ratio = [-1] * nm, [0.0] * nm                   # partner amplitude / conj(amplitude)
     if ylms.shape[0] == 2 * nm:                              # (-1)^l Y_{l,-m} conj(A), phase -Phi
         for j in np.flatnonzero(ms != 0):
             y = ((-1.0) ** ls[j]) * ylms[nm + j]
+            if ylms[j] != 0.0:
+                partner[j], ratio[j] = len(mkn), y / np.conj(ylms[j])
+            partner.append(-2 if ylms[j] != 0.0 else -1)
+            ratio.append(0.0)
             are.append((y.real * cr[:, :, j] + y.imag * ci[:, :, j]).T)
             aim.append((-y.real * ci[:, :, j] + y.imag * cr[:, :, j]).T)
             mkn.append((-ms[j], -ks[j], -ns[j]))
-    return t_k, C, np.array(mkn, dtype=np.int32), np.array(are), np.array(aim)
+    return DenseInputs((t_k, C, np.array(mkn, dtype=np.int32), np.array(are), np.array(aim)),
+                       (np.array(partner, dtype=np.int32), np.array(ratio, dtype=complex)))
 
 
 def _dense_basis(s):
@@ -1493,7 +1514,12 @@ class EMRIDirectWDM:
         C = np.zeros((n_temp, K - 1, 3, 8))
         n_k = np.zeros(n_temp, dtype=np.int32)
         mkn, are, aim, offs, par, tk_abs, Cs = [], [], [], [0], [], [], []
-        for b, ((tk, Cb, mk, ar, ai), (psi, lam, beta)) in enumerate(items):
+        partner, ratio = [], []
+        for b, (arrays, (psi, lam, beta)) in enumerate(items):
+            tk, Cb, mk, ar, ai = arrays
+            p, r = getattr(arrays, "partners", None) or (np.full(len(mk), -1), np.zeros(len(mk)))
+            partner.append(np.where(p >= 0, p + offs[-1], p))
+            ratio.append(r)
             nk = tk.size
             tk = self.t_start + tk                                 # FEW clock -> absolute (the response's clock)
             t_k[b, :nk], t_k[b, nk:] = tk, tk[-1]
@@ -1510,7 +1536,8 @@ class EMRIDirectWDM:
         dense = TDDenseTDIonTheFly(
             t_abs, np.array(offs), np.concatenate(mkn),
             t_k, n_k, C, np.concatenate(are), np.concatenate(aim), amp_factor=EMRITDIonFly.AMP_FACTOR,
-            tdi_config=self.tdi_config, orbits=self.orbits, force_backend=self.force_backend)
+            tdi_config=self.tdi_config, orbits=self.orbits, force_backend=self.force_backend,
+            partners=(np.concatenate(partner), np.concatenate(ratio)))
         return dense, np.array(par), np.concatenate(mkn), tk_abs, Cs
 
     def _dense_response(self, items, t_grid):

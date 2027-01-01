@@ -298,6 +298,7 @@ void response_part(nb::module_ &m) {
     .def("run_wave_tdi_wrap", &TDDenseTDIWaveformWrap::run_wave_tdi_wrap, "Template-batched TDI with dense-output phases.")
     .def("run_channels_wrap", &TDDenseTDIWaveformWrap::run_channels_wrap,
          "Raw complex channels only (optionally summed over each template's harmonics).")
+    .def("set_partners", &TDDenseTDIWaveformWrap::set_partners, "Harmonics that are made together with their (-m, -k, -n).")
     .def("get_buffer_size", &TDDenseTDIWaveformWrap::get_buffer_size, "Get needed buffer size.")
     .def_rw("orbits", &TDDenseTDIWaveformWrap::orbits)
     .def_rw("tdi_config", &TDDenseTDIWaveformWrap::tdi_config)
