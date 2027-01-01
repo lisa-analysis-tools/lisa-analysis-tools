@@ -488,6 +488,9 @@ class BatchedMoveStockParityTest(unittest.TestCase):
         for psd_batch in (True, False):
             curr, state, acs, make_move, _ = self._fixture()
             move = make_move(psd_batch=psd_batch)
+            # This compares the scores. The steps along the information matrix, which few
+            # walkers take by default, would differ: the two routes make other matrices.
+            move.inner_move_kind = "stretch"
             model = SimpleNamespace(
                 analysis_container_arr=acs,
                 map_fn=map,
