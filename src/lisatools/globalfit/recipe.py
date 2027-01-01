@@ -5199,7 +5199,7 @@ class GBFillGlobalSignalGen:
 
     # -- lazy comp -------------------------------------------------------
     def _comp(self):
-        """``source_info.gb_wdm_comp``, building (and caching there) a ``GBWDMComputations`` on WDM.
+        """``source_info.gb_wdm_comp``, building (and caching there) the engine of the settings on WDM.
 
         Raises:
             NotImplementedError: No comp and a non-WDM domain.
@@ -5208,7 +5208,8 @@ class GBFillGlobalSignalGen:
         if comp is not None:
             return comp
         from lisatools.domains import WDMSettings
-        from gbgpu.gbcomps import GBWDMComputations
+
+        from .stock.erebor.gb import build_gb_wdm_comp
 
         gi = self.general_info
         si = self.source_info
@@ -5217,27 +5218,9 @@ class GBFillGlobalSignalGen:
                 "GBFillGlobalSignalGen lazy comp build is WDM-only; on FD "
                 "the branch installs its own generator handles."
             )
-        _wdm = gi.domain_settings
-        _wdm.t0 = float(getattr(gi, "data_t0", 0.0))
-        tdi_gen = 2 if getattr(si, "use_tdi2", True) else 1
-        comp = GBWDMComputations(
-            _wdm,
-            t_ref=si.t0,
-            Nt_sub=int(si.nt_sub),
-            n_pad=int(si.n_pad),
-            N_sparse=int(si.n_sparse),
-            N_cp_sig=int(si.n_cp_sig),
-            N_cp_orbit=int(si.n_cp_orbit),
-            # SINGLE-SOURCE WINDOW (2026-07-31 audit): the run's resolved
-            # data-window alpha, NOT the comp's internal FAST_WDM default --
-            # the two only agreed by coincidence of defaults. The sig-het
-            # wrapper inherits this via resolved_tukey_alpha.
-            tukey_alpha=float(getattr(gi, "window_alpha", 0.0)),
-            orbits=gi.gpu_orbits,
-            tdi_config=f"{tdi_gen}{'nd' if tdi_gen == 2 else 'st'} generation",
-            force_backend=gi.force_backend,
-            tdi_type="XYZ",
-        )
+        # The same engine as the moves build: this one is first when the state
+        # already holds binaries, and the moves then keep it.
+        comp = build_gb_wdm_comp(si, gi, branch=self.branch)
         si.gb_wdm_comp = comp  # shared with the move setup (same guard there)
         return comp
 
