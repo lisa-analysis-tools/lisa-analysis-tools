@@ -189,10 +189,11 @@ def check_data(backend, general):
         for part in (lambda content: content, lambda content: content["kwargs"]):
             # Not t0: the parts of a fit set it on the grid while they are built, to 0 or to the start
             # of the data, so it depends on which parts there are. The start is compared below.
-            numbers = {key: value for key, value in part(old).items() if np.ndim(value) == 0
-                       and not isinstance(value, dict) and key != "t0"}
-            found += [f"{key} {value} -> {part(new).get(key)}" for key, value in numbers.items()
-                      if not _same(value, part(new).get(key), 1e-9)]
+            # A limit that only one of the two grids has counts as a difference.
+            before, after = ({key: value for key, value in part(content).items() if np.ndim(value) == 0
+                              and not isinstance(value, dict) and key != "t0"} for content in (old, new))
+            found += [f"{key} {before.get(key)} -> {after.get(key)}" for key in {**before, **after}
+                      if not _same(before.get(key), after.get(key), 1e-9)]
     old, new = backend.read_record("data/source"), _data_source(general)
     if old and new:
         found += [f"{key} {old[key]} -> {new[key]}" for key in ("start", "cadence", "duration")

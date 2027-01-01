@@ -384,8 +384,12 @@ class DataTest(Folder):
         for change, words in (({"data": {"factor": 1 + 1e-5}}, "rms of the channels"),
                               ({"data": {"start": 5.0}}, "start 0.0 -> 5.0"),
                               ({"data": {"duration": 1300.0}}, "duration"),
-                              ({"domain_settings": WDMSettings(**{**_stores.GRID, "min_freq": 0.02},
-                                                               force_backend="cpu")}, "min_freq")):
+                              *(({"domain_settings": WDMSettings(**{**_stores.GRID, **limit},
+                                                                 force_backend="cpu")}, words)
+                                for limit, words in (({"min_freq": 0.02}, "min_freq 0.01 -> 0.02"),
+                                                     ({"min_freq": None}, "min_freq 0.01 -> None"),
+                                                     ({"max_freq": 0.05}, "max_freq None -> 0.05"),
+                                                     ({"min_time": 100.0}, "min_time None -> 100.0")))):
             with self.subTest(words), self.assertRaisesRegex(ValueError, words) as caught:
                 self.check(**change)
             self.assertIn("ON_OTHER_DATA=warn", str(caught.exception))
