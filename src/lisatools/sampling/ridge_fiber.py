@@ -58,7 +58,9 @@ import numpy as np
 
 from eryn.moves import RidgeGibbsMove
 
-__all__ = ["McRatioDistFiber", "GFRidgeGibbsMove", "make_gb_ridge_gibbs_move"]
+from .gb_two_groups import two_group_prior
+
+__all__ = ["McRatioDistFiber", "TwoGroupFiber", "GFRidgeGibbsMove", "make_gb_ridge_gibbs_move"]
 
 # tiny positive floor on u = Mc^{5/3} (Mc, d must be > 0; a run box floor
 # like Mc >= 1e-3, i.e. u >= 1e-5, sits far above this)
@@ -297,6 +299,41 @@ class McRatioDistFiber:
         return -0.4 * np.log(np.asarray(u, dtype=np.float64))
 
 
+class TwoGroupFiber(McRatioDistFiber):
+    """The same line of constant waveform, with the bounds of the two-group prior.
+
+    The sign of ``Kf`` is the sign of the frequency derivative and does not
+    change along the line, so a binary stays in its group: a detached one within
+    the narrow range of the ratio, a mass-transferring one in ``[-M, -1]``.
+
+    Args:
+        transform_container: As in :class:`McRatioDistFiber`.
+        prior (TwoGroupPrior): The prior on ``(f0, Mc, fdot_astro_ratio)``.
+        dist_lims (sequence of float): Distance box (kpc).
+    """
+
+    def __init__(self, transform_container, prior, dist_lims):
+        super().__init__(transform_container, prior.mc_lims, dist_lims, prior.ratio_max)
+        self.prior = prior
+
+    def fiber_bounds(self, invariants):
+        """``(u_lo, u_hi)`` of the group each row belongs to; see the base class."""
+        k_fdot = np.asarray(invariants["Kf"], dtype=np.float64)
+        k_amp = np.asarray(invariants["KA"], dtype=np.float64)
+        cut = self.prior.ratio_cut
+        detached, transferring = (np.array(lims) ** (5.0 / 3.0) for lims in (
+            self.prior.detached_mc_lims, self.prior.transferring_mc_lims))
+        with np.errstate(invalid="ignore"):
+            rising = k_fdot > 0.0
+            u_lo = np.where(rising, np.maximum(detached[0], k_fdot / (1.0 + cut)),
+                            np.maximum(transferring[0], -k_fdot / (self.ratio_max - 1.0)))
+            u_hi = np.where(rising, np.minimum(detached[1], k_fdot / (1.0 - cut)), transferring[1])
+            u_lo = np.maximum(u_lo, k_amp * self.dist_lims[0])
+            u_hi = np.minimum(u_hi, k_amp * self.dist_lims[1])
+        bad = ~(np.isfinite(k_fdot) & np.isfinite(k_amp))
+        return np.where(bad, np.nan, u_lo), np.where(bad, np.nan, u_hi)
+
+
 class GFRidgeGibbsMove(RidgeGibbsMove):
     """:class:`RidgeGibbsMove` + global-fit sub-state cold-row write-back.
 
@@ -362,7 +399,9 @@ def make_gb_ridge_gibbs_move(
     prior uses (the summed-delta ``log_prior`` update in the move relies on
     this). The prior is used as is, so a non-uniform distance prior (the 3-D
     Milky Way sky/distance prior under ``GB_USE_GALAXY_PRIOR=1``) enters the
-    acceptance correctly; the boxes below only bound the fiber interval.
+    acceptance correctly; the boxes below only bound the fiber interval. With the
+    two-group prior the bounds are those of the group of the binary
+    (:class:`TwoGroupFiber`), and ``mc_lims`` and ``ratio_max`` are not used.
 
     Called by :func:`lisatools.globalfit.recipe.build_gb_moves` (``gb_ridge_gibbs``)
     and :func:`lisatools.globalfit.recipe.build_vgb_moves` (``vgb_ridge_gibbs``,
@@ -404,7 +443,11 @@ def make_gb_ridge_gibbs_move(
             )
             move.name = "gb_ridge_gibbs"
     """
-    fiber_map = McRatioDistFiber(transform_container, mc_lims, dist_lims, ratio_max)
+    groups = two_group_prior(priors_container)
+    if groups is None:
+        fiber_map = McRatioDistFiber(transform_container, mc_lims, dist_lims, ratio_max)
+    else:
+        fiber_map = TwoGroupFiber(transform_container, groups, dist_lims)
     return GFRidgeGibbsMove(
         branch_name=branch_name,
         fiber_map=fiber_map,

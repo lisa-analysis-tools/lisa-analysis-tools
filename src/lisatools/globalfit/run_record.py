@@ -29,6 +29,7 @@ import sys
 import h5py
 import numpy as np
 
+from ..sampling.gb_two_groups import two_group_prior
 from .named_transforms import parameter_names, transform_record
 from .store_record import (
     MUST_MATCH,
@@ -416,6 +417,11 @@ def _write_branch(group, write, name, info, backend):
         write(f"{where}/waveform", to_json(waveform), "How the templates are computed, as JSON")
     if "band_edges" in group.get(f"sub_backend/{name}", ()):
         link_record(group, f"{where}/band_edges", f"sub_backend/{name}/band_edges")
+    groups = two_group_prior((setting("priors") or {}).get(name))
+    if groups is not None:
+        write(f"{where}/two_group_prior", groups.record(),
+              "The numbers of the prior on frequency, chirp mass and frequency-derivative ratio",
+              must_match=True)
     if setting("table_record"):
         write_binaries(group, name, setting("table_record"), setting("fixed_params"), write)
 

@@ -3856,7 +3856,8 @@ def build_gb_birth_distribution(*, cache_dir: str, mc_lims, A_lims,
                                 expected_band_edges=None, epoch=None,
                                 ratio_tight=None, tobs=None,
                                 seed: Optional[int] = None,
-                                peak_min_F: Optional[float] = None):
+                                peak_min_F: Optional[float] = None,
+                                groups=None):
     """Stacked grids (+ optional comb) -> floor -> RJ birth container.
 
     ``peak_min_F`` (optional, F units): the LOADING move's own peak floor.
@@ -3927,6 +3928,8 @@ def build_gb_birth_distribution(*, cache_dir: str, mc_lims, A_lims,
         tobs (float, optional): Observation span (s); required on the fdot axis.
         seed: One integer for the whole container (``None`` = entropy).
         peak_min_F: The loading move's own floor (F units), see above.
+        groups (TwoGroupPrior, optional): The run's two-group prior; the
+            chirp mass of a birth is then drawn from it (fdot axis only).
 
     Returns:
         eryn.priors.ProbDistContainer or RatioTightenedBirth or None: The RJ
@@ -4156,7 +4159,7 @@ def build_gb_birth_distribution(*, cache_dir: str, mc_lims, A_lims,
     container = make_gb_rj_birth_container(
         mix, A_lims, use_cupy=use_cupy,
         fdot_astro_ratio_max=fdot_astro_ratio_max, dist_lims=dist_lims,
-        ratio_tight=ratio_tight, tobs=tobs, mc_lims=mc_lims,
+        ratio_tight=ratio_tight, tobs=tobs, mc_lims=mc_lims, groups=groups,
     )
     # ONE reseed for the whole tree (no-op when seed is None); see the
     # ``seed`` paragraph above and fstat_proposal's reseeding block.

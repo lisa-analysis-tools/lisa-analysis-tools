@@ -166,6 +166,7 @@ def _rss_mb() -> float:
 from ..analysiscontainer import AnalysisContainer, AnalysisContainerArray
 from ..coarsewdm import CoarseWDMRuntime, CoarseWDMStatistic, compute_qeff
 from ..domains import CoarseWDMSettings, WDMSettings
+from ..sampling.gb_two_groups import two_group_prior
 from ..sensitivity import (
     CompositeSensitivityBackend,
     InstrumentNoise,
@@ -338,6 +339,44 @@ def check_store_vgb_table(stored, vgb_info, backend_path, synthetic_data=False):
         f"{source} table. This run has {len(vgb_info.fixed_params)} from the {record['source']} "
         f"table. {advice}, or start a new store."
     )
+
+
+def check_store_two_group_prior(stored, gb_info, backend_path):
+    """Refuse to continue a run with another prior on chirp mass and frequency derivative.
+
+    The samples before and after would belong to two different posteriors, and binaries of the one
+    prior can be impossible in the other.
+
+    Args:
+        stored: The part ``branches/gb/two_group_prior`` of its record. ``None`` for a store made
+            without that prior.
+        gb_info: The built ``gb`` branch (``priors``), or ``None``.
+        backend_path: Store path, quoted into the message.
+
+    Raises:
+        ValueError: One of them has the two-group prior and the other has not, or its numbers differ.
+    """
+    if gb_info is None:
+        return
+    groups = two_group_prior((getattr(gb_info, "priors", None) or {}).get("gb"))
+    if groups is None and stored is None:
+        return
+    advice = "or start a new store."
+    if groups is None:
+        what = ("it was made with the two-group prior of the galactic binaries, and this run does "
+                "not use it. Set fit.gb.two_group_prior = True (GB_TWO_GROUP_PRIOR=1)")
+    elif stored is None:
+        what = ("it was made without the two-group prior of the galactic binaries, and this run "
+                "uses it. Set fit.gb.two_group_prior = False (unset GB_TWO_GROUP_PRIOR)")
+    else:
+        new = groups.record()
+        changed = [f"{key} {stored.get(key)} -> {value}" for key, value in new.items()
+                   if stored.get(key) != value]
+        if not changed:
+            return
+        what = ("the numbers of the two-group prior of the galactic binaries have changed: "
+                f"{', '.join(changed)}. Set them as they were")
+    raise ValueError(f"Cannot resume {backend_path!r}: {what}, {advice}")
 
 
 def _leaf_moves(moves):
@@ -1485,6 +1524,9 @@ class GlobalFit:
                     check_store_branch_ndims(
                         _stored_ndims, self.curr.ndims, backend_path
                     )
+                check_store_two_group_prior(
+                    backend.read_record("branches/gb/two_group_prior"),
+                    self.curr.source_info.get("gb"), backend_path)
                 check_store_vgb_table(
                     backend.read_record("branches/vgb/binaries"), self.curr.source_info.get("vgb"), backend_path,
                     synthetic_data=getattr(self.curr.general_info, "data_mode", None) == "synthetic"
