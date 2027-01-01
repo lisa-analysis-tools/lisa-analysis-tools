@@ -31,12 +31,12 @@ abstract: >-
   source-class waveform generators, the LISA global fit pipeline, and
   JAX / CUDA / CPU backends for response and TDI machinery.
 
-# Module-specific references. Each entry's `key` is what classes pass
-# into their `module_references()` list. Keep this list flat (no
-# nesting); new references are appended.
+# Module-specific references. The `abbreviation` of an entry is what classes put
+# into their `module_references()` list (see REFERENCE in lisatools/utils/citations.py).
+# The file has to follow the schema of the Citation File Format, which GitHub and Zenodo read.
 references:
   - type: article
-    key: GlobalFitKatz2024
+    abbreviation: GlobalFitKatz2024
     title: "An efficient GPU-accelerated multi-source global fit pipeline for LISA data analysis"
     authors:
       - given-names: Michael L.
@@ -50,9 +50,11 @@ references:
       - given-names: Nikolaos
         family-names: Stergioulas
     year: 2024
-    arxiv: "2405.04690"
+    identifiers:
+      - type: other
+        value: "arXiv:2405.04690"
   - type: article
-    key: LISAResponseKatz2022
+    abbreviation: LISAResponseKatz2022
     title: "Assessing the data-analysis impact of LISA orbit approximations using a GPU-accelerated response model"
     authors:
       - given-names: Michael L.
@@ -66,9 +68,11 @@ references:
     year: 2022
     journal: "Phys. Rev. D 106, 103001"
     doi: 10.1103/PhysRevD.106.103001
-    arxiv: "2204.06633"
+    identifiers:
+      - type: other
+        value: "arXiv:2204.06633"
   - type: article
-    key: VerificationBinariesKupfer2024
+    abbreviation: VerificationBinariesKupfer2024
     title: "LISA Galactic Binaries with Astrometry from Gaia DR3"
     authors:
       - given-names: Thomas
@@ -102,5 +106,7 @@ references:
     year: 2024
     journal: "The Astrophysical Journal 963, 100"
     doi: 10.3847/1538-4357/ad2068
-    arxiv: "2302.12719"
-    note: The public table of verification binaries comes from Tables 1 and 2 of this paper (CC BY 4.0).
+    identifiers:
+      - type: other
+        value: "arXiv:2302.12719"
+    notes: The public table of verification binaries comes from Tables 1 and 2 of this paper (CC BY 4.0).
