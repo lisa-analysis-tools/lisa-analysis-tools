@@ -76,8 +76,8 @@ class EreborGeneralSettings(GeneralSettings):
     ``AllSourcesGeneralSettings`` uses ``dt=5.0`` (re-set to 2.5 s for mojito
     data), a fixed ``nf=720`` / ``nt=2160`` grid (cleared by the production
     driver, so the grid derives from ``tobs_target``),
-    ``window_tukey_alpha=0.0``, ``edge_crop_wavelets`` default 20, and the
-    coarse sidecar defaults ``COARSE_Q=8`` / ``COARSE_GPU_MODE=delayed_acceptance``).
+    ``window_tukey_alpha=0.0``, ``edge_crop_wavelets`` default 20 and
+    ``min_freq`` default 2.5e-4).
     Inherited engine fields (``Tobs``, ``domain_settings``,
     ``data_processor_class``, ``processor_init_kwargs``,
     ``sensitivity_init_kwargs``, ``fixed_psd_kwargs``, ``likelihood_source_only``,
@@ -108,10 +108,6 @@ class EreborGeneralSettings(GeneralSettings):
             (:func:`~lisatools.globalfit.communication.ranks.rank_build_seed`).
         backup_iter: Save-step cadence of the running backup copy of the store
             (1 = every save). Env ``BACKUP_ITER``. Default 1; launchers 10.
-        midit_checkpoint: Mid-iteration checkpointing (resume from inside an
-            iteration). Env ``MIDIT_CHECKPOINT``. Default ``True``; launchers 0.
-        midit_checkpoint_min_interval: Minimum seconds between mid-iteration
-            checkpoints. Env ``MIDIT_CHECKPOINT_MIN_INTERVAL``. Default 600.0.
         hot_rows_every: Keep every so many-th row of the hot temperatures of
             ``gb`` in the store, and always the latest. Env ``HOT_ROWS_EVERY``.
             Default 1 (every row); 10 is recommended for long runs.
@@ -211,7 +207,8 @@ class EreborGeneralSettings(GeneralSettings):
             (mojito data + brick found), ``True`` = required, ``False`` = stock
             levels. Env ``PSD_FROM_NOISE_FILE``.
         ldc_source_file: Sangria (LDC2) data file for ``data_mode="sangria"``.
-            Env ``LDC_SOURCE_FILE``. The default is a developer-machine path.
+            Env ``LDC_SOURCE_FILE``. Default: ``LDC2_sangria_training_v2.h5`` in
+            the working directory.
         source_types: Mojito stream classes the L1 loader reads (no env;
             ``("GB",)``). The production driver sets it from its own
             ``SOURCE_TYPES`` export (``COMBINED,GB,VGB,MBHB,EMRI,SOBHB``).
@@ -283,19 +280,10 @@ class EreborGeneralSettings(GeneralSettings):
     # the sampler's next save is a BLOCKING pickled send to that rank, so
     # once the store is large the sampler waits for the copy: 3mo v8 job 479
     # measured [SAVE] save_step 60-80 s per iteration on a 14 GB store (24%
-    # of a 5.4 min PE iteration; 0.5 s at 1.5 GB). With the mid-iteration
-    # checkpoint (MIDIT_CHECKPOINT, 600 s) covering the tail, a cadence of
-    # ~10 bounds a torn-store loss to the checkpoint interval, not 10
-    # iterations. Production scripts export BACKUP_ITER=10 (2026-09-14).
+    # of a 5.4 min PE iteration; 0.5 s at 1.5 GB). Every row still goes to
+    # the store itself; only a store damaged by a kill during a write falls
+    # back to the copy. Production scripts export BACKUP_ITER=10 (2026-09-14).
     backup_iter: int = dataclasses.field(default_factory=env_default("BACKUP_ITER", 1, int))
-    # Mid-iteration checkpointing (env MIDIT_CHECKPOINT /
-    # MIDIT_CHECKPOINT_MIN_INTERVAL; see GeneralSettings for semantics).
-    midit_checkpoint: bool = dataclasses.field(
-        default_factory=env_default("MIDIT_CHECKPOINT", True, bool)
-    )
-    midit_checkpoint_min_interval: float = dataclasses.field(
-        default_factory=env_default("MIDIT_CHECKPOINT_MIN_INTERVAL", 600.0, float)
-    )
     # Keep every so many-th row of the hot temperatures, and the latest (env HOT_ROWS_EVERY).
     hot_rows_every: int = dataclasses.field(default_factory=env_default("HOT_ROWS_EVERY", 1, int))
     # Continue a store with other data than it was made with (env ON_OTHER_DATA).
@@ -460,7 +448,7 @@ class EreborGeneralSettings(GeneralSettings):
     ldc_source_file: str = dataclasses.field(
         default_factory=env_default(
             "LDC_SOURCE_FILE",
-            "/Users/mkatz/Research/LISAanalysistools/LDC2_sangria_training_v2.h5",
+            "LDC2_sangria_training_v2.h5",
         )
     )
     source_types: typing.Tuple[str, ...] = ("GB",)
@@ -880,7 +868,7 @@ class EreborFit(StockGlobalFit):
                 "analysed band, measured to carry ~43%% of the chi^2 budget and "
                 "to bias the fitted instrument PSD by ~1.39x in amplitude. Set "
                 "MIN_FREQ >= %.6g Hz (2 * layer_df) to start at layer 2 or "
-                "above; production uses 4e-4.",
+                "above; the long runs use 2.5e-4.",
                 float(gs.min_freq), _ind_min_f, _layer_df, 2.0 * _layer_df,
             )
 

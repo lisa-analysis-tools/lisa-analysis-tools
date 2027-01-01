@@ -44,7 +44,8 @@ from lisatools.sensitivity import SensitivityMatrix
 TOL = 1e-12
 
 #: ``(Nf, Nt, dt)``: more layers than pixels and the reverse, sizes that are not powers
-#: of two, the smallest even sizes, and the production layer (720 x 5 s = 1 hour).
+#: of two, the smallest even sizes, and a layer of one hour as in production, with half as
+#: many samples (720 x 5 s here, 1440 x 2.5 s there).
 GRIDS = (
     (32, 64, 5.0),
     (64, 32, 2.5),
@@ -213,17 +214,13 @@ class WDMTransformCPUTest(unittest.TestCase):
         norm = float(inner_product(fd_a, fd_a, psd=fd_noise))
         self.assertLess(abs(got - want) / norm, TOL)
 
-    # ---- known gap
+    # ---- what the constructor refuses
 
-    @unittest.expectedFailure
-    def test_an_odd_number_of_layers_is_refused(self):
-        """Not implemented: ``WDMSettings`` accepts an odd ``Nf`` and loses energy silently.
-
-        ``7 x 16`` is off by 4 per cent in energy. Remove the decorator when the
-        constructor checks that both sizes are even.
-        """
-        with self.assertRaises((ValueError, AssertionError)):
-            self.grid(7, 16, 1.0)
+    def test_an_odd_size_is_refused(self):
+        """A ``7 x 16`` grid would lose 4 per cent of the energy without a word."""
+        for Nf, Nt in ((7, 16), (16, 7), (1, 16), (0, 16), (16.5, 16)):
+            with self.subTest(Nf=Nf, Nt=Nt), self.assertRaisesRegex(ValueError, "even number"):
+                self.grid(Nf, Nt, 1.0)
 
 
 @unittest.skipUnless(gpu_available, "needs a GPU")

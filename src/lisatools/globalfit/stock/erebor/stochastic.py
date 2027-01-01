@@ -33,6 +33,7 @@ from ...hdfbackend import ModuleSubBackend
 from ...state import ModuleSubState
 from ...loginfo import init_logger
 from ..base import env_default
+from ...moves.eigen_refresh import eigen_info_route
 
 
 @dataclasses.dataclass
@@ -65,8 +66,15 @@ class SGWBSettings(Settings):
         inner_move_kind: PSDMove inner proposal, ``"eigen"`` or ``"stretch"``;
             ``None`` resolves from the walker count. Env
             ``SGWB_INNER_MOVE_KIND``.
-        eigen_refresh_every: Proposes between eigen-table refreshes. Env
-            ``SGWB_EIGEN_REFRESH``. Default 10.
+        eigen_refresh_every: Proposals of this branch's move between two builds of
+            its eigen tables (the first proposal always builds them), whatever
+            method ``eigen_info`` names. Env ``SGWB_EIGEN_REFRESH``. Default 10.
+        eigen_info: How the information matrix behind the eigen tables is built:
+            ``"expected"``, the expected information matrix of the noise model
+            (old spelling ``"fisher"``), or ``"ll"``, second differences of the log
+            likelihood (also the fallback on an error).
+            Env ``SGWB_EIGEN_INFO``. Default ``"ll"``. See
+            :func:`~lisatools.globalfit.moves.eigen_refresh.eigen_info_route`.
         eigen_eps_rel: Finite-difference step of the information matrix, as a
             fraction of each prior-box width. Env ``SGWB_EIGEN_EPS_REL``.
             Default 1e-4.
@@ -103,6 +111,9 @@ class SGWBSettings(Settings):
     )
     eigen_refresh_every: int = dataclasses.field(
         default_factory=env_default("SGWB_EIGEN_REFRESH", 10, int)
+    )
+    eigen_info: str = dataclasses.field(
+        default_factory=env_default("SGWB_EIGEN_INFO", "ll", eigen_info_route)
     )
     eigen_eps_rel: float = dataclasses.field(
         default_factory=env_default("SGWB_EIGEN_EPS_REL", 1e-4, float)

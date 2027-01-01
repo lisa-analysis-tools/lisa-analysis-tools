@@ -40,10 +40,10 @@ verifies it first with :meth:`ModuleSubState.check_cold_row` (env
 The module-level ``ensure_*`` helpers backfill / validate the ``band_info``
 record families on a fresh start and on resume
 (:meth:`GBState.initialize_band_information`); the per-walker families are
-switched by GB settings (``GB_SEARCH_BAND_SHUTOFF_PER_WALKER``, ON in the
-9mo/12mo runs; ``GB_LEAF_CAP_PER_WALKER`` and ``GB_SEARCH_STAGE_PER_WALKER``,
+switched by GB settings (``GB_SEARCH_BAND_SHUTOFF_PER_WALKER``, on by
+default; ``GB_LEAF_CAP_PER_WALKER`` and ``GB_SEARCH_STAGE_PER_WALKER``,
 off). :func:`make_cap_edges` builds the leaf-cap cell grid (``GB_CAP_DIVISOR``
-/ ``GB_CAP_STAGGER``; the runs use 1 / staggered).
+/ ``GB_CAP_STAGGER``; default 1 / staggered).
 """
 
 import logging
@@ -964,8 +964,8 @@ def ensure_search_shutoff_fields(band_info: dict, num_bands: int,
     cannot trust must never freeze a band the search still needs. Every
     path that installs or restores the valve also backfills its window
     (:func:`ensure_search_shutoff_window`) and the window-rule stamp
-    (:func:`ensure_valve_window_rule`). ON in the 9mo/12mo runs
-    (``GB_SEARCH_BAND_SHUTOFF_PER_WALKER=1``, code default off).
+    (:func:`ensure_valve_window_rule`). On in the stock GB settings
+    (``GB_SEARCH_BAND_SHUTOFF_PER_WALKER``, default 1).
 
     Args:
         band_info (dict): The band-info record, modified in place (the
@@ -1830,7 +1830,7 @@ class GBState(ModuleSubState):
 
     def ensure_source_uid(self) -> np.ndarray:
         """The per-leaf source IDs, allocated (all ``-1``) on an instance that
-        predates them (e.g. an older mid-iteration checkpoint pickle)."""
+        predates them (e.g. a state pickled by an older version)."""
         uid = getattr(self, "source_uid", None)
         if uid is None or uid.shape != self.inds.shape:
             uid = self.source_uid = np.full(self.inds.shape, -1, dtype=np.int64)

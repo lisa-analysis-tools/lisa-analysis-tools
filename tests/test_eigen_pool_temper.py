@@ -878,7 +878,7 @@ class KnobTest(unittest.TestCase):
         with _env():
             self.assertEqual((mv._eigen_adapt_pool(), mv._eigen_temper_sigmas()), (True, True))
 
-    def test_the_settings_fields_default_off_and_read_the_env(self):
+    def test_the_settings_fields_default_on_and_read_the_env(self):
         from lisatools.globalfit.stock.erebor import source_runtime as sr
         from lisatools.globalfit.stock.erebor.emri import EMRISettings
         from lisatools.globalfit.stock.erebor.mbh import MBHSettings
@@ -892,11 +892,11 @@ class KnobTest(unittest.TestCase):
                 for attr, knob, _ in self.KNOBS:
                     with self.subTest(cls=cls.__name__, attr=attr):
                         with _env():
-                            self.assertIs(getattr(cls(), attr), False)
-                        with _env(**{f"{branch.upper()}_{knob}": "1"}):
+                            self.assertIs(getattr(cls(), attr), True)
+                        with _env(**{f"{branch.upper()}_{knob}": "0"}):
                             s = cls()
-                        self.assertIs(getattr(s, attr), True)
-                        self.assertIs(getattr(pickle.loads(pickle.dumps(copy.deepcopy(s))), attr), True)
+                        self.assertIs(getattr(s, attr), False)
+                        self.assertIs(getattr(pickle.loads(pickle.dumps(copy.deepcopy(s))), attr), False)
 
     def test_the_stock_build_stamps_the_fields_onto_the_move(self):
         from lisatools.globalfit.stock.erebor import source_runtime as sr

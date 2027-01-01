@@ -14,7 +14,7 @@ in ``source_search``, every cycle of ``gb_search_1`` / ``gb_search_2`` and in ``
 The window and batch sizes come from the ``SourceMBHSettings`` fields
 ``MBH_BATCH_MAX_SIZE`` (8), ``MBH_WINDOW_BEFORE_DAYS`` (90), ``MBH_WINDOW_AFTER_DAYS``
 (10), ``MBH_WINDOW_PAD_DAYS`` (4) and ``MBH_WINDOW_MARGIN_DAYS`` (1), converted to
-seconds by ``resolve_mbh_batched_cfg`` (``MBH_WINDOW_DECIMATE``, default 1, launchers 2,
+seconds by ``resolve_mbh_batched_cfg`` (``MBH_WINDOW_DECIMATE``
 sets the windowed generator's sampling, not the move). Entry points:
 :class:`MBHBatchedLikeMove` and :func:`mbh_window_layers`.
 

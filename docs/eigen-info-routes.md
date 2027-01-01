@@ -13,10 +13,10 @@ Three proposal families need an information matrix:
 - **Add/remove source branches** (SOBBH / EMRI / MBH,
   `addremovemove.py::ResidualAddOneRemoveOneMove`): one eigen table
   `(axes, sigmas)` per leaf for the eryn `EigenAxisMove` inner move, rebuilt
-  every `{BRANCH}_EIGEN_REFRESH` leaf visits.
+  every `{BRANCH}_EIGEN_REFRESH` proposals of the branch's move.
 - **Noise branches** (psd / galfor / sgwb, `psdmove.py::PSDMove`): per-branch
   eigen tables for the same inner move, rebuilt every `{P}_EIGEN_REFRESH`
-  proposes.
+  proposals.
 
 In all three the matrix only shapes a proposal that is **frozen and symmetric
 between refreshes**, so every route is valid Metropolis-Hastings; the routes
@@ -28,16 +28,16 @@ without an attached lookup table GBGPU raises, so it always goes with
 
 ## At a glance
 
-| Family | Default (code) | Other route | How to select | Fallback | Status 2026-10-06 |
+| Family | Default | Other route | How to select | Fallback | Status 2026-10-06 |
 |---|---|---|---|---|---|
-| GB in-model factor | the chunked delegate's matrix; with `SIGHET_INFOMAT=1` + `GB_INFOMAT_PER_BLOCK=1` (set in the v9 launchers) sig-het second differences of lnL per block | **lookup Gram** `<dh_a\|dh_b>` (GBGPU) + **host factor cache** | `SIGHET_INFOMAT_ENGINE=lookup` (needs `SIGHET_REF_BUILD=lookup`), `GB_CHOL_CACHE=1` | cache error: cache disabled AND `SIGHET_INFOMAT_ENGINE` unset, direct per-block factors resume | **Production**: on in the 6mo / 1yr v9 launchers; healthy on the cluster since 6mo job 738 |
-| SOBBH / EMRI / MBH eigen tables | `"ll"`: likelihood second differences | `"gram"`: Gram matrix of the move's own templates | `{BRANCH}_EIGEN_INFO=gram` | Gram error: the ll route | **Launcher default** (`gram`) in the 6mo / 1yr / 9mo v9 launchers since 2026-10-07 (V9-30, Mike's production line; `ll` on the line restores the second differences); CPU-validated, first GPU run = the first launch on those defaults |
-| SOBBH / EMRI / MBH step SCALE (after either route above) | the information-matrix sigma | **adapted from the chain**: per-axis robust width of the leaf's rung ensemble, floor = the matrix sigma, axes kept (2026-10-14) | `{BRANCH}_EIGEN_AXIS_ADAPT=1` | adaptation error: the information-matrix table | Code default OFF; CPU-tested only, no run yet |
-| SOBBH / EMRI / MBH adaptation buffer (walker-block fan-out) | the rank's own walkers | **pooled**: the union of every walker's rung ensemble, shipped by the head per propose (2026-10-15) | `{BRANCH}_EIGEN_ADAPT_POOL=1` (with `{BRANCH}_EIGEN_AXIS_ADAPT=1`) | no shipped sample yet: the own buffer | Code default OFF; CPU-tested only, no run yet |
-| SOBBH / EMRI / MBH step per RUNG | the cold sigma at every rung | **tempered**: rung `k` steps `sigma / sqrt(beta_k)`, capped (2026-10-15) | `{BRANCH}_EIGEN_TEMPER_SIGMAS=1` | no ladder: the cold sigma | Code default OFF; CPU-tested only, no run yet |
-| SOBBH / EMRI / MBH step per AXIS from its acceptance | the adapted (or information-matrix) sigma | **acceptance-tuned**: an axis with cold acceptance < 0.1 over a refresh window is halved (floor = the matrix sigma), > 0.5 doubled (ceiling = the adapted width) (2026-10-18) | `{BRANCH}_EIGEN_AXIS_ACC_TUNE=1` (`_ACC_LOG=1` for the per-axis log alone) | controller error: the untuned table | Code default OFF; launchers: EMRI tune + log, MBH / SOBBH log only; CPU-tested only |
-| SOBBH / EMRI / MBH cross-walker jump | none (the walkers never exchange states in PE) | **difference jump** `x + gamma (x_a - x_b)`, partners = the other walker group's start-of-propose states, groups alternating by iteration (2026-10-18) | `{BRANCH}_DE_JUMP_MIX` (stack weight), `_DE_JUMP_MODE_FRAC` | no pool / no partner: the eigen move | Code default 0; launchers: EMRI 0.2; CPU-tested only |
-| PSD / galfor (/ sgwb) eigen tables | `"ll"`: likelihood second differences | `"fisher"`: expected Fisher of the noise covariance | `{PSD,GALFOR,SGWB}_EIGEN_INFO=fisher` | Fisher error: the ll route | **Launcher default** (`fisher` for PSD and GALFOR) in the 6mo / 1yr / 9mo v9 launchers since 2026-10-07 (V9-30); CPU-validated, first GPU run = the first launch on those defaults |
+| GB in-model factor | **lookup Gram** `<dh_a\|dh_b>` (GBGPU) + **host factor cache** | the chunked delegate's matrix; with `SIGHET_INFOMAT=1` sig-het second differences of lnL per block | `SIGHET_INFOMAT_ENGINE=default`, `GB_CHOL_CACHE=0` | cache error: cache disabled AND `SIGHET_INFOMAT_ENGINE` unset, direct per-block factors resume | **Production**: on in the 6mo / 1yr v9 launchers; healthy on the cluster since 6mo job 738 |
+| SOBBH / EMRI / MBH eigen tables | `"gram"`: Gram matrix of the move's own templates | `"ll"`: likelihood second differences | setting `eigen_info`, env `{BRANCH}_EIGEN_INFO=ll` | Gram error, or a move without batched templates: the ll route | Default since 2.0 (the launchers' value since 2026-10-07, V9-30) |
+| SOBBH / EMRI / MBH step SCALE (after either route above) | the information-matrix sigma | **adapted from the chain**: per-axis robust width of the leaf's rung ensemble, floor = the matrix sigma, axes kept (2026-10-14) | `{BRANCH}_EIGEN_AXIS_ADAPT=1` | adaptation error: the information-matrix table | Default ON since 2.0 (the launchers' value before) |
+| SOBBH / EMRI / MBH adaptation buffer (walker-block fan-out) | the rank's own walkers | **pooled**: the union of every walker's rung ensemble, shipped by the head per propose (2026-10-15) | `{BRANCH}_EIGEN_ADAPT_POOL=1` (with `{BRANCH}_EIGEN_AXIS_ADAPT=1`) | no shipped sample yet: the own buffer | Default ON since 2.0 (the launchers' value before) |
+| SOBBH / EMRI / MBH step per RUNG | the cold sigma at every rung | **tempered**: rung `k` steps `sigma / sqrt(beta_k)`, capped (2026-10-15) | `{BRANCH}_EIGEN_TEMPER_SIGMAS=1` | no ladder: the cold sigma | Default ON since 2.0 (the launchers' value before) |
+| SOBBH / EMRI / MBH step per AXIS from its acceptance | the adapted (or information-matrix) sigma | **acceptance-tuned**: an axis with cold acceptance < 0.1 over a refresh window is halved (floor = the matrix sigma), > 0.5 doubled (ceiling = the adapted width) (2026-10-18) | `{BRANCH}_EIGEN_AXIS_ACC_TUNE=1` (`_ACC_LOG=1` for the per-axis log alone) | controller error: the untuned table | Default ON since 2.0 (the launchers' value before) |
+| SOBBH / EMRI / MBH cross-walker jump | none (the walkers never exchange states in PE) | **difference jump** `x + gamma (x_a - x_b)`, partners = the other walker group's start-of-propose states, groups alternating by iteration (2026-10-18) | `{BRANCH}_DE_JUMP_MIX` (stack weight), `_DE_JUMP_MODE_FRAC` | no pool / no partner: the eigen move | Default since 2.0: EMRI and SOBBH 0.2, MBH 0.1 (the launchers' values before) |
+| PSD / galfor (/ sgwb) eigen tables | `"expected"`: expected information matrix of the noise covariance (sgwb: `"ll"`) | `"ll"`: likelihood second differences | setting `eigen_info`, env `{PSD,GALFOR,SGWB}_EIGEN_INFO=ll` | any error: the ll route | Default since 2.0 for PSD and GALFOR (the launchers' value since 2026-10-07, V9-30). `fisher` is the old spelling of `expected` |
 
 ## GB in-model factors: the lookup Gram and `GB_CHOL_CACHE`
 
@@ -50,7 +50,7 @@ routes, in the order GBGPU's `GBSignalHetComputations.information_matrix`
 takes them:
 
 1. **`SIGHET_INFOMAT_ENGINE=lookup`** (GBGPU f8073ce, env read on every call):
-   the Gram (expected Fisher) `<dh_a|dh_b>` from 2 lookup-table fills per
+   the Gram matrix `<dh_a|dh_b>` from 2 lookup-table fills per
    parameter and one contraction against the walker's inverse-covariance rows
    (`GBLookupComputations.information_matrix`). f0 / fdot steps are
    `1e-4/Tobs` and `1e-4/Tobs^2`: the chunked defaults move the phase by only
@@ -140,9 +140,9 @@ only).
 
 1. an `eigen_table_builder` installed from the branch Settings'
    `info_matrix_gen` (custom; overrides everything);
-2. **`"gram"`** when `{BRANCH}_EIGEN_INFO=gram` (move attribute `eigen_info`)
-   and the move implements `_gram_templates`;
-3. **`"ll"`** (default): second differences of the move's own `compute_like`
+2. **`"gram"`** when `eigen_info` is `gram` (the default of MBH, EMRI and
+   SOBBH) and the move implements `_gram_templates`;
+3. **`"ll"`**: second differences of the move's own `compute_like`
    at `{BRANCH}_EIGEN_EPS_REL` (1e-4) of the prior box, shaped by
    `{BRANCH}_EIGEN_SCOPE` (`walker_max`: one table at the max-lnL cold walker;
    `per_walker`: one per (temperature, walker) point). A failed ll build gives
@@ -544,17 +544,17 @@ controller 0, with the dead axes' cold acceptance 0.06 / 0.15 -> 0.32 /
 0.38; + the jump 70-98, each walker 39-60 % of the time in the second
 island.
 
-## Noise branches: `{PSD,GALFOR}_EIGEN_INFO=fisher`
+## Noise branches: `{PSD,GALFOR}_EIGEN_INFO=expected`
 
 `PSDMove._refresh_eigen_tables` expands at the points `{P}_EIGEN_SCOPE` picks
 (`cold_per_walker`, the default: each walker's cold row, shared up its ladder
 with tempered sigmas; `per_temp`: every rung at walker 0) and takes, per
 branch:
 
-- **`"ll"`** (default): second differences of the noise likelihood through
+- **`"ll"`**: second differences of the noise likelihood through
   `compute_psd_rows`, step `{P}_EIGEN_EPS_REL` (1e-4) of the box.
-- **`"fisher"`** (`PSDMove._noise_fisher`, move attribute `eigen_info`, env per
-  branch): the expected Fisher
+- **`"expected"`** (the default of PSD and GALFOR; old spelling `"fisher"`;
+  `PSDMove._noise_fisher`): the expected information matrix
 
       F_ij = kappa * sum_pix Tr(C^-1 dC/dx_i C^-1 dC/dx_j)
 
@@ -570,7 +570,7 @@ Accuracy (CPU, the synthetic noise_only fit, residual drawn from `C(x0)`, 60k
 pixels): psd diagonal within 0.6 % of the observed curvature; galfor (loud)
 alpha / f_1 within 4 %, while the observed curvature of fk / f_2 is negative
 on the same draw. Tests: `tests/test_psd_move_batched.py::NoiseFisherTest`
-(psd and galfor; `SGWB_EIGEN_INFO=fisher` runs the same code but has no test);
+(psd and galfor; `SGWB_EIGEN_INFO=expected` runs the same code but has no test);
 the ll route: `tests/test_psd_eigen_inner.py`.
 
 Related (LAT 290c1902): the PSD_BATCH scorer now folds galfor / SGWB with the
@@ -588,37 +588,39 @@ lines use them: `{BRANCH}_EIGEN_REFRESH` seeds `eigen_refresh_every` and
 | Env knob | Attribute | Code default | 6mo / 1yr / 9mo v9 launchers |
 |---|---|---|---|
 | `SIGHET_INFOMAT` | (GBGPU env) | off | `1` |
-| `GB_INFOMAT_PER_BLOCK` | move `infomat_per_block` | `0` (VGB: always on) | `1` |
-| `SIGHET_REF_BUILD` | GB / VGB Settings `sighet_ref_build` | `fd` | `lookup` |
-| `SIGHET_ANCHOR_ENGINE` | GB / VGB Settings `sighet_anchor_engine` | `chunked` | `lookup` |
-| `SIGHET_INFOMAT_ENGINE` | (GBGPU env) | unset | `lookup` (set-empty on the launch line turns it off) |
-| `GB_CHOL_CACHE` | (env, `gb_chol_cache.py`) | `0` | `1` |
+| `GB_INFOMAT_PER_BLOCK` | GB Settings field + move `infomat_per_block` | `1` (VGB: always on) | `1` |
+| `SIGHET_REF_BUILD` | GB / VGB Settings `sighet_ref_build` | `lookup` | `lookup` |
+| `SIGHET_ANCHOR_ENGINE` | GB / VGB Settings `sighet_anchor_engine` | `lookup` | `lookup` |
+| `SIGHET_INFOMAT_ENGINE` | GB / VGB Settings `sighet_infomat_engine`; GBGPU reads the variable itself, so the move sets it for each call | `lookup` | `lookup` (needs `SIGHET_REF_BUILD=lookup`) |
+| `GB_CHOL_CACHE` | GB Settings field + move `chol_cache` | `1` | `1` |
 | `GB_CHOL_CACHE_EVERY` / `_TOL` / `_WINDOW` / `_BATCH` | (env) | `40` / `5` / `32` / `4096` | `40` / `5` / default / default |
 | `GB_CHOL_CACHE_UID` | (env, `gb_chol_cache.py`; rollback switch) | `1` (per-source IDs) | not set (`0` = coordinate matching for every source, the pre-ID cache) |
-| `{SOBBH,EMRI,MBH}_EIGEN_INFO` | move `eigen_info` | `ll` | `gram` (default since 2026-10-07, V9-30; `${K:-gram}`) |
+| `{BRANCH}_EIGEN_REFRESH` | Settings field + move `eigen_refresh_every` | `10` for every branch | `10` |
+| `{SOBBH,EMRI,MBH}_EIGEN_INFO` | Settings field + move `eigen_info` | `gram` | `gram` |
 | `{SOBBH,EMRI,MBH}_EIGEN_GRAM_TARGET` | move `eigen_gram_target` | `1e-3` | not set |
 | `{SOBBH,EMRI,MBH}_EIGEN_GRAM_EPS_REL` | move `eigen_gram_eps_rel` | `{BRANCH}_EIGEN_EPS_REL` | not set |
 | `{SOBBH,EMRI,MBH}_EIGEN_EPS_REL` | move `eigen_eps_rel` | `1e-4` | not set |
-| `{SOBBH,EMRI,MBH}_EIGEN_AXIS_ADAPT` | Settings field + move `eigen_axis_adapt` | `False` (tables bit-identical) | not set as of 2026-10-14 (the coordinator adds the exports) |
+| `{SOBBH,EMRI,MBH}_EIGEN_AXIS_ADAPT` | Settings field + move `eigen_axis_adapt` | `True` | `1` |
 | `{SOBBH,EMRI,MBH}_EIGEN_ADAPT_VISITS` | move `eigen_adapt_visits` | `50` (ring-buffer length, visits) | not set |
 | `{SOBBH,EMRI,MBH}_EIGEN_ADAPT_MIN_VISITS` | move `eigen_adapt_min_visits` | `10` | not set |
 | `{SOBBH,EMRI,MBH}_EIGEN_ADAPT_MAX_FACTOR` | Settings field + move `eigen_adapt_max_factor` | `100` (inert unless `_EIGEN_AXIS_ADAPT` is on; `<= 0` / `inf` = no cap) | not set as of 2026-10-15 (the coordinator adds the exports) |
-| `{SOBBH,EMRI,MBH}_EIGEN_ADAPT_POOL` | Settings field + move `eigen_adapt_pool` | `False` (per-rank buffer, bit-identical) | not set as of 2026-10-15 (the coordinator adds the exports) |
-| `{SOBBH,EMRI,MBH}_EIGEN_TEMPER_SIGMAS` | Settings field + move `eigen_temper_sigmas` | `False` (cold sigma at every rung, bit-identical) | not set as of 2026-10-15 (the coordinator adds the exports) |
-| `{SOBBH,EMRI,MBH}_EIGEN_AXIS_ACC_LOG` | Settings field + move `eigen_axis_acc_log` | `False` (telemetry only) | `1` for all three (2026-10-18) |
-| `{SOBBH,EMRI,MBH}_EIGEN_AXIS_ACC_TUNE` | Settings field + move `eigen_axis_acc_tune` | `False` (bit-identical) | EMRI / MBH / SOBBH `1` (2026-10-18; MBH and SOBBH the same day, "do this for the other sources": MBH's pooled adaptation had dropped its cold acceptance to 0.07-0.21) |
+| `{SOBBH,EMRI,MBH}_EIGEN_ADAPT_POOL` | Settings field + move `eigen_adapt_pool` | `True` | `1` |
+| `{SOBBH,EMRI,MBH}_EIGEN_TEMPER_SIGMAS` | Settings field + move `eigen_temper_sigmas` | `True` | `1` |
+| `{SOBBH,EMRI,MBH}_EIGEN_AXIS_ACC_LOG` | Settings field + move `eigen_axis_acc_log` | `True` (telemetry only) | `1` for all three (2026-10-18) |
+| `{SOBBH,EMRI,MBH}_EIGEN_AXIS_ACC_TUNE` | Settings field + move `eigen_axis_acc_tune` | `True` | EMRI / MBH / SOBBH `1` (2026-10-18; MBH and SOBBH the same day, "do this for the other sources": MBH's pooled adaptation had dropped its cold acceptance to 0.07-0.21) |
 | `{SOBBH,EMRI,MBH}_EIGEN_AXIS_ACC_MIN` / `_MAX` / `_FACTOR` | Settings fields + move `eigen_axis_acc_min` / `_max` / `_factor` | `0.1` / `0.5` / `2` | EMRI `0.1` / `0.5` / `2` |
-| `{SOBBH,EMRI,MBH}_DE_JUMP_MIX` | Settings field `de_jump_mix` -> the inner-move stack | `0` (not in the stack) | EMRI `0.2`, SOBBH `0.2` (bimodal masses on leaves 0/1), MBH `0.1` (2026-10-18) |
+| `{SOBBH,EMRI,MBH}_DE_JUMP_MIX` | Settings field `de_jump_mix` -> the inner-move stack | EMRI `0.2`, SOBBH `0.2`, MBH `0.1` | EMRI `0.2`, SOBBH `0.2` (bimodal masses on leaves 0/1), MBH `0.1` (2026-10-18) |
 | `{SOBBH,EMRI,MBH}_DE_JUMP_MODE_FRAC` | Settings field `de_jump_mode_frac` | `0.5` | EMRI `0.5` |
-| `{PSD,GALFOR,SGWB}_EIGEN_INFO` | PSDMove `eigen_info` | `ll` | `fisher` for PSD and GALFOR (default since 2026-10-07, V9-30; `${K:-fisher}`); SGWB not set |
+| `{PSD,GALFOR,SGWB}_EIGEN_INFO` | Settings field + PSDMove `eigen_info` | `expected` for PSD and GALFOR, `ll` for SGWB | `expected` for PSD and GALFOR (written `fisher`, the old spelling); SGWB not set |
 | `{PSD,GALFOR,SGWB}_EIGEN_EPS_REL` | Settings / PSDMove `eigen_eps_rel` | `1e-4` | not set |
 
-The `eigen_info` / `eigen_gram_*` move attributes are constructor kwargs too;
-`None` (the default) defers to the env knob, read when the table is built, so
-an attribute set on a live move wins. Unlike `eigen_eps_rel` /
-`eigen_refresh_every` they are not Settings fields: set them on the launch
-line (env) or on the built move. The same holds for `eigen_adapt_visits` /
-`eigen_adapt_min_visits`. `eigen_axis_adapt` is also a field of the
+`eigen_info` and `eigen_refresh_every` resolve like every setting: a value you
+set, then the env knob, then the default. A move built by hand, without a settings
+block, reads the env knob and then falls back to `ll`; it looks when the table is
+built, so an attribute set on a live move wins.
+The `eigen_gram_*` move attributes are constructor kwargs only: set them on the
+launch line (env) or on the built move. The same holds for
+`eigen_adapt_visits` / `eigen_adapt_min_visits`. `eigen_axis_adapt` is also a field of the
 EMRI / MBH / SOBBH Settings, handed to the move by `SingleSourcePEBuilder`
 like `eigen_table_scope`. `eigen_adapt_pool`, `eigen_temper_sigmas`,
 `eigen_adapt_max_factor` and (2026-10-18) `eigen_axis_acc_log` / `_tune` /

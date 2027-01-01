@@ -3,7 +3,8 @@
 The windowed generator comes from the stock builder (``get_mbh_windowed_gen``,
 ``MBH_LIKELIHOOD=batched``) with the 9-month settings (modes, tolerances, response order,
 a window lattice of twice the data step), on a 15-day grid with the production layer
-(1 hour) and data step (5 s). To fit a laptop the window is 2 days before the merger and 1
+(1 hour). The data step is 5 s here and 2.5 s in production, so the window lattice is 10 s
+here and 5 s there. To fit a laptop the window is 2 days before the merger and 1
 after, instead of 90 and 10, with shorter margins. The residual is noise drawn from the production
 noise model plus time-domain tones. The epoch of the merger times is off the data lattice,
 so its snapping is included.

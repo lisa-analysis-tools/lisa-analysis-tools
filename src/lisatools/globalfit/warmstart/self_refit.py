@@ -1240,7 +1240,7 @@ def _parent_warm_start(gb) -> str:
 def make_warm_self_hook(curr, *, store_path: typing.Optional[str] = None):
     """The saver's :class:`WarmSelfHook`, or ``None`` when the saver does not build.
 
-    Off unless ``GBSettings.warm_self`` (``GB_WARM_SELF=1``) AND the run has
+    Off unless ``GBSettings.warm_self`` (``GB_WARM_SELF``, default 1) AND the run has
     a parent warm start (``warm_start_components`` /
     ``GB_WARM_START_COMPONENTS``): the self epochs only feed the warm moves,
     which exist only with one. Also off when ``warm_self_at_entry``

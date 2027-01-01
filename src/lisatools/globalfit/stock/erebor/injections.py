@@ -27,6 +27,7 @@ from typing import Optional, Sequence
 
 import numpy as np
 
+from lisatools.detector import EqualArmlengthOrbits
 from lisatools.domains import (
     FDSettings,
     TDSettings,
@@ -41,7 +42,9 @@ from lisatools.sensitivity import (
     CompositeSensitivityBackend,
     CompositeSensitivityMatrix,
     GalacticForeground,
+    UnequalArmInstrumentNoise,
     generate_correlated_instrument_noise_td,
+    link_delays_of_span,
 )
 from lisatools.stochastic import FittedHyperbolicTangentGalacticForeground
 from lisatools.utils.constants import YRSID_SI
@@ -452,7 +455,6 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
     ):
         from gbgpu.gbcomps import GBFDComputations
 
-        from lisatools.detector import EqualArmlengthOrbits
         from lisatools.domains import FDSettings
 
         params = np.atleast_2d(injection_params).astype(np.float64)
@@ -1407,6 +1409,9 @@ class L1ProcessingStepWithSyntheticNoise(L1ProcessingStep):
         mbh_phenom_kwargs: Extra :func:`~.wrappers.get_mbh_phenom_wave_gen`
             kwargs for synthesized MBH streams (so they match the branch
             template).
+        unequal_arm: Draw the synthetic noise with the arm lengths of the data's
+            orbits (see :func:`~lisatools.sensitivity.link_delays_of_span`).
+            Default ``False``: equal arms.
         source_types: Explicit stream list, used verbatim (upper-cased);
             ``None`` derives it from the non-empty ``source_ids`` classes.
 
@@ -1447,6 +1452,7 @@ class L1ProcessingStepWithSyntheticNoise(L1ProcessingStep):
         synth_force_backend: str = "cpu",
         mbh_phenom_kwargs: Optional[dict] = None,
         source_types: Optional[list] = None,
+        unequal_arm: bool = False,
     ):
         if add_instrument_noise not in (False, True, "synthetic", "mojito"):
             raise ValueError(
@@ -1527,6 +1533,8 @@ class L1ProcessingStepWithSyntheticNoise(L1ProcessingStep):
                 Soms_d=noise_soms_d, Sa_a=noise_sa_a,
                 tdi_generation=tdi_generation, seed=noise_seed,
                 model_name=noise_model_name,
+                ltts=link_delays_of_span(self.orbits, grid.t0, N * self.dt)
+                if unequal_arm else None,
             )
             combined = combined + np.asarray(
                 place_td_signal_on_grid(noise_td[:nch], grid).arr
@@ -1714,7 +1722,9 @@ class SyntheticDataProcessor(BaseProcessingStep):
             the MBH and SOBBH rows (the EMRI rows are ecliptic, whatever the
             orbits). Default ``None``:
             :class:`~lisatools.detector.EqualArmlengthOrbits` in ICRS, as in
-            the stock fits.
+            the stock fits. With ``unequal_arm`` the noise has their arm lengths.
+        unequal_arm: Draw the noise with the arm lengths of the orbits, as the fit
+            models it. Default ``False``: equal arms.
 
     Raises:
         ValueError: ``add_instrument_noise="mojito"``.
@@ -1749,6 +1759,7 @@ class SyntheticDataProcessor(BaseProcessingStep):
         annual_phase0: float = 0.0,
         tdi_generation: int = 2,
         orbits=None,
+        unequal_arm: bool = False,
     ):
         from lisatools.detector import EqualArmlengthOrbits
 
@@ -1806,6 +1817,8 @@ class SyntheticDataProcessor(BaseProcessingStep):
                 Soms_d=noise_soms_d, Sa_a=noise_sa_a,
                 tdi_generation=tdi_generation, seed=noise_seed,
                 model_name=noise_model_name,
+                ltts=link_delays_of_span(orbits or EqualArmlengthOrbits(), t_start,
+                                         target_N * dt) if unequal_arm else None,
             )[:nchannels]
             combined = combined + noise_td
         if add_galactic_foreground:
@@ -1880,6 +1893,14 @@ class SyntheticNoiseProcessingStep(BaseProcessingStep):
         seed: RNG seed for the noise draw (reproducible data).
         t_start: Start time of the stream (seconds).
         nchannels: Number of TDI channels (3 for XYZ).
+        orbits: The run's orbits, for the arm lengths of ``unequal_arm``. Default
+            ``None``: the stock equal-arm orbits, which are also what the run falls
+            back to.
+        unequal_arm: Draw the noise with the arm lengths of the orbits, as the fit
+            models it. Default ``False``: equal arms.
+        wdm_psd_method: How the covariance is put on the WDM grid (see
+            :class:`~lisatools.sensitivity.CompositeSensitivityBackend`), the same
+            as in the fit. Default ``None``: the backend's own default.
         verbose: Forwarded to :class:`BaseProcessingStep`.
         do_plots: Forwarded to :class:`BaseProcessingStep`.
     """
@@ -1899,8 +1920,15 @@ class SyntheticNoiseProcessingStep(BaseProcessingStep):
         nchannels: int = 3,
         verbose: bool = True,
         do_plots: bool = False,
+        orbits=None,
+        unequal_arm: bool = False,
+        wdm_psd_method: Optional[str] = None,
     ):
         self.Tobs = float(Tobs)
+        self.unequal_arm = bool(unequal_arm)
+        self.wdm_psd_method = wdm_psd_method
+        self._noise_orbits = orbits
+        self._span = (float(t_start), int(round(self.Tobs / dt)) * dt)
         self.psd_injection = np.asarray(psd_injection, dtype=float)
         self.galfor_injection = (
             None if galfor_injection is None else np.asarray(galfor_injection, dtype=float)
@@ -1961,11 +1989,23 @@ class SyntheticNoiseProcessingStep(BaseProcessingStep):
                 f"{type(settings).__name__}. (The composite draw is done in the "
                 "analysis basis; extend here for FD/STFT if needed.)"
             )
+        noise_model = {}
+        if self.wdm_psd_method:
+            noise_model["wdm_psd_method"] = self.wdm_psd_method
+        if self.unequal_arm:
+            # the stream the engine reads its epoch from (as given before ``process``)
+            td = getattr(self, "td_signal", None)
+            start, span = (self._span if td is None
+                           else (float(td.settings.t0), td.settings.N * td.settings.dt))
+            noise_model["instrument_component_cls"] = UnequalArmInstrumentNoise
+            noise_model["instrument_component_kwargs"] = dict(ltts=link_delays_of_span(
+                self._noise_orbits or EqualArmlengthOrbits(), start, span))
         backend = CompositeSensitivityBackend(
             settings,
             tdi_generation=self.tdi_generation,
             galfor_modulation=self.galfor_modulation,
             sgwb_stochastic_fn=self.sgwb_stochastic_fn,
+            **noise_model,
         )
         sensmat = backend(
             "injection",

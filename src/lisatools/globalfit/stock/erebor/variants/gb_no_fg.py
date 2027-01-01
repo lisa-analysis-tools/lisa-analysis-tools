@@ -77,7 +77,13 @@ from ....recipe import (
 from ...base import env_default, env_resolve
 from ..common import tdi_generation_info
 from ..fit import EreborFit, EreborGeneralSettings
-from ..gb import GBSettings, GBSetup, build_gb_wdm_comp, build_sighet_engine
+from ..gb import (
+    GBSettings,
+    GBSetup,
+    build_gb_wdm_comp,
+    build_sighet_engine,
+    check_one_gpu_per_process,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +179,7 @@ class GBNoFgGBSettings(GBSettings):
             band, capped by ``nleaves_max_cap`` (100 without a catalogue or on
             FD); launchers ``20000``.
         num_repeat_proposals: In-model repeats per proposal. Env
-            ``GB_NUM_REPEAT_PROPOSALS``. Default ``100``; launchers ``25``.
+            ``GB_NUM_REPEAT_PROPOSALS``. Default ``25``.
         periodic: Periodic sampling parameters ``{"gb": {"phi0": 2 pi,
             "psi": pi, "alpha": 2 pi}}``.
         t0: GB phase / frequency reference epoch [s]. ``None`` (default) ->
@@ -226,14 +232,12 @@ class GBNoFgGBSettings(GBSettings):
         n_cp_orbit: Chunked-het orbit spline nodes. Env
             ``CHUNKED_N_CP_ORBIT``. Default ``32``.
         search_in_model: Search mode: insert a pure ``in_model`` move before
-            the removal move. Env ``GB_SEARCH_IN_MODEL``. Default ``False``;
-            launchers ``1``.
+            the removal move. Env ``GB_SEARCH_IN_MODEL``. Default ``True``.
         fstat_fit_in_move: Fit the F-stat birth grids inside the RJ move
             against the live residual. Env ``GB_FSTAT_FIT_IN_MOVE``. Default
             ``True``.
         fstat_refit_every: Refit the F-stat grids every N global-fit
-            iterations (0 = never). Env ``GB_FSTAT_REFIT_EVERY``. Default
-            ``40``; launchers ``2``.
+            iterations (0 = never). Env ``GB_FSTAT_REFIT_EVERY``. Default ``2``.
         fstat_fit_dir: F-stat fit cache directory; ``""`` (default) ->
             ``gb_fstat_fit`` beside the store. Env ``GB_FSTAT_FIT_DIR``.
         sighet_inmodel: Score in-model proposals with the sig-het engine
@@ -246,7 +250,7 @@ class GBNoFgGBSettings(GBSettings):
         sighet_max_r: Heterodyne-ratio clip (0 = off; diagnostic only). Env
             ``SIGHET_MAX_R``. Default ``0.0``.
         sighet_n_cp: Sig-het spline nodes (-1 auto, 0 direct). Env
-            ``SIGHET_N_CP``. Default ``-1``; launchers ``256``.
+            ``SIGHET_N_CP``. Default 256.
         sighet_v3_nodes: V3 ratio-spline nodes (0 off, -1 adaptive). Env
             ``SIGHET_V3_NODES``. Default ``64``.
         sighet_v4_knots: V4 fixed knots (0 off). Env ``SIGHET_V4_KNOTS``.
@@ -259,10 +263,19 @@ class GBNoFgGBSettings(GBSettings):
         sighet_v4_band: V4 banded half-band (0 = PCR solve). Env
             ``SIGHET_V4_BAND``. Default ``16``.
         sighet_ref_build: Carrier reference source, ``"fd"`` or ``"lookup"``.
-            Env ``SIGHET_REF_BUILD``. Default ``"fd"``; launchers ``lookup``.
+            Env ``SIGHET_REF_BUILD``. Default ``"lookup"``.
         sighet_anchor_engine: Exact ln L behind the anchor offset,
-            ``"chunked"`` or ``"lookup"``. Env ``SIGHET_ANCHOR_ENGINE``.
-            Default ``"chunked"``; launchers ``lookup``.
+            ``"chunked"`` or ``"lookup"``. Env ``SIGHET_ANCHOR_ENGINE``. Default ``"lookup"``.
+        sighet_infomat_engine: How GBGPU builds the information matrix behind the
+            in-model proposal: ``"default"`` (GBGPU's own choice) or ``"lookup"``
+            (inner products of the template derivatives from the lookup table;
+            needs ``sighet_ref_build="lookup"``). Env ``SIGHET_INFOMAT_ENGINE``. Default ``"lookup"``.
+        infomat_per_block: Build the proposal's information matrices for the
+            sources of each block, and not one shared table per proposal. Env
+            ``GB_INFOMAT_PER_BLOCK``. Default ``True``.
+        chol_cache: Keep each source's proposal factor from block to block
+            (:mod:`~lisatools.globalfit.moves.gb_chol_cache`). Env
+            ``GB_CHOL_CACHE``. Default ``True``.
         likelihood: Per-row GB likelihood of the chunked delegate,
             ``"chunked"`` or ``"lookup"``. Env ``GB_LIKELIHOOD``. Default
             ``"lookup"`` (every launcher; see
@@ -311,7 +324,7 @@ class GBNoFgGBSettings(GBSettings):
         default_factory=env_default("GB_NLEAVES_MAX", None, int)
     )
     num_repeat_proposals: int = dataclasses.field(
-        default_factory=env_default("GB_NUM_REPEAT_PROPOSALS", 100, int)
+        default_factory=env_default("GB_NUM_REPEAT_PROPOSALS", 25, int)
     )
     periodic: dict = dataclasses.field(default_factory=_default_gb_periodic)
     # Phase/frequency reference epoch. None -> resolved at build from the
@@ -411,9 +424,9 @@ class GBNoFgGBSettings(GBSettings):
     # the live residual on its first hit, so a run needs no offline
     # plot_fstat_proposal_mojito.py prep. Scalars only (deepcopy/pickle-safe).
     # Pure in-model move inserted between the fstat-birth and removal moves
-    # (GB_MODE=search only). Off by default -- opt in with GB_SEARCH_IN_MODEL=1.
+    # (GB_MODE=search only). On by default; GB_SEARCH_IN_MODEL=0 leaves it out.
     search_in_model: bool = dataclasses.field(
-        default_factory=env_default("GB_SEARCH_IN_MODEL", False, bool)
+        default_factory=env_default("GB_SEARCH_IN_MODEL", True, bool)
     )
     fstat_fit_in_move: bool = dataclasses.field(
         # Default ON (2026-08-12 user ruling): the in-move fit against the
@@ -421,14 +434,14 @@ class GBNoFgGBSettings(GBSettings):
         default_factory=env_default("GB_FSTAT_FIT_IN_MOVE", True, bool)
     )
     fstat_refit_every: int = dataclasses.field(
-        # Refit the F-stat birth grid every 40 global-fit ITERATIONS (user
-        # ruling 2026-09-21; the clock counts iterations in every stage
-        # since the 2026-09-18 fix, so this number means the same thing in
-        # gb_search and full_pe). Matches the production value exported by
-        # submit_gf_6mo_v8.sh, so the library default and the runs agree.
-        # 0 = fit once and never refit, the old default -- which left the
-        # birth grid pinned to the initial residual for the whole run.
-        default_factory=env_default("GB_FSTAT_REFIT_EVERY", 40, int)
+        # Refit the F-stat birth grid every 2 global-fit ITERATIONS, the value
+        # the launchers used, so the library default and the runs agree. The
+        # clock counts iterations in every stage (fix of 2026-09-18), so this
+        # number means the same thing in gb_search and full_pe; the PE stages
+        # have their own cadence (GB_FSTAT_REFIT_EVERY_PE). 0 = fit once and
+        # never refit, which leaves the birth grid pinned to the initial
+        # residual for the whole run.
+        default_factory=env_default("GB_FSTAT_REFIT_EVERY", 2, int)
     )
     fstat_fit_dir: str = dataclasses.field(
         default_factory=env_default("GB_FSTAT_FIT_DIR", "", str)
@@ -466,7 +479,7 @@ class GBNoFgGBSettings(GBSettings):
     # per ~4 days of Tobs, clamped [32, 256]); 0 = direct per-point
     # evaluation (legacy); >1 = explicit count.
     sighet_n_cp: int = dataclasses.field(
-        default_factory=env_default("SIGHET_N_CP", -1, int)
+        default_factory=env_default("SIGHET_N_CP", 256, int)
     )
     # Signal-het V3: ratio-spline candidate build (r modeled directly from
     # n raw evals per candidate; no FFT/polyphase/division). 0 = off (v2
@@ -518,21 +531,33 @@ class GBNoFgGBSettings(GBSettings):
         # 16 = banded-gate default (1e-11 vs PCR, never slower).
         default_factory=env_default("SIGHET_V4_BAND", 16, int)
     )
-    # Sig-het v5 carrier REFERENCE source: "fd" (the FD transform, default) or
-    # "lookup" -- read the reference c0 / c1 from the GB WDM lookup table instead
+    # Sig-het v5 carrier REFERENCE source: "fd" (the FD transform) or
+    # "lookup" (default) -- read the reference c0 / c1 from the GB WDM lookup table instead
     # (GBGPU >= 84f06bf, ``attach_lookup_reference``: the carrier-only reference is
     # the unit-envelope tone the table stores; ~55x cheaper per reference, scores
     # equal to the FD build to the table's ~1e-6). Table: ``lookup_table_path``, else
     # the GB recipe table in ``lookup_table_dir`` (default ~/.cache/gb_lookup_tables).
     # Shared env, like every sighet_* field: SIGHET_REF_BUILD.
     sighet_ref_build: str = dataclasses.field(
-        default_factory=env_default("SIGHET_REF_BUILD", "fd", str)
+        default_factory=env_default("SIGHET_REF_BUILD", "lookup", str)
     )
     # Exact ln L behind the carrier anchor offset (SIGHET_ANCHOR_CORRECT): "chunked"
-    # (default) or "lookup" (needs sighet_ref_build="lookup"; ~10x cheaper per
+    # or "lookup" (default; needs sighet_ref_build="lookup"; ~10x cheaper per
     # reference, exact to the table). Env: SIGHET_ANCHOR_ENGINE.
     sighet_anchor_engine: str = dataclasses.field(
-        default_factory=env_default("SIGHET_ANCHOR_ENGINE", "chunked", str)
+        default_factory=env_default("SIGHET_ANCHOR_ENGINE", "lookup", str)
+    )
+    # Information matrix of the in-model proposal: GBGPU's method ("lookup" needs
+    # sighet_ref_build="lookup"), where it is built, and whether factors are kept.
+    # Env: SIGHET_INFOMAT_ENGINE (shared with VGB), GB_INFOMAT_PER_BLOCK, GB_CHOL_CACHE.
+    sighet_infomat_engine: str = dataclasses.field(
+        default_factory=env_default("SIGHET_INFOMAT_ENGINE", "lookup", str)
+    )
+    infomat_per_block: bool = dataclasses.field(
+        default_factory=env_default("GB_INFOMAT_PER_BLOCK", True, bool)
+    )
+    chol_cache: bool = dataclasses.field(
+        default_factory=env_default("GB_CHOL_CACHE", True, bool)
     )
     # Per-row GB likelihood of the chunked delegate (RJ births / removals and
     # every score outside an in-model block): "lookup" (default) or "chunked" --
@@ -1382,6 +1407,7 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
         # GBSignalHetComputations wrapping the chunked comp; RJ / fills /
         # swaps keep the chunked-het path (pure type dispatch).
         if getattr(gb_info, "sighet_inmodel", False):
+            check_one_gpu_per_process(gb_info, general_info.gpus, branch="gb")
             # The v5 gating and the EDGE-EXCLUSION INVARIANT checks plus the
             # for_band_engine call live in ONE shared builder with the VGB
             # branch (erebor.gb.build_sighet_engine) so the two engines can
