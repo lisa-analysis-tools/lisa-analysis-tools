@@ -2506,9 +2506,8 @@ void wdm_het_get_fstat_ll_kernel(
     // ONLY in phi0. The analytic TDI this kernel builds is an EXACT phasor in
     // phi0, so only TWO waveform generations are needed:
     //
-    //   get_hp_hc (lat_tdi_on_the_fly.cu:724) forms the complex sample from
-    //   the [phase_change = 0, pi/2] quadrature pair as
-    //       (-cos(Phi) , +sin(Phi))  ->  -e^{-i Phi}
+    //   get_strain (lat_tdi_on_the_fly.cu) gives A e^{-i Phi}, which the TDI
+    //   sample multiplies by weights that depend only on iota and psi,
     //   with Phi = ucb_phase = -phi0 + 2 pi (f0 dt + ...) (LDC convention, the
     //   leading MINUS on phi0 -- gb_tdi_on_the_fly.cu:186). Hence
     //       tdi(phi0) = e^{+i phi0} tdi(0)     [exact]
