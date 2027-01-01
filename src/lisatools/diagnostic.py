@@ -174,8 +174,10 @@ def inner_product(
         True
     """
     # initial input checks and setup
+    # <h|h>: the matrix is Hermitian, so the pairs (i, j) and (j, i) have the same real part
+    each_pair_once = sig1 is sig2 and not complex
     sig1 = _as_signal(sig1, basis_settings)
-    sig2 = _as_signal(sig2, basis_settings)
+    sig2 = sig1 if each_pair_once else _as_signal(sig2, basis_settings)
 
     if sig1.nchannels != sig2.nchannels:
         raise ValueError(
@@ -240,16 +242,9 @@ def inner_product(
     if len(psd.channel_shape) == 2:
         assert psd.shape[0] == psd.shape[1] == sig1.nchannels == sig2.nchannels
 
-        # this avoids 9 inner products for 6 (with symmetry)
         for i in range(psd.shape[0]):
-            # for j in range(i, psd.shape[1]):
-            #     factor = 1.0 if i == j else 2.0
-            #     operational_sets.append(
-            #         dict(factor=factor, sig1_ind=i, sig2_ind=j, psd_ind=(i, j))
-            #     )
-            # TODO: this could be faster?
-            for j in range(psd.shape[1]):  # i, psd.shape[1]):
-                factor = 1.0  #  if i == j else -1.0  # 2.0
+            for j in range(i if each_pair_once else 0, psd.shape[1]):
+                factor = 2.0 if each_pair_once and j > i else 1.0
                 operational_sets.append(
                     dict(factor=factor, sig1_ind=i, sig2_ind=j, psd_ind=(i, j))
                 )
