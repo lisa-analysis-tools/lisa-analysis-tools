@@ -14,8 +14,8 @@ to have read [How the global fit works](../concepts/how_the_global_fit_works.md)
 | one process that drives several GPUs | refused by the default settings for galactic binaries |
 | CUDA 12 and 13 | both are built. The long runs use 13 |
 
-Many corrections of December 2026 have been tested on CPUs only. Until this sentence disappears, compare a
-first run on your GPU with the same small run on a CPU.
+Many corrections of December 2026 have been tested on CPUs only. So compare a first run on your GPU with the
+same small run on a CPU.
 
 ## The short version
 
@@ -104,7 +104,6 @@ For Slurm, one computer with four GPUs. Lines with capital names are for you to 
 #SBATCH --time=24:00:00
 #SBATCH --output=%x_%j.log            # the screen output of all processes
 
-set -euo pipefail
 module load YOUR_MPI YOUR_CUDA
 source YOUR_ENVIRONMENT/bin/activate
 

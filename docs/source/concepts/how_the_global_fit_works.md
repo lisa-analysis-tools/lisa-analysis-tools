@@ -73,7 +73,7 @@ independent.
 
 - **One walker cannot tell you that it is wrong.** If one source has settled at wrong parameters, its
   neighbours and the noise adapt to the error. From inside, this looks like a finished fit. Another
-  walker will not have made the same mistake.
+  walker has probably not made the same mistake.
 - **The spread of the walkers carries the uncertainty of the whole sky.** Each walker has subtracted
   slightly different sources.
 
@@ -116,7 +116,7 @@ Nobody knows how many galactic binaries can be told apart. So their number is a 
   binary in one of them, a **death** proposes to remove one. Such steps are called *reversible jump*, `rj`
   in the names of the moves. They are accepted or refused by a rule like any other step, so the number of
   binaries comes out with its uncertainty.
-- A birth at random parameters would hardly ever fit. So the fit first searches the residual with the
+- A birth at random parameters would hardly ever fit. So the fit first searches the data with the
   *F-statistic*, a detection statistic on a grid of frequencies and sky positions, and then proposes
   births where it has found peaks. This map takes a while. It is made again every few iterations.
 - A binary needs an optimal signal-to-noise ratio of at least 5, in a search stage 8. What is fainter belongs
@@ -147,9 +147,10 @@ What ends a stage depends on its kind:
 | `rj`, `gb_search` | when the number of sources has stopped growing |
 | `pe` | never. It goes on until the run has made its number of iterations. So a stage after it is not reached |
 
-The ready-made fits have estimation stages only. With simulated data, the sources of fixed number start
-close to their true parameters, and galactic binaries start from nothing. So these fits *measure*; they
-do not show that a source would have been found without help. You can add a search in front, see
+The ready-made fits have estimation stages only. With lisatools' own synthetic data, the sources of fixed
+number start close to their true parameters, and galactic binaries start from nothing. With the files of the
+simulated mission data *mojito*, galactic binaries start at their true parameters as well. So these fits *measure*;
+they do not show that a source would have been found without help. You can add a search in front, see
 [below](#a-run-to-read) and
 [Change a stage or a move](../howto/configure_a_run.md#change-a-stage-or-a-move). The long runs of the
 developers have five stages, which a script puts together
