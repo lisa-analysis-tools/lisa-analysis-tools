@@ -1,42 +1,9 @@
 # SHARD OUTNAME FIT-or-run.py [arguments]; big*: one at a time, two*: two at a time, others four
-set1 set_l3_1 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 1 --betas 1,0.5,0.2,0.05 
-set1 set_l3_2 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 2 --betas 1,0.5,0.2,0.05 
-set1 set_l3_3 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 3 --betas 1,0.5,0.2,0.05 
-set1 set_l3_4 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 4 --betas 1,0.5,0.2,0.05 
-set1 set_l3_5 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 5 --betas 1,0.5,0.2,0.05 
-set1 set_l3_6 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 6 --betas 1,0.5,0.2,0.05 
-set1 set_l1_1 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 1 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1
-set1 set_l1_2 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 2 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1
-set1 set_l1_3 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 3 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1
-set1 set_l1_4 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 4 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1
-set1 set_l1_5 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 5 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1
-set1 set_l1_6 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 6 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1
-set2 set_lv_1 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 1 --betas 1,0.5,0.2,0.05 GB_TEMPER_VERTICAL=1 GB_RUN_FANCY_TEMPERING=0 GB_TEMPER_ALL_RUNGS=1 GB_TEMPER_VERTICAL_AT_REFIT=1
-set2 set_lv_2 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 2 --betas 1,0.5,0.2,0.05 GB_TEMPER_VERTICAL=1 GB_RUN_FANCY_TEMPERING=0 GB_TEMPER_ALL_RUNGS=1 GB_TEMPER_VERTICAL_AT_REFIT=1
-set2 set_lv_3 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 3 --betas 1,0.5,0.2,0.05 GB_TEMPER_VERTICAL=1 GB_RUN_FANCY_TEMPERING=0 GB_TEMPER_ALL_RUNGS=1 GB_TEMPER_VERTICAL_AT_REFIT=1
-set2 set_lv_4 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 4 --betas 1,0.5,0.2,0.05 GB_TEMPER_VERTICAL=1 GB_RUN_FANCY_TEMPERING=0 GB_TEMPER_ALL_RUNGS=1 GB_TEMPER_VERTICAL_AT_REFIT=1
-set2 set_lv_5 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 5 --betas 1,0.5,0.2,0.05 GB_TEMPER_VERTICAL=1 GB_RUN_FANCY_TEMPERING=0 GB_TEMPER_ALL_RUNGS=1 GB_TEMPER_VERTICAL_AT_REFIT=1
-set2 set_lv_6 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 6 --betas 1,0.5,0.2,0.05 GB_TEMPER_VERTICAL=1 GB_RUN_FANCY_TEMPERING=0 GB_TEMPER_ALL_RUNGS=1 GB_TEMPER_VERTICAL_AT_REFIT=1
-set2 set_l1n_1 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 1 --betas 1,0.5,0.2,0.05 --nleaves 20 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_FLIP_FRACTION=1
-set2 set_l1n_2 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 2 --betas 1,0.5,0.2,0.05 --nleaves 20 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_FLIP_FRACTION=1
-set2 set_l1n_3 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 3 --betas 1,0.5,0.2,0.05 --nleaves 20 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_FLIP_FRACTION=1
-set2 set_l1n_4 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 4 --betas 1,0.5,0.2,0.05 --nleaves 20 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_FLIP_FRACTION=1
-set2 set_l1n_5 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 5 --betas 1,0.5,0.2,0.05 --nleaves 20 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_FLIP_FRACTION=1
-set2 set_l1n_6 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 6 --betas 1,0.5,0.2,0.05 --nleaves 20 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_FLIP_FRACTION=1
-set3 set_l1d_1 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 1 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_DIRECT_BATCH=0
-set3 set_l1d_2 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 2 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_DIRECT_BATCH=0
-set3 set_l1d_3 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 3 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_DIRECT_BATCH=0
-set3 set_l1d_4 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 4 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_DIRECT_BATCH=0
-set3 set_l1d_5 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 5 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_DIRECT_BATCH=0
-set3 set_l1d_6 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 6 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_RJ_DIRECT_BATCH=0
-set3 set_l1w_1 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 1 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_BAND_WINDOW_STRICT=1
-set3 set_l1w_2 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 2 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_BAND_WINDOW_STRICT=1
-set3 set_l1w_3 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 3 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_BAND_WINDOW_STRICT=1
-set3 set_l1w_4 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 4 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_BAND_WINDOW_STRICT=1
-set3 set_l1w_5 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 5 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_BAND_WINDOW_STRICT=1
-set3 set_l1w_6 run.py --days 14 --moves search+pe --start empty --rows 60 --steps 0 --seed 6 --betas 1,0.5,0.2,0.05 GB_TEMPER_EVERY_PROPOSES=1 GB_BAND_WINDOW_STRICT=1
-two2 a_noemri all_sources --drop gb,emri --rows 12 general.nf=720 general.nt=360
-two2 a_noemri_lite all_sources_lite --drop gb,emri --rows 25
-big4 e_full full_year_combined --rows 6 general.tobs_target=30*86400.0
 aud aud_64 run.py --days 365 --moves in_model --start truth --warm 1 --rows 20 --repeats 25 --audit SIGHET_NT_LAYER=64
 aud aud_240 run.py --days 365 --moves in_model --start truth --warm 1 --rows 20 --repeats 25 --audit SIGHET_NT_LAYER=240
+aud v_lite25 vgb_lite --rows 20 vgb.num_repeat_proposals=25
+aud v_lite10 vgb_lite --rows 20 vgb.num_repeat_proposals=10
+two2 a_noemri all_sources --drop gb,emri --rows 12 general.nf=720 general.nt=360
+two2 v_full25 vgb --rows 10 vgb.num_repeat_proposals=25
+big4 e_full full_year_combined --rows 6 general.tobs_target=30*86400.0
+big1 a_lite all_sources_lite --rows 25

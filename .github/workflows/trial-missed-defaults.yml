@@ -30,13 +30,13 @@ jobs:
           F="-C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG"
           for x in "GPUBackendTools GBT" "Eryn -" "lat LISATOOLS" "GBGPU GBGPU" "BBHx BBHX"; do
             set -- $x
-            G=""; [ $2 = - ] || G="$F -C cmake.define.$2_WITH_GPU=OFF"
+            G=""; [ $2 = - ] || G="$F -C cmake.define.$2_WITH_GPU=OFF -C cmake.define.$2_MARCH=x86-64-v3"   # built here, run on other machines
             python -m pip wheel -q --no-build-isolation --no-deps -w whl ./$1 $G > build.log 2>&1 || { tail -40 build.log; exit 1; }
             python -m pip install -q --no-deps whl/$(ls -t whl | head -1)
             echo "$1 $(git -C $1 rev-parse --short HEAD)"
           done
           git clone -q -b gpu_backend https://github.com/BlackHolePerturbationToolkit/FastEMRIWaveforms.git
-          python -m pip wheel -q --no-build-isolation --no-deps -w whl ./FastEMRIWaveforms $F -C cmake.define.FEW_WITH_GPU=OFF > build.log 2>&1 || { tail -40 build.log; exit 1; }
+          python -m pip wheel -q --no-build-isolation --no-deps -w whl ./FastEMRIWaveforms $F -C cmake.define.FEW_WITH_GPU=OFF -C cmake.define.FEW_MARCH=x86-64-v3 > build.log 2>&1 || { tail -40 build.log; exit 1; }
           ls whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: wheels, path: whl }
