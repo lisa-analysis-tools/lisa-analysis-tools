@@ -20,11 +20,11 @@
 //   - WDMSettings class POD field layout
 //   - TDIConfig class POD field layout
 //
-// Downstream binding TUs read this macro and static_assert the value
-// they were compiled against. Mismatch = downstream wheel must rebuild.
-// This converts the current silent-corruption-at-runtime failure mode
-// (downstream wheel built against stale header layout) into a loud
-// compile-time error before the user ever loads the broken process.
+// Every compiled module has the value as an attribute. GBGPU and BBHx compare
+// theirs with the one of the installed LISAanalysistools when they load a
+// backend, and refuse another one. Mismatch = downstream wheel must rebuild.
+// This turns a silent corruption at run time (downstream wheel built against
+// another header layout) into an error that says so.
 //
 // Bump ONE value, in ONE PR, when any of the above layouts changes.
 
