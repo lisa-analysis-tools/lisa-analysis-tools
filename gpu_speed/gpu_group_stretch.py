@@ -119,7 +119,7 @@ def main():
     from scipy.special import i0, iv
 
     from eryn.ensemble import EnsembleSampler
-    from eryn.moves import NearestGroupStretchMove
+    from eryn.moves import GroupStretchMove, NearestGroupStretchMove
     from eryn.priors import ProbDistContainer, UniformDistribution
     from eryn.state import State
     from eryn.utils import PeriodicContainer
@@ -127,11 +127,9 @@ def main():
     class Mistake(NearestGroupStretchMove):
         """Friends by the present position, and no factor for it in the acceptance."""
 
-        def find_friends(self, *args, **kwargs):
-            self.scales = SCALES
-            friends = super().find_friends(*args, **kwargs)
-            self.scales = {}                                         # a branch without scales gets no factor
-            return friends
+        def get_proposal(self, s_all, random, **kwargs):
+            self._random, self._drawn = self.xp.random, {}
+            return GroupStretchMove.get_proposal(self, s_all, random, **kwargs)
 
     host = lambda a: a.get() if hasattr(a, "get") else np.asarray(a)  # noqa: E731
     shape = (len(BETAS), NWALKERS, MOST)
