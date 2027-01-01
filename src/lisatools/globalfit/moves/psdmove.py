@@ -30,7 +30,7 @@ two); the noise is pinned at launch, so no noise-search stage runs and the
 Knobs: ladder size ``PSD_NTEMPS`` / ``GALFOR_NTEMPS`` / ``SGWB_NTEMPS`` (settings
 fields, default 12; branches sampled by ONE move must share a size, else the build
 raises), repeats per
-propose ``{PSD,GALFOR,SGWB}_NUM_PROP_REPEATS`` (settings default 50; launchers 10;
+propose ``{PSD,GALFOR,SGWB}_NUM_PROP_REPEATS`` (settings default 10, SGWB 50;
 ``full_pe`` raises them to ``PE_INMODEL_REPEATS=25`` at entry), the inner
 proposal ``{P}_INNER_MOVE_KIND`` (unset -> ``eigen`` for a block of fewer than
 three walkers), the eigen tables ``{P}_EIGEN_INFO`` (settings

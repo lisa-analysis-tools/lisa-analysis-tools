@@ -1172,8 +1172,8 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
     built only when the recipe asks for it: GB when any requested stock
     name starts with ``rj_`` or ``gb_``; VGB for any ``vgb*`` name; one
     ``<name>_pe`` / ``<name>_search`` pair per noise branch
-    (:func:`~lisatools.globalfit.recipe.build_noise_moves`, 5 repeats on
-    CPU, the branch's ``num_prop_repeats`` on GPU); MBH / EMRI / SOBBH when
+    (:func:`~lisatools.globalfit.recipe.build_noise_moves`, with the branch's
+    ``num_prop_repeats``); MBH / EMRI / SOBBH when
     ``<branch>_pe`` is requested. Then :meth:`Recipe.setup
     <lisatools.globalfit.recipe.Recipe.setup>` materializes every stage.
 
@@ -1220,12 +1220,8 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
             continue
         if not any(n.startswith(name) for n in requested):
             continue
-        # CPU runs use few repeats (laptop smokes); GPU runs default to the
-        # branch settings' num_prop_repeats
-        num_repeats = 5 if gpus is None else None
         search_move, pe_move = build_noise_moves(
-            engine_info, curr, acs, priors,
-            sampled_branches=sampled, num_repeats=num_repeats,
+            engine_info, curr, acs, priors, sampled_branches=sampled,
         )
         stock_moves[f"{name}_pe"] = pe_move
         stock_moves[f"{name}_search"] = search_move

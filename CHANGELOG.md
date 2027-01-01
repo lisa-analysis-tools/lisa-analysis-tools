@@ -237,6 +237,9 @@ These lines concern things that were never in a released version.
   that never ends, so they stayed at their starting points. It has one stage now, as the long runs have,
   and refuses a store that was made with two.
 - A fit warns when a stage of its recipe is never reached, and when no move samples a kind of source.
+- `psd.num_prop_repeats` and `galfor.num_prop_repeats` count without a GPU too. The noise moves made 5
+  steps there, whatever the settings said. The laptop presets set 5. The store has the number that each
+  stage uses, under `recipe` in `run.settings()`.
 
 ### Known issues
 
