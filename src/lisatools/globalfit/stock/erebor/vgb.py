@@ -533,7 +533,9 @@ class VGBSettings(GBSettings):
             ``True``; launchers ``VGB_SIGHET_INMODEL=1``.
         sighet_nt_layer: Sig-het sparse time-grid size (snapped by GBGPU to a
             divisor of ``Nt``; -1 = auto from ``Tobs``). Env
-            ``SIGHET_NT_LAYER``. Default 64; launchers 180 (9mo) / 240 (12mo).
+            ``SIGHET_NT_LAYER``. Default ``None``: 64 up to three months of data,
+            auto beyond (:func:`~lisatools.globalfit.stock.erebor.gb.default_sighet_nt_layer`);
+            launchers 180 (9mo) / 240 (12mo).
         sighet_n_sparse_fd: Env ``SIGHET_N_SPARSE_FD``. Default 1024.
         sighet_max_r: Heterodyne-ratio clip (0 = off; diagnostic only). Env
             ``SIGHET_MAX_R``. Default 0.0.
@@ -706,8 +708,8 @@ class VGBSettings(GBSettings):
         # GB_SIGHET_INMODEL (shared, flips both branches) > True.
         default_factory=_vgb_sighet_inmodel_default
     )
-    sighet_nt_layer: int = dataclasses.field(
-        default_factory=env_default("SIGHET_NT_LAYER", 64, int)
+    sighet_nt_layer: typing.Optional[int] = dataclasses.field(
+        default_factory=env_default("SIGHET_NT_LAYER", None, int)
     )
     sighet_n_sparse_fd: int = dataclasses.field(
         default_factory=env_default("SIGHET_N_SPARSE_FD", 1024, int)

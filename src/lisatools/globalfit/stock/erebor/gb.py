@@ -293,7 +293,7 @@ def sighet_engine_kwargs(info) -> dict:
     v5 = int(info.sighet_v5)
     kw = dict(
         tukey_alpha=float(info.sighet_tukey_alpha),
-        nt_layer=int(info.sighet_nt_layer),
+        nt_layer=64 if info.sighet_nt_layer is None else int(info.sighet_nt_layer),
         n_sparse_fd=int(info.sighet_n_sparse_fd),
         max_r=float(info.sighet_max_r),
         n_cp_build=int(info.sighet_n_cp),
@@ -541,6 +541,22 @@ def build_gb_wdm_comp(info, general_info, *, branch: str):
     return comp
 
 
+def default_sighet_nt_layer(wdm) -> int:
+    """Number of points in time of the signal heterodyne, for the grid of a run.
+
+    64 up to about three months of data. There they are at most 36 hours apart, which is what
+    the long runs use. Beyond, -1: GBGPU then takes one point for every 35 hours. 64 points in
+    a year are 137 hours apart, too few to follow the ratio of two templates.
+
+    Args:
+        wdm: The wavelet settings of the run (``Nf``, ``Nt``, ``dt``).
+
+    Returns:
+        int: 64 or -1, as ``sighet_nt_layer``.
+    """
+    return 64 if wdm.Nf * wdm.Nt * wdm.dt <= 64 * 36 * 3600.0 else -1
+
+
 def build_sighet_engine(info, comp, *, branch: str):
     """Wrap the chunked-het ``comp`` in the sig-het in-model engine.
 
@@ -567,6 +583,8 @@ def build_sighet_engine(info, comp, *, branch: str):
     from gbgpu.gbsignalhetcomputations import GBSignalHetComputations
 
     check_sighet_build_config(info, comp, branch=branch)
+    if info.sighet_nt_layer is None:
+        info.sighet_nt_layer = default_sighet_nt_layer(comp.wdm_settings)
     infomat_engine = sighet_infomat_engine(info)
     kw = sighet_engine_kwargs(info)
     if "lookup_table" in kw:

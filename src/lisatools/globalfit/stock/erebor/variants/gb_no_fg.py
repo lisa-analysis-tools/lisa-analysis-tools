@@ -245,8 +245,10 @@ class GBNoFgGBSettings(GBSettings):
         sighet_inmodel: Score in-model proposals with the sig-het engine
             (:func:`~lisatools.globalfit.stock.erebor.gb.build_sighet_engine`).
             Env ``GB_SIGHET_INMODEL``. Default ``True``.
-        sighet_nt_layer: Sig-het time-layer stride. Env ``SIGHET_NT_LAYER``.
-            Default ``64``; launchers ``180`` (9mo) / ``240`` (12mo).
+        sighet_nt_layer: Sig-het sparse time-grid size. Env ``SIGHET_NT_LAYER``.
+            Default ``None``: 64 up to three months of data, one point every 35 hours beyond
+            (:func:`~lisatools.globalfit.stock.erebor.gb.default_sighet_nt_layer`);
+            launchers ``180`` (9mo) / ``240`` (12mo).
         sighet_n_sparse_fd: Sig-het FD sparse count. Env
             ``SIGHET_N_SPARSE_FD``. Default ``1024``.
         sighet_max_r: Heterodyne-ratio clip (0 = off; diagnostic only). Env
@@ -455,8 +457,8 @@ class GBNoFgGBSettings(GBSettings):
         # runs on their own path.
         default_factory=env_default("GB_SIGHET_INMODEL", True, bool)
     )
-    sighet_nt_layer: int = dataclasses.field(
-        default_factory=env_default("SIGHET_NT_LAYER", 64, int)
+    sighet_nt_layer: typing.Optional[int] = dataclasses.field(
+        default_factory=env_default("SIGHET_NT_LAYER", None, int)
     )
     sighet_n_sparse_fd: int = dataclasses.field(
         default_factory=env_default("SIGHET_N_SPARSE_FD", 1024, int)
