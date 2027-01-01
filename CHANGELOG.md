@@ -66,8 +66,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   that may belong to the data. A run refuses to continue a store with other data. (#127)
 - `lisatools_store my_run.h5 --compare 0,1 2,3` and `--compare-with other_run.h5`: do two sets of
   walkers describe the same sky? (#128)
-- `general.hot_rows_every` keeps only every so many-th row of the hot temperatures, which are most of
-  a store. (#127)
+- The store of a large fit keeps every 10th row of the hot temperatures, which are most of it, and the latest. It gets
+  about five times smaller. The cold chain has every row, and the run can be continued at any time.
+  `general.hot_rows_every = 1` keeps every row. (#127)
 - `SingleWalkerTestGlobalFit`, a small fit of blocks for tests, not for results. It also runs blocks
   that were written for `enchilada`. (#126)
 - A prior for galactic binaries with two groups, detached and mass-transferring. It is off by default:

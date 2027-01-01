@@ -349,9 +349,9 @@ class GeneralSettings(Settings):
             ``BACKUP_ITER=10``).
         hot_rows_every: Keep only every so many-th row of the hot temperatures
             of a large branch (``gb``), and always the latest, which the run
-            needs to go on. The cold chain has every row. Default 1 (every
-            row); 10 is recommended for long runs, whose store gets about five
-            times smaller. It may change when a run is continued. See
+            needs to go on. The cold chain has every row. Default 10, which
+            makes the store of a long run about five times smaller; 1 keeps
+            every row. It may change when a run is continued. See
             :mod:`~lisatools.globalfit.row_storage`.
         on_other_data: What to do when a store would be continued with other
             data, or on another grid, than it was made with: ``"refuse"``
@@ -434,8 +434,8 @@ class GeneralSettings(Settings):
     random_seed: int | None = None
     backup_iter: int | None = None
     # Keep the hot temperatures of a large branch only every so many rows, and
-    # the latest (row_storage). 1 keeps every row; 10 is good for long runs.
-    hot_rows_every: int = 1
+    # the latest (row_storage). 1 keeps every row.
+    hot_rows_every: int = 10
     # What to do when a store is continued with other data or on another grid
     # (run_record.check_data): "refuse" or "warn".
     on_other_data: str = "refuse"

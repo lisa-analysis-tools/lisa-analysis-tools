@@ -3,8 +3,8 @@
 Nearly all of the store of a large fit is ``sub_backend/gb/chain``, the parameters at all
 temperatures: with 24 of them and 4 walkers 12 MB for each saved iteration, against 1 MB for the cold
 chain. The hot temperatures are needed to continue the run, which takes the latest row, and to judge
-the tempering, for which some rows are enough. With ``general.hot_rows_every = 10`` the store keeps
-every 10th row of them and the latest, and has about a fifth of the size.
+the tempering, for which some rows are enough. With ``general.hot_rows_every = 10``, the default, the
+store keeps every 10th row of them and the latest, and has about a fifth of the size.
 
 Then the run has a group ``hot_rows/<branch>`` with
 
