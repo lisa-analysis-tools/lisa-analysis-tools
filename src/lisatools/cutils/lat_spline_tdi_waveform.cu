@@ -622,9 +622,13 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
             cmplx acc(0.0, 0.0);
             for (int s = sub_lo; s < sub_hi; s += 1)
             {
+                int partner = (sub_partner != nullptr) ? sub_partner[s] : -1;
+                if (partner == -2) continue;
                 cmplx zr = (seg_r >= 0) ? strain_term(s, b, seg_r, delay_rec, P3r) : cmplx(0.0, 0.0);
                 cmplx ze = (seg_e >= 0) ? strain_term(s, b, seg_e, delay_em, P3e) : cmplx(0.0, 0.0);
-                acc += w_e * ze - w_r * zr;
+                cmplx dz = w_e * ze - w_r * zr;
+                acc += dz;
+                if (partner >= 0) acc += partner_ratio[s] * gcmplx::conj(dz);
             }
             tdi_channels_arr[((size_t)b * nch + channel) * N + i] += G * acc;
         }
@@ -632,9 +636,17 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
         {
             for (int s = sub_lo; s < sub_hi; s += 1)
             {
+                int partner = (sub_partner != nullptr) ? sub_partner[s] : -1;
+                if (partner == -2) continue;
                 cmplx zr = (seg_r >= 0) ? strain_term(s, b, seg_r, delay_rec, P3r) : cmplx(0.0, 0.0);
                 cmplx ze = (seg_e >= 0) ? strain_term(s, b, seg_e, delay_em, P3e) : cmplx(0.0, 0.0);
-                tdi_channels_arr[((size_t)s * nch + channel) * N + i] += G * (w_e * ze - w_r * zr);
+                cmplx dz = w_e * ze - w_r * zr;
+                tdi_channels_arr[((size_t)s * nch + channel) * N + i] += G * dz;
+                if (partner >= 0)
+                {
+                    tdi_channels_arr[((size_t)partner * nch + channel) * N + i] +=
+                        G * (partner_ratio[s] * gcmplx::conj(dz));
+                }
             }
         }
     }
@@ -721,10 +733,10 @@ void td_dense_post_kernel(TDDenseTDIWaveform *w, int buffer_length, char *global
 CUDA_KERNEL
 void td_dense_construct_kernel(TDDenseTDIWaveform *obj, Orbits *orbits, TDIConfig *tdi_config, int n_temp, int K,
     int num_sub, double amp_factor, int *sub_temp, int *sub_mkn, int *n_knots, double *t_knots,
-    double *phase_coeffs, double *amp_re, double *amp_im)
+    double *phase_coeffs, double *amp_re, double *amp_im, int *sub_partner, cmplx *partner_ratio)
 {
     new (obj) TDDenseTDIWaveform(orbits, tdi_config, n_temp, K, num_sub, amp_factor, sub_temp, sub_mkn,
-        n_knots, t_knots, phase_coeffs, amp_re, amp_im);
+        n_knots, t_knots, phase_coeffs, amp_re, amp_im, sub_partner, partner_ratio);
 }
 #endif
 
@@ -742,7 +754,8 @@ void td_dense_run_wave_tdi_wrap(TDDenseTDIWaveform *w, cmplx *tdi_channels_arr,
     TDDenseTDIWaveform *d_wave;
     gpuErrchk(cudaMalloc(&d_wave, sizeof(TDDenseTDIWaveform)));
     td_dense_construct_kernel<<<1, 1>>>(d_wave, d_orbits, d_tdi_config, w->n_temp, w->K, w->num_sub, w->amp_factor,
-        w->sub_temp, w->sub_mkn, w->n_knots, w->t_knots, w->phase_coeffs, w->amp_re, w->amp_im);
+        w->sub_temp, w->sub_mkn, w->n_knots, w->t_knots, w->phase_coeffs, w->amp_re, w->amp_im,
+        w->sub_partner, w->partner_ratio);
     cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
 
@@ -801,7 +814,8 @@ void td_dense_run_channels_wrap(TDDenseTDIWaveform *w, cmplx *tdi_channels_arr,
     TDDenseTDIWaveform *d_wave;
     gpuErrchk(cudaMalloc(&d_wave, sizeof(TDDenseTDIWaveform)));
     td_dense_construct_kernel<<<1, 1>>>(d_wave, d_orbits, d_tdi_config, w->n_temp, w->K, w->num_sub, w->amp_factor,
-        w->sub_temp, w->sub_mkn, w->n_knots, w->t_knots, w->phase_coeffs, w->amp_re, w->amp_im);
+        w->sub_temp, w->sub_mkn, w->n_knots, w->t_knots, w->phase_coeffs, w->amp_re, w->amp_im,
+        w->sub_partner, w->partner_ratio);
     cudaDeviceSynchronize();
     gpuErrchk(cudaGetLastError());
     int n_temp_grid = (w->n_temp < 65535) ? w->n_temp : 65535;
