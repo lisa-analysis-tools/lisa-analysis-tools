@@ -83,6 +83,9 @@ _WAVEFORM = re.compile(r"(initialize_kwargs|waveform|likelihood|lookup|tdi_|use_
 #: precision changes it by 4e-8, the same filter in another form by 4e-13; one more source with a
 #: signal-to-noise ratio of 8 by 2e-5.
 SAME_RMS = 1e-6
+#: The log-likelihood of a stored row that differs by less when a run is continued counts as the same.
+#: With the same data and templates, rounding and the small errors of the moves stay below this.
+SAME_LOG_LIKE = 1.0
 #: Files up to this size get a fingerprint in the list of all files.
 _HASHED = 200e6
 
@@ -211,6 +214,53 @@ def check_data(backend, general):
         f"Cannot resume: {message} Its samples and new ones would not belong to one posterior. Use "
         "a new store, or restore the data. If you are sure, set general.on_other_data='warn' "
         "(ON_OTHER_DATA=warn).")
+
+
+def check_log_like(backend, general, stored, now):
+    """Compare the log-likelihood that a continued run begins with to the one in its store.
+
+    A start makes the data and the templates anew and computes the log-likelihood of the last row with
+    them. If anything in them is not as it was, it shows here. The largest difference is logged at every
+    start, and as a warning when it is above :data:`SAME_LOG_LIKE`.
+
+    The run stops only if the store has no record of its data (it is from an older version) and the
+    data are synthetic: then lisatools made them, and it does not make the same ones in every version. In
+    all other cases it goes on. The data were compared by :func:`check_data` or come from a file, and
+    there are good reasons for a difference: templates that were made more accurate, or a source that a
+    tool has moved in the store.
+
+    To be called before :func:`write_run`, so that a refused start leaves the store as it was.
+
+    Args:
+        backend (GFHDFBackend): The store.
+        general (GeneralSetup): The general settings of the run. With ``on_other_data="warn"`` it
+            always goes on.
+        stored (np.ndarray): The log-likelihood of each walker in the last row, ``(nwalkers,)``.
+        now (np.ndarray): The same as this start computes it.
+
+    Raises:
+        ValueError: The data are synthetic, the store does not say which they were, and
+            ``general.on_other_data`` is ``"refuse"``.
+    """
+    stored, now = (np.asarray(x, dtype=float) for x in (stored, now))
+    with np.errstate(invalid="ignore"):
+        change = np.nan_to_num(np.abs(now - stored), nan=np.inf)
+    worst = int(np.argmax(change))
+    found = (f"the log-likelihood of the last row is computed anew. The largest difference from the stored "
+             f"one is {change[worst]:.3g}, for walker {worst}: {stored[worst]:.4f} -> {now[worst]:.4f}")
+    if change[worst] <= SAME_LOG_LIKE:
+        logger.info("%s: %s.", backend.filename, found)
+        return
+    found += (f" (stored -> now). Up to {SAME_LOG_LIKE:g} is normal. More means other data, other settings of "
+              "the noise, templates that are computed in another way, or a store that a tool has changed.")
+    if (getattr(general, "data_mode", None) == "synthetic" and backend.read_record("data/source") is None
+            and getattr(general, "on_other_data", "refuse") != "warn"):
+        raise ValueError(
+            f"Cannot resume {backend.filename}: {found} This store is from a version that did not record "
+            "its data, and synthetic data are not the same in every version. Use a new store, or finish the "
+            "run with the version of lisatools that started it. If you are sure, set "
+            "general.on_other_data='warn' (ON_OTHER_DATA=warn).")
+    logger.warning("%s: %s The run goes on.", backend.filename, found)
 
 
 def _same(old, new, tolerance):

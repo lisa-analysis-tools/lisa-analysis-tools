@@ -937,6 +937,33 @@ class ARunTest(StoreCase):
             for name in rows:
                 self.assertEqual(old[name][:2].tobytes(), new[name][:2].tobytes(), name)
 
+    def test_an_older_store_with_synthetic_data(self):
+        """It does not name its data. Others show in the log-likelihood of its last row."""
+        self.fit(2)
+        _stores.make_older(self.path)
+        before = _stores.everything(self.path, without=())
+        with self.assertRaisesRegex(ValueError, "Cannot resume.*log-likelihood.*ON_OTHER_DATA=warn"):
+            self.fit(1, noise_seed=5)
+        self.assertEqual(_stores.everything(self.path, without=()), before)
+        with self.assertLogs("lisatools.globalfit.run_record", "WARNING") as logged:
+            self.fit(1, noise_seed=5, on_other_data="warn")
+        self.assertIn("The run goes on", logged.output[0])
+        self.assertEqual(lisatools.open_store(self.path).iterations, 3)
+
+    def test_the_log_likelihood_is_compared_at_every_start(self):
+        self.fit(2)
+        with self.assertLogs("lisatools.globalfit.run_record", "INFO") as logged:
+            self.fit(1)
+        lines = [record for record in logged.records if "log-likelihood" in record.getMessage()]
+        self.assertEqual([line.levelname for line in lines], ["INFO"])
+        # A tool has moved a source: a warning, and the run goes on.
+        with h5py.File(self.path, "a") as f:
+            f["global_fit/chain/line"][2, 0, 0, 1, 0, 0] = -20.5
+        with self.assertLogs("lisatools.globalfit.run_record", "WARNING") as logged:
+            self.fit(1)
+        self.assertIn("for walker 1", logged.output[0])
+        self.assertEqual(lisatools.open_store(self.path).iterations, 4)
+
     def test_the_coarse_likelihood_needs_only_the_store(self):
         """Its weights belong to the noise levels at the first start, which a side file holds."""
         def run(iterations):
