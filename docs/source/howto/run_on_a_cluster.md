@@ -86,7 +86,8 @@ def get_global_fit_settings():
     return fit.build()
 ```
 
-`fit.sample()` is for one process and stops with an error under several.
+Do not start a script with `fit.sample()` under `mpiexec`. It is meant for one process: each of them would run
+a whole fit of its own, and all would write into the same file.
 
 ## 2. The job script
 
