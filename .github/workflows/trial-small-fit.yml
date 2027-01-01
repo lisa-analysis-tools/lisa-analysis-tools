@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4]
+        shard: [0, 1, 2]
     name: fits ${{ matrix.shard }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -41,7 +41,7 @@ jobs:
       - name: Fits
         run: |
           mkdir -p out tables; export GB_LOOKUP_TABLE_DIR=$PWD/tables
-          grep -v "^#" lat/tools/trial/small_fits.txt | grep . | awk -v s=${{ matrix.shard }} 'NR % 5 == s' > mine.txt; cat mine.txt
+          grep -v "^#" lat/tools/trial/small_fits.txt | grep . | awk -v s=${{ matrix.shard }} 'NR % 3 == s' > mine.txt; cat mine.txt
           one() { set -- $1; n=$1; s=$2; shift 2; if [ $s = evidence.py ]; then d=$1; shift 2; set -- $d out/$n.npz "$@"; else set -- --out out/$n.npz "$@"; fi; python -W ignore lat/tools/trial/$s "$@" > out/$n.txt 2> out/$n.err && echo "$n done $(tail -1 out/$n.txt)" || { echo "$n FAILED"; tail -5 out/$n.err; }; }
           export -f one
           xargs -P 4 -d '\n' -I{} bash -c 'one "{}"' < mine.txt
