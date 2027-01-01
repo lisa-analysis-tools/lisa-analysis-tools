@@ -1,14 +1,14 @@
 # A trial, not for merging: builds lisatools, GBGPU and BBHx of the branches fewer-evaluations with nvcc, for the
 # architectures of the wheels, and lists registers and instructions of the changed functions before and after.
 # Nothing is published.
-name: Trial, CUDA builds of fewer-evaluations
+name: Trial, do the CUDA modules load
 on:
   push:
-    branches: [trial-repeated-cuda]
+    branches: [trial-repeated-load]
 permissions:
   contents: read
 concurrency:
-  group: trial-repeated-cuda
+  group: trial-repeated-load
   cancel-in-progress: true
 jobs:
   cuda:
@@ -19,8 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         cuda:
-          - { major: 12, minor: 4, arch: "70;75;80;86;90" }
-          - { major: 13, minor: 0, arch: "75;80;86;90" }
+          - { major: 12, minor: 4, arch: "90" }
+          - { major: 13, minor: 0, arch: "90" }
     env:
       V: ${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
       CUDA: /usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}
@@ -31,7 +31,7 @@ jobs:
       - name: Compilers
         run: |
           dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo
-          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V libcusparse-devel-$V libcublas-devel-$V
+          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V libcusparse-devel-$V libcublas-devel-$V libnvjitlink-$V
           dnf config-manager --set-enabled powertools; dnf install -y -q lapack-devel
       - name: Sources
         run: |
@@ -77,54 +77,3 @@ jobs:
               print("DOES NOT LOAD:", p, repr(e)[:300])
           EOF
           done
-      - name: Registers and instructions of the changed functions, before and after
-        run: |
-          set -uo pipefail
-          cd /w; export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH
-          cp -r lat lat_old; git -C lat_old checkout -q 55d6498; cp -r gbgpu gbgpu_old; git -C gbgpu_old checkout -q 12fa78c
-          A="80 90"; G=(); for a in $A; do G+=("--generate-code=arch=compute_$a,code=[compute_$a,sm_$a]"); done
-          one() {  # lisatools, GBGPU, source, object
-            nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -Xcompiler -fPIC -D__CUDA_COMPILATION__ "${G[@]}" \
-              -I/w/$1/src/lisatools/cutils -I/w/gbt/src/gpubackendtools/cutils -I/w/$2/src/gbgpu/cutils -I/usr/include/lapacke -c $3 -o $4 > $4.log 2>&1 || grep -m5 error $4.log; }
-          for s in old new; do
-            l=lat; g=gbgpu; [ $s = old ] && { l=lat_old; g=gbgpu_old; }
-            C=/w/$l/src/lisatools/cutils
-            for f in LISAResponse lat_tdi_on_the_fly lat_spline_tdi_waveform sobbh_lookup_kernel Detector; do one $l $g $C/$f.cu $s.$f.o & done; wait
-            one $l $g /w/$g/src/gbgpu/cutils/gb_tdi_on_the_fly.cu $s.gb_tdi_on_the_fly.o
-          done
-          cat > /w/count.py <<'EOF'
-          import re, subprocess, sys
-          def functions(o, arch):
-              regs, count, name = {}, {}, None
-              e = subprocess.run(["cuobjdump", "-elf", "-arch", arch, o], capture_output=True, text=True).stdout
-              for m in re.finditer(r"function: ([^\s(]+)[^\n]*\n?[^\n]*?register count: (\d+)", e):
-                  regs[m[1]] = int(m[2])
-              try: s = open(f"x/{o}.{arch}.sass").read()
-              except OSError: s = ""
-              for line in s.splitlines():
-                  m = re.match(r"\s*\.text\.(\S+?):\s*$", line)
-                  if m: name = m[1]; count[name] = dict(all=0, dp=0, div=0, call=0, mem=0); continue
-                  m = re.search(r"/\*[0-9a-f]{4,}\*/\s+(?:@!?U?P\S+\s+)?([A-Z][A-Z0-9_.]*)", line)
-                  if m and name:
-                      op, c = m[1], count[name]; c["all"] += 1
-                      c["dp"] += op.startswith(("DFMA", "DMUL", "DADD")); c["div"] += op.startswith("MUFU.RCP64"); c["call"] += op.startswith("CALL")
-                      c["mem"] += op.startswith(("LDG", "STG", "LD.", "ST."))
-              return regs, count
-          def short(n): return subprocess.run(["c++filt", n], capture_output=True, text=True).stdout.split("(")[0].strip()[-70:]
-          keep = re.compile(r"TDI_delay|response|get_tdi_plus|Xf_single|channels_kernel|channels_point|lookup|v5_|fstat|make_reference|find_pos|get_pos|light_travel|spline_run")
-          for arch in ("sm_80", "sm_90"):
-              print(f"\n{arch}: {'':64s} registers   instructions   double   1/x   calls   global memory   (before -> after)")
-              for f in ("LISAResponse", "Detector", "lat_tdi_on_the_fly", "lat_spline_tdi_waveform", "sobbh_lookup_kernel", "gb_tdi_on_the_fly"):
-                  (r0, c0), (r1, c1) = (functions(f"{s}.{f}.o", arch) for s in ("old", "new"))
-                  for n in sorted(set(c0) | set(c1) | set(r0) | set(r1), key=short):
-                      if not keep.search(n): continue
-                      a, b = c0.get(n), c1.get(n); g = lambda k: f"{a[k] if a else '-'} -> {b[k] if b else '-'}"
-                      if a == b and r0.get(n) == r1.get(n): continue
-                      print(f"{short(n):72s} {r0.get(n, '-')} -> {r1.get(n, '-')}   {g('all')}   {g('dp')}   {g('div')}   {g('call')}   {g('mem')}")
-          EOF
-          set +e +o pipefail
-          cuobjdump -elf -arch sm_90 new.LISAResponse.o 2>&1 | grep -A3 EIATTR_REGCOUNT | head -8
-          mkdir -p x; for s in old new; do for f in $s.*.o; do for a in $A; do
-            ( mkdir -p x/$f.$a; cd x/$f.$a; cuobjdump -xelf sm_$a ../../$f > /dev/null 2>&1; for c in *; do nvdisasm -c "$c" > ../$f.sm_$a.sass 2> ../err; done ); done; done; done
-          ls -la x | head -30; head -3 x/err; grep -c . x/new.LISAResponse.o.sm_90.sass; grep -nE "^\.text|Function" x/new.LISAResponse.o.sm_90.sass | head
-          /opt/python/cp312-cp312/bin/python count.py
