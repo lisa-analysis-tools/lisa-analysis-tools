@@ -15,14 +15,13 @@ def settings_for(run: str, gpu_memory: int, walkers: int, gpus: int) -> dict:
         raise SystemExit(f"{gpu_memory} GB on a GPU are not enough: the models alone take 17 GB, the runs 50 to 70 GB")
     here = walkers // gpus
     out = dict(CHOICES)
+    # the default with few walkers on a GPU; with 3 or more (10 for the foreground) the noise would get another proposal
+    out.update(PSD_INNER_MOVE_KIND="eigen", GALFOR_INNER_MOVE_KIND="eigen")
     if here > 1:
         # swaps between the walkers of one GPU: they never happened with one walker on each
         out.update(MBH_PERMUTE_EVERY="0", EMRI_PERMUTE_EVERY="0", SOBBH_PERMUTE_EVERY="0")
         if run != "3mo":
             out["GB_INMODEL_SETUP_BATCH"] = "1024"  # smaller batches, 4 GB less
-    if here > 2:
-        # with 3 or more walkers on a GPU (10 for the foreground) the noise would get another proposal
-        out.update(PSD_INNER_MOVE_KIND="eigen", GALFOR_INNER_MOVE_KIND="eigen")
     if here > 8:
         out["MBH_BATCH_MAX_SIZE"] = "4"             # smaller batches, 2 to 4 GB less
     if walkers > 4 and run != "3mo":

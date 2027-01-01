@@ -50,6 +50,8 @@ MAY_BE_EMPTY = ("before", "sbatch")
 VERSIONS = os.path.join(HERE, "versions.txt")
 #: every environment variable that lisatools reads; tests/reference keeps the list current
 KNOWN = os.path.join(ROOT, "tests", "data", "reference", "knobs.json")
+#: names that are put together at run time, as GB_PERMUTE_EVERY, are not in that list
+OF_A_BRANCH = re.compile(r"^(GB|VGB|MBH|EMRI|SOBBH|PSD|GALFOR|SGWB)_")
 #: of these, the ones that describe the machine and not the run, and some that only the launcher reads
 MACHINE = re.compile(r"^(CUDA|SLURM|OMP|OPENBLAS|VECLIB|XLA|LISATOOLS)_|^TMPDIR$")
 OF_THE_LAUNCHER = ("NODES", "NGPUS", "PARTITION", "STORE_DIR")
@@ -91,9 +93,8 @@ def exports(text: str) -> set:
 
 def launcher(site: dict, run: str, name: str, sets: dict) -> tuple[str, str]:
     """The launcher of ``run`` for this machine, and the lines that changed."""
-    info, original = RUNS[run], build.build(run)
-    exported = exports(original)
-    text = build.build(run, {k: v for k, v in sets.items() if k in exported})
+    info, text = RUNS[run], build.build(run)
+    original, exported = text, exports(text)
     text = replace(text, "source /shared/home/mlkatz1/envs/gf_env/bin/activate",
                    (site["before"] + "\n" if site["before"] else "") + f"source {site['activate']}", 1)
     text = replace(text, "exec sbatch ", f"exec sbatch {site['sbatch']} ".replace("  ", " "), 1)
@@ -105,6 +106,8 @@ def launcher(site: dict, run: str, name: str, sets: dict) -> tuple[str, str]:
     text = replace(text, "${PARTITION:-gpu-80-ondemand}", site["partition_two_nodes"], 2)
     if "parent" in info:
         text = replace(text, info["parent"], site[info["site"]], 4)
+    for key in exported.intersection(sets):    # the others reach the run with the environment of the job
+        text = build.set_export(text, key, sets[key])
     # stop at once on a smaller GPU than the settings are made for
     text = replace(text, "mkdir -p ${STORE_DIR}", "mkdir -p ${STORE_DIR}\n"
                    "_MEM=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | sort -n | head -1)\n"
@@ -120,7 +123,7 @@ def copy_run(source: str, target: str) -> None:
     def skip(folder, names):
         return [n for n in names if re.search(r"\.(html|tar\.gz|log|csv)$|backup_copy", n)]
     print(f"copying {source} to {target}", flush=True)
-    shutil.copytree(source, target, ignore=skip)
+    shutil.copytree(source, target, ignore=skip, dirs_exist_ok=True)
 
 
 def clean_environment(text: str) -> dict:
@@ -131,7 +134,7 @@ def clean_environment(text: str) -> dict:
     """
     with open(KNOWN) as f:
         known = (set(json.load(f)) | exports(text)).union(OF_THE_LAUNCHER)
-    left_out = sorted(k for k in os.environ if k in known and not MACHINE.match(k))
+    left_out = sorted(k for k in os.environ if (k in known or OF_A_BRANCH.match(k)) and not MACHINE.match(k))
     if left_out:
         print("  set in this shell, and not passed on (use --set for a setting of the run): " + " ".join(left_out))
     return {k: v for k, v in os.environ.items() if k not in left_out}
@@ -206,7 +209,7 @@ def check_packages(site: dict, say) -> None:
                          input=LOOK, capture_output=True, text=True, cwd=HERE)
     found = [line.split()[1:] for line in out.stdout.split("\n") if line.startswith("LOOK ")]
     if not found:
-        say(False, f"the environment does not start: {out.stderr[-300:]}")
+        say(False, f"Python does not start in the environment: {(out.stderr or out.stdout)[-300:]}")
     for name, folder, commit, made in found:
         if name == "lisatools":
             good = folder == os.path.join(ROOT, "src", "lisatools")

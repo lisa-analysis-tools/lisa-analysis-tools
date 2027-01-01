@@ -1,70 +1,87 @@
-# The runs of October again, with the repairs
+# Start a long run
 
-This branch is the code of the October runs (`milestone/aspen`) with repairs only. Nothing of the
-scientific work since then is in it, and no native code has changed.
+One command that makes a launcher for your cluster from `scripts/flagship`, puts in what was decided since,
+and submits it to Slurm. You need the mojito data, nodes with two GPUs of 80 GB, and about 500 GB of disk.
 
-| Repair | What it changes in a run | From |
-|---|---|---|
-| Density of births from the warm start | it was 1000 times too large: faint binaries were refused or removed | #134 |
-| Temperature swaps of galactic binaries | every neighbouring pair is tried, from the hottest down; empty temperatures no longer block; a restart keeps the adapted ladder | #106 |
-| Noise in the estimation stage | gets the 25 steps that were asked for, not 10 | #121 |
-| Verification binaries | the eight below 0.42 mHz are sampled in all parameters; one information matrix through the estimation stage | #121 |
-| Galactic binaries | the prior counts in the width of a step, which removes the shift below 2 mHz | #131 |
-| Hot temperatures of the noise | no step is longer than the prior is wide | #133 |
-| F-statistic grid | the reference comb no longer drifts (a crash at 12 months) | #86 |
-| Fit of the F-statistic grid | one group at a time on the GPU, so that it fits into 80 GB | this branch |
-| Restart, error paths, submission files | the cold chain is checked; no debugger stops; no source is lost in the files | #114 |
+## Once, before the first run
 
-`GB_WARM_OLD_DENSITY=1` brings the first fault back. It exists for the comparison below and for nothing else.
-
-## How to run
-
-Fill in `site.cfg`. `settings.py` holds what was decided against the settings of October.
+**1. The code.** In the Python environment of the runs, on a machine with the CUDA compiler:
 
 ```
-python scripts/repaired_runs/launch.py check
-python scripts/repaired_runs/launch.py run 3mo
-python scripts/repaired_runs/launch.py run 12mo --gpus 4
-python scripts/repaired_runs/launch.py density
-python scripts/repaired_runs/launch.py continue --walkers 16 --steps 6
+git clone https://github.com/lisa-analysis-tools/lisa-analysis-tools.git
+cd lisa-analysis-tools
+./install.sh
 ```
 
-The other packages have to be at their commits of October; `check` says if one is not. Their development branches will move on,
-so take the branch `milestone-aspen` in GPUBackendTools, Eryn, GBGPU and BBHx, and install the package again:
-`git -C PACKAGE fetch origin && git -C PACKAGE checkout milestone-aspen`.
+It gets the other packages and compiles them all, which takes a while. **Do this again after every update that
+changes C++ or CUDA code.** That includes an environment that was used for the runs of October 2026:
+nothing stops you from using its old compiled parts, except the command `check` below.
 
-- `run 3mo` starts from nothing and needs no other run. It has no warm start, so it does not test the density.
-- The 3-month run is stopped by hand after 200 steps of the estimation stage; `compare.py` shows the number of steps in every stage.
-- `run 12mo` starts from the 9-month run named in `site.cfg`.
-- `--gpus 4` takes two nodes with two GPUs each. `--dry` submits nothing.
-- Calling `run` again continues a run that has stopped.
-- `changes.txt` in the folder of a run lists every line of the launcher that differs from the original.
+`versions.txt` lists the branches and commits that the runs are meant to use. While that branch is not `dev` but, for example,
+`batch-2`, tell the installer:
+`FORKED="GPUBackendTools Eryn BBHx GBGPU lisa-analysis-tools" FORK_ORG=lisa-analysis-tools FORK_BRANCH=batch-2 ./install.sh`.
 
-Read the results with
+FastEMRIWaveforms has to be the branch `gpu_backend`, which `install.sh` takes. Version 3 works too, but it has never run on a GPU.
+
+**2. Your cluster.** Fill in `site.cfg`. The comments say what belongs there.
+
+## Three commands
 
 ```
-python scripts/repaired_runs/compare.py FOLDER [FOLDER ...] [--since ROW]
+python scripts/runs/launch.py check
+python scripts/runs/launch.py run 3mo --dry
+python scripts/runs/launch.py run 3mo
 ```
 
-## Is it the density?
+1. `check` looks at everything that can be seen without a GPU: the folders, the data, the packages, their commits, and whether
+   they were compiled from the code that is there now. Go on when every line begins with `ok`.
+2. `--dry` writes the launcher and submits nothing. `changes.txt`, in the folder of the run, has every line that is not as in `scripts/flagship`.
+3. Without `--dry` it is submitted.
 
-`density` continues two copies of the stored 9-month run for 40 steps, from the same state and with the same seed. The warm
-start is fitted again every 8 steps and used at once, which makes the effect large. In the stored run the number of
-binaries in a walker changed by -8.0 +- 1.4 over the three rows after such a refit. Expected: about that with the
-old density, and zero within the error with the new one. Give `--since` the last row of the stored run.
+**A job ends after 24 hours at most. Give the same command again, and the run goes on** from its last saved step. It is the
+same after a job that was stopped or that failed. Settings of your shell do not get into the run. Use `--set NAME=VALUE`, and then every time:
+with other settings than at the start the run is refused.
 
-If both jobs show the same, the density is not the cause of the falls. The repair is still right.
+## Is it running well?
 
-## Memory on an A100 with 80 GB
+The log is `r3mo_walkers4_JOB.log` in the output folder. In the first minutes the job checks itself and stops with
+`REFUSING` and a reason if something is wrong. What it writes later is explained in
+[Run on a cluster](../../docs/source/howto/run_on_a_cluster.md).
 
-Measured on the 9-month run with one walker on a GPU: 66 GB at most, in the estimation stage. A second walker adds little
-(0.4 GB each); most of it is fixed. `settings.py` makes the batches smaller where it is needed. Calculated peaks in
-estimation: 65 GB with 2 walkers on a GPU, 68 with 8, 71 with 16, and 17 less without the grid of the whole Galaxy.
-None of this has been measured with more than one walker on a GPU. The first job shows it:
-`gpu_util_*.csv` in the folder of the run, and `compare.py`.
+```
+python scripts/runs/compare.py FOLDER_OF_THE_RUN
+```
 
-## More walkers
+shows the stages with their number of steps, the time of a step, the number of binaries and the highest memory on a GPU. It needs
+the environment of the runs, and can be used while the run writes.
 
-Noise and sources keep the proposals of the original: with 3 or more walkers on a GPU the noise would otherwise silently
-get another one. The warm start is fitted to about 200 samples for any number of walkers. A band closes in the search only
-when all its walkers agree, so the search takes longer with more of them.
+**How long it takes is not known.** No run of this kind was made on GPUs of this type. Expect several jobs. The stages are the
+search for single sources, the noise, two searches for galactic binaries, and the estimation (`full_pe`). A search ends by
+itself, when nothing more is found. Stop the 3-month run by hand when `full_pe` has 200 steps.
+
+## What to send back
+
+- what `check` printed
+- `gf_prod_3mo_walkers4_snapshot.tar.gz` from the output folder. The run writes it anew every few steps. It has the last samples, the
+  settings and the logs, and it does not have the large files
+- the newest `gpu_util_*.csv` from the folder of the run, and what `compare.py` printed
+- if it stopped: the last 200 lines of the log
+
+## The other runs
+
+- **`run 12mo --gpus 4`** is one year, on two nodes with two GPUs each. It starts from a finished 9-month run, named in
+  `site.cfg`. One of October 2026 is fine. The new run has a store of its own, and takes from the old one the binaries, the
+  sources and the level of the noise. `check 12mo` looks for it.
+- **`continue --steps 6`** goes on with a copy of that 9-month run for a few steps, to measure the memory and the time of a longer
+  run. The code of today computes the log-likelihood a little differently, and the log says so with a warning. So the new steps do not
+  belong to the same posterior as the old ones. Use them for nothing else.
+- `--walkers 16` is possible. Memory was never measured with more than one walker on a GPU. A search takes longer with more
+  walkers, because all of them have to agree before it ends.
+
+## For whoever changes the code
+
+- `settings.py` has what was decided, with reasons. What is a default of lisatools is not repeated there.
+- `launch.py versions dev` writes the newest commits of the other packages into `versions.txt`. Do it when everything is merged,
+  and commit the file with it.
+- `launch.py` replaces single lines of the launchers in `scripts/flagship` and stops if it does not find them.
+  `tests/test_run_scripts.py` looks at all of this.

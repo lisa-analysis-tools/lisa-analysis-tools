@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-"""Compare runs: time, memory, binaries found, and what a refit does.
+"""Look at a run, or compare runs: stages, time, memory, binaries found, and what a refit does.
 
-    python scripts/repaired_runs/compare.py RUN_FOLDER [RUN_FOLDER ...] [--since ROW] [--truth gb_truth.npz]
+    python scripts/runs/compare.py RUN_FOLDER [RUN_FOLDER ...] [--since ROW] [--truth gb_truth.npz]
 
 A folder holds a store (``*_testing.h5``) or the extract from a snapshot (``*_extract.h5``). Files that
 are missing are left out of the table. Nothing is written. The completeness needs the list of injected
@@ -19,7 +19,6 @@ import h5py
 import numpy as np
 
 SNR_BINS = (0, 6, 7, 8, 10, 1e9)
-TOBS = 23328000.0
 
 
 def store_of(folder):
@@ -27,6 +26,18 @@ def store_of(folder):
     if not names:
         sys.exit(f"no store in {folder}")
     return max(names, key=os.path.getmtime)
+
+
+def stages(path):
+    """``{stage: (first row, rows, finished)}`` of the stages that have begun, and the seconds of data."""
+    import lisatools
+
+    run = lisatools.open_store(path)
+    grid, out = run.domain_settings(), {}
+    for name, row in run.stages().dropna(subset=["first_iteration"]).iterrows():
+        first, end = int(row["first_iteration"]), int(row["end"]) if row["finished"] else run.iterations
+        out[name] = (first, end - first, bool(row["finished"]))
+    return out, grid.Nt * grid.layer_dt
 
 
 def refits(folder):
@@ -84,7 +95,7 @@ def read(folder, since):
     return out
 
 
-def completeness(run, truth):
+def completeness(run, truth, duration):
     """Share of the injected binaries of SNR > 8 found by a walker, and by any walker."""
     t = np.load(truth, allow_pickle=True)
     tf = np.sort(t["f0"][t["det"] & (t["snr"] > 8)])
@@ -93,9 +104,9 @@ def completeness(run, truth):
         f = np.sort(run["f0"][w])
         j = 0
         for i, x in enumerate(tf):            # one binary of the run for one injected binary
-            while j < len(f) and f[j] < x - 2 / TOBS:
+            while j < len(f) and f[j] < x - 2 / duration:
                 j += 1
-            if j < len(f) and f[j] <= x + 2 / TOBS:
+            if j < len(f) and f[j] <= x + 2 / duration:
                 hit[w, i] = True
                 j += 1
     return hit.mean(1).mean(), hit.any(0).mean()
@@ -109,8 +120,11 @@ def main():
     a = ap.parse_args()
     for folder in a.folders:
         r = read(folder, a.since)
+        begun, duration = stages(store_of(folder))
         total = r["count"].mean(1)
         print(f"\n=== {os.path.basename(os.path.abspath(folder))}: {r['nw']} walkers, {r['n']} rows")
+        print("stages: " + ", ".join(f"{name} {n} rows from row {first}" + ("" if done else ", not finished")
+                                     for name, (first, n, done) in begun.items()))
         print(f"binaries in a walker: {r['count'][-1].mean():.0f} (from {r['count'][-1].min()} to "
               f"{r['count'][-1].max()}); at row {r['rows'][0]}: {r['count'][0].mean():.0f}")
         for lo, hi, x in zip(SNR_BINS, SNR_BINS[1:], r["bins"].T):
@@ -118,7 +132,7 @@ def main():
                   f"   SNR above {lo:g}: {x.mean():.0f} +- {x.std():.0f}")
         truth = a.truth or max(glob.glob(os.path.join(folder, "gb_truth_*.npz")), key=os.path.getmtime, default=None)
         if truth:
-            one, some = completeness(r, truth)
+            one, some = completeness(r, truth, duration)
             print(f"injected binaries of SNR > 8: {100 * one:.1f} % found by a walker, {100 * some:.1f} % by any")
         if "galfor" in r:
             print("foreground parameters, last 50 rows: "

@@ -12,4 +12,4 @@ echo "export PATH=$here/stub:\$PATH" > $w/activate
 sed -e "s#^activate.*#activate = $w/activate#" -e "s#^output.*#output = $w/out#" -e "s#^mojito.*#mojito = $w/mojito#" -e "s#^partition .*#partition = two#" -e "s#^partition_two_nodes.*#partition_two_nodes = four#" $(dirname $2)/site.cfg > $w/site.cfg
 python $2 run 3mo --dry --site $w/site.cfg
 f=$w/out/gf_prod_3mo_walkers4; sets=$(sed -n 's/^Settings given with the job: //p' $f/changes.txt)
-env DUMP=$3 PATH=$here/stub:$PATH $sets EMRI_DIRECT_RESPONSE=spline STORE_DIR=$f/ NWALKERS=4 NGPUS=2 bash $f/launcher.sh
+env DUMP=$3 PATH=$here/stub:$PATH $sets $MORE STORE_DIR=$f/ NWALKERS=4 NGPUS=2 bash $f/launcher.sh
