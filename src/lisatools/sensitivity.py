@@ -223,6 +223,41 @@ def _mat3x3_det_inv(C: np.ndarray, xp) -> tuple:
     return det, inv
 
 
+#: The pairs of channels ``(i, j)`` of a symmetric 3x3 matrix, in the order of :func:`_sym3x3_det_inv`.
+UPPER_PAIRS = ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
+
+
+def _sym3x3_det_inv(C: np.ndarray, xp) -> tuple:
+    """:func:`_mat3x3_det_inv` for real symmetric matrices, each pair of channels once.
+
+    ``C`` has shape ``(6, *data_shape)``, in the order of :data:`UPPER_PAIRS`; so has the inverse.
+    The values, and what becomes of NaNs, are those of the general form: it computes each pair twice.
+    """
+    def _first_cofactors(c01, c02, c12):
+        k00 = c11 * c22 - c12 * c12
+        k01 = c12 * c02 - c01 * c22
+        k02 = c01 * c12 - c11 * c02
+        return k00, k01, k02, c00 * k00 + c01 * k01 + c02 * k02
+
+    c00, c01, c02, c11, c12, c22 = C
+    k00, k01, k02, det = _first_cofactors(c01, c02, c12)
+    adj_det = det
+    if bool(xp.any(xp.isnan(c01) | xp.isnan(c02) | xp.isnan(c12))):
+        c01, c02, c12 = (xp.where(xp.isnan(c), 0.0, c) for c in (c01, c02, c12))
+        k00, k01, k02, adj_det = _first_cofactors(c01, c02, c12)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        idet = 1.0 / adj_det
+        inv = xp.empty_like(C)
+        inv[0] = k00 * idet
+        inv[1] = k01 * idet
+        inv[2] = k02 * idet
+        inv[3] = (c00 * c22 - c02 * c02) * idet
+        inv[4] = (c02 * c01 - c00 * c12) * idet
+        inv[5] = (c00 * c11 - c01 * c01) * idet
+    return det, inv
+
+
 NUM_SPLINE_THREADS = 256
 
 class Sensitivity(ABC):
