@@ -75,6 +75,9 @@ noise.
 
 ## Global fit
 
+Messages of jobs with several processes or GPUs are on the page
+[Run on a cluster](../howto/run_on_a_cluster.md#when-it-stops).
+
 **The first start takes longer than the next ones.**
 A fit with galactic, stellar-mass or extreme mass-ratio binaries needs a table for its waveforms. The
 first start builds it, in some seconds, in the folder `.cache` of your home folder, and all later fits

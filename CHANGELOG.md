@@ -75,6 +75,11 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
 - The verification binaries of Kupfer et al. (2024), used where the mojito data are missing. (#124)
 
+**Documentation**
+
+- Four new pages: how the global fit works, how to configure a run, how to run on a cluster, and what
+  has been validated and what has not.
+
 **Installing**
 
 - Wheels for CUDA 13. (#110)
