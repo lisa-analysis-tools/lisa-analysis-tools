@@ -1474,6 +1474,11 @@ class LISASens(Sensitivity):
     (averaging factors dropped with ``average=False``), plus an optional stochastic term
     added without a response. :class:`LISASensSensitivityMatrix` stacks it per channel.
 
+    The curve is for ONE channel. LISA has two independent channels at low frequency, so the
+    total averaged SNR^2 is twice the integral with this curve. Curves for both channels
+    together, as in Robson, Cornish & Liu (2019, arXiv:1803.01944), are lower by a factor
+    of 2 in PSD.
+
     Example:
         >>> import numpy as np
         >>> from lisatools.sensitivity import get_sensitivity, LISASens

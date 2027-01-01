@@ -1672,6 +1672,10 @@
  "LISATOOLS_ORBITS_CACHE": [
   "src/lisatools/response/tdionfly.py: os.environ.get('LISATOOLS_ORBITS_CACHE', '1')"
  ],
+ "LISATOOLS_USETEX": [
+  "src/lisatools/globalfit/diagnosticplot.py: os.environ.get('LISATOOLS_USETEX', '0')",
+  "src/lisatools/globalfit/diagnosticplot.py: os.environ.get('LISATOOLS_USETEX', '0')"
+ ],
  "LISATOOLS_WDM_CLEAR_FFT_CACHE": [
   "src/lisatools/domains.py: os.environ.get('LISATOOLS_WDM_CLEAR_FFT_CACHE', '0')"
  ],
