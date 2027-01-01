@@ -106,6 +106,8 @@ class EreborGeneralSettings(GeneralSettings):
         random_seed: Run seed (no env). Default 103209. Per-rank build seeds
             for prior / proposal objects derive from it
             (:func:`~lisatools.globalfit.communication.ranks.rank_build_seed`).
+            The same number does not repeat a run: see
+            :class:`~lisatools.globalfit.engine.GeneralSettings`.
         backup_iter: Save-step cadence of the running backup copy of the store
             (1 = every save). Env ``BACKUP_ITER``. Default 1; launchers 10.
         hot_rows_every: Keep every so many-th row of the hot temperatures of

@@ -742,7 +742,26 @@ def _recipe(run):
     stages = getattr(recipe, "stages", None) or []
     return [{"stage": str(getattr(stage, "name", "")), "kind": str(getattr(stage, "kind", "")),
              "moves": [str(move) for move in stage.move_names()]
-             if hasattr(stage, "move_names") else []} for stage in stages]
+             if hasattr(stage, "move_names") else [], **_steps(recipe, stage)} for stage in stages]
+
+
+def _steps(recipe, stage) -> dict:
+    """The steps that each noise and single-source move of a stage makes in one iteration.
+
+    They are the ``num_prop_repeats`` of the branch, unless the stage declares a number of its own.
+    """
+    from .recipe import iter_move_tree, move_branches
+
+    built = {entry["name"]: entry["adjust"] for entry in getattr(recipe, "recipe", None) or []}
+    step = built.get(getattr(stage, "name", None))
+    own = getattr(step, "pe_repeats", None) or {}
+    steps = {}
+    for move in iter_move_tree(getattr(step, "moves", None) if step is not None else None):
+        if getattr(move, "num_repeats", None) is not None and move_branches(move):
+            name = getattr(move, "gf_move_name", None) or getattr(move, "name", type(move).__name__)
+            steps[str(name)] = int(next((own[b] for b in move_branches(move) if b in own),
+                                        move.num_repeats))
+    return {"steps": steps} if steps else {}
 
 
 def _fields(value) -> dict:

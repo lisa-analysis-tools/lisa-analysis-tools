@@ -26,11 +26,11 @@ attached to the FULL variant classes here (rather than edited into each
 variant module) so the ``lite=True`` kwarg works on those classes too.
 
 Every preset shares :data:`_COMMON_LITE` (3 iterations, 4 walkers, every
-per-branch ladder at 2 rungs, 2 repeats per MBH / EMRI / SOBBH visit, CPU);
-then ``all_sources`` uses a fixed
-``720 x 180`` grid, a 1.75-2.25 mHz GB band and 2 GB repeats; ``gb_no_fg`` a
-14-day span and 2 GB repeats; ``full_year_combined`` a 30-day span; ``vgb``
-a 14-day span; ``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. With
+per-branch ladder at 2 rungs, 2 repeats per MBH / EMRI / SOBBH visit, 5 steps of
+a noise move, CPU); then ``all_sources`` uses a fixed ``720 x 180`` grid, a
+1.75-2.25 mHz GB band and 2 GB repeats; ``gb_no_fg`` a 14-day span and 2 GB
+repeats; ``full_year_combined`` a 30-day span; ``vgb`` a 14-day span;
+``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. With
 synthetic data they take the default orbits on a grid of 600 s, to save memory
 (``use_small_orbits`` in ``stock/erebor/fit.py``). The lite
 twins are laptop smokes for the LATW tutorials, not production
@@ -107,6 +107,10 @@ _COMMON_LITE = {
     "mbh.num_prop_repeats": 2,
     "emri.num_prop_repeats": 2,
     "sobbh.num_prop_repeats": 2,
+    # steps of a noise move (10 by default)
+    "psd.num_prop_repeats": 5,
+    "galfor.num_prop_repeats": 5,
+    "sgwb.num_prop_repeats": 5,
     # lite defaults to a CPU smoke, but compute device is environmental (not a
     # size knob): ``USE_GPU`` is in _COMMON_LITE_ENV, so ``USE_GPU=1`` keeps
     # the env-resolved value and this default is skipped. An explicit
@@ -130,6 +134,9 @@ _COMMON_LITE_ENV = {
     "mbh.num_prop_repeats": "MBH_NUM_PROP_REPEATS",
     "emri.num_prop_repeats": "EMRI_NUM_PROP_REPEATS",
     "sobbh.num_prop_repeats": "SOBBH_NUM_PROP_REPEATS",
+    "psd.num_prop_repeats": "PSD_NUM_PROP_REPEATS",
+    "galfor.num_prop_repeats": "GALFOR_NUM_PROP_REPEATS",
+    "sgwb.num_prop_repeats": "SGWB_NUM_PROP_REPEATS",
     "general.use_gpu": "USE_GPU",
 }
 

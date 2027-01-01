@@ -316,6 +316,53 @@ def check_store_branch_ndims(stored_ndims, config_ndims, backend_path):
         )
 
 
+#: Branches whose moves go on with the number of temperatures in the store, and say so
+#: (``recipe.resume_ladder_wins``, ``GBState.initialize_band_information``).
+_LADDER_OF_THE_STORE = ("gb", "vgb", "mbh", "emri", "sobbh")
+
+
+def check_store_shape(backend, nwalkers, engine_ntemps, ntemps, nleaves, backend_path):
+    """Refuse to continue a run with another number of walkers, temperatures or places for sources.
+
+    The arrays of a store have these numbers for good. Only the attributes of the store are read,
+    so this comes before any sample, and before anything is written.
+
+    Args:
+        backend (GFHDFBackend): The store, with at least one row.
+        nwalkers (int): The number of this run.
+        engine_ntemps (int): ``general.ntemps`` of this run.
+        ntemps (dict): ``{branch: number}`` of this run.
+        nleaves (dict): ``{branch: number}`` of this run (``nleaves_max``).
+        backend_path: Store path, quoted into the message.
+
+    Raises:
+        ValueError: One of the numbers differs. The message has every one that does.
+    """
+    with backend.open() as f:
+        group = f[backend.name]
+        stored_walkers, stored_engine = int(group.attrs["nwalkers"]), int(group.attrs["ntemps"])
+        stored_leaves = {name: int(n) for name, n in group["nleaves_max"].attrs.items()}
+        stored_temps = {name: int(sub.attrs["ntemps"]) for name, sub in group.get("sub_backend", {}).items()
+                        if "ntemps" in sub.attrs}
+    found = [] if stored_walkers == int(nwalkers) else [
+        f"{stored_walkers} walkers, and this run has {int(nwalkers)} (general.nwalkers, NWALKERS)"]
+    if stored_engine != int(engine_ntemps):
+        found.append(f"{stored_engine} temperatures, and this run has {int(engine_ntemps)} (general.ntemps, NTEMPS)")
+    for what, field, stored, now in (("temperatures", "ntemps", stored_temps, ntemps),
+                                     ("places for sources", "nleaves_max", stored_leaves, nleaves)):
+        for name, number in stored.items():
+            if name not in now or int(now[name]) == number:
+                continue
+            if field == "ntemps" and name in _LADDER_OF_THE_STORE:
+                continue
+            found.append(f"{number} {what} for {name!r}, and this run has {int(now[name])} ({name}.{field})")
+    if found:
+        raise ValueError(
+            f"Cannot resume {backend_path!r}: it was made with {'; with '.join(found)}. These numbers are fixed "
+            "for the life of a store. Set them back, or start a new store in another folder "
+            "(general.file_store_dir, FILE_STORE_DIR).")
+
+
 def check_store_vgb_table(stored, vgb_info, backend_path, synthetic_data=False):
     """Refuse to continue a run with another table of verification binaries.
 
@@ -1355,7 +1402,8 @@ class GlobalFit:
 
         1. Self-heal a torn store (``promote_backup_if_store_unreadable``) and
            refuse a per-branch ndim change against the store's ``ndims``
-           attrs (:func:`check_store_branch_ndims`).
+           attrs (:func:`check_store_branch_ndims`) and another number of
+           walkers, temperatures or leaves (:func:`check_store_shape`).
         2. RESUME: a store with at least one saved iteration is read with
            ``get_last_sample`` after the format-version gate, then re-checked
            on the loaded coords (ndim) and the gb / vgb band grids (a
@@ -1441,6 +1489,10 @@ class GlobalFit:
                     check_store_branch_ndims(
                         _stored_ndims, self.curr.ndims, backend_path
                     )
+                check_store_shape(
+                    backend, self.nwalkers, self.ntemps,
+                    {name: self._branch_ntemps(name) for name in self.curr.branch_names},
+                    self.curr.nleaves_max, backend_path)
                 check_store_two_group_prior(
                     backend.read_record("branches/gb/two_group_prior"),
                     self.curr.source_info.get("gb"), backend_path)
@@ -3375,9 +3427,10 @@ class GlobalFit:
                 (state, seed_base), root=self.layout.fanout_rank(self.main_rank)
             )
             self.logger.info(
-                "rank layout seed base %d (set general.random_seed=%d to reproduce; "
-                "the field has no env knob -- there is no RANDOM_SEED env var)",
-                self._seed_base, self._seed_base,
+                "rank layout seed base %d (general.random_seed, which no environment variable "
+                "sets). It gives each rank its own random numbers. The starting points are drawn "
+                "without it, so the same number does not repeat a run.",
+                self._seed_base,
             )
 
         self._attach_walker_supplemental(state)

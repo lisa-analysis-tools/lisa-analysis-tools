@@ -31,6 +31,16 @@ below 1e-7, `tests/test_zero_crossing.py`).
 
 ## Global fit
 
+**The same `general.random_seed` does not repeat a run.**
+The seed goes to the priors and proposals of the galactic binaries and, with several ranks, to the random
+numbers of each rank, but only after the starting points have been drawn (`GlobalFit.prepare_main` in
+`globalfit/run.py`). The priors of the noise and the scatter of the starting points use NumPy's global random
+numbers, and on one process so do most moves. Nothing seeds these. So two noise fits with the same seed
+differ from the start (`tests/test_random_seed.py`, an expected failure).
+*To decide:* to seed the global numbers of NumPy at every start would repeat a run, but it also overrules a
+`np.random.seed` of the user, and two runs with the default settings would be the same run without a word.
+The other way is a generator of its own, handed to the priors and all moves.
+
 **Which F-statistic grid should parameter estimation use?**
 It keeps the grid fitted to data with no galactic binaries subtracted, so that births can
 still reach a source that one walker has already found (`globalfit/recipe.py`). This was left

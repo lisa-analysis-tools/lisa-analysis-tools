@@ -72,8 +72,8 @@ class VGBGeneralSettings(EreborGeneralSettings):
     (inherited fields documented there).
 
     Attributes:
-        min_freq: Data-band floor [Hz] (no env here). Default ``2e-4``.
-        max_freq: Data-band ceiling [Hz]. Default ``7e-3``.
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``2e-4``.
+        max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``7e-3``.
         file_store_dir: Output directory. Env ``FILE_STORE_DIR``. Default
             ``"./gf_output_vgb/"``.
         base_file_name: Store file stem. Env ``BASE_FILE_NAME``. Default
@@ -85,8 +85,8 @@ class VGBGeneralSettings(EreborGeneralSettings):
     """
 
     # Data band covering the mojito VGB f0 span (0.31–6.22 mHz) + margin.
-    min_freq: float = 2e-4
-    max_freq: float = 7e-3
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 2e-4, float))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 7e-3, float))
     file_store_dir: str = dataclasses.field(
         default_factory=env_default("FILE_STORE_DIR", "./gf_output_vgb/")
     )
