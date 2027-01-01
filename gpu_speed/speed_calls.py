@@ -11,11 +11,12 @@ The parts, each on its own (a part or call that fails is reported, and the other
 * tdi: the "TDI on the fly" of the galactic binaries. Once the whole Python call, once only its
   compiled function (kernel, launch, and wait) on arrays that exist already.
 * gb: what the fit of the galactic binaries repeats. A step at fixed dimension (signal heterodyning)
-  and its reference, the lookup likelihood (births and deaths), the chunked likelihood, the swap, a
-  template put in and taken out, the F-statistic with its references, the information matrix.
+  and its reference, the lookup likelihood (births and deaths), a template put in and taken out, the
+  F-statistic with its references, the information matrix. The chunked likelihood and the swap, which
+  the long runs do not call, for one small number of rows only.
 * spline: the response from splines of amplitude and phase.
 * emri: the template in the WDM domain, from ready-made amplitudes and phases of a usual size, so
-  that FastEMRIWaveforms is not needed.
+  that FastEMRIWaveforms is not needed; and the time series of 128 hours at the end of an inspiral.
 * sobbh: lookup likelihood and template of the stellar-mass binaries.
 * mbh: the response of the black hole binaries alone, for a ready-made waveform, then the batched
   likelihood with the real waveform (phentax, JAX).
@@ -38,16 +39,15 @@ from types import SimpleNamespace
 import numpy as np
 
 DAY = 86400.0
-#: The parts that a variant can change. The noise has no kernel of ours, the response of the black
-#: holes does not use the changed source, and `whole` is about GBGPU only.
+#: The parts that a variant can change. The likelihood of the noise is Python and CuPy, which no option
+#: of the compiler changes, and `whole` is about GBGPU only.
+SOURCES = ("tdi", "gb", "spline", "emri", "sobbh", "mbh")
 GB_ONLY = ("tdi", "gb")
-PARTS = {"now": ("tdi", "gb", "spline", "emri", "sobbh", "mbh", "noise", "extras"),
-         "lto": ("tdi", "gb", "spline", "emri", "sobbh", "mbh"),
-         "fewer": ("tdi", "gb", "spline", "emri", "sobbh"),
-         "fewer-lto": ("tdi", "gb", "spline", "emri", "sobbh"),
+PARTS = {"now": SOURCES + ("noise", "extras"), "lto": SOURCES,
+         "fewer": SOURCES + ("noise",), "fewer-lto": SOURCES + ("noise",),
          "whole": GB_ONLY, "now-again": GB_ONLY, "raw": ("tdi",), "raw-direct": ("tdi",)}
-#: What `now-again` repeats: enough to see the noise of the machine.
-AGAIN = ("tdi, compiled function: 1024 binaries, 1024 times", "step at fixed dimension: 4096 rows",
+#: All that `whole` and `now-again` time: enough to compare with "lto", and to see the noise of the machine.
+FEW = ("tdi, compiled function: 1024 binaries, 1024 times", "step at fixed dimension: 4096 rows",
          "lookup likelihood: 4096 rows")
 
 
@@ -112,7 +112,7 @@ class Run:
     # ---- bookkeeping
     def time(self, name, fn, keep=None):
         """Time `fn`; `keep(result)` picks what is compared between the variants."""
-        if self.a.variant == "now-again" and not self.quick and name not in AGAIN:
+        if self.a.variant in ("whole", "now-again") and not self.quick and name not in FEW:
             return
         try:
             if self.a.profile:
@@ -275,7 +275,7 @@ class Run:
         fill = dict(waveform_kwargs={}, band_slab_Nf=tb.SLAB_W, slab_min_f=lo)
         data, scratch = (tb.SlabHolder(np.zeros((slots, 3, tb.SLAB_W, active)), invc, lo, xp=xp) for _ in range(2))
         on_lookup.fill_template(data, p0, np.arange(slots), np.full(slots, 1024), factor=+1, **fill)
-        for rows, first in (((2, 2), (8, 4)) if quick else ((256, 64), (4096, 256))):
+        for k, (rows, first) in enumerate(((2, 2), (8, 4)) if quick else ((256, 64), (4096, 256))):
             slot = np.arange(rows) % slots
             p = p0[slot].copy()
             p[:, 0] *= 1 + 0.01 * self.rng.standard_normal(rows)
@@ -292,9 +292,10 @@ class Run:
             self.time(f"step at fixed dimension: {rows} rows", lambda: on_sighet.get_ll(data, p, **kw), same)
             on_sighet.clear_in_model()
             self.time(f"lookup likelihood: {rows} rows", lambda: on_lookup.get_ll(data, p, **kw), same)
-            self.time(f"chunked likelihood: {rows} rows", lambda: on_chunked.get_ll(data, p, **kw), same)
-            self.time(f"swap: {rows} rows", lambda: on_lookup.get_swap_ll(
-                data, xp.asarray(p0[slot]), xp.asarray(p), phase_maximize=False, **kw), lambda r: r.ll_diff)
+            if k == 0:
+                self.time(f"chunked likelihood: {rows} rows", lambda: on_chunked.get_ll(data, p, **kw), same)
+                self.time(f"swap: {rows} rows", lambda: on_lookup.get_swap_ll(
+                    data, xp.asarray(p0[slot]), xp.asarray(p), phase_maximize=False, **kw), lambda r: r.ll_diff)
             for what, factor in (("template put in", +1), ("template taken out", -1)):
                 self.time(f"{what}: {rows} rows",
                           lambda: on_lookup.fill_template(scratch, p, slot, N_vals, factor=factor, **fill))
@@ -379,7 +380,13 @@ class Run:
         A[:, :, 0] = size[:, None] * (1 + 0.2 * np.arange(h.size) / h.size)
         A[:, :, 1] = size[:, None] * 0.2 / h.size / h
         A = np.concatenate([A, 0.3 * A.conj()])                 # and the partners with -m, -k, -n
-        return t_k, C, np.concatenate([mkn, -mkn]), A.real.copy(), A.imag.copy()
+        arrays = t_k, C, np.concatenate([mkn, -mkn]), A.real.copy(), A.imag.copy()
+        from lisatools.sources.emri import wdm_direct
+        if not hasattr(wdm_direct, "DenseInputs"):
+            return arrays
+        n = len(mkn)            # which harmonic is the partner of which, as the "fewer" code wants to know
+        return wdm_direct.DenseInputs(arrays, (np.r_[np.arange(n, 2 * n), np.full(n, -2)].astype(np.int32),
+                                               np.r_[np.full(n, 0.3), np.zeros(n)].astype(complex)))
 
     def emri(self):
         from lisatools.domains import WDMLookupTable
@@ -419,6 +426,13 @@ class Run:
             size = f"{n} sources, {len(source[2])} harmonics"
             self.time(f"EMRI, response: {size}", lambda: direct._dense_response(items, [grid] * n))
             self.time(f"EMRI, template: {size}", template, lambda x: x[:2, :, ::7])
+
+        # where an inspiral ends inside the data, the fit takes the last 128 layers sample by sample
+        n = 1280 if self.quick else 128 * wdm.Nf
+        end = t_start + t_k[-1] + 0.25 * n * wdm.data_dt
+        ts = end + wdm.data_dt * np.arange(-n, 0)
+        self.time(f"EMRI, tail at a plunge: 1 sources, {n} times",
+                  lambda: direct._dense_td(items[0], ts, sum_subs=True, stop_taper=120.0), lambda x: x[:, ::53])
 
     # ---- the stellar-mass binaries
     def sobbh(self):

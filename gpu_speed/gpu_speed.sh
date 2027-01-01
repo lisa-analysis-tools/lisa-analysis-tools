@@ -1,7 +1,7 @@
 #!/bin/bash
-# How much faster is the GPU code of a global fit if nvcc may optimize across source files, and with
-# fewer evaluations of amplitude and phase in the response? Times every call that costs time on the
-# GPU in a long run, with the settings of the launchers, for each variant of the code.
+# How much faster is the GPU code of a global fit if nvcc may optimize across source files, and if the
+# kernels no longer repeat calculations? Times every call that costs time on the GPU in a long run,
+# with the settings of the launchers, for each variant of the code.
 #
 #   bash gpu_speed.sh WORKDIR        (the three .py files must lie next to it)
 #
@@ -14,15 +14,18 @@
 # The variants, all for the architecture of this GPU only, from the same sources:
 #   now         as the packages are built today: every .cu file on its own
 #   lto         the same with the new build options *_CUDA_LTO: optimized across files at the link
-#   fewer       built as "now", but the response evaluates half of the amplitudes and phases, and
-#               each light travel time once (branch tdi-fewer-evaluations of lisatools)
+#   fewer       built as "now", but the kernels no longer repeat calculations: half the amplitudes and
+#               phases in the response, each light travel time once, one response instead of two in the
+#               F-statistic, EMRI harmonics in pairs, fewer divisions, half the work for the noise
+#               (branches fewer-evaluations of lisatools and GBGPU)
 #   fewer-lto   both
-#   whole       "now", but all GPU code of GBGPU compiled as one file, without -rdc
+#   whole       "now", but all GPU code of GBGPU compiled as one file, without -rdc; three calls
 #   raw         one kernel, the TDI on the fly, compiled by CuPy (cupy.RawModule)
 #   raw-direct  the same without virtual methods for the amplitude and phase of the binary
 #   now-again   three calls of "now" once more at the end: what differs is noise of the machine
 # A call is timed only for the variants that can change it. FastEMRIWaveforms is not needed: the
-# EMRI calls get ready-made amplitudes and phases. All data are synthetic.
+# EMRI calls get ready-made amplitudes and phases. All data are synthetic. BBHx is not built: none
+# of these calls uses a kernel of it.
 #
 # VARIANTS="now lto" builds only these; "now" is always needed.
 # ONE_BUILD=1 builds one after the other, for a node with little memory.
@@ -40,6 +43,7 @@ if [ "$TEST" != 1 ]; then
 fi
 unset PYTHONPATH PIP_CONSTRAINT
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPLBACKEND=Agg XLA_PYTHON_CLIENT_PREALLOCATE=false CUPY_CACHE_DIR=$W/cupy_cache
+export JAX_COMPILATION_CACHE_DIR=$W/jax_cache      # the black hole waveform is compiled once, not for each variant
 BASE=$(command -v python) || { echo "no python: activate the environment of gpu_check.sh"; exit 1; }
 python -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' || { echo "Python 3.12 is needed"; exit 1; }
 need="eryn lisatools gbgpu scikit_build_core nanobind"; [ "$TEST" = 1 ] || need="$need cupy"
@@ -76,17 +80,21 @@ CORES=$(nproc 2> /dev/null || getconf _NPROCESSORS_ONLN)
 say "architecture $A, $CORES cores"
 
 # ---- 2. the sources
-get() {  # repository, branch
-    git clone -q --depth 10 -b "$2" "https://github.com/lisa-analysis-tools/$1.git" "$W/src/$1" 2> "$L/clone_$1.log" || stop "clone_$1"
-    say "$1 $2 $(git -C "$W/src/$1" rev-parse --short HEAD)"
+get() {  # repository, branch, folder
+    git clone -q --depth 40 -b "$2" "https://github.com/lisa-analysis-tools/$1.git" "$W/src/$3" 2> "$L/clone_$1.log" || stop "clone_$1"
+    say "$1 $2 $(git -C "$W/src/$3" log -1 --format='%h %s')"
 }
-get GPUBackendTools device-lto
-get lisa-analysis-tools trial-lto-fewer      # the option of device-lto, then the commits of tdi-fewer-evaluations
-get GBGPU trial-device-lto                   # device-lto, and the option to compile all in one file
-mv "$W/src/lisa-analysis-tools" "$W/src/lisatools-fewer"
-git clone -q "$W/src/lisatools-fewer" "$W/src/lisatools" 2> /dev/null && git -C "$W/src/lisatools" checkout -q \
-    "$(git -C "$W/src/lisatools" log --format=%H --grep='^Build option LISATOOLS_CUDA_LTO' -1)" || stop clone_lisa-analysis-tools
-say "lisatools without them: $(git -C "$W/src/lisatools" log -1 --format='%h %s')"
+before() {  # folder, the last commit without the changes of "fewer"
+    git clone -q "$W/src/$1-fewer" "$W/src/$1" 2> /dev/null && git -C "$W/src/$1" checkout -q \
+        "$(git -C "$W/src/$1" log --format=%H --grep="$2" -1)" || stop "clone_$1"
+    say "$1 without them: $(git -C "$W/src/$1" log -1 --format='%h %s')"
+}
+# the build options first, then the commits of the branches fewer-evaluations
+get GPUBackendTools device-lto gbt
+get lisa-analysis-tools trial-speed-fewer lisatools-fewer
+get GBGPU trial-speed-fewer gbgpu-fewer
+before lisatools '^Build option LISATOOLS_CUDA_LTO'
+before gbgpu '^Trial: with the response of fewer evaluations'
 VARIANTS=${VARIANTS:-now lto fewer fewer-lto whole}
 
 # ---- 3. one environment for each variant. It sees the packages of the active environment. Editable
@@ -128,19 +136,19 @@ into() {  # wheel, environments
         "$W/env_$v/bin/python" -m pip install -q --no-deps --ignore-installed "$W/wheels/$name"/*.whl >> "$L/env_$v.log" 2>&1 || return 1
     done
 }
-build gbt now GPUBackendTools GBT || stop build_gbt
+build gbt now gbt GBT || stop build_gbt
 into gbt $VARIANTS || stop env_now      # one .cu file: nothing to gain from the optimization across files
 for v in $VARIANTS; do
-    src=lisatools; o=; g=
+    new=; o=; g=
     case $v in *lto) o=LISATOOLS_CUDA_LTO=ON; g=GBGPU_CUDA_LTO=ON;; whole) g=GBGPU_CUDA_WHOLE=ON;; esac
-    case $v in fewer*) src=lisatools-fewer;; esac
+    case $v in fewer*) new=-fewer;; esac
     # GBGPU compiles the sources of the lisatools that is installed in its environment; the one of
     # "whole" is the one of "now"
     { if [ $v = whole ]; then
           until [ -e "$L/ready_now" ] || [ -e "$L/failed_now" ]; do sleep 2; done; into lisatools-now whole
       else
-          build lisatools-$v $v $src LISATOOLS $o && into lisatools-$v $v && touch "$L/ready_$v"
-      fi && build gbgpu-$v $v GBGPU GBGPU $g && into gbgpu-$v $v || touch "$L/failed_$v"; } & next
+          build lisatools-$v $v lisatools$new LISATOOLS $o && into lisatools-$v $v && touch "$L/ready_$v"
+      fi && build gbgpu-$v $v gbgpu$new GBGPU $g && into gbgpu-$v $v || touch "$L/failed_$v"; } & next
 done
 wait
 [ -e "$L/failed_now" ] && stop "build_$([ -e "$L/failed_lisatools-now" ] && echo lisatools || echo gbgpu)-now"
@@ -165,7 +173,7 @@ if [ "$TEST" = 1 ]; then
     say "raw, raw-direct: left out, they need a GPU"
 else
     for v in raw raw-direct; do
-        calls $v now run_$v --cutils "$S/GPUBackendTools/src/gpubackendtools/cutils" "$S/lisatools/src/lisatools/cutils" "$S/GBGPU/src/gbgpu/cutils"
+        calls $v now run_$v --cutils "$S/gbt/src/gpubackendtools/cutils" "$S/lisatools/src/lisatools/cutils" "$S/gbgpu/src/gbgpu/cutils"
     done
 fi
 calls now-again now run_now-again
