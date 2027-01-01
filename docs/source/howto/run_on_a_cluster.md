@@ -32,7 +32,8 @@ for the MPI library of the cluster. Ask the help desk which module that is, then
 ```sh
 module load YOUR_MPI
 pip install --no-binary mpi4py mpi4py
-mpiexec -n 2 python -c "from mpi4py import MPI; print(MPI.COMM_WORLD.Get_rank(), MPI.COMM_WORLD.Get_size())"
+mpiexec -n 2 python -c \
+    "from mpi4py import MPI; print(MPI.COMM_WORLD.Get_rank(), MPI.COMM_WORLD.Get_size())"
 ```
 
 It must print `0 2` and `1 2`, in any order. If it prints `0 1` twice, `mpi4py` belongs to another MPI.
@@ -82,7 +83,7 @@ from lisatools.globalfit.stock import erebor
 
 def get_global_fit_settings():
     fit = erebor.noise_only_lite(data_mode="synthetic")
-    prepare_rank(fit, MPI.COMM_WORLD)                  # which GPU and which walkers; before build()
+    prepare_rank(fit, MPI.COMM_WORLD)            # which GPU and which walkers; before build()
     return fit.build()
 ```
 
@@ -194,17 +195,18 @@ lisatools_store my_run/noise_smoke_test_testing.h5
 time, the state of the other sources, and the noise:
 
 ```sh
-python -m lisatools.globalfit.monitor --short-page my_run      # writes my_run_monitor_short.html
+python -m lisatools.globalfit.monitor --short-page my_run
 ```
 
-It takes some seconds and works for every fit. Boxes that say `unavailable` belong to sources that your fit does not
+It writes `my_run_monitor_short.html` next to the folder, takes some seconds, and works for every fit. Boxes that say `unavailable` belong to sources that your fit does not
 have. Without `--short-page` you get a much longer page. That one was made for the developers' fits with all sources and
 stops with an error if a kind of source is missing.
 
 To get the page during the run, every tenth time that the run saves:
 
 ```sh
-export GF_MONITOR_AFTER_SAVE=1 GF_MONITOR_PAGE_SHORT=1 GF_MONITOR_ITER=10 GF_MONITOR_SNAPSHOT=0
+export GF_MONITOR_AFTER_SAVE=1 GF_MONITOR_PAGE_SHORT=1
+export GF_MONITOR_ITER=10 GF_MONITOR_SNAPSHOT=0
 ```
 
 The saver makes it, so this needs at least three processes (or two with one GPU). In a small run, whose

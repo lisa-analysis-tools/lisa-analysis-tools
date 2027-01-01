@@ -36,7 +36,7 @@ little code with the one that is tested.
 | The response does not depend on the frame (ecliptic or equatorial) in which sky and orbits are given | itself | the same signal. If only the angles are changed, it is not | `test_orbit_frames.py` |
 | Stochastic background, power in X, Y, Z, A, E, T and the correlation of X and Y | other route: plane waves from all directions through the links of a triangle | 1 to 2 % below 3 mHz. At 10 mHz the model is 10 % too large | `test_background_response.py` |
 
-Two of these comparisons found errors in released versions:
+Two of these comparisons found errors:
 
 - **BBHx 1.1.0 to 1.2.5: the frequency-domain response is wrong** (two arms exchanged, one delay counted twice). If you
   analysed data from another code with it, check your results. The ready-made global fits do not use it.
@@ -52,11 +52,11 @@ parameters with which the data were made. A perfect code leaves ln L = 0:
 
 | Source | SNR | Left over, of the power | ln L |
 |---|---|---|---|
-| 2 galactic binaries | 27 | 1.4e-6 | −0.0005 |
-| 40 verification binaries | 110 | 1.4e-6 | −0.008 |
-| massive black hole binary | 3285 | below 1e-13 | −0.0000004 |
-| extreme mass-ratio inspiral | 10 | 1.2e-6 | −0.00006 |
-| stellar-mass binary | 0.5 | 1.1e-7 | −0.00000001 |
+| 2 galactic binaries | 27 | 1.4e-6 | −5e-4 |
+| 40 verification binaries | 110 | 1.4e-6 | −8e-3 |
+| massive black hole binary | 3285 | below 1e-13 | −4e-7 |
+| extreme mass-ratio inspiral | 10 | 1.2e-6 | −6e-5 |
+| stellar-mass binary | 0.5 | 1.1e-7 | −1e-8 |
 
 Data and templates of the last three come from closely related code, so this tests the fit and not the waveforms. For galactic
 binaries the two are separate (`test_synthetic_binaries_null.py`).

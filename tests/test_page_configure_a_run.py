@@ -15,7 +15,7 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PAGE = ROOT / "docs/source/howto/configure_a_run.md"
-ROW = re.compile(r"^\| `(\w+)\.(\w+)` \| (?:`(\w+)`|none) \| `([^`]+)` \|", re.MULTILINE)
+ROW = re.compile(r"^\| `(\w+)\.(\w+)`<br>(?:`(\w+)`|\(no variable\)) \| `([^`]+)` \|", re.MULTILINE)
 
 
 def rows():

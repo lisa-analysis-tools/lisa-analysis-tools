@@ -37,7 +37,7 @@ the second term out. Then ln L is negative, and 0 is the best possible value.
 Nobody can propose new parameters for thousands of sources at once: almost every such step would be
 refused. So the fit goes round. Each part is updated while all others stay as they are.
 
-```
+```text
    +--> take one source, or one kind of source, out of the model:
    |         its template goes back into the residual
    |    propose new parameters, compare with the residual, accept or refuse.
@@ -87,7 +87,7 @@ A chain can sit on a wrong solution with a valley between it and the right one. 
 a much worse likelihood to get across. *Temperatures* help. For a temperature T, the likelihood is used as
 L^(1/T), which makes valleys shallow:
 
-```
+```text
 temperature 0     T = 1       sees the full likelihood. Its samples are the result
 temperature 1     T > 1       valleys are shallower
    ...              |         neighbours may exchange their states
@@ -161,7 +161,7 @@ developers have five stages, which a script puts together
 On a laptop, one process does everything. On a cluster, a fit is several processes that talk through MPI,
 which calls each of them a *rank*. The usual shape is one GPU for each walker:
 
-```
+```text
 rank 0   head       walker 0, GPU      also decides which move is next
 rank 1   compute    walker 1, GPU
 rank 2   compute    walker 2, GPU
@@ -197,8 +197,9 @@ fit.general.gb_injection_params = binaries
 fit.gb.ntemps = 4
 fit.gb.num_repeat_proposals = 10
 fit.gb.fstat_refit_every = 0                 # one map of birth places for the whole stage
-fit.recipe.add_stage(Stage("gb_search", kind="rj", moves=[Move("rj_fstat_search", branch="gb")],
-                           step_kwargs={"convergence_iter": 5}), before="gb_pe")
+search = Stage("gb_search", kind="rj", moves=[Move("rj_fstat_search", branch="gb")],
+               step_kwargs={"convergence_iter": 5})
+fit.recipe.add_stage(search, before="gb_pe")
 
 for model, state in fit.sample():
     pass
@@ -212,8 +213,9 @@ are the ones to look for, shortened and without the time and the name of the mod
  1  initial log likelihood: [-428.67 -428.67 -428.67 -428.67]
  2  rj_fstat_search: F-stat grid fit epoch 0 starting (...)
  3  rj_fstat_search: F-stat grid fit epoch 0 done in 91.4s (4 peaks)
- 4  [GB_ACCEPT rj-split rj_fstat_search] births 295: viable 212 (acc 7 = 0.0330; cold 2/47 = 0.0426) |
-        gated: prior 0 oob 0 capped 0 | scored-dropped: snr 83 kernel 0 | deaths 0 (acc 0)
+ 4  [GB_ACCEPT rj-split rj_fstat_search] births 295:
+        viable 212 (acc 7 = 0.0330; cold 2/47 = 0.0426) | gated: prior 0 oob 0 capped 0 |
+        scored-dropped: snr 83 kernel 0 | deaths 0 (acc 0)
  5  [GB_ACCEPT rj_fstat_search] rj cold 0.0270 (n=74) all 0.0237 (n=295) |
         in-model cold 0.0100 (n=400) all 0.0471 (n=1400)
  6  [SAVE] save_step 0.12 s (sync write; h5 now 0.3 MB)
@@ -255,7 +257,8 @@ print(run.log_like().iloc[[0, 5, 10, 20, 29]].round(1))
 print(run.n_sources().iloc[[0, 5, 10, 20, 29]])
 
 table = run["gb"].samples(discard=29, basis="physical")          # the last iteration
-print((1e3 * table.set_index("walker")["f0"]).sort_values().round(3).groupby("walker").apply(list))
+f_mhz = 1e3 * table.set_index("walker")["f0"]
+print(f_mhz.sort_values().round(3).groupby("walker").apply(list))
 ```
 
 ```text
@@ -278,7 +281,7 @@ walker
 3    [7.451, 7.451, 7.56, 7.68, 7.68, 7.68]
 ```
 
-(Left ln L, right the number of binaries. Your numbers will differ.) What this tells:
+(Left ln L, right the number of binaries. Your numbers may differ a little.) What this tells:
 
 - All four walkers have found the three frequencies 7.45, 7.56 and 7.68 mHz, from an empty start.
 - None has the right *number*. Each describes the strongest binary with two or three templates, which add up to one

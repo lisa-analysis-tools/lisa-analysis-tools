@@ -135,8 +135,8 @@ print(erebor.get_stock("noise_only_lite").nwalkers)         # 8: the variable
 fit = erebor.get_stock("noise_only_lite", nwalkers=3)
 print(fit.nwalkers)                                         # 3: the argument is stronger
 fit.general.nwalkers = 2
-print(fit.nwalkers)                                         # 2: the attribute is stronger still
-print(erebor.noise_only_lite().nwalkers)                    # 4: made at the import, before line 3
+print(fit.nwalkers)                                         # 2: so is the attribute
+print(erebor.noise_only_lite().nwalkers)                    # 4: made at the import
 
 del os.environ["NWALKERS"]
 ```
@@ -148,7 +148,7 @@ So if a job script should be able to change something, do not set it in your Pyt
 ```python
 fit = erebor.noise_only_lite(data_mode="synthetic")
 
-print(fit.describe())                    # the most important settings, the sources and the moves
+print(fit.describe())                    # the main settings, the sources and the moves
 everything = fit.describe(full=True)     # every setting with its value
 print([line.strip() for line in everything.splitlines() if "freq" in line])
 ```
@@ -167,36 +167,36 @@ The defaults are those of `all_sources`, the fit with every kind of source. Othe
 
 <!-- This table is compared with the code by tests/test_page_configure_a_run.py -->
 
-| Setting | Variable | Default | What it does |
-|---|---|---|---|
-| **The run** | | | |
-| `general.nwalkers` | `NWALKERS` | `4` | Number of walkers, the independent versions of the whole fit. Memory and time grow with it. It cannot be changed for a run that has begun |
-| `general.num_iterations` | `NUM_ITERATIONS` | `500` | Iterations of *this start*. If you continue a run, it makes this many more |
-| `general.file_store_dir` | `FILE_STORE_DIR` | `"./gf_output/"` | The folder of the run. If it holds a store already, that run is continued. So one folder for each run |
-| `general.base_file_name` | `BASE_FILE_NAME` | `"global_fit_smoke_test"` | The beginning of all file names |
-| `general.random_seed` | none | `103209` | For a second, independent run take another number |
-| `general.verbose` | `VERBOSE` | `False` | Show the log on the screen. The log files have it in any case |
-| `general.make_diagnostic_plots` | `MAKE_DIAGNOSTIC_PLOTS` | `True` | Figures every 100 iterations, in the folder of the run. Without them it is a little faster |
-| `general.hot_rows_every` | `HOT_ROWS_EVERY` | `1` | The hot temperatures of the galactic binaries take most of a store. `10` keeps them at every tenth iteration only. You need them to study the sampling, not for the results |
-| **Data and grid** | | | |
-| `general.data_mode` | `DATA_MODE` | `"mojito"` | Which data. `mojito` is a set of simulated mission data, which you need to have on disk. `synthetic` makes simple data itself |
-| `general.tobs_target` | `TOBS_TARGET` | `7776000.0` | Length of the data in seconds (90 days). See the note below the table |
-| `general.min_freq` | `MIN_FREQ` | `2.5e-4` | Lowest frequency that is analysed, in Hz. Memory grows with the width of the band |
-| `general.max_freq` | `MAX_FREQ` | `2.5e-2` | Highest frequency, in Hz |
-| `general.edge_crop_wavelets` | `EDGE_CROP_WAVELETS` | `20` | So many time steps of the grid, about one hour each, are left out at both ends of the data |
-| `general.unequal_arm` | `UNEQUAL_ARM` | `True` | Noise model with the real length of each arm. `False`: all arms equal |
-| **The computer** | | | |
-| `general.use_gpu` | `USE_GPU` | `None` | `None`: use a GPU if there is one |
-| `general.gpus` | `GPUS` | `None` | The numbers of the GPUs of one computer, `[0, 1]` in Python, `0,1` as a variable. `None`: the first one only |
-| **The sources** | | | |
-| `gb.min_freq` | `GB_MIN_FREQ` | `5.5e-4` | Galactic binaries are fitted from here, in Hz ... |
-| `gb.max_freq` | `GB_MAX_FREQ` | `2.2e-2` | ... to here |
-| `gb.ntemps` | `GB_NTEMPS` | `24` | Number of temperatures. Fewer are faster and find less. The other kinds have their own: `mbh.ntemps`, `psd.ntemps` ... |
-| `gb.num_repeat_proposals` | `GB_NUM_REPEAT_PROPOSALS` | `25` | Steps for each galactic binary in one iteration |
-| `gb.fstat_refit_every` | `GB_FSTAT_REFIT_EVERY` | `2` | The map of places where new binaries are proposed is made again after so many iterations. It takes much of the time. `0`: only once |
-| `gb.n_subbands` | `GB_N_SUBBANDS` | `1024` | So many frequency windows of galactic binaries are on a GPU at once. **The first thing to lower if the memory of the GPU is full**, and to raise if it is not |
-| `mbh.num_prop_repeats` | `MBH_NUM_PROP_REPEATS` | `25` | Steps for each massive black hole binary in one iteration. The same for `emri` and `sobbh`, and with the default 10 for `psd` and `galfor` |
-| `emri.eps` | `EMRI_EPS` | `1e-5` | Modes of an EMRI weaker than this fraction of its power are left out. Larger is faster and less exact: see [Validation](../about/validation.md) |
+| Setting, variable | Default | What it does |
+|---|---|---|
+| **The run** | | |
+| `general.nwalkers`<br>`NWALKERS` | `4` | Number of walkers, the independent versions of the whole fit. Memory and time grow with it. It cannot be changed for a run that has begun |
+| `general.num_iterations`<br>`NUM_ITERATIONS` | `500` | Iterations of *this start*. If you continue a run, it makes this many more |
+| `general.file_store_dir`<br>`FILE_STORE_DIR` | `"./gf_output/"` | The folder of the run. If it holds a store already, that run is continued. So one folder for each run |
+| `general.base_file_name`<br>`BASE_FILE_NAME` | `"global_fit_smoke_test"` | The beginning of all file names |
+| `general.random_seed`<br>(no variable) | `103209` | For a second, independent run take another number |
+| `general.verbose`<br>`VERBOSE` | `False` | Show the log on the screen. The log files have it in any case |
+| `general.make_diagnostic_plots`<br>`MAKE_DIAGNOSTIC_PLOTS` | `True` | Figures every 100 iterations, in the folder of the run. Without them it is a little faster |
+| `general.hot_rows_every`<br>`HOT_ROWS_EVERY` | `1` | The hot temperatures of the galactic binaries take most of a store. `10` keeps them at every tenth iteration only. You need them to study the sampling, not for the results |
+| **Data and grid** | | |
+| `general.data_mode`<br>`DATA_MODE` | `"mojito"` | Which data. `mojito` is a set of simulated mission data, which you need to have on disk. `synthetic` makes simple data itself |
+| `general.tobs_target`<br>`TOBS_TARGET` | `7776000.0` | Length of the data in seconds (90 days). See the note below the table |
+| `general.min_freq`<br>`MIN_FREQ` | `2.5e-4` | Lowest frequency that is analysed, in Hz. Memory grows with the width of the band |
+| `general.max_freq`<br>`MAX_FREQ` | `2.5e-2` | Highest frequency, in Hz |
+| `general.edge_crop_wavelets`<br>`EDGE_CROP_WAVELETS` | `20` | So many time steps of the grid, about one hour each, are left out at both ends of the data |
+| `general.unequal_arm`<br>`UNEQUAL_ARM` | `True` | Noise model with the real length of each arm. `False`: all arms equal |
+| **The computer** | | |
+| `general.use_gpu`<br>`USE_GPU` | `None` | `None`: use a GPU if there is one |
+| `general.gpus`<br>`GPUS` | `None` | The numbers of the GPUs of one computer, `[0, 1]` in Python, `0,1` as a variable. `None`: the first one only |
+| **The sources** | | |
+| `gb.min_freq`<br>`GB_MIN_FREQ` | `5.5e-4` | Galactic binaries are fitted from here, in Hz ... |
+| `gb.max_freq`<br>`GB_MAX_FREQ` | `2.2e-2` | ... to here |
+| `gb.ntemps`<br>`GB_NTEMPS` | `24` | Number of temperatures. Fewer are faster and find less. The other kinds have their own: `mbh.ntemps`, `psd.ntemps` ... |
+| `gb.num_repeat_proposals`<br>`GB_NUM_REPEAT_PROPOSALS` | `25` | Steps for each galactic binary in one iteration |
+| `gb.fstat_refit_every`<br>`GB_FSTAT_REFIT_EVERY` | `2` | The map of places where new binaries are proposed is made again after so many iterations. It takes much of the time. `0`: only once |
+| `gb.n_subbands`<br>`GB_N_SUBBANDS` | `1024` | So many frequency windows of galactic binaries are on a GPU at once. **The first thing to lower if the memory of the GPU is full**, and to raise if it is not |
+| `mbh.num_prop_repeats`<br>`MBH_NUM_PROP_REPEATS` | `25` | Steps for each massive black hole binary in one iteration. The same for `emri` and `sobbh`, and with the default 10 for `psd` and `galfor` |
+| `emri.eps`<br>`EMRI_EPS` | `1e-5` | Modes of an EMRI weaker than this fraction of its power are left out. Larger is faster and less exact: see [Validation](../about/validation.md) |
 
 **The length of the data.** Some fits have a fixed grid, with `general.nf` frequencies times `general.nt`
 time steps, and it beats `tobs_target`. Remove it, and look at the result:
@@ -204,10 +204,10 @@ time steps, and it beats `tobs_target`. Remove it, and look at the result:
 ```python
 fit = erebor.all_sources(data_mode="synthetic")
 fit.general.tobs_target = 30 * 86400.0
-fit.general.nf = fit.general.nt = None                       # without this line: still 90 days
+fit.general.nf = fit.general.nt = None              # without this line: still 90 days
 
 frequencies, times, seconds, length = fit.wdm_grid
-print(f"{frequencies} x {times}, one time step is {seconds:.0f} s, {length / 86400:.1f} days")
+print(f"{frequencies} x {times}, a time step of {seconds:.0f} s, {length / 86400:.1f} days")
 ```
 
 (`run_global.py --stock NAME` does this by itself when `TOBS_TARGET` is set.)
@@ -237,10 +237,10 @@ print(fit.list_moves())
 `[pe]` is the kind of the stage, then come its name and its moves. Small changes:
 
 ```python
-fit.recipe.get_move("mbh_pe").every = 5                      # only at every fifth iteration
-fit.pop_move("sobbh_pe")                                     # leave a move out
+fit.recipe.get_move("mbh_pe").every = 5             # only at every fifth iteration
+fit.pop_move("sobbh_pe")                            # leave a move out
 fit.add_move("rj_prior_pe", branch="gb", stage="full_pe", after="rj_fstat_pe")
-fit.remove_branch("emri")                                    # a whole kind of source, with its move
+fit.remove_branch("emri")                           # a whole kind of source, with its move
 print(fit.list_moves())
 ```
 
@@ -261,13 +261,18 @@ estimation. It takes some seconds and the start is much better:
 ```python
 from lisatools.globalfit import Move, Stage
 
-fit = erebor.noise_only_lite(data_mode="synthetic", num_iterations=12, file_store_dir="two_stages",
-                             make_diagnostic_plots=False)
-fit.recipe.add_stage(
-    Stage("noise_search", kind="search", moves=[Move("psd_search", branch="psd"),
-                                                Move("galfor_search", branch="galfor")]),
-    before="noise_pe")
-for model, state in fit.sample():
+
+def two_stages(iterations):
+    fit = erebor.noise_only_lite(data_mode="synthetic", num_iterations=iterations,
+                                 file_store_dir="two_stages", make_diagnostic_plots=False)
+    search = Stage("noise_search", kind="search",
+                   moves=[Move("psd_search", branch="psd"),
+                          Move("galfor_search", branch="galfor")])
+    fit.recipe.add_stage(search, before="noise_pe")
+    return fit
+
+
+for model, state in two_stages(iterations=12).sample():
     pass
 ```
 
@@ -313,12 +318,7 @@ print(run.stages())                                          # which stage ran w
 If the run was continued, there is a session for every start, and a list of what changed:
 
 ```python
-fit = erebor.noise_only_lite(data_mode="synthetic", num_iterations=2, file_store_dir="two_stages",
-                             make_diagnostic_plots=False)
-fit.recipe.add_stage(
-    Stage("noise_search", kind="search", moves=[Move("psd_search", branch="psd"),
-                                                Move("galfor_search", branch="galfor")]),
-    before="noise_pe")
+fit = two_stages(iterations=2)                      # the same folder, so it goes on
 fit.psd.num_prop_repeats = 30
 for model, state in fit.sample():
     pass
