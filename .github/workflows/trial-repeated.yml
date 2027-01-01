@@ -2,25 +2,19 @@
 name: Trial, repeated work in the kernels
 on:
   push:
-    branches: [trial-repeated-work]
+    branches: [trial-repeated-jax]
 permissions:
   contents: read
 concurrency:
-  group: trial-repeated-work
+  group: trial-repeated-jax
   cancel-in-progress: true
 jobs:
   compare:
     strategy:
       fail-fast: false
       matrix:
-        # state = name:lisatools:GBGPU:BBHx. Empty: the branch fewer-evaluations
         include:
-          - name: galactic binaries
-            parts: gb
-            states: "old:55d6498:12fa78c:94f4e74 orbits:d3c82ba:12fa78c:94f4e74 lat::12fa78c:94f4e74 knots::c26744b: fstat::0bf01ba: new:::"
-          - name: other sources and the noise
-            parts: spline,emri_many,sobbh_closed_form,sobbh,mbh_response,noise
-            states: "old:55d6498:12fa78c:94f4e74 table:31a1d45:12fa78c:94f4e74 mbh:1a98796:12fa78c:94f4e74 orbits:d3c82ba:12fa78c:94f4e74 new:::"
+          - { name: compilations, parts: mbh, states: "new:::" }
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -60,21 +54,5 @@ jobs:
             done
           done
           cp -r lat/tests lat/scripts trial/ # the synthetic inputs of the tests
-      - name: Times and results
-        run: |
-          cd ~/w/trial; N=$(for s in ${{ matrix.states }}; do echo "${s%%:*}"; done)
-          export GB_LOOKUP_TABLE_DIR=$HOME/w/tables; mkdir -p $GB_LOOKUP_TABLE_DIR
-          for v in $N $(echo "$N" | tac); do       # there and back: a drift of the machine shows
-            ../env_$v/bin/python -W ignore tools/trial/compare_calls.py run $v out ${{ matrix.parts }} 2>&1 | grep -E " ms$|failed|Error" || true
-          done
-          ../base/bin/python tools/trial/compare_calls.py table out $N | tee table.txt
-      - name: Against 40 digits
-        if: matrix.parts == 'gb'
-        run: |
-          cd ~/w/trial
-          ../env_old/bin/python -W ignore tools/trial/precise.py p_old truth.npy
-          ../env_new/bin/python -W ignore tools/trial/precise.py p_new
-          ../base/bin/python tools/trial/precise_cmp.py p_old.npy p_new.npy truth.npy p_old_f0.npy | tee -a table.txt
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with: { name: "table-${{ strategy.job-index }}", path: ~/w/trial/table.txt }
+      - name: How often JAX compiles
+        run: cd ~/w/trial; ../env_new/bin/python -W ignore tools/trial/mbh_compiles.py 2>&1 | tail -60
