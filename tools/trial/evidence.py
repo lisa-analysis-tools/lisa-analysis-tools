@@ -14,7 +14,8 @@ opt = lambda n, d: type(d)(sys.argv[sys.argv.index(n) + 1]) if n in sys.argv els
 DAYS, OUT = sys.argv[1], sys.argv[2]
 NSTEP, SEED, M, FLOOR = opt("--steps", 6000), opt("--seed", 1), opt("--rungs", 48), opt("--floor", 5.0)
 REP = opt("--replicas", 2)
-argv, sys.argv = sys.argv, ["look.py", DAYS]
+BIN = opt("--binary", 2)                  # which of the three binaries is in the data
+argv, sys.argv = sys.argv, ["look.py", DAYS, BIN]
 here = os.path.dirname(os.path.abspath(__file__))
 src = open(os.path.join(here, "look.py")).read().split('if __name__ == "__main__"')[0].replace("__file__", repr(os.path.join(here, "look.py")))
 exec(compile(src, "look.py", "exec"))

@@ -1,6 +1,6 @@
 """look.py: the prior and the likelihood engine of the small fit, pickled for evidence.py; only the loudest binary in the data."""
 import sys, pickle, tempfile, types, numpy as np
-sys.argv = ["run.py", "--out", "x.npz", "--moves", "in_model", "--rows", "1", "--only", "2", "--steps", "0", "--start", "truth", "--days", sys.argv[1]] + sys.argv[2:]
+sys.argv = ["run.py", "--out", "x.npz", "--moves", "in_model", "--rows", "1", "--only", str(sys.argv[2]) if len(sys.argv) > 2 else "2", "--steps", "0", "--start", "truth", "--days", sys.argv[1]]
 src = open(__file__.replace("look.py", "run.py")).read().split("rows, lnl, per_rung")[0]
 exec(compile(src, "run.py", "exec"))
 def setup():

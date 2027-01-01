@@ -1,20 +1,4 @@
-im_d_2mHz_182 run.py --days 182 --shift -5.5555556 --snr-scale 2.030 --moves in_model --start truth --warm 40 --rows 120 --repeats 25
-im_x_2mHz_182 run.py --days 182 --shift -5.5555556 --snr-scale 2.030 --moves in_model --start truth --warm 1 --rows 120 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
-im_d_2mHz_365 run.py --days 365 --shift -5.5555556 --snr-scale 1.433 --moves in_model --start truth --warm 40 --rows 120 --repeats 25
-im_x_2mHz_365 run.py --days 365 --shift -5.5555556 --snr-scale 1.433 --moves in_model --start truth --warm 1 --rows 120 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
-im_d_3mHz_182 run.py --days 182 --shift -4.4444444 --snr-scale 1.218 --moves in_model --start truth --warm 40 --rows 120 --repeats 25
-im_x_3mHz_182 run.py --days 182 --shift -4.4444444 --snr-scale 1.218 --moves in_model --start truth --warm 1 --rows 120 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
-im_d_3mHz_365 run.py --days 365 --shift -4.4444444 --snr-scale 0.860 --moves in_model --start truth --warm 40 --rows 120 --repeats 25
-im_x_3mHz_365 run.py --days 365 --shift -4.4444444 --snr-scale 0.860 --moves in_model --start truth --warm 1 --rows 120 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
-im_d_5mHz_182 run.py --days 182 --shift -2.7777778 --snr-scale 0.609 --moves in_model --start truth --warm 40 --rows 120 --repeats 25
-im_x_5mHz_182 run.py --days 182 --shift -2.7777778 --snr-scale 0.609 --moves in_model --start truth --warm 1 --rows 120 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
-im_d_5mHz_365 run.py --days 365 --shift -2.7777778 --snr-scale 0.430 --moves in_model --start truth --warm 40 --rows 120 --repeats 25
-im_x_5mHz_365 run.py --days 365 --shift -2.7777778 --snr-scale 0.430 --moves in_model --start truth --warm 1 --rows 120 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
-im_d_182 run.py --days 182 --moves in_model --start truth --warm 40 --rows 120 --repeats 25
-im_x_182 run.py --days 182 --moves in_model --start truth --warm 1 --rows 120 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
-snr_d_182 run.py --days 182 --snr-scale 0.2774 --moves in_model --start truth --warm 40 --rows 120 --repeats 25
-snr_x_182 run.py --days 182 --snr-scale 0.2774 --moves in_model --start truth --warm 1 --rows 120 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
-im_d_365 run.py --days 365 --moves in_model --start truth --warm 40 --rows 120 --repeats 25
-im_x_365 run.py --days 365 --moves in_model --start truth --warm 1 --rows 120 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
-snr_d_365 run.py --days 365 --snr-scale 0.1958 --moves in_model --start truth --warm 40 --rows 120 --repeats 25
-snr_x_365 run.py --days 365 --snr-scale 0.1958 --moves in_model --start truth --warm 1 --rows 120 --repeats 25 GB_INMODEL_OBSERVABLE_EIGEN=axis GB_INMODEL_OBSERVABLE_JUMP=1.5
+ev_14_b0_1 evidence.py 14 OUT --steps 4500 --rungs 40 --replicas 1 --seed 1 --binary 0
+ev_14_b0_2 evidence.py 14 OUT --steps 4500 --rungs 40 --replicas 1 --seed 2 --binary 0
+ev_14_b1_1 evidence.py 14 OUT --steps 4500 --rungs 40 --replicas 1 --seed 1 --binary 1
+ev_14_b1_2 evidence.py 14 OUT --steps 4500 --rungs 40 --replicas 1 --seed 2 --binary 1
