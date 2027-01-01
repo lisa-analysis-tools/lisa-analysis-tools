@@ -50,6 +50,7 @@ Example:
 
 from __future__ import annotations
 
+from ..injections import GB_NO_FG_INJECTION_PARAMS
 from .all_sources import AllSourcesGlobalFit
 from .full_year_combined import FullYearCombinedGlobalFit
 from .gb_no_fg import GBNoForegroundGlobalFit
@@ -145,9 +146,11 @@ _COMMON_LITE_ENV = {
 # all_sources: fixed small grid — nf=720, nt=180 (the validated smoke shape;
 # ~7.5 d at dt=5 synthetic, ~3.75 d at the mojito dt=2.5 flip) — plus a
 # narrow GB band (small sub-band count) and few repeat proposals.
-# The band holds the first binary of the synthetic data, at 2 mHz. Its width sets
-# the time of the first step: the scan of the F-statistic, which finds the places
-# for new binaries, takes 50 to 80 s per mHz on one processor core.
+# The band and the synthetic binaries are those of gb_no_fg: three that one week of
+# data can show. (At 2 mHz, where the band was until January 2027, the noise of the
+# foreground hides a binary of the same amplitude, and no move did anything.) The
+# width of the band sets the time of the first step: the scan of the F-statistic,
+# which finds the places for new binaries, takes 50 to 80 s per mHz on one processor core.
 # NOTE: even lite, this fit takes 9 GB at its highest. 5 GB of it are the mode
 # amplitudes of the EMRIs: without that branch it is 3 GB. gb_no_fg_lite,
 # vgb_lite and the noise fits stay below 1 GB.
@@ -156,13 +159,15 @@ ALL_SOURCES_LITE = {
     "general.nf": 720,
     "general.nt": 180,
     "general.plot_iterations": 10,
-    "gb.min_freq": 1.75e-3,
-    "gb.max_freq": 2.25e-3,
+    "general.gb_injection_params": GB_NO_FG_INJECTION_PARAMS,
+    "gb.min_freq": 7.36e-3,
+    "gb.max_freq": 7.78e-3,
     "gb.num_repeat_proposals": 2,
 }
 ALL_SOURCES_LITE_ENV = {
     **_COMMON_LITE_ENV,
-    # general.nf / general.nt are the fixed-grid override (not env-backed).
+    # general.nf / general.nt are the fixed-grid override (not env-backed), and
+    # general.gb_injection_params has no variable either.
     "general.plot_iterations": "PLOT_ITERATIONS",
     "gb.min_freq": "GB_MIN_FREQ",
     "gb.max_freq": "GB_MAX_FREQ",

@@ -526,7 +526,7 @@ class WarmPeOverridesTest(unittest.TestCase):
         self.assertFalse(d["phase_maximize"])
         self.assertTrue(d["run_swaps"])
         self.assertFalse(d["leaf_cap_update"])
-        self.assertEqual(d["temper_every_proposes"], 3)  # PE budget default
+        self.assertEqual(d["temper_every_proposes"], 1)  # the default: every propose
         os.environ["GB_TEMPER_EVERY_PROPOSES"] = "5"
         self.assertEqual(warm_pe_move_overrides()["temper_every_proposes"], 5)
 

@@ -85,13 +85,13 @@ brackets where it is set:
   ``FSTAT_MC_MIN`` 0.01, ``FSTAT_FDOT_AXIS`` 1 [1], ``FSTAT_FDOT_RATIO_MAX``
   (unset = the caller's ``ratio_max``) [5.0], ``FSTAT_MC_ETA`` 1.0,
   ``FSTAT_MC_GROUPING`` 1, ``FSTAT_STAGEB_SKY_ADAPT`` 1 [1],
-  ``FSTAT_STAGEB_NSKY_MIN`` 64 [64], ``FSTAT_STAGEB_NSKY_MAX`` 0 = uncapped
+  ``FSTAT_STAGEB_NSKY_MIN`` 64 [64], ``FSTAT_STAGEB_NSKY_MAX`` 512, 0 = uncapped
   [512], ``FSTAT_STAGEB_GROUP_MAX_GB`` 8.0 [1.0], ``FSTAT_GRID_MEM_MB`` (unset)
   [512], ``FSTAT_N_F0`` / ``FSTAT_N_ALPHA`` / ``FSTAT_N_SINDELTA`` /
   ``FSTAT_N_PER_AXIS`` (unset; setting a sky one pins the sky), ``FSTAT_BATCH``
   4096;
 * weighting and container: ``FSTAT_PEAK_WEIGHTING`` (``fstat``),
-  ``FSTAT_PEAK_WEIGHT_CELLS`` 1 [1], ``FSTAT_PEAK_WEIGHT_ALPHA`` 1.0 [0.5],
+  ``FSTAT_PEAK_WEIGHT_CELLS`` 1 [1], ``FSTAT_PEAK_WEIGHT_ALPHA`` 0.5 [0.5],
   ``FSTAT_PEAK_WEIGHT_ALPHA_LATE`` 0.25, ``FSTAT_PEAK_WEIGHT_ALPHA_AFTER_EPOCH``
   1, ``FSTAT_FLOOR_EPS`` 0.1, ``FSTAT_COMB_WEIGHT`` 0.3;
 * sig-het scorer: ``FSTAT_SIGHET_REF_SPACING_HZ`` (default = the measured
@@ -2826,17 +2826,18 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
     # fit's box ranges) depends on.
     #
     # The floor defaults to 64, the historical node count, so the change can
-    # only ADD sky resolution, never remove it. FSTAT_STAGEB_NSKY_MAX=0 is
-    # uncapped; the real protection is the per-group byte budget below, not
-    # a node cap, because what actually breaks is memory and memory depends
-    # on n_boxes * n_f0 * n_Mc * n_sky, not on n_sky alone.
+    # only ADD sky resolution, never remove it. The per-group byte budget below
+    # bounds one group, and FSTAT_STAGEB_NSKY_MAX the sum of all: with a year
+    # of data a peak at 15 mHz asks for 4096 points, and the grids of all peaks
+    # together did not fit on a GPU. 512 does not touch a peak in three months
+    # of data, and none below 7 mHz in a year. 0 = uncapped.
     _sky_adapt = os.environ.get("FSTAT_STAGEB_SKY_ADAPT", "1") == "1"
     _sky_pinned = bool(os.environ.get("FSTAT_N_ALPHA", "").strip()
                        or os.environ.get("FSTAT_N_SINDELTA", "").strip()
                        or os.environ.get("FSTAT_N_PER_AXIS", "").strip())
     if _sky_adapt and not _sky_pinned:
         _nsky_min = int(os.environ.get("FSTAT_STAGEB_NSKY_MIN", "64"))
-        _nsky_max = int(os.environ.get("FSTAT_STAGEB_NSKY_MAX", "0"))
+        _nsky_max = int(os.environ.get("FSTAT_STAGEB_NSKY_MAX", "512"))
         sky_lv = sky_nodes_required(peaks[:, 0], float(Tobs),
                                     nmin=_nsky_min, nmax=_nsky_max)
         sky_lv = np.maximum.accumulate(sky_lv)  # monotone => contiguous groups
@@ -3835,7 +3836,8 @@ def peak_weight_alpha_env(epoch=None):
     """The ``w ~ F**alpha`` exponent, flattened after the warm-up epoch.
 
     ``F = SNR**2 / 2``, so alpha reads directly as a power of SNR:
-    ``alpha=1 -> w ~ SNR**2`` (historical), ``0.5 -> ~SNR``,
+    ``alpha=1 -> w ~ SNR**2`` (the default until January 2027), ``0.5 -> ~SNR``
+    (the default: with 1, a binary of SNR 30 gets nine times the births of one of SNR 10),
     ``0.25 -> ~sqrt(SNR)``, ``0 -> flat``.
 
     Why two values. Epoch 0 fits against a residual with NOTHING subtracted,
@@ -3871,7 +3873,7 @@ def peak_weight_alpha_env(epoch=None):
     Returns:
         float: The exponent ``alpha``.
     """
-    early = float(os.environ.get("FSTAT_PEAK_WEIGHT_ALPHA", "1.0"))
+    early = float(os.environ.get("FSTAT_PEAK_WEIGHT_ALPHA", "0.5"))
     if epoch is None:
         return early
     raw = os.environ.get("FSTAT_PEAK_WEIGHT_ALPHA_LATE", "0.25").strip()

@@ -317,7 +317,8 @@ class PSDSetup(Setup):
         Fills (only when unset): ``initialize_kwargs``, ``priors``
         (:func:`psd_prior_dict` in the basis :func:`check_psd_log_sampling`
         allows), ``transform`` (log basis only), ``betas``
-        (``make_ladder(10 * ndim, Tmax=inf, ntemps=ntemps)``) and
+        (``make_ladder(10 * ndim, Tmax=inf, ntemps=ntemps)``; without ``Tmax``
+        for two temperatures) and
         ``other_tempering_kwargs`` (``permute=False``).
 
         Raises:
@@ -344,8 +345,11 @@ class PSDSetup(Setup):
 
         if self.betas is None:
             # the psd move's own ladder, sized by the ntemps knob (an
-            # explicit betas array wins and defines its own ntemps)
-            betas = make_ladder(self.ndim * 10, Tmax=np.inf, ntemps=self.ntemps)
+            # explicit betas array wins and defines its own ntemps). The hottest
+            # sees only the prior. The data measure the noise so well that the
+            # cold one never exchanges with that, so two are neighbours instead.
+            betas = make_ladder(self.ndim * 10, ntemps=self.ntemps,
+                                Tmax=np.inf if self.ntemps > 2 else None)
             self.betas = betas
 
         if self.other_tempering_kwargs is None:

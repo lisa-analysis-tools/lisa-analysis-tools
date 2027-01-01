@@ -356,6 +356,16 @@ class EndToEndStageBTest(unittest.TestCase):
                                 "the step-down must stop at the floor, not "
                                 "run to zero")
 
+    def test_cap_of_512_by_default(self):
+        """At 18 mHz and three times the Doppler shift (as with more data) 2048 points are asked for."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            skies = self._skies(self._run(td, FSTAT_SKY_VC="3e-4"))
+        self.assertTrue(400 < max(a * s for a, s in skies) < 600, f"{skies}")
+        with tempfile.TemporaryDirectory() as td:
+            skies = self._skies(self._run(td, FSTAT_SKY_VC="3e-4", FSTAT_STAGEB_NSKY_MAX="0"))
+        self.assertGreater(max(a * s for a, s in skies), 1500, f"{skies}")
+
     def test_cap_is_honoured(self):
         import tempfile
         with tempfile.TemporaryDirectory() as td:
