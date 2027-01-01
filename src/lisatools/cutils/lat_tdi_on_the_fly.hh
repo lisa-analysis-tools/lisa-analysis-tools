@@ -199,7 +199,13 @@ class LISATDIonTheFly{
         CUDA_DEVICE
         double get_phase_ref(double t, double *params, int bin_i);
         CUDA_DEVICE
-        void get_hp_hc(double *hp, double *hc, double t, double *params, double phase_change, int bin_i);
+        void get_all_light_travel_times(double *ltt, double t);
+        // h+ and hx, as complex numbers, are the two weights below times get_strain(t).
+        // (Before December 2026: get_hp_hc, one call for the real and one for the imaginary part.)
+        CUDA_DEVICE
+        void get_polarization_weights(cmplx *weight_p, cmplx *weight_c, double *params);
+        CUDA_DEVICE
+        cmplx get_strain(double t, double *params, int bin_i);
         CUDA_DEVICE
         void get_sky_vectors(Vec *k, Vec *u, Vec *v, double *params);
         CUDA_DEVICE

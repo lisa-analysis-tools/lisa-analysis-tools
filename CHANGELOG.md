@@ -151,6 +151,9 @@ These lines concern things that were never in a released version.
   `GBAETWaveform` is deprecated. (#129)
 - The F-statistic grid of the whole Galaxy is held on the GPU one group at a time, which takes much
   less memory. (#137)
+- The response on the fly, and with it the likelihoods of galactic binaries, takes about half the
+  time on a CPU. The results differ by less than 1e-10. GBGPU and BBHx have it
+  after they are built again.
 - Every start logs how much the log-likelihood of the last stored row differs from the one computed
   now, with a warning above 1. A store without a record of its data is refused if the data are
   synthetic and the difference is larger. (#154)
