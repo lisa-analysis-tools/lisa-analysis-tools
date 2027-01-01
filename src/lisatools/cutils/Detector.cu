@@ -21,13 +21,37 @@
 // Thread block sizes
 #define NUM_THREADS 64
 
+// The rows are t0, t0 + dt, ..., t0 + (N - 1) * dt. The last one ends the last
+// interval. A thousandth of a step more is allowed at both ends, for times that
+// were rounded.
 CUDA_DEVICE
 int Orbits::get_window(double t, double t0, double dt, int N) {
-  int out = int((t - t0) / dt);
-  if ((out < 0) || (out >= N))
+  double row = (t - t0) / dt;
+  if (!((row > -1e-3) && (row < N - 1 + 1e-3)))
     return -1;
-  else
-    return out;
+  int out = int(row);
+  return (out == N - 1) ? N - 2 : out;
+}
+
+CUDA_DEVICE
+int Orbits::get_nearest_window(double t, double t0, double dt, int N) {
+  int out = int((t - t0) / dt);
+  return (out < 0) ? 0 : ((out > N - 2) ? N - 2 : out);
+}
+
+CUDA_DEVICE
+bool Orbits::has(double t) {
+  return (get_window(t, sc_t0, sc_dt, sc_N) != -1) &&
+         (get_window(t, ltt_t0, ltt_dt, ltt_N) != -1);
+}
+
+CUDA_DEVICE
+double Orbits::nearest_time(double t, double reach) {
+  double sc_last = sc_t0 + (sc_N - 1) * sc_dt;
+  double ltt_last = ltt_t0 + (ltt_N - 1) * ltt_dt;
+  double first = ((sc_t0 > ltt_t0) ? sc_t0 : ltt_t0) - reach;
+  double last = ((sc_last < ltt_last) ? sc_last : ltt_last) + reach;
+  return (t < first) ? first : ((t > last) ? last : t);
 }
 
 CUDA_DEVICE
@@ -131,32 +155,25 @@ Vec Orbits::get_normal_unit_vec(double t, int link) {
 }
 
 CUDA_DEVICE
-double Orbits::get_light_travel_time(double t, int link) {
-  int window = get_window(t, ltt_t0, ltt_dt, ltt_N);
-  if (window == -1) {
-    // out of bounds
-    return 0.0;
-  }
-
-  int link_ind = get_link_ind(link);
-  int up_ind = (window + 1) * (nlinks + link_ind);
-  int down_ind = window * (nlinks + link_ind);
-
-  // x (pos = 0), ndim = 1
-  double ltt_out =
-      interpolate(t, ltt_arr, ltt_t0, ltt_dt, window, nlinks, link_ind, 1, 0);
-
-  return ltt_out;
+double Orbits::light_travel_time_in(int window, double t, int link) {
+  return interpolate(t, ltt_arr, ltt_t0, ltt_dt, window, nlinks,
+                     get_link_ind(link), 1, 0);
 }
 
 CUDA_DEVICE
-Vec Orbits::get_pos(double t, int sc) {
-  int window = get_window(t, sc_t0, sc_dt, sc_N);
-  if (window == -1) {
-    // out of bounds
-    return Vec(0.0, 0.0, 0.0);
-  }
+double Orbits::get_light_travel_time(double t, int link) {
+  int window = get_window(t, ltt_t0, ltt_dt, ltt_N);
+  return (window == -1) ? 0.0 : light_travel_time_in(window, t, link);
+}
 
+CUDA_DEVICE
+double Orbits::get_light_travel_time_extended(double t, int link) {
+  return light_travel_time_in(get_nearest_window(t, ltt_t0, ltt_dt, ltt_N), t,
+                              link);
+}
+
+CUDA_DEVICE
+Vec Orbits::pos_in(int window, double t, int sc) {
   int sc_ind = get_sc_ind(sc);
 
   // x (pos = 0), ndim = 3
@@ -169,6 +186,17 @@ Vec Orbits::get_pos(double t, int sc) {
   double z_out =
       interpolate(t, x_arr, sc_t0, sc_dt, window, nspacecraft, sc_ind, 3, 2);
   return Vec(x_out, y_out, z_out);
+}
+
+CUDA_DEVICE
+Vec Orbits::get_pos(double t, int sc) {
+  int window = get_window(t, sc_t0, sc_dt, sc_N);
+  return (window == -1) ? Vec(0.0, 0.0, 0.0) : pos_in(window, t, sc);
+}
+
+CUDA_DEVICE
+Vec Orbits::get_pos_extended(double t, int sc) {
+  return pos_in(get_nearest_window(t, sc_t0, sc_dt, sc_N), t, sc);
 }
 
 CUDA_DEVICE

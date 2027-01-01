@@ -1395,7 +1395,10 @@ void wdm_het_get_ll_kernel(
             // window [chunk_t0, chunk_t0 + T_chunk]. All threads cooperate
             // (PCR solver on GPU, Thomas on CPU). Skipped when N_cp_orbit==0.
             OrbitsSplineCache *orbit_cache_ptr = nullptr;
-            if (use_orbit_cache) {
+            // A chunk that the orbit tables do not hold as a whole reads the
+            // tables themselves, which refuse the times outside.
+            if (use_orbit_cache && orbits->has(chunk_t0)
+                && orbits->has(chunk_t0 + T_chunk)) {
                 populate_orbit_spline_cache(
                     &orbit_cache_storage, orbits,
                     chunk_t0, T_chunk, N_cp_orbit,
@@ -2677,7 +2680,10 @@ void wdm_het_get_fstat_ll_kernel(
             // cooperate (PCR solver on GPU, Thomas on CPU). Skipped when
             // N_cp_orbit == 0. Mirrors wdm_het_get_ll_kernel.
             OrbitsSplineCache *orbit_cache_ptr = nullptr;
-            if (use_orbit_cache) {
+            // A chunk that the orbit tables do not hold as a whole reads the
+            // tables themselves, which refuse the times outside.
+            if (use_orbit_cache && orbits->has(chunk_t0)
+                && orbits->has(chunk_t0 + T_chunk)) {
                 populate_orbit_spline_cache(
                     &orbit_cache_storage, orbits,
                     chunk_t0, T_chunk, N_cp_orbit,
