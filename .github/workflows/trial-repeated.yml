@@ -37,11 +37,7 @@ jobs:
             set -- $x
             python -m pip install -q --no-build-isolation --no-deps ./$1 "${F[@]}" -C cmake.define.$2_WITH_GPU=OFF > build.log 2>&1 || { tail -40 build.log; exit 1; }
           done
-          for i in 1 2 3 4 5 6 7 8; do       # what the fit imports and the list above lacks
-            m=$(cd lat && python -W ignore -c "import gbgpu, bbhx, phentax, lisatools.globalfit.stock.erebor.source_runtime, lisatools.globalfit.moves.psdmove, lisatools.sampling.fstat_gridfit, tests.reference.fixed_inputs, tests.reference.test_sobbh" 2>&1 | sed -n "s/^ModuleNotFoundError: No module named '\([a-zA-Z0-9_]*\).*/\1/p" | tail -1)
-            [ -n "$m" ] || break
-            echo "missing: $m"; python -m pip install -q $m
-          done
+          cd lat && python -W ignore -c "import gbgpu, bbhx, phentax, lisatools.globalfit.stock.erebor.source_runtime, lisatools.globalfit.moves.psdmove, lisatools.sampling.fstat_gridfit, tests.reference.fixed_inputs, tests.reference.test_sobbh"
       - name: Profile
         run: |
           cd ~/w; PY=$(which python)
