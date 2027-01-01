@@ -75,6 +75,8 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `fit.general.stage_timing = "on"` measures how long the parts of a run take, from its stages to the
   response inside a likelihood; `lisatools.utils.stagetimer` does the same for your own code. (#80,
   `Majoburo`)
+- `lisatools_globalfit --run 9mo --print-recipe` shows the stages of a long run without data, and
+  `--describe` every setting. The recipe is now `lisatools.globalfit.staged`. (#139)
 - Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
 - The verification binaries of Kupfer et al. (2024), used where the mojito data are missing. (#124)
 
