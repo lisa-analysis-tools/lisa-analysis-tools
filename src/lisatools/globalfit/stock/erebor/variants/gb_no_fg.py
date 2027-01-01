@@ -1403,10 +1403,17 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
     ):
         gb_info.gb_wdm_comp = build_gb_wdm_comp(gb_info, general_info, branch="gb")
 
-        # Sig-het in-model scoring: the move receives a
-        # GBSignalHetComputations wrapping the chunked comp; RJ / fills /
-        # swaps keep the chunked-het path (pure type dispatch).
-        if getattr(gb_info, "sighet_inmodel", False):
+    # Sig-het in-model scoring: the move receives a
+    # GBSignalHetComputations wrapping the chunked comp; RJ / fills /
+    # swaps keep the chunked-het path (pure type dispatch). On its own, because
+    # the engine is there already when the state was loaded with binaries
+    # (a continued run, or a start at the catalogue).
+    if isinstance(general_info.domain_settings, WDMSettings) and getattr(
+        gb_info, "sighet_inmodel", False
+    ):
+        from gbgpu.gbsignalhetcomputations import GBSignalHetComputations
+
+        if not isinstance(gb_info.gb_wdm_comp, GBSignalHetComputations):
             check_one_gpu_per_process(gb_info, general_info.gpus, branch="gb")
             # The v5 gating and the EDGE-EXCLUSION INVARIANT checks plus the
             # for_band_engine call live in ONE shared builder with the VGB
