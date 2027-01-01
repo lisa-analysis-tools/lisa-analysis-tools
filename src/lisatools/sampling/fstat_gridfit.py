@@ -91,7 +91,7 @@ brackets where it is set:
   ``FSTAT_N_PER_AXIS`` (unset; setting a sky one pins the sky), ``FSTAT_BATCH``
   4096;
 * weighting and container: ``FSTAT_PEAK_WEIGHTING`` (``fstat``),
-  ``FSTAT_PEAK_WEIGHT_CELLS`` 1 [1], ``FSTAT_PEAK_WEIGHT_ALPHA`` 1.0 [0.5],
+  ``FSTAT_PEAK_WEIGHT_CELLS`` 1 [1], ``FSTAT_PEAK_WEIGHT_ALPHA`` 0.5 [0.5],
   ``FSTAT_PEAK_WEIGHT_ALPHA_LATE`` 0.25, ``FSTAT_PEAK_WEIGHT_ALPHA_AFTER_EPOCH``
   1, ``FSTAT_FLOOR_EPS`` 0.1, ``FSTAT_COMB_WEIGHT`` 0.3;
 * sig-het scorer: ``FSTAT_SIGHET_REF_SPACING_HZ`` (default = the measured
@@ -3835,7 +3835,8 @@ def peak_weight_alpha_env(epoch=None):
     """The ``w ~ F**alpha`` exponent, flattened after the warm-up epoch.
 
     ``F = SNR**2 / 2``, so alpha reads directly as a power of SNR:
-    ``alpha=1 -> w ~ SNR**2`` (historical), ``0.5 -> ~SNR``,
+    ``alpha=1 -> w ~ SNR**2`` (the default until January 2027), ``0.5 -> ~SNR``
+    (the default: with 1, a binary of SNR 30 gets nine times the births of one of SNR 10),
     ``0.25 -> ~sqrt(SNR)``, ``0 -> flat``.
 
     Why two values. Epoch 0 fits against a residual with NOTHING subtracted,
@@ -3871,7 +3872,7 @@ def peak_weight_alpha_env(epoch=None):
     Returns:
         float: The exponent ``alpha``.
     """
-    early = float(os.environ.get("FSTAT_PEAK_WEIGHT_ALPHA", "1.0"))
+    early = float(os.environ.get("FSTAT_PEAK_WEIGHT_ALPHA", "0.5"))
     if epoch is None:
         return early
     raw = os.environ.get("FSTAT_PEAK_WEIGHT_ALPHA_LATE", "0.25").strip()

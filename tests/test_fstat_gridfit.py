@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -751,8 +752,8 @@ class PeakWeightAlphaTest(unittest.TestCase):
     The F-statistic goes like SNR^2, so the historical ``w ~ F`` allocates
     birth draws like SNR^2 -- an SNR-10 source gets 9x fewer attempts than
     an SNR-30 one, which is exactly backwards. alpha interpolates between
-    that (alpha=1, the default and the historical behaviour) and flat
-    (alpha=0 == ``FSTAT_PEAK_WEIGHTING=equal``).
+    that (alpha=1, the default until January 2027) and flat
+    (alpha=0 == ``FSTAT_PEAK_WEIGHTING=equal``). The default is 0.5, as in the long runs.
     """
 
     @staticmethod
@@ -764,7 +765,7 @@ class PeakWeightAlphaTest(unittest.TestCase):
         proposal actually depends on, rather than re-deriving the formula.
         """
         weighting = env.get("FSTAT_PEAK_WEIGHTING", "fstat").strip().lower()
-        alpha = float(env.get("FSTAT_PEAK_WEIGHT_ALPHA", "1.0"))
+        alpha = float(env.get("FSTAT_PEAK_WEIGHT_ALPHA", "0.5"))
         peak_F = np.clip(np.asarray(peak_F, dtype=float), 0.0, None)
         if weighting == "equal" or alpha == 0.0:
             return None
@@ -772,9 +773,18 @@ class PeakWeightAlphaTest(unittest.TestCase):
             return peak_F
         return np.power(peak_F, alpha)
 
-    def test_default_is_bit_identical_to_the_historical_behaviour(self):
+    def test_default_makes_draws_go_like_snr(self):
+        from lisatools.sampling.fstat_gridfit import peak_weight_alpha_env
+
+        with mock.patch.dict(os.environ):
+            os.environ.pop("FSTAT_PEAK_WEIGHT_ALPHA", None)
+            self.assertEqual(peak_weight_alpha_env(), 0.5)
+            self.assertEqual(peak_weight_alpha_env(epoch=0), 0.5)
+
+    def test_alpha_one_is_the_f_statistic_itself(self):
         F = np.array([26.6, 125.5, 0.0, 900.0])
-        np.testing.assert_array_equal(self._weights(F, {}), F)
+        np.testing.assert_array_equal(
+            self._weights(F, {"FSTAT_PEAK_WEIGHT_ALPHA": "1"}), F)
 
     def test_alpha_zero_is_equal_weighting(self):
         F = np.array([26.6, 125.5, 0.0, 900.0])
