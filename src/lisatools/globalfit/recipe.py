@@ -261,7 +261,7 @@ def warm_pe_move_overrides() -> dict:
 
     Returns:
         dict: ``{"phase_maximize": False, "run_swaps": True,
-        "temper_every_proposes": int(GB_TEMPER_EVERY_PROPOSES, default "3"),
+        "temper_every_proposes": int(GB_TEMPER_EVERY_PROPOSES, default "1"),
         "leaf_cap_update": False}``; used for ``rj_warm_pe`` and for
         ``rj_para_search_pe`` (``GB_PARA_SEARCH=1`` only).
     """
@@ -269,7 +269,7 @@ def warm_pe_move_overrides() -> dict:
         phase_maximize=False,
         run_swaps=True,
         temper_every_proposes=int(
-            os.environ.get("GB_TEMPER_EVERY_PROPOSES", "3")),
+            os.environ.get("GB_TEMPER_EVERY_PROPOSES", "1")),
         leaf_cap_update=False,
     )
 
@@ -6665,7 +6665,7 @@ def build_gb_moves(
       ``rj_prior_removal`` built, the band-temperature swaps run in it.
     * ``GB_TEMPER_ALL_MOVES``: ``"1"``; in search mode, swaps run in all
       three cycle RJ moves.
-    * ``GB_TEMPER_EVERY_PROPOSES``: ``"3"``; PE tempering cadence (production 1).
+    * ``GB_TEMPER_EVERY_PROPOSES``: ``"1"``; PE tempering cadence (production 1).
     * ``GB_PE_MOVES_STRICT``: ``"0"``; strict-PE configuration of the
       pe-named moves (the v9 driver sets 1).
     * ``GB_OPT_SNR_LIMIT_SEARCH`` / ``GB_OPT_SNR_LIMIT_PE``: fall back to
@@ -7798,11 +7798,12 @@ def build_gb_moves(
     # SEVERAL swap-enabled GB moves (rj_fstat_pe / rj_prior_pe /
     # rj_fstat_mcmc / rj_refit), which historically meant multiple band
     # swap stages per iteration. The cadence makes tempering a per-branch
-    # budget: at most once per GB_TEMPER_EVERY_PROPOSES (default 3) TOTAL
+    # budget: at most once per GB_TEMPER_EVERY_PROPOSES (default 1) TOTAL
     # GBSpecial* propose() calls, whichever swap-enabled move crosses the
-    # budget first. Search-named moves keep cadence 1 (temper each
+    # budget first. The default was 3 until January 2027: a ready-made fit has
+    # ONE such move, so its temperatures exchanged at every third iteration only. Search-named moves keep cadence 1 (temper each
     # iteration, inside rj_prior_removal per GB_TEMPER_ON_REMOVAL).
-    _pe_temper_every = int(os.environ.get("GB_TEMPER_EVERY_PROPOSES", "3"))
+    _pe_temper_every = int(os.environ.get("GB_TEMPER_EVERY_PROPOSES", "1"))
     _pe_strict = os.environ.get("GB_PE_MOVES_STRICT", "0") == "1"
     _pe_cap_off = (
         {"leaf_cap_start": None, "leaf_cap_update": False} if _pe_strict else {}
