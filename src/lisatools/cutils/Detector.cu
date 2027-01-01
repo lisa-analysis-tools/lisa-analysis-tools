@@ -29,29 +29,17 @@ int Orbits::get_window(double t, double t0, double dt, int N) {
 }
 
 CUDA_DEVICE
-bool Orbits::has_pos(double t) {
-  return get_window(t, sc_t0, sc_dt, sc_N) != -1;
-}
-
-CUDA_DEVICE
 bool Orbits::has(double t) {
-  return has_pos(t) && (get_window(t, ltt_t0, ltt_dt, ltt_N) != -1);
+  return (get_window(t, sc_t0, sc_dt, sc_N) != -1) &&
+         (get_window(t, ltt_t0, ltt_dt, ltt_N) != -1);
 }
 
 CUDA_DEVICE
-double Orbits::first_time() { return (sc_t0 > ltt_t0) ? sc_t0 : ltt_t0; }
-
-CUDA_DEVICE
-double Orbits::last_time() {
+double Orbits::nearest_time(double t, double reach) {
   double sc_last = sc_t0 + (sc_N - 1) * sc_dt;
   double ltt_last = ltt_t0 + (ltt_N - 1) * ltt_dt;
-  return (sc_last < ltt_last) ? sc_last : ltt_last;
-}
-
-CUDA_DEVICE
-double Orbits::nearest_time(double t) {
-  double first = first_time();
-  double last = last_time();
+  double first = ((sc_t0 > ltt_t0) ? sc_t0 : ltt_t0) - reach;
+  double last = ((sc_last < ltt_last) ? sc_last : ltt_last) + reach;
   return (t < first) ? first : ((t > last) ? last : t);
 }
 
@@ -105,18 +93,18 @@ int Orbits::get_sc_ind(int sc) {
 }
 
 // Linear interpolation: the window of t on the uniform grid of a table and the place in it, from 0 to
-// 1, come from one division. They are the same for all columns. False if t is not on the grid.
+// 1, come from one division. They are the same for all columns. False if t is not on the grid: then it
+// is the first or the last window, with a place below 0 or above 1.
 // The rows are t0, t0 + dt, ..., t0 + (N - 1) * dt. The last one ends the last interval. A thousandth
 // of a step more is allowed at both ends, for times that were rounded.
 CUDA_DEVICE
 bool Orbits::get_place(double t, double t0, double dt, int N, int* window,
                        double* part) {
   double x = (t - t0) / dt;
-  if (!((x > -1e-3) && (x < N - 1 + 1e-3))) return false;
-  *window = int(x);
-  if (*window == N - 1) *window = N - 2;
+  int row = int(x);
+  *window = (row < 0) ? 0 : ((row > N - 2) ? N - 2 : row);
   *part = x - *window;
-  return *window >= 0;
+  return (x > -1e-3) && (x < N - 1 + 1e-3);
 }
 
 CUDA_DEVICE
@@ -154,14 +142,20 @@ CUDA_DEVICE
 bool Orbits::find_light_travel_time(double* ltt, double t, int link) {
   int window;
   double part;
-  if (!get_place(t, ltt_t0, ltt_dt, ltt_N, &window, &part)) return false;
+  bool on_grid = get_place(t, ltt_t0, ltt_dt, ltt_N, &window, &part);
   *ltt = interpolate(part, ltt_arr, window, nlinks, get_link_ind(link), 1, 0);
-  return true;
+  return on_grid;
 }
 
 CUDA_DEVICE
 double Orbits::get_light_travel_time(double t, int link) {
-  double ltt = 0.0;  // out of bounds
+  double ltt;
+  return find_light_travel_time(&ltt, t, link) ? ltt : 0.0;
+}
+
+CUDA_DEVICE
+double Orbits::get_light_travel_time_extended(double t, int link) {
+  double ltt;
   find_light_travel_time(&ltt, t, link);
   return ltt;
 }
@@ -170,17 +164,23 @@ CUDA_DEVICE
 bool Orbits::find_pos(Vec* x, double t, int sc) {
   int window;
   double part;
-  if (!get_place(t, sc_t0, sc_dt, sc_N, &window, &part)) return false;
+  bool on_grid = get_place(t, sc_t0, sc_dt, sc_N, &window, &part);
   int sc_ind = get_sc_ind(sc);
   x->x = interpolate(part, x_arr, window, nspacecraft, sc_ind, 3, 0);
   x->y = interpolate(part, x_arr, window, nspacecraft, sc_ind, 3, 1);
   x->z = interpolate(part, x_arr, window, nspacecraft, sc_ind, 3, 2);
-  return true;
+  return on_grid;
 }
 
 CUDA_DEVICE
 Vec Orbits::get_pos(double t, int sc) {
-  Vec x(0.0, 0.0, 0.0);  // out of bounds
+  Vec x(0.0, 0.0, 0.0);
+  return find_pos(&x, t, sc) ? x : Vec(0.0, 0.0, 0.0);
+}
+
+CUDA_DEVICE
+Vec Orbits::get_pos_extended(double t, int sc) {
+  Vec x(0.0, 0.0, 0.0);
   find_pos(&x, t, sc);
   return x;
 }

@@ -250,10 +250,11 @@ void LISATDIonTheFly::get_tdi_plus_cross_single(cmplx *plus, cmplx *cross, doubl
         plus_here[channel] = 0.0;
         cross_here[channel] = 0.0;
     }
-    bool is_okay = true;
+    // a sample outside of the orbit tables is 0
+    bool is_okay = orbits->has(t);
     double ltt[NLINKS];
     get_all_light_travel_times(ltt, t);
-    for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
+    for (int unit_i = 0; is_okay && (unit_i < tdi_config->num_units); unit_i += 1)
     {
         int unit_start = tdi_config->unit_starts[unit_i];
         int unit_length = tdi_config->unit_lengths[unit_i];
@@ -278,18 +279,15 @@ void LISATDIonTheFly::get_tdi_plus_cross_single(cmplx *plus, cmplx *cross, doubl
         time_eval = t - total_delay;
         time_rec = time_eval;
 
+        L = orbits->get_light_travel_time_extended(time_rec, base_link);
+        time_em = time_rec - L;
+
         sc_r = link_Space_craft_rec[base_link_index];
         sc_e = link_Space_craft_em[base_link_index];
 
-        if (!orbits->find_light_travel_time(&L, time_rec, base_link)
-            || !orbits->find_pos(&x_rec, time_rec, sc_r)
-            || !orbits->find_pos(&x_em, time_rec - L, sc_e))
-        {
-            // outside of the orbit tables
-            is_okay = false;
-            break;
-        }
-        time_em = time_rec - L;
+        
+        x_rec = orbits->get_pos_extended(time_rec, sc_r);
+        x_em = orbits->get_pos_extended(time_em, sc_e);
         n = x_rec - x_em; // # TODO: check if this right
         norm = sqrt(n.dot(n));
         n = n / norm;
@@ -321,8 +319,8 @@ void LISATDIonTheFly::get_tdi_plus_cross_single(cmplx *plus, cmplx *cross, doubl
     }
     for (int channel = 0; channel < 3; channel += 1)
     {
-        plus[channel] = is_okay ? plus_here[channel] : cmplx(0.0, 0.0);
-        cross[channel] = is_okay ? cross_here[channel] : cmplx(0.0, 0.0);
+        plus[channel] = plus_here[channel];
+        cross[channel] = cross_here[channel];
     }
 }
 
@@ -380,9 +378,6 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
     tmp_channel_output[0] = 0.0;
     tmp_channel_output[1] = 0.0;
     tmp_channel_output[2] = 0.0;
-    // The splines were made only if the orbit tables hold the whole chunk (see the kernels). What a sample needs
-    // from before the start of the tables is checked here, for all units at once.
-    if (t < cache->t_first) return;
     double ltt[NLINKS];
     for (int i = 0; i < NLINKS; i += 1)
     {
@@ -411,6 +406,9 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
 
         time_eval = t - total_delay;
         time_rec  = time_eval;
+
+        // No check: the kernels make the splines only for a chunk that the orbit tables hold. They go on for the
+        // light travel times before its first sample.
 
         L       = cache_get_light_travel_time(cache, time_rec, base_link);
         time_em = time_rec - L;
