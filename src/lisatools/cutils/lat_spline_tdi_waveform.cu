@@ -584,17 +584,16 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
             }
         }
         double time_rec = t - total_delay;
-        if ((orbits->get_window(time_rec, orbits->ltt_t0, orbits->ltt_dt, orbits->ltt_N) == -1)
-            || (orbits->get_window(time_rec, orbits->sc_t0, orbits->sc_dt, orbits->sc_N) == -1))
+        int sc_r = link_Space_craft_rec[base_link_index];
+        int sc_e = link_Space_craft_em[base_link_index];
+        double L;
+        Vec x_rec;
+        if (!orbits->find_light_travel_time(&L, time_rec, base_link) || !orbits->find_pos(&x_rec, time_rec, sc_r))
         {
             is_okay = false;
             break;
         }
-        double L = orbits->get_light_travel_time(time_rec, base_link);
         double time_em = time_rec - L;
-        int sc_r = link_Space_craft_rec[base_link_index];
-        int sc_e = link_Space_craft_em[base_link_index];
-        Vec x_rec = orbits->get_pos(time_rec, sc_r);
         Vec x_em = orbits->get_pos(time_em, sc_e);
         Vec n = x_rec - x_em;
         double norm = sqrt(n.dot(n));

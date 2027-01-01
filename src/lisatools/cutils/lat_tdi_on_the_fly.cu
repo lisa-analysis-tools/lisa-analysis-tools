@@ -250,7 +250,6 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
     tmp_channel_output[0] = 0.0;
     tmp_channel_output[1] = 0.0;
     tmp_channel_output[2] = 0.0;
-    int window = 0;
     bool is_okay = true;
     double ltt[NLINKS];
     get_all_light_travel_times(ltt, t);
@@ -279,29 +278,17 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
         time_eval = t - total_delay;
         time_rec = time_eval;
 
-        window = orbits->get_window(time_rec, orbits->ltt_t0, orbits->ltt_dt, orbits->ltt_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        window = orbits->get_window(time_rec, orbits->sc_t0, orbits->sc_dt, orbits->sc_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        
-        L = orbits->get_light_travel_time(time_rec, base_link);
-        time_em = time_rec - L;
-
         sc_r = link_Space_craft_rec[base_link_index];
         sc_e = link_Space_craft_em[base_link_index];
 
-        
-        x_rec = orbits->get_pos(time_rec, sc_r);
+        if (!orbits->find_light_travel_time(&L, time_rec, base_link)
+            || !orbits->find_pos(&x_rec, time_rec, sc_r))
+        {
+            // out of bounds
+            is_okay = false;
+            break;
+        }
+        time_em = time_rec - L;
         x_em = orbits->get_pos(time_em, sc_e);
         n = x_rec - x_em; // # TODO: check if this right
         norm = sqrt(n.dot(n));
