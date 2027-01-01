@@ -211,15 +211,15 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
     Vec x_rec;
     Vec x_em;
     Vec n;
-    double delay_rec, phase_change;
+    double delay_rec;
     double delay_em;
     double xi_p;
     double xi_c;
     double k_dot_n, k_dot_x_rec, k_dot_x_em;
     double L;
-    double hp_del_rec, hp_del_em, hc_del_rec, hc_del_em;
-    cmplx I(0.0, 1.0);
-    double pre_factor, large_factor_real, large_factor_imag;
+    double pre_factor;
+    cmplx weight_p, weight_c;
+    get_polarization_weights(&weight_p, &weight_c, params);
 
     tdi_channel[0] = 0.0;
     tdi_channel[1] = 0.0;
@@ -330,18 +330,8 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
 
         xi_projections(&xi_p, &xi_c, u, v, n);
 
-        phase_change = 0.0; // the real part
-        get_hp_hc(&hp_del_rec, &hc_del_rec, delay_rec, params, phase_change, bin_i);
-        get_hp_hc(&hp_del_em, &hc_del_em, delay_em, params, phase_change, bin_i);
-        
-        large_factor_real = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
-        
-        phase_change = M_PI / 2.0; // the real part
-        get_hp_hc(&hp_del_rec, &hc_del_rec, delay_rec, params, phase_change, bin_i);
-        get_hp_hc(&hp_del_em, &hc_del_em, delay_em, params, phase_change, bin_i);
-        
-        large_factor_imag = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
-        tmp_channel_output[channel] += sign * pre_factor * (large_factor_real + I * large_factor_imag);
+        tmp_channel_output[channel] += sign * pre_factor * (xi_p * weight_p + xi_c * weight_c)
+            * (get_strain(delay_em, params, bin_i) - get_strain(delay_rec, params, bin_i));
     }
     if (is_okay)
     {
@@ -372,13 +362,13 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
     OrbitsSplineCache *cache)
 {
     Vec x_rec, x_em, n;
-    double delay_rec, phase_change, delay_em;
+    double delay_rec, delay_em;
     double xi_p, xi_c;
     double k_dot_n, k_dot_x_rec, k_dot_x_em;
     double L;
-    double hp_del_rec, hp_del_em, hc_del_rec, hc_del_em;
-    cmplx I(0.0, 1.0);
-    double pre_factor, large_factor_real, large_factor_imag;
+    double pre_factor;
+    cmplx weight_p, weight_c;
+    get_polarization_weights(&weight_p, &weight_c, params);
 
     tdi_channel[0] = 0.0;
     tdi_channel[1] = 0.0;
@@ -447,17 +437,8 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
 
         xi_projections(&xi_p, &xi_c, u, v, n);
 
-        phase_change = 0.0;
-        get_hp_hc(&hp_del_rec, &hc_del_rec, delay_rec, params, phase_change, bin_i);
-        get_hp_hc(&hp_del_em,  &hc_del_em,  delay_em,  params, phase_change, bin_i);
-        large_factor_real = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
-
-        phase_change = M_PI / 2.0;
-        get_hp_hc(&hp_del_rec, &hc_del_rec, delay_rec, params, phase_change, bin_i);
-        get_hp_hc(&hp_del_em,  &hc_del_em,  delay_em,  params, phase_change, bin_i);
-        large_factor_imag = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
-
-        tmp_channel_output[channel] += sign * pre_factor * (large_factor_real + I * large_factor_imag);
+        tmp_channel_output[channel] += sign * pre_factor * (xi_p * weight_p + xi_c * weight_c)
+            * (get_strain(delay_em, params, bin_i) - get_strain(delay_rec, params, bin_i));
     }
     for (int channel = 0; channel < 3; channel += 1)
     {
@@ -716,31 +697,36 @@ double LISATDIonTheFly::get_phase(double t, double *params, int bin_i)
 #endif
 }
 
+// With hp0 = -A (1 + cos^2 inc) cos(phase) and hx0 = -2 A cos(inc) sin(phase), turned by psi:
+//     h+ = hp0 cos(2 psi) - hx0 sin(2 psi),    hx = hp0 sin(2 psi) + hx0 cos(2 psi).
+// The imaginary part of a channel is the same with the phase moved by pi / 2. Real and
+// imaginary part together are a weight, which depends only on the source, times A exp(-i phase).
 CUDA_DEVICE
-void LISATDIonTheFly::get_hp_hc(double *hp, double *hc, double t, double *params, double phase_change, int bin_i)
+void LISATDIonTheFly::get_polarization_weights(cmplx *weight_p, cmplx *weight_c, double *params)
+{
+    double cosiota = cos(params[inc_index]);
+    double cos2psi = cos(2.0 * params[psi_index]);
+    double sin2psi = sin(2.0 * params[psi_index]);
+    double plus = -(1.0 + cosiota * cosiota);
+    double cross = 2.0 * cosiota;
+
+    *weight_p = cmplx(plus * cos2psi, cross * sin2psi);
+    *weight_c = cmplx(plus * sin2psi, -cross * cos2psi);
+}
+
+CUDA_DEVICE
+cmplx LISATDIonTheFly::get_strain(double t, double *params, int bin_i)
 {
     double amp = get_amp(t, params, bin_i);
     double phase = get_phase(t, params, bin_i);
-    double psi = params[psi_index];
-    double inc = params[inc_index];
-    
-    double inc_p = (1. + cos(inc) * cos(inc)) / 2.;
-    double inc_c = cos(inc);
-    
-    // *hp = amp * (inc_p * cos(2. * psi) * cos(phase + phase_change) - inc_c * sin(2. * psi) * sin(phase + phase_change));
-    // *hc = amp * (-inc_p * sin(2. * psi) * cos(phase + phase_change) - inc_c * cos(2. * psi) * sin(phase + phase_change));  
-    double cos2psi = cos(2.0 * psi);
-    double sin2psi = sin(2.0 * psi);
-    double cosiota = cos(inc);
-
-    double hSp = -cos(phase + phase_change) * amp * (1.0 + cosiota * cosiota);
-    double hSc = -sin(phase + phase_change) * 2.0 * amp * cosiota;
-
-    *hp = hSp * cos2psi - hSc * sin2psi;
-    *hc = hSp * sin2psi + hSc * cos2psi;
-    // printf("FLYIN: %.12e %.12e %.12e %.12e\n", amp, phase, inc, psi);
-            
-
+#ifdef __CUDA_ARCH__
+    double sin_phase, cos_phase;
+    sincos(phase, &sin_phase, &cos_phase);
+#else
+    double sin_phase = sin(phase);
+    double cos_phase = cos(phase);
+#endif
+    return cmplx(amp * cos_phase, -amp * sin_phase);
 }
 
 

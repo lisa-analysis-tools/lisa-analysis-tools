@@ -528,17 +528,10 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
     get_sky_vectors(&k, &u, &v, params_b);
     int nch = tdi_config->num_channels;
 
-    // polarisation weights of the complex (analytic) strain: with
-    // z = amp e^{-i phase}, the TDI unit term of get_tdi_Xf_single is
-    // sign * pre * (xi_p A_p + xi_c A_c) (z_em - z_rec)  (see get_hp_hc)
-    double inc = params_b[inc_index];
-    double psi = params_b[psi_index];
-    double cinc = cos(inc);
-    double c2p = cos(2.0 * psi);
-    double s2p = sin(2.0 * psi);
-    cmplx I(0.0, 1.0);
-    cmplx A_p = -(1.0 + cinc * cinc) * c2p + I * (2.0 * cinc * s2p);
-    cmplx A_c = -(1.0 + cinc * cinc) * s2p - I * (2.0 * cinc * c2p);
+    // with z = amp e^{-i phase}, the TDI unit term, as in get_tdi_Xf_single, is
+    // sign * pre * (xi_p A_p + xi_c A_c) (z_em - z_rec)
+    cmplx A_p, A_c;
+    get_polarization_weights(&A_p, &A_c, params_b);
 
     // carrier reference phase at spacecraft-1 time (get_phase_ref)
     {
