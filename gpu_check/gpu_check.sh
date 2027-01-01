@@ -315,6 +315,13 @@ elif [ -n "$(git diff --name-only HEAD FETCH_HEAD -- src/lisatools/cutils CMakeL
     say "next state: its compiled code differs, part 8 is left out"
 else
     git checkout -q --detach FETCH_HEAD; say "next state: $(git rev-parse --short HEAD)"
+    python -W ignore - >> "$OUT" 2>&1 <<'DEVICE'
+try:
+    from lisatools.globalfit.stock.erebor.common import cupy_available
+    print("== next: a fit without USE_GPU takes the GPU:", "ok" if cupy_available() else "NOT OK")
+except Exception as e:
+    print("== next: the question for a GPU failed:", repr(e))
+DEVICE
     python -W ignore "$HERE/swap_prices.py" gpu > "$L/next_swaps.log" 2>&1
     code=$?; grep -E '^==' "$L/next_swaps.log" | sed 's/^==/== next:/' >> "$OUT"
     say "next state, swaps: exit $code, lines with NOT OK: $(grep -c 'NOT OK' "$L/next_swaps.log")"
