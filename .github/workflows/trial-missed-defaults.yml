@@ -26,7 +26,7 @@ jobs:
           U=https://github.com/lisa-analysis-tools
           for r in GPUBackendTools Eryn GBGPU BBHx; do git clone -q -b batch-2 $U/$r.git; done
           export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
-          python -m pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants
+          python -m pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants scipy pyyaml requests jsonschema nvidia-ml-py platformdirs pydantic rich tqdm wrapt
           F="-C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG"
           for x in "GPUBackendTools GBT" "Eryn -" "lat LISATOOLS" "GBGPU GBGPU" "BBHx BBHX"; do
             set -- $x
@@ -62,7 +62,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q liblapacke gfortran liblapacke-dev pkg-config > /dev/null
           export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
-          python -m pip install -q numpy scipy h5py lisaconstants pyyaml requests jsonschema matplotlib seaborn corner chainconsumer platformdirs pydantic rich tqdm wrapt multispline numba astropy pandas jax "phentax @ git+https://github.com/asantini29/phentax.git"
+          python -m pip install -q numpy scipy h5py lisaconstants pyyaml requests jsonschema matplotlib seaborn corner chainconsumer nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba astropy pandas jax "phentax @ git+https://github.com/asantini29/phentax.git"
           python -m pip install -q --no-deps whl/*.whl; mkdir -p few-data
       - name: Fits
         run: |
