@@ -9,40 +9,30 @@ The averaged backend decimates the orbit's native LTT time grid internally, so t
 oracle pulls the exact epochs the feature used straight from get_averaged_ltts().
 """
 import os
-import sys
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")  # force CPU backend
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 
-import unittest
-
 import numpy as np
-import pytest
 
-from lisatools.detector import L1Orbits
+from lisatools.detector import ESAOrbits
 from lisatools.domains import FDSettings
 from lisatools.sensitivity import XYZSensitivityBackend
 from lisatools.utils.constants import YRSID_SI
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "gf_dev"))
-# ``ltt_averaging_diagnostic`` (validated AET projection) was an untracked
-# local helper on the stft_tof author's machine -- skip cleanly when absent.
-# unittest.SkipTest is honored at collection by BOTH unittest discover and
-# pytest (pytest.importorskip's Skipped reads as an ERROR under unittest).
-try:
-    import ltt_averaging_diagnostic as _ltt_diag
-except ImportError:
-    raise unittest.SkipTest(
-        "ltt_averaging_diagnostic helper (gf_dev/) not present in this checkout"
-    )
-to_tt, to_aet_diag = _ltt_diag.to_tt, _ltt_diag.to_aet_diag
-
-NOISE_FILE = ("/data/asantini/globalfit/MOJITO_DATA/mojito_light_2p5s/"
-              "data/INSTRUMENT/L1/NOISE_731d_2.5s_L1_source0_0_20251206T220508924302Z.h5")
 Soms_d, Sa_a, Tobs = 15e-12, 3e-15, 0.9 * YRSID_SI
 
-requires_data = pytest.mark.skipif(not os.path.exists(NOISE_FILE),
-                                   reason="mojito noise file unavailable")
+# A = (Z - X) / sqrt 2, E = (X - 2 Y + Z) / sqrt 6, T = (X + Y + Z) / sqrt 3
+AET = np.array([[-1.0, 0.0, 1.0], [1.0, -2.0, 1.0], [1.0, 1.0, 1.0]]) / np.sqrt([[2.0], [6.0], [3.0]])
+
+
+def to_aet_diag(C):
+    """Diagonal of the covariance in A, E and T, from ``(3, 3, nf)`` in X, Y and Z."""
+    return np.einsum("ci,ijf,cj->cf", AET, C.reshape(3, 3, -1), AET).real
+
+
+def to_tt(C):
+    return to_aet_diag(C)[2]
 
 
 def _to_np(a):
@@ -50,7 +40,7 @@ def _to_np(a):
 
 
 def _backend(average):
-    orbits = L1Orbits(NOISE_FILE, force_backend="cpu", frame="icrs")
+    orbits = ESAOrbits(force_backend="cpu")  # the arms change with time
     # configuration is lazy (first use); no explicit configure() needed
     # df chosen so the [min_freq, max_freq] band fits within N (active_slice end_idx
     # is NOT clamped to N), keeping total_terms == len(f_arr).
@@ -86,7 +76,6 @@ def _per_epoch_mean_cov(backend, f_arr, avg, delta):
     return C.mean(axis=2)
 
 
-@requires_data
 def test_averaged_backend_matches_per_epoch_mean():
     orbits, bk = _backend(True)
     assert bk._averaging_active
@@ -99,7 +88,6 @@ def test_averaged_backend_matches_per_epoch_mean():
     assert np.allclose(C_backend, C_ref, rtol=1e-9, atol=0.0)
 
 
-@requires_data
 def test_averaging_shifts_TT_not_AA():
     _, bk_avg = _backend(True)
     _, bk_one = _backend(False)   # single median-LTT epoch, i.e. C(E[L])

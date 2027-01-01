@@ -1,7 +1,7 @@
 # LISA Analysis Tools
 
 [![Documentation](https://img.shields.io/badge/docs-lisatools-brightgreen)](https://lisa-analysis-tools.github.io/lisa-analysis-tools)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.17138723.svg)](https://doi.org/10.5281/zenodo.17138723)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.10930979.svg)](https://doi.org/10.5281/zenodo.10930979)
 
 `lisatools` is a Python package for the analysis of data from LISA, the space-based
 gravitational-wave detector. It has the orbits of the spacecraft and the response of the detector,
@@ -80,9 +80,9 @@ The people who made this package are in
 
 ## Cite
 
-Please cite the software on [Zenodo](https://zenodo.org/records/17138723) and the papers behind the
+Please cite the software on [Zenodo](https://doi.org/10.5281/zenodo.10930979) and the papers behind the
 parts you use. The command `lisatools_citations` prints them all as BibTeX, and
-`lisatools_citations lisatools.detector` those of one module.
+`lisatools_citations lisatools.response` those of one module.
 
 ## License
 

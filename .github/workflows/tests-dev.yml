@@ -1,13 +1,13 @@
-# Tests for `dev`: builds the whole family from source, on the CPU, the way install.sh does,
-# and runs the test suite. `dev` depends on unreleased siblings, so an install from PyPI
-# (run-tests.yml) cannot test it.
-name: Tests on dev (from source)
+# Tests for `dev` and `main`: builds the whole family from source, on the CPU, the way install.sh
+# does, and runs the test suite. The siblings are not released yet, so an install from PyPI cannot
+# test it.
+name: Tests (from source)
 
 on:
   pull_request:
-    branches: [dev]
+    branches: [dev, main]
   push:
-    branches: [dev]
+    branches: [dev, main]
   workflow_dispatch:
 
 permissions:
@@ -103,6 +103,17 @@ jobs:
               test_stock_waveform_alignment.py
           # The data files are there, so the EMRI templates must have been compared.
           grep "^reference/test_emri[[:space:]]" report/all.tsv | grep -v skipped
+      - name: How much of the library the tests reach (for information, there is no limit)
+        continue-on-error: true
+        run: |
+          python -m pip install "coverage>=7.10"
+          cd LISAanalysistools
+          COVERAGE_CORE=sysmon python -m coverage run tests/run_each.py -j 3 --tier library --out ../report-coverage
+          python -m coverage combine -q
+          {
+            echo '### Lines of the library that its own tests run (without a GPU and without the global fit)'
+            python -m coverage report --format=markdown --omit='*/lisatools/globalfit/*,*/lisatools/_version.py'
+          } | tee ../report/coverage.md >> "$GITHUB_STEP_SUMMARY"
       - name: Summary
         if: always()
         run: |

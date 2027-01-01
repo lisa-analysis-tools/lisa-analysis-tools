@@ -19,6 +19,7 @@ from scipy.interpolate import CubicSpline
 from lisatools.detector import EqualArmlengthOrbits, Orbits
 from lisatools.utils.utility import AET, asnumpy
 
+from ..utils.citations import REFERENCE, Citable
 from ..utils.parallelbase import LISAToolsParallelModule
 from .tdiconfig import TDIConfig
 
@@ -104,7 +105,7 @@ def warn_deprecated_frame_conversion(stacklevel: int = 3) -> None:
     )
 
 
-class pyResponseTDI(LISAToolsParallelModule):
+class pyResponseTDI(LISAToolsParallelModule, Citable):
     """Class container for fast LISA response function generation.
 
     The class computes the generic time-domain response function for LISA.
@@ -257,8 +258,6 @@ class pyResponseTDI(LISAToolsParallelModule):
     def check_add_orbit_args(self, *args):
         """Check orbit arguments for adherence to cpp Orbits class.
         
-        # TODO: make this an automatic version based check?
-        
         Args are supposed to be [dt, N,  n_arr, L_arr,  x_arr, links, sc_r,  sc_e, armlength].
 
         Args:
@@ -347,14 +346,11 @@ class pyResponseTDI(LISAToolsParallelModule):
 
         self._tdi_orbits = deepcopy(orbits)  # configures lazily on first use
 
-    @property
-    def citation(self):
-        """Get citations for use of this code"""
+    @classmethod
+    def module_references(cls):
+        """The package, and the paper on the response."""
+        return [REFERENCE.LISATOOLS_PACKAGE, REFERENCE.LISA_RESPONSE_KATZ_2022]
 
-        return """
-        # TODO add
-        """
-    
     @classmethod
     def supported_backends(cls):
         # Phase 3L.7l holdout (fixed 2026-06-05): switch from the stale
@@ -840,7 +836,7 @@ class pyResponseTDI(LISAToolsParallelModule):
             raise ValueError("tdi_chan must be 'XYZ', 'AET' or 'AE'.")
 
 
-class ResponseWrapper(LISAToolsParallelModule):
+class ResponseWrapper(LISAToolsParallelModule, Citable):
     r"""Wrapper to produce LISA TDI from TD waveforms
 
     This class takes a waveform generator that produces :math:`h_+ \pm ih_x`.
@@ -975,14 +971,11 @@ class ResponseWrapper(LISAToolsParallelModule):
     def xp(self) -> object:
         return self.backend.xp
 
-    @property
-    def citation(self):
-        """Get citations for use of this code"""
+    @classmethod
+    def module_references(cls):
+        """The package, and the paper on the response."""
+        return [REFERENCE.LISATOOLS_PACKAGE, REFERENCE.LISA_RESPONSE_KATZ_2022]
 
-        return """
-        # TODO add
-        """
-    
     @classmethod
     def supported_backends(cls):
         # Phase 3L.7l holdout (fixed 2026-06-05): switch from the stale

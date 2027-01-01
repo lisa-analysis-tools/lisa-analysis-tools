@@ -40,14 +40,6 @@ resort, let the build download its own copy: `GBT_LAPACKE_FETCH=ON bash LISAanal
 You changed one of the folders, and the script does not overwrite your work. Save your changes on a
 branch of your own, or set `GIT_PULL=0`.
 
-**`this GBGPU backend was built with -DGBGPU_WITH_SHAREDMEM=OFF`.**
-The older kernels for galactic binaries were left out. `GBXYZTDIWaveform` needs them. On a computer
-with `nvcc` the script leaves them out by default:
-
-```sh
-GBGPU_WITH_SHAREDMEM=ON bash LISAanalysistools/install.sh
-```
-
 **`EMRI waveforms need FastEMRIWaveforms built from the branch 'gpu_backend'`.**
 The version on PyPI does not have what lisatools uses. Run `install.sh` without `SKIP_FEW=1`.
 

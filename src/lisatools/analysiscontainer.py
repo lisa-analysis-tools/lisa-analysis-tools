@@ -3113,7 +3113,6 @@ class AnalysisContainerArray:
             if self.gpus is not None:
                 self.xp.cuda.runtime.setDevice(gpu)
 
-            # TODO: should I not store this in memory?!?!?
             intra_split_index = np.where(self.gpu_splits[split] == i)[0][0]
             start_index = intra_split_index * (
                 np.prod(self.shape_sens) * self.psd_data_length

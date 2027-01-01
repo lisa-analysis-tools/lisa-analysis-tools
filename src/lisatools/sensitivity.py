@@ -1605,7 +1605,6 @@ class CornishLISASens(LISASens):
             float | np.ndarray: Strain PSD (1/Hz), instrument plus one-year confusion noise,
             same shape as ``f``.
         """
-        # TODO: documentation here
         xp = Sensitivity.get_xp(f)
         sky_averaging_constant = 20.0 / 3.0 if average else 1.0
 
@@ -1667,7 +1666,6 @@ class FlatPSDFunction(LISASens):
             np.ndarray | float: An array of shape ``f.shape`` filled with ``val``, or a
             Python ``float`` if ``f`` was a ``float``.
         """
-        # TODO: documentation here
         xp = cls.get_xp(f)
         out = xp.full_like(f, val)
         if isinstance(f, float):

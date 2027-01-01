@@ -1027,11 +1027,6 @@ class Orbits(LISAToolsParallelModule, ABC):
         """Undo the rotation of :attr:`x_base` for ICRS positions ``(n_times, 3, 3)``."""
         return _rotate(positions, "icrs", "ecliptic")
 
-    @property
-    def ptr(self) -> int:
-        """Pointer to the C++ ``Orbits`` object of a freshly built :attr:`pycppdetector`."""
-        return self.pycppdetector.ptr
-
     @classmethod
     def supported_backends(cls):
         """Return the backends this orbit class supports, in order of preference.
@@ -1696,10 +1691,9 @@ class LISAModel(LISAModelSettings, ABC):
             the reference / test-mass interferometer and backlink fields are ``0.0``.
 
         Raises:
-            UnboundLocalError: For any other ``unit`` (no explicit check).
+            ValueError: For any other ``unit``.
         """
 
-        # TODO: fix this up
         Soms_d_in = self.Soms_d
         Sa_a_in = self.Sa_a
 
@@ -1731,6 +1725,9 @@ class LISAModel(LISAModelSettings, ABC):
         elif unit == "relative_frequency":
             isi_oms_noise = Sop
             tm_noise = Spm
+
+        else:
+            raise ValueError("unit kwarg must be 'displacement' or 'relative_frequency'.")
 
         # for mapping to more detailed noise setup
         rfi_oms_noise = 0.0

@@ -122,6 +122,10 @@ optional-dependencies.dev = [
   "pylint",
 ]
 
+urls.Documentation = "https://lisa-analysis-tools.github.io/lisa-analysis-tools/"
+urls.Issues = "https://github.com/lisa-analysis-tools/lisa-analysis-tools/issues"
+urls.Source = "https://github.com/lisa-analysis-tools/lisa-analysis-tools"
+
 # Phase 4 (2026-06-02): FEW-pattern adoption -- CLI entry point for the
 # citation registry. `lisatools_citations` -> lisatools.cmd.citations:main.
 # See `lisatools/utils/citations.py` and CITATION.cff at repo root.
@@ -283,6 +287,12 @@ modules = [
   "lisatools.sources.sobbh",
 ]
 ignored_imports = [ "lisatools -> lisatools.globalfit.store" ]
+
+# The test runner starts a process for every file: `patch` measures those as well.
+[tool.coverage.run]
+source = [ "lisatools" ]
+parallel = true
+patch = [ "subprocess" ]
 
 [tool.pyproject-fmt]
 max_supported_python = "3.13"

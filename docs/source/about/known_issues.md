@@ -1,48 +1,44 @@
 # Known issues
 
-What is wrong or limited in the current `dev` branch, and what to do about it. Entries
-marked **fix planned** are meant to be closed before the first beta. Work that is
-still to be checked is on the [TODO page](todos.md) instead.
+What is wrong or limited in this version, and what to do about it. Work that is still to be
+checked is on the [TODO page](todos.md) instead.
 
 ## Installing
 
 - **`pip install lisatools` installs something else.** That name on PyPI is an unrelated
   package. Install `lisaanalysistools`, and import `lisatools`. To check what you have:
   `python -c "import lisatools; print(lisatools.__file__)"`.
-- **The `[sampling]` extras of gbgpu, bbhx and fastemriwaveforms pull that package in.**
-  Released versions list it by mistake, and it overwrites part of this one. Install
-  `eryn` directly instead. *Fix planned.*
-- **Released wheels need a CPU with AVX-512** (issue #50). On other machines the import
-  stops with an illegal-instruction error. Build from source. *Fix planned.*
+- **The extra `[sampling]` of older releases pulls that package in:** gbgpu up to 1.2, bbhx up to
+  1.2.3 and fastemriwaveforms. It overwrites part of this one. Install `eryn` directly instead.
+- **The wheels of version 1.2 need a CPU with AVX-512** (issue #50). On other machines the import
+  stops with an illegal-instruction error. Those of 2.0 run on any 64-bit PC since about 2011.
 - **There are no Windows wheels.** Use WSL2.
 
 ## Global fit (experimental)
 
 - **A function move reaches only some walkers under MPI.** It runs on the head rank and
   sees the head's walkers. See [Ranks and GPUs in a proposal](../howto/ranks_and_gpus.md).
-- **`fit.run(**kwargs)` raises a `TypeError` for any keyword.** Set options on the fit
-  before calling it. *Fix planned.*
-- **`save_residuals` writes an empty file** for the residuals the engine holds today. Use
-  `lisatools.globalfit.residual_snapshot`. *Fix planned.*
-- **Resuming a frequency-domain run that contains galactic binaries raises a
-  `NameError`.** Wavelet-domain runs, the default, are not affected.
-- **Some error paths open the Python debugger.** Leftover `breakpoint()` calls can stop a
-  rank at a debugger prompt, for example when a starting point lies outside the
-  galactic-binary priors. Set `PYTHONBREAKPOINT=0` for batch jobs. *Fix planned.*
+- **Only the estimation stages give samples of the posterior.** The search stages climb, and some of
+  their moves do not keep detailed balance. Do not use their rows for results.
+- **Galactic binaries need one MPI rank per GPU** with the default likelihood. Its copy for a second GPU
+  in the same process is not complete. A fit that would need one stops at the start and says so.
 - **Three galactic-binary ladder settings have no effect in the stock fits.**
   `GB_LADDER_HOT_RATIO`, `GB_LADDER_HOT_FROM` and `GB_LADDER_PIN_LAST` are read only when
   no ladder was given, and the stock fits always give one.
 - **EMRIs need a development branch of FastEMRIWaveforms.** Fits with EMRIs do not run on
   the released package.
-- **Galactic binaries: neighbouring temperatures exchange only every other pair.** In the
-  moves with many repeats per block, which includes all of parameter estimation in the long
-  runs, the temperatures from the third up never exchange with the two coldest. This does not
-  bias the result, but it slows the search and the mixing. Setting
-  `GB_SIGHET_REFRESH_EVERY` one below the number of repeats avoids it. *Fix proposed in pull
-  request 106.*
+- **Massive black hole binaries compile at the start.** JAX compiles the waveform for every new number
+  of sources in a batch, in every process and after every restart. It takes some tens of seconds
+  each time.
 - **Environment variables are read when a stock fit is first used.** `erebor.gb_no_fg(...)`
   copies a fit that was made at the first use of that name, so a variable set later has no
   effect. Set it before, or use `erebor.get_stock("gb_no_fg", ...)`, which reads it now.
+
+## Library
+
+- **A wavelet grid that starts at zero frequency** gets a noise value in its first row that is wrong in
+  every second pixel, where the grid keeps the Nyquist frequency. Give the grid a `min_freq`, as all
+  ready-made fits do.
 
 ## Memory
 

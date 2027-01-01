@@ -29,7 +29,6 @@ jobs:
       FEW3: ${{ inputs.few3 || '3.0.0rc0' }}
       GIT_PULL: "0"
       SKIP_FEW: "1" # each version goes into an environment of its own
-      GBGPU_WITH_SHAREDMEM: "ON"
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"

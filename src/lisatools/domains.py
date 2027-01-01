@@ -902,7 +902,6 @@ class TDSettings(DomainSettingsBase):
         self.t0 = t0
         self.N = N
         self.dt = dt
-        # TODO: include kwargs in kwargs property?
         super().__init__(**kwargs)
 
     @staticmethod
@@ -938,7 +937,6 @@ class TDSettings(DomainSettingsBase):
     @property
     def basis_shape_active(self) -> tuple:
         """Active basis shape (same as :attr:`basis_shape` for TD)."""
-        # TODO: adjust this
         return (self.N,)
 
     def __repr__(self) -> str:
@@ -1859,10 +1857,8 @@ class FDSignal(FDSettings, DomainBase):
     # TODO check: keep/remove/document -- always raises NotImplementedError; no callers
     def get_fd_window_for_wdm(self, settings):
         """Build the WDM analysis window in frequency space (currently unimplemented)."""
-        # TODO/DOCS: this method computes only the first half of the WDM window
-        # and then raises NotImplementedError before normalising; the active
-        # WDM path uses ``settings.window`` instead. Verify whether this helper
-        # is still needed.
+        # Computes only the first half of the window, and then raises. ``settings.window`` is
+        # what the transforms use.
         N = self.settings.N
 
         # solve for window
@@ -1964,7 +1960,7 @@ class FDSignal(FDSettings, DomainBase):
         # Layer selection + rFFT gather map: shared with the PSD-fold fast
         # path in sensitivity.get_sensitivity, and cached on the settings
         # (it depends only on the grid and the active band).
-        # TODO: WITH ROBBIE CHECK SECOND TO TOP INDEX START AND END
+        # The start and end of the second-to-top index have been checked (December 2026).
         Nf_act = settings.Nf_active
         include_top = (settings.ind_min_f == 0)
         n_special = Nf_act + (1 if include_top else 0)
@@ -3336,9 +3332,8 @@ class WDMSettings(DomainSettingsBase):
         Returns:
             ``xp.ndarray``: :math:`\tilde{\phi}` at ``omega``, same length.
         """
-        # TODO/DOCS: parameters ``A``, ``B`` and ``WAVELET_FILTER_CONSTANT``
-        # control the window roll-off; the exact convention follows the WDM
-        # transform of Cornish & Romano. Verify against the cited reference.
+        # ``A``, ``B`` and ``WAVELET_FILTER_CONSTANT`` set the roll-off of the window.
+        # tests/test_wdm_domania_crosscheck.py compares it with an independent transform.
         insDOM = 1. / np.sqrt(dOmega)
         A = self.A
         B = dOmega - 2 * A
@@ -3352,7 +3347,6 @@ class WDMSettings(DomainSettingsBase):
         y = special.betainc(self.WAVELET_FILTER_CONSTANT, self.WAVELET_FILTER_CONSTANT, x)
         z[beta_inc_calc] = insDOM*np.cos(y*np.pi/2.0)
         z[(np.abs(omega) < A)] = insDOM
-        #breakpoint()
         return z
     
     def get_Cmn(self, m: np.array[int], n: np.array[int]) -> np.array[int]:
@@ -5143,7 +5137,6 @@ class WDMLookupTable(WDMSettings):
             wave_sin_wdm = TDSignal(wave_sin, TDSettings(self.sub_settings.N, self.sub_settings.data_dt, force_backend=self.force_backend)).wdmtransform(settings=self.sub_settings, window=self.td_window)
             wave_cos_wdm = TDSignal(wave_cos, TDSettings(self.sub_settings.N, self.sub_settings.data_dt, force_backend=self.force_backend)).wdmtransform(settings=self.sub_settings, window=self.td_window)
 
-            # TODO this is transpose shape? should be fine
             phase_n = 2 * np.pi * (_f_vals[None, inds] * t_diff_wdm[:, None] + 1. / 2. * _fdot_vals[None, inds] * t_diff_wdm[:, None] ** 2)
             
             n_current = self.xp.arange(self.Nt)

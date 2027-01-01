@@ -1,4 +1,24 @@
-# GPU validation checklist (post stft_tof merge)
+# GPU checklist
+
+## Before every release
+
+GitHub has no GPU, so somebody runs this on a machine with one. In a new environment with the files of
+the release, and in a checkout of the same commit:
+
+1. `python tools/smoke_cuda.py cuda12x` (or `cuda13x`): the plug-in loads, and a few numbers agree with
+   the CPU.
+2. `python tests/run_each.py --out gpu_report`: all tests, one file at a time. Look at the end of
+   `gpu_report/summary.md`. No file may fail, and no test may be skipped because a GPU is missing.
+3. A short run of a ready-made fit on the GPU, if the sampler or a kernel has changed.
+
+Write the result here and into the notes of the release. A release without a line here says in its notes
+that it was not tested on a GPU.
+
+| Date | Version or commit | GPU, CUDA | 1 | 2 (files, failed, skipped) | 3 |
+|---|---|---|---|---|---|
+| | | | | | |
+
+# Open since the merge of June 2026
 
 Items discovered during the CPU-only merge/integration work that need
 validation on real GPU hardware (single- and multi-GPU). Append as new

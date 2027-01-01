@@ -2996,7 +2996,6 @@ class RJRecipeStep(BaseRecipeStep):
         sampler.weights = self.weights
         sampler.yield_step = self.thin_by
         sampler.checkpoint_step = self.thin_by
-        # sampler.override_thin_by = self.thin_by --> # TODO check this one
         
         for move in self.moves:
             if sampler.periodic is not None and move.periodic is None:
@@ -3005,9 +3004,6 @@ class RJRecipeStep(BaseRecipeStep):
             if sampler.temperature_control is not None and move.temperature_control is None:
                 logger.debug(f"Setting temperature control of move {move} to {sampler.temperature_control}")
                 move.temperature_control = sampler.temperature_control
-            
-            # TODO: do we also need to set these? I think the current settings setup has ntemps covered, not sure about temp_cntrl
-            # move.ntemps = sampler.ntemps
 
 
 class SearchStageProfileStep(RJRecipeStep):

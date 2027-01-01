@@ -285,7 +285,6 @@ class DataResidualArray:
                     raise ValueError(
                         "When providing evenly spaced f_arr, need to also provide df to avoid numerical issues."
                     )
-                # TODO: fix this up in the docs
                 self._df = df  # np.diff(f_arr)[0].item()
 
                 if f_arr[0] == 0.0:

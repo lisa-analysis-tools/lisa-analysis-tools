@@ -24744,7 +24744,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         if adapt_band_temps:
             self._adapt_band_temps(band_temps, band_swaps_accepted, band_swaps_proposed)
 
-        # TODO Ask michael what this is about print("NEED TO FIX ANALYSIS CONTAINER extra factor")
         ll_change_sum_temp = ll_change_log_temp.sum(axis=-1)
 
         return ll_change_sum_temp, band_swaps_accepted, band_swaps_proposed
@@ -35330,13 +35329,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             {self.branch_name: work.coords[:].reshape(ntemps * nwalkers, nleaves_max, ndim)}
         )[self.branch_name].reshape(ntemps, nwalkers, nleaves_max, ndim)
 
-        # TODO Ask Michael about this print("is this okay for rj? I do not think so, check with below use of gb_inds_in")
         # rj_replace joins use_prior_removal here: both act only on ALIVE
         # leaves, so the sorter carries just the alive sources (no dead-slot
         # pre-draws; the replacement draw happens per pick in
         # _run_replace_step). The sorter's +logpdf factors then carry the
         # removed/replaced source's death-side proposal term.
-        if self.use_prior_removal or self.rj_replace:  # TODO: make this stronger?
+        if self.use_prior_removal or self.rj_replace:
             keep_all_inds = False
         else:
             keep_all_inds = True
@@ -35421,7 +35419,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # assert np.all(start_diffs < 2.0)
         num_active_leaves = work.inds[0].sum(axis=-1) # cold chain only
         logger.info(f"Number of active leaves before proposal: {num_active_leaves}")
-        # TODO: make sure band temps transfers out
         st_prop = time.perf_counter()
         # Drift forensics (2026-08-27): collect this propose's accepted
         # replace swaps so a drift rebuild can name the walkers/bands
@@ -35480,7 +35477,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         logger.info(f"Alive sources per temp after run_proposal: {_alive_per_temp_post_prop}")
         logger.info(f"Runtime of {self.name} proposal is {round(et_prop - st_prop,3)} seconds.")
 
-        # TODO ask michael about this print("NEED TO FIX ANALYSIS CONTAINER extra factor")
         ll_change_sum = ll_change_log.sum(axis=-1)
         new_state.log_like[0] += _to_numpy(ll_change_sum[0])
 
@@ -35534,14 +35530,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 pass
             with tm.span("ll_inject_drift"):
                 new_state.log_like[0] = self.check_ll_inject(model, band_sorter)
-        # breakpoint()
 
         # TEMPERING
         self.temperature_control.swaps_accepted = np.zeros(ntemps - 1)
         self.temperature_control.swaps_proposed = np.zeros(ntemps - 1)
-
-        # TODO: move this and check if it is needed
-        # self.nchannels = model.analysis_container_arr.nchannels
 
         band_swaps_accepted = cp.zeros((len(self.band_edges) - 1, self.ntemps - 1), dtype=int)
         band_swaps_proposed = cp.zeros((len(self.band_edges) - 1, self.ntemps - 1), dtype=int)
@@ -35630,7 +35622,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             # ]
             # logger.info(f"Alive sources per temp after run_tempering: {_alive_per_temp_post_temp}")
 
-        # TODO ask michael about this print("make sure this works for rj")
         with tm.span("write_back"):
             self._write_back_state(new_state, band_sorter)
 
@@ -35910,7 +35901,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             np.ndarray: The ACA's per-walker likelihood after the rebuild
             (:meth:`~lisatools.analysiscontainer.AnalysisContainerArray.likelihood`).
         """
-        # breakpoint()
         init_like = model.analysis_container_arr.likelihood()
         model.analysis_container_arr.zero_out_data_arr()
         # Restore the non-GB residual snapshot per-shard inside each owning
@@ -38862,7 +38852,6 @@ def para_log_like(
     data_index = xp.full(x.shape[0], walker_max, dtype=xp.int32)
     if fstat:
         x_in = x_tmp[:, xp.array([1, 2, 3, 7, 8])]
-        # breakpoint()
         # TODO: fix for N>256?
         ll = gb.get_fstat_ll(
             x_in,
@@ -38909,7 +38898,6 @@ def para_log_like(
         x[:, 5] = gb.psi_max % (np.pi)
 
     else:
-        # breakpoint()
         x_in = x_tmp[:]
         ll = gb.get_ll(
             x_in,
@@ -38924,13 +38912,11 @@ def para_log_like(
             # N=512,
             **waveform_kwargs,
         )
-        # breakpoint()
 
         # params_remove_in = x_in.copy()
         # params_add_in = x_in.copy()
 
         # params_remove_in[:, 0] *= 1e-50
-        # breakpoint()
         # ll_diff_2 = gb.swap_likelihood_difference(
         #     params_remove_in,
         #     params_add_in,
@@ -38947,7 +38933,6 @@ def para_log_like(
         #     N=256,
         #     **waveform_kwargs,
         # )
-        # breakpoint()
 
         if phase_maximize:
             x[:, 3] = (x[:, 3] - xp.angle(xp.asarray(gb.non_marg_d_h))) % (2 * np.pi)
