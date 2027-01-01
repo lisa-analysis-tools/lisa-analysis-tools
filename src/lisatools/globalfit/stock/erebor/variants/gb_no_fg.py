@@ -20,7 +20,8 @@ The installed version of ``global_fit_input/gb_no_foreground_global_fit_settings
   start at true catalogue points, SNR > 3 subset, in ``GB_MODE=pe``);
   ``"synthetic"`` injects ``general.gb_injection_params`` in-process.
 * Recipe: one PE stage ``gb_pe`` with ``rj_fstat_pe`` (the F-stat birth RJ
-  move, which carries the in-model repeat blocks internally). Any GB stock
+  move, which carries the in-model repeat blocks internally) and
+  ``gb_ridge_gibbs`` (distance against chirp mass). Any GB stock
   move name built by :func:`~lisatools.globalfit.recipe.build_gb_moves` can
   be added (``rj_prior_pe``, ``rj_fstat_mcmc``, ...; ``rj_refit`` only exists
   with a refit file).
@@ -69,6 +70,7 @@ from ....recipe import (
     Recipe,
     Stage,
     build_gb_moves,
+    check_ridge_move,
     gb_catalogue_to_sampling_basis,
     select_gb_injection_subset_by_snr,
     setup_state_for_injection,
@@ -948,7 +950,8 @@ class GBNoForegroundGlobalFit(EreborFit):
 
     One branch, ``gb`` (:class:`GBNoFgGBSettings`), on the 6-25 mHz data
     band with a fixed instrument PSD (``general.fixed_psd_params``). Default
-    recipe: stage ``gb_pe`` (kind ``pe``) with ``rj_fstat_pe``. Data: the
+    recipe: stage ``gb_pe`` (kind ``pe``) with ``rj_fstat_pe`` and
+    ``gb_ridge_gibbs``. Data: the
     mojito L1 GB galaxy (``DATA_MODE=mojito``, default) or an in-process GB
     injection (``"synthetic"``). Used by the production driver only with
     ``GB_ONLY=1``; registered as ``gb_no_fg`` with the laptop twin
@@ -980,7 +983,7 @@ class GBNoForegroundGlobalFit(EreborFit):
 
             fit = erebor.gb_no_fg(nwalkers=4, data_mode="synthetic")
             fit.add_move("rj_prior_pe", branch="gb", stage="gb_pe")
-            print(fit.list_moves())                # "[pe] gb_pe:" rj_fstat_pe, rj_prior_pe
+            print(fit.list_moves())                # "[pe] gb_pe:" and the three moves
             fit.build()
             for model, state in fit.sample(iterations=5, store=False):
                 pass
@@ -1046,10 +1049,11 @@ class GBNoForegroundGlobalFit(EreborFit):
         return {"gb": GBNoFgGBSettings()}
 
     def default_recipe(self) -> Recipe:
-        """One PE stage ``gb_pe`` with ``rj_fstat_pe``."""
+        """One PE stage ``gb_pe`` with ``rj_fstat_pe`` and ``gb_ridge_gibbs``."""
         # Smoke-validated default: ONLY the RJ birth proposal rj_fstat_pe
         # (F-stat grid births under the default GB_FSTAT_FIT_IN_MOVE; it
-        # carries the in-model repeat blocks internally). Add
+        # carries the in-model repeat blocks internally), and the move along
+        # the line of distance and chirp mass, which its steps leave out. Add
         # Move("rj_fstat_mcmc"/"rj_refit", branch="gb") for the full PE
         # stack, or *_search names in a kind="search" stage.
         return Recipe(
@@ -1057,7 +1061,8 @@ class GBNoForegroundGlobalFit(EreborFit):
                 Stage(
                     name="gb_pe",
                     kind="pe",
-                    moves=[Move("rj_fstat_pe", branch="gb")],
+                    moves=[Move("rj_fstat_pe", branch="gb"),
+                           Move("gb_ridge_gibbs", branch="gb")],
                     combine_kwargs=dict(share_temperature_control=False),
                 )
             ]
@@ -1671,6 +1676,7 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
 
         compose_para_search(recipe)
 
+    check_ridge_move(recipe, gb_info, "gb_ridge_gibbs")
     requested = recipe.stock_names()
     include_search = any(name.endswith("_search") for name in requested)
     include_refit = any(name.startswith("rj_refit") for name in requested)

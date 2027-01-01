@@ -6541,6 +6541,34 @@ def _warn_closed_band_sources(f0_hz, band_edges) -> int:
     return n
 
 
+def check_ridge_move(recipe, info, name: str) -> None:
+    """Take the ridge move out of ``recipe`` where there is no ridge; say so when it is missing.
+
+    Distance, chirp mass and the ratio of the frequency derivative change together along one
+    line without any change of the template (:mod:`lisatools.sampling.ridge_fiber`). The
+    in-model steps of the galactic binaries leave this direction out, so without the move
+    ``name`` a binary keeps the chirp mass that it was born with, or started with.
+
+    Args:
+        recipe (Recipe): The recipe of the run, before its moves are made. Edited in place.
+        info (Setup): The branch setup, for :func:`ridge_gibbs_eligible`.
+        name: ``"gb_ridge_gibbs"`` or ``"vgb_ridge_gibbs"``.
+    """
+    there = name in recipe.move_names()
+    if not ridge_gibbs_eligible(info):
+        for stage in recipe.stages:
+            if name in stage.move_names():
+                recipe.pop_move(name, stage=stage.name)
+        if there:
+            logger.info("%s is left out: GB_RIDGE_GIBBS=0, or the sampled parameters have no "
+                        "distance, chirp mass and ratio together.", name)
+    elif not there:
+        logger.warning(
+            "No move changes the chirp mass of a %s: the other steps keep it. Add %r after the "
+            "last move of the binaries (fit.add_move).",
+            "verification binary" if name.startswith("vgb") else "galactic binary", name)
+
+
 def build_gb_moves(
     engine_info: Setup,
     curr: CurrentInfoGlobalFit,
