@@ -183,6 +183,9 @@ These lines concern things that were never in a released version.
   `lisatools.jax.configure_jax()` first. (#113)
 - Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)
 - The log no longer says that `general.random_seed` repeats a run. It does not: see "Open TODOs".
+- A run that is continued with another number of walkers, temperatures or places for sources is refused,
+  with both numbers. It used to stop with an error about the shapes of arrays, after it had written into
+  the store.
 
 **Removed**
 
