@@ -2,8 +2,8 @@
 
 Each registered stock model gets a ``*_lite`` twin whose ONLY difference is
 the lite preset: every knob turned down to a small, CPU-friendly smoke
-configuration (short WDM grid, ~3 iterations, 4 walkers x 2 temps, few GB
-repeat proposals, CPU compute). Two equivalent spellings::
+configuration (short WDM grid, ~3 iterations, 4 walkers, 2 temperatures or 4
+for galactic binaries, few GB repeat proposals, CPU compute). Two equivalent spellings::
 
     fit = erebor.all_sources_lite()          # the registered twin
     fit = erebor.all_sources(lite=True)      # the kwarg on the full model
@@ -26,7 +26,7 @@ attached to the FULL variant classes here (rather than edited into each
 variant module) so the ``lite=True`` kwarg works on those classes too.
 
 Every preset shares :data:`_COMMON_LITE` (3 iterations, 4 walkers, every
-per-branch ladder at 2 rungs, 2 repeats per MBH / EMRI / SOBBH visit, 5 steps of
+per-branch ladder at 2 rungs and the one of the galactic binaries at 4, 2 repeats per MBH / EMRI / SOBBH visit, 5 steps of
 a noise move, CPU); then ``all_sources`` uses a fixed ``720 x 180`` grid, a
 1.75-2.25 mHz GB band and 2 GB repeats; ``gb_no_fg`` a 14-day span and 2 GB
 repeats; ``full_year_combined`` a 30-day span; ``vgb`` a 14-day span;
@@ -90,7 +90,9 @@ _COMMON_LITE = {
     "general.nwalkers": 4,
     # per-branch ladders (general.ntemps is retired: the engine runs
     # cold-chain only; entries for branches a variant lacks are skipped)
-    "gb.ntemps": 2,
+    # Two chains of galactic binaries would be too far apart to exchange. Four are at the
+    # inverse temperatures 1, 0.5, 0.2 and 0.05 (gb_no_fg.default_gb_ladder).
+    "gb.ntemps": 4,
     "vgb.ntemps": 2,
     "mbh.ntemps": 2,
     "emri.ntemps": 2,
@@ -266,7 +268,7 @@ class AllSourcesLiteGlobalFit(AllSourcesGlobalFit):
     description = (
         "Laptop-smoke twin of all_sources: the same six branches and "
         "machinery on a small WDM grid (nf=720, nt=180), 3 iterations, "
-        "4 walkers x 2 temps, narrow GB band, CPU. Scale any knob back up "
+        "4 walkers x 2 temps (4 for gb), narrow GB band, CPU. Scale any knob back up "
         "to reach the full model (and vice-versa via all_sources(lite=True))."
     )
 
@@ -284,7 +286,7 @@ class GBNoForegroundLiteGlobalFit(GBNoForegroundGlobalFit):
     option_name = "gb_no_fg_lite"
     description = (
         "Laptop-smoke twin of gb_no_fg: two-week span, 3 iterations, "
-        "4 walkers x 2 temps, 2 GB repeat proposals, CPU."
+        "4 walkers x 4 temps, 2 GB repeat proposals, CPU."
     )
 
     def __init__(self, **knobs):
