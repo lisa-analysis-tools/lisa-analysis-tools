@@ -949,10 +949,13 @@ class SyntheticFallbackTest(unittest.TestCase):
         self.assertIs(gs.data_processor_class, SyntheticCombinedProcessingStep)
 
     def test_explicit_synthetic_keeps_stock_tables(self):
-        fit = erebor.all_sources_lite(data_mode="synthetic")
-        fit.resolve_data_source()
-        self.assertEqual(fit.general.synthetic_injections, "stock")
-        self.assertIsNone(fit.general.gb_injection_params)
+        from lisatools.globalfit.stock.erebor.injections import GB_NO_FG_INJECTION_PARAMS
+
+        for name, table in (("all_sources", None), ("all_sources_lite", GB_NO_FG_INJECTION_PARAMS)):
+            fit = erebor.get_stock(name, data_mode="synthetic")
+            fit.resolve_data_source()
+            self.assertEqual(fit.general.synthetic_injections, "stock")
+            np.testing.assert_array_equal(fit.general.gb_injection_params, table)
 
     def test_user_gb_table_wins_over_prior_mode(self):
         table = np.array([[1e-22, 3e-3, 1e-16, 0.0, 0.0, 0.5, 0.4, 1.0, 0.2]])

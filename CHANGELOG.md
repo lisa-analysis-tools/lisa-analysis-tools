@@ -206,7 +206,8 @@ These lines concern things that were never in a released version.
   to be (`GB_BAND_WINDOW_STRICT`). (#161)
 - `gb_no_fg_lite` and `all_sources_lite` have four temperatures for galactic binaries, at the inverse
   temperatures 1, 0.5, 0.2 and 0.05. The two that they had, 1 and 0.0001, never exchanged. Every fit
-  with fewer than 19 gets such a ladder if you do not give one. (#161)
+  with fewer than 19 gets such a ladder if you do not give one. A small fit that began with two cannot
+  be continued. (#161)
 - More than three months of data: the signal heterodyne takes a point in time for every 35 hours, not
   64 in all (`sighet_nt_layer`). For a year of data its errors are 14 times smaller, in the same time.
   (#161)
@@ -239,10 +240,11 @@ These lines concern things that were never in a released version.
   the one it started with, so its distance came out far too certain. Their recipes have the moves
   `gb_ridge_gibbs` and `vgb_ridge_gibbs` now, as the long runs do. A recipe of your own needs them too;
   a warning says so. (#161)
-- **Ready-made fits with four walkers gave a wrong galactic foreground.** Its five parameters were sampled with
-  a stretch move, which stays in the plane through the walkers. So all four agreed, on a place that was not
-  the best one. With fewer than twice as many walkers as parameters, the noise now takes steps along the
-  axes of its information matrix, as in the long runs. (#161)
+- **The small fits with noise, `noise_only_lite` and others, gave a wrong galactic foreground.** Its five
+  parameters were sampled with a stretch move, which stays in the plane through the walkers of a
+  temperature. So all four walkers agreed, on a place that was not the best one. With fewer than twice as
+  many walkers as parameters, the noise now takes steps along the axes of its information matrix, as in
+  the long runs. (#161)
 - `gb_no_fg` with synthetic data had no binary in its band, so that nothing moved. It has three. (#161)
 - A fit whose first map of birth places is empty makes another one after 10 iterations. `all_sources`
   makes this map in its first iteration, when the noise can still be far too high, and if that hid all
