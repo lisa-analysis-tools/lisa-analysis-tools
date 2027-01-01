@@ -2,15 +2,15 @@
 name: Trial, the error of the heterodyne
 on:
   push:
-    branches: [trial-het-error]
+    branches: [trial-het-error-2]
 permissions:
   contents: read
-concurrency: { group: trial-het-error, cancel-in-progress: true }
+concurrency: { group: trial-het-error-2, cancel-in-progress: true }
 jobs:
   new:
     strategy:
       fail-fast: false
-      matrix: { side: [new], case: [d14, d90, d90low, d90loud] }
+      matrix: { side: [new], case: [d90, d90low, d90loud] }
     name: ${{ matrix.side }} ${{ matrix.case }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -48,7 +48,7 @@ jobs:
           T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=4 GF_MONITOR_RANK=0 GF_MONITOR_AFTER_SAVE=0 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup NUM_ITERATIONS=20 GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
           [ ${{ matrix.side }} = new ] || x="$x SOBBH_LOOKUP_TABLE_PATH=$(ls $PWD/../tables/wdm_lookup_emri*NF720*)"
           export HOOK_OUT=$PWD/../out/hook.jsonl HOOK_VARIANTS=nt_x2,nt_x4,nt_half,nodes128,knots256,band32,fd2048,ncp512,mhalf3,ref_fd,tukey
-          L="MBHB_IDS= SOBHB_IDS= TOBS_TARGET=7776000 SIGHET_NT_LAYER=60 NWALKERS=2 GB_NUM_REPEAT_PROPOSALS=25 GB_SEARCH_2_NUM_REPEAT_PROPOSALS=25 GB_INMODEL_REPEATS_NEWBORN=25 GB_INMODEL_REPEATS_SURVIVOR=25 GB_INMODEL_CONVERGE_ITERS=20 GB_INMODEL_CONVERGE_ITERS_SURVIVOR=19 GB_INMODEL_CONVERGE_MAX=100 PE_INMODEL_REPEATS=25 NUM_ITERATIONS=17"
+          L="MBHB_IDS= SOBHB_IDS=0 TOBS_TARGET=7776000 SIGHET_NT_LAYER=60 NWALKERS=2 GB_NUM_REPEAT_PROPOSALS=25 GB_SEARCH_2_NUM_REPEAT_PROPOSALS=25 GB_INMODEL_REPEATS_NEWBORN=25 GB_INMODEL_REPEATS_SURVIVOR=25 GB_INMODEL_CONVERGE_ITERS=20 GB_INMODEL_CONVERGE_ITERS_SURVIVOR=19 GB_INMODEL_CONVERGE_MAX=100 PE_INMODEL_REPEATS=25 NUM_ITERATIONS=17"
           export DAYS=90
           case ${{ matrix.case }} in
             d14) DAYS=14;;
