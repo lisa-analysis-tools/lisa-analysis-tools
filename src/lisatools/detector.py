@@ -572,7 +572,7 @@ class Orbits(LISAToolsParallelModule, ABC):
         Args:
             t_arr: New time array; must lie inside the file's time span (asserted). Its step
                 is taken from the first two entries.
-            dt: New time step. Will take the time duration to be that of the input data.
+            dt: New time step. The grid goes as far as the file, in whole steps.
             linear_interp_setup: If ``True``, it will create a dense grid designed for linear
                 interpolation with a constant time step (``LINEAR_INTERP_TIMESTEP``).
         """
@@ -588,11 +588,7 @@ class Orbits(LISAToolsParallelModule, ABC):
             # setup spline
             make_cpp = True
             dt = LINEAR_INTERP_TIMESTEP
-            Tobs = self.t_base[-1]
-            Nobs = int(Tobs / dt)
-            t_arr = self.t0 + np.arange(Nobs) * dt
-            if t_arr[-1] < self.t_base[-1]:
-                t_arr = np.concatenate([t_arr, self.t_base[-1:]])
+            t_arr = self._times_in_steps(dt)
         elif t_arr is not None:
             # check array inputs and fill dt
             assert np.all(t_arr >= self.t_base[0]) and np.all(t_arr <= self.t_base[-1])
@@ -602,11 +598,7 @@ class Orbits(LISAToolsParallelModule, ABC):
         elif dt is not None:
             # fill array based on dt and base t
             make_cpp = True
-            Tobs = self.t_base[-1]
-            Nobs = int(Tobs / dt)
-            t_arr = self.t0 + np.arange(Nobs) * dt
-            if t_arr[-1] < self.t_base[-1]:
-                t_arr = np.concatenate([t_arr, self.t_base[-1:]])
+            t_arr = self._times_in_steps(dt)
 
         else:
             make_cpp = False
@@ -665,6 +657,16 @@ class Orbits(LISAToolsParallelModule, ABC):
         else:
             self.pycppdetector_args = None
             self.dt = dt
+
+    def _times_in_steps(self, dt) -> np.ndarray:
+        """From the start of the file in steps of ``dt``, as far as the file goes.
+
+        The compiled code finds its row from the start and the step. The end of the file is therefore
+        only a row if it lies on a step.
+        """
+        t_file = self.t_base
+        steps = int((t_file[-1] - t_file[0]) / dt + 1e-6)      # 1e-6: a quotient that was rounded down
+        return self.t0 + np.arange(steps + 1) * dt
 
     def _on_grid(self, arr, t_new) -> np.ndarray:
         """A table of the file at the times ``t_new``, with a cubic spline for each column."""
@@ -781,7 +783,8 @@ class Orbits(LISAToolsParallelModule, ABC):
 
         Returns:
             float or xp.ndarray: Light travel time(s) in seconds; a scalar for
-            ``(float, int)`` input, otherwise an array shaped like ``t``.
+            ``(float, int)`` input, otherwise an array shaped like ``t``. Zero for a time
+            outside of the configured grid.
 
         Raises:
             ValueError: For any other combination of input types (e.g. a numpy ``t`` on a GPU
@@ -832,7 +835,7 @@ class Orbits(LISAToolsParallelModule, ABC):
 
         Returns:
             xp.ndarray: Position(s) in metres, shape ``(len(t), 3)``; ``(3,)`` for
-            ``(float, int)`` input.
+            ``(float, int)`` input. Zero for a time outside of the configured grid.
 
         Raises:
             ValueError: For any other combination of input types (including arrays from the
@@ -886,7 +889,7 @@ class Orbits(LISAToolsParallelModule, ABC):
 
         Returns:
             xp.ndarray: Unit vector(s), shape ``(len(t), 3)``; ``(3,)`` for ``(float, int)``
-            input.
+            input. Zero for a time outside of the configured grid.
 
         Raises:
             ValueError: For any other combination of input types.

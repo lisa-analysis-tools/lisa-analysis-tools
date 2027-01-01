@@ -21,13 +21,43 @@
 // Thread block sizes
 #define NUM_THREADS 64
 
+// The rows are t0, t0 + dt, ..., t0 + (N - 1) * dt. The last one ends the last
+// interval. A thousandth of a step more is allowed at both ends, for times that
+// were rounded.
 CUDA_DEVICE
 int Orbits::get_window(double t, double t0, double dt, int N) {
-  int out = int((t - t0) / dt);
-  if ((out < 0) || (out >= N))
+  double row = (t - t0) / dt;
+  if (!((row > -1e-3) && (row < N - 1 + 1e-3)))
     return -1;
-  else
-    return out;
+  int out = int(row);
+  return (out == N - 1) ? N - 2 : out;
+}
+
+CUDA_DEVICE
+bool Orbits::has_pos(double t) {
+  return get_window(t, sc_t0, sc_dt, sc_N) != -1;
+}
+
+CUDA_DEVICE
+bool Orbits::has(double t) {
+  return has_pos(t) && (get_window(t, ltt_t0, ltt_dt, ltt_N) != -1);
+}
+
+CUDA_DEVICE
+double Orbits::first_time() { return (sc_t0 > ltt_t0) ? sc_t0 : ltt_t0; }
+
+CUDA_DEVICE
+double Orbits::last_time() {
+  double sc_last = sc_t0 + (sc_N - 1) * sc_dt;
+  double ltt_last = ltt_t0 + (ltt_N - 1) * ltt_dt;
+  return (sc_last < ltt_last) ? sc_last : ltt_last;
+}
+
+CUDA_DEVICE
+double Orbits::nearest_time(double t) {
+  double first = first_time();
+  double last = last_time();
+  return (t < first) ? first : ((t > last) ? last : t);
 }
 
 CUDA_DEVICE

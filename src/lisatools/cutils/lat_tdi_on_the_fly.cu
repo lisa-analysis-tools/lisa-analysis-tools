@@ -232,7 +232,6 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
     tmp_channel_output[0] = 0.0;
     tmp_channel_output[1] = 0.0;
     tmp_channel_output[2] = 0.0;
-    int window = 0;
     bool is_okay = true;
     for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
     {
@@ -268,37 +267,14 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
         time_eval = t - total_delay;
         time_rec = time_eval;
 
-        window = orbits->get_window(time_rec, orbits->ltt_t0, orbits->ltt_dt, orbits->ltt_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        window = orbits->get_window(time_eval, orbits->ltt_t0, orbits->ltt_dt, orbits->ltt_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        window = orbits->get_window(time_rec, orbits->sc_t0, orbits->sc_dt, orbits->sc_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        window = orbits->get_window(time_eval, orbits->sc_t0, orbits->sc_dt, orbits->sc_N);
-        if (window == -1)
-        {
-            // out of bounds
-            is_okay = false;
-            break;
-        }
-        
         L = orbits->get_light_travel_time(time_rec, base_link);
         time_em = time_rec - L;
+        if (!orbits->has(time_rec) || !orbits->has_pos(time_em))
+        {
+            // outside of the orbit tables
+            is_okay = false;
+            break;
+        }
 
         sc_r = link_Space_craft_rec[base_link_index];
         sc_e = link_Space_craft_em[base_link_index];
@@ -391,6 +367,9 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
     tmp_channel_output[0] = 0.0;
     tmp_channel_output[1] = 0.0;
     tmp_channel_output[2] = 0.0;
+    // The splines were made only if the orbit tables hold the whole chunk (see the kernels). What a sample needs
+    // from before the start of the tables is checked here, for all units at once.
+    if (t < cache->t_first) return;
     for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
     {
         int unit_start  = tdi_config->unit_starts[unit_i];
@@ -413,12 +392,6 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
 
         time_eval = t - total_delay;
         time_rec  = time_eval;
-
-        // Bounds checks against orbits' raw global tables are not needed:
-        // by construction the cache is built from t-values inside the
-        // source's valid orbit window, so any t inside the chunk is in
-        // bounds. Compare to the original which sets is_okay=false on
-        // get_window == -1.
 
         L       = cache_get_light_travel_time(cache, time_rec, base_link);
         time_em = time_rec - L;

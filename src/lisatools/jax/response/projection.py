@@ -159,7 +159,8 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
     vector comes from the interpolated spacecraft positions; and the unit
     adds ``sign / (1 - k.n)`` times the emitter-minus-receiver difference of
     :func:`get_hp_hc` projected with :func:`xi_projections`, as a complex
-    number (real part at phase offset 0, imaginary at ``pi / 2``).
+    number (real part at phase offset 0, imaginary at ``pi / 2``). A sample
+    that needs a time outside of the orbit tables is zero.
 
     The implementation unrolls the ``num_units`` outer loop at Python
     trace time (the TDIConfig arrays are concrete numpy ints). The
@@ -191,6 +192,7 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
     # so we can selectively add into specific channels per unit.
     accum_per_channel = [jnp.zeros_like(t, dtype=jnp.complex128)
                          for _ in range(num_channels)]
+    all_okay = jnp.ones_like(t, dtype=bool)
 
     for unit_i in range(num_units):
         unit_start = int(tdi_config.unit_starts[unit_i])
@@ -224,8 +226,14 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         sc_r = int(orbits.sc_r[bli])
         sc_e = int(orbits.sc_e[bli])
 
-        x_rec = orbits.get_pos(time_rec, sc_r)
-        x_em = orbits.get_pos(time_em, sc_e)
+        # A sample outside of the tables is set to zero at the end. Until then it has
+        # the geometry of the nearest time in them: two positions of zero would give
+        # NaN, also in the derivatives of the zero.
+        is_okay = orbits.has(time_rec) & orbits.has_pos(time_em)
+        all_okay = all_okay & is_okay
+        time_near = orbits.nearest_time(time_rec)
+        x_rec = orbits.get_pos(time_near, sc_r)
+        x_em = orbits.get_pos(jnp.where(is_okay, time_em, time_near), sc_e)
         n = x_rec - x_em
         n = n / jnp.linalg.norm(n, axis=-1, keepdims=True)
 
@@ -253,7 +261,7 @@ def get_tdi_Xf_single(t: jnp.ndarray, params: jnp.ndarray,
         contrib = sign * pre_factor * (large_real + 1j * large_imag)
         accum_per_channel[channel] = accum_per_channel[channel] + contrib
 
-    return jnp.stack(accum_per_channel, axis=-1)
+    return jnp.where(all_okay[..., None], jnp.stack(accum_per_channel, axis=-1), 0.0)
 
 
 # --------------------------------------------------------------------
