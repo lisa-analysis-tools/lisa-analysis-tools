@@ -358,7 +358,6 @@ CUDA_DEVICE
 inline void populate_orbit_spline_cache(
     OrbitsSplineCache *cache,
     Orbits *orbits,
-    double t_first,                 // first_tdi_time(orbits, tdi_config)
     double chunk_t_start, double T_chunk,
     int N_cp,
     double *t_cp_buf,
@@ -382,7 +381,6 @@ inline void populate_orbit_spline_cache(
     cache->pos_c1  = pos_c1_buf;
     cache->pos_c2  = pos_c2_buf;
     cache->pos_c3  = pos_c3_buf;
-    cache->t_first = t_first;
 
     // 1) Build t_cp grid and sample raw orbits at the cp times.
     for (int i = THREAD_START_X; i < N_cp; i += BLOCK_INCR_X) {
@@ -1312,8 +1310,6 @@ void wdm_het_get_ll_kernel(
     CUDA_SHARED OrbitsSplineCache orbit_cache_storage;
     const bool use_orbit_cache =
         (N_cp_orbit > 0 && N_cp_orbit <= FAST_WDM_N_CP_ORBIT_MAX);
-    const double t_first =
-        use_orbit_cache ? first_tdi_time(orbits, tdi_config) : 0.0;
 
     CUDA_SYNC_THREADS;
 
@@ -1404,7 +1400,7 @@ void wdm_het_get_ll_kernel(
             if (use_orbit_cache && orbits->has(chunk_t0)
                 && orbits->has(chunk_t0 + T_chunk)) {
                 populate_orbit_spline_cache(
-                    &orbit_cache_storage, orbits, t_first,
+                    &orbit_cache_storage, orbits,
                     chunk_t0, T_chunk, N_cp_orbit,
                     orbit_t_cp_buf,
                     orbit_ltt_y_buf, orbit_ltt_c1_buf,
@@ -2615,8 +2611,6 @@ void wdm_het_get_fstat_ll_kernel(
     CUDA_SHARED OrbitsSplineCache orbit_cache_storage;
     const bool use_orbit_cache =
         (N_cp_orbit > 0 && N_cp_orbit <= FAST_WDM_N_CP_ORBIT_MAX);
-    const double t_first =
-        use_orbit_cache ? first_tdi_time(orbits, tdi_config) : 0.0;
 
     constexpr int N_M_PARTIALS = (N_FILTERS * (N_FILTERS + 1)) / 2;  // = 10
 
@@ -2691,7 +2685,7 @@ void wdm_het_get_fstat_ll_kernel(
             if (use_orbit_cache && orbits->has(chunk_t0)
                 && orbits->has(chunk_t0 + T_chunk)) {
                 populate_orbit_spline_cache(
-                    &orbit_cache_storage, orbits, t_first,
+                    &orbit_cache_storage, orbits,
                     chunk_t0, T_chunk, N_cp_orbit,
                     orbit_t_cp_buf,
                     orbit_ltt_y_buf, orbit_ltt_c1_buf,

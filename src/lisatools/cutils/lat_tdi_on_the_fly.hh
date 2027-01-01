@@ -94,7 +94,6 @@ struct OrbitsSplineCache
     double *pos_c1;
     double *pos_c2;
     double *pos_c3;
-    double  t_first;         // first time of a TDI sample (first_tdi_time); before it a sample is 0
 };
 
 class LISATDIonTheFly{

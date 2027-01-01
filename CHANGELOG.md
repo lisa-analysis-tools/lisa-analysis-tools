@@ -118,9 +118,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   or from next to a multiple of 30 mHz, where the noise model goes to zero. The message gives the SNR
   without it. (#151)
 - Orbits give zero before their first time and after their last one, and so do the samples of a
-  response that need such a time. Less than one step outside, the numbers were wrong, and a response
-  in the time domain contained NaN. With `ESAOrbits` the last 75 s were wrong by up to 25 s. Inside,
-  nothing changes. (#159)
+  response at such a time. Less than one step outside, the numbers were wrong, and a response in the
+  time domain contained NaN. With `ESAOrbits` the last 75 s were wrong by up to 25 s. Inside, nothing
+  changes, but for data that start with the orbits: their first 17 s were zero or wrong. (#159)
 
 ### For users of a development version
 

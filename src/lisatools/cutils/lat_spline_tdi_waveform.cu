@@ -569,8 +569,8 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
         }
     }
 
-    bool is_okay = true;
-    for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
+    bool is_okay = orbits->has(t);
+    for (int unit_i = 0; is_okay && (unit_i < tdi_config->num_units); unit_i += 1)
     {
         int unit_start = tdi_config->unit_starts[unit_i];
         int unit_length = tdi_config->unit_lengths[unit_i];
@@ -589,18 +589,12 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
             }
         }
         double time_rec = t - total_delay;
-        double L = orbits->get_light_travel_time(time_rec, base_link);
+        double L = orbits->get_light_travel_time_extended(time_rec, base_link);
         double time_em = time_rec - L;
-        if (!orbits->has(time_rec) || !orbits->has_pos(time_em))
-        {
-            // outside of the orbit tables
-            is_okay = false;
-            break;
-        }
         int sc_r = link_Space_craft_rec[base_link_index];
         int sc_e = link_Space_craft_em[base_link_index];
-        Vec x_rec = orbits->get_pos(time_rec, sc_r);
-        Vec x_em = orbits->get_pos(time_em, sc_e);
+        Vec x_rec = orbits->get_pos_extended(time_rec, sc_r);
+        Vec x_em = orbits->get_pos_extended(time_em, sc_e);
         Vec n = x_rec - x_em;
         double norm = sqrt(n.dot(n));
         n = n / norm;

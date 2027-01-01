@@ -166,14 +166,12 @@ class Orbits {
 
   // The row of a table before the time t. -1: t is outside of the table.
   CUDA_DEVICE int get_window(double t, double t0, double dt, int N);
-  // Whether the table of the positions, or this and the one of the light travel times, holds the time t
-  CUDA_DEVICE bool has_pos(double t);
+  // The same, but outside it is the first or the last interval
+  CUDA_DEVICE int get_nearest_window(double t, double t0, double dt, int N);
+  // Whether both tables, positions and light travel times, hold the time t
   CUDA_DEVICE bool has(double t);
-  // First and last time that both tables hold
-  CUDA_DEVICE double first_time();
-  CUDA_DEVICE double last_time();
-  // t itself if it lies between the first and the last time, otherwise the nearer one of them
-  CUDA_DEVICE double nearest_time(double t);
+  // t itself if both tables hold it or end less than reach before it or after it. Otherwise the nearest such time.
+  CUDA_DEVICE double nearest_time(double t, double reach = 0.0);
   CUDA_DEVICE Vec get_normal_unit_vec(double t, int link);
   CUDA_DEVICE double interpolate(double t, double* in_arr, double t0, double dt,
                                  int window, int major_ndim, int major_ind,
@@ -182,6 +180,12 @@ class Orbits {
   CUDA_DEVICE int get_sc_ind(int sc);
   CUDA_DEVICE double get_light_travel_time(double t, int link);
   CUDA_DEVICE Vec get_pos(double t, int sc);
+  // A sample needs the light from up to about 70 s before it. If that is before the first row, the first interval
+  // goes on in a straight line, while get_light_travel_time and get_pos give 0 outside of the tables.
+  CUDA_DEVICE double get_light_travel_time_extended(double t, int link);
+  CUDA_DEVICE Vec get_pos_extended(double t, int sc);
+  CUDA_DEVICE double light_travel_time_in(int window, double t, int link);
+  CUDA_DEVICE Vec pos_in(int window, double t, int sc);
   CUDA_DEVICE void get_normal_unit_vec_ptr(Vec* vec, double t, int link);
   CUDA_DEVICE void get_pos_ptr(Vec* vec, double t, int sc);
   void get_light_travel_time_arr(double* ltt, double* t, int* link, int num);
