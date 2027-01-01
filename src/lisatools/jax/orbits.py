@@ -72,7 +72,7 @@ class OrbitsWrapJAX:
     armlength)``. The float tables become ``jnp`` arrays (``n``: ``(sc_N, 6,
     3)``, ``ltt``: ``(ltt_N, 6)``, ``x``: ``(sc_N, 3, 3)``); the integer link
     tables stay numpy. All lookups are linear interpolation on the uniform
-    grids (indices clipped to the grid).
+    grids, and zero outside of them, as in the C++ code.
 
     Args:
         sc_t0: Start of the grid of the spacecraft positions and arm normals [s].
@@ -88,10 +88,6 @@ class OrbitsWrapJAX:
         sc_r (array-like): Receiving spacecraft of each link.
         sc_e (array-like): Emitting spacecraft of each link.
         armlength: Nominal arm length [m].
-
-    Note:
-        Outside the grid the C++ code returns zero; this class continues the
-        first or last interval in a straight line.
 
     Example:
         .. code-block:: python
@@ -167,21 +163,41 @@ class OrbitsWrapJAX:
         ``configure()``; this class assumes that mode (nothing checks it).
 
         ``t`` is any shape ``S``; ``values`` is shape ``(N, ...)``. Returns
-        shape ``S + values.shape[1:]``. Times outside the grid extrapolate
-        linearly from the first / last interval (the index is clipped).
+        shape ``S + values.shape[1:]``, zero for times outside of the grid.
         """
         x = (t - t0) / dt
-        # Clip indices to valid range; out-of-bounds is the caller's
-        # problem (the C++ kernels return zero via the ``is_okay``
-        # flag in ``get_tdi_Xf_single``; we just clip so the math
-        # doesn't NaN).
         i0 = jnp.clip(jnp.floor(x).astype(jnp.int32), 0, N - 2)
         i1 = i0 + 1
         frac = x - i0.astype(x.dtype)
-        # Broadcast frac to value shape.
+        inside = OrbitsWrapJAX._in_grid(t, t0, dt, N)
+        # Broadcast to value shape.
         while frac.ndim < values[i0].ndim:
-            frac = frac[..., None]
-        return (1.0 - frac) * values[i0] + frac * values[i1]
+            frac, inside = frac[..., None], inside[..., None]
+        return jnp.where(inside, (1.0 - frac) * values[i0] + frac * values[i1], 0.0)
+
+    @staticmethod
+    def _in_grid(t, t0, dt, N):
+        """Whether the rows ``t0 + i * dt`` go from before ``t`` to after it, as in ``Orbits::get_window``.
+
+        A thousandth of a step more is allowed at both ends, for times that were rounded.
+        """
+        x = (t - t0) / dt
+        return (x > -1e-3) & (x < N - 1 + 1e-3)
+
+    def has_pos(self, t: jnp.ndarray) -> jnp.ndarray:
+        """Whether the table of the positions holds the time(s) ``t``."""
+        return self._in_grid(t, self.sc_t0, self.sc_dt, self.sc_N)
+
+    def has(self, t: jnp.ndarray) -> jnp.ndarray:
+        """Whether both tables, positions and light travel times, hold the time(s) ``t``."""
+        return self.has_pos(t) & self._in_grid(t, self.ltt_t0, self.ltt_dt, self.ltt_N)
+
+    def nearest_time(self, t: jnp.ndarray) -> jnp.ndarray:
+        """``t`` itself where both tables hold it, otherwise their first or last common time."""
+        first = max(self.sc_t0, self.ltt_t0)
+        last = min(self.sc_t0 + (self.sc_N - 1) * self.sc_dt,
+                   self.ltt_t0 + (self.ltt_N - 1) * self.ltt_dt)
+        return jnp.clip(t, first, last)
 
     def get_pos(self, t: jnp.ndarray, sc: int) -> jnp.ndarray:
         """Spacecraft position at time(s) ``t``. ``sc`` is 1-indexed.

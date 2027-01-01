@@ -49,6 +49,28 @@ class TDIConfig{
     ~TDIConfig(){};
 };
 
+// The first time of a TDI sample for which the orbit tables hold everything. A unit reads its link a chain of light
+// travel times earlier, and the position at the emission one more arm before that.
+CUDA_DEVICE
+inline double first_tdi_time(Orbits *orbits, TDIConfig *tdi_config)
+{
+    double start = orbits->first_time();
+    double first = start;
+    for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
+    {
+        double chain = 0.0;
+        for (int sub_i = 0; sub_i < tdi_config->unit_lengths[unit_i]; sub_i += 1)
+        {
+            int link = tdi_config->tdi_link_combinations[tdi_config->unit_starts[unit_i] + sub_i];
+            if (link != -11) chain += orbits->get_light_travel_time(start, link);
+        }
+        double emission = chain + orbits->get_light_travel_time(start, tdi_config->tdi_base_link[unit_i]);
+        if (start + chain > first) first = start + chain;
+        if (orbits->sc_t0 + emission > first) first = orbits->sc_t0 + emission;
+    }
+    return first;
+}
+
 
 class LISAResponse{
   public:
