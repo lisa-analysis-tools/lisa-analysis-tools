@@ -1,0 +1,34 @@
+name: Sources of the family
+description: Gets the five packages into src/ and gives a key that changes when one of them does
+outputs:
+  key:
+    value: ${{ steps.key.outputs.key }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with: { repository: lisa-analysis-tools/GPUBackendTools, ref: trial-beta-gaps, path: src/gbt, persist-credentials: false }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with: { repository: lisa-analysis-tools/Eryn, ref: trial-beta-gaps, path: src/eryn, persist-credentials: false }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with: { path: src/lat, persist-credentials: false }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with: { repository: lisa-analysis-tools/BBHx, ref: trial-beta-gaps, path: src/bbhx, persist-credentials: false }
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with: { repository: lisa-analysis-tools/GBGPU, ref: trial-beta-gaps, path: src/gbgpu, persist-credentials: false }
+    - id: key
+      shell: bash
+      run: |
+        sed -i.bak "s|^version = \".*\"|version = \"$ERYN_VERSION\"|" src/eryn/pyproject.toml
+        rm src/eryn/pyproject.toml.bak
+        for p in gbt eryn lat bbhx gbgpu; do
+          echo "$p $(git -C src/$p rev-parse HEAD)"
+          # what is in the files; not the workflows, the documentation and the tests of lisatools
+          paths="src cmake tools pyproject.toml CMakeLists.txt LICENSE README.md CHANGELOG.md RELEASING.md"
+          [ $p = lat ] || paths="$paths tests"
+          # shellcheck disable=SC2086
+          git -C src/$p ls-tree HEAD $paths >> key.txt
+        done
+        KEY="$(git hash-object key.txt)"
+        rm key.txt
+        echo "key=$KEY" >> "$GITHUB_OUTPUT"

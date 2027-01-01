@@ -1,0 +1,685 @@
+# NOT FOR MERGING. A rehearsal of the release: builds the files of all five packages, puts them in a
+# folder, and installs them in empty environments as a user would, with PyPI as the other source.
+# Nothing is published: no job has a permission, a secret or an environment for that, and versions
+# with "+trial" cannot be uploaded to PyPI.
+#
+# The sources are the branches `trial-beta-gaps` of the five repositories: the code of the open
+# pull requests with the build of the branches `wheels`.
+name: Rehearsal of the family release
+
+on:
+  push:
+    branches: [trial-beta-gaps]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: family-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VERSION: 2.0.0b1+trial # lisaanalysistools, gbgpu, bbhx
+  GBT_VERSION: 0.2.0b1+trial
+  ERYN_VERSION: 1.3.0b1+trial
+  CIBW_SKIP: '*-musllinux_*'
+  CIBW_MANYLINUX_X86_64_IMAGE: manylinux_2_28
+  MPLBACKEND: Agg
+  OMP_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  eryn:
+    name: Eryn
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - uses: ./.github/actions/family-sources
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '3.13' }
+      - run: |
+          python -m pip install build
+          python -m build --outdir wheels src/eryn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: family-eryn, path: wheels/*, if-no-files-found: error }
+
+  linux:
+    name: Build ${{ matrix.system.name }} ${{ matrix.python }}
+    needs: eryn
+    runs-on: ${{ matrix.system.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: Linux, runner: ubuntu-latest, arch: x86_64 }
+        python: [cp312, cp313, cp314]
+    env: &build-env
+      CIBW_BUILD: ${{ matrix.python }}-*
+      CIBW_ARCHS: ${{ matrix.system.arch }}
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
+    steps: &build-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - uses: ./.github/actions/family-sources
+        id: sources
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: wheels
+          key: family-2-${{ steps.sources.outputs.key }}-${{ matrix.system.name }}-${{ matrix.python }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: family-eryn, path: helpers }
+      - name: Add the licences of the libraries that the wheels hold
+        run: for p in gbt lat bbhx gbgpu; do cp src/$p/tools/licenses/LICENSES_bundled*.txt src/$p/; done
+      - name: gpubackendtools
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        with: { package-dir: src/gbt, output-dir: wheels }
+        env:
+          CIBW_BEFORE_ALL_MACOS: brew install gcc lapack
+          CIBW_CONFIG_SETTINGS_LINUX: >
+            cmake.define.GBT_WITH_GPU=OFF cmake.define.GBT_MARCH=portable cmake.define.GBT_LAPACKE_FETCH=ON
+          CIBW_ENVIRONMENT_LINUX: >
+            CPM_SOURCE_CACHE=/tmp/cpm SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.GBT_VERSION }}"
+          CIBW_CONFIG_SETTINGS_MACOS: >
+            cmake.define.GBT_WITH_GPU=OFF cmake.define.GBT_MARCH=portable
+            cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG cmake.define.GBT_LAPACKE_FETCH=OFF
+          CIBW_ENVIRONMENT_MACOS: >
+            CC=clang CXX=clang++ FC="$(brew --prefix gcc)/bin/gfortran"
+            PKG_CONFIG_PATH="$(brew --prefix lapack)/lib/pkgconfig"
+            SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.GBT_VERSION }}"
+      - name: lisaanalysistools
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        with: { package-dir: src/lat, output-dir: wheels }
+        env:
+          CIBW_CONFIG_SETTINGS: cmake.define.LISATOOLS_WITH_GPU=OFF cmake.define.LISATOOLS_MARCH=portable
+          CIBW_ENVIRONMENT_LINUX: >
+            PIP_FIND_LINKS="/project/wheels /project/helpers" SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.VERSION }}"
+          CIBW_ENVIRONMENT_MACOS: >
+            CC=clang CXX=clang++ PIP_FIND_LINKS="$GITHUB_WORKSPACE/wheels $GITHUB_WORKSPACE/helpers"
+            SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.VERSION }}"
+      - name: bbhx
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        with: { package-dir: src/bbhx, output-dir: wheels }
+        env:
+          CIBW_CONFIG_SETTINGS: cmake.define.BBHX_WITH_GPU=OFF cmake.define.BBHX_MARCH=portable
+          CIBW_ENVIRONMENT_LINUX: >
+            PIP_FIND_LINKS="/project/wheels /project/helpers" SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.VERSION }}"
+          CIBW_ENVIRONMENT_MACOS: >
+            CC=clang CXX=clang++ PIP_FIND_LINKS="$GITHUB_WORKSPACE/wheels $GITHUB_WORKSPACE/helpers"
+            SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.VERSION }}"
+      - name: gbgpu
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        with: { package-dir: src/gbgpu, output-dir: wheels }
+        env:
+          CIBW_CONFIG_SETTINGS: cmake.define.GBGPU_WITH_GPU=OFF cmake.define.GBGPU_MARCH=portable
+          CIBW_ENVIRONMENT_LINUX: >
+            PIP_FIND_LINKS="/project/wheels /project/helpers" SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.VERSION }}"
+          CIBW_ENVIRONMENT_MACOS: >
+            CC=clang CXX=clang++ PIP_FIND_LINKS="$GITHUB_WORKSPACE/wheels $GITHUB_WORKSPACE/helpers"
+            SETUPTOOLS_SCM_PRETEND_VERSION="${{ env.VERSION }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: family-cpu-${{ matrix.system.name }}-${{ matrix.python }}
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  macos:
+    name: Build ${{ matrix.system.name }} ${{ matrix.python }}
+    needs: eryn
+    runs-on: ${{ matrix.system.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: macOS, runner: macos-15, arch: arm64 }
+        python: [cp312, cp313, cp314]
+    env: *build-env
+    steps: *build-steps
+
+  cuda:
+    name: Build CUDA ${{ matrix.cuda.major }} ${{ matrix.python }}
+    needs: linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        cuda:
+          - { major: 12, minor: 4, gpus: '70;75;80;86;90', gbt: '60;70;75;80;86;90' }
+          - { major: 13, minor: 0, gpus: '75;80;86;90', gbt: '75;80;86;90;100;120' }
+        python: [cp312, cp313, cp314]
+    env:
+      CIBW_BUILD: ${{ matrix.python }}-*
+      CIBW_ARCHS: x86_64
+      CIBW_BEFORE_ALL: >
+        dnf install -y gcc-toolset-13-gcc-c++ &&
+        dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo &&
+        dnf install -y
+        cuda-nvcc-${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+        cuda-cudart-devel-${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+        libcublas-devel-${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+        libcusparse-devel-${{ matrix.cuda.major }}-${{ matrix.cuda.minor }}
+      CIBW_REPAIR_WHEEL_COMMAND: >
+        auditwheel repair -w {dest_dir} {wheel}
+        --exclude libcudart.so.${{ matrix.cuda.major }}
+        --exclude libcublas.so.${{ matrix.cuda.major }}
+        --exclude libcublasLt.so.${{ matrix.cuda.major }}
+        --exclude libnvJitLink.so.${{ matrix.cuda.major }}
+        --exclude libcusparse.so.12
+      CIBW_ENVIRONMENT: >
+        PATH="/usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}/bin:$PATH"
+        CC=/opt/rh/gcc-toolset-13/root/usr/bin/gcc
+        CXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++
+        CUDAHOSTCXX=/opt/rh/gcc-toolset-13/root/usr/bin/g++
+        CUDACXX=/usr/local/cuda-${{ matrix.cuda.major }}.${{ matrix.cuda.minor }}/bin/nvcc
+        PIP_FIND_LINKS=/project/helpers
+        SETUPTOOLS_SCM_PRETEND_VERSION="$(cat /project/version.txt)"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - uses: ./.github/actions/family-sources
+        id: sources
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: wheels
+          key: family-2-${{ steps.sources.outputs.key }}-cuda${{ matrix.cuda.major }}-${{ matrix.python }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'family-{eryn,cpu-Linux-${{ matrix.python }}}', path: helpers, merge-multiple: true }
+      - name: Turn the four into their plug-ins
+        run: |
+          FLAVOR=cuda${{ matrix.cuda.major }}x
+          sed -i \
+            -e "s|\" #@NAMESUFFIX@|-${FLAVOR}\"|" \
+            -e "s|#@DEPS_GBTCUDA@|\"gpubackendtools-${FLAVOR}>=0.2.0b1\"|" \
+            -e "s|#@DEPS_LISATOOLSCUDA@|\"lisaanalysistools-${FLAVOR}>=2.0.0b1,<2.1\"|" \
+            -e "s|#@DEPS_CUPYCUDA@|\"cupy-${FLAVOR}\"|" \
+            -e "s|#@DEPS_GPUBACKENDTOOLSCORE@|\"gpubackendtools==${GBT_VERSION}\"|" \
+            -e "s|#@DEPS_LISATOOLSCORE@|\"lisaanalysistools==${VERSION}\"|" \
+            -e "s|#@DEPS_GBGPUCORE@|\"gbgpu==${VERSION}\"|" \
+            -e "s|#@DEPS_BBHXCORE@|\"bbhx==${VERSION}\"|" \
+            -e '/@SKIP_PLUGIN@/d' \
+            src/{gbt,lat,bbhx,gbgpu}/pyproject.toml
+          for p in gbt lat bbhx gbgpu; do cp src/$p/tools/licenses/LICENSES_bundled.txt src/$p/; done
+          echo "$GBT_VERSION" > version.txt
+      - name: gpubackendtools
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        with: { package-dir: src/gbt, output-dir: wheels }
+        env:
+          CIBW_CONFIG_SETTINGS: >
+            cmake.define.GBT_WITH_GPU=ONLY cmake.define.GBT_MARCH=portable cmake.define.GBT_CUDA_ARCH="${{ matrix.cuda.gbt }}"
+      - run: echo "$VERSION" > version.txt
+      - name: lisaanalysistools
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        with: { package-dir: src/lat, output-dir: wheels }
+        env:
+          CIBW_CONFIG_SETTINGS: >
+            cmake.define.LISATOOLS_WITH_GPU=ONLY cmake.define.LISATOOLS_MARCH=portable
+            cmake.define.LISATOOLS_CUDA_ARCH="${{ matrix.cuda.gpus }}"
+      - name: bbhx
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        with: { package-dir: src/bbhx, output-dir: wheels }
+        env:
+          CIBW_CONFIG_SETTINGS: >
+            cmake.define.BBHX_WITH_GPU=ONLY cmake.define.BBHX_MARCH=portable cmake.define.BBHX_CUDA_ARCH="${{ matrix.cuda.gpus }}"
+      - name: gbgpu
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93 # v4.4.0
+        with: { package-dir: src/gbgpu, output-dir: wheels }
+        env:
+          CIBW_ENVIRONMENT_PASS_LINUX: CMAKE_BUILD_PARALLEL_LEVEL CUDAFLAGS
+          CMAKE_BUILD_PARALLEL_LEVEL: "2" # as in GBGPU: for the memory of the runner
+          CUDAFLAGS: --threads 2
+          CIBW_CONFIG_SETTINGS: >
+            cmake.define.GBGPU_WITH_GPU=ONLY cmake.define.GBGPU_MARCH=portable cmake.define.GBGPU_CUDA_ARCH="${{ matrix.cuda.gpus }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: family-cuda${{ matrix.cuda.major }}-${{ matrix.python }}
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: Source archives
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - uses: ./.github/actions/family-sources
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '3.12' }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: { enable-cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'family-{eryn,cpu-Linux-cp312}', path: helpers, merge-multiple: true }
+      - name: Build them as the workflows of the five packages do
+        run: |
+          export PIP_FIND_LINKS="$PWD/helpers"
+          python -m pip install build
+          SETUPTOOLS_SCM_PRETEND_VERSION="$GBT_VERSION" uv build --sdist --out-dir sdists src/gbt
+          for p in lat bbhx gbgpu; do
+            SETUPTOOLS_SCM_PRETEND_VERSION="$VERSION" python -m build --sdist --outdir sdists src/$p
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: family-sdist, path: sdists/*.tar.gz, if-no-files-found: error }
+
+  archives:
+    name: Check the archives
+    needs: [cuda, macos, sdist]
+    if: ${{ !cancelled() && needs.sdist.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - uses: ./.github/actions/family-sources
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: family-*, path: dist, merge-multiple: true }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '3.13' }
+      - name: Tar headers, licences, sizes, files in two packages
+        run: |
+          python .github/family/archives.py dist | tee archives.md
+          cat archives.md >> "$GITHUB_STEP_SUMMARY"
+      - name: twine check
+        if: ${{ !cancelled() }}
+        run: |
+          python -m pip install -q twine
+          python -m twine --version
+          python -m twine check --strict dist/*
+      - name: The checks of the packages themselves
+        if: ${{ !cancelled() }}
+        run: |
+          code=0
+          for p in "gbt gpubackendtools" "lat lisaanalysistools" "bbhx bbhx" "gbgpu gbgpu"; do
+            set -- $p
+            mkdir "$1" && cp dist/$2[-_]* "$1"
+            python src/$1/tools/check_wheels.py "$1" || code=1
+          done
+          exit $code
+
+  install-linux:
+    name: ${{ matrix.system.name }} ${{ matrix.python }} ${{ matrix.tool }}
+    needs: [linux, sdist, eryn]
+    runs-on: ${{ matrix.system.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: Linux, runner: ubuntu-latest, jobs: 3, memory: 6 }
+        python: ['3.12', '3.13', '3.14']
+        tool: [pip, uv]
+    steps: &install-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: checkout, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '${{ matrix.python }}' }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: matrix.tool == 'uv'
+        with: { enable-cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'family-{eryn,sdist,cpu-${{ matrix.system.name }}-*}', path: dist, merge-multiple: true }
+      - name: Set up
+        run: |
+          mv checkout/.github/family family
+          # what the pages say, with the files of the rehearsal as the only extra source
+          if [ "${{ matrix.tool }}" = pip ]; then
+            NEW='python -m venv'; HERE="--find-links $PWD/dist"
+            printf '#!/bin/bash\nenv=$1; shift; set -x; exec "$env/bin/python" -m pip install %s "$@"\n' "$HERE" > put
+          else
+            NEW="uv venv --no-config --python ${{ matrix.python }}"
+            printf '#!/bin/bash\nenv=$1; shift; set -x; exec uv pip install --no-config --python "$env/bin/python" --find-links "%s" "$@"\n' "$PWD/dist" > put
+          fi
+          chmod +x put
+          echo "NEW=$NEW" >> "$GITHUB_ENV"
+          if [ "${{ matrix.tool }}" = uv ]; then
+            # uv up to 0.11 takes a beta only if the request names it. --prerelease allow takes the
+            # betas and release candidates of all other packages as well: that is tried with [all].
+            echo "ALSO=eryn>=1.3.0b1 gpubackendtools>=0.2.0b1" >> "$GITHUB_ENV"
+            echo "ANY=--prerelease allow" >> "$GITHUB_ENV"
+          fi
+      - name: Alone
+        run: |
+          $NEW base
+          ./put base "lisaanalysistools==2.0.0b1" $ALSO
+          mkdir -p empty && cd empty
+          ../base/bin/python ../family/check.py base
+      - name: With the extras of the Quickstart, and the Quickstart
+        if: ${{ !cancelled() }}
+        run: |
+          $NEW user
+          ./put user "lisaanalysistools[globalfit,gb,plot]==2.0.0b1" $ALSO ${ALSO:+gbgpu>=2.0.0b1}
+          mkdir -p empty && cd empty
+          ../user/bin/python ../family/check.py user
+          ../user/bin/python ../checkout/docs/run_pages.py ../checkout/README.md \
+            ../checkout/docs/source/start/install.md ../checkout/docs/source/start/quickstart.md
+      - name: With everything, all first pages and small stock fits
+        if: ${{ !cancelled() }}
+        run: |
+          $NEW all
+          ./put all $ANY "lisaanalysistools[all]==2.0.0b1"
+          mkdir -p empty && cd empty
+          ../all/bin/python ../family/check.py all
+          ../all/bin/python ../checkout/docs/run_pages.py
+          M=../checkout/scripts/diagnostics/memory_of_a_fit.py
+          ../all/bin/python $M gb_no_fg_lite vgb_lite --iterations 3 --out fits.md
+          ../all/bin/python $M all_sources_lite --without emri --iterations 2 --out all.md
+          cat fits.md all.md >> "$GITHUB_STEP_SUMMARY"
+      - name: The two commands
+        if: ${{ !cancelled() }}
+        run: |
+          cd empty
+          ../base/bin/lisatools_store --help | head -5
+          ../base/bin/lisatools_citations lisatools.detector | head -12
+      - name: The tests that need no source tree
+        if: ${{ !cancelled() }}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q && sudo apt-get install -y -q libopenmpi-dev openmpi-bin
+          else
+            brew install open-mpi
+          fi
+          ./put all $ANY "lisaanalysistools[all,testing]==2.0.0b1" domania "enchilada>=0.4,<0.5"
+          mkdir -p t/docs/source/about
+          cp -R checkout/tests t/tests
+          cp checkout/docs/source/about/stability.md t/docs/source/about/   # test_public_names compares it
+          cd t
+          FILES="$(python ../family/select_tests.py tests ${{ matrix.tool == 'uv' && 'library' || '' }})"
+          export RUN_GF_SMOKE=1 LAT_SLOW_TESTS=1 JAX_PLATFORMS=cpu
+          # shellcheck disable=SC2086
+          ../all/bin/python tests/run_each.py -j ${{ matrix.system.jobs }} --memory ${{ matrix.system.memory }} \
+            --timeout 1200 --out ../report $FILES
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          for e in base user all; do [ -d $e ] && ${{ matrix.tool == 'pip' && '$e/bin/python -m pip freeze' || 'uv pip freeze --python $e/bin/python' }} > freeze-$e.txt; done
+          { echo "### Tests"; cat report/summary.md; } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.system.name }}-${{ matrix.python }}-${{ matrix.tool }}
+          path: |
+            report
+            freeze-*.txt
+            empty/*.md
+
+  install-macos:
+    name: ${{ matrix.system.name }} ${{ matrix.python }} ${{ matrix.tool }}
+    needs: [macos, sdist, eryn]
+    runs-on: ${{ matrix.system.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: macOS, runner: macos-15, jobs: 2, memory: 4 }
+        python: ['3.12', '3.13', '3.14']
+        tool: [pip, uv]
+    steps: *install-steps
+
+  versions-linux:
+    # Asks pip and uv what they would install, for many ways to ask
+    name: Versions, ${{ matrix.system.name }} ${{ matrix.python }}
+    needs: [cuda, sdist, eryn]
+    runs-on: ${{ matrix.system.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: Linux, runner: ubuntu-latest }
+        python: ['3.12', '3.13', '3.14']
+    steps: &versions-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '${{ matrix.python }}' }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: { enable-cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'family-*', path: dist, merge-multiple: true }
+      - run: |
+          uv --version
+          python .github/family/resolve.py pip dist
+          python .github/family/resolve.py uv dist
+          cat resolve-*.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'versions-${{ matrix.system.name }}-${{ matrix.python }}', path: resolve-*.md }
+
+  versions-macos:
+    # Asks pip and uv what they would install, for many ways to ask
+    name: Versions, ${{ matrix.system.name }} ${{ matrix.python }}
+    needs: [macos, sdist, eryn]
+    runs-on: ${{ matrix.system.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: macOS, runner: macos-15 }
+        python: ['3.12', '3.13', '3.14']
+    steps: *versions-steps
+
+  bare:
+    # A machine without a compiler, git or anything else
+    name: Bare Linux
+    needs: [linux, sdist, eryn]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'family-{eryn,sdist,cpu-Linux-*}', path: dist, merge-multiple: true }
+      - run: |
+          for v in 3.12 3.13 3.14; do
+            echo "::group::Python $v"
+            docker run --rm -v "$PWD:/here:ro" -w /tmp -e MPLBACKEND=Agg "python:$v-slim" bash -euc '
+              if command -v gcc cc git; then exit 1; fi
+              pip install -q --root-user-action ignore --find-links /here/dist "lisaanalysistools[all]==2.0.0b1"
+              python /here/.github/family/check.py all
+              python /here/docs/run_pages.py /here/docs/source/start/quickstart.md'
+            echo "::endgroup::"
+          done
+
+  source:
+    name: From the source archives, ${{ matrix.python }} ${{ matrix.tool }}
+    needs: [sdist, eryn]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13', '3.14']
+        tool: [pip]
+        include:
+          - { python: '3.13', tool: uv }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: checkout, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '${{ matrix.python }}' }
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: matrix.tool == 'uv'
+        with: { enable-cache: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'family-{eryn,sdist}', path: dist, merge-multiple: true }
+      - name: Install everything
+        run: |
+          rm dist/*.whl; ls -l dist
+          sudo apt-get update -q && sudo apt-get install -y -q gfortran liblapacke-dev pkg-config
+          python -m venv env
+          if [ "${{ matrix.tool }}" = pip ]; then
+            env/bin/python -m pip install --find-links dist "lisaanalysistools[all]==2.0.0b1"
+          else
+            uv pip install --no-config --python env/bin/python --prerelease allow --find-links dist "lisaanalysistools[all]==2.0.0b1"
+          fi
+      - name: Use it
+        run: |
+          mkdir -p empty && cd empty
+          ../env/bin/python ../checkout/.github/family/check.py all
+          ../env/bin/python ../checkout/docs/run_pages.py
+
+  plugins:
+    name: Plug-ins, CUDA ${{ matrix.major }} ${{ matrix.python }}
+    needs: [cuda, eryn]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        major: [12, 13]
+        python: ['3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - uses: ./.github/actions/family-sources
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '${{ matrix.python }}' }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'family-{eryn,cpu-Linux-*,cuda*}', path: dist, merge-multiple: true }
+      - name: The CPU packages, then the plug-ins
+        run: |
+          python -m venv env
+          C=cuda${{ matrix.major }}x
+          env/bin/python -m pip install -q --find-links dist "lisaanalysistools[all]==2.0.0b1"
+          env/bin/python .github/family/files.py save before.json
+          env/bin/python -m pip install --find-links dist "lisaanalysistools-$C==2.0.0b1" "gbgpu-$C==2.0.0b1" "bbhx-$C==2.0.0b1" | tail -3
+          env/bin/python -m pip list | grep -iE 'lisa|gbgpu|bbhx|gpuback|eryn|cupy'
+          env/bin/python .github/family/files.py compare before.json
+      - name: Load them, without a GPU
+        run: |
+          C=cuda${{ matrix.major }}x
+          env/bin/python -m pip install -q "cuda-toolkit[cublas,cudart,cusparse,nvjitlink,nvrtc]==${{ matrix.major }}.*"
+          env/bin/python src/gbt/tools/smoke_cuda.py $C
+          env/bin/python src/lat/tools/smoke_cuda.py $C
+          env/bin/python src/bbhx/tools/smoke_cuda.py $C
+          env/bin/python src/gbgpu/tools/smoke_cuda.py $C
+          mkdir -p empty && cd empty
+          # the CPU still works; without USE_GPU=0 a fit takes the GPU as soon as CuPy is there
+          USE_GPU=0 ../env/bin/python ../.github/family/check.py all
+          ../env/bin/python ../.github/family/check.py all > auto.log 2>&1 && echo "also without USE_GPU=0" ||
+            { echo "::warning::with the plug-ins and without a GPU, a fit stops unless USE_GPU=0"; tail -1 auto.log; }
+      - name: Remove them again
+        run: |
+          C=cuda${{ matrix.major }}x
+          env/bin/python -m pip uninstall -q -y lisaanalysistools-$C gbgpu-$C bbhx-$C gpubackendtools-$C
+          env/bin/python .github/family/files.py compare before.json
+          env/bin/python .github/family/missing.py
+
+  upgrade:
+    # What happens to someone who has the released packages
+    name: Upgrade, ${{ matrix.case }}
+    needs: [cuda, eryn]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: only lisaanalysistools
+            old: lisaanalysistools==1.2.8 gbgpu==1.2.4 bbhx==1.2.3 eryn==1.2.8
+            new: lisaanalysistools==2.0.0b1
+            breaks: 1
+          - case: with the extras
+            old: lisaanalysistools==1.2.8 gbgpu==1.2.4 bbhx==1.2.3 eryn==1.2.8
+            new: lisaanalysistools[all]==2.0.0b1
+          - case: the CPU package, the old plug-in stays
+            old: lisaanalysistools-cuda12x==1.2.8 gbgpu-cuda12x==1.2.4 bbhx-cuda12x==1.2.3
+            new: lisaanalysistools[all]==2.0.0b1
+            breaks: 1
+          - case: the plug-ins
+            old: lisaanalysistools-cuda12x==1.2.8 gbgpu-cuda12x==1.2.4 bbhx-cuda12x==1.2.3
+            new: lisaanalysistools[all]==2.0.0b1 lisaanalysistools-cuda12x==2.0.0b1 gbgpu-cuda12x==2.0.0b1 bbhx-cuda12x==2.0.0b1
+            breaks: 1
+          - case: old ones removed first
+            old: lisaanalysistools-cuda12x==1.2.8 gbgpu-cuda12x==1.2.4 bbhx-cuda12x==1.2.3
+            remove: lisaanalysistools-cuda12x gbgpu-cuda12x bbhx-cuda12x lisaanalysistools gbgpu bbhx gpubackendtools eryn
+            new: lisaanalysistools[all]==2.0.0b1 lisaanalysistools-cuda12x==2.0.0b1 gbgpu-cuda12x==2.0.0b1 bbhx-cuda12x==2.0.0b1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '3.12' }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: 'family-{eryn,cpu-Linux-cp312,cuda12-cp312}', path: dist, merge-multiple: true }
+      - name: Install the released packages
+        run: |
+          python -m venv env
+          env/bin/python -m pip install -q ${{ matrix.old }}
+          env/bin/python -m pip list | grep -iE 'lisa|gbgpu|bbhx|gpuback|eryn'
+          env/bin/python .github/family/missing.py || true
+      - name: Upgrade
+        run: |
+          [ -z "${{ matrix.remove }}" ] || env/bin/python -m pip uninstall -y ${{ matrix.remove }}
+          env/bin/python -m pip install -U --find-links dist ${{ matrix.new }} 2>&1 | grep -vE '^(Collecting|Requirement|  Downloading|Downloading|Using cached|Looking)' | tee upgrade.log
+          env/bin/python -m pip list | grep -iE 'lisa|gbgpu|bbhx|gpuback|eryn'
+          echo "--- pip check"; env/bin/python -m pip check || true
+      - name: Is it whole, and does it work?
+        run: |
+          code=0
+          export USE_GPU=0
+          env/bin/python .github/family/missing.py || { code=1; echo "::warning::files of a package are missing or replaced"; }
+          mkdir -p empty && cd empty
+          ../env/bin/python ../.github/family/check.py all || code=1
+          for c in "import lisatools; lisatools.get_backend('cpu')" \
+              "from lisatools.sources.gb import GBXYZTDIWaveform as W; W(force_backend='cpu')" \
+              "from bbhx.waveformbuild import BBHWaveformFD as W; W(force_backend='cpu')"; do
+            echo "--- $c"; { ../env/bin/python -W ignore -c "$c" 2>&1 || true; } | tail -1
+          done
+          [ $code = "${{ matrix.breaks || '0' }}" ] # the cases with "breaks" are known not to work
+      - name: Can it be repaired afterwards?
+        if: ${{ matrix.case == 'the plug-ins' }}
+        run: |
+          env/bin/python -m pip install -q --force-reinstall --no-deps --find-links dist lisaanalysistools==2.0.0b1 gbgpu==2.0.0b1 bbhx==2.0.0b1
+          env/bin/python .github/family/missing.py
+          USE_GPU=0 env/bin/python .github/family/check.py all
+
+  install-sh:
+    # install.sh builds what is on the branches. Its versions are counted from the last tag, so the
+    # lower limits of the release cannot be met before the tags are there.
+    name: install.sh before and after the tags
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GIT_PULL: "0"
+      SKIP_FEW: "1"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: '3.12' }
+      - name: The five packages, under the names that install.sh uses
+        run: |
+          for x in "lisa-analysis-tools LISAanalysistools dev" "GPUBackendTools GPUBackendTools spline" \
+              "Eryn Eryn dev" "BBHx BBHx dev" "GBGPU GBGPU dev"; do
+            set -- $x
+            git clone -q -b trial-beta-gaps "https://github.com/lisa-analysis-tools/$1.git" "$2"
+            git -C "$2" checkout -q -B "$3"
+          done
+          sudo apt-get update -q && sudo apt-get install -y -q gfortran liblapacke-dev pkg-config
+      - name: Before the tags
+        run: |
+          python -m venv before && source before/bin/activate
+          if bash LISAanalysistools/install.sh > before.log 2>&1; then echo "it works"; else
+            echo "::warning::install.sh does not work before the tags"; grep -E '^===>|^ERROR|No matching' before.log; fi
+          pip list | grep -iE 'lisa|gbgpu|bbhx|gpuback|eryn' || true
+      - name: After the tags
+        run: |
+          git config --global user.name trial; git config --global user.email trial@example.com
+          git -C GPUBackendTools tag -a v0.2.0b1 -m trial      # only in this job
+          for d in LISAanalysistools BBHx GBGPU; do git -C $d tag -a v2.0.0b1 -m trial; done
+          python -m venv after && source after/bin/activate
+          bash LISAanalysistools/install.sh > after.log 2>&1 || { tail -40 after.log; exit 1; }
+          pip list | grep -iE 'lisa|gbgpu|bbhx|gpuback|eryn'
+          python -c 'import lisatools, eryn, bbhx, gbgpu, gpubackendtools; print("all import OK")'
