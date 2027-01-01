@@ -13,6 +13,23 @@ on:
 permissions:
   contents: read
 jobs:
+  alone:
+    name: GPUBackendTools alone, as its README says
+    if: inputs.pages == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - run: |
+          source $CONDA/etc/profile.d/conda.sh
+          conda create -q -y -n backendtools -c conda-forge --override-channels \
+              python=3.12 cxx-compiler fortran-compiler cmake ninja pkgconfig \
+              conda-forge/label/lapack_rc::liblapacke
+          conda activate backendtools
+          pip install git+https://github.com/lisa-analysis-tools/GPUBackendTools.git@docs-pass
+          git clone -q -b docs-pass https://github.com/lisa-analysis-tools/GPUBackendTools.git
+          git clone -q --depth 1 -b trial-docs-pass https://github.com/lisa-analysis-tools/lisa-analysis-tools.git lat
+          python lat/trial_docs/run_pages.py GPUBackendTools/README.md
+          pip list
   notebooks:
     name: Execute the notebooks and the pages
     runs-on: ubuntu-24.04
