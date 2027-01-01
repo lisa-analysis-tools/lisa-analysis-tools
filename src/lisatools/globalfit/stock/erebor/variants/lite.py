@@ -3,7 +3,7 @@
 Each registered stock model gets a ``*_lite`` twin whose ONLY difference is
 the lite preset: every knob turned down to a small, CPU-friendly smoke
 configuration (short WDM grid, ~3 iterations, 4 walkers, 2 temperatures or 4
-for galactic binaries, few GB repeat proposals, CPU compute). Two equivalent spellings::
+for galactic binaries, 10 GB repeat proposals, CPU compute). Two equivalent spellings::
 
     fit = erebor.all_sources_lite()          # the registered twin
     fit = erebor.all_sources(lite=True)      # the kwarg on the full model
@@ -29,7 +29,7 @@ Every preset shares :data:`_COMMON_LITE` (3 iterations, 4 walkers, every
 per-branch ladder at 2 rungs and the one of the galactic binaries at 4, 2 repeats
 per MBH / EMRI / SOBBH visit, 5 steps of
 a noise move, CPU); then ``all_sources`` uses a fixed ``720 x 180`` grid, the
-GB band and synthetic binaries of ``gb_no_fg`` and 2 GB repeats; ``gb_no_fg`` a 14-day span and 2 GB
+GB band and synthetic binaries of ``gb_no_fg`` and 10 GB repeats; ``gb_no_fg`` a 14-day span and 10 GB
 repeats; ``full_year_combined`` a 30-day span; ``vgb`` a 14-day span;
 ``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. With
 synthetic data they take the default orbits on a grid of 600 s, to save memory
@@ -146,7 +146,7 @@ _COMMON_LITE_ENV = {
 
 # all_sources: fixed small grid — nf=720, nt=180 (the validated smoke shape;
 # ~7.5 d at dt=5 synthetic, ~3.75 d at the mojito dt=2.5 flip) — plus a
-# narrow GB band (small sub-band count) and few repeat proposals.
+# narrow GB band (small sub-band count).
 # The band and the synthetic binaries are those of gb_no_fg: three that one week of
 # data can show. (Until January 2027 the band was at 2 mHz. A binary of the same
 # amplitude is too faint there, and no move did anything.) The width of the band
@@ -163,7 +163,8 @@ ALL_SOURCES_LITE = {
     "general.gb_injection_params": GB_NO_FG_INJECTION_PARAMS,
     "gb.min_freq": 7.36e-3,
     "gb.max_freq": 7.78e-3,
-    "gb.num_repeat_proposals": 2,
+    # with 2, the number of binaries had not settled after 40 to 60 iterations
+    "gb.num_repeat_proposals": 10,
 }
 ALL_SOURCES_LITE_ENV = {
     **_COMMON_LITE_ENV,
@@ -179,7 +180,7 @@ ALL_SOURCES_LITE_ENV = {
 GB_NO_FG_LITE = {
     **_COMMON_LITE,
     "general.tobs_target": 14 * 86400.0,
-    "gb.num_repeat_proposals": 2,
+    "gb.num_repeat_proposals": 10,
 }
 GB_NO_FG_LITE_ENV = {
     **_COMMON_LITE_ENV,
@@ -292,7 +293,7 @@ class GBNoForegroundLiteGlobalFit(GBNoForegroundGlobalFit):
     option_name = "gb_no_fg_lite"
     description = (
         "Laptop-smoke twin of gb_no_fg: two-week span, 3 iterations, "
-        "4 walkers x 4 temps, 2 GB repeat proposals, CPU."
+        "4 walkers x 4 temps, 10 GB repeat proposals, CPU."
     )
 
     def __init__(self, **knobs):

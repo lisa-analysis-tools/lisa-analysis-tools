@@ -206,7 +206,6 @@ binaries = np.array([[1.0e-22, 7.45e-3, 1e-15, 0, 1.0, 0.6, 0.4, 1.5, 0.3],
 fit = erebor.gb_no_fg_lite(data_mode="synthetic", num_iterations=50, file_store_dir="three",
                            base_file_name="three", make_diagnostic_plots=False)
 fit.general.gb_injection_params = binaries
-fit.gb.num_repeat_proposals = 10
 fit.gb.fstat_refit_every = 0                 # one map of birth places for the whole stage
 search = Stage("gb_search", kind="rj", moves=[Move("rj_fstat_search", branch="gb")],
                step_kwargs={"convergence_iter": 5})
