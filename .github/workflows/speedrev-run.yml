@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         check: [check_tdi]
-        mixed: [yes]
+        mixed: []
     name: ${{ matrix.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120

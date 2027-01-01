@@ -23,3 +23,11 @@ if "GB equal 1st channels" in a.files:
                 s, c, t = i; lo = max(0, t - 2)
                 for j in range(lo, min(c0.shape[-1], t + 3)):
                     print(f"      t[{j}] old {c0[s, c, j]:.6e} A {A0[s, c, j]:.3e} phase {p0[s, c, j]:.6f} | new {c1[s, c, j]:.6e} A {A1[s, c, j]:.3e} phase {p1[s, c, j]:.6f} | reference {r[s, j]:.4f}")
+
+        if n.startswith("GB"):      # one unit in the last place of the time, in every term, as a fraction of the largest value of the channel
+            f, A, t = np.abs(a[n + " f0"]), a[n + " amp"], a[n + " times"]
+            terms = {"1st": 8, "2nd": 16, "own": 4}[n.split()[-1]] * 2
+            one = 2 * np.pi * f * np.spacing(np.nanmax(t)) * terms * 2 * A
+            with np.errstate(all="ignore"): ratio = rel.max(axis=(1, 2)) * m[..., 0].max(1) / one
+            good = np.isfinite(ratio) & (A > 1e-100)
+            print(f"   largest difference / (one unit in the last place of the time in every term): {ratio[good].max():.2f} (median {np.median(ratio[good]):.1e}, {good.sum()} binaries)")

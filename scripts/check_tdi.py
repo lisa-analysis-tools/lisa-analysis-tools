@@ -75,6 +75,7 @@ for kind in ("equal", "esa", "grids"):
         f0[14], f0[15] = 0.0, -3e-3
         fd = rng.choice([-1, 1], n_src) * 10 ** rng.uniform(-20, -12, n_src); fd[16] = np.nan
         gb = gbgpu.get_backend("cpu").GBTDIonTheFlyWrap(w, ct, YEAR, a[0])
+        out[f"GB {kind} {g} f0"], out[f"GB {kind} {g} amp"], out[f"GB {kind} {g} times"] = f0.copy(), amp.copy(), tt.copy()
         run(f"GB {kind} {g}", gb, [amp, f0, fd, rng.normal(size=n_src) * 1e-27, rng.uniform(0, 6, n_src), inc, psi, lam, beta], N, n_src, 9, tt)
         # stellar-mass binaries, some merge inside
         inc, psi, lam, beta = angles(n_src)
