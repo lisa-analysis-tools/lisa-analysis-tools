@@ -24,6 +24,7 @@ p.add_argument("--steps", type=int, default=1, help="0: do not store the single 
 p.add_argument("--warm", type=int, default=0, help="this many rows with one-axis steps (EIGEN=axis, JUMP=1.5) before the settings of KEY=VALUE")
 p.add_argument("--audit", action="store_true", help="also the exact likelihood of every step")
 p.add_argument("--nleaves", type=int, default=0, help="places for binaries per walker (0: the default, 100)")
+p.add_argument("--shift", type=float, default=0.0, help="mHz added to all frequencies and to the band; the chirp masses stay")
 p.add_argument("--limit-fdot", action="store_true", help="the default step, but fdot not wider than its prior")
 p.add_argument("--plain", action="store_true", help="leave the engine that a start with binaries gets by itself")
 p.add_argument("--dir", default="")
@@ -51,6 +52,9 @@ BINARIES = np.array([[1.0e-22, 7.45e-3, 1e-15, 0, 1.0, 0.6, 0.4, 1.5, 0.3],
 if a.only:
     BINARIES = BINARIES[[int(i) for i in a.only.split(",")]]
 BINARIES[:, 0] *= a.snr_scale
+if a.shift:
+    BINARIES[:, 2] *= (1 + a.shift * 1e-3 / BINARIES[:, 1]) ** (11 / 3)
+    BINARIES[:, 1] += a.shift * 1e-3
 
 
 def sampled(b, mc_lims=(0.001, 1.0)):
@@ -73,6 +77,9 @@ if a.betas:
     fit.gb.ntemps = len(fit.gb.betas)
 fit.gb.num_repeat_proposals = a.repeats
 fit.gb.fstat_refit_every = 0
+if a.shift:
+    fit.general.min_freq = min(fit.general.min_freq, 7e-3 + a.shift * 1e-3 - 1e-3)
+    fit.gb.min_freq, fit.gb.max_freq = 7.36e-3 + a.shift * 1e-3, 7.78e-3 + a.shift * 1e-3
 if a.nleaves:
     fit.gb.nleaves_max = a.nleaves
 if a.moves == "in_model":
