@@ -70,7 +70,8 @@ jobs:
           P=4; case "${{ matrix.shard }}" in big*) P=1;; two*) P=2;; esac
           grep "^${{ matrix.shard }} " lat/tools/trial/fits.txt | cut -d' ' -f2- > mine.txt; cat mine.txt
           export B3="general.gb_injection_params=np.array([[1.0e-22,7.45e-3,1e-15,0,1.0,0.6,0.4,1.5,0.3],[0.7e-22,7.56e-3,1e-15,0,2.0,1.0,1.0,4.0,-0.6],[1.2e-22,7.68e-3,1e-15,0,3.0,2.3,0.7,2.7,0.1]])"
-          one() { eval "set -- $1"; n=$1; shift; python -W ignore lat/tools/trial/fits.py "$1" out/$n.json "${@:2}" > out/$n.txt 2> out/$n.err && { echo "=== $n"; grep -v '^LOG\|^WARN\|^[0-9]* [0-9]* s' out/$n.txt; } || { echo "=== $n FAILED"; tail -25 out/$n.txt; tail -12 out/$n.err; }; }
+          one() { eval "set -- $1"; n=$1; shift; if [[ "$1" == *.py ]]; then c=(lat/tools/trial/$1 --out out/$n.npz "${@:2}"); else c=(lat/tools/trial/fits.py "$1" out/$n.json "${@:2}"); fi
+                  python -W ignore "${c[@]}" > out/$n.txt 2> out/$n.err; r=$?; [ $r = 0 ] && { echo "=== $n"; grep -v '^LOG\|^WARN\|^[0-9]* [0-9]* s' out/$n.txt; } || { echo "=== $n FAILED with $r"; tail -25 out/$n.txt; tail -12 out/$n.err; }; }
           export -f one
           while read -r l; do printf '%s\0' "$l"; done < mine.txt | xargs -0 -P $P -I{} bash -c 'one "$1"' _ {}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
