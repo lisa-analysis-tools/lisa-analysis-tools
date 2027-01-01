@@ -276,7 +276,7 @@ If one process fails, it stops all others, and the others print errors as well. 
 |---|---|---|
 | `OutOfMemoryError` | the memory of the GPU is full | see [Memory](#memory) |
 | `Killed`, `oom-kill` | the main memory is full | fewer processes on a computer, `--mem=0`, or leave out the EMRIs |
-| `... compute ranks but the per-node GPU pool [0] supports at most 1` | more processes than GPUs plus one; or, on several computers, processes that do not go to them in turn | `-n` is the number of GPUs plus one; [the placement](#2-the-job-script) |
+| `... compute ranks but the per-node GPU pool [0] supports at most 1` | more processes than GPUs plus one; or, on several computers, processes that do not go to them in turn | `-n` is the number of GPUs plus one; [the job script](run_on_a_cluster.md#2-the-job-script) |
 | `nwalkers=4 is not divisible by the 3 compute ranks` | | take a multiple |
 | `device pool ids ... index the inherited CUDA_VISIBLE_DEVICES` | Slurm shows each process only its own GPU | no `--gpus-per-task`, or leave `GPUS` out |
 | `This process drives 4 GPUs ... works with one GPU per process only` | too few processes: one has got all GPUs | start one for each GPU, and one more |
