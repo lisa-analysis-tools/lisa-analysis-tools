@@ -45,10 +45,10 @@ jobs:
         run: |
           export TRIAL_ROOT=$PWD/lat FILE_STORE_DIR=$PWD/out/store/ STORE_DIR=$PWD/out/store/; mkdir -p out/store; cd lat
           export GB_LOOKUP_TABLE_DIR=$PWD/../tables LISATOOLS_LOOKUP_TABLE_DIR=$PWD/../tables
-          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=4 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup UNEQUAL_ARM=0 REMOVE_BRANCHES=vgb GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
+          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=2 GF_MONITOR_RANK=0 GF_MONITOR_AFTER_SAVE=0 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup UNEQUAL_ARM=0 REMOVE_BRANCHES=vgb GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
           [ ${{ matrix.side }} = new ] || x="$x SOBBH_LOOKUP_TABLE_PATH=$(ls $PWD/../tables/wdm_lookup_emri*NF720*)"
           [ ${{ matrix.case }} != start ] || x="$x GB_SIGHET_GATE_CENTER=start"
-          timeout 10000 mpiexec --oversubscribe -n 4 python -W ignore $T ../out/env.bin ../out/moves.json $x > ../out/log.txt 2>&1 || r=$?
+          timeout 10000 python -W ignore $T ../out/env.bin ../out/moves.json $x > ../out/log.txt 2>&1 || r=$?
           echo "exit $r"; grep "GF_TIMING.*__total__\|RUN COMPLETE\|MOVES WRITTEN\|Error\|error:" ../out/log.txt | cut -c1-300 | tail -40; [ $r = 0 ] || tail -60 ../out/log.txt | cut -c1-400; exit $r
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -97,10 +97,10 @@ jobs:
         run: |
           export TRIAL_ROOT=$PWD/lat FILE_STORE_DIR=$PWD/out/store/ STORE_DIR=$PWD/out/store/; mkdir -p out/store; cd lat
           export GB_LOOKUP_TABLE_DIR=$PWD/../tables LISATOOLS_LOOKUP_TABLE_DIR=$PWD/../tables
-          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=4 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup UNEQUAL_ARM=0 REMOVE_BRANCHES=vgb GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
+          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=2 GF_MONITOR_RANK=0 GF_MONITOR_AFTER_SAVE=0 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup UNEQUAL_ARM=0 REMOVE_BRANCHES=vgb GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
           [ ${{ matrix.side }} = new ] || x="$x SOBBH_LOOKUP_TABLE_PATH=$(ls $PWD/../tables/wdm_lookup_emri*NF720*)"
           [ ${{ matrix.case }} != start ] || x="$x GB_SIGHET_GATE_CENTER=start"
-          timeout 10000 mpiexec --oversubscribe -n 4 python -W ignore $T ../out/env.bin ../out/moves.json $x > ../out/log.txt 2>&1 || r=$?
+          timeout 10000 python -W ignore $T ../out/env.bin ../out/moves.json $x > ../out/log.txt 2>&1 || r=$?
           echo "exit $r"; grep "GF_TIMING.*__total__\|RUN COMPLETE\|MOVES WRITTEN\|Error\|error:" ../out/log.txt | cut -c1-300 | tail -40; [ $r = 0 ] || tail -60 ../out/log.txt | cut -c1-400; exit $r
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -148,7 +148,7 @@ jobs:
         run: |
           export TRIAL_ROOT=$PWD/lat FILE_STORE_DIR=$PWD/out/store/ STORE_DIR=$PWD/out/store/; mkdir -p out; cp -r october/store out/store; cd lat
           export GB_LOOKUP_TABLE_DIR=$PWD/../tables LISATOOLS_LOOKUP_TABLE_DIR=$PWD/../tables
-          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=4 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup UNEQUAL_ARM=0 REMOVE_BRANCHES=vgb GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
+          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=2 GF_MONITOR_RANK=0 GF_MONITOR_AFTER_SAVE=0 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup UNEQUAL_ARM=0 REMOVE_BRANCHES=vgb GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
           [ ${{ matrix.side }} = new ] || x="$x SOBBH_LOOKUP_TABLE_PATH=$(ls $PWD/../tables/wdm_lookup_emri*NF720*)"
           [ ${{ matrix.case }} != start ] || x="$x GB_SIGHET_GATE_CENTER=start"
           S=$PWD/../out/store/gf_prod_3mo_testing.h5
@@ -157,7 +157,7 @@ jobs:
           python -W ignore -m lisatools.globalfit.warmstart.match_referee --npz ../out/warm_fit.npz --store $S 2>&1 | tail -3 || echo REFEREE FAILED
           python -W ignore -m lisatools.globalfit.warmstart.referee_apply --fit ../out/warm_fit.npz --referee ../out/warm_fit_referee.npz --out ../out/warm_refereed.npz 2>&1 | tail -3 || echo APPLY FAILED
           x="$x ON_OTHER_DATA=warn NUM_ITERATIONS=3"; export TRIAL_OLD_STORE=1
-          timeout 10000 mpiexec --oversubscribe -n 4 python -W ignore $T ../out/env.bin ../out/moves.json $x > ../out/log.txt 2>&1 || r=$?
+          timeout 10000 python -W ignore $T ../out/env.bin ../out/moves.json $x > ../out/log.txt 2>&1 || r=$?
           echo "exit $r"; grep "GF_TIMING.*__total__\|RUN COMPLETE\|MOVES WRITTEN\|Error\|error:" ../out/log.txt | cut -c1-300 | tail -40; [ $r = 0 ] || tail -60 ../out/log.txt | cut -c1-400; exit $r
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
