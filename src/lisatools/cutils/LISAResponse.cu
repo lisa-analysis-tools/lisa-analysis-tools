@@ -130,7 +130,7 @@ double lagrange_prefactor(int h, double e)
 }
 
 CUDA_CALLABLE_MEMBER
-void interp_single(double *result, double *input, int h, int d, double e, double *A_arr, double deps, double *E_arr, int start_input_ind)
+void interp_single(double *result, double *input, int h, int d, double e, double *E_arr, int start_input_ind)
 {
     double A = lagrange_prefactor(h, e);
 
@@ -165,7 +165,7 @@ void interp_single(double *result, double *input, int h, int d, double e, double
 }
 
 CUDA_CALLABLE_MEMBER
-void interp(double *result_hp, double *result_hc, cmplx *input, int h, int d, double e, double *A_arr, double deps, double *E_arr, int start_input_ind, int i, int link_i)
+void interp(double *result_hp, double *result_hc, cmplx *input, int h, int d, double e, double *E_arr, int start_input_ind, int i, int link_i)
 {
     /*
     double A = 1.0;
@@ -226,7 +226,6 @@ void interp(double *result_hp, double *result_hc, cmplx *input, int h, int d, do
 #define BUFFER_SIZE 1000
 #define MAX_UNITS 200
 
-#define MAX_A_VALS 1001
 #define MAX_ORDER 40
 
 CUDA_KERNEL
@@ -251,7 +250,6 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
     CUDA_SHARED double last_delay;
     CUDA_SHARED int start_input_ind;
     CUDA_SHARED int end_input_ind;
-    CUDA_SHARED double A_arr[MAX_A_VALS];
     CUDA_SHARED double E_arr[MAX_ORDER];
 
 #ifdef __CUDACC__
@@ -262,22 +260,6 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
     increment = 1;
 // #pragma  omp parallel for
 #endif
-#ifdef __CUDACC__
-#else
-// #pragma  omp parallel for
-#endif
-
-#ifdef __CUDACC__
-#else
-// #pragma  omp parallel for
-#endif
-    for (int i = start; i < num_A; i += increment)
-    {
-        A_arr[i] = A_in[i];
-        // if (threadIdx.x == 1) printf("%e %e %e\n", k[i], u[i], v[i]);
-    }
-    CUDA_SYNC_THREADS;
-
 #ifdef __CUDACC__
 #else
 // #pragma  omp parallel for
@@ -444,7 +426,7 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
             double *input = &input_links[base_link_index * num_inputs];
 #endif
             // printf("bef: %d %d %d\n", channel, i, unit_i);
-            interp_single(&link_delayed_out, input, half_point_count, integer_delay, fraction, A_arr, deps, E_arr, start_input_ind);
+            interp_single(&link_delayed_out, input, half_point_count, integer_delay, fraction, E_arr, start_input_ind);
 
             link_delayed_out *= sign;
 
@@ -544,7 +526,6 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
 #ifdef __CUDACC__
     CUDA_SHARED cmplx input[BUFFER_SIZE];
 #endif
-    CUDA_SHARED double A_arr[MAX_A_VALS];
     CUDA_SHARED double E_arr[MAX_ORDER];
     CUDA_SHARED double first_delay;
     CUDA_SHARED double last_delay;
@@ -584,13 +565,6 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
         k[i] = k_in[batch_ind * 3 + i];
         u[i] = u_in[batch_ind * 3 + i];
         v[i] = v_in[batch_ind * 3 + i];
-    }
-    CUDA_SYNC_THREADS;
-
-    for (int i = start; i < num_A; i += increment)
-    {
-        A_arr[i] = A_in[i];
-        // if (threadIdx.x == 1) printf("%e %e %e\n", k[i], u[i], v[i]);
     }
     CUDA_SYNC_THREADS;
 
@@ -760,8 +734,8 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
             cmplx *input = input_in;
 #endif
 
-            interp(&hp_del_rec, &hc_del_rec, input, half_point_count, integer_delay_rec, fraction_rec, A_arr, deps, E_arr, start_input_ind, i, link_i);
-            interp(&hp_del_em, &hc_del_em, input, half_point_count, integer_delay_em, fraction_em, A_arr, deps, E_arr, start_input_ind, i, link_i);
+            interp(&hp_del_rec, &hc_del_rec, input, half_point_count, integer_delay_rec, fraction_rec, E_arr, start_input_ind, i, link_i);
+            interp(&hp_del_em, &hc_del_em, input, half_point_count, integer_delay_em, fraction_em, E_arr, start_input_ind, i, link_i);
 
             pre_factor = 1. / (1. - k_dot_n);
             large_factor = (hp_del_em - hp_del_rec) * xi_p + (hc_del_em - hc_del_rec) * xi_c;
