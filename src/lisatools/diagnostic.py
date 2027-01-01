@@ -637,7 +637,9 @@ def batched_residual_full_source_and_noise_likelihoods(
             ``data_shape``). Used **only** by the ``PSD_DEBUG_CHECKS``
             validation; pass ``None`` when the checks are off so the caller
             can release the covariance stack before this call.
-        invC_batch: Inverse covariance, shape ``(nch, nch, nw, *basis)``.
+        invC_batch: Inverse covariance, shape ``(nch, nch, nw, *basis)``, or for three channels
+            and a real symmetric matrix ``(6, nw, *basis)``, in the order of
+            :data:`~lisatools.sensitivity.UPPER_PAIRS`.
         detC_batch: Determinant, shape ``(nw, *basis)``.
         settings (DomainSettingsBase): Domain settings providing
             ``differential_component`` and (optionally) ``logdet_factor``.
@@ -660,13 +662,19 @@ def batched_residual_full_source_and_noise_likelihoods(
     # --- source term: same pair loop / op order as inner_product --------
     diff = settings.differential_component
     src_sum = None
-    for i in range(nch):
-        for j in range(nch):
-            y = xp.real(
-                xp.conj(res_batch[:, i]) * res_batch[:, j] * invC_batch[i, j]
-            )
-            contrib = 4 * y.reshape(nw, -1).sum(axis=-1) * diff
-            src_sum = contrib if src_sum is None else src_sum + contrib
+    if invC_batch.ndim == detC_batch.ndim + 1:      # each pair of channels once
+        from .sensitivity import UPPER_PAIRS
+
+        terms = [(i, j, invC_batch[p], 4 if i == j else 8) for p, (i, j) in enumerate(UPPER_PAIRS)]
+    else:
+        terms = [(i, j, invC_batch[i, j], 4) for i in range(nch) for j in range(nch)]
+    for i, j, inv_ij, weight in terms:
+        if xp.iscomplexobj(res_batch) or xp.iscomplexobj(inv_ij):
+            y = xp.real(xp.conj(res_batch[:, i]) * res_batch[:, j] * inv_ij)
+        else:
+            y = res_batch[:, i] * res_batch[:, j] * inv_ij
+        contrib = weight * y.reshape(nw, -1).sum(axis=-1) * diff
+        src_sum = contrib if src_sum is None else src_sum + contrib
     src = -1 / 2.0 * src_sum
 
     # --- noise term: same guards as noise_likelihood_term ---------------

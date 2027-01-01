@@ -81,7 +81,9 @@ from ...domains import (
 )
 from ...sensitivity import (
     _XYZ_ELEMENT_SENS,
+    UPPER_PAIRS,
     _mat3x3_det_inv,
+    _sym3x3_det_inv,
     CompositeSensitivityBackend,
     GalacticForeground,
     InstrumentNoise,
@@ -1899,8 +1901,26 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
                 comp.covariance(settings) for comp in backend.extra_components
             ],
         )
+        xp = settings.xp
+        rt["upper"] = all(
+            self._is_real_symmetric(m, xp)
+            for m in (B_oms, B_acc, rt["galfor_mod"], rt["sgwb_mod"], *rt["extra_covs"])
+        )
         self._batch_runtime[device] = rt
         return rt
+
+    @staticmethod
+    def _is_real_symmetric(matrix, xp) -> bool:
+        """Whether a ``(3, 3, ...)`` stack is real and, up to rounding, symmetric (``None``: yes)."""
+        if matrix is None:
+            return True
+        m = xp.asarray(matrix)
+        if m.shape[:2] != (3, 3) or xp.iscomplexobj(m):
+            return False
+        return not any(
+            bool(xp.any(xp.abs(m[i, j] - m[j, i]) > 1e-12 * xp.sqrt(xp.abs(m[i, i] * m[j, j]))))
+            for i, j in ((0, 1), (0, 2), (1, 2))
+        )
 
     def _batched_stochastic_mag(self, settings, param_rows, stoch_fn, Xsens, xp):
         """Per-walker stochastic-only magnitudes, batched.
@@ -1998,25 +2018,28 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
 
         The batched twin of :meth:`SeparableComponent.covariance` for the
         magnitude-on-every-element components (galfor / sgwb): ``C`` is
-        ``(nch, nch, nb, *basis)``; ``mag`` is ``(nb, Nf)`` for the WDM
+        ``(nch, nch, nb, *basis)``, or ``(6, nb, *basis)`` with the upper
+        pairs only; ``mag`` is ``(nb, Nf)`` for the WDM
         basis (broadcast along the trailing time axis) or ``(nb, *basis)``
         generally."""
         from ...sensitivity import _basis_time_axis
 
-        nch = C.shape[0]
-        nbasis = C.ndim - 3
+        if C.shape[:2] == (3, 3):
+            elements = [(C[i, j], i, j) for i in range(3) for j in range(3)]
+            nbasis = C.ndim - 3
+        else:
+            elements = [(C[p], i, j) for p, (i, j) in enumerate(UPPER_PAIRS)]
+            nbasis = C.ndim - 2
         if mag.ndim - 1 < nbasis:
             mag = mag[..., None]  # WDM column -> broadcast over time
         if mod is None:
-            for i in range(nch):
-                for j in range(nch):
-                    C[i, j] += mag
+            for element, i, j in elements:
+                element += mag
             return
         mod = xp.asarray(mod)
         if mod.ndim == 2:
-            for i in range(nch):
-                for j in range(nch):
-                    C[i, j] += mag * mod[i, j]
+            for element, i, j in elements:
+                element += mag * mod[i, j]
             return
         if mod.ndim == 3:
             time_axis = _basis_time_axis(settings)
@@ -2027,15 +2050,16 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
             ntime = mod.shape[2]
             shape = [1] * (1 + nbasis)  # broadcast against (nb, *basis)
             shape[1 + time_axis] = ntime
-            for i in range(nch):
-                for j in range(nch):
-                    C[i, j] += mag * mod[i, j].reshape(shape)
+            for element, i, j in elements:
+                element += mag * mod[i, j].reshape(shape)
             return
         raise ValueError("modulation must be 2D (nch,nch) or 3D (nch,nch,Ntime).")
 
-    def _batched_covariance(self, rt, psd_phys, galfor_phys, sgwb_phys, xp):
+    def _batched_covariance(self, rt, psd_phys, galfor_phys, sgwb_phys, xp, upper=False):
         """The PSD_BATCH noise covariance ``C[3, 3, nb, *basis]``, one slice
-        per physical-basis row, on the device of ``rt``.
+        per physical-basis row, on the device of ``rt``. With ``upper`` only
+        the six pairs of channels of :data:`~lisatools.sensitivity.UPPER_PAIRS`,
+        ``C[6, nb, *basis]``.
 
         ``rt`` is :meth:`_batch_device_runtime` (the cached instrument bases,
         stochastic models and modulations of one device). ``psd_phys`` is
@@ -2054,11 +2078,18 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         # fast path, LISAModel stores the squared levels)
         Soms2 = xp.asarray(np.asarray(psd_phys[:, 0], dtype=float) ** 2)
         Sa2 = xp.asarray(np.asarray(psd_phys[:, 1], dtype=float) ** 2)
-        bshape = (1, 1, nb) + (1,) * basis_nd
-        C = (
-            rt["B_oms"][:, :, None] * Soms2.reshape(bshape)
-            + rt["B_acc"][:, :, None] * Sa2.reshape(bshape)
-        )
+        if upper:
+            bshape = (nb,) + (1,) * basis_nd
+            C = xp.empty((len(UPPER_PAIRS), nb) + rt["B_oms"].shape[2:])
+            for p, (i, j) in enumerate(UPPER_PAIRS):
+                xp.multiply(rt["B_oms"][i, j], Soms2.reshape(bshape), out=C[p])
+                C[p] += rt["B_acc"][i, j] * Sa2.reshape(bshape)
+        else:
+            bshape = (1, 1, nb) + (1,) * basis_nd
+            C = (
+                rt["B_oms"][:, :, None] * Soms2.reshape(bshape)
+                + rt["B_acc"][:, :, None] * Sa2.reshape(bshape)
+            )
         if galfor_phys is not None:
             mag = self._batched_stochastic_mag(
                 settings, galfor_phys, rt["galfor_fn"], rt["Xsens"], xp
@@ -2070,7 +2101,11 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
             )
             self._add_modulated_mag(C, mag, rt["sgwb_mod"], settings, xp)
         for cov in rt["extra_covs"]:
-            C += cov[:, :, None]
+            if upper:
+                for p, (i, j) in enumerate(UPPER_PAIRS):
+                    C[p] += cov[i, j]
+            else:
+                C += cov[:, :, None]
         return C
 
     def _noise_fisher(self, branch, points, pt_walker, other, widths):
@@ -2189,10 +2224,12 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         rt = self._batch_device_runtime(device)
         settings = rt["settings"]
         nb = len(walkers)
-        C = self._batched_covariance(rt, psd_phys, galfor_phys, sgwb_phys, xp)
+        # the matrix is symmetric: each pair of channels once (the debug check wants all nine)
+        upper = rt["upper"] and not psd_debug_checks_enabled()
+        C = self._batched_covariance(rt, psd_phys, galfor_phys, sgwb_phys, xp, upper=upper)
 
         # batched det/inv + the same sanitization as _setup_det_and_inv
-        detC, invC = _mat3x3_det_inv(C, xp)
+        detC, invC = (_sym3x3_det_inv if upper else _mat3x3_det_inv)(C, xp)
         C_nbytes = C.nbytes
         # C is only consumed by the PSD_DEBUG_CHECKS validation; with the
         # checks off, drop our reference here so the allocator can reuse the
