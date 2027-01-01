@@ -78,11 +78,11 @@
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('COARSE_USE_WS', True, bool)"
  ],
  "COMBINED_DRY_RUN": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('COMBINED_DRY_RUN')"
+  "src/lisatools/globalfit/staged/command.py: _env_flag('COMBINED_DRY_RUN')"
  ],
  "COMBINED_SMOKE": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('COMBINED_SMOKE')",
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('COMBINED_SMOKE')"
+  "src/lisatools/globalfit/staged/command.py: _env_flag('COMBINED_SMOKE')",
+  "src/lisatools/globalfit/staged/command.py: _env_flag('COMBINED_SMOKE')"
  ],
  "CUDA_VISIBLE_DEVICES": [
   "src/lisatools/globalfit/communication/ranks.py: environ.get('CUDA_VISIBLE_DEVICES')",
@@ -234,7 +234,7 @@
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('EMRI_NUM_PROP_REPEATS', 25, int)"
  ],
  "EMRI_SOURCE_WARM_START_IDS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('EMRI_SOURCE_WARM_START_IDS', '?')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('EMRI_SOURCE_WARM_START_IDS', '?')",
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('EMRI_SOURCE_WARM_START_IDS', None, parse_id_list)"
  ],
  "EMRI_START_FACTOR": [
@@ -384,10 +384,10 @@
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('FSTAT_USE_SIGHET', '1')"
  ],
  "FULL_PE_RANDOM_CHOICE": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('FULL_PE_RANDOM_CHOICE', '0')"
+  "src/lisatools/globalfit/staged/settings.py: _env_flag('FULL_PE_RANDOM_CHOICE', '0')"
  ],
  "FULL_PE_WEIGHTED_CYCLE": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('FULL_PE_WEIGHTED_CYCLE', '1')"
+  "src/lisatools/globalfit/staged/settings.py: _env_flag('FULL_PE_WEIGHTED_CYCLE', '1')"
  ],
  "GALFOR_ALPHA_MAX": [
   "src/lisatools/globalfit/stock/erebor/noise.py: os.environ.get('GALFOR_ALPHA_MAX')"
@@ -420,7 +420,7 @@
   "src/lisatools/globalfit/stock/erebor/noise.py: env_default('GALFOR_ENSEMBLE_SPREAD_LO', 1.0, float)"
  ],
  "GALFOR_FIXED_PARAMS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GALFOR_FIXED_PARAMS', '')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GALFOR_FIXED_PARAMS', '')"
  ],
  "GALFOR_FREQ_PRIOR": [
   "src/lisatools/globalfit/stock/erebor/noise.py: _range_from_env('GALFOR_FREQ_PRIOR')"
@@ -470,7 +470,7 @@
   "src/lisatools/globalfit/noise_ratchet.py: os.environ.get('GALFOR_RATCHET_DROP_BAND', '')"
  ],
  "GALFOR_RATCHET_END_STAGE_ON_STOP": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GALFOR_RATCHET_END_STAGE_ON_STOP', '1')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('GALFOR_RATCHET_END_STAGE_ON_STOP', '1')"
  ],
  "GALFOR_RATCHET_HOLD": [
   "src/lisatools/globalfit/noise_ratchet.py: _env_int('GALFOR_RATCHET_HOLD', 3)"
@@ -485,7 +485,7 @@
   "src/lisatools/globalfit/noise_ratchet.py: _env_float('GALFOR_RATCHET_MIN_GAIN', 0.0)"
  ],
  "GALFOR_RATCHET_MIN_NUDGES": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GALFOR_RATCHET_MIN_NUDGES', '0')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GALFOR_RATCHET_MIN_NUDGES', '0')"
  ],
  "GALFOR_RATCHET_REFIT_ONLY_ON_NUDGE": [
   "src/lisatools/globalfit/recipe.py: os.environ.get('GALFOR_RATCHET_REFIT_ONLY_ON_NUDGE', '1')"
@@ -494,16 +494,16 @@
   "src/lisatools/globalfit/noise_ratchet.py: _env_int('GALFOR_RATCHET_RELEASE', 2)"
  ],
  "GALFOR_RATCHET_RELEASE_CHECKS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GALFOR_RATCHET_RELEASE_CHECKS', os.environ.get('NOISE_SEARCH_CHECKS', '5'))"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GALFOR_RATCHET_RELEASE_CHECKS', os.environ.get('NOISE_SEARCH_CHECKS', '5'))"
  ],
  "GALFOR_RATCHET_RELEASE_FIRST": [
   "src/lisatools/globalfit/noise_ratchet.py: os.environ.get('GALFOR_RATCHET_RELEASE_FIRST', '0')"
  ],
  "GALFOR_RATCHET_RELEASE_ITERS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GALFOR_RATCHET_RELEASE_ITERS', '5000')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GALFOR_RATCHET_RELEASE_ITERS', '5000')"
  ],
  "GALFOR_RATCHET_RELEASE_TOL": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GALFOR_RATCHET_RELEASE_TOL', '5')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GALFOR_RATCHET_RELEASE_TOL', '5')"
  ],
  "GALFOR_RATCHET_SHUTOFF_MIN_FREQ": [
   "src/lisatools/globalfit/recipe.py: os.environ.get('GALFOR_RATCHET_SHUTOFF_MIN_FREQ', '7e-3')"
@@ -512,8 +512,8 @@
   "src/lisatools/globalfit/noise_ratchet.py: os.environ.get('GALFOR_RATCHET_STOP_RULE', 'galfor')"
  ],
  "GALFOR_START_PARAMS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GALFOR_START_PARAMS', '')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GALFOR_START_PARAMS', '')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GALFOR_START_PARAMS', '')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GALFOR_START_PARAMS', '')"
  ],
  "GB_BAND_EDGES_MODE": [
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_BAND_EDGES_MODE', 'uniform', str)"
@@ -751,8 +751,8 @@
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_FSTAT_PERROW_UNIT_CACHE', '1')"
  ],
  "GB_FSTAT_PE_REF": [
-  "scripts/fstat_proposal/run_combined_staged.py: _envv('GB_FSTAT_PE_REF', 'random')",
-  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_FSTAT_PE_REF', 'random')"
+  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_FSTAT_PE_REF', 'random')",
+  "src/lisatools/globalfit/staged/describe.py: _envv('GB_FSTAT_PE_REF', 'random')"
  ],
  "GB_FSTAT_PE_REF_SEED": [
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_FSTAT_PE_REF_SEED', '0')"
@@ -904,7 +904,7 @@
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('GB_MIN_FREQ', 0.00736, float)"
  ],
  "GB_MODE": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.setdefault('GB_MODE', 'search')",
+  "src/lisatools/globalfit/staged/settings.py: os.environ.setdefault('GB_MODE', 'search')",
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('GB_MODE', 'pe', str)"
  ],
  "GB_MULTIGPU_SYNC_DEBUG": [
@@ -932,7 +932,7 @@
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_N_SUBBANDS', 1024, int)"
  ],
  "GB_ONLY": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GB_ONLY')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('GB_ONLY')"
  ],
  "GB_OPT_SNR_LIMIT": [
   "src/lisatools/globalfit/moves/gbbands.py: os.environ.get('GB_OPT_SNR_LIMIT', '5.0')",
@@ -1044,19 +1044,19 @@
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_PE_EXTRINSIC_SIGMA_GEOM', '2.0')"
  ],
  "GB_PE_MOVES_STRICT": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.setdefault('GB_PE_MOVES_STRICT', '1')",
-  "src/lisatools/globalfit/recipe.py: os.environ.get('GB_PE_MOVES_STRICT', '0')"
+  "src/lisatools/globalfit/recipe.py: os.environ.get('GB_PE_MOVES_STRICT', '0')",
+  "src/lisatools/globalfit/staged/settings.py: os.environ.setdefault('GB_PE_MOVES_STRICT', '1')"
  ],
  "GB_PE_PHASE_MAXIMIZE": [
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_PE_PHASE_MAXIMIZE', '0')"
  ],
  "GB_PE_RJ_DRAW_ONE": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_PE_RJ_DRAW_ONE', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GB_PE_RJ_DRAW_ONE', '0')"
+  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GB_PE_RJ_DRAW_ONE', '0')",
+  "src/lisatools/globalfit/staged/describe.py: os.environ.get('GB_PE_RJ_DRAW_ONE', '0')"
  ],
  "GB_PE_RJ_FSTAT_FRACTION": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_PE_RJ_FSTAT_FRACTION', '0.8')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GB_PE_RJ_FSTAT_FRACTION', '0.8')"
+  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GB_PE_RJ_FSTAT_FRACTION', '0.8')",
+  "src/lisatools/globalfit/staged/describe.py: os.environ.get('GB_PE_RJ_FSTAT_FRACTION', '0.8')"
  ],
  "GB_PE_RJ_FSTAT_RESIDUAL_SPLIT": [
   "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GB_PE_RJ_FSTAT_RESIDUAL_SPLIT', '')"
@@ -1072,10 +1072,10 @@
   "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('GB_PE_RJ_WARM_FRACTION', '0')"
  ],
  "GB_PLATEAU_ITERS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_PLATEAU_ITERS', '5')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_PLATEAU_ITERS', '5')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_PLATEAU_ITERS', '5')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_PLATEAU_ITERS', '5')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_PLATEAU_ITERS', '5')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_PLATEAU_ITERS', '5')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_PLATEAU_ITERS', '5')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_PLATEAU_ITERS', '5')"
  ],
  "GB_PROPOSE_ORCHESTRATE": [
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_PROPOSE_ORCHESTRATE', '0')",
@@ -1123,13 +1123,13 @@
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_REPLACE_WARM_PASS', '1')"
  ],
  "GB_RIDGE_GIBBS": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GB_RIDGE_GIBBS', '1')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_RIDGE_GIBBS', '1')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_RIDGE_GIBBS', '1')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_RIDGE_GIBBS', '1')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_RIDGE_GIBBS', '1')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_RIDGE_GIBBS', '1')",
-  "src/lisatools/globalfit/recipe.py: os.environ.get('GB_RIDGE_GIBBS', '1')"
+  "src/lisatools/globalfit/recipe.py: os.environ.get('GB_RIDGE_GIBBS', '1')",
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('GB_RIDGE_GIBBS', '1')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_RIDGE_GIBBS', '1')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_RIDGE_GIBBS', '1')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_RIDGE_GIBBS', '1')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_RIDGE_GIBBS', '1')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_RIDGE_GIBBS', '1')"
  ],
  "GB_RIDGE_GIBBS_LEAF_FRACTION": [
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_RIDGE_GIBBS_LEAF_FRACTION', '1.0')",
@@ -1209,25 +1209,25 @@
   "src/lisatools/globalfit/moves/gbbands.py: os.environ.get('GB_ROUTER_THREADED', '1')"
  ],
  "GB_SEARCH_3_WARM_EVERY": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_3_WARM_EVERY', '5')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_3_WARM_EVERY', '5')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_SEARCH_3_WARM_EVERY', '5')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_SEARCH_3_WARM_EVERY', '5')"
  ],
  "GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS": [
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS', '1')"
  ],
  "GB_SEARCH_BAND_SHUTOFF_CONV_ITER": [
-  "scripts/fstat_proposal/run_combined_staged.py: _envv('GB_SEARCH_BAND_SHUTOFF_CONV_ITER', '3 (code default)')",
   "src/lisatools/globalfit/monitor/_generator.py: environ.get('GB_SEARCH_BAND_SHUTOFF_CONV_ITER', '3')",
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_SEARCH_BAND_SHUTOFF_CONV_ITER', '5')",
+  "src/lisatools/globalfit/staged/describe.py: _envv('GB_SEARCH_BAND_SHUTOFF_CONV_ITER', '3 (code default)')",
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_SEARCH_BAND_SHUTOFF_CONV_ITER', 3, int)"
  ],
  "GB_SEARCH_BAND_SHUTOFF_LL_TOL": [
-  "scripts/fstat_proposal/run_combined_staged.py: _envv('GB_SEARCH_BAND_SHUTOFF_LL_TOL')",
   "src/lisatools/globalfit/monitor/_generator.py: environ.get('GB_SEARCH_BAND_SHUTOFF_LL_TOL', '4.0')",
-  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_SEARCH_BAND_SHUTOFF_LL_TOL', '')"
+  "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_SEARCH_BAND_SHUTOFF_LL_TOL', '')",
+  "src/lisatools/globalfit/staged/describe.py: _envv('GB_SEARCH_BAND_SHUTOFF_LL_TOL')"
  ],
  "GB_SEARCH_BAND_SHUTOFF_PER_WALKER": [
-  "scripts/fstat_proposal/run_combined_staged.py: _envv('GB_SEARCH_BAND_SHUTOFF_PER_WALKER', '1 (code default)')",
+  "src/lisatools/globalfit/staged/describe.py: _envv('GB_SEARCH_BAND_SHUTOFF_PER_WALKER', '1 (code default)')",
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_SEARCH_BAND_SHUTOFF_PER_WALKER', True, bool)"
  ],
  "GB_SEARCH_BAND_SHUTOFF_REQUIRE_OCC": [
@@ -1241,54 +1241,54 @@
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_SEARCH_CAP_QUIESCENT', '1')"
  ],
  "GB_SEARCH_DROP_MOVES": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_DROP_MOVES', '')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('GB_SEARCH_DROP_MOVES', '')"
  ],
  "GB_SEARCH_INMODEL_AFTER_REMOVAL": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_INMODEL_AFTER_REMOVAL', '1')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('GB_SEARCH_INMODEL_AFTER_REMOVAL', '1')"
  ],
  "GB_SEARCH_IN_MODEL": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GB_SEARCH_IN_MODEL', '1')",
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GB_SEARCH_IN_MODEL', '1')",
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GB_SEARCH_IN_MODEL', '1')",
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('GB_SEARCH_IN_MODEL', '1')",
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('GB_SEARCH_IN_MODEL', '1')",
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('GB_SEARCH_IN_MODEL', '1')",
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('GB_SEARCH_IN_MODEL', True, bool)"
  ],
  "GB_SEARCH_IN_MODEL_REPLACE": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_IN_MODEL_REPLACE', '0')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_IN_MODEL_REPLACE', '0')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_SEARCH_IN_MODEL_REPLACE', '0')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_SEARCH_IN_MODEL_REPLACE', '0')"
  ],
  "GB_SEARCH_LEGS": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GB_SEARCH_LEGS')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('GB_SEARCH_LEGS')"
  ],
  "GB_SEARCH_NOISE_CHECKS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_NOISE_CHECKS', '1')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_SEARCH_NOISE_CHECKS', '1')"
  ],
  "GB_SEARCH_NOISE_ITERS_PER_STEP": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_NOISE_ITERS_PER_STEP', '0')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_SEARCH_NOISE_ITERS_PER_STEP', '0')"
  ],
  "GB_SEARCH_PRIOR_REMOVAL": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.setdefault('GB_SEARCH_PRIOR_REMOVAL', '1')",
+  "src/lisatools/globalfit/staged/settings.py: os.environ.setdefault('GB_SEARCH_PRIOR_REMOVAL', '1')",
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_SEARCH_PRIOR_REMOVAL', True, bool)"
  ],
  "GB_SEARCH_PRIOR_REMOVAL_ONLY": [
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_SEARCH_PRIOR_REMOVAL_ONLY', True, bool)"
  ],
  "GB_SEARCH_RJ_REPLACE": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_RJ_REPLACE', '0')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_SEARCH_RJ_REPLACE', '0')",
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_SEARCH_RJ_REPLACE', False, bool)"
  ],
  "GB_SEARCH_SAMPLE_NOISE_ALL_STAGES": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GB_SEARCH_SAMPLE_NOISE_ALL_STAGES')",
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GB_SEARCH_SAMPLE_NOISE_ALL_STAGES')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('GB_SEARCH_SAMPLE_NOISE_ALL_STAGES')",
+  "src/lisatools/globalfit/staged/settings.py: _env_flag('GB_SEARCH_SAMPLE_NOISE_ALL_STAGES')"
  ],
  "GB_SEARCH_SEED_ITERS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_SEED_ITERS', '5')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('GB_SEARCH_SEED_ITERS', '5')"
  ],
  "GB_SEARCH_SOURCE_EVERY": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_SOURCE_EVERY', '5')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_SEARCH_SOURCE_EVERY', '5')"
  ],
  "GB_SEARCH_STAGES": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_STAGES')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_SEARCH_STAGES', '')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('GB_SEARCH_STAGES')",
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('GB_SEARCH_STAGES', '')"
  ],
  "GB_SEARCH_STAGE_DIAG": [
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_SEARCH_STAGE_DIAG', '0')",
@@ -1299,8 +1299,8 @@
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_SEARCH_STAGE_DIAG_MAX', '20')"
  ],
  "GB_SEARCH_STAGE_END_ON_SHUTOFF": [
-  "scripts/fstat_proposal/run_combined_staged.py: _envv('GB_SEARCH_STAGE_END_ON_SHUTOFF', '1 (code default)')",
-  "src/lisatools/globalfit/recipe.py: os.environ.get('GB_SEARCH_STAGE_END_ON_SHUTOFF', '1')"
+  "src/lisatools/globalfit/recipe.py: os.environ.get('GB_SEARCH_STAGE_END_ON_SHUTOFF', '1')",
+  "src/lisatools/globalfit/staged/describe.py: _envv('GB_SEARCH_STAGE_END_ON_SHUTOFF', '1 (code default)')"
  ],
  "GB_SEARCH_STAGE_MIN_ITERS": [
   "src/lisatools/globalfit/moves/gbspecialstretch.py: os.environ.get('GB_SEARCH_STAGE_MIN_ITERS', '20')",
@@ -1512,10 +1512,10 @@
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_WARM_START_CIRC_IMAGES', '3')"
  ],
  "GB_WARM_START_COMPONENTS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_WARM_START_COMPONENTS', '')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('GB_WARM_START_COMPONENTS', '')",
   "src/lisatools/globalfit/recipe.py: os.environ.get('GB_WARM_START_COMPONENTS', '')",
   "src/lisatools/globalfit/run_record.py: os.environ.get('GB_WARM_START_COMPONENTS')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_WARM_START_COMPONENTS', '')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('GB_WARM_START_COMPONENTS', '')",
   "src/lisatools/globalfit/stock/erebor/gb.py: env_default('GB_WARM_START_COMPONENTS', '', str)",
   "src/lisatools/globalfit/warmstart/self_refit.py: os.environ.get('GB_WARM_START_COMPONENTS', '')"
  ],
@@ -1630,7 +1630,7 @@
   "src/lisatools/globalfit/recipe.py: os.environ.get('GF_PERSIST_STAGE_START', '0')"
  ],
  "GF_PRINT_RECIPE": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('GF_PRINT_RECIPE')"
+  "src/lisatools/globalfit/staged/command.py: _env_flag('GF_PRINT_RECIPE')"
  ],
  "GF_STAGE_TIMING": [
   "src/lisatools/utils/stagetimer.py: os.environ.get('GF_STAGE_TIMING', '')"
@@ -1691,28 +1691,28 @@
   "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('MAXLOGL_FREEZE_CONVERGED', '0')"
  ],
  "MAXLOGL_ITERS_PER_STEP": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('MAXLOGL_ITERS_PER_STEP', '10')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('MAXLOGL_ITERS_PER_STEP', '10')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('MAXLOGL_ITERS_PER_STEP', '10')"
+  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('MAXLOGL_ITERS_PER_STEP', '10')",
+  "src/lisatools/globalfit/staged/describe.py: os.environ.get('MAXLOGL_ITERS_PER_STEP', '10')",
+  "src/lisatools/globalfit/staged/describe.py: os.environ.get('MAXLOGL_ITERS_PER_STEP', '10')"
  ],
  "MAXLOGL_LOG_EVERY": [
   "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('MAXLOGL_LOG_EVERY', '1')"
  ],
  "MAXLOGL_MAX_ITER": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('MAXLOGL_MAX_ITER', '0')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('MAXLOGL_MAX_ITER', max_iter)"
+  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('MAXLOGL_MAX_ITER', max_iter)",
+  "src/lisatools/globalfit/staged/describe.py: os.environ.get('MAXLOGL_MAX_ITER', '0')"
  ],
  "MAXLOGL_PER_WALKER": [
-  "scripts/fstat_proposal/run_combined_staged.py: _envv('MAXLOGL_PER_WALKER', '1')",
-  "scripts/fstat_proposal/run_combined_staged.py: _envv('MAXLOGL_PER_WALKER', '1')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('MAXLOGL_PER_WALKER', '1')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('MAXLOGL_PER_WALKER', '1')"
+  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('MAXLOGL_PER_WALKER', '1')",
+  "src/lisatools/globalfit/staged/describe.py: _envv('MAXLOGL_PER_WALKER', '1')",
+  "src/lisatools/globalfit/staged/describe.py: _envv('MAXLOGL_PER_WALKER', '1')",
+  "src/lisatools/globalfit/staged/describe.py: os.environ.get('MAXLOGL_PER_WALKER', '1')"
  ],
  "MAXLOGL_TOL": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('MAXLOGL_TOL', '5 (code default)')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('MAXLOGL_TOL', '5 (code default)')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('MAXLOGL_TOL', '5.0 (code default)')",
-  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('MAXLOGL_TOL', tol)"
+  "src/lisatools/globalfit/moves/globalfitmove.py: os.environ.get('MAXLOGL_TOL', tol)",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('MAXLOGL_TOL', '5.0 (code default)')",
+  "src/lisatools/globalfit/staged/describe.py: os.environ.get('MAXLOGL_TOL', '5 (code default)')",
+  "src/lisatools/globalfit/staged/describe.py: os.environ.get('MAXLOGL_TOL', '5 (code default)')"
  ],
  "MAX_FREQ": [
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('MAX_FREQ', 0.025, float)",
@@ -1833,7 +1833,7 @@
   "src/lisatools/globalfit/stock/erebor/mbh.py: env_default('MBH_SKY_MOVE_LONG_WEIGHT', 0.02, float)"
  ],
  "MBH_SOURCE_WARM_START_IDS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('MBH_SOURCE_WARM_START_IDS', '?')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('MBH_SOURCE_WARM_START_IDS', '?')",
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('MBH_SOURCE_WARM_START_IDS', None, parse_id_list)"
  ],
  "MBH_START_FACTOR": [
@@ -1914,18 +1914,18 @@
   "src/lisatools/sensitivity.py: os.environ.get('MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM')"
  ],
  "NITER": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('NITER')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ['NITER']"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('NITER')",
+  "src/lisatools/globalfit/staged/settings.py: os.environ['NITER']"
  ],
  "NOISE_FILE": [
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('NOISE_FILE', None, str)"
  ],
  "NOISE_SEARCH_CHECKS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('NOISE_SEARCH_CHECKS', '5')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('NOISE_SEARCH_CHECKS', '5')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('NOISE_SEARCH_CHECKS', '5')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('NOISE_SEARCH_CHECKS', '5')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('NOISE_SEARCH_CHECKS', '5')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('NOISE_SEARCH_CHECKS', '5')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('NOISE_SEARCH_CHECKS', '5')",
+  "src/lisatools/globalfit/staged/describe.py: os.environ.get('NOISE_SEARCH_CHECKS', '5')",
+  "src/lisatools/globalfit/staged/describe.py: os.environ.get('NOISE_SEARCH_CHECKS', '5')",
+  "src/lisatools/globalfit/staged/moves.py: os.environ.get('NOISE_SEARCH_CHECKS', '5')"
  ],
  "NOISE_SEED": [
   "src/lisatools/globalfit/stock/erebor/variants/blank.py: env_default('NOISE_SEED', 0, int)",
@@ -1936,19 +1936,19 @@
   "src/lisatools/globalfit/stock/erebor/variants/blank.py: env_default('NTEMPS', 2, int)"
  ],
  "NULL_CHECK_ONLY": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('NULL_CHECK_ONLY')",
-  "src/lisatools/globalfit/run.py: os.environ.get('NULL_CHECK_ONLY', '')"
+  "src/lisatools/globalfit/run.py: os.environ.get('NULL_CHECK_ONLY', '')",
+  "src/lisatools/globalfit/staged/command.py: _env_flag('NULL_CHECK_ONLY')"
  ],
  "NUM_ITERATIONS": [
-  "scripts/fstat_proposal/run_combined_staged.py: _envv('NUM_ITERATIONS')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('NUM_ITERATIONS')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ['NUM_ITERATIONS']",
+  "src/lisatools/globalfit/staged/describe.py: _envv('NUM_ITERATIONS')",
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('NUM_ITERATIONS')",
+  "src/lisatools/globalfit/staged/settings.py: os.environ['NUM_ITERATIONS']",
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('NUM_ITERATIONS', 500, int)",
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_resolve('NUM_ITERATIONS', 4, int)"
  ],
  "NWALKERS": [
-  "scripts/fstat_proposal/run_combined_staged.py: _envv('NWALKERS', '16 (driver default)')",
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('NWALKERS', '16')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('NWALKERS', '16')",
+  "src/lisatools/globalfit/staged/describe.py: _envv('NWALKERS', '16 (driver default)')",
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('NWALKERS', 4, int)",
   "src/lisatools/globalfit/stock/erebor/variants/blank.py: env_default('NWALKERS', 4, int)",
   "src/lisatools/globalfit/stock/erebor/variants/full_year_combined.py: env_default('NWALKERS', 6, int)",
@@ -1967,10 +1967,10 @@
   "src/lisatools/globalfit/warmstart/opt_snr.py: os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')"
  ],
  "PE_INMODEL_REPEATS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('PE_INMODEL_REPEATS', '')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('PE_INMODEL_REPEATS', '')"
  ],
  "PE_INMODEL_REPEATS_BRANCHES": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('PE_INMODEL_REPEATS_BRANCHES', 'gb,vgb,sobbh,mbh,psd,galfor')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('PE_INMODEL_REPEATS_BRANCHES', 'gb,vgb,sobbh,mbh,psd,galfor')"
  ],
  "PLOT_ITERATIONS": [
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('PLOT_ITERATIONS', 100, int)"
@@ -2015,7 +2015,7 @@
   "src/lisatools/globalfit/stock/erebor/noise.py: env_default('PSD_ENSEMBLE_SPREAD_LO', 1.0, float)"
  ],
  "PSD_FIXED_PARAMS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('PSD_FIXED_PARAMS', '')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('PSD_FIXED_PARAMS', '')"
  ],
  "PSD_FROM_NOISE_FILE": [
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('PSD_FROM_NOISE_FILE', None, bool)"
@@ -2033,7 +2033,7 @@
   "src/lisatools/globalfit/stock/erebor/noise.py: env_default('PSD_NUM_PROP_REPEATS', 10, int)"
  ],
  "PSD_START_PARAMS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('PSD_START_PARAMS', '')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('PSD_START_PARAMS', '')"
  ],
  "PSD_TRUTH": [
   "src/lisatools/globalfit/monitor/_generator.py: os.environ.get('PSD_TRUTH')",
@@ -2046,19 +2046,19 @@
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('RANKS_PER_GPU', 1, int)"
  ],
  "REMOVE_BRANCHES": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('REMOVE_BRANCHES', '')"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('REMOVE_BRANCHES', '')"
  ],
  "REPLICA_PE_LEAF_TOL": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('REPLICA_PE_LEAF_TOL', '10')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('REPLICA_PE_LEAF_TOL', '10')"
  ],
  "REPLICA_PE_LNL_TOL": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('REPLICA_PE_LNL_TOL', '100')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('REPLICA_PE_LNL_TOL', '100')"
  ],
  "REPLICA_PE_MIN_ITERS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('REPLICA_PE_MIN_ITERS', '')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('REPLICA_PE_MIN_ITERS', '')"
  ],
  "REPLICA_PE_WINDOW": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('REPLICA_PE_WINDOW', '10')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('REPLICA_PE_WINDOW', '10')"
  ],
  "SGWB_EIGEN_EPS_REL": [
   "src/lisatools/globalfit/stock/erebor/stochastic.py: env_default('SGWB_EIGEN_EPS_REL', 0.0001, float)"
@@ -2253,7 +2253,7 @@
   "src/lisatools/globalfit/moves/addremovemove.py: os.environ.get('SOBBH_SINGLE_CALL', '1')"
  ],
  "SOBBH_SOURCE_WARM_START_IDS": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('SOBBH_SOURCE_WARM_START_IDS', '?')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('SOBBH_SOURCE_WARM_START_IDS', '?')",
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('SOBBH_SOURCE_WARM_START_IDS', None, parse_id_list)"
  ],
  "SOBBH_START_FACTOR": [
@@ -2263,13 +2263,13 @@
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('SOBBH_SWEEP_MAX_LAYERS', 3.5, float)"
  ],
  "SOURCE_SEARCH_POSITION": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('SOURCE_SEARCH_POSITION')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('SOURCE_SEARCH_POSITION')"
  ],
  "SOURCE_TYPES": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('SOURCE_TYPES', _default_src)"
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('SOURCE_TYPES', _default_src)"
  ],
  "SOURCE_WARM_START_SNR_MIN": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('SOURCE_WARM_START_SNR_MIN', '10')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('SOURCE_WARM_START_SNR_MIN', '10')",
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('SOURCE_WARM_START_SNR_MIN', 10.0, float)",
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('SOURCE_WARM_START_SNR_MIN', 10.0, float)",
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('SOURCE_WARM_START_SNR_MIN', 10.0, float)"
@@ -2280,42 +2280,42 @@
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('SOURCE_WARM_START_SNR_UNKNOWN', 'refuse', str)"
  ],
  "SOURCE_WARM_START_STORE": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('SOURCE_WARM_START_STORE', '')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('SOURCE_WARM_START_STORE', '')",
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('SOURCE_WARM_START_STORE', None, str)",
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('SOURCE_WARM_START_STORE', None, str)",
   "src/lisatools/globalfit/stock/erebor/source_runtime.py: env_default('SOURCE_WARM_START_STORE', None, str)"
  ],
  "STAGE_FORCE_NOISE_SEARCH": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_FORCE_NOISE_SEARCH')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_FORCE_NOISE_SEARCH')"
  ],
  "STAGE_NOISE_ONLY": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_NOISE_ONLY')",
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_NOISE_ONLY')",
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_NOISE_ONLY')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_NOISE_ONLY')",
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_NOISE_ONLY')",
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_NOISE_ONLY')"
  ],
  "STAGE_NOISE_PSD_ONLY": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_NOISE_PSD_ONLY')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_NOISE_PSD_ONLY')"
  ],
  "STAGE_NOISE_VGB_PE": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_NOISE_VGB_PE')",
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_NOISE_VGB_PE')",
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_NOISE_VGB_PE')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_NOISE_VGB_PE')",
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_NOISE_VGB_PE')",
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_NOISE_VGB_PE')"
  ],
  "STAGE_REPLICA_PE": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_REPLICA_PE', '1')",
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_REPLICA_PE', '1')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_REPLICA_PE', '1')",
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_REPLICA_PE', '1')"
  ],
  "STAGE_SKIP_NOISE": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_SKIP_NOISE')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_SKIP_NOISE')"
  ],
  "STAGE_SKIP_NOISE_VGB": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_SKIP_NOISE_VGB')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_SKIP_NOISE_VGB')"
  ],
  "STAGE_SKIP_SOURCE_SEARCH": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('STAGE_SKIP_SOURCE_SEARCH')"
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('STAGE_SKIP_SOURCE_SEARCH')"
  ],
  "STAGE_V9_SEARCH": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('STAGE_V9_SEARCH', '1')"
+  "src/lisatools/globalfit/staged/settings.py: os.environ.get('STAGE_V9_SEARCH', '1')"
  ],
  "SYNTHESIZE_MISSING_BRICKS": [
   "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('SYNTHESIZE_MISSING_BRICKS', False, bool)"
@@ -2333,7 +2333,7 @@
   "src/lisatools/globalfit/monitor/from_tar.py: os.environ.get('TMPDIR')"
  ],
  "TOBS_TARGET": [
-  "scripts/fstat_proposal/run_combined_staged.py: os.environ.get('TOBS_TARGET', '')",
+  "src/lisatools/globalfit/staged/compose.py: os.environ.get('TOBS_TARGET', '')",
   "src/lisatools/globalfit/stock/erebor/fit.py: env_default('TOBS_TARGET', 90 * 86400.0, float)",
   "src/lisatools/globalfit/stock/erebor/variants/full_year_combined.py: env_resolve('TOBS_TARGET', default_tobs, float)",
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_resolve('TOBS_TARGET', 3 * 86400.0, float)"
@@ -2376,7 +2376,7 @@
   "src/lisatools/globalfit/stock/erebor/vgb.py: os.environ.get('VGB_BAND_UNIT_STRIDE')"
  ],
  "VGB_CHIRP_MASS_BASIS": [
-  "scripts/fstat_proposal/run_combined_staged.py: _env_flag('VGB_CHIRP_MASS_BASIS', '1')",
+  "src/lisatools/globalfit/staged/compose.py: _env_flag('VGB_CHIRP_MASS_BASIS', '1')",
   "src/lisatools/globalfit/stock/erebor/vgb.py: env_default('VGB_CHIRP_MASS_BASIS', True, bool)",
   "src/lisatools/globalfit/stock/erebor/vgb.py: env_resolve('VGB_CHIRP_MASS_BASIS', True, bool)"
  ],

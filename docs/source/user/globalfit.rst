@@ -14,7 +14,7 @@ orders them: general first, then the branches (which inherit unset
 
 The 9-month and 12-month production runs build the ``all_sources`` variant
 (:mod:`lisatools.globalfit.stock.erebor.variants.all_sources`): the driver
-``scripts/fstat_proposal/run_combined_staged.py`` clones
+``scripts/fstat_proposal/run_combined_staged.py`` (:mod:`lisatools.globalfit.staged`) clones
 ``erebor.all_sources(nwalkers=4)``, replaces its recipe with the staged search + PE
 recipe, then calls ``fit.build()`` and ``fit.run(comm)``. The moves are on
 :doc:`globalfitmoves`; the rank layout, checkpoints, telemetry and priors on

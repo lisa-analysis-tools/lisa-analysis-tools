@@ -1189,7 +1189,9 @@ class DropSearchMovesKnobTest(unittest.TestCase):
         'knob resolves, consuming path never runs' shape that has
         produced several defects in this run."""
         import inspect
-        src = inspect.getsource(self.m)
+
+        from lisatools.globalfit.staged import compose
+        src = inspect.getsource(compose)
         self.assertEqual(src.count("if _drop_slot(slot):"), 2)
 
     def test_the_move_is_still_BUILT(self):
@@ -1574,8 +1576,8 @@ class InModelAfterRemovalTest(unittest.TestCase):
     @staticmethod
     def _src():
         import pathlib
-        return (pathlib.Path(__file__).resolve().parents[1] / "scripts"
-                / "fstat_proposal" / "run_combined_staged.py").read_text()
+        return (pathlib.Path(__file__).resolve().parents[1] / "src" / "lisatools"
+                / "globalfit" / "staged" / "compose.py").read_text()
 
     # (a) composition and ORDER
     def test_it_FOLLOWS_rj_prior_removal_in_both_assemblies(self):

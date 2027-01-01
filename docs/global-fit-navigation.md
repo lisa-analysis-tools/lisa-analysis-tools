@@ -26,6 +26,7 @@ A production run is this chain, left to right:
 launcher (bash; ~500 env knobs)          scripts/fstat_proposal/submit_gf_<run>.sh
                                           scripts/flagship/submit_gf_<run>.sh
   -> driver: composes the recipe          scripts/fstat_proposal/run_combined_staged.py
+                                          (a few lines; the code is src/lisatools/globalfit/staged/)
        from the stock fit                 src/lisatools/globalfit/stock/erebor/
   -> GlobalFit.run_global_fit()           src/lisatools/globalfit/run.py
        one MPI rank per GPU + saver       src/lisatools/globalfit/communication/
@@ -75,7 +76,7 @@ Vocabulary (the user's words; use them):
 | `src/lisatools/globalfit/moves/addremovemove.py` | ~6,000 | grep. |
 | `src/lisatools/globalfit/moves/psdmove.py` | ~4,200 | grep. |
 | `src/lisatools/globalfit/run.py` | ~4,100 | grep `def run_global_fit`, `prepare_main`, `setup_acs`, `_seed_rank_streams`. |
-| `scripts/fstat_proposal/run_combined_staged.py` | ~3,100 | read `V9_SEARCH_STAGE_PROFILES`, `search_stage_profiles`, `build_fit`, `describe_recipe`. |
+| `src/lisatools/globalfit/staged/` | ~3,200 | `settings.py` (`V9_SEARCH_STAGE_PROFILES`, `search_stage_profiles`), `compose.py` (`build_fit`, and one function per stage), `describe.py` (`describe_recipe`). |
 | `src/lisatools/globalfit/monitor/_generator.py` | large | a SCRIPT: it runs on import and exits on import. Helpers are pulled out by name (`_short.py`, `_logs.py`). Never `import` it to inspect it. |
 | a `slurm_stdout_<job>.log` | 10^5 to 10^6 lines | grep by tag (section 7). Stream a tar with `tar -xOzf ... | grep` instead of extracting the whole thing. |
 
@@ -100,11 +101,12 @@ monitor module) and the **design specs** under `docs/superpowers/specs/`
 | how it launches | run the script DIRECTLY (`NGPUS=4 ./scripts/...sh`), never a bare `sbatch`: the self-dispatch block picks partition, nodes and `--ntasks` and resubmits itself. See `docs/global-fit-launch.md` ("Campaign submit scripts") for the dispatch mechanics only: its examples and defaults are v8-era (`NWALKERS` is 4 in production, and the monitor rank, `GF_MONITOR_RANK`, is not described there). A requeued job re-runs the script spooled at submission; to change a launcher, cancel and resubmit. |
 | GPU count and splitting a walker (`NGPUS`, `GF_GPU_ROUTING`, `GPUS_PER_RANK`; 2026-10-15) | `NGPUS` = 2 / 4 / 8 picks the allocation (1 node, 2 nodes, 4 nodes of 2 GPUs). By default one compute rank per GPU and the walkers split into equal blocks, so `NWALKERS` must be a multiple of the compute-rank count (a non-multiple is ROUNDED UP in the job, and the store then locks to it). `GPUS_PER_RANK=k` PACKS walkers onto a rank (its k GPUs shard the rank's walker rows); it never splits a walker, and with fewer walkers per rank than GPUs the launcher and `build_layout` refuse (9mo job 764). To split EACH walker over several GPUs: `NGPUS=8 GF_GPU_ROUTING=1 ./submit_gf_9mo_v9.sh` on the 4-walker store = 8 compute ranks, one GPU each, 4 walker blocks x R = 2 replicas (`n_blocks = gcd(NWALKERS, N_COMPUTE)`; `NWALKERS` is never rounded with the knob on; the `[SUBMIT] GF_GPU_ROUTING=1: replica factorization ...` line and the run's `walker-block layout: ... gpu_routing=on REPLICAS` table say what was built). Inside a block GB/VGB split by band range, MBH/EMRI/SOBBH by likelihood rows, PSD/galfor propose on the block lead and publish to the replica. Wired in the 6mo / 9mo / 1yr v9 launchers, the 3mo v9 twin and the flagship template; the cluster gates G3-G6 are in `docs/gpu-routing-test-campaign.md` ("2026-10-15"). |
 | knob form | `export K=${K:-v}` yields to the launch line; a hard `export K=v` does not (a line knob then reaches nothing). When a knob "did not take", check the form first. |
-| the resolved recipe | `python scripts/fstat_proposal/run_combined_staged.py --print-recipe` under the launcher's exports (the flagship COMPOSITION test does this). |
+| the resolved recipe | `lisatools_globalfit --run 9mo --print-recipe`, or `python scripts/fstat_proposal/run_combined_staged.py --print-recipe` under the launcher's exports (the flagship COMPOSITION test does this). `--describe` prints every setting. |
 
 ### 2.2 The driver: `scripts/fstat_proposal/run_combined_staged.py`
 
-This is what `mpiexec` runs in production, not `scripts/run_global.py`. It:
+This is what `mpiexec` runs in production, not `scripts/run_global.py`. The code is in the
+package, `src/lisatools/globalfit/staged/`. It:
 
 - builds `erebor.all_sources` with the env knobs (`build_fit`; `erebor.gb_no_fg`
   under `GB_ONLY=1`), then sets the source ids and `source_types` and replaces
@@ -152,7 +154,7 @@ recipe change therefore reaches only NEW stores.
 | `variants/all_sources.py` | the production variant (every branch: `gb`, `vgb`, `psd`, `galfor`, `mbh`, `emri`, `sobbh`, + `sgwb` with `FIT_SGWB=1`); the driver replaces its default recipe. `gb_no_fg` (GB only; its module-level `prepare_gb_branch` / `setup_gb_moves` ARE the production GB path), `full_year_combined` (MBH / EMRI / SOBBH on fixed noise), `vgb`, `noise*`, `blank` are the smaller ones. |
 | `stock/base.py` | `StockGlobalFit`, `ENV_ALIASES`, `add_move` / `add_branch` / `sample`. The knob-naming rule: **env knob = the capitalized attribute name**, branch-prefixed. |
 
-To find which code reads a knob: `grep -rn '"KNOB_NAME"' src/lisatools scripts/fstat_proposal/run_combined_staged.py`.
+To find which code reads a knob: `grep -rn '"KNOB_NAME"' src/lisatools`.
 Three spellings occur: `env_default("K", ...)` (stock fields),
 `os.environ.get("K")` (moves, recipe, driver), and `${K:-v}` (launchers).
 
@@ -604,9 +606,9 @@ zeros (inds, log_like, band arrays, noise chains are full history).
 
 ## 6. Answering "where is X" questions
 
-1. **A log line**: grep the tag table (section 7) or `grep -rn '\[TAG' src/lisatools/globalfit scripts/fstat_proposal/run_combined_staged.py`.
+1. **A log line**: grep the tag table (section 7) or `grep -rn '\[TAG' src/lisatools/globalfit`.
    Tags are stable; wording inside drifts.
-2. **A knob**: `grep -rn 'KNOB' src/lisatools scripts/fstat_proposal/run_combined_staged.py scripts/fstat_proposal/submit_gf_9mo_v9.sh`.
+2. **A knob**: `grep -rn 'KNOB' src/lisatools scripts/fstat_proposal/submit_gf_9mo_v9.sh`.
    The launcher comment block carries the ruling and date; the test allowlists
    say what is pinned.
 3. **Why something is the way it is**: the module docstring, then the knob's
@@ -751,7 +753,7 @@ sites in the tree are a fair proxy for importance.
 |---|---|
 | understand what a running job is doing | `gf_last_iteration.py` output -> section 3 -> the `[V9-STAGE]` entry lines of the stage -> [`global-fit-deep-dives.md`](global-fit-deep-dives.md) |
 | change a knob for the next launch | the knob's launcher comment block -> who reads it (section 2.3) -> the twin / flagship test that pins it -> `--print-recipe` |
-| add or reorder a stage | `run_combined_staged.py` (`search_stage_profiles`, `build_fit`) -> `recipe.py` `Stage` / `SearchStageProfileStep` -> `docs/stock-stages-and-moves.md` -> `tests/test_v9_search_stages.py`, `test_stage_end_rules.py` |
+| add or reorder a stage | `globalfit/staged/` (`settings.py` `search_stage_profiles`, `compose.py` `gb_stages`) -> `recipe.py` `Stage` / `SearchStageProfileStep` -> `docs/stock-stages-and-moves.md` -> `tests/test_v9_search_stages.py`, `test_stage_end_rules.py` |
 | touch the GB valve / stage end | section 4 -> `_ColdBandLnL.judge`, `_update_search_band_shutoff` -> `tests/test_gb_valve_gain.py`, `test_gb_shutoff_persist.py`, `test_valve_release_at_step_entry.py`, `test_stage_end_rules.py` -> replay on a real store copy before shipping (user rule) |
 | touch the F-stat fit | `scripts/fstat_proposal/WALKTHROUGH_fstat_proposal.md`, `FSTAT_FIT_GPU_RUNBOOK.md` -> `sampling/fstat_gridfit.py` (the fit) and `sampling/fstat_proposal.py` (the birth proposal classes, `StackedFStatProposal4D`) -> `docs/superpowers/specs/2026-09-16-parallel-fstat-fit-design.md` -> `tests/test_fstat_*.py` |
 | touch MBH / EMRI / SOBBH scoring | `docs/emri-direct-wdm.md`, `docs/sobbh-wdm-lookup.md`, `docs/superpowers/specs/2026-09-29-mbh-batched-windowed-likelihood-design.md` -> `moves/{mbhbatchedmove,emridirectmove,sobbhspecialmove}.py` -> `stock/erebor/source_runtime.py` -> `docs/eigen-info-routes.md` |

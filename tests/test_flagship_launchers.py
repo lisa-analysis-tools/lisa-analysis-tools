@@ -25,6 +25,7 @@ Five guards:
   exports into the intended stage list (needs lisatools importable).
 """
 import dataclasses
+import glob
 import importlib.util
 import math
 import os
@@ -41,6 +42,7 @@ ROOT = os.path.dirname(HERE)
 FLAGSHIP = os.path.join(ROOT, "scripts", "flagship")
 NINE_MO_V9 = os.path.join(ROOT, "scripts", "fstat_proposal", "submit_gf_9mo_v9.sh")
 DRIVER = os.path.join(ROOT, "scripts", "fstat_proposal", "run_combined_staged.py")
+STAGED = os.path.join(ROOT, "src", "lisatools", "globalfit", "staged")     # the code behind it
 
 
 def _load(name, path):
@@ -711,7 +713,7 @@ class NoParentTest(unittest.TestCase):
             self.assertAlmostEqual(p[1], self.GALFOR_BASE_FK)
 
     def test_the_driver_reads_the_overlay_knobs(self):
-        src = open(DRIVER).read()
+        src = "".join(open(path).read() for path in glob.glob(os.path.join(STAGED, "*.py")))
         for knob in ("STAGE_FORCE_NOISE_SEARCH", "STAGE_SKIP_NOISE_VGB", "GB_SEARCH_{N}_NOISE_MODE",
                      "SOURCE_SEARCH_POSITION", "GB_SEARCH_SEED_ITERS"):
             self.assertIn(knob, src, knob)

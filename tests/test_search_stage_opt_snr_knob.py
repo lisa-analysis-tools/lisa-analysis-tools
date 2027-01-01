@@ -22,6 +22,7 @@ from unittest import mock
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "fstat_proposal" / "run_combined_staged.py"
+STAGED = REPO / "src" / "lisatools" / "globalfit" / "staged"     # the code behind it
 
 
 _MOD = None
@@ -115,7 +116,7 @@ class BothAssembliesUseTheResolverTest(unittest.TestCase):
     already produced several defects in."""
 
     def setUp(self):
-        self.src = SCRIPT.read_text()
+        self.src = "".join(path.read_text() for path in STAGED.glob("*.py"))
 
     def test_only_the_RESOLVER_iterates_the_raw_table(self):
         """One raw iteration, inside search_stage_profiles itself. A

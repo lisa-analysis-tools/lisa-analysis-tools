@@ -226,6 +226,22 @@ laptop-smoke twins live in :mod:`~lisatools.globalfit.stock.erebor.variants.lite
     :members:
     :show-inheritance:
 
+The staged run
++++++++++++++++++++++++
+
+The fit of the long runs, ``all_sources`` with a recipe of several stages. The command
+``lisatools_globalfit`` shows and runs it.
+
+.. automodule:: lisatools.globalfit.staged
+    :members:
+
+.. automodule:: lisatools.globalfit.staged.command
+    :members: command
+
+.. automodule:: lisatools.globalfit.staged.moves
+    :members:
+    :show-inheritance:
+
 One walker, for tests
 +++++++++++++++++++++
 
