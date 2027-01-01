@@ -1,0 +1,10 @@
+#!/bin/bash
+# stand-in for sbatch: run the job script here, as on the first node
+n=1; t=1; g=1; c=1
+while [ $# -gt 0 ]; do case "$1" in
+  --nodes=*) n=${1#*=};; --ntasks=*) t=${1#*=};; --gres=gpu:*) g=${1#*:};; --cpus-per-task=*) c=${1#*=};;
+  --export=*) IFS=, read -ra kv <<< "${1#--export=}"; for x in "${kv[@]}"; do [ "$x" = ALL ] || export "$x"; done;;
+  -*) ;; *) break;; esac; shift; done
+echo "SBATCH nodes=$n ntasks=$t gpus=$g cpus=$c"
+export SLURM_JOB_ID=1 SLURM_NNODES=$n SLURM_NTASKS=$t SLURM_GPUS_ON_NODE=$g SLURM_CPUS_PER_TASK=$c SLURM_JOB_PARTITION=stub
+exec bash "$@"
