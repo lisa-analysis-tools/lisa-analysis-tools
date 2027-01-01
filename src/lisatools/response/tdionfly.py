@@ -162,6 +162,7 @@ from lisatools.detector import EqualArmlengthOrbits, Orbits
 from lisatools.utils.utility import AET
 from gpubackendtools import wrapper
             
+from ..utils.citations import REFERENCE, Citable
 from ..utils.parallelbase import LISAToolsParallelModule
 from ..utils.stagetimer import TIMING, TIMERS, TIMER_COUNTS
 from ..utils.stagetimer import stage as _stage
@@ -198,7 +199,7 @@ class CubicSpline:
     """
     pass
 
-class TDIonTheFly(LISAToolsParallelModule):
+class TDIonTheFly(LISAToolsParallelModule, Citable):
     """Base class for LISA TDI on the fly (backend, orbits and TDI configuration).
 
     Holds the backend, the configured orbits (``cpp_orbits``, a backend
@@ -317,14 +318,11 @@ class TDIonTheFly(LISAToolsParallelModule):
         with _stage("3a2_OrbitsWrap", self.xp):
             self.cpp_orbits = self.backend.OrbitsWrap(*self._orbits.pycppdetector_args)
     
-    @property
-    def citation(self):
-        """str: Citations for this code (currently a placeholder string)."""
+    @classmethod
+    def module_references(cls):
+        """The package, and the paper on the response."""
+        return [REFERENCE.LISATOOLS_PACKAGE, REFERENCE.LISA_RESPONSE_KATZ_2022]
 
-        return """
-        # TODO add
-        """
-    
     @classmethod
     def supported_backends(cls):
         """Return ``"<prefix>_<tag>"`` for ``cuda13x``, ``cuda12x``, ``cuda11x``, ``cpu``, ``jax``.

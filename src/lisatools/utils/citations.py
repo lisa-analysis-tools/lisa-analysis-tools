@@ -18,8 +18,8 @@ and overrides :meth:`Citable.module_references`:
 
 Then users can do ``MyAnalysis.citation()`` to get the rendered BibTeX
 for those references, or run ``lisatools_citations lisatools.analysiscontainer``
-from the shell (:mod:`lisatools.cmd.citations`). No package class subclasses
-:class:`Citable` yet, so the CLI currently prints the package reference for any module.
+from the shell (:mod:`lisatools.cmd.citations`). For a module without a :class:`Citable` class the
+command prints the reference of the package.
 
 If the citation pattern outgrows this minimal implementation (e.g. we
 start needing per-author ORCID, multi-arxiv identifiers, software vs
@@ -169,7 +169,7 @@ class REFERENCE(str, enum.Enum):
 
     LISATOOLS_PACKAGE = "LISAToolsPackage"
     GLOBAL_FIT_KATZ_2024 = "GlobalFitKatz2024"
-    WDM_HETERODYNE = "WDMheterodyne"
+    LISA_RESPONSE_KATZ_2022 = "LISAResponseKatz2022"
     VERIFICATION_BINARIES_KUPFER_2024 = "VerificationBinariesKupfer2024"
 
 
