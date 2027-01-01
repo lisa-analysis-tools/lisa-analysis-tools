@@ -37,10 +37,13 @@ def run(state, out, parts):
                 print(f"{state:8s} {name:60s} {1e3 * self.times[name]:10.3f} ms", flush=True)
                 if keep is not None:
                     self.results[name] = np.asarray(keep(fn()))
+                    if not np.any(self.results[name]):
+                        print(f"{state}: the result of '{name}' is zero: Error", flush=True)
             except Exception as e:
                 self.failed(name, e)
 
         def sobbh_closed_form(self):
+            import bbhx  # noqa: F401  (registers its backends)
             from lisatools.response.tdionfly import SOBBHTDIonTheFly
             n, N, T0, YEAR = 4, 1024, self.fixed.DATA_T0, 365.25 * 86400.0
             p = np.column_stack([[36.0, 30, 50, 20], [29.0, 25, 40, 18], [.1, 0, .3, -.2], [0, .2, -.1, .1], [4e8, 3e8, 8e8, 2e8],
@@ -51,6 +54,39 @@ def run(state, out, parts):
             a = [np.zeros(3 * N * n, complex), np.zeros(3 * N * n), np.zeros(3 * N * n), np.zeros(N * n), p.ravel().copy(), gen.t_arr.flatten().copy()]
             self.time("stellar-mass binaries, closed form: 4 binaries, 1024 times",
                       lambda: gen.wave_gen.run_wave_tdi_wrap(*a, N, n, 11, 3), lambda _: a[0].reshape(n, 3, N).copy())
+
+        def mbh_warm(self):
+            """The batched likelihood as in a fit: what JAX has compiled is kept (--smoke forgets it after each call)."""
+            import jax
+            import mbh_batched_gpu_benchmark as bench
+            from lisatools.response.directresponse import pyResponseTDI
+            parse, spent = bench.parse_args, {"get_projections": 0.0, "get_tdi_delays": 0.0}
+            bench.parse_args = lambda args: parse(args + ["--no-clear-jax-caches"])
+            inner = {k: getattr(pyResponseTDI, k) for k in spent}
+
+            def timed(k):
+                def fn(*a, **kw):
+                    t = time.perf_counter()
+                    try:
+                        return inner[k](*a, **kw)
+                    finally:
+                        spent[k] += time.perf_counter() - t
+                return fn
+            for k in spent:
+                setattr(pyResponseTDI, k, timed(k))
+            outer = self.time
+
+            def with_shares(name, fn, keep=None):
+                for _ in range(2):
+                    fn()
+                spent.update(dict.fromkeys(spent, 0.0)); t = time.perf_counter()
+                with jax.log_compiles():
+                    fn()
+                t = time.perf_counter() - t
+                print(f"{state:8s} one warm call {1e3 * t:.0f} ms, of this " + ", ".join(f"{k} {1e3 * v:.0f} ms" for k, v in spent.items()), flush=True)
+                outer(name, fn, keep)
+            self.time = with_shares
+            self.mbh_likelihood()
 
         def emri_many(self):
             """The response of an EMRI with as many harmonics as in a fit, from the public class."""
@@ -81,6 +117,9 @@ def run(state, out, parts):
     Path(out).mkdir(parents=True, exist_ok=True)
     k = len(list(Path(out).glob(f"{state}.*.json")))
     Path(f"{out}/{state}.{k}.json").write_text(json.dumps(r.times))
+    for name, x in r.results.items():
+        if not np.any(x):
+            print(f"{state}: the result of '{name}' is zero: Error", flush=True)
     np.savez(f"{out}/{state}.npz", **r.results)
 
 
