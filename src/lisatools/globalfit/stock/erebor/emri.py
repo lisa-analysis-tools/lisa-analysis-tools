@@ -21,7 +21,7 @@ from typing import Any, Optional
 import numpy as np
 from eryn.moves import Move
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 
 from ....sampling.prior import EMRIKerrDomainPrior
 from ....sampling.snrladder import top_snr_value
@@ -488,18 +488,18 @@ class EMRISetup(Setup):
         # freezes the sampler): the catalogue spans M in [3.92e5, 1e7],
         # m2 up to 127.7, p0 down to 2.12.
         priors_emri = {
-            input_basis[0]: uniform_dist(np.log(3e5), np.log(1.5e7)),  # log m1
-            input_basis[1]: uniform_dist(1, 200),  # m2
-            input_basis[2]: uniform_dist(0.01, 0.999),  # a
-            input_basis[3]: uniform_dist(2.0, 100.0),  # p0
-            input_basis[4]: uniform_dist(0.001, 0.8),  # e0
-            input_basis[5]: uniform_dist(0.01, 100.0),  # dist in Gpc
-            input_basis[6]: uniform_dist(-0.99999, 0.99999),  # qS
-            input_basis[7]: uniform_dist(0.0, 2 * np.pi),  # phiS
-            input_basis[8]: uniform_dist(-0.99999, 0.99999),  # qK
-            input_basis[9]: uniform_dist(0.0, 2 * np.pi),  # phiK
-            input_basis[10]: uniform_dist(0.0, 2 * np.pi),  # Phi_phi0
-            input_basis[11]: uniform_dist(0.0, 2 * np.pi),  # Phi_r0
+            input_basis[0]: UniformDistribution(np.log(3e5), np.log(1.5e7)),  # log m1
+            input_basis[1]: UniformDistribution(1, 200),  # m2
+            input_basis[2]: UniformDistribution(0.01, 0.999),  # a
+            input_basis[3]: UniformDistribution(2.0, 100.0),  # p0
+            input_basis[4]: UniformDistribution(0.001, 0.8),  # e0
+            input_basis[5]: UniformDistribution(0.01, 100.0),  # dist in Gpc
+            input_basis[6]: UniformDistribution(-0.99999, 0.99999),  # qS
+            input_basis[7]: UniformDistribution(0.0, 2 * np.pi),  # phiS
+            input_basis[8]: UniformDistribution(-0.99999, 0.99999),  # qK
+            input_basis[9]: UniformDistribution(0.0, 2 * np.pi),  # phiK
+            input_basis[10]: UniformDistribution(0.0, 2 * np.pi),  # Phi_phi0
+            input_basis[11]: UniformDistribution(0.0, 2 * np.pi),  # Phi_r0
         }
 
         limits = ["logm1_lims", "m2_lims", "a_lims", "p0_lims", "e0_lims"]
@@ -508,7 +508,7 @@ class EMRISetup(Setup):
                 self.logger.info(
                     f"Setting prior for parameter {i} using limits {getattr(self, lims)}"
                 )
-                priors_emri[input_basis[i]] = uniform_dist(*getattr(self, lims))
+                priors_emri[input_basis[i]] = UniformDistribution(*getattr(self, lims))
 
         # Joint (a, p0, e0) FEW domain-of-validity cut on top of the boxes:
         # combinations the Kerr ecc-eq grid cannot generate get logpdf -inf

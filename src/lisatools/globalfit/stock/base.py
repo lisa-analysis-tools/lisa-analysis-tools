@@ -83,7 +83,7 @@ import warnings
 from copy import deepcopy
 
 import numpy as np
-from eryn.prior import ProbDistContainer
+from eryn.priors import ProbDistContainer
 
 from ..engine import (
     GeneralSettings,
@@ -92,6 +92,7 @@ from ..engine import (
     RankInfo,
     Settings,
     Setup,
+    did_you_mean,
 )
 from ..loginfo import init_logger
 from ..moves import FunctionMove, Move, MoveBuildContext
@@ -631,7 +632,8 @@ class StockGlobalFit(GlobalFitSetup):
                 setattr(self.general, key, value)
             else:
                 raise TypeError(
-                    f"{type(self).__name__} got an unexpected keyword argument {key!r}. "
+                    f"{type(self).__name__} got an unexpected keyword argument {key!r}."
+                    f"{did_you_mean(key, [*self._HEADLINE_KNOBS, *self.general.__dataclass_fields__])} "
                     "Adjust nested blocks directly (fit.general.<field>, fit.gb.<field>, "
                     "fit.recipe...) for anything beyond the headline knobs."
                 )
@@ -744,6 +746,12 @@ class StockGlobalFit(GlobalFitSetup):
         if name in type(self)._HEADLINE_KNOBS and "general" in self.__dict__:
             setattr(self.general, name, value)
             return
+        if not (name.startswith("_") or name in self.__dict__ or hasattr(type(self), name)) and "general" in self.__dict__:
+            # Nobody would read it here
+            if hasattr(self.general, name):
+                raise AttributeError(f"{name!r} is a setting of fit.general. Write fit.general.{name} = ...")
+            if close := did_you_mean(name, type(self)._HEADLINE_KNOBS, cutoff=0.9):
+                raise AttributeError(f"{type(self).__name__} has no setting {name!r}.{close}")
         super().__setattr__(name, value)
 
     # -- branch composition ----------------------------------------------------
@@ -813,7 +821,7 @@ class StockGlobalFit(GlobalFitSetup):
                 distribution per parameter, as ``{index: distribution}`` or as
                 ``{parameter name: distribution}`` in the order of the parameters
                 (the names then appear in the output). Also a
-                :class:`~eryn.prior.ProbDistContainer`, or ``{name: container}``
+                :class:`~eryn.priors.ProbDistContainer`, or ``{name: container}``
                 with the name of the branch.
             moves: Moves to add for this branch (each anything
                 :meth:`add_move` accepts), placed with ``branch=name``. An

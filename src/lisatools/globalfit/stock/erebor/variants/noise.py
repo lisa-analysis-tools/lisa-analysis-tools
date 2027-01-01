@@ -54,7 +54,7 @@ import logging
 import typing
 
 import numpy as np
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 
 from lisatools.domains import WDMSettings
 
@@ -667,8 +667,8 @@ class NoiseSGWBGlobalFit(NoiseOnlyGlobalFit):
             sgwb.priors = {
                 "sgwb": ProbDistContainer(
                     {
-                        0: uniform_dist(-16.0, -9.0),  # log10_A
-                        1: uniform_dist(-1.0, 2.0),  # alpha
+                        0: UniformDistribution(-16.0, -9.0),  # log10_A
+                        1: UniformDistribution(-1.0, 2.0),  # alpha
                     }
                 )
             }

@@ -1608,7 +1608,7 @@ def prepare_mbh_branch(mbh, general_setup: GeneralSetup, gs):
             sky hops (:func:`make_mbh_inner_moves`).
     """
     from eryn.moves import StretchMove
-    from eryn.prior import ProbDistContainer, uniform_dist
+    from eryn.priors import ProbDistContainer, UniformDistribution
 
     from ....sampling.prior import LogUniformLinear
 
@@ -1683,19 +1683,19 @@ def prepare_mbh_branch(mbh, general_setup: GeneralSetup, gs):
         mbh.priors = {
             "mbh": ProbDistContainer(
                 {
-                    "logM": uniform_dist(*mbh.logM_prior),
+                    "logM": UniformDistribution(*mbh.logM_prior),
                     # LINEAR-column log-uniform (Q = m1/m2 >= 1); eryn's
                     # ``log_uniform`` is ln-space -- see LogUniformLinear.
                     "Q": LogUniformLinear(1.0, 10.0),
-                    "s1z": uniform_dist(-0.999999, 0.999999),
-                    "s2z": uniform_dist(-0.999999, 0.999999),
-                    "dist": uniform_dist(*mbh.dist_prior),
-                    "phi_ref": uniform_dist(0.0, 2 * np.pi),
-                    "cos_iota": uniform_dist(-1.0 + 1e-6, 1.0 - 1e-6),
-                    "psi": uniform_dist(0.0, np.pi),
-                    "alpha": uniform_dist(0.0, 2 * np.pi),
-                    "sin_delta": uniform_dist(-1.0 + 1e-6, 1.0 - 1e-6),
-                    "t_plunge": uniform_dist(t_rel_min, t_plunge_hi),
+                    "s1z": UniformDistribution(-0.999999, 0.999999),
+                    "s2z": UniformDistribution(-0.999999, 0.999999),
+                    "dist": UniformDistribution(*mbh.dist_prior),
+                    "phi_ref": UniformDistribution(0.0, 2 * np.pi),
+                    "cos_iota": UniformDistribution(-1.0 + 1e-6, 1.0 - 1e-6),
+                    "psi": UniformDistribution(0.0, np.pi),
+                    "alpha": UniformDistribution(0.0, 2 * np.pi),
+                    "sin_delta": UniformDistribution(-1.0 + 1e-6, 1.0 - 1e-6),
+                    "t_plunge": UniformDistribution(t_rel_min, t_plunge_hi),
                 }
             )
         }

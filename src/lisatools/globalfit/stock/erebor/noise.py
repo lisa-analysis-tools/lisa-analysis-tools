@@ -43,7 +43,7 @@ from typing import Any, Optional
 
 import numpy as np
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 from eryn.utils import TransformContainer
 
 from lisatools.detector import EqualArmlengthOrbits
@@ -66,7 +66,7 @@ PSD_PRIOR_RANGE = ((6.0e-12, 20.0e-11), (1.0e-15, 20.0e-14))
 
 
 def psd_prior_dict(log_sampling: bool = False) -> dict:
-    """``{label: uniform_dist}`` for the 2-param instrument PSD branch.
+    """``{label: UniformDistribution}`` for the 2-param instrument PSD branch.
 
     ``log_sampling`` switches the sampling basis to ``ln(Soms_d), ln(Sa_a)``
     over the same physical support (:data:`PSD_PRIOR_RANGE`); pair it with
@@ -77,19 +77,19 @@ def psd_prior_dict(log_sampling: bool = False) -> dict:
         log_sampling: Uniform in ``ln`` instead of linear. Default ``False``.
 
     Returns:
-        dict: Two :func:`~eryn.prior.uniform_dist` entries keyed by LaTeX
+        dict: Two :class:`~eryn.priors.UniformDistribution` entries keyed by LaTeX
         labels (``Soms_d`` first, ``Sa_a`` second), ready for
-        :class:`~eryn.prior.ProbDistContainer`.
+        :class:`~eryn.priors.ProbDistContainer`.
     """
     (oms_lo, oms_hi), (tm_lo, tm_hi) = PSD_PRIOR_RANGE
     if not log_sampling:
         return {
-            r"$S_{\rm oms}$": uniform_dist(oms_lo, oms_hi),  # Soms_d
-            r"$S_{\rm tm}$": uniform_dist(tm_lo, tm_hi),  # Sa_a
+            r"$S_{\rm oms}$": UniformDistribution(oms_lo, oms_hi),  # Soms_d
+            r"$S_{\rm tm}$": UniformDistribution(tm_lo, tm_hi),  # Sa_a
         }
     return {
-        r"$\ln S_{\rm oms}$": uniform_dist(np.log(oms_lo), np.log(oms_hi)),
-        r"$\ln S_{\rm tm}$": uniform_dist(np.log(tm_lo), np.log(tm_hi)),
+        r"$\ln S_{\rm oms}$": UniformDistribution(np.log(oms_lo), np.log(oms_hi)),
+        r"$\ln S_{\rm tm}$": UniformDistribution(np.log(tm_lo), np.log(tm_hi)),
     }
 
 
@@ -574,7 +574,7 @@ def galfor_prior_ranges(*, alpha_max=None, freq_range=None, fk_range=None,
 def galfor_prior_dict(log_sampling: bool = False, *, alpha_max=None,
                       freq_range=None, fk_range=None, f1_range=None,
                       f2_range=None) -> dict:
-    """``{index: uniform_dist}`` for the 5-param galactic-foreground branch.
+    """``{index: UniformDistribution}`` for the 5-param galactic-foreground branch.
 
     ``log_sampling`` switches ``amp, fk, f_1, f_2`` (:data:`GALFOR_LOG_PARAMS`)
     to ``log10`` over the same physical support (:data:`GALFOR_PRIOR_RANGE`);
@@ -609,7 +609,7 @@ def galfor_prior_dict(log_sampling: bool = False, *, alpha_max=None,
         f2_range (tuple, optional): See :func:`galfor_prior_ranges`.
 
     Returns:
-        dict: ``{0..4: uniform_dist}`` in :data:`GALFOR_BASIS` order, in the
+        dict: ``{0..4: UniformDistribution}`` in :data:`GALFOR_BASIS` order, in the
         sampling basis.
     """
     # ``freq_range`` (env ``GALFOR_FREQ_PRIOR``): the fk / f_1 / f_2 box, see
@@ -621,7 +621,7 @@ def galfor_prior_dict(log_sampling: bool = False, *, alpha_max=None,
     for i, (name, (lo, hi)) in enumerate(zip(GALFOR_BASIS, ranges)):
         if log_sampling and name in GALFOR_LOG_PARAMS:
             lo, hi = np.log10(lo), np.log10(hi)
-        priors[i] = uniform_dist(lo, hi)
+        priors[i] = UniformDistribution(lo, hi)
     return priors
 
 

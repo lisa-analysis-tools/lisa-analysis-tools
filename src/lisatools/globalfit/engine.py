@@ -41,6 +41,7 @@ Note:
 from __future__ import annotations
 
 import dataclasses
+import difflib
 import hashlib
 import logging
 import os
@@ -57,7 +58,7 @@ __all__ = ["GlobalFitInfo", "GlobalFitEngine"]
 import typing
 
 from eryn.backends import Backend as eryn_Backend
-from eryn.prior import ProbDistContainer
+from eryn.priors import ProbDistContainer
 from eryn.state import State as eryn_State
 from eryn.utils.transform import TransformContainer
 
@@ -194,6 +195,12 @@ class Setup:
         self.df = 1.0 / self.Tobs
 
 
+def did_you_mean(name: str, names, cutoff: float = 0.7) -> str:
+    """``" Did you mean 'ntemps'?"`` for a name that is close to one of ``names``, else ``""``."""
+    close = difflib.get_close_matches(name, names, n=1, cutoff=cutoff)
+    return f" Did you mean {close[0]!r}?" if close else ""
+
+
 @dataclasses.dataclass
 class Settings:
     """Common configuration fields shared by branch-specific setup objects.
@@ -264,6 +271,17 @@ class Settings:
     # loops or ``subtract_initial_signal`` calls needed in the settings
     # file's recipe.
     signal_gen: Optional[Callable] = None
+
+    def __setattr__(self, name, value):
+        # A misspelt setting would be a new attribute that nobody reads. The built twins
+        # (Setup) keep more than the settings, and names with an underscore are free.
+        if (not name.startswith("_") and name not in self.__dataclass_fields__
+                and not hasattr(type(self), name) and not isinstance(self, Setup)):
+            raise AttributeError(
+                f"{type(self).__name__} has no setting {name!r}.{did_you_mean(name, self.__dataclass_fields__)} "
+                "print(fit.describe(full=True)) shows all settings of a fit."
+            )
+        super().__setattr__(name, value)
 
 
 # Type alias: a user-supplied domain spec is either a fully constructed

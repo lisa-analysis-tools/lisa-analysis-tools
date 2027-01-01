@@ -45,9 +45,9 @@ block: `fit.gb`, `fit.vgb`, `fit.mbh`, `fit.emri`, `fit.sobbh`, and for the nois
 and `fit.galfor` (the foreground of the galactic binaries). Nothing heavy happens before `fit.sample()`,
 `fit.run()` or `fit.build()`. Make all changes before that.
 
-> **A misspelt attribute is not noticed.** `fit.general.nwalker = 8` makes a new attribute that nobody
-> reads. A misspelt *argument*, `erebor.noise_only_lite(nwalker=8)`, is an error. If in doubt, print
-> `fit.describe(full=True)` and look for your value.
+A misspelt setting is an error that names the nearest one, `fit.psd.ntempss = 3` as well as
+`erebor.noise_only_lite(nwalker=8)`. Only a misspelt environment variable is not noticed.
+`print(fit.describe(full=True))` shows all settings and their values.
 
 Use one fit in a Python session. A second one writes into the log of the first as well.
 

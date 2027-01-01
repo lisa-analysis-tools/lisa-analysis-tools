@@ -1186,7 +1186,7 @@ class VGBSetup(GBSetup, Citable):
             self.periodic = {"vgb": {"phi0": 2 * np.pi, "psi": np.pi}}
 
         if self.priors is None:
-            from eryn.prior import ProbDistContainer, uniform_dist
+            from eryn.priors import ProbDistContainer, UniformDistribution
 
             if self.sample_distance:
                 # Global uniforms over [dist, phi0, cos_iota, psi, (Mc,) r].
@@ -1250,21 +1250,21 @@ class VGBSetup(GBSetup, Citable):
                         "it or use VGB_SAMPLE_DISTANCE=0."
                     )
                 priors_vgb = {
-                    0: uniform_dist(self.dist_lims[0], self.dist_lims[1]),
-                    1: uniform_dist(self.phi0_lims[0], self.phi0_lims[1]),
+                    0: UniformDistribution(self.dist_lims[0], self.dist_lims[1]),
+                    1: UniformDistribution(self.phi0_lims[0], self.phi0_lims[1]),
                     # cos is DECREASING on [0, pi]: sort defensively.
-                    2: uniform_dist(*np.sort(np.cos(self.iota_lims))),
-                    3: uniform_dist(self.psi_lims[0], self.psi_lims[1]),
+                    2: UniformDistribution(*np.sort(np.cos(self.iota_lims))),
+                    3: UniformDistribution(self.psi_lims[0], self.psi_lims[1]),
                 }
                 if self.chirp_mass_basis:
                     # Mc ~ U(m_chirp_lims | (0.001, 1.0)) — same form/box
                     # as the GB chirp-mass slot (gb.py use_chirp_mass).
-                    priors_vgb[4] = uniform_dist(_mc_box[0], _mc_box[1])
+                    priors_vgb[4] = UniformDistribution(_mc_box[0], _mc_box[1])
                 # r ~ U[-M, M] in the SAMPLING basis (no in-sampler
                 # Jacobian): induced physical prior at fixed (f0, Mc)
                 # is uniform in fdot — same convention as GB.
                 priors_vgb[_sampled_basis.index("fdot_astro_ratio")] = (
-                    uniform_dist(-_rmax, _rmax)
+                    UniformDistribution(-_rmax, _rmax)
                 )
             else:
                 # Global uniforms over the 5 sampled params. fdot_lims must
@@ -1286,12 +1286,12 @@ class VGBSetup(GBSetup, Citable):
                             "widen VGBSettings.fdot_lims."
                         )
                 priors_vgb = {
-                    0: uniform_dist(*(np.log(np.asarray(self.A_lims)))),
-                    1: uniform_dist(self.fdot_lims[0], self.fdot_lims[1]),
-                    2: uniform_dist(self.phi0_lims[0], self.phi0_lims[1]),
+                    0: UniformDistribution(*(np.log(np.asarray(self.A_lims)))),
+                    1: UniformDistribution(self.fdot_lims[0], self.fdot_lims[1]),
+                    2: UniformDistribution(self.phi0_lims[0], self.phi0_lims[1]),
                     # cos is DECREASING on [0, pi]: sort defensively.
-                    3: uniform_dist(*np.sort(np.cos(self.iota_lims))),
-                    4: uniform_dist(self.psi_lims[0], self.psi_lims[1]),
+                    3: UniformDistribution(*np.sort(np.cos(self.iota_lims))),
+                    4: UniformDistribution(self.psi_lims[0], self.psi_lims[1]),
                 }
             self.priors = {"vgb": ProbDistContainer(priors_vgb)}
 

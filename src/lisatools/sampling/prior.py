@@ -20,7 +20,7 @@ live callers.
 
 import numpy as np
 from eryn.moves.multipletry import logsumexp
-from eryn.prior import ProbDistContainer
+from eryn.priors import ProbDistContainer
 from eryn.priors import UniformDistribution
 from scipy import stats
 

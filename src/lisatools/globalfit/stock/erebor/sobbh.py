@@ -23,7 +23,7 @@ from typing import Any, Optional
 import numpy as np
 from eryn.moves import Move
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 
 from ....sampling.snrladder import top_snr_value
 from ...engine import Settings, Setup
@@ -362,17 +362,17 @@ class SOBBHSetup(Setup):
             input_basis (list[str]): The 11 sampling-basis names.
         """
         priors_sobbh = {
-            input_basis[0]: uniform_dist(np.log(2.0), np.log(100.0)),     # logm1 (M_sun)
-            input_basis[1]: uniform_dist(np.log(2.0), np.log(100.0)),     # logm2
-            input_basis[2]: uniform_dist(-0.99, 0.99),                    # s1z
-            input_basis[3]: uniform_dist(-0.99, 0.99),                    # s2z
-            input_basis[4]: uniform_dist(0.01, 10.0),                     # dist (Gpc)
-            input_basis[5]: uniform_dist(-1.0, 1.0),                      # cosinc
-            input_basis[6]: uniform_dist(1.0e-3, 1.0e-1),                 # f_low (Hz)
-            input_basis[7]: uniform_dist(0.0, 2 * np.pi),                 # phiS
-            input_basis[8]: uniform_dist(-1.0, 1.0),                      # cosqS
-            input_basis[9]: uniform_dist(0.0, np.pi),                     # psi
-            input_basis[10]: uniform_dist(0.0, 2 * np.pi),                # phi0
+            input_basis[0]: UniformDistribution(np.log(2.0), np.log(100.0)),     # logm1 (M_sun)
+            input_basis[1]: UniformDistribution(np.log(2.0), np.log(100.0)),     # logm2
+            input_basis[2]: UniformDistribution(-0.99, 0.99),                    # s1z
+            input_basis[3]: UniformDistribution(-0.99, 0.99),                    # s2z
+            input_basis[4]: UniformDistribution(0.01, 10.0),                     # dist (Gpc)
+            input_basis[5]: UniformDistribution(-1.0, 1.0),                      # cosinc
+            input_basis[6]: UniformDistribution(1.0e-3, 1.0e-1),                 # f_low (Hz)
+            input_basis[7]: UniformDistribution(0.0, 2 * np.pi),                 # phiS
+            input_basis[8]: UniformDistribution(-1.0, 1.0),                      # cosqS
+            input_basis[9]: UniformDistribution(0.0, np.pi),                     # psi
+            input_basis[10]: UniformDistribution(0.0, 2 * np.pi),                # phi0
         }
 
         limits = ["logm1_lims", "logm2_lims", "s1_lims", "s2_lims", "f_low_lims"]
@@ -384,7 +384,7 @@ class SOBBHSetup(Setup):
                 self.logger.info(
                     f"Setting prior for parameter {i} ({input_basis[i]}) using limits {cfg}"
                 )
-                priors_sobbh[input_basis[i]] = uniform_dist(*cfg)
+                priors_sobbh[input_basis[i]] = UniformDistribution(*cfg)
 
         self.priors = {"sobbh": ProbDistContainer(priors_sobbh)}
 

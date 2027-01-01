@@ -221,10 +221,10 @@ class BlankGlobalFit(EreborFit):
             # Bare canvas: the engine needs at least one branch and the recipe
             # at least one move — inject the hidden no-op pair so the
             # sample() loop can drive everything itself.
-            from eryn.prior import uniform_dist
+            from eryn.priors import UniformDistribution
 
             self.add_branch(
-                "idle", ndim=1, priors={0: uniform_dist(0.0, 1.0)}, moves=[idle_move]
+                "idle", ndim=1, priors={0: UniformDistribution(0.0, 1.0)}, moves=[idle_move]
             )
         return super().build(force=force)
 

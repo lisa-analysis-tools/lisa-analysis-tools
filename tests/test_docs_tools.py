@@ -94,9 +94,9 @@ class ApiPages(unittest.TestCase):
 
 
 class RunPages(unittest.TestCase):
-    def run_text(self, text):
+    def run_text(self, text, name="page.md"):
         with tempfile.TemporaryDirectory() as tmp:
-            page = os.path.join(tmp, "page.md")
+            page = os.path.join(tmp, name)
             with open(page, "w") as handle:
                 handle.write(text)
             script = os.path.join(DOCS, "run_pages.py")
@@ -111,6 +111,16 @@ class RunPages(unittest.TestCase):
         done = self.run_text("text\n\n```python\na = 1\nassert a == 2\n```\n")
         self.assertEqual(done.returncode, 1)
         self.assertIn("line 5", done.stderr)
+
+    def test_restructured_text(self):
+        page = ("Title\n=====\n\n.. code-block:: python\n\n    def f(x):\n\n        return 2 * x\n\ntext\n\n"
+                ".. code-block:: sh\n\n    false\n\n.. code-block:: python\n\n    print(f(21))\n    assert f(1) == {}\n")
+        done = self.run_text(page.format(2), "page.rst")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("42", done.stdout)
+        done = self.run_text(page.format(3), "page.rst")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("line 19", done.stderr)
 
     def test_a_marked_block_is_not_run(self):
         done = self.run_text("<!-- not run: needs a GPU -->\n```python\nraise RuntimeError\n```\n")
