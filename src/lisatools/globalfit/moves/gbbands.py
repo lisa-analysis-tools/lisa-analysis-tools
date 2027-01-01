@@ -73,7 +73,7 @@ Environment knobs read in this module (code default; launcher value). A
 single value means the 9mo/12mo launchers leave the knob unset or export
 the default:
 
-* ``GB_BAND_WINDOW_STRICT`` (``0``; ``1``): exact sub-band RJ windows
+* ``GB_BAND_WINDOW_STRICT`` (``1``): exact sub-band RJ windows
   (:func:`rj_band_window`).
 * ``GB_ORTHO_SEP_FACTOR`` (``1.0``): safety factor of
   :func:`check_band_support_separation`.
@@ -303,16 +303,15 @@ def closed_band_sources(f0_hz, band_edges, edge_bands_open: bool = False) -> np.
 
 
 def _band_window_strict() -> bool:
-    """Return whether ``GB_BAND_WINDOW_STRICT=1`` (code default ``"0"``).
+    """Return whether ``GB_BAND_WINDOW_STRICT=1`` (the default, also of the launchers).
 
-    OFF (the code default) reproduces the legacy expression to the bit. ON
-    (set by the 9mo/12mo launchers) makes :func:`rj_band_window` return the
+    ON makes :func:`rj_band_window` return the
     EXACT sub-band, so the only N/4 widening left anywhere is the in-model
     bin gate in ``_run_in_model_repeats`` -- which is already expressed in
-    the MOVE's df. See that function's docstring for why this matters. Read
-    on every call.
+    the MOVE's df. OFF (the default until January 2027) has an error of units and
+    leaves the window open. See that function's docstring. Read on every call.
     """
-    return os.environ.get("GB_BAND_WINDOW_STRICT", "0") == "1"
+    return os.environ.get("GB_BAND_WINDOW_STRICT", "1") == "1"
 
 
 def rj_band_window(band_edges, band_N_vals, band_inds, df, is_rj):
