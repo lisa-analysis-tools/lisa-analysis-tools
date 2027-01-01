@@ -3,17 +3,19 @@
 gb b3_default gb_no_fg_lite --rows 40 "$B3"
 gb b3_vert gb_no_fg_lite --rows 40 "$B3" GB_TEMPER_VERTICAL=1 GB_RUN_FANCY_TEMPERING=0 GB_TEMPER_ALL_RUNGS=1 GB_TEMPER_VERTICAL_AT_REFIT=1
 gb b3_lad gb_no_fg_lite --rows 40 "$B3" gb.ntemps=4 "gb.betas=np.array([1,0.5,0.2,0.05])"
+gb b3_lad_ridge gb_no_fg_lite --rows 40 --add gb:gb_ridge_gibbs "$B3" gb.ntemps=4 "gb.betas=np.array([1,0.5,0.2,0.05])"
 gb b3_lad_every1 gb_no_fg_lite --rows 40 "$B3" gb.ntemps=4 "gb.betas=np.array([1,0.5,0.2,0.05])" GB_TEMPER_EVERY_PROPOSES=1
 gb b3_lad_vert gb_no_fg_lite --rows 40 "$B3" gb.ntemps=4 "gb.betas=np.array([1,0.5,0.2,0.05])" GB_TEMPER_VERTICAL=1 GB_RUN_FANCY_TEMPERING=0 GB_TEMPER_ALL_RUNGS=1 GB_TEMPER_VERTICAL_AT_REFIT=1
 gb b3_lad_off gb_no_fg_lite --rows 40 "$B3" gb.ntemps=4 "gb.betas=np.array([1,0.5,0.2,0.05])" GB_INMODEL_OBSERVABLE_EIGEN=off
 # the verification binaries, and the noise
-gb v_default vgb_lite --rows 40
-gb v_lad vgb_lite --rows 40 vgb.ntemps=4 "vgb.betas=np.array([1,0.5,0.2,0.05])"
-gb v_off vgb_lite --rows 40 VGB_INMODEL_OBSERVABLE_EIGEN=off
-gb n_lite noise_only_lite --rows 100
-gb n_sgwb_lite noise_sgwb_lite --rows 100
-gb n_full noise_only --rows 30
-gb n_sgwb_full noise_sgwb --rows 30
+vgb v_default vgb_lite --rows 40
+vgb v_ridge vgb_lite --rows 40 --add vgb:vgb_ridge_gibbs
+vgb v_lad vgb_lite --rows 40 vgb.ntemps=4 "vgb.betas=np.array([1,0.5,0.2,0.05])"
+vgb v_off vgb_lite --rows 40 VGB_INMODEL_OBSERVABLE_EIGEN=off
+vgb n_lite noise_only_lite --rows 100
+vgb n_sgwb_lite noise_sgwb_lite --rows 100
+vgb n_full noise_only --rows 30
+vgb n_sgwb_full noise_sgwb --rows 30
 # the full ladders, on 30 days
 two gb_full gb_no_fg --rows 12 "$B3" general.tobs_target=30*86400.0
 two gb_full_vert gb_no_fg --rows 12 "$B3" general.tobs_target=30*86400.0 GB_TEMPER_VERTICAL=1 GB_RUN_FANCY_TEMPERING=0 GB_TEMPER_ALL_RUNGS=1 GB_TEMPER_VERTICAL_AT_REFIT=1
