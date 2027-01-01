@@ -198,6 +198,8 @@ class LISATDIonTheFly{
         void new_extract_phase(cmplx *M, double *phiR, int N, double *t_arr);
         CUDA_DEVICE
         double get_phase_ref(double t, double *params, int bin_i);
+        CUDA_DEVICE
+        void get_all_light_travel_times(double *ltt, double t);
         // h+ and hx, as complex numbers, are the two weights below times get_strain(t).
         // (Before December 2026: get_hp_hc, one call for the real and one for the imaginary part.)
         CUDA_DEVICE

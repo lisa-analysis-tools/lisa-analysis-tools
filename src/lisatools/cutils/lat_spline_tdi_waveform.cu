@@ -563,6 +563,8 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
     }
 
     bool is_okay = true;
+    double ltt[NLINKS];
+    get_all_light_travel_times(ltt, t);
     for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
     {
         int unit_start = tdi_config->unit_starts[unit_i];
@@ -578,7 +580,7 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
             int combination_link = tdi_config->tdi_link_combinations[unit_start + sub_i];
             if (combination_link != -11)
             {
-                total_delay += orbits->get_light_travel_time(t, combination_link);
+                total_delay += ltt[orbits->get_link_ind(combination_link)];
             }
         }
         double time_rec = t - total_delay;
