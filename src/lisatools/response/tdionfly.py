@@ -1436,13 +1436,18 @@ class TDDenseTDIonTheFly(TDIonTheFly):
         orbits (optional): As in :class:`TDIonTheFly`. Default ``None``
             (equal-arm; the global fit passes its unequal-arm orbits).
         force_backend (str, optional): ``lisatools`` backend flavor.
+        partners (tuple, optional): ``(partner, ratio)``, both ``(num_sub,)``, for harmonics
+            whose ``(-m, -k, -n)`` is in the list as well: harmonic ``partner[s]`` has the
+            amplitude ``ratio[s]`` times the conjugate of the one of ``s``, and is made from
+            the strain of ``s`` instead of evaluating it. ``-1``: no partner; ``-2``: ``s``
+            is the partner of another harmonic. ``None`` (default): every harmonic is evaluated.
 
     Raises:
         RuntimeError: The backend module has no ``TDDenseTDIWaveformWrap``.
     """
 
     def __init__(self, t, sub_offsets, sub_mkn, t_knots, n_knots, phase_coeffs, amp_re, amp_im,
-                 amp_factor=1.0, tdi_config=None, orbits=None, force_backend=None):
+                 amp_factor=1.0, tdi_config=None, orbits=None, force_backend=None, partners=None):
         sub_offsets = np.asarray(sub_offsets.get() if hasattr(sub_offsets, "get") else sub_offsets, dtype=np.int32)
         num_sub = int(sub_offsets[-1])
         super().__init__(1.0, num_sub, n_params=4, tdi_config=tdi_config, orbits=orbits, force_backend=force_backend)
@@ -1468,6 +1473,10 @@ class TDDenseTDIonTheFly(TDIonTheFly):
             self.cpp_orbits, self.cpp_tdi_config, self.n_temp, self.K, num_sub, self.amp_factor,
             self.sub_temp, self.sub_mkn.ravel(), self.n_knots, self.t_knots.ravel(),
             self.phase_coeffs.ravel(), self.amp_re.ravel(), self.amp_im.ravel())
+        if partners is not None and hasattr(self.wave_gen, "set_partners"):    # not in an older module
+            self.partner = xp.ascontiguousarray(xp.asarray(partners[0], dtype=xp.int32))
+            self.partner_ratio = xp.ascontiguousarray(xp.asarray(partners[1], dtype=complex))
+            self.wave_gen.set_partners(self.partner, self.partner_ratio)
 
     def _run(self, params):
         """Run the full kernel; return flat ``(chans, amp, phase, phi_ref)`` buffers.

@@ -437,6 +437,30 @@ class BatchedMoveStockParityTest(unittest.TestCase):
         finite = np.isfinite(logl_p) & (logl_p > -1e299)
         self.assertTrue(finite.any())
         np.testing.assert_allclose(logl_b, logl_p, rtol=1e-12)
+        # the batched route computed six pairs of channels, not nine; nine give the same
+        runtimes = list(move_b._batch_runtime.values())
+        self.assertTrue(runtimes and all(rt["upper"] for rt in runtimes))
+        for rt in runtimes:
+            rt["upper"] = False
+        logl_9, _ = move_b.compute_log_like(coords, supps=supps)
+        np.testing.assert_allclose(logl_b, logl_9, rtol=1e-13)
+
+    def test_symmetric_inverse(self):
+        """Six elements of a symmetric matrix give what nine give, with NaNs and singular pixels."""
+        from lisatools.sensitivity import UPPER_PAIRS, _mat3x3_det_inv, _sym3x3_det_inv
+
+        a = np.random.default_rng(2).normal(size=(3, 3, 50))
+        full = np.einsum("ik...,jk...->ij...", a, a)
+        full[0, 1, 3] = full[1, 0, 3] = np.nan      # zeroed for the inverse, not for the determinant
+        full[2, 2, 4] = np.nan
+        full[:, :, 5] = 0.0
+        det, inv = _mat3x3_det_inv(full, np)
+        det6, inv6 = _sym3x3_det_inv(np.stack([full[i, j] for i, j in UPPER_PAIRS]), np)
+        np.testing.assert_array_equal(det6, det)
+        self.assertTrue(np.isnan(det[3]) and np.isfinite(inv[:, :, 3]).all())
+        for p, (i, j) in enumerate(UPPER_PAIRS):
+            np.testing.assert_array_equal(inv6[p], inv[i, j])
+            np.testing.assert_allclose(inv6[p], inv[j, i], rtol=1e-13)
 
     def test_compute_log_like_parity(self):
         self._log_like_parity("noise_only", ("psd", "galfor"))

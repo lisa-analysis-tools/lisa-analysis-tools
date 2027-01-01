@@ -179,9 +179,13 @@ class LISATDIonTheFly{
         CUDA_DEVICE
         void get_tdi_raw(cmplx *tdi_channels_arr, double *phi_ref, double *params, double *t_arr, int N, int bin_i, int nchannels);
         CUDA_DEVICE
+        void get_tdi_raw_plus_cross(cmplx *plus_arr, cmplx *cross_arr, double *phi_ref, double *params, double *t_arr, int N, int bin_i, int nchannels);
+        CUDA_DEVICE
         void get_tdi_raw_cached(cmplx *tdi_channels_arr, double *phi_ref, double *params, double *t_arr, int N, int bin_i, int nchannels, OrbitsSplineCache *cache);
         CUDA_DEVICE
         void get_tdi_Xf(cmplx *tdi_channels_arr, double *params, double *t_data, int N, int bin_i, int *link_space_craft_rec, int *link_space_craft_em, Vec k, Vec u, Vec v);
+        CUDA_DEVICE
+        void get_tdi_plus_cross_single(cmplx *plus, cmplx *cross, double t, double *params, Vec k, Vec u, Vec v, int *link_space_craft_rec, int *link_space_craft_em, int bin_i);
         CUDA_DEVICE
         void get_tdi_Xf_single(cmplx *tdi_channel, double t, double *params, Vec k, Vec u, Vec v, int *link_space_craft_rec, int *link_space_craft_em, int bin_i);
         CUDA_DEVICE

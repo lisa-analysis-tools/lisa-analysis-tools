@@ -88,11 +88,7 @@ class Vec {
   CUDA_DEVICE
   // Non-const version: Allows modification of elements
   Vec operator/(double val) {
-    Vec out(0., 0., 0.);
-    out.x = this->x / val;
-    out.y = this->y / val;
-    out.z = this->z / val;
-    return out;
+    return *this * (1.0 / val);
   }
 
   CUDA_DEVICE
@@ -166,9 +162,14 @@ class Orbits {
 
   CUDA_DEVICE int get_window(double t, double t0, double dt, int N);
   CUDA_DEVICE Vec get_normal_unit_vec(double t, int link);
-  CUDA_DEVICE double interpolate(double t, double* in_arr, double t0, double dt,
-                                 int window, int major_ndim, int major_ind,
-                                 int ndim, int pos);
+  CUDA_DEVICE bool get_place(double t, double t0, double dt, int N, int* window,
+                             double* part);
+  CUDA_DEVICE double interpolate(double part, double* in_arr, int window,
+                                 int major_ndim, int major_ind, int ndim,
+                                 int pos);
+  // These two leave the result as it is and return false if t is not on the grid
+  CUDA_DEVICE bool find_light_travel_time(double* ltt, double t, int link);
+  CUDA_DEVICE bool find_pos(Vec* x, double t, int sc);
   CUDA_DEVICE int get_link_ind(int link);
   CUDA_DEVICE int get_sc_ind(int sc);
   CUDA_DEVICE double get_light_travel_time(double t, int link);

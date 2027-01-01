@@ -90,11 +90,19 @@ class TDDenseTDIWaveform : public LISATDIonTheFly{
     double *phase_coeffs;// (n_temp, K - 1, 3, 8)
     double *amp_re;      // (num_sub, K - 1, 4)
     double *amp_im;      // (num_sub, K - 1, 4)
+    // The harmonic (-m, -k, -n) has the phase -Phi and an amplitude that is a constant times the
+    // conjugate of the one of (m, k, n). So its strain is this constant times the conjugate strain.
+    // sub_partner[s]: the partner that is made together with s, -1: none, -2: s is such a partner.
+    // nullptr: every harmonic is evaluated.
+    int *sub_partner;    // (num_sub,)
+    cmplx *partner_ratio;// (num_sub,)
 
     CUDA_CALLABLE_MEMBER
     TDDenseTDIWaveform(Orbits* orbits_, TDIConfig *tdi_config_, int n_temp_, int K_, int num_sub_,
         double amp_factor_, int *sub_temp_, int *sub_mkn_, int *n_knots_, double *t_knots_,
-        double *phase_coeffs_, double *amp_re_, double *amp_im_): LISATDIonTheFly(orbits_, tdi_config_, 0, 1, 2, 3){
+        double *phase_coeffs_, double *amp_re_, double *amp_im_, int *sub_partner_ = nullptr,
+        cmplx *partner_ratio_ = nullptr): LISATDIonTheFly(orbits_, tdi_config_, 0, 1, 2, 3){
+        sub_partner = sub_partner_; partner_ratio = partner_ratio_;
         n_temp = n_temp_; K = K_; num_sub = num_sub_; amp_factor = amp_factor_;
         sub_temp = sub_temp_; sub_mkn = sub_mkn_; n_knots = n_knots_; t_knots = t_knots_;
         phase_coeffs = phase_coeffs_; amp_re = amp_re_; amp_im = amp_im_;
