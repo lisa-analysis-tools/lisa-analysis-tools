@@ -496,8 +496,8 @@ cmplx TDDenseTDIWaveform::strain_term(int s, int b, int seg, double t, double *P
     double cr = ar[0] + dx * (ar[1] + dx * (ar[2] + dx * ar[3]));
     double ci = ai[0] + dx * (ai[1] + dx * (ai[2] + dx * ai[3]));
     double ph = sub_mkn[3 * s] * Phi3[0] + sub_mkn[3 * s + 1] * Phi3[1] + sub_mkn[3 * s + 2] * Phi3[2];
-    double cph = cos(ph);
-    double sph = sin(ph);
+    double sph, cph;
+    wdm_sincos(ph, &sph, &cph);
     // amp_factor * c * exp(-i ph)
     return cmplx(amp_factor * (cr * cph + ci * sph), amp_factor * (ci * cph - cr * sph));
 }
@@ -907,8 +907,8 @@ static CUDA_DEVICE void wdm_lookup_sum_point(const WDMLookupSumArgs &A, int s, i
         int td[4];
         double wd[4];
         if (!wdm_table_fdot_axis(A.tab, fdot, td, wd)) continue;   // off the fdot axis: every layer 0
-        double cph = cos(ph);
-        double sph = sin(ph);
+        double sph, cph;
+        wdm_sincos(ph, &sph, &cph);
         int ms = (int)(f / A.layer_df);                  // truncation, as numpy .astype(int)
         double *out_rc = &A.out[((size_t)row * A.nch + ch) * n_m * (size_t)A.Nt];
         for (int dm = -A.num_m_layers; dm <= A.num_m_layers; dm += 1)
