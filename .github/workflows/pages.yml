@@ -66,6 +66,13 @@ jobs:
           python -m pip install "lisaanalysistools[doc,sampling]" mpi4py   # it is there already; this adds the extras
       - name: Run the code of the first pages
         run: python LISAanalysistools/docs/run_pages.py
+      - name: TRIAL, the cluster page with Open MPI
+        if: ${{ !cancelled() }}
+        run: bash LISAanalysistools/trial_cluster_page.sh
+      - name: TRIAL, does the second estimation stage of all_sources run
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: python LISAanalysistools/trial_second_stage.py
       - name: Get the tutorials
         id: tutorials
         if: ${{ !cancelled() }}
