@@ -24,7 +24,7 @@ static CUDA_DEVICE inline void sobbh_lookup_atomic_add(double *p, double v)
 static CUDA_DEVICE void sobbh_lookup_point(const SOBBHLookupArgs &A, int r, int n,
     double *dh, double *hh, unsigned long long *n_drop, unsigned long long *n_look)
 {
-    const double two_pi = 6.283185307179586476925286766559;
+    const double inv_two_pi = 1.0 / 6.283185307179586476925286766559;
     const int nch = A.nch;
     double t = A.t0 + (double)n * A.layer_dt;
 
@@ -54,8 +54,8 @@ static CUDA_DEVICE void sobbh_lookup_point(const SOBBHLookupArgs &A, int r, int 
         double p, p1, p2;
         wdm_spline_derivs(&A.ph_y[off], &A.ph_c1[off], &A.ph_c2[off], &A.ph_c3[off], seg, dx, &p, &p1, &p2);
         double ph = p + ref;
-        double fc = (p1 + ref1) / two_pi;
-        double fdc = (p2 + ref2) / two_pi;
+        double fc = (p1 + ref1) * inv_two_pi;
+        double fdc = (p2 + ref2) * inv_two_pi;
         if (fc < 0.0)        // cos is even: mirror to positive frequency
         {
             ph = -ph;
