@@ -572,7 +572,9 @@ def band_restricted_priors_in(priors_in_global: dict, use_cupy=False) -> dict:
 
     from eryn.prior import UniformDistribution
 
-    src = deepcopy(priors_in_global)
+    from ...sampling.gb_two_groups import without_groups
+
+    src = deepcopy(without_groups(priors_in_global, use_cupy))
     out = {}
     for key, dist in src.items():
         if key in ("f0", "fdot", "Mc", ("f0", "Mc"), ("f0", "fdot")):

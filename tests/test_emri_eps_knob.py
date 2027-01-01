@@ -67,12 +67,12 @@ class KwargNamePinTest(unittest.TestCase):
 
 
 class SettingsFieldTest(unittest.TestCase):
-    def test_default_is_none(self):
+    def test_default(self):
         from lisatools.globalfit.stock.erebor.emri import EMRISettings
 
         env = {k: v for k, v in os.environ.items() if k != "EMRI_EPS"}
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertIsNone(EMRISettings().eps)
+            self.assertEqual(EMRISettings().eps, 1e-5)
 
     def test_explicit_kwarg(self):
         from lisatools.globalfit.stock.erebor.emri import EMRISettings
@@ -379,7 +379,7 @@ class EnvKnobSubprocessTest(unittest.TestCase):
             env["EMRI_EPS"] = eps_env
             env["WANT_EPS"] = eps_env
         else:
-            env.pop("WANT_EPS", None)
+            env["WANT_EPS"] = "1e-5"            # the default
         out = subprocess.run(
             [sys.executable, "-c", self.CODE], env=env,
             capture_output=True, text=True, timeout=900,
@@ -388,7 +388,7 @@ class EnvKnobSubprocessTest(unittest.TestCase):
         self.assertIn("EMRI_EPS_OK", out.stdout)
 
     def test_env_set(self):
-        self._run("1e-3")
+        self._run("1e-4")
 
     def test_env_unset(self):
         self._run(None)

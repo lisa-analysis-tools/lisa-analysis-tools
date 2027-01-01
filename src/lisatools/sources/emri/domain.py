@@ -20,7 +20,7 @@ sampler safe:
   (``-inf``) outside the domain before any waveform is attempted.
 
 ``few`` is imported when a function here needs it
-(:mod:`lisatools.sources.emri._few`), so importing this module does not require it.
+(:mod:`lisatools.sources.emri.few_interface`), so importing this module does not require it.
 """
 
 from __future__ import annotations
@@ -30,42 +30,13 @@ import contextlib
 import numpy as np
 
 from ...utils.exceptions import WaveformDomainError
-from ._few import import_few
+from .few_interface import FEW_DOMAIN_ERROR_PATTERNS, domain_coordinates, off_grid_exceptions
 
 __all__ = [
     "FEW_DOMAIN_ERROR_PATTERNS",
     "few_domain_guard",
     "emri_kerr_domain_mask",
 ]
-
-#: Substrings identifying FEW's out-of-domain ``ValueError``/``AssertionError``
-#: messages (``few.utils.baseclasses.sanity_check_init`` and the
-#: ``few.trajectory.ode`` ``isvalid_*`` checks).
-FEW_DOMAIN_ERROR_PATTERNS = (
-    "out of bounds",  # trajectory/interpolant isvalid_* checks (p, e, a, x)
-    "outside of our domain of validity",  # sanity_check_init (a, p0, e0)
-    "too close to the separatrix",  # sanity_check_init NaN forward map
-    "not allowed",  # Schwarzschild e0 > 0.75
-    "not physical",  # e0 < 0
-    "Initial p0 is too large",  # Schwarzschild outer p0 bound
-    # CubicSplineInterpolant: near-plunge trajectory with < 3 sparse points —
-    # too short for the batched tridiagonal spline solve (the GPU cusparse
-    # kernel requires m >= 3 and would otherwise hard-exit the process).
-    "must have length greater than 2",
-)
-
-
-def _few_off_grid_exceptions():
-    """FEW's typed off-grid trajectory exception classes, as an ``except`` tuple.
-
-    Returns an empty tuple — which
-    ``except`` treats as "match nothing" — when ``few`` is unavailable, so the
-    guard degrades to the message-pattern path.
-    """
-    try:
-        return (import_few("few.utils.exceptions").TrajectoryOffGridException,)
-    except (ImportError, AttributeError):
-        return ()
 
 
 @contextlib.contextmanager
@@ -107,7 +78,7 @@ def few_domain_guard():
     """
     try:
         yield
-    except _few_off_grid_exceptions() as exc:
+    except off_grid_exceptions() as exc:
         # Typed off-grid signal from FEW: a domain error by construction, so no
         # message match is needed (the p lower boundary — a valid inspiral end
         # — is handled inside FEW and never reaches here).
@@ -149,10 +120,6 @@ def emri_kerr_domain_mask(a, p0, e0, xI=1.0):
             ok = emri_kerr_domain_mask(np.array([0.5, 0.99]), np.array([12.0, 2.0]),
                                        np.array([0.3, 0.3]), xI=1.0)
     """
-    get_separatrix = import_few("few.utils.geodesic").get_separatrix
-    kerrecceq = import_few("few.utils.mappings.kerrecceq")
-    DELTAPMIN, kerrecceq_forward_map = kerrecceq.DELTAPMIN, kerrecceq.kerrecceq_forward_map
-
     a, p0, e0 = np.broadcast_arrays(
         np.atleast_1d(np.asarray(a, dtype=float)),
         np.atleast_1d(np.asarray(p0, dtype=float)),
@@ -170,20 +137,13 @@ def emri_kerr_domain_mask(a, p0, e0, xI=1.0):
 
     u = np.full(a.shape, np.nan)
     w = np.full(a.shape, np.nan)
-    psep = np.full(a.shape, np.inf)
+    p_min = np.full(a.shape, np.inf)
     # Off-grid corners produce NaNs via log/sqrt of negatives — expected here.
     with np.errstate(all="ignore"):
-        grid_coords = kerrecceq_forward_map(
-            a_sign[ok], p0[ok], e0[ok], np.full(int(ok.sum()), xI_in)
-        )
-        u[ok] = grid_coords[0]
-        w[ok] = grid_coords[1]
-        asign = np.sign(a_sign[ok])
-        asign[asign == 0] = 1.0
-        psep[ok] = get_separatrix(np.abs(a_sign[ok]), e0[ok], asign * xI_in)
+        u[ok], w[ok], p_min[ok] = domain_coordinates(a_sign[ok], p0[ok], e0[ok], xI_in)
 
     ok &= ~np.isnan(u)
     ok &= u <= 1.000001
     ok &= (w >= -1e-6) & (w <= 1.000001)
-    ok &= p0 >= psep + 2.0 * DELTAPMIN
+    ok &= p0 >= p_min
     return ok

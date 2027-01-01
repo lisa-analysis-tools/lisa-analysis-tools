@@ -10,9 +10,8 @@ factors come from :meth:`_CholCache.take` instead of a direct
 ``_compute_proposal_cholesky`` call. ``_ensure_proposal_tables`` runs
 :meth:`_CholCache.due` / :meth:`_CholCache.refresh` once per proposal, and
 ``_run_in_model_repeats`` calls :meth:`_CholCache.retrack` at the end of each
-block. The 9mo/12mo launchers set ``GB_CHOL_CACHE=1``,
-``GB_CHOL_CACHE_EVERY=40``, ``GB_CHOL_CACHE_TOL=5`` and
-``GB_INFOMAT_PER_BLOCK=1``.
+block. The stock fits set both switches from the settings ``gb.chol_cache`` and
+``gb.infomat_per_block``; the names above are their environment knobs.
 
 Public entry points: :func:`chol_cache_enabled`, :func:`source_uid_enabled`,
 :func:`new_source_uids` (the per-source IDs issued by the GB moves) and
@@ -60,9 +59,9 @@ its source through every path that moves or relabels a GB leaf:
 * RJ birth: a new ID; death: the ID is retired (``_rj_flip_uids``);
   replace: a new ID (``_replace_uids``) -- it is a different source;
 * in-model moves change coords, not rows: the ID stays;
-* vertical (all-rungs) and tempering swaps relabel a ROW's rung/walker
-  (``BandSorter.exchange_cell_labels*``): the ID is a column of that row, so
-  it moves with the source by construction;
+* vertical and tempering swaps relabel a ROW's rung/walker
+  (``BandSorter.relabel_cells_batch`` / ``exchange_cell_labels``): the ID is a
+  column of that row, so it moves with the source by construction;
 * the write-back repack places each row's ID where its coords land
   (``GBSpecialBase._write_back_uids``);
 * GFState copies, the multi-rank walker slices and merges, the head's block
@@ -72,8 +71,8 @@ its source through every path that moves or relabels a GB leaf:
 IDs are unique for the lifetime of the process and, with overwhelming
 probability, across ranks and restarts (:func:`new_source_uids`: a random
 per-process prefix over a counter). They are NOT stored in the HDF5 store
-(``GBState.storage_arrays`` does not list them); a mid-iteration checkpoint
-pickles the state and so keeps them, which is harmless. The ID of a source
+(``GBState.storage_arrays`` does not list them); a restarted process issues new
+ones. The ID of a source
 that changes walker (a tempering walker permutation) is a new key in the new
 walker: computed once there.
 
@@ -130,19 +129,22 @@ rest of the run (one WARNING with the traceback) and the move falls back to
 computing every block's factors directly, as if the cache were off.
 
 The lookup Gram engine came in together with the cache, so the failure path
-also unsets ``SIGHET_INFOMAT_ENGINE`` and the direct factors go back to the
-validated route (sig-het second differences with slots). This has to be an
-environment change: GBGPU's ``GBSignalHetComputations.information_matrix``
-reads ``SIGHET_INFOMAT_ENGINE`` from ``os.environ`` on every call and has no
-argument or attribute that selects the route. The change is process-wide, so
-it is logged once at WARNING; it also applies to every other move and every
-other cache on the rank (their later refreshes go through the chunked
-delegate).
+also switches it off and the direct factors go back to the validated route
+(sig-het second differences with slots). GBGPU's
+``GBSignalHetComputations.information_matrix`` reads ``SIGHET_INFOMAT_ENGINE``
+from ``os.environ`` on every call and has no argument that selects the route.
+The setting ``sighet_infomat_engine`` is therefore shown to it in the
+environment for the length of each call (:func:`infomat_engine_env`), and the
+failure path both unsets the variable and makes that function show
+``default`` from then on. The change is process-wide, so it is logged once at
+WARNING; it also applies to every other move and every other cache on the rank
+(their later refreshes go through the chunked delegate).
 
 Knobs (environment)
 -------------------
-``GB_CHOL_CACHE`` (default ``0``)
-    ``1`` turns the cache on; read by the move's gate on every call.
+``GB_CHOL_CACHE`` (setting ``gb.chol_cache``; on by default in the stock fits)
+    ``1`` turns the cache on. A GB move built without the setting reads it on every
+    call, and there unset means off.
 ``GB_CHOL_CACHE_EVERY`` (default ``40``)
     Refresh period in proposes (40 proposes x ~25 repeats is ~1000 in-model
     steps). Minimum 1.
@@ -202,6 +204,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from contextlib import contextmanager
 from typing import NamedTuple, Optional
 
 import numpy as np
@@ -210,8 +213,8 @@ from ...utils.utility import asnumpy, get_array_module
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["chol_cache_enabled", "get_chol_cache", "new_source_uids",
-           "source_uid_enabled"]
+__all__ = ["chol_cache_enabled", "get_chol_cache", "infomat_engine_env",
+           "new_source_uids", "source_uid_enabled"]
 
 #: Defaults of the ``GB_CHOL_CACHE_*`` knobs (see the module docstring).
 DEFAULT_EVERY = 40
@@ -231,6 +234,9 @@ _REPORT_EVERY_BLOCKS = 500
 #: GBGPU's info-matrix route selector, unset when a cache fails.
 _INFOMAT_ENGINE_ENV = "SIGHET_INFOMAT_ENGINE"
 
+#: True once a cache failed: the lookup engine is off for the rest of the run.
+_INFOMAT_ENGINE_FAILED = False
+
 #: Per-process registry: one :class:`_CholCache` per key (see the module
 #: docstring for why this is module-level rather than on the move).
 _CHOL_CACHES: dict = {}
@@ -242,17 +248,48 @@ _UID_COUNTER_BITS = 32
 _UID_STATE = {"pid": None, "prefix": 0, "next": 0}
 
 
-def chol_cache_enabled() -> bool:
-    """Return whether the proposal-factor cache is switched on.
+@contextmanager
+def infomat_engine_env(comp):
+    """Show GBGPU the information-matrix engine the run's settings chose.
 
-    Reads ``GB_CHOL_CACHE`` from the environment on every call (default
-    ``"0"``; only ``"1"`` turns it on). Called by
-    ``GBSpecialBase._chol_cache`` and by the per-source ID hooks of the GB
-    moves.
+    ``build_sighet_engine`` stores the setting ``sighet_infomat_engine`` on the comp;
+    GBGPU reads it from the environment at every ``information_matrix`` call. This sets
+    the variable for the length of one call and puts the old value back. A comp without
+    the attribute (built by hand) leaves the environment alone.
+
+    Args:
+        comp: The GB comp whose ``information_matrix`` is about to be called.
+    """
+    engine = getattr(comp, "infomat_engine", None)
+    if engine is None:
+        yield
+        return
+    before = os.environ.get(_INFOMAT_ENGINE_ENV)
+    os.environ[_INFOMAT_ENGINE_ENV] = "default" if _INFOMAT_ENGINE_FAILED else engine
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop(_INFOMAT_ENGINE_ENV, None)
+        else:
+            os.environ[_INFOMAT_ENGINE_ENV] = before
+
+
+def chol_cache_enabled(move=None) -> bool:
+    """Return whether the proposal-factor cache is switched on for ``move``.
+
+    ``move.chol_cache`` (the setting ``gb.chol_cache``, handed over by the stock
+    builder) decides. A move without it reads ``GB_CHOL_CACHE`` from the
+    environment on every call (default ``"0"``; only ``"1"`` turns the cache on).
+    Called by ``GBSpecialBase._chol_cache`` and by the per-source ID hooks of the
+    GB moves.
 
     Returns:
-        bool: True when ``GB_CHOL_CACHE=1``.
+        bool: Whether the cache is on.
     """
+    setting = getattr(move, "chol_cache", None)
+    if setting is not None:
+        return bool(setting)
     return os.environ.get("GB_CHOL_CACHE", "0") == "1"
 
 
@@ -274,8 +311,7 @@ def new_source_uids(n: int) -> np.ndarray:
     """Issue ``n`` fresh per-source IDs.
 
     Unique for the lifetime of the process. Across the ranks of a run (each
-    issues its own births) and across restarts (a mid-iteration checkpoint
-    brings the previous process's IDs back) they differ by their random
+    issues its own births) and across restarts they differ by their random
     prefix: two processes collide only if they drew the same 31-bit prefix.
     The prefix is redrawn in a forked child and when the counter runs out.
     The prefix comes from ``os.urandom``, so drawing IDs never consumes a
@@ -867,8 +903,12 @@ class _CholCache:
             "%s: [GB_CHOL_CACHE] DISABLED after an error in %s (%r); every "
             "block computes its own factors from here on (cache %r).",
             name, where, exc, self.key, exc_info=exc)
+        global _INFOMAT_ENGINE_FAILED
         engine = os.environ.pop(_INFOMAT_ENGINE_ENV, None)
-        if engine is not None:
+        if engine is None and move is not None and not _INFOMAT_ENGINE_FAILED:
+            engine = getattr(getattr(move, "gb_wdm_comp", None), "infomat_engine", None)
+        _INFOMAT_ENGINE_FAILED = True
+        if engine not in (None, "", "default"):
             logger.warning(
                 "%s: [GB_CHOL_CACHE] unset %s=%r for the rest of the run, "
                 "process-wide: direct factors go back to the sig-het "

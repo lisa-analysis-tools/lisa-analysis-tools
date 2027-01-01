@@ -4,8 +4,8 @@ The small, deduplicated versions of the blocks every settings file used to
 copy-paste: compute-backend detection, WDM-grid derivation, and TDI-channel
 bookkeeping, plus the default per-leaf tempering ladder and inner-move stack
 of the single-source (MBH / EMRI / SOBBH) branches. All pure functions over
-plain values — nothing here touches data files or GPUs beyond an import
-probe.
+plain values — nothing here touches data files, or GPUs beyond the question
+whether there is one.
 
 Pipeline position: :meth:`EreborFit.make_general_settings
 <lisatools.globalfit.stock.erebor.fit.EreborFit.make_general_settings>` calls
@@ -20,25 +20,51 @@ and branch preps call :func:`default_source_ladder` and
 
 from __future__ import annotations
 
+import functools
+import logging
 import math
 import typing
 
+import numpy as np
+
 from lisatools.domains import WDMSettings
 from lisatools.sensitivity import tdi_generation_from_channel
+from lisatools.utils.device import no_gpu_reason
+
+logger = logging.getLogger(__name__)
 
 
+@functools.lru_cache(maxsize=1)
 def cupy_available() -> bool:
-    """True when cupy imports — the same probe the settings files used.
+    """True when cupy imports and has a GPU. Without a GPU it warns, once per process.
 
     Used for ``use_gpu=None`` (auto) in :func:`resolve_compute`; the launchers
     set ``USE_GPU=1``, so it is not consulted in production.
     """
     try:
         import cupy  # noqa: F401
-
-        return True
-    except (ModuleNotFoundError, ImportError):
+    except ImportError:
         return False
+    reason = no_gpu_reason()
+    if reason:
+        logger.warning(
+            "CuPy is installed, but there is no GPU to use (%s). The fit runs on the CPU. "
+            "USE_GPU=0 chooses the CPU without this message.", reason,
+        )
+    return not reason
+
+
+def _numpy_for_gb_moves() -> None:
+    """Give the moves of galactic binaries NumPy if CuPy is installed but has no GPU.
+
+    They make many arrays with the module-level name ``cp``, which is CuPy wherever it can be
+    imported. Without a GPU no fit of this process can use that.
+    """
+    from lisatools.globalfit.moves import gbbands, gbspecialstretch
+
+    for module in (gbbands, gbspecialstretch):
+        if module.gpu_available and no_gpu_reason():
+            module.cp = np
 
 
 # GPU_BACKEND values that mean "pick the CUDA wheel that matches this
@@ -132,6 +158,7 @@ def resolve_compute(
     if use_gpu is None:
         use_gpu = cupy_available()
     if not use_gpu:
+        _numpy_for_gb_moves()
         return None, "cpu"
     gpus = list(gpus) if gpus is not None else [0]
     return gpus, resolve_gpu_backend(gpu_backend)

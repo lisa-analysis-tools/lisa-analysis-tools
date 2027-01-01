@@ -359,7 +359,7 @@ def _reclaim():
     gc.collect()
 
 
-def _build_fit(store_dir, inject, nwalkers=NWALKERS):
+def _build_fit(store_dir, inject, nwalkers=NWALKERS, iterations=ITERATIONS):
     """The ONE build recipe both the in-process and the child path use."""
     from lisatools.globalfit.stock import erebor
 
@@ -368,14 +368,14 @@ def _build_fit(store_dir, inject, nwalkers=NWALKERS):
         nwalkers=nwalkers, ntemps=2, data_mode="synthetic",
         file_store_dir=store_dir, make_diagnostic_plots=False,
     )
-    fit.general.num_iterations = ITERATIONS
+    fit.general.num_iterations = iterations
     fit.general.random_seed = SEED
     if inject:
         fit.general.gb_injection_params = INJECTION
     return fit
 
 
-def _world_probe(size, store_dir, inject, nwalkers=NWALKERS):
+def _world_probe(size, store_dir, inject, nwalkers=NWALKERS, iterations=ITERATIONS):
     """Run ``size`` ranks over the fake world; return ``{rank: probe dict}``.
 
     Module level on purpose: the unittest path and the ``--arm`` child path must
@@ -390,7 +390,7 @@ def _world_probe(size, store_dir, inject, nwalkers=NWALKERS):
     from lisatools.globalfit.run import GlobalFit
 
     def fn(rank, comm):
-        fit = _build_fit(store_dir, inject, nwalkers)
+        fit = _build_fit(store_dir, inject, nwalkers, iterations)
         layout = prepare_rank(fit, comm)
         fit.build()
         gf = GlobalFit(fit, comm)
@@ -527,7 +527,8 @@ class MultiRankGBSmokeTest(unittest.TestCase):
         self.assertLess(_rss_gb(), budget,
                         f"GB smoke exceeded the {budget} GB budget")
 
-    def _run_world(self, size, env=None, subdir=None, inject=False, nwalkers=NWALKERS):
+    def _run_world(self, size, env=None, subdir=None, inject=False, nwalkers=NWALKERS,
+                   iterations=ITERATIONS):
         """In-process world. ``{rank: probe dict}`` plus two string keys.
 
         ``out["log"]`` is every ``lisatools`` log message the world emitted and
@@ -545,7 +546,7 @@ class MultiRankGBSmokeTest(unittest.TestCase):
         logging.getLogger("lisatools").addHandler(capture)
         started = time.time()
         try:
-            out = _world_probe(size, os.path.join(self.tmpdir, store), inject, nwalkers)
+            out = _world_probe(size, os.path.join(self.tmpdir, store), inject, nwalkers, iterations)
         finally:
             logging.getLogger("lisatools").removeHandler(capture)
             _reclaim()
@@ -687,7 +688,10 @@ class MultiRankGBSmokeTest(unittest.TestCase):
         # and only TWO fits are built in this process (a third would not fit
         # the 5 GB budget).
         with mock.patch.object(GBSpecialBase, "_replica_apply_sync", _spy):
-            out = self._run_world(2, inject=True, nwalkers=1)
+            # 20 iterations: births are random, and the draws of the two rank threads come from
+            # one stream in any order, so no seed fixes them. After 2 iterations the binary had
+            # not been born yet in 13 of 59 runs. An iteration takes 0.1 s, the first one 25 s.
+            out = self._run_world(2, inject=True, nwalkers=1, iterations=20)
         self.assertEqual((out[0]["role"], out[1]["role"]), ("head", "compute"))
         for line in out["log"].splitlines():
             if "[GB_REPLICA" in line:

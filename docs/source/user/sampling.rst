@@ -15,6 +15,10 @@ Priors
     :exclude-members: AmplitudeFrequencySNRPrior, AmplitudeFromSNR, GBPriorWrap, map_input, log_det_J
 
 .. automodule:: lisatools.sampling.f0_mchirp_prior
+
+.. automodule:: lisatools.sampling.gb_two_groups
+    :members:
+    :show-inheritance:
     :members:
     :show-inheritance:
 
@@ -76,7 +80,7 @@ Inner moves (``lisatools.sampling.moves``)
 
 The inner moves of the MBH / EMRI / SOBBH add/remove moves: the eigen-axis move with a
 wider-step share, the cross-walker difference jump, and the MBH sky-mode hops with the
-LISA-frame proposal map (``MBH_PROPOSAL_FRAME=lisa`` in the production launchers).
+LISA-frame proposal map (``MBH_PROPOSAL_FRAME=lisa``, the default).
 
 .. automodule:: lisatools.sampling.moves.eigenjumpmix
     :members:

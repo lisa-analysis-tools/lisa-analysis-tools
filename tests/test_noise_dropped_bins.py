@@ -2,7 +2,7 @@
 
 The noise model diverges at zero frequency. On the grids of the fits, the bins it takes away
 are the ones at zero frequency, and with the exact ("fold") noise of the WDM domain the
-layer above them too. The stock band of ``all_sources`` starts at that layer.
+layer above them too. The ready-made fits start one layer higher (``test_min_freq_env_shadow.py``).
 """
 
 import logging

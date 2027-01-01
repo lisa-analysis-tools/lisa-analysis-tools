@@ -1003,28 +1003,29 @@ class KnobTest(unittest.TestCase):
             self.assertFalse(mv._eigen_axis_acc_tune())
             self.assertEqual(mv._eigen_axis_acc_bounds()[2], 1.5)
 
-    def test_settings_fields_default_off_and_read_the_env(self):
+    def test_settings_fields_default_on_and_read_the_env(self):
         from lisatools.globalfit.stock.erebor.emri import EMRISettings
         from lisatools.globalfit.stock.erebor.mbh import MBHSettings
         from lisatools.globalfit.stock.erebor.sobbh import SOBBHSettings
 
-        for cls, b in ((EMRISettings, "EMRI"), (MBHSettings, "MBH"), (SOBBHSettings, "SOBBH")):
+        for cls, b, de in ((EMRISettings, "EMRI", 0.2), (MBHSettings, "MBH", 0.1),
+                           (SOBBHSettings, "SOBBH", 0.2)):
             with self.subTest(branch=b), _env():
                 s = cls()
                 self.assertEqual((s.eigen_axis_acc_log, s.eigen_axis_acc_tune, s.de_jump_mix),
-                                 (False, False, 0.0))
+                                 (True, True, de))
                 self.assertEqual((s.eigen_axis_acc_min, s.eigen_axis_acc_max,
                                   s.eigen_axis_acc_factor, s.de_jump_mode_frac), (0.1, 0.5, 2.0, 0.5))
             with self.subTest(branch=b, env=True), _env(**{
-                    f"{b}_EIGEN_AXIS_ACC_TUNE": "1", f"{b}_DE_JUMP_MIX": "0.2",
+                    f"{b}_EIGEN_AXIS_ACC_TUNE": "0", f"{b}_DE_JUMP_MIX": "0.35",
                     f"{b}_DE_JUMP_MODE_FRAC": "0.3"}):
                 s = cls()
-                self.assertTrue(s.eigen_axis_acc_tune)
-                self.assertEqual((s.de_jump_mix, s.de_jump_mode_frac), (0.2, 0.3))
+                self.assertFalse(s.eigen_axis_acc_tune)
+                self.assertEqual((s.de_jump_mix, s.de_jump_mode_frac), (0.35, 0.3))
                 from lisatools.globalfit.stock.erebor.common import inner_move_kwargs
 
                 kw = inner_move_kwargs(s)
-                self.assertEqual((kw["de_jump_mix"], kw["de_jump_mode_frac"]), (0.2, 0.3))
+                self.assertEqual((kw["de_jump_mix"], kw["de_jump_mode_frac"]), (0.35, 0.3))
 
     def test_the_stock_build_stamps_the_fields(self):
         from lisatools.globalfit.stock.erebor.source_runtime import (

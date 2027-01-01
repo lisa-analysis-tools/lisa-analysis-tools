@@ -76,6 +76,11 @@ renaming `SERIES` in `runs.py` means adding the new tag there too.
 `build.py --check` exits 1 when a committed launcher differs from what the
 table + template build (the test suite runs it too).
 
+An export that only repeats the library default is left out: the comment
+`# KNOB=value is the library default and not exported here.` marks its place. It can
+still be set on the launch line (`KNOB=value ./scripts/flagship/submit_gf_<run>.sh`);
+for one run, use `extra_exports` in `runs.py`.
+
 ## Launching
 
 From the LAT root, on the cluster: `./scripts/flagship/submit_gf_<run>.sh`
@@ -126,6 +131,7 @@ npz must land at `${STORE_DIR}/warmstart/<parent dirname>_refereed.npz`).
 
 * DRIFT -- each committed launcher equals `build.py`'s output.
 * IDENTITY -- the flagship 9mo == `scripts/fstat_proposal/submit_gf_9mo_v9.sh`
+  (without the exports listed in the test, which only repeat a library default)
   in every line bash executes (exports, assignments, control flow, heredoc
   preflights, SBATCH directives, the dispatch argv), except three stale
   operator-hint lines listed in the test.

@@ -287,7 +287,7 @@ class GeneralSettings(Settings):
     :meth:`GeneralSetup.init_setup` for the checks). The stock fits expose
     this block as ``fit.general`` (a subclass whose defaults resolve from env
     knobs named after the field: ``NUM_ITERATIONS``, ``NWALKERS``,
-    ``BACKUP_ITER``, ``MIDIT_CHECKPOINT``, ``VERBOSE``, ``PROGRESS``, ...) and
+    ``BACKUP_ITER``, ``VERBOSE``, ``PROGRESS``, ...) and
     add run fields of their own (``data_mode``, ``coarse_Q``,
     ``make_diagnostic_plots``, ``plot_iterations``, ...).
 
@@ -326,11 +326,6 @@ class GeneralSettings(Settings):
             of the store (``None``, the dataclass default, means every save;
             the stock default is 1; the 9mo/12mo launchers export
             ``BACKUP_ITER=10``).
-        midit_checkpoint: Arm the mid-iteration checkpoint
-            (:mod:`lisatools.globalfit.midit_checkpoint`) on the head. Default
-            ``True``; the 9mo/12mo launchers export ``MIDIT_CHECKPOINT=0``.
-        midit_checkpoint_min_interval: Minimum seconds between checkpoint
-            writes. Default 600.
         hot_rows_every: Keep only every so many-th row of the hot temperatures
             of a large branch (``gb``), and always the latest, which the run
             needs to go on. The cold chain has every row. Default 1 (every
@@ -417,16 +412,6 @@ class GeneralSettings(Settings):
     domain_settings: Optional[DomainSettingsSpec] = None
     random_seed: int | None = None
     backup_iter: int | None = None
-    # Mid-iteration checkpointing (preemption protection): persist the
-    # in-memory state at sub-iteration boundaries (between a combine
-    # stage's moves; between PE leaves) so a killed job resumes from the
-    # newest snapshot instead of losing the whole iteration. See
-    # lisatools.globalfit.midit_checkpoint for the resume semantics.
-    midit_checkpoint: bool = True
-    # Minimum seconds between checkpoint writes (the worst-case overhead
-    # is one state pickle per interval; raise it for runs with very large
-    # states, e.g. full-galaxy GB fits).
-    midit_checkpoint_min_interval: float = 600.0
     # Keep the hot temperatures of a large branch only every so many rows, and
     # the latest (row_storage). 1 keeps every row; 10 is good for long runs.
     hot_rows_every: int = 1
@@ -584,7 +569,7 @@ class GeneralSetup(Setup, GeneralSettings):
         """Resolve deferred noise-model specs and record the model identity.
 
         Variant ``finalize_general`` code runs before the data are processed,
-        so it cannot know the data epoch. Two deferred spellings — carrying
+        so it cannot know the data epoch. These deferred spellings — carrying
         only plain scalars/paths on the settings tree — are resolved here,
         where ``data_t0`` is authoritative:
 
@@ -592,6 +577,10 @@ class GeneralSetup(Setup, GeneralSettings):
           ``"ltts_stride"``): replaced by a
           :class:`~lisatools.sensitivity.LinkDelayTable` read from that L1
           brick's ``/ltts`` group, anchored at ``data_t0``.
+        * ``instrument_component_kwargs["ltts_from_orbits"]``: replaced by the
+          delays of the run's own orbits over the data
+          (:func:`~lisatools.sensitivity.link_delays_of_span`), for data that
+          carry no delay table.
         * ``galfor_modulation_anchor="data_t0"``: rewrites the lazy galfor
           modulation table's epoch to ``data_t0``.
 
@@ -620,7 +609,7 @@ class GeneralSetup(Setup, GeneralSettings):
                 the data span, or ``galfor_modulation_anchor`` is not
                 ``"data_t0"`` / has no tabulated modulation to anchor.
         """
-        from ..sensitivity import GalForTimeModulation, LinkDelayTable
+        from ..sensitivity import GalForTimeModulation, LinkDelayTable, link_delays_of_span
 
         comp_kwargs = sensitivity_init_kwargs.get("instrument_component_kwargs")
         ltts_digest = None
@@ -657,6 +646,22 @@ class GeneralSetup(Setup, GeneralSettings):
                 float(table.t[-1]),
                 self.data_t0,
                 ltts_digest,
+            )
+
+        if isinstance(comp_kwargs, dict) and comp_kwargs.get("ltts_from_orbits"):
+            comp_kwargs = dict(comp_kwargs)
+            comp_kwargs.pop("ltts_from_orbits")
+            delays = link_delays_of_span(self.orbits, self.data_t0, self.Tobs)
+            comp_kwargs["ltts"] = delays
+            sensitivity_init_kwargs["instrument_component_kwargs"] = comp_kwargs
+            values = getattr(delays, "ltts", delays)
+            self.logger.info(
+                "[unequal-arm] link delays from the run's %s: %.6f to %.6f s, %s over "
+                "the data.",
+                type(self.orbits).__name__,
+                float(values.min()),
+                float(values.max()),
+                "changing" if isinstance(delays, LinkDelayTable) else "constant",
             )
 
         mod_anchor = sensitivity_init_kwargs.pop("galfor_modulation_anchor", None)

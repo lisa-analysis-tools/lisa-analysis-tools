@@ -26,10 +26,13 @@ attached to the FULL variant classes here (rather than edited into each
 variant module) so the ``lite=True`` kwarg works on those classes too.
 
 Every preset shares :data:`_COMMON_LITE` (3 iterations, 4 walkers, every
-per-branch ladder at 2 rungs, CPU); then ``all_sources`` uses a fixed
-``720 x 180`` grid, a 1-10 mHz GB band and 2 GB repeats; ``gb_no_fg`` a
+per-branch ladder at 2 rungs, 2 repeats per MBH / EMRI / SOBBH visit, CPU);
+then ``all_sources`` uses a fixed
+``720 x 180`` grid, a 1.75-2.25 mHz GB band and 2 GB repeats; ``gb_no_fg`` a
 14-day span and 2 GB repeats; ``full_year_combined`` a 30-day span; ``vgb``
-a 14-day span; ``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. The lite
+a 14-day span; ``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. With
+synthetic data they take the default orbits on a grid of 600 s, to save memory
+(``use_small_orbits`` in ``stock/erebor/fit.py``). The lite
 twins are laptop smokes for the LATW tutorials, not production
 configurations.
 
@@ -95,6 +98,15 @@ _COMMON_LITE = {
     "psd.ntemps": 2,
     "galfor.ntemps": 2,
     "sgwb.ntemps": 2,
+    # The default top temperatures belong to 8 to 12 temperatures; two that far
+    # apart (1 and 625 for the EMRIs) would never exchange.
+    "mbh.ladder_tmax": None,
+    "emri.ladder_tmax": None,
+    "sobbh.ladder_tmax": None,
+    # repeats per source visit (25 by default)
+    "mbh.num_prop_repeats": 2,
+    "emri.num_prop_repeats": 2,
+    "sobbh.num_prop_repeats": 2,
     # lite defaults to a CPU smoke, but compute device is environmental (not a
     # size knob): ``USE_GPU`` is in _COMMON_LITE_ENV, so ``USE_GPU=1`` keeps
     # the env-resolved value and this default is skipped. An explicit
@@ -112,23 +124,31 @@ _COMMON_LITE_ENV = {
     "psd.ntemps": "PSD_NTEMPS",
     "galfor.ntemps": "GALFOR_NTEMPS",
     "sgwb.ntemps": "SGWB_NTEMPS",
+    "mbh.ladder_tmax": "MBH_LADDER_TMAX",
+    "emri.ladder_tmax": "EMRI_LADDER_TMAX",
+    "sobbh.ladder_tmax": "SOBBH_LADDER_TMAX",
+    "mbh.num_prop_repeats": "MBH_NUM_PROP_REPEATS",
+    "emri.num_prop_repeats": "EMRI_NUM_PROP_REPEATS",
+    "sobbh.num_prop_repeats": "SOBBH_NUM_PROP_REPEATS",
     "general.use_gpu": "USE_GPU",
 }
 
 # all_sources: fixed small grid — nf=720, nt=180 (the validated smoke shape;
 # ~7.5 d at dt=5 synthetic, ~3.75 d at the mojito dt=2.5 flip) — plus a
 # narrow GB band (small sub-band count) and few repeat proposals.
-# NOTE: even lite, the six-branch fit peaks at ~4 GB (per-branch waveform
-# generation + WDM transforms), so it wants >8 GB RAM to run comfortably in a
-# notebook kernel; the single-purpose lite variants (gb_no_fg_lite,
-# noise_only_lite) run on any laptop.
+# The band holds the first binary of the synthetic data, at 2 mHz. Its width sets
+# the time of the first step: the scan of the F-statistic, which finds the places
+# for new binaries, takes 50 to 80 s per mHz on one processor core.
+# NOTE: even lite, this fit takes 9 GB at its highest. 5 GB of it are the mode
+# amplitudes of the EMRIs: without that branch it is 3 GB. gb_no_fg_lite,
+# vgb_lite and the noise fits stay below 1 GB.
 ALL_SOURCES_LITE = {
     **_COMMON_LITE,
     "general.nf": 720,
     "general.nt": 180,
     "general.plot_iterations": 10,
-    "gb.min_freq": 1.0e-3,
-    "gb.max_freq": 1.0e-2,
+    "gb.min_freq": 1.75e-3,
+    "gb.max_freq": 2.25e-3,
     "gb.num_repeat_proposals": 2,
 }
 ALL_SOURCES_LITE_ENV = {
@@ -231,8 +251,8 @@ class AllSourcesLiteGlobalFit(AllSourcesGlobalFit):
     """``all_sources`` with the lite preset applied at construction.
 
     Registered as ``all_sources_lite``; same as ``all_sources(lite=True)``
-    (preset :data:`ALL_SOURCES_LITE`). The preset table's note records a
-    ~4 GB peak for the (then six-branch) lite fit.
+    (preset :data:`ALL_SOURCES_LITE`). It takes 9 GB of memory at its highest,
+    5 GB of them for the mode amplitudes of the EMRIs.
     """
 
     option_name = "all_sources_lite"

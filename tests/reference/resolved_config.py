@@ -3,7 +3,9 @@
 Two records:
 
 * one per run (``resolve_run``): the launcher's exports, every settings field of the
-  fit the driver composes from them, and the recipe;
+  fit the driver composes from them, and the recipe. The fields are those before the
+  build, which replaces some of them. ``general.dt`` is one: the record has the class
+  default 5.0, and the build sets 2.5 s for the mojito data (``adjust_general``);
 * one for the code (``scan_knobs``): every environment variable the package and the
   driver read, with the default written at each place it is read. Many defaults are
   plain ``os.environ.get(NAME, default)`` calls and appear in no settings field.

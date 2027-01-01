@@ -1,12 +1,13 @@
 """The comparison behind the R2 records must notice every kind of change."""
 
+import contextlib
 import unittest
 from unittest import mock
 
 import numpy as np
 
 from tests.reference import fixed_inputs
-from tests.reference.fixed_inputs import _plain, differences, scaled
+from tests.reference.fixed_inputs import _plain, differences, elsewhere, scaled
 
 
 class DifferencesTest(unittest.TestCase):
@@ -44,6 +45,21 @@ class ToleranceTest(fixed_inputs.ReferenceTest):
         with mock.patch.object(fixed_inputs, "load", lambda engine: record), \
                 mock.patch.object(fixed_inputs, "machine", lambda: {**here, **machine}):
             self.assert_matches_record("noise", {"x": 1.0 + change})
+
+    def test_a_tolerance_of_their_own_elsewhere(self):
+        def values(x=1.0, rough=2.0, steps=(3.0, 4.0)):
+            return {"x": x, "rough": elsewhere(rough, 1e-3), "steps": elsewhere(steps, None)}
+
+        record = {"machine": {"processor": "a"}, "values": {k: _plain(v) for k, v in values().items()}}
+        changes = dict(x=1.0 + 1e-6), dict(rough=2.001), dict(steps=(1.0,)), dict(rough=2.01)
+        for processor, fails in (("a", (1, 1, 1, 1)), ("b", (1, 0, 0, 1))):
+            with mock.patch.object(fixed_inputs, "load", lambda engine: record), \
+                    mock.patch.object(fixed_inputs, "machine", lambda: {"processor": processor}):
+                self.assert_matches_record("noise", values())
+                for change, fail in zip(changes, fails):
+                    with self.subTest(processor=processor, **change):
+                        with self.assertRaises(AssertionError) if fail else contextlib.nullcontext():
+                            self.assert_matches_record("noise", values(**change))
 
     def test_tolerance(self):
         self.check(1e-13)

@@ -117,6 +117,7 @@ class FanoutFakeCommTest(unittest.TestCase):
         self.assertEqual(out[1], 2)  # the worker served two commands before stop
         self.assertEqual(out[2], "saver-idle")
         self.assertEqual(stubs[1].calls, [("score", "pe_kind", 1), ("score", "pe_kind", 2)])
+        self.assertEqual(stubs[1].gf_stage_name, "pe")
 
     def test_worker_error_surfaces_on_the_head_with_traceback(self):
         def head(fo, layout):

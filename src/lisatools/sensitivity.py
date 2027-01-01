@@ -249,6 +249,8 @@ class Sensitivity(ABC):
     """
 
     channel: str = None
+    #: What a background given as an energy density gets on top of :meth:`stochastic_transform`.
+    background_factor = 1.0
 
     #: Whether :meth:`transform` is a linear map of the
     #: :class:`~lisatools.detector.CurrentNoises` levels -- i.e. a sum of
@@ -313,7 +315,8 @@ class Sensitivity(ABC):
         dict, otherwise ``cls.transform(f, model.lisanoises(f), **kwargs)``. The stochastic
         term is added only when one of ``stochastic_params`` / ``stochastic_kwargs`` /
         ``stochastic_function`` is given in ``kwargs``; it is
-        ``cls.stochastic_transform(f, cls.get_stochastic_contribution(f, ...))``.
+        ``cls.stochastic_transform(f, cls.get_stochastic_contribution(f, ...))``, times
+        ``cls.background_factor`` for a background that is given as an energy density.
 
         Args:
             f: Frequency in Hz (scalar or array; numpy or cupy, the output follows it).
@@ -380,15 +383,27 @@ class Sensitivity(ABC):
         # proposal). ``_has_stochastic`` is the same condition
         # ``get_stochastic_contribution`` uses to decide whether to fill.
         if cls._has_stochastic(**kwargs):
-            stochastic_contribution = cls.stochastic_transform(
-                f, cls.get_stochastic_contribution(f, **kwargs), **kwargs
-            )
-            Sout += stochastic_contribution
+            # As the instrument noise, a foreground can diverge at f = 0: inf or nan there,
+            # without a warning.
+            with np.errstate(divide="ignore", invalid="ignore"):
+                Sout += cls._stochastic_term(f, **kwargs)
         elif not include_instrument:
             # no instrument term AND no stochastic term: still return an array
             # shaped like ``f`` rather than the scalar 0.0.
             Sout = cls.get_xp(f).zeros_like(f)
         return Sout
+
+    @classmethod
+    def _stochastic_term(cls, f: float | np.ndarray, **kwargs: dict) -> float | np.ndarray:
+        """The stochastic signal in this channel: its spectrum times the response.
+
+        A background given as an energy density gets :attr:`background_factor` on top.
+        """
+        out = cls.stochastic_transform(f, cls.get_stochastic_contribution(f, **kwargs), **kwargs)
+        function = kwargs.get("stochastic_function")
+        if function is not None and check_stochastic(function).energy_density:
+            out = out * cls.background_factor
+        return out
 
     @staticmethod
     def _has_stochastic(
@@ -501,6 +516,10 @@ class X1TDISens(Sensitivity):
     """
 
     channel: str = "X"
+    #: ``stochastic_transform`` times this is the response to an isotropic background with the
+    #: spectrum ``S_h`` in each polarization (``Omega_gw = 4 pi^2 f^3 S_h / (3 H0^2)``). At low
+    #: frequency ``S_X = 4.8 x^2 sin^2(x) S_h``, right to 1 % up to 3 mHz and 10 % too large at 10 mHz.
+    background_factor = 1.2
 
     @staticmethod
     def Cxx(f: float | np.ndarray) -> float | np.ndarray:
@@ -615,6 +634,7 @@ class XY1TDISens(Sensitivity):
     """
 
     channel: str = "XY"
+    background_factor = X1TDISens.background_factor
 
     @staticmethod
     def Cxy(f: float | np.ndarray) -> float | np.ndarray:
@@ -736,6 +756,8 @@ class X2TDISens(Sensitivity):
     """
 
     channel: str = "X"
+    #: As for :class:`X1TDISens`, with ``S_X = 19.2 x^2 sin^2(x) sin^2(2x) S_h``.
+    background_factor = 4.8
 
     @staticmethod
     def Cxx(f: float | np.ndarray) -> float | np.ndarray:
@@ -885,6 +907,7 @@ class XY2TDISens(Sensitivity):
     """
 
     channel: str = "XY"
+    background_factor = X2TDISens.background_factor
 
     @staticmethod
     def Cxy(f: float | np.ndarray) -> float | np.ndarray:
@@ -1146,6 +1169,7 @@ class T1TDISens(Sensitivity):
     """
 
     channel: str = "T"
+    background_factor = X1TDISens.background_factor
 
     @staticmethod
     def transform(
@@ -1256,6 +1280,8 @@ class A2TDISens(X2TDISens, Sensitivity):
     """
 
     channel: str = "A"
+    #: 3/2 of X, ``S_A = S_X - S_XY``: the transform below does not have it.
+    background_factor = 1.5 * X2TDISens.background_factor
 
     @staticmethod
     def transform(
@@ -1367,6 +1393,8 @@ class T2TDISens(X2TDISens, Sensitivity):
     """TDI 2.0 T-channel PSD (null channel of the A/E/T basis), equal-arm analytic model."""
 
     channel: str = "T"
+    #: An isotropic background cancels in T. The transform below is that of X.
+    background_factor = 0.0
 
     @staticmethod
     def transform(
@@ -1473,6 +1501,11 @@ class LISASens(Sensitivity):
     with the approximate transfer ``T(f) = sqrt(1 + (f / (0.41 f*))^2)``, ``f* = c / (2 L)``
     (averaging factors dropped with ``average=False``), plus an optional stochastic term
     added without a response. :class:`LISASensSensitivityMatrix` stacks it per channel.
+
+    The curve is for ONE channel. LISA has two independent channels at low frequency, so the
+    total averaged SNR^2 is twice the integral with this curve. Curves for both channels
+    together, as in Robson, Cornish & Liu (2019, arXiv:1803.01944), are lower by a factor
+    of 2 in PSD.
 
     Example:
         >>> import numpy as np
@@ -4952,9 +4985,7 @@ class _UnequalArmSensMixin:
             Sout = 0.0
 
         if cls._has_stochastic(**kwargs):
-            Sout = Sout + cls.stochastic_transform(
-                f, cls.get_stochastic_contribution(f, **kwargs), **kwargs
-            )
+            Sout = Sout + cls._stochastic_term(f, **kwargs)
         elif not include_instrument:
             Sout = xp.zeros_like(f)
         return Sout
@@ -5228,6 +5259,82 @@ class LinkDelayTable:
         ltts = np.stack(cols, axis=1)
         t = t0 + np.arange(ltts.shape[0], dtype=float) * (dt * stride)
         return cls(t, ltts, data_t0=t0 if data_t0 is None else data_t0)
+
+    @classmethod
+    def from_orbits(
+        cls, orbits, data_t0: float, Tobs: float, step: float = 600.0
+    ) -> "LinkDelayTable":
+        """Build from an orbits object, over one observation.
+
+        For data that carry no delay table of their own, such as synthetic data.
+
+        Args:
+            orbits: An :class:`~lisatools.detector.Orbits`.
+            data_t0: Absolute time of the first data sample (s), on the orbits' clock.
+            Tobs: Length of the data (s).
+            step: Spacing of the table (s). The delays change over weeks, so the
+                default of ten minutes loses nothing. The data may begin or end up to
+                one step outside the orbits.
+
+        Returns:
+            LinkDelayTable: Table that covers ``[data_t0, data_t0 + Tobs]``.
+
+        Raises:
+            ValueError: The orbits do not cover the data.
+        """
+        start, stop = float(data_t0), float(data_t0) + float(Tobs)
+        t = np.linspace(start, stop, max(2, int(np.ceil((stop - start) / step)) + 1))
+        # First use of an orbits object fills a 50 s grid over its whole file, which is
+        # years long and takes 2 GB. A copy on the epochs of this table does not.
+        light = not orbits.configured and type(orbits).ltt_t is Orbits.ltt_t
+        have = orbits.t_base if light else asnumpy(orbits.ltt_t)
+        if start < float(have[0]) - step or stop > float(have[-1]) + step:
+            raise ValueError(
+                f"The {type(orbits).__name__} cover [{float(have[0]):.6e}, "
+                f"{float(have[-1]):.6e}] s, but the data occupy [{start:.6e}, "
+                f"{stop:.6e}] s: no arm lengths for part of the data."
+            )
+        at = np.clip(t, float(have[0]), float(have[-1]) - 1e-3)
+        if light:
+            orbits = type(orbits)(*orbits.args, **{
+                **orbits.kwargs, "force_backend": "cpu", "t_arr": at,
+                "linear_interp_setup": False})
+            ltts = orbits.ltt[:, [orbits.LINKS.index(k) for k in UNEQUAL_ARM_LINKS]]
+        else:
+            ltts = UnequalArmInstrumentNoise.ltts_from_orbits(orbits, t=at, mode="per_epoch")
+        return cls(t, ltts, data_t0=start)
+
+
+def link_delays_of_span(orbits, data_t0: float, Tobs: float):
+    """The delays of ``orbits`` over the data, in the form the noise model wants.
+
+    Args:
+        orbits: An :class:`~lisatools.detector.Orbits`.
+        data_t0: Absolute time of the first data sample (s).
+        Tobs: Length of the data (s).
+
+    Returns:
+        np.ndarray | LinkDelayTable: ``(6,)`` delays (s, :data:`UNEQUAL_ARM_LINKS`
+        order) when the arms keep their length over the data, else a
+        :class:`LinkDelayTable`. Constant delays make stationary noise, which is
+        much cheaper to build. An arm counts as constant when its round trip
+        changes by less than ``1e-6``; the difference between its two directions,
+        which changes a little even for equal-arm orbits (Sagnac effect), only
+        enters the noise at second order.
+
+    Example:
+        >>> from lisatools.detector import EqualArmlengthOrbits
+        >>> from lisatools.sensitivity import link_delays_of_span
+        >>> link_delays_of_span(EqualArmlengthOrbits(), 0.0, 86400.0).shape
+        (6,)
+    """
+    table = LinkDelayTable.from_orbits(orbits, data_t0, Tobs)
+    there, back = zip(*((UNEQUAL_ARM_LINKS.index(a), UNEQUAL_ARM_LINKS.index(b))
+                        for a, b in ((12, 21), (23, 32), (31, 13))))
+    round_trip = table.ltts[:, there] + table.ltts[:, back]
+    if np.all(np.abs(round_trip - round_trip.mean(axis=0)) <= 1e-6 * round_trip):
+        return table.run_average()
+    return table
 
 
 class UnequalArmInstrumentNoise(InstrumentNoise):
@@ -7367,13 +7474,20 @@ def generate_correlated_instrument_noise_td(
     seed: Optional[int | np.random.Generator] = None,
     model_name: str = "synthetic_noise_model",
     orbits: Optional[Orbits] = None,
+    ltts=None,
 ) -> np.ndarray:
     """Sample a ``(nchannels, N)`` TD instrument-noise realization.
 
-    Builds an (equal-arm) :class:`InstrumentNoise` covariance for a
+    Builds an :class:`InstrumentNoise` covariance (equal arms, or with ``ltts`` an
+    :class:`UnequalArmInstrumentNoise`) for a
     ``LISAModel(Soms_d**2, Sa_a**2, orbits, model_name)`` on an rFFT
     :class:`~lisatools.domains.FDSettings` grid (CPU, ``fill_nans=0.0``) and delegates to
     :meth:`CompositeSensitivityMatrix.draw_correlated_td_noise`.
+
+    Arm lengths that change during the data make noise that is only locally
+    stationary. It is drawn at a few epochs from the same random numbers, and the
+    streams are joined by linear interpolation in time, so that at every time the
+    covariance is the one of the arm lengths at that time.
 
     Args:
         N: Number of TD samples.
@@ -7387,9 +7501,16 @@ def generate_correlated_instrument_noise_td(
             realization).
         orbits: Orbits carrier for the model (``DefaultOrbits()`` if ``None``;
             ``LISAModel.lisanoises`` only reads the noise levels).
+        ltts: Light travel times of the six links, from
+            :func:`link_delays_of_span`: ``(6,)`` constant delays, or a
+            :class:`LinkDelayTable` whose ``data_t0`` is the time of the first
+            sample. Default ``None``: equal arms.
 
     Returns:
         np.ndarray: ``(nchannels, N)`` ``float64`` array of correlated TD noise.
+
+    Raises:
+        ValueError: ``ltts`` with ``tdi_generation`` other than 2.
 
     Example:
         >>> from lisatools.sensitivity import generate_correlated_instrument_noise_td
@@ -7404,11 +7525,37 @@ def generate_correlated_instrument_noise_td(
     if orbits is None:
         orbits = lisa_models.DefaultOrbits()
     model = lisa_models.LISAModel(Soms_d ** 2, Sa_a ** 2, orbits, model_name)
-    instrument = InstrumentNoise(
-        tdi_generation=tdi_generation, model=model, fill_nans=0.0
-    )
-    sens = CompositeSensitivityMatrix(fd_settings, [instrument])
-    return sens.draw_correlated_td_noise(dt, seed=seed)
+    if ltts is None:
+        instrument = InstrumentNoise(
+            tdi_generation=tdi_generation, model=model, fill_nans=0.0
+        )
+        sens = CompositeSensitivityMatrix(fd_settings, [instrument])
+        return sens.draw_correlated_td_noise(dt, seed=seed)
+
+    def stationary(delays, seed):
+        instrument = UnequalArmInstrumentNoise(
+            delays, tdi_generation=tdi_generation, model=model, fill_nans=0.0
+        )
+        sens = CompositeSensitivityMatrix(fd_settings, [instrument])
+        return sens.draw_correlated_td_noise(dt, seed=seed)
+
+    if not isinstance(ltts, LinkDelayTable):
+        return stationary(ltts, seed)
+    # Epochs close enough that no delay moves by more than 0.2 % between two of them.
+    t = np.arange(N) * dt
+    moved = np.abs(np.diff(ltts.ltts, axis=0)).sum(axis=0) / ltts.run_average()
+    epochs = np.linspace(0.0, N * dt, 2 + int(np.ceil(moved.max() / 2e-3)))
+    if not isinstance(seed, (int, np.integer)):  # one seed for every epoch's draw
+        seed = int(np.random.default_rng(seed).integers(2**63))
+    out = None
+    for k, epoch in enumerate(epochs):
+        delays = np.array([
+            np.interp(epoch + ltts.data_t0, ltts.t, ltts.ltts[:, i]) for i in range(6)
+        ])
+        part = stationary(delays, seed)
+        part *= np.interp(t, epochs, np.eye(epochs.size)[k])
+        out = part if out is None else out + part
+    return out
 
 
 def annual_amplitude_envelope(

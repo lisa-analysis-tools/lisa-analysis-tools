@@ -79,23 +79,28 @@ class UnequalArmKnobWiringTest(unittest.TestCase):
         fit = erebor.all_sources(lite=True, **kwargs)
         return fit
 
-    # -- validation ---------------------------------------------------------
-    def test_synthetic_mode_rejected(self):
-        fit = self._fit(unequal_arm=True)
-        fit.general.data_mode = "synthetic"
-        with self.assertRaisesRegex(ValueError, "mojito"):
-            fit.finalize_general(fit.general)
-
-    def test_missing_ltts_group_rejected(self):
+    # -- without a delay table (synthetic data: test_unequal_arm_synthetic) ---
+    def test_a_brick_without_delays_falls_back_to_the_orbits(self):
         fit = self._fit(unequal_arm=True)
         fit.general.data_mode = "mojito"
         fit.general.noise_file = self.brick_no_ltts
-        with self.assertRaisesRegex(ValueError, "/ltts"):
+        with self.assertLogs("lisatools.globalfit.stock.erebor.noise", "WARNING") as log:
             fit.finalize_general(fit.general)
+        self.assertIn("/ltts", log.output[0])
+        self.assertTrue(fit.psd.instrument_component_kwargs["ltts_from_orbits"])
+        self.assertNotIn("ltts_l1_file", fit.psd.instrument_component_kwargs)
 
-    def test_knobs_default_inert(self):
-        fit = self._fit()
-        self.assertFalse(fit.general.unequal_arm)
+    def test_a_delay_table_of_your_own_wins(self):
+        fit = self._fit(unequal_arm=True)
+        fit.general.data_mode = "mojito"
+        fit.general.noise_file = self.brick
+        fit.psd.instrument_component_kwargs = {"ltts": np.full(6, L0)}
+        fit.finalize_general(fit.general)
+        self.assertEqual(
+            {"ltts", "ltts_l1_file"} & set(fit.psd.instrument_component_kwargs), {"ltts"})
+
+    def test_switched_off_it_is_inert(self):
+        fit = self._fit(unequal_arm=False)
         fit.general.data_mode = "synthetic"
         fit.finalize_general(fit.general)
         sik = fit.general.sensitivity_init_kwargs

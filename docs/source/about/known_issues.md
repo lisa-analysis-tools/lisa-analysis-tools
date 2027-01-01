@@ -16,16 +16,6 @@ still to be checked is on the [TODO page](todos.md) instead.
   stops with an illegal-instruction error. Build from source. *Fix planned.*
 - **There are no Windows wheels.** Use WSL2.
 
-## Library
-
-- **The packaged orbit files are labelled with the wrong frame.** `EqualArmlengthOrbits`
-  and `ESAOrbits` hold ecliptic positions but default to `frame="icrs"`. Pass
-  `frame="ecliptic"`. *Fix planned.*
-- **`lisatools.get_backend("jax")` raises a `TypeError`.** The JAX functions that other
-  modules call directly are not affected. *Fix planned.*
-- **`lisatools.has_backend("cuda")` raises instead of answering.** Ask for a specific
-  version, such as `"cuda12x"`. *Fix planned.*
-
 ## Global fit (experimental)
 
 - **A function move reaches only some walkers under MPI.** It runs on the head rank and
@@ -57,8 +47,9 @@ still to be checked is on the [TODO page](todos.md) instead.
 ## Memory
 
 Memory grows with the number of walkers and with the length of the data. At nine months,
-GPUs on the head node have been recorded at 35 to 51 GB with four walkers.
+GPUs on the head node have been recorded at 35 to 51 GB with four walkers. See
+[Memory and scaling](../concepts/memory.md).
 
-The default grid of `EqualArmlengthOrbits` has a step of 50 s over five years, and a source class
-that uses it can take 2 GB. `EqualArmlengthOrbits(linear_interp_setup=False, dt=600.0)` takes much
-less and changes a galactic-binary waveform by 1e-8.
+The default grid of `EqualArmlengthOrbits` has a step of 50 s over five years, and takes 0.9 GB,
+once per process. `EqualArmlengthOrbits(linear_interp_setup=False, dt=600.0)` takes much less and
+changes a galactic-binary waveform by 1e-8.

@@ -12,7 +12,13 @@
 import os
 import shutil
 import sys
+from importlib.metadata import version as _version
 
+from sphinx.util import logging
+
+project = "LISA Analysis Tools"
+author = "the lisatools developers"
+release = version = _version("lisaanalysistools")
 
 dir_path = os.path.dirname(os.path.realpath(__file__)) + "/../../"
 
@@ -20,17 +26,16 @@ sys.path.insert(0, os.path.abspath("../../"))
 
 here = os.path.abspath(os.path.dirname(__file__))
 
-# Pull the LATW workshop's informational notebooks (tutorials/00_*..08_*) at
-# the pinned dev commit recorded in docs/latw_ref.txt and copy them into
-# docs/source/latw/ so nbsphinx renders them (from their committed outputs;
-# see nbsphinx_execute = "never" below). The exercises under
-# tutorials/further/ are a linked mention in index.rst only -- not fetched or
-# rendered here. fetch_latw lives in docs/, so put docs/ on sys.path first.
+# The tutorials come from the LATW repository. ``python docs/fetch_latw.py`` gets them, before the
+# build; here is only a check. The workflow that publishes the site runs both.
 docs_dir = os.path.abspath(os.path.join(here, ".."))  # .../docs
 sys.path.insert(0, docs_dir)
-from fetch_latw import fetch_latw  # noqa: E402
+from fetch_latw import fetched_commit, wanted_commit  # noqa: E402
 
-fetch_latw(here)
+if fetched_commit() != wanted_commit():
+    logging.getLogger(__name__).warning(
+        "The tutorials are missing or old. To get them: python docs/fetch_latw.py"
+    )
 
 # Copy the cross-repo developer guides (docs/*.md) into docs/source/devguides/
 # so myst_parser can render them inside the docs tree. Sphinx toctree entries
@@ -75,6 +80,14 @@ extensions = [
 
 source_suffix = [".rst", ".md"]
 
+# Links to a heading of a page: ``[text](page.md#the-heading)``
+myst_heading_anchors = 3
+
+# Links to other sites are checked with ``sphinx-build -M linkcheck``
+linkcheck_timeout = 20
+linkcheck_retries = 2
+linkcheck_workers = 10
+
 # The LATW workshop notebooks ship with committed outputs; never re-execute
 # them at build time (they need the full LISA dev stack + data to run).
 nbsphinx_execute = "never"
@@ -112,13 +125,10 @@ def setup(app):
 #
 html_theme = "sphinx_rtd_theme"
 
-# Add any paths that contain custom static files (such as style sheets) here,
-# relative to this directory. They are copied after the builtin static files,
-# so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ["_static"]
+html_css_files = ["tables.css"]
 
 html_theme_options = {
-    "display_version": True,
     "prev_next_buttons_location": "both",
     "style_nav_header_background": "coral",
     # Toc options

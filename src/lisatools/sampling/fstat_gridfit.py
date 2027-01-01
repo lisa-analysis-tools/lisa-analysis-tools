@@ -576,9 +576,14 @@ def build_sighet_call_fstat(sighet_comp, wdm_holder, *, xp, Tobs: float,
 
     f0_lo = float(f0_lims_hz[0])
     f0_hi = float(f0_lims_hz[-1])
-    node_f0 = np.arange(f0_lo - spacing_hz, f0_hi + 2.0 * spacing_hz,
-                        spacing_hz)
-    n_nodes = len(node_f0)
+    # np.arange(start, stop, step) fills start + i*delta with delta =
+    # (start + step) - start, which is itself rounded; over ~7e4 nodes that
+    # drifts ~1e-15 Hz from the lattice call_fstat buckets against, more than
+    # the guard's 1e-9 relative slack. Take only the node COUNT from arange
+    # and place the nodes as start + i*spacing.
+    _start = f0_lo - spacing_hz
+    n_nodes = len(np.arange(_start, f0_hi + 2.0 * spacing_hz, spacing_hz))
+    node_f0 = _start + np.arange(n_nodes) * spacing_hz
     n_blocks = (n_nodes + ref_block - 1) // ref_block
     logger.info(
         "[sighet-fstat] %d references over [%.4e, %.4e] Hz, spacing %.3e Hz "
@@ -652,13 +657,25 @@ def build_sighet_call_fstat(sighet_comp, wdm_holder, *, xp, Tobs: float,
         n_rows = int(f0_h.shape[0])
         k = np.clip(np.round((f0_h - node_f0[0]) / spacing_hz).astype(int),
                     0, n_nodes - 1)
-        worst = np.abs(f0_h - node_f0[k]).max() if n_rows else 0.0
+        dist = np.abs(f0_h - node_f0[k]) if n_rows else np.zeros(0)
+        worst = dist.max() if n_rows else 0.0
         if worst > 0.5 * spacing_hz * (1.0 + 1e-9):
+            iw = int(np.argmax(dist))
+            kw = int(k[iw])
+            side = ("above the comb top" if kw == n_nodes - 1
+                    and f0_h[iw] > node_f0[-1] else
+                    "below the comb bottom" if kw == 0
+                    and f0_h[iw] < node_f0[0] else "inside the comb")
             raise RuntimeError(
-                f"[sighet-fstat] candidate f0 {worst:.3e} Hz from its "
+                f"[sighet-fstat] candidate f0 {worst:.6e} Hz from its "
                 f"bucketed reference (> spacing/2 = "
                 f"{0.5 * spacing_hz:.3e}); the reference comb does not "
-                "cover the requested f0 range.")
+                f"cover the requested f0 range. Worst row {iw} of {n_rows}: "
+                f"f0={f0_h[iw]:.12e} Hz, bucket k={kw}/{n_nodes - 1} "
+                f"({side}); batch f0 in [{f0_h.min():.12e}, "
+                f"{f0_h.max():.12e}] Hz; node_f0[0]={node_f0[0]:.12e}, "
+                f"node_f0[-1]={node_f0[-1]:.12e}, spacing={spacing_hz:.6e} "
+                f"Hz, f0_lims_hz=({f0_lo:.12e}, {f0_hi:.12e}).")
         if n_rows == 0:
             return (xp.zeros((0, 4), dtype=xp.float64),
                     xp.zeros((0, 10), dtype=xp.float64))
@@ -2007,6 +2024,16 @@ class StageBGroupSpec:
         )
 
 
+def _free_unused_blocks(xp) -> None:
+    """Give the memory that CuPy holds but does not use back to the GPU.
+
+    The F-statistic kernels allocate outside CuPy and cannot use its cached blocks.
+    """
+    pool = getattr(xp, "get_default_memory_pool", None)
+    if pool is not None:
+        pool().free_all_blocks()
+
+
 def run_stage_b_group(spec: StageBGroupSpec, call_fstat: Callable, *, xp):
     """Sweep ONE stage-B group (or one rank's box range of it).
 
@@ -2946,7 +2973,13 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
             fdot_axis=_fdot_axis, c_t=_c_t,
         )
         runner = sweep_runner if sweep_runner is not None else run_stage_b_group
-        grids_g.append(runner(spec, call_fstat, xp=xp))  # beta = 1: logp = F
+        grid = runner(spec, call_fstat, xp=xp)           # beta = 1: logp = F
+        if n_groups > 1:
+            # A finished group waits on the host. Together with the cell weights built
+            # below, all groups of the whole-galaxy grid took 42 GB of the GPU.
+            grid = _to_host(grid)
+            _free_unused_blocks(xp)
+        grids_g.append(grid)
         mc_ax_g.append(mc_ax)
         n_mc_g.append(n_Mc)
 
@@ -2976,10 +3009,12 @@ def run_stacked_stage_b(call_fstat: Callable, peaks, *, xp, Tobs: float,
             sub_w = np.asarray(box_w, dtype=float)[a:b]
             if not np.any(sub_w > 0):
                 sub_w = None  # zero-mass group: equal inside, never drawn
+        # to the GPU one group at a time: with ``keep_nodes`` off only its cell weights stay
         comps.append(StackedFStatProposal4D(
-            grids_g[gi], f0_los[a:b], f0_dxs[a:b], mc_ax_g[gi],
+            xp.asarray(grids_g[gi]), f0_los[a:b], f0_dxs[a:b], mc_ax_g[gi],
             alpha_ax_g[gi], sd_ax_g[gi], weights=sub_w,
             mem_budget_mb=mem_budget))
+        _free_unused_blocks(xp)
     stacked = GroupedStackedFStatProposal(comps, box_weights=box_w)
     _sizes = np.diff(g_edges).astype(int)
     _tot_gb = sum(float(np.prod(g.shape)) for g in grids_g) * 8 / 1e9
@@ -3856,7 +3891,8 @@ def build_gb_birth_distribution(*, cache_dir: str, mc_lims, A_lims,
                                 expected_band_edges=None, epoch=None,
                                 ratio_tight=None, tobs=None,
                                 seed: Optional[int] = None,
-                                peak_min_F: Optional[float] = None):
+                                peak_min_F: Optional[float] = None,
+                                groups=None):
     """Stacked grids (+ optional comb) -> floor -> RJ birth container.
 
     ``peak_min_F`` (optional, F units): the LOADING move's own peak floor.
@@ -3927,6 +3963,8 @@ def build_gb_birth_distribution(*, cache_dir: str, mc_lims, A_lims,
         tobs (float, optional): Observation span (s); required on the fdot axis.
         seed: One integer for the whole container (``None`` = entropy).
         peak_min_F: The loading move's own floor (F units), see above.
+        groups (TwoGroupPrior, optional): The run's two-group prior; the
+            chirp mass of a birth is then drawn from it (fdot axis only).
 
     Returns:
         eryn.priors.ProbDistContainer or RatioTightenedBirth or None: The RJ
@@ -4156,7 +4194,7 @@ def build_gb_birth_distribution(*, cache_dir: str, mc_lims, A_lims,
     container = make_gb_rj_birth_container(
         mix, A_lims, use_cupy=use_cupy,
         fdot_astro_ratio_max=fdot_astro_ratio_max, dist_lims=dist_lims,
-        ratio_tight=ratio_tight, tobs=tobs, mc_lims=mc_lims,
+        ratio_tight=ratio_tight, tobs=tobs, mc_lims=mc_lims, groups=groups,
     )
     # ONE reseed for the whole tree (no-op when seed is None); see the
     # ``seed`` paragraph above and fstat_proposal's reseeding block.

@@ -26,6 +26,15 @@ def _settings():
     return WDMSettings(64, 128, 5.0, min_freq=1e-3, max_freq=2e-2, force_backend="cpu")
 
 
+class GridSizeTest(unittest.TestCase):
+    """An odd size loses part of the signal in the transform, so there is no such grid."""
+
+    def test_odd_sizes_are_refused(self):
+        for Nf, Nt in ((63, 128), (64, 127)):
+            with self.subTest(Nf=Nf, Nt=Nt), self.assertRaisesRegex(ValueError, "even number"):
+                WDMSettings(Nf, Nt, 5.0, force_backend="cpu")
+
+
 class DomainSettingsRecordTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

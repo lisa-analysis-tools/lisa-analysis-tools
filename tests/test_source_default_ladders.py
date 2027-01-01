@@ -34,7 +34,7 @@ from eryn.moves.tempering import make_ladder
 _KNOBS = tuple(
     f"{b}_{k}"
     for b in ("EMRI", "MBH", "SOBBH")
-    for k in ("NTEMPS", "LADDER_RESET_ON_RESUME", "LADDER_REANCHOR_NATS",
+    for k in ("NTEMPS", "LADDER_TMAX", "LADDER_RESET_ON_RESUME", "LADDER_REANCHOR_NATS",
               "EIGEN_JUMP_MIX", "EIGEN_JUMP_FACTOR", "INNER_MOVE_KIND")
 )
 
@@ -72,7 +72,7 @@ def _setup_cls(branch):
 
 
 class DefaultLadderTest(unittest.TestCase):
-    """The Setups' default ``betas`` is make_ladder(ndim, ntemps)."""
+    """The Setups' ``betas`` without a top temperature is make_ladder(ndim, ntemps)."""
 
     NDIM = {"emri": 12, "mbh": 11, "sobbh": 11}
 
@@ -83,7 +83,8 @@ class DefaultLadderTest(unittest.TestCase):
     def _setup(self, branch, **kw):
         with _clean_env(), warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            s = _settings(branch, Tobs=TOBS, dt=DT, log_dir=self.tmp, inner_moves=[], **kw)
+            s = _settings(branch, Tobs=TOBS, dt=DT, log_dir=self.tmp, inner_moves=[],
+                          ladder_tmax=None, **kw)
             return _setup_cls(branch)(s)
 
     def test_launcher_and_lite_ntemps(self):
@@ -108,7 +109,8 @@ class DefaultLadderTest(unittest.TestCase):
 
         with _clean_env(), warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            setup = MBHSetup(MBHSettings(Tobs=TOBS, dt=DT, log_dir=self.tmp, ntemps=8))
+            setup = MBHSetup(MBHSettings(Tobs=TOBS, dt=DT, log_dir=self.tmp, ntemps=8,
+                                         ladder_tmax=None))
         self.assertIsNone(setup.ndim)
         np.testing.assert_array_equal(setup.betas, make_ladder(11, ntemps=8))
 
@@ -116,7 +118,8 @@ class DefaultLadderTest(unittest.TestCase):
         with _clean_env(EMRI_NTEMPS="5"), warnings.catch_warnings():
             warnings.simplefilter("ignore")
             setup = _setup_cls("emri")(
-                _settings("emri", Tobs=TOBS, dt=DT, log_dir=self.tmp, inner_moves=[]))
+                _settings("emri", Tobs=TOBS, dt=DT, log_dir=self.tmp, inner_moves=[],
+                          ladder_tmax=None))
         np.testing.assert_array_equal(setup.betas, make_ladder(12, ntemps=5))
 
     def test_an_explicit_betas_wins(self):
@@ -136,13 +139,15 @@ class DefaultLadderTest(unittest.TestCase):
 
 class LadderKnobDefaultsTest(unittest.TestCase):
     def test_defaults(self):
+        """The number of temperatures, the hottest one and the guard belong together."""
+        ladders = {"emri": (12, 625.0, 100.0), "mbh": (8, 10.0, 0.0), "sobbh": (8, 6.0, 60.0)}
         with _clean_env():
-            for branch in ("emri", "mbh", "sobbh"):
+            for branch, ladder in ladders.items():
                 with self.subTest(branch=branch):
                     s = _settings(branch)
                     self.assertIs(s.ladder_reset_on_resume, False)
-                    self.assertEqual(s.ladder_reanchor_nats, 200.0)
-                    self.assertEqual(s.eigen_jump_mix, 0.0)
+                    self.assertEqual((s.ntemps, s.ladder_tmax, s.ladder_reanchor_nats), ladder)
+                    self.assertEqual(s.eigen_jump_mix, 0.1)
                     self.assertEqual(s.eigen_jump_factor, 3.0)
 
     def test_env_knobs_follow_the_attribute_rule(self):
@@ -171,7 +176,7 @@ class LadderKnobDefaultsTest(unittest.TestCase):
 class LadderTmaxCapTest(unittest.TestCase):
     """``{BRANCH}_LADDER_TMAX`` caps the default ladder's top temperature:
     make_ladder's unique geometric spacing from 1 to Tmax over ntemps rungs.
-    Unset (the default) is the ruling's uncapped ~25 % spacing, unchanged."""
+    ``None`` is the uncapped ~25 % spacing."""
 
     NDIM = {"emri": 12, "mbh": 11, "sobbh": 11}
 
@@ -185,10 +190,10 @@ class LadderTmaxCapTest(unittest.TestCase):
             s = _settings(branch, Tobs=TOBS, dt=DT, log_dir=self.tmp, inner_moves=[], **kw)
             return s, _setup_cls(branch)(s)
 
-    def test_unset_is_the_uncapped_ladder(self):
+    def test_none_is_the_uncapped_ladder(self):
         for branch, ndim in self.NDIM.items():
             with self.subTest(branch=branch):
-                s, setup = self._setup(branch, ntemps=8)
+                s, setup = self._setup(branch, ntemps=8, ladder_tmax=None)
                 self.assertIsNone(s.ladder_tmax)
                 np.testing.assert_array_equal(setup.betas, make_ladder(ndim, ntemps=8))
 
@@ -373,6 +378,13 @@ class ResumeLadderTest(unittest.TestCase):
         cfg = make_ladder(NDIM, ntemps=4)
         move, _ = _build(_info(cfg, reanchor=75.0), _sub(4))
         self.assertEqual(move.kwargs["ladder_reanchor_nats"], 75.0)
+
+    def test_the_eigen_settings_reach_the_move(self):
+        info = _info(make_ladder(NDIM, ntemps=4))
+        info.eigen_refresh_every, info.eigen_info = 7, "gram"
+        move, _ = _build(info, _sub(4))
+        self.assertEqual(move.kwargs["eigen_refresh_every"], 7)
+        self.assertEqual(move.kwargs["eigen_info"], "gram")
 
 
 if __name__ == "__main__":

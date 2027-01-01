@@ -94,6 +94,7 @@ from lisatools.domains import FDSettings, WDMSettings
 from eryn.moves.tempering import TemperatureControl, make_ladder
 from eryn.prior import ProbDistContainer
 
+from ..sampling.gb_two_groups import two_group_prior
 from ..sources.utils import icrs_to_ecliptic, evolve_galactic_binary
 from ..utils.deprecation import deprecated
 from ..utils.utility import asnumpy
@@ -114,6 +115,7 @@ from .moves import (
     GBSpecialRJRefitMove,
     VGBSpecialStretchMove,
 )
+from .moves.gbbands import closed_band_sources
 from .moves.gbspecialstretch import GBSpecialBase
 from .moves.globalfitmove import _RuntimeMove
 
@@ -1568,6 +1570,10 @@ class PERecipeStep(BaseRecipeStep):
         # the search stages -- hence per stage, not a process-global knob.
         self.pe_repeats = (None if not pe_repeats
                            else {str(k): int(v) for k, v in dict(pe_repeats).items()})
+        if self.pe_repeats:
+            # a declaration that contradicts itself must stop the run when it
+            # is set up, not at the entry of this stage
+            _inmodel_repeats_plan(self.moves, self.pe_repeats)
         # ``pe_rj_flip_fraction``: the fraction of AVAILABLE slots every GB RJ
         # move proposes on per propose in this stage (user ruling 2026-10-02:
         # "during full PE all RJ moves sample 0.1 of the available slots. This
@@ -1679,14 +1685,67 @@ def apply_rj_flip_fraction(moves, fraction, tag: str = "pe") -> dict:
     return changed
 
 
+def _inmodel_repeats_plan(moves, repeats) -> tuple:
+    """Which move of the tree gets which declared repeat count.
+
+    A move counts for every branch it samples (:func:`move_branches`), so a
+    noise move is found through its ``sampled_branches``.
+
+    Args:
+        moves (list): A move tree (walked with :func:`iter_move_tree`).
+        repeats (dict): ``{branch: n}``.
+
+    Returns:
+        tuple: ``(plan, absent, partial)``: ``plan`` is a list of
+        ``(move, n)``; ``absent`` the declared branches no move samples;
+        ``partial`` ``{move name: [branches]}`` for a move that also samples
+        branches the declaration does not list (it gets the declared count).
+
+    Raises:
+        ValueError: One move samples several declared branches whose counts
+            differ. The move has one repeat count, so there is no right
+            choice; nothing has been changed when this is raised.
+    """
+    plan, partial, found = [], {}, set()
+    for m in iter_move_tree(moves):
+        sampled = move_branches(m)
+        listed = [b for b in sampled if b in repeats]
+        if not listed:
+            continue
+        found.update(listed)
+        name = getattr(m, "name", type(m).__name__)
+        counts = {b: repeats[b] for b in listed}
+        if len(set(counts.values())) > 1:
+            raise ValueError(
+                f"in-model repeats: the move {name!r} samples {listed} together but "
+                f"the declared counts differ ({counts}). Declare one count for "
+                "these branches, or sample them with separate moves.")
+        if len(listed) < len(sampled):
+            partial[name] = [b for b in sampled if b not in repeats]
+        plan.append((m, counts[listed[0]]))
+    return plan, [b for b in repeats if b not in found], partial
+
+
 def apply_inmodel_repeats(moves, repeats, tag: str = "pe") -> dict:
     """Set the per-move in-model repeat count, per branch, on a built move tree.
 
-    ``repeats`` is ``{branch_name: n}``. The attribute differs by move family
-    and is detected per move: the add/remove source moves (sobbh / mbh /
-    emri) and the noise moves carry ``num_repeats``; the GB-family band moves
-    (gb, vgb) carry ``num_repeat_proposals``. A move of a listed branch with
-    neither attribute is reported and left alone -- never a silent no-op.
+    ``repeats`` is ``{branch: n}``. A move belongs to the branches it samples
+    (:func:`move_branches`): its ``branch_name``, or, for the noise moves
+    (:class:`~lisatools.globalfit.moves.psdmove.PSDMove`), its
+    ``sampled_branches``. The attribute differs by move family and is
+    detected per move: the add/remove source moves (sobbh / mbh / emri) and
+    the noise moves carry ``num_repeats``; the GB-family band moves (gb, vgb)
+    carry ``num_repeat_proposals``.
+
+    Three cases are logged as warnings, so that a declaration that reaches
+    nothing is visible: a listed branch that no move of the tree samples, a
+    move of a listed branch with neither attribute (left alone), and a move
+    that samples a listed branch together with one that is not listed (it
+    gets the declared count).
+
+    The step runs on the head only; the compute ranks receive ``num_repeats``
+    with every propose (``WalkerFanoutMixin.fanout_live_attrs``) and the GB
+    counts through ``GB_RANK_LIVE_ATTRS``.
 
     GB RJ MOVES ALSO GET THEIR PER-CLASS BUDGETS (user ruling 2026-10-04:
     "make all the pe repeats 25 (for both newborns and survivors)"). An RJ
@@ -1703,27 +1762,24 @@ def apply_inmodel_repeats(moves, repeats, tag: str = "pe") -> dict:
     (production: 25 for ``gb,vgb,sobbh,mbh,emri,psd,galfor``).
 
     Args:
-        moves (list): A move tree (walked with :func:`iter_move_tree`); a
-            move's branch is its ``branch_name`` attribute.
-        repeats (dict): ``{branch_name: n}`` with every ``n >= 1``.
+        moves (list): A move tree (walked with :func:`iter_move_tree`).
+        repeats (dict): ``{branch: n}`` with every ``n >= 1``.
         tag: Stage label for the log lines.
 
     Returns:
         dict: ``{key: (old, new)}`` for what changed.
 
     Raises:
-        ValueError: A repeat count below 1.
+        ValueError: A repeat count below 1, or one move that samples several
+            listed branches with different counts.
     """
     want = {str(k): int(v) for k, v in dict(repeats or {}).items()}
     for b, n in want.items():
         if n < 1:
             raise ValueError(f"in-model repeats for branch {b!r} must be >= 1 (got {n}).")
+    plan, absent, partial = _inmodel_repeats_plan(moves, want)
     changed, untouched = {}, []
-    for m in iter_move_tree(moves):
-        b = getattr(m, "branch_name", None)
-        if b not in want:
-            continue
-        n = want[b]
+    for m, n in plan:
         name = getattr(m, "name", type(m).__name__)
         if hasattr(m, "num_repeats"):
             attr = "num_repeats"
@@ -1752,6 +1808,15 @@ def apply_inmodel_repeats(moves, repeats, tag: str = "pe") -> dict:
             "[V9-STAGE %s] in-model repeats requested for %s but these moves of "
             "a listed branch carry neither num_repeats nor num_repeat_proposals "
             "and were left alone: %s.", tag, want, untouched)
+    if absent:
+        logger.warning(
+            "[V9-STAGE %s] in-model repeats requested for %s, but no move of this "
+            "stage samples: %s.", tag, want, ", ".join(absent))
+    for name, others in partial.items():
+        logger.warning(
+            "[V9-STAGE %s] in-model repeats: the move %r also samples %s, which the "
+            "request %s does not list; the count applies to the whole move.",
+            tag, name, ", ".join(others), want)
     return changed
 
 
@@ -2331,6 +2396,32 @@ def iter_move_tree(moves):
             continue
         yield m
         yield from iter_move_tree(getattr(m, "moves", None))
+
+
+def move_branches(move) -> tuple:
+    """The branches a move samples.
+
+    Two families name them differently: the source and GB-family moves carry
+    ONE ``branch_name``; a noise move
+    (:class:`~lisatools.globalfit.moves.psdmove.PSDMove`) can sample several
+    branches and has ``sampled_branches`` instead (``None`` = every noise
+    branch of the state, listed here as its ``NOISE_BRANCHES``). Use this, not
+    ``branch_name`` alone, to find moves by branch.
+
+    Args:
+        move: Any move of a move tree.
+
+    Returns:
+        tuple: Branch names; empty for a move without a branch (a combine
+        move, a function move, the proposals inside a source move).
+    """
+    name = getattr(move, "branch_name", None)
+    if name is not None:
+        return (str(name),)
+    sampled = getattr(move, "sampled_branches", None)
+    if sampled is None:
+        sampled = getattr(move, "NOISE_BRANCHES", ())
+    return tuple(str(b) for b in sampled)
 
 
 def gb_moves_in_tree(moves):
@@ -5217,7 +5308,10 @@ def select_gb_injection_subset_by_snr(
     catalogue = getattr(curr.general_info, "catalogue", {}) or {}
     catalogue = catalogue.get(source_type, {})
     if not catalogue:
-        logger.warning(
+        # Synthetic data have no catalogue.
+        expected = getattr(curr.general_info, "data_mode", None) != "synthetic"
+        logger.log(
+            logging.WARNING if expected else logging.INFO,
             f"No '{source_type}' catalogue found; GB SNR-cut injection skipped."
         )
         return np.array([], dtype=int)
@@ -5291,8 +5385,11 @@ def select_gb_injection_subset_by_snr(
     # against the h_h just computed by get_ll_wdm.
     if bool(int(os.environ.get("GB_INFO_VALIDATE", "0"))) and params_np.shape[0]:
         try:
-            _fish = asnumpy(gb_wdm_comp.information_matrix(
-                params_phys, acs[0], inds=[0]))[:, 0, 0]
+            from .moves.gb_chol_cache import infomat_engine_env
+
+            with infomat_engine_env(gb_wdm_comp):
+                _fish = asnumpy(gb_wdm_comp.information_matrix(
+                    params_phys, acs[0], inds=[0]))[:, 0, 0]
             _pred = _fish * params_np[:, 0] ** 2
             _rel = np.abs(_pred - h_h_np) / np.abs(np.where(h_h_np != 0, h_h_np, 1.0))
             _fin = np.isfinite(_rel)
@@ -6006,7 +6103,10 @@ def build_noise_moves(
         # Inner proposal knobs (Task 7): eigen-axis MH (one-walker default)
         # or the vanilla eryn stretch, from the lead branch's settings block.
         inner_move_kind=getattr(lead_info, "inner_move_kind", None),
-        eigen_refresh_every=int(getattr(lead_info, "eigen_refresh_every", 10) or 10),
+        eigen_refresh_every=getattr(lead_info, "eigen_refresh_every", None),
+        eigen_info={
+            b: getattr(curr.source_info[b], "eigen_info", None) for b in sampled_branches
+        },
         eigen_eps_rel=float(getattr(lead_info, "eigen_eps_rel", 1e-4) or 1e-4),
         # tiled per-walker ensemble search; only fires inside a search stage
         # (PSDMove._ensemble_search_active), so the same pair of move objects
@@ -6329,7 +6429,7 @@ def _warm_self_wrap(container, *, gb_info, general_info, tag, name,
     its warm start from its own last ``GB_WARM_SELF_LAST_K`` rows x every
     cold walker, and the warm moves keep drawing from the ORIGINAL warm start
     too ("We should keep the original warm start in the fit").
-    ``GB_WARM_SELF=0`` (default) returns ``container`` itself: the move is
+    ``GB_WARM_SELF=0`` returns ``container`` itself: the move is
     bit-identical to before. The self epochs load with the original's
     ``load_kwargs`` (Tobs, floor box, floor_eps, p_floor, circ_images,
     use_cupy) and the per-rank seed
@@ -6399,6 +6499,34 @@ def _warm_self_wrap(container, *, gb_info, general_info, tag, name,
     return mixer
 
 
+def _warn_closed_band_sources(f0_hz, band_edges) -> int:
+    """Warn when starting GB sources sit in a band that is never proposed.
+
+    The GB moves leave out the first and the last band, where the ``f0`` prior
+    of the stock set-up has no support. A start from another prior or another
+    grid can still put sources there; they would keep their start values.
+
+    Args:
+        f0_hz (array-like): Frequencies (Hz) of the alive cold sources.
+        band_edges (array-like): The run's GB band edges (Hz).
+
+    Returns:
+        int: How many sources (counted over the walkers) were found.
+    """
+    f0_hz = np.asarray(f0_hz, dtype=float)
+    bad = closed_band_sources(f0_hz, band_edges)
+    n = int(bad.sum())
+    if n:
+        logger.warning(
+            "%d starting GB source(s) (counted over the walkers) sit outside the "
+            "bands that are proposed, [%.6e, %.6e] Hz, and will not move, for "
+            "example f0 = %s Hz. Widen the GB band (gb.min_freq / GB_MIN_FREQ, "
+            "gb.max_freq / GB_MAX_FREQ).",
+            n, float(band_edges[1]), float(band_edges[-2]),
+            ", ".join(f"{f:.6e}" for f in np.unique(f0_hz[bad])[:5]))
+    return n
+
+
 def build_gb_moves(
     engine_info: Setup,
     curr: CurrentInfoGlobalFit,
@@ -6434,8 +6562,10 @@ def build_gb_moves(
     ``GBGPU.generate_global_template``; WDM: ``gb_wdm_comp.fill_global_wdm``;
     a leaf outside the prior raises); the band tables are initialized on
     ``state.sub_states["gb"]`` (band temperatures, cap-cell edges, the
-    per-walker cap / stage / valve arrays when their settings are on), a
-    stored ladder WINS over the configured one (``gb_info.betas`` is
+    per-walker cap / stage / valve arrays when their settings are on); the
+    band temperatures of a stored run are kept
+    (:meth:`~lisatools.globalfit.state.GBState.settle_band_ladder`), and a
+    stored rung COUNT wins over the configured one (``gb_info.betas`` is
     rewritten); F-stat node grids are kept on the device only when a replace
     move is built (:func:`~lisatools.sampling.fstat_proposal.set_stacked_keep_nodes`);
     every returned move gets the temper-RNG seed base.
@@ -6510,7 +6640,10 @@ def build_gb_moves(
       ``GB_SIGHET_TRUST_DLNA_MIN`` ``"0.3"``, ``GB_SIGHET_TRUST_PHASE_C``
       ``"0"``, ``GB_SIGHET_TRUST_DPHASE_MAX`` ``"20"``,
       ``GB_SIGHET_ANCHOR_CHECK`` ``"0"``, ``GB_SIGHET_DRIFT_CHECK`` ``"0"``:
-      the sig-het reference refresh, trust region and checks.
+      the sig-het reference refresh, trust region and checks. With
+      ``gb.sighet_gate_center = "random"`` (the default) the region has the size
+      ``GB_SIGHET_TRUST_DLNA`` and ``GB_SIGHET_TRUST_DPHASE_MAX`` for every
+      source; the other four apply to ``"start"``.
     * ``GB_DEBUG`` ``"0"``, ``GB_DEBUG_DIR`` ``"./gf_output/gb_debug/"``,
       ``GB_DEBUG_PLOT_WALKER`` ``"0"``, ``GB_DEBUG_PLOT_BAND`` (unset = the
       central band), ``GB_DEBUG_SEQ_PICK`` ``"first"``: debug
@@ -6654,6 +6787,11 @@ def build_gb_moves(
     # sliced to that block before use.
     w0, w1 = _local_walker_block(curr, acs)
     inds_loc = state.branches["gb"].inds[0, w0:w1]
+    if inds_loc.any():
+        _warn_closed_band_sources(
+            state.branches["gb"].coords[0, w0:w1][inds_loc][
+                :, list(gb_info.transform.input_basis).index("f0")] / 1e3,
+            band_edges)
     if getattr(gb_info, "signal_gen", None) is None and inds_loc.sum() > 0:
 
         coords_out_gb = state.branches["gb"].coords[0, w0:w1][inds_loc]
@@ -6769,12 +6907,13 @@ def build_gb_moves(
             getattr(gb_info, "search_shutoff_per_walker", False)
         ),
     )
-    # RUNG RECONCILIATION (2026-08-15, mirrors build_vgb_moves): a resumed
-    # store's ladder WINS over the configured one (initialize_band_information
-    # warns and returns the stored count). Without this, the explicit
-    # assignment below would blow up with a raw numpy broadcast error
-    # instead of the graceful path -- re-read the stored ladder and carry
-    # the resolved rung count into everything sized by it.
+    # RUNG RECONCILIATION (2026-08-15, mirrors build_vgb_moves): the rung
+    # COUNT of a resumed store wins over the configured one, because the
+    # stored sources sit on those rungs (initialize_band_information warns
+    # and returns the stored count): re-read the stored ladder and carry the
+    # resolved rung count into everything sized by it. With equal counts the
+    # adapted ladders of the store are kept, unless something speaks against
+    # it (GBState.settle_band_ladder).
     if int(_resolved_ntemps) != int(ntemps):
         logger.warning(
             "build_gb_moves: using the STORED %d-rung gb ladder over the "
@@ -6788,11 +6927,8 @@ def build_gb_moves(
             state.sub_states["gb"].band_info["band_temps"]
         ).copy()
         gb_info.betas = band_temps[0].copy()
-    # initialize_band_information is idempotent (it used to silently
-    # re-initialize on every call due to a broken initialized check, which
-    # this assignment relied on): the state may arrive here with band_temps
-    # zero-initialized by load_info, so set the actual ladder explicitly.
-    state.sub_states["gb"].band_info["band_temps"][:] = band_temps
+    else:
+        state.sub_states["gb"].settle_band_ladder(gb_betas, "gb")
     if adjust_temps:
         state.sub_states["gb"].band_info["band_temps"][:] = band_info_check["band_temps"][0, :]
 
@@ -6989,9 +7125,12 @@ def build_gb_moves(
             os.environ.get("GB_SIGHET_TRUST_PHASE_C", "0")),
         sighet_trust_dphase_max=float(
             os.environ.get("GB_SIGHET_TRUST_DPHASE_MAX", "20")),
+        sighet_gate_center=getattr(gb_info, "sighet_gate_center", "random"),
         sighet_anchor_check=os.environ.get(
             "GB_SIGHET_ANCHOR_CHECK", "0") == "1",
         sighet_drift_check=os.environ.get("GB_SIGHET_DRIFT_CHECK", "0") == "1",
+        infomat_per_block=getattr(gb_info, "infomat_per_block", None),
+        chol_cache=getattr(gb_info, "chol_cache", None),
         **{
             k: v
             for k, v in gb_info.group_proposal_kwargs.items()
@@ -7512,6 +7651,7 @@ def build_gb_moves(
         floor_box=(_warm_floor_lo, _warm_floor_hi),
         floor_eps=float(os.environ.get("GB_WARM_START_FLOOR_EPS", "0.05")),
         p_floor=float(os.environ.get("GB_WARM_START_P_FLOOR", "0")),
+        groups=two_group_prior(priors["gb"]),
     )
     if include_search and _warm_path:
         from .warmstart.proposal import WarmStartComponents
@@ -7860,6 +8000,7 @@ def build_gb_moves(
             floor_eps=float(os.environ.get("GB_WARM_START_FLOOR_EPS", "0.05")),
             p_floor=0.0,
             circ_images=int(os.environ.get("GB_WARM_START_CIRC_IMAGES", "3")),
+            groups=two_group_prior(priors["gb"]),
         )
         _ps_cfg = ParaSearchConfig.from_settings(gb_info)
         _ps_root = para_search_epoch_root(general_info.main_file_path)
@@ -8327,9 +8468,8 @@ def build_vgb_moves(
         leaf_caps=False,
     )
     if resolved_ntemps == ntemps:
-        # unchanged behaviour: the configured flat ladder is (re)written
-        # onto every band.
-        state.sub_states["vgb"].band_info["band_temps"][:] = band_temps
+        # the adapted ladders of a stored run are kept, as for gb
+        state.sub_states["vgb"].settle_band_ladder(vgb_info.betas, "vgb")
     else:
         # Adopt the stored ladder end to end: the branch's ``betas`` is
         # what run.py's ``_branch_ntemps`` and any later consumer read, so
@@ -8418,6 +8558,7 @@ def build_vgb_moves(
             os.environ.get("GB_SIGHET_TRUST_PHASE_C", "0")),
         sighet_trust_dphase_max=float(
             os.environ.get("GB_SIGHET_TRUST_DPHASE_MAX", "20")),
+        sighet_gate_center=getattr(vgb_info, "sighet_gate_center", "random"),
         sighet_anchor_check=os.environ.get(
             "GB_SIGHET_ANCHOR_CHECK", "0") == "1",
         sighet_drift_check=os.environ.get("GB_SIGHET_DRIFT_CHECK", "0") == "1",
@@ -8567,7 +8708,7 @@ def resume_ladder_wins(branch_name, info, sub, ntemps):
     authoritative: the configured ``{BRANCH}_NTEMPS`` / ``betas`` is
     reported and ignored, and ``info.ntemps`` / ``info.betas`` are
     rewritten so every later consumer (``run.py::_branch_ntemps``, the
-    midit checkpoint gate, the saver) reads the store's count too.
+    the saver) reads the store's count too.
 
     Args:
         branch_name (str): Branch label for the WARNING.
@@ -9102,6 +9243,7 @@ class SingleSourcePEBuilder(SourceMoveBuilder):
             "eigen_refresh_every",
             getattr(info, "eigen_refresh_every", None),
         )
+        _extra_kwargs.setdefault("eigen_info", getattr(info, "eigen_info", None))
         _extra_kwargs.setdefault(
             "eigen_table_scope",
             getattr(info, "eigen_table_scope", None),
@@ -9147,8 +9289,7 @@ class SingleSourcePEBuilder(SourceMoveBuilder):
             move.snr_ladder_plan = _snr_plan
         if getattr(info, "info_matrix_gen", None) is not None:
             move.eigen_table_builder = info.info_matrix_gen
-        # where the eigen tables persist to: the same store path the
-        # mid-iteration checkpoint sidecars off (moves.eigen_table_persist),
+        # where the eigen tables persist to (moves.eigen_table_persist),
         # so a restarted process reloads the tables instead of repaying
         # minutes of information-matrix build per leaf
         move.eigen_store_path = getattr(gi, "main_file_path", None)

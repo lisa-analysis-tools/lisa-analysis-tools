@@ -15,6 +15,7 @@ npz cache format.
 import os
 import tempfile
 import unittest
+import weakref
 from unittest import mock
 
 import numpy as np
@@ -27,6 +28,7 @@ from lisatools.sampling.fstat_proposal import (
     stacked_from_cache,
 )
 from lisatools.sampling.fstat_gridfit import (
+    run_stage_b_group,
     enumerate_center_nodes,
     mc_ladder_levels,
     run_stacked_stage_b,
@@ -270,6 +272,48 @@ class StageBGroupingTest(_EnvMixin, unittest.TestCase):
                      fstat_n_mc(20.2, lo, hi, self.TOBS))
         self.assertEqual(len(stacked.components[0]._axes3[0]), n_low)
         self.assertEqual(len(stacked.components[1]._axes3[0]), n_high)
+
+    def test_one_group_at_a_time_on_the_gpu(self):
+        """The node grids of all groups together do not fit beside the rest of a run."""
+        alive, most, freed = [], [0], [0]
+
+        class OnGPU(np.ndarray):
+            def get(self):
+                return np.array(self)
+
+        def on_gpu(a):
+            out = np.array(a, dtype=np.float64).view(OnGPU)
+            alive.append(weakref.ref(out))
+            most[0] = max(most[0], sum(r() is not None for r in alive))
+            return out
+
+        class GPU:
+            asarray = staticmethod(on_gpu)
+
+            def get_default_memory_pool(self):
+                freed[0] += 1
+                return mock.Mock()
+
+            def __getattr__(self, name):
+                return getattr(np, name)
+
+        def runner(spec, call_fstat, *, xp):
+            return on_gpu(run_stage_b_group(spec, call_fstat, xp=np))
+
+        with mock.patch("lisatools.sampling.fstat_proposal.compute_fstat", side_effect=_flat_fstat), \
+                mock.patch("lisatools.sampling.fstat_proposal.stacked_keep_nodes", return_value=False):
+            stacked = run_stacked_stage_b(
+                _stub_call_fstat, self._peaks(), xp=GPU(), Tobs=self.TOBS,
+                band_edges_hz=self.BAND_EDGES, mc_lims=self.MC_LIMS, sweep_runner=runner)
+            plain = self._run(self._peaks())
+        self.assertEqual(len(stacked.components), 2)
+        self.assertEqual(len(alive), 4)                 # two groups, made and brought back
+        self.assertEqual(most[0], 1)
+        self.assertGreaterEqual(freed[0], 4)
+        for a, b in zip(stacked.components, plain.components):
+            for x, y in zip(a._chunks, b._chunks):
+                np.testing.assert_array_equal(np.asarray(x["log_wcell"]), np.asarray(y["log_wcell"]))
+                np.testing.assert_array_equal(x["cdf"], y["cdf"])
 
     def test_grouped_cache_written_and_reloadable(self):
         with tempfile.TemporaryDirectory() as td:

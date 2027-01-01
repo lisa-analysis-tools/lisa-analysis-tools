@@ -5,24 +5,29 @@ for developers. What is wrong or limited for users today is on the [Known issues
 
 Each entry says where it is, what is open, and what would settle it. When you add a TODO to
 the code, add it here too, and name this page in the comment. When one is settled, remove
-both. Last reviewed: 29 December 2026.
+both. Last reviewed: 31 December 2026.
 
 ## Physics and accuracy
 
-**Are the TDI-1.5 stochastic kernels four times too large?**
-In `sensitivity.py`, the TDI-1.5 versions of the stochastic transfer functions keep the base
-4x²sin²x. Under the convention used for TDI-2 it should be x²sin²x. The TDI-2 kernel was
-corrected in August 2026 and checked against a two-year foreground. The stock fits use TDI-2.
-*To settle it:* compare with TDI-1.5 data or the analytic limit, and find out whether
-anything a user can reach combines TDI-1.5 with a stochastic signal.
+**What does the amplitude of the Galactic foreground mean?**
+The response of the noise model to a stochastic signal is 4x²sin²x in TDI 1.5 and 4x²sin²x sin²2x
+in TDI 2, but the step from one to the other is a factor of 4 sin²2x. For a background given as an
+energy density this is repaired: it gets the exact response, 4.8x²sin²x and 19.2x²sin²x sin²2x
+(`tests/test_background_response.py`). The foreground keeps the old one, because stored fits have
+been made with it and its amplitude is a free number. So the same amplitude stands for a foreground
+that is four times stronger in TDI 1.5 than in TDI 2, and the stock curve
+`FittedHyperbolicTangentGalacticForeground` is probably four times too weak in TDI 2.
+In the channels A and E of TDI 2 the foreground also lacks the factor 3/2 against X, and in T it is
+as strong as in X, where it should nearly vanish. The global fit uses X, Y and Z.
+*To settle it:* find the source of the amplitude of that curve, choose one meaning, and convert
+stored amplitudes.
 
 **Is the zero-crossing test right?**
-`new_extract_amplitude_and_phase` in `cutils/lat_tdi_on_the_fly.cu` decides whether an
-amplitude passed through zero by comparing two ratios with 0.1. The chunked-heterodyne
-kernels here, in GBGPU and in BBHx all depend on it, and no test names it.
-*To settle it:* test made-up envelopes with a zero at many positions between two samples, a
-shallow minimum that never reaches zero, and zeros near the ends. *Planned with the
-reference tests.*
+`new_extract_amplitude_and_phase` in `cutils/lat_tdi_on_the_fly.cu` finds the samples where an
+amplitude has passed through zero. One case is left: on a curved envelope, two zeros less than 10 to
+20 samples apart are not noticed. On templates of stellar-mass binaries this costs nothing (mismatch
+below 1e-7, `tests/test_zero_crossing.py`).
+*To settle it:* spline the real and imaginary part instead, if a coarser grid ever needs it.
 
 ## Global fit
 

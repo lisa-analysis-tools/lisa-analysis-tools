@@ -56,7 +56,7 @@ def _ar_one_column(carrier_rungs, nonc_rungs, w=0, b=1):
     occ = np.ones((1, NT), bool)
     z = np.zeros((1, NT))
     return [cols, carrier, occ, z.copy(), np.ones((1, NT), bool),
-            np.zeros((1, NT), bool), ar_slot]
+            np.zeros((1, NT), bool), ar_slot, np.full(1, np.nan)]
 
 
 def _swap(ar, t_c, t_h):
@@ -100,6 +100,16 @@ class RebaseHelperTest(unittest.TestCase):
                                            np.ones(3, int)).tolist()))
         self.assertEqual(labels[0], labels[1], "the bug: two slots, one label")
 
+    def test_a_rung_without_a_slot_has_none_to_re_base(self):
+        """The carrier of rung 2 has come down through the empty rung 1, which
+        has no slot: its label goes, and nobody else claims it."""
+        ar = _ar_one_column([2], [0])
+        _swap(ar, 1, 2)
+        s, sp = g._ar_rebase_slot_labels(
+            ar, np.array([2]), _spec(np.array([1]), [0], [1]), _spec, NB, np)
+        self.assertEqual(dict(zip(s.tolist(), sp.tolist())),
+                         {0: int(_spec(0, 0, 1)), 2: int(_spec(1, 0, 1))})
+
     def test_no_swap_is_a_noop(self):
         ar = _ar_one_column([1, 2], [0, 3])
         slots = np.array([1, 2]); t_i = np.array([1, 2])
@@ -142,8 +152,25 @@ class RealSchedulerRelabelTest(unittest.TestCase):
             [_spec(1, 0, 1), _spec(0, 0, 1), _spec(2, 0, 1), _spec(3, 0, 1)])
         # budgets follow the MODEL: the cell now labelled rung 0 is the one
         # that was rung 1, so label 0 carries rung 1's counters
-        np.testing.assert_array_equal(s.cell_run, [6, 5, 7, 8])
-        np.testing.assert_array_equal(s.cell_counts, [16, 15, 17, 18])
+        at = s._cells_of(_spec(np.arange(NT), 0, 1))
+        np.testing.assert_array_equal(s.cell_run[at], [6, 5, 7, 8])
+        np.testing.assert_array_equal(s.cell_counts[at], [16, 15, 17, 18])
+
+    def test_a_cell_can_take_the_label_of_a_rung_that_had_no_cell(self):
+        """A unit of an in-model move: only rungs 1 and 3 of the ladder hold a
+        source. The cell of rung 3 comes down to the empty rung 0."""
+        s = BandScheduler(_spec([1, 3, 3], 0, 1), 16, xp=np, cell_order="band", nwalkers=NW)
+        s.record_picks(_spec([1, 3], 0, 1))
+        s.relabel_slots(np.array([0, 1]), _spec([1, 0], 0, 1))
+        self.assertEqual(s.knows(_spec(np.arange(NT), 0, 1)).tolist(), [True, True, False, False])
+        np.testing.assert_array_equal(s.active_slot_specials, _spec([1, 0], 0, 1))
+        # it has a second source to be picked; the other cell is through, but its
+        # column stays together
+        self.assertEqual(len(s.advance()[0]), 0)
+        self.assertTrue(s.any_active())
+        s.record_picks(_spec([0], 0, 1))
+        s.advance()
+        self.assertFalse(s.any_active())
 
 
 # --------------------------------------------------------------------------
@@ -164,7 +191,7 @@ class BlockEndRebaseIntegrationTest(unittest.TestCase):
     (carriers in slots 1, 2, 3); row 0 -- the COLD cell -- is resident in
     slot 0 but not picked (its pick this round was a rejected birth). Its
     measured slab total is made very poor, so the rung-0 <-> rung-1 pair is
-    accepted with certainty (paccept >= 0) on the first even-parity sweep."""
+    accepted with certainty (paccept >= 0) in the first pass."""
 
     def _run(self, n_rep=2):
         h, v = _harness()
@@ -197,6 +224,8 @@ class BlockEndRebaseIntegrationTest(unittest.TestCase):
                               cell_order="band", nwalkers=NW)
 
         class _Buf(h._FakeBuffer):
+            bare_ll = None                      # every rung has a slot here
+
             def __init__(self, n):
                 super().__init__(n)
                 self.updates = []
@@ -330,6 +359,8 @@ class GroupedFlushSequenceTest(unittest.TestCase):
                               cell_order="band", nwalkers=NW)
 
         class _Buf(h._FakeBuffer):
+            bare_ll = None                      # every rung has a slot here
+
             def band_likelihoods(self, source_only=False, slots=None):
                 vals = np.zeros(NT)
                 vals[0] = -1.0e6            # slot 0's cell is terrible
