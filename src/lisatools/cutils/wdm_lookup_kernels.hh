@@ -22,6 +22,17 @@
 #include "gbt_global.h"
 #include <math.h>
 
+// sine and cosine of one angle; on a GPU one call gives both for the price of one
+CUDA_DEVICE inline void wdm_sincos(double x, double *s, double *c)
+{
+#ifdef __CUDA_ARCH__
+    sincos(x, s, c);
+#else
+    *s = sin(x);
+    *c = cos(x);
+#endif
+}
+
 // scipy.ndimage "mirror" reflection of an integer tap into [0, n)
 CUDA_DEVICE inline int wdm_mirror_index(int i, int n)
 {
@@ -52,10 +63,11 @@ CUDA_DEVICE inline bool wdm_bspline3_axis(double x, int n, int *taps, double *w)
     double u = 1.0 - t;
     double t2 = t * t;
     double t3 = t2 * t;
-    w[0] = u * u * u / 6.0;
-    w[1] = (3.0 * t3 - 6.0 * t2 + 4.0) / 6.0;
-    w[2] = (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0) / 6.0;
-    w[3] = t3 / 6.0;
+    const double sixth = 1.0 / 6.0;                       // a division costs more than all the rest
+    w[0] = sixth * (u * u * u);
+    w[1] = sixth * (3.0 * t3 - 6.0 * t2 + 4.0);
+    w[2] = sixth * (-3.0 * t3 + 3.0 * t2 + 3.0 * t + 1.0);
+    w[3] = sixth * t3;
     int start = (int)fl - 1;
     for (int k = 0; k < 4; k += 1) taps[k] = wdm_mirror_index(start + k, n);
     return true;
