@@ -1682,21 +1682,24 @@ class LISAModel(LISAModelSettings, ABC):
         Sa_a_in = self.Sa_a
 
         frq = f
-        ### Acceleration noise
-        ## In acceleration
-        Sa_a = Sa_a_in * (1.0 + (0.4e-3 / frq) ** 2) * (1.0 + (frq / 8e-3) ** 4)
-        ## In displacement
-        Sa_d = Sa_a * (2.0 * np.pi * frq) ** (-4.0)
-        ## In relative frequency unit
-        Sa_nu = Sa_d * (2.0 * np.pi * frq / C_SI) ** 2
-        Spm = Sa_nu
+        # The noise diverges at f = 0, the first point of every Fourier grid: inf or nan there,
+        # without a warning.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ### Acceleration noise
+            ## In acceleration
+            Sa_a = Sa_a_in * (1.0 + (0.4e-3 / frq) ** 2) * (1.0 + (frq / 8e-3) ** 4)
+            ## In displacement
+            Sa_d = Sa_a * (2.0 * np.pi * frq) ** (-4.0)
+            ## In relative frequency unit
+            Sa_nu = Sa_d * (2.0 * np.pi * frq / C_SI) ** 2
+            Spm = Sa_nu
 
-        ### Optical Metrology System
-        ## In displacement
-        Soms_d = Soms_d_in * (1.0 + (2.0e-3 / f) ** 4)
-        ## In relative frequency unit
-        Soms_nu = Soms_d * (2.0 * np.pi * frq / C_SI) ** 2
-        Sop = Soms_nu
+            ### Optical Metrology System
+            ## In displacement
+            Soms_d = Soms_d_in * (1.0 + (2.0e-3 / f) ** 4)
+            ## In relative frequency unit
+            Soms_nu = Soms_d * (2.0 * np.pi * frq / C_SI) ** 2
+            Sop = Soms_nu
 
         # for mapping to more detailed noise setup
         if unit == "displacement":
