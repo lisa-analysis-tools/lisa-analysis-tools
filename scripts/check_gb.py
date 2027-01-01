@@ -27,7 +27,8 @@ n_bin, R = 24, {}
 for kind, gen in (("equal", "1st generation"), ("esa", "2nd generation")):
     orb = (EqualArmlengthOrbits if kind == "equal" else ESAOrbits)(force_backend="cpu")
     a = orb.pycppdetector_args
-    w, ct = be.OrbitsWrap(*a), be.TDIConfigWrap(*TDIConfig(gen, force_backend="cpu").pytdiconfig_args)
+    cfg = TDIConfig(gen, force_backend="cpu")       # (the wrappers keep pointers only)
+    w, ct = be.OrbitsWrap(*a), be.TDIConfigWrap(*cfg.pytdiconfig_args)
     t0 = a[0] + 0.3 * YEAR
     tof = gb.GBTDIonTheFlyWrap(w, ct, YEAR, t0)
     for geo, (Nf, Nt, dt, stride, lo, Nfa, W) in {"A": (180, 2160, 20.0, 15, 3, 60, 12), "B": (360, 1536, 10.0, 8, 0, 40, 40), "late": (180, 2160, 20.0, 9, 10, 30, 7)}.items():
