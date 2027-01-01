@@ -239,6 +239,10 @@ These lines concern things that were never in a released version.
   the one it started with, so its distance came out far too certain. Their recipes have the moves
   `gb_ridge_gibbs` and `vgb_ridge_gibbs` now, as the long runs do. A recipe of your own needs them too;
   a warning says so. (#161)
+- **Ready-made fits with four walkers gave a wrong galactic foreground.** Its five parameters were sampled with
+  a stretch move, which stays in the plane through the walkers. So all four agreed, on a place that was not
+  the best one. With fewer than twice as many walkers as parameters, the noise now takes steps along the
+  axes of its information matrix, as in the long runs. (#161)
 - `gb_no_fg` with synthetic data had no binary in its band, so that nothing moved. It has three. (#161)
 - A fit whose first map of birth places is empty makes another one after 10 iterations. `all_sources`
   makes this map in its first iteration, when the noise can still be far too high, and if that hid all
