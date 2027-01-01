@@ -1,16 +1,14 @@
-"""The galfor frequency-prior override (``GALFOR_FREQ_PRIOR`` / ``freq_range``).
+"""The galfor frequency prior: the default, ``GALFOR_FREQ_PRIOR`` / ``freq_range``, and one column alone.
 
-User ruling 2026-10-08 for the 9mo and 1yr runs: "adjust the frequency
-parameters (fk, f1, f2) in the foreground model['s prior] to go from 1e-4 to
-1e-2". The stock support is fk (0.8 mHz, 10 mHz), f_1 and f_2 (10 uHz, 10 mHz);
-the knob moves the THREE frequency columns to one shared ``[lo, hi]`` box and
-touches nothing else. The default leaves every bound bit-identical (the 6mo
-relaunch keeps the stock prior), and the two places that re-derive the support
+The default is the box of the long runs: fk and f_2 (0.8 mHz, 10 mHz), f_1 (0.1 mHz,
+10 mHz). The knob moves the THREE frequency columns to one shared ``[lo, hi]`` box and
+touches nothing else. Unset, every bound is bit-identical, and the two places that re-derive the support
 outside the prior dict -- the start-pin window in ``run.py`` and the
 ``warmstart.noise_pin`` refusal -- must see the same box, or a pin inside the
 new prior would be refused by the old one.
 """
 import os
+import re
 import unittest
 
 import numpy as np
@@ -41,12 +39,21 @@ class GalforFreqPriorTest(_EnvMixin, unittest.TestCase):
     def test_the_three_frequency_columns_are_fk_f1_f2(self):
         self.assertEqual(GALFOR_FREQ_PARAMS, ("fk", "f_1", "f_2"))
 
+    def test_default_is_the_box_of_the_launchers(self):
+        default = galfor_prior_ranges()
+        template = os.path.join(os.path.dirname(__file__), "..", "scripts", "flagship", "launcher.sh.in")
+        with open(template) as fh:
+            exports = re.findall(r"^export (GALFOR_(?:ALPHA_MAX|\w+_PRIOR))=(?:\$\{\w+:-)?([^}\s]+)", fh.read(), re.M)
+        self.assertEqual({name for name, _ in exports}, set(self.KNOBS) - {"GALFOR_FREQ_PRIOR"})
+        os.environ.update(exports)
+        self.assertEqual(galfor_prior_ranges(), default)
+
     def test_default_is_the_stock_support(self):
         self.assertEqual(galfor_prior_ranges(), tuple(tuple(map(float, r)) for r in GALFOR_PRIOR_RANGE))
         d = galfor_prior_dict()
         self.assertEqual((d[GALFOR_BASIS.index("fk")].minimum, d[GALFOR_BASIS.index("fk")].maximum), (0.8e-3, 1e-2))
-        self.assertEqual((d[GALFOR_BASIS.index("f_1")].minimum, d[GALFOR_BASIS.index("f_1")].maximum), (1e-5, 1e-2))
-        self.assertEqual((d[GALFOR_BASIS.index("f_2")].minimum, d[GALFOR_BASIS.index("f_2")].maximum), (1e-5, 1e-2))
+        self.assertEqual((d[GALFOR_BASIS.index("f_1")].minimum, d[GALFOR_BASIS.index("f_1")].maximum), (1e-4, 1e-2))
+        self.assertEqual((d[GALFOR_BASIS.index("f_2")].minimum, d[GALFOR_BASIS.index("f_2")].maximum), (0.8e-3, 1e-2))
 
     def test_env_moves_only_the_frequency_columns(self):
         os.environ["GALFOR_FREQ_PRIOR"] = "1e-4,1e-2"
@@ -73,7 +80,7 @@ class GalforFreqPriorTest(_EnvMixin, unittest.TestCase):
         for i in FREQ_COLS:
             self.assertAlmostEqual(d[i].minimum, -4.0, places=12)
             self.assertAlmostEqual(d[i].maximum, -2.0, places=12)
-        self.assertEqual(d[GALFOR_BASIS.index("alpha")].maximum, 5.0)      # alpha stays linear
+        self.assertEqual(d[GALFOR_BASIS.index("alpha")].maximum, 20.0)     # alpha stays linear
 
     def test_composes_with_the_alpha_cap(self):
         os.environ["GALFOR_FREQ_PRIOR"] = "1e-4,1e-2"

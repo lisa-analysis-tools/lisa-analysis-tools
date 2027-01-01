@@ -78,9 +78,8 @@ def _windows(kind):
 
     Read from the module that DEFINES the prior rather than duplicated here
     (a hand-rolled window drifts, and this one has to be exactly the box the
-    chain is allowed to live in). ``GALFOR_ALPHA_MAX`` and ``GALFOR_FREQ_PRIOR``
-    move the box the same way ``galfor_prior_dict`` does (one resolver,
-    ``galfor_prior_ranges``).
+    chain is allowed to live in). The ``GALFOR_*`` variables move the box the same
+    way ``galfor_prior_dict`` does (one resolver, ``galfor_prior_ranges``).
 
     ⚠ WHY THE PRIOR AND NOT A LOOSER "SANITY" WINDOW. A pin outside the
     branch's support puts EVERY walker and EVERY rung at ``log_prior =
@@ -154,7 +153,7 @@ def _check(vals, window, name) -> None:
                 f"[NOISE-PIN] A pin outside the prior puts every walker and "
                 f"every rung at log_prior = -inf on iteration 0, so this is "
                 f"refused rather than started from.\n"
-                f"[NOISE-PIN] TWO likely causes:\n"
+                f"[NOISE-PIN] Likely causes:\n"
                 f"[NOISE-PIN]  (a) the source store predates "
                 f"{_PRIOR_TIGHTENED}, which pulled the galfor fk / f_1 / f_2 "
                 f"ceilings in from the old slope-unit values (1e-1 / 1e7 / "
@@ -166,7 +165,11 @@ def _check(vals, window, name) -> None:
                 f"and is still 1.3x off across the GB band. Use a store "
                 f"written after that date.\n"
                 f"[NOISE-PIN]  (b) the basis was resolved wrongly -- pass "
-                f"--psd-basis / --galfor-basis explicitly."
+                f"--psd-basis / --galfor-basis explicitly.\n"
+                f"[NOISE-PIN]  (c) the store is from before January 2027, when "
+                f"the default limits of galfor were wider (f_1 and f_2 "
+                f"from 1e-5 Hz). GALFOR_F1_PRIOR=1e-5,1e-2 and "
+                f"GALFOR_F2_PRIOR=1e-5,1e-2 bring them back, here and in the run."
             )
 
 
