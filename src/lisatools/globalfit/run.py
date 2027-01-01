@@ -1478,7 +1478,10 @@ class GlobalFit:
             # immediately instead of minutes into a build. An unreadable
             # attrs group is NOT fatal here: the post-load backstop below
             # repeats the comparison on the loaded state.
+            # Before it, the clean-break gate: an old-layout file (full-ntemps main chain)
+            # cannot be resumed at all, whatever else differs.
             if _stored_it > 0:
+                backend.check_format_version("resume")
                 try:
                     _stored_ndims = dict(backend.ndims)
                 except Exception as _nd_err:    # never block a healthy start
@@ -1489,10 +1492,6 @@ class GlobalFit:
                     check_store_branch_ndims(
                         _stored_ndims, self.curr.ndims, backend_path
                     )
-                check_store_shape(
-                    backend, self.nwalkers, self.ntemps,
-                    {name: self._branch_ntemps(name) for name in self.curr.branch_names},
-                    self.curr.nleaves_max, backend_path)
                 check_store_two_group_prior(
                     backend.read_record("branches/gb/two_group_prior"),
                     self.curr.source_info.get("gb"), backend_path)
@@ -1501,6 +1500,11 @@ class GlobalFit:
                     synthetic_data=getattr(self.curr.general_info, "data_mode", None) == "synthetic"
                     and any(b in self.curr.source_info for b in ("gb", "mbh", "emri", "sobbh")),
                 )
+                # After the checks that know why a number differs, and what to do about it.
+                check_store_shape(
+                    backend, self.nwalkers, self.ntemps,
+                    {name: self._branch_ntemps(name) for name in self.curr.branch_names},
+                    self.curr.nleaves_max, backend_path)
 
         warn_leftover_checkpoint(backend_path, self.logger)
 
@@ -1510,10 +1514,6 @@ class GlobalFit:
             # initialization. (An empty file gets created when the run sets
             # up artifacts, before the first save_step.)
             if getattr(backend, "initialized", False) and getattr(backend, "iteration", 0) > 0:
-                # clean-break gate: old-layout files (full-ntemps main chain)
-                # cannot be resumed; this fires with an actionable message
-                # BEFORE eryn's opaque backend-shape check would.
-                backend.check_format_version("resume")
                 state = backend.get_last_sample()  # .get_a_sample(0)
                 self.logger.info(
                     "RESUMING from existing backend %s at stored iteration %d "
