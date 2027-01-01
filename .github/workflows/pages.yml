@@ -30,8 +30,6 @@ jobs:
     env:
       # As in install.sh: stay on the commits that are checked out.
       GIT_PULL: "0"
-      # The Quickstart uses these kernels of GBGPU.
-      GBGPU_WITH_SHAREDMEM: "ON"
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"

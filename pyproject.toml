@@ -284,6 +284,12 @@ modules = [
 ]
 ignored_imports = [ "lisatools -> lisatools.globalfit.store" ]
 
+# The test runner starts a process for every file: `patch` measures those as well.
+[tool.coverage.run]
+source = [ "lisatools" ]
+parallel = true
+patch = [ "subprocess" ]
+
 [tool.pyproject-fmt]
 max_supported_python = "3.13"
 
