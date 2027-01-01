@@ -61,6 +61,17 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   `run.sample(...)`. (#115)
 - `lisatools.open_store("my_run.h5")` reads the output of a fit: samples as tables with named columns,
   likelihoods, noise, residuals. (#116)
+- A store says how its run was made: data, noise, priors and units, and for every start the versions
+  and settings. `lisatools_store my_run.h5` prints it, and `--share` writes a copy without the parts
+  that may belong to the data. A run refuses to continue a store with other data. (#127)
+- `lisatools_store my_run.h5 --compare 0,1 2,3` and `--compare-with other_run.h5`: do two sets of
+  walkers describe the same sky? (#128)
+- `general.hot_rows_every` keeps only every so many-th row of the hot temperatures, which are most of
+  a store. (#127)
+- `SingleWalkerTestGlobalFit`, a small fit of blocks for tests, not for results. It also runs blocks
+  that were written for `enchilada`. (#126)
+- A prior for galactic binaries with two groups, detached and mass-transferring. It is off by default:
+  `fit.gb.two_group_prior = True`. (#143)
 - Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
 - The verification binaries of Kupfer et al. (2024), used where the mojito data are missing. (#124)
 
@@ -68,6 +79,8 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 
 - Wheels for CUDA 13. (#110)
 - Extras `gb`, `mbhb`, `globalfit`, `mojito`, `plot` and `all`. (#113)
+- For groups that work in a fork: `install.sh` takes single packages from it, a weekly report says
+  what is in conflict, and a page has the commands. (#140)
 
 ### Changed
 
@@ -122,6 +135,19 @@ These lines concern things that were never in a released version.
   each window. The results are the same, bit for bit. (#108)
 - Galactic binaries: in the moves with many repeats, every pair of neighbouring temperatures
   exchanges. It was every other pair. (#106)
+- Galactic binaries: the uniform priors count in the width of an in-model step, so fewer steps are
+  refused at low frequencies. The shift of inclination and amplitude there is nearly gone in
+  simulated chains. (#131)
+- Verification binaries: each keeps its information matrix through an estimation stage. Made anew at
+  the position of the chain, it shifted the posteriors. (#121)
+- `GBXYZTDIWaveform` uses the exact response, also with unequal arms. It needs the new `gbgpu`.
+  `GBAETWaveform` is deprecated. (#129)
+- The F-statistic grid of the whole Galaxy is held on the GPU one group at a time, which takes much
+  less memory. (#137)
+- Every start logs how much the log-likelihood of the last stored row differs from the one computed
+  now, with a warning above 1. A store without a record of its data is refused if the data are
+  synthetic and the difference is larger. (#154)
+- A warning names the frequencies if the noise model has no value in some bins of a fit. (#149)
 - `WDMSettings` refuses an odd `Nf` or `Nt`. An odd `Nf` lost part of the signal. (#108)
 - `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#114)
 - Errors where the program used to stop in the Python debugger. (#114)
@@ -137,6 +163,29 @@ These lines concern things that were never in a released version.
 
 **Fixed**
 
+- **Births of galactic binaries from a warm start were priced wrong by a factor of 1000,** so faint
+  binaries were removed again and again. It concerns every run with a warm start since September
+  2026. (#134)
+- **The response to a stochastic background was 4.8 times too weak in TDI 2, and 1.2 times in TDI
+  1.5,** for templates given as an energy density (`PowerLawSGWB`, `LogNormalSGWB`,
+  `PhaseTransitionSGWB`). A fitted Omega_gw came out too large by the same factor. The galactic
+  foreground does not change. (#147)
+- Galactic and verification binaries: the limit on a block of in-model steps made the posterior of the
+  frequency derivative too narrow, by up to 13 % in the cases that were measured. (#144)
+- Verification binaries in the first and last frequency band never moved in phase, inclination and
+  polarisation. (#121)
+- The noise moves did not get the number of steps in `PE_INMODEL_REPEATS`. They took 10. (#121)
+- Galactic binaries: a swap between temperatures did not count the free places of a rung, so the
+  number of binaries was slightly too small, and a small fit could stop with an `IndexError`. (#150)
+- Galactic binaries: with more ladders than places in the buffer, those at the highest frequencies
+  could be left out of a pass. (#153)
+- The hot temperatures of the noise proposed steps wider than the prior when there was little data.
+  (#133)
+- The sign of the amplitude of a response flips at the right sample. The effect on a template is below
+  1e-7 in mismatch. (#148)
+- The chunked heterodyne refuses sizes that its kernels cannot hold. They wrote past the end of an
+  array. (#136)
+- `open_store` opens a store whose run was stopped in the middle of a save. (#154)
 - Computations in the wavelet domain keep the grid of the orbits that you chose. (#105)
 - The reference of the signal heterodyne for galactic binaries no longer drifts off its grid. (#86,
   `gabefreedman`)
