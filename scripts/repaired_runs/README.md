@@ -29,6 +29,10 @@ python scripts/repaired_runs/launch.py density
 python scripts/repaired_runs/launch.py continue --walkers 16 --steps 6
 ```
 
+The other packages have to be at their commits of October; `check` says if one is not. Their development branches will move on,
+so take the branch `milestone-aspen` in GPUBackendTools, Eryn, GBGPU and BBHx, and install the package again:
+`git -C PACKAGE fetch origin && git -C PACKAGE checkout milestone-aspen`.
+
 - `run 3mo` starts from nothing and needs no other run. It has no warm start, so it does not test the density.
 - The 3-month run is stopped by hand after 200 steps of the estimation stage; `compare.py` shows the number of steps in every stage.
 - `run 12mo` starts from the 9-month run named in `site.cfg`.
