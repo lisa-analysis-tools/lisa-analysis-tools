@@ -1136,7 +1136,7 @@
    "gpus_per_rank": null,
    "hdf_compression": "gzip",
    "hdf_compression_opts": 4,
-   "hot_rows_every": 1,
+   "hot_rows_every": 10,
    "initialize_kwargs": null,
    "input_data_link": null,
    "input_reference": null,

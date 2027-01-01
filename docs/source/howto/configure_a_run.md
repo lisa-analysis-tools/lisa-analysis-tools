@@ -174,7 +174,7 @@ The defaults are those of `all_sources`, the fit with every kind of source. Othe
 | `general.random_seed`<br>(no variable) | `103209` | Start of a part of the random numbers. Take another one for a second, independent run. The same number does *not* repeat a run: the starting points differ |
 | `general.verbose`<br>`VERBOSE` | `False` | Show the log on the screen. The log files have it in any case |
 | `general.make_diagnostic_plots`<br>`MAKE_DIAGNOSTIC_PLOTS` | `True` | Figures every 100 iterations, in the folder of the run. Without them it is a little faster |
-| `general.hot_rows_every`<br>`HOT_ROWS_EVERY` | `1` | The hot temperatures of the galactic binaries take most of a store. `10` keeps them at every tenth iteration only. You need them to study the sampling, not for the results |
+| `general.hot_rows_every`<br>`HOT_ROWS_EVERY` | `10` | The hot temperatures of the galactic binaries take most of a large store, so it keeps them at every tenth iteration only, and the latest. The cold chain, which has the results, has every iteration. `1` keeps everything, to study the sampling |
 | **Data and grid** | | |
 | `general.data_mode`<br>`DATA_MODE` | `"mojito"` | Which data. `mojito` is a set of simulated mission data, which you need to have on disk. `synthetic` makes simple data itself |
 | `general.tobs_target`<br>`TOBS_TARGET` | `7776000.0` | Length of the data in seconds (90 days). See the note below the table |
