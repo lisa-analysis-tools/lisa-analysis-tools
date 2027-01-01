@@ -552,15 +552,15 @@ class Recipe:
     Example:
         >>> from lisatools.globalfit import Move, Recipe, Stage
         >>> recipe = Recipe([
+        ...     Stage("gb_search", kind="rj", moves=[Move("rj_fstat_search", branch="gb")]),
         ...     Stage("gb_pe", kind="pe", moves=[Move("rj_fstat_pe", branch="gb")]),
-        ...     Stage("vgb_pe", kind="pe", moves=[Move("vgb_pe", branch="vgb")]),
         ... ])
         >>> recipe
-        Recipe(['gb_pe', 'vgb_pe'])
-        >>> recipe.pop_move("vgb_pe")
-        Move('vgb_pe', branch='vgb')
-        >>> recipe.pop_stage("vgb_pe")
-        Stage('vgb_pe', kind='pe', moves=[])
+        Recipe(['gb_search', 'gb_pe'])
+        >>> recipe.pop_move("rj_fstat_search")
+        Move('rj_fstat_search', branch='gb')
+        >>> recipe.pop_stage("gb_search")
+        Stage('gb_search', kind='rj', moves=[])
 
         On a stock fit the recipe is ``fit.recipe`` (heavier: builds settings
         from the environment):
@@ -1111,6 +1111,41 @@ class Recipe:
             )
         for st in self.stages:
             self.add_recipe_component(st.setup(ctx), name=st.name)
+        if not getattr(ctx, "rank", None):        # the head, or the only process
+            self._warn_of_what_never_runs(ctx.curr.engine_info.branch_names)
+
+    def _warn_of_what_never_runs(self, branches):
+        """Warn of stages that are never reached, and of branches that stay where they start.
+
+        A ``"pe"`` stage never ends, so no stage runs after the first one. A branch that no move of
+        the stages before samples keeps its starting point, and its templates stay subtracted.
+        Nothing is said about branches when a move does not tell what it samples.
+
+        Args:
+            branches (list): The branches of the fit.
+        """
+        ends = next((i for i, st in enumerate(self.stages) if st.kind == "pe"), len(self.stages))
+        late = [st.name for st in self.stages[ends + 1:]]
+        if late:
+            logger.warning(
+                "Stage(s) %s never run: they come after %r, and a stage of kind 'pe' does not end. "
+                "Put their moves into that stage, or the stages before it.",
+                late, self.stages[ends].name)
+        sampled = set()
+        for st in self.stages[:ends + 1]:
+            (combined,) = self.get_step(st.name).moves
+            for move, runtime in zip(st.moves, combined.moves):
+                names = {b for m in iter_move_tree([runtime]) for b in move_branches(m)}
+                names |= {move.branch} - {None}
+                if not names:
+                    return
+                sampled |= names
+        still = [b for b in branches if b not in sampled]
+        if still:
+            logger.warning(
+                "No move samples %s: what is there stays at its starting point, and its templates "
+                "stay subtracted. Add a move (fit.add_move), or leave the branch out "
+                "(fit.remove_branch).", still)
 
     # -- runtime engine ------------------------------------------------------------
 

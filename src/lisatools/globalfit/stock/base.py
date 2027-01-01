@@ -1070,7 +1070,7 @@ class StockGlobalFit(GlobalFitSetup):
                     aca = model.analysis_container_arr
                     return state, None
 
-                fit = erebor.all_sources(nwalkers=4)   # stages full_pe, vgb_pe
+                fit = erebor.all_sources(nwalkers=4)   # stage full_pe
                 fit.add_move(my_move, stage="full_pe", branch="gb")
         """
         mv = self.recipe.add_move(move, **kwargs)

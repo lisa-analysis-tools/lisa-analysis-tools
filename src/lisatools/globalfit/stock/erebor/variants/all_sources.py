@@ -546,8 +546,8 @@ class AllSourcesGlobalFit(EreborFit):
 
     Default recipe (the driver replaces it in production): stage ``full_pe``
     (kind ``pe``) with ``psd_pe``, ``galfor_pe`` (``sgwb_pe``), ``sobbh_pe``,
-    ``mbh_pe``, ``emri_pe``, ``rj_fstat_pe``; stage ``vgb_pe`` with
-    ``vgb_pe``. Both stages use ``share_temperature_control=False``.
+    ``mbh_pe``, ``emri_pe``, ``vgb_pe``, ``rj_fstat_pe``, and
+    ``share_temperature_control=False``.
 
     Build hooks: :meth:`resolve_data_source` (noise source and levels),
     :meth:`adjust_general` (mojito grid flip), :meth:`set_default_processor`
@@ -681,7 +681,7 @@ class AllSourcesGlobalFit(EreborFit):
         return branches
 
     def default_recipe(self) -> Recipe:
-        """Stages ``full_pe`` (noise, sobbh, mbh, emri, ``rj_fstat_pe``) and ``vgb_pe``.
+        """One stage ``full_pe``: noise, sobbh, mbh, emri, ``vgb_pe``, ``rj_fstat_pe``.
 
         Not what production runs: the driver replaces ``fit.recipe`` with its
         staged search + PE recipe before the build.
@@ -691,7 +691,9 @@ class AllSourcesGlobalFit(EreborFit):
         # (user ruling 2026-08-27: the cheap branch banks its progress
         # before the minutes-per-leaf MBH/EMRI proposals put the iteration
         # at risk on a preemption-prone partition; move order is not a
-        # sampling statement), then gb.
+        # sampling statement), then the verification binaries
+        # (fixed-dimensional, no RJ) and gb. All in ONE stage, as in the
+        # long runs: a ``pe`` stage never ends, so nothing runs after it.
         noise_moves = [
             Move("psd_pe", branch="psd"),
             Move("galfor_pe", branch="galfor"),
@@ -708,16 +710,9 @@ class AllSourcesGlobalFit(EreborFit):
                         Move("sobbh_pe", branch="sobbh"),
                         Move("mbh_pe", branch="mbh"),
                         Move("emri_pe", branch="emri"),
+                        Move("vgb_pe", branch="vgb"),
                         Move("rj_fstat_pe", branch="gb"),
                     ],
-                    combine_kwargs=dict(share_temperature_control=False),
-                ),
-                # Verification binaries run in their own dedicated stage
-                # (fixed-dimensional 5D branch, same-leaf stretch, no RJ).
-                Stage(
-                    name="vgb_pe",
-                    kind="pe",
-                    moves=[Move("vgb_pe", branch="vgb")],
                     combine_kwargs=dict(share_temperature_control=False),
                 ),
             ]

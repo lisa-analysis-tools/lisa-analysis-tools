@@ -233,6 +233,10 @@ These lines concern things that were never in a released version.
 - The submission files for galactic binaries stopped at the first source with fewer samples than the
   largest one. (#114)
 - Starting a frequency-domain fit from a state with galactic binaries raised a `NameError`. (#114)
+- `erebor.all_sources` samples its verification binaries. They were in a stage of their own, after one
+  that never ends, so they stayed at their starting points. It has one stage now, as the long runs have,
+  and refuses a store that was made with two.
+- A fit warns when a stage of its recipe is never reached, and when no move samples a kind of source.
 
 ### Known issues
 
