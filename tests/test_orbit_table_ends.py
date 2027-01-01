@@ -1,7 +1,8 @@
 """The orbit tables end at their last row and start at their first one.
 
-A time outside of them gives 0, and so does a TDI sample that needs such a time, in every code that reads
-the tables. Inside, a short table gives the numbers of a long one with the same rows.
+A time outside of them gives 0, and so does a TDI sample at such a time, in every code that reads the tables.
+Inside, a short table gives the numbers of a long one with the same rows, from the first row to the last. The light
+of a sample comes from up to 70 s before it: for the first samples, the first interval goes on in a straight line.
 """
 
 import unittest
@@ -29,8 +30,6 @@ except ImportError:
 
 STEP, ROWS, FIRST = 600.0, 200, 1.0e6
 LAST = FIRST + (ROWS - 1) * STEP
-#: The arms, in seconds. Not tested: a sample that is so close to an end that this decides.
-ARM = (8.2, 8.5)
 SKY = dict(inc=0.7, psi=1.9, lam=4.0, beta=-0.8)
 
 
@@ -41,10 +40,21 @@ def orbits(before=0, after=0):
 
 
 def longer_positions():
-    """Orbits whose positions start before the light travel times. The emission needs only the positions."""
+    """Orbits whose positions start before the light travel times."""
     made = orbits(before=20)
     args = made.pycppdetector_args
     args[3], args[5], args[7] = FIRST, ROWS, args[7][20 * 6:].copy()
+    return made
+
+
+def orbits_known_from(start, end):
+    """Orbits with nonsense in every row that no time from ``start`` to ``end`` lies next to."""
+    made = orbits()
+    args, rows = made.pycppdetector_args, FIRST + STEP * np.arange(ROWS)
+    for i in (6, 7, 8):
+        table = args[i].reshape(ROWS, -1).copy()                # the tables are shared
+        table[(rows < start - STEP) | (rows > end + STEP)] = 1.0e12
+        args[i] = table.ravel()
     return made
 
 
@@ -148,14 +158,16 @@ class OnTheFlyTest(unittest.TestCase):
         t = times()
         want = channels(orbits(before=20, after=20), t)
         self.assertGreater(np.abs(want).max(axis=-1).min(), 0.0)
-        # TDI 2.0 reaches back by eight arms: seven delays and the link itself
-        for name, table, arms in (("both tables", orbits(), 8), ("the light travel times", longer_positions(), 7)):
+        inside = (t >= FIRST) & (t <= LAST)
+        for name, table in (("both tables", orbits()), ("the light travel times", longer_positions())):
             with self.subTest(short=name):
-                got = channels(table, t)
-                inside = (t >= FIRST + arms * ARM[1]) & (t <= LAST)
-                outside = (t < FIRST + arms * ARM[0]) | (t > LAST)
-                np.testing.assert_allclose(got[..., inside], want[..., inside], rtol=0, atol=1e-8 * np.abs(want).max())
-                np.testing.assert_array_equal(got[..., outside], np.zeros_like(got[..., outside]))
+                error = np.abs(channels(table, t) - want) / np.abs(want).max()
+                self.assertLess(error[..., inside].max(), 1e-6)         # 1e-7 in the first 70 s, rows 600 s apart
+                self.assertLess(error[..., inside & (t > FIRST + 75.0)].max(), 1e-8)
+                np.testing.assert_array_equal(channels(table, t)[..., ~inside], 0.0)
+        # a sample reads the rows next to it, and no others
+        t = LAST - 20 * STEP + np.array([0.0, 100.0, 700.0])
+        np.testing.assert_array_equal(channels(orbits_known_from(t[0] - 80.0, t[-1]), t), channels(orbits(), t))
 
     def test_from_splines(self):
         t_in = np.arange(FIRST - 1.0e4, LAST + 1.0e4, 100.0)
@@ -190,9 +202,12 @@ class OnTheFlyTest(unittest.TestCase):
         import jax
         import jax.numpy as jnp
 
+        from lisatools.jax.configure import configure_jax
         from lisatools.jax.response.base import JaxAmpPhaseSource
         from lisatools.jax.response.projection import get_sky_vectors, get_tdi_Xf_single
         from lisatools.jax.response.tdi_config import TDIConfigWrapJAX
+
+        configure_jax()                                             # 64-bit numbers, before the first array
 
         class Wave(JaxAmpPhaseSource):
             n_params, inc_index, psi_index, lam_index, beta_index = 4, 0, 1, 2, 3
@@ -234,26 +249,31 @@ class TimeDomainResponseTest(unittest.TestCase):
     def test_both_ends(self):
         # the computed samples start 10000 s after t0 and end 10000 s before the end of the waveform
         half = (self.ORDER + 1) // 2 * self.DT                            # the reach of the interpolation
-        for name, table, arms, t0 in (
-                ("start", orbits(), 1, FIRST - 15000.0),
-                ("start of the light travel times", longer_positions(), 0, FIRST - 15000.0),
-                ("end", orbits(), 1, LAST - 15000.0)):
+        for name, table, t0 in (("start", orbits(), FIRST - 15000.0), ("end", orbits(), LAST - 15000.0),
+                                ("start of the light travel times", longer_positions(), FIRST - 15000.0)):
             with self.subTest(name):
                 t, links, tdi, edge = self.run_response(table, t0)
                 _, links_long, tdi_long, _ = self.run_response(orbits(before=60, after=60), t0)
-                for got, want, cut, first, last in (
-                        (links, links_long, edge[0], [FIRST + arms * a for a in ARM], (LAST, LAST)),
-                        (tdi, tdi_long, edge[1], [FIRST + (7 + arms) * ARM[0] + half - 20.0,
-                                                  FIRST + (7 + arms) * ARM[1] + half], (LAST - half, LAST))):
+                # the links go on as far as the samples of TDI at the ends need them
+                for got, want, cut, far in ((links, links_long, edge[0], 100.0 + half), (tdi, tdi_long, edge[1], 0.0)):
                     computed = np.zeros(t.size, dtype=bool)
                     computed[cut:-cut] = True
-                    inside = computed & (t >= first[1]) & (t <= last[0])
-                    outside = computed & ((t < first[0]) | (t > last[1]))
+                    inside = computed & (t >= FIRST) & (t <= LAST)
+                    outside = computed & ((t < FIRST - far) | (t > LAST + far))
                     self.assertGreater(inside.sum(), 100)
                     self.assertGreater(outside.sum(), 100)
                     self.assertGreater(np.abs(want[:, computed]).max(axis=-1).min(), 0.0)
-                    np.testing.assert_allclose(got[:, inside], want[:, inside], rtol=0, atol=1e-8 * np.abs(want).max())
+                    error = np.abs(got - want) / np.abs(want).max()
+                    self.assertLess(error[:, inside].max(), 1e-5)
+                    self.assertLess(error[:, inside & (t > FIRST + 75.0 + half) & (t < LAST - half)].max(), 1e-8)
                     np.testing.assert_array_equal(got[:, outside], 0.0)
+
+    def test_a_sample_reads_only_the_rows_next_to_it(self):
+        t0 = FIRST + 20 * STEP
+        known = self.run_response(orbits_known_from(t0, t0 + self.DT * self.POINTS), t0)
+        for got, want in zip(known[1:3], self.run_response(orbits(), t0)[1:3]):
+            self.assertGreater(np.abs(want).max(), 0.0)
+            np.testing.assert_array_equal(got, want)
 
 
 @unittest.skipIf(GBWDMComputations is None, "requires gbgpu")
@@ -263,13 +283,15 @@ class SplinedOrbitsTest(unittest.TestCase):
     class Data(list):
         """Data and inverse noise matrix of one state."""
 
-    def inner_products(self, t0, nodes):
+    SPAN = 32 * 64 * 15.0
+
+    def inner_products(self, t0, nodes, table):
         from lisatools.domains import WDMSettings
 
         Nf, Nt, dt = 32, 64, 15.0
         settings = WDMSettings(Nf, Nt, dt, t0=t0, force_backend="cpu")
         comp = GBWDMComputations(settings, t_ref=t0, Nt_sub=32, n_pad=4, N_sparse=64, N_cp_orbit=nodes,
-                                 tukey_alpha=0.0, orbits=orbits(), tdi_config="2nd generation", force_backend="cpu")
+                                 tukey_alpha=0.0, orbits=table, tdi_config="2nd generation", force_backend="cpu")
         comp.convert_to_ra_dec = False
         active = (3, int(settings.ind_max_f) + 1 - int(settings.ind_min_f), Nt)
         holder = self.Data([0])
@@ -279,14 +301,28 @@ class SplinedOrbitsTest(unittest.TestCase):
         comp.get_ll_wdm(params, holder)
         return np.array([comp.d_h_out[0], comp.h_h_out[0]])
 
-    def test_chunks_at_both_ends(self):
-        span = 32 * 64 * 15.0
-        for name, t0 in (("inside", FIRST + 3000.0), ("from the first row", FIRST), ("over the start", FIRST - 5000.0),
-                         ("over the end", LAST - span + 5000.0)):
+    def test_data_that_start_or_end_with_the_tables(self):
+        """Every sample counts, the first one too, whose light comes from before the first row."""
+        for name, t0 in (("start", FIRST), ("30 s later", FIRST + 30.0), ("end", LAST - self.SPAN)):
+            for nodes in (0, 32):
+                with self.subTest(name, nodes=nodes):
+                    want = self.inner_products(t0, nodes, orbits(before=20, after=20))
+                    self.assertGreater(want[1], 0.0)
+                    np.testing.assert_allclose(self.inner_products(t0, nodes, orbits()), want, rtol=1e-6)
+
+    def test_chunks_that_reach_over_an_end(self):
+        for name, t0 in (("start", FIRST - 5000.0), ("end", LAST - self.SPAN + 5000.0)):
             with self.subTest(name):
-                want = self.inner_products(t0, 0)
+                want = self.inner_products(t0, 0, orbits())
                 self.assertGreater(want[1], 0.0)
-                np.testing.assert_allclose(self.inner_products(t0, 32), want, rtol=1e-6)
+                np.testing.assert_allclose(self.inner_products(t0, 32, orbits()), want, rtol=1e-6)
+
+    def test_a_chunk_reads_only_its_rows(self):
+        t0 = FIRST + 20 * STEP
+        for nodes in (0, 32):
+            np.testing.assert_array_equal(
+                self.inner_products(t0, nodes, orbits_known_from(t0 - 80.0, t0 + self.SPAN)),
+                self.inner_products(t0, nodes, orbits()))
 
 
 if __name__ == "__main__":

@@ -227,7 +227,9 @@ print(fit.list_moves())
     mbh_pe  <- stock branch=mbh
     emri_pe  <- stock branch=emri
     vgb_pe  <- stock branch=vgb
+    vgb_ridge_gibbs  <- stock branch=vgb
     rj_fstat_pe  <- stock branch=gb
+    gb_ridge_gibbs  <- stock branch=gb
 ```
 
 `[pe]` is the kind of the stage, then come its name and its moves. Small changes:
@@ -286,6 +288,7 @@ Names of moves that the ready-made fits know:
 | `mbh_pe`, `emri_pe`, `sobbh_pe`, `vgb_pe` | the sources of fixed number |
 | `rj_fstat_pe`, `rj_fstat_search` | galactic binaries: births at peaks of the F-statistic, deaths, and steps of those that are there |
 | `rj_prior_pe` | the same, with births drawn from the prior |
+| `gb_ridge_gibbs`, `vgb_ridge_gibbs` | distance and chirp mass of each binary together, along the line on which its template stays the same. The steps of the moves above keep the chirp mass, so leave it in a recipe of your own: without it the distances come out far too certain |
 
 The full list, and the two further kinds of stages, are in
 [Stock global fits: stages vs. moves](../devguides/stock-stages-and-moves.md), which is written for

@@ -853,7 +853,7 @@ class LiteVariantTest(unittest.TestCase):
         # general.ntemps is retired (the engine runs cold-chain only); the
         # lite preset sizes the PER-BRANCH ladders instead
         self.assertEqual(fit.general.ntemps, 1)
-        self.assertEqual(fit.gb.ntemps, 2)
+        self.assertEqual(fit.gb.ntemps, 4)
         self.assertEqual(fit.mbh.ntemps, 2)
         self.assertEqual(fit.psd.ntemps, 2)
         self.assertIs(fit.general.use_gpu, False)
@@ -903,10 +903,10 @@ class LiteVariantTest(unittest.TestCase):
             fit = erebor.get_stock("gb_no_fg_lite")
             self.assertEqual(fit.general.nwalkers, 16)       # env beats lite 4
             self.assertEqual(fit.general.num_iterations, 9)  # env beats lite 3
-            self.assertEqual(fit.gb.ntemps, 2)               # no env -> lite 2
+            self.assertEqual(fit.gb.ntemps, 4)               # no env -> lite 4
         with _EnvGuard(GB_NTEMPS="5"):
             fit = erebor.get_stock("gb_no_fg_lite")
-            self.assertEqual(fit.gb.ntemps, 5)               # env beats lite 2
+            self.assertEqual(fit.gb.ntemps, 5)               # env beats lite 4
 
     def test_use_gpu_env_overrules_lite(self):
         # USE_GPU is folded into the general env>lite mechanism (no longer a

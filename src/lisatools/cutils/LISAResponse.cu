@@ -227,11 +227,6 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
 
     double t0_offset = t0_arr[batch_ind];
 
-    // The samples whose links, and the links next to them that the interpolation reads, lie in the orbit tables.
-    // The others are 0.
-    double t_first = first_tdi_time(&orbits, &tdi_config) + half_point_count / sampling_frequency;
-    double t_last = orbits.last_time() - (half_point_count - 1) / sampling_frequency;
-
 #ifdef __CUDACC__
     start2 = tdi_start_ind + threadIdx.x + blockDim.x * blockIdx.x;
     increment2 = blockDim.x * gridDim.x;
@@ -246,7 +241,8 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
     {
 
         t = t_arr[i] + t0_arr[batch_ind];
-        bool is_okay = (t >= t_first) && (t <= t_last);
+        // A sample outside of the orbit tables is 0.
+        bool is_okay = orbits.has(t);
         double t_ltt = orbits.nearest_time(t);
 
         // Per-sample light-travel-time cache; see the note at its use below.
@@ -527,6 +523,8 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
     int half_point_count = int(point_count / 2);
     double norm_interp = lagrange_norm(half_point_count);
     double t0_offset = t0_arr[batch_ind];
+    // A TDI sample needs the links from up to 7 light travel times before it, and some on both sides to interpolate
+    double reach = 10.0 * orbits.armlength * C_inv + half_point_count / sampling_frequency;
 #ifdef __CUDACC__
     start = blockIdx.y;
     increment = gridDim.y;
@@ -576,23 +574,24 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
 
             t = t_data[i] + t0_arr[batch_ind];
             t_rec = t;
-            // Outside of the orbit tables the projection is 0. The spacecraft are then taken where they are at the
-            // nearest time, so that the places in the waveform (below) stay next to those of the other threads.
-            double t_near = orbits.nearest_time(t_rec);
-            L = orbits.get_light_travel_time(t_near, link);
+            // Further outside of the orbit tables than reach, the projection is 0. The spacecraft are then taken
+            // where they are at the nearest time, so that the places in the waveform (below) stay next to those of
+            // the other threads.
+            double t_near = orbits.nearest_time(t_rec, reach);
+            bool is_okay = (t_near == t_rec);
+            L = orbits.get_light_travel_time_extended(t_near, link);
             t_em = t_rec - L;
-            bool is_okay = orbits.has(t_rec) && orbits.has_pos(t_em);
             Vec out_vec(0.0, 0.0, 0.0);
             double norm = 0.0;
             double n_temp;
 
-            out_vec = orbits.get_pos(t_near, sc_r);
+            out_vec = orbits.get_pos_extended(t_near, sc_r);
             x_rec[0] = out_vec.x;
             x_rec[1] = out_vec.y;
             x_rec[2] = out_vec.z;
 
             // changed this t -> t_em
-            out_vec = orbits.get_pos(is_okay ? t_em : t_near, sc_e);
+            out_vec = orbits.get_pos_extended(t_near - L, sc_e);
             x_em[0] = out_vec.x;
             x_em[1] = out_vec.y;
             x_em[2] = out_vec.z;
