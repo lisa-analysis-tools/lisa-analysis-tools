@@ -206,6 +206,13 @@ void LISATDIonTheFly::get_tdi_Xf(cmplx *tdi_channels_arr, double *params, double
 //     }
 // }
 
+// On a GPU this and get_tdi_Xf_single_cached stay functions of their own. Inlined, they give their
+// callers the need for more than the 128 registers that the kernel of the lookup likelihood
+// (GBGPU, gb_lookup_get_ll_kernel) may use, and the device linker then refuses GBGPU.
+#ifdef __CUDACC__
+__noinline__
+#endif
+CUDA_DEVICE
 void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *params, Vec k, Vec u, Vec v, int *link_Space_craft_rec, int *link_Space_craft_em, int bin_i)
 {
     Vec x_rec;
@@ -364,6 +371,9 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
 // get_tdi_heterodyned. Mirror the originals but swap raw orbit lookups
 // (orbits->get_*) for cached cubic-spline evaluations (cache_get_*).
 // ============================================================================
+#ifdef __CUDACC__
+__noinline__
+#endif
 CUDA_DEVICE
 void LISATDIonTheFly::get_tdi_Xf_single_cached(
     cmplx *tdi_channel, double t, double *params,
