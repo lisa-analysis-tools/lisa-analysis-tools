@@ -27,9 +27,10 @@ variant module) so the ``lite=True`` kwarg works on those classes too.
 
 Every preset shares :data:`_COMMON_LITE` (3 iterations, 4 walkers, every
 per-branch ladder at 2 rungs, 2 repeats per MBH / EMRI / SOBBH visit, 5 steps of
-a noise move, CPU); then ``all_sources`` uses a fixed ``720 x 180`` grid, a 1.75-2.25 mHz GB band and 2 GB repeats; ``gb_no_fg`` a
-14-day span and 2 GB repeats; ``full_year_combined`` a 30-day span; ``vgb``
-a 14-day span; ``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. With
+a noise move, CPU); then ``all_sources`` uses a fixed ``720 x 180`` grid, a
+1.75-2.25 mHz GB band and 2 GB repeats; ``gb_no_fg`` a 14-day span and 2 GB
+repeats; ``full_year_combined`` a 30-day span; ``vgb`` a 14-day span;
+``noise_only`` / ``noise_sgwb`` a ``768 x 256`` grid. With
 synthetic data they take the default orbits on a grid of 600 s, to save memory
 (``use_small_orbits`` in ``stock/erebor/fit.py``). The lite
 twins are laptop smokes for the LATW tutorials, not production
