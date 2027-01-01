@@ -195,8 +195,21 @@ These lines concern things that were never in a released version.
   seconds, not in 47 minutes or more. The numbers in them are the same to 1e-14. All runs of a user
   share the tables for EMRIs and stellar-mass binaries, in `~/.cache/lisatools/lookup_tables` or
   `LISATOOLS_LOOKUP_TABLE_DIR`. A run with a table in its own folder goes on with that one.
-- `all_sources_lite` looks for galactic binaries between 1.75 and 2.25 mHz, not between 1 and 10, so
-  that its first step takes minutes less.
+- `all_sources_lite` looks for galactic binaries between 7.36 and 7.78 mHz, not between 1 and 10, so
+  that its first step takes minutes less. Its synthetic data have three there. (#161)
+- More values of the long runs are the defaults, for settings that are environment variables only.
+  Galactic and verification binaries take one axis of the information matrix at a time
+  (`GB_INMODEL_OBSERVABLE_EIGEN`, `VGB_INMODEL_OBSERVABLE_EIGEN`). Births go like the signal-to-noise
+  ratio of a peak of the F-statistic, not like its square (`FSTAT_PEAK_WEIGHT_ALPHA`), with at most
+  512 sky points for a peak (`FSTAT_STAGEB_NSKY_MAX`). Temperatures exchange in every iteration, not in
+  every third (`GB_TEMPER_EVERY_PROPOSES`). The frequency window of a step is as wide as it was meant
+  to be (`GB_BAND_WINDOW_STRICT`). (#161)
+- `gb_no_fg_lite` and `all_sources_lite` have four temperatures for galactic binaries, at the inverse
+  temperatures 1, 0.5, 0.2 and 0.05. The two that they had, 1 and 0.0001, never exchanged. Every fit
+  with fewer than 19 gets such a ladder if you do not give one. (#161)
+- More than three months of data: the signal heterodyne takes a point in time for every 35 hours, not
+  64 in all (`sighet_nt_layer`). For a year of data its errors are 14 times smaller, in the same time.
+  (#161)
 - `import lisatools` no longer switches JAX to 64-bit numbers. If you use JAX yourself, call
   `lisatools.jax.configure_jax()` first. (#113)
 - Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)
@@ -218,6 +231,17 @@ These lines concern things that were never in a released version.
 - **Births of galactic binaries from a warm start were priced wrong by a factor of 1000,** so faint
   binaries were removed again and again. It concerns every run with a warm start since September
   2026. (#134)
+- **Ready-made fits hardly moved their galactic and verification binaries.** With two weeks of data
+  fewer than one step in a thousand was accepted at the lowest temperature, with a year one in ten.
+  So a binary was often described by two templates, and the walkers did not agree. The long runs take
+  other steps, which are the default now. (#161)
+- **Ready-made fits did not sample the chirp masses of galactic and verification binaries.** Each kept
+  the one it started with, so its distance came out far too certain. Their recipes have the moves
+  `gb_ridge_gibbs` and `vgb_ridge_gibbs` now, as the long runs do. A recipe of your own needs them too;
+  a warning says so. (#161)
+- `gb_no_fg` with synthetic data had no binary in its band, so that nothing moved. It has three. (#161)
+- `gb_no_fg`, continued or started with binaries, left out the lookup tables and the signal heterodyne
+  without a word. An iteration took 100 times longer. `vgb` left out the tables. (#161)
 - **The response to a stochastic background was 4.8 times too weak in TDI 2, and 1.2 times in TDI
   1.5,** for templates given as an energy density (`PowerLawSGWB`, `LogNormalSGWB`,
   `PhaseTransitionSGWB`). A fitted Omega_gw came out too large by the same factor. The galactic
