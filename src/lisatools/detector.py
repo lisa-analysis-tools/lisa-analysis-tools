@@ -1691,7 +1691,7 @@ class LISAModel(LISAModelSettings, ABC):
             the reference / test-mass interferometer and backlink fields are ``0.0``.
 
         Raises:
-            UnboundLocalError: For any other ``unit`` (no explicit check).
+            ValueError: For any other ``unit``.
         """
 
         Soms_d_in = self.Soms_d
@@ -1725,6 +1725,9 @@ class LISAModel(LISAModelSettings, ABC):
         elif unit == "relative_frequency":
             isi_oms_noise = Sop
             tm_noise = Spm
+
+        else:
+            raise ValueError("unit kwarg must be 'displacement' or 'relative_frequency'.")
 
         # for mapping to more detailed noise setup
         rfi_oms_noise = 0.0

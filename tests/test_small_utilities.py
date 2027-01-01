@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 from scipy.interpolate import CubicSpline
 
-from lisatools.detector import EqualArmlengthOrbits
+from lisatools.detector import EqualArmlengthOrbits, scirdv1
 from lisatools.response.tdionfly import FDTDIonTheFly, TDTDIonTheFly
 from lisatools.sensitivity import get_sensitivity
 from lisatools.utils.utility import generate_noise_fd, tukey
@@ -23,6 +23,8 @@ class NoiseTest(unittest.TestCase):
     def test_the_message_names_the_right_argument(self):
         with self.assertRaisesRegex(ValueError, "df"):
             generate_noise_fd(50, 1)
+        with self.assertRaisesRegex(ValueError, "unit"):
+            scirdv1.lisanoises(np.array([1e-3]), unit="metres")
 
 
 class WindowTest(unittest.TestCase):
