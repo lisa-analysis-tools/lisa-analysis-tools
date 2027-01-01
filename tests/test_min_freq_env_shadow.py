@@ -71,6 +71,7 @@ class MinFreqEnvReachesVariants(_EnvGuard):
         os.environ.pop("MIN_FREQ", None)
         os.environ.pop("MAX_FREQ", None)
         for name, lo, hi in (("all_sources", 2.5e-4, 2.5e-2),
+                             ("noise_mojito", 2.5e-4, 2.5e-2),
                              ("full_year_combined", 1e-4, 2.5e-2)):
             with self.subTest(variant=name):
                 gs = erebor.get_stock(name).general
@@ -96,6 +97,16 @@ class LayerOneIsRefused(_EnvGuard):
     def test_production_band_lands_on_layer_three(self):
         """4e-4 on the production grid -> layer 3, two clear of DC."""
         self.assertEqual(self._ind_min_f(4e-4, 1440, 2.5), 3)
+
+    def test_every_stock_fit_starts_above_layer_one(self):
+        """On the grid that it makes for itself, with the default band."""
+        from lisatools.globalfit.stock import erebor
+
+        os.environ.pop("MIN_FREQ", None)
+        for name in ALL_VARIANTS + ("noise_only", "noise_sgwb", "vgb"):
+            with self.subTest(variant=name):
+                fit = erebor.get_stock(name)
+                self.assertGreaterEqual(math.ceil(fit.general.min_freq / fit.layer_df), 2)
 
     def test_the_bug_would_have_landed_on_layer_one(self):
         """The regression this guards: 1e-4 admits the singular layer."""

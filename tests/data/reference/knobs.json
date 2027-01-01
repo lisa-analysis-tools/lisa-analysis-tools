@@ -1859,7 +1859,7 @@
   "src/lisatools/globalfit/stock/erebor/variants/all_sources.py: env_default('MIN_FREQ', 0.00025, float)",
   "src/lisatools/globalfit/stock/erebor/variants/full_year_combined.py: env_default('MIN_FREQ', 0.0001, float)",
   "src/lisatools/globalfit/stock/erebor/variants/gb_no_fg.py: env_default('MIN_FREQ', 0.006, float)",
-  "src/lisatools/globalfit/stock/erebor/variants/noise_mojito.py: env_default('MIN_FREQ', 0.0001, float)"
+  "src/lisatools/globalfit/stock/erebor/variants/noise_mojito.py: env_default('MIN_FREQ', 0.00025, float)"
  ],
  "MOJITO_CACHE_DIR": [
   "src/lisatools/globalfit/monitor/_generator.py: os.environ.get('MOJITO_CACHE_DIR')",

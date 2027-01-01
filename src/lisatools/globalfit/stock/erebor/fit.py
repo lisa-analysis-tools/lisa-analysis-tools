@@ -868,7 +868,7 @@ class EreborFit(StockGlobalFit):
                 "analysed band, measured to carry ~43%% of the chi^2 budget and "
                 "to bias the fitted instrument PSD by ~1.39x in amplitude. Set "
                 "MIN_FREQ >= %.6g Hz (2 * layer_df) to start at layer 2 or "
-                "above; production uses 4e-4.",
+                "above; the long runs use 2.5e-4.",
                 float(gs.min_freq), _ind_min_f, _layer_df, 2.0 * _layer_df,
             )
 
