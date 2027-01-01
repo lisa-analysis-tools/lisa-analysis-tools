@@ -160,20 +160,29 @@ class Orbits {
   int get_sc_e_from_arr(int i) { return sc_e[i]; };
   CUDA_DEVICE int get_link_from_arr(int i) { return links[i]; };
 
+  // The row of a table before the time t. -1: t is outside of the table.
   CUDA_DEVICE int get_window(double t, double t0, double dt, int N);
+  // Whether both tables, positions and light travel times, hold the time t
+  CUDA_DEVICE bool has(double t);
+  // t itself if both tables hold it or end less than reach before it or after it. Otherwise the nearest such time.
+  CUDA_DEVICE double nearest_time(double t, double reach = 0.0);
   CUDA_DEVICE Vec get_normal_unit_vec(double t, int link);
   CUDA_DEVICE bool get_place(double t, double t0, double dt, int N, int* window,
                              double* part);
   CUDA_DEVICE double interpolate(double part, double* in_arr, int window,
                                  int major_ndim, int major_ind, int ndim,
                                  int pos);
-  // These two leave the result as it is and return false if t is not on the grid
+  // These two say whether t is on the grid. If not, the first or the last interval goes on in a straight line.
   CUDA_DEVICE bool find_light_travel_time(double* ltt, double t, int link);
   CUDA_DEVICE bool find_pos(Vec* x, double t, int sc);
   CUDA_DEVICE int get_link_ind(int link);
   CUDA_DEVICE int get_sc_ind(int sc);
   CUDA_DEVICE double get_light_travel_time(double t, int link);
   CUDA_DEVICE Vec get_pos(double t, int sc);
+  // A sample needs the light from up to about 70 s before it. If that is before the first row, the first interval
+  // goes on in a straight line, while get_light_travel_time and get_pos give 0 outside of the tables.
+  CUDA_DEVICE double get_light_travel_time_extended(double t, int link);
+  CUDA_DEVICE Vec get_pos_extended(double t, int sc);
   CUDA_DEVICE void get_normal_unit_vec_ptr(Vec* vec, double t, int link);
   CUDA_DEVICE void get_pos_ptr(Vec* vec, double t, int sc);
   void get_light_travel_time_arr(double* ltt, double* t, int* link, int num);

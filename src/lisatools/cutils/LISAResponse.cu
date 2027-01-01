@@ -241,6 +241,9 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
     {
 
         t = t_arr[i] + t0_arr[batch_ind];
+        // A sample outside of the orbit tables is 0.
+        bool is_okay = orbits.has(t);
+        double t_ltt = orbits.nearest_time(t);
 
         // Per-sample light-travel-time cache; see the note at its use below.
         // Sized by NLINKS (LISAResponse.hh) rather than a literal 6 so it
@@ -259,7 +262,7 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
             int base_link = tdi_config.tdi_base_link[unit_i];
             int base_link_index = orbits.get_link_ind(base_link);
             int channel = tdi_config.channels[unit_i];
-            double sign = tdi_config.tdi_signs_in[unit_i];
+            double sign = is_okay ? tdi_config.tdi_signs_in[unit_i] : 0.0;
             delay = t;
             for (int sub_i = 0; sub_i < unit_length; sub_i += 1)
             {
@@ -302,14 +305,14 @@ void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int n
                     int link_ind = orbits.get_link_ind(combination_link);
                     if (link_ind < 0 || link_ind >= NLINKS)
                     {
-                        delay -= orbits.get_light_travel_time(t, combination_link);
+                        delay -= orbits.get_light_travel_time(t_ltt, combination_link);
                     }
                     else
                     {
                         if (!ltt_cached[link_ind])
                         {
                             ltt_cache[link_ind] =
-                                orbits.get_light_travel_time(t, combination_link);
+                                orbits.get_light_travel_time(t_ltt, combination_link);
                             ltt_cached[link_ind] = true;
                         }
                         delay -= ltt_cache[link_ind];
@@ -520,6 +523,8 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
     int half_point_count = int(point_count / 2);
     double norm_interp = lagrange_norm(half_point_count);
     double t0_offset = t0_arr[batch_ind];
+    // A TDI sample needs the links from up to 7 light travel times before it, and some on both sides to interpolate
+    double reach = 10.0 * orbits.armlength * C_inv + half_point_count / sampling_frequency;
 #ifdef __CUDACC__
     start = blockIdx.y;
     increment = gridDim.y;
@@ -569,19 +574,24 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
 
             t = t_data[i] + t0_arr[batch_ind];
             t_rec = t;
-            L = orbits.get_light_travel_time(t_rec, link);
+            // Further outside of the orbit tables than reach, the projection is 0. The spacecraft are then taken
+            // where they are at the nearest time, so that the places in the waveform (below) stay next to those of
+            // the other threads.
+            double t_near = orbits.nearest_time(t_rec, reach);
+            bool is_okay = (t_near == t_rec);
+            L = orbits.get_light_travel_time_extended(t_near, link);
             t_em = t_rec - L;
             Vec out_vec(0.0, 0.0, 0.0);
             double norm = 0.0;
             double n_temp;
 
-            out_vec = orbits.get_pos(t_rec, sc_r);
+            out_vec = orbits.get_pos_extended(t_near, sc_r);
             x_rec[0] = out_vec.x;
             x_rec[1] = out_vec.y;
             x_rec[2] = out_vec.z;
 
             // changed this t -> t_em
-            out_vec = orbits.get_pos(t_em, sc_e);
+            out_vec = orbits.get_pos_extended(t_near - L, sc_e);
             x_em[0] = out_vec.x;
             x_em[1] = out_vec.y;
             x_em[2] = out_vec.z;
@@ -669,7 +679,7 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
             cmplx h_difference = interp(input, half_point_count, integer_delay_em - start_input_ind, fraction_em, norm_interp, E_arr)
                 - interp(input, half_point_count, integer_delay_rec - start_input_ind, fraction_rec, norm_interp, E_arr);
 
-            pre_factor = 1. / (1. - k_dot_n);
+            pre_factor = (is_okay ? 1. : 0.) / (1. - k_dot_n);
             large_factor = h_difference.real() * xi_p + h_difference.imag() * xi_c;
             y_gw[batch_ind * NLINKS * num_delays + link_i * num_delays + i] = pre_factor * large_factor;
             CUDA_SYNC_THREADS;
