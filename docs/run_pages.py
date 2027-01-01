@@ -5,7 +5,7 @@
 
 Every page runs in a process and an empty folder of its own, its ``python`` blocks in the order of
 the page, as if a reader typed them one after the other. Blocks in other languages (``sh``,
-``text``) are not run. Put ``<!-- not run: the reason -->`` on the line before a ``python`` block
+``text``) are not run. In an ``.rst`` page the blocks are those of ``.. code-block:: python``. Put ``<!-- not run: the reason -->`` on the line before a ``python`` block
 that cannot run here, for example because it needs a GPU.
 """
 
@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import traceback
 
@@ -31,18 +32,27 @@ PAGES = [
     "docs/source/concepts/how_the_global_fit_works.md",
     "docs/source/concepts/memory.md",
     "docs/source/about/coming_from_1.2.md",
+    "docs/source/user/sensitivity.rst",
+    "docs/source/user/domains.rst",
+    "docs/source/user/response.rst",
 ]
 
 BLOCK = re.compile(
     r"^(?:<!-- not run: (?P<why>[^\n]*?) -->\n)?```python[^\n]*\n(?P<code>.*?)^```[ \t]*$",
     re.MULTILINE | re.DOTALL,
 )
+#: The same in reStructuredText: the lines after the directive that are empty or indented.
+BLOCK_RST = re.compile(
+    r"^\.\. code-block:: python[ \t]*\n(?:[ \t]*\n)*(?P<code>(?:[ \t]+\S[^\n]*\n|[ \t]*\n)+)", re.MULTILINE)
 
 
 def blocks(path):
     """The ``python`` blocks of a page: ``(first line, code, reason not to run it or None)``."""
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
+    if path.endswith(".rst"):
+        return [(text.count("\n", 0, m.start("code")) + 1, textwrap.dedent(m.group("code")), None)
+                for m in BLOCK_RST.finditer(text)]
     return [
         (text.count("\n", 0, m.start("code")) + 1, m.group("code"), m.group("why"))
         for m in BLOCK.finditer(text)
