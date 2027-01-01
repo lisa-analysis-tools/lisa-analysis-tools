@@ -47,6 +47,8 @@ def binaries(n):
 
 
 def response(what, gen, params, n, N, npar):
+    if only and only not in what:
+        return
     a = [np.zeros(3 * N * n, complex), np.zeros(3 * N * n), np.zeros(3 * N * n), np.zeros(N * n),
          np.ascontiguousarray(params).ravel().copy(), gen.t_arr.flatten().copy()]
     wave = gen.wave_gen
@@ -75,7 +77,10 @@ from tests.test_tdi_dense import TDDenseTest  # noqa: E402
 TDDenseTest.setUpClass()
 dense, par = TDDenseTest()._random_dense("cpu", N=1000), TDDenseTest.params
 clock("dense response (EMRI)", lambda: dense.channels(par, sum_subs=True))
-results["dense response (EMRI)"] = np.asarray(dense.channels(par, sum_subs=True))
+if not only:
+    results["dense response (EMRI)"] = np.asarray(dense.channels(par, sum_subs=True))
+if only and not ("chunked" in only or "step" in only):
+    sys.exit()
 
 nf, nt, dt = tb.grid_args(20, laptop=True)
 wdm = tb.run_box(nf, nt, dt, T0)
@@ -94,6 +99,8 @@ for e, what in (("chunked", "chunked likelihood"), ("lookup_kernel", "lookup lik
     if e.startswith("sig"):
         eng.setup_in_model(data, p0, np.arange(slots))
     clock(what, lambda: eng.get_ll(data, p, **kw))
+    if only:
+        continue
     results[what] = np.asarray(eng.get_ll(data, p, **kw))
 if not only:
     json.dump(times, open(f"{out}/{name}.json", "w")); np.savez(f"{out}/{name}.npz", **results)

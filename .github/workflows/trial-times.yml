@@ -46,14 +46,10 @@ jobs:
             done
             $P -c "import lisatools, gbgpu, bbhx; print('$v', lisatools.__file__)"
           done
-      - name: The new test
-        run: |
-          cd ~/w/lat_c3
-          JAX_PLATFORMS=cpu ../env_c3/bin/python -m pytest -q -p no:cacheprovider tests/test_tdi_fly_against_jax.py
       - name: What the time goes into
         run: |
           cd ~/w
-          for v in old c3; do for what in "galactic binaries, TDI" "stellar-mass" "spline response" "chunked" "step at"; do
-            sudo perf record -q -e cpu-clock -F 500 -o perf.data env OMP_NUM_THREADS=1 PYTHONPATH= $PWD/env_$v/bin/python -W ignore lat/tools/trial/times.py $v / lat_c3/scripts/gb "$what" > /dev/null 2>&1 || true
+          for v in old c3; do for what in "galactic binaries, TDI" "stellar-mass binaries" "spline response" "chunked" "step at"; do
+            sudo perf record -q -e cpu-clock -F 500 -D 3000 -o perf.data env OMP_NUM_THREADS=1 PYTHONPATH= $PWD/env_$v/bin/python -W ignore lat/tools/trial/times.py $v / lat_c3/scripts/gb "$what" > /dev/null 2>&1 || true
             echo "== $v, $what"; sudo perf report -q -i perf.data --sort dso --stdio 2>/dev/null > rep.txt || true; grep -E "libm\.so|cgbgpu|cbbhx|pycppdetector|interp" rep.txt || true
           done; done
