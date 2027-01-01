@@ -1,5 +1,6 @@
 """The likelihood kernels of the galactic binaries on random stashes, for every layout and mode."""
 import itertools
+import os
 import sys
 import numpy as np
 import lisatools, gbgpu  # noqa: F401,E401
@@ -39,6 +40,7 @@ for kind, gen in (("equal", "1st generation"), ("esa", "2nd generation")):
         nsl = np.arange(0, Nta, stride, dtype=np.int32) + stride // 2; nsl = nsl[nsl < Nta]; Ns = len(nsl)
         nd, nch = 3, 3
         t_start = a[0] + (a[2] - 1) * a[1] - T / 2 + 1234.5 if geo == "late" and kind == "esa" else t0       # half beyond the orbits
+        if os.environ.get("PERTURB"): t_start = np.nextafter(t_start, np.inf)
         # references in the middle of their windows, candidates around; some rows at the edges of the band, one far outside
         wlo = I(rng.integers(0, Nfa - W + 1, nd))
         ref = params(nd, 0, 1); ref[:, 1] = (lo + wlo + W / 2 + rng.uniform(-2, 2, nd)) * layer_df

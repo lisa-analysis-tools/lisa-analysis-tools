@@ -14,8 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [check_tdi]
-        mixed: []
+        check: [check_tdi, check_gb]
+        mixed: [no]
     name: ${{ matrix.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -53,11 +53,15 @@ jobs:
           set -o pipefail
           for v in old new; do env_$v/bin/python -W ignore scripts/${{ matrix.check }}.py $v.npz 2>&1 | tail -40; ls -la $v.npz; done
           base/bin/python scripts/compare.py old.npz new.npz | tee ${{ matrix.check }}.txt
-          if [ -n "${{ matrix.mixed }}" ]; then for v in lat_new lat_old; do
+          if [ "${{ matrix.mixed }}" = yes ]; then for v in lat_new lat_old; do
             env_$v/bin/python -W ignore scripts/${{ matrix.check }}.py $v.npz 2>&1 | tail -5
             echo "== $v, the other packages of the other state, against old"; base/bin/python scripts/compare.py old.npz $v.npz | grep -v "same bits"
           done; fi
           base/bin/python -W ignore scripts/detail.py old.npz new.npz | tee -a ${{ matrix.check }}.txt
+          if [ ${{ matrix.check }} = check_gb ]; then
+            echo "== the old state against itself, with every start time moved by one unit in the last place"
+            PERTURB=1 env_old/bin/python -W ignore scripts/check_gb.py moved.npz 2>&1 | tail -1; base/bin/python scripts/compare.py old.npz moved.npz | tee moved.txt
+          fi
           env_new/bin/python -W ignore scripts/same_state.py new.npz ${{ matrix.check }} | tee -a ${{ matrix.check }}.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
