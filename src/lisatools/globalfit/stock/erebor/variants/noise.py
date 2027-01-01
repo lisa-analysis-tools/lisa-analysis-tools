@@ -155,8 +155,8 @@ class NoiseGeneralSettings(EreborGeneralSettings):
         dt: Sample spacing [s]. Default ``5.0``.
         nf: WDM frequency layers. Default ``768``.
         nt: WDM time layers. Default ``1024``.
-        min_freq: Data-band floor [Hz]. Default ``3e-4``.
-        max_freq: Data-band ceiling [Hz]. Default ``8e-3``.
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``3e-4``.
+        max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``8e-3``.
         window_tukey_alpha: Default ``0.0`` (rectangular).
         edge_crop_wavelets: Default ``0`` (no crop; the synthetic draw fills
             the full grid).
@@ -202,8 +202,8 @@ class NoiseGeneralSettings(EreborGeneralSettings):
     dt: float = 5.0
     nf: typing.Optional[int] = 768
     nt: typing.Optional[int] = 1024
-    min_freq: float = 3e-4
-    max_freq: float = 8e-3
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 3e-4, float))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 8e-3, float))
     window_tukey_alpha: float = 0.0  # rectangular; the WDM draw ignores the window
     edge_crop_wavelets: typing.Optional[int] = 0  # no time crop -> draw matches grid
     nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS", 4, int))
@@ -685,7 +685,7 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
     ``<name>_search`` with :func:`~lisatools.globalfit.recipe.build_noise_moves`
     for ``psd``, ``galfor`` and ``sgwb`` (or ``noise`` over psd + galfor with
     ``joint_noise_move``), only for branches present and names the recipe
-    requests; 5 repeats on CPU, the branch's ``num_prop_repeats`` on GPU.
+    requests, each with the branch's ``num_prop_repeats``.
 
     Args:
         recipe (Recipe): The fit's recipe.
@@ -726,12 +726,8 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
             continue
         if not any(n.startswith(name) for n in requested):
             continue
-        # CPU runs use few repeats (laptop smokes); GPU runs use the branch
-        # settings' num_prop_repeats
-        num_repeats = 5 if gpus is None else None
         search_move, pe_move = build_noise_moves(
-            engine_info, curr, acs, priors,
-            sampled_branches=sampled, num_repeats=num_repeats,
+            engine_info, curr, acs, priors, sampled_branches=sampled,
         )
         stock_moves[f"{name}_pe"] = pe_move
         stock_moves[f"{name}_search"] = search_move

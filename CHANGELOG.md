@@ -182,6 +182,13 @@ These lines concern things that were never in a released version.
 - `import lisatools` no longer switches JAX to 64-bit numbers. If you use JAX yourself, call
   `lisatools.jax.configure_jax()` first. (#113)
 - Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)
+- The log no longer says that `general.random_seed` repeats a run. It does not: see "Open TODOs".
+- A run that is continued with another number of walkers, temperatures or places for sources is refused,
+  with both numbers. It used to stop with an error about the shapes of arrays, after it had written into
+  the store.
+- A run of `blank`, `noise_only`, `noise_sgwb` or `vgb` that was started with `MIN_FREQ` or `MAX_FREQ` in the
+  environment is refused when you continue it: these fits did not read the variables, and do now. Unset them
+  to go on.
 
 **Removed**
 
@@ -233,6 +240,25 @@ These lines concern things that were never in a released version.
 - The submission files for galactic binaries stopped at the first source with fewer samples than the
   largest one. (#114)
 - Starting a frequency-domain fit from a state with galactic binaries raised a `NameError`. (#114)
+- `erebor.all_sources` samples its verification binaries. They were in a stage of their own, after one
+  that never ends, so they stayed at their starting points. It has one stage now, as the long runs have,
+  and refuses a store that was made with two.
+- A fit warns when a stage of its recipe is never reached, and when no move samples a kind of source.
+- `psd.num_prop_repeats` and `galfor.num_prop_repeats` count without a GPU too. The noise moves made 5
+  steps there, whatever the settings said. So without a GPU `noise_only` makes 10 steps of each, and
+  `noise_sgwb` also 50 of the background (`sgwb.num_prop_repeats`). The laptop presets set 5 for all three.
+  The store has the numbers of each stage, under `recipe` in `run.settings()`: `steps` in one iteration, or
+  `steps_per_repetition` for a search, which repeats its moves until the likelihood does not improve any more.
+- `fit.sample()` under `mpiexec` with several processes stops with a message. Each process ran a fit of its
+  own, and all wrote into one file. `fit.sample(comm=MPI.COMM_SELF)` allows it, for fits in folders of their own.
+- `MIN_FREQ` and `MAX_FREQ` also set the band of the fits `blank`, `noise_only`, `noise_sgwb` and `vgb`, and
+  of their small versions. These fits ignored the two variables.
+- `run_settings.log` in the artifacts folder holds the settings of each source. It had `<PSDSetup>` in their place,
+  and the monitor page read no reference time of the galactic binaries from it and used a fixed one.
+- The monitor page of a fit without noise or without galactic binaries is the short page, with a line that says so.
+  Such a fit ended in a `KeyError`.
+- The full monitor page works for a fit with the public table of 40 verification binaries, and for a band that ends
+  below 3 mHz. It was written for the 55 of the mojito table.
 
 ### Known issues
 

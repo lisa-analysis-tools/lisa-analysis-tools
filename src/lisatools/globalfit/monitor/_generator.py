@@ -5114,6 +5114,7 @@ try:
         del _rat_tot, _rat_inst, _rat_est, _mm, _tail, _share
     except Exception as _e:
         MISSING.append(f"whitened residual per band unavailable: {type(_e).__name__}: {_e}")
+        FGW.clear()          # the caption needs all of its numbers
     del data_fd, resid_fd, _tmpl, _orb, _comp
 except Exception as e:
     MISSING.append(
@@ -6631,7 +6632,9 @@ def vgb_unscored_note(hh, ids=None, f0_mhz=None, row=None):
         "page and are counted below SNR 7 &mdash; unscored, not measured faint.")
 
 
-_nv = int(vgb_hh.shape[-1]) if vgb_hh.ndim >= 1 else 55
+# the verification binaries of this run: 55 in the mojito table, 40 in the public one
+N_VGB = int(vgb_c.shape[2])
+_nv = int(vgb_hh.shape[-1]) if vgb_hh.ndim >= 1 else N_VGB
 VGB_UNSCORED, VGB_HH_NOTE = np.zeros(0, dtype=int), ""
 try:
     if vgb_hh.shape[0] == 0:
@@ -6707,9 +6710,9 @@ fig_b64(fig, "f9_vgb")
 # SNR against frequency for ALL 55, with the detection threshold, so the
 # "44 are prior-dominated" statement is visible rather than asserted.
 fig, ax = plt.subplots(figsize=(11, 3.2))
-_x = VGB_F0 if VGB_F0 is not None else np.arange(55).astype(float)
+_x = VGB_F0 if VGB_F0 is not None else np.arange(N_VGB).astype(float)
 ax.plot(_x[snr <= 7], snr[snr <= 7], "o", ms=4, color=DIM, alpha=0.75,
-        label=f"prior-dominated ({55 - VGB_N_DET})")
+        label=f"prior-dominated ({N_VGB - VGB_N_DET})")
 ax.plot(_x[snr > 7], snr[snr > 7], "o", ms=6, color=GREEN,
         label=f"SNR > 7 ({VGB_N_DET})")
 ax.axhline(7, color=RED, ls=":", lw=1.2)
@@ -6727,7 +6730,7 @@ VGB_SNR_MED = float(np.median(snr))
 if VGB_F0 is not None:
     xs, xlab_vgb = VGB_F0, "catalogue f0 [mHz]"
 else:
-    xs, xlab_vgb = np.arange(55), "VGB leaf index"
+    xs, xlab_vgb = np.arange(N_VGB), "VGB leaf index"
 fig, ax = plt.subplots(figsize=(12, 3.6))
 ax.errorbar(xs, med, yerr=[med - lo, hi - med],
             fmt="o", ms=3, color=VIOLET, ecolor=VIOLET, alpha=0.9, capsize=2)
@@ -6760,8 +6763,8 @@ if VGB_F0 is not None:
     _xs = VGB_F0[_of]
     ax.set_xscale("log")
 else:
-    _of = np.arange(55)
-    _xs = np.arange(55)
+    _of = np.arange(N_VGB)
+    _xs = np.arange(N_VGB)
 # markers only (user request 2026-08-15): connecting lines between
 # unrelated VGBs on a frequency axis implied a spectrum that isn't there
 for k in range(VGB_NIT):
@@ -6817,14 +6820,14 @@ for _panel_i, j in enumerate(_marg_cols):
         else:
             tn, te = np.histogram(tv, bins=edges_)
             a.step(te[:-1], tn * (n_.max() / max(tn.max(), 1)), where="post",
-                   color=RED, lw=1.2, ls=":", label="catalogue truths (55)")
+                   color=RED, lw=1.2, ls=":", label=f"catalogue truths ({N_VGB})")
             a.plot(tv, np.full(tv.shape, -0.03 * n_.max()), "|", ms=6,
                    color=RED, alpha=0.8, clip_on=False)
         a.legend(fontsize=7)
     a.set_title(VGB_NAMES[j], fontsize=9)
-fig.suptitle(f"VGB marginals pooled over 55 leaves x the last "
+fig.suptitle(f"VGB marginals pooled over {N_VGB} leaves x the last "
              f"{VGB_SAMP_ITS} stored iterations x {nwalk} cold walkers "
-             f"({vgb_last.shape[0] * 55} samples)", fontsize=9, y=1.02)
+             f"({vgb_last.shape[0] * N_VGB} samples)", fontsize=9, y=1.02)
 fig_b64(fig, "vgb_hists")
 
 # GB/VGB explorer data (interactive)
@@ -6933,7 +6936,7 @@ _Spool = vgb_c[VGB_SAMP_ROWS]                        # (P, 24, 55, 5)
 for _p in range(_Spool.shape[0]):
     S = _Spool[_p]                                   # (24, 55, 5)
     for w in range(nwalk):
-        for leaf in range(55):
+        for leaf in range(N_VGB):
             _x = float(VGB_F0[leaf]) if VGB_F0 is not None else int(leaf)
             expl["vgb"].append([_x, float(1.0 / max(S[w, leaf, 0], 1e-6)),
                                 float(snr[leaf])])
@@ -7265,13 +7268,13 @@ expl["match_note"] = MATCH_CRIT_TXT
 EXPL_JSON = json.dumps(expl)
 
 # zoomable dist-f0 posterior cloud: every sample (last iters x walkers x leaf)
-_xs_axis = VGB_F0 if VGB_F0 is not None else np.arange(55).astype(float)
+_xs_axis = VGB_F0 if VGB_F0 is not None else np.arange(N_VGB).astype(float)
 vgb_post = [[float(_xs_axis[leaf]), float(v)]
-            for leaf in range(55) for v in vgb_last[:, leaf, 0]]
+            for leaf in range(N_VGB) for v in vgb_last[:, leaf, 0]]
 VGB_POST_JSON = json.dumps({
     "pts": vgb_post,
     "truth": ([[float(_xs_axis[leaf]), float(VGB_TRUTH[leaf, 0])]
-               for leaf in range(55)] if VGB_TRUTH is not None else []),
+               for leaf in range(N_VGB)] if VGB_TRUTH is not None else []),
     "xlab": "catalogue f0 [mHz]" if VGB_F0 is not None else "VGB leaf index",
 })
 
@@ -7291,7 +7294,7 @@ VGB_POST_JSON = json.dumps({
 VGB_CORNER_ROWS = _vgb_pool_rows(POOL_ITS_POSTERIOR)
 CORNER_ITS = int(VGB_CORNER_ROWS.size)
 CORNER_DPI, CORNER_IN = 68, 7.0        # size-budget tuned (see below)
-vgb_corner = vgb_c[VGB_CORNER_ROWS].reshape(-1, 55, _vgb_chain_ndim)  # (S, 55, 5 or 6)
+vgb_corner = vgb_c[VGB_CORNER_ROWS].reshape(-1, N_VGB, _vgb_chain_ndim)  # (S, 55, 5 or 6)
 VGB_CORNER = {"src": [], "nsamp": int(vgb_corner.shape[0]),
               "nits": int(CORNER_ITS), "nwalk": int(nwalk)}
 CORNER_BYTES = []
@@ -9416,7 +9419,7 @@ N_NOTES = len(MISSING) + GLANCE_NOTES_HTML.count("<li>")
 SRC_GROUP_SUB = "per-source chain traces and posteriors: " + " &middot; ".join(
     [f"{SRC_PANEL_META.get(_b, {}).get('n_rendered', 0)} {_c}"
      for _b, _c in (("mbh", "MBHB"), ("emri", "EMRI"), ("sobbh", "SOBHB"))]
-    + [f"verification binaries ({VGB_N_DET} of 55 above SNR 7)"])
+    + [f"verification binaries ({VGB_N_DET} of {N_VGB} above SNR 7)"])
 
 RATCHET_GROUP = ""
 NAV_RATCHET = ""
@@ -9632,21 +9635,21 @@ cos&nbsp;q<sub>S</sub>). SOBHB uses eight tempering rungs per leaf
 
 <section id="vgb"><h2>Verification Binaries</h2>
 <div class="panel">{img("f9_vgb", "detectable verification binaries")}
-<div class="caption">The {VGB_N_DET} of 55 catalogue verification binaries that clear
+<div class="caption">The {VGB_N_DET} of {N_VGB} catalogue verification binaries that clear
 SNR 7 at three months, with their distance posteriors against the catalogue value.
-The other {55 - VGB_N_DET} are prior-dominated. Full-55 SNR-vs-frequency, all-55
+The other {N_VGB - VGB_N_DET} are prior-dominated. Full-{N_VGB} SNR-vs-frequency, all-{N_VGB}
 distance posteriors, the SNR-per-iteration trend, and the interactive zoom cloud were
 removed for the 16 MB size budget; the median VGB SNR is {VGB_SNR_MED:.1f} and the
-{55 - VGB_N_DET} prior-dominated leaves are an absence of signal, not a fit failure.{VGB_HH_NOTE}</div></div>
+{N_VGB - VGB_N_DET} prior-dominated leaves are an absence of signal, not a fit failure.{VGB_HH_NOTE}</div></div>
 <div class="panel">{img("vgb_hists")}
-<div class="caption">The four remaining sampled parameters pooled over all 55 leaves, so
+<div class="caption">The four remaining sampled parameters pooled over all {N_VGB} leaves, so
 the truth is a distribution rather than a line. The frequency-derivative ratio is the
 exception: every catalogue value is identically zero.</div></div>
 <div class="panel">
 <div class="btnrow viewctl">
   <label>source <select id="vgb1_sel"></select></label>
   <span class="caption" style="align-self:center">full posterior, one verification
-  binary at a time &mdash; all 55, detectable first</span>
+  binary at a time &mdash; all {N_VGB}, detectable first</span>
 </div>
 <img id="vgb1_img" alt="verification binary corner posterior">
 <div class="caption" id="vgb1_cap"></div>
@@ -10042,7 +10045,7 @@ const MBHP = {MBH_PANEL_JSON};
 const EMRIP = {EMRI_PANEL_JSON};
 const SOBBHP = {SOBBH_PANEL_JSON};
 // Single-VGB corner panel: the <select> swaps the src of ONE <img> between
-// 55 pre-rendered ChainConsumer PNGs (base64 data URIs held in JS, so only
+// pre-rendered ChainConsumer PNGs (base64 data URIs held in JS, so only
 // the selected corner is ever in the document's visible flow).
 function cornerPanel(px, blob) {{
   const im = document.getElementById(px + "_img"),
@@ -10178,7 +10181,7 @@ function viewCtl(px, cv, api) {{
   let showT = N_OVERLAY > 0;
   const baseCap = (hasGB
     ? `GB samples: ${{DATA.gb.length}} alive-source rows pooled over the last ${{DATA.gb_its}} stored iterations x all cold walkers${{DATA.gb_stride > 1 ? ` (1-in-${{DATA.gb_stride}} of ${{DATA.gb_raw}} for the OLDER pool; the ${{DATA.gb_n_latest || 0}} latest-iteration rows are never decimated)` : ""}}; y = log10 amplitude from (dist, f0, Mc). Posterior cloud = cyan, with faint magenta rings on the ${{DATA.gb_n_latest || 0}} samples from the MOST RECENT iteration (${{DATA.gb_latest_iter >= 0 ? "iter " + DATA.gb_latest_iter : "n/a"}}); catalogue: grey X undetectable, missed-detection X tiered by injected SNR (yellow 7-10, orange 10-20, red >20); recovered source markers: closed green circle (matched) or open violet circle (not matched). ${{MATCH_NOTE}}`
-    : `No GB sources alive yet - showing the 55 VGBs (${{DATA.vgb_its}} stored iterations x ${{DATA.nwalk}} walker samples each) as 1/dist vs leaf index. GB samples take over automatically once births land.`);
+    : `No GB sources alive yet - showing the {N_VGB} VGBs (${{DATA.vgb_its}} stored iterations x ${{DATA.nwalk}} walker samples each) as 1/dist vs leaf index. GB samples take over automatically once births land.`);
   const setCap = () => {{
     cap.textContent = baseCap + (N_OVERLAY
       ? (showT ? " " + (DATA.truth_cap || "") : ` ${{N_OVERLAY.toLocaleString()}} classification points available - press "show catalogue & recovered".`)

@@ -1,8 +1,11 @@
 """The two scripts behind the documentation: docs/fetch_latw.py and docs/run_pages.py."""
 
 import contextlib
+import glob
+import importlib.util
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -73,6 +76,21 @@ class FetchLATW(unittest.TestCase):
         for name in fetch_latw.NOTEBOOKS:
             self.assertIn("latw/" + os.path.splitext(name)[0], index)
         self.assertRegex(fetch_latw.wanted_commit(), r"^[0-9a-f]{40}$")
+
+
+class ApiPages(unittest.TestCase):
+    def test_every_module_that_a_page_describes_exists(self):
+        """A missing one leaves an empty place on the page, and only a warning in the build."""
+        pages = glob.glob(os.path.join(DOCS, "source", "**", "*.rst"), recursive=True)
+        named = {}
+        for page in pages:
+            with open(page, encoding="utf-8") as text:
+                for module in re.findall(r"automodule:: ([\w.]+)", text.read()):
+                    named[module] = os.path.basename(page)
+        self.assertIn("lisatools.globalfit.monitor", named)
+        missing = {m: page for m, page in named.items()
+                   if m.startswith("lisatools.") and importlib.util.find_spec(m) is None}
+        self.assertEqual(missing, {})
 
 
 class RunPages(unittest.TestCase):
