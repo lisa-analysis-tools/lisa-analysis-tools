@@ -4,13 +4,10 @@ Two stand-alone classes (the global fit's GB likelihood does not use them; it ru
 signal-heterodyne / WDM lookup computations directly):
 
 * :class:`GBXYZTDIWaveform` — the primary stand-alone GB waveform: an rfft-length XYZ
-  TDI-2 FD template buffer from the fastGB kernel ``GBGPU.generate_global_template``
-  (``tdi2=True``, ``oversample=1``; default orbits
+  TDI-2 FD template buffer from ``GBGPU.generate_global_template`` (default orbits
   :class:`~lisatools.detector.EqualArmlengthOrbits`). This is the class the tutorials teach
   and the one to reach for by default.
-* :class:`GBAETWaveform` — the historical thin ``GBGPU.run_wave`` wrapper
-  returning per-source ``(A, E, T)`` sparse frequency arrays. Kept unchanged
-  for back-compat only; prefer :class:`GBXYZTDIWaveform`.
+* :class:`GBAETWaveform` — a thin wrapper of ``GBGPU.run_wave``. Deprecated.
 """
 
 from __future__ import annotations
@@ -19,23 +16,41 @@ from typing import Any, Optional, Tuple
 
 import numpy as np
 
+from ...utils.deprecation import deprecated
 from ...utils.optional import optional_import
 from ..waveformbase import AETTDIWaveform
+
+
+def _gbgpu_of_any_width() -> Any:
+    """The class ``GBGPU``, from a gbgpu whose templates may have any number of points.
+
+    The kernels of gbgpu 1 hold 2048 points. Asked for more, they write over other memory and
+    return a wrong signal without an error. The waveform that replaced them chooses its number of
+    times on its own, with ``num_slow_points``, and that function is how it is recognized here.
+    """
+    module = optional_import("gbgpu.gbgpu", "gb")
+    if not hasattr(module, "num_slow_points"):
+        raise ImportError(
+            "GBXYZTDIWaveform needs gbgpu 2.0 or newer. The gbgpu that is installed "
+            f"({module.__file__}) has the old kernels, which return a wrong signal here. Install a "
+            "newer one: pip install --upgrade gbgpu, or, until 2.0 is released, pip install "
+            '"git+https://github.com/lisa-analysis-tools/GBGPU.git@dev"'
+        )
+    return module.GBGPU
 
 
 class GBXYZTDIWaveform:
     r"""Primary stand-alone GB XYZ TDI-2 frequency-domain template.
 
-    :meth:`gbgpu.gbgpu.GBGPU.generate_global_template` fills an rfft-length FD buffer with TDI
-    2nd generation and ``oversample=1``. The returned buffer is the GBGPU LDC-convention FD
-    template (``FD = dt * rfft(td)``). ``XYZ`` is the default channel set; ``AE`` is available.
+    The buffer is ``FD = dt * rfft(td)`` of the signal in the time domain, with TDI 2nd generation.
+    The response is the exact one of :class:`lisatools.response.tdionfly.GBTDIonTheFly`, for the arms
+    that the orbits have; :class:`gbgpu.gbgpu.GBGPU` computes it at some hundred times and
+    transforms it. Each source fills the ``WIDTH`` bins around its frequency, which hold all but about
+    ``1e-4`` of its power. ``XYZ`` is the default channel set; ``AE`` is available.
 
     Note:
-        This is the legacy fastGB kernel without ``flip_ref_phase``, so it carries
-        :math:`e^{+i\phi_0}`, while the analysis side (the on-the-fly / heterodyne templates,
-        the GB sampling transform, mojito data) is LDC / JaxGB :math:`e^{-i\phi_0}`.
-        ``SyntheticGBProcessingStep`` (the synthetic GB injection) no longer uses this kernel
-        (it switched to the chunked-heterodyne FD kernel ``gb_fd_fill_global`` in 2026-08).
+        The template carries :math:`e^{+i\phi_0}` (``GBGPU`` without ``flip_ref_phase``), while the
+        analysis side (the on-the-fly / heterodyne templates, the GB sampling transform, mojito data) is LDC / JaxGB :math:`e^{-i\phi_0}`.
         The default :class:`~lisatools.detector.EqualArmlengthOrbits` are analytic equal-arm
         orbits for stand-alone use; the production model is unequal-arm
         (:class:`~lisatools.detector.L1Orbits`).
@@ -43,7 +58,7 @@ class GBXYZTDIWaveform:
     Args:
         tdi_chan: ``"XYZ"`` (3 channels, default) or ``"AE"`` (2 channels).
         use_tdi2: Use the TDI 2nd-generation kernel (default ``True``).
-        oversample: GBGPU internal oversampling factor (default ``1``; plenty for a template).
+        oversample: Multiplier on ``WIDTH``, the number of bins of each source (default ``1``).
         orbits: :class:`~lisatools.detector.Orbits` carrying the phase-reference ``t0``.
             ``None`` builds an :class:`~lisatools.detector.EqualArmlengthOrbits` on
             ``force_backend`` (whose positions are SSB-ecliptic, matching the ecliptic
@@ -53,6 +68,7 @@ class GBXYZTDIWaveform:
 
     Raises:
         ValueError: If ``tdi_chan`` is not ``"XYZ"`` or ``"AE"``.
+        ImportError: If gbgpu is missing, or older than 2.0.
 
     Example:
         .. code-block:: python
@@ -66,6 +82,9 @@ class GBXYZTDIWaveform:
             params = np.array([2e-22, 3.0e-3, 1.0e-17, 0.0, 0.3, 0.7, 1.2, 2.0, 0.5])
             tmpl = gb(params, N * dt, dt)   # (3, N // 2 + 1) XYZ FD template
     """
+
+    #: Number of frequency bins that a source fills.
+    WIDTH = 4096
 
     def __init__(
         self,
@@ -90,11 +109,10 @@ class GBXYZTDIWaveform:
         # NOTE(phi0 convention): GBGPU without flip_ref_phase carries
         # e^{+i*phi0}; the analysis side (on-the-fly template, GB sampling
         # transform, mojito data) is LDC/JaxGB e^{-i*phi0}. Any consumer
-        # comparing THIS legacy-FD path against those must reconcile the
+        # comparing this class against those must reconcile the
         # sign (cf. the 2026-07-23 synthetic-injection fix in
         # stock/erebor/injections.py).
-        GBGPU = optional_import("gbgpu.gbgpu", "gb").GBGPU
-        self.wave_gen = GBGPU(force_backend=force_backend, orbits=orbits)
+        self.wave_gen = _gbgpu_of_any_width()(force_backend=force_backend, orbits=orbits)
         # ``generate_global_template`` reads ``self.gpus`` directly (set
         # elsewhere in the move setup); a stand-alone template needs it set.
         self.wave_gen.gpus = None if force_backend == "cpu" else [0]
@@ -145,32 +163,27 @@ class GBXYZTDIWaveform:
         else:
             group_index = xp.asarray(group_index, dtype=xp.int32)
 
-        # A 1D buffer is written in place (the 2D/3D path internally
-        # ``.flatten()``s to a copy, dropping the kernel writes).
-        template_flat = xp.zeros(
-            self.nchannels_full * data_length, dtype=xp.complex128
-        )
+        template = xp.zeros((self.nchannels_full, data_length), dtype=xp.complex128)
         self.wave_gen.generate_global_template(
             params,
             group_index,
-            template_flat,
+            template,
             start_freq_ind=start_freq_ind,
-            T=Tobs,
+            N=int(self.WIDTH * self.oversample),
+            T=target_N * dt,
             dt=dt,
             tdi_channel_setup=self.tdi_chan,
             tdi2=self.use_tdi2,
-            oversample=self.oversample,
-            data_length=data_length,
         )
-        return template_flat.reshape(self.nchannels_full, data_length)
+        return template
 
 
 class GBAETWaveform(AETTDIWaveform):
-    """Legacy AET waveform for Galactic Binaries (back-compat only).
+    """AET waveform for Galactic Binaries. Deprecated, removed in lisatools 2.3.
 
-    Thin wrapper over :meth:`gbgpu.gbgpu.GBGPU.run_wave` returning the sparse
-    frequency-domain arrays of the FIRST source. Retained unchanged for back-compat; prefer
-    :class:`GBXYZTDIWaveform` (XYZ, TDI 2nd generation) for new code and tutorials.
+    Use :class:`GBXYZTDIWaveform` for the whole frequency grid, or :meth:`gbgpu.gbgpu.GBGPU.run_wave`
+    for the bins around the source. This class is a thin wrapper over the latter, and returns the arrays
+    of the FIRST source.
 
     Args:
         *args: Arguments for :class:`gbgpu.gbgpu.GBGPU`.
@@ -181,6 +194,7 @@ class GBAETWaveform(AETTDIWaveform):
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
+        deprecated("GBAETWaveform", "Use GBXYZTDIWaveform, or GBGPU.run_wave of gbgpu.")
         # wave generating class
         self.wave_gen = optional_import("gbgpu.gbgpu", "gb").GBGPU(*args, **kwargs)
 

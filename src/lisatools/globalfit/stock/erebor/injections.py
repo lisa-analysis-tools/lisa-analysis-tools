@@ -401,9 +401,7 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
     frequency-domain analog of the WDM comp the GB branch analyses with.
     ONE batched kernel accumulates every source into the global template on
     device, so this scales to a whole-galaxy injection; a per-source
-    generator does not. It needs none of the legacy ``SharedMemoryGBGPU.cu``
-    kernels, so it works against a GBGPU built with
-    ``-DGBGPU_WITH_SHAREDMEM=OFF``.
+    generator does not.
 
     Args:
         Tobs: Observation time in seconds.
@@ -483,7 +481,7 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
         # This replaced the legacy ``GBGPU.generate_global_template`` in
         # 2026-08. Three things fall out:
         #
-        #  * No phase-convention fixup. The legacy fastGB kernel carries
+        #  * No phase-convention fixup. The class ``GBGPU`` carries
         #    e^{+i*phi0} and needed ``flip_ref_phase=True`` to match the
         #    analysis side's LDC/JaxGB e^{-i*phi0}; getting that wrong left
         #    every source dephased by 2*phi0 (measured 2026-07-23 as
@@ -498,9 +496,6 @@ class SyntheticGBProcessingStep(BaseProcessingStep):
         #    construction: a millionth of the power is left, measured in
         #    tests/test_synthetic_binaries_null.py. A run does not need a
         #    truth-null read (expect ~0) before relying on it.
-        #  * Drops the last data-path dependency on the legacy
-        #    SharedMemoryGBGPU.cu family, so a GBGPU built with
-        #    -DGBGPU_WITH_SHAREDMEM=OFF can generate synthetic GB data.
         #
         # t_ref = t_start matches what the analysis branch uses in synthetic
         # mode (gb_no_fg.py: ``gb.t0 = ... else synthetic_t_start``), and the
