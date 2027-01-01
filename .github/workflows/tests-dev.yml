@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: tests-dev-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   tests:
@@ -59,7 +59,7 @@ jobs:
           git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
           # ONLY ON THIS TEST BRANCH: the open pull requests of the other packages, under the
           # names that install.sh checks out
-          for x in "GPUBackendTools tidy spline" "Eryn tidy dev" "BBHx physics-checks dev" "GBGPU fd-closed-form dev"; do
+          for x in "GPUBackendTools beta-gaps spline" "Eryn beta-gaps dev" "BBHx beta-gaps dev" "GBGPU beta-gaps dev"; do
             set -- $x
             git clone -q -b "$2" "https://github.com/lisa-analysis-tools/$1.git"
             git -C "$1" checkout -q -B "$3"
@@ -103,6 +103,19 @@ jobs:
               test_stock_waveform_alignment.py
           # The data files are there, so the EMRI templates must have been compared.
           grep "^reference/test_emri[[:space:]]" report/all.tsv | grep -v skipped
+      - name: Trial, the tests of the four other packages
+        if: always()
+        run: |
+          failed=""
+          for d in GPUBackendTools Eryn BBHx GBGPU; do
+            for file in $(cd $d && ls tests/test_*.py); do
+              echo "== $d $file"
+              (cd $d && timeout 1500 python -W ignore -m pytest -q -rfEs "$file") || failed="$failed $d/$file"
+            done
+          done
+          echo "Failed:$failed" | tee siblings.txt
+          { echo '### Other packages'; cat siblings.txt; } >> "$GITHUB_STEP_SUMMARY"
+          [ -z "$failed" ]
       - name: How much of the library the tests reach (for information, there is no limit)
         continue-on-error: true
         run: |
