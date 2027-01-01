@@ -125,12 +125,12 @@ jobs:
             git+https://github.com/asantini29/phentax.git
           python -m pip freeze > freeze.txt
           cd / && python -c 'import lisatools, eryn, bbhx, gbgpu, gpubackendtools, phentax; print(lisatools.__file__, "all import OK")'
-      - name: Execute the notebooks
-        if: inputs.notebooks != 'none'
+      - name: Run the scripts
         run: |
-          python LISAanalysistools/trial_docs/execute_notebooks.py --minutes 40 --out executed ${{ inputs.notebooks }} || touch failed
-          cat executed/results.md
-          python LISAanalysistools/trial_docs/measure.py | tee executed/measure.txt
+          mkdir -p executed
+          for f in LISAanalysistools/newcomer/*.py; do
+            echo "=== $f"; (cd /tmp && timeout 1200 python "$OLDPWD/$f") 2>&1 || echo "EXIT CODE $?"
+          done | tee executed/scripts.txt
       - name: Run the code of the pages
         if: inputs.pages == 'yes' && !cancelled()
         run: |
