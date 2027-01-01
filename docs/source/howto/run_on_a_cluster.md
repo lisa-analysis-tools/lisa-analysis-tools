@@ -92,8 +92,7 @@ GF_LEGACY_RANK_LAYOUT=0 mpiexec -n 5 \
     python LISAanalysistools/scripts/run_global.py -sfp my_settings.py
 ```
 
-Do not start a script with `fit.sample()` under `mpiexec`. It is meant for one process: each of them would run
-a whole fit of its own, and all would write into the same file.
+`fit.sample()` is for one process. Under `mpiexec` with several of them it stops with a message: use `fit.run()`.
 
 ## 2. The job script
 
@@ -166,7 +165,7 @@ The files are in the folder of the run:
 | `*_testing.h5` | the store: all results. [Read the output of a fit](read_a_store.md) |
 | `*_artifacts/global_fit.log` | the start: who does what, new or continued |
 | `*_artifacts/globalfit_run.log` | what the head does, step by step. The other processes have `globalfit_run.rank1.log` and so on |
-| `*_artifacts/run_settings.log` | the general settings. Those of the sources are in the store, see [What did a run really use?](configure_a_run.md#what-did-a-run-really-use) |
+| `*_artifacts/run_settings.log` | all settings of this start, as text. The store has them as well, see [What did a run really use?](configure_a_run.md#what-did-a-run-really-use) |
 | `*_testing_residual_snapshot.npz` | data and residuals of one of the last iterations |
 | `*_testing_running_backup_copy.h5` | a copy of the store, in case the store is damaged in the middle of a write |
 
@@ -204,9 +203,10 @@ time, the state of the other sources, and the noise:
 python -m lisatools.globalfit.monitor --short-page my_run
 ```
 
-It writes `my_run_monitor_short.html` next to the folder, takes some seconds, and works for every fit. Boxes that say `unavailable` belong to sources that your fit does not
-have. Without `--short-page` you get a much longer page. That one was made for the developers' fits with all sources and
-stops with an error if a kind of source is missing.
+It writes `my_run_monitor_short.html` next to the folder, takes some seconds, and works for every fit. Boxes that
+say `unavailable` belong to sources that your fit does not have. Without `--short-page` you get a much longer page, if
+the fit has noise, foreground, galactic binaries and verification binaries. For any other fit it is the short one as
+well.
 
 To get the page during the run, every tenth time that the run saves:
 
@@ -269,8 +269,7 @@ If one process fails, it stops all others, and the others print errors as well. 
 | `nwalkers=4 is not divisible by the 3 compute ranks` | | take a multiple |
 | `device pool ids ... index the inherited CUDA_VISIBLE_DEVICES` | Slurm shows each process only its own GPU | no `--gpus-per-task`, or leave `GPUS` out |
 | `This process drives 4 GPUs ... works with one GPU per process only` | too few processes: one has got all GPUs | start one for each GPU, and one more |
-| `Cannot resume ...: stored noise-model identity differs`, or `... was made with other data or on another grid` | the folder holds a run with other settings | a new folder, or the old settings |
-| `could not broadcast input array`, `index ... is out of bounds` right after `RESUMING` | the store has another number of walkers or temperatures | a new folder, or the old numbers |
+| `Cannot resume ...: it was made with 4 walkers, and this run has 8`, `...: stored noise-model identity differs`, or `... was made with other data or on another grid` | the folder holds a run with other settings | a new folder, or the old settings |
 | `Unable to synchronously open file (unable to lock file ...)` | once in a while: harmless, it tries again. Always: the file system cannot lock files | `export HDF5_USE_FILE_LOCKING=FALSE` |
 | `submission residual dump SKIPPED` | a file for a data challenge is only written by runs with one process | harmless |
 | `All points entering likelihood have a log prior of minus inf` | all proposals of one step were outside the prior | harmless: they are refused |

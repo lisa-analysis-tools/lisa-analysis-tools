@@ -85,9 +85,6 @@ DATA_MODE=synthetic NUM_ITERATIONS=5 FILE_STORE_DIR=my_run \
     python LISAanalysistools/scripts/run_global.py --stock noise_only_lite
 ```
 
-Write a new file as above. Some of the older examples in the folders `global_fit_input` and
-`mojito_input` were made for earlier versions and do not run any more.
-
 With several processes, a settings file and a script behave differently: see
 [Run on a cluster](run_on_a_cluster.md#which-way-to-start).
 
@@ -107,10 +104,8 @@ Yes and no are written `1` and `0`. A list of numbers is written `0,1`.
 
 Three things to know:
 
-- **A name that nobody reads is ignored without a message.** That is so for a typing error, and for the
-  few settings that have no variable: `general.random_seed` everywhere, and `general.min_freq` and
-  `general.max_freq` in `blank`, `noise_only`, `noise_sgwb` and `vgb`, also in their `_lite` versions.
-  [Below](#what-did-a-run-really-use) is how to find out.
+- **A name that nobody reads is ignored without a message.** That is so for a typing error, and for
+  `general.random_seed`, which has no variable. [Below](#what-did-a-run-really-use) is how to find out.
 - **The variables are read when a fit is made.** `erebor.NAME(...)` copies a fit that was made when
   `erebor` was imported. So a variable that you set later, inside Python, comes too late. In a notebook use
   `erebor.get_stock("NAME", ...)`, which makes a new fit.
@@ -197,7 +192,7 @@ The defaults are those of `all_sources`, the fit with every kind of source. Othe
 | `gb.num_repeat_proposals`<br>`GB_NUM_REPEAT_PROPOSALS` | `25` | Steps for each galactic binary in one iteration |
 | `gb.fstat_refit_every`<br>`GB_FSTAT_REFIT_EVERY` | `2` | The map of places where new binaries are proposed is made again after so many iterations. It takes much of the time. `0`: only once |
 | `gb.n_subbands`<br>`GB_N_SUBBANDS` | `1024` | So many frequency windows of galactic binaries are on a GPU at once. **The first thing to lower if the memory of the GPU is full**, and to raise if it is not |
-| `mbh.num_prop_repeats`<br>`MBH_NUM_PROP_REPEATS` | `25` | Steps for each massive black hole binary in one iteration. The same for `emri` and `sobbh`, and with the default 10 for `psd` and `galfor`, where it counts only on a GPU |
+| `mbh.num_prop_repeats`<br>`MBH_NUM_PROP_REPEATS` | `25` | Steps for each massive black hole binary in one iteration. The same for `emri` and `sobbh`, and with the default 10 for `psd` and `galfor` |
 | `emri.eps`<br>`EMRI_EPS` | `1e-5` | The weakest modes of an EMRI are left out, up to about this fraction of its power. Larger is faster and less exact: see [Validation](../about/validation.md) |
 
 **The length of the data.** Some fits have a fixed grid, with `general.nf` frequencies times `general.nt`
@@ -231,9 +226,8 @@ print(fit.list_moves())
     sobbh_pe  <- stock branch=sobbh
     mbh_pe  <- stock branch=mbh
     emri_pe  <- stock branch=emri
-    rj_fstat_pe  <- stock branch=gb
-[pe] vgb_pe:
     vgb_pe  <- stock branch=vgb
+    rj_fstat_pe  <- stock branch=gb
 ```
 
 `[pe]` is the kind of the stage, then come its name and its moves. Small changes:
@@ -246,16 +240,10 @@ fit.remove_branch("emri")                           # a whole kind of source, wi
 print(fit.list_moves())
 ```
 
-Without its move, a source stays at its starting point, and its template is still subtracted.
-`remove_branch` takes the source out of the model.
-
-A stage of kind `pe` never ends by itself, so a stage after it is not reached. To sample the
-verification binaries of this fit as well, put their move into the first stage:
-
-```python
-fit.recipe.pop_stage("vgb_pe")
-fit.add_move("vgb_pe", branch="vgb", stage="full_pe")
-```
+Without its move, as `sobbh` here, a source stays at its starting point, and its template is still
+subtracted. `remove_branch` takes the source out of the model. A stage of kind `pe` never ends by itself, so a
+stage after it is not reached. In both cases the log has a warning at the start: `No move samples ['sobbh']` or
+`Stage(s) ... never run`.
 
 A new stage has a name, a kind and moves. Here a search for the best noise level comes before the
 estimation. It takes some seconds and the start is much better. The search repeats
@@ -314,11 +302,12 @@ import lisatools
 run = lisatools.open_store("two_stages/noise_smoke_test_testing.h5")
 settings = run.settings()
 print(settings["general"]["nwalkers"], settings["branches"]["psd"]["ntemps"])
-print(settings["recipe"])                           # the stages and moves
+print(settings["recipe"])                           # the stages, the moves, and the steps of each
 print(run.record("sessions/000/environment"))       # the variables
 ```
 
-`lisatools_store FILE` prints an overview on a command line.
+`lisatools_store FILE` prints an overview on a command line. The settings of the last start are also in a text file,
+`run_settings.log`, in the folder of the run whose name ends in `_artifacts`.
 
 This is what was *asked for*. What was *done* is in the store as well:
 
@@ -353,9 +342,6 @@ look at the setting itself before you start: `print(fit.general.min_freq)`. For 
 `print(fit.describe(full=True))` into the script, in front of `fit.run()`. Then the output of the job has the
 value of every setting.
 
-**One setting does nothing on a CPU.** Without a GPU, the moves of the noise and of the foreground make 5 steps in
-each iteration, whatever `psd.num_prop_repeats` and `galfor.num_prop_repeats` say.
-
 ## What can be changed in a run that has begun
 
 Run the script again with the same folder, and the fit goes on. In between you may change what the
@@ -364,11 +350,12 @@ next steps do. You may not change what the samples mean:
 | You may change | Keep |
 |---|---|
 | the number of iterations, of repeats, the log, the plots | the number of walkers |
-| the number of processes and GPUs | the number of temperatures of the noise and of each source |
+| the number of processes and GPUs | the number of temperatures, and of places for sources |
 | the moves of a stage that is still running | the data, the frequency band and the length of the data |
 | | the noise model, `general.unequal_arm` |
 | | the kinds of sources, their priors and parameters |
 
-A change of the grid, the data or the noise model is refused with a message that says what differs. A
-changed number of walkers or temperatures stops with an error about shapes (`could not broadcast`, `out of
-bounds`). Start a new folder then.
+Most of these changes are refused before the first step, with a message that names the old and the new value:
+`Cannot resume ...: it was made with 6 walkers, and this run has 4`. Start a new folder then. One thing is not refused:
+if the number of temperatures of a *source* differs, the run goes on with the one in the store, and a warning in
+the log says so.

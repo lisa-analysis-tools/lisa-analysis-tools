@@ -64,13 +64,9 @@ class SettingsTableTest(unittest.TestCase):
                 fit = self.fit(**{variable: other(default)})
                 self.assertNotEqual(getattr(getattr(fit, block), field), default)
 
-    def test_settings_without_a_variable(self):
-        """The page names the fits whose band cannot be set from outside."""
-        with self.clean, mock.patch.dict(os.environ, MIN_FREQ="1e-3", MAX_FREQ="5e-3"):
-            deaf = {name for name in self.erebor.__stock_globalfit_options__
-                    if self.erebor.get_stock(name).general.max_freq != 5e-3}
-        self.assertEqual({name.removesuffix("_lite") for name in deaf},
-                         {"blank", "noise_only", "noise_sgwb", "vgb"})
+    def test_the_seed_is_the_setting_without_a_variable(self):
+        self.assertEqual([field for _, field, variable, _ in rows() if variable is None], ["random_seed"])
+        self.assertEqual(self.fit(RANDOM_SEED="5").general.random_seed, self.fit().general.random_seed)
 
 
 class CommandTest(unittest.TestCase):

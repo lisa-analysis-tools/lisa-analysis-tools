@@ -55,6 +55,7 @@ iteration is:
 | `psd_pe` | the level of the instrument noise: two numbers |
 | `galfor_pe` | the foreground, which is the sum of all galactic binaries too faint to fit one by one: five numbers |
 | `sobbh_pe`, `mbh_pe`, `emri_pe` | black hole binaries (stellar-mass, massive) and extreme mass-ratio inspirals, one source after the other |
+| `vgb_pe` | the verification binaries. Their frequencies and positions are known and stay fixed, the rest is measured |
 | `rj_fstat_pe` | galactic binaries: how many there are, and their parameters |
 
 The noise is fitted like a source: it has parameters, and the residual says which values are likely.
