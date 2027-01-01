@@ -269,6 +269,8 @@ and a restart begins at the starting points.
 
 ## What your sampler promises
 
+[Check your plug-in](check_your_plugin.md) shows how to test all of this on a laptop, with one call.
+
 1. The residual of every walker matches the parameters you return. The view takes care of it.
 2. You change your own branch only.
 3. A step leaves the posterior unchanged, as in any Markov chain. A sampler that keeps adapting,

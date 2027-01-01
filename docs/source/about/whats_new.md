@@ -35,7 +35,8 @@ A *global fit* measures all sources and the noise together, because the signals 
   several, and for all. You change their settings instead of writing your own.
 - **Your own source in a few lines.** Give a template function, priors and a starting point. See
   [Add a source](../howto/add_a_source.md).
-- **Your own sampler.** See [Three ways in](../howto/three_ways_in.md).
+- **Your own sampler.** See [Three ways in](../howto/three_ways_in.md), and
+  [Check your plug-in](../howto/check_your_plugin.md) for tests of it that run on a laptop.
 - **The output in one call.** `lisatools.open_store("my_run.h5")` gives the samples as tables with
   named columns.
 - **From a laptop to a cluster.** `fit.sample()` runs in one process, `fit.run()` on several GPUs with

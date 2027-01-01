@@ -102,7 +102,10 @@ level, each with a `setup(ctx)` hook run at materialization; a plain
 `fn(model, state)` function wraps as a `FunctionMove`, and `fit.add_branch`
 takes plain branch info — no Settings class needed for simple modules, and no
 move either: `SliceMove` is the default). `branch_view` (`globalfit/branchview.py`)
-is what a function uses to sample one branch.
+is what a function uses to sample one branch. What a plug-in has to provide and may rely on is written in
+`globalfit/api.py` (Protocols, the rules in words, `CONTRACT_VERSION`), and `lisatools/testing.py` checks it
+(`check_signal_gen`, `check_branch`, `check_move`; tests `tests/test_plugin_contract*.py`). A change of what
+moves receive or return is a change of that contract.
 `.build()` → `GlobalFitSetup` (formerly `CurrentInfoGlobalFit`, still an alias);
 `GlobalFit(curr, comm).run_global_fit()`, or single-process
 `for model, state in fit.sample(...)` (the generator run mode). `fit.prepare()`

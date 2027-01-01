@@ -36,6 +36,7 @@
    howto/read_a_store
    howto/add_a_source
    howto/three_ways_in
+   howto/check_your_plugin
    howto/one_walker
    howto/ranks_and_gpus
 
@@ -72,6 +73,7 @@
    user/globalfitstock
    user/globalfit
    user/globalfitmoves
+   user/plugins
    user/globalfit_internals
    user/globalfitwarmstart
    user/globalfitmonitor

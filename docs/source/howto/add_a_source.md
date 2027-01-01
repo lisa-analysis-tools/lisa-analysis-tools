@@ -101,6 +101,9 @@ print(run.state.log_like[0])                      # four zeros
 del os.environ["LINE_START_FACTOR"]               # back to a small scatter around it
 ```
 
+[Check your plug-in](check_your_plugin.md) has a call that does more: it looks at the template at many
+points of the prior, and stores and loads a small fit.
+
 ## 4. Run
 
 This takes about a minute.
