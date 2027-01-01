@@ -1,0 +1,38 @@
+# A trial, not for merging: the tests of GBGPU and BBHx with trial-batch-2-siblings.
+name: Trial, tests of the siblings
+on:
+  push:
+    branches: [trial-batch-2-siblings]
+permissions:
+  contents: read
+jobs:
+  siblings:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    env: { GIT_PULL: "0", SKIP_FEW: "1", CMAKE_BUILD_PARALLEL_LEVEL: "4", OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MPLBACKEND: Agg, JAX_PLATFORMS: cpu }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: LISAanalysistools, fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: Build the family
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config time
+          git -C LISAanalysistools checkout -q -B dev
+          for x in "GPUBackendTools batch-2 spline" "Eryn batch-2 dev" "BBHx batch-2 dev" "GBGPU batch-2 dev"; do
+            set -- $x
+            git clone -q -b "$2" "https://github.com/lisa-analysis-tools/$1.git"; git -C "$1" checkout -q -B "$3"
+          done
+          bash LISAanalysistools/install.sh > install.log 2>&1 || { tail -40 install.log; exit 1; }
+          python -m pip install -q pytest mpi4py
+          for d in GPUBackendTools Eryn LISAanalysistools BBHx GBGPU; do echo "$d $(git -C $d log -1 --format='%h %s')"; done
+      - name: Run the tests
+        run: |
+          failed=""
+          for p in GPUBackendTools Eryn GBGPU BBHx; do for file in $p/tests/test_*.py; do
+            echo "== $file"
+            ( cd $p; /usr/bin/time -f '%M kB, %E' python -W ignore -m pytest -q -rfEs "${file#$p/}" 2>&1 | tail -25; exit ${PIPESTATUS[0]} ) || failed="$failed $file"
+          done; done
+          if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi
