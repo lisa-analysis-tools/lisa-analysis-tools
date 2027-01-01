@@ -3402,6 +3402,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         """
         from .eigen_refresh import (
             _tables_from_info_batch,
+            axis_caps,
             eigen_tables_from_ll_batch,
             prior_box_bounds,
             prior_box_widths,
@@ -3498,9 +3499,13 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
                     sigmas[None, :, None], (ntemps, nwalkers, 1, ndim_b)
                 )
                 if self._eigen_temper_sigmas():
-                    sig4 = temper_sigmas(
+                    # A hot rung steps farther, but never beyond the prior,
+                    # where every draw would be thrown away. The cold sigma
+                    # is the floor, as in the add/remove move.
+                    wide = temper_sigmas(
                         sig4, np.asarray(self.temperature_control.betas)
                     )
+                    sig4 = np.maximum(sig4, np.minimum(wide, axis_caps(axes5, widths)))
                 sig4 = np.ascontiguousarray(sig4)
             else:
                 axes5 = np.broadcast_to(
