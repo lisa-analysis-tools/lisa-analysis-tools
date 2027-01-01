@@ -120,6 +120,8 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `GBAETWaveform` returned the channel X as its third channel, not T. (#114)
 - `generate_noise_fd` works without the argument `func`, and a noise model refuses an unknown `unit`.
   (#156)
+- A misspelt setting of a ready-made fit, for example `fit.psd.ntempss = 7`, is an error that names the nearest
+  setting. It had no effect, and no message.
 - A misspelt `stochastic_params`, for example `stochastic_param`, is an error. The curve came out without the
   galactic foreground, without a word. Years in place of seconds give a warning.
 - Errors about an unknown noise model or curve list the names. Those about two grids, two numbers of

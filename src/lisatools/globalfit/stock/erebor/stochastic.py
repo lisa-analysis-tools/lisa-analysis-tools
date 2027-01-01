@@ -25,7 +25,7 @@ from typing import Optional
 
 import numpy as np
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 from eryn.utils import TransformContainer
 
 from ...engine import GeneralSetup, Settings, Setup
@@ -174,8 +174,8 @@ class SGWBSetup(Setup):
             # (detectable-in-short-datastream) injection like log10_A = -9.5;
             # variants that inject such a background must override the prior.
             priors_sgwb = {
-                0: uniform_dist(-22.0, -18.0),  # log10_A
-                1: uniform_dist(-1.0, 2.0),  # alpha
+                0: UniformDistribution(-22.0, -18.0),  # log10_A
+                1: UniformDistribution(-1.0, 2.0),  # alpha
             }
 
             self.priors = {"sgwb": ProbDistContainer(priors_sgwb)}

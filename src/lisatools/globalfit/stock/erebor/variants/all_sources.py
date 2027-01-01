@@ -1094,7 +1094,7 @@ class AllSourcesGlobalFit(EreborFit):
 
     def _prepare_sgwb(self, sgwb: AllSourcesSGWBSettings, general_setup: GeneralSetup):
         """SGWB prep: wide uniform priors (``log10_A`` in [-16, -9], ``alpha`` in [-1, 2])."""
-        from eryn.prior import ProbDistContainer, uniform_dist
+        from eryn.priors import ProbDistContainer, UniformDistribution
 
         if sgwb.initialize_kwargs is None:
             sgwb.initialize_kwargs = {}
@@ -1103,7 +1103,7 @@ class AllSourcesGlobalFit(EreborFit):
             # (-22, -18) default would exclude it).
             sgwb.priors = {
                 "sgwb": ProbDistContainer(
-                    {0: uniform_dist(-16.0, -9.0), 1: uniform_dist(-1.0, 2.0)}
+                    {0: UniformDistribution(-16.0, -9.0), 1: UniformDistribution(-1.0, 2.0)}
                 )
             }
         if sgwb.injection is None:

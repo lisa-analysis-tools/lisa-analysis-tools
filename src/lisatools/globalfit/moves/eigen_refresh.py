@@ -219,7 +219,7 @@ def prior_box_widths(prob_dist_container, ndim):
     the columns read up to that point (unit widths elsewhere) and warns.
 
     Args:
-        prob_dist_container (eryn.prior.ProbDistContainer): The branch prior
+        prob_dist_container (eryn.priors.ProbDistContainer): The branch prior
             (or a duck-typed container with ``priors`` / ``priors_in``).
         ndim (int): Number of sampling columns.
 
@@ -258,7 +258,7 @@ def prior_box_bounds(prob_dist_container, ndim):
     container first, and that reports unread columns and reader failures.
 
     Args:
-        prob_dist_container (eryn.prior.ProbDistContainer): The branch prior.
+        prob_dist_container (eryn.priors.ProbDistContainer): The branch prior.
         ndim (int): Number of sampling columns.
 
     Returns:

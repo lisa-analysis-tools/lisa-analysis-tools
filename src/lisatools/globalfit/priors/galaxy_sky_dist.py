@@ -362,7 +362,7 @@ def build_gb_galaxy_sky_dist(dist_lims, **params):
         >>> container.rvs(size=4).shape
         (4, 3)
     """
-    from eryn.prior import ProbDistContainer
+    from eryn.priors import ProbDistContainer
 
     return ProbDistContainer(
         {(0, 1, 2): GalaxySkyDistPrior(dist_lims=dist_lims, **params)}

@@ -92,7 +92,7 @@ except ModuleNotFoundError:
 from lisatools.domains import FDSettings, WDMSettings
 
 from eryn.moves.tempering import TemperatureControl, make_ladder
-from eryn.prior import ProbDistContainer
+from eryn.priors import ProbDistContainer
 
 from ..sampling.gb_two_groups import two_group_prior
 from ..sources.utils import icrs_to_ecliptic, evolve_galactic_binary

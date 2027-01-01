@@ -301,7 +301,7 @@ def rotate_cold_into_hot(coords, inds, log_prior, *, hot: int, offset: int) -> i
 
 
 from eryn.moves import EigenAxisMove, Move, StretchMove, TemperatureControl
-from eryn.prior import ProbDistContainer
+from eryn.priors import ProbDistContainer
 from eryn.utils.transform import TransformContainer
 
 from tqdm import tqdm
@@ -510,7 +510,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
             (:meth:`_to_phys`; per-leaf fills supported).
         priors: Prior containers indexed by ``branch_name``
             (``priors[branch_name]`` is the branch's
-            :class:`~eryn.prior.ProbDistContainer`; its box also whitens and
+            :class:`~eryn.priors.ProbDistContainer`; its box also whitens and
             caps the eigen tables).
         inner_moves: The inner-move stack: moves, or ``(move, weight)``
             tuples (a bare move weighs 1.0); the weights are normalized. In
@@ -740,7 +740,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
     Example:
         A custom single-source branch (``acs``, ``wave_gen`` and
         ``transform`` come from a built fit, ``priors`` maps ``"mybranch"``
-        to its :class:`~eryn.prior.ProbDistContainer`, and the sampled state
+        to its :class:`~eryn.priors.ProbDistContainer`, and the sampled state
         must carry the branch's tempered sub-state; the stock MBH / EMRI /
         SOBBH moves are built by the recipe instead):
 

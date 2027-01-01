@@ -14,7 +14,7 @@ the VGB equivalent), and the legacy-``fdot``-basis third-column search bounds of
 from typing import Any, Callable, Dict, List, Tuple, Optional
 import numpy as np
 
-from eryn.prior import ProbDistContainer
+from eryn.priors import ProbDistContainer
 from eryn.utils.transform import TransformContainer
 
 from .gfpriors import BaseSourcePrior

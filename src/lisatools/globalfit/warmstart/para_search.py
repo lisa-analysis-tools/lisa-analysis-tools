@@ -537,7 +537,7 @@ def default_search_priors_in(*, dist_lims, ratio_max, use_cupy=False):
     Returns:
         dict: ``priors_in`` keyed by the 9 sampling column names.
     """
-    from eryn.prior import UniformDistribution
+    from eryn.priors import UniformDistribution
 
     def u(a, b):
         return UniformDistribution(float(a), float(b), use_cupy=use_cupy)
@@ -570,7 +570,7 @@ def band_restricted_priors_in(priors_in_global: dict, use_cupy=False) -> dict:
     """
     from copy import deepcopy
 
-    from eryn.prior import UniformDistribution
+    from eryn.priors import UniformDistribution
 
     from ...sampling.gb_two_groups import without_groups
 
@@ -601,9 +601,9 @@ def build_search_prior(priors_in: dict, *, input_basis=SAMPLING_COLUMNS,
         use_cupy (bool, optional): Default ``False``.
 
     Returns:
-        eryn.prior.ProbDistContainer: The prior (``return_gpu=True``).
+        eryn.priors.ProbDistContainer: The prior (``return_gpu=True``).
     """
-    from eryn.prior import ProbDistContainer
+    from eryn.priors import ProbDistContainer
 
     cont = ProbDistContainer(priors_in, return_gpu=True, use_cupy=use_cupy)
     if list(cont.key_order) != list(input_basis):

@@ -33,7 +33,7 @@ from typing import Any, Optional
 import numpy as np
 from eryn.moves import Move
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 
 from lisatools.domains import DomainSettingsBase, FDSettings, WDMSettings
 from lisatools.utils.constants import YRSID_SI
@@ -1921,9 +1921,9 @@ class GBSetup(Setup, GBSettings):
                     )
                 if sky_dist is None:
                     sky_dist = ProbDistContainer({
-                        0: uniform_dist(self.dist_lims[0], self.dist_lims[1]),
-                        1: uniform_dist(self.alpha_lims[0], self.alpha_lims[1]),
-                        2: uniform_dist(*np.sort(np.sin(self.delta_lims))),
+                        0: UniformDistribution(self.dist_lims[0], self.dist_lims[1]),
+                        1: UniformDistribution(self.alpha_lims[0], self.alpha_lims[1]),
+                        2: UniformDistribution(*np.sort(np.sin(self.delta_lims))),
                     })
                 priors_gb = {
                     # tuple members get CONSECUTIVE columns by insertion
@@ -1931,14 +1931,14 @@ class GBSetup(Setup, GBSettings):
                     # basis columns (dist->0, alpha->6, sin_delta->7).
                     ("dist", "alpha", "sin_delta"): sky_dist,
                     ("f0", "Mc"): _f0_mc_prior,
-                    "phi0": uniform_dist(self.phi0_lims[0], self.phi0_lims[1]),
-                    "cos_iota": uniform_dist(*np.sort(np.cos(self.iota_lims))),
-                    "psi": uniform_dist(self.psi_lims[0], self.psi_lims[1]),
+                    "phi0": UniformDistribution(self.phi0_lims[0], self.phi0_lims[1]),
+                    "cos_iota": UniformDistribution(*np.sort(np.cos(self.iota_lims))),
+                    "psi": UniformDistribution(self.psi_lims[0], self.psi_lims[1]),
                     # 9th column: r ~ U[-M, M]. Prior defined in the SAMPLING
                     # basis (no in-sampler Jacobian); induced physical prior
                     # at fixed (f0, Mc) is uniform in fdot -- see
                     # McDistFdotAstroQuad.
-                    "fdot_astro_ratio": uniform_dist(
+                    "fdot_astro_ratio": UniformDistribution(
                         -self.fdot_astro_ratio_max, self.fdot_astro_ratio_max
                     ),
                 }
@@ -1962,31 +1962,31 @@ class GBSetup(Setup, GBSettings):
                         "to be set (a two-element [Mc_min, Mc_max] in Msol)."
                     )
                 priors_gb = {
-                    input_basis[0]: uniform_dist(*(np.log(np.asarray(self.A_lims)))),
-                    input_basis[1]: uniform_dist(*(np.asarray(self.f0_lims) * 1e3)),
-                    input_basis[2]: uniform_dist(self.m_chirp_lims[0], self.m_chirp_lims[1]),
-                    input_basis[3]: uniform_dist(self.phi0_lims[0], self.phi0_lims[1]),
+                    input_basis[0]: UniformDistribution(*(np.log(np.asarray(self.A_lims)))),
+                    input_basis[1]: UniformDistribution(*(np.asarray(self.f0_lims) * 1e3)),
+                    input_basis[2]: UniformDistribution(self.m_chirp_lims[0], self.m_chirp_lims[1]),
+                    input_basis[3]: UniformDistribution(self.phi0_lims[0], self.phi0_lims[1]),
                     # cos is DECREASING on [0, pi]: sort defensively.
-                    input_basis[4]: uniform_dist(*np.sort(np.cos(self.iota_lims))),
-                    input_basis[5]: uniform_dist(self.psi_lims[0], self.psi_lims[1]),
-                    input_basis[6]: uniform_dist(self.alpha_lims[0], self.alpha_lims[1]),
-                    input_basis[7]: uniform_dist(*np.sort(np.sin(self.delta_lims))),
+                    input_basis[4]: UniformDistribution(*np.sort(np.cos(self.iota_lims))),
+                    input_basis[5]: UniformDistribution(self.psi_lims[0], self.psi_lims[1]),
+                    input_basis[6]: UniformDistribution(self.alpha_lims[0], self.alpha_lims[1]),
+                    input_basis[7]: UniformDistribution(*np.sort(np.sin(self.delta_lims))),
                 }
             else:
                 priors_gb = {
-                    input_basis[0]: uniform_dist(*(np.log(np.asarray(self.A_lims)))),
-                    input_basis[1]: uniform_dist(*(np.asarray(self.f0_lims) * 1e3)),  # AmplitudeFrequencySNRPrior(rho_star, frequency_prior, L, Tobs, fd=fd),  # use sangria as a default
-                    input_basis[2]: uniform_dist(self.fdot_lims[0], self.fdot_lims[1]),
-                    input_basis[3]: uniform_dist(self.phi0_lims[0], self.phi0_lims[1]),
+                    input_basis[0]: UniformDistribution(*(np.log(np.asarray(self.A_lims)))),
+                    input_basis[1]: UniformDistribution(*(np.asarray(self.f0_lims) * 1e3)),  # AmplitudeFrequencySNRPrior(rho_star, frequency_prior, L, Tobs, fd=fd),  # use sangria as a default
+                    input_basis[2]: UniformDistribution(self.fdot_lims[0], self.fdot_lims[1]),
+                    input_basis[3]: UniformDistribution(self.phi0_lims[0], self.phi0_lims[1]),
                     # cos is DECREASING on [0, pi]: cos(iota_lims) comes out
                     # (max, min), so sort into increasing order before handing
-                    # it to uniform_dist -- never rely on the dist silently
+                    # it to UniformDistribution -- never rely on the dist silently
                     # swapping reversed bounds. (Same defensive sort on the
                     # sin(delta) line even though sin is increasing there.)
-                    input_basis[4]: uniform_dist(*np.sort(np.cos(self.iota_lims))),
-                    input_basis[5]: uniform_dist(self.psi_lims[0], self.psi_lims[1]),
-                    input_basis[6]: uniform_dist(self.alpha_lims[0], self.alpha_lims[1]),
-                    input_basis[7]: uniform_dist(*np.sort(np.sin(self.delta_lims))),
+                    input_basis[4]: UniformDistribution(*np.sort(np.cos(self.iota_lims))),
+                    input_basis[5]: UniformDistribution(self.psi_lims[0], self.psi_lims[1]),
+                    input_basis[6]: UniformDistribution(self.alpha_lims[0], self.alpha_lims[1]),
+                    input_basis[7]: UniformDistribution(*np.sort(np.sin(self.delta_lims))),
                 }
 
             _gb_prior = ProbDistContainer(priors_gb)

@@ -31,7 +31,7 @@ from typing import Any, Optional
 import numpy as np
 from eryn.moves import Move
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 
 from ....sampling.prior import LogUniformLinear
 from ....sampling.snrladder import top_snr_value
@@ -416,20 +416,20 @@ class MBHSetup(Setup):
         self.logger.debug("Decide how to treat fdot prior")
         if self.priors is None:
             priors_mbh = {
-                "logM": uniform_dist(np.log(1e5), np.log(1e8)),
+                "logM": UniformDistribution(np.log(1e5), np.log(1e8)),
                 # LINEAR-column log-uniform: the transform ``mT_Q`` reads Q as
                 # m1/m2 >= 1. eryn's ``log_uniform`` samples/scores in ln-space
                 # (support [0, 2.30] here) -- see LogUniformLinear's docstring.
                 "Q": LogUniformLinear(1.0, 10.0),
-                "s1z": uniform_dist(-0.99999999, +0.99999999),
-                "s2z": uniform_dist(-0.99999999, +0.99999999),
-                "dist": uniform_dist(1, 150.0), # uniform_dist(0.01, 1000.0),
-                "phi_ref": uniform_dist(0.0, 2 * np.pi),
-                "cos_iota": uniform_dist(-1.0 + 1e-6, 1.0 - 1e-6),
-                "psi": uniform_dist(0.0, np.pi), #is this right?
-                "alpha": uniform_dist(0.0, 2 * np.pi),
-                "sin_delta": uniform_dist(-1.0 + 1e-6, 1.0 - 1e-6),
-                "t_plunge": uniform_dist(0.0, self.Tobs + 3600.0),
+                "s1z": UniformDistribution(-0.99999999, +0.99999999),
+                "s2z": UniformDistribution(-0.99999999, +0.99999999),
+                "dist": UniformDistribution(1, 150.0), # UniformDistribution(0.01, 1000.0),
+                "phi_ref": UniformDistribution(0.0, 2 * np.pi),
+                "cos_iota": UniformDistribution(-1.0 + 1e-6, 1.0 - 1e-6),
+                "psi": UniformDistribution(0.0, np.pi), #is this right?
+                "alpha": UniformDistribution(0.0, 2 * np.pi),
+                "sin_delta": UniformDistribution(-1.0 + 1e-6, 1.0 - 1e-6),
+                "t_plunge": UniformDistribution(0.0, self.Tobs + 3600.0),
             }
 
             self.priors = {"mbh": ProbDistContainer(priors_mbh)}
