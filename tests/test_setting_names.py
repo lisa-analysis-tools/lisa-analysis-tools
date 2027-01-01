@@ -32,8 +32,8 @@ def test_a_name_without_a_neighbour(noise_fit):
 def test_a_setting_on_the_fit_itself(noise_fit):
     with pytest.raises(AttributeError, match="Did you mean 'nwalkers'"):
         noise_fit.nwalker = 8
-    with pytest.raises(AttributeError, match=r"Write fit\.general\.min_freq"):
-        noise_fit.min_freq = 1e-3
+    with pytest.raises(AttributeError, match=r"Write fit\.general\.plot_iterations"):
+        noise_fit.plot_iterations = 10
     with pytest.raises(TypeError, match="Did you mean 'nwalkers'"):
         erebor.noise_only_lite(nwalker=8)
 

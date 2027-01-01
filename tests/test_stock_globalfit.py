@@ -858,7 +858,7 @@ class LiteVariantTest(unittest.TestCase):
         self.assertEqual(fit.psd.ntemps, 2)
         self.assertIs(fit.general.use_gpu, False)
         self.assertEqual(fit.general.nt, 180)
-        self.assertEqual(fit.gb.num_repeat_proposals, 2)
+        self.assertEqual(fit.gb.num_repeat_proposals, 10)
 
     def test_lite_kwarg_matches_twin(self):
         via_kwarg = erebor.all_sources(lite=True)
