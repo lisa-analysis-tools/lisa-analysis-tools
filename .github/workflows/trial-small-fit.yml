@@ -47,4 +47,6 @@ jobs:
           xargs -P 4 -d '\n' -I{} bash -c 'one "{}"' < mine.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        with: { name: fits-${{ matrix.shard }}, path: out }
+        with:
+          name: fits-${{ matrix.shard }}
+          path: out
