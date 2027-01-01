@@ -3375,9 +3375,10 @@ class GlobalFit:
                 (state, seed_base), root=self.layout.fanout_rank(self.main_rank)
             )
             self.logger.info(
-                "rank layout seed base %d (set general.random_seed=%d to reproduce; "
-                "the field has no env knob -- there is no RANDOM_SEED env var)",
-                self._seed_base, self._seed_base,
+                "rank layout seed base %d (general.random_seed, which no environment variable "
+                "sets). It gives each rank its own random numbers. The starting points are drawn "
+                "without it, so the same number does not repeat a run.",
+                self._seed_base,
             )
 
         self._attach_walker_supplemental(state)

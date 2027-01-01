@@ -322,6 +322,9 @@ class GeneralSettings(Settings):
             Required; dispatch is by class, never by string.
         random_seed: Run seed. Multi-rank: the seed base every rank derives
             its RNG stream from (``None`` -> fresh entropy drawn on the head).
+            The same number does not repeat a run: the starting points, and on
+            one process all steps that use NumPy's global random numbers, do not
+            depend on it.
         backup_iter: Saver-rank cadence, in saves, of the running backup copy
             of the store (``None``, the dataclass default, means every save;
             the stock default is 1; the 9mo/12mo launchers export

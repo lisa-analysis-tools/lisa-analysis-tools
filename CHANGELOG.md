@@ -182,6 +182,7 @@ These lines concern things that were never in a released version.
 - `import lisatools` no longer switches JAX to 64-bit numbers. If you use JAX yourself, call
   `lisatools.jax.configure_jax()` first. (#113)
 - Plots use LaTeX only if you set `LISATOOLS_USETEX=1`. (#79, `Majoburo`)
+- The log no longer says that `general.random_seed` repeats a run. It does not: see "Open TODOs".
 
 **Removed**
 
