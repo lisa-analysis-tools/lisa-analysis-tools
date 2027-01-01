@@ -1,0 +1,68 @@
+# A trial, not for merging: results inside the orbit tables, before and after the repair of their ends, bit by bit.
+name: Trial, ends of the orbit tables
+on:
+  push:
+    branches: [trial-orbit-table-end]
+permissions:
+  contents: read
+jobs:
+  bits:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    defaults: { run: { shell: bash } }
+    env: { OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", CMAKE_BUILD_PARALLEL_LEVEL: "4", SETUPTOOLS_SCM_PRETEND_VERSION: 2.0.0.dev0, JAX_PLATFORMS: cpu }
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: Build both states
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config > /dev/null
+          lscpu | grep "Model name"
+          U=https://github.com/lisa-analysis-tools; mkdir -p ~/w && cd ~/w
+          git clone -q -b trial-orbit-table-end $U/lisa-analysis-tools.git trial
+          git clone -q -b orbit-table-end $U/lisa-analysis-tools.git lat
+          git clone -q -b spline-derivatives $U/GPUBackendTools.git gbt; git clone -q -b tidy $U/Eryn.git eryn
+          git clone -q -b fd-closed-form $U/GBGPU.git gbgpu; git clone -q -b physics-checks $U/BBHx.git bbhx
+          export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
+          python -m venv base; B=base/bin/python
+          $B -m pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants \
+            pyyaml requests scipy jsonschema matplotlib seaborn corner chainconsumer nvidia-ml-py platformdirs pydantic rich tqdm wrapt multispline numba astropy pandas jax pytest phentax mpi4py mpmath
+          F=(-C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG)
+          export PATH=$PWD/base/bin:$PATH
+          $B -m pip install -q --no-build-isolation --no-deps ./eryn
+          $B -m pip install -q --no-build-isolation --no-deps ./gbt "${F[@]}" -C cmake.define.GBT_WITH_GPU=OFF
+          SITE=$($B -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+          for s in old:f990cc1d::: was:a4f404e8::: new::::; do
+            IFS=: read -r v l g b <<< "$s"
+            $B -m venv env_$v; P=env_$v/bin/python
+            echo $SITE > $($P -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/shared.pth
+            for x in "lat LISATOOLS orbit-table-end $l" "gbgpu GBGPU fd-closed-form $g" "bbhx BBHX physics-checks $b"; do
+              set -- $x
+              rm -rf src_$1; git clone -q $1 src_$1; git -C src_$1 checkout -q "${4:-$3}"
+              echo "$v $1 $(git -C src_$1 log -1 --format='%h %s')"
+              $P -m pip install -q --no-build-isolation --no-deps --ignore-installed ./src_$1 "${F[@]}" -C cmake.define.$2_WITH_GPU=OFF > build.log 2>&1 || { tail -40 build.log; exit 1; }
+            done
+          done
+          cp -r lat/tests lat/scripts trial/ # the synthetic inputs of the tests
+      - name: The new tests, before and after
+        run: |
+          mkdir -p ~/w/t/tests; cp ~/w/lat/tests/{__init__,_orbits,test_orbit_table_ends}.py ~/w/t/tests/; cd ~/w/t
+          for v in old was new; do echo "== $v"; ../env_$v/bin/python -W ignore -m pytest -q -p no:cacheprovider tests/test_orbit_table_ends.py 2>&1 | grep -E "passed|failed|FAILED|SKIPPED" | tee $v.txt || true; done
+          ! grep -E "failed|skipped" new.txt
+      - name: Inside the tables, bit by bit
+        run: |
+          cd ~/w/trial
+          for v in old new; do ../env_$v/bin/python -W ignore tools/trial/orbit_bits.py run $v.npz; done
+          ../base/bin/python tools/trial/orbit_bits.py compare old.npz new.npz
+      - name: The first samples of data that start with the orbits
+        if: always()
+        run: cd ~/w/t; for v in old was new; do echo "== $v"; ../env_$v/bin/python -W ignore ../trial/tools/trial/first_chunk.py | grep nodes; done
+      - name: The calls of a fit, bit by bit
+        if: always()
+        run: |
+          cd ~/w/trial; export GB_LOOKUP_TABLE_DIR=$HOME/w/tables; mkdir -p $GB_LOOKUP_TABLE_DIR
+          for v in old new new old; do
+            ../env_$v/bin/python -W ignore tools/trial/compare_calls.py run $v out gb,spline,emri_many,sobbh_closed_form,sobbh,mbh_response,noise,mbh_warm 2>&1 | grep -E " ms$|failed|Error|Compiling" || true
+          done
+          ../base/bin/python tools/trial/compare_calls.py table out old new
