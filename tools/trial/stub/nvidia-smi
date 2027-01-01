@@ -1,0 +1,2 @@
+#!/bin/bash
+case "$*" in *memory.total\ *) echo 81920; echo 81920;; *) exit 0;; esac

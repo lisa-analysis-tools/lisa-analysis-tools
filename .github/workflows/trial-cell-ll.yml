@@ -1,0 +1,55 @@
+# A trial, not for merging: the staged driver with the settings of the 3-month launcher, small, on synthetic data.
+name: Trial, the check of the cells and the swaps
+on:
+  push:
+    branches: [trial-cell-ll]
+permissions:
+  contents: read
+concurrency: { group: trial-cell-ll, cancel-in-progress: true }
+jobs:
+  new:
+    strategy:
+      fail-fast: false
+      matrix: { side: [new], case: [before, noswap, after] }
+    name: ${{ matrix.side }} ${{ matrix.case }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    defaults: { run: { shell: bash } }
+    env: { CMAKE_BUILD_PARALLEL_LEVEL: "4", OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", JAX_PLATFORMS: cpu, MPLBACKEND: Agg, FEW_FILE_DOWNLOAD_DIR: "${{ github.workspace }}/few-data" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { path: trial, fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: Build
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gfortran liblapacke-dev pkg-config libopenmpi-dev openmpi-bin > /dev/null
+          U=https://github.com/lisa-analysis-tools
+          if [ ${{ matrix.side }} = new ]; then B=batch-2; cp -r trial lat; [ ${{ matrix.case }} = after ] || git -C lat checkout -q origin/batch-2 -- src/lisatools/globalfit/moves/gbspecialstretch.py; else B=milestone-aspen; git clone -q -b repaired-runs $U/lisa-analysis-tools.git lat; fi
+          for r in GPUBackendTools Eryn GBGPU BBHx; do git clone -q -b $B $U/$r.git; done
+          git clone -q -b gpu_backend https://github.com/BlackHolePerturbationToolkit/FastEMRIWaveforms.git
+          export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
+          python -m pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants scipy pyyaml requests jsonschema nvidia-ml-py platformdirs pydantic rich tqdm wrapt
+          python -m pip install -q matplotlib seaborn corner chainconsumer multispline numba astropy pandas jax mpi4py mojito mojito-processor scikit-learn cudakima "phentax @ git+https://github.com/asantini29/phentax.git"
+          for x in GPUBackendTools Eryn lat GBGPU BBHx FastEMRIWaveforms; do
+            python -m pip install -q --no-build-isolation --no-deps -C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG -e ./$x > build.log 2>&1 || { tail -40 build.log; exit 1; }
+            echo "$x $(git -C $x rev-parse --short HEAD) ${SECONDS}s"
+          done
+      - name: What the launcher hands over
+        run: |
+          mkdir -p out few-data tables; export MORE="EMRI_DIRECT_RESPONSE=spline"; [ ${{ matrix.side }} = new ] || MORE="EMRI_LIKELIHOOD=full SOBBH_LIKELIHOOD=chunked"; S=scripts/runs; [ ${{ matrix.side }} = new ] || S=scripts/repaired_runs
+          bash trial/tools/trial/env.sh $PWD/lat $PWD/lat/$S/launch.py $PWD/out/env.bin > out/launcher.txt 2>&1 || { tail -40 out/launcher.txt; exit 1; }
+          grep "PREFLIGHT\|SOURCES\|V8-NOISE\|MPIEXEC\|SBATCH" out/launcher.txt
+      - name: Start
+        run: |
+          export TRIAL_ROOT=$PWD/lat FILE_STORE_DIR=$PWD/out/store/ STORE_DIR=$PWD/out/store/; mkdir -p out/store; cd lat
+          export GB_LOOKUP_TABLE_DIR=$PWD/../tables LISATOOLS_LOOKUP_TABLE_DIR=$PWD/../tables
+          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=4 GF_MONITOR_RANK=0 GF_MONITOR_AFTER_SAVE=0 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup NUM_ITERATIONS=20 GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
+          [ ${{ matrix.side }} = new ] || x="$x SOBBH_LOOKUP_TABLE_PATH=$(ls $PWD/../tables/wdm_lookup_emri*NF720*)"
+          [ ${{ matrix.case }} != noswap ] || x="$x GB_TEMPER_VERTICAL=0"
+          timeout 10000 python -W ignore $T ../out/env.bin ../out/moves.json $x > ../out/log.txt 2>&1 || r=$?
+          echo "exit $r"; grep "GF_TIMING.*__total__\|RUN COMPLETE\|MOVES WRITTEN\|Error\|error:" ../out/log.txt | cut -c1-300 | tail -40; [ $r = 0 ] || tail -60 ../out/log.txt | cut -c1-400; exit $r
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: "out-${{ matrix.side }}-${{ matrix.case }}", path: out }
