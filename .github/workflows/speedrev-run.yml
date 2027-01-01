@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [check_gb]
+        check: [check_tdi, check_gb, check_flr, check_lookup]
     name: ${{ matrix.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -q; sudo apt-get install -y -q liblapacke libopenmpi-dev openmpi-bin > /dev/null
-          gh run download 53111173959 -R ${{ github.repository }} -n wheels -D wheels
+          gh run download 53112972653 -R ${{ github.repository }} -n wheels -D wheels
           python -m venv base; B=base/bin/python
           git clone -q https://github.com/lisa-analysis-tools/lisa-analysis-tools.git lat; git -C lat checkout -q e0ca8bc0
           export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
