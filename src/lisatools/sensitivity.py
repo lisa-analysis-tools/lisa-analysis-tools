@@ -249,6 +249,8 @@ class Sensitivity(ABC):
     """
 
     channel: str = None
+    #: What a background given as an energy density gets on top of :meth:`stochastic_transform`.
+    background_factor = 1.0
 
     #: Whether :meth:`transform` is a linear map of the
     #: :class:`~lisatools.detector.CurrentNoises` levels -- i.e. a sum of
@@ -313,7 +315,8 @@ class Sensitivity(ABC):
         dict, otherwise ``cls.transform(f, model.lisanoises(f), **kwargs)``. The stochastic
         term is added only when one of ``stochastic_params`` / ``stochastic_kwargs`` /
         ``stochastic_function`` is given in ``kwargs``; it is
-        ``cls.stochastic_transform(f, cls.get_stochastic_contribution(f, ...))``.
+        ``cls.stochastic_transform(f, cls.get_stochastic_contribution(f, ...))``, times
+        ``cls.background_factor`` for a background that is given as an energy density.
 
         Args:
             f: Frequency in Hz (scalar or array; numpy or cupy, the output follows it).
@@ -380,15 +383,24 @@ class Sensitivity(ABC):
         # proposal). ``_has_stochastic`` is the same condition
         # ``get_stochastic_contribution`` uses to decide whether to fill.
         if cls._has_stochastic(**kwargs):
-            stochastic_contribution = cls.stochastic_transform(
-                f, cls.get_stochastic_contribution(f, **kwargs), **kwargs
-            )
-            Sout += stochastic_contribution
+            Sout += cls._stochastic_term(f, **kwargs)
         elif not include_instrument:
             # no instrument term AND no stochastic term: still return an array
             # shaped like ``f`` rather than the scalar 0.0.
             Sout = cls.get_xp(f).zeros_like(f)
         return Sout
+
+    @classmethod
+    def _stochastic_term(cls, f: float | np.ndarray, **kwargs: dict) -> float | np.ndarray:
+        """The stochastic signal in this channel: its spectrum times the response.
+
+        A background given as an energy density gets :attr:`background_factor` on top.
+        """
+        out = cls.stochastic_transform(f, cls.get_stochastic_contribution(f, **kwargs), **kwargs)
+        function = kwargs.get("stochastic_function")
+        if function is not None and check_stochastic(function).energy_density:
+            out = out * cls.background_factor
+        return out
 
     @staticmethod
     def _has_stochastic(
@@ -501,6 +513,10 @@ class X1TDISens(Sensitivity):
     """
 
     channel: str = "X"
+    #: ``stochastic_transform`` times this is the response to an isotropic background with the
+    #: spectrum ``S_h`` in each polarization (``Omega_gw = 4 pi^2 f^3 S_h / (3 H0^2)``). At low
+    #: frequency ``S_X = 4.8 x^2 sin^2(x) S_h``, right to 1 % up to 3 mHz and 10 % too large at 10 mHz.
+    background_factor = 1.2
 
     @staticmethod
     def Cxx(f: float | np.ndarray) -> float | np.ndarray:
@@ -615,6 +631,7 @@ class XY1TDISens(Sensitivity):
     """
 
     channel: str = "XY"
+    background_factor = X1TDISens.background_factor
 
     @staticmethod
     def Cxy(f: float | np.ndarray) -> float | np.ndarray:
@@ -736,6 +753,8 @@ class X2TDISens(Sensitivity):
     """
 
     channel: str = "X"
+    #: As for :class:`X1TDISens`, with ``S_X = 19.2 x^2 sin^2(x) sin^2(2x) S_h``.
+    background_factor = 4.8
 
     @staticmethod
     def Cxx(f: float | np.ndarray) -> float | np.ndarray:
@@ -885,6 +904,7 @@ class XY2TDISens(Sensitivity):
     """
 
     channel: str = "XY"
+    background_factor = X2TDISens.background_factor
 
     @staticmethod
     def Cxy(f: float | np.ndarray) -> float | np.ndarray:
@@ -1146,6 +1166,7 @@ class T1TDISens(Sensitivity):
     """
 
     channel: str = "T"
+    background_factor = X1TDISens.background_factor
 
     @staticmethod
     def transform(
@@ -1256,6 +1277,8 @@ class A2TDISens(X2TDISens, Sensitivity):
     """
 
     channel: str = "A"
+    #: 3/2 of X, ``S_A = S_X - S_XY``: the transform below does not have it.
+    background_factor = 1.5 * X2TDISens.background_factor
 
     @staticmethod
     def transform(
@@ -1367,6 +1390,8 @@ class T2TDISens(X2TDISens, Sensitivity):
     """TDI 2.0 T-channel PSD (null channel of the A/E/T basis), equal-arm analytic model."""
 
     channel: str = "T"
+    #: An isotropic background cancels in T. The transform below is that of X.
+    background_factor = 0.0
 
     @staticmethod
     def transform(
@@ -4952,9 +4977,7 @@ class _UnequalArmSensMixin:
             Sout = 0.0
 
         if cls._has_stochastic(**kwargs):
-            Sout = Sout + cls.stochastic_transform(
-                f, cls.get_stochastic_contribution(f, **kwargs), **kwargs
-            )
+            Sout = Sout + cls._stochastic_term(f, **kwargs)
         elif not include_instrument:
             Sout = xp.zeros_like(f)
         return Sout
