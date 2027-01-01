@@ -562,10 +562,10 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
         }
     }
 
-    bool is_okay = true;
+    bool is_okay = orbits->has(t);
     double ltt[NLINKS];
     get_all_light_travel_times(ltt, t);
-    for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
+    for (int unit_i = 0; is_okay && (unit_i < tdi_config->num_units); unit_i += 1)
     {
         int unit_start = tdi_config->unit_starts[unit_i];
         int unit_length = tdi_config->unit_lengths[unit_i];
@@ -584,18 +584,12 @@ void TDDenseTDIWaveform::channels_point(int b, int i, double t, double *params_b
             }
         }
         double time_rec = t - total_delay;
+        double L = orbits->get_light_travel_time_extended(time_rec, base_link);
+        double time_em = time_rec - L;
         int sc_r = link_Space_craft_rec[base_link_index];
         int sc_e = link_Space_craft_em[base_link_index];
-        double L;
-        Vec x_rec, x_em;
-        if (!orbits->find_light_travel_time(&L, time_rec, base_link) || !orbits->find_pos(&x_rec, time_rec, sc_r)
-            || !orbits->find_pos(&x_em, time_rec - L, sc_e))
-        {
-            // outside of the orbit tables
-            is_okay = false;
-            break;
-        }
-        double time_em = time_rec - L;
+        Vec x_rec = orbits->get_pos_extended(time_rec, sc_r);
+        Vec x_em = orbits->get_pos_extended(time_em, sc_e);
         Vec n = x_rec - x_em;
         double norm = sqrt(n.dot(n));
         n = n / norm;
