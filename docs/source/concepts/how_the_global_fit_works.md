@@ -2,7 +2,7 @@
 
 What happens while a global fit runs, and why. It is for somebody who has done the
 [Quickstart](../start/quickstart.md) and wants to understand a larger fit, or its log. There is no
-formula beyond the log-likelihood. Words in *italics* are also in the [Glossary](glossary.md).
+formula beyond the log-likelihood. The technical words in *italics* are also in the [Glossary](glossary.md).
 
 The global fit is experimental. This page describes the version that you are reading about; details
 will change.
@@ -243,7 +243,7 @@ will meet:
 | `FRESH START` or `RESUMING from existing backend ... at stored iteration 30` | a new run, or the continuation of one |
 | `the log-likelihood of the last row is computed anew. The largest difference ... is 0` | a continued run has found the same data and templates as before |
 | `[PSD_TIMING psd pe move] total=0.12s` | a noise move, and its time |
-| `[GF_TIMING] stage=... move=... wall_s=...` | the time of every move, if `GF_MOVE_TIMING=1` is set |
+| `[GF_TIMING] stage=... move=... wall_s=...` | the time of every move. Only on the screen, and only if `GF_MOVE_TIMING=1` is set |
 | `[RESIDUAL_SNAPSHOT]` | data and residuals were written to a file next to the store |
 
 ### And the result
@@ -301,7 +301,7 @@ written down:
 | What | How | Where you find it |
 |---|---|---|
 | Likelihood of a step | Galactic binaries are scored with fast methods: lookup tables, and a *heterodyne*, which compares with a reference close by. After every move the log-likelihood that is stored is computed from the whole residual again | [Validation](../about/validation.md#the-fast-likelihoods) |
-| Templates of EMRIs | Weak modes are left out, below `emri.eps` | [Settings](../howto/configure_a_run.md#the-settings-that-matter-most) |
+| Templates of EMRIs | The weakest modes are left out, see `emri.eps` | [Settings](../howto/configure_a_run.md#the-settings-that-matter-most) |
 | Ends of the data | The first and last 20 time steps of the grid, about 20 hours each, are not used: there the wavelet transform is disturbed by the cut | `general.edge_crop_wavelets` |
 | Faint binaries | Below an SNR of 5 there is no binary in the model, only the foreground | The environment variables `GB_OPT_SNR_LIMIT_PE` (5) and `GB_OPT_SNR_LIMIT_SEARCH` (8) |
 | Noise | Two numbers for the instrument, five for the foreground. Gaussian, without gaps or disturbances (*glitches*) | [Validation](../about/validation.md#what-has-not-been-checked) |

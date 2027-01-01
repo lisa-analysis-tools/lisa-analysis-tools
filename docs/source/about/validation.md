@@ -75,10 +75,10 @@ A step may end at most 40 rad away. In tests no accepted step was more than 20 r
 middle and 0.02 at most. After every move the stored log-likelihood is computed from the complete residual again, so the errors do not
 add up.
 
-**Modes of an EMRI that are left out.** This is the largest approximation that you control. `emri.eps` says how weak a
-mode has to be to be dropped. One source (10⁶ and 10 solar masses, spin 0.5, eccentricity 0.3), compared with 1e-7:
+**Modes of an EMRI that are left out.** This is the largest approximation that you control. The weakest
+modes are dropped, up to about the fraction `emri.eps` of the power. One source (10⁶ and 10 solar masses, spin 0.5, eccentricity 0.3), compared with 1e-7:
 
-| `emri.eps` | Mismatch | Largest possible shift of a parameter at SNR 50 |
+| `emri.eps` | Mismatch, weighted with the noise | Largest possible shift of a parameter at SNR 50 |
 |---|---|---|
 | 1e-2 | 6e-2 | 17 widths |
 | 1e-3 | 9e-3 | 7 widths |

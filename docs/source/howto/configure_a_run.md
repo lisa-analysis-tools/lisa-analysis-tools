@@ -113,7 +113,7 @@ Three things to know:
   `erebor` was imported. So a variable that you set later, inside Python, comes too late. In a notebook use
   `erebor.get_stock("NAME", ...)`, which makes a new fit.
 - Some variables are not settings of a fit but switches of the code, for example `GF_MOVE_TIMING=1`, which
-  writes the time of every move into the log. They often start with `GF_`. They are internal and may
+  prints the time of every move on the screen. They often start with `GF_`. They are internal and may
   change at any time.
 
 ## Which one wins
@@ -196,7 +196,7 @@ The defaults are those of `all_sources`, the fit with every kind of source. Othe
 | `gb.fstat_refit_every`<br>`GB_FSTAT_REFIT_EVERY` | `2` | The map of places where new binaries are proposed is made again after so many iterations. It takes much of the time. `0`: only once |
 | `gb.n_subbands`<br>`GB_N_SUBBANDS` | `1024` | So many frequency windows of galactic binaries are on a GPU at once. **The first thing to lower if the memory of the GPU is full**, and to raise if it is not |
 | `mbh.num_prop_repeats`<br>`MBH_NUM_PROP_REPEATS` | `25` | Steps for each massive black hole binary in one iteration. The same for `emri` and `sobbh`, and with the default 10 for `psd` and `galfor` |
-| `emri.eps`<br>`EMRI_EPS` | `1e-5` | Modes of an EMRI weaker than this fraction of its power are left out. Larger is faster and less exact: see [Validation](../about/validation.md) |
+| `emri.eps`<br>`EMRI_EPS` | `1e-5` | The weakest modes of an EMRI are left out, up to about this fraction of its power. Larger is faster and less exact: see [Validation](../about/validation.md) |
 
 **The length of the data.** Some fits have a fixed grid, with `general.nf` frequencies times `general.nt`
 time steps, and it beats `tobs_target`. Remove it, and look at the result:
