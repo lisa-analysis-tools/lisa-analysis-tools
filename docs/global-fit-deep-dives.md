@@ -570,11 +570,12 @@ runs inside `rj_fstat_search`):
   98-100 % "exceed" on every move, so only the DELTA against a previous job
   and the COLD count carry information. A worst-offender jump at temp 0
   after a tempering change means mis-credited ledgers (the pre-registered
-  response was to turn the new path off). READ `[GB_ORTHO_LL]` FOR THAT, NOT
-  `[GB_CELL_LL]`: the latter does not know of the jump of a cell that was
-  swapped, so it warns after every accepted swap. With the full pass down the
-  ladder (2026-12-30) there are more swaps and more of these lines. In small
-  fits `[GB_ORTHO_LL]` stayed within its tolerance in every run with swaps.
+  response was to turn the new path off). READ `[GB_ORTHO_LL]` FOR THAT. In small
+  fits it stayed within its tolerance in every run with swaps.
+  `[GB_CELL_LL]` compares the steps of a cell with the measured change. Until
+  January 2027 it did not know of the jump of a swapped cell and warned after
+  many swaps. What it reports now is the error of the signal heterodyne; `ll AUDIT`
+  has the same number per block.
 - `[GB_VERT]`: priced vs unpriceable pairs and acceptance (~50 %). One sweep is
   a full pass down the ladder, so every pair of neighbouring temperatures that
   holds a source on either side is tried once per sweep. READ THE PAIRS, not
