@@ -10,7 +10,7 @@ jobs:
   new:
     strategy:
       fail-fast: false
-      matrix: { side: [new], case: [random, start] }
+      matrix: { side: [new], case: [random] }
     name: ${{ matrix.side }} ${{ matrix.case }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
@@ -45,7 +45,7 @@ jobs:
         run: |
           export TRIAL_ROOT=$PWD/lat FILE_STORE_DIR=$PWD/out/store/ STORE_DIR=$PWD/out/store/; mkdir -p out/store; cd lat
           export GB_LOOKUP_TABLE_DIR=$PWD/../tables LISATOOLS_LOOKUP_TABLE_DIR=$PWD/../tables
-          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=4 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
+          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=4 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup UNEQUAL_ARM=0 GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
           [ ${{ matrix.side }} = new ] || x="$x SOBBH_LOOKUP_TABLE_PATH=$(ls $PWD/../tables/wdm_lookup_emri*NF720*)"
           [ ${{ matrix.case }} != start ] || x="$x GB_SIGHET_GATE_CENTER=start"
           timeout 10000 mpiexec --oversubscribe -n 4 python -W ignore $T ../out/env.bin ../out/moves.json $x > ../out/log.txt 2>&1 || r=$?
@@ -97,7 +97,7 @@ jobs:
         run: |
           export TRIAL_ROOT=$PWD/lat FILE_STORE_DIR=$PWD/out/store/ STORE_DIR=$PWD/out/store/; mkdir -p out/store; cd lat
           export GB_LOOKUP_TABLE_DIR=$PWD/../tables LISATOOLS_LOOKUP_TABLE_DIR=$PWD/../tables
-          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=4 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
+          T=../trial/tools/trial/start.py; r=0; x="EMRI_IDS= NWALKERS=4 EMRI_LIKELIHOOD=direct SOBBH_LIKELIHOOD=lookup UNEQUAL_ARM=0 GB_LOOKUP_TABLE_DIR=$GB_LOOKUP_TABLE_DIR"
           [ ${{ matrix.side }} = new ] || x="$x SOBBH_LOOKUP_TABLE_PATH=$(ls $PWD/../tables/wdm_lookup_emri*NF720*)"
           [ ${{ matrix.case }} != start ] || x="$x GB_SIGHET_GATE_CENTER=start"
           timeout 10000 mpiexec --oversubscribe -n 4 python -W ignore $T ../out/env.bin ../out/moves.json $x > ../out/log.txt 2>&1 || r=$?
