@@ -1,57 +1,14 @@
-# A trial, not for merging: packages of two states of the code (before and after the branches fewer-evaluations),
-# kept for a comparison; and the stack that the functions need on a GPU.
-name: Trial, review of fewer-evaluations, packages
+# A trial, not for merging: the stack that the functions need on a GPU.
+name: Trial, review of fewer-evaluations, GPU stack
 on:
   push:
-    branches: [trial-speedrev-build]
+    branches: [trial-speedrev-stack]
 permissions:
   contents: read
 concurrency:
-  group: trial-speedrev-build
+  group: trial-speedrev-stack
   cancel-in-progress: true
 jobs:
-  cpu:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    defaults: { run: { shell: bash } }
-    env: { CMAKE_BUILD_PARALLEL_LEVEL: "4", SETUPTOOLS_SCM_PRETEND_VERSION: 2.0.0.dev0 }
-    steps:
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with: { python-version: "3.12" }
-      - name: Build
-        run: |
-          set -euo pipefail
-          sudo apt-get update -q
-          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config > /dev/null
-          U=https://github.com/lisa-analysis-tools; mkdir -p ~/w && cd ~/w
-          for x in "lisa-analysis-tools lat" "GBGPU gbgpu" "BBHx bbhx"; do set -- $x; git clone -q $U/$1.git $2; done
-          git clone -q -b tidy $U/GPUBackendTools.git gbt; git clone -q -b tidy $U/Eryn.git eryn
-          git -C lat checkout -q e0ca8bc0
-          export PIP_CONSTRAINT=$PWD/lat/constraints/sprint.txt
-          python -m venv base; B=base/bin/python
-          $B -m pip install -q numpy nanobind pybind11 scikit-build-core setuptools_scm cython h5py cmake ninja uv_build lisaconstants pyyaml requests scipy \
-            jsonschema matplotlib nvidia-ml-py platformdirs pydantic rich tqdm wrapt
-          F=(-C cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG)
-          export PATH=$PWD/base/bin:$PATH; mkdir -p wheels/base wheels/old wheels/new
-          $B -m pip wheel -q --no-build-isolation --no-deps -w wheels/base ./eryn
-          $B -m pip wheel -q --no-build-isolation --no-deps -w wheels/base ./gbt "${F[@]}" -C cmake.define.GBT_WITH_GPU=OFF
-          $B -m pip install -q --no-deps wheels/base/*.whl
-          SITE=$($B -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
-          for s in "old f990cc1d 12fa78cc 94f4e74" "new e0ca8bc0 7a0a410 855ba8c"; do
-            read -r v l g b <<< "$s"
-            $B -m venv env_$v; P=env_$v/bin/python
-            echo $SITE > $($P -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/shared.pth
-            for x in "lat LISATOOLS $l" "gbgpu GBGPU $g" "bbhx BBHX $b"; do
-              set -- $x
-              rm -rf src_$1; git clone -q $1 src_$1; git -C src_$1 checkout -q "$3"
-              echo "$v $1 $(git -C src_$1 log -1 --format='%h %s')"
-              $P -m pip wheel --no-build-isolation --no-deps -w wheels/$v ./src_$1 "${F[@]}" -C cmake.define.$2_WITH_GPU=OFF > build.log 2>&1 || { tail -40 build.log; exit 1; }
-              $P -m pip install -q --no-deps --ignore-installed $(ls -t wheels/$v/*.whl | head -1)
-            done
-          done
-          find wheels -type f | xargs ls -la
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: wheels, path: ~/w/wheels }
   stack:
     runs-on: ubuntu-latest
     container: quay.io/pypa/manylinux_2_28_x86_64
@@ -74,11 +31,11 @@ jobs:
           git -C bbhx_old checkout -q 94f4e74; git -C bbhx_new checkout -q 855ba8c
       - name: Frames
         run: |
-          set -uo pipefail
+          set +e; set -uo pipefail
           cd /w; export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH
           G=(); for a in ${{ matrix.cuda.archs }}; do G+=("--generate-code=arch=compute_$a,code=[sm_$a]"); done
           # the register limits of the build files, as they are
-          grep -rn "maxrregcount\|nvlink\|Xnvlink" lat_new/CMakeLists.txt lat_new/src/lisatools/cutils/CMakeLists.txt gbgpu_new/CMakeLists.txt gbgpu_new/src/gbgpu/cutils/CMakeLists.txt | head -20
+          grep -rniE "regcount|nvlink|cuda_flags|stack" --include=CMakeLists.txt lat_new gbgpu_new gbt | head -30
           one() { nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -Xcompiler -fPIC -D__CUDA_COMPILATION__ "${G[@]}" \
               -I/w/lat_$1/src/lisatools/cutils -I/w/gbt/src/gpubackendtools/cutils -I/w/gbgpu_$1/src/gbgpu/cutils -I/w/bbhx_$1/src/bbhx/cutils -I/usr/include/lapacke -c $2 -o $3 > $3.log 2>&1 || grep -m5 error $3.log; grep -i "warning" $3.log | sort | uniq -c | head -5; }
           for s in old new; do
