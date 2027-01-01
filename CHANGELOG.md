@@ -154,6 +154,9 @@ These lines concern things that were never in a released version.
 - The response on the fly, and with it the likelihoods of galactic binaries, takes about half the
   time on a CPU. The results differ by less than 1e-10. GBGPU and BBHx have it
   after they are built again.
+- On a CPU the likelihood of the noise and the response of EMRIs take about 0.6 of the time they
+  took, the response of the black holes 0.8. The likelihood of the noise needs a third less memory for
+  its matrices. The results differ by rounding.
 - Every start logs how much the log-likelihood of the last stored row differs from the one computed
   now, with a warning above 1. A store without a record of its data is refused if the data are
   synthetic and the difference is larger. (#154)
