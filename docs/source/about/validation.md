@@ -76,7 +76,8 @@ middle and 0.02 at most. After every move the stored log-likelihood is computed 
 add up.
 
 **Modes of an EMRI that are left out.** This is the largest approximation that you control. The weakest
-modes are dropped, up to about the fraction `emri.eps` of the power. One source (10⁶ and 10 solar masses, spin 0.5, eccentricity 0.3), compared with 1e-7:
+modes are dropped, up to about the fraction `emri.eps` of the power. One source (10⁶ and 10 solar masses,
+spin 0.5, eccentricity 0.3), compared with 1e-7:
 
 | `emri.eps` | Mismatch, weighted with the noise | Largest possible shift of a parameter at SNR 50 |
 |---|---|---|
