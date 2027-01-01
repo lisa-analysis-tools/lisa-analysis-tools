@@ -1,6 +1,5 @@
 [build-system]
 requires = [
-  "Cython",
   "numpy",
   "scikit_build_core",
 # nanobind is pinned EXACTLY (sprint-wide invariant, see LAT
@@ -8,8 +7,7 @@ requires = [
 # CubicSplineWrap, ...) requires every separately-built wheel to embed the
 # same nanobind internals ABI. Bump in ONE sprint-wide PR only.
   "nanobind==2.12.0",
-  "gpubackendtools>=0.1.1",  # @ file:///home/mlkatz/GPUBackendTools",
-  "h5py",
+  "gpubackendtools>=0.2.0b1",  # the first version with the headers and CMake functions used here
   "setuptools_scm"
 ]
 build-backend = "scikit_build_core.build"
@@ -24,13 +22,16 @@ authors = [
 ]
 readme = "README.md"
 
+# In the published wheels also LICENSES_bundled.txt: publish.yml puts it there from tools/licenses/
+license-files = ["LICENSE*"]
+
 requires-python = ">= 3.12"
 
 # What the library needs. Packages for one kind of source, for the global fit, for the mojito
 # data and for plots are in the extras below; lisatools imports those when it uses them.
 dependencies = [
-  "eryn",                                  # lisatools.sampling
-  "gpubackendtools>=0.1.1",                # the backends
+  "eryn>=1.3.0b1",                         # lisatools.sampling
+  "gpubackendtools>=0.2.0b1",              # the backends
   "h5py",
   "lisaconstants==2.0.2",
   "numpy",
@@ -38,9 +39,9 @@ dependencies = [
   "requests",                              # to download an orbit file that is not packaged
   "scipy",
   # NOTE (2026-06-10): the CUDA backends now import gbt_backend_<flavor>.interp
-  # at load time (GBT is the single registrant for CubicSplineWrap). Once
-  # GPUBackendTools publishes cuda plugin wheels, add a #@DEPS_GBTCUDA@
-  # placeholder here + a sed step in publish.yml mirroring #@DEPS_CUPYCUDA@.
+  # at load time (GBT is the single registrant for CubicSplineWrap).
+  # In a plug-in, publish.yml replaces the next three lines with its requirements.
+  #@DEPS_GBTCUDA@,
   #@DEPS_CUPYCUDA@,
   #@DEPS_LISATOOLSCORE@,
 ]
@@ -58,6 +59,7 @@ classifiers = [
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Scientific/Engineering :: Astronomy",
 ]
 
@@ -79,12 +81,14 @@ optional-dependencies.doc = [
 # The extras for users. There is none for EMRIs: they need a build of FastEMRIWaveforms that is
 # not on PyPI (install.sh makes it). The PyPI package "lisatools" is a different project and
 # must not be listed anywhere here: it installs over this package.
+# Packages of the family need a lower limit: without one pip takes an old version from PyPI, which
+# installs without a complaint and does not work with this one.
 
 # Galactic binaries (gb and vgb branches, lisatools.sources.gb).
-optional-dependencies.gb = [ "gbgpu" ]
+optional-dependencies.gb = [ "gbgpu>=2.0.0b1" ]
 
 # Black hole binaries (mbh and sobbh branches, lisatools.sources.bbh).
-optional-dependencies.mbhb = [ "bbhx", "phentax" ]
+optional-dependencies.mbhb = [ "bbhx>=2.0.0b1", "phentax" ]
 
 # The global fit itself (lisatools.globalfit); add the extras of its sources and data.
 optional-dependencies.globalfit = [
@@ -129,8 +133,8 @@ urls.Source = "https://github.com/lisa-analysis-tools/lisa-analysis-tools"
 # Phase 4 (2026-06-02): FEW-pattern adoption -- CLI entry point for the
 # citation registry. `lisatools_citations` -> lisatools.cmd.citations:main.
 # See `lisatools/utils/citations.py` and CITATION.cff at repo root.
-scripts.lisatools_citations = "lisatools.cmd.citations:main"
-scripts.lisatools_store = "lisatools.cmd.store:main"
+scripts.lisatools_citations = "lisatools.cmd.citations:main" #@SKIP_PLUGIN@
+scripts.lisatools_store = "lisatools.cmd.store:main" #@SKIP_PLUGIN@
 
 [tool.setuptools_scm]
 version_scheme = "no-guess-dev"
@@ -147,7 +151,7 @@ url = "https://gitlab.esa.int/api/v4/groups/29349/-/packages/pypi/simple"
 
 
 [tool.scikit-build]
-wheel.packages = ["src/lisatools"]
+wheel.packages = ["src/lisatools"] #@SKIP_PLUGIN@
 
 wheel.exclude = [
   # "**.pyx",
@@ -157,10 +161,8 @@ wheel.exclude = [
   #"**.h",
   # "**.hpp",
   "**/CMakeLists.txt",
-  "lib/pkgconfig",
-  "lib/cmake",
-  "lib/*.so",
-  "lib/*.a",
+  # The static library is a step of the build; no package links against it
+  "*.a",
 ]
 metadata.version.provider = "scikit_build_core.metadata.setuptools_scm"
 sdist.include = [
@@ -173,7 +175,6 @@ sdist.include = [
   "src/lisatools_backend_cuda11x/libdetector_gpu.a",
   "src/lisatools_backend_cuda12x/libdetector_gpu.a",
   "src/lisatools_backend_cuda13x/libdetector_gpu.a",
-  "tests/",
   "src/lisatools/cutils/Detector.cu",
   "src/lisatools/cutils/Detector.hpp",
   "src/lisatools/cutils/global.hpp",
@@ -224,7 +225,31 @@ sdist.exclude = [
   ".gitignore",
   ".pre-commit-config.yaml",
   "src/lisatools/_editable.py",
-  "tests/base.py",
+  "src/lisatools/git_version.py.in",
+  # The licences of libraries that only the wheels hold
+  "/tools/licenses/",
+  # Kept in the repository only. The source distribution holds what the build needs, and
+  # tools/check_wheels.py stops a release that holds more: scripts/ has the output of runs.
+  "/constraints/",
+  "/gf_dev/",
+  "/global_fit_input/",
+  "/mojito_input/",
+  "/plot_tests/",
+  "/scripts/",
+  "/tests/",
+  "/.clang-format",
+  "/.gitmodules",
+  "/DEVELOPMENT.md",
+  "/GPU_VALIDATION_CHECKLIST.md",
+  "/MANIFEST.in",
+  "/MERGE_SUMMARY_FOR_COLLABORATORS.md",
+  "/Makefile",
+  "/gwspace2050.tex",
+  "/install.sh",
+  "/modulation.dat",
+  "/requirements*.txt",
+  "/setup.py",
+  "/uv.lock",
 ]
 
 [tool.black]

@@ -57,6 +57,13 @@ class DependenciesTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(imports_at_the_top(path) - allowed, set())
 
+    def test_packages_of_the_family_have_a_lower_limit(self):
+        lists = [PROJECT["dependencies"], *PROJECT["optional-dependencies"].values()]
+        family = [r for r in sum(lists, []) if declared([r]) & {"gpubackendtools", "eryn", "gbgpu", "bbhx"}]
+        self.assertGreaterEqual(len(family), 4)
+        for requirement in family:                      # without one pip takes an old version from PyPI
+            self.assertIn(">=", requirement)
+
     def test_the_errors_name_an_extra_that_has_the_package(self):
         extras = {k: declared(v) for k, v in PROJECT["optional-dependencies"].items()}
         calls = [m for path in SOURCE.rglob("*.py") if path.name != "optional.py"
