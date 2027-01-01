@@ -28,8 +28,8 @@ from ...response.tdiconfig import TDIConfig
 from ...utils.constants import YRSID_SI
 from ...utils.utility import get_array_module
 from ..utils import icrs_to_ecliptic
-from ._few import import_few, require_few
 from .domain import few_domain_guard
+from .few_interface import build_generator
 
 # Shared inspiral / sum / mode-selector defaults (mirrors the settings files).
 EMRI_INSPIRAL_KWARGS = {
@@ -49,9 +49,27 @@ EMRI_SUM_KWARGS = {"pad_output": True}
 # ``waveform_kwargs``) and the wave wrap's ``runtime_kwargs``.
 EMRI_MODE_SELECTOR_KWARGS = {"mode_selection_threshold": 1e-2}
 
-# Process-wide cache so the injection and template paths share one generator
-# (building two ``GenerateEMRIWaveform`` on CPU exhausts RAM).
+# Process-wide cache of the response wrappers.
 _EMRI_WAVE_GEN_CACHE: dict = {}
+
+# FEW's generators hold the mode amplitudes, 5 GB each. They know nothing of the orbits or of the
+# data, so all wrappers of a process share one for each backend, device and set of options.
+_FEW_GENERATOR_CACHE: dict = {}
+
+
+def _few_generator(*, force_backend, **options):
+    """The FEW generator for these options, made once for each device."""
+    from ... import get_backend
+    from ...utils.device import current_device
+
+    device = current_device(get_backend(force_backend).xp)
+    key = (force_backend, device, repr(sorted((name, sorted(values.items()))
+                                              for name, values in options.items())))
+    if key not in _FEW_GENERATOR_CACHE:
+        # copies: FEW adds entries to the dicts it is given
+        _FEW_GENERATOR_CACHE[key] = build_generator(
+            force_backend=force_backend, **{name: dict(values) for name, values in options.items()})
+    return _FEW_GENERATOR_CACHE[key]
 
 
 class _EMRISpecialFrameWrap:
@@ -121,8 +139,8 @@ def get_emri_response_wrapper(
 ):
     """Build (and cache) a :class:`ResponseWrapper` around ``GenerateEMRIWaveform``.
 
-    Cached so the injection and template paths share one generator (building two
-    on CPU exhausts RAM). ``role`` is intentionally excluded from the cache key.
+    All wrappers share one FEW generator for each backend and device, because it holds 5 GB
+    of mode amplitudes. ``role`` is intentionally excluded from the cache key.
     The key is ``(Tobs, dt, t_start, tdi_chan, order, force_backend, id(orbits),
     t0_shift_to_data, special_frame)``: ``tdi_config``, ``t_buffer`` and the FEW kwargs are
     not part of it, so a second call that differs only in those returns the first wrapper.
@@ -189,15 +207,11 @@ def get_emri_response_wrapper(
     if key in _EMRI_WAVE_GEN_CACHE:
         return _EMRI_WAVE_GEN_CACHE[key]
 
-    require_few()
-    few_generator = import_few("few.waveform.waveform").GenerateEMRIWaveform(
-        "FastKerrEccentricEquatorialFlux",
-        return_list=False,
+    few_generator = _few_generator(
+        force_backend=force_backend,
         inspiral_kwargs=inspiral_kwargs,
         sum_kwargs=sum_kwargs,
-        frame="detector",
         mode_selector_kwargs=mode_selector_kwargs,
-        force_backend=force_backend,
     )
 
     response_kwargs = {

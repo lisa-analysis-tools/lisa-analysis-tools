@@ -223,6 +223,12 @@ class PrepareAdjustLoopTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"fit\.run\(\)"):
                 fit.prepare()
             fit.prepare(comm=FakeWorld(1).comm(0))  # this rank alone, on purpose
+            # each rank would run a fit of its own, and all write into one file
+            other = self.make_fit(do_nothing, folder="other")
+            with self.assertRaisesRegex(RuntimeError, r"fit\.sample\(\) works in one.*fit\.run\(\)"):
+                other.sample(iterations=1)
+            self.assertFalse(os.path.exists(other.general_info.main_file_path))
+            self.assertEqual(len(list(other.sample(iterations=1, comm=FakeWorld(1).comm(0)))), 1)
         with self.assertRaisesRegex(RuntimeError, r"fit\.run\(\)"):
             fit.prepare(comm=FakeWorld(2).comm(0))
         run = GlobalFit(fit)

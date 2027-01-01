@@ -55,6 +55,7 @@ where knobs are read and how to find them.
 from __future__ import annotations
 
 import collections
+import functools
 import glob
 import itertools
 import hashlib
@@ -74,6 +75,7 @@ import numpy
 
 from eryn.state import BranchSupplemental
 from scipy import stats
+from scipy.special import gammaln
 
 from ... import sensitivity
 from ...detector import sangria
@@ -96,6 +98,7 @@ from ...utils.utility import asnumpy
 from .gb_chol_cache import (
     chol_cache_enabled,
     get_chol_cache,
+    infomat_engine_env,
     new_source_uids,
     source_uid_enabled,
 )
@@ -140,6 +143,7 @@ from eryn.utils import PeriodicContainer
 from eryn.utils.utility import groups_from_inds
 
 from ...diagnostic import inner_product
+from ...sampling.gb_two_groups import TwoGroupPrior, two_group_prior, without_groups
 from ...sampling.prior import FullGaussianMixtureModel, GBPriorWrap
 from ...sampling.gb_observable_basis import (
     OBSERVABLE_CD_FLOORS,
@@ -284,6 +288,7 @@ from .gbbands import (
     SubBandBuffer,
     _RoutedBandEngine,
     make_routed_band_engine,
+    open_band_range,
     pack_special_index,
     return_x,
     unpack_special_index,
@@ -1258,8 +1263,8 @@ def tempering_swap_cap_ok(occ_a, occ_b, from_band_a, from_band_b, cap,
 
     Reached only through ``GBSpecialBase._swap_cap_ok`` when the tempering
     cap gate is on (cap divisor 1 AND ``cap_stagger`` AND leaf caps
-    armed). Off in the stock default (``GB_CAP_DIVISOR`` default 8) and in the
-    v9 launchers (``GB_LEAF_CAP_START`` exported empty).
+    armed). Off in the v9 launchers, which arm no leaf caps
+    (``GB_LEAF_CAP_START`` exported empty).
 
     Args:
         occ_a (xp.ndarray): Current occupancy of the affected cells on side A
@@ -1458,26 +1463,27 @@ def _cap_with_inmodel_headroom(cap):
     return xp.where(cap >= 0, cap + h, cap).astype(cap.dtype)
 
 
-def _tempering_open_remainder(start: int, units: int) -> int:
+def _tempering_open_remainder(start: int, units: int, first_band: int = 1) -> int:
     """Band-index remainder class opened for tempering unit ``start``.
 
-    The tempering grid selects interior bands ``arange(1, nb - 1)
-    [start::units]``; those are exactly the bands with ``band % units ==
-    (start + 1) % units`` (tempering begins at band 1). The residual
+    The tempering grid selects the open bands ``arange(first_band, stop)
+    [start::units]`` (:func:`~.gbbands.open_band_range`); those are exactly the bands
+    with ``band % units == (start + first_band) % units``. The residual
     open/close for the unit must expose the SAME class, so this mapping
-    is the single source of truth. At ``units == 2`` it reproduces the
-    legacy ``bool_remainder = 1 if start == 0 else 0``. Used by
-    ``run_tempering`` (permuted swaps; only ``vgb_pe`` runs them in v9, since
-    ``GB_RUN_FANCY_TEMPERING=0`` turns them off on the gb moves).
+    is the single source of truth. At ``units == 2`` and ``first_band == 1``
+    it reproduces the legacy ``bool_remainder = 1 if start == 0 else 0``. Used
+    by ``run_tempering`` (permuted swaps; only ``vgb_pe`` runs them in v9,
+    since ``GB_RUN_FANCY_TEMPERING=0`` turns them off on the gb moves).
 
     Args:
         start: Tempering unit index.
         units: Band-unit stride.
+        first_band: First open band. Default 1 (the first band is closed).
 
     Returns:
-        int: ``(start + 1) % units``.
+        int: ``(start + first_band) % units``.
     """
-    return (int(start) + 1) % int(units)
+    return (int(start) + int(first_band)) % int(units)
 
 
 def _ortho_ll_summary(direct, credited, tol):
@@ -2055,9 +2061,14 @@ def _observable_knob(name, default):
 def _eigen_mode_from_env(var) -> str:
     """Read an ``*_INMODEL_OBSERVABLE_EIGEN`` knob. ONE implementation.
 
-    ``0`` / ``off`` (default) | ``1`` / ``axis`` | ``full``; anything else
-    warns and stays off. Shared verbatim by the GB and VGB knobs so their
+    ``1`` / ``axis`` (default) | ``full`` | ``0`` / ``off`` / empty; anything
+    else warns and is ``axis``. Shared verbatim by the GB and VGB knobs so their
     semantics cannot drift apart.
+
+    ``off`` was the default until January 2027. Its steps change all coordinates
+    at once, each with a width of its own. Two weeks of data do not measure the
+    frequency derivative: that width was 40 to 110 times the prior's, 98 % of
+    the steps ended outside the prior, and nothing moved.
 
     Args:
         var (str): Environment variable name.
@@ -2065,7 +2076,7 @@ def _eigen_mode_from_env(var) -> str:
     Returns:
         str: ``"off"``, ``"axis"`` or ``"full"``.
     """
-    raw = os.environ.get(var, "0").strip().lower()
+    raw = os.environ.get(var, "axis").strip().lower()
     if raw in ("", "0", "off"):
         return "off"
     if raw in ("1", "axis"):
@@ -2073,8 +2084,8 @@ def _eigen_mode_from_env(var) -> str:
     if raw == "full":
         return "full"
     logger.warning(
-        "%s=%r not recognized (0/off, 1/axis, full); using 'off'", var, raw)
-    return "off"
+        "%s=%r not recognized (0/off, 1/axis, full); using 'axis'", var, raw)
+    return "axis"
 
 
 def _observable_eigen_mode() -> str:
@@ -2093,11 +2104,11 @@ def _observable_eigen_mode() -> str:
     ``f_mid`` and the fiber IS the ``Mc`` axis, which is projected out
     exactly).
 
-    ``0`` / ``off`` (default): the current diagonal draw, bit-identical
-    (RNG stream included). ``full``: one joint correlated step across all
+    ``0`` / ``off``: every coordinate on its own (the default until January
+    2027). ``full``: one joint correlated step across all
     axes per repeat -- the modern, whitened version of the legacy
     full-covariance draw, all coordinates moving per repeat like today.
-    ``1`` / ``axis``: ONE whitened eigen-axis per repeat. The v9 launchers
+    ``1`` / ``axis`` (default): ONE whitened eigen-axis per repeat. The v9 launchers
     export ``GB_INMODEL_OBSERVABLE_EIGEN=axis``.
 
     Returns:
@@ -3201,7 +3212,10 @@ def _resolve_temper_cell_order(branch_name, kwarg_value, default="band"):
     and no contiguous staging slice keeps them together, so
     ``BandScheduler.column_atomic`` switches itself off. The default was
     ``"count"`` until 2026-09-25, which made the invariant an opt-in env
-    var; it is now the default and ``"count"`` warns. The v9 launchers
+    var. The constructor of the moves now takes ``"band"`` as the default
+    with vertical swaps and ``"count"`` without them, where nothing needs a
+    whole column. ``"count"`` with vertical swaps warns
+    (:meth:`GBSpecialBase._warn_if_columns_are_split`). The v9 launchers
     export ``GB_TEMPER_CELL_ORDER=band``.
 
     Args:
@@ -3228,17 +3242,11 @@ def _resolve_temper_cell_order(branch_name, kwarg_value, default="band"):
             f"temper_cell_order must be one of "
             f"{BandScheduler.CELL_ORDERS}, got {value!r}."
         )
-    if value != "band":
-        logger.warning(
-            "[GB_COLUMN] %s_TEMPER_CELL_ORDER=%r BREAKS the column rule: "
-            "under 'count' a (walker, band) column's cells are scattered "
-            "through cell_specials, so BandScheduler cannot stage or retire "
-            "them as a unit and partial columns WILL reach the computation "
-            "buffers. Use 'band' unless you are deliberately reproducing "
-            "pre-2026-09-25 scheduling.",
-            str(branch_name).upper(), value,
-        )
     return value
+
+
+#: Branches for which :meth:`GBSpecialBase._warn_if_columns_are_split` has warned.
+_SPLIT_COLUMNS_REPORTED: set = set()
 
 
 def _inmodel_accept_kernel_on() -> bool:
@@ -3535,7 +3543,7 @@ def _pool_column_key(pool, num_bands):
 
     A vertical ladder column is every temperature of one walker's one
     sub-band; the in-model vertical swap pairs rows within a column only
-    (``_vertical_pairs``: same walker, same band, adjacent temps).
+    (same walker, same band, adjacent temps).
 
     Args:
         pool (dict): Must hold ``"walker_inds"`` and ``"band_inds"`` (xp arrays).
@@ -3696,58 +3704,212 @@ def _grouped_flush_classes(merged, xp, num_bands, column_atomic):
     return _split_by_newborn(merged, xp)
 
 
-def _vert_all_rung_pairs(carrier, occupied, parity, ntemps, xp):
-    """Cell-level vertical swap pairs over EVERY rung of a column.
+class _FreePlaces:
+    """The free places of the rungs, and their part in the decision of a swap.
 
-    User ruling 2026-09-25: "swapping across all rungs ... regardless of
-    how many sources are in each sub-band and regardless if a source/band
-    is picked or not". :meth:`GBSpecialBase._vertical_pairs` can only pair
-    PICKED rows; this enumerates the ladder itself, so a rung holding an
-    unpicked source -- or none at all -- is a partner like any other.
+    A proposal tries each of the ``L`` places of a rung at most once: a birth
+    when it is free, a death when it holds a source. It may leave places out
+    (``rj_flip_fraction``), as long as free and taken ones have the same chance.
+    With ``n`` sources this keeps the posterior times ``L! / (L - n)!``. A swap
+    of ONE band changes ``n`` on both rungs, so its ratio has the factor::
 
-    ``carrier`` / ``occupied`` are ``(n_cols, ntemps)``: the block row
-    index carrying each rung (``-1`` = no picked row) and whether the rung
-    holds any alive source. Returns ``(col_idx, t_cold, t_hot)``.
+        (L - n_c)! (L - n_h)! / ((L - n_c')! (L - n_h')!)
 
-    ⚠ EMPTY<->EMPTY PAIRS ARE DROPPED, and that is not an optimization.
-    Two empty rungs of one column have identical whole-cell likelihoods,
-    so ``paccept == 0.0``, and the sweep's ``acc = paccept >= log(u)`` with
-    ``log u <= 0`` makes such a pair UNCONDITIONALLY ACCEPTED. Those
-    accepts feed ``prop_by_bandrung_dev`` / ``acc_by_bandrung_dev`` and
-    hence ``_adapt_band_temps``, so at ntemps=24 a sparsely occupied
-    column would contribute ~20 always-accept pairs against 1-3 real ones
-    and drive the band's measured acceptance to ~1 -- collapsing its
-    ladder. Same failure already documented for GB_TEMPER_COMPACT_ROWS.
-    Dropping them is exact: there is nothing to relabel, so
-    ``exchange_cell_labels_batch`` would match zero rows either way.
+    and no rung can get more than ``L`` sources. A swap of whole rungs, or of
+    sources whose number is fixed, does not have it. Until 2026-12-31 it was
+    missing here: a rung with fewer sources than its neighbours held too few,
+    and a swap could put more on a rung than it has places. The factor belongs
+    to the decision only, never to a likelihood.
 
-    Disjointness (the contract ``exchange_cell_labels_batch`` requires):
-    one parity of ``t_cold`` yields pairs (p, p+1), (p+2, p+3), ... so a
-    rung is in at most one pair, and columns are distinct by construction.
+    WHEN BIRTHS FOLLOW IN THE SAME PROPOSAL, the free places of a band go along
+    with its sources, because they hold the births that are still to be tried.
+    A rung that gets ``g`` rows more than it gives then hands over ``g`` of its
+    free places in the bands that are not open now, drawn at random
+    (:meth:`GBSpecialBase._even_out_the_places`). So every rung keeps its ``L``
+    places, and no birth can be one too many. With ``e`` such places on a rung
+    there are ``e_c! / (g! (e_c - g)!)`` ways to choose them, and ``(e_h + g)! /
+    (g! e_h!)`` for the way back. The ratio of the swap has the quotient, which
+    is the factor above when ``n`` is ``L - e`` and the ROWS of a cell are
+    counted instead of its sources.
+
+    MANY BANDS SWAP IN ONE STEP, and the factor of each depends on the sources
+    that the others have moved. :meth:`accept` decides them as if one after the
+    other, in the order of the rows, each with the counts that the ones before
+    have left. That is exact, whatever the order, as long as it does not depend
+    on the outcome.
+
+    One walker on several ranks: a rank knows the births, deaths and swaps of the
+    other ranks only from the next proposal on, so ``n`` lacks them for the length
+    of one proposal.
+
+    Host arrays: the tables are small, and :meth:`accept` looks at its own result.
 
     Args:
-        carrier (xp.ndarray): ``(n_cols, ntemps)`` carrier row per rung (shape
-            only is read here).
-        occupied (xp.ndarray): ``(n_cols, ntemps)`` bool, rung holds a live source.
-        parity (int): ``0`` or ``1``, the parity of ``t_cold``.
-        ntemps (int): Ladder length.
+        places (int): ``L``, the same for every rung (``nleaves_max``).
+        n (np.ndarray): ``(ntemps, nwalkers)``, live sources of the WHOLE rung,
+            or ``L - e`` when births follow.
+        held (np.ndarray, optional): ``(n_cols, ntemps)``, live sources (or rows)
+            per cell of the ladders of one block.
+        walker (np.ndarray, optional): ``(n_cols,)``, walker of each ladder.
+    """
+
+    def __init__(self, places, n, held=None, walker=None):
+        self.n = np.array(n, dtype=np.int64)
+        self.n_at_start = self.n.copy()
+        self.held, self.walker = held, walker
+        #: ln (L - n)! for n = 0 ... L, and infinity for L + 1: no such state
+        self._ln_free = _ln_factorial_of_the_free(int(places))
+
+    def accept(self, decide, gain, cold, hot):
+        """Decide the swaps of one step, one after the other.
+
+        All are decided at once, with the counts that follow from the decisions
+        before, and again until nothing changes. The first row is right after the
+        first round, the second one after the second: the end is what a loop over
+        the rows gives. It takes two or three rounds, because the factor hardly
+        depends on a few sources more or less.
+
+        Args:
+            decide (callable): ``ln_factor -> accepted``, for all rows, a new array.
+            gain (np.ndarray): ``(n,)``, how many sources the colder rung gains.
+            cold (tuple): ``(rung, walkers)`` of the colder side, ``walkers`` ``(n,)``.
+            hot (tuple): The same of the hotter side.
+
+        Returns:
+            np.ndarray: ``(n,)`` bool. :meth:`move` is to be called afterwards.
+        """
+        if not gain.any():
+            return decide(0.0)
+        ln = functools.partial(self._ln_free.take, mode="clip")
+        n_cold, n_hot = start_cold, start_hot = self.n[cold], self.n[hot]
+        moved_cold = self._moved_before(cold[1])
+        moved_hot = moved_cold if hot[1] is cold[1] else self._moved_before(hot[1])
+        accepted = None
+        while True:
+            with np.errstate(invalid="ignore"):     # a full rung among decisions still to change
+                ln_factor = ln(n_cold) - ln(n_cold + gain) + ln(n_hot) - ln(n_hot - gain)
+            before, accepted = accepted, decide(ln_factor)
+            if before is not None and (before == accepted).all():
+                return accepted
+            moved = accepted * gain
+            n_cold = start_cold + moved_cold(moved)
+            n_hot = start_hot - moved_hot(moved)
+
+    def _moved_before(self, w):
+        """A function: for each row the sum of ``moved`` over the rows before it with its walker."""
+        nw = self.n.shape[1]
+        if nw == 1:
+            return lambda moved: np.cumsum(moved) - moved
+        begins = np.append(0, np.cumsum(np.bincount(w, minlength=nw)))
+        if (w[1:] >= w[:-1]).all():                 # the ladders of a block are in order
+            order, first = slice(None), begins[w]
+        else:
+            order = np.argsort(w, kind="stable")
+            first = begins[w[order]]
+
+        def moved_before(moved):
+            total = np.cumsum(moved[order]) - moved[order]
+            out = np.empty_like(total)
+            out[order] = total - total[first]
+            return out
+        return moved_before
+
+    def move(self, moved, cold, hot):
+        """Count the sources that have gone from the hotter to the colder rung.
+
+        Args:
+            moved (np.ndarray): ``(n,)``, the gain of the accepted rows, 0 elsewhere.
+            cold, hot (tuple): As in :meth:`accept`.
+        """
+        for (t, w), sign in ((cold, 1), (hot, -1)):
+            self.n[t] += sign * np.bincount(w, moved, self.n.shape[1]).astype(np.int64)
+
+
+@functools.lru_cache(maxsize=8)
+def _ln_factorial_of_the_free(places):
+    """``ln (places - n)!`` for ``n = 0 ... places``, then infinity."""
+    return np.append(gammaln(places - np.arange(places + 1) + 1.0), np.inf)
+
+
+def _vert_ladder_pass(L, occupied, scorable, dbeta, log_u, xp, veto=None, places=None):
+    """One pass of vertical swaps down every ladder, the hottest pair first.
+
+    The pairs are ``(T-2, T-1), ..., (1, 2), (0, 1)``, each decided with the
+    contents that the pair before has left: the order of Eryn's
+    ``temperature_swaps`` and of :meth:`GBSpecialBase.run_tempering`. A state
+    can come from the hottest rung to the cold chain in one pass, also through
+    empty rungs. (Until 2026-12 a sweep took every second pair, and a short
+    block never took the others.)
+
+    A swap only relabels cells, so a total travels with its cell and nothing
+    is computed anew. In this order the colder rung of a pair always holds what
+    it held before the pass. One cell per column is therefore enough to
+    remember: the one that has come down so far.
+
+    TWO KINDS OF PAIR ARE NOT PROPOSED, and the pass goes on below them with
+    the cell of the colder rung:
+
+    * two empty cells (``empty``). They are the same cell twice: a swap would
+      always be accepted and change nothing. They are counted on their own and
+      are no tries for the ladder adaptation, by the owner's decision; the
+      reason is in :meth:`GBSpecialBase._adapt_band_temps`;
+    * a total is not known (``unpriced``, from ``scorable``): the pair is left
+      out, not guessed. Nothing gets past such a rung.
+
+    Args:
+        L (xp.ndarray): ``(n_cols, ntemps)`` total log-likelihood per cell.
+        occupied (xp.ndarray): Same shape, bool: the cell holds a live source.
+        scorable (xp.ndarray): Same shape, bool: ``L`` is known.
+        dbeta (xp.ndarray): ``(n_cols, ntemps - 1)``, inverse temperature of
+            the colder minus that of the hotter rung of each pair.
+        log_u (xp.ndarray): Same shape, the log of one uniform per pair.
         xp (module): Array module.
+        veto (callable, optional): ``(t_cold, accepted) -> accepted``, called
+            once per pair step; may only refuse.
+        places (_FreePlaces, optional): The sources per cell and per rung, for a
+            branch with births and deaths (NumPy arrays only). Its count per rung
+            is carried on; ``held`` is only read.
 
     Returns:
-        tuple[xp.ndarray, xp.ndarray, xp.ndarray]: ``(col_idx, t_cold, t_hot)``
-        int64 arrays, one entry per kept pair.
+        tuple: ``came_from``, ``(n_cols, ntemps)`` int64, and the masks
+        ``proposed``, ``accepted``, ``unpriced`` and ``empty``,
+        ``(n_cols, ntemps - 1)``. The cell labelled rung ``t`` after the pass
+        is the one that was rung ``came_from[c, t]``.
     """
-    n_pair = max((int(ntemps) - 1 - int(parity) + 1) // 2, 0)
-    n_cols = int(carrier.shape[0])
-    if n_pair <= 0 or n_cols == 0:
-        z = xp.zeros(0, dtype=xp.int64)
-        return z, z, z
-    t_cold = xp.arange(int(parity), int(ntemps) - 1, 2, dtype=xp.int64)
-    ci = xp.repeat(xp.arange(n_cols, dtype=xp.int64), t_cold.shape[0])
-    tc = xp.tile(t_cold, n_cols)
-    th = tc + 1
-    keep = occupied[ci, tc] | occupied[ci, th]
-    return ci[keep], tc[keep], th[keep]
+    n_cols, nt = L.shape
+    came_from = xp.zeros((n_cols, nt), dtype=xp.int64)
+    proposed, accepted, unpriced, empty = (
+        xp.zeros((n_cols, nt - 1), dtype=bool) for _ in range(4))
+    # the cell on the hotter rung of the pair
+    cell = xp.full(n_cols, nt - 1, dtype=xp.int64)
+    L_h, occ_h, known_h = (a[:, -1] for a in (L, occupied, scorable))
+    held_h = None if places is None else places.held[:, -1]
+    for c in range(nt - 2, -1, -1):
+        real = occ_h | occupied[:, c]
+        known = known_h & scorable[:, c]
+        prop = real & known
+        ratio = dbeta[:, c] * (L_h - L[:, c])
+        if places is None:
+            acc = prop & (ratio >= log_u[:, c])
+        else:
+            cold, hot = (c, places.walker), (c + 1, places.walker)
+            gain = np.where(prop, held_h - places.held[:, c], 0)
+            acc = places.accept(
+                lambda ln_factor: prop & (ratio + ln_factor >= log_u[:, c]), gain, cold, hot)
+        if veto is not None:
+            acc = veto(c, acc)
+        if places is not None:
+            places.move(np.where(acc, gain, 0), cold, hot)
+            held_h = np.where(acc, held_h, places.held[:, c])
+        proposed[:, c], accepted[:, c] = prop, acc
+        unpriced[:, c], empty[:, c] = real & ~known, ~real
+        came_from[:, c + 1] = xp.where(acc, c, cell)
+        cell = xp.where(acc, cell, c)
+        L_h = xp.where(acc, L_h, L[:, c])
+        occ_h = xp.where(acc, occ_h, occupied[:, c])
+        known_h = xp.where(acc, known_h, scorable[:, c])
+    came_from[:, 0] = cell
+    return came_from, proposed, accepted, unpriced, empty
 
 
 def _vert_all_rungs_on() -> bool:
@@ -3758,7 +3920,9 @@ def _vert_all_rungs_on() -> bool:
     routes are invisible in aggregate logs. The instrument that catches them
     is ``[GB_CELL_LL]``'s sampled-vs-realized reconciliation: require a
     clean line on a real run before considering this default. The v9
-    launchers export ``GB_TEMPER_ALL_RUNGS=1`` (all-rung sweep live).
+    launchers export ``GB_TEMPER_ALL_RUNGS=1``. The pass down the ladder is
+    the same either way; this decides which rungs have a known total
+    (:meth:`GBSpecialBase._vertical_block_table`).
 
     Returns:
         bool: True for ``1`` / ``true`` / ``yes`` / ``on``.
@@ -3875,18 +4039,16 @@ def _vert_at_refit_on() -> bool:
 
     ⚠ The refresh condition carries ``move_i + 1 < n_rep``, so the LAST
     repeat of a block never refits and therefore never swaps under this
-    knob. That is harmless: the next block opens with fresh references
-    and its own tick follows 25 repeats later. The v9 launchers export
-    ``GB_TEMPER_VERTICAL_AT_REFIT=1`` with ``GB_SIGHET_REFRESH_EVERY=25``.
+    knob. A block of ``every`` repeats or fewer has no tick at all; every
+    block therefore opens with a sweep of its own, a full pass down the
+    ladder. The v9 launchers export ``GB_TEMPER_VERTICAL_AT_REFIT=1`` with
+    ``GB_SIGHET_REFRESH_EVERY=25``.
 
     Returns:
         bool: True for ``1`` / ``true`` / ``yes`` / ``on``.
     """
     return os.environ.get("GB_TEMPER_VERTICAL_AT_REFIT", "0").strip() in (
         "1", "true", "True", "yes", "on")
-
-
-_CELL_LL_BRACKET_FIELDS = ("spec", "ll0", "led0", "rep0")
 
 
 def _ar_slot_of_rung(carrier_col, ar_slot_col, slots, xp):
@@ -3913,8 +4075,8 @@ def _ar_rebase_slot_labels(ar, slots, spec_final, get_special, num_bands, xp):
     THE BUG THIS CLOSES (2026-10-04, 6mo replica_pe job 715). The block-end
     slot-map re-base (2026-09-10) re-labelled the buffer's special -> slot
     map and the scheduler from the CARRIER rows only (``slots`` +
-    ``spec_final``). That was complete for the picked-row sweep, where only
-    carriers swap. The all-rungs sweep (2026-09-26) also swaps a carrier
+    ``spec_final``). That was complete while only picked rows swapped, i.e.
+    carriers. With all rungs in play (2026-09-26) a pass also swaps a carrier
     with a RESIDENT NON-CARRIER cell (a cell whose pick this round was a
     rejected birth, an empty dead-row cell, an unpicked occupied cell):
     the sorter re-labels both cells, the carrier's slot was re-based, the
@@ -3928,7 +4090,7 @@ def _ar_rebase_slot_labels(ar, slots, spec_final, get_special, num_bands, xp):
     later moves are scored against a corrupted residual.
 
     ``ar`` is the block's all-rung state ``(cols, carrier, occupied, cached,
-    scorable, frozen, ar_slot)`` AFTER its sweeps (``carrier`` / ``ar_slot``
+    scorable, frozen, ar_slot, bare)`` AFTER its sweeps (``carrier`` / ``ar_slot``
     permute with every accepted swap, so ``(ci, t)`` names the cell now
     labelled rung ``t``). The slot of each resident rung comes from
     :func:`_ar_slot_of_rung` (the carrier row's slot, else the map); its
@@ -3951,7 +4113,7 @@ def _ar_rebase_slot_labels(ar, slots, spec_final, get_special, num_bands, xp):
     Raises:
         RuntimeError: When two entries name one slot with different labels.
     """
-    cols, carrier, _occ, _cached, _scor, _frozen, ar_slot = ar
+    cols, carrier, _occ, _cached, _scor, _frozen, ar_slot, _bare = ar
     slots = xp.asarray(slots)
     spec_final = xp.asarray(spec_final)
     n_cols, ntemps = int(carrier.shape[0]), int(carrier.shape[1])
@@ -4011,105 +4173,54 @@ def _assert_active_slot_labels_unique(scheduler, name, xp):
             "slab.")
 
 
-def _ar_trade_cell_ll(st, s_a, s_b, xp):
-    """Trade the WHOLE cell-ll bracket between two slots, as the
-    picked-row sweep does.
+def _ar_move_cell_ll(st, slot_new, slot_old, bare, labels, booked, reps, xp):
+    """Let every label keep its opening values through a pass; credits of slotless labels.
 
-    ⚠ SPEC ALONE IS NOT ENOUGH, and this is the whole of finding A
-    (2026-09-28). ``_cell_ll_finalize`` credits
-    ``ll_change_log[spec] = led0 + (lls - ll0)``. Take slot A, holding
-    cell A's sources, whose label goes X -> Y:
+    ``_cell_ll_finalize`` credits ``ll_change_log[spec] = led0 + (lls - ll0)``
+    per open slot: what the LABEL was credited when its cell came into the
+    buffer, plus the change of its total since then, the jumps of the swaps
+    included. So the opening values (``ll0``, ``led0``, ``rep0``) stay with the
+    label, and the slot whose cell now carries that label takes them over.
+    Every piece of this has been wrong before, and each showed up as a drift
+    between the credited and the recomputed likelihood (``[GB_ORTHO_LL]``): a
+    slot that was not touched (2026-09-28), a label that moved without its
+    opening values (finding A, 2026-09-28), a partner without a slot whose
+    opening value counted as unknown (2026-12-30).
 
-    * FULL TRADE (what ``_vertical_swap_sweep`` has always done):
-      ``credit(Y) = led0_B + (lls_A - ll0_B)``
-      ``          = [A's own realized moves] + [ll0_A - ll0_B]``
-      i.e. A's moves PLUS the swap jump -- which is exactly what label Y
-      is now worth relative to open, and what ``[GB_ORTHO_LL]``'s
-      ``direct`` (recomputed from the relabelled sorter) measures.
-    * SPEC ONLY (what the all-rungs sweep did):
-      ``credit(Y) = led0_A + (lls_A - ll0_A)`` = A's moves, NO JUMP.
-
-    So the error is the sum of swap jumps on the cold label: slab-sized,
-    present after a single accepted swap, and only weakly dependent on
-    how many swaps happen. That is every number we have --
-    ``[GB_ORTHO_LL]`` rj_warm_search median 0.020 on job 643 (picked-row
-    sweep, full trade), 438 / 340 on jobs 655 / 659 even after accepted
-    swaps fell 26x, and ~0.005-0.009 on moves where no sweep runs at
-    all. The 2026-09-28 two-sided ``spec`` re-point was necessary -- two
-    slots must not claim one label -- but it was not sufficient.
+    A rung without a slot is empty (:func:`_vert_all_rung_cached` leaves out
+    all others), so its opening value is known: the total of the empty cell,
+    and what the label is credited now. The other way round, a label that is
+    left without a slot is worth the empty cell from now on. No later step
+    would credit that, so it is returned here.
 
     Args:
-        st (dict): The cell-ll state; the ``spec`` / ``ll0`` / ``led0`` / ``rep0``
-            arrays present in it are swapped in place.
-        s_a (xp.ndarray): Slots on one side of the accepted swaps.
-        s_b (xp.ndarray): Partner slots (same length).
-        xp (module): Array module (unused).
-    """
-    for key in _CELL_LL_BRACKET_FIELDS:
-        a = st.get(key)
-        if a is None:
-            continue
-        tmp = a[s_a].copy()
-        a[s_a] = a[s_b]
-        a[s_b] = tmp
-
-
-def _ar_repoint_cell_ll(spec_of_slot, rows, slot_of_rung, slots, labels, xp):
-    """Point each swapped rung's OPEN cell-ll bracket at its new label.
-
-    ``_cell_ll_finalize`` credits ``ll_change_log[spec_of_slot[slot]]``,
-    so after ``exchange_cell_labels_batch`` every slot holding a swapped
-    cell's sources must claim that cell's NEW label. Two slots claiming
-    one label means the second write wins and the other label never gets
-    its realized credit.
-
-    TWO SOURCES OF SLOT, in priority order:
-
-    * ``rows`` -- the CARRIER row of this rung, if it has one. Its slot
-      is ``slots[row]``, which is live per-row bookkeeping and survives a
-      mid-block rebind.
-    * ``slot_of_rung`` -- the all-rung rung -> slot map, for a rung with
-      NO carrier. ``-1`` means the cell is not in the buffer at all.
-
-    ⚠ WHY THE SECOND ONE EXISTS. This used to do the carrier half only,
-    on the premise that "a partner with no carrier has no slot, so no
-    second bracket". ``1cde08f1`` falsified it: the measured path prices
-    RESIDENT non-carrier cells (empty dead-row cells, occupied-but-
-    unpicked cells), and ``_cell_ll_open`` brackets EVERY active slot.
-    Slot A (carrier, label X) re-pointed to Y while resident slot B kept
-    saying Y; at finalize both credited Y and X got nothing -- an error
-    of one whole slab delta, scaling with accepted-swap volume. Measured
-    on 6mo v9 ``[GB_ORTHO_LL]`` rj_warm_search median: 0.020 with the
-    feature off (job 643) -> 29.7 (654) -> 437.8 (655), tolerance 0.05,
-    with ``vgb_pe`` flat at 4e-8 throughout as the control.
-
-    A rung with neither a carrier nor a resident slot is skipped, and
-    that is still correct: there is no bracket to relabel.
-
-    Args:
-        spec_of_slot (xp.ndarray): Per-slot open-bracket label, edited in place.
-        rows (xp.ndarray): Carrier block row per swapped rung (``-1`` = none).
-        slot_of_rung (xp.ndarray or None): All-rung slot per swapped rung.
-        slots (xp.ndarray): Buffer slot of every block row.
-        labels (xp.ndarray): New label per swapped rung.
+        st (dict): The cell-ll state, edited in place.
+        slot_new (xp.ndarray): ``(K,)`` slot of the cell that has got each
+            label, ``-1`` for an empty cell without a slot.
+        slot_old (xp.ndarray): ``(K,)`` slot of the cell that had it.
+        bare (xp.ndarray): ``(K,)`` total of the empty cell in each column.
+        labels (xp.ndarray): ``(K,)`` the labels.
+        booked (xp.ndarray): ``(K,)`` ``ll_change_log`` of each label before
+            the pass.
+        reps (xp.ndarray): ``(K,)`` its in-model count before the pass.
         xp (module): Array module.
+
+    Returns:
+        xp.ndarray: ``(K,)`` the credit of each label if an empty cell without
+        a slot has got it; meaningless elsewhere.
     """
-    rows = xp.asarray(rows)
-    m = rows >= 0
-    if bool(m.any()):
-        spec_of_slot[slots[rows[m]]] = labels[m]
-    if slot_of_rung is None:
-        return
-    _s = xp.asarray(slot_of_rung)
-    m2 = (~m) & (_s >= 0)
-    if bool(m2.any()):
-        spec_of_slot[_s[m2]] = labels[m2]
+    had, has = slot_old >= 0, slot_new >= 0
+    opened = {key: xp.where(had, st[key][slot_old], other)
+              for key, other in (("ll0", bare), ("led0", booked), ("rep0", reps))}
+    st["spec"][slot_new[has]] = labels[has]
+    for key, value in opened.items():
+        st[key][slot_new[has]] = value[has]
+    return opened["led0"] + (bare - opened["ll0"])
 
 
-def _vert_all_rung_cached(cols, carrier, occupied, n_alive, vert_base,
-                          t_i, w_i, b_i, num_bands, xp,
-                          buffer_obj=None, nwalkers=None, scheduler=None):
-    """``(cached, scorable, ar_slot)`` for EVERY rung with no picked row.
+def _vert_all_rung_cached(cols, carrier, occupied, slots, num_bands, nwalkers,
+                          buffer_obj, scheduler, xp):
+    """``(cached, scorable, ar_slot, bare)``: the totals of the rungs without a picked row.
 
     USER RULING 2026-09-27: "all of the rungs should perform vertical
     tempering swaps everywhere that happens. The likelihood for non-active
@@ -4119,167 +4230,108 @@ def _vert_all_rung_cached(cols, carrier, occupied, n_alive, vert_base,
     That is the whole design. Between ``remove_sources_from_band_buffer``
     and the write-back, a cell with no picked row is NOT TOUCHED -- only
     picked sources move -- so its whole-cell likelihood is a BLOCK
-    CONSTANT. One measurement per block prices it for every repeat.
+    CONSTANT, and one value per block prices it for every repeat:
 
-    WHAT THIS REPLACES. The previous version refused to measure and tried
-    to INFER the bare slab instead: whenever some rung of a column
-    happened to be a sole-occupant picked cell, its ``_vert_base`` is the
-    bare plane, so empties in THAT column could be priced for free.
-    Everything else was dropped unpriceable -- measured on 6mo v9 job 650
-    at **620.0 M dropped against 255.0 M proposed, 70.9% of all candidate
-    pairs**, and the drop rate tracked sparsity (100% in a 4-source block,
-    92% at 70 sources, 45% at 563). Two buckets were lost:
+    * a cell with a buffer slot is measured, all of them in one
+      ``band_likelihoods`` call, a pure read of the slabs as they stand;
+    * an EMPTY cell without a slot is worth ``bare``, the likelihood of the
+      window without any source of its own. That number is the same for every
+      rung of a (walker, band); the buffer notes it when it fills a slot
+      (:meth:`SubBandBuffer.measure_bare_slabs`, with the reason). Such cells
+      are the rule in the in-model moves, which stage only cells with a
+      source. Until 2026-12-30 they had no total, and nothing could pass an
+      empty rung there.
 
-    * empty rungs in a column with no sole-occupant picked row;
-    * OCCUPIED rungs that had no source picked this block -- a population
-      that GROWS as the run converges, because a converged row freezes and
-      stops being picked.
-
-    Both are now measured directly, in one ``band_likelihoods`` call.
-
-    ⚠ NO BIND, SO NO ``_rebind`` BRACKET TRAP (hazard 1 of the 2026-09-25
-    spec). ``band_likelihoods(source_only=True, slots=...)`` is a pure READ
-    of the shaped residual/PSD views the buffer already holds. The hazard
-    was about binding a transient INTO the buffer in order to measure; this
-    reads the slab exactly as it already stands.
-
-    ⚠ RESIDENCY IS REQUIRED, NOT ASSUMED. A cell absent from the buffer, or
-    in a retired slot, cannot be priced and stays unscorable. Under
-    ``column_atomic`` staging every rung of a staged column is resident --
-    that is the invariant the all-rungs swap already depends on -- so this
-    should be empty in production, and it is counted rather than trusted.
+    STILL WITHOUT A TOTAL, hence left out of the swaps and counted, never
+    guessed: an occupied cell without a slot, and an empty one that has a place
+    of its own in the unit's list (it waits for a slot or has given it back;
+    with a new label its turn would go to another cell). Neither exists while
+    whole columns are staged, i.e. with ``GB_TEMPER_CELL_ORDER=band`` and a
+    buffer that holds at least one column.
 
     ⚠ THE SLOT LABELS COME FROM THE ``scheduler``, NOT THE BUFFER.
     ``slot_specials`` / ``slot_active`` are :class:`BandScheduler`
-    properties (``gbbands.py``); ``SubBandBuffer`` has never had either.
-    Reading them off ``buffer_obj`` raises ``AttributeError``, which the
-    blanket ``except`` below turns into the inference fallback -- i.e. the
-    all-rungs feature silently reverts to the behaviour it replaced. That
-    is exactly what happened on 6mo v9 job 654 (2026-09-27): 4,532
-    ``[GB_VERT] all-rung measurement unavailable`` warnings and 162,800
-    pairs per block dropped as unpriceable, with the run otherwise
-    healthy. Slot INDEX space is shared between the two objects
-    (``_cell_ll_open`` does ``buffer_obj.band_likelihoods()[slots]``
-    against ``scheduler.slot_specials``), which is why the pairing works
-    -- but only one of them carries the labels.
+    properties; ``SubBandBuffer`` has never had either, and reading them there
+    switched this function off for a whole run (2026-09-27). The slot INDEX
+    space is shared between the two objects.
 
-    Falls back to the old inference when ``buffer_obj`` or ``scheduler``
-    is missing (unit tests, an exotic harness), so the previous behaviour
-    is still reachable and still tested. Called once per vertical block by
-    the all-rung sweep (``GB_TEMPER_ALL_RUNGS=1`` in v9).
+    When the measurement fails, only the picked rows swap in this block and a
+    warning says so.
 
     Args:
         cols (xp.ndarray): ``(n_cols,)`` column ids (``walker * num_bands + band``).
-        carrier (xp.ndarray): ``(n_cols, ntemps)`` carrier row per rung (``-1`` = none).
+        carrier (xp.ndarray): ``(n_cols, ntemps)`` block row per rung (``-1`` = none).
         occupied (xp.ndarray): ``(n_cols, ntemps)`` bool.
-        n_alive (xp.ndarray): ``(n_cols, ntemps)`` alive-source counts.
-        vert_base (xp.ndarray or None): Per-row bare-slab values (inference path).
-        t_i, w_i, b_i (xp.ndarray): Per-row temperature / walker / band indices.
+        slots (xp.ndarray): Buffer slot of every block row.
         num_bands (int): Number of sub-bands.
+        nwalkers (int): Walkers (for the packing of the labels).
+        buffer_obj (SubBandBuffer): Source of the likelihoods.
+        scheduler (BandScheduler): Source of the slot labels.
         xp (module): Array module.
-        buffer_obj (SubBandBuffer, optional): Source of ``band_likelihoods``.
-        nwalkers (int, optional): Walkers (for label packing).
-        scheduler (BandScheduler, optional): Source of the slot labels.
 
     Returns:
-        tuple[xp.ndarray, xp.ndarray, xp.ndarray]: ``cached`` ``(n_cols, ntemps)``
-        float64 block-constant totals, ``scorable`` ``(n_cols, ntemps)`` bool, and
-        ``ar_slot`` ``(n_cols, ntemps)`` int64 rung -> slot map (all ``-1`` on the
-        inference path).
+        tuple[xp.ndarray, xp.ndarray, xp.ndarray, xp.ndarray]: ``cached``
+        ``(n_cols, ntemps)`` float64, ``scorable`` bool and ``ar_slot`` int64 of
+        the same shape (the slot of each rung, ``-1`` = none), and ``bare``
+        ``(n_cols,)``, NaN where the buffer has not noted it.
     """
-    n_cols, ntemps = int(carrier.shape[0]), int(carrier.shape[1])
-    cached = xp.zeros((n_cols, ntemps), dtype=xp.float64)
     live = carrier >= 0
-    empty = ~occupied
+    n_cols, ntemps = carrier.shape
+    try:
+        # pack_special_index, NOT a re-derivation: it is the function
+        # the sorter itself labels slots with, so the lookup cannot
+        # drift from the labels it is matching against.
+        want = pack_special_index(
+            xp.arange(ntemps, dtype=xp.int64)[None, :],
+            (cols // int(num_bands)).astype(xp.int64)[:, None],
+            (cols % int(num_bands)).astype(xp.int64)[:, None],
+            int(nwalkers)).astype(xp.int64)
+        labels = xp.asarray(scheduler.slot_specials).astype(xp.int64)
+        order = xp.argsort(labels)
+        pos = xp.searchsorted(labels[order], want, side="left")
+        slot = order[xp.minimum(pos, int(labels.shape[0]) - 1)]
+        resident = (labels[slot] == want) & scheduler.slot_active[slot]
+        cached = xp.zeros((n_cols, ntemps), dtype=xp.float64)
+        need = resident & ~live
+        if bool(need.any()):
+            cached[need] = xp.asarray(buffer_obj.band_likelihoods(
+                source_only=True, slots=slot[need])).astype(xp.float64)
+        # any row of a column will do, they all sit on the same window
+        bare = xp.full(n_cols, xp.nan)
+        if buffer_obj.bare_ll is not None:
+            bare = buffer_obj.bare_ll[slots[carrier.max(axis=1)]]
+        absent = (~resident & ~live & ~occupied & ~scheduler.knows(want)
+                  & xp.isfinite(bare)[:, None])
+        cached = xp.where(absent, bare[:, None], cached)
+        return (cached, live | resident | absent,
+                xp.where(resident, slot, -1), bare)
+    except Exception as exc:   # noqa: BLE001 -- never break a block on this
+        # Loud on the first hit, then every 1000th: a run with this in every
+        # block once wrote 4,532 identical lines.
+        hits = _vert_all_rung_cached._failures = getattr(
+            _vert_all_rung_cached, "_failures", 0) + 1
+        if hits == 1 or hits % 1000 == 0:
+            logger.warning(
+                "[GB_VERT] all-rung measurement unavailable (%r) [hit %d]; only "
+                "the picked rows swap in this block. THIS IS A DEFECT, not a "
+                "tuning state: with GB_TEMPER_ALL_RUNGS=1 every rung is supposed "
+                "to take part.", exc, hits)
+    return (xp.zeros((n_cols, ntemps), dtype=xp.float64), live.copy(),
+            xp.full((n_cols, ntemps), -1, dtype=xp.int64),
+            xp.full(n_cols, xp.nan))
 
-    # ---- the measured path ------------------------------------------
-    if (buffer_obj is not None and scheduler is not None
-            and nwalkers is not None and n_cols > 0):
-        try:
-            # SCHEDULER, not buffer_obj -- see the warning in the docstring.
-            _ss = xp.asarray(scheduler.slot_specials).astype(xp.int64)
-            _act = getattr(scheduler, "slot_active", None)
-            # Packed (t, w, b) for every cell of the all-rung table, in the
-            # SAME packing the sorter uses (pack_special_index), so the
-            # lookup cannot disagree with the buffer's own labels.
-            _w = (cols // int(num_bands)).astype(xp.int64)[:, None]
-            _b = (cols % int(num_bands)).astype(xp.int64)[:, None]
-            _t = xp.arange(ntemps, dtype=xp.int64)[None, :]
-            # pack_special_index, NOT a re-derivation: it is the function
-            # the sorter itself labels slots with, so the lookup cannot
-            # drift from the labels it is matching against. It broadcasts
-            # elementwise over the (n_cols, ntemps) grid.
-            _want = pack_special_index(
-                _t, _w, _b, int(nwalkers)).astype(xp.int64).reshape(-1)
-            # special -> slot. slot_specials is not sorted, so carry an
-            # argsort; n_slots is thousands, this is noise next to the
-            # per-repeat work it unlocks.
-            _order = xp.argsort(_ss)
-            _sorted = _ss[_order]
-            _pos = xp.clip(xp.searchsorted(_sorted, _want, side="left"),
-                           0, max(int(_sorted.shape[0]) - 1, 0))
-            _slot = _order[_pos]
-            _resident = _ss[_slot] == _want
-            if _act is not None:
-                _resident = _resident & _act[_slot]
-            _need = (~live).reshape(-1) & _resident
-            if bool(_need.any()):
-                _lls = buffer_obj.band_likelihoods(
-                    source_only=True, slots=_slot[_need])
-                _flat = cached.reshape(-1)
-                _flat[_need] = xp.asarray(_lls).astype(xp.float64)
-                cached = _flat.reshape(n_cols, ntemps)
-            # RUNG -> SLOT, -1 where the cell is not in the buffer. This
-            # is what makes the cell-ll re-point TWO-SIDED: a resident
-            # NON-CARRIER partner has an open bracket keyed by its slot,
-            # and until 2026-09-28 nothing relabelled it (see the
-            # re-point block in _vertical_swap_sweep_all_rungs).
-            _ar_slot = xp.where(
-                _resident, _slot, xp.full_like(_slot, -1)
-            ).reshape(n_cols, ntemps)
-            # EVERY rung is now priceable: live ones are scored from
-            # cell_ll_base + ll_ref, the rest from this measurement.
-            return cached, live | _resident.reshape(n_cols, ntemps), _ar_slot
-        except Exception as _e:   # noqa: BLE001 -- fall back, never break
-            # Loud on the first hit, then every 1000th. Job 654 emitted
-            # 4,532 identical copies of this line; the per-block census
-            # ("N pair(s) dropped as unpriceable") is the standing signal.
-            _n = getattr(_vert_all_rung_cached, "_fallback_hits", 0) + 1
-            _vert_all_rung_cached._fallback_hits = _n
-            if _n == 1 or _n % 1000 == 0:
-                logger.warning(
-                    "[GB_VERT] all-rung measurement unavailable (%r) "
-                    "[hit %d]; falling back to the sole-occupant "
-                    "inference, which prices only empties in columns that "
-                    "happen to carry one. THIS IS A DEFECT, not a tuning "
-                    "state: with GB_TEMPER_ALL_RUNGS=1 the measured path "
-                    "is supposed to price every resident rung. Check that "
-                    "the caller passed scheduler= (slot_specials lives on "
-                    "BandScheduler, never on SubBandBuffer).", _e, _n)
 
-    # ---- the inference fallback (pre-2026-09-27 behaviour) -----------
-    bare_known = xp.zeros(n_cols, dtype=bool)
-    if int(t_i.shape[0]) > 0 and vert_base is not None:
-        col_of_row = (w_i.astype(xp.int64) * int(num_bands)
-                      + b_i.astype(xp.int64))
-        ci_of_row = xp.searchsorted(cols, col_of_row)
-        sole = xp.asarray(n_alive)[ci_of_row, t_i.astype(xp.int64)] == 1
-        if bool(sole.any()):
-            _ci = ci_of_row[sole]
-            bare = xp.zeros(n_cols, dtype=xp.float64)
-            bare[_ci] = xp.asarray(vert_base)[sole].astype(xp.float64)
-            bare_known[_ci] = True
-            cached = xp.broadcast_to(bare[:, None], (n_cols, ntemps)).copy()
-    # No slot map on the inference path: it never looked the cells up in
-    # the buffer, so it cannot say which slot holds one. All -1 => the
-    # re-point stays ONE-SIDED here, which is what this path always did.
-    return (cached, live | (empty & bare_known[:, None]),
-            xp.full((n_cols, ntemps), -1, dtype=xp.int64))
+def _sources_in(q, labels, counts, xp):
+    """Live sources of the cells ``q``, from the sorted ``labels`` and their ``counts``."""
+    if int(labels.shape[0]) == 0:
+        return xp.zeros(q.shape, dtype=xp.int64)
+    j = xp.clip(xp.searchsorted(labels, q), 0, int(labels.shape[0]) - 1)
+    return xp.where(labels[j] == q, counts[j], 0)
 
 
 def _vert_all_rung_tables(t_i, w_i, b_i, ntemps, nwalkers, num_bands,
                           alive_counts, xp):
-    """``(cols, carrier, occupied, n_alive)`` over EVERY rung of every column.
+    """``(cols, carrier, occupied)`` over EVERY rung of every column.
 
     Columns are the distinct ``(walker, band)`` of the block's picked
     rows. ``carrier[c, t]`` is the block row index sitting on rung ``t``
@@ -4306,8 +4358,8 @@ def _vert_all_rung_tables(t_i, w_i, b_i, ntemps, nwalkers, num_bands,
         xp (module): Array module.
 
     Returns:
-        tuple: ``(cols, carrier, occupied, n_alive)``; ``cols`` ``(n_cols,)``,
-        the others ``(n_cols, ntemps)``.
+        tuple: ``(cols, carrier, occupied)``; ``cols`` ``(n_cols,)``, the
+        others ``(n_cols, ntemps)``.
     """
     n = int(t_i.shape[0])
     col_key = (w_i.astype(xp.int64) * int(num_bands)
@@ -4326,9 +4378,7 @@ def _vert_all_rung_tables(t_i, w_i, b_i, ntemps, nwalkers, num_bands,
         xp.broadcast_to(b_of[:, None], (n_cols, int(ntemps))),
         int(nwalkers),
     )
-    n_alive = xp.asarray(alive_counts(spec))
-    occupied = n_alive > 0
-    return cols, carrier, occupied, n_alive
+    return cols, carrier, xp.asarray(alive_counts(spec)) > 0
 
 
 def _ar_freeze_rows(ar, rows, t_i, w_i, b_i, cell_ll_base, ll_ref,
@@ -4361,7 +4411,7 @@ def _ar_freeze_rows(ar, rows, t_i, w_i, b_i, cell_ll_base, ll_ref,
 
     Args:
         ar (tuple): The block's all-rung state ``(cols, carrier, occupied,
-            cached, scorable, frozen, ar_slot)``; ``cached`` / ``frozen`` /
+            cached, scorable, frozen, ar_slot, bare)``; ``cached`` / ``frozen`` /
             ``scorable`` are edited in place.
         rows (xp.ndarray): Block rows to freeze.
         t_i, w_i, b_i (xp.ndarray): Per-row temperature / walker / band indices.
@@ -4374,7 +4424,7 @@ def _ar_freeze_rows(ar, rows, t_i, w_i, b_i, cell_ll_base, ll_ref,
     Returns:
         int: Number of rungs newly frozen.
     """
-    cols, carrier, occupied, cached, scorable, frozen, _ = ar
+    cols, carrier, occupied, cached, scorable, frozen, *_ = ar
     rows = xp.asarray(rows)
     if int(rows.shape[0]) == 0:
         return 0
@@ -4410,8 +4460,8 @@ def _vert_all_rung_L(carrier, cached, cell_ll_base, ll_ref, ci, t, xp,
     """Whole-cell likelihood of rung ``t`` of column ``ci``.
 
     A rung carrying a picked row is scored LIVE (``cell_ll_base + ll_ref``
-    -- the same quantity the picked-row sweep uses, which moves as the
-    repeats proceed); any other rung is scored from the block-constant
+    -- it moves as the repeats proceed); any other rung is scored from the
+    block-constant
     ``cached`` total. ``cached`` is authoritative only where
     ``carrier < 0``; the two are kept in step by permuting BOTH on an
     accepted swap.
@@ -5912,9 +5962,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             On accept the standard swap (subtract old's template, add
             new's) is applied and ``inds`` is untouched; dead slots are
             never drawn for. Mutually exclusive with
-            ``rj_removal_only`` (``ValueError``). Replace moves are a stock
-            default (``GB_SEARCH_RJ_REPLACE`` / ``GB_PE_RJ_REPLACE``); the v9
-            launchers export 0, so none is built there.
+            ``rj_removal_only`` (``ValueError``). The stock fits build none
+            by default (``GB_SEARCH_RJ_REPLACE`` / ``GB_PE_RJ_REPLACE``, default 0).
         phase_maximize (bool): Phase-maximized RJ births (two-quadrature analytic
             maximization in the band engines; the accepted phi0 is rotated to
             the maximum). A search heuristic: the recipe seeds it from
@@ -5974,8 +6023,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             explicit (v9: ``GB_WDM_BAND_SLAB_LAYERS=5``). Forwarded to every
             BandSorter / SubBandBuffer.
         wdm_slab_guard_layers (int): Guard layers used by the auto-size. Default 1.
-        psd_shared_mirror (bool): Shared PSD mirror in the sub-band buffers
-            (``GB_PSD_SHARED_MIRROR``, v9: 1). Default False.
+        psd_shared_mirror (bool, optional): Shared PSD mirror in the sub-band
+            buffers (``GB_PSD_SHARED_MIRROR``, v9: 1). ``None`` = wherever the
+            kernels support it. Default False.
         psd_mirror_parity_proposes (int): Proposes on which the mirror parity
             gate runs (debug; v9: 0). Default 0.
         psd_mirror_parity_rows (int): Rows the parity gate checks. Default 64.
@@ -6041,7 +6091,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             (``GB_SEARCH_BAND_SHUTOFF_PER_WALKER``, v9: 1; see :class:`_ColdBandLnL`).
             Default False.
         search_shutoff_conv_iter (int, optional): Valve patience in judges;
-            ``None`` reads ``GB_SEARCH_BAND_SHUTOFF_CONV_ITER`` (default 5; v9: 3).
+            ``None`` reads ``GB_SEARCH_BAND_SHUTOFF_CONV_ITER`` (5 if unset; the stock setting is 3).
         search_mode (bool): The recipe's mode (``gb.mode == "search"``; v9: True).
             Default False.
         cap_divisor (int, optional): Cap cells per sub-band (``GB_CAP_DIVISOR``,
@@ -6068,9 +6118,21 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             Default 0.0 (v9: ``GB_SIGHET_TRUST_PHASE_C=49``).
         sighet_trust_dphase_max (float): Upper clip of the scaled phase gate.
             Default 20.0.
+        sighet_gate_center (str): Where the centre of the trust region lies.
+            ``"random"`` (default): drawn anew for every block, uniform in the
+            region around the source; the region has the size
+            ``sighet_trust_dphase_max`` and ``sighet_trust_dlna`` for every
+            source. ``"start"``: at the source, with the sizes scaled by its
+            SNR; this makes the posteriors too narrow. See
+            :meth:`_sighet_gate_around`.
         sighet_anchor_check (bool): Debug anchor-offset check. Default False.
         sighet_drift_check (bool): Log the end-of-block drift metric. Default
             False (v9: 1).
+        infomat_per_block (bool, optional): Build the information matrices for the
+            sources of each in-model block, and not one shared cold-chain table
+            per proposal. Default None: ``GB_INFOMAT_PER_BLOCK``.
+        chol_cache (bool, optional): Keep each source's proposal factor from block
+            to block (:mod:`.gb_chol_cache`). Default None: ``GB_CHOL_CACHE``.
         debug_seq_pick (str): ``GB_DEBUG`` sequence-figure source pick
             (``"first"``, ``"loudest"``, or an f0 in mHz). Default ``"first"``.
         debug (bool): ``GB_DEBUG`` verification hooks (off in v9). Default False.
@@ -6109,6 +6171,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     # See the class docstring; True only on VGBSpecialStretchMove.
     sequential_parity_repeats = False
 
+    #: Propose and swap in the first and the last band too (see
+    #: :func:`~.gbbands.open_band_range`). True only on VGBSpecialStretchMove.
+    edge_bands_open = False
+
     # OVERLAPPING CAP CELLS (user design 2026-08-23). Class-level defaults so
     # test shims built via ``__new__`` (and any pre-overlap pickled move)
     # keep the exact partition semantics without setting these; the ctor
@@ -6134,6 +6200,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         state = self.__dict__.copy()
         state.pop("_device_copy_cache", None)
         return state
+
+    _told_phase_c = False
 
     def __init__(
         self,
@@ -6214,8 +6282,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sighet_trust_dlna_min=0.3,
         sighet_trust_phase_c=0.0,
         sighet_trust_dphase_max=20.0,
+        sighet_gate_center="random",
         sighet_anchor_check=False,
         sighet_drift_check=False,
+        infomat_per_block=None,
+        chol_cache=None,
         debug_seq_pick="first",
         debug=False,
         debug_plot_dir="./gf_output/gb_debug/",
@@ -6261,10 +6332,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # BandSorter -> SubBandBuffer.
         self.wdm_band_slab_layers = wdm_band_slab_layers
         self.wdm_slab_guard_layers = wdm_slab_guard_layers
-        # Shared-psd mirror (GB_PSD_SHARED_MIRROR, default OFF) + parity gate
+        # Shared-psd mirror (GB_PSD_SHARED_MIRROR) + parity gate
         # knobs: forwarded to every BandSorter -> SubBandBuffer exactly like
         # the slab knobs above. See SubBandBuffer.__init__.
-        self.psd_shared_mirror = bool(psd_shared_mirror)
+        self.psd_shared_mirror = psd_shared_mirror
         self.psd_mirror_parity_proposes = int(psd_mirror_parity_proposes)
         self.psd_mirror_parity_rows = int(psd_mirror_parity_rows)
         self.band_preload_size = self.max_data_store_size = max_data_store_size
@@ -6414,11 +6485,14 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # (measured: exact to ~3e-6 through |dlnA| ~ 8 on a clean source,
         # but in-run weak-source offenders corrupt at large excursions),
         # and a detectable source's posterior never comes near the gate
-        # (lnA width ~ 1/SNR). MH-valid as a proposal-support restriction:
-        # the anchor is the block-start state (re-anchored on refresh), so
-        # the current point always sits inside its own region and the
-        # indicator is symmetric in (x, y). 0 disables. Inert on
-        # chunked-het / FD (no sig-het reference active).
+        # (lnA width ~ 1/SNR). 0 disables. Inert on chunked-het / FD (no
+        # sig-het reference active).
+        #
+        # Until 2026-12-31 the region was centred on the source at the start
+        # of the block, and its size followed the SNR there. That is not
+        # exact: such a block samples the posterior times the probability
+        # inside the region, which favours the middle. The fdot of a binary
+        # came out 8 to 11 % too narrow. See _sighet_gate_around.
         self.sighet_trust_dlna = float(sighet_trust_dlna)
         self.sighet_trust_dphase = float(sighet_trust_dphase)
         # PER-SOURCE SNR SCALING of the amplitude gate. The sig-het
@@ -6466,6 +6540,17 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # (see _sighet_tier_scan) rather than by guessing.
         self.sighet_trust_phase_c = float(sighet_trust_phase_c)
         self.sighet_trust_dphase_max = float(sighet_trust_dphase_max)
+        if sighet_gate_center not in ("random", "start"):
+            raise ValueError(
+                f"sighet_gate_center must be 'random' or 'start'; got {sighet_gate_center!r}.")
+        self.sighet_gate_center = str(sighet_gate_center)
+        if (self.sighet_gate_center == "random" and self.sighet_trust_phase_c > 0
+                and not GBSpecialBase._told_phase_c):
+            GBSpecialBase._told_phase_c = True      # one line for all moves
+            logger.info(
+                "Trust gate of the signal heterodyne: %g rad for every source, around a random "
+                "centre. GB_SIGHET_TRUST_PHASE_C=%g belongs to the old centre and is not used.",
+                self.sighet_trust_dphase_max, self.sighet_trust_phase_c)
         # ANCHOR CHECK (debug, GB_SIGHET_ANCHOR_CHECK=1): at block start,
         # after the reference build and ll_ref evaluation, score the SAME
         # anchor coordinates through the exact engine and compare. At the
@@ -6477,6 +6562,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # |dll| = 7.6 with dlnA = 3e-3 can only be an anchor offset.
         # Costs one exact batched call + one reference rebuild per block.
         self.sighet_anchor_check = bool(sighet_anchor_check)
+        if infomat_per_block is not None:
+            self.infomat_per_block = bool(infomat_per_block)
+        if chol_cache is not None:
+            self.chol_cache = bool(chol_cache)
 
         self.priors = priors
         self.gb = gb
@@ -6748,7 +6837,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         # ------------------------------------------------------------------
         # PER-(WALKER, BAND) RJ SHUTOFF (user request 2026-09-24,
-        # GB_SEARCH_BAND_SHUTOFF_PER_WALKER, default OFF). SEARCH ONLY.
+        # GB_SEARCH_BAND_SHUTOFF_PER_WALKER, on in the stock settings). SEARCH ONLY.
         # ------------------------------------------------------------------
         # ADDITIONAL to the existing per-band valve (``_rj_band_shutoff``),
         # which is untouched: the two compose with OR, so a row is frozen if
@@ -9282,8 +9371,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         Bands are partitioned into ``self.band_units`` units by
         ``band_index % band_units`` (stride-k generalization of the
-        historical odd/even parity; ``GB_BAND_UNIT_STRIDE``, default 2 =
-        bit-identical legacy). A unit's bands run CONCURRENTLY in
+        historical odd/even parity, which is stride 2; ``GB_BAND_UNIT_STRIDE``,
+        stock default 9). A unit's bands run CONCURRENTLY in
         independent buffer cells -- valid because same-unit bands keep
         ``band_units - 1`` closed bands of separation, sized against the
         edge-source FD supports (``check_band_support_separation``; the
@@ -9575,8 +9664,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             apply_inds = (not self.is_rj_prop) or self.rj_removal_only
 
 
+            _first_band, _stop_band = open_band_range(
+                self.num_bands, self.edge_bands_open)
             extra_bool = (
-                (band_sorter.band_inds < self.num_bands - 1) & (band_sorter.band_inds > 0)
+                (band_sorter.band_inds < _stop_band) & (band_sorter.band_inds >= _first_band)
             ) if self.num_bands > 1 else None
 
             # one-walker replica mode: restrict RJ/in-model proposals to
@@ -10307,7 +10398,15 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             total = max(nt, (total // nt) * nt)
         return total
 
-    def _cached_get_buffer(self, sorter, acs, specials, fill_slots=None, **kwargs):
+    def _bare_slab_kwargs(self) -> dict:
+        """``measure_bare=True`` for the buffer fills of a move whose vertical
+        swaps go through rungs without a slot (:func:`_vert_all_rung_cached`)."""
+        on = (getattr(self, "temper_vertical", False) and self.ntemps > 1
+              and _vert_all_rungs_on())
+        return {"measure_bare": True} if on else {}
+
+    def _cached_get_buffer(self, sorter, acs, specials, fill_slots=None,
+                           measure_bare=False, **kwargs):
         """SubBandBuffer reuse: ONE live buffer per construction signature.
 
         A call whose slot count matches the cached buffer performs a FULL
@@ -10345,7 +10444,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         :meth:`BandSorter.get_buffer`: only those slots receive the residual
         / PSD copy and the template-twin reset. It is deliberately NOT part
         of the cache signature -- neither the allocation nor the binding
-        depends on it, only the per-slot slab traffic does.
+        depends on it, only the per-slot slab traffic does. The same holds for
+        ``measure_bare``.
 
         Knobs: ``GB_BUFFER_FIXED_CAPACITY`` (v9: 1), ``GB_TEMPER_PRELOAD_CELLS``
         (twin capacity, default 1200; v9: 4800), ``GB_BUFFER_CACHE_PER_SIZE``
@@ -10357,6 +10457,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             acs (AnalysisContainerArray): The parent ACA (residual / PSD source).
             specials (xp.ndarray): Packed cell labels to bind, ``(k,)``.
             fill_slots (xp.ndarray, optional): Slot subset to fill.
+            measure_bare (bool, optional): Forwarded to
+                :meth:`BandSorter.get_buffer`. Default ``False``.
             **kwargs: Buffer-construction kwargs forwarded to
                 ``BandSorter.get_buffer`` (part of the cache signature).
 
@@ -10367,6 +10469,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         cache = getattr(self, "_prop_buffer_cache", None)
         if cache is None:
             cache = self._prop_buffer_cache = {}
+        bare = {"measure_bare": True} if measure_bare else {}
         k = int(specials.shape[0])
         fixed_cap = _buffer_fixed_capacity_active(sorter, kwargs)
         build_kwargs = dict(kwargs)
@@ -10441,6 +10544,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 acs, specials,
                 timer=getattr(self, "_prop_timer", None),
                 fill_slots=fill_slots,
+                **bare,
                 **build_kwargs,
             )
             cache[key] = buf
@@ -10471,6 +10575,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 allow_resize=fixed_cap,
                 timer=getattr(self, "_prop_timer", None),
                 fill_slots=fill_slots,
+                **bare,
             )
         # Speed-diagnosis plumbing (user directive 2026-08-15): the buffer
         # carries the CURRENT propose's timer so its hot methods (get_ll /
@@ -11193,9 +11298,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         ⚠ ``nwalkers`` COMES FROM THE SORTER, NOT FROM THE MOVE. It is
         the value ``pack_special_index`` packed these specials with, and
-        under the walker-block layout the move's own count can differ --
-        the all-rungs sweep already takes it from the sorter for exactly
-        this reason and says so. Taking ``self.nwalkers`` happens to
+        under the walker-block layout the move's own count can differ.
+        Taking ``self.nwalkers`` happens to
         agree on a rank today (both are the block width B), but a
         mismatch would decode every special to the wrong (walker, band)
         and the blanket ``except`` in ``_drop_shut_specials`` would turn
@@ -11212,14 +11316,22 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Search mode only; outside it the valve does not exist and this
         is the identity.
 
+        The pairs that :meth:`_run_group_passes` has shut in THIS proposal
+        are not staged either. Their rows are not picked, so their cells
+        would never finish and would hold their slots until the unit ends:
+        with more cells than slots the open pairs behind them got no turn.
+
         Args:
             specials (xp.ndarray): Packed cell labels.
             nwalkers (int): The sorter's walker count (the packing width).
 
         Returns:
             xp.ndarray: ``specials`` without the cells of shut ``(walker, band)``
-            pairs (the move's ``_rj_band_shutoff_w``).
+            pairs (the move's ``_rj_band_shutoff_w`` and ``_group_shutoff_wb``).
         """
+        specials, _ = _drop_shut_specials(
+            specials, getattr(self, "_group_shutoff_wb", None),
+            nwalkers, self.xp)
         if not getattr(self, "search_mode", False):
             return specials
         out, n = _drop_shut_specials(
@@ -11230,6 +11342,25 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 "[GB_STAGE %s] %d cell(s) in shut pairs excluded from "
                 "staging (%d staged)", self.name, n, int(len(out)))
         return out
+
+    def _warn_if_columns_are_split(self) -> None:
+        """Say once per branch that vertical swaps run with the cell order ``"count"``.
+
+        A vertical swap needs two temperatures of one ``(walker, band)`` column in the
+        buffer, and ``"count"`` scatters them. Nothing else needs a whole column.
+        """
+        if (
+            not getattr(self, "temper_vertical", False) or self.ntemps < 2
+            or getattr(self, "temper_cell_order", "count") == "band"
+            or self.branch_name in _SPLIT_COLUMNS_REPORTED
+        ):
+            return
+        _SPLIT_COLUMNS_REPORTED.add(self.branch_name)
+        logger.warning(
+            "[GB_COLUMN] vertical temperature swaps run with the cell order 'count', which "
+            "scatters the temperatures of a (walker, band) over the buffer: many swaps find "
+            "no partner. Set %s_TEMPER_CELL_ORDER=band.", str(self.branch_name).upper(),
+        )
 
     def _run_band_unit(self, model, band_sorter, subset, band_temps,
                        ll_change_log, prop_counts, acc_counts):
@@ -11293,6 +11424,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             _sched_specials = subset.special_band_inds[_countable]
         _sched_specials = self._staged_specials(
             _sched_specials, band_sorter.nwalkers)
+        if int(_sched_specials.shape[0]) == 0:
+            return                          # every pair of the unit is shut
+        self._warn_if_columns_are_split()
         scheduler = BandScheduler(
             _sched_specials, self.num_band_preload_total, xp=self.xp,
             cell_order=getattr(self, "temper_cell_order", "count"),
@@ -11301,7 +11435,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         with _tspan(tm, "buffer_build"):
             buffer_obj = self._cached_get_buffer(
                 subset, model.analysis_container_arr,
-                scheduler.slot_specials.copy(),
+                scheduler.slot_specials.copy(), **self._bare_slab_kwargs(),
             )
         if tm is not None:
             tm.count("cells", int(scheduler.n_cells))
@@ -11468,6 +11602,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # staged birth rows requires knowing which main-sorter rows belong
         # to this unit).
         self._unit_eligible = eligible
+        # the (walker, band) pairs of this unit, for the free places in a swap
+        self._unit_pairs = self.xp.zeros((int(band_sorter.nwalkers), int(self.num_bands)), dtype=bool)
+        self._unit_pairs[band_sorter.walker_inds[eligible], band_sorter.band_inds[eligible]] = True
         # Replace-move cap census (see _replace_cap_state): built lazily at
         # the unit's first replace round from the sorter's unit-open freqs
         # (exact there), then maintained on accepted swaps via the
@@ -11497,7 +11634,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     subset.get_buffer(
                         model.analysis_container_arr, new_specials,
                         inds_fill=inds_fill, buffer_obj=buffer_obj,
-                        timer=tm,
+                        timer=tm, **self._bare_slab_kwargs(),
                     )
                 self._debug_log_band_null(buffer_obj)
                 if cell_ll_state is not None:
@@ -11611,10 +11748,20 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 ``add_counts`` (the live-cap transition budget) is a no-op
                 because nothing retires by budget here; cap re-entry works
                 through the live pick filter alone.
+
+                The in-model blocks get one too. The buffer is bound to the
+                block's own cells then, and the unit's scheduler, which still
+                names the cells of the first batch, would send the vertical
+                swaps to the slots of other cells.
                 """
 
                 def __init__(self, specials):
-                    self.active_slot_specials = specials
+                    self.active_slot_specials = self.slot_specials = specials
+                    self.slot_active = xp.ones(specials.shape, dtype=bool)
+
+                def knows(self, specials):
+                    """No cell waits for its turn: births and deaths are done."""
+                    return xp.zeros(specials.shape, dtype=bool)
 
                 def add_counts(self, specials, deltas):
                     """No-op (no finish budgets on the direct path)."""
@@ -11666,7 +11813,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 with _tspan(tm, "buffer_build"):
                     buffer_obj = self._cached_get_buffer(
                         subset, model.analysis_container_arr,
-                        specials_new.copy(),
+                        specials_new.copy(), **self._bare_slab_kwargs(),
                     )
                 if cell_ll_state is not None:
                     with _tspan(tm, "cell_ll"):
@@ -11870,7 +12017,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                                     else _cls_reps[_cls_name]
                                 ),
                                 cell_ll_state=cell_ll_state,
-                                scheduler=scheduler,
+                                scheduler=_BatchView(chunk["specials"]),
                                 converge=_cv,
                             )
 
@@ -12964,9 +13111,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         detailed balance stays exact. ``GB_REPLACE_INCELL=uniform``
         restores the historical draw. Read ONLY by
         :meth:`_run_replace_step`; births/deaths always keep uniform. The
-        replace moves are a stock default (``GB_SEARCH_RJ_REPLACE`` /
-        ``GB_PE_RJ_REPLACE`` default on) but the v9 launchers export 0, so
-        no replace move exists there.
+        replace moves are opt-in (``GB_SEARCH_RJ_REPLACE`` /
+        ``GB_PE_RJ_REPLACE``, default 0), so no replace move exists by default.
 
         Returns:
             str: ``"trilinear"`` or ``"uniform"``.
@@ -14685,13 +14831,19 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             dict or None: ``picked`` itself (fraction >= 1, or every row
             kept), a filtered copy, or ``None`` when no row survives.
         """
-        if self.rj_flip_fraction >= 1.0:
+        fraction = self.rj_flip_fraction
+        if self._n_replicas > 1 and not self.rj_removal_only:
+            # One-walker replica mode: a birth is tried only in the empty slots of this rank's
+            # partition, one of R (:meth:`_owned_rows_mask`). Deaths need the same factor, or
+            # every source is R times less likely than its posterior odds.
+            fraction /= self._n_replicas
+        if fraction >= 1.0:
             return picked
         xp = self.xp
         allowed = getattr(band_sorter, "_rj_flip_allowed", None)
         if allowed is None:
             n = int(band_sorter.num_sources)
-            n_keep = max(1, int(round(self.rj_flip_fraction * n)))
+            n_keep = max(1, int(round(fraction * n)))
             allowed = xp.zeros(n, dtype=bool)
             allowed[xp.random.permutation(n)[:n_keep]] = True
             band_sorter._rj_flip_allowed = allowed
@@ -15858,8 +16010,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Called by :meth:`_run_band_unit` in place of :meth:`_run_rj_step` for
         a move built with ``rj_replace`` (stock: ``rj_replace`` /
         ``rj_replace_pe`` under ``GB_SEARCH_RJ_REPLACE`` /
-        ``GB_PE_RJ_REPLACE``, default on). The 9mo / 12mo launchers set both
-        to 0, so this step does not run there.
+        ``GB_PE_RJ_REPLACE``). Both are off by default, so this step runs
+        only where a run asks for it.
 
         Args:
             model (eryn.model.Model): Carries the parent ACA (per-row F-stat
@@ -16710,8 +16862,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 # ~2.4 ms/source instead of 46.44, which makes per-block
                 # exact CHEAPER than the borrowed table (54 s vs 115 s per
                 # proposal) as well as correct.
-                if (os.environ.get("GB_INFOMAT_PER_BLOCK", "0") == "1"
-                        or getattr(self, "infomat_per_block", False)):
+                per_block = getattr(self, "infomat_per_block", None)
+                if per_block is None:
+                    per_block = os.environ.get("GB_INFOMAT_PER_BLOCK", "0") == "1"
+                if per_block:
                     self._infomat_freqs_sorted = None
                     self._infomat_chol_sorted = None
                     logger.info(
@@ -16759,8 +16913,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # badly-sized jump); and whether the cold-chain table should be
         # temperature-corrected before the hot rungs borrow from it.
 
-        The stock default path (``GB_INFOMAT_PER_BLOCK`` default 0); the
-        9mo / 12mo launchers export 1, which skips this table. Called by
+        The path of ``GB_INFOMAT_PER_BLOCK=0``; the stock settings have
+        ``infomat_per_block`` on, which skips this table. Called by
         :meth:`_ensure_proposal_tables` once per proposal; factors are built
         by :meth:`_compute_proposal_cholesky` in chunks of
         ``infomat_table_batch`` sources.
@@ -16863,7 +17017,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _chol_cache(self):
         """This process's proposal-factor cache for the move, or ``None``.
 
-        ``GB_CHOL_CACHE=1`` (default off) and an info-matrix proposal. GB
+        The ``chol_cache`` setting (``GB_CHOL_CACHE``) and an info-matrix proposal. GB
         only: a per-leaf-fill branch (VGB) keeps ``coords[:, 1]`` for
         something other than f0, which the cache's lookup sorts on.
 
@@ -16872,9 +17026,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         registry of :mod:`.gb_chol_cache`, never on the move, so the move
         deep-copies and pickles without it.
 
-        The 9mo / 12mo launchers export ``GB_CHOL_CACHE=1`` (refresh every
-        ``GB_CHOL_CACHE_EVERY=40`` proposes, tolerance ``GB_CHOL_CACHE_TOL=5``;
-        both read in :mod:`.gb_chol_cache`). Read by
+        It is refreshed every ``GB_CHOL_CACHE_EVERY=40`` proposes, with the
+        tolerance ``GB_CHOL_CACHE_TOL=5`` (both read in
+        :mod:`.gb_chol_cache`). Read by
         :meth:`_ensure_proposal_tables`, :meth:`_proposal_cholesky` and the
         block close of :meth:`_run_in_model_repeats` (re-keys the block's
         entries at their final coordinates).
@@ -16883,7 +17037,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             gb_chol_cache._CholCache or None: The shared cache, or ``None``
             (cache off, no info-matrix proposal, or a per-leaf-fill branch).
         """
-        if (not chol_cache_enabled()
+        if (not chol_cache_enabled(self)
                 or not self.use_info_mat_proposal
                 or getattr(self, "_per_leaf_fill", False)):
             return None
@@ -16895,10 +17049,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     # The ID column lives on the GB sub-state (``GBState.source_uid``) and on
     # each propose's sorter (``BandSorter.source_uid``, per ROW). These four
     # hooks are the only places a row's ID changes; a swap relabels the row,
-    # so it needs none. Gated per PROCESS (``GB_CHOL_CACHE=1`` and not
-    # ``GB_CHOL_CACHE_UID=0``), never per move: every GB move of a branch
-    # repacks the same sub-state, so one that dropped the column would strip
-    # every source of its ID.
+    # so it needs none. Every GB move of a branch must agree (the stock builder
+    # gives all of them the one ``gb.chol_cache``): they repack the same
+    # sub-state, so one that dropped the column would strip every source of
+    # its ID.
 
     def _state_source_uid(self, state):
         """The sub-state's ID column for this propose's sorter, or ``None``
@@ -16915,7 +17069,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             np.ndarray or None: The sub-state's per-leaf int64 ID array
             (same shape as the sub-state's ``inds``; ``-1`` = no ID).
         """
-        if not (chol_cache_enabled() and source_uid_enabled()):
+        if not (chol_cache_enabled(self) and source_uid_enabled()):
             return None
         sub = (getattr(state, "sub_states", None) or {}).get(self.branch_name)
         if (getattr(sub, "ensure_source_uid", None) is None
@@ -17373,9 +17527,17 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     #: narrow GB basis keeps its historical fallback to the joint draw.
     eigen_axis_generic_ok = False
 
-    #: Force the per-block EXACT info-matrix route (skip the cold-chain
-    #: nearest-in-frequency table) regardless of GB_INFOMAT_PER_BLOCK.
-    infomat_per_block = False
+    #: Per-block EXACT info-matrix route (skip the cold-chain
+    #: nearest-in-frequency table); None reads GB_INFOMAT_PER_BLOCK.
+    infomat_per_block = None
+
+    #: The proposal-factor cache (gb_chol_cache); None reads GB_CHOL_CACHE.
+    chol_cache = None
+
+    #: Add the information of the uniform priors to every source's matrix
+    #: (:meth:`_prior_information`). It changes the shape of the in-model step
+    #: only. One value for all moves of a branch: they share the factor cache.
+    infomat_add_prior = True
 
     #: one-walker replica mode: this rank's static band range (global band
     #: indices, half-open) and its replica identity; None/0/1 otherwise
@@ -17691,6 +17853,48 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         self._eigen_axis_widths_cache = w
         return w
 
+    def _prior_information(self, ndim):
+        """Information of the branch's uniform priors, per sampled column.
+
+        ``12 / width**2``, the inverse variance of a uniform prior; 0 for a
+        column without a uniform prior of its own. For the galactic binaries
+        these are ``phi0``, ``cos_iota``, ``psi`` and the ratio of the
+        frequency derivative; the joint priors of distance and sky and of
+        ``f0`` and chirp mass are not uniform and stay out. Added to the
+        information matrix of the likelihood
+        (``infomat_add_prior``) it gives the step the width of the posterior,
+        not of the likelihood alone. This matters where the data say less than
+        the prior: below about 1 mHz the frequency derivative of a faint
+        binary is measured to 10 to 1e5 times the width of its prior box, so
+        nearly every step that touches it ends outside the box.
+
+        The step scales are fixed for a block of repeats but taken from the
+        source's position at its start, so what is added must not depend on
+        that position. It does not for the ratio, whose entry in the
+        observable basis is ``12 / (width * fdot_gr)**2`` with ``f0`` and
+        ``Mc`` that the step leaves alone, nor for the angles. It would for
+        the distance: the step is in ``ln A``, where the entry is proportional
+        to ``dist**2``. A binary without information then gave a distance
+        4 % of the box too large, so the distance is left out.
+
+        Args:
+            ndim (int): Sampled dimension.
+
+        Returns:
+            xp.ndarray: ``(ndim,)``, in ``1 / unit**2`` of the sampling basis.
+        """
+        info = np.zeros(int(ndim))
+        # ``priors``, not ``priors_in``: its columns follow reset_key_order,
+        # and the GB priors are keyed by name
+        for cols, dist in self.gpu_priors[self.branch_name].priors:
+            if len(cols) == 1 and isinstance(dist, UniformDistribution):
+                info[int(cols[0])] = 12.0 / (float(dist.maximum) - float(dist.minimum)) ** 2
+            elif isinstance(dist, TwoGroupPrior):
+                info[np.asarray(cols)] = dist.information()
+        if self._dist_col is not None:
+            info[self._dist_col] = 0.0
+        return self.xp.asarray(info)
+
     # ---- observable-basis in-model proposal ----------------------------
     # The map and its measure are proved in tests/test_gb_observable_basis*
     # -- everything here is plumbing, which is where what is left can go
@@ -17732,7 +17936,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _obs_eigen_mode(self) -> str:
         """``off`` / ``axis`` / ``full`` for this branch's eigen knob.
 
-        GB reads ``GB_INMODEL_OBSERVABLE_EIGEN`` (default ``off``; launchers
+        GB reads ``GB_INMODEL_OBSERVABLE_EIGEN`` (default and launchers
         ``axis``); VGB overrides with ``VGB_INMODEL_OBSERVABLE_EIGEN``. Part
         of the chol-cache key (:meth:`_chol_cache`).
 
@@ -18334,7 +18538,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         _tm = getattr(self, "_prop_timer", None)
         _t_im0 = time.perf_counter()
-        with _tspan(_tm, "infomat_kernel"):
+        with _tspan(_tm, "infomat_kernel"), infomat_engine_env(_info_comp):
             info_phys = _RoutedBandEngine.route_information_matrix(
                 _info_comp, model.analysis_container_arr, params_phys,
                 inds=_test_inds, noise_index=walker_inds, **_di,
@@ -18363,6 +18567,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             J = self._infomat_jacobian(coords, _test_inds, s, **_leaf_kw)
 
         info_y = xp.einsum("nai,nab,nbj->nij", J, info_phys, J)
+        if getattr(self, "infomat_add_prior", False):
+            info_y = info_y + xp.diag(self._prior_information(ndim) * s * s)[None]
 
         # OBSERVABLE + EIGENBASIS: pull the same information matrix into
         # the internal observable basis while it is in hand (a from_internal
@@ -18582,6 +18788,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
         Order of the branches: the sky-Doppler jump when
         :meth:`_doppler_jump_should_fire` (``GB_DOPPLER_JUMP_EVERY``, off);
+        with the two-group prior, in ``GB_TWO_GROUP_STEP_FRACTION`` (0.2) of the
+        repeats, :meth:`~lisatools.sampling.gb_two_groups.TwoGroupPrior.step`;
         the observable step (:meth:`_maybe_observable_proposal`, the 9mo /
         12mo path); group stretch; else the info-matrix jump
         ``coords + jump_factor * dy * s`` with ``dy`` the factor contracted
@@ -18616,6 +18824,14 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         if self._doppler_jump_should_fire(coords):
             self._last_im_kind = "doppler"
             return self._doppler_jump_proposal(coords)
+        # A new frequency derivative with a chirp mass that fits it: the one step
+        # that changes the group of a binary. Only with the two-group prior.
+        groups = two_group_prior(self.gpu_priors.get(self.branch_name))
+        if groups is not None and np.random.rand() < _observable_knob(
+                "GB_TWO_GROUP_STEP_FRACTION", 0.2):
+            self._last_im_kind = "two_groups"
+            self._last_obs_axis_pick = None
+            return groups.step(coords, xp.random.rand(coords.shape[0], 4), 1.0 / self.df)
         obs = self._maybe_observable_proposal(coords, chol, band_sorter,
                                               source_ids)
         if obs is not None:
@@ -18718,9 +18934,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         phase offset is the wrong gate shape and how to pick ``C_phase``.
 
         ``C_phase`` is ``sighet_trust_phase_c`` (``GB_SIGHET_TRUST_PHASE_C``;
-        the 9mo / 12mo launchers export 49, so the per-source gate is live
-        there); the clip bounds are ``sighet_trust_dphase`` and
-        ``sighet_trust_dphase_max``. Called once per sig-het in-model block
+        the launchers export 49 for runs with the old centre); the clip bounds are ``sighet_trust_dphase`` and
+        ``sighet_trust_dphase_max``. Only with ``sighet_gate_center="start"``.
+        Called once per sig-het in-model block
         by :meth:`_run_in_model_repeats`.
 
         Args:
@@ -19498,7 +19714,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ``sighet_trust_dlna_min`` (``GB_SIGHET_TRUST_DLNA_MIN``), read by
         :func:`~lisatools.globalfit.recipe.build_gb_moves` and
         :func:`~lisatools.globalfit.recipe.build_vgb_moves` with defaults 30,
-        1.5 and 0.3; the 9mo / 12mo launchers leave all three unset. Called
+        1.5 and 0.3; the 9mo / 12mo launchers leave all three unset. Only with
+        ``sighet_gate_center="start"``. Called
         by :meth:`_run_in_model_repeats` at each sig-het block start and for
         the re-anchored rows after a mid-block reference refresh.
 
@@ -19518,6 +19735,37 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             self.sighet_trust_snr_c / cp.maximum(snr_ref, 1e-30),
             self.sighet_trust_dlna_min, self.sighet_trust_dlna,
         )
+
+    def _sighet_gate_around(self, state_phys, tobs):
+        """Draw the centre of the trust region uniformly in the region around the source.
+
+        The region is a set in ``(ln A, f0, fdot)``: ``|d ln A|`` at most
+        ``sighet_trust_dlna`` and ``2 pi |df0| T + pi |dfdot| T**2`` at most
+        ``sighet_trust_dphase_max``. The centre is an extra variable with the
+        density ``1 / volume`` where the source is inside, and 0 elsewhere. The
+        volume is the same everywhere, so with the centre fixed the source has
+        its posterior, cut to the region, and the steps of the block keep that
+        exactly. This is why the size must not depend on the source, not even on
+        its SNR. A swap of temperatures passes the source on together with its
+        region and changes nothing in this.
+
+        The reference of the heterodyne stays at the source. A step can end up to
+        two sizes away from it.
+
+        Args:
+            state_phys (tuple): ``(|A|, f0 (Hz), fdot (Hz/s))`` of the sources,
+                from :meth:`_sighet_anchor_phys`.
+            tobs (float): Observation time (s).
+
+        Returns:
+            tuple: ``(|A|, f0, fdot)`` of the centres.
+        """
+        amp, f0, fdot = state_phys
+        a, b, c = self.xp.random.rand(3, int(amp.shape[0]))
+        size = self.sighet_trust_dphase_max
+        return (amp * cp.exp(self.sighet_trust_dlna * (2.0 * c - 1.0)),
+                f0 + size * (a + b - 1.0) / (2.0 * np.pi * tobs),    # a uniform point of the
+                fdot + size * (a - b) / (np.pi * tobs ** 2))         # square |x| + |y| < size
 
     def _sighet_anchor_phys(self, ref_track, leaf_inds):
         """Anchor-side physical quantities for the trust-region gate.
@@ -19542,58 +19790,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         pr = self.transform_fn.both_transforms(ref_track, xp=cp, leaf_inds=li)
         return cp.abs(pr[:, 0]), pr[:, 1].copy(), pr[:, 2].copy()
 
-    def _vertical_pairs(self, t_i, w_i, b_i):
-        """Row-index pairs ``(hot, cold)`` sharing (walker, band), t_hot = t_cold + 1.
-
-        A VERTICAL swap partner pair: same walker, same sub-band, adjacent
-        temperatures. Same walker is what makes the swap free -- every
-        buffer fill index map addresses the parent ACA by WALKER, never by
-        temperature (``_get_fill_buffer_ind_map``, ``gbbands.py:5429/5438/
-        5481/5491``, where column 1 of ``unique_band_combos`` is the walker;
-        the window origin ``buffer_start_index`` depends only on the band),
-        so the two cells read a bit-identical data slab and the post-swap
-        likelihoods are the pre-swap ones exchanged.
-
-        ⚠ ONLY PICKED ROWS PAIR HERE. ``t_i/w_i/b_i`` are the block's picked
-        rows, so a rung that holds an UNPICKED source, or none at all, can
-        never be a partner -- even though it has a perfectly well-defined
-        total cell likelihood and the accept path
-        (``exchange_cell_labels_batch``) is already cell-based. Lifting that
-        is designed in
-        ``docs/superpowers/specs/2026-09-25-vertical-swap-all-rungs-design.md``;
-        read the two landmines there before touching this.
-
-        Serial-within-band guarantees at most one picked row per cell, so a
-        given (t, w, b) appears at most once and each row joins at most one
-        pair per parity class. Pairs are emitted for ONE parity of
-        ``t_cold`` at a time by the caller so no row is in two pairs.
-
-        Used by :meth:`_vertical_swap_sweep`, the picked-row sweep that is
-        the stock default under ``GB_TEMPER_VERTICAL`` (code default off)
-        with ``GB_TEMPER_ALL_RUNGS`` unset. The 9mo / 12mo launchers set
-        ``GB_TEMPER_ALL_RUNGS=1``, so their sweeps go through
-        :meth:`_vertical_swap_sweep_all_rungs` instead.
-
-        Args:
-            t_i (xp.ndarray): Temperature index per picked row.
-            w_i (xp.ndarray): Walker index per picked row.
-            b_i (xp.ndarray): Band index per picked row.
-
-        Returns:
-            tuple[xp.ndarray, xp.ndarray]: ``(hot_rows, cold_rows)``, row
-            positions into the picked arrays, one entry per pair.
-        """
-        xp = self.xp
-        key = (w_i.astype(xp.int64) * self.num_bands + b_i) * self.ntemps
-        # rows sorted by (walker, band, temp): adjacent entries of the same
-        # (w, b) with consecutive temps are exactly the candidate pairs.
-        order = xp.argsort(key + t_i)
-        ko, to = (key + t_i)[order], t_i[order]
-        same = (ko[1:] - ko[:-1]) == (to[1:] - to[:-1])
-        adj = same & ((to[1:] - to[:-1]) == 1)
-        idx = xp.where(adj)[0]
-        return order[idx + 1], order[idx]      # (hot row, cold row)
-
     @staticmethod
     def _vertical_census_new(ntemps):
         """Per-block vertical-swap census (host ints; one log line per block).
@@ -19608,8 +19804,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         vertical swaps are on (``GB_TEMPER_VERTICAL=1`` in the 9mo / 12mo
         runs); the sweeps fill it, :meth:`_vertical_census_flush` folds the
         device counters in, and :meth:`_vertical_ladder_bank` banks the
-        per-(band, rung) counts. The all-rungs sweep adds further keys
-        (e.g. ``one_sided_bracket``) on the fly.
+        per-(band, rung) counts. The sweep adds further keys
+        (e.g. ``cap_vetoed``) on the fly.
 
         Args:
             ntemps (int): Number of rungs.
@@ -19621,13 +19817,15 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         return {
             "sweeps": 0, "rows": 0, "paired": 0,
             "proposed": 0, "accepted": 0,
-            # All-rungs path only: pairs DROPPED because one side's total
-            # was not obtainable from the block's own measurements (an
-            # occupied-but-unpicked rung, or an empty rung in a column with
-            # no sole-occupant picked cell to read the bare slab from).
-            # Reported, never guessed -- a wrong total is a silently
-            # mis-weighted swap.
+            # Pairs DROPPED because one side's total is not known (a rung
+            # without a picked row when GB_TEMPER_ALL_RUNGS is off; otherwise
+            # see _vert_all_rung_cached). Reported, never guessed -- a wrong
+            # total is a silently mis-weighted swap.
             "unscorable": 0,
+            # Pairs of two EMPTY cells: swapping them changes nothing. Kept
+            # apart, so that neither the acceptance per pair nor the ladder
+            # adaptation is fed by them.
+            "empty_pairs": 0,
             "acc_by_rung": np.zeros(max(int(ntemps) - 1, 1), dtype=np.int64),
             "prop_by_rung": np.zeros(max(int(ntemps) - 1, 1), dtype=np.int64),
             # Device-side per-sweep accumulators (created lazily by the
@@ -19669,6 +19867,63 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 continue
             cur = getattr(self, attr, None)
             setattr(self, attr, blk.copy() if cur is None else cur + blk)
+        if census.get("wanted") is not None:
+            new = census["wanted"].sum(axis=0)
+            old = getattr(self, "_vert_ladder_wanted", None)
+            self._vert_ladder_wanted = new if old is None else old + new
+
+    @staticmethod
+    def _vertical_note_wanted(census, occupied) -> None:
+        """Note which pairs of rungs of a new block have something to swap.
+
+        For :meth:`_warn_untried_pairs`. Taken from the block's table when the
+        block opens, on purpose not from the sweep: a sweep that leaves out a
+        pair, or does not run at all, cannot hide it. The sweep only takes back
+        a pair that it found empty on both sides, because the source had gone up
+        just before.
+
+        Args:
+            census (dict): The block's census. ``wanted`` is set,
+                ``(n_cols, ntemps - 1)`` bool.
+            occupied (xp.ndarray): ``(n_cols, ntemps)`` bool, the cells that
+                take part and hold a source. With ``GB_TEMPER_ALL_RUNGS`` a
+                source on either side is enough; without it both sides must be
+                picked.
+        """
+        cold, hot = occupied[:, :-1], occupied[:, 1:]
+        census["wanted"] = (cold | hot) if _vert_all_rungs_on() else (cold & hot)
+
+    def _warn_untried_pairs(self, wanted, proposed) -> None:
+        """Say so when a pair of neighbouring rungs was never tried in a propose.
+
+        No state crosses such a pair. The rungs above it are cut off from the
+        cold chain, while the acceptance of all other pairs looks healthy: that
+        went unnoticed for three months. One warning per stage and move.
+
+        Args:
+            wanted (array-like or None): ``(ntemps - 1,)``, in how many ladders
+                a pair had something to swap (:meth:`_vertical_note_wanted`),
+                summed over the ranks; ``None`` when no block ran with vertical
+                swaps.
+            proposed (array-like): ``(num_bands, ntemps - 1)`` proposed swaps
+                of the propose, vertical and permuted ones.
+        """
+        if wanted is None:
+            return
+        wanted, tried = _to_numpy(wanted), _to_numpy(proposed).sum(axis=0)
+        missing = np.flatnonzero((wanted > 0) & (tried == 0))
+        stage = getattr(self, "gf_stage_name", None)
+        warned = self.__dict__.setdefault("_untried_pairs_warned", set())
+        if missing.size == 0 or stage in warned:
+            return
+        warned.add(stage)
+        logger.warning(
+            "[GB_TEMPER %s] stage %s: no swap was tried in this propose between "
+            "the temperatures %s, although there were sources to swap in %s "
+            "ladders. Nothing gets from the hotter side of such a pair to the "
+            "cold chain. (Said once per stage.)", self.name, stage,
+            ", ".join(f"{t}-{t + 1}" for t in missing),
+            "/".join(str(int(wanted[t])) for t in missing))
 
     def _vertical_ladder_reset(self) -> None:
         """Clear the per-propose vertical ladder counts.
@@ -19680,6 +19935,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         """
         self._vert_ladder_prop = None
         self._vert_ladder_acc = None
+        self._vert_ladder_wanted = None
         # The local per-block adaptation cadence counter rides with them:
         # left running it would make GB_TEMPER_VERT_ADAPT_EVERY count
         # blocks across the whole RUN, so which block inside a propose
@@ -19882,20 +20138,184 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         parts = " ".join(f"t{int(tt[i])}:{float(ll[i]):+.2f}" for i in order)
         return f"[GB_LADDER band {band} walker {walker}] {parts}"
 
+    def _alive_per_cell(self, band_sorter):
+        """The cells with live sources: ``(labels, counts)``, sorted by label."""
+        return self.xp.unique(
+            band_sorter.special_band_inds[band_sorter.inds], return_counts=True)
+
+    def _free_places(self, band_sorter, alive=None, cols=None):
+        """The :class:`_FreePlaces` of all rungs, ``None`` when no source can be born or die.
+
+        ``n`` counts the whole rung: also the sources of bands that are closed,
+        shut or in another block, because a birth can take any free place. In a
+        block of a move with births (:meth:`_births_follow`) the rows of a cell
+        are counted, sources and free places, and ``n`` is what is left of the
+        places without the free ones outside the unit.
+
+        Args:
+            band_sorter (BandSorter): The propose's sorter.
+            alive (tuple, optional): :meth:`_alive_per_cell`, when it is there already.
+            cols (xp.ndarray, optional): Ladders of a block, ``walker * num_bands +
+                band``. With it ``held`` and ``walker`` are filled.
+
+        Returns:
+            _FreePlaces or None: With host arrays.
+        """
+        if getattr(self, "preserve_leaf_identity", False):
+            return None
+        xp = self.xp
+        nt, nw = int(self.ntemps), int(band_sorter.nwalkers)
+        if cols is not None and self._births_follow():
+            nb, open_ = int(self.num_bands), self._unit_pairs
+            cell = (band_sorter.temp_inds * nw + band_sorter.walker_inds) * nb + band_sorter.band_inds
+            rows, free = (xp.bincount(c, minlength=nt * nw * nb).reshape(nt, nw, nb)
+                          for c in (cell, cell[~band_sorter.inds]))
+            w_col, b_col = cols // nb, cols % nb
+            return _FreePlaces(
+                band_sorter.nleaves_max,
+                band_sorter.nleaves_max - _to_numpy((free * ~open_[None]).sum(axis=-1)),
+                _to_numpy(rows[:, w_col, b_col].T), _to_numpy(w_col))
+        labels, counts = self._alive_per_cell(band_sorter) if alive is None else alive
+        n = np.zeros((nt, nw))
+        if int(labels.shape[0]):
+            t, w, _ = unpack_special_index(labels, nw)
+            n = _to_numpy(xp.bincount(
+                t * nw + w, weights=counts.astype(xp.float64), minlength=nt * nw)).reshape(nt, nw)
+        held = walker = None
+        if cols is not None:
+            w_col, b_col = cols // int(self.num_bands), cols % int(self.num_bands)
+            held = _to_numpy(_sources_in(pack_special_index(
+                xp.arange(nt)[None, :], w_col[:, None], b_col[:, None], nw), labels, counts, xp))
+            walker = _to_numpy(w_col)
+        return _FreePlaces(band_sorter.nleaves_max, n, held, walker)
+
+    def _births_follow(self):
+        """Does this unit still try births after a block of in-model steps?"""
+        return (getattr(self, "_unit_pairs", None) is not None and self.is_rj_prop
+                and not self.rj_removal_only and not self.rj_replace)
+
+    def _even_out_the_places(self, band_sorter, gained):
+        """Give every rung its ``nleaves_max`` places back after the swaps of a block.
+
+        A swap exchanges whole cells: the sources, and the free places with the
+        births still to be tried. A rung that has got ``g`` rows more than it has
+        given hands over ``g`` free places here, drawn at random, to the rungs of
+        the same walker that have fewer. They come from the bands outside the
+        unit: there either all births have been tried or none.
+
+        This is exact, with the factor of :class:`_FreePlaces`. The coordinates
+        of the free places are independent draws from one distribution, the same
+        for all rungs. Until 2026-12-31 the rungs were left with more or fewer
+        places, so that later births were too many or too few, and one of them
+        could be one too many for the rung.
+
+        TWO SIMPLER WAYS ARE WRONG. If the free places of a swapped cell stay on
+        their rung, sources and births that are still to be tried no longer match
+        in a cell. The same if places of the open bands are handed over.
+
+        Args:
+            band_sorter (BandSorter): The propose's main sorter; the labels of the
+                chosen free places are changed in place.
+            gained (np.ndarray): ``(ntemps, nwalkers)`` ints, how many rows each
+                rung has gained. Every column adds up to zero.
+        """
+        if not gained.any():
+            return
+        xp, nt, nw = self.xp, *gained.shape
+        w, b = band_sorter.walker_inds, band_sorter.band_inds
+        free, u = ~band_sorter.inds & ~self._unit_pairs[w, b], xp.random.rand(int(band_sorter.num_sources))
+        rung = band_sorter.temp_inds * nw + w
+        n_free = xp.bincount(rung[free], minlength=nt * nw)
+        take = xp.asarray(np.maximum(gained, 0).ravel())
+        # the ``take`` smallest random numbers of each rung; only few rows are sorted
+        for share in ((2 * take + 20) / xp.maximum(n_free, 1), xp.ones(nt * nw)):
+            rows = xp.where(free & (take[rung] > 0) & (u < share[rung]))[0]
+            rows = rows[xp.lexsort(xp.stack((u[rows], rung[rows])))]
+            place = xp.arange(rows.shape[0]) - xp.searchsorted(rung[rows], rung[rows])
+            rows = rows[place < take[rung[rows]]]
+            if int(rows.shape[0]) == int(gained[gained > 0].sum()):
+                break
+        rows = rows[xp.argsort(w[rows])]
+        to = xp.asarray(np.concatenate(
+            [np.arange(nt).repeat(np.maximum(-g, 0)) for g in gained.T]))
+        band_sorter.temp_inds[rows] = to
+        band_sorter.special_band_inds[rows] = band_sorter.get_special_band_index(to, w[rows], b[rows])
+
+    def _vertical_block_table(self, band_sorter, buffer_obj, scheduler,
+                              slots, t_i, w_i, b_i, alive=None):
+        """The table of cells that one block's vertical passes work on.
+
+        One row per (walker, band) column of the block's picked rows, one
+        entry per rung. Built once per BLOCK, between the removal and the
+        write-back of the picked rows, where the total of a cell without a
+        picked row is constant. Per-propose caching would be WRONG -- a later
+        RJ round can birth or kill in an unpicked cell.
+
+        ``GB_TEMPER_ALL_RUNGS`` (default off; the 9mo / 12mo launchers export 1)
+        measures the total of every rung (:func:`_vert_all_rung_cached`).
+        Without it a rung without a picked row counts as neither occupied nor
+        known, so only picked rows swap.
+
+        Args:
+            band_sorter (BandSorter): The propose's sorter.
+            buffer_obj (SubBandBuffer): Source of ``band_likelihoods``.
+            scheduler (BandScheduler or None): Source of the slot labels.
+            slots (xp.ndarray): Buffer slot per row.
+            t_i, w_i, b_i (xp.ndarray): Temperature / walker / band per row.
+            alive (tuple, optional): :meth:`_alive_per_cell`, when it is there already.
+
+        Returns:
+            tuple: ``(cols, carrier, occupied, cached, scorable, frozen,
+            ar_slot, bare)``. ``frozen`` starts all-False; rows move into it as
+            they converge (:func:`_ar_freeze_rows`). ``bare`` is the total of an
+            empty cell of each column.
+        """
+        xp = self.xp
+        shape = (int(self.ntemps), int(self.nwalkers), int(self.num_bands))
+        if not _vert_all_rungs_on():
+            cols, carrier, _ = _vert_all_rung_tables(
+                t_i, w_i, b_i, *shape,
+                lambda q: xp.zeros(q.shape, dtype=xp.int64), xp)
+            picked = carrier >= 0
+            return (cols, carrier, picked, xp.zeros(carrier.shape),
+                    picked.copy(), xp.zeros(carrier.shape, dtype=bool),
+                    xp.full_like(carrier, -1), xp.full(carrier.shape[0], xp.nan))
+        # whole-sorter, so it sees the UNPICKED sources the block cannot
+        labels, counts = self._alive_per_cell(band_sorter) if alive is None else alive
+        cols, carrier, occupied = _vert_all_rung_tables(
+            t_i, w_i, b_i, *shape, lambda q: _sources_in(q, labels, counts, xp), xp)
+        cached, scorable, ar_slot, bare = _vert_all_rung_cached(
+            cols, carrier, occupied, slots, int(self.num_bands),
+            int(band_sorter.nwalkers), buffer_obj, scheduler, xp)
+        return (cols, carrier, occupied, cached, scorable,
+                xp.zeros(carrier.shape, dtype=bool), ar_slot, bare)
+
     def _vertical_swap_sweep(self, band_sorter, band_temps, t_i, w_i, b_i,
                              slots, beta, ll_ref, ll_change_log, prop_counts,
-                             acc_counts, cell_ll_state, parity, census=None,
-                             swap_census=None, cell_ll_base=None):
-        """ONE vertical swap sweep. Returns the number of accepted swaps.
+                             acc_counts, cell_ll_state, ar, census=None,
+                             swap_census=None, cell_ll_base=None, places=None):
+        """One vertical pass down every ladder of the block. Accepted count.
+
+        A pass takes ALL pairs of neighbouring rungs, from the hottest to the
+        coldest, each with the contents as the pair before has left them (user
+        ruling 2026-12-30: "it needs to proceed all the way down the ladder").
+        It is decided on the table of the cells' totals
+        (:func:`_vert_ladder_pass`), and its result, one permutation of the
+        rungs per (walker, band) column, is applied once at the end. A pass so
+        costs one relabel of the sorter, not one per pair.
 
         Pure RELABEL: no buffer is touched and no likelihood is evaluated.
-        ``swap_template_slots`` is deliberately NOT used -- in
-        ``run_tempering`` it is a SCORING device (permuted walkers sit on
-        different slabs, so the swapped ll must be measured), and the
+        ``swap_template_slots`` is deliberately NOT
+        used -- in ``run_tempering`` it is a SCORING device (permuted walkers
+        sit on different slabs, so the swapped ll must be measured), and the
         in-model buffer has no template twin at all (``use_template_arr``
         is True at exactly one call site, inside ``run_tempering``).
 
-        The acceptance ratio is the closed form the permuted path computes
+        Same walker is what makes the swap free: every buffer fill index map
+        addresses the parent ACA by WALKER, never by temperature, so two cells
+        of one (walker, band) read a bit-identical data slab and the
+        likelihoods after a swap are the ones before it, exchanged. The
+        acceptance ratio is the closed form the permuted path computes
         numerically::
 
             paccept = b1*(L1' - L1) + b2*(L2' - L2)
@@ -19924,48 +20344,44 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         why the in-model MH ratio is right with the delta alone. BETWEEN
         two cells it does NOT cancel: ``r_hot`` and ``r_cold`` differ by
         the two cells' other residents (and by which source each cell
-        picked), so a swap has to compare ``L_with``::
+        picked), so a swap has to compare ``L_with``.
 
-            paccept = (b_cold - b_hot) * (L_with[hot] - L_with[cold])
-                    = (b_cold - b_hot) * ((base + ll_ref)[hot]
-                                          - (base + ll_ref)[cold])
+        The 2026-08-18 form used ``ll_ref`` alone. The missing term pushed the
+        ratio toward accepting the sparser hot cell INTO the cold chain:
+        measured on the 3mo v8 10-walker run (job 467), cold leaves 822 -> 790
+        with ZERO RJ deaths, lnL -3,100 in two iterations. ``cell_ll_base`` is
+        therefore REQUIRED: a sweep without it cannot form the ratio and raises
+        rather than fall back to the delta.
 
-        The 2026-08-18 form used ``ll_ref`` alone, i.e. it dropped
-        ``(b_cold - b_hot) * (L_free[hot] - L_free[cold])
-        = (b_cold - b_hot) * (<r_cold|r_cold> - <r_hot|r_hot>) / 2``.
-        That is zero for a pair of SOLE-occupant cells (both ``r`` are the
-        bare data slab of the same walker) and otherwise about
-        ``+(b_cold - b_hot) * SNR^2/2`` of the cold cell's companions: the
-        cold cell's residual is clean, the sparser hot cell's is not, and
-        the missing term pushed the ratio toward accepting the sparser
-        hot cell INTO the cold chain. Measured on the 3mo v8 10-walker run
-        (job 467, first block with the cold rung co-resident): cold leaves
-        822 -> 790 with ZERO RJ deaths, lnL -3,100 in two iterations,
-        75.6% of proposed cold swaps accepted.
+        WHICH RUNGS TAKE PART is decided by ``ar``, the table that
+        :meth:`_vertical_block_table` builds when the block opens:
+        ``(cols, carrier, occupied, cached, scorable, frozen, ar_slot, bare)``
+        (``frozen``: price this rung from the cache; ``ar_slot``: the buffer
+        slot of each rung, ``-1`` when not resident; ``bare``: the total of an
+        empty cell). With
+        ``GB_TEMPER_ALL_RUNGS=1``, as in the 9mo / 12mo launchers, that is every
+        rung: one that holds an unpicked source, or none, "still holds a total
+        likelihood and should get swapped accordingly" (user), and a cold cell
+        whose whole model is net-harmful against the bare slab is evicted
+        upward. Without it only the picked rows take part. All per-(column,
+        rung) arrays are permuted on accept, together: a flag left behind would
+        price the cell that arrives with the total of another one. ``carrier``
+        is the single source of truth for which rung is scored live.
 
-        ``cell_ll_base`` is therefore REQUIRED: a sweep without it cannot
-        form the ratio and raises rather than fall back to the delta.
+        Every ledger keyed by a cell label follows the MODEL: the change log
+        and the counts and the rows' own labels and betas. What a label is
+        credited in the end is settled by the opening values, which stay with
+        the label (:func:`_ar_move_cell_ll`). ``cell_ll_base`` and ``ll_ref`` are
+        per ROW and rows keep their slots, so neither moves. The buffer's own
+        slot -> special map is re-based once per block by the caller
+        (:func:`_ar_rebase_slot_labels`).
 
-        On acceptance the two rows exchange their (temperature) labels and
-        every per-cell ledger keyed by that label follows the MODEL, so the
-        slot contents stay valid where they are. ``cell_ll_base`` and
-        ``ll_ref`` are per ROW and rows keep their slots, so neither is
-        swapped (each keeps describing the model that stays in its slot).
-        The buffer's own slot -> special map is re-based ONCE per block
-        by the caller (``update_special_indices`` on the block's slots)
-        so any later pick on the same residency lands on the right slab.
-
-        The stock default vertical implementation (``GB_TEMPER_VERTICAL``
-        on, ``GB_TEMPER_ALL_RUNGS`` unset); the 9mo / 12mo launchers set
-        ``GB_TEMPER_ALL_RUNGS=1``, so their blocks run
-        :meth:`_vertical_swap_sweep_all_rungs` instead. Called by
-        :meth:`_run_in_model_repeats` once per repeat step (parities
-        alternate; under ``GB_TEMPER_VERTICAL_AT_REFIT`` with sig-het active,
-        only on reference-refresh repeats plus once at block open).
-        Uniforms come from the move's own ``_temper_rng`` stream; when a
-        ``swap_census`` is passed, accepted swaps also face the tempering
-        cap gate (:meth:`_swap_cap_ok`) and the census is carried forward
-        (:meth:`_cap_swap_apply`).
+        Called by :meth:`_run_in_model_repeats` once per repeat step; under
+        ``GB_TEMPER_VERTICAL_AT_REFIT`` with sig-het active when the block opens
+        and on the repeats that refresh the reference. Uniforms come from the
+        move's own ``_temper_rng`` stream, one per column and pair, whether the
+        pair is proposed or not: the draws of the repeat loop must not change
+        with the swaps.
 
         Args:
             band_sorter (BandSorter): The propose's sorter; accepted cells
@@ -19986,13 +20402,17 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             acc_counts (xp.ndarray): Same shape; row 1 trades entries.
             cell_ll_state (dict or None): Cell-ll bracket state
                 (``spec``, ``ll0``, ``led0``, ``rep0`` per slot).
-            parity (int): Parity of the cold rung paired in this sweep.
+            ar (tuple): The block's table, see above; edited in place.
             census (dict, optional): Block census from
                 :meth:`_vertical_census_new`. Default ``None``.
-            swap_census (optional): Tempering cap-gate census, built once
-                per block. Default ``None`` (no cap gate).
+            swap_census (optional): Tempering cap-gate census, built once per
+                block; accepted swaps then also face :meth:`_swap_cap_ok`.
+                Default ``None`` (no cap gate).
             cell_ll_base (xp.ndarray): Per-row source-free slab likelihood.
                 Required despite the ``None`` default.
+            places (_FreePlaces, optional): The sources per cell and per rung
+                (:meth:`_free_places`), carried on in place. Default ``None``:
+                a branch with a fixed number of sources.
 
         Returns:
             int: Number of accepted swaps.
@@ -20000,518 +20420,156 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Raises:
             ValueError: When ``cell_ll_base`` is ``None``.
         """
-        xp = self.xp
+        # Checked BEFORE touching any instance state, so that the block's
+        # state is untouched.
         if cell_ll_base is None:
             raise ValueError(
-                f"{self.name}: _vertical_swap_sweep needs cell_ll_base (the "
-                "per-row source-free slab likelihood -<r|r>/2): the ratio "
-                "compares L_with = base + ll_ref between two cells, and "
-                "ll_ref alone is an add-delta against DIFFERENT residuals."
-            )
-        hot, cold = self._vertical_pairs(t_i, w_i, b_i)
-        if census is not None:
-            census["sweeps"] += 1
-            census["rows"] += int(t_i.shape[0])
-            # every pair covers TWO rows; this is the co-residency fraction
-            census["paired"] += 2 * int(hot.shape[0])
-        if int(hot.shape[0]) == 0:
+                f"{type(self).__name__}: _vertical_swap_sweep needs "
+                "cell_ll_base (the per-row source-free slab likelihood "
+                "-<r|r>/2): the ratio compares L_with = base + ll_ref between "
+                "two cells, and ll_ref alone is an add-delta against "
+                "DIFFERENT residuals.")
+        xp = self.xp
+        cols, carrier, occupied, cached, scorable, frozen, ar_slot, bare = ar
+        n_cols, nt = int(carrier.shape[0]), int(carrier.shape[1])
+        if n_cols == 0 or nt < 2:
             return 0
-        # One parity of the cold rung per sweep: adjacent pairs overlap
-        # (t=1 pairs with both 0 and 2), so alternating parities keeps every
-        # row in at most one pair and still visits the whole ladder.
-        sel_p = (t_i[cold] % 2) == parity
-        hot, cold = hot[sel_p], cold[sel_p]
-        if int(hot.shape[0]) == 0:
-            return 0
-
-        b_hot = band_temps[b_i[hot], t_i[hot]]
-        b_cold = band_temps[b_i[cold], t_i[cold]]
-        # L_with = L_free + ll_ref per row (see the docstring): the whole
-        # cell's likelihood, comparable across cells of one (walker, band)
-        # because both slabs carry the same data, the same out-of-band
-        # model and the same walker-indexed invC.
-        L_with = xp.asarray(cell_ll_base) + ll_ref
-        paccept = (b_cold - b_hot) * (L_with[hot] - L_with[cold])
+        w_col = (cols // int(self.num_bands)).astype(t_i.dtype)
+        b_col = (cols % int(self.num_bands)).astype(t_i.dtype)
+        rungs = xp.arange(nt, dtype=xp.int64)[None, :]
+        L = _vert_all_rung_L(
+            carrier, cached, cell_ll_base, ll_ref,
+            xp.arange(n_cols, dtype=xp.int64)[:, None], rungs, xp,
+            frozen=frozen)
         # LADDER DEBUG (default off): one line/propose with a target walker's
         # per-temp cell ll at a target band -- the vertical-ladder view the
         # store cannot hold. Guarded by env; fires once per propose.
         _lt = self._ladder_debug_target()
         if _lt is not None and not getattr(self, "_ladder_dbg_fired", False):
-            _line = self._ladder_debug_line(t_i, w_i, b_i, L_with, _lt[0], _lt[1])
+            _line = self._ladder_debug_line(
+                t_i, w_i, b_i, xp.asarray(cell_ll_base) + ll_ref, _lt[0], _lt[1])
             if _line is not None:
                 logger.info("%s: %s", self.name, _line)
                 self._ladder_dbg_fired = True
+        temps = band_temps[b_col]
+        u = self._temper_rng.random((n_cols, nt - 1))
+        veto = (None if swap_census is None else
+                self._vertical_cap_veto(swap_census, w_col, b_col, census))
+        # decided on the host: the table is small, and the decisions of a step
+        # depend on each other (_FreePlaces.accept)
+        came_from, prop, acc, unpriced, empty = (xp.asarray(a) for a in _vert_ladder_pass(
+            *(_to_numpy(a) for a in (L, occupied, scorable, temps[:, :-1] - temps[:, 1:])),
+            np.log(u), np, places=places,
+            veto=veto and (lambda c, mask: _to_numpy(veto(c, xp.asarray(mask))))))
+        picked = carrier >= 0
+        n_prop, n_acc, n_unpriced, n_empty, n_pairs = (
+            int(v) for v in _to_numpy(xp.stack([m.sum() for m in (
+                prop, acc, unpriced, empty,
+                picked[:, 1:] & picked[:, :-1])])))
         if census is not None:
-            census["proposed"] += int(paccept.shape[0])
-            # DEVICE-side rung accumulation (orchestration audit 2026-08-27
-            # candidate 6): the host bincount pull here was a forced sync
-            # per sweep = per repeat step, spent purely on the block-end
-            # log line. Accumulate on device; _vertical_census_flush merges
-            # once at the log site. (Shape-derived counters above are
-            # host-known ints -- no sync.)
-            _pr = xp.bincount(
-                t_i[cold], minlength=len(census["prop_by_rung"]),
-            )[: len(census["prop_by_rung"])]
-            if census.get("prop_by_rung_dev") is None:
-                census["prop_by_rung_dev"] = _pr.astype(xp.int64)
-            else:
-                census["prop_by_rung_dev"] += _pr
-            # ... and the same census resolved PER BAND, which is what the
-            # ladder adaptation needs. Flattened (band, rung) bincount, one
-            # extra kernel, still no sync.
-            _nr = len(census["prop_by_rung"])
-            _pbr = xp.bincount(
-                b_i[cold].astype(xp.int64) * _nr + t_i[cold].astype(xp.int64),
-                minlength=int(self.num_bands) * _nr,
-            )[: int(self.num_bands) * _nr].reshape(int(self.num_bands), _nr)
-            if census.get("prop_by_bandrung_dev") is None:
-                census["prop_by_bandrung_dev"] = _pbr.astype(xp.int64)
-            else:
-                census["prop_by_bandrung_dev"] += _pbr
-        # Swap RNG lives on its own stream: the in-model repeat loop's draw
-        # count/order must not change, or the bit-exact accept-chain
-        # reference test breaks for a reason unrelated to correctness.
-        u = self._temper_rng.random(int(paccept.shape[0]))
-        acc = paccept >= xp.log(xp.asarray(u))
-        # ---- CAP GATE on the swap (user diagnosis 2026-08-30) ------------
-        # A swap trades EVERY source of both (temp, walker, band) cells.
-        # While cap cells were ALIGNED with sub-bands that moved a cell's
-        # whole contents and occupancy transferred exactly. STAGGERING
-        # splits a band across two cells, so "a swap down from two
-        # neighbouring sub-bands" can load two sources into one straddling
-        # cell -- and nothing in ~700 lines of tempering reads a cap.
-        # This is the third route into the cold chain; RJ births and
-        # in-model drift are both gated and both measured clean.
-        #
-        # SEARCH-ONLY, and deliberately so: the RJ ``-inf`` cap is a
-        # PROPOSAL veto on birth rows, not a prior, and this ratio is pure
-        # likelihood -- so the cap was never in the swap's target and this
-        # ADDS a constraint. Admissible because search does not need
-        # detailed balance; inert in PE, where every cap is disarmed and
-        # the predicate is vacuously True.
-        # ⚠ ``swap_census`` is built ONCE PER BLOCK by the caller and carried
-        # forward by _cap_swap_apply. Rebuilding it here was an OOM: this
-        # sweep runs per repeat step, and the census walks ~5.5 M sorter
-        # rows. Never call _cap_swap_census from inside this function.
-        _cap_swap_acc = None
-        if swap_census is not None:
-            try:
-                _ok = self._swap_cap_ok(
-                    swap_census, t_i[hot], w_i[hot], t_i[cold], w_i[cold],
-                    b_i[hot])
-                _nv = int((acc & ~_ok).sum())
-                if _nv and census is not None:
-                    census["cap_vetoed"] = census.get("cap_vetoed", 0) + _nv
-                acc = acc & _ok
-                _cap_swap_acc = acc
-            except Exception as _e:  # never break a sweep on the gate
-                logger.warning(
-                    "[GB_CAP_TEMPER %s] vertical swap cap gate skipped: %r",
-                    self.name, _e)
-        # ONE data-dependent sync for the accept set; integer gathers after
-        # (the boolean getitems each re-synced). Orchestration audit
-        # 2026-08-27: this sweep was ~51 of the 70 ms/repeat-step.
-        acc_idx = xp.where(acc)[0]
-        n_acc = int(acc_idx.shape[0])
+            census["sweeps"] += 1
+            census["rows"] += int(t_i.shape[0])
+            # every pair covers TWO rows; this is the co-residency fraction
+            census["paired"] += 2 * n_pairs
+            census["proposed"] += n_prop
+            census["accepted"] += n_acc
+            census["unscorable"] = census.get("unscorable", 0) + n_unpriced
+            census["empty_pairs"] = census.get("empty_pairs", 0) + n_empty
+            if census.get("wanted") is not None:
+                census["wanted"] = census["wanted"] & ~empty
+            # counts per (band, rung pair) for the ladder, on the device;
+            # _vertical_census_flush merges once at the block end
+            flat = (b_col.astype(xp.int64)[:, None] * (nt - 1)
+                    + rungs[:, :-1]).ravel()
+            for mask, name in ((prop, "prop"), (acc, "acc")):
+                by_band = xp.bincount(
+                    flat, weights=mask.ravel().astype(xp.float64),
+                    minlength=int(self.num_bands) * (nt - 1),
+                ).reshape(int(self.num_bands), nt - 1).astype(xp.int64)
+                for key, new in ((f"{name}_by_bandrung_dev", by_band),
+                                 (f"{name}_by_rung_dev", by_band.sum(axis=0))):
+                    old = census.get(key)
+                    census[key] = new if old is None else old + new
         if n_acc == 0:
             return 0
 
-        # Carry the census forward for the NEXT sweep in this block.
-        if swap_census is not None and _cap_swap_acc is not None:
-            try:
-                self._cap_swap_apply(
-                    swap_census, t_i[hot], w_i[hot], t_i[cold], w_i[cold],
-                    b_i[hot], _cap_swap_acc)
-            except Exception as _e:
-                logger.warning(
-                    "[GB_CAP_TEMPER %s] swap census update skipped: %r",
-                    self.name, _e)
-
-        h, c = hot[acc_idx], cold[acc_idx]
-        t_h, t_c = t_i[h].copy(), t_i[c].copy()
-        w_hc, b_hc = w_i[h], b_i[h]
-        if census is not None:
-            census["accepted"] += n_acc
-            # Device-side (see prop_by_rung above; flushed at the log site).
-            _ar = xp.bincount(
-                t_c, minlength=len(census["acc_by_rung"]),
-            )[: len(census["acc_by_rung"])]
-            if census.get("acc_by_rung_dev") is None:
-                census["acc_by_rung_dev"] = _ar.astype(xp.int64)
-            else:
-                census["acc_by_rung_dev"] += _ar
-            _nr = len(census["acc_by_rung"])
-            _abr = xp.bincount(
-                b_hc.astype(xp.int64) * _nr + t_c.astype(xp.int64),
-                minlength=int(self.num_bands) * _nr,
-            )[: int(self.num_bands) * _nr].reshape(int(self.num_bands), _nr)
-            if census.get("acc_by_bandrung_dev") is None:
-                census["acc_by_bandrung_dev"] = _abr.astype(xp.int64)
-            else:
-                census["acc_by_bandrung_dev"] += _abr
-
-        # --- sorter: every source of both cells trades its temperature ---
-        # BATCHED relabel (orchestration audit 2026-08-27): the per-pair
-        # loop paid 2 full-table isin + 2 int() syncs + 2 assert syncs
-        # PER ACCEPTED SWAP. Parity selection guarantees the 2K cells are
-        # pairwise disjoint, which is the batch primitive's contract.
-        spec_h = band_sorter.get_special_band_index(t_h, w_hc, b_hc)
-        spec_c = band_sorter.get_special_band_index(t_c, w_hc, b_hc)
-        band_sorter.exchange_cell_labels_batch(
-            spec_h, t_h, w_hc, spec_c, t_c, w_hc, bands=b_hc)
-
-        # --- per-cell ledgers follow the MODEL, so they trade too ---
-        for arr in (ll_change_log,):
-            tmp = arr[t_h, w_hc, b_hc].copy()
-            arr[t_h, w_hc, b_hc] = arr[t_c, w_hc, b_hc]
-            arr[t_c, w_hc, b_hc] = tmp
-        for arr in (prop_counts[1], acc_counts[1]):
-            tmp = arr[t_h, w_hc, b_hc].copy()
-            arr[t_h, w_hc, b_hc] = arr[t_c, w_hc, b_hc]
-            arr[t_c, w_hc, b_hc] = tmp
-
-        # --- cell-ll bookkeeping: slot -> cell label follows the model ---
+        # --- apply: the cell now on rung t_new was on rung t_old ---------
+        col, t_new = xp.where(came_from != rungs)
+        t_old = came_from[col, t_new]
+        w, b = w_col[col], b_col[col]
+        label = band_sorter.get_special_band_index(t_new, w, b)
+        band_sorter.relabel_cells_batch(
+            band_sorter.get_special_band_index(t_old, w, b), label, t_new, w,
+            bands=b)
+        credit = None
         if cell_ll_state is not None:
-            st = cell_ll_state
-            s_h, s_c = slots[h], slots[c]
-            for key in ("spec", "ll0", "led0", "rep0"):
-                a = st.get(key)
-                if a is None:
-                    continue
-                tmp = a[s_h].copy()
-                a[s_h] = a[s_c]
-                a[s_c] = tmp
-
-        # --- block-row labels + the beta they imply ---
-        t_i[h], t_i[c] = t_c, t_h
-        beta[h] = band_temps[b_i[h], t_i[h]]
-        beta[c] = band_temps[b_i[c], t_i[c]]
+            slot = _ar_slot_of_rung(carrier, ar_slot, slots, xp)
+            slot_new = slot[col, t_old]
+            credit = _ar_move_cell_ll(
+                cell_ll_state, slot_new, slot[col, t_new], bare[col], label,
+                ll_change_log[t_new, w, b], prop_counts[1][t_new, w, b], xp)
+        for arr in (ll_change_log, prop_counts[1], acc_counts[1]):
+            arr[t_new, w, b] = arr[t_old, w, b]
+        if credit is not None:
+            ll_change_log[t_new, w, b] = xp.where(
+                slot_new < 0, credit, ll_change_log[t_new, w, b])
+        for table in (carrier, cached, occupied, scorable, frozen, ar_slot):
+            table[col, t_new] = table[col, t_old]
+        if places is not None:
+            places.held = np.take_along_axis(places.held, _to_numpy(came_from), axis=1)
+        rows = carrier[col, t_new]
+        has = rows >= 0
+        rows = rows[has]
+        t_i[rows] = t_new[has].astype(t_i.dtype)
+        beta[rows] = band_temps[b_i[rows], t_i[rows]]
         return n_acc
 
-    def _vertical_swap_sweep_all_rungs(
-            self, band_sorter, band_temps, t_i, w_i, b_i, slots, beta,
-            ll_ref, ll_change_log, prop_counts, acc_counts, cell_ll_state,
-            parity, ar, census=None, cell_ll_base=None):
-        """ONE vertical sweep over EVERY rung of each column. Accepted count.
+    def _vertical_cap_veto(self, swap_census, w_col, b_col, census):
+        """The tempering cap gate as the ``veto`` of :func:`_vert_ladder_pass`.
 
-        The all-rungs half of :meth:`_vertical_swap_sweep`, implementing
-        ``docs/superpowers/specs/2026-09-25-vertical-swap-all-rungs-design.md``
-        (user: "even if it does not have a source in that band it has a
-        total likelihood ... It still holds a total likelihood and should
-        get swapped accordingly").
+        A swap trades EVERY source of both (temp, walker, band) cells. While
+        cap cells were ALIGNED with sub-bands that moved a cell's whole
+        contents and occupancy transferred exactly. STAGGERING splits a band
+        across two cells, so "a swap down from two neighbouring sub-bands" can
+        load two sources into one straddling cell (user diagnosis 2026-08-30).
 
-        DELIBERATELY A SEPARATE METHOD. The picked-row sweep is the stock
-        default and the hottest code in the move; this path is opt-in
-        (``GB_TEMPER_ALL_RUNGS``, code default off) and must not be able to
-        perturb it even by a refactor. Nothing here is shared by mutation --
-        the two read the same state and use the same sorter primitives.
-        (The 9mo / 12mo launchers export ``GB_TEMPER_ALL_RUNGS=1``: there
-        THIS is the vertical sweep every GB block runs, at the
-        ``GB_TEMPER_VERTICAL_AT_REFIT`` cadence, with
-        ``GB_VERT_EXACT_PRICE=0``.)
+        SEARCH-ONLY, and deliberately so: the RJ ``-inf`` cap is a PROPOSAL
+        veto on birth rows, not a prior, and the swap ratio is pure likelihood
+        -- so the cap was never in the swap's target and this ADDS a
+        constraint. Admissible because search does not need detailed balance;
+        inert in PE, where every cap is disarmed.
 
-        WHAT THIS BUYS. A column's cell can now be swapped against a rung
-        holding NO picked source, so a cold cell whose whole model is
-        net-harmful against the bare slab is evicted upward:
-        ``paccept = -(b_cold - b_hot) * <the cell's add-lnL>``. That is the
-        eviction route recorded as missing in
-        ``project_sole_occupant_swap_gap``.
-
-        ``ar`` is the block's all-rung state:
-        ``(cols, carrier, occupied, cached, scorable, frozen, ar_slot)``
-        (``frozen``: price this rung from the cache; ``ar_slot``: the buffer
-        slot of each rung, ``-1`` when not resident; all per-(column, rung)
-        arrays are permuted on accept). ``carrier`` is the
-        single source of truth for which rung is scored live -- the spec's
-        disjointness guard -- and a host-side uniqueness assert on the
-        relabel source set backs it up, because
-        ``exchange_cell_labels_batch`` would otherwise map a duplicated
-        cell's rows to one arbitrary destination with ``GB_INDEX_ASSERTS``
-        off in production.
-
-        Two hazards from the audit are handled here:
-
-        * empty<->empty pairs are dropped by :func:`_vert_all_rung_pairs`
-          (identical ``L`` gives ``paccept == 0.0``, which ``acc =
-          paccept >= log u`` accepts unconditionally and which would drive
-          the measured per-band acceptance to ~1 and collapse the ladder);
-        * ``cell_ll_state`` is re-pointed ONE-SIDED when a partner has no
-          slot: ``spec`` follows the model, ``ll0/led0/rep0`` do not. A
-          two-sided swap is wrong with one side absent and a no-op credits
-          the wrong cell (verified against ``_cell_ll_finalize``). When both
-          rungs are resident the brackets are traded two-sided
-          (:func:`_ar_trade_cell_ll`), and the one-sided remainder is
-          counted in the census (``one_sided_bracket``).
-
-        Unscorable pairs (either total not obtainable from the block's own
-        measurements) are dropped and counted (``unscorable``). Uniforms
-        come from ``_temper_rng``.
+        ``swap_census`` is built ONCE PER BLOCK by the caller and carried
+        forward here (:meth:`_cap_swap_apply`), pair step by pair step. Never
+        rebuild it per sweep: it walks ~5.5 M sorter rows, and that was an OOM.
 
         Args:
-            band_sorter (BandSorter): The propose's sorter; accepted cells
-                exchange their labels in it.
-            band_temps (xp.ndarray): Inverse temperatures, indexed
-                ``[band, temp]``.
-            t_i (xp.ndarray): Temperature label per block row (carrier rows
-                updated in place).
-            w_i (xp.ndarray): Walker index per block row.
-            b_i (xp.ndarray): Band index per block row.
-            slots (xp.ndarray): Buffer slot per block row.
-            beta (xp.ndarray): Per-row inverse temperature (updated in place).
-            ll_ref (xp.ndarray): Per-row add-delta of the current point.
-            ll_change_log (xp.ndarray): ``(ntemps, nwalkers, num_bands)``
-                ledger; swapped cells trade entries.
-            prop_counts (xp.ndarray): ``(2, ntemps, nwalkers, num_bands)``;
-                row 1 trades entries.
-            acc_counts (xp.ndarray): Same shape; row 1 trades entries.
-            cell_ll_state (dict or None): Cell-ll bracket state.
-            parity (int): Parity of the cold rung paired in this sweep.
-            ar (tuple): The all-rung state above.
-            census (dict, optional): Block census. Default ``None``.
-            cell_ll_base (xp.ndarray): Per-row source-free slab likelihood.
-                Required despite the ``None`` default.
+            swap_census (tuple): The :meth:`_cap_swap_census` tuple.
+            w_col (xp.ndarray): Walker of each column.
+            b_col (xp.ndarray): Band of each column.
+            census (dict or None): Block census (``cap_vetoed``).
 
         Returns:
-            int: Number of accepted swaps.
-
-        Raises:
-            ValueError: When ``cell_ll_base`` is ``None``.
-            RuntimeError: When the accepted pairs name a duplicate cell
-                (refuses a half-applied relabel).
+            callable: ``(t_cold, accepted) -> accepted``.
         """
-        # Checked BEFORE touching any instance state: the ratio is
-        # meaningless without whole-cell totals, and failing here rather
-        # than partway through keeps the block's state untouched.
-        if cell_ll_base is None:
-            raise ValueError(
-                f"{type(self).__name__}: _vertical_swap_sweep_all_rungs "
-                "needs cell_ll_base -- the ratio compares whole-cell "
-                "totals; ll_ref alone is an add-delta against DIFFERENT "
-                "residuals.")
-        xp = self.xp
-        cols, carrier, occupied, cached, scorable, frozen, ar_slot = ar
-        ci, t_c, t_h = _vert_all_rung_pairs(
-            carrier, occupied, parity, int(self.ntemps), xp)
-        if int(ci.shape[0]) == 0:
-            return 0
-        # Drop what cannot be priced rather than guessing a total.
-        ok = scorable[ci, t_c] & scorable[ci, t_h]
-        if census is not None:
-            census["unscorable"] = census.get("unscorable", 0) + int(
-                (~ok).sum())
-        ci, t_c, t_h = ci[ok], t_c[ok], t_h[ok]
-        if int(ci.shape[0]) == 0:
-            return 0
+        def veto(t_cold, accepted):
+            t_c = self.xp.full_like(w_col, t_cold)
+            t_h = t_c + 1
+            try:
+                ok = self._swap_cap_ok(swap_census, t_h, w_col, t_c, w_col, b_col)
+                n_vetoed = int((accepted & ~ok).sum())
+                if n_vetoed and census is not None:
+                    census["cap_vetoed"] = census.get("cap_vetoed", 0) + n_vetoed
+                accepted = accepted & ok
+                self._cap_swap_apply(
+                    swap_census, t_h, w_col, t_c, w_col, b_col, accepted)
+            except Exception as exc:  # never break a sweep on the gate
+                logger.warning(
+                    "[GB_CAP_TEMPER %s] vertical swap cap gate skipped: %r",
+                    self.name, exc)
+            return accepted
 
-        w_hc = (cols[ci] // int(self.num_bands)).astype(t_i.dtype)
-        b_hc = (cols[ci] % int(self.num_bands)).astype(t_i.dtype)
-        L_c = _vert_all_rung_L(carrier, cached, cell_ll_base, ll_ref,
-                               ci, t_c, xp, frozen=frozen)
-        L_h = _vert_all_rung_L(carrier, cached, cell_ll_base, ll_ref,
-                               ci, t_h, xp, frozen=frozen)
-        b_cold = band_temps[b_hc, t_c]
-        b_hot = band_temps[b_hc, t_h]
-        paccept = (b_cold - b_hot) * (L_h - L_c)
-        if census is not None:
-            census["proposed"] += int(paccept.shape[0])
-            _nr = len(census["prop_by_rung"])
-            _pr = xp.bincount(t_c, minlength=_nr)[:_nr]
-            census["prop_by_rung_dev"] = (
-                _pr.astype(xp.int64) if census.get("prop_by_rung_dev") is None
-                else census["prop_by_rung_dev"] + _pr)
-            _pbr = xp.bincount(
-                b_hc.astype(xp.int64) * _nr + t_c.astype(xp.int64),
-                minlength=int(self.num_bands) * _nr,
-            )[: int(self.num_bands) * _nr].reshape(int(self.num_bands), _nr)
-            census["prop_by_bandrung_dev"] = (
-                _pbr.astype(xp.int64)
-                if census.get("prop_by_bandrung_dev") is None
-                else census["prop_by_bandrung_dev"] + _pbr)
-
-        u = self._temper_rng.random(int(paccept.shape[0]))
-        acc = paccept >= xp.log(xp.asarray(u))
-        acc_idx = xp.where(acc)[0]
-        n_acc = int(acc_idx.shape[0])
-        if n_acc == 0:
-            return 0
-        ci, t_c, t_h = ci[acc_idx], t_c[acc_idx], t_h[acc_idx]
-        w_hc, b_hc = w_hc[acc_idx], b_hc[acc_idx]
-        if census is not None:
-            census["accepted"] += n_acc
-            _nr = len(census["acc_by_rung"])
-            _ar_ = xp.bincount(t_c, minlength=_nr)[:_nr]
-            census["acc_by_rung_dev"] = (
-                _ar_.astype(xp.int64) if census.get("acc_by_rung_dev") is None
-                else census["acc_by_rung_dev"] + _ar_)
-            _abr = xp.bincount(
-                b_hc.astype(xp.int64) * _nr + t_c.astype(xp.int64),
-                minlength=int(self.num_bands) * _nr,
-            )[: int(self.num_bands) * _nr].reshape(int(self.num_bands), _nr)
-            census["acc_by_bandrung_dev"] = (
-                _abr.astype(xp.int64)
-                if census.get("acc_by_bandrung_dev") is None
-                else census["acc_by_bandrung_dev"] + _abr)
-
-        # --- sorter: every source of both cells trades its temperature ---
-        spec_h = band_sorter.get_special_band_index(t_h, w_hc, b_hc)
-        spec_c = band_sorter.get_special_band_index(t_c, w_hc, b_hc)
-        # DISJOINTNESS, asserted. ``searchsorted(side="left")`` inside
-        # exchange_cell_labels_batch maps a duplicated source cell to ONE
-        # arbitrary destination -- a half-applied relabel that
-        # GB_INDEX_ASSERTS (off in production) would have caught and the
-        # block-end special_index_check can pass anyway.
-        # O(n) SCATTER, NOT A SORT (2026-09-27). This used to be
-        # ``int(xp.unique(_src).shape[0]) != int(_src.shape[0])``: an
-        # O(n log n) device sort plus TWO device->host syncs, executed
-        # unconditionally on every accepted sweep, every repeat, every
-        # block -- with the GPUs measured at 45-50% utilisation and 120 W,
-        # stalls of this kind are what the iteration is actually made of.
-        #
-        # SAME PREDICATE, exactly. A cell is identified by its
-        # ``(temperature, walker, band)`` triple and ``spec`` is a pure
-        # function of that triple, so the source set has a duplicate iff
-        # the triples do. Scattering True into a flat key space and
-        # counting the marks gives the distinct count directly:
-        # duplicates collapse on write, so ``seen.sum()`` equals the
-        # number of entries iff every entry was distinct.
-        #
-        # The key space is ``ntemps * nwalkers * num_bands`` -- 118,272
-        # bools on the 6mo grid, allocated per call and trivially cheap
-        # next to the 5.5 M-row sorter this sweep already walks.
-        #
-        # STILL ONE SYNC, AND STILL BEFORE THE RELABEL. The raise has to
-        # happen before ``exchange_cell_labels_batch`` or the
-        # half-applied relabel this guard exists to prevent has already
-        # landed, so the check cannot be deferred to a batched end-of-
-        # block flush. One sync instead of two, and no sort.
-        # ``nwalkers`` is taken from the SORTER, not from the move: it is
-        # the value ``pack_special_index`` itself uses, and under the
-        # walker-block layout the move's own count can differ. Same
-        # source, same map, provably same predicate.
-        _nt_k = int(self.ntemps)
-        _nw_k = int(band_sorter.nwalkers)
-        _nb_k = int(self.num_bands)
-        _key = ((xp.concatenate([t_h, t_c]).astype(xp.int64) * _nw_k
-                 + xp.concatenate([w_hc, w_hc]).astype(xp.int64)) * _nb_k
-                + xp.concatenate([b_hc, b_hc]).astype(xp.int64))
-        _seen = xp.zeros(_nt_k * _nw_k * _nb_k, dtype=xp.bool_)
-        _seen[_key] = True
-        if int(_seen.sum()) != int(_key.shape[0]):
-            raise RuntimeError(
-                f"{self.name}: all-rung vertical sweep produced a duplicate "
-                "source cell; parity selection or the carrier table is "
-                "inconsistent. Refusing a half-applied relabel.")
-        band_sorter.exchange_cell_labels_batch(
-            spec_h, t_h, w_hc, spec_c, t_c, w_hc, bands=b_hc)
-
-        # --- per-cell ledgers follow the MODEL, so they trade too ---
-        for arr in (ll_change_log, prop_counts[1], acc_counts[1]):
-            tmp = arr[t_h, w_hc, b_hc].copy()
-            arr[t_h, w_hc, b_hc] = arr[t_c, w_hc, b_hc]
-            arr[t_c, w_hc, b_hc] = tmp
-
-        # --- the all-rung cache follows the model too (spec step 6) ------
-        # This is what keeps the design at ONE measurement per block: an
-        # accepted swap is a pure relabel, so the totals simply change
-        # places. carrier and cached move TOGETHER or _vert_all_rung_L
-        # would read a live row's total out of the stale cache.
-        _cr_h = carrier[ci, t_h].copy()
-        carrier[ci, t_h] = carrier[ci, t_c]
-        carrier[ci, t_c] = _cr_h
-        _cd_h = cached[ci, t_h].copy()
-        cached[ci, t_h] = cached[ci, t_c]
-        cached[ci, t_c] = _cd_h
-        _oc_h = occupied[ci, t_h].copy()
-        occupied[ci, t_h] = occupied[ci, t_c]
-        occupied[ci, t_c] = _oc_h
-        _sc_h = scorable[ci, t_h].copy()
-        scorable[ci, t_h] = scorable[ci, t_c]
-        scorable[ci, t_c] = _sc_h
-        # FROZEN moves with the model too, and it MUST: the flag says
-        # "price this rung from the cache", the cache entry has just
-        # changed places, and leaving the flag behind would price the
-        # arriving LIVE row from a cache slot that now holds someone
-        # else's total -- silently, and only for pairs where exactly one
-        # side was frozen.
-        _fz_h = frozen[ci, t_h].copy()
-        frozen[ci, t_h] = frozen[ci, t_c]
-        frozen[ci, t_c] = _fz_h
-        # The rung -> slot map permutes with everything else: after the
-        # relabel, the cell CALLED rung t_c is the one whose sources sit
-        # in the slot that used to be rung t_h's.
-        _sl_h = ar_slot[ci, t_h].copy()
-        ar_slot[ci, t_h] = ar_slot[ci, t_c]
-        ar_slot[ci, t_c] = _sl_h
-
-        # --- cell-ll bookkeeping: TWO-SIDED re-point (hazard 3) ----------
-        # Each swapped rung's slot now claims that rung's label. ll0/led0/
-        # rep0 stay put: _cell_ll_finalize credits
-        # ll_change_log[spec] = led0 + (lls - ll0), i.e. ledger-at-open plus
-        # the realized slab delta, to whatever label the slot now claims --
-        # and ll_change_log was already traded above.
-        #
-        # ⚠ WHY BOTH SIDES. This used to relabel CARRIER slots only, on
-        # the premise that "a partner with no slot has no second bracket".
-        # 1cde08f1 falsified it: the measured path prices RESIDENT
-        # non-carrier cells (empty dead-row cells, occupied-but-unpicked
-        # cells) and _cell_ll_open brackets EVERY active slot, not just
-        # carriers. So slot A (carrier, label X) re-pointed to Y while
-        # resident slot B still said Y -- at finalize both credited Y and
-        # X got no realized credit at all, off by a whole slab delta and
-        # scaling with accepted-swap volume. Measured on 6mo v9:
-        # [GB_ORTHO_LL] rj_warm_search median 0.020 (job 643, feature off)
-        # -> 29.7 (654) -> 437.8 (655), against a 0.05 tolerance, with
-        # vgb_pe flat at 4e-8 as the control.
-        #
-        # A TRULY non-resident partner (ar_slot < 0) still gets the
-        # one-sided treatment, and that remains correct: no second
-        # bracket exists to relabel.
-        if cell_ll_state is not None:
-            st = cell_ll_state
-            # carrier and ar_slot have ALREADY been permuted, so the cell
-            # now called rung t_h is the one that was on t_c.
-            _s_c = _ar_slot_of_rung(carrier[ci, t_c], ar_slot[ci, t_c],
-                                    slots, xp)
-            _s_h = _ar_slot_of_rung(carrier[ci, t_h], ar_slot[ci, t_h],
-                                    slots, xp)
-            _both = (_s_c >= 0) & (_s_h >= 0)
-            if bool(_both.any()):
-                # BOTH brackets exist -> the picked-row sweep's trade.
-                _ar_trade_cell_ll(st, _s_c[_both], _s_h[_both], xp)
-            # ONE-SIDED REMAINDER. A truly non-resident partner has no
-            # bracket to trade with, so the surviving slot keeps its own
-            # ll0/led0 and its credit is short by the swap jump. We fix
-            # the LABEL (two slots must never claim one) and COUNT the
-            # rest rather than guessing a baseline for a cell that was
-            # never opened. Documented residual, not a silent one: it is
-            # bounded by the non-resident fraction, which is itself the
-            # open structural gap (rungs that never became scheduler
-            # cells; see _vert_all_rung_cached).
-            _one = _s_c >= 0
-            _one = _one != (_s_h >= 0)
-            if bool(_one.any()):
-                if census is not None:
-                    census["one_sided_bracket"] = census.get(
-                        "one_sided_bracket", 0) + int(_one.sum())
-                a = st.get("spec")
-                if a is not None:
-                    for _t_new in (t_h, t_c):
-                        _ar_repoint_cell_ll(
-                            a, carrier[ci, _t_new], ar_slot[ci, _t_new],
-                            slots,
-                            band_sorter.get_special_band_index(
-                                _t_new, w_hc, b_hc),
-                            xp)
-
-        # --- block-row labels + the beta they imply (carriers only) ------
-        for _t_new in (t_h, t_c):
-            rows = carrier[ci, _t_new]
-            m = rows >= 0
-            if bool(m.any()):
-                r = rows[m]
-                t_i[r] = _t_new[m].astype(t_i.dtype)
-                beta[r] = band_temps[b_i[r], t_i[r]]
-        return n_acc
+        return veto
 
     def _free_inmodel_batch_pools(self, model, where: str) -> None:
         """Return CuPy's cached free blocks to the driver between sub-blocks.
@@ -21443,8 +21501,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         dies with the in-model phase: nothing is stashed on ``self``.
         That matters for three separate reasons --
 
-        * GB has no mid-iteration checkpoint hooks (the finest resume point
-          is the enclosing ``GFCombineMove`` boundary), so anything that
+        * a run resumes from the last stored row, so anything that
           survived a propose would come back stale after a restart;
         * band units partition the bands, so a column from unit *k* is not
           even a candidate in unit *k+1* -- carried state would be dead
@@ -21709,20 +21766,19 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         :meth:`_ensure_proposal_tables` on the propose's first block), the
         reference add-delta and prior, the observable rho snapshot and eigen
         table, and the sig-het trust gate; with vertical swaps on, also the
-        source-free slab base, the all-rungs state and the deferred
-        cell-label window.
+        source-free slab base, the table of the ladders' cells and the
+        deferred cell-label window.
 
         Each repeat, per parity half (two walker-parity halves for VGB's
         sequential red-blue repeats, else one): :meth:`in_model_proposal`,
         the pre-score gate chain (f0 window, trust gate, cap drift-gate
         veto), ONE scoring call, the opt-SNR prior clamp, the MH test at the
         row's ``beta`` and masked accept writes. Then the sig-het reference
-        refresh every ``sighet_refresh_every`` repeats, the vertical sweep
-        (:meth:`_vertical_swap_sweep_all_rungs` or
-        :meth:`_vertical_swap_sweep`; under ``GB_TEMPER_VERTICAL_AT_REFIT``
-        with sig-het active only on refresh repeats, plus one sweep at block
-        open), and, with ``converge``, the per-row freeze and early-exit
-        poll.
+        refresh every ``sighet_refresh_every`` repeats, the vertical sweep, a
+        full pass down every ladder (:meth:`_vertical_swap_sweep`; under
+        ``GB_TEMPER_VERTICAL_AT_REFIT`` with sig-het active only on refresh
+        repeats, plus one sweep at block open), and, with ``converge``, the
+        per-row freeze and early-exit poll.
 
         Block close: flush the label window, fold the per-kind accept
         counts into ``_im_kind_counts``, re-base the buffer and scheduler
@@ -21851,6 +21907,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             int(num_repeats) if num_repeats is not None
             else int(self.num_repeat_proposals)
         )
+        self._block_repeats = n_rep
         # Cold-chain proposal tables (friends + info-matrix Cholesky) are
         # built HERE, on the first in-model block of the proposal: that point
         # is after this iteration's first RJ step, so the tables describe the
@@ -22058,7 +22115,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # evaluation just above. Vectorized once per block; the repeat
         # loop compares candidates against ``trust_dlna[sl]``.
         trust_dlna = trust_dphase = None
-        if anchor_phys is not None:
+        _gate_random = getattr(self, "sighet_gate_center", "start") == "random"
+        if anchor_phys is not None and _gate_random:
+            anchor_phys = self._sighet_gate_around(anchor_phys, trust_Tobs)
+            trust_dlna = cp.full(len(ids), self.sighet_trust_dlna)
+            trust_dphase = cp.full(len(ids), self.sighet_trust_dphase_max)
+        elif anchor_phys is not None:
             trust_dlna = self._sighet_trust_dlna_vec(buffer_obj, len(ids))
             trust_dphase = self._sighet_trust_dphase_vec(buffer_obj, len(ids))
         # Trust-gate census. The gate writes -inf into ``new_logp``, which is
@@ -22224,43 +22286,16 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                         f"{int(_vert_base.shape[0])} values for "
                         f"{int(slots.shape[0])} block slots."
                     )
-        # ---- ALL-RUNGS VERTICAL SWAP state (GB_TEMPER_ALL_RUNGS, off) ---
-        # (code default off; the 9mo / 12mo launchers export 1.)
-        # Built here, in the same BLOCK scope as _vert_base and for the same
-        # reason: the parent plane is frozen between the removal above and
-        # the write-back, so a non-resident cell's total is a block
-        # constant. Per-propose caching would be WRONG -- a later RJ round
-        # can birth or kill in an unpicked cell.
-        _ar_state = None
-        if _vert_on and _vert_all_rungs_on() and int(t_i.shape[0]) > 0:
+        # The table of cells the sweeps work on, in the same BLOCK scope, and the
+        # sources on every rung: births and deaths happen between the blocks.
+        _ar_state = _places = None
+        if _vert_on:
             with _tspan(tm, "inmodel_vertical_allrung_setup"):
-                _ali = band_sorter.inds
-                _sb = band_sorter.special_band_inds[_ali]
-                _uni, _cnt = xp.unique(_sb, return_counts=True)
-
-                def _alive_counts(_q, _u=_uni, _c=_cnt):
-                    """Alive sources per packed special. Whole-sorter, so it
-                    sees the UNPICKED sources the block cannot."""
-                    if int(_u.shape[0]) == 0:
-                        return xp.zeros(_q.shape, dtype=xp.int64)
-                    _j = xp.clip(xp.searchsorted(_u, _q), 0,
-                                 int(_u.shape[0]) - 1)
-                    return xp.where(_u[_j] == _q, _c[_j], 0)
-
-                _cols, _carrier, _occ, _nal = _vert_all_rung_tables(
-                    t_i, w_i, b_i, int(self.ntemps), int(self.nwalkers),
-                    int(self.num_bands), _alive_counts, xp)
-                _cached, _scor, _ar_slot = _vert_all_rung_cached(
-                    _cols, _carrier, _occ, _nal, _vert_base,
-                    t_i, w_i, b_i, int(self.num_bands), xp,
-                    buffer_obj=buffer_obj, scheduler=scheduler,
-                    nwalkers=int(band_sorter.nwalkers))
-                # FROZEN table: which rungs are priced from ``_cached``
-                # rather than from their live arrays. Starts all-False;
-                # rows move into it as they converge (see _ar_freeze_rows).
-                _ar_frozen = xp.zeros(_carrier.shape, dtype=bool)
-                _ar_state = (_cols, _carrier, _occ, _cached, _scor,
-                             _ar_frozen, _ar_slot)
+                _alive = self._alive_per_cell(band_sorter)
+                _ar_state = self._vertical_block_table(
+                    band_sorter, buffer_obj, scheduler, slots, t_i, w_i, b_i, alive=_alive)
+                _places = self._free_places(band_sorter, _alive, _ar_state[0])
+                self._vertical_note_wanted(_vert_census, _ar_state[2])
         # NOTE(vertical ll audit): the ratio reads ``ll_ref`` -- the cell
         # ll WITH its picked source in. Do NOT audit that against
         # ``band_likelihoods`` mid-block: that measures the slab with the
@@ -22306,6 +22341,16 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     curr[sel], slots[sel], slots[sel], N_vals[sel],
                     leaf_inds=l_i[sel])
             return out
+
+        def _vert_sweep():
+            """One vertical pass at the rows' current state; accepted swaps."""
+            price = _vert_price()
+            with _tspan(tm, "inmodel_vertical_swap"):
+                return self._vertical_swap_sweep(
+                    band_sorter, band_temps, t_i, w_i, b_i, slots, beta,
+                    price, ll_change_log, prop_counts, acc_counts,
+                    cell_ll_state, _ar_state, census=_vert_census,
+                    swap_census=_swap_cens, cell_ll_base=_vert_base, places=_places)
 
         # Device-resident accept-chain state (flushed ONCE per block in
         # ``imr_accept_flush`` below): per-proposal-kind counters
@@ -22370,30 +22415,20 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         #     the cap census (_cap_drift_gate_setup) are built ABOVE this
         #     line, and the cap census is a documented block-start snapshot
         #     that a vertical swap already does not update.
-        # Every cell a sweep can name is a block row's label, and the
-        # block's rows only ever trade labels among themselves, so the
-        # block's own cells are the exact universe.
+        # Every cell a sweep can name is a rung of one of the block's
+        # columns, so these are the exact universe.
         _cell_window = False
         if _vert_on and self._inmodel_labels_deferrable:
-            _win_spec = band_sorter.get_special_band_index(t_i, w_i, b_i)
-            if _ar_state is not None:
-                # WIDEN TO EVERY RUNG OF EVERY COLUMN (spec step 2). With
-                # GB_CELL_LABEL_DEFERRED on (the default), naming a cell
-                # outside the window is a programming error raised at the
-                # flush -- and the all-rungs sweep relabels cells that hold
-                # no picked row, which by definition are not in the
-                # picked-row window. Without this every such run raises.
-                _cols_a, _carrier_a = _ar_state[0], _ar_state[1]
-                _nc = int(_cols_a.shape[0])
-                _tt = xp.arange(int(self.ntemps), dtype=xp.int64)
-                _w_of = (_cols_a // int(self.num_bands)).astype(xp.int64)
-                _b_of = (_cols_a % int(self.num_bands)).astype(xp.int64)
-                _win_spec = pack_special_index(
-                    xp.broadcast_to(_tt[None, :], (_nc, int(self.ntemps))),
-                    xp.broadcast_to(_w_of[:, None], (_nc, int(self.ntemps))),
-                    xp.broadcast_to(_b_of[:, None], (_nc, int(self.ntemps))),
-                    int(self.nwalkers),
-                ).reshape(-1)
+            # EVERY rung, not only those of the picked rows: naming a cell
+            # outside the window is a programming error raised at the
+            # flush, and a sweep over all rungs relabels cells that hold no
+            # picked row.
+            _w_of = (_ar_state[0] // int(self.num_bands)).astype(xp.int64)
+            _b_of = (_ar_state[0] % int(self.num_bands)).astype(xp.int64)
+            _win_spec = pack_special_index(
+                xp.arange(int(self.ntemps), dtype=xp.int64)[None, :],
+                _w_of[:, None], _b_of[:, None], int(self.nwalkers),
+            ).reshape(-1)
             _cell_window = band_sorter.begin_cell_label_window(_win_spec)
 
         # ---- CONVERGENCE-DRIVEN polish state (None = mode off) ----------
@@ -22468,25 +22503,14 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # one moment in the block when every row's reference is exact.
         # Cost is one sweep. Preferred over letting the tick fire on the
         # final repeat, which would also buy a refit nothing then uses.
+        #
+        # A SWEEP IS A FULL PASS, every pair from the hottest down to
+        # (0, 1). Until 2026-12-30 it took every second pair, and this one
+        # always the same: a block of 25 repeats never tried the others, and
+        # rungs 2 and up could not reach the cold chain.
         if _vert_on and _vert_at_refit and sighet_active and _half_pre:
             _vert_sweeps += 1
-            _px = _vert_price()
-            with _tspan(tm, "inmodel_vertical_swap"):
-                if _ar_state is not None:
-                    _n0 = self._vertical_swap_sweep_all_rungs(
-                        band_sorter, band_temps, t_i, w_i, b_i, slots,
-                        beta, _px, ll_change_log, prop_counts,
-                        acc_counts, cell_ll_state, 0, _ar_state,
-                        census=_vert_census, cell_ll_base=_vert_base,
-                    )
-                else:
-                    _n0 = self._vertical_swap_sweep(
-                        band_sorter, band_temps, t_i, w_i, b_i, slots,
-                        beta, _px, ll_change_log, prop_counts,
-                        acc_counts, cell_ll_state, 0,
-                        census=_vert_census, swap_census=_swap_cens,
-                        cell_ll_base=_vert_base,
-                    )
+            _n0 = _vert_sweep()
             if _n0:
                 _vert_acc += _n0
                 _half_pre = _build_half_pre()
@@ -23018,7 +23042,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     # The re-basing get_add_ll above stashed h_h for the
                     # refreshed subset, so the SNR-scaled gate re-anchors
                     # from the same call.
-                    if anchor_phys is not None:
+                    if anchor_phys is not None and not _gate_random:
                         anchor_phys = self._sighet_anchor_phys(ref_track, l_i)
                         trust_dlna[far] = self._sighet_trust_dlna_vec(
                             buffer_obj, int(far.sum()))
@@ -23029,6 +23053,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                         f"{int(far.sum())}/{len(ids)} sources at repeat "
                         f"{move_i + 1}."
                     )
+                # A new region for every source, not only for those that got a
+                # new reference: which ones do depends on where they are.
+                if anchor_phys is not None and _gate_random:
+                    anchor_phys = self._sighet_gate_around(
+                        self._sighet_anchor_phys(curr, l_i), trust_Tobs)
 
           # ---- VERTICAL band-temperature swaps, once per repeat ----
           # ORDER MATTERS, and more so since v4 armed the refresh on ALL
@@ -23045,9 +23074,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
           # block-constant source-free slab term plus the picked source's
           # add-delta -- see the sweep docstring for the algebra); ll_ref
           # alone is an add-delta against a residual that differs between
-          # the two cells. Alternating parity of the cold rung keeps every
-          # row in at most one pair per sweep while still visiting the
-          # whole ladder.
+          # the two cells. One sweep is a full pass over all pairs, from
+          # the hottest down to (0, 1).
           # AT-REFIT GATE. Only skips when sig-het is the active engine:
           # an exact-reference engine never refreshes, so applying it
           # there would silently stop vertical swapping altogether.
@@ -23055,23 +23083,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
               _vert_at_refit and sighet_active and not _refit_this_repeat)
           if _vert_now:
               _vert_sweeps += 1
-              _px = _vert_price()
-              with _tspan(tm, "inmodel_vertical_swap"):
-                  if _ar_state is not None:
-                      _n = self._vertical_swap_sweep_all_rungs(
-                          band_sorter, band_temps, t_i, w_i, b_i, slots,
-                          beta, _px, ll_change_log, prop_counts,
-                          acc_counts, cell_ll_state, move_i % 2, _ar_state,
-                          census=_vert_census, cell_ll_base=_vert_base,
-                      )
-                  else:
-                      _n = self._vertical_swap_sweep(
-                          band_sorter, band_temps, t_i, w_i, b_i, slots,
-                          beta, _px, ll_change_log, prop_counts,
-                          acc_counts, cell_ll_state, move_i % 2,
-                          census=_vert_census, swap_census=_swap_cens,
-                          cell_ll_base=_vert_base,
-                      )
+              _n = _vert_sweep()
               if _n:
                   _vert_acc += _n
                   # t_i / beta changed -> the hoisted per-half gathers are
@@ -23338,23 +23350,23 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 # base the map from the rows' FINAL labels: one setter call
                 # per block, slot metadata unchanged (walker and band of
                 # every slot are the same, only the temperature moved).
-                _spec_final = band_sorter.get_special_band_index(t_i, w_i, b_i)
-                _rb_slots, _rb_specs = slots, _spec_final
-                if _ar_state is not None:
-                    # ALL-RUNGS: resident NON-CARRIER cells swap too, and
-                    # their slots must follow the model as well -- see
-                    # _ar_rebase_slot_labels (2026-10-04). The scheduler's
-                    # relabel is a permutation and needs BOTH sides of
-                    # every swap in one call.
-                    _rb_slots, _rb_specs = _ar_rebase_slot_labels(
-                        _ar_state, slots, _spec_final,
-                        band_sorter.get_special_band_index,
-                        int(self.num_bands), xp)
+                # Resident cells WITHOUT a picked row swap too, and their
+                # slots must follow the model as well -- see
+                # _ar_rebase_slot_labels (2026-10-04). The scheduler's
+                # relabel is a permutation and needs ALL cells of a pass in
+                # one call.
+                _rb_slots, _rb_specs = _ar_rebase_slot_labels(
+                    _ar_state, slots,
+                    band_sorter.get_special_band_index(t_i, w_i, b_i),
+                    band_sorter.get_special_band_index,
+                    int(self.num_bands), xp)
                 if hasattr(buffer_obj, "update_special_indices"):
                     buffer_obj.update_special_indices(_rb_specs, inds_fill=_rb_slots)
                 if scheduler is not None and hasattr(scheduler, "relabel_slots"):
                     scheduler.relabel_slots(_rb_slots, _rb_specs)
                 _assert_active_slot_labels_unique(scheduler, self.name, xp)
+                if _places is not None and self._births_follow():
+                    self._even_out_the_places(band_sorter, _places.n - _places.n_at_start)
             _cn = _vert_census
             self._vertical_census_flush(_cn)
             # Bank this block's per-(band, rung) counts. The banked total is
@@ -23410,11 +23422,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             # cells co-resident, which is what GB_TEMPER_CELL_ORDER buys.
             # Low availability here means the ordering is not delivering and
             # the acceptance rate below is measured on a tiny sample.
+            # EVERY pair is printed, 0/0 too: a pair left out of this line is
+            # left out of every plot made from it.
             _rungs = "; ".join(
                 f"T{i}-T{i+1}: {int(a)}/{int(p)}"
                 for i, (a, p) in enumerate(
                     zip(_cn["acc_by_rung"], _cn["prop_by_rung"]))
-                if p > 0
             )
             logger.info(
                 f"[GB_VERT {self.name}] order={getattr(self, 'temper_cell_order', '?')} "
@@ -23423,25 +23436,19 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 f"{_cn['sweeps']} sweeps) | proposed {_cn['proposed']} "
                 f"accepted {_cn['accepted']} ({100.0 * _rate:.1f}%) over "
                 f"{_n_done} repeats x {len(ids)} sources "
-                f"({_vert_sweeps} sweep(s)) "
                 f"({_vert_sweeps} sweep(s)) | "
                 f"cap-vetoed {int(_cn.get('cap_vetoed', 0))}"
                 f"{'' if _swap_cens is not None else ' (gate off)'} | "
                 + (
                     f"ALL-RUNGS on, {int(_cn.get('unscorable', 0))} pair(s) "
                     f"dropped as unpriceable, "
+                    f"{int(_cn.get('empty_pairs', 0))} of two empty cells "
+                    f"(nothing to swap, not counted as proposed), "
                     f"{int(_cn.get('frozen_cached', 0))} frozen rung(s) "
-                    f"priced from cache, "
-                    # Counted since 7b99f99b but never printed, so the
-                    # one remaining known-short credit path was
-                    # invisible. These are accepted swaps whose partner
-                    # had NO cell-ll bracket to trade with, so their
-                    # credit is short by that swap's jump.
-                    f"{int(_cn.get('one_sided_bracket', 0))} one-sided "
-                    f"bracket(s) | "
-                    if _ar_state is not None else ""
+                    f"priced from cache | "
+                    if _vert_all_rungs_on() else ""
                 )
-                + f"per rung pair -- {_rungs or 'none'}"
+                + f"per rung pair -- {_rungs}"
             )
 
 
@@ -23460,7 +23467,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 f"(dlnA {int(_tn[0])}, dphase {int(_tn[1])}; "
                 f"dphase gate=[{float(trust_dphase.min()):.3g}.."
                 f"{float(trust_dphase.max()):.3g}] rad, "
-                f"C_phase={self.sighet_trust_phase_c:g})"
+                + ("random centre)" if _gate_random
+                   else f"C_phase={self.sighet_trust_phase_c:g})")
             )
 
         # End-of-block drift AUDIT (sighet_drift_check / GB_SIGHET_DRIFT_CHECK):
@@ -23716,11 +23724,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
     def _tempering_swap_grid(self, band_sorter, start, units=2):
         """Permuted (band, walker, temp) cell grid for one tempering unit.
 
-        Interior bands only (the edge bands host no swaps), every
+        Open bands only (:func:`~.gbbands.open_band_range`: without the first and the
+        last band unless ``edge_bands_open``), every
         temperature, and an independent random walker permutation per
         (band, temp) -- adjacent temperature columns of a grid row are the
         cells whose templates may exchange. Only the ``start``-unit
-        interior bands (``arange(1, nb - 1)[start::units]``) are kept;
+        open bands (``arange(first, stop)[start::units]``) are kept;
         ``units = 2`` (the default) is the legacy parity behavior,
         bit-identical. Swaps exchange templates BETWEEN TEMPERATURES of
         one band -- never across bands -- so a unit's concurrently-open
@@ -23738,7 +23747,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Args:
             band_sorter (BandSorter): The propose's sorter (packs the
                 special cell index).
-            start (int): The unit's offset into the interior bands.
+            start (int): The unit's offset into the open bands.
             units (int): Number of tempering units (band stride). Default 2.
 
         Returns:
@@ -23747,12 +23756,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             ``(num_bands_unit, nwalkers, ntemps)``), then the int
             ``num_bands_unit``.
         """
-        if self.num_bands == 1:
-            num_bands_tempered = 1
-            band_index_arr = cp.arange(1)
-        else:
-            num_bands_tempered = self.num_bands - 2
-            band_index_arr = cp.arange(1, self.num_bands - 1)
+        first_band, stop_band = open_band_range(
+            self.num_bands, getattr(self, "edge_bands_open", False))
+        num_bands_tempered = stop_band - first_band
+        band_index_arr = cp.arange(first_band, stop_band)
 
         num_bands_unit = np.arange(num_bands_tempered)[start::units].shape[0]
 
@@ -23799,7 +23806,30 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         Hyperbolic-decay adjustment of the inverse-temperature ladder from
         the just-collected swap acceptance ratios (hottest and coldest
         chains pinned) -- the standard eryn/ptemcee adaptation applied
-        band-by-band. No-op on the first proposal (``self.time == 0``).
+        band-by-band.
+
+        The clock of the decay belongs to the LADDER, as in eryn's
+        ``TemperatureControl``, not to the move: ``_ladder_clock`` holds, per
+        band, in how many proposals of any move a swap was tried
+        (``band_info["band_ladder_clock"]``, stored with every row). It
+        therefore goes on when a run restarts and when the next stage brings
+        new moves. A band whose clock is at 0, or in which no swap was tried,
+        keeps its ladder to the last bit.
+
+        PAIRS OF TWO EMPTY CELLS COUNT AS NOT ACCEPTED, on purpose (owner's
+        decision of 2026-12-30). The vertical counts hold the swaps with a
+        source on at least one side, and a pair without any such try in a
+        proposal enters with ratio 0. Such a swap could also be called an
+        accepted one, because the two likelihoods are equal. But near the
+        temperature where the rungs of a band change from filled to empty, most
+        pairs are empty twice. Counted as accepted they bring every ratio close
+        to 1 while few of the real swaps there succeed, and the ladder adapts
+        much less. In a model of one band a state then gets from the hottest
+        rung to the cold chain and back two to eight times less often (a binary
+        is found for the first time as soon, or a little sooner). The permuted
+        swaps (:meth:`run_tempering`) do count them as accepted; the long runs
+        use those only for the verification binaries, whose ladders are never
+        partly empty.
 
         TODO: change temperature adaptation.
 
@@ -23817,10 +23847,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             band_swaps_accepted (array-like): ``(num_bands, ntemps - 1)``
                 accepted swaps per band and adjacent rung pair.
             band_swaps_proposed (array-like): Same shape, proposed swaps
-                (0 entries are treated as 1, so they adapt at ratio 0).
+                (0 entries are treated as 1, so they adapt at ratio 0, see
+                above).
         """
-        if self.time <= 0:
-            return
         # ---- ARRAY-MODULE COERCION (job 627, rj_replace) -----------------
         # BOTH orchestrated callers pool their per-(band, rung) counts on
         # the HOST: the ranks ship them over MPI, so ``_propose_orchestrated``
@@ -23840,8 +23869,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         _xp = get_array_module(band_temps)
         band_swaps_accepted = _xp.asarray(band_swaps_accepted)
         band_swaps_proposed = _xp.asarray(band_swaps_proposed)
-        # Edge bands never receive swap proposals (interior-bands-only grid),
-        # so guard the 0/0: an unproposed (band, pair) adapts with ratio 0
+        # Closed bands (open_band_range) never receive swap proposals, so
+        # guard the 0/0: an unproposed (band, pair) adapts with ratio 0
         # instead of propagating NaN into the ladder (at ntemps > 2 a NaN
         # here corrupts band_temps for the edge bands' middle temps, which
         # then NaN-poisons every acceptance in those bands).
@@ -23850,9 +23879,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         betas0 = band_temps.copy().T
         betas1 = betas0.copy()
 
+        clock = _xp.asarray(self._ladder_clock)
+        moves = (clock > 0) & (band_swaps_proposed.sum(axis=1) > 0)
+
         # Modulate temperature adjustments with a hyperbolic decay.
         decay = self.temperature_control.adaptation_lag / (
-            self.time + self.temperature_control.adaptation_lag
+            clock + self.temperature_control.adaptation_lag
         )
         kappa = decay / self.temperature_control.adaptation_time
 
@@ -23865,8 +23897,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         deltaTs *= _xp.exp(dSs)
         betas1[1:-1] = 1 / (_xp.cumsum(deltaTs, axis=0) + 1 / betas1[0])
 
-        dbetas = betas1 - betas0
-        band_temps += _xp.asarray(dbetas.T)
+        band_temps[moves] = betas1.T[moves]
+
+    #: proposals with swaps so far, per band, of the ladder in use; set from
+    #: the state at the start of every propose (see :meth:`_adapt_band_temps`)
+    _ladder_clock = 0
 
     def run_tempering(self, model, state, band_sorter, band_temps, *,
                       tmp_start=None, adapt_band_temps=True):
@@ -23945,6 +23980,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             else None
         )
         ll_change_log_temp = cp.zeros((self.ntemps, self.nwalkers, self.num_bands))
+        # a swap of one band changes the number of sources on two rungs
+        _places = self._free_places(band_sorter.main_band_sorter)
 
         band_swaps_accepted = cp.zeros((len(self.band_edges) - 1, self.ntemps - 1), dtype=int)
         band_swaps_proposed = cp.zeros((len(self.band_edges) - 1, self.ntemps - 1), dtype=int)
@@ -24019,11 +24056,13 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             remainder = (tmp_start + tmp) % units
             start = remainder
             # Open exactly the band class the grid below selects:
-            # interior bands arange(1, nb-1)[start::units] have
-            # band % units == (start + 1) % units (tempering begins at
-            # band 1). At units == 2 this is the legacy
+            # open bands arange(first, stop)[start::units] have
+            # band % units == (start + first) % units. At units == 2 with
+            # the first band closed this is the legacy
             # ``bool_remainder = 1 if start == 0 else 0``.
-            bool_remainder = _tempering_open_remainder(start, units)
+            bool_remainder = _tempering_open_remainder(
+                start, units, first_band=open_band_range(
+                    self.num_bands, self.edge_bands_open)[0])
 
             with _tspan(getattr(self, "_prop_timer", None), "temper_open_close"):
                 self.remove_cold_chain_sources_from_residual(
@@ -24035,7 +24074,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
 
             # SPAN ADDED 2026-09-23 for the band-dispersal ceiling. This
             # build is WHOLE-GRID: it draws a walker permutation for every
-            # interior band of the unit at every rung, and the owned-band
+            # open band of the unit at every rung, and the owned-band
             # filter is applied afterwards (``_unowned_row`` below). So its
             # cost does NOT divide by the replica count R, and it is one of
             # the two terms that set ``f_fixed`` -- the R-invariant fraction
@@ -24276,6 +24315,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 current_lls_orig = current_lls.copy()
                 # Dynamic per-cell occupancy: templates ride accepted swaps.
                 _occ_dyn = _occ_now.copy() if _skip_empty else None
+                if _places is not None:
+                    _held_h = _to_numpy(_occ_now).copy()
+                    _walkers_h = _to_numpy(walker_inds_now)
                 # PAIR-LOOP DE-SYNC (2026-08-27 tempering audit): the loop
                 # below paid ~10 host syncs per rung pair (~40k pairs per
                 # iteration): boolean-getitem gathers, .all()/.sum() pulls,
@@ -24369,7 +24411,14 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     # paccept = bi * (band_here_i1->swapped_like - band_here_i->current_like) + bi1 * (band_here_i->swapped_like - band_here_i1->current_like);
 
                     raccept = cp.log(cp.random.uniform(size=paccept.shape))
-                    sel = paccept > raccept
+                    if _places is None:
+                        sel = paccept > raccept
+                    else:
+                        _ratio, _ln_u = _to_numpy(paccept), _to_numpy(raccept)
+                        _cold, _hot = (i2, _walkers_h[:, i2]), (i1, _walkers_h[:, i1])
+                        _gain = _held_h[:, i1] - _held_h[:, i2]
+                        sel = cp.asarray(_places.accept(
+                            lambda ln_factor: _ratio + ln_factor > _ln_u, _gain, _cold, _hot))
                     # ONE host pull of the accept mask per pair; every
                     # host-side consumer below derives from it.
                     # ---- CAP GATE on the permuted swap ------------------
@@ -24414,6 +24463,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     _sel_h = _to_numpy(sel)
                     _sel_idx_h = np.where(_sel_h)[0]
                     _sel_idx = cp.asarray(_sel_idx_h)
+                    if _places is not None:
+                        _places.move(np.where(_sel_h, _gain, 0), _cold, _hot)
+                        _held_h[_sel_idx_h, i2 : i1 + 1] = _held_h[_sel_idx_h, i2 : i1 + 1][:, ::-1]
 
                     _be = (_occ_now[:, i1] == 0) & (_occ_now[:, i2] == 0)
                     _empty_census["pairs"] += _n_pairs
@@ -24697,7 +24749,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         if adapt_band_temps:
             self._adapt_band_temps(band_temps, band_swaps_accepted, band_swaps_proposed)
 
-        # TODO Ask michael what this is about print("NEED TO FIX ANALYSIS CONTAINER extra factor")
         ll_change_sum_temp = ll_change_log_temp.sum(axis=-1)
 
         return ll_change_sum_temp, band_swaps_accepted, band_swaps_proposed
@@ -24788,6 +24839,13 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             return_inverse=True,
         )
 
+        n_most, places = max(_to_numpy(uni_counts), default=0), work.inds.shape[-1]
+        if n_most > places:
+            raise RuntimeError(
+                f"{self.name}: a temperature of one walker holds {n_most} sources in {places} "
+                f"places ({str(self.branch_name).upper()}_NLEAVES_MAX). No birth and no swap may "
+                "do that, so the count of the free places is wrong.")
+
         leaf_inds_new_tmp = cp.arange(special_indices_finish.shape[0]) - uni_inds[uni_inverse]
         leaf_inds_new = cp.zeros_like(leaf_inds_new_tmp)
         leaf_inds_new[sorted_inds] = leaf_inds_new_tmp
@@ -24872,6 +24930,18 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sub.h_h[:] = np.nan
         sub.d_h[w_new[cold], leaf_new[cold]] = dh_c
         sub.h_h[w_new[cold], leaf_new[cold]] = hh_c
+        # A source with a fixed f0 is in every propose, so one without a value
+        # here was never reached by any in-model step: it does not move. When several
+        # ranks share a walker each of them sees the values of its own bands only.
+        if (getattr(self, "_f0_col", 0) is None and np.isnan(hh_c).any()
+                and getattr(self, "_owned_band_range", None) is None):
+            never = tuple(np.unique(leaf_new[cold][np.isnan(hh_c)]).tolist())
+            if never != getattr(self, "_never_scored_warned", ()):
+                self._never_scored_warned = never
+                logger.warning(
+                    "%s: %d fixed source(s) have never been scored, no in-model "
+                    "step reaches them and they do not move: leaves %s.",
+                    self.name, len(never), list(never))
 
     def _band_residual_lls(self, acs):
         """Per-band cold-walker residual ll ``-1/2 <r|r>`` from the parent ACA.
@@ -25598,9 +25668,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         The cap test is :func:`tempering_swap_cap_ok`; the stage gate
         (:meth:`_swap_stage_ok`) and the per-walker valve
         (:meth:`_swap_shutoff_ok`) are AND-ed on, so either can only refuse
-        a swap the cap gate allowed. Callers: the picked-row vertical sweep
-        and :meth:`run_tempering`, both only when a census exists
-        (:meth:`_temper_cap_gate_on`).
+        a swap the cap gate allowed. Callers: the vertical sweep
+        (:meth:`_vertical_cap_veto`) and :meth:`run_tempering`, both only when
+        a census exists (:meth:`_temper_cap_gate_on`).
 
         Args:
             census (tuple): The :meth:`_cap_swap_census` tuple.
@@ -30497,6 +30567,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             work = self._work_branch(new_part)
             ntemps = int(self.ntemps)
             band_temps = self.xp.asarray((payload or {})["band_temps"])
+            self._ladder_clock = (payload or {}).get("ladder_clock", 0)
             self.mempool.free_all_blocks()
             # WHICH PASS of a multi-pass replace this command is (see
             # _replace_passes). ⚠ It has to come over the WIRE: the pass loop
@@ -30762,6 +30833,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                     getattr(self, "_vert_ladder_prop", None)),
                 "vert_ladder_acc": _gb_host(
                     getattr(self, "_vert_ladder_acc", None)),
+                "vert_ladder_wanted": _gb_host(
+                    getattr(self, "_vert_ladder_wanted", None)),
             }
         finally:
             self._exit_rank_block(saved)
@@ -33087,9 +33160,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ``GB_REPLACE_PASSES=fstat`` restores the pre-2026-09-24 behaviour.
 
         Called every :meth:`propose`. Returns ``()`` on every move without
-        ``rj_replace``; the 9mo / 12mo launchers build no replace move
-        (``GB_SEARCH_RJ_REPLACE=0``, ``GB_PE_RJ_REPLACE=0``; stock default
-        on).
+        ``rj_replace``; the stock fits build no replace move by default
+        (``GB_SEARCH_RJ_REPLACE`` / ``GB_PE_RJ_REPLACE``, default 0).
 
         Returns:
             tuple[str, ...]: Pass names in order (``"warm"``, ``"fstat"``).
@@ -33262,8 +33334,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         attributable to a single container rather than pooled.
 
         Each pass sets ``_replace_pass_source`` (shipped to the ranks as
-        ``replace_pass_source``), runs :meth:`_propose_dispatch` and writes a
-        mid-iteration checkpoint boundary (``midit_checkpoint.maybe_write``).
+        ``replace_pass_source``) and runs :meth:`_propose_dispatch`.
         Only reached by a replace move with two or more passes (not built in
         the 9mo / 12mo runs).
 
@@ -33287,22 +33358,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 state, acc = self._propose_dispatch(model, state)
             finally:
                 self._replace_pass_source = None
-            # RESUME BOUNDARY. ``GFCombineMove`` writes a mid-iteration
-            # checkpoint after every sub-move, but a two-pass replace is ONE
-            # sub-move running two complete internal sweeps -- so without
-            # this the second pass is unprotected and a preemption inside it
-            # loses the first as well. ``state`` is a fully coherent return
-            # from ``_propose_dispatch`` here, which is exactly what makes
-            # this a legal point to write one. Throttled and head-only like
-            # every other boundary, so it costs nothing when it does not
-            # fire.
-            from .. import midit_checkpoint
-
-            midit_checkpoint.maybe_write(
-                state,
-                tag=(f"stage={getattr(self, 'gf_stage_name', '?')} "
-                     f"{self.name} pass {i + 1}/{len(passes)} ({src})"),
-            )
             _ll1 = self._replace_pass_ll(state)
             if _ll0 is not None and _ll1 is not None:
                 _d = float(np.max(np.abs(_ll1 - _ll0)))
@@ -33641,8 +33696,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         ``tmp_start`` draws (ONE stream for the whole ensemble),
         ``_temper_cadence_fire`` (it mutates a shared class census, so it
         fires exactly once), ``_adapt_band_temps`` (ONE ladder, from the
-        SUMMED swap counters, with ``self.time`` still at its pre-increment
-        value), ``_update_band_shutoff`` (a MAX over all N walkers),
+        SUMMED swap counters), ``_update_band_shutoff`` (a MAX over all N walkers),
         ``self.time += 1``, the band-info writes and
         ``_update_band_leaf_caps``.
 
@@ -34036,6 +34090,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         work = self._work_branch(new_state)
         band_temps_host = np.array(
             state.sub_states[branch].band_info["band_temps"], copy=True)
+        self._ladder_clock = np.array(
+            state.sub_states[branch].band_info["band_ladder_clock"], copy=True)
 
         self.mempool.free_all_blocks()
 
@@ -34274,6 +34330,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 "state": slice_state(new_state, w0, w1, sub_states=[branch]),
                 "directive": directive,
                 "band_temps": band_temps_host,
+                "ladder_clock": self._ladder_clock,
                 "scan_schedule": _sched_block(w0, w1),
                 "engine_ntemps": int(engine_ntemps),
                 # Multi-pass replace: which candidate container THIS command
@@ -34362,8 +34419,11 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # A block that ran no vertical sweep replies None -> treat as zeros.
         _vert_acc = np.zeros((num_bands, ntemps - 1), dtype=np.int64)
         _vert_prop = np.zeros((num_bands, ntemps - 1), dtype=np.int64)
+        _vert_wanted = np.zeros(ntemps - 1, dtype=np.int64)
         for rank in layout.compute_ranks:
             rep = replies_p[rank]
+            if rep.get("vert_ladder_wanted") is not None:
+                _vert_wanted += np.asarray(rep["vert_ladder_wanted"], dtype=np.int64)
             _vp, _va = rep.get("vert_ladder_prop"), rep.get("vert_ladder_acc")
             if _vp is None or _va is None:
                 continue
@@ -34463,11 +34523,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             # (run_tempering's GB_TEMPER_SKIP_EMPTY census is a local), so
             # the pooled [GB_TEMPER_SKIP] line cannot be built here yet.
 
-            # ONE ladder, adapted ONCE from the POOLED swap counters, with
-            # ``self.time`` still at its pre-increment value -- exactly the
-            # in-process call at the end of ``run_tempering``. A rank never
-            # adapts (it passes adapt_band_temps=False): the band ladder has
-            # no walker axis, so per-rank adaptation would diverge silently.
+            # ONE ladder, adapted ONCE from the POOLED swap counters --
+            # exactly the in-process call at the end of ``run_tempering``. A rank
+            # never adapts (it passes adapt_band_temps=False): the band ladder
+            # has no walker axis, so per-rank adaptation would diverge silently.
             # THE MODULE-LEVEL ``cp``, which is what ``_adapt_band_temps``
             # itself uses (``cp.maximum`` / ``cp.diff`` / ``cp.exp`` on these
             # very arrays): on a cupy box the ladder step must run on the
@@ -34507,6 +34566,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # both routes call the same ``_adapt_band_temps`` on the same array,
         # and adapting twice in one propose would take two ladder steps for
         # one measurement.
+        self._warn_untried_pairs(_vert_wanted, _vert_prop + band_swaps_proposed)
         if not _ladder_adapted and int(_vert_prop.sum()) > 0:
             self._vert_ladder_prop = _vert_prop
             self._vert_ladder_acc = _vert_acc
@@ -34755,9 +34815,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         num_active_leaves = work.inds[0].sum(axis=-1)
         logger.info(f"Number of active leaves in cold chain after proposal: {num_active_leaves}")
 
-        # ORDER IS LOAD-BEARING: ``_adapt_band_temps`` above read
-        # ``self.time`` at its pre-increment value, exactly as the
-        # in-process call did.
         self.time += 1
 
         # prop/acc counts: row 0 = RJ, row 1 = in-model; band_info wants
@@ -34765,6 +34822,7 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # block's walkers, so the head's sum over ranks is the N-walker
         # total and only the transpose is left.
         sub.band_info["band_temps"][:] = band_temps_host
+        sub.advance_ladder_clock(_vert_prop + band_swaps_proposed)
         sub.band_info["band_num_binaries"][:] = band_counts
         sub.accumulate_proposals(
             prop_counts_sum[0].T,
@@ -34776,7 +34834,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             acc_counts_sum[1].T,
             is_rj=False,
         )
-        sub.accumulate_swaps(band_swaps_proposed, band_swaps_accepted)
+        # permuted swaps (run_tempering) and vertical ones: the store holds
+        # what was tried between two rungs, by whichever move
+        sub.accumulate_swaps(
+            band_swaps_proposed + _vert_prop, band_swaps_accepted + _vert_acc)
 
         # the final residual rebuild happened per block inside gb_finish;
         # every engine rung carries the cold-chain value
@@ -35251,6 +35312,8 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         work = self._work_branch(new_state)
 
         band_temps = cp.asarray(state.sub_states[self.branch_name].band_info["band_temps"].copy())
+        self._ladder_clock = _to_numpy(
+            state.sub_states[self.branch_name].band_info["band_ladder_clock"]).copy()
 
         if self.is_rj_prop:
             orig_store = new_state.log_like[0].copy()
@@ -35271,13 +35334,12 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             {self.branch_name: work.coords[:].reshape(ntemps * nwalkers, nleaves_max, ndim)}
         )[self.branch_name].reshape(ntemps, nwalkers, nleaves_max, ndim)
 
-        # TODO Ask Michael about this print("is this okay for rj? I do not think so, check with below use of gb_inds_in")
         # rj_replace joins use_prior_removal here: both act only on ALIVE
         # leaves, so the sorter carries just the alive sources (no dead-slot
         # pre-draws; the replacement draw happens per pick in
         # _run_replace_step). The sorter's +logpdf factors then carry the
         # removed/replaced source's death-side proposal term.
-        if self.use_prior_removal or self.rj_replace:  # TODO: make this stronger?
+        if self.use_prior_removal or self.rj_replace:
             keep_all_inds = False
         else:
             keep_all_inds = True
@@ -35362,7 +35424,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         # assert np.all(start_diffs < 2.0)
         num_active_leaves = work.inds[0].sum(axis=-1) # cold chain only
         logger.info(f"Number of active leaves before proposal: {num_active_leaves}")
-        # TODO: make sure band temps transfers out
         st_prop = time.perf_counter()
         # Drift forensics (2026-08-27): collect this propose's accepted
         # replace swaps so a drift rebuild can name the walkers/bands
@@ -35421,7 +35482,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         logger.info(f"Alive sources per temp after run_proposal: {_alive_per_temp_post_prop}")
         logger.info(f"Runtime of {self.name} proposal is {round(et_prop - st_prop,3)} seconds.")
 
-        # TODO ask michael about this print("NEED TO FIX ANALYSIS CONTAINER extra factor")
         ll_change_sum = ll_change_log.sum(axis=-1)
         new_state.log_like[0] += _to_numpy(ll_change_sum[0])
 
@@ -35475,14 +35535,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
                 pass
             with tm.span("ll_inject_drift"):
                 new_state.log_like[0] = self.check_ll_inject(model, band_sorter)
-        # breakpoint()
 
         # TEMPERING
         self.temperature_control.swaps_accepted = np.zeros(ntemps - 1)
         self.temperature_control.swaps_proposed = np.zeros(ntemps - 1)
-
-        # TODO: move this and check if it is needed
-        # self.nchannels = model.analysis_container_arr.nchannels
 
         band_swaps_accepted = cp.zeros((len(self.band_edges) - 1, self.ntemps - 1), dtype=int)
         band_swaps_proposed = cp.zeros((len(self.band_edges) - 1, self.ntemps - 1), dtype=int)
@@ -35571,7 +35627,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             # ]
             # logger.info(f"Alive sources per temp after run_tempering: {_alive_per_temp_post_temp}")
 
-        # TODO ask michael about this print("make sure this works for rj")
         with tm.span("write_back"):
             self._write_back_state(new_state, band_sorter)
 
@@ -35682,6 +35737,10 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             _vadapt_on = _vadapt in ("1", "true", "on")
         if _vadapt_on:
             self._vertical_adapt_ladder(band_temps)
+        _vp = getattr(self, "_vert_ladder_prop", None)
+        _tried = _to_numpy(band_swaps_proposed) + (0 if _vp is None else _to_numpy(_vp))
+        self._warn_untried_pairs(getattr(self, "_vert_ladder_wanted", None), _tried)
+        sub.advance_ladder_clock(_tried)
         sub.band_info["band_temps"][:] = _to_numpy(band_temps)
         sub.band_info["band_num_binaries"][:] = band_info["band_counts"]
         sub.accumulate_proposals(
@@ -35697,6 +35756,9 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
         sub.accumulate_swaps(
             _to_numpy(band_swaps_proposed), _to_numpy(band_swaps_accepted)
         )
+        if _vp is not None:        # the vertical ones, see _propose_orchestrated
+            sub.accumulate_swaps(
+                _to_numpy(_vp), _to_numpy(self._vert_ladder_acc))
         # TODO: check rj numbers
 
         # new_state.log_like[:] = self.check_ll_inject(new_state)
@@ -35844,7 +35906,6 @@ class GBSpecialBase(GlobalFitMove, GroupStretchMove, Move, LISAToolsParallelModu
             np.ndarray: The ACA's per-walker likelihood after the rebuild
             (:meth:`~lisatools.analysiscontainer.AnalysisContainerArray.likelihood`).
         """
-        # breakpoint()
         init_like = model.analysis_container_arr.likelihood()
         model.analysis_container_arr.zero_out_data_arr()
         # Restore the non-GB residual snapshot per-shard inside each owning
@@ -35959,14 +36020,16 @@ class VGBSpecialStretchMove(GBSpecialBase):
       fiber because ``(dist, r) -> (A, fdot)`` is 2->2), composed with the
       whitened information-matrix eigen table in ``z`` under
       ``VGB_INMODEL_OBSERVABLE_EIGEN`` (off / axis / full, GB semantics
-      verbatim). ``factors`` are the map's log-Jacobian difference. This is
+      verbatim). ``factors`` are the map's log-Jacobian difference. In an
+      estimation stage each source keeps its matrix through the stage
+      (:meth:`_kept_matrices`); a search stage takes it at every block. This is
       also the FIX for the dead ``fdot_astro_ratio`` column: ``fdot`` is a
       raw coordinate in ``z``, and
       :meth:`GBSpecialBase._infomat_phys_inds` asks the engine for the
       physical ``fdot`` slot instead of the identically-zero ``fddot`` one.
-    * **eigen** — the inherited GB info-matrix machinery computes a
-      per-block EXACT information matrix for every vgb source (the
-      cold-chain borrow table is skipped: every leaf is a DIFFERENT
+    * **eigen** — the inherited GB info-matrix machinery computes an
+      EXACT information matrix for every vgb source, kept or per block as
+      above (the cold-chain borrow table is skipped: every leaf is a DIFFERENT
       physical source, so nearest-in-frequency borrowing would hand one
       source another's covariance) and the draw steps along ONE generic
       eigen-axis (no GB fiber/ridge — the reduced basis pins f0/sky per
@@ -36012,7 +36075,7 @@ class VGBSpecialStretchMove(GBSpecialBase):
     ``GB_STRETCH_PROBABILITY`` / ``GB_JUMP_FACTOR`` (see the note in
     :class:`GBSpecialBase`). VGB-specific env knobs:
     ``VGB_INMODEL_PROPOSAL`` (default ``observable``; launchers
-    ``observable``), ``VGB_INMODEL_OBSERVABLE_EIGEN`` (default ``off``;
+    ``observable``), ``VGB_INMODEL_OBSERVABLE_EIGEN`` (default ``axis``;
     launchers ``axis``) and ``VGB_INMODEL_OBSERVABLE_JUMP`` (default 1.0;
     launchers 1.0).
 
@@ -36054,6 +36117,13 @@ class VGBSpecialStretchMove(GBSpecialBase):
     # kernels, so the repeat count is free.
     sequential_parity_repeats = True
 
+    # Every band is open, the first and the last too: f0 is fixed per leaf, so
+    # a source can sit in an edge band (the grid starts at the data floor,
+    # which can lie less than one band below the lowest binary) and it can
+    # never leave it. With the edge bands closed, as for the GB moves, such a
+    # source is never proposed at any temperature.
+    edge_bands_open = True
+
     # Generic (no-fiber) eigen axes. The reason is F0, not the presence of
     # the fiber columns -- stated precisely because the 6-column chirp basis
     # (VGB_CHIRP_MASS_BASIS=1, user ruling 2026-09-16) DOES sample
@@ -36075,7 +36145,8 @@ class VGBSpecialStretchMove(GBSpecialBase):
 
     # Per-block EXACT info matrices always: every vgb leaf is a DIFFERENT
     # physical source, so the cold-chain nearest-in-frequency borrow table
-    # would hand one source another's covariance.
+    # would hand one source another's covariance. In the estimation stages
+    # each source keeps its own (:meth:`_kept_matrices`).
     infomat_per_block = True
 
     # ---- the observable composite, reduced (user ruling 2026-09-15) ----
@@ -36097,7 +36168,7 @@ class VGBSpecialStretchMove(GBSpecialBase):
         return _vgb_inmodel_proposal_kind()
 
     def _obs_eigen_mode(self) -> str:
-        """``VGB_INMODEL_OBSERVABLE_EIGEN``: off (default) | axis | full.
+        """``VGB_INMODEL_OBSERVABLE_EIGEN``: axis (default) | full | off.
 
         The 9mo / 12mo launchers export ``axis``.
         """
@@ -36150,9 +36221,110 @@ class VGBSpecialStretchMove(GBSpecialBase):
         f0_fill_mhz = np.asarray(tf.fill_dict["fill_values"])[:, fill_keys.index("f0")]
         return f0_fill_mhz[leaves] / 1e3
 
+    # ---- the matrix of an estimation stage is kept ----
+    #
+    # A step whose width is taken where the chain is at that moment is wider in
+    # one place than in the other, and the way back is drawn with another width
+    # than the way there: the acceptance rule knows nothing of it, and the
+    # posterior comes out shifted. The likelihood of these binaries is flat and
+    # bent (distance against inclination), so the shift is not small, and the
+    # information of the priors does not cure it. A matrix that does not follow
+    # the chain has no such error, wherever it was taken.
+
+    #: Steps of one binary, at one temperature and in one walker, after which
+    #: its kept matrix is taken a second and last time. A binary can begin a
+    #: stage far from its posterior, and the matrix found there can be a bad
+    #: one, ten times slower and more. After a thousand steps nearly all have
+    #: arrived. The number is fixed: a decision that looks at the chain would
+    #: bring back the error that the kept matrix removes.
+    kept_matrix_renew_after = 1000
+
+    def _kept_matrices(self, band_sorter):
+        """The matrices kept in this estimation stage.
+
+        One matrix per binary, temperature and walker, taken at the position of
+        the binary when the stage begins, renewed once
+        (``kept_matrix_renew_after``) and kept until the stage ends. It belongs
+        to the temperature: a swap exchanges the binaries, not the matrices.
+
+        Nothing of it is stored. A run that starts again takes new matrices,
+        which counts as one more renewal; with some hundred iterations between
+        two starts the shift that this leaves is below 0.01 posterior widths.
+
+        The search stages keep the matrix of the block
+        (:meth:`GBSpecialBase._compute_proposal_cholesky` at every block): there
+        the matrix has to follow the chain quickly.
+
+        Not done: the mean over the matrices of several walkers would spare the
+        occasional binary with an unlucky matrix (half the usual speed). The
+        walkers of one binary are not all on one rank.
+
+        Args:
+            band_sorter (BandSorter): The block's source table; its
+                ``nleaves_max`` sizes the store.
+
+        Returns:
+            dict: ``stage``, ``taken`` (0, 1 or 2 matrices taken), ``steps``,
+            and the arrays ``chol``, ``rho`` and ``table``, all with one entry
+            per (temperature, walker, leaf).
+        """
+        stage = getattr(self, "gf_stage_name", None)
+        n = int(self.ntemps) * int(self.nwalkers) * int(band_sorter.nleaves_max)
+        kept = getattr(self, "_kept", None)
+        if kept is None or kept["stage"] != stage or int(kept["taken"].shape[0]) != n:
+            xp = self.xp
+            kept = self._kept = {
+                "stage": stage, "taken": xp.zeros(n, dtype=xp.int64),
+                "steps": xp.zeros(n, dtype=xp.int64),
+                "rho": xp.full(n, xp.nan), "chol": None, "table": None,
+            }
+        return kept
+
+    def _kept_cells(self, band_sorter, ids):
+        """Index of each row of ``ids`` in the store: its labels at this moment."""
+        t, w, l = (self.xp.asarray(getattr(band_sorter, name))[ids]
+                   for name in ("temp_inds", "walker_inds", "leaf_inds"))
+        return (t * int(self.nwalkers) + w) * int(band_sorter.nleaves_max) + l
+
+    def _kept_put(self, key, cells, values):
+        """Write ``values`` into the store's array ``key``, made on first use."""
+        kept = self._kept
+        if kept[key] is None:
+            kept[key] = self.xp.full(
+                (int(kept["taken"].shape[0]),) + tuple(values.shape[1:]), self.xp.nan)
+        kept[key][cells] = values
+
+    def _observable_rho_snapshot(self, buffer_obj, ids, n_src):
+        """The base's snapshot of the SNR; in an estimation stage the kept one."""
+        super()._observable_rho_snapshot(buffer_obj, ids, n_src)
+        block = getattr(self, "_kept_block", None)
+        rho = getattr(self, "_obs_rho", None)
+        if block is not None and rho is not None:
+            cells, new = block
+            self._kept["rho"][cells[new]] = rho[ids[new]]
+            rho[ids] = self._kept["rho"][cells]
+
+    def _observable_eigen_prepare(self, chol, ids, n_src):
+        """The base's table of steps; in an estimation stage the kept one."""
+        block = getattr(self, "_kept_block", None)
+        if block is None:
+            return super()._observable_eigen_prepare(chol, ids, n_src)
+        cells, new = block
+        if int(new.shape[0]):
+            super()._observable_eigen_prepare(chol[new], ids[new], n_src)
+            if getattr(self, "_obs_eigen_table", None) is not None:
+                self._kept_put("table", cells[new], self._obs_eigen_table[ids[new]])
+        if self._kept["table"] is not None:
+            self._obs_eigen_table[ids] = self._kept["table"][cells]
+
     def _proposal_cholesky(self, model, band_sorter, ids, slots=None,
                            buffer_obj=None):
-        """Inherited exact per-block factor, degrading to ``None`` (stretch).
+        """The block's factors: kept in an estimation stage, else taken here.
+
+        See :meth:`_kept_matrices`. In an estimation stage only the binaries
+        without a matrix, or due for the one renewal, are computed; their SNR
+        and table of steps follow in :meth:`_observable_rho_snapshot` and
+        :meth:`_observable_eigen_prepare`, later in the same block.
 
         The vgb flow shares the GB engine machinery, but its reduced basis
         and comp wiring are exercised far less; a failure here must cost
@@ -36170,10 +36342,33 @@ class VGBSpecialStretchMove(GBSpecialBase):
             xp.ndarray or None: The base's per-source factor table, or None
             on any failure (the draw then degrades).
         """
+        self._kept_block = None
         try:
-            return GBSpecialBase._proposal_cholesky(
-                self, model, band_sorter, ids, slots=slots,
-                buffer_obj=buffer_obj)
+            if getattr(self, "gf_stage_kind", None) != "pe":
+                self._kept = None
+                return GBSpecialBase._proposal_cholesky(
+                    self, model, band_sorter, ids, slots=slots,
+                    buffer_obj=buffer_obj)
+            xp = self.xp
+            kept = self._kept_matrices(band_sorter)
+            cells = self._kept_cells(band_sorter, ids)
+            taken, steps = kept["taken"][cells], kept["steps"][cells]
+            new = xp.where((taken == 0) | (
+                (taken == 1) & (steps >= int(self.kept_matrix_renew_after))))[0]
+            if int(new.shape[0]):
+                chol = GBSpecialBase._proposal_cholesky(
+                    self, model, band_sorter, ids[new], slots=slots[new],
+                    buffer_obj=buffer_obj)
+                # one that is not finite does not count: it is taken again at
+                # the next block, and until then an earlier one stays in use
+                good = xp.isfinite(chol).all(axis=(1, 2))
+                use = good | (taken[new] == 0)
+                new = new[use]
+                self._kept_put("chol", cells[new], chol[use])
+                kept["taken"][cells[new]] += good[use]
+            kept["steps"][cells] += int(self._block_repeats)
+            self._kept_block = (cells, new)
+            return kept["chol"][cells]
         except Exception as exc:
             if not getattr(self, "_vgb_chol_warned", False):
                 logger.warning(
@@ -36284,6 +36479,14 @@ class VGBSpecialStretchMove(GBSpecialBase):
         Returns:
             tuple: ``(new_coords, factors)``, ``(n, ndim)`` and ``(n,)``.
         """
+        if getattr(self, "_kept_block", None) is not None and self.temper_vertical:
+            # a swap inside the block has moved binaries to other temperatures:
+            # each takes the matrix of the temperature that it has now
+            cells = self._kept_cells(band_sorter, source_ids)
+            chol = self._kept["chol"][cells]
+            for key, name in (("rho", "_obs_rho"), ("table", "_obs_eigen_table")):
+                if self._kept[key] is not None and getattr(self, name, None) is not None:
+                    getattr(self, name)[source_ids] = self._kept[key][cells]
         obs = self._maybe_observable_proposal(coords, chol, band_sorter,
                                               source_ids)
         if obs is not None:
@@ -36465,7 +36668,9 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
     called immediately before ``rj_proposal_distribution`` is read), so the
     decision logic below is what keeps the expensive path off every hit:
 
-    * ``fstat_refit_every <= 0`` (default): fit exactly once, ever.
+    * ``fstat_refit_every <= 0`` (default): fit exactly once, ever. Only an
+      epoch without a peak is followed by another one, after
+      :attr:`_FSTAT_EMPTY_REFIT_EVERY` iterations.
     * otherwise: refit when the REFIT CLOCK has advanced that many ticks
       since the last fit. The clock (:meth:`_fstat_clock`) counts ELAPSED
       global-fit ITERATIONS (the ``gf_iteration`` stamp of the stage
@@ -37359,6 +37564,11 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
             return True
         return False
 
+    #: A move that fits once tries again after so many iterations if it found no peak.
+    #: In a fit that starts with noise from the prior, the first grid is made before the
+    #: noise has come down, and may be empty although the data hold binaries.
+    _FSTAT_EMPTY_REFIT_EVERY = 10
+
     def _fstat_fit_decision(self):
         """Pure decision helper -> ``(action, epoch)``.
 
@@ -37375,7 +37585,9 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
         every propose, the clock would never be consulted and the move could
         never refit out of it.
 
-        With something installed: ``skip`` for a fit-once move, under
+        With something installed: ``skip`` for a fit-once move (unless its
+        epoch has no peak: then the next one comes after
+        ``_FSTAT_EMPTY_REFIT_EVERY`` iterations), under
         ``fstat_refit_only_forced``, or while the refit clock is within
         ``fstat_refit_every`` of the last fit; else ``fit`` of the next
         epoch. With nothing installed: ``fit`` epoch 0 on an empty root, a
@@ -37390,8 +37602,11 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
         """
         if (self.rj_proposal_distribution is not None
                 or getattr(self, "_fstat_zero_peak_epoch", None) is not None):
-            if self.fstat_refit_every <= 0:
-                return "skip", self._fstat_epoch
+            every = self.fstat_refit_every
+            if every <= 0:
+                if getattr(self, "_fstat_zero_peak_epoch", None) is None:
+                    return "skip", self._fstat_epoch
+                every = self._FSTAT_EMPTY_REFIT_EVERY
             if getattr(self, "fstat_refit_only_forced", False):
                 # the galfor ratchet owns the refit clock: only a nudge's
                 # HARD arm (consumed after this decision) opens an epoch
@@ -37401,8 +37616,7 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
             # reached the cadence in production (starved by full_pe
             # random_choice, the short gb_search stage, and per-launch
             # resets).
-            if (self._fstat_clock() - self._fstat_last_fit_hit
-                    < self.fstat_refit_every):
+            if self._fstat_clock() - self._fstat_last_fit_hit < every:
                 return "skip", self._fstat_epoch
             return "fit", (self._fstat_epoch or 0) + 1
         k_latest = self._latest_epoch()
@@ -38383,6 +38597,7 @@ class GBSpecialRJFStatGridMove(GBSpecialRJPriorMove):
             seed=self._birth_seed(k),
             # this move's own floor on a load; None = the cache as fitted
             peak_min_F=(None if stacked is not None else _own_F),
+            groups=two_group_prior(self.priors[self.branch_name]),
         )
         # Zero peaks (or a stage that produced nothing): the epoch stays
         # COMPLETE so this does not turn into a refit loop, and
@@ -38653,7 +38868,6 @@ def para_log_like(
     data_index = xp.full(x.shape[0], walker_max, dtype=xp.int32)
     if fstat:
         x_in = x_tmp[:, xp.array([1, 2, 3, 7, 8])]
-        # breakpoint()
         # TODO: fix for N>256?
         ll = gb.get_fstat_ll(
             x_in,
@@ -38700,7 +38914,6 @@ def para_log_like(
         x[:, 5] = gb.psi_max % (np.pi)
 
     else:
-        # breakpoint()
         x_in = x_tmp[:]
         ll = gb.get_ll(
             x_in,
@@ -38715,13 +38928,11 @@ def para_log_like(
             # N=512,
             **waveform_kwargs,
         )
-        # breakpoint()
 
         # params_remove_in = x_in.copy()
         # params_add_in = x_in.copy()
 
         # params_remove_in[:, 0] *= 1e-50
-        # breakpoint()
         # ll_diff_2 = gb.swap_likelihood_difference(
         #     params_remove_in,
         #     params_add_in,
@@ -38738,7 +38949,6 @@ def para_log_like(
         #     N=256,
         #     **waveform_kwargs,
         # )
-        # breakpoint()
 
         if phase_maximize:
             x[:, 3] = (x[:, 3] - xp.angle(xp.asarray(gb.non_marg_d_h))) % (2 * np.pi)
@@ -38905,6 +39115,9 @@ def _gb_fdot_astro_ratio_max(move):
         return None
     priors = getattr(move, "priors", None)
     cont = priors.get(move.branch_name) if isinstance(priors, dict) else None
+    groups = two_group_prior(cont)
+    if groups is not None:
+        return groups.ratio_max
     d = getattr(cont, "priors_in", {}).get("fdot_astro_ratio") if cont else None
     return float(d.maximum) if d is not None else None
 
@@ -38981,7 +39194,7 @@ class GBSpecialRJSerialSearchMCMC(GBSpecialBase):
         if _gb_sampling_third_name(self) != "Mc":
             return get_fdot_mojito(f0_max, sign="-"), get_fdot_mojito(f0_max, sign="+")
         pr = self.priors[self.branch_name].priors_in
-        gmm = pr.get(("f0", "Mc"))
+        gmm = pr.get(("f0", "Mc")) or two_group_prior(self.priors[self.branch_name])
         if gmm is not None and getattr(gmm, "mc_lims", None) is not None:
             lo, hi = gmm.mc_lims
         elif "Mc" in pr:
@@ -39008,7 +39221,7 @@ class GBSpecialRJSerialSearchMCMC(GBSpecialBase):
         """
         third = _gb_sampling_third_name(self)
         uc = self.backend.uses_cupy
-        src = deepcopy(priors_global)[self.branch_name].priors_in
+        src = without_groups(deepcopy(priors_global)[self.branch_name].priors_in, uc)
         out = {}
         for key, dist in src.items():
             if key in ("f0", "fdot", "Mc", ("f0", "Mc"), ("f0", "fdot")):
@@ -39349,7 +39562,7 @@ def _para_mc_lims(move):
         tuple[float, float]: ``(Mc_min, Mc_max)``.
     """
     pr = move.priors[move.branch_name].priors_in
-    gmm = pr.get(("f0", "Mc"))
+    gmm = pr.get(("f0", "Mc")) or two_group_prior(move.priors[move.branch_name])
     if gmm is not None and getattr(gmm, "mc_lims", None) is not None:
         lo, hi = gmm.mc_lims
     elif "Mc" in pr:

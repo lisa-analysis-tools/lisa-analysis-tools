@@ -315,10 +315,10 @@ class PickleTest(unittest.TestCase):
 
     def test_roundtrip_after_mutation(self):
         fit = erebor.get_stock("gb_no_fg", nwalkers=13)
-        fit.gb.a_lims = [1e-25, 1e-20]
+        fit.gb.A_lims = [1e-25, 1e-20]
         fit.add_move("rj_fstat_mcmc", branch="gb", stage="gb_pe")
         clone = self._roundtrip(fit)
-        self.assertEqual(clone.gb.a_lims, [1e-25, 1e-20])
+        self.assertEqual(clone.gb.A_lims, [1e-25, 1e-20])
 
 
 class RankWiringLifetimeTest(unittest.TestCase):
@@ -585,6 +585,49 @@ class BranchInfoTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             fit.add_branch("line", ndim=2)  # no priors
 
+    @staticmethod
+    def _template(log10_amp, f_mhz):
+        """Stands for a template: only the names of its arguments matter here."""
+
+    def test_priors_with_the_names_of_the_parameters(self):
+        from eryn.priors import ProbDistContainer, UniformDistribution
+
+        one = UniformDistribution(0.0, 1.0)
+        for template in (self._template, None):
+            fit = self._fit()
+            fit.add_branch("line", ndim=2, signal_gen=template, priors={"log10_amp": one, "f_mhz": one})
+            self.assertIsInstance(fit.line.priors["line"], ProbDistContainer)
+            self.assertEqual(fit.line.priors["line"].key_order, ["log10_amp", "f_mhz"])
+        # names of one's own, and the dictionary with the name of the branch
+        fit = self._fit()
+        fit.add_branch("line", ndim=2, signal_gen=self._template, priors={"A": one, "f": one})
+        priors = {"line": ProbDistContainer({0: one, 1: one})}
+        fit.add_branch("other", ndim=2, priors={"other": priors["line"]})
+        self.assertIs(fit.other.priors["other"], priors["line"])
+
+    def test_wrong_priors_say_which_keys_are_right(self):
+        from eryn.priors import ProbDistContainer, UniformDistribution
+
+        one = UniformDistribution(0.0, 1.0)
+        right = r"\[0, 1\].*log10_amp, f_mhz"
+        for text, priors in (
+            (right, {"log10_amp": one, "f_hz": one}),  # misspelled
+            (right, {"log10_amp": one}),
+            (right, {0: one, 2: one}),
+            (right, {0: one, "f_mhz": one}),
+            (right, {}),
+            (right, {"lien": ProbDistContainer({0: one, 1: one})}),
+            (right, ProbDistContainer({0: one})),
+            ("the order", {"f_mhz": one, "log10_amp": one}),
+            ("the order", ProbDistContainer({"f_mhz": one, "log10_amp": one})),
+        ):
+            with self.subTest(priors=priors), self.assertRaisesRegex(ValueError, text):
+                self._fit().add_branch("line", ndim=2, signal_gen=self._template, priors=priors)
+        with self.assertRaisesRegex(ValueError, r"\[0, 1\]"):
+            self._fit().add_branch("line", ndim=2, priors={0: one})
+        with self.assertRaisesRegex(TypeError, "dict"):
+            self._fit().add_branch("line", ndim=2, priors=[one, one])
+
     def test_zero_noise_default_adjustable(self):
         from lisatools.globalfit.stock.erebor.injections import (
             SyntheticNoiseProcessingStep,
@@ -810,12 +853,12 @@ class LiteVariantTest(unittest.TestCase):
         # general.ntemps is retired (the engine runs cold-chain only); the
         # lite preset sizes the PER-BRANCH ladders instead
         self.assertEqual(fit.general.ntemps, 1)
-        self.assertEqual(fit.gb.ntemps, 2)
+        self.assertEqual(fit.gb.ntemps, 4)
         self.assertEqual(fit.mbh.ntemps, 2)
         self.assertEqual(fit.psd.ntemps, 2)
         self.assertIs(fit.general.use_gpu, False)
         self.assertEqual(fit.general.nt, 180)
-        self.assertEqual(fit.gb.num_repeat_proposals, 2)
+        self.assertEqual(fit.gb.num_repeat_proposals, 10)
 
     def test_lite_kwarg_matches_twin(self):
         via_kwarg = erebor.all_sources(lite=True)
@@ -845,7 +888,7 @@ class LiteVariantTest(unittest.TestCase):
     def test_lite_to_heavy_is_knob_changes(self):
         fit = erebor.gb_no_fg_lite()
         fit.general.tobs_target = 90 * 86400.0
-        fit.gb.num_repeat_proposals = 100
+        fit.gb.num_repeat_proposals = 25
         heavy = erebor.gb_no_fg()
         self.assertEqual(fit.general.tobs_target, heavy.general.tobs_target)
         self.assertEqual(
@@ -860,10 +903,10 @@ class LiteVariantTest(unittest.TestCase):
             fit = erebor.get_stock("gb_no_fg_lite")
             self.assertEqual(fit.general.nwalkers, 16)       # env beats lite 4
             self.assertEqual(fit.general.num_iterations, 9)  # env beats lite 3
-            self.assertEqual(fit.gb.ntemps, 2)               # no env -> lite 2
+            self.assertEqual(fit.gb.ntemps, 4)               # no env -> lite 4
         with _EnvGuard(GB_NTEMPS="5"):
             fit = erebor.get_stock("gb_no_fg_lite")
-            self.assertEqual(fit.gb.ntemps, 5)               # env beats lite 2
+            self.assertEqual(fit.gb.ntemps, 5)               # env beats lite 4
 
     def test_use_gpu_env_overrules_lite(self):
         # USE_GPU is folded into the general env>lite mechanism (no longer a
@@ -906,10 +949,13 @@ class SyntheticFallbackTest(unittest.TestCase):
         self.assertIs(gs.data_processor_class, SyntheticCombinedProcessingStep)
 
     def test_explicit_synthetic_keeps_stock_tables(self):
-        fit = erebor.all_sources_lite(data_mode="synthetic")
-        fit.resolve_data_source()
-        self.assertEqual(fit.general.synthetic_injections, "stock")
-        self.assertIsNone(fit.general.gb_injection_params)
+        from lisatools.globalfit.stock.erebor.injections import GB_NO_FG_INJECTION_PARAMS
+
+        for name, table in (("all_sources", None), ("all_sources_lite", GB_NO_FG_INJECTION_PARAMS)):
+            fit = erebor.get_stock(name, data_mode="synthetic")
+            fit.resolve_data_source()
+            self.assertEqual(fit.general.synthetic_injections, "stock")
+            np.testing.assert_array_equal(fit.general.gb_injection_params, table)
 
     def test_user_gb_table_wins_over_prior_mode(self):
         table = np.array([[1e-22, 3e-3, 1e-16, 0.0, 0.0, 0.5, 0.4, 1.0, 0.2]])
@@ -1091,17 +1137,17 @@ class PsdSharedMirrorKnobTest(unittest.TestCase):
     """GB shared-psd mirror knobs (2026-09-09): rule-0 env round trip.
 
     ``GBSettings.psd_shared_mirror`` <-> ``GB_PSD_SHARED_MIRROR`` (default
-    OFF), ``psd_mirror_parity_proposes`` <-> ``GB_PSD_MIRROR_PARITY_PROPOSES``
+    ``None``: on wherever the kernels support it), ``psd_mirror_parity_proposes`` <-> ``GB_PSD_MIRROR_PARITY_PROPOSES``
     (0), ``psd_mirror_parity_rows`` <-> ``GB_PSD_MIRROR_PARITY_ROWS`` (64);
     explicit kwarg beats env; construction stays cheap (nothing heavy in
     ``__init__``).
     """
 
-    def test_defaults_are_off(self):
+    def test_defaults(self):
         with _EnvGuard(GB_PSD_SHARED_MIRROR=None, GB_PSD_MIRROR_PARITY_PROPOSES=None,
                        GB_PSD_MIRROR_PARITY_ROWS=None):
             fit = erebor.get_stock("gb_no_fg")
-            self.assertIs(fit.gb.psd_shared_mirror, False)
+            self.assertIsNone(fit.gb.psd_shared_mirror)
             self.assertEqual(fit.gb.psd_mirror_parity_proposes, 0)
             self.assertEqual(fit.gb.psd_mirror_parity_rows, 64)
 
@@ -1122,21 +1168,33 @@ class PsdSharedMirrorKnobTest(unittest.TestCase):
             fit.gb.psd_shared_mirror = False
             self.assertIs(fit.gb.psd_shared_mirror, False)
 
+    @staticmethod
+    def _move_kwargs():
+        """The keyword arguments of the GB moves, from the branch setup."""
+        from lisatools.globalfit.stock.erebor.gb import GBSetup
+
+        gb = erebor.get_stock("gb_no_fg", nwalkers=2, ntemps=1).gb
+        gb.use_chirp_mass = True
+        gb.use_astrophysical_f0_mc_prior = False  # the cheap prior
+        gb.f0_lims = [6e-3, 2.5e-2]
+        gb.Tobs = 365.25 * 24 * 3600.0
+        gb.dt = 5.0
+        return GBSetup(gb).group_proposal_kwargs
+
     def test_knobs_reach_the_move_kwargs(self):
         """The plumb: GBSettings -> group_proposal_kwargs (the move ctor
         kwargs), same path as wdm_band_slab_layers."""
         with _EnvGuard(GB_PSD_SHARED_MIRROR="1", GB_PSD_MIRROR_PARITY_PROPOSES="2"):
-            fit = erebor.get_stock("gb_no_fg")
-            gb = fit.gb
-            try:
-                gb.init_sampling_info()
-            except Exception as exc:  # pragma: no cover - environment guard
-                self.skipTest(f"init_sampling_info unavailable here: {exc}")
-            kw = gb.group_proposal_kwargs
-            self.assertIs(kw["psd_shared_mirror"], True)
-            self.assertEqual(kw["psd_mirror_parity_proposes"], 2)
-            self.assertEqual(kw["psd_mirror_parity_rows"], 64)
-            self.assertIn("wdm_band_slab_layers", kw)
+            kw = self._move_kwargs()
+        self.assertIs(kw["psd_shared_mirror"], True)
+        self.assertEqual(kw["psd_mirror_parity_proposes"], 2)
+        self.assertEqual(kw["psd_mirror_parity_rows"], 64)
+        self.assertIn("wdm_band_slab_layers", kw)
+
+    def test_the_automatic_value_reaches_the_move_unchanged(self):
+        """``None`` must not become ``False`` on the way: the buffer decides."""
+        with _EnvGuard(GB_PSD_SHARED_MIRROR=None):
+            self.assertIsNone(self._move_kwargs()["psd_shared_mirror"])
 
     def test_deepcopy_pickle_safe(self):
         import copy

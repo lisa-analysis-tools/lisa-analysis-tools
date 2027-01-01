@@ -75,6 +75,7 @@ Example:
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import logging
 import os
 import typing
@@ -82,7 +83,7 @@ import warnings
 from copy import deepcopy
 
 import numpy as np
-from eryn.prior import ProbDistContainer
+from eryn.priors import ProbDistContainer
 
 from ..engine import (
     GeneralSettings,
@@ -91,7 +92,9 @@ from ..engine import (
     RankInfo,
     Settings,
     Setup,
+    did_you_mean,
 )
+from ..loginfo import init_logger
 from ..moves import FunctionMove, Move, MoveBuildContext
 from ..recipe import Recipe, Stage
 from ..run import GlobalFitSetup
@@ -135,6 +138,42 @@ ENV_ALIASES: typing.Dict[str, typing.Tuple[str, ...]] = {
     "FIT_SGWB": ("ALL_SOURCES_SGWB",),
     "GB_USE_ASTROPHYSICAL_F0_MC_PRIOR": ("GB_F0MC_GMM_PRIOR",),
 }
+
+
+#: Environment variables whose feature was removed: name -> what to do instead.
+#: They have no effect. The first fit constructed in a process warns about the ones
+#: that are set (:func:`warn_removed_env`), so that an old script does not seem to
+#: work.
+REMOVED_ENV: typing.Dict[str, str] = {
+    "MIDIT_CHECKPOINT": (
+        "the mid-iteration checkpoint was removed. A run resumes from the last row "
+        "of its store; to lose less work, let it store rows more often (see 'How "
+        "often a run saves' in the stock global fits page of the documentation)"
+    ),
+    **dict.fromkeys(("GB_LADDER_HOT_RATIO", "GB_LADDER_HOT_FROM", "GB_LADDER_PIN_LAST"), (
+        "no ready-made fit ever used it. GB_NTEMPS gives the number of temperatures of the "
+        "galactic binaries, and fit.gb.betas the temperatures themselves"
+    )),
+}
+
+_REMOVED_ENV_WARNED = set()
+
+
+def warn_removed_env() -> None:
+    """Warn once per process, on the first MPI rank, about set :data:`REMOVED_ENV` names."""
+    names = [n for n in REMOVED_ENV if n in os.environ and n not in _REMOVED_ENV_WARNED]
+    if not names:
+        return
+    _REMOVED_ENV_WARNED.update(names)
+    from mpi4py import MPI
+
+    if MPI.COMM_WORLD.Get_rank() == 0:
+        for name in names:
+            warnings.warn(
+                f"{name}={os.environ[name]!r} has no effect: {REMOVED_ENV[name]}.",
+                UserWarning,
+                stacklevel=3,
+            )
 
 
 def _env_lookup(var: str) -> typing.Optional[str]:
@@ -202,7 +241,10 @@ def env_resolve(var: str, default, cast=str):
         if low in _BOOL_FALSE:
             return False
         raise ValueError(f"Environment variable {var}={raw!r} is not a valid boolean.")
-    return cast(raw)
+    try:
+        return cast(raw)
+    except ValueError as error:
+        raise ValueError(f"Environment variable {var}={raw!r}: {error}") from error
 
 
 def env_is_set(var: str) -> bool:
@@ -380,6 +422,16 @@ class _InfoBranchSettings(Settings):
     injection: typing.Optional[typing.Any] = None
 
 
+def _argument_names(function, number: int) -> typing.List[str]:
+    """The names of the first ``number`` arguments of ``function``, or ``[]`` if it has not so many."""
+    try:
+        arguments = inspect.signature(function).parameters.values()
+    except (TypeError, ValueError):  # no function, or one without a signature
+        return []
+    names = [a.name for a in arguments if a.kind in (a.POSITIONAL_ONLY, a.POSITIONAL_OR_KEYWORD)]
+    return names[:number] if len(names) >= number else []
+
+
 class StockGlobalFit(GlobalFitSetup):
     """Base class for stock (configured-but-unbuilt) global fits.
 
@@ -515,6 +567,7 @@ class StockGlobalFit(GlobalFitSetup):
     ):
         # NOTE: deliberately does NOT call GlobalFitSetup.__init__ —
         # that is the heavy stage, deferred to build().
+        warn_removed_env()
         self.general = general if general is not None else self.default_general()
         self._branch_names: typing.List[str] = []
         # Branches appended with plain branch info (must be targeted by >= 1
@@ -583,12 +636,16 @@ class StockGlobalFit(GlobalFitSetup):
                 setattr(self.general, key, value)
             else:
                 raise TypeError(
-                    f"{type(self).__name__} got an unexpected keyword argument {key!r}. "
+                    f"{type(self).__name__} got an unexpected keyword argument {key!r}."
+                    f"{did_you_mean(key, [*self._HEADLINE_KNOBS, *self.general.__dataclass_fields__])} "
                     "Adjust nested blocks directly (fit.general.<field>, fit.gb.<field>, "
                     "fit.recipe...) for anything beyond the headline knobs."
                 )
 
     # -- lite (laptop-smoke) preset ---------------------------------------------
+
+    #: Whether :meth:`apply_lite` was called.
+    _lite = False
 
     def lite_overrides(self) -> dict:
         """Dotted-path -> value overrides for the variant's ``lite`` preset.
@@ -648,6 +705,7 @@ class StockGlobalFit(GlobalFitSetup):
                 f"{type(self).__name__} has no lite preset (lite_overrides() "
                 "is empty) — override lite_overrides() on the variant."
             )
+        self._lite = True
         env_vars = self.lite_env_vars()
         for path, value in overrides.items():
             # Env var overrules the lite preset: if the field's env var is
@@ -692,6 +750,12 @@ class StockGlobalFit(GlobalFitSetup):
         if name in type(self)._HEADLINE_KNOBS and "general" in self.__dict__:
             setattr(self.general, name, value)
             return
+        if not (name.startswith("_") or name in self.__dict__ or hasattr(type(self), name)) and "general" in self.__dict__:
+            # Nobody would read it here
+            if hasattr(self.general, name):
+                raise AttributeError(f"{name!r} is a setting of fit.general. Write fit.general.{name} = ...")
+            if close := did_you_mean(name, type(self)._HEADLINE_KNOBS, cutoff=0.9):
+                raise AttributeError(f"{type(self).__name__} has no setting {name!r}.{close}")
         super().__setattr__(name, value)
 
     # -- branch composition ----------------------------------------------------
@@ -757,10 +821,12 @@ class StockGlobalFit(GlobalFitSetup):
             nleaves_max: Simple path: maximum leaves. Default ``None`` -> 1.
             nleaves_min: Simple path: minimum leaves. Default ``None`` ->
                 ``nleaves_max`` (fixed-dimensional, always-on).
-            priors (ProbDistContainer | dict): Simple path (required): a
-                :class:`~eryn.prior.ProbDistContainer`, a ``{param_index:
-                distribution}`` dict, or an already-keyed ``{name: container}``
-                dict (see :meth:`_coerce_priors`).
+            priors (ProbDistContainer | dict): Simple path (required): one
+                distribution per parameter, as ``{index: distribution}`` or as
+                ``{parameter name: distribution}`` in the order of the parameters
+                (the names then appear in the output). Also a
+                :class:`~eryn.priors.ProbDistContainer`, or ``{name: container}``
+                with the name of the branch.
             moves: Moves to add for this branch (each anything
                 :meth:`add_move` accepts), placed with ``branch=name``. An
                 empty list turns the default move off.
@@ -787,17 +853,18 @@ class StockGlobalFit(GlobalFitSetup):
             TypeError: When neither a Settings instance nor ``ndim`` +
                 ``priors`` is given, ``settings`` is not a ``Settings``, or
                 ``branch_kwargs`` are passed alongside a Settings instance.
-            ValueError: When ``name`` clashes with an existing fit attribute.
+            ValueError: When ``name`` clashes with an existing fit attribute, or
+                ``priors`` does not fit the parameters.
 
         Example:
             .. code-block:: python
 
-                from eryn.prior import uniform_dist
+                from eryn.priors import UniformDistribution
 
-                fit = erebor.blank(nwalkers=4, ntemps=2)
+                fit = erebor.blank(nwalkers=4, ntemps=1)
                 fit.add_branch(
                     "line", ndim=2,
-                    priors={0: uniform_dist(0.0, 1.0), 1: uniform_dist(-1.0, 1.0)},
+                    priors={0: UniformDistribution(0.0, 1.0), 1: UniformDistribution(-1.0, 1.0)},
                     signal_gen=my_line_template,   # fn(*params) -> DomainBase
                     moves=[my_line_move],          # fn(model, state)
                 )
@@ -824,7 +891,7 @@ class StockGlobalFit(GlobalFitSetup):
                 ndim=ndim,
                 nleaves_max=nleaves_max,
                 nleaves_min=nleaves_min,
-                priors=self._coerce_priors(name, priors),
+                priors=self._coerce_priors(name, priors, ndim, signal_gen),
                 injection=injection,
                 signal_gen=signal_gen,
                 **branch_kwargs,
@@ -879,26 +946,52 @@ class StockGlobalFit(GlobalFitSetup):
         for mv in moves or ():
             self.add_move(mv, stage=stage, branch=name)
 
-    def _coerce_priors(self, name: str, priors) -> typing.Dict[str, ProbDistContainer]:
+    def _coerce_priors(
+        self, name: str, priors, ndim: int, signal_gen=None
+    ) -> typing.Dict[str, ProbDistContainer]:
         """Coerce the simple-path ``priors`` input to the ``{branch: container}`` form.
 
-        Accepts a :class:`~eryn.prior.ProbDistContainer`, a ``{param_index:
-        distribution}`` dict (wrapped in one), or the already-keyed
-        ``{branch_name: container}`` dict (returned unchanged).
+        Accepts what :meth:`add_branch` describes. The columns of named parameters are in
+        the order of the dictionary, and the template gets them in that order. So names that
+        are those of the arguments of the template must be in the same order.
 
         Raises:
             TypeError: For any other type.
+            ValueError: For keys that are not one per parameter, or in another order than
+                the arguments of the template.
         """
-        if isinstance(priors, ProbDistContainer):
-            return {name: priors}
-        if isinstance(priors, dict):
-            if priors and all(isinstance(k, int) for k in priors):
-                return {name: ProbDistContainer(priors)}
+        if isinstance(priors, dict) and isinstance(priors.get(name), ProbDistContainer):
             return priors
-        raise TypeError(
-            f"Branch {name!r}: priors must be a ProbDistContainer or a "
-            f"{{param_index: distribution}} dict, got {type(priors).__name__}."
-        )
+        if not isinstance(priors, (dict, ProbDistContainer)):
+            raise TypeError(
+                f"Branch {name!r}: priors must be a ProbDistContainer or a dict with one "
+                f"distribution per parameter, got {type(priors).__name__}."
+            )
+        arguments = _argument_names(signal_gen, ndim)
+        given = list(priors if isinstance(priors, dict) else priors.key_order)
+        problem = ""
+        if isinstance(priors, dict):
+            unknown = [k for k in given if isinstance(k, str) and k not in arguments]
+            if arguments and 0 < len(unknown) < len(given):
+                problem = f" The template has no argument {', '.join(unknown)}."
+            else:
+                try:
+                    priors = ProbDistContainer(priors)
+                except ValueError as error:
+                    problem = f" {error}"
+        if problem or priors.ndim != ndim:
+            names = f", for example those of the template: {', '.join(arguments)}" if arguments else ""
+            raise ValueError(
+                f"Branch {name!r} has {ndim} parameter(s), and its priors have the keys {given}. "
+                f"Give one distribution per parameter, with the keys {list(range(ndim))}, or with "
+                f"names{names}.{problem}"
+            )
+        if priors.key_order != arguments and set(priors.key_order) == set(arguments):
+            raise ValueError(
+                f"Branch {name!r}: the priors have the order {', '.join(priors.key_order)}, and the "
+                f"template takes {', '.join(arguments)}. Write them in the order of the template."
+            )
+        return {name: priors}
 
     def remove_branch(self, name: str) -> Settings:
         """Remove a branch block, and the recipe moves that sample it.
@@ -992,7 +1085,7 @@ class StockGlobalFit(GlobalFitSetup):
                     aca = model.analysis_container_arr
                     return state, None
 
-                fit = erebor.all_sources(nwalkers=4)   # stages full_pe, vgb_pe
+                fit = erebor.all_sources(nwalkers=4)   # stage full_pe
                 fit.add_move(my_move, stage="full_pe", branch="gb")
         """
         mv = self.recipe.add_move(move, **kwargs)
@@ -1133,6 +1226,9 @@ class StockGlobalFit(GlobalFitSetup):
             GeneralSetup: Built from :meth:`make_general_settings`.
         """
         if force or getattr(self, "_general_setup", None) is None:
+            # GeneralSetup makes the console of the log. What the settings warn about before that,
+            # such as missing data or no GPU, was lost in the first fit of a process.
+            init_logger(name="GeneralSetup", console=bool(getattr(self.general, "verbose", False)))
             self._general_setup = GeneralSetup(self.make_general_settings())
         return self._general_setup
 
@@ -1387,6 +1483,19 @@ class StockGlobalFit(GlobalFitSetup):
             )
         runner.close("This run was replaced by a later run of the same fit.")
 
+    def _one_process_only(self, call: str, comm) -> None:
+        """Refuse ``fit.<call>()`` in a program with several MPI ranks."""
+        from ..communication.ranks import world_size
+
+        ranks = world_size() if comm is None else int(comm.Get_size())
+        layout = getattr(self, "rank_layout", None)
+        if ranks > 1 or (layout is not None and not layout.is_single()):
+            raise RuntimeError(
+                f"fit.{call}() works in one process, and this program has several MPI "
+                "ranks. Use fit.run() for a run on all of them, or "
+                f"fit.{call}(comm=MPI.COMM_SELF) when this rank alone runs the fit."
+            )
+
     def prepare(self, comm=None):
         """Load the data and build the residuals and the state; sample nothing yet.
 
@@ -1432,23 +1541,15 @@ class StockGlobalFit(GlobalFitSetup):
                 for model, state in run.sample(iterations=3, store=False):
                     print(state.log_like)
         """
-        from ..communication.ranks import world_size
         from ..run import GlobalFit
 
-        ranks = world_size() if comm is None else int(comm.Get_size())
-        layout = getattr(self, "rank_layout", None)
-        if ranks > 1 or (layout is not None and not layout.is_single()):
-            raise RuntimeError(
-                "fit.prepare() works in one process, and this program has several MPI "
-                "ranks. Use fit.run() for a run on all of them, or "
-                "fit.prepare(comm=MPI.COMM_SELF) when this rank alone runs the fit."
-            )
+        self._one_process_only("prepare", comm)
         self._replace_runner()
         self.build()
         self._runner = GlobalFit(self, comm).prepare()
         return self._runner
 
-    def sample(self, iterations=None, **sample_kwargs):
+    def sample(self, iterations=None, *, comm=None, **sample_kwargs):
         """Generator run mode: build (if needed), then yield ``(model, state)`` per iteration.
 
         The emcee-style loop, one level up from the engine's own ``sample``::
@@ -1468,6 +1569,9 @@ class StockGlobalFit(GlobalFitSetup):
         Args:
             iterations (int, optional): Iterations to run. Default ``None`` ->
                 ``general.num_iterations``.
+            comm (mpi4py.MPI.Comm, optional): As for :meth:`prepare`: pass
+                ``MPI.COMM_SELF`` in a program with several ranks when this rank
+                alone runs the fit, in a folder of its own.
             **sample_kwargs: Forwarded to :meth:`GlobalFit.sample
                 <lisatools.globalfit.run.GlobalFit.sample>`: ``thin_by``,
                 ``progress``, ``store``, ``sync_log_like``.
@@ -1485,11 +1589,16 @@ class StockGlobalFit(GlobalFitSetup):
                 for model, state in fit.sample(iterations=3, store=False, progress=False):
                     print(state.log_like)
         """
+        self._one_process_only("sample", comm)
+        return self._sample(iterations, comm, sample_kwargs)
+
+    def _sample(self, iterations, comm, sample_kwargs):
+        """The generator that :meth:`sample` returns."""
         self._replace_runner("sample()")
         self.build()
         from ..run import GlobalFit
 
-        gf = GlobalFit(self, comm=None)
+        gf = GlobalFit(self, comm=comm)
         self._runner = gf
         try:
             yield from gf.sample(iterations=iterations, **sample_kwargs)

@@ -3,6 +3,30 @@ Sensitivity Information
 
 The analytic sensitivity code is heavily based on an original code by Stas Babak, Antoine Petiteau for the LDC team.
 
+A curve, with and without the Galaxy
+------------------------------------
+
+Most galactic binaries are too faint to be told apart. Together they make a *foreground*, which is louder than the
+instrument between about 0.4 and 3 mHz. ``stochastic_params`` adds it:
+
+.. code-block:: python
+
+    import numpy as np
+    from lisatools.sensitivity import get_sensitivity
+
+    f = np.logspace(-4, -1, 500)                    # frequencies in Hz
+    year = 3.15e7                                   # seconds
+    instrument = get_sensitivity(f, sens_fn="LISASens", model="scirdv1")
+    both = get_sensitivity(f, sens_fn="LISASens", model="scirdv1", stochastic_params=(year,))
+
+The one number is the length of the data in seconds: with more data, more binaries are known and taken out, and the
+foreground gets lower. It is a tuple also with one number. The result is a power spectral density in 1/Hz; with
+``return_type="char_strain"`` it is the characteristic strain.
+
+The noise matrices take the same argument, so that an SNR has the foreground in it:
+``XYZ2SensitivityMatrix(settings, model="scirdv1", stochastic_params=(year,))``. In TDI 2, the X, Y, Z of this
+example, the level of the foreground is an open question, see :doc:`/about/todos`.
+
 The module has four layers: single-channel PSD classes (:class:`~lisatools.sensitivity.Sensitivity`
 subclasses), sensitivity (covariance) matrices, the composite noise model of the global fit, and
 the native XYZ backend. The 9-month and 12-month global-fit runs use the composite model

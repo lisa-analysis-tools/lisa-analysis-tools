@@ -44,7 +44,6 @@ import typing
 import numpy as np
 from eryn.moves import CombineMove
 
-from .. import midit_checkpoint
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +64,7 @@ def ensure_fine_noise_covariance_current(acs, coarse_runtime) -> None:
 
     Called by :meth:`GFCombineMove._gf_precondition` before every non-noise
     sub-move when a wrapped noise move carries an active sidecar. Not reached
-    on the 9mo / 12mo runs (``COARSE_GPU_MODE=off``, ``COARSE_Q=1``).
+    with the default settings (``COARSE_GPU_MODE=off``, ``COARSE_Q=1``).
 
     Args:
         acs: The run's :class:`~lisatools.analysiscontainer.AnalysisContainerArray`.
@@ -753,9 +752,7 @@ class GFCombineMove(CombineMove, GlobalFitMove):
       (:meth:`_pe_rj_draw_one_plan`), every other move once in fixed order;
     * the per-move cadence (``move_every``, from each :attr:`Move.every`);
     * ``weighted_cycle`` / ``random_choice`` (below);
-    * the fixed sequential order: eryn's ``CombineMove.propose``, or
-      :meth:`_run_sequence` when timing, a mid-iteration checkpoint or a coarse
-      sidecar is armed (``GF_MOVE_TIMING=1`` on the production runs).
+    * the fixed sequential order (:meth:`_run_sequence`).
 
     ``GF_MOVE_TIMING=1`` arms per-move instrumentation in :meth:`propose`:
     one ``[GF_TIMING]`` line per wrapped move per iteration (wall time, peak
@@ -1269,9 +1266,10 @@ class GFCombineMove(CombineMove, GlobalFitMove):
         Order of precedence: search legs (:meth:`_propose_leg`), the PE draw-one
         plan (:meth:`_pe_rj_draw_one_plan`, then the cadence over the plan),
         the per-move cadence (``gf_move_every``), ``weighted_cycle``,
-        ``random_choice``, and finally the fixed sequence (eryn's
-        ``CombineMove.propose`` unless ``GF_MOVE_TIMING=1``, a mid-iteration
-        checkpoint or a coarse sidecar routes it through :meth:`_run_sequence`).
+        ``random_choice``, and finally the fixed sequence
+        (:meth:`_run_sequence`). Every way goes through
+        :meth:`_gf_precondition`, which tells a move its stage; eryn's own
+        ``CombineMove.propose`` does not, so it is not used.
         With ``GF_MOVE_TIMING=1`` every branch also prints its ``[GF_TIMING]``
         selection / cadence-skip lines.
 
@@ -1346,15 +1344,6 @@ class GFCombineMove(CombineMove, GlobalFitMove):
                     accepted.copy() if accepted_out is None
                     else accepted_out + accepted
                 )
-                # sub-move boundary: coherent resume point (throttled; no-op
-                # unless run.py armed the module on this rank)
-                midit_checkpoint.maybe_write(
-                    state,
-                    tag=(
-                        f"stage={getattr(self, 'gf_stage_name', '?')} after "
-                        f"{getattr(move, 'gf_move_name', type(move).__name__)}"
-                    ),
-                )
             return state, accepted_out
 
         if getattr(self, "random_choice", False) and len(self.moves) > 1:
@@ -1372,13 +1361,6 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             self._gf_precondition(move, model)
             return move.propose(model, state)
 
-        timing = os.environ.get("GF_MOVE_TIMING", "0") == "1"
-        if (
-            not timing
-            and not midit_checkpoint.armed()
-            and self._gf_sidecar_runtime_lookup() is None
-        ):
-            return super().propose(model, state)
         return self._run_sequence(model, state, self.moves)
 
     # ---- search legs --------------------------------------------------------
@@ -1515,17 +1497,14 @@ class GFCombineMove(CombineMove, GlobalFitMove):
 
     def _run_sequence(self, model, state, moves):
         """Run ``moves`` in order -- eryn CombineMove.propose semantics plus
-        optional [GF_TIMING] instrumentation and mid-iteration checkpoints
-        at the sub-move boundaries (each wrapped move returns a coherent
-        state -- cold rows synced -- so every boundary is a resume point).
+        optional [GF_TIMING] instrumentation.
         ``moves`` is normally ``self.moves``; the PE-only exclusive RJ draw
         passes its per-iteration plan instead.
 
         With ``GF_MOVE_TIMING=1`` prints one ``[GF_TIMING] stage=... move=...``
         line per move (wall time, peak RSS, cupy pool) and a ``move=__total__``
         line; ``GF_MOVE_TIMING_SYNC=1`` also synchronizes the cupy stream after
-        each move. ``midit_checkpoint.maybe_write`` runs after each move (a
-        no-op unless the run armed it; launchers ``MIDIT_CHECKPOINT=0``).
+        each move.
 
         Returns:
             tuple: ``(state, accepted)``, ``accepted`` summed over the moves.
@@ -1567,9 +1546,6 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             else:
                 # not in place: a user's function may return counts of another type
                 accepted_out = accepted_out + accepted
-            midit_checkpoint.maybe_write(
-                state, tag=f"stage={stage} after {name}"
-            )
         if timing:
             print(
                 f"[GF_TIMING] stage={stage} move=__total__ it={it} "

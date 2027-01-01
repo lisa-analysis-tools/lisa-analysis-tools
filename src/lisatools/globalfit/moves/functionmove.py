@@ -106,12 +106,12 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
 
         .. code-block:: python
 
-            from eryn.prior import uniform_dist
+            from eryn.priors import UniformDistribution
             from lisatools.globalfit.stock import erebor
 
-            fit = erebor.blank(nwalkers=4, ntemps=2)
+            fit = erebor.blank(nwalkers=4, ntemps=1)
             fit.add_branch("line", ndim=2,
-                           priors={0: uniform_dist(0.0, 1.0), 1: uniform_dist(0.0, 1.0)},
+                           priors={0: UniformDistribution(0.0, 1.0), 1: UniformDistribution(0.0, 1.0)},
                            moves=[nudge])
             fit.add_move(FunctionMove(nudge, name="nudge_again", sync_log_like=False),
                          branch="line")

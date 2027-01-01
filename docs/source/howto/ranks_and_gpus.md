@@ -2,7 +2,7 @@
 
 This page is for someone writing a move. It says which walkers your code sees,
 which GPU it runs on, and how to make it run on every rank. To launch a job, see
-[Launching the global fit](../devguides/global-fit-launch.md).
+[Run on a cluster](run_on_a_cluster.md).
 
 The global fit is experimental, and so is the interface on this page.
 

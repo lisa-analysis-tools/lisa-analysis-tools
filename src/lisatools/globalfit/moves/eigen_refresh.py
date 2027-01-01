@@ -6,15 +6,14 @@ consumes, from an information matrix in the SAMPLING basis (or, for the
 MBH proposal frame, in the frame's coordinates). Every route ends in the
 same post-processing pipeline (:func:`_tables_from_info_batch`):
 
-* the Gram route (``{BRANCH}_EIGEN_INFO=gram``, the 9mo / 12mo launcher
-  value for MBH / EMRI / SOBBH): the add/remove move builds the matrix
+* the Gram route (``eigen_info="gram"``, the default of the stock MBH / EMRI / SOBBH): the add/remove move builds the matrix
   itself from its own batched templates
   (:meth:`~lisatools.globalfit.moves.addremovemove.ResidualAddOneRemoveOneMove._gram_info`)
   and hands it to :func:`_table_from_info`;
 * :func:`eigen_table_from_ll` / :func:`eigen_tables_from_ll_batch` --
   likelihood second differences via
-  :func:`lisatools.info_matrix_ll.information_matrix_from_ll` (the code
-  default ``"ll"`` route, the Gram route's failure fallback, the move's
+  :func:`lisatools.info_matrix_ll.information_matrix_from_ll` (the
+  ``"ll"`` route, the Gram route's failure fallback, the move's
   ``per_walker`` scope, and the PSD / galfor tables' fallback route);
 * :func:`eigen_table_from_waveform` -- the Gram form ``<d_i h | d_j h>``
   through the general waveform machinery
@@ -48,6 +47,7 @@ box readers (:func:`prior_box_widths`, :func:`prior_box_bounds`,
 """
 
 import logging
+import warnings
 
 import numpy as np
 
@@ -61,6 +61,7 @@ from ...diagnostic import info_matrix
 from ...info_matrix_ll import information_matrix_from_ll
 
 __all__ = [
+    "eigen_info_route",
     "prior_box_widths",
     "prior_box_bounds",
     "nudge_inside",
@@ -79,6 +80,37 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+
+_EIGEN_INFO_ROUTES = ("ll", "gram", "expected")
+
+
+def eigen_info_route(value) -> str:
+    """The method name behind an ``eigen_info`` setting (``{BRANCH}_EIGEN_INFO``).
+
+    * ``"ll"``: second differences of the log likelihood;
+    * ``"gram"``: inner products of the template derivatives (source branches);
+    * ``"expected"``: the expected information matrix of the noise model (noise
+      branches). ``"fisher"`` is its old spelling and gives a ``DeprecationWarning``.
+
+    A branch that cannot use the method it is given uses ``"ll"``.
+
+    Raises:
+        ValueError: Any other name.
+
+    Example:
+        >>> from lisatools.globalfit.moves.eigen_refresh import eigen_info_route
+        >>> eigen_info_route(" Gram ")
+        'gram'
+    """
+    route = str(value).strip().lower()
+    if route == "fisher":
+        warnings.warn("eigen_info='fisher' ({BRANCH}_EIGEN_INFO=fisher) is now called "
+                      "'expected'. The old name still works.", DeprecationWarning, stacklevel=2)
+        return "expected"
+    if route not in _EIGEN_INFO_ROUTES:
+        raise ValueError(f"eigen_info={value!r}: use one of {', '.join(_EIGEN_INFO_ROUTES)}.")
+    return route
 
 
 def _prior_entries(prob_dist_container):
@@ -128,11 +160,10 @@ def temper_sigmas(sigmas_cold, betas):
     ``beta <= 0`` (a fully flattened rung) has no finite width; those rungs
     keep the cold sigma rather than producing ``inf``. The axis cap of
     :func:`_tables_from_info_batch` bounds the COLD sigma only: the widened
-    sigma is not re-capped here. The add/remove move caps its tempered rows
-    itself (``ResidualAddOneRemoveOneMove._eigen_tempered_rows``);
-    :class:`~lisatools.globalfit.moves.psdmove.PSDMove` uses the widened
-    sigma as returned. Either way a draw outside the prior box is rejected
-    by the prior.
+    sigma is not re-capped here. The callers do that with :func:`axis_caps`:
+    the add/remove move (``ResidualAddOneRemoveOneMove._eigen_tempered_rows``)
+    and :class:`~lisatools.globalfit.moves.psdmove.PSDMove`. A draw outside
+    the prior box is rejected by the prior.
 
     Args:
         sigmas_cold (array_like): Cold-chain sigmas; the leading axis
@@ -188,7 +219,7 @@ def prior_box_widths(prob_dist_container, ndim):
     the columns read up to that point (unit widths elsewhere) and warns.
 
     Args:
-        prob_dist_container (eryn.prior.ProbDistContainer): The branch prior
+        prob_dist_container (eryn.priors.ProbDistContainer): The branch prior
             (or a duck-typed container with ``priors`` / ``priors_in``).
         ndim (int): Number of sampling columns.
 
@@ -227,7 +258,7 @@ def prior_box_bounds(prob_dist_container, ndim):
     container first, and that reports unread columns and reader failures.
 
     Args:
-        prob_dist_container (eryn.prior.ProbDistContainer): The branch prior.
+        prob_dist_container (eryn.priors.ProbDistContainer): The branch prior.
         ndim (int): Number of sampling columns.
 
     Returns:

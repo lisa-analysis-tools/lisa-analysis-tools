@@ -974,11 +974,11 @@ class KnobTest(unittest.TestCase):
             for cls in self._settings(branch):
                 with self.subTest(cls=cls.__name__):
                     with _clean_env():
-                        self.assertIs(cls().eigen_axis_adapt, False)
-                    with _clean_env(**{f"{branch.upper()}_EIGEN_AXIS_ADAPT": "1"}):
+                        self.assertIs(cls().eigen_axis_adapt, True)
+                    with _clean_env(**{f"{branch.upper()}_EIGEN_AXIS_ADAPT": "0"}):
                         s = cls()
-                    self.assertIs(s.eigen_axis_adapt, True)
-                    self.assertIs(pickle.loads(pickle.dumps(copy.deepcopy(s))).eigen_axis_adapt, True)
+                    self.assertIs(s.eigen_axis_adapt, False)
+                    self.assertIs(pickle.loads(pickle.dumps(copy.deepcopy(s))).eigen_axis_adapt, False)
 
     def test_the_move_resolves_kwarg_then_env_then_off(self):
         for branch in ("emri", "mbh", "sobbh"):

@@ -76,7 +76,8 @@ class MojitoNoiseGeneralSettings(NoiseGeneralSettings):
             set too. Env ``NF``. Default ``1440``.
         nt: WDM time layers. Env ``NT``. Default ``2160`` (90 d; 6 months is
             ``4320``).
-        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``1e-4``.
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``2.5e-4``: the fit
+            starts at 0.28 mHz, two wavelet layers above zero.
         max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``2.5e-2``.
         window_tukey_alpha: Default ``0.0``.
         edge_crop_wavelets: Env ``EDGE_CROP_WAVELETS``. Default ``20``.
@@ -109,9 +110,11 @@ class MojitoNoiseGeneralSettings(NoiseGeneralSettings):
 
     # Full analysis band, not the smoke-friendly 0.3-8 mHz of the synthetic fits.
     # Env-backed (2026-09-04) so a run can pin the SAME band a production GB run
-    # uses -- MIN_FREQ/MAX_FREQ, mirroring gb_no_fg. Default 1e-4 unchanged.
+    # uses -- MIN_FREQ/MAX_FREQ, mirroring gb_no_fg. The default is that of all_sources.
+    # With 1e-4 the band had the layer next to zero frequency, where the noise model has
+    # no value and the likelihood leaves it out.
     min_freq: float = dataclasses.field(
-        default_factory=env_default("MIN_FREQ", 1e-4, float))
+        default_factory=env_default("MIN_FREQ", 2.5e-4, float))
     max_freq: float = dataclasses.field(
         default_factory=env_default("MAX_FREQ", 2.5e-2, float))
 
@@ -321,7 +324,7 @@ class MojitoNoiseGalForGlobalFit(MojitoNoiseGlobalFit):
       no "true" ``(amp, fk, alpha, f_1, f_2)`` for a real GB residual, so a
       galfor parameter offset here is a statement about model adequacy, not
       about recovery. Watch whether ``alpha`` rails at its cap
-      (``GALFOR_ALPHA_MAX``): a railed slope means the tanh form cannot take
+      (20, or ``GALFOR_ALPHA_MAX``): a railed slope means the tanh form cannot take
       the confusion's shape.
 
     Usage::

@@ -22,7 +22,7 @@ import unittest
 import numpy as np
 
 from lisatools.utils.constants import YRSID_SI
-PATH = os.environ.get("MOJITO_LIGHT_PATH", "/Users/mkatz/.mojito_cache/brickmarket/mojito_light_v1_0_0/")  # dir with catalogues/ and data/EMRI/L1/
+PATH = os.environ.get("MOJITO_LIGHT_PATH", os.path.expanduser("~/.mojito_cache/brickmarket/mojito_light_v1_0_0/"))  # dir with catalogues/ and data/EMRI/L1/
 REF = 97729089.327664          # catalogue reference epoch (MOJITO_REFERENCE_TIME)
 SRC = 1                        # catalogue ROW 1 (the L1 file index; ID field is 1-based)
 DT = 20.0
@@ -128,6 +128,10 @@ class EMRIModeConventionTest(unittest.TestCase):
             from few.waveform import FastKerrEccentricEquatorialFlux
         except Exception as exc:  # pragma: no cover
             raise unittest.SkipTest(f"needs few: {exc}")
+        from tests.reference.test_emri import missing_file
+
+        if missing_file():          # it is not downloaded by a test
+            raise unittest.SkipTest(missing_file())
         gen = FastKerrEccentricEquatorialFlux(
             force_backend="cpu", inspiral_kwargs={"DENSE_STEPPING": 0, "max_init_len": int(1e4)},
             sum_kwargs={"pad_output": True})
