@@ -845,7 +845,7 @@ static CUDA_DEVICE void wdm_lookup_sum_point(const WDMLookupSumArgs &A, int s, i
     unsigned long long *n_look, unsigned long long *n_drop)
 {
     if (n >= A.n_stop[s]) return;
-    const double two_pi = 6.283185307179586476925286766559;
+    const double inv_two_pi = 1.0 / 6.283185307179586476925286766559;
     double t = A.t0 + (double)n * A.layer_dt;
 
     // exact carrier (held -- derivatives zero -- outside the trajectory)
@@ -860,8 +860,8 @@ static CUDA_DEVICE void wdm_lookup_sum_point(const WDMLookupSumArgs &A, int s, i
         bool held = (t < tk[0]) || (t > tk[nk - 1]);
         double tc = (t < tk[0]) ? tk[0] : ((t > tk[nk - 1]) ? tk[nk - 1] : t);
         int seg = wdm_spline_segment(tk, nk, tc);
-        double h = tk[seg + 1] - tk[seg];
-        double sv = (tc - tk[seg]) / h;
+        double inv_h = 1.0 / (tk[seg + 1] - tk[seg]);
+        double sv = (tc - tk[seg]) * inv_h;
         const double *cb = &A.phase_coeffs[((size_t)b * (A.K - 1) + seg) * 24];
         const int *mk = &A.sub_mkn[3 * s];
         for (int p = 0; p < 3; p += 1)
@@ -871,8 +871,8 @@ static CUDA_DEVICE void wdm_lookup_sum_point(const WDMLookupSumArgs &A, int s, i
             car += mk[p] * v;
             if (!held)
             {
-                car1 += mk[p] * (d1 / h);
-                car2 += mk[p] * (d2 / (h * h));
+                car1 += mk[p] * (d1 * inv_h);
+                car2 += mk[p] * (d2 * inv_h * inv_h);
             }
         }
     }
@@ -890,8 +890,8 @@ static CUDA_DEVICE void wdm_lookup_sum_point(const WDMLookupSumArgs &A, int s, i
         wdm_spline_derivs(&A.res_y[off - seg], &A.res_c1[off - seg], &A.res_c2[off - seg], &A.res_c3[off - seg],
             seg, dx, &r, &r1, &r2);
         double ph = r + car;
-        double f = (r1 + car1) / two_pi;
-        double fdot = (r2 + car2) / two_pi;
+        double f = (r1 + car1) * inv_two_pi;
+        double fdot = (r2 + car2) * inv_two_pi;
         if (f < 0.0)            // a -m partner: cos is even
         {
             ph = -ph;
