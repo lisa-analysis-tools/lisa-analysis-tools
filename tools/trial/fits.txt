@@ -1,14 +1,49 @@
-# SHARD OUTNAME FIT-or-run.py [arguments]; big*: one at a time, two*: two at a time, others four
-nog g_fin_1 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
-nog g_fin_2 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
-nog g_fin_3 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
-nog g_fin_4 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
-nog g_fin_5 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
-nog g_fin_6 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
-nog g_fin_7 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
-nog g_fin_8 all_sources_lite --drop emri,mbh,sobbh,vgb --rows 60
-nog n_sg_1 noise_sgwb_lite --rows 200
-nog n_sg_2 noise_sgwb_lite --rows 200
-nog n_sg_3 noise_sgwb_lite --rows 200
-nog n_sg_4 noise_sgwb_lite --rows 200
-big7 a_lite4 all_sources_lite --rows 30
+# SHARD OUTNAME FIT-or-script [arguments]
+tg1 tg_strict_1 two.py
+tg1 tg_open_1 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_2 two.py
+tg0 tg_open_2 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_3 two.py
+tg1 tg_open_3 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_4 two.py
+tg0 tg_open_4 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_5 two.py
+tg1 tg_open_5 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_6 two.py
+tg0 tg_open_6 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_7 two.py
+tg1 tg_open_7 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_8 two.py
+tg0 tg_open_8 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_9 two.py
+tg1 tg_open_9 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_10 two.py
+tg0 tg_open_10 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_11 two.py
+tg1 tg_open_11 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_12 two.py
+tg0 tg_open_12 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_13 two.py
+tg1 tg_open_13 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_14 two.py
+tg0 tg_open_14 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_15 two.py
+tg1 tg_open_15 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_16 two.py
+tg0 tg_open_16 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_17 two.py
+tg1 tg_open_17 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_18 two.py
+tg0 tg_open_18 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_19 two.py
+tg1 tg_open_19 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_20 two.py
+tg0 tg_open_20 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_21 two.py
+tg1 tg_open_21 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_22 two.py
+tg0 tg_open_22 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg1 tg_strict_23 two.py
+tg1 tg_open_23 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
+tg0 tg_strict_24 two.py
+tg0 tg_open_24 two.py GB_BAND_WINDOW_STRICT=0 GB_TEMPER_EVERY_PROPOSES=3 FSTAT_PEAK_WEIGHT_ALPHA=1
