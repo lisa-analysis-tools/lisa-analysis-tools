@@ -1,14 +1,26 @@
-# A trial, not for merging: the response kernels before and after, bit by bit, with the compiler of GitHub.
-name: Trial, bits of the response kernels
+# A trial, not for merging: registers of the response kernels before and after.
+name: Trial, registers of the response kernels
 on:
   push:
     branches: [trial-orbit-bits]
 permissions:
   contents: read
 jobs:
-  bits:
-    runs-on: ubuntu-24.04
+  registers:
+    runs-on: ubuntu-latest
+    container: quay.io/pypa/manylinux_2_28_x86_64
+    defaults: { run: { shell: bash } }
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - run: bash tools/trial/bits/go.sh
+      - name: Compile
+        run: |
+          V=13-0; CUDA=/usr/local/cuda-13.0
+          dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel8/x86_64/cuda-rhel8.repo > /dev/null
+          dnf install -y -q gcc-toolset-13-gcc-c++ cuda-nvcc-$V cuda-cudart-devel-$V cuda-cuobjdump-$V cuda-nvdisasm-$V libcusparse-devel-$V libcublas-devel-$V > /dev/null 2>&1
+          U=https://github.com/lisa-analysis-tools; git clone -q --depth 1 -b tidy $U/GPUBackendTools.git gbt; git clone -q --depth 1 -b trial-orbit-bits $U/lisa-analysis-tools.git lat
+          export PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$CUDA/bin:$PATH
+          cd lat/tools/trial/bits
+          for w in old new after noinline; do
+            nvcc -ccbin g++ -std=c++17 -O3 -DNDEBUG -rdc=true -Xcompiler -fPIC -D__CUDA_COMPILATION__ "--generate-code=arch=compute_80,code=[compute_80,sm_80]" "--generate-code=arch=compute_90,code=[compute_90,sm_90]" \
+              -I$w -I../../../../gbt/src/gpubackendtools/cutils -I../../../src/lisatools/cutils -c $w/LISAResponse.cu -o $w.o 2>&1 | grep -m5 error || true
+            for a in sm_80 sm_90; do echo "== $w $a"; cuobjdump -elf -arch $a $w.o | grep -A1 -E "function: " | grep -oE "function: [A-Za-z0-9_]{1,30}|register count: [0-9]+" | paste - - || true; done
+          done
