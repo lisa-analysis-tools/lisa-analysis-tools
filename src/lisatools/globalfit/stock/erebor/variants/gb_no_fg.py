@@ -616,7 +616,8 @@ class GBNoFgGeneralSettings(EreborGeneralSettings):
             normalization. Default ``True`` (fixed PSD).
         gb_injection_params: Synthetic mode: GB rows ``(N, 9)`` in the GBGPU
             basis ``[A, f0, fdot, fddot, phi0, iota, psi, lam, beta]``.
-            ``None`` -> the stock two-source table.
+            ``None`` -> three binaries in the band
+            (``injections.GB_NO_FG_INJECTION_PARAMS``).
     """
 
     # foreground-free band restriction; env-backed so MIN_FREQ/MAX_FREQ
@@ -645,8 +646,8 @@ class GBNoFgGeneralSettings(EreborGeneralSettings):
     likelihood_source_only: bool = True
     # data_mode="synthetic" injects these GB rows in-process instead of
     # loading the mojito galaxy: ``(num_sources, 9)`` in the GBGPU basis
-    # ``[A, f0, fdot, fddot, phi0, iota, psi, lam, beta]``. None -> the
-    # stock two-source table (injections.GB_INJECTION_PARAMS).
+    # ``[A, f0, fdot, fddot, phi0, iota, psi, lam, beta]``. None -> three
+    # binaries in the band (injections.GB_NO_FG_INJECTION_PARAMS).
     gb_injection_params: typing.Optional[typing.Any] = None
 
 
@@ -1146,12 +1147,12 @@ class GBNoForegroundGlobalFit(EreborFit):
             # In-process GB injection — no external data needed. With no
             # catalogue the true-point seeding in setup_recipe is a no-op
             # and the sampler starts from prior draws / RJ births.
-            from ..injections import GB_INJECTION_PARAMS, SyntheticGBProcessingStep
+            from ..injections import GB_NO_FG_INJECTION_PARAMS, SyntheticGBProcessingStep
 
             params = (
                 gs.gb_injection_params
                 if gs.gb_injection_params is not None
-                else GB_INJECTION_PARAMS
+                else GB_NO_FG_INJECTION_PARAMS
             )
             # Follow the run's compute setup. This used to be pinned to
             # "cpu", which was harmless when the injection was a legacy
