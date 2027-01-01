@@ -157,6 +157,17 @@ void LISATDIonTheFly::fill_link_arrays(int *link_Space_craft_rec, int *link_Spac
     }
     CUDA_SYNC_THREADS;
 }
+// The delays of a term are sums of the light travel times of the six links, all at time t.
+CUDA_DEVICE
+void LISATDIonTheFly::get_all_light_travel_times(double *ltt, double t)
+{
+    for (int i = 0; i < NLINKS; i += 1)
+    {
+        int link = orbits->get_link_from_arr(i);
+        ltt[orbits->get_link_ind(link)] = orbits->get_light_travel_time(t, link);
+    }
+}
+
 CUDA_DEVICE
 void LISATDIonTheFly::get_tdi_Xf(cmplx *tdi_channels_arr, double *params, double *t_data, int N, int bin_i, int *link_Space_craft_rec, int *link_Space_craft_em, Vec k, Vec u, Vec v)
 {
@@ -241,6 +252,8 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
     tmp_channel_output[2] = 0.0;
     int window = 0;
     bool is_okay = true;
+    double ltt[NLINKS];
+    get_all_light_travel_times(ltt, t);
     for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
     {
         int unit_start = tdi_config->unit_starts[unit_i];
@@ -256,19 +269,10 @@ void LISATDIonTheFly::get_tdi_Xf_single(cmplx *tdi_channel, double t, double *pa
             
             int combination_index = unit_start + sub_i;
             int combination_link = tdi_config->tdi_link_combinations[combination_index];
-            // int combination_link_index;
-            // if (combination_link == -11)
-            // {
-            //     combination_link_index = -1;
-            // }
-            // else
-            // {
-            //     combination_link_index = orbits->get_link_ind(combination_link);
-            // }
 
             if (combination_link != -11)
             {
-                total_delay += orbits->get_light_travel_time(t, combination_link);
+                total_delay += ltt[orbits->get_link_ind(combination_link)];
             }
         }
         
@@ -391,6 +395,12 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
     tmp_channel_output[0] = 0.0;
     tmp_channel_output[1] = 0.0;
     tmp_channel_output[2] = 0.0;
+    double ltt[NLINKS];
+    for (int i = 0; i < NLINKS; i += 1)
+    {
+        int link = orbits->get_link_from_arr(i);
+        ltt[_orbit_cache_link_index(link)] = cache_get_light_travel_time(cache, t, link);
+    }
     for (int unit_i = 0; unit_i < tdi_config->num_units; unit_i += 1)
     {
         int unit_start  = tdi_config->unit_starts[unit_i];
@@ -407,7 +417,7 @@ void LISATDIonTheFly::get_tdi_Xf_single_cached(
             int combination_link  = tdi_config->tdi_link_combinations[combination_index];
             if (combination_link != -11)
             {
-                total_delay += cache_get_light_travel_time(cache, t, combination_link);
+                total_delay += ltt[_orbit_cache_link_index(combination_link)];
             }
         }
 
