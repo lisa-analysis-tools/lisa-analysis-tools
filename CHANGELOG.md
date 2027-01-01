@@ -120,7 +120,7 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - Orbits give zero before their first time and after their last one, and so do the samples of a
   response that need such a time. Less than one step outside, the numbers were wrong, and a response
   in the time domain contained NaN. With `ESAOrbits` the last 75 s were wrong by up to 25 s. Inside,
-  nothing changes.
+  nothing changes. (#159)
 
 ### For users of a development version
 
