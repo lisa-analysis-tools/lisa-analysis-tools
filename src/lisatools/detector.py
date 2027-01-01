@@ -1694,7 +1694,6 @@ class LISAModel(LISAModelSettings, ABC):
             UnboundLocalError: For any other ``unit`` (no explicit check).
         """
 
-        # TODO: fix this up
         Soms_d_in = self.Soms_d
         Sa_a_in = self.Sa_a
 

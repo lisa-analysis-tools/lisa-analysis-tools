@@ -886,7 +886,7 @@ def h_var_p_eps(
     parameter_transforms: Optional[TransformContainer] = None,
     waveform_args: Optional[tuple] = (),
     waveform_kwargs: Optional[dict] = {},
-) -> np.ndarray:  # TODO: check this
+) -> np.ndarray:
     """Generate the waveform with parameter ``params[index]`` shifted by ``step``.
 
     The shifted parameter vector (a copy) is mapped through ``parameter_transforms`` (if
@@ -994,7 +994,7 @@ def dh_dlambda(
 
         ind_max = np.min([h_I_up_eps.shape[1], h_I_down_eps.shape[1]])
 
-        # TODO: check what error scales as.
+        # the error scales as eps^2
         dh_I = (h_I_up_eps[:, :ind_max] - h_I_down_eps[:, :ind_max]) / (2 * eps)
         # Time thta it takes for one variable: approx 5 minutes
 

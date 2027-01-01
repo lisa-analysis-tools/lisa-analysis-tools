@@ -258,8 +258,6 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
     def check_add_orbit_args(self, *args):
         """Check orbit arguments for adherence to cpp Orbits class.
         
-        # TODO: make this an automatic version based check?
-        
         Args are supposed to be [dt, N,  n_arr, L_arr,  x_arr, links, sc_r,  sc_e, armlength].
 
         Args:

@@ -3558,7 +3558,6 @@ class GlobalFit:
             plot_iterations=_plot_iterations,
             # update_iterations=1,
             # update_fn=recipe,  # stop_converge_mix,
-            # update_iterations=1,  # TODO: change this?
             provide_groups=True,
             provide_supplemental=True,
             track_moves=False,

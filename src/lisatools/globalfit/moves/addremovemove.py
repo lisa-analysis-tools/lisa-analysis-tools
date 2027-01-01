@@ -5448,10 +5448,8 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
             data_index_in = (
                 np.tile(np.arange(self.nwalkers), (self.ntemps, 1)).flatten().astype(np.int32)
             )
-            # TODO: fix this
-            # prev_logl = self.waveform_gen.get_direct_ll(fd, data_residuals.flatten(), psd.flatten(), self.df, *old_coords_in.T, noise_index=noise_index, data_index=data_index, **self.waveform_kwargs).reshape((ntemps, nwalkers)).real.get()
-            # TODO: check if psd term is included properly here at each step
-            # TODO: and check data index here
+            # every rung is scored as a constant of its walker, with the noise term in it, plus
+            # the part of the source
             prev_logl = (
                 self.compute_like(
                     old_coords_in,
@@ -5675,9 +5673,8 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
                     accepted[: self.ntemps], dtype=bool).sum(axis=1)
                 _leaf_proposed += int(self.nwalkers)
 
-                # TODO: include PSD likelihood in swaps?
-                # temperature swaps
-                # make swaps
+                # Temperature swaps. The noise term is the same number for both rungs of a walker
+                # and cancels.
                 coords_for_swap = {
                     self.branch_name: work.coords[:, :, leaf].copy()[:, :, None]
                 }
@@ -5707,7 +5704,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
                 if self.swap_debug:
                     _cold_before = np.array(prev_logl[0], copy=True)
 
-                # TODO: check permute make sure it is okay
                 (
                     coords_for_swap,
                     prev_logP,
@@ -5894,7 +5890,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         self.temperature_control.swaps_accepted = self.temperature_controls[0].swaps_accepted
 
         # new_state.log_prior[:] = model.compute_log_prior_fn(new_state.branches_coords, inds=new_state.branches_inds, supps=new_state.supplimental)
-        # breakpoint()
         new_state.log_like[:] = (
             current_ll #self.acs.likelihood()
         )  #  - xp.sum(xp.log(xp.asarray(psd[:2])), axis=(0, 2))).get()
@@ -5902,7 +5897,6 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         self.free_gpu_memory()
 
         # assert np.abs(new_state.log_like[0] - self.acs.get_ll(include_psd_info=True)).max() < 1e-4
-        # breakpoint()
         logger.debug(f"mean accepted fraction: {np.mean(self.accepted[0] / self.num_proposals)}. elapsed: {time.time() - tic}")
         # mirror the updated cold row into the main (engine) state and hand
         # eryn an engine-shaped acceptance array
