@@ -80,6 +80,8 @@ fit.gb.fstat_refit_every = 0
 if a.shift:
     fit.general.min_freq = min(fit.general.min_freq, 7e-3 + a.shift * 1e-3 - 1e-3)
     fit.gb.min_freq, fit.gb.max_freq = 7.36e-3 + a.shift * 1e-3, 7.78e-3 + a.shift * 1e-3
+if a.days > 150:
+    fit.general.edge_crop_wavelets = 60       # the taper of the heterodyne has to lie outside (the fit says so otherwise)
 if a.nleaves:
     fit.gb.nleaves_max = a.nleaves
 if a.moves == "in_model":
@@ -175,6 +177,9 @@ def trace(self, rep, kind, curr, new, chol, factors, beta, ll_ref, new_ll, delta
             e_new[keep_idx] = exact(buf, new[keep_idx]); asked.update(q)
             e_cur[keep_idx] = exact(buf, curr[keep_idx]); asked.update(q)
         extra = dict(exact_new=e_new, exact_cur=e_cur)
+    ok = getattr(self, "_last_obs_axis_ok", None)
+    if pick is not None and ok is not None and len(ok) == len(t_i):
+        axis = np.where(ok, axis, -2)                      # no table of axes for this binary: the default step instead
     steps.append(dict(**extra, row=np.full(len(t_i), row_now[0]), rep=np.full(len(t_i), rep), curr=curr.copy(), new=new.copy(), factors=np.array(factors), beta=np.array(beta),
                       ll=np.array(ll_ref), new_ll=np.array(new_ll), prior=np.array(curr_prior), new_prior=prior,
                       accept=np.array(accept) & (why == 0), t=np.array(t_i), w=np.array(w_i), why=why, axis=axis))
