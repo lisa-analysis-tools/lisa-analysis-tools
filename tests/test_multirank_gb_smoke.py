@@ -502,23 +502,10 @@ class MultiRankGBSmokeTest(unittest.TestCase):
         for key, value in SMOKE_ENV.items():
             os.environ.setdefault(key, value)
         self.tmpdir = tempfile.mkdtemp(prefix="gf_multirank_gb_")
-        # the per-branch setup logs ignore file_store_dir and land in the
-        # process's cwd; remember whether those directories were already there
-        # so tearDown only removes ones THIS test created. Keyed on REPO_ROOT,
-        # not ``os.getcwd()``: the arm children are spawned with
-        # ``cwd=REPO_ROOT``, so that is where their strays land however the
-        # parent was launched.
-        self._strays = []
-        for name in ("gf_output_gb_no_fg", "gf_output"):
-            path = os.path.join(REPO_ROOT, name)
-            self._strays.append((path, os.path.isdir(path)))
 
     def tearDown(self):
         _reclaim()
         shutil.rmtree(self.tmpdir, ignore_errors=True)
-        for path, existed in self._strays:
-            if not existed:
-                shutil.rmtree(path, ignore_errors=True)
         # the stock variants seed env knobs with setdefault at construction
         # (the GB_DEBUG preset); do not leak them into the next test
         os.environ.clear()
