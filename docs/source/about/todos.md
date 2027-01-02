@@ -38,11 +38,13 @@ have one every 2.5 s. At 100,000 solar masses the mass ratio is off by 14 widths
 two hours. In a trial it took the error away, for 3 % more waveform.
 
 **What a light black hole binary did more than 90 days before its merger**
-The fit computes the last 90 days (`MBH_WINDOW_BEFORE_DAYS`). In a year of data a binary of 100,000 to 300,000 solar masses
-leaves a signal with an SNR of 12 to 25 in the residual, counted without the foreground of the Galaxy. Its own
-parameters hardly notice (0.03 widths, in 180 days of data). Other sources could take it up.
-*To settle it:* a longer window for binaries below a million solar masses, or a measurement with the foreground which
-shows that it does not matter.
+The fit computes the last 90 days (`MBH_WINDOW_BEFORE_DAYS`), and that has two effects if the data are longer. The pixels that it
+compares start one day earlier, where the template is still zero: at 300,000 solar masses and SNR 1000 this moves the parameters by up
+to 0.15 widths, at a million by less than 0.01. And in a year of data a binary of 100,000 to 300,000 solar masses leaves a signal with an SNR of
+12 to 25 in the residual, counted without the foreground of the Galaxy, which other sources could take up.
+*To settle it:* for the first, a waveform of 95 days, as long as the window with its margin and its edge
+(`resolve_mbh_batched_cfg` in `stock/erebor/source_runtime.py`). In a trial the shift went down to 0.001 widths. For the second, a longer
+window for binaries below a million solar masses, or a measurement with the foreground which shows that it does not matter.
 
 **Repair the signal of a massive black hole binary on the fly, or remove it?**
 `USE_TDIONFLY=1` is the less accurate of the two ways, and it made the difference in issue #77. At SNR 1000 it loses up
