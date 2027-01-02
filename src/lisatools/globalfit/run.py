@@ -193,6 +193,7 @@ from .loginfo import dump_settings, init_logger, setup_root_file_handler
 from .moves import FunctionMove, GFCombineMove, GlobalFitMove, MoveBuildContext
 from .postprocessing import GlobalFitPlotter, RunMetadata, SubmissionWriter, save_residuals
 from .recipe import Recipe
+from .restart import RESTART_OP, RestartValues
 from .run_record import (check_data, check_log_like, restore_warm_start, write_run,
                          write_warm_start)
 from .state import GFState, make_cap_edges
@@ -1556,6 +1557,7 @@ class GlobalFit:
             # up artifacts, before the first save_step.)
             if getattr(backend, "initialized", False) and getattr(backend, "iteration", 0) > 0:
                 state = backend.get_last_sample()  # .get_a_sample(0)
+                state.gf_restart = backend.read_restart()  # for _after_restart, on every rank
                 self.logger.info(
                     "RESUMING from existing backend %s at stored iteration %d "
                     "(the 'initial log likelihood' below is that state, NOT a "
@@ -2951,6 +2953,35 @@ class GlobalFit:
         self.logger.info("rank %d RNG streams seeded with %d", self.rank, seed)
         return seed
 
+    def _after_restart(self, state, random=None):
+        """Give the operators of this rank back what they remembered when the run stopped.
+
+        On every rank, when the operators are built and the random numbers are seeded.
+
+        Args:
+            state (GFState): The state that the run starts from. What the store had beside the last row
+                comes with it (``gf_restart``) and is taken off.
+            random: The generator of a computation rank, see
+                :class:`~lisatools.globalfit.restart.RestartValues`.
+
+        Returns:
+            RestartValues: With its ``collect`` the head gets the values for the next row.
+        """
+        general = self.curr.general_info
+        remembered = RestartValues(self.recipe, self.layout, self.rank,
+                                   seed=getattr(general, "random_seed", None), random=random)
+        values, state.gf_restart = getattr(state, "gf_restart", None), None
+        if values is not None:
+            pin_main_device(xp, general.gpus)
+            remembered.hand_back(values)
+        if getattr(self, "_resume_store_iteration", 0):  # the head of a run that was stopped
+            self.logger.info("[RESTART] %s", (
+                "The operators and the random numbers go on from where they were at the last row."
+                if values is not None else
+                "The store does not say what the operators remembered at the last row. They begin as in a new run: "
+                "tables of step sizes, clocks of the temperatures, random numbers."))
+        return remembered
+
     def _open_run_backend(self, state, priors):
         """Open/reset the run's HDF store and stamp its identities.
 
@@ -3699,6 +3730,10 @@ class GlobalFit:
             self.fanout.model = sampler_mix.get_model()
             self.fanout.ping()
 
+        # The last thing before the first step: after it nothing may draw a random number.
+        remembered = self._after_restart(state)
+        backend.for_restart = lambda: remembered.collect(self.fanout)
+
         if self.curr.general_info.submission_parent_folder is not None:
             gf_plotter = GlobalFitPlotter(curr=self.curr)
             gf_plotter.save_input_data()
@@ -3878,6 +3913,7 @@ class GlobalFit:
         )
         from .residual_snapshot import RESIDUAL_SNAPSHOT_OP, walker_residual
 
+        remembered = self._after_restart(state, rank_rng)
         self.compute_service = ComputeService(
             self.fanout_comm,
             self.layout,
@@ -3900,6 +3936,8 @@ class GlobalFit:
                 RESIDUAL_SNAPSHOT_OP: lambda payload, clock, model: walker_residual(
                     model, payload
                 ),
+                # answers RestartValues.collect, for every row that is saved
+                RESTART_OP: lambda payload, clock, model: remembered.collect_here()[1],
             },
             logger=self.logger,
         )

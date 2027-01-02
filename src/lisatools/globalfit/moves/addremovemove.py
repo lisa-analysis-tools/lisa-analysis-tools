@@ -210,8 +210,8 @@ def cold_to_hot_due(clock: int, repeats: int, cadence: int):
     """``(fires, new_clock)`` after a propose of ``repeats`` proposals.
 
     The clock counts proposals (in-model repeats) since the last event and
-    is advanced BEFORE the test, so the first propose after a (re)start
-    never fires and, at 25 repeats and cadence 125, events land on proposes
+    is advanced BEFORE the test, so the first propose of a run never
+    fires and, at 25 repeats and cadence 125, events land on proposes
     5, 10, 15, ... A cadence <= 0 disables the rotation (clock held at 0).
     A cadence shorter than one propose fires every propose and keeps the
     remainder.
@@ -330,6 +330,19 @@ from .globalfitmove import GlobalFitMove
 from .walkerfanout import WalkerFanoutMixin, pooled_ladder_step
 
 logger = logging.getLogger(__name__)
+
+
+def _pack_ring(ring) -> dict:
+    """The ``(points, betas)`` of a ring buffer as arrays that keep their shape while it fills."""
+    points, betas = (np.full((ring.maxlen, *np.shape(part)), np.nan) for part in ring[0])
+    for i, (x, b) in enumerate(ring):
+        points[i], betas[i] = x, b
+    return {"points": points, "betas": betas, "length": len(ring)}
+
+
+def _unpack_ring(packed):
+    """The entries of :func:`_pack_ring`."""
+    return [(packed["points"][i], packed["betas"][i]) for i in range(packed["length"])]
 
 
 def describe_inner_moves(moves, weights) -> str:
@@ -530,8 +543,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         permute_every: Cadence (in proposes / engine iterations) of the
             walker-permuting (fancy) temperature swap: it fires at most once
             per leaf visit, on the final in-model repeat, on proposes
-            ``permute_every, 2*permute_every, ...`` (1 = every propose; the
-            first propose after a restart never fires for cadence > 1);
+            ``permute_every, 2*permute_every, ...`` (1 = every propose);
             ``<= 0`` disables it entirely. ``{BRANCH}_PERMUTE_EVERY`` (or
             ``ADDREMOVE_PERMUTE_EVERY``) overrides it at construction; the
             launchers set 10, but with one walker per body (their default
@@ -1358,9 +1370,9 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         rank's body sampled (one walker per rank in production) -- with the
         visit's inverse temperatures. Keeps the last
         :meth:`_eigen_adapt_visits` visits per leaf. No-op unless the
-        adaptation is on and an eigen inner move is in the stack. Never
-        persisted: after a restart it refills (the sidecar carries the
-        adapted scale itself).
+        adaptation is on and an eigen inner move is in the stack. Kept for a
+        restart (:meth:`for_restart`); without that it refills (the sidecar
+        carries the adapted scale itself).
         """
         if not self._eigen_axis_adapt():
             return
@@ -2284,9 +2296,9 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         source_search) this is ``gf_iteration mod 2`` up to the job's
         starting offset; under an EVEN source cadence (a gb_search stage
         with ``GB_SEARCH_{N}_SOURCE_EVERY`` = 2, 4, ...) ``gf_iteration mod
-        2`` would pin one group, this still alternates. Like
-        ``gf_iteration`` it restarts with each process; it reads nothing
-        from the chain, so the schedule adds no state dependence.
+        2`` would pin one group, this still alternates. It goes on after a
+        restart (:meth:`for_restart`); it reads nothing from the chain, so
+        the schedule adds no state dependence.
         """
         it = getattr(self, "gf_iteration", None)
         ticks = int(getattr(self, "_de_propose_ticks", 0))
@@ -2620,6 +2632,91 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
                 "[eigen_refresh] %s leaf %d: eigen-table sidecar write "
                 "failed (%r); continuing", self.branch_name, leaf, exc,
             )
+
+    # ------------------------------------------------------------------
+    # restart (lisatools.globalfit.restart): what is not in the state
+    # ------------------------------------------------------------------
+
+    #: Counters, by the name of the attribute. Every rank gets those of the head.
+    _CLOCKS = ("_fancy_swap_clock", "_cold_to_hot_clock", "n_cold_to_hot_events", "_snr_ladder_clock",
+               "_dbg_step", "_de_iter_count")
+    #: What belongs to the table of a source, by the name of its ``{leaf: array}``.
+    _TABLE_PARTS = ("_eigen_fisher_sigmas", "_eigen_axis_tune", "_eigen_axis_tally", "_eigen_axis_ctrl")
+
+    def for_restart(self):
+        """The clocks, and the tables of step sizes with the samples that adapt them.
+
+        The sidecar (:mod:`~lisatools.globalfit.moves.eigen_table_persist`) has the tables of the head as they
+        were when they were built. This has those of every rank, and how far they are from the next build.
+        """
+        nl = int(self.nleaves_max)
+        shared = {
+            **{name: int(getattr(self, name, 0)) for name in self._CLOCKS},
+            "ladders": np.array([tc.betas for tc in self.temperature_controls], dtype=float),
+            "ladder_clocks": np.array([tc.time for tc in self.temperature_controls]),
+        }
+        plan = self.snr_ladder_plan
+        if plan is not None:
+            shared["ladder_snr"] = np.array([plan["ref"].get(leaf, np.nan) for leaf in range(nl)], dtype=float)
+            shared["ladder_pending"] = np.array([leaf in plan["pending"] for leaf in range(nl)])
+        tables = getattr(self, "_eigen_tables", None)
+        if not tables or not eigen_table_persist.persist_enabled():
+            return shared, {}
+        pools = getattr(self, "_eigen_pool_buffer", None) or {}
+        shared["samples"] = {str(leaf): _pack_ring(ring) for leaf, ring in pools.items() if ring}
+        own = {"settings": self._table_settings(), "tables": {}}
+        for leaf, (axes, sigmas) in tables.items():
+            own["tables"][str(leaf)] = part = {
+                "axes": np.asarray(axes), "sigmas": np.asarray(sigmas), "visits": self._eigen_visit_count[leaf]}
+            for name in self._TABLE_PARTS:
+                value = (getattr(self, name, None) or {}).get(leaf)
+                if value is not None:
+                    part[name] = np.asarray(value)
+            if leaf in self._eigen_carried_dict():
+                part["carried_axes"], part["carried_sigmas"] = map(np.asarray, self._eigen_carried_dict()[leaf])
+            ring = (getattr(self, "_eigen_adapt_buffer", None) or {}).get(leaf)
+            if ring and len(pools.get(leaf, ())) < self._eigen_adapt_min_visits():  # else those of all walkers serve
+                part["samples"] = _pack_ring(ring)
+        return shared, own
+
+    def _table_settings(self):
+        """With other settings than these the tables are left to the sidecar, or made anew."""
+        return {**self._eigen_persist_guards(), "adapt": self._eigen_axis_adapt(),
+                "tune": self._eigen_axis_acc_tune(), "max_factor": self._eigen_adapt_max_factor()}
+
+    def after_restart(self, shared, own):
+        """See :meth:`for_restart`. A clock belongs to its ladder, and a table to the settings that made it."""
+        for name in self._CLOCKS:
+            setattr(self, name, shared[name])
+        plan = self.snr_ladder_plan
+        for leaf, tc in enumerate(self.temperature_controls):
+            if not np.array_equal(tc.betas, shared["ladders"][leaf]):
+                continue  # reset by a setting, or written by a tool: its adaptation begins anew
+            tc.time = int(shared["ladder_clocks"][leaf])
+            if plan is not None and "ladder_snr" in shared:
+                plan["pending"].discard(leaf)
+                if shared["ladder_pending"][leaf]:
+                    plan["pending"].add(leaf)
+                if np.isfinite(shared["ladder_snr"][leaf]):
+                    plan["ref"][leaf] = float(shared["ladder_snr"][leaf])
+        if own.get("settings") != self._table_settings() or not eigen_table_persist.persist_enabled():
+            return
+        self._eigen_tables, self._eigen_visit_count = {}, {}
+        for leaf, part in own["tables"].items():
+            leaf = int(leaf)
+            self._eigen_tables[leaf] = part["axes"], part["sigmas"]
+            self._eigen_visit_count[leaf] = part["visits"]
+            for name in self._TABLE_PARTS:
+                if name in part:
+                    if getattr(self, name, None) is None:
+                        setattr(self, name, {})
+                    getattr(self, name)[leaf] = part[name]
+            if "carried_axes" in part:
+                self._eigen_carried_dict()[leaf] = part["carried_axes"], part["carried_sigmas"]
+            if "samples" in part:
+                self._eigen_ring("_eigen_adapt_buffer", leaf).extend(_unpack_ring(part["samples"]))
+        for leaf, samples in shared.get("samples", {}).items():
+            self._eigen_ring("_eigen_pool_buffer", int(leaf)).extend(_unpack_ring(samples))
 
     def _install_eigen_split_table(self, move_here, leaf, split_mask):
         """Install the (temp, walker)-sliced eigen table for one split.
@@ -4288,7 +4385,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         ``"rj"``: source_search, gb_search_seed/1/2), never in PE and never
         when the stage is unknown; needs two or more walkers and two or more
         sampled rungs. Not reversible (no detailed balance; search only).
-        The clock is in-memory: a resume starts it from 0. Logged once per
+        The clock goes on after a restart (:meth:`for_restart`). Logged once per
         event (``[<BRANCH>] cold->hot rotate ...``); counted in
         ``n_cold_to_hot_events``.
         """
@@ -5265,7 +5362,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
         self.setup(model, state)
         tic = time.time()
         # Fancy-swap cadence clock: one tick per propose (engine
-        # iteration). In-memory; firings land on proposes N, 2N, ...
+        # iteration); firings land on proposes N, 2N, ...
         # (user ruling 2026-08-27: iteration 1 -- the build/JIT-transient
         # iteration -- must NOT pay the swap).
         self._fancy_swap_clock = getattr(self, "_fancy_swap_clock", 0) + 1
@@ -5653,7 +5750,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
                 # per-iteration permute is unaffordable). permute_every
                 # is a CADENCE in proposes again: 1 = every propose (the
                 # previous behavior), N = every Nth. The FIRST propose
-                # after a (re)start never fires (user ruling 2026-08-27):
+                # of a run never fires (user ruling 2026-08-27):
                 # firings land on proposes N, 2N, 3N, ... <= 0 disables
                 # entirely ({BRANCH}_PERMUTE_EVERY env override).
                 fancy_swap = self._fancy_swap_fires(repeat)

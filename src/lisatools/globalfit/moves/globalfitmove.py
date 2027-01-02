@@ -548,6 +548,27 @@ class GlobalFitMove:
             f"does not serve fan-out command {op!r}"
         )
 
+    def for_restart(self):
+        """What the next step needs and the state does not have, so that a restart changes nothing.
+
+        Asked whenever a row is saved (:mod:`lisatools.globalfit.restart`). An operator that remembers
+        nothing between two steps needs neither this nor :meth:`after_restart`.
+
+        Returns:
+            tuple[dict, dict]: ``(shared, own)``: what is the same on every rank, and what belongs to the
+            walkers of this rank. Names, and for each a number, a short text, ``None``, an array or a dict
+            of these.
+        """
+        return {}, {}
+
+    def after_restart(self, shared, own):
+        """Take back what :meth:`for_restart` returned before the run stopped.
+
+        Called once, before the first step. ``own`` is empty when the walkers are divided over the ranks
+        in another way than before. What no longer fits, because a setting has changed, is for the
+        operator to leave out.
+        """
+
     def __init__(
         self,
         *args,
@@ -895,6 +916,16 @@ class GFCombineMove(CombineMove, GlobalFitMove):
         # per-iteration slot to skip).
         self.gf_move_every = self._validate_move_every(move_every)
         self._gf_cadence_idx = 0
+
+    def for_restart(self):
+        """The place in the cadence of the operators that do not run in every iteration."""
+        return ({} if self.gf_move_every is None else
+                {"every": np.array(self.gf_move_every), "iterations": self._gf_cadence_idx}), {}
+
+    def after_restart(self, shared, own):
+        """See :meth:`for_restart`. Another cadence begins anew."""
+        if shared and np.array_equal(shared["every"], self.gf_move_every):
+            self._gf_cadence_idx = shared["iterations"]
 
     def _validate_move_every(self, move_every):
         """Normalize ``move_every`` to a per-move int list, or ``None`` for all-ones.

@@ -484,6 +484,10 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
         self._inner_kind_logged = False
         self._eigen_inner = None
         self._eigen_visits = 0
+        self._eigen_tables = {}  # branch -> (axes, sigmas), as the eigen-axis move has them
+        # the ladder that the settings give, for :meth:`after_restart`
+        self._first_betas = (None if self.temperature_control is None
+                             else np.array(self.temperature_control.betas, dtype=float))
         self.ensemble_search = bool(ensemble_search)
         self.ensemble_repeats = max(2, int(ensemble_repeats or 10))
         self.ensemble_spread_lo = float(ensemble_spread_lo)
@@ -3558,6 +3562,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
                     sigmas[:, None, None], (ntemps, nwalkers, 1, ndim_b)
                 ).copy()
             inner.set_axes(b, axes5, sig4)
+            self._eigen_tables[b] = axes5, sig4
 
     def _inner_propose(self, model, state):
         """One in-model step: the eigen-axis MH move or the vanilla eryn stretch.
@@ -3591,6 +3596,29 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
             self.num_proposals += 1
             return out_state, out_acc
         return StretchMove.propose(self, model, state)
+
+    # ---- restart ----------------------------------------------------------------
+    def for_restart(self):
+        """The ladder with the clock of its adaptation, and the tables of step sizes of the eigen-axis move."""
+        tc, shared = self.temperature_control, {}
+        if self._first_betas is not None:
+            shared = {"first_ladder": self._first_betas, "ladder": np.array(tc.betas, dtype=float),
+                      "ladder_clock": int(tc.time)}
+        return shared, {"proposals": self._eigen_visits, "tables": {
+            name: {"axes": axes, "sigmas": sigmas} for name, (axes, sigmas) in self._eigen_tables.items()}}
+
+    def after_restart(self, shared, own):
+        """See :meth:`for_restart`. A run with another ladder in its settings begins with that one."""
+        tc = self.temperature_control
+        if shared and np.array_equal(shared["first_ladder"], self._first_betas):
+            # a new array: this one may be the one of the settings
+            tc.betas, tc.time = np.array(shared["ladder"]), shared["ladder_clock"]
+        tables = own.get("tables") or {}
+        if tables and all(t["sigmas"].shape[:2] == (tc.ntemps, tc.nwalkers) for t in tables.values()):
+            for name, table in tables.items():
+                self._eigen_tables[name] = table["axes"], table["sigmas"]
+                self._eigen_inner_move().set_axes(name, table["axes"], table["sigmas"])
+            self._eigen_visits = own["proposals"]
 
     # ---- multi-rank fan-out (WalkerFanoutMixin hooks) ------------------------
     # Multi-rank semantics this family changes (walkerfanout module docstring,

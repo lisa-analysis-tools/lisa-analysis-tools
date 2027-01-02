@@ -12,8 +12,9 @@ Each part is a group or a dataset with four attributes:
 * ``fingerprint`` of the content. It is written last, so a part without it was cut off by a crash.
   It counts as missing and is written again.
 
-The seconds of each move (:func:`write_seconds`) are the exception: they grow with the rows, so they
-have no fingerprint, and are there only when the run measured them.
+Two parts are exceptions and have no fingerprint. The seconds of each move (:func:`write_seconds`) grow
+with the rows, and are there only when the run measured them. What the operators remember for a restart
+(:func:`write_restart`) is replaced with every row.
 
 Numbers and short texts are attributes; arrays, tables and long texts are datasets (UTF-8, which
 ``h5dump`` and HDFView show as text). An array says its ``units`` and its ``axes``.
@@ -263,6 +264,69 @@ def read_seconds(group):
     if part is None:
         return [], np.empty((0, 0), dtype="f4")
     return [_scalar(name) for name in part["moves"][()]], part["table"][()]
+
+
+# ----------------------------------------------------------------------
+# What the operators remember for a restart, the one part that is replaced with every row
+# ----------------------------------------------------------------------
+
+#: Only the latest is kept, with the number of the row it belongs to. See :mod:`lisatools.globalfit.restart`.
+RESTART = f"{RECORD}/restart"
+
+
+def write_restart(group, rows, values):
+    """Keep what the operators remember after the last row, in place of what was there.
+
+    An array is written where the one before is, as long as its shape is the same: the space of an
+    object that is made anew for every row would be lost.
+
+    Args:
+        group (h5py.Group): The group of the run.
+        rows: How many rows the run has now.
+        values (dict): Names (without ``/``) and, for each, a number, a short text, ``None``, an
+            array or a dict of these.
+    """
+    part = group.require_group(RESTART)
+    part.attrs.update(description="What the operators remember after the last row, for a restart",
+                      use=INFORMATION, format=FORMAT, rows=-1)  # a crash in the next lines leaves -1
+    _replace(part.require_group("values"), values)
+    part.attrs["rows"] = rows
+
+
+def read_restart(group, rows):
+    """What :func:`write_restart` has kept, or ``None`` if that was not together with row number ``rows``."""
+    part = group.get(RESTART)
+    if part is None or int(part.attrs.get("rows", -1)) != int(rows):
+        return None
+    return _load(part["values"])
+
+
+def _replace(node, content):
+    """Give the group ``node`` the ``content``, and write over the arrays that have the same shape."""
+    def is_node(value):
+        return isinstance(value, (dict, np.ndarray))
+
+    for key in list(node):
+        if not is_node(content.get(key)):
+            del node[key]
+    for key in list(node.attrs):
+        if key not in content or is_node(content[key]):
+            del node.attrs[key]
+    for key, value in content.items():
+        old = node.get(key)
+        if isinstance(value, dict):
+            if isinstance(old, h5py.Dataset):
+                del node[key]
+            _replace(node.require_group(key), value)
+        elif not isinstance(value, np.ndarray):
+            if key not in node.attrs or _scalar(node.attrs[key]) != value:
+                node.attrs[key] = h5py.Empty("f") if value is None else value
+        elif isinstance(old, h5py.Dataset) and (old.shape, old.dtype) == (value.shape, value.dtype):
+            old[...] = value
+        else:
+            if old is not None:
+                del node[key]
+            node.create_dataset(key, data=value)
 
 
 # ----------------------------------------------------------------------

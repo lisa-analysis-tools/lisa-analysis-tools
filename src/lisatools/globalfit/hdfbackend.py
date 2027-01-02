@@ -28,7 +28,7 @@ from .state import (
     SOBBHState,
 )
 from .run_record import write_grid, write_noise_model
-from .store_record import RECORD, read_record, write_seconds
+from .store_record import RECORD, read_record, read_restart, write_restart, write_seconds
 
 import logging
 
@@ -784,6 +784,10 @@ class GFHDFBackend(_SharedFile, eryn_HDFBackend):
     #: rename (eryn's ``HDFBackend`` default).
     LEGACY_NAME = "mcmc"
 
+    #: A function of the run that returns what its operators remember, called for every row that is saved
+    #: (:meth:`lisatools.globalfit.restart.RestartValues.collect`).
+    for_restart = None
+
     def __init__(
         self,
         *args,
@@ -898,6 +902,16 @@ class GFHDFBackend(_SharedFile, eryn_HDFBackend):
         """
         with self.open() as f:
             return read_record(f[self.name], path) if self.name in f else None
+
+    def read_restart(self):
+        """What the operators remembered when the last row was saved (:mod:`lisatools.globalfit.restart`).
+
+        Returns:
+            dict: The values of :meth:`~lisatools.globalfit.restart.RestartValues.collect`, or ``None`` if the
+            store has none for its last row.
+        """
+        with self.open() as f:
+            return read_restart(f[self.name], self.iteration)
 
     def write_noise_model_identity(self, identity: dict) -> None:
         """Record the semantic noise-model identity (plain scalars), in place of an earlier one.
@@ -1092,6 +1106,11 @@ class GFHDFBackend(_SharedFile, eryn_HDFBackend):
                         continue
                     sub_state.save_step(state, *args, **kwargs)
 
+            # Last, so that it is never there without the whole row.
+            remembered = getattr(state, "gf_restart", None)
+            if remembered is not None:
+                write_restart(g, iteration + 1, remembered)
+
     def save_step(self, *args, **kwargs):
         """Save a step to the backend
 
@@ -1118,13 +1137,16 @@ class GFHDFBackend(_SharedFile, eryn_HDFBackend):
         # REMAINS on the sampler under mpiexec >= 3) -- both numbers are
         # needed to judge the trade.
         t0 = time.perf_counter()
+        if self.for_restart is not None:
+            args[0].gf_restart = self.for_restart()  # travels with the state, also to the saver
         if not self._has_saver_rank():
             self.save_step_main(*args, **kwargs)
             mode = "sync write"
         else:
-            state = args[0]
             self.comm.send({"save_args": args, "save_kwargs": kwargs}, dest=self.save_plot_rank)
             mode = f"handoff to rank {self.save_plot_rank}"
+        if self.for_restart is not None:
+            args[0].gf_restart = None
         # GB warm-start SELF refit built on the head (warmstart/self_refit.py,
         # 2026-10-15): the head keeps its own copy of the last stored cold
         # rows, because it may not read the store the saver is writing.
