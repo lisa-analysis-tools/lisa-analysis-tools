@@ -14,7 +14,7 @@ import numpy as np
 from lisatools import diagnostic
 from lisatools.analysiscontainer import AnalysisContainer, AnalysisContainerArray
 from lisatools.datacontainer import DataResidualArray
-from lisatools.detector import EqualArmlengthOrbits
+from lisatools.detector import EqualArmlengthOrbits, ESAOrbits
 from lisatools.diagnostic import cutler_vallisneri_bias, inner_product, noise_likelihood_term
 from lisatools.domains import FDSettings, FDSignal, TDSettings, WDMSettings
 from lisatools.response import ResponseWrapper, TDIConfig, pyResponseTDI
@@ -187,6 +187,15 @@ class ResponseInputTest(WrongInput):
             (TypeError, "got str", lambda: ResponseWrapper(*wrapper, orbits="orbits.h5", **CPU)),
             (TypeError, "got str", lambda: TDTDIonTheFly(t, t[None], t[None], 0.1, 1, t_input=t, orbits="a", **CPU)),
         )
+
+    def test_an_armlength_that_is_not_that_of_the_file(self):
+        """It looks as if it makes the arms longer, and the response does not read it."""
+        with self.assertWarnsRegex(UserWarning, "armlength = 5e.09 m, and the arms in equalarm.* are 2.5e.09 m"):
+            EqualArmlengthOrbits(armlength=5e9, **CPU)
+        for cls in (EqualArmlengthOrbits, ESAOrbits):
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                cls(**CPU)
 
     def test_projections(self):
         response = pyResponseTDI(0.1, 5000, orbits=self.orbits, **CPU)

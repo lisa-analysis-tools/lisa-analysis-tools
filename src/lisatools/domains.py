@@ -202,16 +202,16 @@ def _check_same_data(a: "DomainBase", b, start: bool = True) -> None:
     """A ``ValueError`` if ``a`` and ``b`` say that they belong to other data, or have other channels.
 
     Only what both of them know is compared: the start time (unless ``start`` is ``False``), the channels and the
-    generation of TDI. ``b`` can be a noise matrix, which has no start time.
+    generation of TDI. ``b`` can be a noise matrix.
     """
-    start, other = (a.start_time, getattr(b, "start_time", None)) if start else (None, None)
+    start, other = (a.start_time, b.start_time) if start else (None, None)
     if start is not None and other is not None and abs(start - other) > _SAME_START:
         raise ValueError(
-            f"The data of one signal start at t0 = {start} s, those of the other at {other} s. Both have to start at "
-            "the same time. (If you count the time from the first sample, leave t0 out.)"
+            f"Different start times: one has t0 = {start} s, the other ({type(b).__name__}) has {other} s. Make both for "
+            "the same data. If you count the time from the first sample, leave t0 out."
         )
     for name, text in (("tdi_channels", "channels"), ("tdi_generation", "TDI generation")):
-        one, two = getattr(a, name), getattr(b, name, None)
+        one, two = getattr(a, name), getattr(b, name)
         if one is not None and two is not None and one != two:
             raise ValueError(
                 f"Different {text}: one has {one}, the other ({type(b).__name__}) has {two}. Make both with the same."

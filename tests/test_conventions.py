@@ -78,7 +78,7 @@ class TwoSignalsTest(unittest.TestCase):
 
     def test_another_start_time_of_two_wavelet_grids(self):
         ones = np.ones((3, NF, NT))
-        self.refused("start at t0", WDMSignal(ones, wdm_grid(t0=T0)), WDMSignal(ones, wdm_grid(t0=T0 + 500.0)))
+        self.refused("Different start times", WDMSignal(ones, wdm_grid(t0=T0)), WDMSignal(ones, wdm_grid(t0=T0 + 500.0)))
 
     def test_in_time_the_template_goes_to_its_own_place(self):
         data, later = wave(T0), wave(T0 + 10 * DT)
@@ -236,6 +236,13 @@ class NoiseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "df = .*with the settings of the data"):
             AnalysisContainer(data, XYZ2SensitivityMatrix(longer))
 
+    def test_noise_of_another_time(self):
+        """It can change with time: the arms do, and the foreground."""
+        data = wave(T0).transform(wdm_grid(min_freq=3e-3))
+        AnalysisContainer(data, XYZ2SensitivityMatrix(wdm_grid(min_freq=3e-3, t0=T0)))
+        with self.assertRaisesRegex(ValueError, "start times: .*XYZ2SensitivityMatrix"):
+            AnalysisContainer(data, XYZ2SensitivityMatrix(wdm_grid(min_freq=3e-3, t0=T0 + 500.0)))
+
     def test_a_sum_of_two_noises(self):
         df = 1 / (1.1 * N * DT)
         grid = fd_grid()
@@ -272,7 +279,7 @@ class ResponseTest(unittest.TestCase):
                                **{"orbits": self.orbits, **kwargs}, **CPU)
 
     def test_data_beyond_the_orbits(self):
-        """Before the start of the orbits the result was not a number, after their end an empty assertion."""
+        """Before the start of the orbits the signal was zero, after their end came an assertion without a text."""
         for t0 in (-2.0e6, self.end - 1e5, self.end + 1e6):
             with self.subTest(t0=t0), self.assertRaisesRegex(ValueError, "The orbits go from 0.0 s to 15"):
                 self.wrapper(t0=t0)

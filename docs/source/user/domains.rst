@@ -53,7 +53,7 @@ number that looks right. lisatools compares what both of them know, and stops wi
      - the domain, the steps, the band, the number of channels, and the start time. In time, and with short Fourier
        transforms, ``add_signal`` and ``subtract_signal`` put the template at its own times. They must be times of the data
    * - a signal and a noise matrix: ``inner_product``, ``AnalysisContainer``
-     - the grid and the number of channels
+     - the grid, the number of channels, and the start time of wavelets
    * - two noise matrices, or the parts of one
      - the grid, the channels and the generation of TDI
    * - a signal and the grid that it is transformed to

@@ -182,7 +182,8 @@ class Orbits(LISAToolsParallelModule, ABC):
             ``tcb/ltt`` datasets plus ``size`` / ``dt`` attributes). A path that does not
             exist is looked up in the packaged ``orbit_files/`` directory (and fetched from
             GitHub when missing there).
-        armlength: Nominal armlength in metres; must be a ``float``. Default ``2.5e9``.
+        armlength: Nominal armlength in metres; must be a ``float``. Default ``2.5e9``. It does not change
+            the arms, which are those of the file; a value that is not theirs gives a warning.
         force_backend: Backend name (``"cpu"``, ``"cuda12x"``, ``"cuda"``, ``"gpu"``, ...),
             see :class:`~lisatools.utils.parallelbase.LISAToolsParallelModule`. ``None``
             picks the first available of ``cuda13x``, ``cuda12x``, ``cuda11x``, ``cpu``.
@@ -367,6 +368,11 @@ class Orbits(LISAToolsParallelModule, ABC):
             for key in f.attrs.keys():
                 setattr(self, key + "_base", f.attrs[key])
             self._file_frame = _measured_frame(f["tcb"]["x"][0], f["tcb"]["v"][0])
+            arm = float(np.mean(f["tcb"]["ltt"][0])) * C_SI
+        if abs(self.armlength / arm - 1.0) > 0.03:
+            warnings.warn(f"armlength = {self.armlength:.4g} m, and the arms in {os.path.basename(self.filename)} are "
+                          f"{arm:.4g} m. It does not change them: the response has the arms of the file. Only noise "
+                          "models for equal arms read armlength.")
         if self._file_frame is None:
             warnings.warn(f"{self.filename}: the plane of the orbit is neither that of ecliptic nor "
                           f"that of ICRS coordinates. The data are used as {self.frame}, unchanged.")

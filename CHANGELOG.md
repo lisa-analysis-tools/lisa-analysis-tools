@@ -205,8 +205,10 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - A waveform that goes through the response in the time domain (`TDPyResponseWaveformBase`) refuses a
   `sampling_frequency` that is not that of the data. With the default, which is for steps of 2.5 s, and data of 10 s, all
   delays in the response were four times too long.
-- `ResponseWrapper` says when the orbits do not cover the data. Before the start of the orbits the result was not
-  a number.
+- Orbits warn if `armlength` is not that of their file. It looked as if it changed the arms, and the response has
+  always had those of the file.
+- `ResponseWrapper` says when the orbits do not cover the data. Before the start of the orbits the signal was zero,
+  without a word.
 - Orbits give zero before their first time and after their last one, and so do the samples of a
   response at such a time. Less than one step outside, the numbers were wrong, and a response in the
   time domain contained NaN. With `ESAOrbits` the last 75 s were wrong by up to 25 s. Inside, nothing

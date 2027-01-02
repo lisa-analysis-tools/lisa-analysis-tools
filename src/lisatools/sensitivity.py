@@ -1808,6 +1808,11 @@ class SensitivityMatrixBase:
                             f"data.settings; got {type(basis_settings).__name__}.")
         self._basis_settings = basis_settings
 
+    @property
+    def start_time(self) -> Optional[float]:
+        """``t0`` of the grid [s]; ``None`` if it is 0, which is not compared with the data, or if there is none."""
+        return domains._known_start(getattr(self.basis_settings, "t0", 0.0))
+
     def check_update(self):
         """Raise if the original input was raw arrays (rather than callables) and cannot be re-evaluated."""
         if not self.can_redo:
