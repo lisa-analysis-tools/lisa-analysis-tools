@@ -4,7 +4,7 @@ One run makes all steps in one go. The other one stops in the middle, and a new 
 process whose random numbers are somewhere else. Both have to end at the same numbers, to rounding: after a restart
 the residuals are made again, and not with the same last digits.
 
-The check "restart" of lisatools.testing do this for every operator with new random numbers after the stop, see
+The check "restart" of lisatools.testing does this for every operator with new random numbers after the stop, see
 test_plugin_contract_own_moves.py. What is kept, and when it may not be used, is tested here too.
 """
 
@@ -468,14 +468,15 @@ class RealRanksTest(Runs):
     def test_the_same_chain(self):
         for name in RANK_FITS:
             with self.subTest(name):
-                last = []
+                last, root = [], os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+                    [root, *filter(None, [os.environ.get("PYTHONPATH")])])}
                 for folder, parts in (("whole", ((12, 1),)), ("parts", ((6, 1), (6, 77)))):
                     folder = self.path(f"{name}_{folder}")
                     for iterations, seed in parts:
                         command = ["mpiexec", "--oversubscribe", "-n", "3", sys.executable, "-W", "ignore",
                                    os.path.abspath(__file__), "rank", name, folder, str(iterations), str(seed)]
-                        done = subprocess.run(command, capture_output=True, text=True, timeout=600,
-                                              cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                        done = subprocess.run(command, capture_output=True, text=True, timeout=600, cwd=root, env=env)
                         self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-3000:])
                     fit = RANK_FITS[name](folder)
                     fit.build()
