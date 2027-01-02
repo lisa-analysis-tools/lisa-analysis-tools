@@ -68,7 +68,7 @@ jobs:
           git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
           # ONLY ON THIS TEST BRANCH: the open pull requests of the other packages, under the
           # names that install.sh checks out
-          for x in "GPUBackendTools beta-2 spline" "Eryn batch-2 dev" "BBHx batch-2 dev" "GBGPU batch-2 dev"; do
+          for x in "GPUBackendTools beta-2 spline" "Eryn beta-2 dev" "BBHx beta-2 dev" "GBGPU beta-2 dev"; do
             set -- $x
             git clone -q -b "$2" "https://github.com/lisa-analysis-tools/$1.git"
             git -C "$1" checkout -q -B "$3"
@@ -151,6 +151,66 @@ jobs:
             report
             freeze.txt
             commits.txt
+
+  # The tests of the packages that build on lisatools, with this version of it. In their own
+  # repositories they run only when those packages change.
+  siblings:
+    name: The tests of ${{ matrix.package }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [GBGPU, BBHx]
+    defaults:
+      run:
+        shell: bash # with pipefail, so that `| tee` does not hide a failure
+    env:
+      # As in install.sh: stay on the commits that are checked out.
+      GIT_PULL: "0"
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MPLBACKEND: Agg
+      JAX_PLATFORMS: cpu
+      SKIP_FEW: "1"
+    steps:
+      - name: Get the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: LISAanalysistools
+          fetch-depth: 0 # the version number comes from the tags
+          persist-credentials: false
+      - name: Install python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install LAPACK and MPI
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gfortran liblapacke-dev libopenmpi-dev openmpi-bin pkg-config time
+      - name: Build the family
+        run: |
+          git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
+          # ONLY ON THIS TEST BRANCH: the open pull requests of the other packages, under the
+          # names that install.sh checks out
+          for x in "GPUBackendTools beta-2 spline" "Eryn beta-2 dev" "BBHx beta-2 dev" "GBGPU beta-2 dev"; do
+            set -- $x
+            git clone -q -b "$2" "https://github.com/lisa-analysis-tools/$1.git"
+            git -C "$1" checkout -q -B "$3"
+          done
+          bash LISAanalysistools/install.sh
+      - name: Run the tests
+        run: |
+          python -m pip install pytest
+          for d in GPUBackendTools Eryn LISAanalysistools BBHx GBGPU; do echo "$d $(git -C $d rev-parse --short HEAD)"; done
+          cd ${{ matrix.package }}
+          failed=""
+          for file in tests/test_*.py; do
+            echo "== $file"
+            /usr/bin/time -f '%M kB, %E' python -W ignore -m pytest -q -rfEs "$file" || failed="$failed $file"
+          done
+          if [ -n "$failed" ]; then echo "Failed:$failed"; exit 1; fi
 
   # What someone gets who does not install everything. Optional packages must stay optional:
   # nothing here has FastEMRIWaveforms, BBHx, GBGPU or JAX.
