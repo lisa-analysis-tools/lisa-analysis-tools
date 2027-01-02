@@ -129,7 +129,20 @@ class ResolveBatchedCfgTest(_NoDurationEnv, unittest.TestCase):
         self.assertEqual(cfg["mbh_window_pad"], 4 * 86400.0)
         self.assertEqual(cfg["mbh_window_margin"], 86400.0)
         self.assertEqual(cfg["mbh_batch_max_size"], 8)
-        self.assertEqual(cfg["mbh_window_decimate"], 1)
+        self.assertIsNone(cfg["mbh_window_decimate"])      # chosen from the data's step
+
+    def test_the_default_decimation_follows_the_sampling_step(self):
+        from types import SimpleNamespace
+
+        from lisatools.globalfit.stock.erebor.source_runtime import _mbh_window_decimation
+
+        run = lambda dt, Nf: SimpleNamespace(dt=dt, domain_settings=SimpleNamespace(Nf=Nf))
+        auto = self._resolve(self._mbh(likelihood="batched"))
+        self.assertEqual([_mbh_window_decimation(auto, run(dt, 1440))
+                          for dt in (1.0, 2.5, 5.0, 10.0)], [2, 2, 1, 1])
+        self.assertEqual(_mbh_window_decimation(auto, run(2.5, 1442)), 1)   # 721 is odd
+        fixed = self._resolve(self._mbh(likelihood="batched", window_decimate=2))
+        self.assertEqual(_mbh_window_decimation(fixed, run(5.0, 720)), 2)
 
     def test_window_decimate_reaches_the_batched_cfg_only(self):
         """MBH_WINDOW_DECIMATE (``window_decimate``) rides the batched cfg; the full
@@ -818,21 +831,21 @@ class RuntimeSelectionTest(unittest.TestCase):
 
 
 class MergerWindowEdgeTest(unittest.TestCase):
-    """Merger-window filter + ``t_plunge`` prior (user 2026-09-30: keep an MBH
-    whose merger lands up to ~7 d after the data end; admitted => in prior)."""
+    """Merger-window filter + ``t_plunge`` prior: an MBH whose merger lands up to
+    two weeks after the data end is kept; admitted => in prior."""
 
     DAY = 86400.0
     DATA_T0 = 1000.0 * 86400.0  # absolute data start
     WF_T0 = 990.0 * 86400.0     # mbh_waveform_t0 (t_plunge epoch)
     TOBS = 120.0 * 86400.0
 
-    def test_default_buffer_is_seven_days(self):
+    def test_default_buffer_is_two_weeks(self):
         from lisatools.globalfit.stock.erebor.source_runtime import SourceMBHSettings
 
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("MBH_MERGER_TIME_BUFFER", None)
             s = SourceMBHSettings()
-        self.assertEqual(s.mbh_merger_time_buffer, 7 * 86400.0)
+        self.assertEqual(s.mbh_merger_time_buffer, 14 * 86400.0)
 
     def _prepare(self, merger_days_after_start):
         """Run ``prepare_mbh_branch`` on a stub catalogue; merger times are
@@ -862,10 +875,10 @@ class MergerWindowEdgeTest(unittest.TestCase):
             out = sr.prepare_mbh_branch(mbh, gsetup, gs)
         return out, (np.asarray(out.injection)[:, -1] - t_rel0) / self.DAY
 
-    def test_filter_keeps_mergers_up_to_seven_days_past_the_end(self):
-        # 3 d before the end, 1 d / 6 d after the end kept; 8 d after dropped.
-        mbh, kept_days = self._prepare([3.0, 117.0, 121.0, 126.0, 128.0])
-        np.testing.assert_allclose(kept_days, [3.0, 117.0, 121.0, 126.0])
+    def test_filter_keeps_mergers_up_to_two_weeks_past_the_end(self):
+        # 3 d before the end, 1 d / 13 d after the end kept; 15 d after dropped.
+        mbh, kept_days = self._prepare([3.0, 117.0, 121.0, 133.0, 135.0])
+        np.testing.assert_allclose(kept_days, [3.0, 117.0, 121.0, 133.0])
         self.assertEqual((mbh.nleaves_min, mbh.nleaves_max), (4, 4))
 
     def test_filter_drops_mergers_before_the_data_start(self):
@@ -886,7 +899,7 @@ class MergerWindowEdgeTest(unittest.TestCase):
         t_rel0 = self.DATA_T0 - self.WF_T0
         self.assertAlmostEqual(
             float(dist.maximum),
-            t_rel0 + self.TOBS + 7 * self.DAY + float(mbh.t_plunge_pad),
+            t_rel0 + self.TOBS + 14 * self.DAY + float(mbh.t_plunge_pad),
         )
         self.assertGreater(float(mbh.t_plunge_pad), 0.0)
         self.assertAlmostEqual(float(dist.minimum), t_rel0)

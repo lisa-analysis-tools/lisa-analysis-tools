@@ -60,7 +60,7 @@ from .addremovemove import ResidualAddOneRemoveOneMove, MultiGPUResidualAddRemov
 from .globalfitmove import GlobalFitMove
 
 if TYPE_CHECKING:
-    from eryn.prior import ProbDistContainer
+    from eryn.priors import ProbDistContainer
     from eryn.utils.transform import TransformContainer
     from typing import Any
     from ...domaincomputation import DomainComputationGroupArray
@@ -453,22 +453,22 @@ class MBHSpecialMove(
             from bbhx.likelihood import HeterodynedLikelihood, Likelihood, NewHeterodynedLikelihood
 
             # priors
-            from eryn.prior import ProbDistContainer, uniform_dist
+            from eryn.priors import ProbDistContainer, UniformDistribution
 
             priors_mbh = {
                 "mbh": ProbDistContainer(
                     {
-                        0: uniform_dist(np.log(1e4), np.log(1e8)),  #
-                        1: uniform_dist(0.01, 0.999999999),
-                        2: uniform_dist(-0.99999999, +0.99999999),
-                        3: uniform_dist(-0.99999999, +0.99999999),
-                        4: uniform_dist(0.01, 1000.0),
-                        5: uniform_dist(0.0, 2 * np.pi),
-                        6: uniform_dist(-1.0 + 1e-6, 1.0 - 1e-6),
-                        7: uniform_dist(0.0, 2 * np.pi),
-                        8: uniform_dist(-1.0 + 1e-6, 1.0 - 1e-6),
-                        9: uniform_dist(0.0, np.pi),
-                        10: uniform_dist(
+                        0: UniformDistribution(np.log(1e4), np.log(1e8)),  #
+                        1: UniformDistribution(0.01, 0.999999999),
+                        2: UniformDistribution(-0.99999999, +0.99999999),
+                        3: UniformDistribution(-0.99999999, +0.99999999),
+                        4: UniformDistribution(0.01, 1000.0),
+                        5: UniformDistribution(0.0, 2 * np.pi),
+                        6: UniformDistribution(-1.0 + 1e-6, 1.0 - 1e-6),
+                        7: UniformDistribution(0.0, 2 * np.pi),
+                        8: UniformDistribution(-1.0 + 1e-6, 1.0 - 1e-6),
+                        9: UniformDistribution(0.0, np.pi),
+                        10: UniformDistribution(
                             t_ref_lims[0], t_ref_lims[-1]
                         ),  # 0.0, t_ref_L + 48 * 3600.0),
                     }

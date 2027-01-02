@@ -72,7 +72,7 @@ class OrbitsWrapJAX:
     armlength)``. The float tables become ``jnp`` arrays (``n``: ``(sc_N, 6,
     3)``, ``ltt``: ``(ltt_N, 6)``, ``x``: ``(sc_N, 3, 3)``); the integer link
     tables stay numpy. All lookups are linear interpolation on the uniform
-    grids (indices clipped to the grid).
+    grids, and zero outside of them, as in the C++ code.
 
     Args:
         sc_t0: Start of the grid of the spacecraft positions and arm normals [s].
@@ -88,10 +88,6 @@ class OrbitsWrapJAX:
         sc_r (array-like): Receiving spacecraft of each link.
         sc_e (array-like): Emitting spacecraft of each link.
         armlength: Nominal arm length [m].
-
-    Note:
-        Outside the grid the C++ code returns zero; this class continues the
-        first or last interval in a straight line.
 
     Example:
         .. code-block:: python
@@ -167,14 +163,11 @@ class OrbitsWrapJAX:
         ``configure()``; this class assumes that mode (nothing checks it).
 
         ``t`` is any shape ``S``; ``values`` is shape ``(N, ...)``. Returns
-        shape ``S + values.shape[1:]``. Times outside the grid extrapolate
-        linearly from the first / last interval (the index is clipped).
+        shape ``S + values.shape[1:]``. Outside of the grid the first or the
+        last interval goes on in a straight line, as in
+        ``Orbits::get_pos_extended``.
         """
         x = (t - t0) / dt
-        # Clip indices to valid range; out-of-bounds is the caller's
-        # problem (the C++ kernels return zero via the ``is_okay``
-        # flag in ``get_tdi_Xf_single``; we just clip so the math
-        # doesn't NaN).
         i0 = jnp.clip(jnp.floor(x).astype(jnp.int32), 0, N - 2)
         i1 = i0 + 1
         frac = x - i0.astype(x.dtype)
@@ -182,6 +175,39 @@ class OrbitsWrapJAX:
         while frac.ndim < values[i0].ndim:
             frac = frac[..., None]
         return (1.0 - frac) * values[i0] + frac * values[i1]
+
+    @staticmethod
+    def _interp_or_zero(t, t0, dt, N, values):
+        """:meth:`_linear_interp_scalar`, but zero for times outside of the grid."""
+        out = OrbitsWrapJAX._linear_interp_scalar(t, t0, dt, N, values)
+        inside = OrbitsWrapJAX._in_grid(t, t0, dt, N)
+        return jnp.where(inside[(...,) + (None,) * (out.ndim - inside.ndim)], out, 0.0)
+
+    @staticmethod
+    def _in_grid(t, t0, dt, N):
+        """Whether the rows ``t0 + i * dt`` go from before ``t`` to after it, as in ``Orbits::get_window``.
+
+        A thousandth of a step more is allowed at both ends, for times that were rounded.
+        """
+        x = (t - t0) / dt
+        return (x > -1e-3) & (x < N - 1 + 1e-3)
+
+    def has(self, t: jnp.ndarray) -> jnp.ndarray:
+        """Whether both tables, positions and light travel times, hold the time(s) ``t``."""
+        return (self._in_grid(t, self.sc_t0, self.sc_dt, self.sc_N)
+                & self._in_grid(t, self.ltt_t0, self.ltt_dt, self.ltt_N))
+
+    def get_pos_extended(self, t: jnp.ndarray, sc: int) -> jnp.ndarray:
+        """:meth:`get_pos`, but outside of the grid the first or last interval goes on."""
+        return self._linear_interp_scalar(
+            t, self.sc_t0, self.sc_dt, self.sc_N, self.x[:, int(sc) - 1, :]
+        )
+
+    def get_light_travel_time_extended(self, t: jnp.ndarray, link_code: int) -> jnp.ndarray:
+        """:meth:`get_light_travel_time`, but outside of the grid the first or last interval goes on."""
+        return self._linear_interp_scalar(
+            t, self.ltt_t0, self.ltt_dt, self.ltt_N, self.ltt[:, self.get_link_ind(link_code)]
+        )
 
     def get_pos(self, t: jnp.ndarray, sc: int) -> jnp.ndarray:
         """Spacecraft position at time(s) ``t``. ``sc`` is 1-indexed.
@@ -195,14 +221,14 @@ class OrbitsWrapJAX:
             the input table.
         """
         sc_idx = int(sc) - 1
-        return self._linear_interp_scalar(
+        return self._interp_or_zero(
             t, self.sc_t0, self.sc_dt, self.sc_N, self.x[:, sc_idx, :]
         )
 
     def get_light_travel_time(self, t: jnp.ndarray, link_code: int) -> jnp.ndarray:
         """Light travel time [s] along ``link_code`` at time(s) ``t``; shape ``t.shape``."""
         li = self.get_link_ind(link_code)
-        return self._linear_interp_scalar(
+        return self._interp_or_zero(
             t, self.ltt_t0, self.ltt_dt, self.ltt_N, self.ltt[:, li]
         )
 
@@ -212,19 +238,19 @@ class OrbitsWrapJAX:
         Interpolated on the grid of the spacecraft positions.
         """
         li = self.get_link_ind(link_code)
-        return self._linear_interp_scalar(
+        return self._interp_or_zero(
             t, self.sc_t0, self.sc_dt, self.sc_N, self.n[:, li, :]
         )
 
     # ---- bulk variants for jit/vmap convenience ----
     def get_pos_all(self, t: jnp.ndarray) -> jnp.ndarray:
         """Positions for all 3 spacecraft at ``t``. Shape ``t.shape + (3,3)``."""
-        return self._linear_interp_scalar(
+        return self._interp_or_zero(
             t, self.sc_t0, self.sc_dt, self.sc_N, self.x
         )
 
     def get_ltt_all(self, t: jnp.ndarray) -> jnp.ndarray:
         """LTTs for all NLINKS arms at ``t``. Shape ``t.shape + (NLINKS,)``."""
-        return self._linear_interp_scalar(
+        return self._interp_or_zero(
             t, self.ltt_t0, self.ltt_dt, self.ltt_N, self.ltt
         )

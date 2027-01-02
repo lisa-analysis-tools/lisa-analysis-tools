@@ -250,7 +250,8 @@ class NogbCompositionUnchangedTest(unittest.TestCase):
             ["source_search", "noise_search", "noise_vgb_search", "full_pe"])
         self.assertEqual(
             summary["moves"]["full_pe"],
-            ["psd_pe", "sobbh_pe", "mbh_pe", "emri_pe", "vgb_pe"])
+            ["psd_pe", "sobbh_pe", "mbh_pe", "emri_pe", "vgb_pe",
+             "vgb_ridge_gibbs"])
         self.assertEqual(summary["source_types"],
                          ["NOISE", "VGB", "SOBHB", "MBHB", "EMRI"])
 

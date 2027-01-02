@@ -16,8 +16,8 @@ from .configure import configure_jax
 @jax.jit
 def interpolate_pos(query_t, sc_idx, t_grid, pos_grid):
     """
-    Interpolate spacecraft position using JAX.
-    
+    Interpolate spacecraft position using JAX. Zero outside of ``t_grid``.
+
     Args:
         query_t: shape (N,)
         sc_idx: shape (N,) or (1,) - 0-based index (0, 1, 2)
@@ -34,7 +34,7 @@ def interpolate_pos(query_t, sc_idx, t_grid, pos_grid):
         
         # Helper for 1D interp
         def interp_1d(vals):
-            return jnp.interp(t, t_grid, vals)
+            return jnp.interp(t, t_grid, vals, left=0.0, right=0.0)
             
         # Select the trajectory for this spacecraft
         # pos_grid[:, sc, 0] gives x(t) for spacecraft sc
@@ -56,8 +56,8 @@ def interpolate_pos(query_t, sc_idx, t_grid, pos_grid):
 @jax.jit
 def interpolate_ltt(query_t, link_idx, t_grid, ltt_grid):
     """
-    Interpolate Light Travel Time using JAX.
-    
+    Interpolate Light Travel Time using JAX. Zero outside of ``t_grid``.
+
     Args:
         query_t: shape (N,)
         link_idx: shape (N_links,) or (1,) - 0-based index
@@ -67,7 +67,7 @@ def interpolate_ltt(query_t, link_idx, t_grid, ltt_grid):
 
     def _single_point(t, l):
         vals = ltt_grid[:, l]
-        return jnp.interp(t, t_grid, vals)
+        return jnp.interp(t, t_grid, vals, left=0.0, right=0.0)
 
     return jax.vmap(jax.vmap(_single_point, in_axes=(None, 0)), in_axes=(0, None))(
         query_t, link_idx
@@ -77,7 +77,7 @@ def interpolate_ltt(query_t, link_idx, t_grid, ltt_grid):
 @jax.jit
 def interpolate_n(query_t, link_idx, t_grid, n_grid):
     """
-    Interpolate Normal Unit Vectors using JAX.
+    Interpolate Normal Unit Vectors using JAX. Zero outside of ``t_grid``.
 
     Args:
         query_t: shape (N,)
@@ -89,7 +89,7 @@ def interpolate_n(query_t, link_idx, t_grid, n_grid):
     def _single_point(t, l):
         # Helper for 1D interp
         def interp_1d(vals):
-            return jnp.interp(t, t_grid, vals)
+            return jnp.interp(t, t_grid, vals, left=0.0, right=0.0)
         
         val_x = interp_1d(n_grid[:, l, 0])
         val_y = interp_1d(n_grid[:, l, 1])

@@ -1,0 +1,416 @@
+# Which statement of moves/gbspecialstretch.py goes to which file; read by split_gb_moves.py.
+# A section is a file, with its path from lisatools/globalfit/moves.
+#   names          functions, classes and constants of the module
+#   members        methods and attributes of GBSpecialBase; they go into the mixin class of the file
+#   home = true    the file that gets GBSpecialBase itself
+#   late           classes of the home file that these methods use by name; the home file hands them over
+#   whole          an old file that moves as it is
+#   from_NAME      what this file takes out of the old file NAME
+
+["gb/__init__.py"]
+doc = """
+The moves of the galactic binaries, and of the verification binaries.
+
+One update of these moves changes the binaries of every walker at every temperature.
+Binaries that lie far enough apart in frequency do not feel each other. So the frequency
+axis is cut into bands, and bands with enough others between them are worked on at the
+same time.
+
+What happens in one update, in this order, and where to read it:
+
+1. ``propose.py``: ``GBSpecialBase.propose`` starts the update. With several processes,
+   ``_propose_orchestrated`` sends each of them its walkers and puts the answers
+   together (``ranks.py`` has the commands and what a process does with them). With one
+   process, ``_propose_legacy`` does the same work directly.
+2. ``setup`` gets the candidates for new binaries ready. ``fstat_move.py`` fits a grid to
+   the peaks of the F-statistic of the residual, now and then; ``fstat_births.py`` has what
+   that fit needs, also over several processes. Other candidates come from the prior or
+   from an earlier run.
+3. ``bands.py``: ``BandSorter`` lists all binaries by band, walker and temperature.
+4. ``passes.py``: ``run_proposal`` goes through the groups of bands that can be worked on
+   together. For each group the binaries of the cold chain go back into the residual, and
+   ``_run_band_unit`` loads the bands into the buffers of the GPU (``workspace.py``, and
+   ``SubBandBuffer`` in ``bands.py``, which also computes the likelihoods).
+5. ``births.py``: ``_run_rj_step`` offers a birth or a death in every band at once; this is
+   repeated until every place for a binary has had its turn.
+6. ``in_model.py``: ``_run_in_model_repeats`` moves the binaries that are there, many times.
+   ``steps.py`` draws the steps, with widths from the information matrix; ``chol_cache.py``
+   keeps those widths from one update to the next.
+7. ``tempering.py``: between the repeats, neighbouring temperatures of a band exchange their
+   binaries (``_vertical_swap_sweep``).
+8. At the end of a group, the binaries of the cold chain are taken out of the residual again,
+   with their new parameters. After the last group come the swaps between different walkers
+   (``run_tempering``), if they are turned on, and the sampler state gets the new binaries
+   and log-likelihoods.
+9. ``search_control.py``: in a search, a band that has stopped improving is finished, and the
+   next updates leave it out.
+
+``common.py`` and ``timing.py`` hold what all of them use. ``diagnostics.py`` has checks and
+traces that a setting turns on. What the long runs do not use is in ``optional/``.
+
+The classes for a run: ``GBSpecialStretchMove`` (no births), ``VGBSpecialStretchMove``
+(verification binaries) and ``GBSpecialRJPriorMove`` (births from the prior or from an
+earlier run) in ``move.py``, ``GBSpecialRJFStatGridMove`` (births at peaks of the
+F-statistic) in ``fstat_move.py``. All inherit ``GBSpecialBase``. Its methods are spread
+over these files as mixin classes, so ``self.something`` can be in any of them; no name is
+used twice.
+
+The former module :mod:`lisatools.globalfit.moves.gbspecialstretch` still has every name.
+"""
+
+["gb/optional/__init__.py"]
+doc = """
+What the long runs do not use: a reader of the galactic-binary moves can skip it.
+
+* ``caps.py``: an upper limit on the number of binaries in a piece of frequency, raised step
+  by step during a search.
+* ``replace.py``: a step that takes one binary out and puts another one in, and the restart of
+  the hottest temperature from the cold chain.
+* ``search_moves.py``: a serial search on the F-statistic, a refit of the binaries found so
+  far, and a search of the residual next to the sampling.
+
+The files are loaded all the same, because ``GBSpecialBase`` inherits from the mixin classes
+in them, and the code outside calls some of their functions in every update. These only ask
+whether a setting turns something on, and return at once if not: ``_survivor_pool_mask``,
+``_temper_cap_gate_on``, ``_cap_drift_gate_setup``, ``_cap_diag_on``,
+``_check_rank_cap_table``, ``_reseed_host_armed``, ``_replace_passes``,
+``_replace_pass_container``, ``_replace_census_report``. One does work whose result nothing
+uses while the limits are off: ``_cap_cell_members``, the cell of every binary that is picked.
+"""
+
+["common.py"]
+doc = """
+Small helpers for every move of the global fit: readers of settings, and arrays between
+the GPU, the CPU and other processes.
+"""
+names = """
+_to_numpy _env_flag _env_int _gb_host _bcast_dtype _NoOpMempool _compact_index_ranges
+"""
+from_gb_chol_cache = "_env_float _take_rows _regrow"
+
+["gb/common.py"]
+doc = """
+What several parts of the galactic-binary moves share: the names of the commands between
+processes, the registries of the F-statistic fit, the kinds of in-model steps, and which
+coordinates are sampled.
+"""
+names = """
+FStatFitSlot _INMODEL_PROPOSAL_DEFAULT _INMODEL_PROPOSAL_KINDS _VGB_INMODEL_PROPOSAL_DEFAULT
+_VGB_INMODEL_PROPOSAL_KINDS _OBS_MAP_INELIGIBLE _OBS_RHO_FALLBACK _OBS_PRIOR_STEP_FRAC
+_CONVERGE_POLL_EVERY GB_OPS GB_PARA_SEARCH_OP GB_RANK_LIVE_ATTRS _FSTAT_OP_REQUIRES
+_FSTAT_GRID_REGISTRY _FSTAT_CTR_TABLE_REGISTRY _FSTAT_ENV_FORCED_ROOTS _FORCED_FSTAT_EPOCH
+_gb_sampling_third_name _gb_fdot_astro_ratio_max _gb_use_distance
+"""
+
+["gb/bands.py"]
+whole = "gbbands"
+
+["gb/chol_cache.py"]
+whole = "gb_chol_cache"
+
+["gb/timing.py"]
+doc = """
+The timer of one proposal of a galactic-binary move (``[GB_TIMING]``).
+"""
+names = """
+_ProposeTimer _tspan _tmark_start _tmark_end _FSTAT_CTR_SUBSTAGES
+"""
+
+["gb/workspace.py"]
+doc = """
+What is on the GPU, and which frequency bands are worked on together.
+"""
+mixin = "WorkspaceMixin"
+mixin_doc = "The buffers of a galactic-binary move."
+names = """
+_assert_labels_flushed _resolve_band_unit_stride _resolve_band_unit_start_per_walker
+_resolve_band_unit_dir_per_walker _draw_unit_scan_schedule _assert_unit_scan_partition
+_unit_pass_remainder _unit_residue_mask _unit_class_label _format_unit_scan_schedule
+_buffer_fixed_capacity_active
+"""
+members = """
+_buffer_cache_scope num_band_preload_total _cached_get_buffer _device_mem_summary _buffer_cache_teardown
+"""
+
+["gb/diagnostics.py"]
+doc = """
+Checks, traces and plots of the galactic-binary moves. They are off unless a setting asks
+for them, except for one: ``_ortho_ll_summary`` compares the change of the log-likelihood
+that the accepted steps add up to with the one of the whole residual (``GB_ORTHO_LL_CHECK``).
+"""
+mixin = "DiagnosticsMixin"
+mixin_doc = "Checks, traces and plots of a galactic-binary move."
+names = """
+_ortho_ll_summary _ortho_boundary_pairs _inmodel_trace_knobs_active
+"""
+members = """
+_debug_tiles _debug_cold_chain_residual_loaded _debug_slab_kwargs _debug_verify_rj_step _debug_verify_in_model
+_debug_residual_round_trip _debug_seq_select _debug_slab_snapshot _debug_cell_total_template
+_debug_walker_true_data _debug_band_source_only_ll _debug_plot_band_sequence _debug_rj_select
+_debug_plot_rj_pair _debug_log_band_null _debug_plot_band _debug_sync_all_devices _inmodel_trace
+_jump_trace_new _jump_trace_accum _jump_trace_report _run_ortho_premise_check _sighet_tier_scan
+_sighet_dissect_dump _sighet_sweep _dissect_comps
+"""
+
+["gb/optional/caps.py"]
+doc = """
+An upper limit on the number of binaries in a piece of frequency (a cell), raised step by
+step during a search. Off in the long runs.
+"""
+mixin = "CapsMixin"
+mixin_doc = "The caps on the number of binaries per cell."
+names = """
+_cap_headroom_short_mask tempering_swap_cap_ok _cap_diag_on cap_diag_birth_violations _inmodel_cap_headroom
+_cap_dest_band _cap_with_inmodel_headroom
+"""
+members = """
+_cap_edge_ext _cap_table _cap_cell_index _np_cap_cells _temper_cap_gate_on _cap_swap_census
+_cap_lohi_transition _cap_swap_apply _swap_cap_ok _cap_cell_members _np_cap_members _row_at_cap
+_cap_drift_gate_setup _cap_gate_scatter_add _cap_covering_transition_scatter _cap_new_entry_veto
+_replace_cap_state _sorter_cap_cells _sorter_cap_members _cap_flat_index _cap_cell_counts _cap_is_band_grid
+_cap_budget_transitions _band_saturated_flat _band_flat_index _cap_at_cap_mask _cap_cells_of_band
+_mirror_band_leaf_cap _track_band_best_ll _cap_per_walker _cap_table_for_block _check_rank_cap_table
+_log_per_walker_arm _log_per_walker_increments _log_per_walker_cap_spread _cap_state_arrays _cap_for_rows
+_cap_cells_resolvable _cap_cell_lls _cap_cell_source_lls _cold_occupancy _log_cap_increments
+_survivor_pool_mask _cap_ll_check _cap_all_walkers_converged _update_band_leaf_caps
+"""
+
+["gb/search_control.py"]
+doc = """
+Search control: when a frequency band of a walker is finished, empty bands, SNR
+floors.
+"""
+mixin = "SearchControlMixin"
+mixin_doc = "When a band is finished, and what it may still do."
+names = """
+fstat_band_min_F_for _rj_band_shutoff_live_for _ColdBandLnL apply_shutoff_floor cold_band_lnl_from_band_info
+cold_band_lnl relearn_valve_window wdm_window_layers _valve_data_array _drop_shut_specials _InModelGroupState
+"""
+members = """
+_staged_specials _band_shutoff_enabled _band_shutoff_reset_iters _band_shutoff_epoch_revive_on
+_band_shutoff_noise_tol _band_shutoff_noise_fingerprint _band_shutoff_noise_changed
+_band_shutoff_noise_observe _band_shutoff_iters _band_shutoff_revive _band_shutoff_epoch_sync
+_band_shutoff_band_info _band_shutoff_restore _band_shutoff_adopt _band_shutoff_adopt_early
+_band_shutoff_store _update_band_shutoff _band_occupancy_cold_max _group_state_or_none _group_cold_occupancy
+_run_group_passes _group_report _band_residual_lls _window_data_lls _band_data_term _band_gain
+_slot_band_windows _observed_band_gain _window_bins _window_residual_lls _stage_per_walker _stage_arrays
+_snr_lim_for_rows _stage_snr_limits _build_snr_lim_table _snr_lim_table_for_block _stage_for_rows
+_swap_stage_ok _update_search_stages _log_stage_promotions _search_shutoff_per_walker _shutoff_mask_live
+begin_recipe_step _release_search_band_shutoff _shutoff_band_info _alloc_cold_peak_from_state
+_bind_shutoff_window _fold_local_cold_peak _update_search_band_shutoff _relearn_valve_window_once
+_shutoff_exempt_bands _shutoff_ll_tol _shutoff_require_occ _shutoff_all_walkers _shutoff_band_lls
+_publish_shutoff_w_pending _log_shutoff_w_spread _arm_search_stage _log_stage_arm _live_snr_lim
+_log_stage_spread _check_rank_stage_table _cap_stats_local
+"""
+
+["gb/tempering.py"]
+doc = """
+How temperatures exchange within a frequency band: the vertical swaps of one walker,
+the permuted swaps between walkers, and the ladder of each band.
+"""
+mixin = "TemperingMixin"
+mixin_doc = "Swaps between the temperatures of a band, and its ladder."
+names = """
+_tempering_open_remainder _resolve_temper_vertical _resolve_temper_cell_order _temper_census_hoist_on
+_temper_batch_perms_on _temper_compact_rows_on _temper_skip_shutoff_bands_on _vert_ladder_pass
+_vert_all_rungs_on _vert_exact_price_on _vert_at_refit_on _ar_slot_of_rung _ar_rebase_slot_labels
+_assert_active_slot_labels_unique _ar_move_cell_ll _vert_all_rung_cached _vert_all_rung_tables _ar_freeze_rows
+_vert_all_rung_L _SPLIT_COLUMNS_REPORTED _FreePlaces _ln_factorial_of_the_free _sources_in
+"""
+members = """
+_make_temper_rng _tempering_open_close_mask _vertical_census_new _vertical_ladder_bank _vertical_note_wanted
+_vertical_ladder_reset _vertical_adapt_ladder _vertical_census_flush _ladder_debug_target _ladder_debug_line
+_vertical_block_table _vertical_swap_sweep _vertical_cap_veto _permute_walkers_for_swaps
+_batched_walker_permutations _tempering_swap_grid _adapt_band_temps run_tempering _swap_shutoff_ok
+_alive_per_cell _free_places _births_follow _even_out_the_places _warn_if_columns_are_split
+"""
+
+["gb/steps.py"]
+doc = """
+How a binary moves: the kinds of in-model steps and the information matrices that
+shape them.
+"""
+mixin = "InModelStepsMixin"
+mixin_doc = "The in-model steps and their shape."
+names = """
+_SharedProposalTables _shared_proposal_tables _eigen_axis_on _obs_axis_accum_for _obs_axis_mult_for
+_proposal_kind_from_env _inmodel_proposal_kind _vgb_inmodel_proposal_kind _observable_knob
+_eigen_mode_from_env _observable_eigen_mode _vgb_observable_eigen_mode gb_fiber_tangent gb_lnfdot_gradient
+gb_shear_ridge_axis gb_ridge_axis eigen_axis_set _vgb_inmodel_defaults
+"""
+members = """
+find_friends _infomat_route_check _ensure_proposal_tables _refresh_infomat_table _proposal_cholesky
+_chol_cache _state_source_uid _issue_missing_uids _rj_flip_uids _write_back_uids _infomat_phys_inds
+_infomat_jacobian _axis_acc _report_axis_acceptance _obs_motion_accum _obs_axis_accum _report_obs_motion
+_report_obs_axis _cold_source_freqs_hz _eigen_axes_from_info _eigen_axis_ready _eigen_axis_min_dim
+_eigen_axis_widths _observable_map_class _observable_required_cols _inmodel_kind _obs_eigen_mode
+_observable_leaf_kw _observable_map _observable_basis_ready _observable_rho_snapshot _observable_step_scales
+_obs_jump_knob _observable_stash_gamma_z _observable_eigen_prepare _observable_proposal
+_compute_proposal_cholesky _doppler_jump_should_fire _doppler_orbit_window _doppler_jump_proposal
+_maybe_observable_proposal in_model_proposal
+"""
+
+["gb/in_model.py"]
+doc = """
+The loop of in-model repeats over many binaries at once, and when a binary stops.
+"""
+mixin = "InModelMixin"
+mixin_doc = "The loop of in-model repeats."
+names = """
+_resolve_inmodel_repeats _resolve_converge_knob _converge_cast_mode _converge_stage_allows
+_converge_cast_classes _converge_cast_refill _converge_cast_scale _scale_dll_with_window _converge_cast_window
+_converge_cast_swap_frac _inmodel_accept_kernel_on _inmodel_repeats_mode_defaults _split_by_newborn
+_picked_batches _pool_column_key _order_pool_by_column _column_chunks _column_atomic_newborn
+_grouped_flush_classes _converge_column_spans _converge_refill _converge_take _converge_gate_mask
+_InModelConvergeState
+"""
+members = """
+_sighet_drift_metrics _sighet_trust_dphase_vec _sighet_trust_dlna_vec _sighet_anchor_phys
+_sighet_gate_around
+_free_inmodel_batch_pools _imk_warn_once _imk_layout_problem _imk_require _imk_real_1d _imk_halves
+_imk_rebuild_halves _imk_block_setup _imk_gate _imk_accept _converge_refill_loop _converge_gate_rungs
+_converge_state_for _run_in_model_repeats
+"""
+
+["gb/fstat_births.py"]
+doc = """
+Candidates for births from the F-statistic: the plan of a fit, the residual it works
+on, the fit over several processes, and the distances and angles at its peaks.
+"""
+mixin = "FStatBirthsMixin"
+mixin_doc = "What a move needs for candidates from the F-statistic."
+names = """
+fstat_fit_plan fstat_plan_is_collective fstat_stage_fingerprint_for fstat_band_skip_for
+_claim_env_forced_refit _evict_fstat_epochs
+"""
+members = """
+_fstat_reference_walker fstat_search_residual fstat_pe_residual _fstat_gb_free_on _fstat_fit_ref_rule
+_fstat_fit_refs_from _fstat_global_reference _log_dist_range _fstat_NM _fstat_comp_method _fstat_dist_centers
+_dist_center_and_width _snr_trunc_alpha _std_norm_cdf _std_norm_ppf _truncnorm_std_draw _slot0_log_proposal
+_slot0_range _slot0_log_proposal_floored _pe_extr_active _pe_extr_floor_eps _pe_extr_sigma_geom _pe_extr_draw
+_pe_extr_logg _pe_or_pin_extrinsics _pe_death_extr_corr _fstat_ctr_mode _fstat_ctr_smear _unit_cache_smear
+_fstat_ctr_table_active _fstat_ctr_table_lookup _fstat_ctr_compute _circ_absdiff _absdiff_summary
+_fstat_ctr_audit_rows _fstat_ctr_audit _precompute_fstat_centers _fstat_ctr_lookup _snr_trunc_floor
+_rj_birth_perrow _perrow_unit_cache _fstat_ctr_hoist_wanted _resolve_rj_ctr _fstat_ref_holder _fstat_ref_call
+_fstat_ref_walker _fstat_ref_branches _fstat_ref_row_payload _fstat_ref_branch_slice
+_fstat_ref_branch_from_payload _fstat_ref_shard _gb_serve_fstat_ref_row _fstat_ref_row_fanout
+_warn_if_gb_free_missed _fstat_release_ref_row _fstat_detached_timer _fstat_clear_comp_references
+_gb_serve_fstat_release _fstat_release_fanout _fstat_holder_call _fstat_comb_payload _fstat_comb_spec
+_gb_serve_fstat_comb _fstat_comb_runner _fstat_stage_b_payload _fstat_stage_b_spec _gb_serve_fstat_stage_b
+_fstat_stage_b_runner
+"""
+
+["gb/optional/replace.py"]
+doc = """
+The replace move, off in the long runs, and the cold reseed.
+"""
+mixin = "ReplaceMixin"
+mixin_doc = "Replacing a binary by a candidate."
+members = """
+_replace_slot0_floor_eps _replace_pe_extr_active _replace_ctr_mode _replace_incell_mode _replace_phase_max
+_replace_phase_max_scoring _replace_fstat_max _replace_slot0_pin _reseed_host_armed _cold_reseed_fire
+_cold_reseed_replace_passes _replace_census_add _replace_census_report _run_replace_step
+_debug_verify_replace_step _debug_verify_replace_swap _replace_uids _replace_passes _replace_pass_container
+_propose_replace_passes _replace_pass_ll
+"""
+
+["gb/births.py"]
+doc = """
+One birth or death step, and the candidates from an earlier run or from this one.
+"""
+mixin = "BirthsMixin"
+mixin_doc = "The birth and death step."
+names = """
+_resolve_rj_flip_fraction _rj_amp_maximize_on
+"""
+members = """
+_apply_rj_flip_fraction _run_rj_step _warm_self_mixer _warm_self_rank _warm_self_begin _warm_self_apply
+_warm_self_note _para_search_apply _para_search_note
+"""
+
+["gb/ranks.py"]
+doc = """
+One proposal over several processes: the commands, the session of a rank, the merging.
+"""
+mixin = "RanksMixin"
+mixin_doc = "What a move does when several processes share its walkers."
+names = """
+replica_band_ranges gb_rank_live_attrs merge_owned_sources GBRankSession
+"""
+members = """
+_ledger_coords_in _ledger_snapshot _ledger_delta _ledger_exchange _ledger_apply _owned_band_range
+_replica_index _replica_active _apply_replica_payload _replica_band_weights _owned_rows_mask
+_owned_band_row_mask _gb_session fanout_active install_walker_fanout _gb_session_token _rank_tag
+_gb_require_session _rank_block_width _bind_rank_acs _enter_rank_block _exit_rank_block
+_install_rank_live_attrs _restore_rank_live_attrs _check_block_aca_width _setup_from_directive
+_flush_epoch_artifacts _make_slice_state gf_serve _require_fstat_grid_move _gb_new_timer _gb_neutral_shapes
+_gb_serve_run_proposal _gb_serve_run_tempering _gb_serve_finish _gb_neutral_finish_reply _gb_serve_sync
+_replica_block_groups _replica_is_lead _replica_merge_finish _replica_apply_sync
+"""
+
+["gb/passes.py"]
+doc = """
+One pass over all frequency bands: the groups of bands in turn, the pick of a binary in
+each, and the bookkeeping of the log-likelihood.
+"""
+mixin = "PassesMixin"
+mixin_doc = "One pass over all frequency bands."
+members = """
+run_proposal _stacked_for_census _cell_ll_state_init _cell_ll_open _cell_ll_finalize _cell_ll_report
+_run_band_unit _pick_sources _harvest_death_capture _cold_lnl_view _cold_lnl_block_peak
+"""
+
+["gb/propose.py"]
+doc = """
+One update, from the state before to the state after: with several processes, or in one.
+"""
+mixin = "ProposeMixin"
+mixin_doc = "One update of all walkers."
+late = "GBSpecialBase"
+members = """
+propose _propose_dispatch _band_counts_from_state _propose_zero_peak_skip _fanout_cmd _ro_table
+_propose_orchestrated _propose_legacy _warn_start_excess _write_back_state _scatter_leaf_products
+"""
+
+["gb/move.py"]
+doc = """
+The moves themselves: how they are set up, what they share, and the classes for a run.
+"""
+home = true
+names = """
+GBSpecialStretchMove VGBSpecialStretchMove GBSpecialRJPriorMove
+"""
+members = """
+sequential_parity_repeats edge_bands_open cap_overlap_frac xp __getstate__ __init__ _configure_domain
+_bind_parent_acs setup supported_backends adjust_sources_in_residual_buffer
+remove_cold_chain_sources_from_residual remove_sources_from_residual add_cold_chain_sources_to_residual
+add_sources_to_residual _FSTAT_PE_RESIDUAL_REF_TAG _fstat_fit_ref_from
+_shared_buffer_caches _branch_propose_counts _branch_iteration_counts _branch_iteration_seen
+_branch_last_temper _rank_rng_seed gf_temper_seed_base _prop_buffer_cache _bare_slab_kwargs
+_JT_NSNR _INFOMAT_SLOW_MS _INFOMAT_MIN_ROWS
+_SNR_TRUNC_ALPHA_FLOOR _LOG_EXTR_UNIFORM_VOL _temper_cadence_fire
+_FSTAT_CTR_FIELDS _shared_table_warned _OBS_AXIS_DIAG eigen_axis_generic_ok infomat_per_block chol_cache
+infomat_add_prior _n_replicas _prior_information _SWEEP_KEYS _warn_untried_pairs inmodel_proposal_reads_labels
+_inmodel_labels_deferrable _ladder_clock fanout gf_rank _fstat_epoch_reference _gb_free_n_live
+_gb_free_opened _needs_even_walker_block _RANK_BLOCK_SAVED _EPOCH_MANIFEST _fstat_zero_peak_epoch
+gf_skip_partner_once check_ll_inject _snapshot_linear_data_arr _told_phase_c
+_restore_linear_data_arr
+"""
+
+["gb/fstat_move.py"]
+doc = """
+The birth and death move with candidates from the F-statistic, and its fit.
+"""
+names = """
+GBSpecialRJFStatGridMove
+"""
+
+["gb/optional/search_moves.py"]
+doc = """
+The serial search, the refit and the parallel search of the residual. Not used in the
+long runs.
+"""
+names = """
+para_log_like PriorTransformFn GBSpecialRJSerialSearchMCMC _para_mc_lims _make_move_para_scorer
+GBParaSearchRJMove GBSpecialRJRefitMove get_param_limits
+"""

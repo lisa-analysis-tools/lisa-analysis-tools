@@ -41,6 +41,8 @@ from unittest import mock
 
 import numpy as np
 
+from tests._gb_source import source_text
+
 from lisatools.globalfit.moves.gbspecialstretch import (
     _InModelConvergeState,
     _converge_cast_classes,
@@ -561,7 +563,7 @@ class ConvergeBlockTest(unittest.TestCase):
         t = np.arange(nt)
         w = np.zeros(nt, dtype=int)
         b = np.ones(nt, dtype=int)
-        n_src = 8
+        n_src = nt                          # one label per source, as in the real sorter
         rng = np.random.RandomState(3)
         coords = np.zeros((n_src, 4))
         coords[:, 0] = rng.uniform(-0.5, 0.5, n_src)
@@ -1558,7 +1560,7 @@ class VerticalLadderAdaptTest(unittest.TestCase):
         # _adapt_band_temps only reads .adaptation_lag / .adaptation_time.
         mv._temperature_control = SimpleNamespace(
             adaptation_lag=100.0, adaptation_time=10.0)
-        mv.time = 5
+        mv._ladder_clock = 5
         p = np.full((self.NB, self.NT - 1), 10, dtype=np.int64)
         a = np.full((self.NB, self.NT - 1), 5, dtype=np.int64)
         mv._vertical_ladder_bank(self._census(p, a))
@@ -1584,7 +1586,7 @@ class VerticalLadderAdaptTest(unittest.TestCase):
         # _adapt_band_temps only reads .adaptation_lag / .adaptation_time.
         mv._temperature_control = SimpleNamespace(
             adaptation_lag=100.0, adaptation_time=10.0)
-        mv.time = 5
+        mv._ladder_clock = 5
         z = np.zeros((self.NB, self.NT - 1), dtype=np.int64)
         mv._vertical_ladder_bank(self._census(z, z))
         bt = np.tile(np.array([1.0, 0.5, 0.25, 0.1]), (self.NB, 1))
@@ -1681,7 +1683,7 @@ class SerialWithinBandFreezeTest(unittest.TestCase):
             if hasattr(g.GBSpecialBase, "_run_rj_and_inmodel") else None
         if src is None:
             # the loop lives in the big propose helper; fall back to module
-            src = inspect.getsource(g)
+            src = source_text(g)
         return src
 
     def test_only_the_NON_POOLING_path_may_omit_blocked_specials(self):
@@ -1695,11 +1697,10 @@ class SerialWithinBandFreezeTest(unittest.TestCase):
         freeze. Pinning the COUNT rather than deleting the check keeps a
         newly added pooling call site from silently joining the exception.
         """
-        import inspect
         import re
 
         import lisatools.globalfit.moves.gbspecialstretch as g
-        src = inspect.getsource(g)
+        src = source_text(g)
         without = []
         for m in re.finditer(r"self\._pick_sources\(", src):
             tail, depth, arg = src[m.end():m.end() + 400], 1, []
@@ -1722,10 +1723,8 @@ class SerialWithinBandFreezeTest(unittest.TestCase):
     def test_the_direct_batch_loop_refreshes_the_frozen_set(self):
         """Passing the gate is not enough -- it has to be REBUILT as cells
         pool, or only the cells frozen before round 1 are ever honoured."""
-        import inspect
-
         import lisatools.globalfit.moves.gbspecialstretch as g
-        src = inspect.getsource(g)
+        src = source_text(g)
         self.assertIn("_pooled_dev = xp.asarray(", src)
         self.assertIn("blocked_specials=_pooled_dev", src)
 
@@ -1839,10 +1838,8 @@ class StagedFlushConvergesTest(unittest.TestCase):
     """
 
     def _staged_src(self):
-        import inspect
-
         import lisatools.globalfit.moves.gbspecialstretch as g
-        return inspect.getsource(g)
+        return source_text(g)
 
     def test_the_flush_splits_by_class_and_passes_converge(self):
         src = self._staged_src()
@@ -1908,10 +1905,8 @@ class ReplaceGetsConvergencePolishTest(unittest.TestCase):
     def test_BOTH_pooling_sites_fold_it_into_newborn(self):
         """Direct-batch and staged both build the pool; a fix on one only
         would make the polish depend on GB_RJ_DIRECT_BATCH."""
-        import inspect
-
         import lisatools.globalfit.moves.gbspecialstretch as g
-        src = inspect.getsource(g)
+        src = source_text(g)
         self.assertEqual(src.count('held["newborn"] = _nb[alive_now]'), 2)
         self.assertEqual(src.count("_nb = _nb | _ra"), 2)
 
@@ -2587,7 +2582,7 @@ class ColdOnlyColumnRetirementTest(unittest.TestCase):
         import inspect
 
         import lisatools.globalfit.moves.gbspecialstretch as g
-        src = inspect.getsource(g)
+        src = source_text(g)
         self.assertEqual(
             src.count("int(self.ntemps) * float("
                       "self.inmodel_converge_gate_frac)"), 1,

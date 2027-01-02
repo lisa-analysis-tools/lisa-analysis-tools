@@ -97,7 +97,7 @@ class StrictPeIsNotAnOffSwitchTest(unittest.TestCase):
         from lisatools.globalfit import recipe
 
         src = inspect.getsource(recipe)
-        self.assertIn('_pe_strict = os.environ.get("GB_PE_MOVES_STRICT"', src)
+        self.assertIn('_pe_strict = read_env("GB_PE_MOVES_STRICT"', src)
         # The same flag gates _pe_cap_off; if that coupling is ever removed
         # this assertion should be deleted along with the docstring claim in
         # pe_phase_maximize_on that depends on it.

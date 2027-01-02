@@ -945,6 +945,8 @@ NB_MODULE(pycppdetector, m) {
     // attrs migrated from the (now-retiring) fastlisaresponse_backend_*.
     // tdionthefly module so LISAToolsBackendMethods.TDITypeDict can be
     // populated from lisatools_backend_*.pycppdetector directly.
+    // GBGPU and BBHx compare this with the headers that they were compiled with
+    m.attr("LISATOOLS_HEADER_ABI_VERSION") = LISATOOLS_HEADER_ABI_VERSION;
     m.attr("TDI_XYZ") = TDI_XYZ;
     m.attr("TDI_AET") = TDI_AET;
     m.attr("TDI_AE")  = TDI_AE;

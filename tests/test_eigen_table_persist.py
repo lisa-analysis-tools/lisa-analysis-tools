@@ -673,37 +673,11 @@ class HookPersistenceTest(unittest.TestCase):
             sorted(payload["entries"]), ["sobbh:0", "sobbh:2"]
         )
 
-    def test_the_stamped_store_path_wins_over_the_midit_singleton(self):
-        from lisatools.globalfit.moves import addremovemove
-
-        move = _stub_move([EigenAxisMove()], self.store)
-        with mock.patch.object(
-            addremovemove.midit_checkpoint, "main_store_path",
-            return_value="/elsewhere/other_main.h5",
-        ):
-            self.assertEqual(move._eigen_sidecar_path(), self.sidecar)
-
-    def test_an_unstamped_move_falls_back_to_the_armed_midit_store(self):
-        from lisatools.globalfit.moves import addremovemove
-
+    def test_a_move_without_a_store_path_keeps_its_tables_in_memory(self):
         move = _stub_move([EigenAxisMove()], None)
-        with mock.patch.object(
-            addremovemove.midit_checkpoint, "main_store_path",
-            return_value=self.store,
-        ):
-            self.assertEqual(move._eigen_sidecar_path(), self.sidecar)
-            move.refresh_inner_move_tables(0, _work())
-        self.assertTrue(os.path.exists(self.sidecar))
-
-    def test_an_unarmed_unstamped_move_has_no_sidecar(self):
-        from lisatools.globalfit.moves import addremovemove
-
-        move = _stub_move([EigenAxisMove()], None)
-        with mock.patch.object(
-            addremovemove.midit_checkpoint, "main_store_path",
-            return_value=None,
-        ):
-            self.assertIsNone(move._eigen_sidecar_path())
+        self.assertIsNone(move._eigen_sidecar_path())
+        move.refresh_inner_move_tables(0, _work())
+        self.assertFalse(os.path.exists(self.sidecar))
 
     def test_data_identity_is_none_when_the_data_is_unreachable(self):
         move = _stub_move([EigenAxisMove()], self.store)

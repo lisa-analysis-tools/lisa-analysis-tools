@@ -437,6 +437,30 @@ class BatchedMoveStockParityTest(unittest.TestCase):
         finite = np.isfinite(logl_p) & (logl_p > -1e299)
         self.assertTrue(finite.any())
         np.testing.assert_allclose(logl_b, logl_p, rtol=1e-12)
+        # the batched route computed six pairs of channels, not nine; nine give the same
+        runtimes = list(move_b._batch_runtime.values())
+        self.assertTrue(runtimes and all(rt["upper"] for rt in runtimes))
+        for rt in runtimes:
+            rt["upper"] = False
+        logl_9, _ = move_b.compute_log_like(coords, supps=supps)
+        np.testing.assert_allclose(logl_b, logl_9, rtol=1e-13)
+
+    def test_symmetric_inverse(self):
+        """Six elements of a symmetric matrix give what nine give, with NaNs and singular pixels."""
+        from lisatools.sensitivity import UPPER_PAIRS, _mat3x3_det_inv, _sym3x3_det_inv
+
+        a = np.random.default_rng(2).normal(size=(3, 3, 50))
+        full = np.einsum("ik...,jk...->ij...", a, a)
+        full[0, 1, 3] = full[1, 0, 3] = np.nan      # zeroed for the inverse, not for the determinant
+        full[2, 2, 4] = np.nan
+        full[:, :, 5] = 0.0
+        det, inv = _mat3x3_det_inv(full, np)
+        det6, inv6 = _sym3x3_det_inv(np.stack([full[i, j] for i, j in UPPER_PAIRS]), np)
+        np.testing.assert_array_equal(det6, det)
+        self.assertTrue(np.isnan(det[3]) and np.isfinite(inv[:, :, 3]).all())
+        for p, (i, j) in enumerate(UPPER_PAIRS):
+            np.testing.assert_array_equal(inv6[p], inv[i, j])
+            np.testing.assert_allclose(inv6[p], inv[j, i], rtol=1e-13)
 
     def test_compute_log_like_parity(self):
         self._log_like_parity("noise_only", ("psd", "galfor"))
@@ -464,6 +488,9 @@ class BatchedMoveStockParityTest(unittest.TestCase):
         for psd_batch in (True, False):
             curr, state, acs, make_move, _ = self._fixture()
             move = make_move(psd_batch=psd_batch)
+            # This compares the scores. The steps along the information matrix, which few
+            # walkers take by default, would differ: the two routes make other matrices.
+            move.inner_move_kind = "stretch"
             model = SimpleNamespace(
                 analysis_container_arr=acs,
                 map_fn=map,
@@ -497,10 +524,16 @@ class NoiseFisherTest(unittest.TestCase):
     sits within a percent of its expectation for well-measured directions),
     taken as 1-D second differences along each axis (``_curv``; the
     ``information_matrix_from_ll`` sweep was unusable for galfor here).
-    Measured: psd diag within 0.6 %; galfor (a loud foreground) alpha / f_1
-    within 4 %, while the observed curvature of the weakly measured fk / f_2
-    comes out NEGATIVE on one draw -- the indefiniteness the Fisher removes.
+    Measured: psd diag within 0.6 %; galfor (a loud foreground,
+    ``LOUD_GALFOR``) all five directions within 3.5 % on three draws. At the
+    level of the real foreground (1e4 lower) the observed curvature of several
+    directions comes out NEGATIVE on one draw -- the indefiniteness the
+    expected matrix removes.
     """
+
+    #: amp, fk [Hz], alpha, f_1 [Hz], f_2 [Hz]: the shape of the galactic
+    #: foreground at 1e4 times its level, so that every parameter is measured
+    LOUD_GALFOR = np.array([1.44e-40, 1.5e-3, 1.8, 5e-3, 1.4e-3])
 
     @classmethod
     def setUpClass(cls):
@@ -615,13 +648,26 @@ class NoiseFisherTest(unittest.TestCase):
         self.assertGreater(rows[-1, col], x0["galfor"][0, col])
 
     def test_galfor_fisher_is_definite_and_matches_measured_directions(self):
+        from lisatools.globalfit.stock.erebor.noise import GALFOR_LOG_PARAMS
+
+        # the point is given in physical units: the branch samples log10 of
+        # four of the columns by default (GALFOR_LOG_SAMPLING), and a factor on
+        # a log10 column is not a factor on the amplitude
+        x = self.LOUD_GALFOR.copy()
+        if self.curr.source_info["galfor"].log_sampling:
+            cols = [("amp", "fk", "alpha", "f_1", "f_2").index(p) for p in GALFOR_LOG_PARAMS]
+            x[cols] = np.log10(x[cols])
+        np.testing.assert_allclose(
+            self.mv._to_physical(self.mv.galfor_transform_fn, x), self.LOUD_GALFOR, rtol=1e-10)
         x0 = {k: self.pt[k][[0]].copy() for k in self.sampled}
-        x0["galfor"][0, 0] *= 1e8            # a loud foreground
+        x0["galfor"] = x[None, :]
         lnl = self._setup_draw(x0)
         F = self._fisher("galfor", x0)
-        self.assertTrue(np.all(np.linalg.eigvalsh(F) > 0))
-        for i in (2, 3):                    # alpha, f_1
-            self.assertAlmostEqual(self._curv(lnl, "galfor", x0["galfor"][0], i) / F[i, i],
+        # unit diagonal: the linear basis has columns from 1e-40 to 1
+        s = 1.0 / np.sqrt(np.diag(F))
+        self.assertGreater(np.linalg.eigvalsh(F * np.outer(s, s)).min(), 1e-5)
+        for i in range(5):
+            self.assertAlmostEqual(self._curv(lnl, "galfor", x, i) / F[i, i],
                                    1.0, delta=0.05)
 
     def test_refresh_routes_through_the_fisher(self):

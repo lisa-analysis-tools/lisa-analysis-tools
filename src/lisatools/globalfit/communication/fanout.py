@@ -677,7 +677,8 @@ class ComputeService:
 
         A builtin op is called as ``fn(payload, clock, model)``. Any other op
         looks up the move by ``(clock["stage"], move)`` (then by the bare
-        name), sets ``move.gf_stage_kind`` from the clock, and calls
+        name), sets ``move.gf_stage_kind`` and ``move.gf_stage_name`` from the
+        clock, as the head does before every propose, and calls
         ``move.gf_serve(op, payload, clock, model)``. An exception becomes an
         ``ok=False`` reply carrying its type, message and traceback.
 
@@ -705,6 +706,8 @@ class ComputeService:
                     move = self.registry[move_name]
                 if "stage_kind" in clock:
                     move.gf_stage_kind = clock["stage_kind"]
+                if clock.get("stage") is not None:
+                    move.gf_stage_name = clock["stage"]
                 result = move.gf_serve(op, cmd.get("payload"), clock, self.model)
             return _reply(seq, self.rank, True, result, time.perf_counter() - t0)
         except Exception as exc:  # noqa: BLE001 - reported to the head, never swallowed

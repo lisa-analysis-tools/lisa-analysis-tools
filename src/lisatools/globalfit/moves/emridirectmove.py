@@ -54,7 +54,6 @@ per-row container path with the production generator (``waveform_gen``), LOUDLY
 from __future__ import annotations
 
 import logging
-import os
 import time
 
 import numpy as np
@@ -65,6 +64,7 @@ from ...utils.device import device_context
 from ...utils.utility import asnumpy, get_array_module
 from .addremovemove import ResidualAddOneRemoveOneMove
 from .mbhbatchedmove import MBHBatchedLikeMove
+from ...utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -160,9 +160,9 @@ class EMRIDirectLikeMove(ResidualAddOneRemoveOneMove):
         self.n_batch_fallbacks = 0
         self.last_batch_error = None
         self._warned_fallback_leaf = None
-        self.check_ll_tol = float(os.environ.get(f"{self._dbg_prefix}_CHECK_LL_TOL", "1.0"))
+        self.check_ll_tol = float(read_env("{BRANCH}_CHECK_LL_TOL", "1.0", of=self._dbg_prefix))
         # template-mismatch budget of the tolerance (see _point_tolerance)
-        self.check_ll_mm = float(os.environ.get(f"{self._dbg_prefix}_CHECK_LL_MM", "3e-4"))
+        self.check_ll_mm = float(read_env("{BRANCH}_CHECK_LL_MM", of=self._dbg_prefix))
         self._gen_kwargs = dict(self.waveform_gen_kwargs or {})
         self._stats = self._new_stats()
 

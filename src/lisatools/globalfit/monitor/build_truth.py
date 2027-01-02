@@ -119,6 +119,7 @@ import sys
 
 import numpy as np
 import h5py
+from lisatools.utils.env_register import read_env
 
 # The band the truth set is built over. The ceiling is the runs' own
 # ``sub_backend/gb/band_edges[-1]`` (21.9444 mHz); the FLOOR is a DELIBERATE
@@ -178,11 +179,11 @@ def resolve_catalogue(explicit=None):
         # locates this file too. It was missing from this chain, which is
         # how a cluster run with the tree at its standard location still
         # failed to find the catalogue (2026-09-27).
-        os.environ.get("MOJITO_INFO_PATH"),
-        os.environ.get("MOJITO_CAT"),
-        (os.path.join(os.environ["MOJITO_CACHE_DIR"], "brickmarket",
+        read_env("MOJITO_INFO_PATH"),
+        read_env("MOJITO_CAT"),
+        (os.path.join(read_env("MOJITO_CACHE_DIR"), "brickmarket",
                       "mojito_light_v1_0_0", "catalogues", MOJITO_CAT_NAME)
-         if os.environ.get("MOJITO_CACHE_DIR") else None),
+         if read_env("MOJITO_CACHE_DIR") else None),
         MOJITO_CAT_DEFAULT,
     ):
         if not cand:
@@ -598,7 +599,7 @@ def find_l1_brick(path=None):
     roots = []
     for name in ("MOJITO_INFO_PATH", "MOJITO_CAT", "MOJITO_DATA_PATH",
                  "MOJITO_CACHE_DIR"):
-        v = os.environ.get(name)
+        v = read_env(name, None)
         if v:
             roots.append(_cat_root(v) if name == "MOJITO_CAT"
                          else os.path.expanduser(v))
@@ -855,8 +856,7 @@ def make_parser():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("store")
     ap.add_argument("--iteration", type=int,
-                    default=(int(os.environ["ITERATION"])
-                             if os.environ.get("ITERATION") else None),
+                    default=(int(read_env("ITERATION")) if read_env("ITERATION") else None),
                     help="store iteration whose fitted noise sets the "
                          "detectability denominator. DEFAULT: the most "
                          "recent usable sample (rewind- and torn-row "
@@ -979,7 +979,7 @@ def main(argv=None):
             # SNR 7.96 -> 8.69 and overlap 0.052 -> 0.580.
             _tried = [n for n in ("MOJITO_INFO_PATH", "MOJITO_CAT",
                                   "MOJITO_DATA_PATH", "MOJITO_CACHE_DIR")
-                      if os.environ.get(n)]
+                      if read_env(n, None)]
             print(
                 "\n"
                 "########################################################\n"

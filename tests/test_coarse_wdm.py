@@ -550,22 +550,11 @@ class CoarseKnobValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "COARSE_Q > 1"):
             validate_coarse_settings(fit.general, all_source=True)
 
-    def test_defaults_coarse_on_for_all_sources_off_for_noise_only(self):
-        """The 2026-08-28 default ruling, pinned in both directions.
-
-        all_sources ships coarse ON in `delayed_acceptance` -- which keeps the
-        FINE likelihood as the sampled target -- while the noise-only variants
-        must stay off/1: their validator REFUSES a coarse mode (they use the
-        CPU backend-replacement path), so a shared-base flip would break them.
-        """
+    def test_the_coarse_likelihood_is_off_by_default(self):
+        """Off, and with factor 1: the validator refuses one without the other."""
         from lisatools.globalfit.stock import erebor
 
-        a = erebor.all_sources(lite=True)
-        # exact target in EVERY stage (accuracy-first ruling 2026-08-28);
-        # 'auto'/'search_approx' remain available but are opt-in
-        self.assertEqual(a.general.coarse_gpu_mode, "delayed_acceptance")
-        self.assertGreater(a.general.coarse_Q, 1)
-        for name in ("noise_only_lite", "noise_sgwb_lite"):
+        for name in ("all_sources_lite", "noise_only_lite", "noise_sgwb_lite"):
             n = erebor.get_stock(name)
             self.assertEqual(n.general.coarse_gpu_mode, "off")
             self.assertEqual(n.general.coarse_Q, 1)

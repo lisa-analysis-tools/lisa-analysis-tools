@@ -1,8 +1,8 @@
 """The notice that the global fit is experimental, given once when it is first imported."""
 
-import os
 import warnings
 
+from ..utils.env_register import read_env
 from ..utils.exceptions import ExperimentalWarning
 
 #: Where the MPI launchers and Slurm put the number of a process.
@@ -11,7 +11,8 @@ _RANK_VARIABLES = ("OMPI_COMM_WORLD_RANK", "PMIX_RANK", "PMI_RANK", "SLURM_PROCI
 
 def warn_experimental() -> None:
     """Warn, unless this is a further process of an MPI job (rank 1, 2, ...)."""
-    rank = next((os.environ[name] for name in _RANK_VARIABLES if name in os.environ), "0")
+    ranks = (read_env(name, None) for name in _RANK_VARIABLES)
+    rank = next((rank for rank in ranks if rank is not None), "0")
     if rank == "0":
         warnings.warn(
             "lisatools.globalfit is experimental: its interface may change in any release. "

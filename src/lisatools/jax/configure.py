@@ -23,6 +23,7 @@ import sys
 import threading
 
 import numpy as np
+from lisatools.utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +113,7 @@ def log_jax_devices() -> None:
     logger.info(
         "JAX %s runs on %s (%d device(s)), 64-bit; GPU memory reserved in advance: %s.",
         jax.__version__, devices[0].platform, len(devices),
-        os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE", "true"),
+        read_env("XLA_PYTHON_CLIENT_PREALLOCATE", "true"),
     )
 
 

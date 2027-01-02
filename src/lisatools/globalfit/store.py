@@ -57,7 +57,7 @@ from .named_transforms import build_transform, parameter_names
 from .residual_snapshot import snapshot_path
 from .row_storage import NotKept, kept_rows
 from .run_record import LEFT_OUT, file_digest
-from .store_record import read_record, records
+from .store_record import read_record, read_seconds, records
 
 __all__ = ["Branch", "NotInStore", "Store", "open_store"]
 
@@ -338,6 +338,12 @@ class Store(Mapping):
         self._force_backend = force_backend
         self._given_path = os.fspath(path)
         self.path = os.path.abspath(self._given_path)
+        if os.path.isdir(self.path):
+            stores = sorted(name for name in os.listdir(self.path) if name.endswith("_testing.h5"))
+            raise FileNotFoundError(
+                f"{self.path} is a folder. Give the file in it that ends in _testing.h5"
+                + (f": {', '.join(stores)}." if stores else ". There is none.")
+            )
         if not os.path.isfile(self.path):
             raise FileNotFoundError(f"There is no file {self.path}.")
         name, with_sub_store = _patiently(self.path, lambda: _layout(self.path))
@@ -604,6 +610,33 @@ class Store(Mapping):
         table = self._pandas.DataFrame(
             rows, columns=["stage", "first_iteration", "end", "finished", "moves"])
         return table.astype({"first_iteration": "Int64", "end": "Int64"}).set_index("stage")
+
+    def seconds_per_move(self, discard=0, thin=1):
+        """How long each move took, if the run measured it (``general.stage_timing``).
+
+        For example, ``run.seconds_per_move().mean()`` compares the moves of a run, and the same of
+        two stores two runs. ``run.record("sessions/000")["stage_timing"]`` says how it was measured:
+        ``"on"`` or ``"exact"``.
+
+        Returns:
+            pandas.DataFrame: One row per iteration, one column per move, in seconds. NaN where a
+            move did not run, or was not measured.
+
+        Raises:
+            NotInStore: The run did not measure it.
+        """
+        def read(backend):
+            with backend.open() as f:
+                return read_seconds(f[backend.name])
+
+        rows = self._rows(discard, thin)
+        moves, seconds = self._read(read, rows.stop)
+        if not moves:
+            raise NotInStore("This run did not measure its moves; set general.stage_timing to 'on'.")
+        table = np.full((max(rows.stop, len(seconds)), len(moves)), np.nan, dtype="f4")
+        table[:len(seconds)] = seconds
+        return self._pandas.DataFrame(table[_slice(rows)], columns=moves,
+                                      index=self._pandas.Index(rows, name="iteration"))
 
     # -- what the run recorded about itself -------------------------------
 

@@ -9,7 +9,9 @@ opts into the 6-dim chirp-mass basis with Mc sampled — see :mod:`..vgb`):
   the same physical source at every walker/temperature; NO RJ.
 * **Fixed PSD** — no ``psd`` branch (same convention as ``gb_no_fg``).
 * One PE stage: the ``vgb_pe`` same-leaf stretch move
-  (:class:`~lisatools.globalfit.moves.VGBSpecialStretchMove`).
+  (:class:`~lisatools.globalfit.moves.VGBSpecialStretchMove`) and
+  ``vgb_ridge_gibbs`` (distance against chirp mass,
+  :mod:`lisatools.sampling.ridge_fiber`).
 * Data band sized to the VGB f0 span (0.31–6.22 mHz in mojito lite).
 
 Usage::
@@ -55,10 +57,10 @@ from lisatools.domains import FDSettings, WDMSettings
 
 from ....engine import GeneralSetup, Settings
 from ....moves import Move, MoveBuildContext
-from ....recipe import Recipe, Stage, build_vgb_moves
+from ....recipe import Recipe, Stage, build_vgb_moves, check_ridge_move
 from ...base import env_default
 from ..fit import EreborFit, EreborGeneralSettings
-from ..gb import build_gb_wdm_comp, build_sighet_engine
+from ..gb import build_gb_wdm_comp, build_sighet_engine, check_one_gpu_per_process
 from ..vgb import VGBSettings, VGBSetup, prepare_vgb_branch
 
 logger = logging.getLogger(__name__)
@@ -72,8 +74,8 @@ class VGBGeneralSettings(EreborGeneralSettings):
     (inherited fields documented there).
 
     Attributes:
-        min_freq: Data-band floor [Hz] (no env here). Default ``2e-4``.
-        max_freq: Data-band ceiling [Hz]. Default ``7e-3``.
+        min_freq: Data-band floor [Hz]. Env ``MIN_FREQ``. Default ``2e-4``.
+        max_freq: Data-band ceiling [Hz]. Env ``MAX_FREQ``. Default ``7e-3``.
         file_store_dir: Output directory. Env ``FILE_STORE_DIR``. Default
             ``"./gf_output_vgb/"``.
         base_file_name: Store file stem. Env ``BASE_FILE_NAME``. Default
@@ -85,14 +87,10 @@ class VGBGeneralSettings(EreborGeneralSettings):
     """
 
     # Data band covering the mojito VGB f0 span (0.31–6.22 mHz) + margin.
-    min_freq: float = 2e-4
-    max_freq: float = 7e-3
-    file_store_dir: str = dataclasses.field(
-        default_factory=env_default("FILE_STORE_DIR", "./gf_output_vgb/")
-    )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "vgb_test_1")
-    )
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ", 2e-4))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ", 7e-3))
+    file_store_dir: str = dataclasses.field(default_factory=env_default("FILE_STORE_DIR", "./gf_output_vgb/"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "vgb_test_1"))
     source_types: typing.Tuple[str, ...] = ("VGB",)
     # Fixed PSD (no psd branch): None -> [Soms_d, Sa_a] fit to the mojito
     # NOISE brick when available, else the stock analytic levels.
@@ -107,7 +105,7 @@ class VGBGlobalFit(EreborFit):
     its ``VGB_*`` knobs are documented there), fixed PSD, data from the
     mojito VGB brick (``DATA_MODE=mojito``) or the catalogue injected
     in-process (``"synthetic"``). Default recipe: stage ``vgb_pe`` (kind
-    ``pe``) with ``vgb_pe``. Registered as ``vgb`` (laptop twin ``vgb_lite``).
+    ``pe``) with ``vgb_pe`` and ``vgb_ridge_gibbs``. Registered as ``vgb`` (laptop twin ``vgb_lite``).
     Note that ``erebor.vgb`` is this variant's default INSTANCE (the branch
     module stays importable as ``lisatools.globalfit.stock.erebor.vgb``).
 
@@ -141,13 +139,14 @@ class VGBGlobalFit(EreborFit):
         return {"vgb": VGBSettings()}
 
     def default_recipe(self) -> Recipe:
-        """One PE stage ``vgb_pe`` with the ``vgb_pe`` move."""
+        """One PE stage ``vgb_pe`` with ``vgb_pe`` and ``vgb_ridge_gibbs`` (distance against chirp mass)."""
         return Recipe(
             [
                 Stage(
                     name="vgb_pe",
                     kind="pe",
-                    moves=[Move("vgb_pe", branch="vgb")],
+                    moves=[Move("vgb_pe", branch="vgb"),
+                           Move("vgb_ridge_gibbs", branch="vgb")],
                     combine_kwargs=dict(share_temperature_control=False),
                 )
             ]
@@ -325,6 +324,7 @@ def setup_vgb_moves(engine_info, curr, acs, priors, state) -> dict:
     ):
         from gbgpu.gbsignalhetcomputations import GBSignalHetComputations
 
+        check_one_gpu_per_process(vgb_info, general_info.gpus, branch="vgb")
         # Idempotent: setup runs again on resume / all_sources reuse, and the
         # chunked build above is skipped once gb_wdm_comp is non-None, so a
         # second pass must not wrap the wrapper.
@@ -362,6 +362,7 @@ def setup_vgb_moves(engine_info, curr, acs, priors, state) -> dict:
         if getattr(vgb_info, "tdi_config", None) is None:
             vgb_info.tdi_config = tdi_gen_str
 
+    check_ridge_move(curr.source_metadata["recipe"], vgb_info, "vgb_ridge_gibbs")
     pe_moves = build_vgb_moves(engine_info, curr, acs, priors, state)
     return {m.name: m for m in pe_moves}
 

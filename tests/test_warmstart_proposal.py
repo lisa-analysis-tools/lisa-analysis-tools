@@ -362,6 +362,9 @@ class WarmStartWiringTest(unittest.TestCase):
                   "STAGE_NOISE_VGB_PE", "TOBS_TARGET"):
             os.environ.pop(k, None)
         os.environ["GB_ONLY"] = "1"
+        # the order of the RJ moves alone; the in-model moves between them have
+        # their own test below
+        os.environ["GB_SEARCH_IN_MODEL"] = "0"
         os.environ["NWALKERS"] = "4"
 
     def tearDown(self):
@@ -434,6 +437,15 @@ class WarmStartWiringTest(unittest.TestCase):
                              f"rj_fstat_pe; {name} is {armed_pe}")
             self.assertEqual([m for m in armed_pe if m != "rj_warm_pe"],
                              stages[name], name)
+
+    def test_the_default_puts_an_in_model_move_after_the_warm_move(self):
+        os.environ.pop("GB_SEARCH_IN_MODEL")
+        os.environ["GB_WARM_START_COMPONENTS"] = "/tmp/does_not_matter.npz"
+        stages = {st.name: [m.name for m in st.moves] for st in self._build_fit().recipe.stages}
+        self.assertEqual(stages["gb_search_seed"], ["rj_warm_search", "in_model"])
+        for name in self.SEARCH_STAGES:
+            self.assertEqual(stages[name][:3],
+                             ["rj_warm_search", "in_model", "rj_fstat_search"], name)
 
 
 class CircImagesTest(unittest.TestCase):

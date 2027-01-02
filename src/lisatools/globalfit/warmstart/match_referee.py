@@ -35,10 +35,9 @@ the PSD is constant to <~1% over a <~0.2 uHz-wide template support).
 Templates: ``GBGPU.run_wave`` on the L1 orbits of the data release
 (``MOJITO_DATA_PATH``; read as ICRS, the run frame), t0 = the hardcoded
 mojito data start :data:`DATA_T0`, Tobs from the npz meta (``--tobs``),
-``dt`` from ``--dt`` (default 10 s). GBGPU's FD response is an equal-arm
-approximation: adequate for this same-band RELATIVE match, and not the
-production (unequal-arm WDM) likelihood. The merge test is BATCHED (2026-10-13):
-each component's template is generated once per template length and the
+``dt`` from ``--dt`` (default 10 s). The response is the exact one of the
+orbits; the weighting is not that of the likelihood. Both tests are BATCHED (the merge test
+since 2026-10-13): each component's template is generated once per template length and the
 pair overlaps are computed in vectorized groups (``Matcher.pair_matches``
 / ``batched_overlaps``), equal to the per-pair ``Matcher.match`` it
 replaced, which regenerated both templates for every pair (463,915 CPU
@@ -86,6 +85,7 @@ import os
 import resource
 import sys
 import time
+from lisatools.utils.env_register import read_env
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("VECLIB_MAXIMUM_THREADS", "1")
@@ -114,11 +114,8 @@ def _orbit_source_file() -> str:
         find_file,
     )
 
-    root = os.environ.get(
-        "MOJITO_DATA_PATH",
-        os.path.expanduser(
-            "~/.mojito_cache/brickmarket/mojito_light_v1_0_0"),
-    )
+    root = read_env("MOJITO_DATA_PATH", os.path.expanduser(
+            "~/.mojito_cache/brickmarket/mojito_light_v1_0_0"))
     tried = []
     gb = os.path.join(root, "data", "GB", "L1")
     try:
@@ -604,14 +601,12 @@ def main(argv=None):
     ap.add_argument("--max-wf", type=int, default=20000)
     ap.add_argument("--seed", type=int, default=11)
     ap.add_argument("--backend",
-                    default=os.environ.get("GB_WARM_START_REFEREE_BACKEND",
-                                           "cpu"),
+                    default=read_env("GB_WARM_START_REFEREE_BACKEND"),
                     help="template backend: cpu (default), cuda, cuda12x, "
                          "... or auto (cuda when cupy sees a device, "
                          "else cpu)")
     ap.add_argument("--chunk-gb", type=float,
-                    default=float(os.environ.get(
-                        "GB_WARM_START_REFEREE_CHUNK_GB", DEFAULT_CHUNK_GB)),
+                    default=float(read_env("GB_WARM_START_REFEREE_CHUNK_GB")),
                     help="memory budget of one merge-test template chunk "
                          "plus its overlap scratch [GB]")
     ap.add_argument("--out", default=None,
@@ -739,6 +734,7 @@ def main(argv=None):
     n_sampled = np.zeros(ncomp, dtype=np.int64)
     sig = np.sqrt(np.maximum(np.einsum("kii->ki", covs), 1e-30))
     flag_detail = None
+    groups, rows, member_pairs = [], [], []   # the templates of all groups are made in batches
     for k in referee:
         ridx = np.flatnonzero(assign == k)
         # anchor: member closest to the component mean (whitened)
@@ -750,9 +746,19 @@ def main(argv=None):
         others = ridx[ridx != anchor]
         n_take = min(K, len(others)) if k != flag else min(3 * K, len(others))
         take = rng.choice(others, n_take, replace=False)
-        wf, kmin = mm.waves(X[np.concatenate(([anchor], take))])
-        ms = np.array([mm.match(wf[0], kmin[0], wf[i], kmin[i])
-                       for i in range(1, len(wf))])
+        i0 = len(rows)
+        rows.extend([anchor, *take])
+        first = len(member_pairs)
+        member_pairs.extend((i0, i0 + i) for i in range(1, len(take) + 1))
+        off = (G[take, 1] - means[k, 1]) / df_seg  # 1/Tobs units
+        if k == flag:
+            # far-vs-near cross-check: match the two extreme-offset members
+            member_pairs.append((i0 + 1 + int(off.argmin()),
+                                 i0 + 1 + int(off.argmax())))
+        groups.append((k, anchor, take, off, slice(first, first + len(take))))
+    member_match = mm.pair_matches(X[rows], member_pairs)
+    for k, anchor, take, off, these in groups:
+        ms = member_match[these]
         # sinc prediction: for a windowed sinusoid, an f0 offset of x
         # bins alone gives match ~ |sinc(x)| (np.sinc = sin(pi x)/(pi x)).
         # ratio ~1 -> the group's incoherence is fully explained by its
@@ -765,13 +771,9 @@ def main(argv=None):
         med_ratio[k] = np.median(np.minimum(ms / pred, 1.2))
         n_sampled[k] = len(ms)
         if k == flag:
-            off = (G[take, 1] - means[k, 1]) / df_seg  # 1/Tobs units
-            # far-vs-near cross-check: match the two extreme-offset members
-            lo_i, hi_i = int(off.argmin()), int(off.argmax())
-            cross = mm.match(wf[1 + lo_i], kmin[1 + lo_i],
-                             wf[1 + hi_i], kmin[1 + hi_i])
-            flag_detail = dict(offsets=off, matches=ms, cross_extreme=cross,
-                               off_lo=off[lo_i], off_hi=off[hi_i], pred=pred)
+            flag_detail = dict(offsets=off, matches=ms,
+                               cross_extreme=float(member_match[these.stop]),
+                               off_lo=off.min(), off_hi=off.max(), pred=pred)
     print(f"within-group: {len(referee)} comps, {mm.n_wf} waveforms "
           f"[{time.perf_counter() - t0:.1f} s]")
 

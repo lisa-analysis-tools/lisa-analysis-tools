@@ -113,8 +113,8 @@ class EigenRefreshFieldTest(unittest.TestCase):
 
         return [
             (SOBBHSettings, "SOBBH_EIGEN_REFRESH", 10),
-            (MBHSettings, "MBH_EIGEN_REFRESH", 100),
-            (EMRISettings, "EMRI_EIGEN_REFRESH", 100),
+            (MBHSettings, "MBH_EIGEN_REFRESH", 10),
+            (EMRISettings, "EMRI_EIGEN_REFRESH", 10),
         ]
 
     def test_defaults(self):
@@ -134,8 +134,7 @@ class EigenRefreshFieldTest(unittest.TestCase):
 
 
 class EigenScopeFieldTest(unittest.TestCase):
-    """SOBBH builds per-(temp, walker) tables (cheap batched scorer);
-    MBH/EMRI build one table at the max-lnL cold walker."""
+    """One table per source, at the max-lnL cold walker, for every branch."""
 
     def _cases(self):
         from lisatools.globalfit.stock.erebor.emri import EMRISettings
@@ -143,7 +142,7 @@ class EigenScopeFieldTest(unittest.TestCase):
         from lisatools.globalfit.stock.erebor.sobbh import SOBBHSettings
 
         return [
-            (SOBBHSettings, "SOBBH_EIGEN_SCOPE", "per_walker"),
+            (SOBBHSettings, "SOBBH_EIGEN_SCOPE", "walker_max"),
             (MBHSettings, "MBH_EIGEN_SCOPE", "walker_max"),
             (EMRISettings, "EMRI_EIGEN_SCOPE", "walker_max"),
         ]
@@ -158,9 +157,9 @@ class EigenScopeFieldTest(unittest.TestCase):
 
     def test_env_override(self):
         for cls, env, _ in self._cases():
-            with mock.patch.dict(os.environ, {env: "walker_max"}):
+            with mock.patch.dict(os.environ, {env: "per_walker"}):
                 self.assertEqual(
-                    cls().eigen_table_scope, "walker_max", cls.__name__
+                    cls().eigen_table_scope, "per_walker", cls.__name__
                 )
 
 

@@ -21,7 +21,8 @@ import os
 import unittest
 
 PRODUCTION_VARIANTS = ("all_sources", "full_year_combined")
-ALL_VARIANTS = PRODUCTION_VARIANTS + ("gb_no_fg", "noise_mojito")
+ALL_VARIANTS = PRODUCTION_VARIANTS + ("gb_no_fg", "noise_mojito", "noise_galfor_mojito",
+                                      "blank", "noise_only", "noise_sgwb", "vgb")
 
 
 class _EnvGuard(unittest.TestCase):
@@ -70,8 +71,12 @@ class MinFreqEnvReachesVariants(_EnvGuard):
 
         os.environ.pop("MIN_FREQ", None)
         os.environ.pop("MAX_FREQ", None)
-        for name, lo, hi in (("all_sources", 1e-4, 2.5e-2),
-                             ("full_year_combined", 1e-4, 2.5e-2)):
+        for name, lo, hi in (("all_sources", 2.5e-4, 2.5e-2),
+                             ("noise_mojito", 2.5e-4, 2.5e-2),
+                             ("full_year_combined", 1e-4, 2.5e-2),
+                             ("noise_only", 3e-4, 8e-3),
+                             ("noise_sgwb", 3e-4, 8e-3),
+                             ("vgb", 2e-4, 7e-3)):
             with self.subTest(variant=name):
                 gs = erebor.get_stock(name).general
                 self.assertAlmostEqual(float(gs.min_freq), lo, places=12)
@@ -96,6 +101,18 @@ class LayerOneIsRefused(_EnvGuard):
     def test_production_band_lands_on_layer_three(self):
         """4e-4 on the production grid -> layer 3, two clear of DC."""
         self.assertEqual(self._ind_min_f(4e-4, 1440, 2.5), 3)
+
+    def test_every_stock_fit_starts_above_layer_one(self):
+        """On the grid that it makes for itself, with the default band."""
+        from lisatools.globalfit.stock import erebor
+
+        os.environ.pop("MIN_FREQ", None)
+        for name in ALL_VARIANTS:
+            if name == "blank":                 # finds the layer itself, in the build
+                continue
+            with self.subTest(variant=name):
+                fit = erebor.get_stock(name)
+                self.assertGreaterEqual(math.ceil(fit.general.min_freq / fit.layer_df), 2)
 
     def test_the_bug_would_have_landed_on_layer_one(self):
         """The regression this guards: 1e-4 admits the singular layer."""
@@ -125,6 +142,19 @@ class LayerOneIsRefused(_EnvGuard):
             any("borders DC" in m for m in cm.output),
             msg=f"no DC-adjacency warning; got {cm.output}",
         )
+
+    def test_the_blank_fit_starts_where_its_noise_model_does(self):
+        """Its default band must not be one that the guard warns about, on any grid."""
+        from lisatools.globalfit.stock import erebor
+
+        log = "lisatools.globalfit.stock.erebor.fit"
+        for nf, expected in ((256, 1 / 1280.0), (128, 1 / 640.0), (1024, 3e-4)):
+            with self.subTest(nf=nf), self.assertNoLogs(log, level="WARNING"):
+                gs = erebor.get_stock("blank", nf=nf).make_general_settings()
+                self.assertAlmostEqual(gs.min_freq, expected, places=12)
+        with self.assertLogs(log, level="WARNING"):  # the band of the user is kept
+            gs = erebor.get_stock("blank", min_freq=3e-4).make_general_settings()
+        self.assertEqual(gs.min_freq, 3e-4)
 
     @staticmethod
     def _emit_via_make_general(fit, gs):

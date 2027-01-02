@@ -14,8 +14,8 @@ LATW has two branches that track the two ways you can install this stack:
   https://github.com/lisa-analysis-tools/LATW/tree/main
 - **`dev`** — runs against the **development stack** installed by
   [`LISAanalysistools/install.sh`](../install.sh). Use this if you built the
-  packages from source side by side. Pinned dev commit for the current docs:
-  **`9961567`**.
+  packages from source side by side. The documentation shows
+  the tutorials of the commit in [`docs/latw_ref.txt`](../docs/latw_ref.txt).
   https://github.com/lisa-analysis-tools/LATW/tree/dev
 
 (If you change a dev-only API in any stack package, update the LATW `dev`
@@ -26,8 +26,8 @@ repo `CLAUDE.md`.)
 
 - **Informational tutorials** — `tutorials/00_*.ipynb` … `tutorials/08_*.ipynb`.
   These are also rendered into these Sphinx docs (committed outputs, not
-  re-executed at build time). See the **Workshop tutorials** section of the
-  [built documentation](https://lisa-analysis-tools.github.io/LISAanalysistools/).
+  re-executed at build time). See the **Tutorials** section of the
+  [built documentation](https://lisa-analysis-tools.github.io/lisa-analysis-tools/).
 - **Workshop exercises** — hands-on student notebooks (with an `answers/`
   companion set) under
   [`tutorials/further/`](https://github.com/lisa-analysis-tools/LATW/tree/dev/tutorials/further).

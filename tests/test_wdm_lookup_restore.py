@@ -89,8 +89,7 @@ class WDMLookupRestoreTest(unittest.TestCase):
     def test_regression_against_committed_table(self):
         ref = os.environ.get("WDM_LOOKUP_REF_H5", "")
         if not ref or not os.path.exists(ref):
-            self.skipTest("set WDM_LOOKUP_REF_H5=/Users/mkatz/Research/lisa_sprint_2026/"
-                          "wdm_lookup_n_ref_only_NF365_NT10240_TL256.h5")
+            self.skipTest("set WDM_LOOKUP_REF_H5 to the table wdm_lookup_n_ref_only_NF365_NT10240_TL256.h5")
         loaded = self.WDMLookupTable.from_file(ref, force_backend="cpu")
         rebuilt = self.WDMLookupTable(
             loaded, loaded.nchannels, m_ref=loaded.m_ref,

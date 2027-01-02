@@ -35,8 +35,58 @@ Environment knobs are named for the field they seed: ``general.data_mode`` →
 ``DATA_MODE``, ``general.num_iterations`` → ``NUM_ITERATIONS``; per-branch
 blocks prefix the branch (``gb.min_freq`` → ``GB_MIN_FREQ``). Resolution order
 is *explicit kwarg > env var > lite preset > hard default*. Renames go through
-``ENV_ALIASES`` (honored with a ``DeprecationWarning``) because an unrecognised
-env var is silently ignored — a hard rename would quietly downgrade a runbook.
+``ENV_ALIASES`` (honored with a ``DeprecationWarning``), so that an old runbook
+keeps its meaning. The name, the default and a sentence for every variable are in
+one place, :mod:`lisatools.utils.env_register`; the page
+:doc:`environment_variables` is made from it. A variable that looks like one of
+them and is not there gives a warning when the first fit is made.
+
+Arm lengths in the noise model
+++++++++++++++++++++++++++++++++
+
+The instrument noise is modelled with the real length of each arm (``general.unequal_arm``,
+on by default). The light travel times come from the NOISE file of the mojito data. Data
+without such a table, synthetic data for example, take them from the orbits of the run, and
+synthetic noise is drawn with the same ones. Set other orbits before the build::
+
+    from lisatools.detector import ESAOrbits
+
+    fit = erebor.noise_only_lite(data_mode="synthetic")
+    fit.general.orbits = ESAOrbits()       # on a GPU also fit.general.gpu_orbits
+    fit.build()
+
+Without this line synthetic runs use equal-arm orbits, and the result is the equal-arm noise
+model. ``fit.general.unequal_arm = False`` (``UNEQUAL_ARM=0``) switches it off.
+
+How often a run saves
++++++++++++++++++++++++
+
+A run stores one row after every iteration, and an iteration proposes every move of the
+stage once. A run that is stopped continues from its last stored row, so you lose at most
+one iteration. If that is too much, make the iterations shorter:
+
+* **One row per search leg.** A ``gb_search`` stage can store a row each time an
+  ``in_model*`` move ends, and not only after the whole cycle::
+
+      Stage("gb_search_1", kind="gb_search", moves=[...],
+            combine_kwargs=dict(leg_ends="auto"), step_kwargs=dict(legs=True))
+
+  A stopped run continues with the move after the last stored leg. The driver of the
+  9- and 24-month runs switches this on with ``GB_SEARCH_LEGS=1``. See
+  :mod:`lisatools.globalfit.legs`.
+* **Less work per visit.** Lower ``num_prop_repeats`` of the slow branches
+  (``fit.emri.num_prop_repeats = 5``, or ``EMRI_NUM_PROP_REPEATS=5``), or
+  ``fit.gb.num_repeat_proposals`` for the galactic binaries.
+* **Slow moves less often.** ``Move("mbh_pe", branch="mbh", every=5)`` in the ``moves`` of a
+  :class:`~lisatools.globalfit.recipe.Stage` runs a move on every fifth iteration.
+* **Stages with fewer moves**, one after the other, in place of one stage with all of them.
+
+Each row costs disk space and a write. Two settings do not help here: ``thin_by`` of a stage
+stores *fewer* rows, and ``general.backup_iter`` sets how often the backup copy of the store
+is renewed. The copy is only read when the store itself was damaged by a stop during a write.
+
+The mid-iteration checkpoint of earlier development versions (``MIDIT_CHECKPOINT``) was
+removed. A file ``*_midit_checkpoint.pkl`` next to a store is ignored and can be deleted.
 
 The building blocks
 +++++++++++++++++++++++
@@ -176,6 +226,22 @@ laptop-smoke twins live in :mod:`~lisatools.globalfit.stock.erebor.variants.lite
     :show-inheritance:
 
 .. automodule:: lisatools.globalfit.stock.erebor.variants.lite
+    :members:
+    :show-inheritance:
+
+The staged run
++++++++++++++++++++++++
+
+The fit of the long runs, ``all_sources`` with a recipe of several stages. The command
+``lisatools_globalfit`` shows and runs it.
+
+.. automodule:: lisatools.globalfit.staged
+    :members:
+
+.. automodule:: lisatools.globalfit.staged.command
+    :members: command
+
+.. automodule:: lisatools.globalfit.staged.moves
     :members:
     :show-inheritance:
 

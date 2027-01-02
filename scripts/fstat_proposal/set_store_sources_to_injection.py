@@ -95,8 +95,9 @@ What is NOT written, and why that is safe
 
 Sidecars
 --------
-* ``*_midit_checkpoint.pkl``: a checkpoint at or after the last row WINS over
-  the store at resume and would discard the edit; ``--apply`` refuses while
+* ``*_midit_checkpoint.pkl`` (written by lisatools before 2.0, ignored since): a
+  checkpoint at or after the last row WINS over the store at a resume with such a
+  version and would discard the edit; ``--apply`` refuses while
   one exists unless ``--reset-midit`` moves it aside.
 * ``*_running_backup_copy.h5``: read only when the store is unreadable at
   resume and overwritten by the first save; ``--also-backup`` applies the same
@@ -923,7 +924,7 @@ def main(argv=None):
     midit = sidecar_paths(store)["midit"]
     if os.path.exists(midit) and not args.reset_midit:
         print(f"\nREFUSING: {midit} exists and would override the edited store at resume "
-              "(midit_checkpoint.load_for_resume). Re-run with --reset-midit to move it aside.")
+              "(lisatools before 2.0). Re-run with --reset-midit to move it aside.")
         return 2
     targets = [plan] + ([twin_plan] if twin_plan is not None else [])
     for p in targets:

@@ -296,7 +296,7 @@ class WiringTest(unittest.TestCase):
             return fh.read()
 
     def test_the_driver_splits_first_and_runs_on_the_run_comm(self):
-        src = self._read("scripts/fstat_proposal/run_combined_staged.py")
+        src = self._read("src/lisatools/globalfit/staged/command.py")
         i_split = src.index("_monitor_rank.split_monitor_rank(MPI.COMM_WORLD)")
         self.assertLess(i_split, src.index("    fit = build_fit()"))
         self.assertIn("_monitor_rank.run_monitor_rank(MPI.COMM_WORLD)", src)

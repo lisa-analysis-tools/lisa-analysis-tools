@@ -32,7 +32,7 @@ world rank 5 monitor.
 Setup phase (:meth:`GlobalFit.prepare_main` on the head,
 :meth:`GlobalFit.prepare_compute` on the compute ranks, collective for
 collective): the head alone reads the store (:meth:`GlobalFit.load_info`:
-resume, mid-iteration checkpoint, or fresh start from priors / injections /
+resume or fresh start from priors / injections /
 noise pin / source warm start) and broadcasts ``(state, seed_base)``; every
 compute rank (the head included) builds its walker block's containers with
 :meth:`GlobalFit.setup_acs` (residuals rebuilt) and gathers the initial
@@ -70,8 +70,8 @@ skip that subtraction when a ``signal_gen`` is registered). Recipes build
 moves only; they never write residuals directly.
 
 Environment knobs read in this module (stock-field knobs such as
-``MIDIT_CHECKPOINT``, ``BACKUP_ITER``, ``MAKE_DIAGNOSTIC_PLOTS``,
-``PLOT_ITERATIONS``, ``VERBOSE``, ``PROGRESS`` and ``COARSE_*`` arrive
+``BACKUP_ITER``, ``MAKE_DIAGNOSTIC_PLOTS``, ``PLOT_ITERATIONS``,
+``VERBOSE``, ``PROGRESS`` and ``COARSE_*`` arrive
 through ``general_info``; the layout knobs ``GF_LEGACY_RANK_LAYOUT`` /
 ``GF_GPU_ROUTING`` are read by :mod:`lisatools.globalfit.communication.ranks`):
 
@@ -149,6 +149,7 @@ from eryn.state import State as eryn_State
 from eryn.utils.plot import PlotContainer
 
 from contextlib import nullcontext as _nullcontext
+from ..utils.env_register import read_env
 
 
 def _rss_mb() -> float:
@@ -166,11 +167,13 @@ def _rss_mb() -> float:
 from ..analysiscontainer import AnalysisContainer, AnalysisContainerArray
 from ..coarsewdm import CoarseWDMRuntime, CoarseWDMStatistic, compute_qeff
 from ..domains import CoarseWDMSettings, WDMSettings
+from ..sampling.gb_two_groups import two_group_prior
 from ..sensitivity import (
     CompositeSensitivityBackend,
     InstrumentNoise,
     UnequalArmInstrumentNoise,
 )
+from ..utils import stagetimer
 from ..utils.device import device_context, pin_main_device
 from ..utils.utility import asnumpy
 from .communication.ranks import (
@@ -187,7 +190,6 @@ from .engine import (EngineInfo, GeneralSetup, GlobalFitEngine, GlobalFitInfo,
 from .hdfbackend import (GFHDFBackend, promote_backup_if_store_unreadable,
                          save_to_backend_asynchronously_and_plot)
 from .loginfo import dump_settings, init_logger, setup_root_file_handler
-from . import midit_checkpoint
 from .moves import FunctionMove, GFCombineMove, GlobalFitMove, MoveBuildContext
 from .postprocessing import GlobalFitPlotter, RunMetadata, SubmissionWriter, save_residuals
 from .recipe import Recipe
@@ -231,7 +233,30 @@ def null_check_only() -> bool:
         bool: True when ``NULL_CHECK_ONLY`` is ``1`` / ``true`` / ``yes`` /
         ``on`` (case-insensitive, stripped).
     """
-    return os.environ.get("NULL_CHECK_ONLY", "").strip().lower() in _NULL_CHECK_TRUE
+    return read_env("NULL_CHECK_ONLY", "").strip().lower() in _NULL_CHECK_TRUE
+
+
+def warn_leftover_checkpoint(store_path: str, log=None) -> bool:
+    """Say that a ``*_midit_checkpoint.pkl`` beside the store is not read.
+
+    Development versions before 2.0 could write such a file, a pickle of the state in
+    the middle of an iteration. The feature is gone: a run resumes from the last row of
+    its store.
+
+    Args:
+        store_path (str): The run's main store.
+        log (logging.Logger, optional): Logger for the message (default: this module's).
+
+    Returns:
+        bool: Whether a file was found.
+    """
+    path = os.path.splitext(store_path)[0] + "_midit_checkpoint.pkl"
+    if not os.path.exists(path):
+        return False
+    (log or logger).warning(
+        "%s is ignored: the mid-iteration checkpoint was removed from lisatools, and a "
+        "run continues from the last row of its store. You can delete the file.", path)
+    return True
 
 
 def check_store_branch_ndims(stored_ndims, config_ndims, backend_path):
@@ -293,6 +318,55 @@ def check_store_branch_ndims(stored_ndims, config_ndims, backend_path):
         )
 
 
+#: Branches whose moves go on with the number of temperatures in the store, and say so
+#: (``recipe.resume_ladder_wins``, ``GBState.initialize_band_information``).
+_LADDER_OF_THE_STORE = ("gb", "vgb", "mbh", "emri", "sobbh")
+
+
+def check_store_shape(backend, nwalkers, engine_ntemps, ntemps, nleaves, backend_path):
+    """Refuse to continue a run with another number of walkers, temperatures or places for sources.
+
+    The arrays of a store have these numbers for good. Only the attributes of the store are read,
+    so this comes before any sample, and before anything is written.
+
+    Args:
+        backend (GFHDFBackend): The store, with at least one row.
+        nwalkers (int): The number of this run.
+        engine_ntemps (int): ``general.ntemps`` of this run.
+        ntemps (dict): ``{branch: number}`` of this run.
+        nleaves (dict): ``{branch: number}`` of this run (``nleaves_max``).
+        backend_path: Store path, quoted into the message.
+
+    Raises:
+        ValueError: One of the numbers differs, or the branches do. The message has every difference.
+    """
+    with backend.open() as f:
+        group = f[backend.name]
+        stored_walkers, stored_engine = int(group.attrs["nwalkers"]), int(group.attrs["ntemps"])
+        stored_leaves = {name: int(n) for name, n in group["nleaves_max"].attrs.items()}
+        stored_temps = {name: int(sub.attrs["ntemps"]) for name, sub in group.get("sub_backend", {}).items()
+                        if "ntemps" in sub.attrs}
+    found = [] if stored_walkers == int(nwalkers) else [
+        f"{stored_walkers} walkers, and this run has {int(nwalkers)} (general.nwalkers, NWALKERS)"]
+    found += [f"the branch {name!r}, and this run has none" for name in stored_leaves if name not in nleaves]
+    found += [f"no branch {name!r}, and this run has one" for name in nleaves if name not in stored_leaves]
+    if stored_engine != int(engine_ntemps):
+        found.append(f"{stored_engine} temperatures, and this run has {int(engine_ntemps)} (general.ntemps, NTEMPS)")
+    for what, field, stored, now in (("temperatures", "ntemps", stored_temps, ntemps),
+                                     ("places for sources", "nleaves_max", stored_leaves, nleaves)):
+        for name, number in stored.items():
+            if name not in now or int(now[name]) == number:
+                continue
+            if field == "ntemps" and name in _LADDER_OF_THE_STORE:
+                continue
+            found.append(f"{number} {what} for {name!r}, and this run has {int(now[name])} ({name}.{field})")
+    if found:
+        raise ValueError(
+            f"Cannot resume {backend_path!r}: it was made with {'; with '.join(found)}. These are fixed "
+            "for the life of a store. Set them back, or start a new store in another folder "
+            "(general.file_store_dir, FILE_STORE_DIR).")
+
+
 def check_store_vgb_table(stored, vgb_info, backend_path, synthetic_data=False):
     """Refuse to continue a run with another table of verification binaries.
 
@@ -338,6 +412,74 @@ def check_store_vgb_table(stored, vgb_info, backend_path, synthetic_data=False):
         f"{source} table. This run has {len(vgb_info.fixed_params)} from the {record['source']} "
         f"table. {advice}, or start a new store."
     )
+
+
+def check_store_two_group_prior(stored, gb_info, backend_path):
+    """Refuse to continue a run with another prior on chirp mass and frequency derivative.
+
+    The samples before and after would belong to two different posteriors, and binaries of the one
+    prior can be impossible in the other.
+
+    Args:
+        stored: The part ``branches/gb/two_group_prior`` of its record. ``None`` for a store made
+            without that prior.
+        gb_info: The built ``gb`` branch (``priors``), or ``None``.
+        backend_path: Store path, quoted into the message.
+
+    Raises:
+        ValueError: One of them has the two-group prior and the other has not, or its numbers differ.
+    """
+    if gb_info is None:
+        return
+    groups = two_group_prior((getattr(gb_info, "priors", None) or {}).get("gb"))
+    if groups is None and stored is None:
+        return
+    advice = "or start a new store."
+    if groups is None:
+        what = ("it was made with the two-group prior of the galactic binaries, and this run does "
+                "not use it. Set fit.gb.two_group_prior = True (GB_TWO_GROUP_PRIOR=1)")
+    elif stored is None:
+        what = ("it was made without the two-group prior of the galactic binaries, and this run "
+                "uses it. Set fit.gb.two_group_prior = False (unset GB_TWO_GROUP_PRIOR)")
+    else:
+        new = groups.record()
+        changed = [f"{key} {stored.get(key)} -> {value}" for key, value in new.items()
+                   if stored.get(key) != value]
+        if not changed:
+            return
+        what = ("the numbers of the two-group prior of the galactic binaries have changed: "
+                f"{', '.join(changed)}. Set them as they were")
+    raise ValueError(f"Cannot resume {backend_path!r}: {what}, {advice}")
+
+
+def check_store_foreground(state, galfor_info, backend_path):
+    """Refuse to continue a run with positions of the foreground outside the limits of its prior.
+
+    Such a position has a prior of zero, and the run would go on without a word: the walker takes the
+    first proposal inside the limits, however bad it is, or its impossible values are stored again.
+
+    Args:
+        state (GFState): The last row of the store.
+        galfor_info: The built ``galfor`` branch (``priors``, in the sampled parameters), or ``None``.
+        backend_path: Store path, quoted into the message.
+
+    Raises:
+        ValueError: A walker, at any temperature, is outside.
+    """
+    prior = (getattr(galfor_info, "priors", None) or {}).get("galfor")
+    if prior is None or "galfor" not in state.branches:
+        return
+    branch = getattr(state.sub_states.get("galfor"), "branch", None) or state.branches["galfor"]
+    positions = np.asarray(branch.coords)[np.asarray(branch.inds)]
+    outside = int((~np.isfinite(prior.logpdf(positions))).sum())
+    if outside:
+        raise ValueError(
+            f"Cannot resume {backend_path!r}: {outside} of the {len(positions)} positions of the galactic "
+            "foreground in its last row (walkers at all temperatures) are outside the limits of the prior "
+            "of this run, so its limits are not those that the store was made with. Set them as they were: "
+            "the environment variables GALFOR_ALPHA_MAX, GALFOR_FREQ_PRIOR, GALFOR_FK_PRIOR, GALFOR_F1_PRIOR "
+            "and GALFOR_F2_PRIOR, or fit.galfor.priors. Or start a new store in another folder "
+            "(general.file_store_dir, FILE_STORE_DIR).")
 
 
 def _leaf_moves(moves):
@@ -488,6 +630,21 @@ def _rebuild_state_view(state, walker_block):
 
     w0, w1 = walker_block
     return slice_state(state, w0, w1, sub_states=[])
+
+
+def _report_no_templates(curr, name: str) -> None:
+    """Say that the residuals are made without the templates of the branch ``name``.
+
+    Those of the galactic and the verification binaries are subtracted when their moves are
+    built. A branch that was added without ``signal_gen`` has none: its own move looks after the
+    residual. For any other source something is missing in its setup, which is a warning.
+    """
+    expected = name in ("gb", "vgb") or name in (getattr(curr, "_info_branches", None) or ())
+    logger.log(
+        logging.INFO if expected else logging.WARNING,
+        f"rebuild_residuals: branch {name!r} has neither a "
+        "signal_gen entry nor a get_templates hook; skipped."
+    )
 
 
 def _branch_cap_edges(branch_info):
@@ -947,6 +1104,10 @@ class GlobalFit:
         self.rank = self.comm.Get_rank()
         self.nwalkers: int = self.curr.general_info.nwalkers
         self.ntemps: int = self.curr.general_info.ntemps
+        # The stage timer of this process, and the GPUs that "exact" waits for.
+        timing = getattr(self.curr.general_info, "stage_timing", None)
+        stagetimer.set_mode(stagetimer.mode_from_environment() if timing is None else timing)
+        stagetimer.set_devices(getattr(self.curr.general_info, "gpus", None))
         self.all_ranks = list(range(self.comm.Get_size()))
         self.head_rank = self.curr.rank_info.head_rank
         # Layout: resolved before the build by prepare_rank (drivers /
@@ -1076,31 +1237,6 @@ class GlobalFit:
             truths=truths_plot,
         )
 
-    @staticmethod
-    def _read_stored_branch_ntemps(backend, branch_names, logger_=None) -> dict:
-        """``{branch: ntemps}`` from the store's sub-backend attrs.
-
-        A cheap attrs read (no chain load) of the rung count each branch's
-        sub-state was WRITTEN with. Missing branches / groups / attrs are
-        simply absent from the result; any failure returns what was read so
-        far (this only feeds the mid-iteration checkpoint gate, which then
-        falls back to the configured count). Never raises.
-
-        Returns:
-            dict: ``{branch: ntemps}`` from ``sub_backend/<branch>`` attrs.
-        """
-        out = {}
-        try:
-            with backend.open("r") as f:
-                grp = f[backend.name]["sub_backend"]
-                for name in branch_names:
-                    if name in grp and "ntemps" in grp[name].attrs:
-                        out[str(name)] = int(grp[name].attrs["ntemps"])
-        except Exception as exc:  # noqa: BLE001 -- never block a resume
-            if logger_ is not None:
-                logger_.debug("stored branch ntemps attrs unreadable (%r)", exc)
-        return out
-
     def _branch_ntemps(self, name: str) -> int:
         """The branch's OWN tempering-ladder size (the engine is cold-chain only).
 
@@ -1125,97 +1261,6 @@ class GlobalFit:
         nt = getattr(info, "ntemps", None)
         return int(nt) if nt else self.ntemps
 
-    def _midit_checkpoint_validate(self, state) -> typing.Tuple[bool, str]:
-        """Config-compatibility gate for a mid-iteration checkpoint state.
-
-        A checkpoint is disposable: on ANY mismatch with the current run
-        configuration (branch set, walker/leaf/dim shapes, per-branch
-        temperature ladders, banded-branch band grids) it is rejected so
-        the run falls back to the normal resume paths, instead of
-        crashing later at the first save into differently-shaped
-        datasets (the 2026-08-27 6-temp-era-store vs 4-temp-relaunch
-        landmine, but for the pickle sidecar).
-
-        The ``validate`` gate of
-        :func:`~lisatools.globalfit.midit_checkpoint.load_for_resume` and
-        :func:`~lisatools.globalfit.midit_checkpoint.self_test`. Not exercised
-        in the 9mo/12mo runs (``MIDIT_CHECKPOINT=0``, no sidecar), unless a
-        sidecar from an earlier armed job sits beside the store. Never raises.
-
-        Args:
-            state (GFState): The checkpointed state.
-
-        Returns:
-            tuple[bool, str]: ``(ok, reason)``; ``reason`` is empty when ok.
-        """
-        try:
-            names = set(self.engine_info.branch_names)
-            st_names = set(getattr(state, "branches", {}).keys())
-            if names != st_names:
-                return False, (
-                    f"branch set {sorted(st_names)} != config {sorted(names)}"
-                )
-            ll = np.asarray(state.log_like)
-            if ll.shape != (self.ntemps, self.nwalkers):
-                return False, (
-                    f"engine log_like shape {ll.shape} != "
-                    f"{(self.ntemps, self.nwalkers)}"
-                )
-            sub_states = getattr(state, "sub_states", None) or {}
-            for name in names:
-                coords = state.branches[name].coords
-                exp_tail = (
-                    self.engine_info.nleaves_max[name],
-                    self.curr.ndims[name],
-                )
-                if coords.shape[1] != self.nwalkers or coords.shape[-2:] != exp_tail:
-                    return False, (
-                        f"branch {name!r} coords {coords.shape} vs "
-                        f"nwalkers={self.nwalkers}, (nleaves, ndim)={exp_tail}"
-                    )
-                sub = sub_states.get(name)
-                if sub is None:
-                    continue
-                betas_all = getattr(sub, "betas_all", None)
-                if betas_all is not None:
-                    # The rung count the resume will ACTUALLY build at: the
-                    # store's own (recipe.resume_ladder_wins: the stored
-                    # ladder wins over {BRANCH}_NTEMPS on a resume), else the
-                    # configuration. Comparing to the configuration alone
-                    # rejected every checkpoint of a store born at 8 rungs
-                    # once the script went back to 12 (2026-09-17: seven
-                    # spot requeues in a row each restarted the iteration
-                    # from the HDF store, zero progress in nine hours).
-                    _stored_nt = (getattr(self, "_stored_branch_ntemps", None)
-                                  or {}).get(name)
-                    nt_branch = int(
-                        _stored_nt if _stored_nt else self._branch_ntemps(name)
-                    )
-                    if np.asarray(betas_all).shape[-1] != nt_branch:
-                        return False, (
-                            f"branch {name!r} ladder has "
-                            f"{np.asarray(betas_all).shape[-1]} rungs; the "
-                            f"resume builds {nt_branch} "
-                            f"({'store' if _stored_nt else 'config'})"
-                        )
-                band_info = getattr(sub, "band_info", None)
-                if band_info and "band_edges" in band_info:
-                    cfg_edges = getattr(
-                        self.curr.source_info.get(name), "band_edges", None
-                    )
-                    if cfg_edges is not None:
-                        stored = np.asarray(band_info["band_edges"])
-                        cfg = np.asarray(cfg_edges)
-                        if stored.shape != cfg.shape or not np.allclose(stored, cfg):
-                            return False, (
-                                f"branch {name!r} band grid differs from the "
-                                f"run config (stored {stored.shape[0] - 1} "
-                                f"bands vs config {cfg.shape[0] - 1})"
-                            )
-            return True, ""
-        except Exception as exc:  # noqa: BLE001 -- reject, never crash resume
-            return False, f"validation error: {exc!r}"
-
     @staticmethod
     def _noise_pin_window(branch: str):
         """The PHYSICAL support the run's own prior defines, per column.
@@ -1227,8 +1272,8 @@ class GlobalFit:
         so a looser window that merely caught order-of-magnitude basis
         mistakes would wave through a point that kills the run.
 
-        ``GALFOR_ALPHA_MAX`` and ``GALFOR_FREQ_PRIOR`` move the box exactly as
-        ``galfor_prior_dict`` does (one resolver, ``galfor_prior_ranges``).
+        The ``GALFOR_*`` variables move the box exactly as ``galfor_prior_dict``
+        does (one resolver, ``galfor_prior_ranges``).
         Returns ``()`` for an unknown branch (no check).
 
         Args:
@@ -1303,14 +1348,17 @@ class GlobalFit:
                     f"{branch.upper()}_START_PARAMS[{i}] = {vals[i]:.6g} is "
                     f"outside the {branch} branch's PRIOR support "
                     f"[{lo:.3g}, {hi:.3g}], so every walker and every rung "
-                    f"would start at log_prior = -inf. Two likely causes: "
+                    f"would start at log_prior = -inf. Likely causes: "
                     f"(a) these knobs take LINEAR values and a raw chain row "
                     f"from a log-sampled run was pasted in (convert first: "
                     f"exp for psd, 10** for galfor's amp/fk/f_1/f_2; alpha "
                     f"is linear in both bases); (b) the source run predates "
                     f"2026-08-13 (ea7790f3), which pulled the galfor "
                     f"fk/f_1/f_2 ceilings in from the old slope-unit values "
-                    f"-- such a point is not reachable inside today's box. "
+                    f"-- such a point is not reachable inside today's box; "
+                    f"(c) the point comes from a run with wider galfor limits "
+                    f"(GALFOR_ALPHA_MAX, GALFOR_FREQ_PRIOR, GALFOR_FK_PRIOR, "
+                    f"GALFOR_F1_PRIOR, GALFOR_F2_PRIOR). "
                     f"``python -m lisatools.globalfit.warmstart.noise_pin`` "
                     f"performs both conversions and this check for you."
                 )
@@ -1395,20 +1443,17 @@ class GlobalFit:
 
         1. Self-heal a torn store (``promote_backup_if_store_unreadable``) and
            refuse a per-branch ndim change against the store's ``ndims``
-           attrs (:func:`check_store_branch_ndims`).
-        2. A mid-iteration checkpoint sidecar that is not older than the store
-           wins (:func:`~lisatools.globalfit.midit_checkpoint.load_for_resume`,
-           gated by :meth:`_midit_checkpoint_validate`; none in the 9mo/12mo
-           runs).
-        3. RESUME: a store with at least one saved iteration is read with
+           attrs (:func:`check_store_branch_ndims`) and another number of
+           walkers, temperatures or leaves (:func:`check_store_shape`).
+        2. RESUME: a store with at least one saved iteration is read with
            ``get_last_sample`` after the format-version gate, then re-checked
            on the loaded coords (ndim) and the gb / vgb band grids (a
            mismatch raises and writes the config-built edges beside the store
            for ``migrate_gb_band_edges.py``). The store row is kept as the
            residual snapshot's row offset.
-        4. ``general.past_file_for_start``: direct restart from another store's
+        3. ``general.past_file_for_start``: direct restart from another store's
            last sample (gb band info re-initialized).
-        5. FRESH START: prior draws at the widest ladder any branch needs;
+        4. FRESH START: prior draws at the widest ladder any branch needs;
            fixed-leaf noise branches (psd / galfor / sgwb) all on, psd /
            galfor optionally pinned (``PSD_START_PARAMS`` /
            ``GALFOR_START_PARAMS``, :meth:`_seed_noise_start_coords`); mbh /
@@ -1436,10 +1481,10 @@ class GlobalFit:
             cold chain; sub-states: each branch's full ladder).
 
         Raises:
-            ValueError: A branch ndim or band grid differs from the store,
-                ``past_file_for_start`` does not exist, or a noise pin is
-                malformed / outside the prior. The store's format-version gate
-                (``check_format_version``) refuses pre-v2 stores.
+            ValueError: A branch ndim or band grid differs from the store, its
+                foreground is outside the prior, ``past_file_for_start`` does not
+                exist, or a noise pin is malformed / outside the prior. The store's
+                format-version gate (``check_format_version``) refuses pre-v2 stores.
         """
         self.logger.debug("need to adjust file path")
         # TODO: update to generalize
@@ -1469,12 +1514,15 @@ class GlobalFit:
                 _stored_it = int(getattr(backend, "iteration", 0) or 0)
             # CHEAPEST SEAM where branch ndim meets the store: the ``ndims``
             # HDF5 attrs, read at backend construction, before any chain
-            # load and before the mid-iteration checkpoint path. Catches the
+            # load. Catches the
             # VGB_CHIRP_MASS_BASIS 5 <-> 6 flip against an existing store
             # immediately instead of minutes into a build. An unreadable
             # attrs group is NOT fatal here: the post-load backstop below
             # repeats the comparison on the loaded state.
+            # Before it, the clean-break gate: an old-layout file (full-ntemps main chain)
+            # cannot be resumed at all, whatever else differs.
             if _stored_it > 0:
+                backend.check_format_version("resume")
                 try:
                     _stored_ndims = dict(backend.ndims)
                 except Exception as _nd_err:    # never block a healthy start
@@ -1485,56 +1533,28 @@ class GlobalFit:
                     check_store_branch_ndims(
                         _stored_ndims, self.curr.ndims, backend_path
                     )
+                check_store_two_group_prior(
+                    backend.read_record("branches/gb/two_group_prior"),
+                    self.curr.source_info.get("gb"), backend_path)
                 check_store_vgb_table(
                     backend.read_record("branches/vgb/binaries"), self.curr.source_info.get("vgb"), backend_path,
                     synthetic_data=getattr(self.curr.general_info, "data_mode", None) == "synthetic"
                     and any(b in self.curr.source_info for b in ("gb", "mbh", "emri", "sobbh")),
                 )
+                # After the checks that know why a number differs, and what to do about it.
+                check_store_shape(
+                    backend, self.nwalkers, self.ntemps,
+                    {name: self._branch_ntemps(name) for name in self.curr.branch_names},
+                    self.curr.nleaves_max, backend_path)
 
-        # Mid-iteration checkpoint (preemption protection): the sidecar
-        # snapshot beats the HDF store when it was written at (or after) the
-        # store's newest stored iteration -- it carries partial progress of
-        # the iteration the store never got to save. Config-incompatible or
-        # unreadable checkpoints are moved aside and the normal resume paths
-        # below take over (fail safe, never crash).
-        # The gate compares per-branch ladders against what the resume will
-        # BUILD, which for a resumed store is the store's own rung count
-        # (recipe.resume_ladder_wins), not the configured knob.
-        self._stored_branch_ntemps = (
-            self._read_stored_branch_ntemps(
-                backend, self.engine_info.branch_names, logger_=self.logger
-            )
-            if backend is not None and _stored_it > 0 else {}
-        )
-        _ckpt = midit_checkpoint.load_for_resume(
-            backend_path,
-            _stored_it,
-            validate=self._midit_checkpoint_validate,
-            logger_=self.logger,
-        )
-        if _ckpt is not None:
-            state, _ckpt_meta = _ckpt
-            self.logger.info(
-                "RESUMING from mid-iteration checkpoint %s (boundary %r, "
-                "written with the store at iteration %d; store now holds %d): "
-                "partial-iteration progress recovered; a fresh iteration "
-                "starts from this state.",
-                midit_checkpoint.checkpoint_path(backend_path),
-                _ckpt_meta.get("tag"),
-                int(_ckpt_meta.get("stored_iteration", -1)),
-                _stored_it,
-            )
+        warn_leftover_checkpoint(backend_path, self.logger)
 
-        if backend is not None and state is None:
+        if backend is not None:
             # Only load if the backend has been initialized AND has at least
             # one stored sample. Otherwise fall through to past-file or prior
             # initialization. (An empty file gets created when the run sets
             # up artifacts, before the first save_step.)
             if getattr(backend, "initialized", False) and getattr(backend, "iteration", 0) > 0:
-                # clean-break gate: old-layout files (full-ntemps main chain)
-                # cannot be resumed; this fires with an actionable message
-                # BEFORE eryn's opaque backend-shape check would.
-                backend.check_format_version("resume")
                 state = backend.get_last_sample()  # .get_a_sample(0)
                 self.logger.info(
                     "RESUMING from existing backend %s at stored iteration %d "
@@ -1567,6 +1587,7 @@ class GlobalFit:
                     self.curr.ndims,
                     backend_path,
                 )
+                check_store_foreground(state, self.curr.source_info.get("galfor"), backend_path)
 
                 # Guard against resuming a backend whose banded-branch band
                 # grid no longer matches the run config (e.g.
@@ -1644,6 +1665,7 @@ class GlobalFit:
             )
             _restart_backend.check_format_version("past_file_for_start")
             state = _restart_backend.get_last_sample()  # .get_a_sample(0)
+            check_store_foreground(state, self.curr.source_info.get("galfor"), file_for_restart)
 
             # TODO: adjust this so it is automated
             _nt_gb = self._branch_ntemps("gb")
@@ -1743,7 +1765,7 @@ class GlobalFit:
             for _nb in ("psd", "galfor"):
                 if _nb not in coords:
                     continue
-                _raw = os.environ.get(f"{_nb.upper()}_START_PARAMS", "").strip()
+                _raw = read_env("{BRANCH}_START_PARAMS", "", of=_nb.upper()).strip()
                 if not _raw:
                     continue
                 coords[_nb] = self._seed_noise_start_coords(
@@ -1764,7 +1786,7 @@ class GlobalFit:
                     # START_FACTOR convention). MBH_START_FACTOR=0 -> exact
                     # injection (as the mojito null checks use); larger -> push
                     # the starts further out.
-                    factor = float(os.environ.get("MBH_START_FACTOR", "1e-5"))
+                    factor = float(read_env("MBH_START_FACTOR"))
                     inj = np.asarray(self.curr.source_info["mbh"].injection)
                     if inj.ndim == 1:
                         inj = inj[None, :]
@@ -1791,7 +1813,7 @@ class GlobalFit:
                 self.logger.debug("override emri starting coords to be close to the injection")
                 # Env-adjustable, MULTIPLICATIVE ``x * (1 + factor * randn)``
                 # (EMRI_START_FACTOR=0 -> exact injection).
-                factor = float(os.environ.get("EMRI_START_FACTOR", "1e-5"))
+                factor = float(read_env("EMRI_START_FACTOR"))
 
                 # Multi-leaf safe: accepts either a flat ``(ndim,)`` injection
                 # (broadcast across all leaves) or a per-leaf ``(nleaves, ndim)``
@@ -1837,7 +1859,7 @@ class GlobalFit:
                     f"GB injection rows ({n_inj}) exceed nleaves_max "
                     f"({nleaves_gb})."
                 )
-                factor = float(os.environ.get("GB_START_FACTOR", "1e-4"))
+                factor = float(read_env("GB_START_FACTOR"))
                 inds["gb"][:] = False
                 inds["gb"][:, :, :n_inj] = True
                 coords["gb"][:, :, :n_inj, :] = inj[None, None] * (
@@ -1863,7 +1885,7 @@ class GlobalFit:
                     )
                     # Env-adjustable, MULTIPLICATIVE ``x * (1 + factor * randn)``
                     # (SOBBH_START_FACTOR=0 -> exact injection).
-                    factor = float(os.environ.get("SOBBH_START_FACTOR", "1e-5"))
+                    factor = float(read_env("SOBBH_START_FACTOR"))
                     inj = np.asarray(self.curr.source_info["sobbh"].injection)
                     if inj.ndim == 1:
                         inj = inj[None, :]
@@ -1902,7 +1924,7 @@ class GlobalFit:
                 inj = getattr(self.curr.source_info.get(key), "injection", None)
                 if inj is None:
                     continue
-                factor = float(os.environ.get(f"{key.upper()}_START_FACTOR", "1e-5"))
+                factor = float(read_env("{BRANCH}_START_FACTOR", "1e-5", of=key.upper()))
                 inj = np.asarray(inj, dtype=float)
                 if inj.ndim == 1:
                     inj = inj[None, :]
@@ -2023,8 +2045,7 @@ class GlobalFit:
         """Finalize the CPU-only coarse WDM likelihood once state exists.
 
         Called by :meth:`setup_acs`. ``general.coarse_Q <= 1`` (env
-        ``COARSE_Q``: stock default 1, but 8 in ``all_sources``; the 9mo/12mo
-        launchers export ``COARSE_Q=1``) returns ``None`` immediately, and so
+        ``COARSE_Q``: stock default 1) returns ``None`` immediately, and so
         does a run without a ``psd`` branch (with a warning); an already built
         statistic is returned as is. Otherwise, with a ``psd`` branch on a real fine
         :class:`~lisatools.domains.WDMSettings` grid and a
@@ -2718,15 +2739,12 @@ class GlobalFit:
             for name, source_info in self.curr.source_info.items():
                 if name not in self.curr.engine_info.branch_names:
                     continue
-                if name in ("psd", "galfor") or name in handled_by_signal_gen:
+                if name in ("psd", "galfor", "sgwb") or name in handled_by_signal_gen:
                     continue
                 try:
                     get_templates = source_info["get_templates"]
                 except (KeyError, TypeError):
-                    logger.warning(
-                        f"rebuild_residuals: branch {name!r} has neither a "
-                        "signal_gen entry nor a get_templates hook; skipped."
-                    )
+                    _report_no_templates(self.curr, name)
                     continue
 
                 templates_tmp = xp.asarray(
@@ -2874,9 +2892,7 @@ class GlobalFit:
             WalkerFanout | None: The fan-out (its clock seeded with the
             resolved seed base), or ``None`` in single mode.
         """
-        if self.layout.is_single() and os.environ.get(
-            "GB_PROPOSE_ORCHESTRATE", "0"
-        ) != "1":
+        if self.layout.is_single() and read_env("GB_PROPOSE_ORCHESTRATE") != "1":
             return None
         from .communication.fanout import WalkerFanout
 
@@ -2936,7 +2952,7 @@ class GlobalFit:
         return seed
 
     def _open_run_backend(self, state, priors):
-        """Open/reset the run's HDF store, stamp its identities, arm mid-iteration saves.
+        """Open/reset the run's HDF store and stamp its identities.
 
         HEAD-ONLY: the computation ranks run an in-memory eryn backend and
         never write. Lifted verbatim out of :meth:`prepare_main`, where it
@@ -2954,9 +2970,7 @@ class GlobalFit:
         noise-model identity, extended with the coarse fiducial digest and the
         psd / galfor ``log_sampling`` flags; leave the record of the run to :meth:`prepare_main`
         (:func:`~lisatools.globalfit.run_record.write_run`: grid, noise,
-        branches, and one session for this start); arm the mid-iteration
-        checkpoint when ``general.midit_checkpoint`` (off in the 9mo/12mo
-        runs).
+        branches, and one session for this start).
 
         Args:
             state (GFState): The loaded state (its sub-states supply the
@@ -3154,22 +3168,6 @@ class GlobalFit:
         # Nothing is written here: the log-likelihood is compared first (prepare_main).
         self._noise_identity = noise_identity
 
-        # Arm mid-iteration checkpointing (sampling rank only -- this method
-        # runs nowhere else). getattr defaults keep legacy pickled settings
-        # objects working. save_step ticks the stored count via note_saved().
-        if getattr(general_info, "midit_checkpoint", True):
-            midit_checkpoint.arm(
-                backend_path,
-                min_interval=float(
-                    getattr(general_info, "midit_checkpoint_min_interval", 600.0)
-                ),
-                stored_iteration=(
-                    int(getattr(backend, "iteration", 0) or 0)
-                    if backend.initialized
-                    else 0
-                ),
-            )
-
         self.run_backend = backend
         return backend
 
@@ -3321,8 +3319,8 @@ class GlobalFit:
         # NULL_CHECK_ONLY: that line IS the whole measurement (per-source
         # truth-injection null test). The flag is only RAISED here -- never
         # acted on -- and :meth:`prepare_main` stops on it the moment this
-        # method returns, before the sampler, plot container and checkpoint
-        # self-test are built, tearing down through the NORMAL path (spares
+        # method returns, before the sampler and plot container are built,
+        # tearing down through the NORMAL path (spares
         # released with the usual "stop" sends, compute ranks released with
         # ``fanout.stop()``, ``run_global_fit`` handing the saver its
         # {"finish_run": True}). See :func:`null_check_only`.
@@ -3344,7 +3342,7 @@ class GlobalFit:
         # [layer-chi2 diag; GB_LAYER_CHI2=1] Where does the post-subtraction
         # residual live in frequency? Edge layers -> out-of-window source
         # leakage (not subtracted); center -> subtraction bug; even -> global.
-        if os.environ.get("GB_LAYER_CHI2"):
+        if read_env("GB_LAYER_CHI2"):
             try:
                 _ds = self.curr.general_info.domain_settings
                 _res = np.asarray(asnumpy(acs.flatten()[0].data_res_arr.arr))
@@ -3409,7 +3407,7 @@ class GlobalFit:
         :meth:`_build_acs_and_recipe` (ACA over this rank's walker block, the
         two likelihood gathers, recipe materialization) with the head-only
         :meth:`_open_run_backend` hook running between them to open/reset the
-        HDF store and arm mid-iteration saves. Then the
+        HDF store. Then the
         :class:`GlobalFitEngine` over the GLOBAL walker count, the recipe's
         first step, this rank's RNG streams and finally the fan-out ``ping``
         handshake -- the first point-to-point traffic of the run, so it comes
@@ -3440,9 +3438,8 @@ class GlobalFit:
         (``add_recipe``), ``state.log_like`` is set from the post-setup gather
         (``log_prior`` zeros), the recipe's first step is entered, the rank
         RNG streams are seeded, the fan-out gets the engine's model and pings
-        the compute ranks, the input data are saved for a submission when
-        ``general.submission_parent_folder`` is set, and the mid-iteration
-        checkpoint self-test runs when armed.
+        the compute ranks, and the input data are saved for a submission when
+        ``general.submission_parent_folder`` is set.
         """
         branch_names = self.engine_info.branch_names
         ndims = self.engine_info.ndims
@@ -3471,9 +3468,10 @@ class GlobalFit:
                 (state, seed_base), root=self.layout.fanout_rank(self.main_rank)
             )
             self.logger.info(
-                "rank layout seed base %d (set general.random_seed=%d to reproduce; "
-                "the field has no env knob -- there is no RANDOM_SEED env var)",
-                self._seed_base, self._seed_base,
+                "rank layout seed base %d (general.random_seed, which no environment variable "
+                "sets). It gives each rank its own random numbers. The starting points are drawn "
+                "without it, so the same number does not repeat a run.",
+                self._seed_base,
             )
 
         self._attach_walker_supplemental(state)
@@ -3558,8 +3556,7 @@ class GlobalFit:
 
         # NULL_CHECK_ONLY: the initial-lnL line _build_acs_and_recipe just
         # logged IS the whole measurement, so stop HERE -- before the
-        # sampler, plot container and checkpoint self-test are built -- and
-        # tear down through the NORMAL path.
+        # sampler and plot container are built -- and tear down through the NORMAL path.
         if getattr(self, "_null_check_only", False):
             # Legacy spares, waiting on a bare COMM_WORLD "stop" ...
             self._stop_spare_ranks()
@@ -3655,7 +3652,6 @@ class GlobalFit:
             plot_iterations=_plot_iterations,
             # update_iterations=1,
             # update_fn=recipe,  # stop_converge_mix,
-            # update_iterations=1,  # TODO: change this?
             provide_groups=True,
             provide_supplemental=True,
             track_moves=False,
@@ -3735,18 +3731,6 @@ class GlobalFit:
             nwalkers=self.nwalkers,
             state_local=state_local,
         )
-
-        # Checkpoint self-test on the FULLY-BUILT state (sub-state tempered
-        # blocks allocated, recipe materialized): write + read back through
-        # the real resume path, so this run reports in its first minute
-        # whether preemption protection actually works HERE (GPU node, this
-        # MPI layout, this branch set). Never fatal.
-        if midit_checkpoint.armed():
-            midit_checkpoint.self_test(
-                state,
-                validate=self._midit_checkpoint_validate,
-                logger_=self.logger,
-            )
 
     def _stop_spare_ranks(self):
         """Release every LEGACY spare rank by sending it its ``"stop"``.
@@ -4004,7 +3988,7 @@ class GlobalFit:
             )
             plot_container = self.make_plot_container()
             self._release_rank_gpu_pool()
-            # GB warm-start SELF refit builder (GB_WARM_SELF=1; None = off):
+            # GB warm-start SELF refit builder (GB_WARM_SELF, on by default; None = off):
             # runs on THIS rank after its own saves, on this rank's device
             from .warmstart.self_refit import make_warm_self_hook
 

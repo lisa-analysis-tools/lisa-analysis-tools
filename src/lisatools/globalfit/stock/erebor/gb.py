@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import os
 import typing
 import warnings
 from typing import Any, Optional
@@ -33,12 +32,12 @@ from typing import Any, Optional
 import numpy as np
 from eryn.moves import Move
 from eryn.moves.tempering import make_ladder
-from eryn.prior import ProbDistContainer, uniform_dist
+from eryn.priors import ProbDistContainer, UniformDistribution
 
 from lisatools.domains import DomainSettingsBase, FDSettings, WDMSettings
 from lisatools.utils.constants import YRSID_SI
 
-from ..base import env_default
+from ..base import env_default, env_resolve
 from ...engine import Settings, Setup
 from ...hdfbackend import GBHDFBackend
 from ...loginfo import init_logger
@@ -293,7 +292,7 @@ def sighet_engine_kwargs(info) -> dict:
     v5 = int(info.sighet_v5)
     kw = dict(
         tukey_alpha=float(info.sighet_tukey_alpha),
-        nt_layer=int(info.sighet_nt_layer),
+        nt_layer=64 if info.sighet_nt_layer is None else int(info.sighet_nt_layer),
         n_sparse_fd=int(info.sighet_n_sparse_fd),
         max_r=float(info.sighet_max_r),
         n_cp_build=int(info.sighet_n_cp),
@@ -325,6 +324,51 @@ def sighet_engine_kwargs(info) -> dict:
     if anchor == "lookup":
         kw["anchor_engine"] = "lookup"
     return kw
+
+
+def sighet_infomat_engine(info) -> str:
+    """``info.sighet_infomat_engine``, checked against the lookup reference.
+
+    Raises:
+        ValueError: An unknown name, or ``"lookup"`` without
+            ``sighet_ref_build="lookup"`` (GBGPU would stop at the first proposal).
+    """
+    engine = str(getattr(info, "sighet_infomat_engine", "default") or "default").lower()
+    if engine not in ("default", "lookup"):
+        raise ValueError(f"SIGHET_INFOMAT_ENGINE={engine!r}: 'default' or 'lookup'.")
+    if engine == "lookup" and str(getattr(info, "sighet_ref_build", "fd")).lower() != "lookup":
+        raise ValueError("SIGHET_INFOMAT_ENGINE=lookup needs SIGHET_REF_BUILD=lookup "
+                         "(the information matrix reads the same attached table).")
+    return engine
+
+
+def check_one_gpu_per_process(info, gpus, *, branch: str) -> None:
+    """Refuse the lookup-table settings when one process drives several GPUs.
+
+    The copy of the engine for a second GPU does not get the lookup table yet, so such a
+    run would fail at its first proposal.
+
+    Args:
+        info (Settings): The GB or VGB block.
+        gpus (Sequence[int] | None): The GPUs of this process (``general.gpus``).
+        branch (str): Branch name for the message.
+
+    Raises:
+        ValueError: More than one GPU, and a setting that reads the table.
+    """
+    if gpus is None or len(gpus) < 2:
+        return
+    fields = {"sighet_ref_build": "fd", "sighet_anchor_engine": "chunked",
+              "sighet_infomat_engine": "default"}
+    used = [k for k in fields if str(getattr(info, k, fields[k])).lower() == "lookup"]
+    if used:
+        raise ValueError(
+            f"[{branch}] This process drives {len(gpus)} GPUs ({list(gpus)}), and "
+            f"{', '.join(used)} = 'lookup' works with one GPU per process only. Start one "
+            "MPI rank per GPU (mpiexec), or give the run one GPU, or set "
+            "SIGHET_REF_BUILD=fd SIGHET_ANCHOR_ENGINE=chunked SIGHET_INFOMAT_ENGINE=default "
+            "(slower)."
+        )
 
 
 def check_sighet_build_config(info, comp, *, branch: str) -> None:
@@ -496,6 +540,22 @@ def build_gb_wdm_comp(info, general_info, *, branch: str):
     return comp
 
 
+def default_sighet_nt_layer(wdm) -> int:
+    """Number of points in time of the signal heterodyne, for the grid of a run.
+
+    64 up to about three months of data. There they are at most 36 hours apart, which is what
+    the long runs use. Beyond, -1: GBGPU then takes one point for every 35 hours. 64 points in
+    a year are 137 hours apart, too few to follow the ratio of two templates.
+
+    Args:
+        wdm (WDMSettings): The wavelet settings of the run.
+
+    Returns:
+        int: 64 or -1, as ``sighet_nt_layer``.
+    """
+    return 64 if wdm.Tobs <= 64 * 36 * 3600.0 else -1
+
+
 def build_sighet_engine(info, comp, *, branch: str):
     """Wrap the chunked-het ``comp`` in the sig-het in-model engine.
 
@@ -522,12 +582,19 @@ def build_sighet_engine(info, comp, *, branch: str):
     from gbgpu.gbsignalhetcomputations import GBSignalHetComputations
 
     check_sighet_build_config(info, comp, branch=branch)
+    if info.sighet_nt_layer is None:
+        info.sighet_nt_layer = default_sighet_nt_layer(comp.wdm_settings)
+    infomat_engine = sighet_infomat_engine(info)
     kw = sighet_engine_kwargs(info)
     if "lookup_table" in kw:
         logging.getLogger(__name__).info(
             "[%s] sig-het carrier reference from the LOOKUP table %s (anchor: %s)",
             branch, kw["lookup_table"], kw.get("anchor_engine", "chunked"))
-    return GBSignalHetComputations.for_band_engine(comp, **kw)
+    engine = GBSignalHetComputations.for_band_engine(comp, **kw)
+    # GBGPU has no argument for this one: the move shows it at each call
+    # (moves.gb_chol_cache.infomat_engine_env)
+    engine.infomat_engine = infomat_engine
+    return engine
 
 
 @dataclasses.dataclass
@@ -596,7 +663,7 @@ class GBSettings(Settings):
         band_edges_override: Explicit ascending band edges (Hz); replaces the
             derived grid when set (``fit.gb.band_edges_override = edges``).
         subband_divisor: ``uniform`` mode: sub-bands per WDM layer. Env
-            ``GB_SUBBAND_DIVISOR``. Default 1; launchers 8.
+            ``GB_SUBBAND_DIVISOR``. Default 8.
         band_edges_mode: ``"uniform"`` (WDM-layer / divisor grid) or
             ``"get_n"`` (free-floating minimum-width bands,
             :func:`get_n_based_band_edges`). Env ``GB_BAND_EDGES_MODE``.
@@ -607,8 +674,7 @@ class GBSettings(Settings):
             ``GB_BAND_MIN_LAYERS``.
         band_unit_stride: Band-unit stride ``k`` of the concurrent band
             scheduling (bands ``b`` with equal ``b % k`` run together); flows
-            to the moves as ``band_units``. Env ``GB_BAND_UNIT_STRIDE``.
-            Default 2; launchers 9.
+            to the moves as ``band_units``. Env ``GB_BAND_UNIT_STRIDE``. Default 9.
         oversample: FD oversampling of ``get_N`` (band ``N`` values). Default
             4 (variants: ``None`` -> 4 on WDM, 2 on FD).
         extra_buffer: FD band-walk buffer (frequency bins). Default 5.
@@ -638,6 +704,21 @@ class GBSettings(Settings):
         fdot_astro_ratio_max: Half-width ``M`` of the ``fdot_astro_ratio ~
             U[-M, M]`` prior (physical ``fdot = fdot_gr * (1 + r)``). Env
             ``GB_FDOT_ASTRO_RATIO_MAX``. Default 5.0.
+        two_group_prior: One prior on ``(f0, Mc, fdot_astro_ratio)`` with two
+            groups, detached and mass-transferring binaries
+            (:class:`~lisatools.sampling.gb_two_groups.TwoGroupPrior`), in place
+            of the last two priors. Needs both of their switches. A store keeps
+            which prior it was made with. Env ``GB_TWO_GROUP_PRIOR``. Default
+            ``False``.
+        transferring_share: ``two_group_prior``: prior share of the
+            mass-transferring binaries. Default 0.5.
+        detached_mc_lims: ``two_group_prior``: chirp masses (Msol) of the
+            detached binaries, uniform. Default ``[0.1, 1.0]``.
+        detached_ratio_width: ``two_group_prior``: standard deviation of
+            ``fdot_astro_ratio`` of the detached binaries, around 0. Default 0.05.
+        transferring_mc_lims: ``two_group_prior``: chirp masses (Msol) of the
+            mass-transferring binaries, uniform; their ratio is uniform on
+            ``[-M, -1]``. Default ``[0.05, 0.35]``.
         dist_lims: Distance box (kpc) of slot 0 in the distance basis (no env;
             set the field). Default ``[0.001, 40.0]``.
         sky_dist_distribution: Explicit joint ``(dist, alpha, sin_delta)``
@@ -658,8 +739,7 @@ class GBSettings(Settings):
             ``GB_WARM_START_WEIGHT``.
         warm_self: Self refit of the warm-start mixture from the run's own
             recent cold rows (:mod:`lisatools.globalfit.warmstart.self_refit`).
-            Needs ``warm_start_components``. Env ``GB_WARM_SELF``. Default
-            ``False``; launchers 1.
+            Needs ``warm_start_components``. Env ``GB_WARM_SELF``. Default ``True``.
         warm_self_every_search: Stored rows between self refits in the
             numbered search stages (<= 0 = none). Env
             ``GB_WARM_SELF_EVERY_SEARCH``. Default 1; launchers 1.
@@ -727,13 +807,11 @@ class GBSettings(Settings):
             instead of pinning them. Env ``GB_PE_EXTRINSIC_DRAW``. Default
             ``True``; dormant in production (``GB_RJ_FSTAT_DIST_BIRTH=0``).
         search_rj_replace: Build ``rj_replace`` (exact-MH replacement after the
-            F-stat birth in search). Env ``GB_SEARCH_RJ_REPLACE``. Default
-            ``True``; launchers 0.
+            F-stat birth in search). Env ``GB_SEARCH_RJ_REPLACE``. Default ``False``.
         pe_rj_replace: Build ``rj_replace_pe`` (the PE twin). Env
-            ``GB_PE_RJ_REPLACE``. Default ``True``; launchers 0.
+            ``GB_PE_RJ_REPLACE``. Default ``False``.
         search_prior_removal: Build ``rj_prior_removal``. Env
-            ``GB_SEARCH_PRIOR_REMOVAL``. Default ``False``; production 1 (the
-            driver's default).
+            ``GB_SEARCH_PRIOR_REMOVAL``. Default ``True``.
         search_prior_removal_only: ``rj_prior_removal`` proposes deaths only
             (births force-rejected); ``False`` = births and deaths. Env
             ``GB_SEARCH_PRIOR_REMOVAL_ONLY``. Default ``True``; launchers 1.
@@ -752,32 +830,38 @@ class GBSettings(Settings):
             ``GB_OPT_SNR_LIMIT_SEARCH_FINE``. Default 5.0.
         search_shutoff_per_walker: Per-(walker, band) search RJ valve (no
             births / deaths / swaps once that pair's count stops growing in the
-            current step). Env ``GB_SEARCH_BAND_SHUTOFF_PER_WALKER``. Default
-            ``False``; launchers 1 (with ``GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS=1``
-            read by the move).
+            current step). Env ``GB_SEARCH_BAND_SHUTOFF_PER_WALKER``. Default ``True``.
         search_shutoff_conv_iter: Window (iterations) of that valve test. Env
-            ``GB_SEARCH_BAND_SHUTOFF_CONV_ITER``. Default 5; launchers 3.
+            ``GB_SEARCH_BAND_SHUTOFF_CONV_ITER``. Default 3.
         cap_divisor: Leaf-cap cells per sub-band (1 = the band grid). Changing
             it on a store needs ``migrate_gb_cap_grid.py``. Env
-            ``GB_CAP_DIVISOR``. Default 8; launchers 1.
+            ``GB_CAP_DIVISOR``. Default 1.
         cap_stagger: Shift the cap grid half a cell against the band grid; at
             ``cap_divisor == 1`` this gives the midpoint-to-midpoint grid
             (one cell per sub-band, each straddling one band seam; see
             :func:`~lisatools.globalfit.state.make_cap_edges`). Fresh store
-            only. Env ``GB_CAP_STAGGER``. Default ``False``; launchers 1.
+            only. Env ``GB_CAP_STAGGER``. Default ``True``.
         cap_overlap_frac: Overlap of neighbouring cap cells, in ``[0, 0.5)``
             (0 = exact partition; forced off at divisor 1). Env
             ``GB_CAP_OVERLAP_FRAC``. Default 0.0; launchers 0.
+        sighet_gate_center: Centre of the region that an in-model block may
+            not leave while the signal heterodyne scores it: ``"random"``, drawn
+            for every block, or ``"start"``, the source itself (too narrow
+            posteriors; only to repeat an old run). For the verification
+            binaries too. Env ``GB_SIGHET_GATE_CENTER``. Default ``"random"``.
         wdm_band_slab_layers: WDM layers of each per-band buffer slab: 0 =
-            auto (band span + 2 x (leakage + guard)), ``N > 0`` explicit,
-            ``None`` (programmatic only) = full active band. Env
-            ``GB_WDM_BAND_SLAB_LAYERS``. Default 0; launchers 5.
+            auto (band span + 2 x (margin + guard), with a margin of 2 layers
+            or what the data length asks for), ``N > 0`` explicit, ``None``
+            (programmatic only) = full active band. Env
+            ``GB_WDM_BAND_SLAB_LAYERS``. Default 0, which is 5 layers for the
+            long runs; launchers 5.
         wdm_slab_guard_layers: Guard layers per side of the auto slab. Env
-            ``GB_WDM_SLAB_GUARD_LAYERS``. Default 1.
+            ``GB_WDM_SLAB_GUARD_LAYERS``. Default 0.
         psd_shared_mirror: One per-device replica of the per-walker inverse
-            covariance plane instead of a copy per buffer slot (WDM only;
-            needs a matching GBGPU wheel). Env ``GB_PSD_SHARED_MIRROR``.
-            Default ``False``; launchers 1.
+            covariance plane instead of a copy per buffer slot. The results
+            are identical. ``None`` = wherever the kernels support it (WDM
+            data, not on the JAX backend); ``True`` = raise where they do not.
+            Env ``GB_PSD_SHARED_MIRROR``. Default ``None``; launchers 1.
         psd_mirror_parity_proposes: Shadow-check the mirror against the
             per-slot layout for the first ``N`` fills (0 = off). Env
             ``GB_PSD_MIRROR_PARITY_PROPOSES``. Default 0; launchers 0.
@@ -828,16 +912,14 @@ class GBSettings(Settings):
     # (rank, epoch) for ``build_gb_birth_distribution(seed=...)``.
     build_seed: typing.Optional[int] = None
     # GB's own tempering ladder size (the engine runs cold-chain only)
-    ntemps: int = dataclasses.field(default_factory=env_default("GB_NTEMPS", 24, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("GB_NTEMPS"))
     # Ceiling on the DYNAMIC nleaves_max sizing (2x catalogue sources in
     # band). The fresh-start prior draw allocates
     # (ntemps, nwalkers, nleaves_max, ndim) float64 several times over, so
     # an uncapped full-band catalogue count OOMs the host at init (observed:
     # 83.8 GB peak against an 80 GB allocation on the 3-month combined run).
     # An explicitly set ``nleaves_max`` bypasses the resolver and this cap.
-    nleaves_max_cap: int = dataclasses.field(
-        default_factory=env_default("GB_NLEAVES_MAX_CAP", 20000, int)
-    )
+    nleaves_max_cap: int = dataclasses.field(default_factory=env_default("GB_NLEAVES_MAX_CAP"))
     m_chirp_lims: typing.List[float] = dataclasses.field(default_factory=list)
     fdot_lims: typing.List[float] = dataclasses.field(default_factory=list)
     phi0_lims: typing.List[float] = dataclasses.field(default_factory=list)
@@ -856,10 +938,9 @@ class GBSettings(Settings):
     # edges). Ignored if ``band_edges_override`` is set, and IGNORED (with a
     # DeprecationWarning) by the ``get_n`` mode -- free-floating edges have
     # no snap grid (2026-08-15 user ruling: the scheduling division is
-    # independent of the WDM pixelization).
-    subband_divisor: int = dataclasses.field(
-        default_factory=env_default("GB_SUBBAND_DIVISOR", 1, int)
-    )
+    # independent of the WDM pixelization). Goes with band_unit_stride and
+    # wdm_band_slab_layers (and vgb.band_layers): change them together.
+    subband_divisor: int = dataclasses.field(default_factory=env_default("GB_SUBBAND_DIVISOR"))
     # WDM band-edge construction mode (ignored if ``band_edges_override`` set):
     #   "uniform" [default] -> today's per-layer edges (one band per
     #           layer_df/subband_divisor step), bit-for-bit unchanged.
@@ -874,9 +955,7 @@ class GBSettings(Settings):
     #           Low-f bands (small N) come out narrow, high-f bands (large
     #           N) wide -> more parallel (temp, walker, band) cells where
     #           sources are dense. Env: ``GB_BAND_EDGES_MODE``.
-    band_edges_mode: str = dataclasses.field(
-        default_factory=env_default("GB_BAND_EDGES_MODE", "uniform", str)
-    )
+    band_edges_mode: str = dataclasses.field(default_factory=env_default("GB_BAND_EDGES_MODE"))
     # OPTIONAL COARSENING for ``band_edges_mode="get_n"``. 0 [default] ->
     # maximal packing at the 2*get_N floor (the authority; most bands, each
     # at its own minimum width). >0 -> adjacent minimum-width bands are
@@ -884,24 +963,19 @@ class GBSettings(Settings):
     # wider than each member's floor, so the width rule's separation
     # guarantees are preserved. Saturates at the maximal packing (a target
     # above it is a no-op). Env: ``GB_BAND_TARGET_COUNT``.
-    band_target_count: int = dataclasses.field(
-        default_factory=env_default("GB_BAND_TARGET_COUNT", 0, int)
-    )
+    band_target_count: int = dataclasses.field(default_factory=env_default("GB_BAND_TARGET_COUNT"))
     # DEPRECATED (2026-08-15 user ruling): band widths in ``get_n`` mode
     # are set by ``2 * get_N(f_max_band)/Tobs`` -- the minimum the
     # chunked-het bookkeeping allows -- so a layer-based minimum width has
     # NO role; a non-default value is warned about and ignored. The knob
     # never affected the ``uniform`` mode. Env: ``GB_BAND_MIN_LAYERS``.
-    band_min_layers: typing.Optional[float] = dataclasses.field(
-        default_factory=env_default("GB_BAND_MIN_LAYERS", None, float)
-    )
+    band_min_layers: typing.Optional[float] = dataclasses.field(default_factory=env_default("GB_BAND_MIN_LAYERS"))
     # Band-unit stride for the GB move's concurrent sub-band scheduling
     # (flows to the moves as ``band_units`` via ``group_proposal_kwargs``).
     # Stride k partitions bands into k units by ``band_index % k``; each
     # unit's bands are opened/scored CONCURRENTLY (independent buffer
     # cells), so same-unit bands always have k - 1 closed bands between
-    # them. Default 2 = the legacy odd/even parity scheduling,
-    # bit-identical to historical behavior. Honored by BOTH the proposal
+    # them. 2 = the legacy odd/even parity scheduling. Honored by BOTH the proposal
     # unit loop and run_tempering. The orthogonality physics ruling
     # (FD inner product ~0 => WDM inner product ~0, even within one
     # wavelet layer) makes frequency separation -- not wavelet-pixel
@@ -910,10 +984,9 @@ class GBSettings(Settings):
     # edge-source half-supports get_N(f_edge)/Tobs -- see
     # ``check_band_support_separation``). Under the 2*get_N width rule
     # stride 2 always passes at factor 1.0; stride 3 adds a full band of
-    # clearance. Env: ``GB_BAND_UNIT_STRIDE``.
-    band_unit_stride: int = dataclasses.field(
-        default_factory=env_default("GB_BAND_UNIT_STRIDE", 2, int)
-    )
+    # clearance. The default 9 keeps bands of 1/8 layer that run together one
+    # full layer apart. Env: ``GB_BAND_UNIT_STRIDE``.
+    band_unit_stride: int = dataclasses.field(default_factory=env_default("GB_BAND_UNIT_STRIDE"))
     oversample: int = 4. # FD
     extra_buffer: int = 5
     # TODO check: keep/remove/document -- these two fields have no reader anywhere
@@ -938,9 +1011,7 @@ class GBSettings(Settings):
     # 1024 (was an effectively-uncapped 20000): bounds peak on large multi-band
     # runs while leaving small runs -- whose cell count is already < 1024 --
     # untouched. Env: ``GB_N_SUBBANDS``.
-    n_subbands: int = dataclasses.field(
-        default_factory=env_default("GB_N_SUBBANDS", 1024, int)
-    )
+    n_subbands: int = dataclasses.field(default_factory=env_default("GB_N_SUBBANDS"))
     # Sampling-basis knob: sample **chirp mass ``Mc``** at slot 2 (Msol)
     # instead of ``fdot``. The physical basis is unchanged (fdot); the
     # sampling->physical :class:`TransformContainer` gets a multi-parameter
@@ -952,9 +1023,7 @@ class GBSettings(Settings):
     # everywhere), and the F-stat proposal / astrophysical joint prior both
     # live natively in the Mc axis. Set ``GB_USE_CHIRP_MASS=0`` to fall back
     # to the legacy fdot sampling basis (requires ``fdot_lims`` populated).
-    use_chirp_mass: bool = dataclasses.field(
-        default_factory=env_default("GB_USE_CHIRP_MASS", True, bool)
-    )
+    use_chirp_mass: bool = dataclasses.field(default_factory=env_default("GB_USE_CHIRP_MASS"))
     # When ``use_chirp_mass`` is on, swap the separate uniform priors on
     # ``f0`` and ``Mc`` for the 6-component astrophysical GMM fit from
     # ``heatmap_GMMs.ipynb`` (combined heatmap of 102 population-synthesis
@@ -965,7 +1034,7 @@ class GBSettings(Settings):
     # the legacy separate uniforms. Ignored (with the legacy fdot basis)
     # when ``use_chirp_mass=False``.
     use_astrophysical_f0_mc_prior: bool = dataclasses.field(
-        default_factory=env_default("GB_USE_ASTROPHYSICAL_F0_MC_PRIOR", True, bool)
+        default_factory=env_default("GB_USE_ASTROPHYSICAL_F0_MC_PRIOR")
     )
     # Half-width M of the uniform prior on the 9th sampled parameter
     # ``fdot_astro_ratio`` (see :attr:`use_fdot_astro`): ``r = fdot_astro /
@@ -979,8 +1048,17 @@ class GBSettings(Settings):
     # even at Mc = 1.0 -- so M >= 5 keeps every catalogue source
     # representable (M = 3 would exclude the loudest accretors). Env:
     # ``GB_FDOT_ASTRO_RATIO_MAX``.
-    fdot_astro_ratio_max: float = dataclasses.field(
-        default_factory=env_default("GB_FDOT_ASTRO_RATIO_MAX", 5.0, float)
+    fdot_astro_ratio_max: float = dataclasses.field(default_factory=env_default("GB_FDOT_ASTRO_RATIO_MAX"))
+    # Detached and mass-transferring binaries as two groups of one prior on
+    # (f0, Mc, fdot_astro_ratio). See lisatools.sampling.gb_two_groups.
+    two_group_prior: bool = dataclasses.field(default_factory=env_default("GB_TWO_GROUP_PRIOR"))
+    transferring_share: float = 0.5
+    detached_mc_lims: typing.List[float] = dataclasses.field(
+        default_factory=lambda: [0.1, 1.0]
+    )
+    detached_ratio_width: float = 0.05
+    transferring_mc_lims: typing.List[float] = dataclasses.field(
+        default_factory=lambda: [0.05, 0.35]
     )
     # Distance box [d_min, d_max] in kpc for slot 0 of the distance basis
     # (see :attr:`use_distance`): the amplitude is DERIVED from the sampled
@@ -1012,7 +1090,7 @@ class GBSettings(Settings):
         # Default ON (2026-08-12 user ruling): the 3-D Milky Way joint is the
         # production prior; GB_USE_GALAXY_PRIOR=0 restores the independent
         # uniforms (dist x sky placeholder).
-        default_factory=env_default("GB_USE_GALAXY_PRIOR", True, bool)
+        default_factory=env_default("GB_USE_GALAXY_PRIOR")
     )
 
     @property
@@ -1060,9 +1138,7 @@ class GBSettings(Settings):
     # order it IMMEDIATELY BEFORE ``rj_fstat_search``. Empty/unset (default)
     # -> the feature is entirely absent and runs are bit-identical. A plain
     # path string -> deepcopy/pickle safe. Env: GB_WARM_START_COMPONENTS.
-    warm_start_components: str = dataclasses.field(
-        default_factory=env_default("GB_WARM_START_COMPONENTS", "", str)
-    )
+    warm_start_components: str = dataclasses.field(default_factory=env_default("GB_WARM_START_COMPONENTS"))
     # RESERVED (v1 parse-only; documented in submit_gf_6mo_v1.sh's staged
     # warm-start block): the future MIXTURE WEIGHT of the warm-start
     # component against the F-stat proposal once both feed ONE birth move
@@ -1070,9 +1146,7 @@ class GBSettings(Settings):
     # rj_fstat_search), so this parses but is unused. Env:
     # GB_WARM_START_WEIGHT.
     # TODO check: keep/remove/document -- warm_start_weight has no reader anywhere
-    warm_start_weight: typing.Optional[float] = dataclasses.field(
-        default_factory=env_default("GB_WARM_START_WEIGHT", None, float)
-    )
+    warm_start_weight: typing.Optional[float] = dataclasses.field(default_factory=env_default("GB_WARM_START_WEIGHT"))
     # -- warm-start SELF refit (user rulings 2026-10-13;
     # lisatools.globalfit.warmstart.self_refit) --------------------------
     # "Starting in gb search 2 (and in full pe). Let's rebuild our warm
@@ -1088,12 +1162,10 @@ class GBSettings(Settings):
     # ``warm_self_split_pe`` ("We should keep the original warm start in the
     # fit"). Needs ``warm_start_components`` (no warm move otherwise).
     #
-    # warm_self: master switch. False (default) -> no builder, no mixer, the
-    # warm moves hold their original container: bit-identical runs.
+    # warm_self: master switch (default on). False -> no builder, no mixer,
+    # the warm moves hold their original container.
     # Env: GB_WARM_SELF.
-    warm_self: bool = dataclasses.field(
-        default_factory=env_default("GB_WARM_SELF", False, bool)
-    )
+    warm_self: bool = dataclasses.field(default_factory=env_default("GB_WARM_SELF"))
     # warm_self_every_search: STORED ROWS between self refits in the numbered
     # search stages, gb_search_1 on (user rulings 2026-10-14, after the first
     # PE epoch's cross-walker births were seen to carry 84 % of the lnL gain:
@@ -1103,9 +1175,7 @@ class GBSettings(Settings):
     # stage-relative (the stage's start row, or the latest complete epoch's
     # built_at row, whichever is later) and read from disk, so a resume never
     # rebuilds early. <= 0 -> no refit in search. Env: GB_WARM_SELF_EVERY_SEARCH.
-    warm_self_every_search: int = dataclasses.field(
-        default_factory=env_default("GB_WARM_SELF_EVERY_SEARCH", 1, int)
-    )
+    warm_self_every_search: int = dataclasses.field(default_factory=env_default("GB_WARM_SELF_EVERY_SEARCH"))
     # warm_self_every_pe: stored rows (= iterations) between self refits in
     # full_pe (2026-10-15: "Set the default refitting duration for full pe
     # ... to be 25 iterations ... both the relaunch of 9mo and full year";
@@ -1113,9 +1183,7 @@ class GBSettings(Settings):
     # it is the minimum number of rows since the last build, checked when
     # rj_warm_pe is drawn. A periodic approximation. <= 0 -> no refit in PE.
     # Env: GB_WARM_SELF_EVERY_PE.
-    warm_self_every_pe: int = dataclasses.field(
-        default_factory=env_default("GB_WARM_SELF_EVERY_PE", 25, int)
-    )
+    warm_self_every_pe: int = dataclasses.field(default_factory=env_default("GB_WARM_SELF_EVERY_PE"))
     # warm_self_at_entry: build every refit ON THE HEAD at the warm move's
     # entry (user ruling 2026-10-15: "Let's just build everything on the
     # head at entry time for the refit ... Make that the default."). The
@@ -1125,15 +1193,11 @@ class GBSettings(Settings):
     # consensus filter before the propose that draws from it; every rank
     # waits (~75 s on the 9mo). False -> the saver rank builds after its
     # saves instead (the 2026-10-13 design). Env: GB_WARM_SELF_AT_ENTRY.
-    warm_self_at_entry: bool = dataclasses.field(
-        default_factory=env_default("GB_WARM_SELF_AT_ENTRY", True, bool)
-    )
+    warm_self_at_entry: bool = dataclasses.field(default_factory=env_default("GB_WARM_SELF_AT_ENTRY"))
     # warm_self_last_k: how many of the run's latest stored cold rows feed a
     # refit, every walker of each (50 x 4 walkers = 200 posterior samples).
     # Env: GB_WARM_SELF_LAST_K.
-    warm_self_last_k: int = dataclasses.field(
-        default_factory=env_default("GB_WARM_SELF_LAST_K", 50, int)
-    )
+    warm_self_last_k: int = dataclasses.field(default_factory=env_default("GB_WARM_SELF_LAST_K"))
     # warm_self_split_search / warm_self_split_pe: weights "original, full,
     # filtered" over the three containers a warm move draws from once a self
     # epoch exists (100 % original before): the ORIGINAL parent warm start
@@ -1153,12 +1217,8 @@ class GBSettings(Settings):
     # of the time" -> "1,1,1". These replace GB_WARM_SELF_FRACTION /
     # _FRACTION_SEARCH (0.75 / 1.0, two containers).
     # Env: GB_WARM_SELF_SPLIT_SEARCH, GB_WARM_SELF_SPLIT_PE.
-    warm_self_split_search: str = dataclasses.field(
-        default_factory=env_default("GB_WARM_SELF_SPLIT_SEARCH", "0.5,0,0.5", str)
-    )
-    warm_self_split_pe: str = dataclasses.field(
-        default_factory=env_default("GB_WARM_SELF_SPLIT_PE", "1,1,1", str)
-    )
+    warm_self_split_search: str = dataclasses.field(default_factory=env_default("GB_WARM_SELF_SPLIT_SEARCH"))
+    warm_self_split_pe: str = dataclasses.field(default_factory=env_default("GB_WARM_SELF_SPLIT_PE"))
     # warm_self_consensus: a refit cluster is "in all walkers with high
     # confidence" -- and dropped from the FILTERED container -- when EVERY
     # walker holds it in >= this fraction of its refit rows AND >= this
@@ -1168,9 +1228,7 @@ class GBSettings(Settings):
     # consensus and took 83 % of the full mixture's draws; the filter takes
     # the share of draws landing on a source the walker already holds from
     # 93 % to 57 %. Env: GB_WARM_SELF_CONSENSUS.
-    warm_self_consensus: float = dataclasses.field(
-        default_factory=env_default("GB_WARM_SELF_CONSENSUS", 0.95, float)
-    )
+    warm_self_consensus: float = dataclasses.field(default_factory=env_default("GB_WARM_SELF_CONSENSUS"))
     # warm_self_adopt_lag: the ONE-DRAW ADOPTION LAG of the head's entry
     # refit (user ruling 2026-10-16: "refit on the current data holding our
     # previous within-run refit information, use the previous information on
@@ -1183,9 +1241,7 @@ class GBSettings(Settings):
     # best. Epochs already complete on disk are adopted at once either way.
     # False -> the build propose draws from its own new epoch (pre-10-16).
     # Env: GB_WARM_SELF_ADOPT_LAG.
-    warm_self_adopt_lag: bool = dataclasses.field(
-        default_factory=env_default("GB_WARM_SELF_ADOPT_LAG", True, bool)
-    )
+    warm_self_adopt_lag: bool = dataclasses.field(default_factory=env_default("GB_WARM_SELF_ADOPT_LAG"))
     # ---- GB PARALLEL RESIDUAL SEARCH (rj_para_search_pe; user ruling
     # 2026-10-16, docs/gb-para-search.md). "build the paraensemble setup to
     # sample 1 GB per sub-band per walker (cold-chain only) ... run the
@@ -1199,106 +1255,68 @@ class GBSettings(Settings):
     # carrying rj_prior_pe; its PE draw-one share is GB_PE_RJ_PARA_FRACTION
     # (default 0: outside the draw, every PE iteration). False (default) -> no
     # move object exists; the run is bit-identical. Env: GB_PARA_SEARCH.
-    para_search: bool = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH", False, bool)
-    )
+    para_search: bool = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH"))
     # para_search_every_pe: PE iterations between two searches (the move's
     # journaled clock, <run_dir>/warmstart/parasearch/clock.json; the first
     # build runs at the move's first PE entry; <= 0 -> that first build only).
     # Env: GB_PARA_SEARCH_EVERY_PE.
-    para_search_every_pe: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_EVERY_PE", 100, int)
-    )
+    para_search_every_pe: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_EVERY_PE"))
     # para_search_ntemps / _nwalkers: chains per sub-band (one GB each) of the
     # stage-1 F-stat PT; stage 2 runs para_search_stage2_ntemps rungs of the
     # same walkers. Env: GB_PARA_SEARCH_NTEMPS, GB_PARA_SEARCH_NWALKERS,
     # GB_PARA_SEARCH_STAGE2_NTEMPS (<= 0 -> the stage-1 count).
-    para_search_ntemps: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_NTEMPS", 8, int)
-    )
-    para_search_nwalkers: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_NWALKERS", 16, int)
-    )
-    para_search_stage2_ntemps: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_STAGE2_NTEMPS", 4, int)
-    )
+    para_search_ntemps: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_NTEMPS"))
+    para_search_nwalkers: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_NWALKERS"))
+    para_search_stage2_ntemps: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_STAGE2_NTEMPS"))
     # para_search_snr_min / _det_frac: the detection gate. Stage 1 keeps a
     # cluster whose best sqrt(2F) >= snr_min; stage 2 keeps a find whose best
     # sample has opt SNR sqrt(<h|h>) >= snr_min and det SNR
     # <r|h>/sqrt(<h|h>) >= det_frac x opt. Env: GB_PARA_SEARCH_SNR_MIN,
     # GB_PARA_SEARCH_DET_FRAC.
-    para_search_snr_min: float = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_SNR_MIN", 5.0, float)
-    )
-    para_search_det_frac: float = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_DET_FRAC", 0.7, float)
-    )
+    para_search_snr_min: float = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_SNR_MIN"))
+    para_search_det_frac: float = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_DET_FRAC"))
     # para_search_converge_tol / _window / _min_steps / _max_steps: a sub-band
     # stops once its cold-rung running max lnL has not improved by more than
     # tol nats over window steps, after >= min_steps and at most max_steps.
     # Env: GB_PARA_SEARCH_CONVERGE_TOL, GB_PARA_SEARCH_CONVERGE_WINDOW,
     # GB_PARA_SEARCH_MIN_STEPS, GB_PARA_SEARCH_MAX_STEPS.
-    para_search_converge_tol: float = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_CONVERGE_TOL", 0.5, float)
-    )
+    para_search_converge_tol: float = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_CONVERGE_TOL"))
     para_search_converge_window: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_CONVERGE_WINDOW", 50, int)
+        default_factory=env_default("GB_PARA_SEARCH_CONVERGE_WINDOW")
     )
-    para_search_min_steps: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_MIN_STEPS", 100, int)
-    )
-    para_search_max_steps: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_MAX_STEPS", 600, int)
-    )
+    para_search_min_steps: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_MIN_STEPS"))
+    para_search_max_steps: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_MAX_STEPS"))
     # para_search_stage2_steps: the short full-likelihood stage per find (the
     # GMM is fitted to the cold rung's last half). Env:
     # GB_PARA_SEARCH_STAGE2_STEPS.
-    para_search_stage2_steps: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_STAGE2_STEPS", 100, int)
-    )
+    para_search_stage2_steps: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_STAGE2_STEPS"))
     # para_search_split_bins: 2+ sources per sub-band. The pooled cold +
     # warm-rung samples (para_search_cluster_rungs rungs) and comb cells split
     # into clusters further apart than this many 1/Tobs bins; each cluster
     # that passes the gate is its own find. Also the merge radius across
     # walkers and band edges. Env: GB_PARA_SEARCH_SPLIT_BINS,
     # GB_PARA_SEARCH_CLUSTER_RUNGS.
-    para_search_split_bins: float = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_SPLIT_BINS", 4.0, float)
-    )
-    para_search_cluster_rungs: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_CLUSTER_RUNGS", 2, int)
-    )
+    para_search_split_bins: float = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_SPLIT_BINS"))
+    para_search_cluster_rungs: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_CLUSTER_RUNGS"))
     # para_search_scorer: the stage-1 F-stat ("auto" = the shared-reference
     # sig-het F-stat when the GB comp has it, else "chunked", the exact
     # per-candidate one); para_search_group_bands: sub-bands per sampler run
     # (0 = as many as one sig-het reference block holds; all with chunked).
     # Env: GB_PARA_SEARCH_SCORER, GB_PARA_SEARCH_GROUP_BANDS.
-    para_search_scorer: str = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_SCORER", "auto", str)
-    )
-    para_search_group_bands: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_GROUP_BANDS", 0, int)
-    )
+    para_search_scorer: str = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_SCORER"))
+    para_search_group_bands: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_GROUP_BANDS"))
     # para_search_init: "comb" (default) seeds the stage-1 cold + warm rungs
     # at the best cells of a 1-bin f0 comb x n_sky sky points per sub-band
     # (n_sky = the F-stat fit's Doppler law, clipped to
     # [para_search_init_nsky_min, para_search_init_nsky_max]); "prior" starts
     # every rung from the prior. Env: GB_PARA_SEARCH_INIT,
     # GB_PARA_SEARCH_INIT_NSKY_MIN, GB_PARA_SEARCH_INIT_NSKY_MAX.
-    para_search_init: str = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_INIT", "comb", str)
-    )
-    para_search_init_nsky_min: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_INIT_NSKY_MIN", 8, int)
-    )
-    para_search_init_nsky_max: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_INIT_NSKY_MAX", 64, int)
-    )
+    para_search_init: str = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_INIT"))
+    para_search_init_nsky_min: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_INIT_NSKY_MIN"))
+    para_search_init_nsky_max: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_INIT_NSKY_MAX"))
     # para_search_max_finds: stage-2 cost bound per walker (the loudest
     # stage-1 finds are kept; <= 0 = no cap). Env: GB_PARA_SEARCH_MAX_FINDS.
-    para_search_max_finds: int = dataclasses.field(
-        default_factory=env_default("GB_PARA_SEARCH_MAX_FINDS", 512, int)
-    )
+    para_search_max_finds: int = dataclasses.field(default_factory=env_default("GB_PARA_SEARCH_MAX_FINDS"))
     # PE-stage extrinsic DRAW (user design ruling 2026-08-25). STAGE
     # SPLIT: the SEARCH RJ stages (rj_fstat_search / rj_prior_removal /
     # rj_replace) PIN phi0/cos_iota/psi deterministically at the F-stat
@@ -1321,9 +1339,7 @@ class GBSettings(Settings):
     # GB_PE_EXTRINSIC_FLOOR_EPS (default 0.05) and
     # GB_PE_EXTRINSIC_SIGMA_GEOM (default 2.0).
     # Env: GB_PE_EXTRINSIC_DRAW.
-    pe_extrinsic_draw: bool = dataclasses.field(
-        default_factory=env_default("GB_PE_EXTRINSIC_DRAW", True, bool)
-    )
+    pe_extrinsic_draw: bool = dataclasses.field(default_factory=env_default("GB_PE_EXTRINSIC_DRAW"))
     # -- search RJ cycle knobs (2026-08-01; search mode ONLY, i.e.
     # GB_MODE=search) -- when on, the variant's recipe setup inserts the
     # matching stock move(s) right after the fstat-birth prior move
@@ -1341,11 +1357,9 @@ class GBSettings(Settings):
     # likelihood -- never phase-maximized -- so a higher-SNR table draw
     # can replace a mis-seated leaf in one accepted move. See
     # GBSpecialBase._run_replace_step for the acceptance derivation.
-    # Default ON (search recipes only; full_pe is untouched -- PE
-    # installation is future work). Env: GB_SEARCH_RJ_REPLACE.
-    search_rj_replace: bool = dataclasses.field(
-        default_factory=env_default("GB_SEARCH_RJ_REPLACE", True, bool)
-    )
+    # Default OFF (search recipes only; the PE twin is pe_rj_replace
+    # below). Env: GB_SEARCH_RJ_REPLACE.
+    search_rj_replace: bool = dataclasses.field(default_factory=env_default("GB_SEARCH_RJ_REPLACE"))
     # pe_rj_replace: the PE-mode sibling of ``search_rj_replace`` (USER
     # directive 2026-08-28, "we need a PE replace that also uses the same
     # machinery as fstat pe"): build + install ``rj_replace_pe`` directly
@@ -1367,19 +1381,14 @@ class GBSettings(Settings):
     # amplitude posterior. See GBSpecialBase._run_replace_step for the
     # acceptance derivation.
     #
-    # Default ON (the move is exact-MH, so it is posterior-valid); set
-    # GB_PE_RJ_REPLACE=0 to build a PE cycle without it. Env:
-    # GB_PE_RJ_REPLACE.
-    pe_rj_replace: bool = dataclasses.field(
-        default_factory=env_default("GB_PE_RJ_REPLACE", True, bool)
-    )
+    # Default OFF. The move is exact-MH, so switching it on
+    # (GB_PE_RJ_REPLACE=1) keeps the posterior valid. Env: GB_PE_RJ_REPLACE.
+    pe_rj_replace: bool = dataclasses.field(default_factory=env_default("GB_PE_RJ_REPLACE"))
     # search_prior_removal: build + install the prior-container RJ move
     # ``rj_prior_removal`` (GBSpecialRJPriorMove with the PRIOR container;
     # what it proposes is ``search_prior_removal_only`` below). Env:
     # GB_SEARCH_PRIOR_REMOVAL.
-    search_prior_removal: bool = dataclasses.field(
-        default_factory=env_default("GB_SEARCH_PRIOR_REMOVAL", False, bool)
-    )
+    search_prior_removal: bool = dataclasses.field(default_factory=env_default("GB_SEARCH_PRIOR_REMOVAL"))
     # search_prior_removal_only: what ``rj_prior_removal`` proposes. True
     # (default, user ruling 2026-09-22): the original pruning move --
     # births force-rejected, only deaths are judged against the prior.
@@ -1387,16 +1396,12 @@ class GBSettings(Settings):
     # configuration the 6mo production run has used since stored iteration
     # 300 (2026-09-21, first as a hand edit in recipe.py); the 6mo submit
     # script exports 0 for that reason. Env: GB_SEARCH_PRIOR_REMOVAL_ONLY.
-    search_prior_removal_only: bool = dataclasses.field(
-        default_factory=env_default("GB_SEARCH_PRIOR_REMOVAL_ONLY", True, bool)
-    )
+    search_prior_removal_only: bool = dataclasses.field(default_factory=env_default("GB_SEARCH_PRIOR_REMOVAL_ONLY"))
     # leaf_cap_iter_only: per-band progressive leaf caps advance on a FIXED
     # schedule -- the only gate is ``iters >= GB_LEAF_CAP_MIN_ITERS`` (the
     # lnL-plateau and occupancy tests are skipped; the cap < nleaves_max
     # guard stays). Env: GB_LEAF_CAP_ITER_ONLY.
-    leaf_cap_iter_only: bool = dataclasses.field(
-        default_factory=env_default("GB_LEAF_CAP_ITER_ONLY", False, bool)
-    )
+    leaf_cap_iter_only: bool = dataclasses.field(default_factory=env_default("GB_LEAF_CAP_ITER_ONLY"))
     # leaf_cap_per_walker: give EVERY WALKER its own per-cap-cell leaf cap
     # (user request 2026-09-22). The cap family
     # (``cap_cell_leaf_cap``/``_iters``/``_best_ll``) gains a walker axis:
@@ -1423,9 +1428,7 @@ class GBSettings(Settings):
     # while this is on. Diagnostics: ``[GB_CAP_PW]`` log lines, plus
     # ``GB_CAP_PW_DIAG=1`` for the per-increment decision tuple.
     # Env: GB_LEAF_CAP_PER_WALKER.
-    leaf_cap_per_walker: bool = dataclasses.field(
-        default_factory=env_default("GB_LEAF_CAP_PER_WALKER", False, bool)
-    )
+    leaf_cap_per_walker: bool = dataclasses.field(default_factory=env_default("GB_LEAF_CAP_PER_WALKER"))
     # ------------------------------------------------------------------
     # PER-(WALKER, BAND) SEARCH SCHEDULE (user request 2026-09-23)
     # ------------------------------------------------------------------
@@ -1453,25 +1456,18 @@ class GBSettings(Settings):
     # DEFAULT FALSE, and off is a HARD guarantee: no array allocated, no
     # dataset written, the floor stays the scalar float it has always been.
     # Env: GB_SEARCH_STAGE_PER_WALKER.
-    search_stage_per_walker: bool = dataclasses.field(
-        default_factory=env_default("GB_SEARCH_STAGE_PER_WALKER", False, bool)
-    )
+    search_stage_per_walker: bool = dataclasses.field(default_factory=env_default("GB_SEARCH_STAGE_PER_WALKER"))
     # Consecutive unchanged-source-count iterations a (walker, band) must
     # post before it promotes. Env: GB_SEARCH_STAGE_MIN_ITERS.
-    search_stage_min_iters: int = dataclasses.field(
-        default_factory=env_default("GB_SEARCH_STAGE_MIN_ITERS", 20, int)
-    )
+    search_stage_min_iters: int = dataclasses.field(default_factory=env_default("GB_SEARCH_STAGE_MIN_ITERS"))
     # The two opt-SNR floors. COARSE defaults to None = "whatever the
     # move's floor already resolved to", so arming the schedule with no
     # other knob reproduces today's behaviour until the first promotion.
     # Env: GB_OPT_SNR_LIMIT_SEARCH_COARSE / GB_OPT_SNR_LIMIT_SEARCH_FINE.
     opt_snr_limit_search_coarse: typing.Optional[float] = dataclasses.field(
-        default_factory=env_default(
-            "GB_OPT_SNR_LIMIT_SEARCH_COARSE", None, float)
+        default_factory=env_default("GB_OPT_SNR_LIMIT_SEARCH_COARSE")
     )
-    opt_snr_limit_search_fine: float = dataclasses.field(
-        default_factory=env_default("GB_OPT_SNR_LIMIT_SEARCH_FINE", 5.0, float)
-    )
+    opt_snr_limit_search_fine: float = dataclasses.field(default_factory=env_default("GB_OPT_SNR_LIMIT_SEARCH_FINE"))
     # search_shutoff_per_walker: a SEARCH-only per-(walker, band) RJ valve,
     # ADDITIONAL to the existing per-band one (which is untouched; the two
     # compose with OR). Once a (walker, band)'s cold-chain source count has
@@ -1485,15 +1481,11 @@ class GBSettings(Settings):
     # find here" is a statement about a configuration that has just been
     # replaced. Env: GB_SEARCH_BAND_SHUTOFF_PER_WALKER.
     search_shutoff_per_walker: bool = dataclasses.field(
-        default_factory=env_default(
-            "GB_SEARCH_BAND_SHUTOFF_PER_WALKER", False, bool)
+        default_factory=env_default("GB_SEARCH_BAND_SHUTOFF_PER_WALKER")
     )
     # Window length for that test, i.e. ``RJRecipeStep.convergence_iter``'s
     # per-pair twin. Env: GB_SEARCH_BAND_SHUTOFF_CONV_ITER.
-    search_shutoff_conv_iter: int = dataclasses.field(
-        default_factory=env_default(
-            "GB_SEARCH_BAND_SHUTOFF_CONV_ITER", 5, int)
-    )
+    search_shutoff_conv_iter: int = dataclasses.field(default_factory=env_default("GB_SEARCH_BAND_SHUTOFF_CONV_ITER"))
     # cap_divisor: the LEAF-CAP CELL grid (user design 2026-08-15). Each
     # sub-band is split into this many equal pieces and the per-cell leaf
     # caps are enforced on THOSE, not on the sub-band. Sub-band widths are
@@ -1503,7 +1495,7 @@ class GBSettings(Settings):
     # buffers, tempering, band shutoff and the cell-ll credit all stay on
     # the band grid, and every cap cell is contained in exactly one band.
     #
-    # DEFAULT 8, from the snap11 3-month store (154 uniform 138.9 uHz bands
+    # Where 8, the earlier default, came from: the snap11 3-month store (154 uniform 138.9 uHz bands
     # = 1080 FD bins each; 1147 coexisting same-band cold pairs): the pair
     # separation distribution is bimodal -- ~10% of pairs sit within 8 FD
     # bins (genuinely degenerate, no subdivision separates them) and the
@@ -1514,15 +1506,13 @@ class GBSettings(Settings):
     # K=8 cell is 17.4 uHz / 135 FD bins, still far wider than a source's
     # own 3-month frequency extent (~+-2 uHz of Doppler sidebands), so cell
     # membership stays stable under in-model f0 moves; K=16 starts to
-    # approach that scale. 8 is the knee.
+    # approach that scale.
     #
-    # ``GB_CAP_DIVISOR=1`` reproduces the pre-2026-08-15 per-band caps
-    # BIT-IDENTICALLY (the cap grid IS the band grid). Changing this on an
+    # The default is ONE limit per band (the cap grid IS the band grid,
+    # shifted by cap_stagger). Changing this on an
     # existing run requires scripts/fstat_proposal/migrate_gb_cap_grid.py --
     # the resume guard refuses a mismatched store. Env: GB_CAP_DIVISOR.
-    cap_divisor: int = dataclasses.field(
-        default_factory=env_default("GB_CAP_DIVISOR", 8, int)
-    )
+    cap_divisor: int = dataclasses.field(default_factory=env_default("GB_CAP_DIVISOR"))
     # cap_stagger: STAGGER the cap-cell grid against the sub-band grid
     # (user design 2026-08-20, the v5 grid). Interior cap edges shift by
     # half a cell width so NO cap edge coincides with a band edge -- the
@@ -1535,9 +1525,7 @@ class GBSettings(Settings):
     # straddling one band seam; the production setting). Changing it on an
     # existing store is refused by the resume guard -- fresh store only.
     # Env: GB_CAP_STAGGER.
-    cap_stagger: bool = dataclasses.field(
-        default_factory=env_default("GB_CAP_STAGGER", False, bool)
-    )
+    cap_stagger: bool = dataclasses.field(default_factory=env_default("GB_CAP_STAGGER"))
     # cap_overlap_frac: OVERLAP the leaf-cap cells (user design 2026-08-23).
     # Each cap cell's enforcement SPAN widens symmetrically so it shares
     # this fraction of its own width with EACH neighbour: 0.25 gives the
@@ -1556,38 +1544,45 @@ class GBSettings(Settings):
     # Valid range [0, 0.5); 0 (default) is bit-identical to the exact
     # partition. Meaningless at cap_divisor == 1 (forced off there).
     # Env: GB_CAP_OVERLAP_FRAC.
-    cap_overlap_frac: float = dataclasses.field(
-        default_factory=env_default("GB_CAP_OVERLAP_FRAC", 0.0, float)
-    )
+    cap_overlap_frac: float = dataclasses.field(default_factory=env_default("GB_CAP_OVERLAP_FRAC"))
+    # Trust region of the signal heterodyne (GB and VGB in-model steps): its
+    # centre is drawn anew for every block ("random"), or is the source itself
+    # as until the end of 2026 ("start"), which made the posteriors of the
+    # frequency derivative about 10 % too narrow. See
+    # GBSpecialBase._sighet_gate_around.
+    sighet_gate_center: str = dataclasses.field(default_factory=env_default("GB_SIGHET_GATE_CENTER"))
     # Task-b: narrow per-band WDM slabs. Each per-band sub-band-buffer slab
     # spans a few WDM layers centered on the band instead of the full analysis
     # band ``Nf_active``, cutting the dominant buffer memory term by
     # ~Nf_active/slab_Nf. WDM path only (FD is already per-band narrow).
     # Requires the chunked-het backend built with the task-b per-slab origin
     # (the default CUDA/CPU build). Env: GB_WDM_BAND_SLAB_LAYERS.
-    #   0    -> AUTO: band layer span + 2*(leakage + wdm_slab_guard_layers),
-    #           leakage=2 (recommended-Tukey estimate) -> ~band_span + 6. [default]
-    #   N>0  -> EXPLICIT N layers.
+    #   0    -> AUTO [default]: band layer span + 2*(margin +
+    #           wdm_slab_guard_layers). The margin is the larger of 2 layers
+    #           (twice what a recommended-Tukey window needs) and the
+    #           frequency support of a source at the band's upper edge. That is
+    #           5 layers for the long runs, and more for short data.
+    #   N>0  -> EXPLICIT N layers; an N below the frequency support raises.
     #   None -> OFF (full active band; bit-identical to pre-task-b). Not
     #           reachable from the env knob (which casts to int); set it
     #           programmatically (``fit.gb.wdm_band_slab_layers = None``) to
     #           restore the pre-task-b full-band buffers.
     #
-    # AUTO is the default because the full-band slab is the dominant sub-band
+    # A narrow slab is the default because the full-band slab is the dominant sub-band
     # buffer term: a cell spans the whole analysis band (e.g. 180 WDM layers)
-    # when the GB band itself occupies only a few, so AUTO cuts per-cell
+    # when the GB band itself occupies only a few, so a narrow slab cuts per-cell
     # memory by ~Nf_active/slab_Nf (~20x at Nf_active=180) on both the device
     # buffers and the host staging copies in the ACA repack.
     wdm_band_slab_layers: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("GB_WDM_BAND_SLAB_LAYERS", 0, int)
+        default_factory=env_default("GB_WDM_BAND_SLAB_LAYERS")
     )
     # Adjustable guard (extra WDM layers each side) used by the AUTO slab size
-    # (wdm_band_slab_layers=0). Env: GB_WDM_SLAB_GUARD_LAYERS.
-    wdm_slab_guard_layers: int = dataclasses.field(
-        default_factory=env_default("GB_WDM_SLAB_GUARD_LAYERS", 1, int)
-    )
+    # (wdm_band_slab_layers=0). Default 0: the margin above is enough.
+    # Env: GB_WDM_SLAB_GUARD_LAYERS.
+    wdm_slab_guard_layers: int = dataclasses.field(default_factory=env_default("GB_WDM_SLAB_GUARD_LAYERS"))
     # Shared-psd MIRROR for the GB sub-band buffers (2026-09-09). Env:
-    # GB_PSD_SHARED_MIRROR (1/0/true/false/yes/no/on/off). Default OFF.
+    # GB_PSD_SHARED_MIRROR (1/0/true/false/yes/no/on/off). Unset = None = on
+    # wherever the kernels support it, off elsewhere (FD, JAX, old wheel).
     #   False -> every buffer slot stores its own inverse-covariance slab,
     #            copied out of the parent ACA's per-walker psd plane on every
     #            unit fill (3.07 of the 4.09 MB per slot at 1 yr; the
@@ -1600,10 +1595,8 @@ class GBSettings(Settings):
     #            deduplication of copies only, bit-identical by construction.
     #            Requires a GBGPU wheel built against the mirror kernel args
     #            (hard error otherwise; never a silent fallback). WDM-only.
-    # Rollback = unset the env var; no rebuild needed.
-    psd_shared_mirror: bool = dataclasses.field(
-        default_factory=env_default("GB_PSD_SHARED_MIRROR", False, bool)
-    )
+    # GB_PSD_SHARED_MIRROR=0 goes back to the copies; no rebuild needed.
+    psd_shared_mirror: Optional[bool] = dataclasses.field(default_factory=env_default("GB_PSD_SHARED_MIRROR"))
     # Runtime parity gate for the mirror: for the first N unit fills
     # (proposes) of every buffer, every get_ll / swap_ll / F-stat / sig-het
     # setup on that buffer is shadow-checked against the per-slot layout on a
@@ -1611,14 +1604,10 @@ class GBSettings(Settings):
     # per check; a retire line once N is exhausted). 0 = gate off. Meaningful
     # only with psd_shared_mirror=True (logs "disarmed" otherwise).
     # Env: GB_PSD_MIRROR_PARITY_PROPOSES.
-    psd_mirror_parity_proposes: int = dataclasses.field(
-        default_factory=env_default("GB_PSD_MIRROR_PARITY_PROPOSES", 0, int)
-    )
+    psd_mirror_parity_proposes: int = dataclasses.field(default_factory=env_default("GB_PSD_MIRROR_PARITY_PROPOSES"))
     # Rows sampled per parity check (bounds the shadow scratch: rows x 4 MB
     # at 1 yr). Env: GB_PSD_MIRROR_PARITY_ROWS.
-    psd_mirror_parity_rows: int = dataclasses.field(
-        default_factory=env_default("GB_PSD_MIRROR_PARITY_ROWS", 64, int)
-    )
+    psd_mirror_parity_rows: int = dataclasses.field(default_factory=env_default("GB_PSD_MIRROR_PARITY_ROWS"))
     start_freq_ind: Optional[int] = 0  # goes into GPU for start of data stream
     t0: Optional[float] = 0.0
     tdi_setup: Optional[str] = "XYZ" # other options are AET and AE.
@@ -1718,7 +1707,10 @@ class GBSetup(Setup, GBSettings):
         distance basis (production) slot 0 is the distance (kpc), the
         amplitude is derived, and ``(dist, alpha, sin_delta)`` carry the joint
         sky / distance prior (the 3-D Milky Way prior under
-        :attr:`GBSettings.use_galaxy_prior`).
+        :attr:`GBSettings.use_galaxy_prior`). With
+        :attr:`GBSettings.two_group_prior` the priors on ``(f0, Mc)`` and on
+        the ratio are one
+        :class:`~lisatools.sampling.gb_two_groups.TwoGroupPrior`.
 
         Fills, each only when unset: ``transform``
         (:func:`~lisatools.globalfit.stock.erebor.transforms.make_gb_transform_container`),
@@ -1727,7 +1719,7 @@ class GBSetup(Setup, GBSettings):
         ``other_tempering_kwargs`` (``adaptation_time=2, permute=True``),
         ``initialize_kwargs``, ``waveform_kwargs``, ``group_proposal_kwargs``
         (plus its ``setdefault`` keys) and ``search_kwargs``. The ``betas``
-        fallback (a 24-rung ladder with the ``GB_LADDER_*`` env knobs) is
+        fallback (24 rungs at the ratio ``GB_LADDER_RATIO``, default 1.2) is
         never reached on the stock paths, because ``prepare_gb_branch`` /
         ``prepare_vgb_branch`` always fill ``betas`` first (the GB stock
         ladder: ``GB_NTEMPS`` rungs at ratio 1.2 with the top rung pinned to
@@ -1772,6 +1764,12 @@ class GBSetup(Setup, GBSettings):
         _sub_seeds = self._build_sub_seeds(3)
 
         if self.priors is None:
+            if self.two_group_prior and not (
+                    self.use_chirp_mass and self.use_astrophysical_f0_mc_prior):
+                raise ValueError(
+                    "two_group_prior (GB_TWO_GROUP_PRIOR) needs use_chirp_mass and "
+                    "use_astrophysical_f0_mc_prior."
+                )
             if self.use_chirp_mass and self.use_astrophysical_f0_mc_prior:
                 # Joint tuple-key prior on (f0[mHz], Mc[Msol]) from the
                 # heatmap 6-component GMM fit.
@@ -1819,9 +1817,9 @@ class GBSetup(Setup, GBSettings):
                     )
                 if sky_dist is None:
                     sky_dist = ProbDistContainer({
-                        0: uniform_dist(self.dist_lims[0], self.dist_lims[1]),
-                        1: uniform_dist(self.alpha_lims[0], self.alpha_lims[1]),
-                        2: uniform_dist(*np.sort(np.sin(self.delta_lims))),
+                        0: UniformDistribution(self.dist_lims[0], self.dist_lims[1]),
+                        1: UniformDistribution(self.alpha_lims[0], self.alpha_lims[1]),
+                        2: UniformDistribution(*np.sort(np.sin(self.delta_lims))),
                     })
                 priors_gb = {
                     # tuple members get CONSECUTIVE columns by insertion
@@ -1829,17 +1827,30 @@ class GBSetup(Setup, GBSettings):
                     # basis columns (dist->0, alpha->6, sin_delta->7).
                     ("dist", "alpha", "sin_delta"): sky_dist,
                     ("f0", "Mc"): _f0_mc_prior,
-                    "phi0": uniform_dist(self.phi0_lims[0], self.phi0_lims[1]),
-                    "cos_iota": uniform_dist(*np.sort(np.cos(self.iota_lims))),
-                    "psi": uniform_dist(self.psi_lims[0], self.psi_lims[1]),
+                    "phi0": UniformDistribution(self.phi0_lims[0], self.phi0_lims[1]),
+                    "cos_iota": UniformDistribution(*np.sort(np.cos(self.iota_lims))),
+                    "psi": UniformDistribution(self.psi_lims[0], self.psi_lims[1]),
                     # 9th column: r ~ U[-M, M]. Prior defined in the SAMPLING
                     # basis (no in-sampler Jacobian); induced physical prior
                     # at fixed (f0, Mc) is uniform in fdot -- see
                     # McDistFdotAstroQuad.
-                    "fdot_astro_ratio": uniform_dist(
+                    "fdot_astro_ratio": UniformDistribution(
                         -self.fdot_astro_ratio_max, self.fdot_astro_ratio_max
                     ),
                 }
+                if self.two_group_prior:
+                    from lisatools.sampling.gb_two_groups import TwoGroupPrior
+
+                    del priors_gb[("f0", "Mc")], priors_gb["fdot_astro_ratio"]
+                    priors_gb[("f0", "Mc", "fdot_astro_ratio")] = TwoGroupPrior(
+                        _f0_mc_prior.f0_lims_mHz, _f0_mc_prior.mc_lims,
+                        self.fdot_astro_ratio_max,
+                        transferring_share=self.transferring_share,
+                        detached_mc_lims=self.detached_mc_lims,
+                        transferring_mc_lims=self.transferring_mc_lims,
+                        detached_ratio_width=self.detached_ratio_width,
+                        seed=_sub_seeds[0],
+                    )
             elif self.use_chirp_mass:
                 if not self.m_chirp_lims:
                     raise ValueError(
@@ -1847,31 +1858,31 @@ class GBSetup(Setup, GBSettings):
                         "to be set (a two-element [Mc_min, Mc_max] in Msol)."
                     )
                 priors_gb = {
-                    input_basis[0]: uniform_dist(*(np.log(np.asarray(self.A_lims)))),
-                    input_basis[1]: uniform_dist(*(np.asarray(self.f0_lims) * 1e3)),
-                    input_basis[2]: uniform_dist(self.m_chirp_lims[0], self.m_chirp_lims[1]),
-                    input_basis[3]: uniform_dist(self.phi0_lims[0], self.phi0_lims[1]),
+                    input_basis[0]: UniformDistribution(*(np.log(np.asarray(self.A_lims)))),
+                    input_basis[1]: UniformDistribution(*(np.asarray(self.f0_lims) * 1e3)),
+                    input_basis[2]: UniformDistribution(self.m_chirp_lims[0], self.m_chirp_lims[1]),
+                    input_basis[3]: UniformDistribution(self.phi0_lims[0], self.phi0_lims[1]),
                     # cos is DECREASING on [0, pi]: sort defensively.
-                    input_basis[4]: uniform_dist(*np.sort(np.cos(self.iota_lims))),
-                    input_basis[5]: uniform_dist(self.psi_lims[0], self.psi_lims[1]),
-                    input_basis[6]: uniform_dist(self.alpha_lims[0], self.alpha_lims[1]),
-                    input_basis[7]: uniform_dist(*np.sort(np.sin(self.delta_lims))),
+                    input_basis[4]: UniformDistribution(*np.sort(np.cos(self.iota_lims))),
+                    input_basis[5]: UniformDistribution(self.psi_lims[0], self.psi_lims[1]),
+                    input_basis[6]: UniformDistribution(self.alpha_lims[0], self.alpha_lims[1]),
+                    input_basis[7]: UniformDistribution(*np.sort(np.sin(self.delta_lims))),
                 }
             else:
                 priors_gb = {
-                    input_basis[0]: uniform_dist(*(np.log(np.asarray(self.A_lims)))),
-                    input_basis[1]: uniform_dist(*(np.asarray(self.f0_lims) * 1e3)),  # AmplitudeFrequencySNRPrior(rho_star, frequency_prior, L, Tobs, fd=fd),  # use sangria as a default
-                    input_basis[2]: uniform_dist(self.fdot_lims[0], self.fdot_lims[1]),
-                    input_basis[3]: uniform_dist(self.phi0_lims[0], self.phi0_lims[1]),
+                    input_basis[0]: UniformDistribution(*(np.log(np.asarray(self.A_lims)))),
+                    input_basis[1]: UniformDistribution(*(np.asarray(self.f0_lims) * 1e3)),  # AmplitudeFrequencySNRPrior(rho_star, frequency_prior, L, Tobs, fd=fd),  # use sangria as a default
+                    input_basis[2]: UniformDistribution(self.fdot_lims[0], self.fdot_lims[1]),
+                    input_basis[3]: UniformDistribution(self.phi0_lims[0], self.phi0_lims[1]),
                     # cos is DECREASING on [0, pi]: cos(iota_lims) comes out
                     # (max, min), so sort into increasing order before handing
-                    # it to uniform_dist -- never rely on the dist silently
+                    # it to UniformDistribution -- never rely on the dist silently
                     # swapping reversed bounds. (Same defensive sort on the
                     # sin(delta) line even though sin is increasing there.)
-                    input_basis[4]: uniform_dist(*np.sort(np.cos(self.iota_lims))),
-                    input_basis[5]: uniform_dist(self.psi_lims[0], self.psi_lims[1]),
-                    input_basis[6]: uniform_dist(self.alpha_lims[0], self.alpha_lims[1]),
-                    input_basis[7]: uniform_dist(*np.sort(np.sin(self.delta_lims))),
+                    input_basis[4]: UniformDistribution(*np.sort(np.cos(self.iota_lims))),
+                    input_basis[5]: UniformDistribution(self.psi_lims[0], self.psi_lims[1]),
+                    input_basis[6]: UniformDistribution(self.alpha_lims[0], self.alpha_lims[1]),
+                    input_basis[7]: UniformDistribution(*np.sort(np.sin(self.delta_lims))),
                 }
 
             _gb_prior = ProbDistContainer(priors_gb)
@@ -1886,70 +1897,10 @@ class GBSetup(Setup, GBSettings):
             self.priors = {"gb": _gb_prior}
 
         if self.betas is None:
-            # TODO check: keep/remove/document -- unreachable on stock paths; GB_LADDER_* inert
-            # snrs_ladder = np.array(
-            #     [1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 7.5, 10.0,
-            #      15.0, 20.0, 35.0, 50.0, 75.0, 125.0, 250.0, 5e2]
-            # )
-            ntemps_pe = 24 # len(snrs_ladder)
-            # betas =  1 / snrs_ladder ** 2  # make_ladder(ndim * 10, Tmax=5e6, ntemps=ntemps_pe)
-            #
-            # TWO-SLOPE LADDER (user ruling 2026-09-27). Defaults below
-            # reproduce the historical single-slope ladder EXACTLY
-            # (ratio 1.2 throughout, last rung pinned to 1e-4), so nothing
-            # changes for any run that does not set the knobs.
-            #
-            # WHY A SECOND SLOPE IS AVAILABLE. Measured on 6mo v9 job 650:
-            # adjacent-rung swap acceptance climbs monotonically 31.2%
-            # (T0-T1) -> 71.1% (T20-T21), i.e. the hot half is spaced far
-            # too FINELY -- replica exchange wants ~20-30%, so rungs
-            # T10-T22 buy 60-71% where 30% would do. Then T22 (beta
-            # 1.765e-2, T=55.3) jumps straight to the pinned T23 (beta
-            # 1e-4, T=10,000), a 176x gap, and that rung holds 64.5
-            # sources/walker against T22's 933 -- 93% shed -- and couples
-            # at 15.4%. The 3mo run measured the same cliff at 181x with
-            # 95.8% shed.
-            #
-            # Fitting sources/walker against ln(T) over T0..T22 gives
-            # ``2284 - 313*ln(T)``, which reaches zero near T ~ 1460. The
-            # hottest working rung is T=55, so roughly a factor of 26 of
-            # USABLE temperature is skipped before the pinned rung
-            # overshoots it by 7x. Spending the hot half's excess
-            # acceptance on range closes both gaps at once.
-            #
-            #   GB_LADDER_RATIO       cold-half ratio           (1.2)
-            #   GB_LADDER_HOT_RATIO   hot-half ratio, 0 = off   (0 -> same)
-            #   GB_LADDER_HOT_FROM    first rung of the hot half (10)
-            #   GB_LADDER_PIN_LAST    beta for the top rung, 0 = leave it
-            #                         on the geometric progression (1e-4)
-            #
-            # ⚠ A RESUME IGNORES ALL OF THIS. ``band_temps`` lives in the
-            # store and ``initialize_band_information`` restores it, so
-            # changing these knobs only affects a run that starts fresh or
-            # whose store has had its ladder migrated. The launcher's
-            # LADDER PREFLIGHT compares the rung COUNT, not the values, so
-            # a value change is otherwise a silent no-op.
-            def _env_f(name, default):
-                try:
-                    return float(os.environ.get(name, "") or default)
-                except ValueError:
-                    return float(default)
-
-            _ratio = _env_f("GB_LADDER_RATIO", 1.2)
-            _hot_ratio = _env_f("GB_LADDER_HOT_RATIO", 0.0)
-            _hot_from = int(_env_f("GB_LADDER_HOT_FROM", 10))
-            _pin_last = _env_f("GB_LADDER_PIN_LAST", 1e-4)
-
-            if _hot_ratio > 0.0 and 0 < _hot_from < ntemps_pe:
-                _steps = np.zeros(ntemps_pe)
-                _steps[1:_hot_from + 1] = np.log(_ratio)
-                _steps[_hot_from + 1:] = np.log(_hot_ratio)
-                betas = np.exp(-np.cumsum(_steps))
-            else:
-                betas = 1 / _ratio ** np.arange(ntemps_pe)
-            if _pin_last > 0.0:
-                betas[-1] = _pin_last
-            self.betas = betas
+            # Only for a block that is set up by itself: the ready-made fits fill ``betas``
+            # before (``gb_no_fg.default_gb_ladder``), with these numbers for 24 temperatures.
+            self.betas = 1 / env_resolve("GB_LADDER_RATIO") ** np.arange(24)
+            self.betas[-1] = 1e-4
 
         if self.other_tempering_kwargs is None:
             self.other_tempering_kwargs = dict(adaptation_time=2, permute=True)
@@ -1969,7 +1920,6 @@ class GBSetup(Setup, GBSettings):
             self.waveform_kwargs = dict(
                 dt=self.dt,
                 T=self.Tobs,
-                use_c_implementation=True,
                 oversample=self.oversample,
                 start_freq_ind=self.start_freq_ind,
                 tdi_channel_setup=self.tdi_setup,
@@ -1994,7 +1944,7 @@ class GBSetup(Setup, GBSettings):
         # Shared-psd mirror + its parity gate (plumbed like the slab knobs:
         # move ctor kwargs -> BandSorter -> SubBandBuffer).
         self.group_proposal_kwargs.setdefault(
-            "psd_shared_mirror", bool(self.psd_shared_mirror)
+            "psd_shared_mirror", self.psd_shared_mirror
         )
         self.group_proposal_kwargs.setdefault(
             "psd_mirror_parity_proposes", int(self.psd_mirror_parity_proposes)
@@ -2003,7 +1953,7 @@ class GBSetup(Setup, GBSettings):
             "psd_mirror_parity_rows", int(self.psd_mirror_parity_rows)
         )
         # Band-unit stride for the concurrent sub-band scheduling
-        # (GB_BAND_UNIT_STRIDE; default 2 = legacy parity, bit-identical).
+        # (GB_BAND_UNIT_STRIDE; 2 = legacy parity).
         # Flows to every GBSpecial* move as the ``band_units`` ctor kwarg.
         self.group_proposal_kwargs.setdefault(
             "band_units", int(getattr(self, "band_unit_stride", 2))

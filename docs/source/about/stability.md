@@ -65,6 +65,8 @@ We drop old versions as [SPEC 0](https://scientific-python.org/specs/spec-0000/)
 scientific Python projects suggests, and not earlier: a version of Python three years after it
 came out, a version of NumPy after two. This happens in a minor release, never in a patch.
 
+The page [Validation](validation.md) says what has been tested against what.
+
 ## Not covered
 
 - **Numbers.** Results may change when an error is corrected or a method becomes more accurate.

@@ -20,7 +20,7 @@ page (:mod:`lisatools.globalfit.monitor._short`).
 from __future__ import annotations
 
 import io
-import os
+from ...utils.env_register import read_env
 
 __all__ = ["shrink_png"]
 
@@ -40,7 +40,7 @@ def shrink_png(raw: bytes) -> bytes:
         (also when ``GF_MONITOR_PNG_QUANTIZE`` is ``0`` / ``false`` / ``no``
         / ``off``, or Pillow fails).
     """
-    if os.environ.get("GF_MONITOR_PNG_QUANTIZE", "1").strip() in ("0", "false", "no", "off"):
+    if read_env("GF_MONITOR_PNG_QUANTIZE").strip() in ("0", "false", "no", "off"):
         return raw
     try:
         from PIL import Image

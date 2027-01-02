@@ -88,9 +88,9 @@ integer in the h5 and stops there -- but after a rewind all three are stale:
   fails the resume-readability check. A single unlucky read would therefore
   silently promote the pre-rewind chain and UNDO the rewind, with the run
   carrying on from it.
-* ``--reset-midit`` removes ``<base>_midit_checkpoint.pkl``
-  (:func:`lisatools.globalfit.midit_checkpoint.checkpoint_path`), which
-  holds mid-iteration state captured before the rewind.
+* ``--reset-midit`` removes ``<base>_midit_checkpoint.pkl`` (written by
+  lisatools before 2.0, ignored since), which holds mid-iteration state
+  captured before the rewind.
 * ``--reset-fstat`` moves the run directory's ``gb_fstat_fit/`` aside.
   ``reset_recipe_stage.py`` deliberately KEEPS this cache -- "that is the
   expensive part of a run and there is no reason to pay for it twice" --
@@ -759,7 +759,7 @@ def sidecar_paths(store):
     return {
         # hdfbackend.py::_atomic_backup_copy / _maybe_promote_backup
         "backup": base + "_running_backup_copy.h5",
-        # midit_checkpoint.checkpoint_path
+        # written by lisatools before 2.0
         "midit": base + "_midit_checkpoint.pkl",
         # recipe.py: dirname(main_file_path) / "gb_fstat_fit"
         "fstat": os.path.join(os.path.dirname(os.path.abspath(store)),

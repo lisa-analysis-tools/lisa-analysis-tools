@@ -1,138 +1,139 @@
-"""Opt-in, device-synced stage timing for hot evaluation paths.
+"""How long the named stages of a computation take: ``with stage("name"): ...``.
 
-cProfile is a poor tool for these paths: GPU kernels are asynchronous, so the
-cost lands on whichever python frame next synchronizes, and python-heavy frames
-are inflated ~3x by the profiler itself. These helpers accumulate wall time with
-an explicit device sync at each stage boundary instead.
+The timer itself is :mod:`gpubackendtools.stagetimer`, the same for every package of the family.
+Import its names from here or from there. This module adds where lisatools takes the switch from:
 
-Off by default (near-zero overhead); enable with ``MBHTDIONFLY_TIMING=1`` (any value other
-than ``"0"``, read once at import). Dump with :func:`report_timing`; when enabled the report is
-also printed at interpreter exit and on SIGTERM / SIGINT. Used by the TDI-on-the-fly response
-(:mod:`lisatools.response.tdionfly`).
+- A global fit sets it from ``general.stage_timing`` when it starts, or else from the environment
+  setting ``GF_STAGE_TIMING``.
+- In a script without a global fit the first stage reads the same setting, unless the script has
+  called :func:`set_mode`. The table is then also printed when a queue stops the script.
 
-Module state: ``TIMING`` (the switch), ``TIMERS`` (``{stage name: seconds}``) and
-``TIMER_COUNTS`` (``{stage name: calls}``), process-global.
+``GF_STAGE_TIMING`` is ``off`` (the default), ``on`` (the time on the host) or ``exact`` (every
+stage waits for the GPUs, so that it carries the time of its own kernels). The results are the same
+for all three. The four settings that there were before still work, see
+:func:`mode_from_environment`.
+
+Written by Maria Rosell for the TDI-on-the-fly response
+(:mod:`lisatools.response.tdionfly`), and later made the timer of the whole family.
+
+Example:
+    >>> from lisatools.utils.stagetimer import report, set_mode, stage
+    >>> set_mode("on")
+    >>> with stage("build"):
+    ...     x = sum(range(10))
+    >>> "build" in report()
+    True
+    >>> set_mode("off")
 """
 
 import os
-import time
-from collections import defaultdict
+import warnings
 
-import numpy as np
+from gpubackendtools import stagetimer as _timer
+from gpubackendtools.stagetimer import (
+    MODES,
+    StageTimer,
+    add,
+    get_mode,
+    report,
+    report_on_sigterm,
+    reset,
+    set_devices,
+    set_first_mode,
+    set_mode,
+    stage,
+    summary,
+    wait,
+)
+from lisatools.utils.env_register import read_env
 
-TIMING: bool = os.environ.get("MBHTDIONFLY_TIMING", "0") != "0"
-TIMERS: dict = defaultdict(float)
-TIMER_COUNTS: dict = defaultdict(int)
+__all__ = [
+    "MODES",
+    "StageTimer",
+    "add",
+    "get_mode",
+    "mode_from_environment",
+    "report",
+    "report_on_sigterm",
+    "reset",
+    "set_devices",
+    "set_mode",
+    "stage",
+    "summary",
+    "wait",
+]
 
 
-def _sync(xp) -> None:
-    """Synchronize the current CUDA device when ``xp`` is not numpy; swallow any failure."""
-    if xp is not np:
-        try:
-            xp.cuda.runtime.deviceSynchronize()
-        except Exception:
-            pass
+def mode_from_environment() -> str:
+    """The value of ``GF_STAGE_TIMING``, or what the earlier settings stand for.
 
+    There was one setting for each of four timers. They are now other names for the one switch, and
+    deprecated. Without ``GF_STAGE_TIMING``, the strongest of them counts:
 
-class stage:
-    """Context manager accumulating device-synced wall time into ``TIMERS``.
+    - ``GF_MOVE_TIMING=1`` is ``on``;
+    - ``GF_MOVE_TIMING_SYNC=1`` together with it, ``GB_PROP_TIMING_SYNC=1`` or ``all``, and
+      ``MBHTDIONFLY_TIMING=1`` are ``exact``.
 
-    When ``TIMING`` is on, syncs the device on enter and exit and adds the elapsed wall time
-    to ``TIMERS[name]`` (and one call to ``TIMER_COUNTS[name]``). When off it does nothing.
-    Exceptions propagate.
-
-    Args:
-        name: Accumulator name.
-        xp (module): Array module used to pick the sync (``numpy`` skips it).
-
-    Example:
-        >>> import numpy as np
-        >>> from lisatools.utils.stagetimer import stage
-        >>> with stage("build", np):
-        ...     x = np.ones(4)
+    Raises:
+        ValueError: ``GF_STAGE_TIMING`` has another value than the three.
     """
+    mode = read_env("GF_STAGE_TIMING", "").strip().lower()
+    if mode:
+        if mode not in MODES:
+            raise ValueError(f"GF_STAGE_TIMING is one of {', '.join(MODES)}, not {mode!r}")
+        return mode
 
-    __slots__ = ("name", "xp", "t0")
+    no = ("", "0", "off", "false")
+    moves = read_env("GF_MOVE_TIMING") == "1"
+    earlier = {
+        "GF_MOVE_TIMING": "on" if moves else None,
+        "GF_MOVE_TIMING_SYNC": (
+            "exact" if moves and read_env("GF_MOVE_TIMING_SYNC") == "1" else None
+        ),
+        "GB_PROP_TIMING_SYNC": (
+            "exact"
+            if read_env("GB_PROP_TIMING_SYNC").strip().lower() not in no
+            else None
+        ),
+        "MBHTDIONFLY_TIMING": (
+            "exact" if read_env("MBHTDIONFLY_TIMING").strip() not in no else None
+        ),
+    }
+    earlier = {name: mode for name, mode in earlier.items() if mode is not None}
+    if not earlier:
+        return "off"
+    mode = "exact" if "exact" in earlier.values() else "on"
+    warnings.warn(
+        f"{', '.join(earlier)}: use GF_STAGE_TIMING={mode} instead. There is one switch for all "
+        "timers; the old names still work for now.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    return mode
 
-    def __init__(self, name: str, xp):
-        self.name = name
-        self.xp = xp
 
-    def __enter__(self):
-        if TIMING:
-            _sync(self.xp)
-            self.t0 = time.perf_counter()
-        return self
+def _first_mode() -> str:
+    """For a script without a global fit: read the environment at the first stage."""
+    mode = mode_from_environment()
+    if mode != "off":
+        report_on_sigterm()
+    return mode
 
-    def __exit__(self, *exc):
-        if TIMING:
-            _sync(self.xp)
-            TIMERS[self.name] += time.perf_counter() - self.t0
-            TIMER_COUNTS[self.name] += 1
-        return False
+
+set_first_mode(_first_mode)
+
+
+# The names of the first version of this module
 
 
 def record(name: str, dt: float) -> None:
-    """Add ``dt`` seconds to the ``name`` accumulator (already synced)."""
-    TIMERS[name] += dt
-    TIMER_COUNTS[name] += 1
-
-
-def _atexit_report() -> None:  # pragma: no cover - diagnostic only
-    """Print :func:`report_timing` (registered with ``atexit`` when ``TIMING`` is on)."""
-    print("\n" + report_timing(), flush=True)
-
-
-def _signal_report(signum, frame) -> None:  # pragma: no cover - diagnostic only
-    """Dump on SIGTERM/SIGINT.
-
-    Slurm sends SIGTERM before SIGKILL at walltime; without this a job that
-    runs out of time loses the whole accumulated report, since atexit does not
-    run on an uncaught fatal signal. After printing, restores the default handler and
-    re-sends the signal to this process.
-    """
-    print(f"\n[stagetimer] signal {signum} -- dumping accumulated timers",
-          flush=True)
-    print(report_timing(), flush=True)
-    signal.signal(signum, signal.SIG_DFL)
-    os.kill(os.getpid(), signum)
-
-
-if TIMING:
-    import atexit
-    import signal
-
-    atexit.register(_atexit_report)
-    for _sig in (signal.SIGTERM, signal.SIGINT):
-        try:
-            signal.signal(_sig, _signal_report)
-        except (ValueError, OSError):
-            pass  # not on the main thread / not supported here
+    """Earlier name of :func:`add`."""
+    add(name, dt)
 
 
 def report_timing(reset: bool = False) -> str:
-    """Return a human-readable dump of the accumulated stage timers.
-
-    One line per stage, sorted by total time: seconds, percent of the ``"total"`` stage (or
-    of the sum of all stages when there is none), call count, seconds per call.
-
-    Args:
-        reset: Clear ``TIMERS`` and ``TIMER_COUNTS`` after formatting. Default ``False``.
-
-    Returns:
-        str: The report, or a one-line "no data" message when nothing was recorded.
-    """
-    if not TIMERS:
-        return "stage timing: no data (set MBHTDIONFLY_TIMING=1)"
-    total = TIMERS.get("total") or sum(TIMERS.values())
-    lines = ["stage timing (device-synced wall seconds):"]
-    for name, val in sorted(TIMERS.items(), key=lambda kv: -kv[1]):
-        n = TIMER_COUNTS[name]
-        lines.append(
-            f"  {name:<30s} {val:9.2f} s  {100 * val / total:5.1f}%  "
-            f"{n:6d} calls  {val / max(n, 1):8.4f} s/call"
-        )
+    """Earlier name of :func:`report`; ``reset`` calls :func:`reset` afterwards."""
+    text = report()
     if reset:
-        TIMERS.clear()
-        TIMER_COUNTS.clear()
-    return "\n".join(lines)
+        _timer.reset()
+    return text

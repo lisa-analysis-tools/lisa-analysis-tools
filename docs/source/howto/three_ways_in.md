@@ -6,8 +6,6 @@ through all three.
 
 The global fit is experimental, and this interface will change.
 
-> **Code on this page.** Every block was run in this order on 30 December 2026, on a laptop CPU.
-
 | Way | Your sampler is | Take it when |
 |---|---|---|
 | 1. A basic branch | a function, called at every iteration | you want a source sampled, together with the others |
@@ -72,6 +70,11 @@ def metropolis(model, state):
     return state, accepted
 ```
 
+**The size of the steps** decides how well this samples. Change one parameter at a time until `view.log_like` is
+lower by one half: the change is a good step, or a little too large if the parameters depend on each other. Count
+the accepted steps. Between a fifth and a half of them is good. If it is one in a hundred, the chain hardly moves,
+and its spread means nothing.
+
 The view does the bookkeeping of one branch:
 
 | Call | What you get |
@@ -93,7 +96,7 @@ from lisatools.globalfit.stock import erebor
 
 
 def make_fit(folder, moves):
-    fit = erebor.blank(nwalkers=4, ntemps=1, file_store_dir=folder,
+    fit = erebor.blank(nwalkers=4, ntemps=1, min_freq=1e-3, file_store_dir=folder,
                        make_diagnostic_plots=False)
     fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=line_template,
                    injection=TRUTH[None, :], moves=moves)

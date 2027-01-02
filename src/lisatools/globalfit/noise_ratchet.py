@@ -78,13 +78,13 @@ the junk indicators (birth truth-partner fraction, power share per band).
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from logging import getLogger
 
 import numpy as np
 
 from .moves.globalfitmove import GFCombineMove
+from ..utils.env_register import default_of, read_env
 
 logger = getLogger(__name__)
 
@@ -106,7 +106,9 @@ GALFOR_LOG10_COLUMNS = (0, 1, 3, 4)
 #: The broad nudge: amplitude -0.05 dex, knee -0.10 dex, transition width
 #: -0.15 dex; alpha and the exponential roll-off untouched. See STEP SIZE in
 #: the module docstring for why these and not smaller.
-GALFOR_RATCHET_DEFAULT_DELTA = np.array([-0.05, -0.10, 0.0, 0.0, -0.15])
+GALFOR_RATCHET_DEFAULT_DELTA = np.array([
+    default_of("GALFOR_RATCHET_DLOG10_AMP"), default_of("GALFOR_RATCHET_DLOG10_FK"), 0.0, 0.0,
+    default_of("GALFOR_RATCHET_DLOG10_F2")])
 
 _ACTIONS = ("nudge", "hold", "release")
 _TRUE = ("1", "true", "True", "yes", "on")
@@ -175,22 +177,22 @@ class RatchetSchedule:
         return "hold" if p < self.hold else "release"
 
 
-def _env_int(name: str, default: int) -> int:
-    """Env var ``name`` as an int; unset or blank -> ``default``; malformed raises ValueError."""
-    raw = os.environ.get(name, "").strip()
+def _env_int(name: str) -> int:
+    """Env var ``name`` as an int; unset or blank -> its default; malformed raises ValueError."""
+    raw = read_env(name, "").strip()
     if raw == "":
-        return int(default)
+        return int(default_of(name))
     try:
         return int(raw)
     except ValueError:
         raise ValueError(f"{name}={raw!r} is not an integer.") from None
 
 
-def _env_float(name: str, default: float) -> float:
-    """Env var ``name`` as a float; unset or blank -> ``default``; malformed raises ValueError."""
-    raw = os.environ.get(name, "").strip()
+def _env_float(name: str) -> float:
+    """Env var ``name`` as a float; unset or blank -> its default; malformed raises ValueError."""
+    raw = read_env(name, "").strip()
     if raw == "":
-        return float(default)
+        return float(default_of(name))
     try:
         return float(raw)
     except ValueError:
@@ -221,18 +223,18 @@ def ratchet_from_env():
         ValueError: A ratchet knob is not an integer, or a count is < 1
             (from :class:`RatchetSchedule`).
     """
-    if os.environ.get("GALFOR_RATCHET", "0").strip() not in _TRUE:
+    if read_env("GALFOR_RATCHET").strip() not in _TRUE:
         return None
     return RatchetSchedule(
-        hold=_env_int("GALFOR_RATCHET_HOLD", 3),
-        release=_env_int("GALFOR_RATCHET_RELEASE", 2),
+        hold=_env_int("GALFOR_RATCHET_HOLD"),
+        release=_env_int("GALFOR_RATCHET_RELEASE"),
         # TWO nudges by default (user ruling 2026-09-30, "do at least 2
         # cycles for now"); see STEP SIZE in the module docstring for what the
         # second one does to a fit that did not climb back. With
         # GALFOR_RATCHET_MIN_GAIN set this is a CEILING: the data-driven stop
         # (min_gain_from_env) ends the ratcheting earlier.
-        cycles=_env_int("GALFOR_RATCHET_CYCLES", 2),
-        release_first=os.environ.get("GALFOR_RATCHET_RELEASE_FIRST", "0").strip() in _TRUE,
+        cycles=_env_int("GALFOR_RATCHET_CYCLES"),
+        release_first=read_env("GALFOR_RATCHET_RELEASE_FIRST").strip() in _TRUE,
     )
 
 
@@ -250,7 +252,7 @@ def min_gain_from_env() -> float:
     stage ends on its ordinary per-band shut-off rule. 0 (the default) keeps
     the schedule alone in charge.
     """
-    v = _env_float("GALFOR_RATCHET_MIN_GAIN", 0.0)
+    v = _env_float("GALFOR_RATCHET_MIN_GAIN")
     if v < 0:
         raise ValueError(f"GALFOR_RATCHET_MIN_GAIN={v} must be >= 0 (0 = off).")
     return v
@@ -280,7 +282,7 @@ STOP_RULES = ("galfor", "gain", "off")
 # TODO check: keep/remove/document -- galfor ratchet dropped 2026-10-03; the driver calls it only when ratchet_from_env() is not None (GALFOR_RATCHET=0 in 9mo/12mo)
 def stop_rule_from_env() -> str:
     """``GALFOR_RATCHET_STOP_RULE`` lower-cased, default ``"galfor"``; must be in STOP_RULES."""
-    raw = (os.environ.get("GALFOR_RATCHET_STOP_RULE", "galfor").strip().lower() or "galfor")
+    raw = (read_env("GALFOR_RATCHET_STOP_RULE").strip().lower() or default_of("GALFOR_RATCHET_STOP_RULE"))
     if raw not in STOP_RULES:
         raise ValueError(
             f"GALFOR_RATCHET_STOP_RULE={raw!r}: expected one of {STOP_RULES}.")
@@ -296,7 +298,7 @@ def min_drop_from_env() -> float:
     nudge/release pair moved the released curve by 4-6 % at 3-5 mHz and the
     second by ~2 % (walker-median 1.8 %), so 1 % is "no longer stepping".
     """
-    v = _env_float("GALFOR_RATCHET_MIN_DROP", 0.01)
+    v = _env_float("GALFOR_RATCHET_MIN_DROP")
     if not 0.0 < v < 1.0:
         raise ValueError(f"GALFOR_RATCHET_MIN_DROP={v} must lie in (0, 1) (a fraction).")
     return v
@@ -305,7 +307,7 @@ def min_drop_from_env() -> float:
 # TODO check: keep/remove/document -- galfor ratchet dropped 2026-10-03; the driver calls it only when ratchet_from_env() is not None (GALFOR_RATCHET=0 in 9mo/12mo)
 def drop_band_from_env() -> tuple:
     """``GALFOR_RATCHET_DROP_BAND``: ``f_lo,f_hi`` in Hz for the 'galfor' rule (3e-3,5e-3)."""
-    raw = os.environ.get("GALFOR_RATCHET_DROP_BAND", "").strip()
+    raw = read_env("GALFOR_RATCHET_DROP_BAND", "").strip()
     if not raw:
         return (3e-3, 5e-3)
     parts = [p.strip() for p in raw.replace(";", ",").split(",") if p.strip()]
@@ -353,9 +355,9 @@ def nudge_delta_from_env() -> np.ndarray:
     are never shifted. Shape ``(5,)``.
     """
     d = np.array(GALFOR_RATCHET_DEFAULT_DELTA, copy=True)
-    d[0] = _env_float("GALFOR_RATCHET_DLOG10_AMP", d[0])
-    d[1] = _env_float("GALFOR_RATCHET_DLOG10_FK", d[1])
-    d[4] = _env_float("GALFOR_RATCHET_DLOG10_F2", d[4])
+    d[0] = _env_float("GALFOR_RATCHET_DLOG10_AMP")
+    d[1] = _env_float("GALFOR_RATCHET_DLOG10_FK")
+    d[4] = _env_float("GALFOR_RATCHET_DLOG10_F2")
     return d
 
 
