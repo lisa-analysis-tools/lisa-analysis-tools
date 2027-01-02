@@ -25,11 +25,11 @@ def check(level="all", keep=None) -> int:
     Under ``mpiexec`` with as many ranks as the run. The rank that makes the status page (``GF_MONITOR_RANK=1``)
     has nothing to do here, and leaves.
     """
-    from lisatools.globalfit.check import check_fit
-
-    seed_environment()
+    seed_environment()      # before anything reads it
     if _env_flag("COMBINED_SMOKE"):
         _apply_smoke_defaults()
+    from lisatools.globalfit.check import check_fit
+
     try:
         from mpi4py import MPI
     except (ImportError, RuntimeError):     # RuntimeError: there is no MPI library
