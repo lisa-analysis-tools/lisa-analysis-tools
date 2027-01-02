@@ -162,10 +162,10 @@ T interp(const T *input, int h, int d, double e, double norm, const double *E_ar
 
 CUDA_KERNEL
 void TDI_delay(double *delayed_links, double *input_links, int num_inputs, int num_delays, double *t_arr,
-               int order, double sampling_frequency, int buffer_integer, double *A_in, double deps, int num_A, double *E_in, int tdi_start_ind, Orbits *orbits_in, TDIConfig *tdi_config_in, double *t0_arr, int batch_size)
+               int order, double sampling_frequency, int buffer_integer, double *A_in, double deps, int num_A, double *E_in, int tdi_start_ind, KERNEL_OBJECT Orbits orbits_in, KERNEL_OBJECT TDIConfig tdi_config_in, double *t0_arr, int batch_size)
 {
-    Orbits orbits = *orbits_in;
-    TDIConfig tdi_config = *tdi_config_in;
+    Orbits &orbits = *in_place(orbits_in);
+    TDIConfig &tdi_config = *in_place(tdi_config_in);
 
     int batch_ind;
 #ifdef __CUDACC__
@@ -396,40 +396,14 @@ void LISAResponse::get_tdi_delays(double *delayed_links, double *input_links, in
 
     dim3 gridDim(num_blocks, tdi_config->num_units, batch_size);
 
-    Orbits *orbits_gpu;
-
-    if (run_async){
-        gpuErrchk(cudaMallocAsync(&orbits_gpu, sizeof(Orbits), cudaStreamDefault));
-        gpuErrchk(cudaMemcpyAsync(orbits_gpu, orbits, sizeof(Orbits), cudaMemcpyHostToDevice, cudaStreamDefault));
-    }
-    else{
-        gpuErrchk(cudaMalloc(&orbits_gpu, sizeof(Orbits)));
-        gpuErrchk(cudaMemcpy(orbits_gpu, orbits, sizeof(Orbits), cudaMemcpyHostToDevice));  
-    }
-
-    TDIConfig *tdi_config_gpu;
-
-    if (run_async){
-        gpuErrchk(cudaMallocAsync(&tdi_config_gpu, sizeof(TDIConfig), cudaStreamDefault));
-        gpuErrchk(cudaMemcpyAsync(tdi_config_gpu, tdi_config, sizeof(TDIConfig), cudaMemcpyHostToDevice, cudaStreamDefault));
-    }
-    else{
-        gpuErrchk(cudaMalloc(&tdi_config_gpu, sizeof(TDIConfig)));
-        gpuErrchk(cudaMemcpy(tdi_config_gpu, tdi_config, sizeof(TDIConfig), cudaMemcpyHostToDevice));
-    }
-
     // printf("RUNNING: %d\n", i);
     TDI_delay<<<gridDim, NUM_THREADS_RESPONSE>>>(delayed_links, input_links, num_inputs, num_delays, t_arr,
-                                        order, sampling_frequency, buffer_integer, A_in, deps, num_A, E_in, tdi_start_ind, orbits_gpu, tdi_config_gpu, t0_arr, batch_size);
+                                        order, sampling_frequency, buffer_integer, A_in, deps, num_A, E_in, tdi_start_ind, *orbits, *tdi_config, t0_arr, batch_size);
     if (run_async){
         gpuErrchk(cudaGetLastError());
-        gpuErrchk(cudaFreeAsync(orbits_gpu, cudaStreamDefault));
-        gpuErrchk(cudaFreeAsync(tdi_config_gpu, cudaStreamDefault));
     }else{
         cudaDeviceSynchronize();
         gpuErrchk(cudaGetLastError());
-        gpuErrchk(cudaFree(orbits_gpu));
-        gpuErrchk(cudaFree(tdi_config_gpu));
     }
 
 
@@ -438,7 +412,7 @@ void LISAResponse::get_tdi_delays(double *delayed_links, double *input_links, in
         TDI_delay(delayed_links + batch_ind * 3 * num_delays,
                   input_links   + batch_ind * NLINKS * num_inputs,
                   num_inputs, num_delays, t_arr,
-                  order, sampling_frequency, buffer_integer, A_in, deps, num_A, E_in, tdi_start_ind, orbits, tdi_config,
+                  order, sampling_frequency, buffer_integer, A_in, deps, num_A, E_in, tdi_start_ind, *orbits, *tdi_config,
                   t0_arr + batch_ind, 1);
     }
 #endif
@@ -449,7 +423,7 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
               int num_delays,
               cmplx *input_in, int num_inputs, int order, double sampling_frequency,
               int buffer_integer, double *A_in, double deps, int num_A, double *E_in, int projections_start_ind,
-              Orbits *orbits_in, double *t0_arr, int batch_size)
+              KERNEL_OBJECT Orbits orbits_in, double *t0_arr, int batch_size)
 {
     int batch_ind;
 #ifdef __CUDACC__
@@ -509,7 +483,7 @@ void response(double *y_gw, double *t_data, double *k_in, double *u_in, double *
     }
     CUDA_SYNC_THREADS;
 
-    Orbits orbits = *orbits_in;
+    Orbits &orbits = *in_place(orbits_in);
     for (int i = start; i < NLINKS; i += increment)
     {
         link_space_craft_rec[i] = orbits.sc_r[i];
@@ -705,17 +679,6 @@ void LISAResponse::get_response(double *y_gw, double *t_data, double *k_in, doub
     int num_delays_here = (num_delays - 2 * projections_start_ind);
     int num_blocks = std::ceil((num_delays_here + NUM_THREADS_RESPONSE - 1) / NUM_THREADS_RESPONSE);
 
-    // copy self to GPU
-    Orbits *orbits_gpu;
-    if (run_async){
-        gpuErrchk(cudaMallocAsync(&orbits_gpu, sizeof(Orbits), cudaStreamDefault));
-        gpuErrchk(cudaMemcpyAsync(orbits_gpu, orbits, sizeof(Orbits), cudaMemcpyHostToDevice, cudaStreamDefault));
-    }
-    else{
-        gpuErrchk(cudaMalloc(&orbits_gpu, sizeof(Orbits)));
-        gpuErrchk(cudaMemcpy(orbits_gpu, orbits, sizeof(Orbits), cudaMemcpyHostToDevice));  
-    }
-
     dim3 gridDim(num_blocks, 1, batch_size);
 
     // printf("RUNNING: %d\n", i);
@@ -723,16 +686,13 @@ void LISAResponse::get_response(double *y_gw, double *t_data, double *k_in, doub
                                        num_delays,
                                        input_in, num_inputs, order, sampling_frequency, buffer_integer,
                                        A_in, deps, num_A, E_in, projections_start_ind,
-                                       orbits_gpu, t0_arr, batch_size);
+                                       *orbits, t0_arr, batch_size);
     
     if (run_async){
         gpuErrchk(cudaGetLastError());
-        gpuErrchk(cudaFreeAsync(orbits_gpu, cudaStreamDefault));
     }else{
         cudaDeviceSynchronize();
         gpuErrchk(cudaGetLastError());
-
-        gpuErrchk(cudaFree(orbits_gpu));
     }
 #else
 
@@ -746,7 +706,7 @@ void LISAResponse::get_response(double *y_gw, double *t_data, double *k_in, doub
                  input_in   + batch_ind * num_inputs,
                  num_inputs, order, sampling_frequency, buffer_integer,
                  A_in, deps, num_A, E_in, projections_start_ind,
-                 orbits, t0_arr + batch_ind, 1);
+                 *orbits, t0_arr + batch_ind, 1);
     }
 #endif
 }

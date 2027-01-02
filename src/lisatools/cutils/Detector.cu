@@ -195,7 +195,8 @@ void Orbits::get_pos_ptr(Vec* vec, double t, int sc) {
 
 CUDA_KERNEL
 void get_light_travel_time_kernel(double* ltt, double* t, int* link, int num,
-                                  Orbits& orbits) {
+                                  KERNEL_OBJECT Orbits orbits_in) {
+  Orbits& orbits = *in_place(orbits_in);
   int start, end, increment;
 #ifdef __CUDACC__
   start = blockIdx.x * blockDim.x + threadIdx.x;
@@ -217,18 +218,10 @@ void Orbits::get_light_travel_time_arr(double* ltt, double* t, int* link,
 #ifdef __CUDACC__
   int num_blocks = std::ceil((num + NUM_THREADS - 1) / NUM_THREADS);
 
-  // copy self to GPU
-  Orbits* orbits_gpu;
-  gpuErrchk(cudaMalloc(&orbits_gpu, sizeof(Orbits)));
-  gpuErrchk(
-      cudaMemcpy(orbits_gpu, this, sizeof(Orbits), cudaMemcpyHostToDevice));
-
   get_light_travel_time_kernel<<<num_blocks, NUM_THREADS>>>(ltt, t, link, num,
-                                                            *orbits_gpu);
+                                                            *this);
   cudaDeviceSynchronize();
   gpuErrchk(cudaGetLastError());
-
-  gpuErrchk(cudaFree(orbits_gpu));
 
 #else  // __CUDACC__
 
@@ -239,7 +232,8 @@ void Orbits::get_light_travel_time_arr(double* ltt, double* t, int* link,
 
 CUDA_KERNEL
 void get_pos_kernel(double* pos_x, double* pos_y, double* pos_z, double* t,
-                    int* sc, int num, Orbits& orbits) {
+                    int* sc, int num, KERNEL_OBJECT Orbits orbits_in) {
+  Orbits& orbits = *in_place(orbits_in);
   int start, end, increment;
 #ifdef __CUDACC__
   start = blockIdx.x * blockDim.x + threadIdx.x;
@@ -265,18 +259,10 @@ void Orbits::get_pos_arr(double* pos_x, double* pos_y, double* pos_z, double* t,
 #ifdef __CUDACC__
   int num_blocks = std::ceil((num + NUM_THREADS - 1) / NUM_THREADS);
 
-  // copy self to GPU
-  Orbits* orbits_gpu;
-  gpuErrchk(cudaMalloc(&orbits_gpu, sizeof(Orbits)));
-  gpuErrchk(
-      cudaMemcpy(orbits_gpu, this, sizeof(Orbits), cudaMemcpyHostToDevice));
-
   get_pos_kernel<<<num_blocks, NUM_THREADS>>>(pos_x, pos_y, pos_z, t, sc, num,
-                                              *orbits_gpu);
+                                              *this);
   cudaDeviceSynchronize();
   gpuErrchk(cudaGetLastError());
-
-  gpuErrchk(cudaFree(orbits_gpu));
 
 #else  // __CUDACC__
 
@@ -289,7 +275,8 @@ CUDA_KERNEL
 void get_normal_unit_vec_kernel(double* normal_unit_vec_x,
                                 double* normal_unit_vec_y,
                                 double* normal_unit_vec_z, double* t, int* link,
-                                int num, Orbits& orbits) {
+                                int num, KERNEL_OBJECT Orbits orbits_in) {
+  Orbits& orbits = *in_place(orbits_in);
   int start, end, increment;
 #ifdef __CUDACC__
   start = blockIdx.x * blockDim.x + threadIdx.x;
@@ -317,19 +304,11 @@ void Orbits::get_normal_unit_vec_arr(double* normal_unit_vec_x,
 #ifdef __CUDACC__
   int num_blocks = std::ceil((num + NUM_THREADS - 1) / NUM_THREADS);
 
-  // copy self to GPU
-  Orbits* orbits_gpu;
-  gpuErrchk(cudaMalloc(&orbits_gpu, sizeof(Orbits)));
-  gpuErrchk(
-      cudaMemcpy(orbits_gpu, this, sizeof(Orbits), cudaMemcpyHostToDevice));
-
   get_normal_unit_vec_kernel<<<num_blocks, NUM_THREADS>>>(
       normal_unit_vec_x, normal_unit_vec_y, normal_unit_vec_z, t, link, num,
-      *orbits_gpu);
+      *this);
   cudaDeviceSynchronize();
   gpuErrchk(cudaGetLastError());
-
-  gpuErrchk(cudaFree(orbits_gpu));
 
 #else  // __CUDACC__
 
