@@ -351,6 +351,11 @@ look at the setting itself before you start: `print(fit.general.min_freq)`. For 
 `print(fit.describe(full=True))` into the script, in front of `fit.run()`. Then the output of the job has the
 value of every setting.
 
+**Will it run?** `fit.check()` goes through the settings, the recipe, the files and the memory, and then tries one
+iteration in a temporary folder. It names variables that are misspelt, or that do not count because the script sets
+the same thing, and says how long the run will take. `fit.check(level="fast")` stops before the data are loaded, and takes
+a second. More in [Before you queue a long run](run_on_a_cluster.md#before-you-queue-a-long-run).
+
 ## What can be changed in a run that has begun
 
 Run the script again with the same folder, and the fit goes on. In between you may change what the

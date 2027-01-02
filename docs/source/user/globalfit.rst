@@ -46,6 +46,15 @@ holds one and drives the sampler.
     :show-inheritance:
     :exclude-members: gpu_assignments
 
+Checking a fit before it runs
++++++++++++++++++++++++++++++
+
+``fit.check()`` and ``lisatools_globalfit --check``. The page :doc:`../howto/run_on_a_cluster` shows how they are used.
+
+.. automodule:: lisatools.globalfit.check
+    :members:
+    :show-inheritance:
+
 Recipes — stages and operators
 ++++++++++++++++++++++++++++++++
 

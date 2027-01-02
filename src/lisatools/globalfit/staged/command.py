@@ -19,6 +19,31 @@ def print_settings() -> int:
     return _show(lambda fit: fit.describe(full=True))
 
 
+def check(level="all", keep=None) -> int:
+    """``--check``: look whether the run would go well, see :mod:`lisatools.globalfit.check`. Returns 1 if not.
+
+    Under ``mpiexec`` with as many ranks as the run. The rank that makes the status page (``GF_MONITOR_RANK=1``)
+    has nothing to do here, and leaves.
+    """
+    from lisatools.globalfit.check import check_fit
+
+    seed_environment()
+    if _env_flag("COMBINED_SMOKE"):
+        _apply_smoke_defaults()
+    try:
+        from mpi4py import MPI
+    except (ImportError, RuntimeError):     # RuntimeError: there is no MPI library
+        comm = None
+    else:
+        from lisatools.globalfit.monitor import rank as _monitor_rank
+
+        comm, _ = _monitor_rank.split_monitor_rank(MPI.COMM_WORLD)
+        _monitor_rank._reset_state()        # nobody waits for a page
+        if comm is None:
+            return 0
+    return 0 if check_fit(build_fit, comm, level=level, keep=keep).ok else 1
+
+
 def _show(text_of) -> int:
     seed_environment()
     if _env_flag("COMBINED_SMOKE"):
@@ -163,8 +188,10 @@ def command(argv=None) -> int:
 
     Args:
         argv: ``["--print-recipe"]``: the resolved recipe (also with ``GF_PRINT_RECIPE=1``);
-            ``["--describe"]``: every setting of the fit. Both need no data and no MPI. Anything
-            else runs the fit, under ``mpiexec`` on several ranks. ``None``: the command line.
+            ``["--describe"]``: every setting of the fit. Both need no data and no MPI.
+            ``["--check"]``, ``["--check=first"]`` or ``["--check=fast"]``, also with ``"--keep=FOLDER"``: see
+            :func:`check`. Anything else runs the fit, under ``mpiexec`` on several ranks. ``None``: the command
+            line.
     """
     argv = sys.argv[1:] if argv is None else argv
     # The resolved recipe and exit, BEFORE mpi4py is imported: no MPI, no data.
@@ -172,6 +199,9 @@ def command(argv=None) -> int:
         return print_recipe()
     if "--describe" in argv:
         return print_settings()
+    options = dict(option.partition("=")[::2] for option in argv)
+    if "--check" in options:
+        return check(options["--check"] or "all", options.get("--keep"))
     from mpi4py import MPI
     from lisatools.globalfit.communication.ranks import install_mpi_abort_on_error
 

@@ -319,6 +319,82 @@ def check_store_branch_ndims(stored_ndims, config_ndims, backend_path):
         )
 
 
+def check_store_noise_model(backend, noise_identity, backend_path):
+    """Refuse to continue a run with another noise model.
+
+    The same shapes can hide a different likelihood: unequal or equal arms, the method for the
+    wavelet spectrum, the table of the delays, the modulation, the parameters that are sampled.
+
+    Args:
+        backend (GFHDFBackend): The store, with at least one row.
+        noise_identity (dict): The noise model of this run. Empty: nothing is compared.
+        backend_path: Store path, quoted into the message.
+
+    Raises:
+        ValueError: The stored noise model is another one, or the store is from before it was recorded
+            and this run does not use the default one.
+    """
+    if not noise_identity:
+        return
+    stored = backend.read_noise_model_identity()
+    if stored is None:
+        non_default = (
+            noise_identity.get("unequal_arm")
+            or noise_identity.get("galfor_modulation")
+            or noise_identity.get("wdm_psd_method", "fold") != "fold"
+        )
+        if non_default:
+            raise ValueError(
+                f"Cannot resume {backend_path!r}: it predates "
+                "noise-model identity records, but this "
+                "configuration requests a non-default noise model "
+                f"({noise_identity}). The stored chain was almost "
+                "certainly sampled under a different likelihood -- "
+                "use a fresh store (new STORE_DIR/BASE_FILE_NAME)."
+            )
+        logger.warning(
+            "Resuming %s with no stored noise-model identity "
+            "(pre-identity store); current identity is the stock "
+            "default, continuing.",
+            backend_path,
+        )
+    else:
+        mismatched = {}
+        for key, value in noise_identity.items():
+            stored_value = stored.get(key)
+            # A key this store PREDATES is not a mismatch: the
+            # identity grows over time and every key added later
+            # would otherwise refuse every existing store at once
+            # (adding psd/galfor_log_sampling on 2026-09-18 would
+            # have killed both live runs on their next resume).
+            # The asymmetry is the point -- absent-and-default is
+            # fine, absent-and-NON-default is exactly the silent
+            # reinterpretation we are guarding, so that still
+            # raises below.
+            if key not in stored:
+                if value in (False, "", 0):
+                    continue
+                mismatched[key] = ("<not recorded>", value)
+                continue
+            if isinstance(value, float):
+                same = np.isclose(
+                    float(stored_value), value, rtol=0.0, atol=1e-6
+                )
+            else:
+                same = stored_value == value
+            if not same:
+                mismatched[key] = (stored_value, value)
+        if mismatched:
+            raise ValueError(
+                f"Cannot resume {backend_path!r}: stored "
+                "noise-model identity differs from the configured "
+                f"one: {mismatched} (stored, configured). Same "
+                "array shapes, different likelihood -- use a "
+                "fresh store or restore the original noise "
+                "configuration."
+            )
+
+
 #: Branches whose moves go on with the number of temperatures in the store, and say so
 #: (``recipe.resume_ladder_wins``, ``GBState.initialize_band_information``).
 _LADDER_OF_THE_STORE = ("gb", "vgb", "mbh", "emri", "sobbh")
@@ -1441,6 +1517,13 @@ class GlobalFit:
         self.logger.info(line)
         return out
 
+    def _store_to_continue(self) -> str:
+        """Where :meth:`load_info` looks for an earlier run: in the store of this one.
+
+        :mod:`~lisatools.globalfit.check` starts from the store of the run, and writes into another one.
+        """
+        return self.curr.general_info.main_file_path
+
     def load_info(self, priors: typing.Dict[str, typing.Any]) -> GFState:
         """Load or initialize the MCMC state from backend or priors.
 
@@ -1495,7 +1578,7 @@ class GlobalFit:
         self.logger.debug("need to adjust file path")
         # TODO: update to generalize
         state = None
-        backend_path = self.curr.general_info.main_file_path
+        backend_path = self._store_to_continue()
         # SELF-HEAL A TORN STORE BEFORE TOUCHING IT (2026-08-16). On the spot
         # partition a preemption can kill a job mid-write, leaving gzip
         # chunks that open fine and only fail when read -- so the next job
@@ -1627,7 +1710,7 @@ class GlobalFit:
                         # second refusal on any rounding difference — the
                         # VGB_BAND_LAYERS coarsening showed exactly that).
                         _edges_out = os.path.join(
-                            os.path.dirname(os.path.abspath(backend_path)),
+                            os.path.dirname(os.path.abspath(self.curr.general_info.main_file_path)),
                             f"{_banded}_config_band_edges.npy",
                         )
                         try:
@@ -3135,67 +3218,8 @@ class GlobalFit:
                     )
             if _basis:
                 noise_identity = {**noise_identity, **_basis}
-        if noise_identity:
-            if int(backend.iteration) > 0:
-                stored = backend.read_noise_model_identity()
-                if stored is None:
-                    non_default = (
-                        noise_identity.get("unequal_arm")
-                        or noise_identity.get("galfor_modulation")
-                        or noise_identity.get("wdm_psd_method", "fold") != "fold"
-                    )
-                    if non_default:
-                        raise ValueError(
-                            f"Cannot resume {backend_path!r}: it predates "
-                            "noise-model identity records, but this "
-                            "configuration requests a non-default noise model "
-                            f"({noise_identity}). The stored chain was almost "
-                            "certainly sampled under a different likelihood -- "
-                            "use a fresh store (new STORE_DIR/BASE_FILE_NAME)."
-                        )
-                    logger.warning(
-                        "Resuming %s with no stored noise-model identity "
-                        "(pre-identity store); current identity is the stock "
-                        "default, continuing.",
-                        backend_path,
-                    )
-                else:
-                    mismatched = {}
-                    for key, value in noise_identity.items():
-                        stored_value = stored.get(key)
-                        # A key this store PREDATES is not a mismatch: the
-                        # identity grows over time and every key added later
-                        # would otherwise refuse every existing store at once
-                        # (adding psd/galfor_log_sampling on 2026-09-18 would
-                        # have killed both live runs on their next resume).
-                        # The asymmetry is the point -- absent-and-default is
-                        # fine, absent-and-NON-default is exactly the silent
-                        # reinterpretation we are guarding, so that still
-                        # raises below.
-                        if key not in stored:
-                            if value in (False, "", 0):
-                                continue
-                            mismatched[key] = ("<not recorded>", value)
-                            continue
-                        if isinstance(value, float):
-                            same = np.isclose(
-                                float(stored_value), value, rtol=0.0, atol=1e-6
-                            )
-                        else:
-                            same = stored_value == value
-                        if not same:
-                            mismatched[key] = (stored_value, value)
-                    if mismatched:
-                        raise ValueError(
-                            f"Cannot resume {backend_path!r}: stored "
-                            "noise-model identity differs from the configured "
-                            f"one: {mismatched} (stored, configured). Same "
-                            "array shapes, different likelihood -- use a "
-                            "fresh store or restore the original noise "
-                            "configuration."
-                        )
-
         if int(backend.iteration) > 0:
+            check_store_noise_model(backend, noise_identity, backend_path)
             check_data(backend, general_info)
 
         # Nothing is written here: the log-likelihood is compared first (prepare_main).

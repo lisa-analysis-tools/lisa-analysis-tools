@@ -1144,19 +1144,7 @@ class Recipe(OldMethodNames):
         """
         # Every branch appended with plain branch info must actually be
         # adjusted by at least one operator: the default one, if the user named none.
-        info_branches = tuple(getattr(ctx.curr, "_info_branches", ()) or ())
-        targeted = {name for st in self.stages for op in st.operators for name in _named_branches(op)}
-        missing = [b for b in info_branches if b not in targeted]
-        without = getattr(ctx.curr, "_default_move_branches", ())
-        for name in [b for b in missing if b in without]:
-            from .moves import SliceMove
-
-            logger.info("branch %r has no operator of its own: SliceMove samples it.", name)
-            missing.remove(name)
-            if not self.stages:
-                self.add_stage(Stage("main", kind="pe"))
-            for st in self.stages:
-                st.operators.append(SliceMove(name))
+        missing = self.add_default_operators(ctx.curr)
         if not self.stages:
             raise ValueError(
                 "Recipe has no stages; add a Stage (or add_operator, which "
@@ -1175,6 +1163,35 @@ class Recipe(OldMethodNames):
         if not getattr(ctx, "rank", None):        # the head, or the only process
             self._warn_of_what_never_runs(ctx.curr.engine_info.branch_names)
 
+    def add_default_operators(self, fit) -> typing.List[str]:
+        """Give a ``SliceMove`` to every branch that was added without one, in every stage.
+
+        Args:
+            fit: The fit, which knows the branches that came with plain branch info, and those of
+                them that may get the default operator.
+
+        Returns:
+            list: The branches with plain branch info that still have no operator.
+        """
+        targeted = {name for st in self.stages for op in st.operators for name in _named_branches(op)}
+        missing = [b for b in getattr(fit, "_info_branches", None) or () if b not in targeted]
+        without = getattr(fit, "_default_move_branches", ())
+        for name in [b for b in missing if b in without]:
+            from .moves import SliceMove
+
+            logger.info("branch %r has no operator of its own: SliceMove samples it.", name)
+            missing.remove(name)
+            if not self.stages:
+                self.add_stage(Stage("main", kind="pe"))
+            for st in self.stages:
+                st.operators.append(SliceMove(name))
+        return missing
+
+    def stages_that_run(self) -> typing.List["Stage"]:
+        """The stages up to the first one of kind ``"pe"``, which never ends."""
+        ends = next((i for i, st in enumerate(self.stages) if st.kind == "pe"), len(self.stages))
+        return self.stages[:ends + 1]
+
     def _warn_of_what_never_runs(self, branches):
         """Warn of stages that are never reached, and of branches that stay where they start.
 
@@ -1185,15 +1202,15 @@ class Recipe(OldMethodNames):
         Args:
             branches (list): The branches of the fit.
         """
-        ends = next((i for i, st in enumerate(self.stages) if st.kind == "pe"), len(self.stages))
-        late = [st.name for st in self.stages[ends + 1:]]
+        reached = self.stages_that_run()
+        late = [st.name for st in self.stages[len(reached):]]
         if late:
             logger.warning(
                 "Stage(s) %s never run: they come after %r, and a stage of kind 'pe' does not end. "
                 "Put their operators into that stage, or the stages before it.",
-                late, self.stages[ends].name)
+                late, reached[-1].name)
         sampled = set()
-        for st in self.stages[:ends + 1]:
+        for st in reached:
             (combined,) = self.get_step(st.name).moves
             for operator, runtime in zip(st.operators, combined.moves):
                 names = {b for m in iter_move_tree([runtime]) for b in move_branches(m)}

@@ -1377,6 +1377,50 @@ class GFCombineMove(CombineMove, GlobalFitOperator):
                       "rj_warm_pe": p_w,
                       "rj_para_search_pe": p_p}
 
+    @classmethod
+    def pe_rj_shares(cls, names):
+        """How often each of the moves that exclude each other is drawn in a ``"pe"`` stage.
+
+        Args:
+            names (list[str]): The moves of the stage.
+
+        Returns:
+            dict or None: ``{name: probability}``, which add up to 1. ``None`` when all moves run in
+            every iteration: without ``GB_PE_RJ_DRAW_ONE=1``, or in a stage without the two moves
+            that it needs.
+        """
+        enabled, probs = cls._pe_rj_draw_one_config()
+        if not enabled:
+            return None
+        # an F-stat move + rj_prior_pe is required (as before, with either
+        # F-stat move -- or both -- counting since 2026-10-12). rj_warm_pe
+        # joins the draw only when it is given probability mass
+        # (GB_PE_RJ_WARM_FRACTION > 0) AND the stage carries it; at 0 it stays
+        # outside the draw and runs every iteration in its fixed slot exactly
+        # as before. A warm fraction set on a stage without rj_warm_pe is
+        # redistributed over the others in their configured proportion.
+        fstat_here = [n for n in cls._PE_RJ_FSTAT_MEMBERS if n in names]
+        if "rj_prior_pe" not in names or not fstat_here:
+            return None
+        # ONE F-stat move in the stage takes the WHOLE F-stat share, so the
+        # total stays GB_PE_RJ_FSTAT_FRACTION and prior / warm keep theirs (a
+        # pre-2026-10-12 composition draws exactly as it did). With both, an
+        # F-stat move at zero mass (a split of 0 or 1) stays a member, is
+        # never drawn and so never runs: it does NOT fall back to running every
+        # iteration the way a zero-mass warm move does.
+        if len(fstat_here) == 1:
+            probs = dict(probs)
+            probs[fstat_here[0]] = sum(probs[n] for n in cls._PE_RJ_FSTAT_MEMBERS)
+        members = tuple(
+            n for n in cls._PE_RJ_DRAW_ONE_MEMBERS
+            if n in names and (n not in cls._PE_RJ_OPTIONAL_MEMBERS
+                               or probs.get(n, 0.0) > 0.0))
+        weights = np.array([probs[n] for n in members], dtype=float)
+        if weights.sum() <= 0:
+            weights = np.ones(len(members))
+        weights = weights / weights.sum()
+        return dict(zip(members, weights))
+
     def _pe_rj_draw_one_plan(self, model):
         """Sub-move sequence for THIS propose under the PE-only exclusive
         RJ draw, or ``None`` when the mode does not apply.
@@ -1416,38 +1460,12 @@ class GFCombineMove(CombineMove, GlobalFitOperator):
         tilts the birth mix toward the F-stat grid, without changing what
         either move does when it runs.
         """
-        enabled, probs = self._pe_rj_draw_one_config()
-        if not enabled or getattr(self, "gf_stage_kind", None) != "pe":
-            return None
         moves = [m[0] if isinstance(m, tuple) else m for m in self.moves]
         names = [getattr(m, "gf_move_name", type(m).__name__) for m in moves]
-        # an F-stat move + rj_prior_pe is required (as before, with either
-        # F-stat move -- or both -- counting since 2026-10-12). rj_warm_pe
-        # joins the draw only when it is given probability mass
-        # (GB_PE_RJ_WARM_FRACTION > 0) AND the stage carries it; at 0 it stays
-        # outside the draw and runs every iteration in its fixed slot exactly
-        # as before. A warm fraction set on a stage without rj_warm_pe is
-        # redistributed over the others in their configured proportion.
-        fstat_here = [n for n in self._PE_RJ_FSTAT_MEMBERS if n in names]
-        if "rj_prior_pe" not in names or not fstat_here:
+        shares = self.pe_rj_shares(names)
+        if shares is None or getattr(self, "gf_stage_kind", None) != "pe":
             return None
-        # ONE F-stat move in the stage takes the WHOLE F-stat share, so the
-        # total stays GB_PE_RJ_FSTAT_FRACTION and prior / warm keep theirs (a
-        # pre-2026-10-12 composition draws exactly as it did). With both, an
-        # F-stat move at zero mass (a split of 0 or 1) stays a member, is
-        # never drawn and so never runs: it does NOT fall back to running every
-        # iteration the way a zero-mass warm move does.
-        if len(fstat_here) == 1:
-            probs = dict(probs)
-            probs[fstat_here[0]] = sum(probs[n] for n in self._PE_RJ_FSTAT_MEMBERS)
-        members = tuple(
-            n for n in self._PE_RJ_DRAW_ONE_MEMBERS
-            if n in names and (n not in self._PE_RJ_OPTIONAL_MEMBERS
-                               or probs.get(n, 0.0) > 0.0))
-        weights = np.array([probs[n] for n in members], dtype=float)
-        if weights.sum() <= 0:
-            weights = np.ones(len(members))
-        weights = weights / weights.sum()
+        members, weights = tuple(shares), np.array(list(shares.values()))
         u = float(model.random.uniform())
         pick = members[int(min(np.searchsorted(np.cumsum(weights), u, side="right"),
                                len(members) - 1))]

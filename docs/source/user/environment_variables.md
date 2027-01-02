@@ -68,7 +68,7 @@ Read in `globalfit/communication/ranks.py`, `globalfit/moves/gb/propose.py`, `gl
 
 ## Data
 
-Read in `globalfit/monitor/_generator.py`, `globalfit/preprocessing.py`, `globalfit/staged/compose.py`, `globalfit/stock/erebor/fit.py`, `globalfit/stock/erebor/injections.py`, `globalfit/stock/erebor/source_runtime.py`, `globalfit/stock/erebor/variants/all_sources.py`, `globalfit/stock/erebor/variants/blank.py`, `globalfit/stock/erebor/variants/full_year_combined.py`, `globalfit/stock/erebor/variants/noise.py`, `globalfit/stock/erebor/variants/noise_mojito.py`, `globalfit/warmstart/match_referee.py`, `globalfit/warmstart/noise_pin.py`.
+Read in `globalfit/check.py`, `globalfit/monitor/_generator.py`, `globalfit/preprocessing.py`, `globalfit/staged/compose.py`, `globalfit/stock/erebor/fit.py`, `globalfit/stock/erebor/injections.py`, `globalfit/stock/erebor/source_runtime.py`, `globalfit/stock/erebor/variants/all_sources.py`, `globalfit/stock/erebor/variants/blank.py`, `globalfit/stock/erebor/variants/full_year_combined.py`, `globalfit/stock/erebor/variants/noise.py`, `globalfit/stock/erebor/variants/noise_mojito.py`, `globalfit/warmstart/match_referee.py`, `globalfit/warmstart/noise_pin.py`.
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -654,7 +654,7 @@ Read in `globalfit/moves/gb/optional/replace.py`, `globalfit/recipe.py`.
 
 ## Searches: maximum of the log-likelihood
 
-Read in `globalfit/moves/globalfitmove.py`, `globalfit/staged/compose.py`, `globalfit/staged/describe.py`, `globalfit/staged/moves.py`.
+Read in `globalfit/check.py`, `globalfit/moves/globalfitmove.py`, `globalfit/staged/compose.py`, `globalfit/staged/describe.py`, `globalfit/staged/moves.py`.
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -924,7 +924,7 @@ Read in `chunked_het.py`, `globalfit/branchview.py`, `globalfit/moves/addremovem
 | `MBH_CHECK_LL_TOL`<br>`EMRI_CHECK_LL_TOL`<br>`SOBBH_CHECK_LL_TOL` | MBH `0.5`<br>EMRI `1`<br>SOBBH `0.5`<br>*number* | With it: the largest difference. (*for debugging*) |
 | `EMRI_CHECK_LL_MM` | `0.0003`<br>*number* | With it: also allow this share of the SNR squared. (*for debugging*) |
 | `ADDREMOVE_ROUNDTRIP` | not set<br>*1 or 0* | Check that subtracting a source and adding it again changes nothing. (*for debugging*) |
-| `GF_RESIDUAL_CHECK` | `0`<br>*number* | Compare every residual with the data minus all templates after each operator of your own. 1: to 1e-8 of the largest number in the data; another number: to this fraction. Slow. (*for debugging*) |
+| `GF_RESIDUAL_CHECK` | `0`<br>*number* | Compare every residual with the data minus all templates after each operator of your own. 1: to 1e-8 of the largest number in the data; another number: to this fraction. Slow. `fit.check()` does it for every operator. (*for debugging*) |
 | `GF_SUBSTATE_CHECK` | `1`<br>*1 or 0* | Check after each operator that the two copies of the cold chain are the same. (*for debugging*) |
 | `GB_CELL_LL_CREDIT` | `1`<br>*1 or 0* | Take the change of a sub-band's log-likelihood from the data before and after, and not from the sum of the steps. (*for debugging*) |
 | `GB_CELL_LL_REP_TOL` | `0.05`<br>*number* | With it: warn when the two differ by more than this. (*for debugging*) |
@@ -1022,7 +1022,7 @@ Read in `analysiscontainer.py`, `detector.py`, `domains.py`, `globalfit/diagnost
 
 ## Other programs
 
-Read in `globalfit/communication/ranks.py`, `globalfit/memwatch.py`, `globalfit/monitor/_generator.py`, `globalfit/monitor/build_truth.py`, `globalfit/monitor/from_tar.py`, `globalfit/monitor/rank.py`, `globalfit/warmstart/match_referee.py`, `globalfit/warmstart/opt_snr.py`, `jax/configure.py`.
+Read in `globalfit/check.py`, `globalfit/communication/ranks.py`, `globalfit/memwatch.py`, `globalfit/monitor/_generator.py`, `globalfit/monitor/build_truth.py`, `globalfit/monitor/from_tar.py`, `globalfit/monitor/rank.py`, `globalfit/warmstart/match_referee.py`, `globalfit/warmstart/opt_snr.py`, `jax/configure.py`.
 
 | Variable | Default | What it does |
 |---|---|---|

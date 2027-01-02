@@ -7,6 +7,8 @@ Wired as ``lisatools_globalfit = lisatools.cmd.globalfit:main`` in ``pyproject.t
     lisatools_globalfit --run 9mo --print-recipe     # the stages of the 9-month run
     lisatools_globalfit --run 9mo --describe         # every setting of that run
     lisatools_globalfit --print-recipe               # the same for the settings in this shell
+    lisatools_globalfit --check=fast                 # are they right? Seconds, without data and GPU
+    mpiexec -n 6 lisatools_globalfit --check         # will it run? Minutes, in the job, before the run
     mpiexec -n 6 lisatools_globalfit                 # run with the settings in this shell
 
 It does not start one of the launched runs. Their launcher, ``scripts/flagship/submit_gf_<run>.sh``,
@@ -67,11 +69,23 @@ def main(argv: Optional[List[str]] = None) -> int:
                       help="print the stages and their operators; needs no data")
     show.add_argument("--describe", action="store_true",
                       help="print every setting of the fit; needs no data")
+    show.add_argument("--check", nargs="?", const="all", choices=("all", "first", "fast"),
+                      help="find out whether the run would go well, and how long it takes, without "
+                      "touching its store: all (the default), first (only the first stage), or fast "
+                      "(the settings, files and ranks; needs no data and no GPU)")
+    parser.add_argument("--keep", metavar="FOLDER", help="with --check: leave the files of the check there")
     options = parser.parse_args(argv)
+    if options.keep and not options.check:
+        parser.error("--keep belongs to --check")
+    if options.run and options.check in ("all", "first"):
+        parser.error("with --run, only --check=fast works: the rest needs the warm start, which the launcher of "
+                     "the run makes")
 
     env, arguments = dict(os.environ), [
         flag for flag, wanted in (("--print-recipe", options.print_recipe),
-                                  ("--describe", options.describe)) if wanted]
+                                  ("--describe", options.describe),
+                                  (f"--check={options.check}", options.check),
+                                  (f"--keep={os.path.abspath(options.keep or '')}", options.keep)) if wanted]
     if options.run:
         try:
             env.update(launcher_settings(options.run))
@@ -80,8 +94,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not arguments:
             parser.error(f"to start this run, use its launcher, ./scripts/flagship/submit_gf_"
                          f"{options.run}.sh, because only that makes the warm start and checks the "
-                         "data and the allocation; with --print-recipe or --describe, this "
-                         "command shows the run")
+                         "data and the allocation; with --print-recipe, --describe or --check=fast, "
+                         "this command shows the run")
         if read_env("GF_SEED_STORE", env=env) and not read_env("PSD_START_PARAMS", env=env):
             print("lisatools_globalfit: the launcher takes PSD_START_PARAMS from the store of the "
                   "previous run, which is not read here. Without it, the recipe has noise stages "

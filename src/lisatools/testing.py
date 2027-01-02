@@ -101,13 +101,21 @@ class Report:
 
         lines = [f"{self.title} (contract {CONTRACT_VERSION}, {self._seconds:.0f} s)"]
         for f in self.findings:
-            text = f.text
-            if f.status == "FAILED" and f.check in RULES:
-                text += "\nThe contract: " + RULES[f.check]
-            start = f"  {f.status:<8} {f.check:<13} "
-            for part in text.split("\n"):
-                lines += textwrap.wrap(part, 115, initial_indent=start, subsequent_indent=" " * 25)
-                start = " " * 25
+            broken = f.status == "FAILED" and f.check in RULES
+            lines.append(self._show(f, "\nThe contract: " + RULES[f.check] if broken else ""))
+        return "\n".join(lines)
+
+    #: Width of the column with the status.
+    _width = 8
+
+    def _show(self, finding: Finding, more: str = "") -> str:
+        """One finding as text: the status, the check, and what was found beside them."""
+        lines, start = [], f"  {finding.status:<{self._width}} {finding.check:<13} "
+        beside = " " * len(start)
+        for part in (finding.text + more).split("\n"):
+            lines += textwrap.wrap(part, 115, initial_indent=start, subsequent_indent=beside,
+                                   break_long_words=False, break_on_hyphens=False)     # paths stay whole
+            start = beside
         return "\n".join(lines)
 
     __repr__ = __str__

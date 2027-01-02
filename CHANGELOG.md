@@ -94,6 +94,10 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   `Majoburo`)
 - `lisatools_globalfit --run 9mo --print-recipe` shows the stages of a long run without data, and
   `--describe` every setting. The recipe is now `lisatools.globalfit.staged`. (#139)
+- `fit.check()` says in minutes whether a fit will run, and how long it will take: it looks at the settings, the recipe, the
+  ranks, the files and the memory, and runs each stage once in a temporary folder, with a check of the residuals
+  after every operator. `fit.check(level="fast")` takes a second and needs neither data nor a GPU. For the staged run:
+  `lisatools_globalfit --check`.
 - A page with every environment variable, its default and what it does. The list is
   `lisatools.utils.env_register`. A misspelt variable gives a warning that names the nearest ones, when the first fit
   is made. (#170)

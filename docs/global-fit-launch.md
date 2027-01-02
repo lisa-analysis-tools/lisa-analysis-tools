@@ -20,6 +20,14 @@ compute rank this collapses to a direct in-process call — no MPI traffic, no
 pickling, bit-identical to the pre-port single-rank code
 (`communication/ranks.py` module docstring; design spec Decision 9).
 
+## Before a launch
+
+`lisatools_globalfit --run 9mo --check=fast` reads the settings of a launcher and looks at them, at the recipe, the
+files and the memory, without data and GPU. Inside an allocation, `mpiexec -n N lisatools_globalfit --check`, with the
+variables of the launcher, also builds the fit in a temporary folder beside `FILE_STORE_DIR` and runs every stage once, with the
+residuals compared with the parameters after each operator (`globalfit/check.py`).
+`--check=first` runs the first stage only: an iteration of every stage of a long run takes hours.
+
 ## Roles
 
 - **HEAD** (rank 0 by default, i.e. `main_rank`): sequences the recipe via

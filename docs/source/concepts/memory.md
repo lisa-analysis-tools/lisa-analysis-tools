@@ -75,6 +75,9 @@ noise_mb = sum(a.nbytes for a in (noise.sens_mat, noise.invC, noise.detC)) / 1e6
 print(f"each walker: {residual_mb:.1f} MB for the residual, {noise_mb:.1f} MB for the noise")
 ```
 
+`fit.check(level="fast")` prints the same for a fit of yours, next to what the computer has free, and `fit.check()` also the
+memory that one iteration took ([Before you queue a long run](../howto/run_on_a_cluster.md#before-you-queue-a-long-run)).
+
 The data have `nf` × `nt` samples, `dt` seconds apart. While a run is prepared it holds copies, so
 allow twice as much.
 

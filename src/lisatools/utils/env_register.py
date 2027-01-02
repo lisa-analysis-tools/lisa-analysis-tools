@@ -49,7 +49,7 @@ import re
 import typing
 
 __all__ = ["ENV_ALIASES", "FLAG", "REGISTER", "REMOVED_ENV", "Variable", "default_of", "kind_of", "our_names",
-           "read_env", "unknown_variables"]
+           "read_env", "unknown_variables", "without_effect"]
 
 #: 1 or 0
 FLAG = "1 or 0"
@@ -173,6 +173,20 @@ def unknown_variables(env=None) -> typing.Dict[str, typing.List[str]]:
     return {name: difflib.get_close_matches(name, known, n=3, cutoff=0.8)
             for name in sorted(os.environ if env is None else env)
             if name.startswith(PREFIXES) and name not in known}
+
+
+def without_effect(env=None) -> typing.Dict[str, str]:
+    """The variables that are set and that nothing reads, each with a sentence that says why.
+
+    Those of a removed feature (:data:`REMOVED_ENV`), and those that look like ours and are misspelt
+    (:func:`unknown_variables`).
+    """
+    env = os.environ if env is None else env
+    why = {name: f"{name}={env[name]!r} has no effect: {text}." for name, text in REMOVED_ENV.items() if name in env}
+    for name, close in unknown_variables(env).items():
+        why[name] = (f"{name}={env[name]!r} has no effect: lisatools does not know this variable."
+                     + (f" Did you mean {' or '.join(close)}?" if close else ""))
+    return why
 
 
 #: NAMING RULE: the variable of a settings field is the **capitalized attribute name**:
@@ -1765,7 +1779,7 @@ _add("{BRANCH}_CHECK_LL_MM", float, {"EMRI": 3e-4}, "With it: also allow this sh
 _add("ADDREMOVE_ROUNDTRIP", FLAG, None, "Check that subtracting a source and adding it again changes nothing.")
 _add("GF_RESIDUAL_CHECK", float, 0.0,
      "Compare every residual with the data minus all templates after each operator of your own. 1: to 1e-8 of the "
-     "largest number in the data; another number: to this fraction. Slow.")
+     "largest number in the data; another number: to this fraction. Slow. `fit.check()` does it for every operator.")
 _add("GF_SUBSTATE_CHECK", FLAG, 1, "Check after each operator that the two copies of the cold chain are the same.")
 _add("GB_CELL_LL_CREDIT", FLAG, 1,
      "Take the change of a sub-band's log-likelihood from the data before and after, and not from the sum of the "

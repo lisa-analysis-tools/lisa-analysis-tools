@@ -70,6 +70,15 @@ def _why_not(containers, state, branch):
     return None
 
 
+def can_be_built(containers, branch) -> bool:
+    """Whether this process can make the templates of ``branch`` from its parameters.
+
+    It is enough to compare a residual with the parameters. Not for a view, which also changes them: those of
+    galactic binaries belong to their own operators (:func:`_why_not`).
+    """
+    return branch in containers[0].model_names
+
+
 def _check_walkers(containers, state, branch):
     nwalkers = state.branches[branch].coords.shape[1]
     if len(containers) != nwalkers:
@@ -845,11 +854,12 @@ def allowed_difference():
     return None if allowed <= 0 else 1e-8 if allowed == 1 else allowed
 
 
-def check_residual(containers, state, allowed: float = 1e-8) -> None:
+def check_residual(containers, state, allowed: float = 1e-8, first_walker: int = 0) -> None:
     """Compare every residual with the data minus the templates of all sources in ``state``.
 
     Slow: it builds every template. ``GF_RESIDUAL_CHECK=1`` calls it after every function
-    operator. It says nothing when the templates of a branch cannot be built here, and a signal that
+    operator, and :mod:`lisatools.globalfit.check` after every operator. It says nothing when the templates of a
+    branch cannot be built here (galactic binaries in ``all_sources``), and a signal that
     you have subtracted by hand counts as a difference.
 
     The ready-made operators of black holes subtract templates that are made in a faster way, and slightly
@@ -858,13 +868,14 @@ def check_residual(containers, state, allowed: float = 1e-8) -> None:
     Args:
         containers: The containers of a run.
         state (GFState): The state.
-        allowed: The difference that is allowed, as a fraction of the largest number in the data.
+        allowed: The difference that is allowed, as a fraction of the largest number in the data or a template.
+        first_walker: The number of the first walker of this process, for the message.
 
     Raises:
         ValueError: A residual differs by more.
     """
     names = [name for name, b in state.branches.items() if name not in NOISE_BRANCHES and b.inds[0].any()]
-    unknown = [name for name in names if _why_not(containers, state, name) is not None]
+    unknown = [name for name in names if not can_be_built(containers, name)]
     if unknown:
         logger.warning("The residuals cannot be checked: the templates of %s cannot be built here.",
                        ", ".join(unknown))
@@ -880,9 +891,10 @@ def check_residual(containers, state, allowed: float = 1e-8) -> None:
                 template = view._find(w, view._alive(w))[1]
                 if template is not None:
                     expected.add_signal(template, sign=-1)
+                    largest = max(largest, float(xp.max(xp.abs(template.arr))))  # the data of a test may be zero
             off = float(xp.max(xp.abs(live.arr - expected.arr)))
         if not off <= allowed * largest:
             raise ValueError(
-                f"The residual of walker {w} does not match the parameters: it differs from the data minus "
-                f"all templates by {off:.3g}, and the largest number in the data is {largest:.3g}. "
+                f"The residual of walker {first_walker + w} does not match the parameters: it differs from the data "
+                f"minus all templates by {off:.3g}, and the largest number in them is {largest:.3g}. "
                 "A signal that was subtracted by hand counts, too. To allow more: GF_RESIDUAL_CHECK=1e-5.")

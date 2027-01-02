@@ -102,11 +102,10 @@ from ..recipe import Recipe, Stage
 from ..run import GlobalFitSetup
 from ...utils.env_register import (
     ENV_ALIASES,
-    REMOVED_ENV,
     default_of,
     kind_of,
     read_env,
-    unknown_variables,
+    without_effect,
 )
 
 logger = logging.getLogger(__name__)
@@ -144,11 +143,7 @@ def warn_removed_env() -> None:
     the ones that look like ours but that nothing reads, which are misspelt. Each is named once per
     process, on the first MPI rank.
     """
-    messages = {name: f"{name}={os.environ[name]!r} has no effect: {why}."
-                for name, why in REMOVED_ENV.items() if name in os.environ}
-    for name, close in unknown_variables().items():
-        messages[name] = (f"{name}={os.environ[name]!r} has no effect: lisatools does not know this variable."
-                          + (f" Did you mean {' or '.join(close)}?" if close else ""))
+    messages = without_effect()
     new = [name for name in messages if name not in _REMOVED_ENV_WARNED]
     if not new:
         return
@@ -1519,6 +1514,42 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
 
         gf = GlobalFit(self, comm)
         return gf.run_global_fit()
+
+    def check(self, comm=None, *, level: str = "all", keep: typing.Optional[str] = None, show=print):
+        """Find out in minutes whether this fit will run, before it waits in a queue or takes a GPU for hours.
+
+        In place of :meth:`run`, with the same number of processes::
+
+            report = fit.check()
+            report.ok                 # False if something failed
+
+        It looks at the settings, the recipe, the processes, the files and the memory. Then it builds a copy
+        of the fit in a temporary folder, makes the residuals, and runs every stage for one or two iterations. After
+        each operator it compares the residuals with the parameters. At the end it prints how
+        long each operator took, and how long the run will take. The store and the folder of the run
+        are not changed. :mod:`lisatools.globalfit.check` has the list of what is checked.
+
+        Args:
+            comm (mpi4py.MPI.Comm, optional): As in :meth:`run`.
+            level (str): ``"all"``; ``"first"``: only the stage in which the run begins; or ``"fast"``: stop
+                before the data are loaded, which takes seconds and needs neither data nor a GPU.
+            keep (str, optional): Folder for the files of the check, to look at them afterwards.
+            show (callable, optional): Gets each line of the report when it is known. ``None`` for silence.
+
+        Returns:
+            CheckReport: ``report.ok``, ``report.findings``, ``print(report)``. The same on every rank.
+
+        Example:
+            .. code-block:: python
+
+                from lisatools.globalfit.stock import erebor
+
+                fit = erebor.noise_only_lite(data_mode="synthetic")
+                fit.check(level="fast")
+        """
+        from ..check import check_fit
+
+        return check_fit(self, comm, level=level, keep=keep, show=show)
 
     def _replace_runner(self, call: typing.Optional[str] = None) -> None:
         """Close the run that :meth:`prepare` made, before another one takes its place.

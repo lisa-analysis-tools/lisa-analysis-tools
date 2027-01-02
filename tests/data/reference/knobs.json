@@ -78,6 +78,7 @@
   "src/lisatools/globalfit/staged/command.py": "0"
  },
  "CUDA_VISIBLE_DEVICES": {
+  "src/lisatools/globalfit/check.py": "not set",
   "src/lisatools/globalfit/communication/ranks.py": "<unset> | not set",
   "src/lisatools/globalfit/monitor/rank.py": "not set"
  },
@@ -1762,6 +1763,7 @@
   "src/lisatools/globalfit/moves/globalfitmove.py": "0"
  },
  "MAXLOGL_ITERS_PER_STEP": {
+  "src/lisatools/globalfit/check.py": "10",
   "src/lisatools/globalfit/moves/globalfitmove.py": "10",
   "src/lisatools/globalfit/staged/describe.py": "10"
  },
@@ -1946,6 +1948,7 @@
   "src/lisatools/globalfit/preprocessing.py": "empty"
  },
  "MOJITO_DATA_PATH": {
+  "src/lisatools/globalfit/check.py": "~/.mojito_cache/brickmarket/mojito_light_v1_0_0/",
   "src/lisatools/globalfit/monitor/_generator.py": "not set",
   "src/lisatools/globalfit/stock/erebor/fit.py": "~/.mojito_cache/brickmarket/mojito_light_v1_0_0/",
   "src/lisatools/globalfit/warmstart/match_referee.py": "~/.mojito_cache/brickmarket/mojito_light_v1_0_0",

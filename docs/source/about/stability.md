@@ -34,7 +34,7 @@ In these modules, the public names are the ones in `__all__`.
 | Module | What is in it |
 |---|---|
 | `lisatools.globalfit` | `Recipe`, `Stage`, `Operator`, `FunctionOperator`, `SubBand`, `SubBands`, `branch_view` |
-| `lisatools.globalfit.stock.erebor` | the ready-made fits: `blank`, `gb_no_fg`, `all_sources`, ..., and the methods `add_branch`, `add_operator`, `remove_branch`, `list_operators`, `build`, `run` and `sample` of a fit |
+| `lisatools.globalfit.stock.erebor` | the ready-made fits: `blank`, `gb_no_fg`, `all_sources`, ..., and the methods `add_branch`, `add_operator`, `remove_branch`, `list_operators`, `build`, `check`, `run` and `sample` of a fit |
 | `lisatools.globalfit.hdfbackend` | `GFHDFBackend`, to read the output of a run |
 | `lisatools.globalfit.api` | the contract for a source or a sampler of your own. `CONTRACT_VERSION` is its version, which is not that of the package |
 | `lisatools.testing` | `check_signal_gen`, `check_branch` and `check_operator`, which check a plug-in against the contract |

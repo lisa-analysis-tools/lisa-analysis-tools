@@ -167,6 +167,62 @@ walker-block layout: size=5 n_compute=4 nwalkers=4 n_blocks=4 block=1 ...
 `r0` is *rank* 0, which is what MPI calls a process. `walkers=[1,2)` means walker 1. The head computes too, and
 decides which step is next.
 
+## Before you queue a long run
+
+A misspelt variable, a full disk, a missing file, an operator of your own that leaves a wrong residual: you want to
+know before the job has waited a day for its GPUs. `fit.check()` finds out. It takes the place of `fit.run()`, with the
+same processes and the same settings:
+
+```py
+# my_fit.py
+import sys
+from lisatools.globalfit.stock import erebor
+
+fit = erebor.get_stock("noise_only_lite", data_mode="synthetic")
+if "--check" in sys.argv:
+    sys.exit(not fit.check().ok)        # the exit code is 1 if something failed
+fit.run()
+```
+
+Do it twice:
+
+1. **On the login node or your laptop, in seconds:** `fit.check(level="fast")` looks at the settings, the recipe, the
+   processes, the files and the memory. It needs neither the data nor a GPU.
+2. **In the job, in some minutes, just before the run.** With `&&`, the run starts only if nothing failed. A test queue with
+   a short time limit is a good place for a first one.
+
+   ```sh
+   mpiexec -n "$SLURM_NTASKS" python -u my_fit.py --check && \
+       mpiexec -n "$SLURM_NTASKS" python -u my_fit.py
+   ```
+
+For the staged run of the developers: `lisatools_globalfit --check=fast`, and
+`mpiexec -n 5 lisatools_globalfit --check`.
+
+The check builds a copy of the fit in a temporary folder beside the one of the run, and runs each stage for one or two
+iterations. If there is a store already, it begins where the run would go on. The store is only read, and the
+temporary folder is removed. This is what it prints, a line for each step as soon as it is done:
+
+REPORT
+
+- **`FAILED`**: the run would stop, or go wrong. The line says what to do. If it was an error in the program, its
+  `Traceback` is below the table.
+- **`warning`**: the run would start, but perhaps it does not do what you want: a stage that is never reached, a variable that
+  has no effect.
+- **`not checked`**: the line says why. It has not been passed.
+- **The times** are those of a single iteration, so they are rough. The first iteration also compiles code and builds tables. If it
+  took less than a minute, there is a second one, which counts. A search is run for one round, and the table says how many
+  there can be.
+- **`residuals`**: after every operator, each walker's residual is compared with the data minus the templates of its
+  parameters. That is the mistake that an operator of your own makes most easily. To test one without a fit around it, see
+  [Check your plug-in](check_your_plugin.md).
+- **With several processes** every one of them checks its part. If one fails, all stop, and the report says which one it was.
+
+If one iteration of every stage takes too long, `fit.check(level="first")` runs only the stage in which the run begins. To
+look at the files of the check, its store and its logs, name a folder for them: `fit.check(keep="my_check")`.
+
+What it cannot see: whether the chain will converge, and memory that grows over days.
+
 ## 3. The first ten minutes
 
 The files are in the folder of the run:
@@ -264,6 +320,7 @@ sbatch --dependency=afterany:$first job.sh
 - If it is full, first lower `gb.n_subbands` (`GB_N_SUBBANDS`), for example from 1024 to 512. The result is the same, the
   run is slower.
 - If there is room, raise it, and the run is faster.
+- `fit.check()` says how much was in use after one iteration, see [above](#before-you-queue-a-long-run).
 
 The main memory matters too. Every process loads the data, and with EMRIs also a file of 5.1 GB.
 
