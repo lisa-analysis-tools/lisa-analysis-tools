@@ -12,7 +12,7 @@ the leg-ender it was saved after, the saver writes it into the row
 (``global_fit/saved_after``) and stamps the stage's ordered move list on the
 recipe group. At startup the step reads the last row's name, finds it in
 the live list and sets the cursor to the move after it. A gated move
-(``Move(every=N)``, the source cadence, replace on or off) that skipped a
+(``Operator(every=N)``, the source cadence, replace on or off) that skipped a
 cycle can therefore never mis-align the resume, because only leg-enders are
 ever saved after and leg-enders are never gated. Cadences and the galfor
 ratchet count CYCLES (cursor wraps), not rows.
@@ -80,13 +80,13 @@ def leg_ends_from_names(order: Sequence[str], ends=None) -> List[str]:
         out = [n for n in order if str(n).startswith(DEFAULT_LEG_END_PREFIX)]
         if not out:
             raise ValueError(
-                f"no {DEFAULT_LEG_END_PREFIX}* move in {order}: a stage without "
-                "an in-model move has no legs to end (drop leg_ends for it).")
+                f"no {DEFAULT_LEG_END_PREFIX}* operator in {order}: a stage without "
+                "an in-model operator has no legs to end (drop leg_ends for it).")
         return out
     ends = [str(e) for e in ends]
     missing = [e for e in ends if e not in order]
     if missing:
-        raise ValueError(f"leg_ends {missing} are not in the move order {order}.")
+        raise ValueError(f"leg_ends {missing} are not in the operator order {order}.")
     if not ends:
         raise ValueError("leg_ends is empty.")
     return [n for n in order if n in set(ends)]

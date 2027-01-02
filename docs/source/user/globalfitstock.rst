@@ -11,8 +11,8 @@ fit, turn knobs as plain attributes, build, run::
     fit.general.num_iterations = 50        # plain attribute access on the blocks
     fit.emri.ntemps = 12                   # per-branch field (env EMRI_NTEMPS)
     fit.remove_branch("galfor")            # compose whole branches out (drops galfor_pe too)
-    fit.pop_move("sobbh_pe")               # named moves per recipe stage (here full_pe)
-    print(fit.list_moves())
+    fit.pop_operator("sobbh_pe")           # named operators per recipe stage (here full_pe)
+    print(fit.list_operators())
     fit.build()                            # the heavy stage, on command; returns fit
     fit.run()                              # MPI run: launch under mpiexec
 
@@ -61,25 +61,25 @@ model. ``fit.general.unequal_arm = False`` (``UNEQUAL_ARM=0``) switches it off.
 How often a run saves
 +++++++++++++++++++++++
 
-A run stores one row after every iteration, and an iteration proposes every move of the
+A run stores one row after every iteration, and an iteration runs every operator of the
 stage once. A run that is stopped continues from its last stored row, so you lose at most
 one iteration. If that is too much, make the iterations shorter:
 
 * **One row per search leg.** A ``gb_search`` stage can store a row each time an
-  ``in_model*`` move ends, and not only after the whole cycle::
+  ``in_model*`` operator ends, and not only after the whole cycle::
 
-      Stage("gb_search_1", kind="gb_search", moves=[...],
+      Stage("gb_search_1", kind="gb_search", operators=[...],
             combine_kwargs=dict(leg_ends="auto"), step_kwargs=dict(legs=True))
 
-  A stopped run continues with the move after the last stored leg. The driver of the
+  A stopped run continues with the operator after the last stored leg. The driver of the
   9- and 24-month runs switches this on with ``GB_SEARCH_LEGS=1``. See
   :mod:`lisatools.globalfit.legs`.
 * **Less work per visit.** Lower ``num_prop_repeats`` of the slow branches
   (``fit.emri.num_prop_repeats = 5``, or ``EMRI_NUM_PROP_REPEATS=5``), or
   ``fit.gb.num_repeat_proposals`` for the galactic binaries.
-* **Slow moves less often.** ``Move("mbh_pe", branch="mbh", every=5)`` in the ``moves`` of a
-  :class:`~lisatools.globalfit.recipe.Stage` runs a move on every fifth iteration.
-* **Stages with fewer moves**, one after the other, in place of one stage with all of them.
+* **Slow operators less often.** ``Operator("mbh_pe", branch="mbh", every=5)`` in the ``operators``
+  of a :class:`~lisatools.globalfit.recipe.Stage` runs one on every fifth iteration.
+* **Stages with fewer operators**, one after the other, in place of one stage with all of them.
 
 Each row costs disk space and a write. Two settings do not help here: ``thin_by`` of a stage
 stores *fewer* rows, and ``general.backup_iter`` sets how often the backup copy of the store
@@ -95,6 +95,7 @@ The building blocks
     :members:
     :show-inheritance:
     :ignore-module-all:
+    :exclude-members: add_move, pop_move, list_moves, set_move_debug
 
 The erebor family
 +++++++++++++++++++++++

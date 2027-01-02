@@ -53,14 +53,19 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `lisatools.globalfit`, with ready-made configurations in `lisatools.globalfit.stock.erebor`: from
   an empty fit (`blank`) to all sources at once (`all_sources`).
 - A new source needs a template function, priors and a starting point:
-  `fit.add_branch("mine", ndim=..., priors=..., signal_gen=...)`. The new default move `SliceMove`
+  `fit.add_branch("mine", ndim=..., priors=..., signal_gen=...)`. The default operator `SliceMove`
   samples it. (#115)
 - `branch_view` gives your own sampler the residual, the noise and the parameters of one kind of
-  source. (#115)
+  source, or of one source: `view.conditional_residual(w, source=i)` puts back only this one. It also works for the
+  black holes, EMRIs and stellar-mass binaries of the ready-made fits. (#115)
 - A written contract for sources and samplers of your own, `lisatools.globalfit.api`, and functions that
   check them on a laptop: `check_signal_gen`, `check_branch` and `check_move` in `lisatools.testing`. They
   say in words what is wrong, for example a residual that does not match the parameters, a sampler that
   does not give back the prior, or one that cannot be restarted.
+- A step that changes several sources together: `fit.add_operator(my_operator, residual=["mine", "other"])`.
+  lisatools puts them back into the residual before the call, and computes it again from the parameters that come
+  back. `residual` can also be `"own"` or a function that picks sources (`SubBand` is a ready-made one for a range
+  of one parameter). The default is the data minus everything, as before.
 - `fit.prepare()` loads the data and makes the residuals. You can change them before
   `run.sample(...)`. (#115)
 - `lisatools.open_store("my_run.h5")` reads the output of a fit: samples as tables with named columns,
@@ -167,6 +172,14 @@ These lines concern things that were never in a released version.
 
 **Changed**
 
+- After `view.commit`, the residual stays without the branch until the end of the `with` block of the view.
+- **What a stage runs is called an operator now, not a move.** An *operator* receives the state and the
+  residuals and generates the next state; a *move* is one proposal of a sampler inside it. The names are
+  `Operator`, `FunctionOperator`, `GlobalFitOperator`, `OperatorBuildContext`, `fit.add_operator(...)`,
+  `fit.list_operators()`, and `operators=[...]` in `Stage(...)` and `fit.add_branch(...)`. The old ones are
+  the same things and still work. Two places have only the new name, `operators`: the column of
+  `open_store(...).stages()`, and the key in `fit.all_settings()["recipe"]`. The names of the stock classes
+  (`PSDMove`, ...), of the operators in a recipe and of the environment variables stay, and so does the log.
 - The stock global fits start from the settings of the long runs, with unequal arms and
   `eigen_refresh_every=10` for every source. (#108)
 - `eigen_info` says for every kind of source how the information matrix of the proposal is made:
@@ -176,7 +189,7 @@ These lines concern things that were never in a released version.
   one MPI rank for each GPU. (#108)
 - Galactic binaries: one copy of the inverse noise covariance on each GPU, where there was one for
   each window. The results are the same, bit for bit. (#108)
-- Galactic binaries: in the moves with many repeats, every pair of neighbouring temperatures
+- Galactic binaries: in the operators with many repeats, every pair of neighbouring temperatures
   exchanges. It was every other pair. (#106)
 - Galactic binaries: the uniform priors count in the width of an in-model step, so fewer steps are
   refused at low frequencies. The shift of inclination and amplitude there is nearly gone in
@@ -213,7 +226,7 @@ These lines concern things that were never in a released version.
   `GF_MOVE_TIMING_SYNC`, `GB_PROP_TIMING_SYNC` and `MBHTDIONFLY_TIMING` are deprecated names for it.
 - `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#114)
 - Errors where the program used to stop in the Python debugger. (#114)
-- A stock move followed by a function of your own may count acceptances in different types. (#114)
+- A stock operator followed by a function of your own may count acceptances in different types. (#114)
 - The laptop presets (`*_lite`) take less memory: `gb_no_fg_lite` 0.6 GB (4.6 GB before), and
   `all_sources_lite` 9 GB (more than 15 GB before). With synthetic data they use a grid of 600 s
   for the orbits, which changes the data by less than 1e-7.
@@ -270,7 +283,7 @@ These lines concern things that were never in a released version.
   So a binary was often described by two templates, and the walkers did not agree. The long runs take
   other steps, which are the default now. (#161)
 - **Ready-made fits did not sample the chirp masses of galactic and verification binaries.** Each kept
-  the one it started with, so its distance came out far too certain. Their recipes have the moves
+  the one it started with, so its distance came out far too certain. Their recipes have the operators
   `gb_ridge_gibbs` and `vgb_ridge_gibbs` now, as the long runs do. A recipe of your own needs them too;
   a warning says so. (#161)
 - **The small fits with noise, `noise_only_lite` and others, gave a wrong galactic foreground.** Its five
@@ -292,7 +305,7 @@ These lines concern things that were never in a released version.
   frequency derivative too narrow, by up to 13 % in the cases that were measured. (#144)
 - Verification binaries in the first and last frequency band never moved in phase, inclination and
   polarisation. (#121)
-- The noise moves did not get the number of steps in `PE_INMODEL_REPEATS`. They took 10. (#121)
+- The noise operators did not get the number of steps in `PE_INMODEL_REPEATS`. They took 10. (#121)
 - Galactic binaries: a swap between temperatures did not count the free places of a rung, so the
   number of binaries was slightly too small, and a small fit could stop with an `IndexError`. (#150)
 - Galactic binaries: with more ladders than places in the buffer, those at the highest frequencies
@@ -327,12 +340,12 @@ These lines concern things that were never in a released version.
 - `erebor.all_sources` samples its verification binaries. They were in a stage of their own, after one
   that never ends, so they stayed at their starting points. It has one stage now, as the long runs have,
   and refuses a store that was made with two.
-- A fit warns when a stage of its recipe is never reached, and when no move samples a kind of source.
-- `psd.num_prop_repeats` and `galfor.num_prop_repeats` count without a GPU too. The noise moves made 5
+- A fit warns when a stage of its recipe is never reached, and when no operator samples a kind of source.
+- `psd.num_prop_repeats` and `galfor.num_prop_repeats` count without a GPU too. The noise operators made 5
   steps there, whatever the settings said. So without a GPU `noise_only` makes 10 steps of each, and
   `noise_sgwb` also 50 of the background (`sgwb.num_prop_repeats`). The laptop presets set 5 for all three.
   The store has the numbers of each stage, under `recipe` in `run.settings()`: `steps` in one iteration, or
-  `steps_per_repetition` for a search, which repeats its moves until the likelihood does not improve any more.
+  `steps_per_repetition` for a search, which repeats its operators until the likelihood does not improve any more.
 - `fit.sample()` under `mpiexec` with several processes stops with a message. Each process ran a fit of its
   own, and all wrote into one file. `fit.sample(comm=MPI.COMM_SELF)` allows it, for fits in folders of their own.
 - `MIN_FREQ` and `MAX_FREQ` also set the band of the fits `blank`, `noise_only`, `noise_sgwb` and `vgb`, and

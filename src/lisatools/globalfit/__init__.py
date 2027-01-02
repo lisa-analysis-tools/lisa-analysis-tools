@@ -3,18 +3,25 @@
 User-facing recipe-layer API (one concept per level, each with a required
 ``setup(ctx)`` hook run at materialization):
 
-* :class:`Move` — a move IS a proposal. The base class resolves its name
-  against the variant's stock moves; subclass it and override ``setup(ctx)``
-  to build a custom move.
-* :class:`FunctionMove` — wraps a plain ``fn(model, state) -> (new_state,
-  accepted)`` function (created automatically when you ``add_move`` a
+* :class:`Operator` — receives the state and the residuals, and generates the
+  next statistical state. The base class resolves its name against the
+  variant's stock operators; subclass it and override ``setup(ctx)`` to build a
+  custom operator.
+* :class:`FunctionOperator` — wraps a plain ``fn(model, state) -> (new_state,
+  accepted)`` function (created automatically when you ``add_operator`` a
   callable).
 * :func:`branch_view` — what a function needs to sample one branch: the residual
   without it, the noise, the parameters, and ``commit`` for the new ones.
-* :class:`Stage` — one phase of the recipe (its moves propose together).
+* :class:`SubBand`, :class:`SubBands` — pick the sources in a range of one parameter for an
+  operator.
+* :class:`Stage` — one phase of the recipe (its operators run together).
 * :class:`Recipe` — the declarative stage list AND the runtime step engine,
   one object (``fit.recipe`` is literally what runs).
-* :class:`MoveBuildContext` — what every ``setup(ctx)`` receives.
+* :class:`OperatorBuildContext` — what every ``setup(ctx)`` receives.
+
+A *move* is one proposal of a sampler inside an operator. Before 2.0.0b1 the
+operators themselves were called moves; ``Move``, ``FunctionMove`` and
+``MoveBuildContext`` are the same classes and still work.
 
 Stock (installed, ready-to-adjust) run configurations live under
 :mod:`lisatools.globalfit.stock`. The pipeline below them: a stock fit IS a
@@ -40,15 +47,28 @@ Example:
 """
 
 from .branchview import branch_view
-from .moves import FunctionMove, Move, MoveBuildContext
+from .moves import (
+    FunctionMove,
+    FunctionOperator,
+    Move,
+    MoveBuildContext,
+    Operator,
+    OperatorBuildContext,
+)
 from .recipe import Recipe, Stage
+from .subbands import SubBand, SubBands
 
 __all__ = [
     "FunctionMove",
+    "FunctionOperator",
     "Move",
     "MoveBuildContext",
+    "Operator",
+    "OperatorBuildContext",
     "Recipe",
     "Stage",
+    "SubBand",
+    "SubBands",
     "branch_view",
 ]
 

@@ -20,7 +20,7 @@ Pipeline position. :func:`lisatools.globalfit.recipe.build_noise_moves` builds
 one ``(search, pe)`` pair of :class:`PSDMove` per noise branch, each with its
 own ladder; the stock names are ``psd_pe`` / ``galfor_pe`` / ``sgwb_pe`` and
 ``psd_search`` / ``galfor_search`` / ``sgwb_search`` (``docs/conventions.md``,
-"Noise moves are split"). On the 9mo / 12mo runs (``erebor.all_sources``, no
+"Noise operators are split"). On the 9mo / 12mo runs (``erebor.all_sources``, no
 sgwb branch) only ``psd_pe`` and ``galfor_pe`` run: in ``full_pe`` and inside
 ``gb_search_2``'s cycle-end noise search (a
 :class:`~lisatools.globalfit.moves.globalfitmove.MaxLogLCombineMove` over the
@@ -377,7 +377,7 @@ class PSDMove(WalkerFanoutMixin, GlobalFitMove, StretchMove):
                 engine_info, curr, acs, priors, sampled_branches=["galfor"])
 
             # on a stock fit the recipe refers to them by stock name:
-            fit.recipe.get_move("psd_pe", stage="full_pe")
+            fit.recipe.get_operator("psd_pe", stage="full_pe")
     """
     fanout_flat_body = False  # see the mixin: PSD reads walker count/devices off the LOCAL ACA
 

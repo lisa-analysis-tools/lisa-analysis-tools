@@ -1,25 +1,31 @@
-"""Global-fit move base classes and the per-stage combine move.
+"""Global-fit operator base classes and the per-stage combine move.
 
-Home of the declarative :class:`Move` base — the single user-facing
-"move" concept of the global-fit recipe layer (a move is a proposal; the
-words are synonymous). A ``Move`` is cheap to construct and picklable; the
-heavy work happens in its required ``setup(ctx)`` hook, run once at recipe
-materialization with a :class:`MoveBuildContext`.
+Home of the declarative :class:`Operator` base. A fit has a state, a store, an engine and
+a pool of operators. An operator receives the state and the residuals
+(``propose(model, state)``) and generates the next statistical state. A *move* is one
+proposal of a sampler inside an operator, such as eryn's ``StretchMove``. An ``Operator``
+is cheap to construct and picklable; the heavy work happens in its required
+``setup(ctx)`` hook, run once at recipe materialization with an
+:class:`OperatorBuildContext`.
+
+Before 2.0.0b1 an operator was called a move. The names ``Move``, ``MoveBuildContext`` and
+``GlobalFitMove`` are the same classes and still work. The classes of the stock operators
+keep ``Move`` in their names for now.
 
 Contents, in pipeline order:
 
-* :class:`Move` / :class:`MoveBuildContext` (and the private ``_RuntimeMove``
+* :class:`Operator` / :class:`OperatorBuildContext` (and the private ``_RuntimeOperator``
   wrapper): what a recipe :class:`~lisatools.globalfit.recipe.Stage` holds and
-  what ``Stage.setup`` hands each move at materialization.
-* :class:`GlobalFitMove`: the mixin every runtime global-fit move carries
+  what ``Stage.setup`` hands each operator at materialization.
+* :class:`GlobalFitOperator`: the mixin every runtime global-fit operator carries
   (GB / VGB, noise, sources). It provides the sub-state helpers
   (``_work_branch``, ``_sync_cold_row``, ``_check_substate_consistency``), the
   fan-out ``gf_serve`` hook and the uniform ``set_debug``.
-* :class:`GFCombineMove`: ``Stage.setup`` wraps each stage's runtime moves in ONE
+* :class:`GFCombineMove`: ``Stage.setup`` wraps each stage's runtime operators in ONE
   of these; eryn calls its ``propose`` exactly once per global-fit iteration.
   It owns the iteration counter, the sub-state guards, the search legs
   (``GB_SEARCH_LEGS``), the PE draw-one RJ plan (``GB_PE_RJ_DRAW_ONE``), the
-  per-move cadence (``Move.every``) and the ``[GF_TIMING]`` instrumentation.
+  per-operator cadence (``Operator.every``) and the ``[GF_TIMING]`` instrumentation.
 * :class:`MaxLogLCombineMove`: the plateau-terminated joint search used by the
   production ``source_search`` stage and by ``gb_search_2``'s cycle-end noise
   search (driver ``JointMaxLogLSearch``).
@@ -45,6 +51,8 @@ from eryn.moves import CombineMove
 
 from ...utils import stagetimer
 from ...utils.env_register import default_of, read_env
+from .._oldnames import old_argument
+from ..branchview import OwnResidual
 
 logger = logging.getLogger(__name__)
 
@@ -106,21 +114,21 @@ def ensure_fine_noise_covariance_current(acs, coarse_runtime) -> None:
 
 
 @dataclasses.dataclass
-class MoveBuildContext:
-    """Runtime context handed to every ``Move.setup`` at materialization.
+class OperatorBuildContext:
+    """Runtime context handed to every ``Operator.setup`` at materialization.
 
-    Carries everything a move needs to build itself: the runtime
+    Carries everything an operator needs to build itself: the runtime
     :class:`~lisatools.globalfit.recipe.Recipe`, the engine/branch metadata,
     the built :class:`~lisatools.globalfit.run.GlobalFitSetup` (``curr``), the
     shared :class:`~lisatools.analysiscontainer.AnalysisContainerArray`
     (``acs``), the priors dict, the initial state, the variant-provided
-    ``stock_moves`` name lookup, the sampler shape (``ntemps`` / ``nwalkers``),
+    ``stock_operators`` name lookup, the sampler shape (``ntemps`` / ``nwalkers``),
     the multi-rank ``layout`` / ``fanout`` / ``rank`` and the head-side
     ``state_local`` slice (all ``None`` in a single-process run).
 
     Built by the variant's ``setup_recipe`` (e.g. ``all_sources.setup_recipe``) and
     passed to :meth:`Recipe.setup <lisatools.globalfit.recipe.Recipe.setup>`, which
-    hands it to every :meth:`Move.setup`. ``__post_init__`` fills ``layout`` /
+    hands it to every :meth:`Operator.setup`. ``__post_init__`` fills ``layout`` /
     ``fanout`` / ``rank`` from ``curr`` when not given and, on a multi-rank layout,
     slices ``state_local`` (coords / inds only, no sub-states) to this rank's
     walker block.
@@ -133,8 +141,9 @@ class MoveBuildContext:
             :class:`~lisatools.analysiscontainer.AnalysisContainerArray`.
         priors (dict): Branch name -> prior container.
         state: The initial :class:`~lisatools.globalfit.state.GFState`.
-        stock_moves (dict): Stock-move name -> built runtime move (the base
-            :meth:`Move.setup` looks names up here).
+        stock_operators (dict): Name of a stock operator -> built runtime operator (the
+            base :meth:`Operator.setup` looks names up here). ``stock_moves`` is its old
+            name.
         ntemps (int or None): Engine temperature count (the engine runs the cold
             chain only, so 1 on stock runs).
         nwalkers (int or None): Engine walker count.
@@ -151,7 +160,7 @@ class MoveBuildContext:
     acs: typing.Any
     priors: dict
     state: typing.Any
-    stock_moves: dict = dataclasses.field(default_factory=dict)
+    stock_operators: dict = dataclasses.field(default_factory=dict)
     ntemps: typing.Optional[int] = None
     nwalkers: typing.Optional[int] = None
     # multi-rank context (Plan 2 populates ``curr.rank_layout`` / ``curr.fanout``
@@ -188,39 +197,56 @@ class MoveBuildContext:
             w0, w1 = self.layout.block_of(self.rank)
             self.state_local = slice_state(self.state, w0, w1, sub_states=[])
 
+    @property
+    def stock_moves(self) -> dict:
+        """The old name of :attr:`stock_operators`: the same dict."""
+        return self.stock_operators
 
-class Move:
-    """Declarative, picklable recipe move (cheap-construct / heavy-setup).
+    @stock_moves.setter
+    def stock_moves(self, built):
+        self.stock_operators = built
 
-    A move IS a proposal — one object per adjustment the fit makes each
-    iteration. The base class resolves ``name`` against the variant's stock
-    moves at materialization; there are exactly two ways to customize:
 
-    * subclass ``Move`` and override :meth:`setup` — build and return the
-      runtime eryn move there (or return ``None`` to mean "``self`` is the
-      runtime move", in which case the subclass also implements ``propose``);
+OperatorBuildContext.__init__ = old_argument("stock_operators", "stock_moves")(
+    OperatorBuildContext.__init__)
+#: The name of :class:`OperatorBuildContext` before 2.0.0b1.
+MoveBuildContext = OperatorBuildContext
+
+
+class Operator:
+    """Declarative, picklable recipe operator (cheap-construct / heavy-setup).
+
+    An operator receives the state and the residuals, and generates the next
+    statistical state. It was called ``Move`` before 2.0.0b1, and the old
+    name still works. The base class resolves ``name`` against the variant's stock
+    operators at materialization; there are exactly two ways to customize:
+
+    * subclass ``Operator`` and override :meth:`setup` — build and return the
+      runtime operator there, for example an eryn move (or return ``None`` to
+      mean "``self`` is the runtime operator", in which case the subclass also
+      implements ``propose``);
     * pass a plain ``fn(model, state) -> (new_state, accepted)`` to
-      ``add_move`` — it is wrapped in a
-      :class:`~lisatools.globalfit.moves.functionmove.FunctionMove`.
+      ``add_operator`` — it is wrapped in a
+      :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`.
 
     The same stock name may sit in several stages (uniqueness is per stage);
     every stage resolves it to the SAME shared runtime object, which is why
     stage-dependent state (kind, name, iteration, cadence) lives on each stage's
-    :class:`GFCombineMove`, not on the move.
+    :class:`GFCombineMove`, not on the operator.
 
     Args:
-        name: Unique (per stage) move name. For the base class this is the
-            stock-move name to look up (``"rj_prior"``, ``"psd_pe"``, ...).
-        branch: Branch this move samples (validated against enabled branches
+        name: Unique (per stage) operator name. For the base class this is the
+            name of the stock operator to look up (``"rj_prior"``, ``"psd_pe"``, ...).
+        branch: Branch this operator samples (validated against enabled branches
             at materialization).
-        debug: Move-level debug override applied at materialization via
-            ``set_debug`` — ``None`` keeps the move's env-resolved default,
+        debug: Operator-level debug override applied at materialization via
+            ``set_debug`` — ``None`` keeps the operator's env-resolved default,
             ``True``/``False`` force it, a dict passes options
             (``plot_dir``/``plot_walker``/``plot_leaf``/``plot_band``/
             ``every``). Wins over the stage-level ``Stage.debug``.
-        every: Run this move only on every ``every``-th iteration of ITS stage
+        every: Run this operator only on every ``every``-th iteration of ITS stage
             (user ruling 2026-09-15). Default 1 (every iteration). The counter
-            is the stage combine's, so the same shared runtime move stays
+            is the stage combine's, so the same shared runtime operator stays
             uncadenced in a stage that declares 1; a skipped iteration leaves
             the branch as it was. Applied as the combine's ``move_every``.
 
@@ -234,25 +260,25 @@ class Move:
         every (int): See ``every``.
 
     Example:
-        >>> from lisatools.globalfit import Move
-        >>> Move("rj_prior_pe", branch="gb")
-        Move('rj_prior_pe', branch='gb')
-        >>> Move("mbh_pe", branch="mbh", every=10)
-        Move('mbh_pe', branch='mbh', every=10)
+        >>> from lisatools.globalfit import Operator
+        >>> Operator("rj_prior_pe", branch="gb")
+        Operator('rj_prior_pe', branch='gb')
+        >>> Operator("mbh_pe", branch="mbh", every=10)
+        Operator('mbh_pe', branch='mbh', every=10)
 
-        A custom move builds its runtime move in ``setup`` from the live context
+        A custom operator builds its runtime operator in ``setup`` from the live context
         and is added like any other (``docs/stock-stages-and-moves.md``):
 
         .. code-block:: python
 
             from eryn.moves import StretchMove
-            from lisatools.globalfit import Move
+            from lisatools.globalfit import Operator
 
-            class MyStretch(Move):
+            class MyStretch(Operator):
                 def setup(self, ctx):
                     return StretchMove(live_dangerously=True)
 
-            fit.add_move(MyStretch("my_stretch", branch="line"), stage="main")
+            fit.add_operator(MyStretch("my_stretch", branch="line"), stage="main")
     """
 
     def __init__(
@@ -264,44 +290,52 @@ class Move:
         every: int = 1,
     ):
         if not isinstance(name, str) or not name:
-            raise ValueError(f"Move needs a non-empty string name, got {name!r}.")
-        # ``every``: run this move on every Nth iteration of ITS STAGE
+            raise ValueError(f"Operator needs a non-empty string name, got {name!r}.")
+        # ``every``: run this operator on every Nth iteration of ITS STAGE
         # (user ruling 2026-09-15: mbh/emri ride gb_search at a 1-in-10
         # cadence). Stage-local by construction — the counter lives on the
-        # stage's GFCombineMove, so the SAME shared stock runtime move is
+        # stage's GFCombineMove, so the SAME shared stock runtime operator is
         # uncadenced in another stage that declares every=1. A skipped
         # iteration leaves the branch exactly as it was (still subtracted
         # at its current coords); cyclic deterministic thinning of a
         # kernel cycle preserves detailed balance.
         every = int(every)
         if every < 1:
-            raise ValueError(f"Move {name!r}: every must be >= 1, got {every}.")
+            raise ValueError(f"Operator {name!r}: every must be >= 1, got {every}.")
         self.name = name
         self.branch = branch
         self.debug = debug
         self.every = every
         self._runtime = None
 
+    #: Which sources are back in the residual when ``propose`` of an operator of your own is called: the argument
+    #: ``residual`` of ``fit.add_operator``, see
+    #: :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`. ``None`` is ``"full"``: none.
+    #: A class can set it, also as a method ``residual(self, state)`` that picks sources.
+    residual = None
+    #: The arguments of the same names of ``fit.add_operator``.
+    drift, stay_open, keep_templates = "keep", None, True
+
     @property
     def is_stock(self) -> bool:
-        """True when this move resolves through the stock-name lookup (base ``setup``)."""
-        return type(self).setup is Move.setup
+        """True when this operator resolves through the stock-name lookup (base ``setup``)."""
+        return type(self).setup is Operator.setup
 
     def stock_dependencies(self) -> typing.List[str]:
-        """Stock-move names this move's :meth:`setup` pulls from ``ctx``.
+        """Names of the stock operators this operator's :meth:`setup` pulls from ``ctx``.
 
         Only meaningful on subclasses that override :meth:`setup`: a custom
-        move resolves by its own code rather than by name, so the variant
+        operator resolves by its own code rather than by name, so the variant
         setup functions cannot tell from ``Recipe.stock_names()`` that it
         COMPOSES stock moves. Declare them here and they get built.
 
-        Empty by default -- a custom move that builds everything itself needs
+        Empty by default -- a custom operator that builds everything itself needs
         nothing. Returning a name that the variant does not provide fails at
         materialization with the available list, which is the intended
         behaviour (better than a silent no-op).
 
         Returns:
-            list[str]: Stock-move names; ``[]`` in the base class. (The
+            list[str]: Names of stock operators; ``[]`` in the base class. (The
             production driver's ``JointMaxLogLSearch`` returns its wrapped
             names here.)
         """
@@ -315,7 +349,7 @@ class Move:
     def before_build(self, fit, general) -> None:
         """Called by ``fit.build()`` when the data are loaded, before the branches are built.
 
-        For a move that adds the branch that it samples, because what the branch looks like depends
+        For an operator that adds the branch that it samples, because what the branch looks like depends
         on the data. The base class does nothing.
 
         Args:
@@ -323,55 +357,87 @@ class Move:
             general: Its :class:`~lisatools.globalfit.engine.GeneralSetup`, with the data.
         """
 
-    def setup(self, ctx: MoveBuildContext):
-        """Build/return the runtime eryn move (``None`` -> ``self`` IS the runtime move).
+    def setup(self, ctx: OperatorBuildContext):
+        """Build/return the runtime operator (``None`` -> ``self`` IS the runtime operator).
 
         Default implementation: stock lookup — resolve
-        ``ctx.stock_moves[self.name]``, the move the variant's setup function
+        ``ctx.stock_operators[self.name]``, the operator the variant's setup function
         built under this name.
 
         Args:
             ctx: The build context.
 
         Returns:
-            The runtime move (an eryn move, normally a :class:`GlobalFitMove`), or
+            The runtime operator (an eryn move, normally a :class:`GlobalFitOperator`), or
             ``None`` from a subclass whose instance is itself the runtime move.
 
         Raises:
-            ValueError: No stock move under ``self.name`` (the message lists the
+            ValueError: No stock operator under ``self.name`` (the message lists the
                 available names).
         """
         try:
-            return ctx.stock_moves[self.name]
+            return ctx.stock_operators[self.name]
         except KeyError:
             raise ValueError(
-                f"Move {self.name!r}: no stock move under this name (available: "
-                f"{sorted(ctx.stock_moves)}). Subclass Move and override setup(ctx) "
-                "to build a custom move, or add a plain fn(model, state) via add_move."
+                f"Operator {self.name!r}: no stock operator under this name (available: "
+                f"{sorted(ctx.stock_operators)}). Subclass Operator and override setup(ctx) "
+                "to build a custom operator, or add a plain fn(model, state) via add_operator."
             ) from None
 
-    def materialize(self, ctx: MoveBuildContext):
+    def materialize(self, ctx: OperatorBuildContext):
         """Framework entry point: run :meth:`setup` and record the runtime move.
 
         Called by ``Stage.setup``. A ``None`` from :meth:`setup` means ``self``.
 
         Returns:
-            The runtime move, also stored on :attr:`runtime`.
+            The runtime operator, also stored on :attr:`runtime`.
         """
         runtime = self.setup(ctx)
         if runtime is None:
             runtime = self
         self._runtime = runtime
+        self._hand_over_own_sources(ctx, runtime)
         return runtime
+
+    def _hand_over_own_sources(self, ctx, runtime):
+        """Have lisatools put sources back into the residual for an operator that asks for it, whenever it runs.
+
+        A :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator` around its ``propose`` does it. It is
+        noted on ``runtime`` as ``gf_service``, and :func:`run_operator` uses it.
+        """
+        from .functionmove import FunctionOperator
+        from .walkerfanout import WalkerFanoutMixin
+
+        if isinstance(runtime, FunctionOperator) or not hasattr(runtime, "propose"):
+            return
+        vars(runtime).pop("gf_service", None)  # of an earlier run
+        asked = self.residual if self.residual is not None else getattr(runtime, "residual", None)
+        if asked is None or (isinstance(asked, str) and asked == "full"):
+            return
+        if _does_its_own_bookkeeping(runtime):
+            if self.residual is None:  # an attribute of its own that is called residual
+                return
+            raise ValueError(
+                f"Operator {self.name!r} is a ready-made one ({type(runtime).__name__}). It does its own "
+                "bookkeeping of the residual and cannot be given residual=.")
+        every_rank = isinstance(runtime, WalkerFanoutMixin)
+        service = FunctionOperator(
+            runtime.propose_local if every_rank else runtime.propose, name=self.name,
+            branch=self.branch or getattr(runtime, "branch", None) or getattr(runtime, "branch_name", None),
+            residual=asked, drift=self.drift, stay_open=self.stay_open, keep_templates=self.keep_templates)
+        service.every_rank = every_rank
+        service.setup(ctx)
+        runtime.gf_service = service
 
     @property
     def runtime(self):
-        """The materialized runtime move (``None`` before materialization)."""
+        """The materialized runtime operator (``None`` before materialization)."""
         return self._runtime
 
     def __getstate__(self):
         state = self.__dict__.copy()
         state["_runtime"] = None
+        state.pop("gf_service", None)
         return state
 
     def __repr__(self):
@@ -381,11 +447,39 @@ class Move:
         return f"{type(self).__name__}({self.name!r}{extra})"
 
 
-class _RuntimeMove(Move):
-    """Private wrapper for a fully constructed runtime move added to a recipe.
+#: The name of :class:`Operator` before 2.0.0b1.
+Move = Operator
 
-    Created by the recipe's move coercion when a user passes an
-    already-built eryn move to ``add_move``/``Stage(moves=[...])``. NOTE:
+
+def _does_its_own_bookkeeping(runtime) -> bool:
+    """Whether ``runtime`` is an operator of lisatools or eryn, or inherits from one.
+
+    These change the residual themselves. The base classes that are made for operators of your own do not count:
+    :class:`Operator`, :class:`GlobalFitOperator` and the walker fan-out.
+    """
+    from .._oldnames import OldMethodNames
+    from .walkerfanout import WalkerFanoutMixin
+
+    classes = type(runtime).__mro__
+    if any(c.__module__.startswith("lisatools.") for c in classes
+           if c not in (Operator, GlobalFitOperator, WalkerFanoutMixin, OldMethodNames)):
+        return True
+    return next(c for c in classes if "propose" in vars(c)).__module__.startswith("eryn.")
+
+
+def run_operator(operator, model, state):
+    """``operator.propose(model, state)``, for an operator of a user with its own sources in the residual."""
+    service = getattr(operator, "__dict__", {}).get("gf_service")
+    if service is None or service.every_rank:  # then every rank does it, see WalkerFanoutMixin
+        return operator.propose(model, state)
+    return service.propose(model, state)
+
+
+class _RuntimeOperator(Operator):
+    """Private wrapper for a fully constructed runtime operator added to a recipe.
+
+    Created by the recipe's operator coercion when a user passes an
+    already-built eryn move to ``add_operator``/``Stage(operators=[...])``. NOTE:
     constructed moves often hold arrays or device state — a fit configured
     with one may not be picklable (deliberately not dropped on pickle,
     matching the historical ``instance`` caveat).
@@ -393,8 +487,8 @@ class _RuntimeMove(Move):
     Args:
         move: The constructed eryn move; :meth:`setup` returns it unchanged.
         name (str, optional): Recipe name; defaults to ``move.name``.
-        branch (str, optional): Branch the move samples.
-        debug (bool or dict, optional): Debug override (see :class:`Move`).
+        branch (str, optional): Branch the operator samples.
+        debug (bool or dict, optional): Debug override (see :class:`Operator`).
 
     Raises:
         ValueError: Neither ``name`` nor ``move.name`` is set.
@@ -404,34 +498,39 @@ class _RuntimeMove(Move):
         name = name or getattr(move, "name", None)
         if not name:
             raise ValueError(
-                "A constructed move needs a name: pass add_move(..., name=...) "
+                "A constructed eryn move needs a name: pass add_operator(..., name=...) "
                 "or give the move object a .name attribute."
             )
         super().__init__(name, branch=branch, debug=debug)
         self.move = move
 
-    def setup(self, ctx: MoveBuildContext):
+    def setup(self, ctx: OperatorBuildContext):
         """Return the wrapped constructed move unchanged."""
         return self.move
 
 
-class GlobalFitMove:
-    """Mix-in of the runtime global-fit moves (GB / VGB, noise, sources, combines).
+_RuntimeMove = _RuntimeOperator  # the name before 2.0.0b1, for stored pickles
 
-    Subclasses combine this mix-in with an ``eryn`` move (the ridge-Gibbs moves
+
+class GlobalFitOperator:
+    """Mix-in of the runtime global-fit operators (GB / VGB, noise, sources, combines).
+
+    Subclasses combine this mix-in with an ``eryn`` move (the ridge-Gibbs operators
     ``gb_ridge_gibbs`` / ``vgb_ridge_gibbs`` are plain eryn moves without it).
     What it provides:
 
     * the sub-state helpers of the cold-chain storage model
       (``docs/conventions.md``): a branch's full tempered ensemble lives in
       ``state.sub_states[branch]`` and the main (engine) state carries only its
-      cold row. :meth:`_work_branch` returns the tempered ensemble a move
+      cold row. :meth:`_work_branch` returns the tempered ensemble an operator
       samples, :meth:`_sync_cold_row` mirrors the sub-state's row 0 back into
       the main state after a write, and :meth:`_check_substate_consistency`
       verifies the two agree (``GF_SUBSTATE_CHECK``);
+    * :meth:`own_residual`, the residual in which the operator's own sources are still
+      present, for a class of your own;
     * :meth:`gf_serve`, the multi-rank fan-out hook (the base raises; the
-      walker fan-out mixin and the GB moves override it);
-    * :meth:`set_debug`, the uniform move / stage debug switch.
+      walker fan-out mixin and the GB operators override it);
+    * :meth:`set_debug`, the uniform operator / stage debug switch.
 
     The ``propose(model, state)`` contract a subclass implements is eryn's: return
     ``(new_state, accepted)`` with ``new_state`` the input state or a new
@@ -450,12 +549,12 @@ class GlobalFitMove:
         **kwargs: Ignored.
 
     Note:
-        ``comm`` and ``gpus`` are vestigial (the move -> rank assignment was
-        removed, parallel-resources plan P3); no move sets or reads them.
+        ``comm`` and ``gpus`` are vestigial (the operator -> rank assignment was
+        removed, parallel-resources plan P3); no operator sets or reads them.
     """
 
     def _work_branch(self, state, branch_name=None):
-        """The ensemble a move samples: the sub-state's tempered Branch view.
+        """The ensemble an operator samples: the sub-state's tempered Branch view.
 
         The returned eryn ``Branch`` shares memory with the sub-state's
         coords/inds (the module owns its full ladder; the main state carries
@@ -483,7 +582,7 @@ class GlobalFitMove:
 
         Delegates to :meth:`ModuleSubState.sync_cold_row
         <lisatools.globalfit.state.ModuleSubState.sync_cold_row>` for a
-        tempered-initialized sub-state; a no-op otherwise. Every move that
+        tempered-initialized sub-state; a no-op otherwise. Every operator that
         writes a branch's sub-state calls this before returning, so the
         stage-entry check (:meth:`_check_substate_consistency`) holds.
 
@@ -497,6 +596,49 @@ class GlobalFitMove:
         if sub is not None and getattr(sub, "tempered_initialized", False):
             sub.sync_cold_row(state, name)
 
+    def own_residual(self, model, state, residual="own", *, drift="keep", stay_open=None,
+                     keep_templates=True):
+        """Have several of your sources back in the residual for a part of ``propose``, to change them together.
+
+        For the whole of ``propose`` use ``fit.add_operator(..., residual=...)``, see
+        :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`. For one source at a time use
+        :func:`~lisatools.globalfit.branchview.branch_view`, which builds no template of the others.
+        Inside the block you change parameters, and nothing else::
+
+            def propose(self, model, state):
+                with self.own_residual(model, state, ["line"]) as own:
+                    state, own.accepted = self.step(own.model, state)
+                    own.state = state             # only needed if it is another object
+                return own.state, own.accepted
+
+        lisatools builds the templates of your sources from the parameters in ``state``, and adds
+        them to the residuals. At the end of the block it computes the residuals again: what
+        they were at the start of the block, minus the templates of the parameters that are in the
+        state then. Inside, the residual is yours to change. Where lisatools has put the same sources back
+        already, the block does nothing. You can open several blocks one after the other, each for other
+        sources. Templates are built for these sources only, not for the rest of the branch.
+
+        Args:
+            model: What ``propose`` receives.
+            state (GFState): What ``propose`` receives.
+            residual: Which sources are put back: ``"own"`` (the branch of this class, its attribute
+                ``branch`` or ``branch_name``), a list of branches, a function of the state that
+                picks sources, or ``"full"``: none, and nothing is done for you.
+            drift (str): For a function that picks sources: ``"keep"`` or ``"undo"`` a step in
+                which sources leave or enter the selection.
+            stay_open (bool): For a function that picks sources: also hand over the sources that this
+                operator has had before.
+            keep_templates (bool): Keep the last templates for the next call. They take the memory of
+                one residual per walker and branch.
+
+        Returns:
+            OwnResidual: The context manager, see :class:`~lisatools.globalfit.branchview.OwnResidual`
+            for its attributes and its errors.
+        """
+        return OwnResidual(
+            model, state, residual, drift=drift, stay_open=stay_open, keep_templates=keep_templates, name=self.name,
+            branch=getattr(self, "branch", None) or getattr(self, "branch_name", None), owner=self)
+
     def _check_substate_consistency(self, state, branch_names=None):
         """Verify main-state cold rows match each sub-state's row 0.
 
@@ -504,7 +646,7 @@ class GlobalFitMove:
         tempered-initialized sub-state (or just ``branch_names``). No-op when
         ``GF_SUBSTATE_CHECK=0`` or the state carries no sub-states. Called at
         every stage entry (:meth:`GFCombineMove.propose`) and at the top of the
-        noise and source moves' proposes.
+        noise and source operators' proposes.
 
         Args:
             state: The :class:`~lisatools.globalfit.state.GFState` to check.
@@ -529,7 +671,7 @@ class GlobalFitMove:
     def gf_serve(self, op, payload, clock, model):
         """Serve one fan-out command on a computation rank.
 
-        The multi-rank moves override this (GB: ``gb_run_proposal`` /
+        The multi-rank operators override this (GB: ``gb_run_proposal`` /
         ``gb_run_tempering`` / ``gb_finish``; addremove and PSD: ``propose``).
         ``model`` is this rank's ``GlobalFitInfo`` (local ACA, map, rank RNG).
 
@@ -540,11 +682,12 @@ class GlobalFitMove:
             model: This rank's ``GlobalFitInfo``.
 
         Raises:
-            NotImplementedError: Always, in the base (a move without fan-out
-                support; ``run.py`` refuses such moves on a multi-rank run).
+            NotImplementedError: Always, in the base (an operator without fan-out
+                support; ``run.py`` refuses such operators on a multi-rank run).
         """
         raise NotImplementedError(
-            f"move {getattr(self, 'gf_move_name', getattr(self, 'name', type(self).__name__))!r} "
+            "operator "
+            f"{getattr(self, 'gf_move_name', getattr(self, 'name', type(self).__name__))!r} "
             f"does not serve fan-out command {op!r}"
         )
 
@@ -637,17 +780,17 @@ class GlobalFitMove:
         every=None,
         log=None,
     ) -> None:
-        """Enable/disable this move's debug instrumentation (move/stage level).
+        """Enable/disable this operator's debug instrumentation (operator/stage level).
 
-        Uniform across the debug-capable moves — the GB special-stretch move
+        Uniform across the debug-capable operators — the GB special-stretch operator
         (band-indexed: ``plot_band``) and ``ResidualAddOneRemoveOneMove``
         (leaf-indexed: ``plot_leaf``). Options left ``None`` keep whatever the
-        move already resolved from its env vars (``GB_DEBUG`` /
-        ``{BRANCH}_DEBUG``); precedence is move-spec > stage-spec > env.
+        operator already resolved from its env vars (``GB_DEBUG`` /
+        ``{BRANCH}_DEBUG``); precedence is operator-spec > stage-spec > env.
 
         Applied by ``Stage.setup`` from the ``debug`` field on a
-        :class:`Move`/``Stage``, or callable directly on a built move.
-        Moves without a matching hook simply carry the flag inertly
+        :class:`Operator`/``Stage``, or callable directly on a built operator.
+        Operators without a matching hook simply carry the flag inertly
         (``PSDMove`` has its own ``{PSD,GALFOR,SGWB}_DEBUG`` plot hook, which
         reads ``debug`` / ``debug_plot_dir`` / ``debug_plot_walker`` /
         ``debug_every``).
@@ -657,13 +800,13 @@ class GlobalFitMove:
             plot_dir (str, optional): Plot folder; when debug ends up on with
                 no folder, ``./gf_output/debug/`` is used.
             plot_walker (int, optional): Walker to plot.
-            plot_leaf (int, optional): Leaf to plot (moves with
+            plot_leaf (int, optional): Leaf to plot (operators with
                 ``debug_plot_leaf`` only).
-            plot_band (int, optional): Band to plot (moves with
+            plot_band (int, optional): Band to plot (operators with
                 ``debug_plot_band`` only).
             every (int, optional): Plot every N-th propose (floored at 1;
-                moves with ``debug_every`` only).
-            log (bool, optional): Log-scale plots (moves with ``debug_log``
+                operators with ``debug_every`` only).
+            log (bool, optional): Log-scale plots (operators with ``debug_log``
                 only).
         """
         self.debug = bool(enabled)
@@ -684,7 +827,7 @@ class GlobalFitMove:
 
     @property
     def gpus(self):
-        """Vestigial list of GPU indices assigned to this move (default empty; nothing sets it)."""
+        """Vestigial list of GPU indices of this operator (default empty; nothing sets it)."""
         if not hasattr(self, "_gpus"):
             return []
         return self._gpus
@@ -696,6 +839,10 @@ class GlobalFitMove:
             assert isinstance(tmp, int)
 
         self._gpus = gpus
+
+
+#: The name of :class:`GlobalFitOperator` before 2.0.0b1.
+GlobalFitMove = GlobalFitOperator
 
 
 def _gf_rss_mb() -> float:
@@ -762,10 +909,10 @@ def pe_rj_fstat_residual_split() -> float:
     return s
 
 
-class GFCombineMove(CombineMove, GlobalFitMove):
-    """The per-stage combine move: runs one recipe stage's moves each iteration.
+class GFCombineMove(CombineMove, GlobalFitOperator):
+    """The per-stage combine move: runs one recipe stage's operators each iteration.
 
-    ``Stage.setup`` wraps each stage's runtime moves in ONE of these (its
+    ``Stage.setup`` wraps each stage's runtime operators in ONE of these (its
     ``combine_kwargs`` are this constructor's keywords), stamps
     ``gf_stage_name`` / ``gf_stage_kind`` / ``gf_is_stage_combine`` (true) on it,
     and hands it to the stage's ``RecipeStep``; eryn then calls :meth:`propose`
@@ -788,7 +935,7 @@ class GFCombineMove(CombineMove, GlobalFitMove):
     * the PE draw-one RJ plan (``GB_PE_RJ_DRAW_ONE=1``, kind ``"pe"`` stages:
       the production ``full_pe``): one of the RJ members per iteration
       (:meth:`_pe_rj_draw_one_plan`), every other move once in fixed order;
-    * the per-move cadence (``move_every``, from each :attr:`Move.every`);
+    * the per-move cadence (``move_every``, from each :attr:`Operator.every`);
     * ``weighted_cycle`` / ``random_choice`` (below);
     * the fixed sequential order (:meth:`_run_sequence`).
 
@@ -867,11 +1014,12 @@ class GFCombineMove(CombineMove, GlobalFitMove):
 
         .. code-block:: python
 
-            from lisatools.globalfit import Move, Stage
+            from lisatools.globalfit import Operator, Stage
 
             fit.recipe.add_stage(Stage(
                 "my_pe", kind="pe",
-                moves=[Move("psd_pe", branch="psd"), Move("mbh_pe", branch="mbh", every=5)],
+                operators=[Operator("psd_pe", branch="psd"),
+                           Operator("mbh_pe", branch="mbh", every=5)],
                 combine_kwargs=dict(random_choice=False, verbose=False),
             ))
     """
@@ -1004,7 +1152,7 @@ class GFCombineMove(CombineMove, GlobalFitMove):
 
         On the stage combine (``gf_is_stage_combine``) advance ``gf_iteration``;
         when the state carries a module sub-state, check every branch's cold
-        row first (:meth:`GlobalFitMove._check_substate_consistency`); then
+        row first (:meth:`GlobalFitOperator._check_substate_consistency`); then
         :meth:`_propose_moves` (see the class docstring for the dispatch order).
 
         Args:
@@ -1058,8 +1206,8 @@ class GFCombineMove(CombineMove, GlobalFitMove):
             if getattr(state, "sub_states", None) is None:
                 raise ValueError(
                     f"stage {getattr(self, 'gf_stage_name', '?')!r}: a wrapped "
-                    "move returned a plain eryn State, destroying the "
-                    "GFState sub-states. Every global-fit move must return "
+                    "operator returned a plain eryn State, destroying the "
+                    "GFState sub-states. Every global-fit operator must return "
                     "the input state or a new GFState (e.g. "
                     "GFState(state, copy=True))."
                 )
@@ -1559,7 +1707,7 @@ class GFCombineMove(CombineMove, GlobalFitMove):
         name = str(getattr(move, "gf_move_name", type(move).__name__))
         with stagetimer.stage(name) as block:
             self._gf_precondition(move, model)
-            state, accepted = move.propose(model, state)
+            state, accepted = run_operator(move, model, state)
         seconds = getattr(self, "_gf_seconds", None)
         if seconds is not None:
             seconds[name] = seconds.get(name, 0.0) + block.seconds
@@ -1705,7 +1853,7 @@ class MaxLogLCombineMove(GFCombineMove):
             from lisatools.globalfit.moves.globalfitmove import MaxLogLCombineMove
 
             joint = MaxLogLCombineMove(
-                [stock_moves["psd_pe"], stock_moves["galfor_pe"]],
+                [stock_operators["psd_pe"], stock_operators["galfor_pe"]],
                 num_checks=5, share_temperature_control=False,
                 restart_each_propose=True,
             )

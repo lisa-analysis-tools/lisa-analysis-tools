@@ -164,6 +164,22 @@ class LazyMovesTest(unittest.TestCase):
         with self.assertRaises(ImportError):
             from lisatools.globalfit.moves import no_such_move  # noqa: F401
 
+    def test_the_reason_of_a_failure_is_shown(self):
+        # as when a file copy.py lies beside the user's script
+        run_child("""
+            import importlib
+            from lisatools.globalfit import moves
+            def fails(name, package=None):
+                raise AttributeError("module 'copy' has no attribute 'deepcopy'")
+            importlib.import_module = fails
+            try:
+                from lisatools.globalfit.moves import MBHSpecialMove
+            except ImportError as error:
+                assert "mbhspecialmove could not be loaded: module 'copy' has no" in str(error), error
+            else:
+                raise AssertionError("no error")
+        """)
+
     def test_one_move_does_not_load_the_others(self):
         run_child("""
             from lisatools.globalfit import moves

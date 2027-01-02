@@ -1697,6 +1697,9 @@
  "GF_PRINT_RECIPE": {
   "src/lisatools/globalfit/staged/command.py": "0"
  },
+ "GF_RESIDUAL_CHECK": {
+  "src/lisatools/globalfit/branchview.py": "0"
+ },
  "GF_RESIDUAL_SNAPSHOT_EVERY": {
   "src/lisatools/globalfit/residual_snapshot.py": "3 | not set"
  },

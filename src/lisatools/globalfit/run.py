@@ -190,7 +190,7 @@ from .engine import (EngineInfo, GeneralSetup, GlobalFitEngine, GlobalFitInfo,
 from .hdfbackend import (GFHDFBackend, promote_backup_if_store_unreadable,
                          save_to_backend_asynchronously_and_plot)
 from .loginfo import dump_settings, init_logger, setup_root_file_handler
-from .moves import FunctionMove, GFCombineMove, GlobalFitMove, MoveBuildContext
+from .moves import FunctionOperator, GFCombineMove, GlobalFitOperator, OperatorBuildContext
 from .postprocessing import GlobalFitPlotter, RunMetadata, SubmissionWriter, save_residuals
 from .recipe import Recipe
 from .restart import RESTART_OP, RestartValues
@@ -509,17 +509,17 @@ def _move_label(move):
 def _fanout_unready_moves(moves):
     """``(unready, head_only)`` leaf-move names for a multi-rank run.
 
-    ``unready``: ``GlobalFitMove`` leaves whose class still has the default
+    ``unready``: ``GlobalFitOperator`` leaves whose class still has the default
     ``gf_serve`` (they must be ported before running with several compute
     ranks). ``head_only``: every leaf that runs on the HEAD ALONE -- leaves
-    that are not ``GlobalFitMove`` at all (plain eryn moves), ``FunctionMove``
-    and anything that opts in via ``gf_head_only``. They are named in the
+    that are not ``GlobalFitOperator`` at all (plain eryn moves),
+    ``FunctionOperator`` and anything that opts in via ``gf_head_only``. They are named in the
     warning rather than silently skipped: "head-only" is a real semantic
-    change under multi-rank and the operator has to see which moves take it.
+    change under multi-rank, and who starts the run has to see what takes it.
 
     "Head-only" means two DIFFERENT things, and the difference matters:
 
-    * a ``FunctionMove``'s ``fn`` reads the head's ACA, which under the
+    * a ``FunctionOperator``'s ``fn`` reads the head's ACA, which under the
       walker-block layout holds this rank's B rows only -- so it really does
       act on the head's walker block alone;
     * a plain eryn move gets the head's ``GFState``, which is the FULL
@@ -538,15 +538,15 @@ def _fanout_unready_moves(moves):
     """
     unready, head_only = [], []
     for move in _leaf_moves(moves):
-        # set ``gf_head_only = True`` on a GlobalFitMove subclass to declare it
+        # set ``gf_head_only = True`` on a GlobalFitOperator subclass to declare it
         # head-only; nothing sets it today.
-        if isinstance(move, FunctionMove) or getattr(move, "gf_head_only", False):
+        if isinstance(move, FunctionOperator) or getattr(move, "gf_head_only", False):
             head_only.append(_move_label(move))
             continue
-        if not isinstance(move, GlobalFitMove):
+        if not isinstance(move, GlobalFitOperator):
             head_only.append(_move_label(move))
             continue
-        if type(move).gf_serve is GlobalFitMove.gf_serve:
+        if type(move).gf_serve is GlobalFitOperator.gf_serve:
             unready.append(_move_label(move))
     return unready, head_only
 
@@ -603,7 +603,7 @@ def _serve_registry(recipe):
             prior = registry.get(key)
             if prior is not None and prior is not leaf:
                 raise RuntimeError(
-                    f"two different moves named {name!r} in stage {step_name!r}: the "
+                    f"two different operators named {name!r} in stage {step_name!r}: the "
                     "compute-rank serve registry cannot address both; give them distinct names."
                 )
             registry[key] = leaf
@@ -3319,7 +3319,7 @@ class GlobalFit:
             recipe = Recipe()
         recipe._init_runtime()
         self.recipe = recipe
-        # Published for the builders: MoveBuildContext fills its
+        # Published for the builders: OperatorBuildContext fills its
         # layout/fanout/rank from ``curr``, and the recipe forwards the
         # stage/iteration clock to the fan-out. Both are None in single mode.
         self.curr.fanout = self.fanout
@@ -3403,7 +3403,7 @@ class GlobalFit:
         # instead of recomputing a head-only partial vector.
         self._ll_after_setup = np.array(state.log_like[0], copy=True)
 
-        # Readiness guard (n_compute > 1 only): every GlobalFitMove leaf must
+        # Readiness guard (n_compute > 1 only): every GlobalFitOperator leaf must
         # be able to SERVE its share of the walkers, or the run would silently
         # sample only the head's block for that move.
         if not self.layout.is_single():
@@ -3411,16 +3411,16 @@ class GlobalFit:
             if unready:
                 raise RuntimeError(
                     f"multi-rank run with n_compute={self.layout.n_compute} but these "
-                    f"moves do not serve fan-out commands yet: {unready}. Run with one "
+                    f"operators do not serve fan-out commands yet: {unready}. Run with one "
                     "compute rank (or GF_LEGACY_RANK_LAYOUT=1) until they are ported."
                 )
             if head_only:
                 self.logger.warning(
-                    "multi-rank run: these moves run on the HEAD ALONE (plain eryn "
-                    "moves, FunctionMoves, gf_head_only): %s. A FunctionMove's fn "
+                    "multi-rank run: these operators run on the HEAD ALONE (plain eryn "
+                    "moves, FunctionOperators, gf_head_only): %s. A FunctionOperator's fn "
                     "sees the head's walker-block ACA; a plain eryn move instead "
                     "gets the FULL ensemble state and no ACA at all, so a "
-                    "zero-likelihood move (gb_ridge_gibbs, vgb_ridge_gibbs) acts on "
+                    "zero-likelihood operator (gb_ridge_gibbs, vgb_ridge_gibbs) acts on "
                     "every walker's coords -- but one that DID call the likelihood "
                     "would score all walkers against the head's block and must be "
                     "ported to the fan-out before use.",
@@ -3568,7 +3568,7 @@ class GlobalFit:
 
         # The fan-out is built BEFORE the recipe's setup_function so every
         # move builder can read ``ctx.fanout`` / ``ctx.layout`` while it
-        # materializes (MoveBuildContext fills them from ``curr``), and so
+        # materializes (OperatorBuildContext fills them from ``curr``), and so
         # ``_global_likelihood`` inside _build_acs_and_recipe finds it.
         # ``None`` in single mode -- nothing below changes there.
         self.fanout = self._make_fanout(model=None)
@@ -3739,7 +3739,7 @@ class GlobalFit:
             gf_plotter.save_input_data()
 
         # Everything sample()/run_global_fit need to proceed, plus the live
-        # context that lets add_move materialize into a running fit.
+        # context that lets add_operator materialize into a running fit.
         self.sampler = sampler_mix
         self.state = state
         self.priors = priors
@@ -3754,14 +3754,14 @@ class GlobalFit:
 
             _w0, _w1 = self.layout.block_of(self.rank)
             state_local = slice_state(state, _w0, _w1, sub_states=[])
-        self.live_ctx = MoveBuildContext(
+        self.live_ctx = OperatorBuildContext(
             recipe=self.recipe,
             engine_info=self.engine_info,
             curr=self.curr,
             acs=acs,
             priors=priors,
             state=state,
-            stock_moves=getattr(self.recipe, "stock_moves", {}),
+            stock_operators=getattr(self.recipe, "stock_operators", {}),
             ntemps=self.ntemps,
             nwalkers=self.nwalkers,
             state_local=state_local,
@@ -3922,7 +3922,7 @@ class GlobalFit:
             model=model,
             builtins={
                 # answers WalkerFanout.gather_likelihood (head-side "all
-                # walkers" residual reads during sampling, e.g. FunctionMove)
+                # walkers" residual reads during sampling, e.g. FunctionOperator)
                 LIKELIHOOD_OP: lambda payload, clock, model: np.asarray(
                     asnumpy(model.analysis_container_arr.likelihood(complex=False))
                 ),

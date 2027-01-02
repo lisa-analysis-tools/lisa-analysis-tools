@@ -1,6 +1,6 @@
-"""The move of a branch that was added without one: :class:`SliceMove`.
+"""The operator of a branch that was added without one: :class:`SliceMove`.
 
-``fit.add_branch(name, ndim=..., priors=..., signal_gen=...)`` without ``moves=`` gets it when
+``fit.add_branch(name, ndim=..., priors=..., signal_gen=...)`` without ``operators=`` gets it when
 the run is prepared (:meth:`Recipe.setup <lisatools.globalfit.recipe.Recipe.setup>`).
 """
 
@@ -8,12 +8,12 @@ import numpy as np
 
 from ...utils.utility import asnumpy
 from ..branchview import branch_view
-from .functionmove import FunctionMove
+from .functionmove import FunctionOperator
 
 __all__ = ["SliceMove"]
 
 
-class SliceMove(FunctionMove):
+class SliceMove(FunctionOperator):
     """Samples a simple branch with slice sampling (Neal 2003, Annals of Statistics 31, 705).
 
     Each call updates every source of every walker ``ndim`` times. One update goes along a
@@ -33,14 +33,14 @@ class SliceMove(FunctionMove):
 
     Args:
         branch: The branch to sample.
-        name: Name of the move. Default ``"<branch>_slice"``.
+        name: Name of the operator. Default ``"<branch>_slice"``.
 
     Example:
         .. code-block:: python
 
             fit = erebor.blank(nwalkers=4, ntemps=1)
             fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=line_template,
-                           injection=[[-22.0, 3.0]])       # no moves=
+                           injection=[[-22.0, 3.0]])       # no operators=
             for model, state in fit.sample(iterations=100):
                 ...
     """
@@ -68,20 +68,20 @@ class SliceMove(FunctionMove):
             why = "it has a sub-state of its own"
         if why is not None:
             raise ValueError(
-                f"Branch {self.branch!r} was added without a move, and the default move cannot "
-                f"sample it: {why}. Give it a move: fit.add_branch(..., moves=[...])."
+                f"Branch {self.branch!r} was added without an operator, and the default one cannot "
+                f"sample it: {why}. Give it an operator: fit.add_branch(..., operators=[...])."
             )
         if ctx.layout is not None and not ctx.layout.is_single():
             raise RuntimeError(
-                f"The default move of branch {self.branch!r} works in one process only. Use "
-                "fit.sample(), or give the branch a move that runs on every rank."
+                f"The default operator of branch {self.branch!r} works in one process only. Use "
+                "fit.sample(), or give the branch an operator that runs on every rank."
             )
         super().setup(ctx)
         self.prior = ctx.priors[self.branch]
         self.prior_width = np.ptp(asnumpy(self.prior.rvs(size=(1000,))), axis=0)
 
     def _update_all(self, model, state):
-        """One call of the move: ``ndim`` updates of every source of every walker."""
+        """One call of the operator: ``ndim`` updates of every source of every walker."""
         view, random = branch_view(model, state, self.branch), model.random
         for w in view.walkers:
             others = [view.coords(v) for v in view.walkers if v != w]

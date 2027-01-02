@@ -420,19 +420,24 @@ class WalkerFanoutMixin:
     def propose(self, model, state):
         self.fanout_prepare_state(model, state)
         if not self.fanout_active:
-            return self.propose_local(model, state)
+            return self._run_local(model, state)
         layout = self.fanout.layout
         if getattr(layout, "replica_mode", False) and self._flat_body_ok(layout):
             # FLAT: the head runs the unchanged full-ensemble body; the body's
             # scoring seams scatter rows over the replicas (RowFanout). At one
             # walker block this is the original one-walker replica path.
-            return self.propose_local(model, state)
+            return self._run_local(model, state)
         # BLOCK: every walker block runs its own body. With replicas present
         # only the block LEAD runs it (see ``fanout_propose``) -- the
         # group-mates hold the same walkers, so letting them all propose
         # would draw R different proposals for one block and the merge would
         # keep whichever replied last.
         return self.fanout_propose(model, state)
+
+    def _run_local(self, model, state):
+        """:meth:`propose_local`, for an operator of a user with its own sources in this rank's residuals."""
+        service = getattr(self, "gf_service", None)
+        return (self.propose_local if service is None else service.propose)(model, state)
 
     def fanout_propose(self, model, state):
         """Head: slice the ensemble, run every block, merge the replies back.
@@ -564,7 +569,7 @@ class WalkerFanoutMixin:
         self.fanout_apply_extra(_extra)
         self._fanout_body = True
         try:
-            part, accepted = self.propose_local(model, payload["state"])
+            part, accepted = self._run_local(model, payload["state"])
         finally:
             self._fanout_body = False
             self.fanout_restore_live(_saved_live)
