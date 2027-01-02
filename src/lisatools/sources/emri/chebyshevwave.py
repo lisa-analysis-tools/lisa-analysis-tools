@@ -507,7 +507,8 @@ class ChebyshevWave:
         squeeze = alpha.ndim == 1
         alpha = np.atleast_2d(alpha)
 
-        assert alpha.ndim < 3
+        if alpha.ndim != 2:
+            raise ValueError("Each Chebyshev coefficient must be a number, or an array with one value for each source.")
 
         nsource, nterms = alpha.shape
         basis_funcs = np.zeros(
@@ -636,11 +637,9 @@ class ChebyshevXYZ(ChebyshevWave):
         num_bin = inc.shape[0]
         f = np.tile(_f, (num_bin, 1))
 
-        assert (
-            t_start.ndim == 1
-            and t_start.shape[0] == inc.shape[0]
-            and t_start.shape[0] == t_intrinsic.shape[0]
-        )
+        if t_start.shape != (num_bin,) or t_intrinsic.shape[0] != num_bin:
+            raise ValueError(f"inc is for {num_bin} source(s), so t_start and the coefficients alpha have to be, too; got "
+                             f"the shape {t_start.shape} and {t_intrinsic.shape[0]} set(s) of coefficients.")
         t = t_intrinsic - (t_intrinsic[:, 0] - t_start)[:, None]
 
         t_max = t.max(axis=-1)

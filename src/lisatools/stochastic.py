@@ -129,7 +129,7 @@ class StochasticContribution(ABC):
         Raises:
             NotImplementedError: Always, on the base class.
         """
-        raise NotImplementedError
+        raise NotImplementedError("A stochastic signal needs its own method specific_Sh_function(f, *params).")
 
 
 class StochasticContributionContainer:
@@ -143,7 +143,7 @@ class StochasticContributionContainer:
             *instance* (the setter checks ``isinstance``, so classes are rejected).
 
     Raises:
-        AssertionError: The input is not a ``dict``.
+        TypeError: The input is not a ``dict``.
         ValueError: A value is not a :class:`StochasticContribution` instance.
 
     Warning:
@@ -168,7 +168,9 @@ class StochasticContributionContainer:
         self, stochastic_contribution_dict: dict[StochasticContribution]
     ) -> None:
         """Set stochastic_contribution_dict."""
-        assert isinstance(stochastic_contribution_dict, dict)
+        if not isinstance(stochastic_contribution_dict, dict):
+            raise TypeError("stochastic_contribution_dict must be a dictionary {name: StochasticContribution}; got "
+                            f"{type(stochastic_contribution_dict).__name__}.")
         for key, value in stochastic_contribution_dict.items():
             if not isinstance(value, StochasticContribution):
                 raise ValueError(f"Stochastic model {key} is not of type StochasticContribution.")

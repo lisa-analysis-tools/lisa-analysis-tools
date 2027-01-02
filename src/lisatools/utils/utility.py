@@ -222,7 +222,7 @@ def tukey(N, alpha, xp=None):
         xp.ndarray: Window values, float, shape ``(N,)``.
 
     Raises:
-        AssertionError: If ``alpha`` is not strictly between 0 and 1.
+        ValueError: If ``alpha`` is not strictly between 0 and 1.
 
     Example:
         >>> from lisatools.utils.utility import tukey
@@ -232,7 +232,8 @@ def tukey(N, alpha, xp=None):
     if xp is None:
         xp = np
 
-    assert 0.0 < alpha < 1.0
+    if not 0.0 < alpha < 1.0:
+        raise ValueError(f"alpha is the part of the window that rises and falls, between 0 and 1; got {alpha}.")
     n = xp.arange(int(xp.ceil(N / 2.0)))
     in_window_edge = n < alpha * N / 2
 
@@ -555,7 +556,8 @@ def get_groups_from_band_structure(
     inds_band_indices = xp.argsort(band_indices, axis=-1)
 
     if f0_2 is not None:
-        assert f0_2.shape == f0.shape
+        if f0_2.shape != f0.shape:
+            raise ValueError(f"f0 and f0_2 must have the same shape; got {f0.shape} and {f0_2.shape}.")
         band_indices_2 = xp.searchsorted(band_edges, f0_2.flatten()).reshape(shape) - 1
         band_indices_2_sorted = xp.take_along_axis(band_indices_2, inds_band_indices, axis=-1)
 

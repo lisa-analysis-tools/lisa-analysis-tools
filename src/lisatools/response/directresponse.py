@@ -11,6 +11,7 @@ import warnings
 from typing import Tuple
 from copy import deepcopy
 
+import os
 import time
 import h5py
 
@@ -105,6 +106,16 @@ def warn_deprecated_frame_conversion(stacklevel: int = 3) -> None:
     )
 
 
+def _check_orbits(orbits, backend_name: Optional[str] = None) -> None:
+    """A ``TypeError`` if ``orbits`` are no orbits, a ``ValueError`` if they are not on ``backend_name``."""
+    if not isinstance(orbits, Orbits):
+        what = f"the class {orbits.__name__}, without ()" if isinstance(orbits, type) else type(orbits).__name__
+        raise TypeError(f"orbits must be orbits of lisatools.detector, for example EqualArmlengthOrbits(); got {what}.")
+    if backend_name is not None and orbits.backend.name.split("_")[-1] != backend_name.split("_")[-1]:
+        raise ValueError(f"The orbits are on the backend {orbits.backend.name!r} and the response is on "
+                         f"{backend_name!r}. Make both with the same force_backend.")
+
+
 class pyResponseTDI(LISAToolsParallelModule, Citable):
     """Class container for fast LISA response function generation.
 
@@ -132,17 +143,15 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
             :code:`'links_for_delay'` (`list`) are the link indexes as a list used for delays
             applied to the link projections.
             ``'sign'`` is the sign in front of the contribution to the TDI observable. It takes the value of `+1` or `-1`.
-            ``type`` is either ``"delay"`` or ``"advance"``. It is optional and defaults to ``"delay"``.
+            ``type`` is optional, and has to be ``"delay"``.
             (default: ``"1st generation"``)
         orbits (:class:`Orbits`, optional): Orbits class from LISA Analysis Tools. Works with LISA Orbits 
             outputs: ``lisa-simulation.pages.in2p3.fr/orbits/``.
             (default: :class:`EqualArmlengthOrbits`)
         tdi_chan (str, optional): Which TDI channel combination to return. Choices are :code:`'XYZ'`,
             :code:`AET`, or :code:`AE`. (default: :code:`'XYZ'`)
-        tdi_orbits (:class:`Orbits`, optional): Set if different orbits from projection.
-            Orbits class from LISA Analysis Tools. Works with LISA Orbits 
-            outputs: ``lisa-simulation.pages.in2p3.fr/orbits/``.
-            (default: :class:`EqualArmlengthOrbits`)
+        tdi_orbits (:class:`Orbits`, optional): The orbits for the delays of the TDI. They have to be
+            ``orbits``: the compiled code has one set of orbits. Other ones are an error.
         force_backend (str, optional): If given, run this class on the requested backend. 
             Options are ``"cpu"``, ``"cuda11x"``, ``"cuda12x"``, ``"cuda13x"``. (default: ``None``)
 
@@ -209,6 +218,8 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
         # with callers that still pass ``tdi="1st generation"``.
         if not isinstance(tdi, TDIConfig):
             tdi = TDIConfig(tdi, force_backend=force_backend)
+        if tdi_chan not in ("XYZ", "AET", "AE"):
+            raise ValueError(f"tdi_chan must be 'XYZ', 'AET' or 'AE'; got {tdi_chan!r}.")
         self.tdi = tdi
         self.tdi_chan = tdi_chan
 
@@ -254,6 +265,7 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
         self.t_arr_proj = None
         self.batch_size = 1
         self.t0_arr = self.xp.zeros(1, dtype=self.xp.float64)
+        self.tdi_start_ind = int(10000.0 / self.dt)  # the default t_buffer of ``get_projections``
 
     def check_add_orbit_args(self, *args):
         """Check orbit arguments for adherence to cpp Orbits class.
@@ -264,22 +276,17 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
             *args (tuple): Arguments for cpp Orbits class.
             
         """
-        try:
-            assert len(args) == 9
-            assert isinstance(args[0], float)
-            assert isinstance(args[1], int)
-            assert isinstance(args[2], self.xp.ndarray)
-            assert isinstance(args[3], self.xp.ndarray)
-            assert isinstance(args[4], self.xp.ndarray)
-            assert args[2].dtype == args[3].dtype == args[4].dtype == float
-            # assert len(args[2]) == 9 * len(args[3]) == len(args[4])
-            assert len(args[5]) == len(self.response_orbits.LINKS)
-            assert len(args[6]) == len(self.response_orbits.LINKS)
-            assert len(args[7]) == len(self.response_orbits.LINKS)
-            assert isinstance(args[8], float)
-        except AssertionError:
-            raise ValueError("Arguments for cpp class are not correct.")
-        
+        num_links = len(self.response_orbits.LINKS)
+        right = (
+            len(args) == 9 and isinstance(args[0], float) and isinstance(args[1], int)
+            and all(isinstance(arr, self.xp.ndarray) and arr.dtype == float for arr in args[2:5])
+            and all(len(arr) == num_links for arr in args[5:8]) and isinstance(args[8], float)
+        )
+        if not right:
+            raise ValueError("The arguments must be [dt, N, n_arr, L_arr, x_arr, links, sc_r, sc_e, armlength]: floats, "
+                             f"an int, three float arrays, and {num_links} links; got "
+                             f"{[type(arg).__name__ for arg in args]}.")
+
         return args
     
     @property
@@ -323,28 +330,46 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
             # ``tdi_orbits = self.response_orbits`` when tdi_orbits is None).
             orbits = EqualArmlengthOrbits(force_backend=self.backend)
 
-        assert isinstance(orbits, Orbits)
+        _check_orbits(orbits)
 
         self._response_orbits = deepcopy(orbits)  # configures lazily on first use
 
     @property
     def tdi_orbits(self) -> Orbits:
-        """TDI function orbits."""
+        """TDI function orbits: those of the response."""
         return self._tdi_orbits
 
     @tdi_orbits.setter
     def tdi_orbits(self, orbits: Orbits) -> None:
-        """Set TDI orbits."""
+        """Set TDI orbits. The compiled code knows only :attr:`response_orbits`, so they must be the same."""
 
         if orbits is None:
             # Match this response's backend (see response_orbits setter) so the
             # same-backend assertion below holds instead of auto-selecting CUDA.
             orbits = EqualArmlengthOrbits(force_backend=self.backend)
 
-        assert isinstance(orbits, Orbits)
-        assert orbits.backend.name.split("_")[-1] == self.backend.name.split("_")[-1]
+        _check_orbits(orbits, self.backend.name)
+        ours = self.response_orbits
+        if orbits is not ours and any(
+            getattr(orbits, name, None) != getattr(ours, name, None) for name in ("filename", "t0", "armlength")
+        ):
+            raise ValueError(
+                f"tdi_orbits ({type(orbits).__name__}, {os.path.basename(orbits.filename)}) are not the orbits of the response "
+                f"({type(ours).__name__}, {os.path.basename(ours.filename)}). The delays of the TDI are computed with the orbits of the "
+                "response; other ones would have no effect."
+            )
 
         self._tdi_orbits = deepcopy(orbits)  # configures lazily on first use
+
+    @property
+    def tdi_channels(self) -> str:
+        """The channels that come out: ``"XYZ"``, ``"AET"`` or ``"AE"``."""
+        return self.tdi_chan
+
+    @property
+    def tdi_generation(self) -> Optional[int]:
+        """The generation of the TDI, 1 or 2; ``None`` for a list of terms."""
+        return self.tdi.generation
 
     @classmethod
     def module_references(cls):
@@ -521,7 +546,8 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
                 (Default: ``False``)
 
         Raises:
-            ValueError: If ``t_buffer`` is not large enough.
+            ValueError: If ``t_buffer`` is not large enough, the numbers of waveforms and sky
+                positions differ, or a waveform (as far as the orbits go) is shorter than ``num_pts``.
         """
         # --- batch detection (scalar lam/beta -> batch_size 1) ---
         lam = self.xp.atleast_1d(self.xp.asarray(lam, dtype=self.xp.float64))
@@ -572,9 +598,11 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
             )
         t0_shift_to_data = float(_shift[0])
 
-        assert np.abs(t0_shift_to_data) < self.dt, (
-            "t0_shift_to_data should be less than the data time step (dt)."
-        )
+        if not np.abs(t0_shift_to_data) < self.dt:
+            raise ValueError(
+                f"t0_shift_to_data = {t0_shift_to_data} s must be less than the data time step, dt = {self.dt} s. Put "
+                "whole steps into t0."
+            )
         # t0_arr is the waveform/parameter reference time = the EXACT start of the input
         # waveform. t0_shift_to_data (the sub-sample data-grid alignment) must NOT be baked
         # in here; it belongs only on the evaluation grid (t_arr, below). The kernels index
@@ -634,10 +662,9 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
         input_in = self.xp.asarray(input_in)
         if input_in.ndim == 1:
             input_in = input_in.reshape(1, -1)
-        assert input_in.shape[0] == batch_size, (
-            f"input_in batch dim {input_in.shape[0]} != batch_size {batch_size}."
-        )
-        num_inputs_per_source = input_in.shape[1]
+        if input_in.shape[0] != batch_size:
+            raise ValueError(f"There are {input_in.shape[0]} waveforms (input_in) and {batch_size} sky positions (lam).")
+        num_inputs_per_source = num_given = input_in.shape[1]
         self.num_total_points = num_inputs_per_source
 
         # shared relative evaluation grid; per-source absolute eval time is t_arr + t0_arr
@@ -659,7 +686,13 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
         input_in = input_in[:, : self.num_pts]
         num_inputs_per_source = input_in.shape[1]
 
-        assert num_inputs_per_source >= self.num_pts
+        if num_inputs_per_source < self.num_pts:
+            raise ValueError(
+                f"The response needs num_pts = {self.num_pts} points of the waveform, and "
+                + (f"the orbits end after {num_inputs_per_source} of them, at {self.response_orbits.t.max()} s. Use "
+                   "longer orbits, or shorter data." if num_inputs_per_source < num_given
+                   else f"there are only {num_given}.")
+            )
 
         # --- batched sky vectors (flat: batch_size * 3) ---
         k_in = self.xp.zeros(batch_size * 3, dtype=self.xp.float64)
@@ -750,7 +783,8 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
                 ``y_gw`` directly; otherwise the projection time array is reused.
             y_gw (xp.ndarray, optional): Projections along the arms (single
                 source), 2D with shape ``(nlinks, num_pts)``. The link order is
-                ``orbits.LINKS``. (Default: ``None``)
+                ``orbits.LINKS``. (Default: ``None``) The first and the last ``t_buffer`` seconds
+                of the last :meth:`get_projections` (10000 s before one) have no TDI.
             run_async (bool, optional): If True, use async device allocs/streams.
                 (Default: ``False``)
 
@@ -759,25 +793,29 @@ class pyResponseTDI(LISAToolsParallelModule, Citable):
             a single source or ``(batch_size, num_pts)`` for a batch.
 
         Raises:
-            ValueError: If ``tdi_chan`` is not one of the options.
+            ValueError: If ``tdi_chan`` is not one of the options, or ``t_arr`` and ``y_gw`` do not have
+                the shapes above.
         """
         # y_gw entered directly -> always a single source.
         if y_gw is not None:
-            assert y_gw.shape == (len(self.orbits.LINKS), self.num_pts)
+            if y_gw.shape != (len(self.response_orbits.LINKS), self.num_pts):
+                raise ValueError(f"y_gw must have the shape (link, time), {(len(self.response_orbits.LINKS), self.num_pts)}; "
+                                 f"got {y_gw.shape}.")
             self.batch_size = 1
             self.t0_arr = self.xp.zeros(1, dtype=self.xp.float64)
             self.y_gw_flat = y_gw.flatten().copy()
             self.y_gw_length = self.num_pts
             if t_arr is None:
                 raise ValueError("If entering y_gw directly, also need to enter t_arr directly.")
-            assert t_arr.shape == (self.num_pts,)
+            if t_arr.shape != (self.num_pts,):
+                raise ValueError(f"t_arr must have num_pts = {self.num_pts} times; got the shape {t_arr.shape}.")
 
         elif self.y_gw_flat is None:
             raise ValueError(
                 "Need to either enter projection array or have this code determine projections."
             )
         else:
-            assert self.t_arr_proj is not None
+            assert self.t_arr_proj is not None      # get_projections sets it with y_gw_flat
             t_arr = self.t_arr_proj
 
         self.delayed_links_flat = self.xp.zeros(
@@ -888,7 +926,18 @@ class ResponseWrapper(LISAToolsParallelModule, Citable):
         orbits (:class:`Orbits`, optional): Orbits class from LISA Analysis Tools. Works with LISA Orbits
             outputs: ``lisa-simulation.pages.in2p3.fr/orbits/``. ``None`` uses
             :class:`EqualArmlengthOrbits`. (default: ``None``)
-        **kwargs (dict, optional): Keyword arguments passed to :class:`pyResponseTDI`.
+        **kwargs (dict, optional): Keyword arguments passed to :class:`pyResponseTDI`. The default of
+            ``tdi`` there is ``"1st generation"``; the noise must have the same.
+
+    Raises:
+        TypeError: If ``orbits`` are no orbits.
+        ValueError: If the data (``t0`` and ``Tobs``) go beyond the orbits.
+
+    Attributes:
+        tdi_channels (str): The channels that come out: ``"XYZ"``, ``"AET"`` or ``"AE"``.
+        tdi_generation (int or None): 1 or 2; ``None`` for a list of TDI terms. Give both to the signal that
+            you make of the channels (``signal.tdi_channels``, ``signal.tdi_generation``), and it is refused
+            with a noise for others.
 
     """
 
@@ -926,7 +975,7 @@ class ResponseWrapper(LISAToolsParallelModule, Citable):
         if orbits is None:
             orbits = EqualArmlengthOrbits(force_backend=self.backend)
 
-        assert isinstance(orbits, Orbits)
+        _check_orbits(orbits)
 
         self.is_ecliptic_latitude = is_ecliptic_latitude
         self.remove_sky_coords = remove_sky_coords
@@ -934,6 +983,10 @@ class ResponseWrapper(LISAToolsParallelModule, Citable):
         self.remove_garbage = remove_garbage
 
         self._response_kwargs = dict(orbits=orbits, force_backend=force_backend, **kwargs)
+        self.tdi_channels = kwargs.get("tdi_chan", "XYZ")
+        tdi = kwargs.get("tdi", "1st generation")
+        self.tdi_generation = (tdi if isinstance(tdi, TDIConfig)
+                               else TDIConfig(tdi, force_backend=force_backend)).generation
         self.fixed_length = Tobs is not None
         if not self.fixed_length:
             self.n = self.Tobs = self.response_model = None
@@ -953,19 +1006,32 @@ class ResponseWrapper(LISAToolsParallelModule, Citable):
 
     def _set_length(self, n: int) -> None:
         """Set up the response for waveforms of ``n`` points."""
+        orbits = self._response_kwargs["orbits"]
+        times = getattr(orbits, "sc_t_base", None)      # orbits of Mojito have their own times
+        times = orbits.t_base if times is None else times
+        start, end = self.t0 + self.t_buffer, self.t0 + (n - 1) * self.dt
+        if start < times[0] or end > times[-1]:
+            raise ValueError(
+                f"The orbits go from {float(times[0])} s to {float(times[-1])} s, and the response from t0 = {self.t0} s "
+                f"to {end} s, with the first {self.t_buffer} s (t_buffer) left out. Use orbits that cover the data. "
+                "If t0 counts from another date than the orbits, give them their start time: "
+                "EqualArmlengthOrbits(t0=...)."
+            )
         self.n = n
         self.response_model = pyResponseTDI(self.sampling_frequency, n, **self._response_kwargs)
         self.Tobs = (n * self.response_model.dt) / YRSID_SI
 
     @staticmethod
     def get_t0_shift_to_data(t_arr: np.ndarray[float], dt: float, t_start: float) -> float:
-        # just in case the time grids do not align
-        _fake_data = (np.arange(10000) - int(10000 / 2)) * dt + t_arr[0]
-        assert np.abs(t_start - t_arr[0]) / dt < 10000
-        diff = np.abs(_fake_data - t_start)
-        _fake_data_closest = _fake_data[diff.argmin()]
-        t0_shift_to_data = _fake_data_closest - t_start
-        return t0_shift_to_data
+        """How far after ``t_start`` the nearest sample of the data is [s], less than ``dt`` in size.
+
+        Args:
+            t_arr: The times of the data, in steps of ``dt``.
+            dt: The time step [s].
+            t_start: The start time of the waveform [s].
+        """
+        steps = np.rint((t_start - t_arr[0]) / dt)
+        return steps * dt + t_arr[0] - t_start
     
     @property
     def xp(self) -> object:

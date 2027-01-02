@@ -197,7 +197,8 @@ class BBHSNRWaveform(SNRWaveform):
             self.f_arr = np.logspace(np.log10(min_f), np.log10(max_f), 1024)
 
         else:
-            assert isinstance(freqs, np.ndarray)
+            if not isinstance(freqs, np.ndarray):
+                raise TypeError(f"freqs must be a NumPy array of frequencies; got {type(freqs).__name__}.")
             self.f_arr = freqs
 
         # generate waveform with proper settings

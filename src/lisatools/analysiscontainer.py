@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 import numpy as np
 from scipy import interpolate
 
-from .domains import DomainBase, DomainBaseArray, DomainSettingsBase
+from .domains import DomainBase, DomainBaseArray, DomainSettingsBase, _check_same_data, _grid_difference, _labelled
 
 from . import domains
 
@@ -214,8 +214,9 @@ class AnalysisContainer:
             :class:`DomainBase` nor a :class:`DataResidualArray`, ``sens_mat`` is not a
             :class:`~lisatools.sensitivity.SensitivityMatrixBase` instance or subclass, or
             ``signal_gen`` is not callable / a dict of callables.
-        ValueError: When ``sens_mat_kwargs`` is given with a ``sens_mat`` instance, or
-            ``signal_gen`` is an empty dict.
+        ValueError: When ``sens_mat_kwargs`` is given with a ``sens_mat`` instance,
+            ``signal_gen`` is an empty dict, the noise is on another grid than the data, or data
+            and noise are known to have different TDI channels or generations.
 
     Attributes:
         likelihood_source_only (bool): See the argument of the same name.
@@ -296,6 +297,13 @@ class AnalysisContainer:
                 "sens_mat must be a SensitivityMatrixBase instance or a "
                 "SensitivityMatrixBase subclass class."
             )
+        # A coarse noise model has a smaller grid in time than the data.
+        if not isinstance(sens_mat.basis_settings, domains.CoarseWDMSettings):
+            difference = _grid_difference(self._data, sens_mat.basis_settings)
+            if difference:
+                raise ValueError(f"The data and the noise are on different grids: {difference}. Make the noise with "
+                                 f"the settings of the data, {type(sens_mat).__name__}(data.settings, ...).")
+        _check_same_data(self._data, sens_mat)
         self._sens_mat = sens_mat
 
         # 3. signal generator (callable or dict)
@@ -779,9 +787,11 @@ class AnalysisContainer:
             tuple[plt.Figure, plt.Axes]: Matplotlib figure and axes object in a 2-tuple.
 
         Raises:
-            AssertionError: When the data are not in the frequency domain.
+            ValueError: When the data are not in the frequency domain.
         """
-        assert isinstance(self._data.settings, domains.FDSettings)
+        if not isinstance(self._data, domains.FDSettings):
+            raise ValueError("loglog draws data against frequency, and these have the grid "
+                             f"{type(self._data.settings).__name__}. Transform them to FDSettings first.")
         fig, ax = self.sens_mat.loglog(char_strain=True)
         f_arr = self._data.f_arr
         char_strain = self._data.char_strain
@@ -1258,8 +1268,12 @@ class AnalysisContainer:
                 )
 
         if "include_psd_info" in kwargs:
-            assert kwargs["include_psd_info"] == (not source_only)
-            kwargs.pop("include_psd_info")
+            supplied = kwargs.pop("include_psd_info")
+            if bool(supplied) != (not source_only):
+                raise ValueError(
+                    f"include_psd_info={supplied!r} contradicts "
+                    f"source_only={source_only!r}; they are the same switch."
+                )
 
         kwargs = dict(psd=self.sens_mat, **kwargs)
 
@@ -1456,7 +1470,7 @@ class AnalysisContainer:
         Raises:
             ValueError: When ``x`` is neither 1D nor 2D.
         """
-        assert self.signal_gen is not None
+        self.signal_gen     # an error if there is none
 
         if isinstance(x, list) or isinstance(x, tuple):
             x = np.asarray(x)
@@ -1712,7 +1726,7 @@ class AnalysisContainer:
             refusal falls back to the serial loop with a ``RuntimeWarning`` and increments
             :attr:`n_batch_fallbacks`.
         """
-        assert self.signal_gen is not None
+        self.signal_gen     # an error if there is none
 
         if isinstance(x, (list, tuple)):
             x = np.asarray(x)
@@ -2787,12 +2801,10 @@ class AnalysisContainerArray:
             acs = np.array([analysis_containers], dtype=object)
 
         elif isinstance(analysis_containers, np.ndarray):
-            assert analysis_containers.dtype == object
-            assert np.all(
-                [isinstance(tmp, AnalysisContainer) for tmp in analysis_containers.flatten()]
-            )
             acs = analysis_containers
         elif isinstance(analysis_containers, list):
+            if not analysis_containers:
+                raise ValueError("The list of analysis containers is empty.")
             if isinstance(analysis_containers[0], list):
                 raise ValueError(
                     "If inputing list of containers, must be 1D. Use a numpy object array for 2+D."
@@ -2800,8 +2812,12 @@ class AnalysisContainerArray:
             acs = np.asarray(analysis_containers, dtype=object)
         else:
             raise ValueError(
-                "Analysis container must be single container, 1D list, or numpy object array."
+                "Analysis container must be single container, 1D list, or numpy object array; got "
+                f"{type(analysis_containers).__name__}."
             )
+        wrong = {type(ac).__name__ for ac in acs.ravel() if not isinstance(ac, AnalysisContainer)}
+        if wrong:
+            raise TypeError(f"All elements must be AnalysisContainer objects; got {', '.join(sorted(wrong))}.")
 
         self.acs = acs
         self.acs_shape = acs.shape
@@ -2879,7 +2895,9 @@ class AnalysisContainerArray:
         )
         self.noise_dtype = complex if complex_psd or matrix_is_complex else float
             
-        assert np.all(np.asarray(shape_sens) < 5)  # makes sure it is not length of data
+        if np.any(np.asarray(shape_sens) >= 5):
+            raise ValueError(f"The noise matrices have the channel axes {tuple(shape_sens)}, and there are at most 4 "
+                             "channels. Is the grid in front of the channels?")
         # reset so that all data are linear in memory
         # Two partition modes:
         #   1. gpu_assignment is None (legacy): contiguous-block split of the
@@ -3762,7 +3780,7 @@ class AnalysisContainerArray:
 
         Raises:
             TypeError: For an unsupported ``templates`` type.
-            AssertionError: When ``data_index`` is ``None`` and the template count differs
+            ValueError: When ``data_index`` is ``None`` and the template count differs
                 from ``acs_total_entries``, or a ``data_index`` entry is out of range.
         """
         _tell(self, sign, data_index)
@@ -3775,7 +3793,7 @@ class AnalysisContainerArray:
             if templates.is_batched:
                 settings = templates.settings
                 item_list = [
-                    settings.associated_class(templates.arr[i], settings)
+                    _labelled(settings.associated_class(templates.arr[i], settings), templates)
                     for i in range(templates.nbatch)
                 ]
             else:
@@ -3799,7 +3817,7 @@ class AnalysisContainerArray:
             num_templates = templates.shape[0]
 
             if data_index is None:
-                assert num_templates == self.acs_total_entries
+                self._check_one_template_each(num_templates)
                 data_index = np.arange(num_templates)
             else:
                 data_index = np.asarray(data_index)
@@ -3846,14 +3864,13 @@ class AnalysisContainerArray:
 
         num_templates = len(item_list)
         if data_index is None:
-            assert num_templates == self.acs_total_entries, (
-                f"Number of templates ({num_templates}) must equal the number of "
-                f"analysis containers ({self.acs_total_entries}) when data_index is None."
-            )
+            self._check_one_template_each(num_templates)
             data_index = np.arange(num_templates)
         else:
             data_index = np.asarray(data_index)
-            assert data_index.max() < self.acs_total_entries
+            if data_index.max() >= self.acs_total_entries:
+                raise ValueError(f"data_index has the entry {data_index.max()}, and there are "
+                                 f"{self.acs_total_entries} analysis containers, counted from 0.")
 
         acs_flat = self.acs.flatten()
 
@@ -3894,6 +3911,14 @@ class AnalysisContainerArray:
             self._run_per_split(_worker, split_to_rows)
         finally:
             self.xp.cuda.runtime.setDevice(main_gpu)
+
+    def _check_one_template_each(self, num_templates: int) -> None:
+        """A ``ValueError`` unless there are as many templates as containers."""
+        if num_templates != self.acs_total_entries:
+            raise ValueError(
+                f"Number of templates ({num_templates}) must equal the number of "
+                f"analysis containers ({self.acs_total_entries}) when data_index is None."
+            )
 
     def apply_signal_from_params(
         self,
@@ -4043,7 +4068,7 @@ class AnalysisContainerArray:
         # host-route the cross-device copy (no P2P assumption)
         arr = self.xp.asarray(arr.get())
         settings = signal.settings
-        return settings.associated_class(arr, settings)
+        return _labelled(settings.associated_class(arr, settings), signal)
 
     def add_signal_to_residual(self, templates, data_index=None, **kwargs) -> None:
         """Subtract templates from the residual (residual = data - signal).

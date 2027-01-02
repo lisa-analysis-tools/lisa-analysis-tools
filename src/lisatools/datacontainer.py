@@ -76,7 +76,7 @@ class DataResidualArray:
         **kwargs: Stored in :attr:`init_kwargs`; otherwise unused.
 
     Raises:
-        AssertionError: ``data_res_in`` is not an array, DomainBase, or DataResidualArray, or
+        TypeError: ``data_res_in`` is not an array, DomainBase, or DataResidualArray, or
             ``input_signal_domain`` is not a :class:`~lisatools.domains.DomainSettingsBase`.
         ValueError: A raw array is given without ``input_signal_domain``.
 
@@ -135,16 +135,18 @@ class DataResidualArray:
                 try:
                     xp = get_array_module(data_res_in)
                 except ValueError as e:
-                    raise AssertionError(
+                    raise TypeError(
                         "data_res_in must be a numpy / cupy / jax array, "
-                        "DomainBase, or DataResidualArray."
+                        f"DomainBase, or DataResidualArray; got {type(data_res_in).__name__}."
                     ) from e
                 data_res_in = xp.atleast_2d(data_res_in)
                 if input_signal_domain is None:
                     raise ValueError(
                         "If inputing a basic array, must put in the input_signal_domain argument."
                     )
-                assert isinstance(input_signal_domain, domains.DomainSettingsBase)
+                if not isinstance(input_signal_domain, domains.DomainSettingsBase):
+                    raise TypeError("input_signal_domain must be settings of a domain, for example FDSettings(...); "
+                                    f"got {type(input_signal_domain).__name__}.")
                 data_res_in = input_signal_domain.associated_class(data_res_in, input_signal_domain)
 
             input_signal_domain = data_res_in.settings
@@ -444,13 +446,15 @@ class DataResidualArray:
             passed) and the axes drawn on.
 
         Raises:
-            AssertionError: The wrapped signal is not FD, or ``ax`` / ``inds`` are inconsistent.
+            ValueError: The wrapped signal is not FD, or ``ax`` / ``inds`` are inconsistent.
             NotImplementedError: ``fig`` is given without ``ax``.
         """
 
         import matplotlib.pyplot as plt
 
-        assert isinstance(self.data_res_arr.data_res_arr.settings, domains.FDSettings)
+        if not isinstance(self.settings, domains.FDSettings):
+            raise ValueError("loglog draws a signal against frequency, and this one has the grid "
+                             f"{type(self.settings).__name__}. Transform it to FDSettings first.")
         if ax is None and fig is None:
             nrows = 1
             ncols = self.shape[0]
@@ -461,20 +465,24 @@ class DataResidualArray:
 
         elif ax is not None:
             if isinstance(ax, list):
-                assert len(ax) == np.prod(self.shape[:-1])
+                if len(ax) != np.prod(self.shape[:-1]):
+                    raise ValueError(f"ax has {len(ax)} axes, and the data {np.prod(self.shape[:-1])} channels.")
                 if inds is None:
                     inds_list = list(np.arange(np.prod(self.shape[:-1])))
                 else:
-                    assert isinstance(inds, list) and len(inds) == len(ax)
+                    if not isinstance(inds, list) or len(inds) != len(ax):
+                        raise ValueError(f"With a list of {len(ax)} axes, inds is a list of as many channels; got "
+                                         f"{inds!r}.")
                     inds_list = inds
 
             elif isinstance(ax, plt.Axes):
-                assert inds is not None and (isinstance(inds, tuple) or isinstance(inds, int))
+                if not isinstance(inds, (tuple, int)):
+                    raise ValueError(f"With a single axis, inds is the channel to draw, for example inds=0; got {inds!r}.")
                 ax = [ax]
                 inds_list = [inds]
 
         elif fig is not None:
-            raise NotImplementedError
+            raise NotImplementedError("Give the axes with ax=..., not only the figure.")
 
         _f_arr = asnumpy(self.settings.f_arr)
         _data_res_arr = asnumpy(self.data_res_arr.arr)
