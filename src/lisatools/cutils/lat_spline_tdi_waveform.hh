@@ -77,8 +77,8 @@ class TDSplineTDIWaveform : public LISATDIonTheFly{
 // Kernel 1 (channels): one thread per (template, time). Kernel 2: one block per
 // harmonic, the same amplitude/phase extraction + unwrap as get_tdi.
 // ---------------------------------------------------------------------------
-class TDDenseTDIWaveform : public LISATDIonTheFly{
-  public:
+// The plain part of the class below, which a kernel can take by value (KERNEL_OBJECT in Detector.hpp).
+struct TDDenseInputs{
     int n_temp;
     int K;               // knot stride per template (padded)
     int num_sub;
@@ -96,7 +96,13 @@ class TDDenseTDIWaveform : public LISATDIonTheFly{
     // nullptr: every harmonic is evaluated.
     int *sub_partner;    // (num_sub,)
     cmplx *partner_ratio;// (num_sub,)
+};
 
+class TDDenseTDIWaveform : public LISATDIonTheFly, public TDDenseInputs{
+  public:
+    CUDA_CALLABLE_MEMBER
+    TDDenseTDIWaveform(Orbits* orbits_, TDIConfig *tdi_config_, const TDDenseInputs &inputs):
+        LISATDIonTheFly(orbits_, tdi_config_, 0, 1, 2, 3), TDDenseInputs(inputs){};
     CUDA_CALLABLE_MEMBER
     TDDenseTDIWaveform(Orbits* orbits_, TDIConfig *tdi_config_, int n_temp_, int K_, int num_sub_,
         double amp_factor_, int *sub_temp_, int *sub_mkn_, int *n_knots_, double *t_knots_,
