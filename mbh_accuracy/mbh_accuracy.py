@@ -681,6 +681,25 @@ def same_sign(args):
         json.dump(rows, f, indent=1)
 
 
+def early(args):
+    """What a window leaves out that starts 90 days before the merger, in data that start 365 days before it."""
+    from lisatools.detector import ESAOrbits
+
+    orbits, out = ESAOrbits(force_backend="cpu"), {}
+    for name, (M, q, s1, s2, dist, phi, inc, psi, dlon, lat, _) in SOURCES.items():
+        tm = 365 * DAY
+        tables = Tables(orbits, T0 + tm)
+        lon = (tables.longitude(0.0) + dlon) % (2 * np.pi)
+        row = to_row(np.array([np.log(M), q, s1, s2, np.log(dist * 1e3), phi, np.cos(inc), psi, lon, np.sin(lat), tm]))
+        # data of the 275 days before, with a sample every 20 s: nothing is above 10 mHz
+        grid = Grid(20.0, 275, orbits, tables, tm, "esa")
+        snr = float(np.linalg.norm(grid.white(grid.pixels(Reference(row, tables, 400 * DAY)(grid.t)))))
+        out[name] = snr
+        log(f"{name:10s} signal-to-noise ratio from 365 to 90 days before the merger: {snr:.3f}")
+    with open(args.out, "w") as f:
+        json.dump(out, f)
+
+
 def posterior(args):
     """What the error of path B does to the posterior.
 
@@ -749,8 +768,9 @@ if __name__ == "__main__":
     p.add_argument("--no-shift", action="store_true")
     p.add_argument("--issue", action="store_true", help="the comparison of issue 77 instead")
     p.add_argument("--posterior", action="store_true", help="what the error of B does to the posterior instead")
+    p.add_argument("--early", action="store_true", help="what is left out before the window instead")
     p.add_argument("--points", type=int, default=12)
     p.add_argument("--note", default="")
     p.add_argument("--out", default="result.json")
     args = p.parse_args()
-    (same_sign if args.issue else posterior if args.posterior else run)(args)
+    (same_sign if args.issue else posterior if args.posterior else early if args.early else run)(args)

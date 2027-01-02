@@ -1,10 +1,10 @@
 [
  {
-  "name": "patched",
-  "run": "F=$(python -c 'import bbhx,os; print(os.path.dirname(os.path.dirname(bbhx.__file__)))'); patch -p2 -d $F < $CODE/bbhx_path_b.patch; python $CODE/mbh_accuracy.py --source 3e5early --orbits esa --days 6 --merger 4 --no-shift --out patched_light.json; python $CODE/mbh_accuracy.py --source 1e5late --mass 2e5 --orbits equal --days 6 --merger 4 --no-shift --out patched_late.json"
+  "name": "early",
+  "run": "python $CODE/mbh_accuracy.py --early --out early.json"
  },
  {
-  "name": "patchedissue",
-  "run": "F=$(python -c 'import bbhx,os; print(os.path.dirname(os.path.dirname(bbhx.__file__)))'); patch -p2 -d $F < $CODE/bbhx_path_b.patch; python $CODE/mbh_accuracy.py --issue --days 30 --dt 5 --points 6 --out patchedissue.json"
+  "name": "1e5earlylong",
+  "run": "python $CODE/mbh_accuracy.py --source 1e5early --orbits esa --days 180 --merger 150.3 --dt 5 --no-shift --before 174 --out 1e5earlylong.json"
  }
 ]
