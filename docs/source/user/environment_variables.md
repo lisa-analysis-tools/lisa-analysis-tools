@@ -31,9 +31,9 @@ Read in `globalfit/singlewalker.py`, `globalfit/staged/compose.py`, `globalfit/s
 
 | Variable | Value: default | What it does | In Python | For |
 |---|---|---|---|---|
-| `NUM_ITERATIONS` | whole number: `500`; in `gb_no_fg` `4` | Iterations of the sampler, which is the number of stored rows. | `fit.general.num_iterations` | fit |
+| `NUM_ITERATIONS` | whole number: `500`; with `GB_DEBUG=1` `4` | Iterations of the sampler, which is the number of stored rows. | `fit.general.num_iterations` | fit |
 | `NITER` | whole number: not set | Another name for `NUM_ITERATIONS`, in the staged run only. |  | fit |
-| `NWALKERS` | whole number: `4`; in `full_year_combined` `6`; in `gb_no_fg` `3`; in the staged run `16` | Number of walkers. | `fit.general.nwalkers` | fit |
+| `NWALKERS` | whole number: `4`; in `full_year_combined` `6`; with `GB_DEBUG=1` `3`; in the staged run `16` | Number of walkers. | `fit.general.nwalkers` | fit |
 | `NTEMPS` | whole number: not set; in `blank` `2` | Only for `erebor.blank`: temperatures of the branches that you add. Every other fit refuses it, because each branch has a number of its own (`GB_NTEMPS`, ...). | `fit.general.ntemps` | fit |
 | `FILE_STORE_DIR` | text: `./gf_output/`; in `singlewalker` `./gf_output_single_walker/`; in `blank` `./gf_output_blank/`; in `gb_no_fg` `./gf_output_gb_no_fg/`; in `noise` `./gf_output_noise/`; in `noise_mojito` `./gf_output_noise_mojito/` or `./gf_output_noise_galfor_mojito/`; in `vgb` `./gf_output_vgb/` | Folder for the store, the logs and the plots. | `fit.general.file_store_dir` | fit |
 | `BASE_FILE_NAME` | text: `erebor_run`; in `singlewalker` `single_walker_fit`; in `all_sources` `global_fit_smoke_test`; in `blank` `blank_fit`; in `full_year_combined` `full_year_combined_run`; in `gb_no_fg` `gb_no_fg_test_2`; in `noise` `noise_smoke_test`; in `noise_mojito` `noise_mojito` or `noise_galfor_mojito`; in `vgb` `vgb_test_1` | Beginning of the names of the files of the run. | `fit.general.base_file_name` | fit |
@@ -74,7 +74,7 @@ Read in `globalfit/monitor/_generator.py`, `globalfit/preprocessing.py`, `global
 |---|---|---|---|---|
 | `DATA_MODE` | text: `mojito`; in `blank` `synthetic` | `mojito`: the mojito data. `synthetic`: signals and noise made by lisatools. `sangria`: the LDC2 data, in `all_sources` only. | `fit.general.data_mode` | fit |
 | `DATA_PROCESSOR` | text: `mojito` | The older name of `DATA_MODE`. The two fits `noise_mojito` and `noise_galfor_mojito` read only this one, and only `mojito` is possible there. | `fit.general.data_mode` | fit |
-| `MOJITO_DATA_PATH` | text: `~/.mojito_cache/brickmarket/mojito_light_v1_0_0/`; in `match_referee` `~/.mojito_cache/brickmarket/mojito_light_v1_0_0` | Folder of the mojito data, the one that contains `data/`. | `fit.general.mojito_data_path` | fit |
+| `MOJITO_DATA_PATH` | text: `~/.mojito_cache/brickmarket/mojito_light_v1_0_0/`; when a warm start is made `~/.mojito_cache/brickmarket/mojito_light_v1_0_0` | Folder of the mojito data, the one that contains `data/`. | `fit.general.mojito_data_path` | fit |
 | `MOJITO_COMBINED_FILE` | text: empty | One file with the signals of all sources. Not set: it is looked for in `MOJITO_DATA_PATH`. |  | fit |
 | `MOJITO_GALFOR_FILE` | text: empty | One file with the signal of the galactic foreground. Not set: it is looked for in `MOJITO_DATA_PATH`. |  | fit |
 | `SOURCE_TYPES` | names, as NOISE,GB: not set | Streams of the mojito data that are added up, in the staged run. Not set: `NOISE,GB,VGB` and the classes with `MBHB_IDS`, `EMRI_IDS`, `SOBHB_IDS`. | `fit.general.source_types` | fit |
@@ -98,7 +98,7 @@ Read in `globalfit/staged/compose.py`, `globalfit/stock/erebor/fit.py`, `globalf
 
 | Variable | Value: default | What it does | In Python | For |
 |---|---|---|---|---|
-| `TOBS_TARGET` | number: `7776000`; in `gb_no_fg` `259200` | Length of the data in seconds. The grid comes close to it. | `fit.general.tobs_target` | fit |
+| `TOBS_TARGET` | number: `7776000`; with `GB_DEBUG=1` `259200` | Length of the data in seconds. The grid comes close to it. | `fit.general.tobs_target` | fit |
 | `WAVELET_DURATION_MIN` | number: `3600`; in `full_year_combined` `40000` | Shortest wavelet, in seconds, when the grid is chosen. | `fit.general.wavelet_duration_min` | fit |
 | `WAVELET_DURATION_MAX` | number: `4400`; in `full_year_combined` `48000` | Longest wavelet, in seconds. | `fit.general.wavelet_duration_max` | fit |
 | `NF` | whole number: `1440` | Layers in frequency, in `noise_mojito`. With `NT` it takes the place of `TOBS_TARGET`. | `fit.general.nf` | fit |
@@ -142,7 +142,7 @@ Read in `globalfit/moves/addremovemove.py`, `globalfit/moves/eigen_table_persist
 
 | Variable | Value: default | What it does | In Python | For |
 |---|---|---|---|---|
-| `PSD_NTEMPS`<br>`GALFOR_NTEMPS`<br>`SGWB_NTEMPS`<br>`MBH_NTEMPS`<br>`EMRI_NTEMPS`<br>`SOBBH_NTEMPS`<br>`GB_NTEMPS`<br>`VGB_NTEMPS` | whole number: PSD `12`, GALFOR `12`, SGWB `12`, MBH `8`, EMRI `12`, SOBBH `8`, GB `24`, VGB `8`; in `gb_no_fg` `2` | Number of temperatures of this branch. | `ntemps` of the branch | fit |
+| `PSD_NTEMPS`<br>`GALFOR_NTEMPS`<br>`SGWB_NTEMPS`<br>`MBH_NTEMPS`<br>`EMRI_NTEMPS`<br>`SOBBH_NTEMPS`<br>`GB_NTEMPS`<br>`VGB_NTEMPS` | whole number: PSD `12`, GALFOR `12`, SGWB `12`, MBH `8`, EMRI `12`, SOBBH `8`, GB `24`, VGB `8`; GB with `GB_DEBUG=1` `2` | Number of temperatures of this branch. | `ntemps` of the branch | fit |
 | `PSD_NUM_PROP_REPEATS`<br>`GALFOR_NUM_PROP_REPEATS`<br>`SGWB_NUM_PROP_REPEATS`<br>`MBH_NUM_PROP_REPEATS`<br>`EMRI_NUM_PROP_REPEATS`<br>`SOBBH_NUM_PROP_REPEATS` | whole number: PSD `10`, GALFOR `10`, SGWB `50`, MBH `25`, EMRI `25`, SOBBH `25` | Steps in each iteration. For the sources: steps of each source. | `num_prop_repeats` of the branch | fit |
 | `PSD_INNER_MOVE_KIND`<br>`GALFOR_INNER_MOVE_KIND`<br>`SGWB_INNER_MOVE_KIND`<br>`MBH_INNER_MOVE_KIND`<br>`EMRI_INNER_MOVE_KIND`<br>`SOBBH_INNER_MOVE_KIND` | text: PSD not set, GALFOR not set, SGWB not set, MBH `eigen`, EMRI `eigen`, SOBBH `eigen` | `eigen`: steps along the axes of the information matrix. `stretch`: the stretch move. Not set, for the noise: from the number of walkers. | `inner_move_kind` of the branch | fit |
 | `PSD_EIGEN_REFRESH`<br>`GALFOR_EIGEN_REFRESH`<br>`SGWB_EIGEN_REFRESH`<br>`MBH_EIGEN_REFRESH`<br>`EMRI_EIGEN_REFRESH`<br>`SOBBH_EIGEN_REFRESH` | whole number: `10` | The information matrix is built again after so many calls of the move. | `eigen_refresh_every` of the branch | fit |
@@ -226,7 +226,7 @@ Read in `globalfit/moves/addremovemove.py`, `globalfit/moves/mbhbatchedmove.py`,
 
 | Variable | Value: default | What it does | In Python | For |
 |---|---|---|---|---|
-| `USE_TDIONFLY` | yes or no: no; in `source_runtime` yes | Response of the waveforms of black holes computed on the fly, not with the older code. For stellar-mass binaries the default is yes. | `use_tdionfly` of the branch | fit |
+| `USE_TDIONFLY` | yes or no: no; for stellar-mass binaries yes | Response of the waveforms of black holes computed on the fly, not with the older code. | `use_tdionfly` of the branch | fit |
 | `MBH_LIKELIHOOD` | text: `auto` | `batched`: a window around the merger, many at once. `full`: all data, one after the other. `auto`: `batched` where it is possible. | `fit.mbh.likelihood` | fit |
 | `MBH_BATCH_MAX_SIZE` | whole number: `8` | Waveforms in one batch. | `fit.mbh.batch_max_size` | cluster |
 | `MBH_RESPONSE_ORDER` | whole number: `8` | Order of the interpolation in the response. | `fit.mbh.response_order` | fit |
@@ -321,7 +321,7 @@ Read in `globalfit/moves/gb/bands.py`, `globalfit/moves/gb/move.py`, `globalfit/
 | `GB_TWO_GROUP_PRIOR` | yes or no: no | One prior for frequency, chirp mass and r with two groups: detached binaries and binaries with mass transfer. | `fit.gb.two_group_prior` | fit |
 | `GB_TWO_GROUP_STEP_FRACTION` | number: `0.2` | With it: share of the steps that go from one group to the other. |  | fit |
 | `GB_USE_GALAXY_PRIOR` | yes or no: yes | Prior of distance and sky position from a model of the Galaxy. No: uniform. | `fit.gb.use_galaxy_prior` | fit |
-| `GB_OPT_SNR_LIMIT` | number: `5`; in `recipe` `8` | Smallest optimal SNR of a binary. It belongs to the prior. |  | fit |
+| `GB_OPT_SNR_LIMIT` | number: `5`; in a search `8` | Smallest optimal SNR of a binary. It belongs to the prior. |  | fit |
 | `GB_OPT_SNR_LIMIT_SEARCH` | number: not set | The same for the moves of a search. Not set: `GB_OPT_SNR_LIMIT`, or 8. |  | fit |
 | `GB_OPT_SNR_LIMIT_PE` | number: not set | The same for the moves that take posterior samples. Not set: `GB_OPT_SNR_LIMIT`, or 5. |  | fit |
 | `GB_SNR_REJ_DETECTED` | 1 or 0: `0` | Also refuse binaries whose SNR measured in the data is below the limit. |  | fit |
@@ -351,7 +351,7 @@ Read in `globalfit/moves/gb/births.py`, `globalfit/moves/gb/fstat_births.py`, `g
 | `GB_PE_EXTRINSIC_DRAW` | yes or no: yes | Births from the map draw phase, inclination and polarization around their best values. No: they take the best values, which is not exact. | `fit.gb.pe_extrinsic_draw` | fit |
 | `GB_PE_EXTRINSIC_SIGMA_GEOM` | number: `2` | Width of these draws, times 1/SNR. |  | fit |
 | `GB_PE_EXTRINSIC_FLOOR_EPS` | number: `0.05` | Share of them that is uniform. |  | fit |
-| `GB_RJ_PHASE_MAXIMIZE` | 1 or 0: `0`; in `gb_no_fg` `1` | Births take the best phase. Only for a search. |  | fit |
+| `GB_RJ_PHASE_MAXIMIZE` | 1 or 0: `0`; in a search with `gb_no_fg` `1` | Births take the best phase. Only for a search. |  | fit |
 | `GB_RJ_AMP_MAXIMIZE` | 1 or 0: `0` | Births take the best amplitude. Only for a search. |  | fit |
 | `GB_PE_PHASE_MAXIMIZE` | 1 or 0: `0` | Let births take the best phase while posterior samples are taken. The samples are then wrong. For tests. |  | debugging |
 | `GB_RJ_FSTAT_DIST_BIRTH` | 1 or 0: not set | Births draw the distance around the best one of the F-statistic, and not from the prior. Not set: each move as it was built. |  | fit |
@@ -517,7 +517,7 @@ Read in `chunked_het.py`, `globalfit/moves/gb/bands.py`, `globalfit/moves/gb/fst
 | `FSTAT_STAGEB_GROUP_MAX_GB` | number: `8` | Memory for the peaks that are computed together, in GB. |  | cluster |
 | `FSTAT_GRID_MEM_MB` | number: not set | Memory for one batch of it, in MB. Not set: all at once. |  | cluster |
 | `FSTAT_FDOT_AXIS` | 1 or 0: `1` | The third axis is the frequency derivative. 0: the chirp mass. |  | fit |
-| `FSTAT_FDOT_RATIO_MAX` | number: not set; in `fstat_gridfit` `5` | Its range, as in `GB_FDOT_ASTRO_RATIO_MAX`. Not set: as the prior of the fit. |  | fit |
+| `FSTAT_FDOT_RATIO_MAX` | number: not set; for the table of `GB_FSTAT_CTR_MODE` `5` | Its range, as in `GB_FDOT_ASTRO_RATIO_MAX`. Not set: as the prior of the fit. |  | fit |
 | `FSTAT_MC_MIN` | number: `0.01` | Smallest chirp mass. |  | fit |
 | `FSTAT_MC_ETA` | number: `1` | Distance of two points on the third axis: so many 1/(pi Tobs^2) in the frequency derivative. |  | fit |
 | `FSTAT_MC_GROUPING` | 1 or 0: `1` | Compute peaks together that need about the same number of points on the third axis. |  | cluster |
@@ -585,9 +585,9 @@ Read in `globalfit/moves/gb/move.py`, `globalfit/moves/gb/optional/caps.py`, `gl
 
 | Variable | Value: default | What it does | In Python | For |
 |---|---|---|---|---|
-| `GB_LEAF_CAP_START` | whole number: not set; in `gb_no_fg` `1` | First limit on the number of binaries of a walker in each part of the band. It rises during the search. Not set: no limits. |  | fit |
+| `GB_LEAF_CAP_START` | whole number: not set; in a search with `gb_no_fg` `1` | First limit on the number of binaries of a walker in each part of the band. It rises during the search. Not set: no limits. |  | fit |
 | `GB_LEAF_CAP_MIN_ITERS` | whole number: `3` | The limit of a part rises when the log-likelihood did not improve there for so many iterations. |  | fit |
-| `GB_LEAF_CAP_LL_IMPROVE` | 1 or 0: `1`; in `recipe` `0` | This rule. 0: an older one, which compares with the scatter of the log-likelihood. With `GB_LEAF_CAP_ITER_ONLY` the default is 0. |  | fit |
+| `GB_LEAF_CAP_LL_IMPROVE` | 1 or 0: `1`; with `GB_LEAF_CAP_ITER_ONLY=1` `0` | This rule. 0: an older one, which compares with the scatter of the log-likelihood. |  | fit |
 | `GB_LEAF_CAP_NDIM` | number: `8` | An improvement is half of this, the number of parameters of a binary. |  | fit |
 | `GB_LEAF_CAP_LL_NSIGMA` | number: `3` | For the older rule: how many widths of the scatter. |  | fit |
 | `GB_LEAF_CAP_OCCUPANCY` | 1 or 0: `1` | For the older rule: the limit has to be reached before it rises. |  | fit |
@@ -617,7 +617,7 @@ Read in `globalfit/monitor/_generator.py`, `globalfit/moves/gb/move.py`, `global
 |---|---|---|---|---|
 | `GB_SEARCH_BAND_SHUTOFF_PER_WALKER` | yes or no: yes | Close a sub-band of a walker, so that no births, deaths and exchanges are tried there, when its log-likelihood no longer rises. | `fit.gb.search_shutoff_per_walker` | fit |
 | `GB_SEARCH_BAND_SHUTOFF_CONV_ITER` | whole number: `3`; in a move that you make yourself `5` | No rise for so many iterations. | `fit.gb.search_shutoff_conv_iter` | fit |
-| `GB_SEARCH_BAND_SHUTOFF_LL_TOL` | number: not set; in `_generator` `4` | A rise is more than this. Not set: half of `GB_LEAF_CAP_NDIM`, which is 4. |  | fit |
+| `GB_SEARCH_BAND_SHUTOFF_LL_TOL` | number: not set; on the page that shows a run `4` | A rise is more than this. Not set: half of `GB_LEAF_CAP_NDIM`, which is 4. |  | fit |
 | `GB_SEARCH_BAND_SHUTOFF_REQUIRE_OCC` | 1 or 0: `1` | Do not close a sub-band without binaries by this rule. |  | fit |
 | `GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS` | yes or no: yes | Close it only when that is so for every walker. |  | fit |
 | `GB_SEARCH_STAGE_END_ON_SHUTOFF` | yes or no: yes | The stage ends when all sub-bands are closed. |  | fit |
@@ -766,11 +766,11 @@ Read in `globalfit/stock/erebor/variants/gb_no_fg.py`, `globalfit/stock/erebor/v
 | `GB_LOOKUP_FILL` | yes or no: yes | `lookup`: also add and subtract templates with the table. | `fit.gb.lookup_fill` | fit |
 | `GB_LOOKUP_NODE_SPACING_DAYS` | number: `2.8` | For `GB_LOOKUP_N_NODES=-1`: the distance of the points, in days. Read by gbgpu. |  | fit |
 | `GB_LOOKUP_VERBOSE` | 1 or 0: not set | Messages of the kernel for the table. Read by gbgpu. |  | debugging |
-| `CHUNKED_NT_SUB` | whole number: `256`; in `gb_no_fg` `64` | `chunked`: points in time of a piece. | `fit.gb.nt_sub` | fit |
-| `CHUNKED_N_PAD` | whole number: `32`; in `gb_no_fg` `8` | `chunked`: points that the pieces overlap. | `fit.gb.n_pad` | fit |
-| `CHUNKED_N_SPARSE` | whole number: `256`; in `gb_no_fg` `64` | `chunked`: points of the heterodyne in a piece. | `fit.gb.n_sparse` | fit |
-| `CHUNKED_N_CP_SIG` | whole number: `48`; in `gb_no_fg` `16` | `chunked`: points of the splines of the signal. | `fit.gb.n_cp_sig` | fit |
-| `CHUNKED_N_CP_ORBIT` | whole number: `32`; in `gb_no_fg` `16` | `chunked`: points of the splines of the orbits. | `fit.gb.n_cp_orbit` | fit |
+| `CHUNKED_NT_SUB` | whole number: `256`; with `GB_DEBUG=1` `64` | `chunked`: points in time of a piece. | `fit.gb.nt_sub` | fit |
+| `CHUNKED_N_PAD` | whole number: `32`; with `GB_DEBUG=1` `8` | `chunked`: points that the pieces overlap. | `fit.gb.n_pad` | fit |
+| `CHUNKED_N_SPARSE` | whole number: `256`; with `GB_DEBUG=1` `64` | `chunked`: points of the heterodyne in a piece. | `fit.gb.n_sparse` | fit |
+| `CHUNKED_N_CP_SIG` | whole number: `48`; with `GB_DEBUG=1` `16` | `chunked`: points of the splines of the signal. | `fit.gb.n_cp_sig` | fit |
+| `CHUNKED_N_CP_ORBIT` | whole number: `32`; with `GB_DEBUG=1` `16` | `chunked`: points of the splines of the orbits. | `fit.gb.n_cp_orbit` | fit |
 
 ## Galactic binaries: signal heterodyne
 
@@ -792,7 +792,7 @@ Read in `globalfit/moves/gb/chol_cache.py`, `globalfit/moves/gb/diagnostics.py`,
 | `SIGHET_REF_BUILD` | text: `lookup` | Make the reference from the table of wavelets (`lookup`) or in the frequency domain (`fd`). | `fit.gb.sighet_ref_build` | fit |
 | `SIGHET_ANCHOR_ENGINE` | text: `lookup` | Likelihood of the reference itself: `lookup` or `chunked`. | `fit.gb.sighet_anchor_engine` | fit |
 | `SIGHET_ANCHOR_CORRECT` | 1, 0 or auto: `1` | Correct the heterodyne so that it is exact at the reference. Read by gbgpu. |  | fit |
-| `SIGHET_INFOMAT_ENGINE` | text: `lookup`; in a move that you make yourself empty | Information matrix from the table of wavelets (`lookup`), or as before (`default`). | `fit.gb.sighet_infomat_engine` | fit |
+| `SIGHET_INFOMAT_ENGINE` | text: `lookup` | Information matrix from the table of wavelets (`lookup`), or as before (`default`). | `fit.gb.sighet_infomat_engine` | fit |
 | `SIGHET_INFOMAT` | 1 or 0: `0` | For `default`: the information matrix from differences of the log-likelihood. Read by gbgpu. |  | fit |
 | `SIGHET_INFOMAT_BATCH` | whole number: `4096` | With it: templates in one batch. |  | cluster |
 | `SIGHET_INFOMAT_EPS_SCALE` | number: `1` | With it: factor on the steps of the differences. Read by gbgpu. |  | fit |
@@ -908,7 +908,7 @@ Read in `chunked_het.py`, `globalfit/moves/addremovemove.py`, `globalfit/moves/e
 
 | Variable | Value: default | What it does | In Python | For |
 |---|---|---|---|---|
-| `GB_DEBUG`<br>`MBH_DEBUG`<br>`EMRI_DEBUG`<br>`SOBBH_DEBUG`<br>`PSD_DEBUG`<br>`GALFOR_DEBUG`<br>`SGWB_DEBUG`<br>`FG_DEBUG` | 1 or 0: `0`; in `gb_no_fg` `1` | Checks and plots for this branch. For `erebor.gb_no_fg` also a small, short fit. |  | debugging |
+| `GB_DEBUG`<br>`MBH_DEBUG`<br>`EMRI_DEBUG`<br>`SOBBH_DEBUG`<br>`PSD_DEBUG`<br>`GALFOR_DEBUG`<br>`SGWB_DEBUG`<br>`FG_DEBUG` | 1 or 0: `0`; GB with `gb_no_fg(debug=True)` `1` | Checks and plots for this branch. For `erebor.gb_no_fg` also a small, short fit. |  | debugging |
 | `GB_DEBUG_DIR`<br>`MBH_DEBUG_DIR`<br>`EMRI_DEBUG_DIR`<br>`SOBBH_DEBUG_DIR`<br>`PSD_DEBUG_DIR`<br>`GALFOR_DEBUG_DIR`<br>`FG_DEBUG_DIR`<br>`SGWB_DEBUG_DIR` | text: GB `./gf_output/gb_debug/`, MBH `./gf_output/mbh_debug/`, EMRI `./gf_output/emri_debug/`, SOBBH `./gf_output/sobbh_debug/`, PSD `./gf_output/psd_debug/`, GALFOR `./gf_output/galfor_debug/`, FG `./gf_output/galfor_debug/`, SGWB `./gf_output/sgwb_debug/` | Folder for these plots. |  | debugging |
 | `GB_DEBUG_PLOT_WALKER`<br>`MBH_DEBUG_PLOT_WALKER`<br>`EMRI_DEBUG_PLOT_WALKER`<br>`SOBBH_DEBUG_PLOT_WALKER`<br>`PSD_DEBUG_PLOT_WALKER`<br>`GALFOR_DEBUG_PLOT_WALKER`<br>`SGWB_DEBUG_PLOT_WALKER`<br>`FG_DEBUG_PLOT_WALKER` | whole number: `0` | The walker that is plotted. |  | debugging |
 | `MBH_DEBUG_EVERY`<br>`EMRI_DEBUG_EVERY`<br>`SOBBH_DEBUG_EVERY`<br>`PSD_DEBUG_EVERY`<br>`GALFOR_DEBUG_EVERY`<br>`SGWB_DEBUG_EVERY`<br>`FG_DEBUG_EVERY` | whole number: `1` | Plot at every so many-th call. |  | debugging |
@@ -1027,7 +1027,7 @@ Read in `globalfit/communication/ranks.py`, `globalfit/memwatch.py`, `globalfit/
 |---|---|---|---|---|
 | `MOJITO_CACHE_DIR` | text: not set | Folder in which the package mojito keeps its files. |  | cluster |
 | `CUDA_VISIBLE_DEVICES` | numbers, as 0,1: not set | The GPUs that a process can see. Each rank sets it for itself. |  | cluster |
-| `XLA_PYTHON_CLIENT_PREALLOCATE` | true or false: `false`; in `configure` `true` | Whether JAX takes most of the memory of the GPU at once. lisatools sets `false`, unless you set it. |  | cluster |
+| `XLA_PYTHON_CLIENT_PREALLOCATE` | true or false: `false`; JAX alone `true` | Whether JAX takes most of the memory of the GPU at once. lisatools sets `false`, unless you set it. |  | cluster |
 | `XLA_PYTHON_CLIENT_MEM_FRACTION` | number: not set | The share that JAX takes. |  | cluster |
 | `OMP_NUM_THREADS`<br>`OPENBLAS_NUM_THREADS` | whole number: `1` | Threads for linear algebra. The programs that make a warm start set 1, unless you set it. |  | cluster |
 | `VECLIB_MAXIMUM_THREADS` | whole number: `1` | The same on a Mac. |  | cluster |

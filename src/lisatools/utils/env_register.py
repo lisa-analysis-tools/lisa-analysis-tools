@@ -31,7 +31,8 @@ no reader, and when the page is old.
 
 ``None`` as the default means that the variable is normally not set. ``{BRANCH}`` in a name stands for
 each of the branches in ``of``, and ``{N}`` for the number of a search stage. ``elsewhere`` has the
-places with another default: the name of a file, and the default there. ``package`` names the program
+places with another default: the name of a file, and the default there. After a comma it may say when that one
+counts. ``package`` names the program
 that reads a variable when lisatools itself does not. ``use`` is ``"user"`` for a
 setting of the fit, ``"cluster"`` for memory, devices, files and the watching of a run, ``"debug"``
 for checks and for ways back to older code, and ``"launcher"`` for what only the job scripts in
@@ -216,11 +217,11 @@ _section("The run")
 
 _add("NUM_ITERATIONS", int, 500,
      "Iterations of the sampler, which is the number of stored rows.",
-     field="general.num_iterations", elsewhere={"gb_no_fg": 4})
+     field="general.num_iterations", elsewhere={"gb_no_fg, with `GB_DEBUG=1`": 4})
 _add("NITER", int, None, "Another name for `NUM_ITERATIONS`, in the staged run only.")
 _add("NWALKERS", int, 4,
      "Number of walkers.",
-     field="general.nwalkers", elsewhere={"full_year_combined": 6, "gb_no_fg": 3, "compose": 16})
+     field="general.nwalkers", elsewhere={"full_year_combined": 6, "gb_no_fg, with `GB_DEBUG=1`": 3, "compose": 16})
 _add("NTEMPS", int, None,
      "Only for `erebor.blank`: temperatures of the branches that you add. Every other fit refuses it, because each "
      "branch has a number of its own (`GB_NTEMPS`, ...).",
@@ -301,7 +302,7 @@ _add("DATA_PROCESSOR", str, "mojito",
      field="general.data_mode")
 _add("MOJITO_DATA_PATH", str, os.path.expanduser("~/.mojito_cache/brickmarket/mojito_light_v1_0_0/"),
      "Folder of the mojito data, the one that contains `data/`.",
-     field="general.mojito_data_path", elsewhere={"match_referee":
+     field="general.mojito_data_path", elsewhere={"match_referee, when a warm start is made":
          os.path.expanduser("~/.mojito_cache/brickmarket/mojito_light_v1_0_0")})
 _add("MOJITO_COMBINED_FILE", str, "",
      "One file with the signals of all sources. Not set: it is looked for in `MOJITO_DATA_PATH`.")
@@ -355,7 +356,7 @@ _section("Grid, band and window")
 
 _add("TOBS_TARGET", float, 90 * DAY,
      "Length of the data in seconds. The grid comes close to it.",
-     field="general.tobs_target", elsewhere={"gb_no_fg": 3 * DAY})
+     field="general.tobs_target", elsewhere={"gb_no_fg, with `GB_DEBUG=1`": 3 * DAY})
 _add("WAVELET_DURATION_MIN", float, 3600.0,
      "Shortest wavelet, in seconds, when the grid is chosen.",
      field="general.wavelet_duration_min", elsewhere={"full_year_combined": 40000.0})
@@ -444,7 +445,7 @@ _section("Temperatures and steps, for sources and noise")
 _add("{BRANCH}_NTEMPS", int, {"PSD": 12, "GALFOR": 12, "SGWB": 12, "MBH": 8, "EMRI": 12, "SOBBH": 8, "GB": 24, "VGB":
          8},
      "Number of temperatures of this branch.",
-     field="{branch}.ntemps", elsewhere={"gb_no_fg": 2})
+     field="{branch}.ntemps", elsewhere={"gb_no_fg, GB with `GB_DEBUG=1`": 2})
 _add("{BRANCH}_NUM_PROP_REPEATS", int, {"PSD": 10, "GALFOR": 10, "SGWB": 50, "MBH": 25, "EMRI": 25, "SOBBH": 25},
      "Steps in each iteration. For the sources: steps of each source.",
      field="{branch}.num_prop_repeats")
@@ -625,9 +626,8 @@ _add("COARSE_GPU_DEBUG", bool, False,
 _section("Massive black holes")
 
 _add("USE_TDIONFLY", bool, False,
-     "Response of the waveforms of black holes computed on the fly, not with the older code. For stellar-mass "
-     "binaries the default is yes.",
-     field="{branch}.use_tdionfly", elsewhere={"source_runtime": True})
+     "Response of the waveforms of black holes computed on the fly, not with the older code.",
+     field="{branch}.use_tdionfly", elsewhere={"source_runtime, for stellar-mass binaries": True})
 _add("MBH_LIKELIHOOD", str, "auto",
      "`batched`: a window around the merger, many at once. `full`: all data, one after the other. `auto`: `batched` "
      "where it is possible.",
@@ -823,7 +823,7 @@ _add("GB_USE_GALAXY_PRIOR", bool, True,
      field="gb.use_galaxy_prior")
 _add("GB_OPT_SNR_LIMIT", float, 5.0,
      "Smallest optimal SNR of a binary. It belongs to the prior.",
-     elsewhere={"recipe": 8.0})
+     elsewhere={"recipe, in a search": 8.0})
 _add("GB_OPT_SNR_LIMIT_SEARCH", float, None, "The same for the moves of a search. Not set: `GB_OPT_SNR_LIMIT`, or 8.")
 _add("GB_OPT_SNR_LIMIT_PE", float, None,
      "The same for the moves that take posterior samples. Not set: `GB_OPT_SNR_LIMIT`, or 5.")
@@ -872,7 +872,9 @@ _add("GB_PE_EXTRINSIC_DRAW", bool, True,
      field="gb.pe_extrinsic_draw")
 _add("GB_PE_EXTRINSIC_SIGMA_GEOM", float, 2.0, "Width of these draws, times 1/SNR.")
 _add("GB_PE_EXTRINSIC_FLOOR_EPS", float, 0.05, "Share of them that is uniform.")
-_add("GB_RJ_PHASE_MAXIMIZE", FLAG, 0, "Births take the best phase. Only for a search.", elsewhere={"gb_no_fg": 1})
+_add("GB_RJ_PHASE_MAXIMIZE", FLAG, 0,
+     "Births take the best phase. Only for a search.",
+     elsewhere={"gb_no_fg, in a search with `gb_no_fg`": 1})
 _add("GB_RJ_AMP_MAXIMIZE", FLAG, 0, "Births take the best amplitude. Only for a search.")
 _add("GB_PE_PHASE_MAXIMIZE", FLAG, 0,
      "Let births take the best phase while posterior samples are taken. The samples are then wrong. For tests.",
@@ -1151,7 +1153,7 @@ _add("FSTAT_GRID_MEM_MB", float, None, "Memory for one batch of it, in MB. Not s
 _add("FSTAT_FDOT_AXIS", FLAG, 1, "The third axis is the frequency derivative. 0: the chirp mass.")
 _add("FSTAT_FDOT_RATIO_MAX", float, None,
      "Its range, as in `GB_FDOT_ASTRO_RATIO_MAX`. Not set: as the prior of the fit.",
-     elsewhere={"fstat_gridfit": 5.0})
+     elsewhere={"fstat_gridfit, for the table of `GB_FSTAT_CTR_MODE`": 5.0})
 _add("FSTAT_MC_MIN", float, 0.01, "Smallest chirp mass.")
 _add("FSTAT_MC_ETA", float, 1.0,
      "Distance of two points on the third axis: so many 1/(pi Tobs^2) in the frequency derivative.")
@@ -1262,13 +1264,12 @@ _section("Searches: a limit on the number of binaries")
 _add("GB_LEAF_CAP_START", int, None,
      "First limit on the number of binaries of a walker in each part of the band. It rises during the search. Not "
      "set: no limits.",
-     elsewhere={"gb_no_fg": 1})
+     elsewhere={"gb_no_fg, in a search with `gb_no_fg`": 1})
 _add("GB_LEAF_CAP_MIN_ITERS", int, 3,
      "The limit of a part rises when the log-likelihood did not improve there for so many iterations.")
 _add("GB_LEAF_CAP_LL_IMPROVE", FLAG, 1,
-     "This rule. 0: an older one, which compares with the scatter of the log-likelihood. With "
-     "`GB_LEAF_CAP_ITER_ONLY` the default is 0.",
-     elsewhere={"recipe": 0})
+     "This rule. 0: an older one, which compares with the scatter of the log-likelihood.",
+     elsewhere={"recipe, with `GB_LEAF_CAP_ITER_ONLY=1`": 0})
 _add("GB_LEAF_CAP_NDIM", float, 8.0, "An improvement is half of this, the number of parameters of a binary.")
 _add("GB_LEAF_CAP_LL_NSIGMA", float, 3.0, "For the older rule: how many widths of the scatter.")
 _add("GB_LEAF_CAP_OCCUPANCY", FLAG, 1, "For the older rule: the limit has to be reached before it rises.")
@@ -1309,7 +1310,7 @@ _add("GB_SEARCH_BAND_SHUTOFF_CONV_ITER", int, 3,
      field="gb.search_shutoff_conv_iter", elsewhere={"move": 5})
 _add("GB_SEARCH_BAND_SHUTOFF_LL_TOL", float, None,
      "A rise is more than this. Not set: half of `GB_LEAF_CAP_NDIM`, which is 4.",
-     elsewhere={"_generator": 4.0})
+     elsewhere={"_generator, on the page that shows a run": 4.0})
 _add("GB_SEARCH_BAND_SHUTOFF_REQUIRE_OCC", FLAG, 1, "Do not close a sub-band without binaries by this rule.")
 _add("GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS", bool, True, "Close it only when that is so for every walker.")
 _add("GB_SEARCH_STAGE_END_ON_SHUTOFF", bool, True, "The stage ends when all sub-bands are closed.")
@@ -1501,19 +1502,19 @@ _add("GB_LOOKUP_NODE_SPACING_DAYS", float, 2.8,
 _add("GB_LOOKUP_VERBOSE", FLAG, None, "Messages of the kernel for the table.", use="debug", package="gbgpu")
 _add("CHUNKED_NT_SUB", int, 256,
      "`chunked`: points in time of a piece.",
-     field="gb.nt_sub", elsewhere={"gb_no_fg": 64})
+     field="gb.nt_sub", elsewhere={"gb_no_fg, with `GB_DEBUG=1`": 64})
 _add("CHUNKED_N_PAD", int, 32,
      "`chunked`: points that the pieces overlap.",
-     field="gb.n_pad", elsewhere={"gb_no_fg": 8})
+     field="gb.n_pad", elsewhere={"gb_no_fg, with `GB_DEBUG=1`": 8})
 _add("CHUNKED_N_SPARSE", int, 256,
      "`chunked`: points of the heterodyne in a piece.",
-     field="gb.n_sparse", elsewhere={"gb_no_fg": 64})
+     field="gb.n_sparse", elsewhere={"gb_no_fg, with `GB_DEBUG=1`": 64})
 _add("CHUNKED_N_CP_SIG", int, 48,
      "`chunked`: points of the splines of the signal.",
-     field="gb.n_cp_sig", elsewhere={"gb_no_fg": 16})
+     field="gb.n_cp_sig", elsewhere={"gb_no_fg, with `GB_DEBUG=1`": 16})
 _add("CHUNKED_N_CP_ORBIT", int, 32,
      "`chunked`: points of the splines of the orbits.",
-     field="gb.n_cp_orbit", elsewhere={"gb_no_fg": 16})
+     field="gb.n_cp_orbit", elsewhere={"gb_no_fg, with `GB_DEBUG=1`": 16})
 
 _section("Galactic binaries: signal heterodyne")
 
@@ -1554,7 +1555,7 @@ _add("SIGHET_ANCHOR_CORRECT", "1, 0 or auto", 1,
      package="gbgpu")
 _add("SIGHET_INFOMAT_ENGINE", str, "lookup",
      "Information matrix from the table of wavelets (`lookup`), or as before (`default`).",
-     field="gb.sighet_infomat_engine", elsewhere={"chol_cache": ""})
+     field="gb.sighet_infomat_engine")
 _add("SIGHET_INFOMAT", FLAG, 0,
      "For `default`: the information matrix from differences of the log-likelihood.",
      package="gbgpu")
@@ -1731,7 +1732,7 @@ _section("Galactic binaries: checks and debugging", "debug")
 
 _add("{BRANCH}_DEBUG", FLAG, 0,
      "Checks and plots for this branch. For `erebor.gb_no_fg` also a small, short fit.",
-     of=("GB", *SOURCES, *NOISE, "FG"), elsewhere={"gb_no_fg": 1})
+     of=("GB", *SOURCES, *NOISE, "FG"), elsewhere={"gb_no_fg, GB with `gb_no_fg(debug=True)`": 1})
 _add("{BRANCH}_DEBUG_DIR", str, {"GB": "./gf_output/gb_debug/", "MBH": "./gf_output/mbh_debug/", "EMRI":
          "./gf_output/emri_debug/", "SOBBH": "./gf_output/sobbh_debug/", "PSD": "./gf_output/psd_debug/", "GALFOR":
          "./gf_output/galfor_debug/", "FG": "./gf_output/galfor_debug/", "SGWB": "./gf_output/sgwb_debug/"},
@@ -1868,7 +1869,7 @@ _add("CUDA_VISIBLE_DEVICES", "numbers, as 0,1", None,
      "The GPUs that a process can see. Each rank sets it for itself.")
 _add("XLA_PYTHON_CLIENT_PREALLOCATE", "true or false", "false",
      "Whether JAX takes most of the memory of the GPU at once. lisatools sets `false`, unless you set it.",
-     elsewhere={"configure": "true"})
+     elsewhere={"configure, JAX alone": "true"})
 _add("XLA_PYTHON_CLIENT_MEM_FRACTION", float, None, "The share that JAX takes.")
 _add("{LIBRARY}_NUM_THREADS", int, 1,
      "Threads for linear algebra. The programs that make a warm start set 1, unless you set it.",

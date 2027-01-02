@@ -98,13 +98,14 @@ class CompleteTest(unittest.TestCase):
     @staticmethod
     def _elsewhere(entry, file):
         place = os.path.splitext(os.path.basename(file))[0]
-        value = entry.elsewhere.get("compose" if place == "describe" else place, ())  # one puts together, the other prints
+        place = "compose" if place == "describe" else place  # one puts the run together, the other prints it
+        value = next((value for where, value in entry.elsewhere.items() if where.split(",")[0] == place), ())
         return value if isinstance(value, tuple) else (value,)
 
     def test_every_other_default_in_the_register_is_still_there(self):
         gone = []
         for entry in register.REGISTER.values():
-            for place in entry.elsewhere:
+            for place in (where.split(",")[0] for where in entry.elsewhere):
                 there = {read.default for read in self.reads
                          if os.path.splitext(os.path.basename(read.file))[0] == place and entry in self._entries(read.name)}
                 for value in self._elsewhere(entry, place):

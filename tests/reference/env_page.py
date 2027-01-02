@@ -57,10 +57,13 @@ def _default(value, kind) -> str:
     return "empty" if text == "empty" else f"`{text}`"
 
 
-def _place(name) -> str:
+def _place(place) -> str:
+    name, _, when = place.partition(", ")
+    if when:
+        return when
     if name in STAGED:
-        return "the staged run"
-    return "a move that you make yourself" if name in MOVES else f"`{name}`"
+        return "in the staged run"
+    return "in a move that you make yourself" if name in MOVES else f"in `{name}`"
 
 
 def _row(entry) -> str:
@@ -70,7 +73,7 @@ def _row(entry) -> str:
         default = _default(next(iter(names.values())), entry.kind)
     else:
         default = ", ".join(f"{part} {_default(value, entry.kind)}" for part, value in zip(entry.of, names.values()))
-    other = dict.fromkeys(f"; in {_place(place)} {_default(value, entry.kind)}" for place, value in entry.elsewhere.items())
+    other = dict.fromkeys(f"; {_place(place)} {_default(value, entry.kind)}" for place, value in entry.elsewhere.items())
     default += "".join(other)
     field = ""
     if entry.field:
