@@ -7,6 +7,7 @@ from unittest import mock
 
 import numpy as np
 
+from lisatools.globalfit import FunctionMove
 from lisatools.globalfit.hdfbackend import GFHDFBackend
 from tests._line_fit import (
     PRIORS,
@@ -36,7 +37,7 @@ def do_nothing(model, state):
 
 
 def random_walk(model, state):
-    """One Metropolis step per walker, with all the bookkeeping by hand."""
+    """One Metropolis step per walker, with all the bookkeeping by hand: for ``residual="full"``."""
     coords = state.branches["line"].coords
     accepted = np.zeros(state.log_like.shape)
     for w in range(coords.shape[1]):
@@ -67,7 +68,7 @@ class PrepareAdjustLoopTest(unittest.TestCase):
     def make_fit(self, move, folder="run", known=False, scatter="1e-5"):
         fit = blank_fit(os.path.join(self._dir.name, folder))
         fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=line_template,
-                       injection=TRUTH[None, :], moves=[move])
+                       injection=TRUTH[None, :], moves=[FunctionMove(move, residual="full")])
         self.enterContext(mock.patch.dict(os.environ, LINE_START_FACTOR=scatter))
         fit.build()
         add_to_data(fit, line_template(*TRUTH), *([KNOWN] if known else []))

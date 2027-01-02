@@ -44,6 +44,7 @@ import typing
 import numpy as np
 from eryn.moves import CombineMove
 
+from ..branchview import OwnResidual
 
 logger = logging.getLogger(__name__)
 
@@ -412,6 +413,8 @@ class GlobalFitMove:
       samples, :meth:`_sync_cold_row` mirrors the sub-state's row 0 back into
       the main state after a write, and :meth:`_check_substate_consistency`
       verifies the two agree (``GF_SUBSTATE_CHECK``);
+    * :meth:`own_residual`, the residual in which the move's own sources are still
+      present, for a class of your own;
     * :meth:`gf_serve`, the multi-rank fan-out hook (the base raises; the
       walker fan-out mixin and the GB moves override it);
     * :meth:`set_debug`, the uniform move / stage debug switch.
@@ -479,6 +482,45 @@ class GlobalFitMove:
         sub = sub_states.get(name)
         if sub is not None and getattr(sub, "tempered_initialized", False):
             sub.sync_cold_row(state, name)
+
+    def own_residual(self, model, state, residual="own", *, drift="keep", keep_templates=True):
+        """Work on the residual in which your own sources are still present.
+
+        For a class with its own ``propose``. Inside the block you change parameters, and nothing
+        else::
+
+            def propose(self, model, state):
+                with self.own_residual(model, state, ["line"]) as own:
+                    state, own.accepted = self.step(own.model, state)
+                    own.state = state             # only needed if it is another object
+                return own.state, own.accepted
+
+        lisatools builds the templates of your sources from the parameters in ``state``, and adds
+        them to the residuals. At the end of the block it computes the residuals again: what
+        they were at the start of the block, minus the templates of the parameters that are in the
+        state then. Inside, the residual is yours to change. This is what a function gets that is
+        passed to ``fit.add_move`` (:class:`~lisatools.globalfit.moves.functionmove.FunctionMove`).
+
+        The ready-made moves do their own bookkeeping and do not use this.
+
+        Args:
+            model: What ``propose`` receives.
+            state (GFState): What ``propose`` receives.
+            residual: Which sources stay in: ``"own"`` (the branch of this class, its attribute
+                ``branch`` or ``branch_name``), a list of branches, a function of the state that
+                picks sources, or ``"full"``: none, and nothing is done for you.
+            drift (str): For a function that picks sources: ``"keep"`` or ``"undo"`` a step in
+                which sources leave or enter the selection.
+            keep_templates (bool): Keep the last templates for the next call. They take the memory of
+                one residual per walker and branch.
+
+        Returns:
+            OwnResidual: The context manager, see :class:`~lisatools.globalfit.branchview.OwnResidual`
+            for its attributes and its errors.
+        """
+        return OwnResidual(
+            model, state, residual, drift=drift, keep_templates=keep_templates, name=self.name,
+            branch=getattr(self, "branch", None) or getattr(self, "branch_name", None))
 
     def _check_substate_consistency(self, state, branch_names=None):
         """Verify main-state cold rows match each sub-state's row 0.

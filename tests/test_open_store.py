@@ -798,6 +798,7 @@ class ARunTest(StoreCase):
         """The fit with its store in the test's folder. ``delays``: unequal arms."""
         from eryn.prior import ProbDistContainer, uniform_dist
 
+        from lisatools.globalfit import FunctionMove
         from lisatools.globalfit.stock import erebor
         from tests._orbits import small_orbits
 
@@ -818,6 +819,8 @@ class ARunTest(StoreCase):
             setattr(fit.general, name, value)
         fit.psd.log_sampling, fit.galfor.log_sampling = True, False
         if line:
+            # with several ranks the function has the residuals of some walkers only, so it does the bookkeeping
+            move = FunctionMove(move, residual="full")
             fit.add_branch("line", ndim=2, signal_gen=self.line, moves=[move],
                            priors=ProbDistContainer({"log10_amp": uniform_dist(-22.0, -20.0),
                                                      "f_mhz": uniform_dist(2.0, 6.0)}))

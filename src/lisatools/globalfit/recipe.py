@@ -632,13 +632,20 @@ class Recipe:
     # -- declarative editing API ------------------------------------------------
 
     @staticmethod
-    def _coerce_move(move, *, name=None, branch=None, sync_log_like=True) -> Move:
+    def _coerce_move(move, *, name=None, branch=None, sync_log_like=True, residual=None,
+                     drift="keep") -> Move:
         """Coerce anything move-like into a :class:`Move`.
 
         ``Move`` -> as-is; ``str`` -> stock-name :class:`Move`; an object with
         ``.propose`` -> a private runtime wrapper (pickle caveat); a plain
         callable -> :class:`~lisatools.globalfit.moves.functionmove.FunctionMove`.
         """
+        plain = callable(move) and not isinstance(move, Move) and not hasattr(move, "propose")
+        if residual is not None and not plain:
+            raise ValueError(
+                "residual= is for a plain function. Give it to the FunctionMove if you made one: "
+                "FunctionMove(function, residual=...). A class of your own calls self.own_residual(...) "
+                "in its propose, and the ready-made moves do their own bookkeeping.")
         if isinstance(move, Move):
             if branch is not None and move.branch is None:
                 move.branch = branch
@@ -648,7 +655,8 @@ class Recipe:
         if hasattr(move, "propose"):
             return _RuntimeMove(move, name=name, branch=branch)
         if callable(move):
-            return FunctionMove(move, name=name, branch=branch, sync_log_like=sync_log_like)
+            return FunctionMove(move, name=name, branch=branch, sync_log_like=sync_log_like,
+                                residual="own" if residual is None else residual, drift=drift)
         raise TypeError(
             "add_move expects a Move, a stock-move name, a constructed eryn move, "
             f"or a plain fn(model, state); got {type(move).__name__}."
@@ -940,6 +948,8 @@ class Recipe:
         name: typing.Optional[str] = None,
         branch: typing.Optional[str] = None,
         sync_log_like: bool = True,
+        residual=None,
+        drift: str = "keep",
     ) -> Move:
         """Add a move (a.k.a. proposal) to the recipe — the single entrance.
 
@@ -969,13 +979,20 @@ class Recipe:
             sync_log_like: Forwarded to
                 :class:`~lisatools.globalfit.moves.functionmove.FunctionMove`
                 for a plain function.
+            residual: For a plain function: which sources are still in the residual
+                that it is handed. ``"own"`` (default): those of ``branch``. A list
+                of branches, or a function of the state that picks sources: those.
+                ``"full"``: none (data minus everything). See
+                :class:`~lisatools.globalfit.moves.functionmove.FunctionMove`.
+            drift: For a ``residual`` that picks sources: ``"keep"`` (default) or
+                ``"undo"`` a step in which sources leave or enter the selection.
 
         Returns:
             Move: The declarative move as stored in the stage.
 
         Raises:
             TypeError: ``move`` is none of the accepted kinds.
-            ValueError: More than one position given, several stages and no
+            ValueError: A wrong ``residual``; more than one position given, several stages and no
                 ``stage`` (nor ``before`` / ``after``), the name already present
                 in the target stage, or, with ``stage`` given, a ``before`` /
                 ``after`` move that is not in that stage.
@@ -993,7 +1010,8 @@ class Recipe:
             >>> recipe.move_names()
             ['psd_pe', 'rj_fstat_pe', 'rj_prior_pe']
         """
-        move = self._coerce_move(move, name=name, branch=branch, sync_log_like=sync_log_like)
+        move = self._coerce_move(move, name=name, branch=branch, sync_log_like=sync_log_like,
+                                 residual=residual, drift=drift)
         if sum(x is not None for x in (before, after, index)) > 1:
             raise ValueError("Pass at most one of before=, after=, index=.")
 
@@ -1084,7 +1102,7 @@ class Recipe:
         # Every branch appended with plain branch info must actually be
         # adjusted by at least one move: the default one, if the user named none.
         info_branches = tuple(getattr(ctx.curr, "_info_branches", ()) or ())
-        targeted = {m.branch for st in self.stages for m in st.moves if m.branch is not None}
+        targeted = {name for st in self.stages for m in st.moves for name in _named_branches(m)}
         missing = [b for b in info_branches if b not in targeted]
         without = getattr(ctx.curr, "_default_move_branches", ())
         for name in [b for b in missing if b in without]:
@@ -1136,7 +1154,7 @@ class Recipe:
             (combined,) = self.get_step(st.name).moves
             for move, runtime in zip(st.moves, combined.moves):
                 names = {b for m in iter_move_tree([runtime]) for b in move_branches(m)}
-                names |= {move.branch} - {None}
+                names |= _named_branches(move)
                 if not names:
                     return
                 sampled |= names
@@ -2431,6 +2449,12 @@ def iter_move_tree(moves):
             continue
         yield m
         yield from iter_move_tree(getattr(m, "moves", None))
+
+
+def _named_branches(move) -> set:
+    """The branches that a recipe entry names: its ``branch``, and those in a list ``residual=[...]``."""
+    residual = getattr(move, "residual", None)
+    return ({move.branch} | set(residual if isinstance(residual, list) else ())) - {None}
 
 
 def move_branches(move) -> tuple:

@@ -248,6 +248,10 @@ class AnalysisContainer:
             ll = ac.calculate_signal_likelihood(*params, source_only=True)
     """
 
+    #: Called with the sign (+1 or -1) before :meth:`add_signal_to_data` changes the data. The global
+    #: fit sets it while a function of the user runs (``globalfit.branchview.OwnResidual``).
+    on_change: Optional[Callable] = None
+
     def __init__(
         self,
         data: Union[DomainBase, DataResidualArray, None] = None,
@@ -746,6 +750,8 @@ class AnalysisContainer:
                 signal_gen=signal_gen,
                 apply_transform=apply_transform,
             )
+        if self.on_change is not None:
+            self.on_change(sign)
         self._data.add_signal(tmpl, sign=sign)
         return self._data
 
@@ -3693,6 +3699,16 @@ class AnalysisContainerArray:
     # Public signal operation API
     # ------------------------------------------------------------------
 
+    #: Called with the container index and the sign before :meth:`signal_operation` and
+    #: :meth:`apply_signal_from_params` change a residual; see :attr:`AnalysisContainer.on_change`.
+    on_change: Optional[Callable] = None
+
+    def _tell(self, sign, index) -> None:
+        """Call :attr:`on_change` for the containers ``index`` (``None``: all)."""
+        if self.on_change is not None:
+            for i in range(self.num_acs) if index is None else np.atleast_1d(asnumpy(index)):
+                self.on_change(int(i), sign)
+
     def signal_operation(
         self,
         sign: int,
@@ -3732,6 +3748,7 @@ class AnalysisContainerArray:
             AssertionError: When ``data_index`` is ``None`` and the template count differs
                 from ``acs_total_entries``, or a ``data_index`` entry is out of range.
         """
+        self._tell(sign, data_index)
         # ---- normalise *templates* to a flat list of DomainBase ----
         if isinstance(templates, DomainBaseArray):
             item_list = list(templates)
@@ -3935,6 +3952,7 @@ class AnalysisContainerArray:
                     f"({len(index_arr)})"
                 )
 
+        self._tell(sign, index_arr)
         acs_flat = self.acs.flatten()
 
         def _slice_row(p, r):
