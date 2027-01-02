@@ -20,9 +20,9 @@ The installed version of ``global_fit_input/gb_no_foreground_global_fit_settings
   start at true catalogue points, SNR > 3 subset, in ``GB_MODE=pe``);
   ``"synthetic"`` injects ``general.gb_injection_params`` in-process.
 * Recipe: one PE stage ``gb_pe`` with ``rj_fstat_pe`` (the F-stat birth RJ
-  move, which carries the in-model repeat blocks internally) and
+  operator, which carries the in-model repeat blocks internally) and
   ``gb_ridge_gibbs`` (distance against chirp mass). Any GB stock
-  move name built by :func:`~lisatools.globalfit.recipe.build_gb_moves` can
+  operator built by :func:`~lisatools.globalfit.recipe.build_gb_moves` can
   be added (``rj_prior_pe``, ``rj_fstat_mcmc``, ...; ``rj_refit`` only exists
   with a refit file).
 
@@ -30,8 +30,8 @@ Role in production: the variant class is not what the 9mo / 12mo runs use
 (they run :mod:`.all_sources`; the driver builds ``gb_no_fg`` only with
 ``GB_ONLY=1``), but the module-level helpers ARE the production GB path:
 :class:`GBNoFgGBSettings` is the base of the production GB block,
-:func:`prepare_gb_branch` its branch prep and :func:`setup_gb_moves` its
-move-stack builder.
+:func:`prepare_gb_branch` its branch prep and :func:`setup_gb_moves` the
+builder of its operators.
 
 Usage::
 
@@ -41,7 +41,7 @@ Usage::
     fit.gb.min_freq = 9.8e-3           # direct GB band bounds (primary
     fit.gb.max_freq = 10.4e-3          #   interface; snapped to WDM layers)
     fit.gb.center_freq = 8.0e-3        # or: center/n_layers (secondary)
-    fit.add_move("rj_fstat_mcmc", branch="gb", stage="gb_pe")
+    fit.add_operator("rj_fstat_mcmc", branch="gb", stage="gb_pe")
     fit.build()                        # heavy: loads + pours the data
     fit.run()                          # or hand it to run_global.py / GlobalFit
 
@@ -64,7 +64,7 @@ import numpy as np
 from lisatools.domains import FDSettings, WDMSettings
 
 from ....engine import GeneralSetup, Settings
-from ....moves import Move, MoveBuildContext
+from ....moves import Operator, OperatorBuildContext
 from ....recipe import (
     MOJITO_REFERENCE_TIME,
     Recipe,
@@ -1009,8 +1009,8 @@ class GBNoForegroundGlobalFit(EreborFit):
             from lisatools.globalfit.stock import erebor
 
             fit = erebor.gb_no_fg(nwalkers=4, data_mode="synthetic")
-            fit.add_move("rj_prior_pe", branch="gb", stage="gb_pe")
-            print(fit.list_moves())                # "[pe] gb_pe:" and the three moves
+            fit.add_operator("rj_prior_pe", branch="gb", stage="gb_pe")
+            print(fit.list_operators())            # "[pe] gb_pe:" and three operators
             fit.build()
             for model, state in fit.sample(iterations=5, store=False):
                 pass
@@ -1081,15 +1081,15 @@ class GBNoForegroundGlobalFit(EreborFit):
         # (F-stat grid births under the default GB_FSTAT_FIT_IN_MOVE; it
         # carries the in-model repeat blocks internally), and the move along
         # the line of distance and chirp mass, which its steps leave out. Add
-        # Move("rj_fstat_mcmc"/"rj_refit", branch="gb") for the full PE
+        # Operator("rj_fstat_mcmc"/"rj_refit", branch="gb") for the full PE
         # stack, or *_search names in a kind="search" stage.
         return Recipe(
             [
                 Stage(
                     name="gb_pe",
                     kind="pe",
-                    moves=[Move("rj_fstat_pe", branch="gb"),
-                           Move("gb_ridge_gibbs", branch="gb")],
+                    operators=[Operator("rj_fstat_pe", branch="gb"),
+                               Operator("gb_ridge_gibbs", branch="gb")],
                     combine_kwargs=dict(share_temperature_control=False),
                 )
             ]
@@ -1622,7 +1622,7 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
     # pe-named moves. The PE cycle gets its OWN replace move
     # (``rj_replace_pe``) from the block right below this one.
     if getattr(gb_info, "mode", "pe") == "search":
-        _names = recipe.move_names()
+        _names = recipe.operator_names()
         _anchor = next(
             (n for n in ("rj_fstat_search", "rj_fstat_pe", "rj_prior")
              if n in _names), None
@@ -1642,7 +1642,7 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
                 getattr(gb_info, "search_rj_replace", False)
                 and "rj_replace" not in _names
             ):
-                recipe.add_move("rj_replace", after=_anchor, branch="gb")
+                recipe.add_operator("rj_replace", after=_anchor, branch="gb")
                 _anchor = "rj_replace"
             # Pure in-model refinement BEFORE the removal move: freshly-born
             # sources get a full repeat block to climb the likelihood before
@@ -1656,15 +1656,15 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
             if (
                 getattr(gb_info, "search_in_model", False)
                 and not any(n.startswith("in_model")
-                            for n in recipe.move_names())
+                            for n in recipe.operator_names())
             ):
-                recipe.add_move("in_model", after=_anchor, branch="gb")
+                recipe.add_operator("in_model", after=_anchor, branch="gb")
                 _anchor = "in_model"
             if (
                 getattr(gb_info, "search_prior_removal", False)
-                and "rj_prior_removal" not in recipe.move_names()
+                and "rj_prior_removal" not in recipe.operator_names()
             ):
-                recipe.add_move("rj_prior_removal", after=_anchor, branch="gb")
+                recipe.add_operator("rj_prior_removal", after=_anchor, branch="gb")
 
     # PE RJ cycle wiring (USER directive 2026-08-28, "we need a PE replace
     # that also uses the same machinery as fstat pe"): insert
@@ -1677,7 +1677,7 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
     # GB_PE_RJ_REPLACE=0 / ``gb.pe_rj_replace = False`` leaves the PE
     # cycle exactly as it was.
     elif getattr(gb_info, "pe_rj_replace", False):
-        _pe_names = recipe.move_names()
+        _pe_names = recipe.operator_names()
         _pe_anchor = next(
             (n for n in ("rj_fstat_pe", "rj_prior") if n in _pe_names), None
         )
@@ -1689,7 +1689,7 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
                 "move's container)."
             )
         elif "rj_replace_pe" not in _pe_names:
-            recipe.add_move("rj_replace_pe", after=_pe_anchor, branch="gb")
+            recipe.add_operator("rj_replace_pe", after=_pe_anchor, branch="gb")
 
     # GB PARALLEL RESIDUAL SEARCH (user ruling 2026-10-16,
     # docs/gb-para-search.md): with gb.para_search on, every PE stage that
@@ -1714,16 +1714,16 @@ def setup_gb_moves(engine_info, curr, acs, priors, state) -> dict:
         include_refit=include_refit,
         pe_move_names=pe_names or None,
     )
-    stock_moves = {m.name: m for m in list(gb_search_moves) + list(gb_pe_moves)}
+    stock_operators = {m.name: m for m in list(gb_search_moves) + list(gb_pe_moves)}
     # Legacy name aliases (2026-08-12 rename: rj_prior_search ->
     # rj_fstat_search, rj_prior -> rj_fstat_pe): recipes and runbooks
     # written before the rename keep resolving; the moves LOG under the
     # new names either way.
     for _legacy, _new in (("rj_prior_search", "rj_fstat_search"),
                           ("rj_prior", "rj_fstat_pe")):
-        if _new in stock_moves and _legacy not in stock_moves:
-            stock_moves[_legacy] = stock_moves[_new]
-    return stock_moves
+        if _new in stock_operators and _legacy not in stock_operators:
+            stock_operators[_legacy] = stock_operators[_new]
+    return stock_operators
 
 
 def setup_recipe(recipe, engine_info, curr, acs, priors, state):
@@ -1734,10 +1734,10 @@ def setup_recipe(recipe, engine_info, curr, acs, priors, state):
     for :func:`setup_gb_moves`.
     """
     general_info = curr.general_info
-    stock_moves = setup_gb_moves(engine_info, curr, acs, priors, state)
-    ctx = MoveBuildContext(
+    stock_operators = setup_gb_moves(engine_info, curr, acs, priors, state)
+    ctx = OperatorBuildContext(
         recipe=recipe, engine_info=engine_info, curr=curr, acs=acs,
-        priors=priors, state=state, stock_moves=stock_moves,
+        priors=priors, state=state, stock_operators=stock_operators,
         ntemps=general_info.ntemps, nwalkers=general_info.nwalkers,
     )
     recipe.setup(ctx)

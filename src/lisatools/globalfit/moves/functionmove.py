@@ -1,39 +1,41 @@
-"""Plain-function global-fit move: ``fn(model, state)`` wrapped as a Move.
+"""Plain-function global-fit operator: ``fn(model, state)`` wrapped as an Operator.
 
-The simplest way to put your own proposal inside a global fit: write a
-function with the eryn move signature, store whatever you need in your own
+The simplest way to put your own operator inside a global fit: write a
+function with the signature of an eryn move, store whatever you need in your own
 closure/object, and only touch ``model.analysis_container_arr`` (read the
 residual, adjust it, write it back). The framework owns the bookkeeping —
 acceptance normalization and keeping ``state.log_like`` consistent with the
 residual so HDF5 persistence stays correct.
 
-Entry point: :class:`FunctionMove`. It is created for you whenever a plain
-callable is passed to :meth:`Recipe.add_move <lisatools.globalfit.recipe.Recipe.add_move>`
-or :meth:`StockGlobalFit.add_move <lisatools.globalfit.stock.base.StockGlobalFit.add_move>`
+Entry point: :class:`FunctionOperator`. It is created for you whenever a plain
+callable is passed to :meth:`Recipe.add_operator <lisatools.globalfit.recipe.Recipe.add_operator>`
+or :meth:`StockGlobalFit.add_operator <lisatools.globalfit.stock.base.StockGlobalFit.add_operator>`
 (see ``docs/stock-stages-and-moves.md``). The 9mo / 12mo production driver adds
-no function moves; this is user-facing API.
+no function operators; this is user-facing API.
+
+``FunctionMove``, the name before 2.0.0b1, is the same class and still works.
 """
 
 import numpy as np
 from eryn.moves import Move as ErynMove
 
 from ...utils.utility import asnumpy
-from .globalfitmove import GlobalFitMove, Move, MoveBuildContext
+from .globalfitmove import GlobalFitOperator, Operator, OperatorBuildContext
 
-__all__ = ["FunctionMove"]
+__all__ = ["FunctionMove", "FunctionOperator"]
 
 
-class FunctionMove(Move, GlobalFitMove, ErynMove):
-    """Wraps ``fn(model, state) -> (new_state, accepted)`` as a global-fit move.
+class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
+    """Wraps ``fn(model, state) -> (new_state, accepted)`` as a global-fit operator.
 
     One class, two lives: it is the declarative recipe entry (cheap,
-    picklable) AND the runtime move (its :meth:`setup` captures the live
+    picklable) AND the runtime operator (its :meth:`setup` captures the live
     run objects onto itself and returns ``None``, so the stage wraps the
     object itself in its :class:`~lisatools.globalfit.moves.globalfitmove.GFCombineMove`).
 
     The user contract for ``fn``::
 
-        def my_move(model, state):
+        def my_operator(model, state):
             aca = model.analysis_container_arr   # read residual, adjust, write back
             return state, None                    # or (new_state, accepted)
 
@@ -44,8 +46,8 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
     — this is what keeps the saved chain consistent with whatever ``fn`` did
     to the residual buffers. It also computes ``state.log_prior`` from the
     priors when every branch of the fit was added with plain branch info; in
-    the other fits that number belongs to the noise move, which stores the
-    prior of the noise there. A function move does not write any branch
+    the other fits that number belongs to the noise operator, which stores the
+    prior of the noise there. A function operator does not write any branch
     sub-state and does not mirror cold rows (``sync_cold_row``): if ``fn``
     edits a tempered branch it must keep the sub-state's row 0 equal to the
     main state's cold row itself, or the next stage-entry check
@@ -59,10 +61,10 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
         fn (callable): The proposal function ``fn(model, state)``.
         name (str, optional): Recipe name; defaults to ``fn.__name__`` (then
             ``"function_move"``).
-        branch (str, optional): Branch this move samples. An info-appended
-            branch (``fit.add_branch``) must be targeted by at least one move.
+        branch (str, optional): Branch this operator samples. An info-appended
+            branch (``fit.add_branch``) must be targeted by at least one operator.
         debug (bool or dict, optional): Debug override (see
-            :class:`~lisatools.globalfit.moves.globalfitmove.Move`).
+            :class:`~lisatools.globalfit.moves.globalfitmove.Operator`).
         sync_log_like: Re-sync ``state.log_like`` from the residual after
             each call. Default ``True``.
         **move_kwargs: Forwarded to :class:`eryn.moves.Move` (e.g.
@@ -83,25 +85,25 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
     Note:
         The ACS is per-walker and shared across temperatures, so the log-like
         sync broadcasts one likelihood per walker over all temperature rungs
-        (exactly what the stock run does at startup). Function moves therefore
+        (exactly what the stock run does at startup). Function operators therefore
         see/adjust the cold-chain residual set.
 
-        Under several compute ranks a function move runs on the HEAD only
+        Under several compute ranks a function operator runs on the HEAD only
         (``run.py`` lists it in its head-only warning): ``fn`` sees the head's
         walker-block ACA, and the log-like re-sync gathers every rank's
         block through ``fanout.gather_likelihood``.
 
     Example:
-        >>> from lisatools.globalfit import FunctionMove, Recipe
+        >>> from lisatools.globalfit import FunctionOperator, Recipe
         >>> def nudge(model, state):
         ...     return state, None
         >>> recipe = Recipe()
-        >>> recipe.add_move(nudge, branch="line")
-        FunctionMove('nudge', branch='line')
-        >>> recipe.move_names()
+        >>> recipe.add_operator(nudge, branch="line")
+        FunctionOperator('nudge', branch='line')
+        >>> recipe.operator_names()
         ['nudge']
 
-        On a stock fit the same call goes through ``fit.add_move``, which
+        On a stock fit the same call goes through ``fit.add_operator``, which
         also starts a live add on the next iteration:
 
         .. code-block:: python
@@ -112,8 +114,8 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
             fit = erebor.blank(nwalkers=4, ntemps=1)
             fit.add_branch("line", ndim=2,
                            priors={0: UniformDistribution(0.0, 1.0), 1: UniformDistribution(0.0, 1.0)},
-                           moves=[nudge])
-            fit.add_move(FunctionMove(nudge, name="nudge_again", sync_log_like=False),
+                           operators=[nudge])
+            fit.add_operator(FunctionOperator(nudge, name="nudge_again", sync_log_like=False),
                          branch="line")
             fit.run()
     """
@@ -129,18 +131,18 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
         **move_kwargs,
     ):
         if not callable(fn):
-            raise TypeError(f"FunctionMove expects a callable, got {type(fn).__name__}.")
+            raise TypeError(f"FunctionOperator expects a callable, got {type(fn).__name__}.")
         resolved = name or getattr(fn, "__name__", None) or "function_move"
-        Move.__init__(self, resolved, branch=branch, debug=debug)
-        GlobalFitMove.__init__(self, name=resolved)
+        Operator.__init__(self, resolved, branch=branch, debug=debug)
+        GlobalFitOperator.__init__(self, name=resolved)
         ErynMove.__init__(self, **move_kwargs)
         self.fn = fn
         self.sync_log_like = sync_log_like
         self.acs = None
         self.priors = None
 
-    def setup(self, ctx: MoveBuildContext):
-        """Capture the live run objects onto ``self``; ``self`` is the runtime move.
+    def setup(self, ctx: OperatorBuildContext):
+        """Capture the live run objects onto ``self``; ``self`` is the runtime operator.
 
         Stores ``ctx.acs``, ``ctx.ntemps``, ``ctx.nwalkers`` and ``ctx.fanout``
         and, when the sampler shape is known, zeroes ``accepted`` at
@@ -150,7 +152,7 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
             ctx: The recipe build context.
 
         Returns:
-            None: always (the base :meth:`Move.materialize` then uses ``self``).
+            None: always (the base :meth:`Operator.materialize` then uses ``self``).
         """
         self.acs = ctx.acs
         self.ntemps = ctx.ntemps
@@ -164,7 +166,7 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
         simple = set(getattr(curr, "_info_branches", None) or ())
         if simple and simple >= set(curr.engine_info.branch_names):
             self.priors = ctx.priors
-        return None  # self IS the runtime move
+        return None  # self IS the runtime operator
 
     def propose(self, model, state):
         """Call ``fn`` and normalize its output to eryn's ``(state, accepted)``.
@@ -205,13 +207,13 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
                 acs = self.acs
             if acs is None:
                 raise RuntimeError(
-                    f"FunctionMove {self.name!r}: no AnalysisContainerArray available "
+                    f"FunctionOperator {self.name!r}: no AnalysisContainerArray available "
                     "to sync log_like from (run setup(ctx) first, or pass "
                     "sync_log_like=False)."
                 )
             fanout = getattr(self, "fanout", None)
             if fanout is not None and not fanout.single:
-                # head-only move under several compute ranks: ``fn`` ran on the
+                # head-only operator under several compute ranks: ``fn`` ran on the
                 # head's block; every rank reports its block's current likelihood
                 new_state.log_like[:] = fanout.gather_likelihood(acs)[None, :]
             else:
@@ -236,3 +238,7 @@ class FunctionMove(Move, GlobalFitMove, ErynMove):
         state["fanout"] = None
         state["priors"] = None
         return state
+
+
+#: The name of :class:`FunctionOperator` before 2.0.0b1.
+FunctionMove = FunctionOperator

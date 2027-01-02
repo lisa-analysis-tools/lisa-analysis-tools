@@ -9,17 +9,17 @@ and the injection / catalogue helpers.
 
 A ``Recipe`` lives two lives on the same object: before the run it is a cheap,
 picklable, editable list of :class:`Stage` blocks (each holding
-:class:`~lisatools.globalfit.moves.globalfitmove.Move` objects); at run start
+:class:`~lisatools.globalfit.moves.globalfitmove.Operator` objects); at run start
 the variant's setup function calls :meth:`Recipe.setup` with a
-:class:`~lisatools.globalfit.moves.globalfitmove.MoveBuildContext`, which
-materializes every stage (running each move's ``setup(ctx)``) into the runtime
+:class:`~lisatools.globalfit.moves.globalfitmove.OperatorBuildContext`, which
+materializes every stage (running each operator's ``setup(ctx)``) into the runtime
 recipe steps that drive the sampler.
 
 Main entry points:
 
 * the recipe API: :class:`Recipe` (``fit.recipe``: ``add_stage`` /
-  ``pop_stage`` / ``add_move`` / ``pop_move`` / ``get_move`` /
-  ``move_names`` / ``list_moves`` / ``set_move_debug``) and :class:`Stage`;
+  ``pop_stage`` / ``add_operator`` / ``pop_operator`` / ``get_operator`` /
+  ``operator_names`` / ``list_operators`` / ``set_operator_debug``) and :class:`Stage`;
 * the step classes a stage ``kind`` selects (``_STEP_CLASSES``):
   ``"search"`` -> :class:`SearchRecipeStep`, ``"pe"`` -> :class:`PERecipeStep`,
   ``"rj"`` -> :class:`RJRecipeStep`, ``"gb_search"`` ->
@@ -41,7 +41,7 @@ composes ``fit.recipe = Recipe([...])`` with the stages ``gb_search_seed``
 (``kind="gb_search"``, fixed length) -> ``source_search`` (``"search"``) ->
 ``gb_search_1`` -> ``gb_search_2`` (``"gb_search"``) -> ``full_pe``
 (``"pe"``, never ends). At run start ``all_sources.setup_recipe`` builds the
-stock moves (:func:`build_gb_moves`, :func:`build_vgb_moves`,
+stock operators (:func:`build_gb_moves`, :func:`build_vgb_moves`,
 :func:`build_noise_moves`, the source builders) and calls :meth:`Recipe.setup`.
 :class:`~lisatools.globalfit.run.GlobalFit` then hands the recipe to the eryn
 sampler as ``stopping_fn``: :meth:`Recipe.__call__` runs after every iteration
@@ -61,12 +61,12 @@ lengths themselves come from the driver (``GB_PLATEAU_ITERS``,
 ``GB_SEARCH_SEED_ITERS``, the per-stage profile knobs).
 
 Example:
-    >>> from lisatools.globalfit import Move, Recipe, Stage
+    >>> from lisatools.globalfit import Operator, Recipe, Stage
     >>> recipe = Recipe([Stage("gb_pe", kind="pe",
-    ...                        moves=[Move("rj_fstat_pe", branch="gb")])])
-    >>> recipe.add_move(Move("rj_prior_pe", branch="gb"), stage="gb_pe")
-    Move('rj_prior_pe', branch='gb')
-    >>> recipe.move_names()
+    ...                        operators=[Operator("rj_fstat_pe", branch="gb")])])
+    >>> recipe.add_operator(Operator("rj_prior_pe", branch="gb"), stage="gb_pe")
+    Operator('rj_prior_pe', branch='gb')
+    >>> recipe.operator_names()
     ['rj_fstat_pe', 'rj_prior_pe']
 """
 
@@ -98,11 +98,15 @@ from ..sampling.gb_two_groups import two_group_prior
 from ..sources.utils import icrs_to_ecliptic, evolve_galactic_binary
 from ..utils.deprecation import deprecated
 from ..utils.utility import asnumpy
+from ._oldnames import OldMethodNames, old_argument
 from .moves import (
-    FunctionMove,
+    FunctionMove,  # noqa: F401 -- the three old names: launchers import them from here
+    FunctionOperator,
     GFCombineMove,
-    Move,
-    MoveBuildContext,
+    Move,  # noqa: F401
+    MoveBuildContext,  # noqa: F401
+    Operator,
+    OperatorBuildContext,
     PSDMove,
     ResidualAddOneRemoveOneMove,
     SOBBHChunkedLikeMove,
@@ -498,15 +502,19 @@ def _stage_kind_of(step):
     return getattr(first, "gf_stage_kind", None)
 
 
-class Recipe:
+class Recipe(OldMethodNames):
     """The global-fit recipe: declarative stage list + runtime step engine, one object.
+
+    Operators were called moves before 2.0.0b1. The old names still work: ``add_move``,
+    ``pop_move``, ``get_move``, ``move_names``, ``list_moves``, ``set_move_debug`` and
+    ``stock_moves``.
 
     **Declarative life** (before the run): an ordered, editable list of
     :class:`Stage` blocks, each holding
-    :class:`~lisatools.globalfit.moves.globalfitmove.Move` objects. Cheap and
+    :class:`~lisatools.globalfit.moves.globalfitmove.Operator` objects. Cheap and
     picklable — this is what rides on a configured
     ``StockGlobalFit`` (``fit.recipe``). Edit it with
-    :meth:`add_stage` / :meth:`add_move` / :meth:`pop_move` / ... .
+    :meth:`add_stage` / :meth:`add_operator` / :meth:`pop_operator` / ... .
 
     **Runtime life** (from run start): :meth:`setup` materializes every stage
     into a runtime :class:`RecipeStep`; the driver then iterates the object —
@@ -524,8 +532,8 @@ class Recipe:
     :attr:`recipe` by ``backend.add_recipe`` on a resume, so a resumed run
     skips finished stages and re-enters the active one.
 
-    Stage names are unique within the recipe; move names are unique within a
-    stage (the same stock move may appear in several stages and then
+    Stage names are unique within the recipe; operator names are unique within a
+    stage (the same stock operator may appear in several stages and then
     resolves to the SAME runtime object in each).
 
     Args:
@@ -537,7 +545,7 @@ class Recipe:
         recipe (list[dict]): The runtime step list built by :meth:`setup`:
             one ``{"name", "adjust", "status"}`` dict per stage, ``adjust``
             being the :class:`RecipeStep`.
-        stock_moves (dict): The ``ctx.stock_moves`` the recipe was
+        stock_operators (dict): The ``ctx.stock_operators`` the recipe was
             materialized against.
         snapshot_context (dict): Set by ``GlobalFit`` when it builds the
             recipe (used by the head's :meth:`__call__`): the arguments
@@ -546,21 +554,21 @@ class Recipe:
             Absent until then; dropped on pickling.
 
     Raises:
-        ValueError: Duplicate stage names, or duplicate move names inside one
+        ValueError: Duplicate stage names, or duplicate operator names inside one
             stage.
 
     Example:
-        >>> from lisatools.globalfit import Move, Recipe, Stage
+        >>> from lisatools.globalfit import Operator, Recipe, Stage
         >>> recipe = Recipe([
-        ...     Stage("gb_search", kind="rj", moves=[Move("rj_fstat_search", branch="gb")]),
-        ...     Stage("gb_pe", kind="pe", moves=[Move("rj_fstat_pe", branch="gb")]),
+        ...     Stage("gb_search", kind="rj", operators=[Operator("rj_fstat_search", branch="gb")]),
+        ...     Stage("gb_pe", kind="pe", operators=[Operator("rj_fstat_pe", branch="gb")]),
         ... ])
         >>> recipe
         Recipe(['gb_search', 'gb_pe'])
-        >>> recipe.pop_move("rj_fstat_search")
-        Move('rj_fstat_search', branch='gb')
+        >>> recipe.pop_operator("rj_fstat_search")
+        Operator('rj_fstat_search', branch='gb')
         >>> recipe.pop_stage("gb_search")
-        Stage('gb_search', kind='rj', moves=[])
+        Stage('gb_search', kind='rj', operators=[])
 
         On a stock fit the recipe is ``fit.recipe`` (heavier: builds settings
         from the environment):
@@ -570,9 +578,9 @@ class Recipe:
             from lisatools.globalfit.stock import erebor
 
             fit = erebor.all_sources(nwalkers=4)
-            print(fit.recipe.list_moves())
-            fit.recipe.pop_move("emri_pe")          # one stage holds it
-            fit.recipe.set_move_debug("psd_pe", False)
+            print(fit.recipe.list_operators())
+            fit.recipe.pop_operator("emri_pe")      # one stage holds it
+            fit.recipe.set_operator_debug("psd_pe", False)
     """
 
     #: Multi-rank fan-out (:class:`~lisatools.globalfit.communication.fanout.WalkerFanout`);
@@ -581,13 +589,22 @@ class Recipe:
     #: single-process run, where both hooks below are no-ops.
     fanout = None
 
+    _OLD_NAMES = {
+        "add_operator": "add_move",
+        "pop_operator": "pop_move",
+        "get_operator": "get_move",
+        "operator_names": "move_names",
+        "list_operators": "list_moves",
+        "set_operator_debug": "set_move_debug",
+    }
+
     def __init__(self, stages: typing.Optional[typing.List["Stage"]] = None):
         self.stages: typing.List["Stage"] = list(stages) if stages is not None else []
         self._check_unique()
         self._init_runtime()
 
     def _init_runtime(self):
-        """Reset the runtime products (step list, cursor, stock moves); keeps :attr:`stages`.
+        """Reset the runtime products (step list, cursor, stock operators); keeps :attr:`stages`.
 
         Called by the constructor, after unpickling, and by ``GlobalFit``
         before the setup function materializes the recipe.
@@ -597,12 +614,21 @@ class Recipe:
         self._current_iter = 0
         self._current_recipe_step = None
         self._has_setup_first_step = False
-        self.stock_moves: typing.Dict[str, typing.Any] = {}
+        self.stock_operators: typing.Dict[str, typing.Any] = {}
         # Cached once here (not re-read every iteration): GF_FANOUT_DIGEST=1
         # makes __call__ log a head-side [FANOUT_DIGEST] line per iteration
         # (Plan 5 Task 4 of the multi-rank port). Off by default, so a
         # single-process run's behaviour is unchanged.
         self._fanout_digest_enabled = os.environ.get("GF_FANOUT_DIGEST", "0") == "1"
+
+    @property
+    def stock_moves(self) -> typing.Dict[str, typing.Any]:
+        """The old name of :attr:`stock_operators`."""
+        return self.stock_operators
+
+    @stock_moves.setter
+    def stock_moves(self, built):
+        self.stock_operators = built
 
     # -- pickling: runtime products never travel with the config ---------------
 
@@ -615,7 +641,7 @@ class Recipe:
             "_current_iter",
             "_current_recipe_step",
             "_has_setup_first_step",
-            "stock_moves",
+            "stock_operators",
             # the fan-out owns an MPI communicator: a runtime product that
             # must never travel with the (picklable, deepcopy-able) config.
             "fanout",
@@ -632,35 +658,35 @@ class Recipe:
     # -- declarative editing API ------------------------------------------------
 
     @staticmethod
-    def _coerce_move(move, *, name=None, branch=None, sync_log_like=True) -> Move:
-        """Coerce anything move-like into a :class:`Move`.
+    def _coerce_move(operator, *, name=None, branch=None, sync_log_like=True) -> Operator:
+        """Coerce anything operator-like into an :class:`Operator`.
 
-        ``Move`` -> as-is; ``str`` -> stock-name :class:`Move`; an object with
+        :class:`Operator` -> as-is; ``str`` -> a stock operator; an object with
         ``.propose`` -> a private runtime wrapper (pickle caveat); a plain
-        callable -> :class:`~lisatools.globalfit.moves.functionmove.FunctionMove`.
+        callable -> :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`.
         """
-        if isinstance(move, Move):
-            if branch is not None and move.branch is None:
-                move.branch = branch
-            return move
-        if isinstance(move, str):
-            return Move(move, branch=branch)
-        if hasattr(move, "propose"):
-            return _RuntimeMove(move, name=name, branch=branch)
-        if callable(move):
-            return FunctionMove(move, name=name, branch=branch, sync_log_like=sync_log_like)
+        if isinstance(operator, Operator):
+            if branch is not None and operator.branch is None:
+                operator.branch = branch
+            return operator
+        if isinstance(operator, str):
+            return Operator(operator, branch=branch)
+        if hasattr(operator, "propose"):
+            return _RuntimeMove(operator, name=name, branch=branch)
+        if callable(operator):
+            return FunctionOperator(operator, name=name, branch=branch, sync_log_like=sync_log_like)
         raise TypeError(
-            "add_move expects a Move, a stock-move name, a constructed eryn move, "
-            f"or a plain fn(model, state); got {type(move).__name__}."
+            "add_operator expects an Operator, the name of a stock operator, a constructed "
+            f"eryn move, or a plain fn(model, state); got {type(operator).__name__}."
         )
 
     def _check_unique(self):
-        """Raise ValueError on duplicate stage names or duplicate move names within a stage."""
+        """Raise ValueError on duplicate stage names or duplicate operator names within a stage."""
         stage_names = [s.name for s in self.stages]
         if len(set(stage_names)) != len(stage_names):
             raise ValueError(f"Duplicate stage names: {stage_names}.")
-        # Move names are unique WITHIN a stage, not across the recipe: a
-        # staged run legitimately installs the same stock move in several
+        # Operator names are unique WITHIN a stage, not across the recipe: a
+        # staged run legitimately installs the same stock operator in several
         # stages (e.g. ``psd_pe``/``galfor_pe`` keep sampling the noise model
         # through both the GB search stage and the GB PE stage). Both
         # resolve to the SAME runtime object via the stock-name lookup, and
@@ -669,10 +695,10 @@ class Recipe:
         # disambiguate — that path was unreachable while this check was
         # global.
         for stage in self.stages:
-            names = [m.name for m in stage.moves]
+            names = [m.name for m in stage.operators]
             if len(set(names)) != len(names):
                 raise ValueError(
-                    f"Duplicate move names within stage {stage.name!r}: {names}."
+                    f"Duplicate operator names within stage {stage.name!r}: {names}."
                 )
 
     def _stage(self, name: str) -> "Stage":
@@ -687,7 +713,7 @@ class Recipe:
     def _find_move(
         self, name: str, stage: typing.Optional[str] = None
     ) -> typing.Tuple["Stage", int]:
-        """``(stage, index)`` of the move named ``name``.
+        """``(stage, index)`` of the operator named ``name``.
 
         Searches every stage, or only ``stage`` when given. Raises KeyError
         when the name is absent, and when it appears in several stages and
@@ -695,16 +721,16 @@ class Recipe:
         """
         hits = []
         for st in self.stages if stage is None else [self._stage(stage)]:
-            for i, mv in enumerate(st.moves):
-                if mv.name == name:
+            for i, op in enumerate(st.operators):
+                if op.name == name:
                     hits.append((st, i))
         if not hits:
             raise KeyError(
-                f"Unknown move {name!r}. Available moves: {self.move_names()}."
+                f"Unknown operator {name!r}. Available operators: {self.operator_names()}."
             )
         if len(hits) > 1:
             raise KeyError(
-                f"Move name {name!r} appears in multiple stages "
+                f"Operator name {name!r} appears in multiple stages "
                 f"({[st.name for st, _ in hits]}); pass stage=... to disambiguate."
             )
         return hits[0]
@@ -734,12 +760,12 @@ class Recipe:
             KeyError: ``before`` / ``after`` names no stage.
 
         Example:
-            >>> from lisatools.globalfit import Move, Recipe, Stage
+            >>> from lisatools.globalfit import Operator, Recipe, Stage
             >>> recipe = Recipe([Stage("full_pe", kind="pe",
-            ...                        moves=[Move("psd_pe", branch="psd")])])
+            ...                        operators=[Operator("psd_pe", branch="psd")])])
             >>> _ = recipe.add_stage(
             ...     Stage("noise_search", kind="search",
-            ...           moves=[Move("psd_search", branch="psd")]),
+            ...           operators=[Operator("psd_search", branch="psd")]),
             ...     before="full_pe")
             >>> recipe
             Recipe(['noise_search', 'full_pe'])
@@ -764,58 +790,58 @@ class Recipe:
         """Remove and return the stage named ``name`` (KeyError if absent).
 
         ``StockGlobalFit.remove_branch`` uses this to drop stages left empty
-        after the branch's moves were popped.
+        after the branch's operators were popped.
         """
         stage = self._stage(name)
         self.stages.remove(stage)
         return stage
 
-    def move_names(self) -> typing.List[str]:
-        """Every move name, stage by stage in order (a name may repeat across stages)."""
-        return [m.name for s in self.stages for m in s.moves]
+    def operator_names(self) -> typing.List[str]:
+        """Every operator name, stage by stage in order (a name may repeat across stages)."""
+        return [m.name for s in self.stages for m in s.operators]
 
     def stock_names(self) -> typing.List[str]:
-        """Stock-move names this recipe needs built.
+        """Names of the stock operators this recipe needs built.
 
-        The variant setup functions use this to build exactly the stock moves
+        The variant setup functions use this to build exactly the stock operators
         the recipe asks for -- so a name missing here is simply never built,
-        and the move that wanted it fails at materialization with an empty
-        ``ctx.stock_moves``.
+        and the operator that wanted it fails at materialization with an empty
+        ``ctx.stock_operators``.
 
         Two sources:
 
-        * base :class:`Move` entries, which resolve BY name; and
-        * ``Move.stock_dependencies()`` on custom subclasses, which resolve by
-          their own ``setup`` but may COMPOSE stock moves (e.g. a combine move
+        * base :class:`Operator` entries, which resolve BY name; and
+        * ``Operator.stock_dependencies()`` on custom subclasses, which resolve by
+          their own ``setup`` but may COMPOSE stock operators (e.g. a combine move
           wrapping ``psd_pe`` + ``galfor_pe``). Those dependencies are
-          invisible from the move's own name, so a subclass that pulls things
-          out of ``ctx.stock_moves`` must declare them here or they will not
+          invisible from the operator's own name, so a subclass that pulls things
+          out of ``ctx.stock_operators`` must declare them here or they will not
           exist when it looks.
 
         Returns:
-            list[str]: Names in stage / move order; a name used in several
+            list[str]: Names in stage / operator order; a name used in several
             stages appears once per use.
         """
         names = []
         for s in self.stages:
-            for m in s.moves:
+            for m in s.operators:
                 if m.is_stock:
                     names.append(m.name)
                 else:
                     names.extend(m.stock_dependencies())
         return names
 
-    def get_move(self, name: str, stage: typing.Optional[str] = None) -> Move:
-        """Return the declarative :class:`Move` named ``name`` (not removed).
+    def get_operator(self, name: str, stage: typing.Optional[str] = None) -> Operator:
+        """Return the declarative :class:`Operator` named ``name`` (not removed).
 
         Args:
-            name: Move name.
+            name: Operator name.
             stage: Stage to look in. Required when the name appears in
                 several stages (a staged run installs e.g. ``vgb_pe`` in
                 every search stage and in ``full_pe``).
 
         Returns:
-            Move: The declarative move (its ``.runtime`` is the materialized
+            Operator: The declarative operator (its ``.runtime`` is the materialized
             eryn move after :meth:`setup`).
 
         Raises:
@@ -823,10 +849,10 @@ class Recipe:
                 without ``stage``.
         """
         st, i = self._find_move(name, stage)
-        return st.moves[i]
+        return st.operators[i]
 
-    def pop_move(self, name: str, stage: typing.Optional[str] = None) -> Move:
-        """Remove and return the move named ``name``.
+    def pop_operator(self, name: str, stage: typing.Optional[str] = None) -> Operator:
+        """Remove and return the operator named ``name``.
 
         Pre-run edit: a popped stock name is no longer in :meth:`stock_names`,
         so the variant's setup function does not build it. A stage emptied
@@ -834,30 +860,30 @@ class Recipe:
         :meth:`Stage.setup` raises at materialization.
 
         Args:
-            name: Move name.
+            name: Operator name.
             stage: Stage to remove it from; required when the name appears in
                 several stages.
 
         Returns:
-            Move: The removed declarative move.
+            Operator: The removed declarative operator.
 
         Raises:
             KeyError: Unknown name, unknown stage, or an ambiguous name
                 without ``stage``.
 
         Example:
-            >>> from lisatools.globalfit import Move, Recipe, Stage
+            >>> from lisatools.globalfit import Operator, Recipe, Stage
             >>> recipe = Recipe([
             ...     Stage("gb_search_1", kind="gb_search",
-            ...           moves=[Move("vgb_pe", branch="vgb"),
-            ...                  Move("rj_fstat_search", branch="gb")]),
+            ...           operators=[Operator("vgb_pe", branch="vgb"),
+            ...                      Operator("rj_fstat_search", branch="gb")]),
             ...     Stage("full_pe", kind="pe",
-            ...           moves=[Move("vgb_pe", branch="vgb"),
-            ...                  Move("rj_fstat_pe", branch="gb")]),
+            ...           operators=[Operator("vgb_pe", branch="vgb"),
+            ...                      Operator("rj_fstat_pe", branch="gb")]),
             ... ])
-            >>> recipe.pop_move("vgb_pe", stage="full_pe")
-            Move('vgb_pe', branch='vgb')
-            >>> recipe.move_names()
+            >>> recipe.pop_operator("vgb_pe", stage="full_pe")
+            Operator('vgb_pe', branch='vgb')
+            >>> recipe.operator_names()
             ['vgb_pe', 'rj_fstat_search', 'rj_fstat_pe']
 
             On a stock fit:
@@ -865,53 +891,53 @@ class Recipe:
             .. code-block:: python
 
                 fit = erebor.all_sources(nwalkers=4)
-                fit.recipe.pop_move("sobbh_pe")
+                fit.recipe.pop_operator("sobbh_pe")
         """
         st, i = self._find_move(name, stage)
-        return st.moves.pop(i)
+        return st.operators.pop(i)
 
-    def set_move_debug(
+    def set_operator_debug(
         self,
         name: str,
         enabled: bool = True,
         *,
         stage: typing.Optional[str] = None,
         **opts,
-    ) -> Move:
-        """Turn a single move's debug instrumentation on/off (materialize-time).
+    ) -> Operator:
+        """Turn a single operator's debug instrumentation on/off (materialize-time).
 
         ``opts`` (plot_dir / plot_walker / plot_leaf / plot_band / every) are
-        forwarded to :meth:`GlobalFitMove.set_debug`. Overrides any
-        stage-level debug and the move's env default.
+        forwarded to :meth:`GlobalFitOperator.set_debug`. Overrides any
+        stage-level debug and the operator's env default.
 
         Args:
-            name: Move name.
+            name: Operator name.
             enabled: Debug on (True) or forced off (False).
             stage: Stage to look in; required when the name is in several
                 stages.
             **opts: Debug options stored with ``enabled`` as
-                ``Move.debug = {"enabled": enabled, **opts}`` and forwarded
+                ``Operator.debug = {"enabled": enabled, **opts}`` and forwarded
                 to ``set_debug`` at :meth:`setup`.
 
         Returns:
-            Move: The declarative move that was changed.
+            Operator: The declarative operator that was changed.
 
         Example:
             .. code-block:: python
 
-                fit.recipe.set_move_debug("emri_pe", plot_dir="./emri_dbg", every=5)
-                fit.recipe.set_move_debug("psd_pe", False)   # force off
+                fit.recipe.set_operator_debug("emri_pe", plot_dir="./emri_dbg", every=5)
+                fit.recipe.set_operator_debug("psd_pe", False)   # force off
         """
-        mv = self.get_move(name, stage)
-        mv.debug = {"enabled": enabled, **opts} if opts else enabled
-        return mv
+        op = self.get_operator(name, stage)
+        op.debug = {"enabled": enabled, **opts} if opts else enabled
+        return op
 
     def set_stage_debug(
         self, stage_name: str, enabled: bool = True, **opts
     ) -> "Stage":
-        """Turn debug on/off for every move in a stage (unless a move overrides).
+        """Turn debug on/off for every operator in a stage (unless an operator overrides).
 
-        ``opts`` are forwarded to each move's :meth:`GlobalFitMove.set_debug`.
+        ``opts`` are forwarded to each operator's :meth:`GlobalFitOperator.set_debug`.
 
         Args:
             stage_name: Stage name.
@@ -930,9 +956,10 @@ class Recipe:
         st.debug = {"enabled": enabled, **opts} if opts else enabled
         return st
 
-    def add_move(
+    @old_argument("operator", "move")
+    def add_operator(
         self,
-        move,
+        operator,
         stage: typing.Optional[str] = None,
         before: typing.Optional[str] = None,
         after: typing.Optional[str] = None,
@@ -940,60 +967,61 @@ class Recipe:
         name: typing.Optional[str] = None,
         branch: typing.Optional[str] = None,
         sync_log_like: bool = True,
-    ) -> Move:
-        """Add a move (a.k.a. proposal) to the recipe — the single entrance.
+    ) -> Operator:
+        """Add an operator to the recipe — the single entrance.
 
-        ``move`` is a :class:`Move`, a stock-move name (``str``), a constructed
-        eryn move (wrapped; note the pickle caveat), or a plain
+        ``operator`` is an :class:`Operator`, the name of a stock operator (``str``), a
+        constructed eryn move (wrapped; note the pickle caveat), or a plain
         ``fn(model, state) -> (new_state, accepted)`` function (wrapped in a
-        :class:`~lisatools.globalfit.moves.functionmove.FunctionMove`;
+        :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`;
         ``sync_log_like`` applies to this case). Placement: with no stages an
         initial ``Stage("main", kind="pe")`` is created; with one stage the
-        move lands there; with several, ``stage=`` is required (or
-        ``before=`` / ``after=``, whose move picks the stage). At most one of
-        ``before=``/``after=`` (move names) or ``index=`` positions it inside
+        operator lands there; with several, ``stage=`` is required (or
+        ``before=`` / ``after=``, whose operator picks the stage). At most one of
+        ``before=``/``after=`` (operator names) or ``index=`` positions it inside
         the stage (default: append).
 
         Args:
-            move (Move | str | object | Callable): A :class:`Move`, a
-                stock-move name, a constructed eryn move, or a plain function
+            operator (Operator | str | object | Callable): An :class:`Operator`, the
+                name of a stock operator, a constructed eryn move, or a plain function
                 (see above).
             stage: Target stage name.
-            before: Insert before this move (and in its stage).
-            after: Insert after this move (and in its stage).
-            index: Insert at this position in the stage's move list.
+            before: Insert before this operator (and in its stage).
+            after: Insert after this operator (and in its stage).
+            index: Insert at this position in the stage's operator list.
             name: Name for a wrapped eryn move / function (ignored for a
-                :class:`Move` or a stock name).
-            branch: Branch the move samples; filled into a :class:`Move`
+                :class:`Operator` or a stock name).
+            branch: Branch the operator samples; filled into an :class:`Operator`
                 whose ``branch`` is ``None``.
             sync_log_like: Forwarded to
-                :class:`~lisatools.globalfit.moves.functionmove.FunctionMove`
+                :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`
                 for a plain function.
 
         Returns:
-            Move: The declarative move as stored in the stage.
+            Operator: The declarative operator as stored in the stage.
 
         Raises:
-            TypeError: ``move`` is none of the accepted kinds.
+            TypeError: ``operator`` is none of the accepted kinds.
             ValueError: More than one position given, several stages and no
                 ``stage`` (nor ``before`` / ``after``), the name already present
                 in the target stage, or, with ``stage`` given, a ``before`` /
-                ``after`` move that is not in that stage.
+                ``after`` operator that is not in that stage.
             KeyError: Unknown ``stage``; or, without ``stage``, a ``before`` /
-                ``after`` move that is absent from every stage or present in
+                ``after`` operator that is absent from every stage or present in
                 several of them.
 
         Example:
-            >>> from lisatools.globalfit import Move, Recipe, Stage
+            >>> from lisatools.globalfit import Operator, Recipe, Stage
             >>> recipe = Recipe([Stage("full_pe", kind="pe",
-            ...                        moves=[Move("psd_pe", branch="psd"),
-            ...                               Move("rj_fstat_pe", branch="gb")])])
-            >>> recipe.add_move("rj_prior_pe", after="rj_fstat_pe", branch="gb")
-            Move('rj_prior_pe', branch='gb')
-            >>> recipe.move_names()
+            ...                        operators=[Operator("psd_pe", branch="psd"),
+            ...                                   Operator("rj_fstat_pe", branch="gb")])])
+            >>> recipe.add_operator("rj_prior_pe", after="rj_fstat_pe", branch="gb")
+            Operator('rj_prior_pe', branch='gb')
+            >>> recipe.operator_names()
             ['psd_pe', 'rj_fstat_pe', 'rj_prior_pe']
         """
-        move = self._coerce_move(move, name=name, branch=branch, sync_log_like=sync_log_like)
+        operator = self._coerce_move(
+            operator, name=name, branch=branch, sync_log_like=sync_log_like)
         if sum(x is not None for x in (before, after, index)) > 1:
             raise ValueError("Pass at most one of before=, after=, index=.")
 
@@ -1009,50 +1037,51 @@ class Recipe:
         else:
             raise ValueError(
                 f"Multiple stages present ({[s.name for s in self.stages]}); "
-                "pass stage=... to say where the move goes."
+                "pass stage=... to say where the operator goes."
             )
 
-        # Uniqueness is per-stage (see ``_check_unique``): the same stock move
+        # Uniqueness is per-stage (see ``_check_unique``): the same stock operator
         # may appear in several stages of a staged run.
-        if move.name in [m.name for m in st.moves]:
+        if operator.name in [m.name for m in st.operators]:
             raise ValueError(
-                f"Move name {move.name!r} already present in stage {st.name!r} "
-                f"(existing: {[m.name for m in st.moves]}). pop_move it first "
+                f"Operator name {operator.name!r} already present in stage {st.name!r} "
+                f"(existing: {[m.name for m in st.operators]}). pop_operator it first "
                 "or rename."
             )
 
         if before is not None:
-            index = [m.name for m in st.moves].index(before)
+            index = [m.name for m in st.operators].index(before)
         elif after is not None:
-            index = [m.name for m in st.moves].index(after) + 1
+            index = [m.name for m in st.operators].index(after) + 1
         elif index is None:
-            index = len(st.moves)
-        st.moves.insert(index, move)
-        return move
+            index = len(st.operators)
+        st.operators.insert(index, operator)
+        return operator
 
-    def list_moves(self) -> str:
+    def list_operators(self) -> str:
         """Human-readable, stage-grouped summary of the recipe.
 
         Returns:
             str: One ``[kind] name:`` header per stage, then one line per
-            move (``name  <- stock`` or the class name, plus ``branch=``).
+            operator (``name  <- stock`` or the class name, plus ``branch=``).
 
         Example:
-            >>> from lisatools.globalfit import Move, Recipe, Stage
+            >>> from lisatools.globalfit import Operator, Recipe, Stage
             >>> print(Recipe([Stage("gb_pe", kind="pe",
-            ...                     moves=[Move("rj_fstat_pe", branch="gb")])]).list_moves())
+            ...                     operators=[Operator("rj_fstat_pe", branch="gb")])
+            ...              ]).list_operators())
             [pe] gb_pe:
                 rj_fstat_pe  <- stock branch=gb
         """
         lines = []
         for st in self.stages:
             lines.append(f"[{st.kind}] {st.name}:")
-            if not st.moves:
-                lines.append("    (no moves)")
-            for mv in st.moves:
-                src = "stock" if mv.is_stock else type(mv).__name__
-                extra = f" branch={mv.branch}" if mv.branch else ""
-                lines.append(f"    {mv.name}  <- {src}{extra}")
+            if not st.operators:
+                lines.append("    (no operators)")
+            for op in st.operators:
+                src = "stock" if op.is_stock else type(op).__name__
+                extra = f" branch={op.branch}" if op.branch else ""
+                lines.append(f"    {op.name}  <- {src}{extra}")
         return "\n".join(lines) if lines else "(empty recipe)"
 
     def __repr__(self):
@@ -1060,53 +1089,53 @@ class Recipe:
 
     # -- materialization ---------------------------------------------------------
 
-    def setup(self, ctx: MoveBuildContext) -> None:
+    def setup(self, ctx: OperatorBuildContext) -> None:
         """Materialize the declarative stages into runtime recipe steps.
 
         Called once at run start (by the variant's setup function) with the
-        live :class:`~lisatools.globalfit.moves.globalfitmove.MoveBuildContext`.
-        Runs every move's ``setup(ctx)`` via :meth:`Stage.setup` and registers
+        live :class:`~lisatools.globalfit.moves.globalfitmove.OperatorBuildContext`.
+        Runs every operator's ``setup(ctx)`` via :meth:`Stage.setup` and registers
         the resulting steps on this same object.
 
         Args:
-            ctx: The build context; ``ctx.stock_moves`` maps stock names to
-                the runtime moves the variant built (see :meth:`stock_names`).
+            ctx: The build context; ``ctx.stock_operators`` maps stock names to
+                the runtime operators the variant built (see :meth:`stock_names`).
 
         Raises:
             ValueError: The recipe has no stages; a branch added with plain
-                branch info (``fit.add_branch``) is targeted by no move (with
-                ``moves`` left out it gets a
+                branch info (``fit.add_branch``) is targeted by no operator (with
+                ``operators`` left out it gets a
                 :class:`~lisatools.globalfit.moves.slicemove.SliceMove` in every
                 stage); or
-                any :meth:`Stage.setup` error (unknown stock name, move on a
+                any :meth:`Stage.setup` error (unknown stock name, operator on a
                 disabled branch, empty stage).
         """
         # Every branch appended with plain branch info must actually be
-        # adjusted by at least one move: the default one, if the user named none.
+        # adjusted by at least one operator: the default one, if the user named none.
         info_branches = tuple(getattr(ctx.curr, "_info_branches", ()) or ())
-        targeted = {m.branch for st in self.stages for m in st.moves if m.branch is not None}
+        targeted = {m.branch for st in self.stages for m in st.operators if m.branch is not None}
         missing = [b for b in info_branches if b not in targeted]
         without = getattr(ctx.curr, "_default_move_branches", ())
         for name in [b for b in missing if b in without]:
             from .moves import SliceMove
 
-            logger.info("branch %r has no move of its own: SliceMove samples it.", name)
+            logger.info("branch %r has no operator of its own: SliceMove samples it.", name)
             missing.remove(name)
             if not self.stages:
                 self.add_stage(Stage("main", kind="pe"))
             for st in self.stages:
-                st.moves.append(SliceMove(name))
+                st.operators.append(SliceMove(name))
         if not self.stages:
             raise ValueError(
-                "Recipe has no stages; add a Stage (or add_move, which "
+                "Recipe has no stages; add a Stage (or add_operator, which "
                 "auto-creates a 'main' PE stage)."
             )
-        self.stock_moves = dict(ctx.stock_moves)
+        self.stock_operators = dict(ctx.stock_operators)
         if missing:
             raise ValueError(
-                f"Branch(es) {missing} were added with branch info but no move "
-                "targets them (branch=<name>). Add at least one move "
-                "(add_move / add_branch(moves=[...])) so the branch is actually "
+                f"Branch(es) {missing} were added with branch info but no operator "
+                "targets them (branch=<name>). Add at least one operator "
+                "(add_operator / add_branch(operators=[...])) so the branch is actually "
                 "adjusted in the fit."
             )
         for st in self.stages:
@@ -1117,9 +1146,9 @@ class Recipe:
     def _warn_of_what_never_runs(self, branches):
         """Warn of stages that are never reached, and of branches that stay where they start.
 
-        A ``"pe"`` stage never ends, so no stage runs after the first one. A branch that no move of
-        the stages before samples keeps its starting point, and its templates stay subtracted.
-        Nothing is said about branches when a move does not tell what it samples.
+        A ``"pe"`` stage never ends, so no stage runs after the first one. A branch that no operator
+        of the stages before samples keeps its starting point, and its templates stay subtracted.
+        Nothing is said about branches when an operator does not tell what it samples.
 
         Args:
             branches (list): The branches of the fit.
@@ -1129,23 +1158,23 @@ class Recipe:
         if late:
             logger.warning(
                 "Stage(s) %s never run: they come after %r, and a stage of kind 'pe' does not end. "
-                "Put their moves into that stage, or the stages before it.",
+                "Put their operators into that stage, or the stages before it.",
                 late, self.stages[ends].name)
         sampled = set()
         for st in self.stages[:ends + 1]:
             (combined,) = self.get_step(st.name).moves
-            for move, runtime in zip(st.moves, combined.moves):
+            for operator, runtime in zip(st.operators, combined.moves):
                 names = {b for m in iter_move_tree([runtime]) for b in move_branches(m)}
-                names |= {move.branch} - {None}
+                names |= {operator.branch} - {None}
                 if not names:
                     return
                 sampled |= names
         still = [b for b in branches if b not in sampled]
         if still:
             logger.warning(
-                "No move samples %s: what is there stays at its starting point, and its templates "
-                "stay subtracted. Add a move (fit.add_move), or leave the branch out "
-                "(fit.remove_branch).", still)
+                "No operator samples %s: what is there stays at its starting point, and its "
+                "templates stay subtracted. Add an operator (fit.add_operator), or leave the "
+                "branch out (fit.remove_branch).", still)
 
     # -- runtime engine ------------------------------------------------------------
 
@@ -1752,9 +1781,9 @@ def _inmodel_repeats_plan(moves, repeats) -> tuple:
         counts = {b: repeats[b] for b in listed}
         if len(set(counts.values())) > 1:
             raise ValueError(
-                f"in-model repeats: the move {name!r} samples {listed} together but "
+                f"in-model repeats: the operator {name!r} samples {listed} together but "
                 f"the declared counts differ ({counts}). Declare one count for "
-                "these branches, or sample them with separate moves.")
+                "these branches, or sample them with separate operators.")
         if len(listed) < len(sampled):
             partial[name] = [b for b in sampled if b not in repeats]
         plan.append((m, counts[listed[0]]))
@@ -2075,7 +2104,7 @@ class ReplicaPERecipeStep(PERecipeStep):
     This class owns only the STOP. Everything else -- the moves, the PE
     declarations (peak floor, in-model repeats, RJ flip fraction), the
     combine -- is :class:`PERecipeStep`, inherited unchanged; the source
-    cadence lives in the stage's move list (``Move(every=N)``), not here.
+    cadence lives in the stage's move list (``Operator(every=N)``), not here.
 
     THE RULE. Over the last ``window`` stored rows of this stage six series
     are read from the store: the cold leaf count's min / mean / max over
@@ -2793,12 +2822,12 @@ class RJRecipeStep(BaseRecipeStep):
 
         .. code-block:: python
 
-            from lisatools.globalfit import Move, Stage
+            from lisatools.globalfit import Operator, Stage
 
             Stage(
                 name="gb_search", kind="rj",
-                moves=[Move("rj_fstat_search", branch="gb"),
-                       Move("rj_prior_removal", branch="gb")],
+                operators=[Operator("rj_fstat_search", branch="gb"),
+                           Operator("rj_prior_removal", branch="gb")],
                 step_kwargs=dict(plateau_branch="gb", convergence_iter=20),
                 combine_kwargs=dict(share_temperature_control=False),
             )
@@ -3074,7 +3103,7 @@ class SearchStageProfileStep(RJRecipeStep):
     does not move), so it is handled by the driver. The other three are
     per-move attributes, and they are applied HERE, at stage entry, rather
     than by building three named copies of every GB move: ``build_gb_moves``
-    builds each stock move once and ``Move("rj_fstat_search")`` resolves the
+    builds each stock move once and ``Operator("rj_fstat_search")`` resolves the
     SAME object in all three stages. Three copies would triple the
     F-stat-carrying RJ instances -- each of which owns an epoch cache
     lifecycle -- for no sampling benefit whatsoever.
@@ -3185,18 +3214,18 @@ class SearchStageProfileStep(RJRecipeStep):
 
         .. code-block:: python
 
-            from lisatools.globalfit import Move, Stage
+            from lisatools.globalfit import Operator, Stage
 
             Stage(
                 name="gb_search_1", kind="gb_search",
-                moves=[Move("vgb_pe", branch="vgb"),
-                       Move("rj_warm_search", branch="gb"),
-                       Move("in_model", branch="gb"),
-                       Move("rj_fstat_search", branch="gb"),
-                       Move("in_model_fstat", branch="gb"),
-                       Move("rj_prior_removal", branch="gb"),
-                       Move("in_model_removal", branch="gb"),
-                       Move("mbh_pe", branch="mbh")],
+                operators=[Operator("vgb_pe", branch="vgb"),
+                           Operator("rj_warm_search", branch="gb"),
+                           Operator("in_model", branch="gb"),
+                           Operator("rj_fstat_search", branch="gb"),
+                           Operator("in_model_fstat", branch="gb"),
+                           Operator("rj_prior_removal", branch="gb"),
+                           Operator("in_model_removal", branch="gb"),
+                           Operator("mbh_pe", branch="mbh")],
                 step_kwargs=dict(
                     plateau_branch="gb", convergence_iter=20,
                     stage_name="gb_search_1",
@@ -3875,7 +3904,7 @@ class SearchStageProfileStep(RJRecipeStep):
         knob = os.environ.get("GALFOR_RATCHET_REFIT_ONLY_ON_NUDGE", "1").strip()
         # ACTIVE = a nudge can still come: not stopped, not past the schedule's
         # last cycle, and the stage not ending. ⚠ The grid move object is
-        # SHARED with the stages after this one (ctx.stock_moves), so the
+        # SHARED with the stages after this one (ctx.stock_operators), so the
         # flag must be False whenever the ratchet can no longer force a
         # refit, or full_pe would inherit a grid that never refits.
         want = (knob not in ("0", "false", "False", "no", "off")
@@ -4419,17 +4448,17 @@ _STEP_CLASSES = {
 }
 
 
-class Stage:
+class Stage(OldMethodNames):
     """One declarative phase of the recipe (materializes into a :class:`RecipeStep`).
 
-    A stage groups the moves that run together during one phase of the fit
-    (they are wrapped in a single :class:`GFCombineMove` and proposed as a
+    A stage groups the operators that run together during one phase of the fit
+    (they are wrapped in a single :class:`GFCombineMove` and run as a
     unit), and its ``kind`` picks the runtime step class — i.e. when the
     recipe advances past it:
 
-    * ``"search"`` -> :class:`SearchRecipeStep` (the move runs its search to
+    * ``"search"`` -> :class:`SearchRecipeStep` (the operator runs its search to
       completion internally; the stage is done on its first check, or, for a
-      chunked search, when every move reports ``maxlogl_plateau_done``);
+      chunked search, when every operator reports ``maxlogl_plateau_done``);
     * ``"pe"`` -> :class:`PERecipeStep` (runs indefinitely; ``step_kwargs``
       ``peak_min_snr`` / ``stage_name`` / ``pe_repeats`` /
       ``pe_rj_flip_fraction``);
@@ -4458,32 +4487,34 @@ class Stage:
             store's recipe-group key, so renaming a stage breaks a resume.
         kind: ``"search"`` | ``"pe"`` | ``"rj"`` | ``"gb_search"`` |
             ``"replica_pe"`` (default ``"pe"``).
-        moves: Ordered moves for this stage — each entry is anything
-            :meth:`Recipe.add_move` accepts (a
-            :class:`~lisatools.globalfit.moves.globalfitmove.Move`, a stock
-            name, a constructed eryn move, or a plain function).
+        operators: Ordered operators for this stage — each entry is anything
+            :meth:`Recipe.add_operator` accepts (a
+            :class:`~lisatools.globalfit.moves.globalfitmove.Operator`, a stock
+            name, a constructed eryn move, or a plain function). ``moves=``,
+            the name before 2.0.0b1, works too, and :attr:`moves` is the same list.
         step_kwargs: Extra keyword arguments for the RecipeStep constructor
             (see the per-kind lists above).
         combine_kwargs: Extra keyword arguments for the ``GFCombineMove``
-            wrapping this stage's moves (e.g. ``share_temperature_control``,
+            wrapping this stage's operators (e.g. ``share_temperature_control``,
             ``random_choice``, ``weighted_cycle``, ``move_weights``,
-            ``leg_ends``). ``move_every`` is filled from the moves'
-            ``Move(every=N)`` when any is not 1, and ``verbose`` from the
+            ``leg_ends``). ``move_every`` is filled from the operators'
+            ``Operator(every=N)`` when any is not 1, and ``verbose`` from the
             run's ``verbose`` unless given.
-        debug: Stage-level debug override applied to every move that does not
-            carry its own ``Move.debug`` (same value semantics).
+        debug: Stage-level debug override applied to every operator that does not
+            carry its own ``Operator.debug`` (same value semantics).
 
     Raises:
         ValueError: ``kind`` is not one of :attr:`_KINDS`.
+        TypeError: Both ``operators`` and ``moves`` are given.
 
     Example:
-        >>> from lisatools.globalfit import Move, Stage
+        >>> from lisatools.globalfit import Operator, Stage
         >>> st = Stage("full_pe", kind="pe",
-        ...            moves=[Move("psd_pe", branch="psd"),
-        ...                   Move("mbh_pe", branch="mbh", every=5)],
+        ...            operators=[Operator("psd_pe", branch="psd"),
+        ...                       Operator("mbh_pe", branch="mbh", every=5)],
         ...            step_kwargs=dict(peak_min_snr=6.25, stage_name="full_pe"))
         >>> st
-        Stage('full_pe', kind='pe', moves=['psd_pe', 'mbh_pe'])
+        Stage('full_pe', kind='pe', operators=['psd_pe', 'mbh_pe'])
         >>> Stage("gb_search_1", kind="gb_search").runtime_kind
         'rj'
     """
@@ -4508,11 +4539,14 @@ class Stage:
     #: noticed.)
     _RUNTIME_KIND = {"gb_search": "rj", "replica_pe": "pe"}
 
+    _OLD_NAMES = {"operator_names": "move_names"}
+
+    @old_argument("operators", "moves")
     def __init__(
         self,
         name: str,
         kind: str = "pe",
-        moves: typing.Optional[typing.List] = None,
+        operators: typing.Optional[typing.List] = None,
         step_kwargs: typing.Optional[dict] = None,
         combine_kwargs: typing.Optional[dict] = None,
         debug: typing.Optional[typing.Union[bool, dict]] = None,
@@ -4521,10 +4555,25 @@ class Stage:
             raise ValueError(f"Stage kind must be one of {self._KINDS}, got {kind!r}.")
         self.name = name
         self.kind = kind
-        self.moves = [Recipe._coerce_move(m) for m in (moves or [])]
+        self.operators = [Recipe._coerce_move(m) for m in (operators or [])]
         self.step_kwargs = dict(step_kwargs or {})
         self.combine_kwargs = dict(combine_kwargs or {})
         self.debug = debug
+
+    def __setstate__(self, state):
+        if "moves" in state:  # a pickle from before 2.0.0b1
+            state = {**state, "operators": state["moves"]}
+            del state["moves"]
+        self.__dict__.update(state)
+
+    @property
+    def moves(self) -> typing.List:
+        """The old name of :attr:`operators`: the same list."""
+        return self.operators
+
+    @moves.setter
+    def moves(self, operators):
+        self.operators = operators
 
     @property
     def runtime_kind(self) -> str:
@@ -4535,52 +4584,52 @@ class Stage:
         """
         return self._RUNTIME_KIND.get(self.kind, self.kind)
 
-    def move_names(self) -> typing.List[str]:
-        """This stage's move names, in cycle order."""
-        return [m.name for m in self.moves]
+    def operator_names(self) -> typing.List[str]:
+        """This stage's operator names, in cycle order."""
+        return [op.name for op in self.operators]
 
-    def setup(self, ctx: MoveBuildContext) -> RecipeStep:
-        """Materialize this stage: run every move's ``setup(ctx)``, wrap, return the step.
+    def setup(self, ctx: OperatorBuildContext) -> RecipeStep:
+        """Materialize this stage: run every operator's ``setup(ctx)``, wrap, return the step.
 
-        For each move: check its branch is enabled, ``materialize(ctx)``,
-        stamp ``gf_move_name`` / ``gf_stage_name`` on the runtime move and
-        apply the move- or stage-level debug. The runtime moves are wrapped
+        For each operator: check its branch is enabled, ``materialize(ctx)``,
+        stamp ``gf_move_name`` / ``gf_stage_name`` on the runtime operator and
+        apply the operator- or stage-level debug. The runtime operators are wrapped
         in ONE :class:`~lisatools.globalfit.moves.globalfitmove.GFCombineMove`
         (``combine_kwargs``, plus ``move_every`` / ``verbose`` defaults)
         stamped with ``gf_stage_name``, ``gf_stage_kind``
         (:attr:`runtime_kind`) and ``gf_is_stage_combine=True``.
 
         Args:
-            ctx: The build context (``ctx.curr``, ``ctx.stock_moves``,
+            ctx: The build context (``ctx.curr``, ``ctx.stock_operators``,
                 ``ctx.ntemps``, ``ctx.nwalkers``).
 
         Returns:
             RecipeStep: ``_STEP_CLASSES[kind](moves=[combine], **step_kwargs)``.
 
         Raises:
-            ValueError: A move targets a branch that is not enabled, a stock
-                name is unknown (from ``Move.setup``), or the stage has no
-                moves.
+            ValueError: An operator targets a branch that is not enabled, a stock
+                name is unknown (from ``Operator.setup``), or the stage has no
+                operators.
         """
         enabled = set(ctx.curr.engine_info.branch_names)
         runtime_moves = []
-        for mv in self.moves:
-            if mv.branch is not None and mv.branch not in enabled:
+        for op in self.operators:
+            if op.branch is not None and op.branch not in enabled:
                 raise ValueError(
-                    f"Move {mv.name!r} targets branch {mv.branch!r} which is not an "
-                    f"enabled branch ({sorted(enabled)}). remove the move or add the branch."
+                    f"Operator {op.name!r} targets branch {op.branch!r} which is not an "
+                    f"enabled branch ({sorted(enabled)}). Remove the operator or add the branch."
                 )
-            runtime = mv.materialize(ctx)
-            # Tag the runtime move with its declarative name so run-level
-            # instrumentation (GF_MOVE_TIMING) can label output per move.
-            runtime.gf_move_name = mv.name
+            runtime = op.materialize(ctx)
+            # Tag the runtime operator with its declarative name so run-level
+            # instrumentation (GF_MOVE_TIMING) can label output per operator.
+            runtime.gf_move_name = op.name
             # ... and with the stage name, so inner-move logging (e.g. the
             # [MAXLOGL] plateau lines) is stage-labeled instead of "?" --
             # previously only the stage's outer GFCombineMove was stamped.
             runtime.gf_stage_name = self.name
-            # Move-level debug wins over stage-level; None leaves the move's
+            # Operator-level debug wins over stage-level; None leaves the operator's
             # env-resolved default untouched.
-            _dbg = mv.debug if mv.debug is not None else self.debug
+            _dbg = op.debug if op.debug is not None else self.debug
             if _dbg is not None and hasattr(runtime, "set_debug"):
                 if isinstance(_dbg, dict):
                     _opts = dict(_dbg)
@@ -4590,11 +4639,12 @@ class Stage:
             runtime_moves.append(runtime)
 
         if not runtime_moves:
-            raise ValueError(f"Stage {self.name!r} has no moves; pop_stage it or add moves.")
+            raise ValueError(
+                f"Stage {self.name!r} has no operators; pop_stage it or add operators.")
 
-        # Console verbosity: the run-level knob feeds every move's internal
-        # progress bars (moves read ``self.progress``) and the combine bar,
-        # unless the stage/move sets its own explicitly.
+        # Console verbosity: the run-level knob feeds every operator's internal
+        # progress bars (operators read ``self.progress``) and the combine bar,
+        # unless the stage/operator sets its own explicitly.
         run_verbose = bool(
             getattr(getattr(ctx.curr, "general_info", None), "verbose", False)
         )
@@ -4603,11 +4653,11 @@ class Stage:
                 runtime.progress = run_verbose
         combine_kwargs = dict(self.combine_kwargs)
         combine_kwargs.setdefault("verbose", run_verbose)
-        # Per-move iteration cadence (Move(every=N), user ruling
+        # Per-operator iteration cadence (Operator(every=N), user ruling
         # 2026-09-15): stage-local by riding THIS stage's combine — the
-        # same shared stock runtime move stays uncadenced in a stage
+        # same shared stock runtime operator stays uncadenced in a stage
         # whose descriptor says every=1.
-        _everies = [int(getattr(mv, "every", 1)) for mv in self.moves]
+        _everies = [int(getattr(op, "every", 1)) for op in self.operators]
         if any(e != 1 for e in _everies):
             combine_kwargs.setdefault("move_every", _everies)
         combined = GFCombineMove(moves=runtime_moves, **combine_kwargs)
@@ -4615,7 +4665,7 @@ class Stage:
         # ... and the stage KIND, which the coarse-noise mode resolver reads
         # ("auto" -> search_approx in a search/rj stage, delayed_acceptance in
         # a pe stage). It must ride the per-stage COMBINE move rather than the
-        # sub-moves: stock moves are shared by name, so the very same PSDMove
+        # operators in it: stock operators are shared by name, so the very same PSDMove
         # instance serves noise_search and full_pe, and a static stamp on it
         # would be whichever stage materialised last. GFCombineMove re-stamps
         # its children immediately before each propose instead.
@@ -4625,7 +4675,7 @@ class Stage:
         combined.gf_stage_kind = self.runtime_kind
         # This combine IS the stage's per-iteration entry point: eryn calls
         # its propose exactly once per global-fit iteration. It therefore
-        # owns the iteration counter that gets stamped down the move tree
+        # owns the iteration counter that gets stamped down the operator tree
         # (see GFCombineMove.propose); nested combines inherit the stamp
         # rather than minting their own, exactly as gf_stage_kind does.
         combined.gf_is_stage_combine = True
@@ -4634,7 +4684,7 @@ class Stage:
         return _STEP_CLASSES[self.kind](moves=[combined], **self.step_kwargs)
 
     def __repr__(self):
-        return f"Stage({self.name!r}, kind={self.kind!r}, moves={self.move_names()})"
+        return f"Stage({self.name!r}, kind={self.kind!r}, operators={self.operator_names()})"
 
 
 def scatter_around_injection(
@@ -6073,11 +6123,11 @@ def build_noise_moves(
         )
         if nt_b != ntemps:
             raise ValueError(
-                f"Noise branches sampled by one move must share a ladder "
+                f"Noise branches sampled by one operator must share a ladder "
                 f"size: '{lead}' has ntemps={ntemps} but '{branch}' has "
                 f"ntemps={nt_b}. Match the knobs (PSD_NTEMPS / GALFOR_NTEMPS "
                 f"/ SGWB_NTEMPS or the branches' betas), or sample them with "
-                "separate moves."
+                "separate operators."
             )
 
     if num_repeats is None:
@@ -6550,22 +6600,22 @@ def check_ridge_move(recipe, info, name: str) -> None:
     ``name`` a binary keeps the chirp mass that it was born with, or started with.
 
     Args:
-        recipe (Recipe): The recipe of the run, before its moves are made. Edited in place.
+        recipe (Recipe): The recipe of the run, before its operators are made. Edited in place.
         info (Setup): The branch setup, for :func:`ridge_gibbs_eligible`.
         name: ``"gb_ridge_gibbs"`` or ``"vgb_ridge_gibbs"``.
     """
-    there = name in recipe.move_names()
+    there = name in recipe.operator_names()
     if not ridge_gibbs_eligible(info):
         for stage in recipe.stages:
-            if name in stage.move_names():
-                recipe.pop_move(name, stage=stage.name)
+            if name in stage.operator_names():
+                recipe.pop_operator(name, stage=stage.name)
         if there:
             logger.info("%s is left out: GB_RIDGE_GIBBS=0, or the sampled parameters have no "
                         "distance, chirp mass and ratio together.", name)
     elif not there:
         logger.warning(
-            "No move changes the chirp mass of a %s: the other steps keep it. Add %r after the "
-            "last move of the binaries (fit.add_move).",
+            "No operator changes the chirp mass of a %s: the other steps keep it. Add %r after the "
+            "last operator of the binaries (fit.add_operator).",
             "verification binary" if name.startswith("vgb") else "galactic binary", name)
 
 
@@ -7636,8 +7686,8 @@ def build_gb_moves(
     #     (leaf_cap_update=False here) and exactly ONE GB move tempers per
     #     iteration (run_swaps=False here).
     #
-    # The staged search recipes insert Move("rj_warm_search") IMMEDIATELY
-    # BEFORE Move("rj_fstat_search") in the gb_search stage
+    # The staged search recipes insert Operator("rj_warm_search") IMMEDIATELY
+    # BEFORE Operator("rj_fstat_search") in the gb_search stage
     # (run_combined_staged.py). Unset knob -> no move object exists and the
     # run is bit-identical. GB_WARM_START_WEIGHT is RESERVED (parsed on
     # GBSettings, unused in v1 -- the future in-move mixture weight vs the

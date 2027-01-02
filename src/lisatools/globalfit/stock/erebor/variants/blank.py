@@ -2,7 +2,7 @@
 
 Stock data/general settings, ZERO branches, and a single empty ``"main"`` PE
 stage. The expectation: you add a branch (plain branch info is enough) and at
-least one move (a plain ``fn(model, state)`` function is enough), then run —
+least one operator (a plain ``fn(model, state)`` function is enough), then run —
 or drive the fit as a generator with ``fit.sample()``.
 
 Usage::
@@ -12,13 +12,13 @@ Usage::
 
     fit = erebor.blank(nwalkers=4, ntemps=1)
 
-    def my_move(model, state):
+    def my_operator(model, state):
         aca = model.analysis_container_arr   # read residual, adjust, write back
         return state, None
 
     fit.add_branch(
         "line", ndim=2, priors={0: UniformDistribution(1e-3, 8e-3), 1: UniformDistribution(0, 1)},
-        moves=[my_move],
+        operators=[my_operator],
     )
     fit.run()   # the added branch is stored by the default storage machinery
                 # (read back with GFHDFBackend(fit.general_info.main_file_path))
@@ -55,7 +55,7 @@ import logging
 import typing
 
 from ....engine import Settings
-from ....moves import MoveBuildContext
+from ....moves import OperatorBuildContext
 from ....recipe import Recipe, Stage
 from ...base import env_default
 from ..fit import EreborFit, EreborGeneralSettings
@@ -150,21 +150,21 @@ class BlankGeneralSettings(EreborGeneralSettings):
 
 
 def idle_move(model, state):
-    """No-op move: keeps a bare blank canvas ticking (nothing proposed)."""
+    """No-op operator: keeps a bare blank canvas ticking (nothing proposed)."""
     return state, None
 
 
 class BlankGlobalFit(EreborFit):
-    """Zero-branch stock fit: add your branch + move(s) and run/sample.
+    """Zero-branch stock fit: add your branch + operator(s) and run/sample.
 
     A truly bare canvas still runs: if nothing was added by build time, a
     hidden minimal ``idle`` branch (1 parameter, fixed leaf) with a no-op
-    move keeps the sampler ticking, so ``for model, state in fit.sample():``
+    operator keeps the sampler ticking, so ``for model, state in fit.sample():``
     works with nothing configured at all — adjust the residual/state inside
     the loop and do your own storage there.
 
-    Default recipe: one empty PE stage ``"main"`` (``add_move`` /
-    ``add_branch(..., moves=[...])`` land there). Data: all zeros, or a
+    Default recipe: one empty PE stage ``"main"`` (``add_operator`` /
+    ``add_branch(..., operators=[...])`` land there). Data: all zeros, or a
     synthetic noise draw with ``include_noise``; any other data through an
     explicit ``data_processor_class``. Not part of the production runs
     (used by the LATW tutorials).
@@ -184,7 +184,7 @@ class BlankGlobalFit(EreborFit):
 
             fit = erebor.blank(nwalkers=4, ntemps=1, include_noise=True)
             fit.add_branch("line", ndim=1, priors={0: UniformDistribution(0.0, 1.0)},
-                           moves=[nudge])
+                           operators=[nudge])
             for model, state in fit.sample(iterations=3, store=False):
                 print(state.log_like.shape)
     """
@@ -193,7 +193,7 @@ class BlankGlobalFit(EreborFit):
     description = (
         "Minimal single-stage fit on zero data (noise optional via "
         "include_noise): stock general settings, zero branches — add a branch "
-        "(plain branch info) and a move (plain function) and run, or drive it "
+        "(plain branch info) and an operator (plain function) and run, or drive it "
         "with fit.sample()."
     )
     general_settings_class = BlankGeneralSettings
@@ -205,7 +205,7 @@ class BlankGlobalFit(EreborFit):
 
     def default_recipe(self) -> Recipe:
         """One empty PE stage ``"main"``."""
-        # One empty PE stage: add_move / add_branch(moves=...) land here.
+        # One empty PE stage: add_operator / add_branch(operators=...) land here.
         return Recipe([Stage("main", kind="pe")])
 
     def build(self, force: bool = False) -> "BlankGlobalFit":
@@ -219,12 +219,13 @@ class BlankGlobalFit(EreborFit):
         """
         if not self._branch_names and not self.built:
             # Bare canvas: the engine needs at least one branch and the recipe
-            # at least one move — inject the hidden no-op pair so the
+            # at least one operator — inject the hidden no-op pair so the
             # sample() loop can drive everything itself.
             from eryn.priors import UniformDistribution
 
             self.add_branch(
-                "idle", ndim=1, priors={0: UniformDistribution(0.0, 1.0)}, moves=[idle_move]
+                "idle", ndim=1, priors={0: UniformDistribution(0.0, 1.0)},
+                operators=[idle_move],
             )
         return super().build(force=force)
 
@@ -271,11 +272,11 @@ class BlankGlobalFit(EreborFit):
 
 
 def setup_recipe(recipe, engine_info, curr, acs, priors, state):
-    """Recipe setup for ``blank``: no stock moves — exactly what the user added."""
+    """Recipe setup for ``blank``: no stock operators — exactly what the user added."""
     general_info = curr.general_info
-    ctx = MoveBuildContext(
+    ctx = OperatorBuildContext(
         recipe=recipe, engine_info=engine_info, curr=curr, acs=acs,
-        priors=priors, state=state, stock_moves={},
+        priors=priors, state=state, stock_operators={},
         ntemps=general_info.ntemps, nwalkers=general_info.nwalkers,
     )
     recipe.setup(ctx)

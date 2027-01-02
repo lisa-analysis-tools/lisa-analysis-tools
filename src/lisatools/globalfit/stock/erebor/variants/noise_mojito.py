@@ -49,7 +49,7 @@ import typing
 
 from ....engine import Settings
 from ...base import env_default
-from ....moves import Move
+from ....moves import Operator
 from ....recipe import Recipe, Stage
 from ..fit import EreborFit
 from ..noise import GalForSettings, GalForSetup, PSDSetup
@@ -202,7 +202,7 @@ class MojitoNoiseGlobalFit(_NoiseFitBase):
                 Stage(
                     name="noise_pe",
                     kind="pe",
-                    moves=[Move("psd_pe", branch="psd")],
+                    operators=[Operator("psd_pe", branch="psd")],
                     combine_kwargs=dict(share_temperature_control=False),
                 )
             ]
@@ -359,18 +359,18 @@ class MojitoNoiseGalForGlobalFit(MojitoNoiseGlobalFit):
         # JOINT_NOISE_MOVE=1 cannot leave the recipe asking for a stock name
         # setup_recipe never built.
         if getattr(self.general, "joint_noise_move", False):
-            moves = [Move("noise_pe", branch="psd")]
+            operators = [Operator("noise_pe", branch="psd")]
         else:
-            moves = [
-                Move("psd_pe", branch="psd"),
-                Move("galfor_pe", branch="galfor"),
+            operators = [
+                Operator("psd_pe", branch="psd"),
+                Operator("galfor_pe", branch="galfor"),
             ]
         return Recipe(
             [
                 Stage(
                     name="noise_pe",
                     kind="pe",
-                    moves=moves,
+                    operators=operators,
                     combine_kwargs=dict(share_temperature_control=False),
                 )
             ]

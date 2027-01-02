@@ -212,8 +212,11 @@
     lisaLT
 [experimental] lisatools.globalfit
     FunctionMove
+    FunctionOperator
     Move
     MoveBuildContext
+    Operator
+    OperatorBuildContext
     Recipe
     Stage
     branch_view
@@ -246,8 +249,10 @@
 [experimental] lisatools.globalfit.stock.base.StockGlobalFit
     add_branch
     add_move
+    add_operator
     build
     list_moves
+    list_operators
     remove_branch
     run
     sample
