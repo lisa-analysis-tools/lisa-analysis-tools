@@ -41,7 +41,6 @@ from gpubackendtools.stagetimer import (
     set_devices,
     set_first_mode,
     set_mode,
-    stage,
     summary,
     wait,
 )
@@ -123,7 +122,18 @@ def _first_mode() -> str:
 set_first_mode(_first_mode)
 
 
+def stage(name: str, xp=None):
+    """:func:`gpubackendtools.stagetimer.stage`. ``xp`` is not used: ``bbhx.mbhtdionfly`` still gives it."""
+    return _timer.stage(name)
+
+
 # The names of the first version of this module
+
+#: ``bbhx.mbhtdionfly`` imports these three; without them ``USE_TDIONFLY=1`` cannot start. Nothing is
+#: added up in them: :func:`stage` times the stages of that module as all others.
+TIMING = False
+TIMERS: dict = {}
+TIMER_COUNTS: dict = {}
 
 
 def record(name: str, dt: float) -> None:
