@@ -29,7 +29,6 @@ START = 15778800.0                           # start of the data, half a year in
 GEOMETRY = dict(Nt_sub=256, n_pad=32, N_sparse=256)          # as in the fit
 EDGE = 48                                    # pixels left out at each end of the data
 MC = 0.3                                     # chirp mass [solar masses]
-BOUNDED = (1, 2, 4, 7)                          # coordinates with a prior that ends at a hard edge
 D = 8
 TWO_PI = 2 * np.pi
 
@@ -65,7 +64,7 @@ def fdot_gr(f0, mc=MC):
 
 
 class Problem:
-    """Data of one or more binaries, and ``logp``, ``value_and_grad`` and the information matrix.
+    """Data of one or two binaries, their log-likelihood with its gradient, and the information matrix.
 
     Args:
         f0: Frequency [Hz].
@@ -281,43 +280,65 @@ class Problem:
         sky = np.array([np.inf] * 6 + [TWO_PI, 2.0])
         self.sky_information = np.tile(12.0 / sky**2, self.S)
         lo, hi = jnp.asarray(self.lo), jnp.asarray(self.hi)
-        bounded = jnp.asarray(np.concatenate([np.array(BOUNDED) + D * s for s in range(self.S)]))
         amplitude = np.arange(self.S) * D
 
-        def smooth(z, flat):
-            """Inside the box: the tempered likelihood times the prior, which is uniform in the distance."""
-            prior = -jnp.sum(z[amplitude])
-            return prior if flat else self.beta * self.log_like(z) + prior
+        def prior(z):
+            """Logarithm of the prior: uniform in the distance and in everything else, -inf outside of the box."""
+            return jnp.where(jnp.all((z >= lo) & (z <= hi)), -jnp.sum(z[amplitude]), -jnp.inf)
 
-        def density(z, flat=False, mirror=False):
-            """Log-density and gradient. Outside of the box: -inf, or the mirror image of the inside."""
-            inside = jnp.all((z >= lo) & (z <= hi))
-            sign = jnp.ones_like(z)
-            if mirror:
-                z, sign = fold(z)
-                inside = jnp.all((z >= lo) & (z <= hi))
-            point = jnp.clip(z, lo + 1e-9 * jnp.where(jnp.isfinite(lo), jnp.abs(lo), 0.0),
-                             hi - 1e-9 * jnp.where(jnp.isfinite(hi), jnp.abs(hi), 0.0))
-            value, slope = jax.value_and_grad(smooth)(point, flat)
-            return jnp.where(inside, value, -jnp.inf), slope * sign
+        def inner(z):
+            """``z``, or the nearest point a little inside of the box, where all derivatives are finite."""
+            return jnp.clip(z, lo + 1e-9 * jnp.where(jnp.isfinite(lo), jnp.abs(lo), 0.0),
+                            hi - 1e-9 * jnp.where(jnp.isfinite(hi), jnp.abs(hi), 0.0))
 
-        def value(z, flat=False, mirror=False):
-            if mirror:
-                z = fold(z)[0]
-            inside = jnp.all((z >= lo) & (z <= hi))
-            point = jnp.clip(z, lo + 1e-9 * jnp.where(jnp.isfinite(lo), jnp.abs(lo), 0.0),
-                             hi - 1e-9 * jnp.where(jnp.isfinite(hi), jnp.abs(hi), 0.0))
-            return jnp.where(inside, smooth(point, flat), -jnp.inf)
+        def like(z, flat=False):
+            """The log-likelihood; outside of the box that of the nearest point inside. ``flat``: zero."""
+            return 0.0 * z[0] if flat else self.log_like(inner(z))
 
-        def fold(z):
-            """Into the box by mirrors at its edges; and the sign of each coordinate's direction."""
-            a, b = lo[bounded], hi[bounded]
-            part = jnp.mod((z[bounded] - a) / (b - a), 2.0)
-            back = part > 1.0
-            inner = a + (b - a) * jnp.where(back, 2.0 - part, part)
-            return z.at[bounded].set(inner), jnp.ones_like(z).at[bounded].set(jnp.where(back, -1.0, 1.0))
+        def like_and_slope(z, flat=False):
+            """The same with its gradient."""
+            return (0.0 * z[0], 0.0 * z) if flat else jax.value_and_grad(self.log_like)(inner(z))
 
-        self.density, self.value, self.fold = density, value, fold
+        def along(z, step):
+            """``z + step``, where the path turns back on the same line when it meets an edge of the box.
+
+            The line through both points and its part inside of the box are the same seen from either
+            end, so a symmetric step stays symmetric.
+            """
+            inverse = 1.0 / jnp.where(step == 0.0, 1e-300, step)
+            ends = jnp.stack([(lo - z) * inverse, (hi - z) * inverse])
+            first, last = jnp.max(jnp.min(ends, axis=0)), jnp.min(jnp.max(ends, axis=0))
+            part = jnp.mod((1.0 - first) / (last - first), 2.0)
+            part = first + (last - first) * jnp.where(part > 1.0, 2.0 - part, part)
+            return jnp.clip(z + step * jnp.where(jnp.isfinite(last - first), part, 1.0), lo, hi)
+
+        def bounce(z, p, T, time):
+            """Move from ``z`` with the velocity ``T @ p`` for ``time``, with a reflection at each edge.
+
+            A reflection turns the part of ``p`` around that is normal to the edge in the coordinates in
+            which the kinetic energy is ``p @ p / 2``. It keeps energy and volume, and the way back is the
+            same. After ten reflections the point is nan, and the path is rejected.
+            """
+            def leg(carry, _):
+                z, p, left = carry
+                v = T @ p
+                wall = jnp.where(v > 0, hi, lo)
+                hit = jnp.where(v == 0.0, jnp.inf, (wall - z) / jnp.where(v == 0.0, 1.0, v))
+                i = jnp.argmin(hit)
+                reached = hit[i] < left
+                go = jnp.where(reached, hit[i], left)
+                moved = z + go * v
+                moved = jnp.where(reached, moved.at[i].set(wall[i]), moved)
+                normal = T[i]
+                turned = p - 2.0 * (normal @ p) / (normal @ normal) * normal
+                return (moved, jnp.where(reached, turned, p), left - go), None
+            (z, p, left), _ = jax.lax.scan(leg, (z, p, time), None, length=11)
+            return jnp.where(left > 1e-12 * time, jnp.nan, z), p
+
+        self.prior, self.inner, self.like, self.like_and_slope = prior, inner, like, like_and_slope
+        self.along, self.bounce = along, bounce
+        #: gradient of the logarithm of the prior
+        self.prior_slope = jnp.zeros(self.S * D).at[amplitude].set(-1.0)
 
     def information(self, z):
         """Information matrix of the likelihood at ``z``: the products of the derivatives of the signal."""
