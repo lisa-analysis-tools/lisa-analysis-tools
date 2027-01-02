@@ -4895,6 +4895,29 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
             raise ValueError(msg)
         logger.warning(msg)
 
+    def _warn_negative_likelihood(self, current_ll, prev_logl):
+        """Warn if a log-likelihood that counts the noise term is below zero.
+
+        With LISA noise the term ``-1/2 ln det C`` is large and positive, so a negative
+        value says that something is wrong. A walker whose container leaves this term out
+        (``likelihood_source_only=True``, the default with fixed noise) has ``-1/2 (r|r)``,
+        which is never above zero: nothing to warn about.
+
+        Args:
+            current_ll (np.ndarray): One log-likelihood per walker.
+            prev_logl (np.ndarray): The values that the last source started from.
+        """
+        # every container of a run has the same setting (``setup_acs``), and with several
+        # ranks this one holds only a part of the walkers
+        if getattr(self.acs[0], "likelihood_source_only", False):
+            return
+        if np.any(current_ll < 0.0):
+            logger.warning(
+                "The log-likelihood should be positive, because it counts the noise term, but the "
+                "lowest value is %s. The sources started from values down to %s.",
+                np.min(current_ll), np.min(prev_logl),
+            )
+
     def _verify_prev_logl(self, prev_logl, old_coords_in, data_index_in, leaf):
         """Cross-check the move's scoring path against the ACS container path.
 
@@ -5926,9 +5949,7 @@ class ResidualAddOneRemoveOneMove(WalkerFanoutMixin, GlobalFitMove, StretchMove,
             self.ensemble_likelihood(self.acs)
         )  #  - xp.sum(xp.log(xp.asarray(psd[:2])), axis=(0, 2))).get()
         # print("after computing current likelihood. elapsed: ", time.time() - tic)
-        if np.any(current_ll < 0.0):
-            logger.warning(f"The ACS likelihood should always be positive given the psd contribution, but got {current_ll.min()}")
-            logger.warning(f"The minimum proposed likelihood was {prev_logl.min()}.")
+        self._warn_negative_likelihood(current_ll, prev_logl)
 
         _free_pool()
         # TODO: add check with last used logl
