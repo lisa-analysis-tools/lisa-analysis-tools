@@ -436,6 +436,7 @@ SCRIPT = '''
 """One function, for any number of ranks: mpiexec -n 3 python this_file.py FOLDER"""
 import sys
 
+import numpy as np
 from mpi4py import MPI
 
 from tests._line_fit import PRIORS, TRUTH, add_to_data, blank_fit, line_template
@@ -452,6 +453,7 @@ fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=line_template, injectio
                operators=[downhill, draw])
 fit.build()
 add_to_data(fit, line_template(*TRUTH))
+np.random.seed(3)  # the same starting points
 fit.run()
 if MPI.COMM_WORLD.Get_rank() == 0:
     print("STORE", fit.general_info.main_file_path)

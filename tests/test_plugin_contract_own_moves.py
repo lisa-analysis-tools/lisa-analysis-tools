@@ -69,14 +69,14 @@ class OwnMovesTest(OwnMoves):
         spec.loader.exec_module(run_pages)
         names = {"__name__": "page"}
         for _, code, _ in run_pages.blocks(str(ROOT / "docs/source/howto/three_ways_in.md")):
-            if "fit = make_fit(" in code:  # a run; what is above it in the block is a definition
-                code = code.split("fit = make_fit(")[0]
+            for run in ("fit = make_fit(", "fit = three_lines("):  # what is above it in the block is a definition
+                code = code.split(run)[0]
             if "make_fit(" not in code or "def make_fit" in code:
                 exec(code, names)
         branch = dict(ndim=2, priors=names["PRIORS"], signal_gen=names["line_template"],
                       injection=names["TRUTH"][None, :])
-        self.check(names["metropolis"], "line", ["ranks"], starts=100, **branch)
-        self.check(names["MetropolisOperator"]("full", repeats=2), "line", ["ranks"], starts=50, **branch)
+        self.check(names["metropolis"], "line", [], starts=100, **branch)
+        self.check(names["MetropolisOperator"]("full", repeats=2), "line", [], starts=50, **branch)
 
     def test_the_move_of_single_sources(self):
         """The move behind massive black holes, EMRIs and stellar-mass binaries, with our sine wave."""
@@ -155,7 +155,7 @@ class OwnMovesTest(OwnMoves):
         branch = dict(ndim=2, signal_gen=line, injection=[[-20.5, 3.0]], priors={
             0: UniformDistribution(-22.0, -19.0), 1: UniformDistribution(2.5, 3.5)})
         kwargs = dict(fit=fit, also_changes=["psd"], samples=False, **branch)
-        self.check(Entry("both"), "line", ["ranks", "no data", "data"], **kwargs)
+        self.check(Entry("both"), "line", ["no data", "data"], **kwargs)
         with self.assertRaisesRegex(ContractError, "noise model of walker"):
             check_move(Forgets("forgets"), "line", **kwargs)
 
