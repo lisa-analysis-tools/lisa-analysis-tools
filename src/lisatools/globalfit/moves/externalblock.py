@@ -215,6 +215,12 @@ class ExternalBlockMove(WalkerFanoutMixin, Move, GlobalFitMove, ErynMove):
         self._columns = self._reference = None
         self._drop_run()
 
+    @property
+    def gives_noise(self) -> bool:
+        """Whether it is a noise block. Before the fit is built, as far as the class says it."""
+        block = self.given.block
+        return (self.role or getattr(getattr(block, "func", block), "role", None)) == "noise"
+
     def _drop_run(self):
         self._containers = self._stopped_in = None
         self._noise_blocks = {}

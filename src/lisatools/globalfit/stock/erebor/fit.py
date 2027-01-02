@@ -480,8 +480,14 @@ class EreborFit(StockGlobalFit):
 
     general_settings_class: typing.ClassVar[type] = EreborGeneralSettings
 
-    #: False when no noise comes from the instrument model, whose lowest layers are singular.
-    uses_stock_noise = True
+    @property
+    def uses_stock_noise(self) -> bool:
+        """False when no noise comes from the instrument model, whose lowest layers are singular.
+
+        That is so when a noise block was added (``fit.add_block``).
+        """
+        moves = [move for stage in self.recipe.stages for move in stage.moves]
+        return not any(move.gives_noise for move in moves)
 
     _HEADLINE_KNOBS = StockGlobalFit._HEADLINE_KNOBS + (
         "tobs_target",

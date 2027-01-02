@@ -822,6 +822,16 @@ class WhichObjectTest(FitTest):
         self.assertEqual(moved, [[0], [1], [2], [3]] * 2)
         np.testing.assert_array_equal(state.sub_states["sine"].visits, 2)
 
+    def test_the_lowest_layer_without_the_instrument_model(self):
+        """The warning about its noise at zero frequency is for fits that use it."""
+        logger = "lisatools.globalfit.stock.erebor.fit"
+        for block in (White, White()):
+            with self.subTest(block), self.assertNoLogs(logger, "WARNING"):
+                self.fit(("noise", block), ("sine", Sine)).build()
+        with self.assertLogs(logger, "WARNING") as log:
+            self.fit(("sine", Sine), data=make_data(3)).build()
+        self.assertIn("min_freq=0 Hz", log.output[0])
+
     def test_what_is_refused_when_a_block_is_added(self):
         fit = self.fit(("noise", White))
         for text, error, args, kwargs in (

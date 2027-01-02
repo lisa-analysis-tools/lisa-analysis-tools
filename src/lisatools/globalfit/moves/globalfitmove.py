@@ -309,6 +309,8 @@ class Move:
 
     #: Whether :meth:`before_build` adds a branch to the fit.
     adds_branch: bool = False
+    #: Whether the noise of the fit comes from it, in place of the instrument model.
+    gives_noise: bool = False
 
     def before_build(self, fit, general) -> None:
         """Called by ``fit.build()`` when the data are loaded, before the branches are built.
