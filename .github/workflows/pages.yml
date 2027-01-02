@@ -55,22 +55,41 @@ jobs:
         run: |
           git -C LISAanalysistools checkout -q -B dev   # the name install.sh checks out
           # ONLY ON THIS TEST BRANCH, as in tests-dev.yml: the open pull requests of the other packages
-          for x in "GPUBackendTools beta-2 spline" "Eryn batch-2 dev" "BBHx jax-backends dev" "GBGPU jax-backends dev"; do
+          for x in "GPUBackendTools beta-2 spline" "Eryn batch-2 dev" "BBHx batch-2 dev" "GBGPU batch-2 dev"; do
             set -- $x
             git clone -q -b "$2" "https://github.com/lisa-analysis-tools/$1.git"
             git -C "$1" checkout -q -B "$3"
           done
           bash LISAanalysistools/install.sh
           python -m pip install "lisaanalysistools[doc,sampling]" mpi4py   # it is there already; this adds the extras
-      - name: Build the sites of GBGPU and BBHx
+      - name: Run the code of the first pages
+        run: python LISAanalysistools/docs/run_pages.py
+      - name: Get the tutorials
+        id: tutorials
+        if: ${{ !cancelled() }}
+        run: python LISAanalysistools/docs/fetch_latw.py
+      - name: Build the site
+        id: site
+        if: ${{ !cancelled() && steps.tutorials.outcome == 'success' }}
         run: |
-          python -m pip install -q ipykernel ipython ipywidgets myst-parser nbsphinx pypandoc sphinx sphinx-rtd-theme sphinx-tippy
-          for d in GBGPU BBHx; do
-            (cd $d; git -C . log -1 --oneline; sphinx-build -M html docs/source docs/build -w warnings.txt --define nbsphinx_execute=never > out.txt 2>&1 || { echo "$d failed"; tail -25 out.txt; }
-             touch warnings.txt; echo "== $d: $(grep -c WARNING warnings.txt) warnings"; grep -iE "jax|sobbh" warnings.txt | head -30 || true; ls docs/build/html/user/jax.html docs/build/html/user/sobbh.html 2>/dev/null || true)
-          done
-          cd LISAanalysistools; mkdir -p small; sphinx-build -b html docs/source docs/build/html -w warnings.txt --define nbsphinx_execute=never > out.txt 2>&1 || tail -25 out.txt
-          echo "== lisatools: $(grep -c WARNING warnings.txt) warnings"; grep -iE "jax|chunked_het" warnings.txt | head -30 || true
+          cd LISAanalysistools
+          sphinx-build -M html docs/source docs/build -w warnings.txt
+          {
+            echo "### Warnings of the build: $(grep -c WARNING warnings.txt)"
+            echo '```'; head -c 60000 warnings.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Check the links to other sites (warns, does not fail)
+        if: ${{ !cancelled() && steps.site.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          cd LISAanalysistools
+          sphinx-build -q -M linkcheck docs/source docs/links -d docs/build/doctrees > /dev/null 2>&1 || true
+          broken=$(grep -F '[broken]' docs/links/linkcheck/output.txt || true)
+          if [ -n "$broken" ]; then
+            echo "::warning title=Links::$(wc -l <<< "$broken") links to other sites do not work. See the summary of this run."
+            { echo '### Links that do not work'; echo '```'; echo "$broken"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Keep the site
         if: ${{ !cancelled() && steps.site.outcome == 'success' }}
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
