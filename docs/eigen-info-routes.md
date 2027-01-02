@@ -265,7 +265,8 @@ status as the table refresh itself). The eryn move is unchanged.
 key, `sigmas_fisher`, carries the information-matrix floor. It is written only
 while the switch is on, so an off-run entry is exactly the old entry, and no
 format bump was needed. On a resume the head and the read-only compute ranks
-adopt the adapted scale. A refresh that lands before the refilling buffer
+adopt the adapted scale; in a new run only the head looks for the file, which it
+writes itself. A refresh that lands before the refilling buffer
 reaches the minimum maps the carried scale onto the new axes
 (`carried_axis_widths`: the old table read as a Gaussian covariance, exact
 when the axes did not change). A resume with the switch OFF runs the

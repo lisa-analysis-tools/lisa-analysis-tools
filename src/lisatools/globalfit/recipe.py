@@ -9397,6 +9397,10 @@ class SingleSourcePEBuilder(SourceMoveBuilder):
         # sidecar path on non-head ranks (single writer) and freezes the ladders
         # on every rank (the head adapts once per propose from pooled tallies)
         move.install_walker_fanout(curr)
+        if _fresh and getattr(move, "eigen_store_readonly", False):
+            # In a new run the head writes this file while the other ranks already look for it. What they find
+            # would depend on who is faster, and the same seed would not give the same run.
+            move.eigen_store_path = None
         move.accepted = np.zeros((ntemps, nwalkers))
         return [], [move]
 

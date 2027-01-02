@@ -187,6 +187,9 @@ These lines concern things that were never in a released version.
 - After a restart the instrument noise and the foreground go on with the temperatures that they have
   adapted to. They went back to those of the settings. And `SliceMove` takes the same 1000 draws every time to
   measure the width of a prior, so its chains are others than before.
+- On several MPI ranks, black holes, EMRIs and stellar-mass binaries took the first table of step sizes from
+  the head or made their own, depending on which rank was faster. So a run could not be repeated. In a new run
+  each rank makes its own now.
 - The stock global fits start from the settings of the long runs, with unequal arms and
   `eigen_refresh_every=10` for every source. (#108)
 - `eigen_info` says for every kind of source how the information matrix of the proposal is made:
