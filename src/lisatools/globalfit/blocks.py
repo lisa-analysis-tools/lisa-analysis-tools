@@ -4,7 +4,7 @@ A *block* models one part of the data, a signal or the noise. It gets the data m
 everything else, takes its step with a sampler of its own, and gives back a complete new state. Two
 fits run blocks: :class:`~lisatools.globalfit.singlewalker.SingleWalkerTestGlobalFit`, with one
 walker, and every ready-made fit, with several walkers, through
-:class:`~lisatools.globalfit.moves.externalblock.ExternalBlockMove` (``fit.add_block``). What both
+:class:`~lisatools.globalfit.moves.externalblock.ExternalBlockOperator` (``fit.add_block``). What both
 need is here.
 
 A block is any object with

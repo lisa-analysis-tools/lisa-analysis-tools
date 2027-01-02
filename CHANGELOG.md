@@ -59,9 +59,10 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   source, or of one source: `view.conditional_residual(w, source=i)` puts back only this one. It also works for the
   black holes, EMRIs and stellar-mass binaries of the ready-made fits. (#115)
 - A written contract for sources and samplers of your own, `lisatools.globalfit.api`, and functions that
-  check them on a laptop: `check_signal_gen`, `check_branch` and `check_move` in `lisatools.testing`. They
-  say in words what is wrong, for example a residual that does not match the parameters, a sampler that
-  does not give back the prior, or one that cannot be restarted.
+  check them on a laptop: `check_signal_gen`, `check_branch` and `check_operator` in `lisatools.testing`.
+  They say in words what is wrong, for example a residual that does not match the parameters, a sampler that
+  does not give back the prior, or one that cannot be restarted. `check_operator(..., residual="own")` checks an
+  operator that is added with `residual=`.
 - A step that changes several sources together: `fit.add_operator(my_operator, residual=["mine", "other"])`.
   lisatools puts them back into the residual before the call, and computes it again from the parameters that come
   back. `residual` can also be `"own"` or a function that picks sources (`SubBand` is a ready-made one for a range

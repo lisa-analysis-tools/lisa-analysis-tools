@@ -37,7 +37,7 @@ In these modules, the public names are the ones in `__all__`.
 | `lisatools.globalfit.stock.erebor` | the ready-made fits: `blank`, `gb_no_fg`, `all_sources`, ..., and the methods `add_branch`, `add_operator`, `remove_branch`, `list_operators`, `build`, `run` and `sample` of a fit |
 | `lisatools.globalfit.hdfbackend` | `GFHDFBackend`, to read the output of a run |
 | `lisatools.globalfit.api` | the contract for a source or a sampler of your own. `CONTRACT_VERSION` is its version, which is not that of the package |
-| `lisatools.testing` | `check_signal_gen`, `check_branch` and `check_move`, which check a plug-in against the contract |
+| `lisatools.testing` | `check_signal_gen`, `check_branch` and `check_operator`, which check a plug-in against the contract |
 
 Before version 2.0.0b1 an operator was called a move. The old names are the same things and still work:
 `Move`, `FunctionMove`, `MoveBuildContext`, `add_move`, `list_moves` and the argument `moves=`, among others. Write

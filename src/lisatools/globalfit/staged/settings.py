@@ -26,17 +26,17 @@ def seed_environment() -> None:
     # import: ``erebor``'s module-level default instances snapshot every
     # env-backed field at import time and ``erebor.all_sources(...)`` CLONES
     # that snapshot, so a setdefault placed after the import is invisible.
-    # GB_MODE=search arms the SEARCH-stage GB moves (leaf caps from 1, birth
+    # GB_MODE=search arms the SEARCH-stage GB operators (leaf caps from 1, birth
     # phase-max, flip 1.0, zero-leaf start -- injection/SNR seeding skipped);
     # GB_PE_MOVES_STRICT keeps that scoped: the pe-NAMED instances (rj_prior /
     # rj_fstat_mcmc / rj_refit, the full_pe stage) stay strictly PE regardless.
     os.environ.setdefault("GB_MODE", "search")
     os.environ.setdefault("GB_PE_MOVES_STRICT", "1")
-    # The gb_search stage lists Move("rj_prior_removal") -- build_gb_moves only
-    # CONSTRUCTS that stock move when gb.search_prior_removal is on (and mode is
+    # The gb_search stage lists Operator("rj_prior_removal") -- build_gb_moves only
+    # CONSTRUCTS that stock operator when gb.search_prior_removal is on (and mode is
     # search), so the knob must default on here or recipe materialization fails
-    # with "no stock move under this name". Search-stage-only either way: the
-    # move is search-gated and full_pe never references it.
+    # with "no stock operator under this name". Search-stage-only either way: the
+    # operator is search-gated and full_pe never references it.
     os.environ.setdefault("GB_SEARCH_PRIOR_REMOVAL", "1")
     # GB_RIDGE_GIBBS (default 1): zero-likelihood fiber resample of the exact
     # Mc-ratio-distance degeneracy after the RJ cycle in both GB stages -- the
@@ -55,9 +55,9 @@ def _env_flag(name: str) -> bool:
     return read_env(name).strip() in ("1", "true", "True")
 
 
-#: Moves that must never be dropped, whatever ``GB_SEARCH_DROP_MOVES``
+#: Operators that must never be dropped, whatever ``GB_SEARCH_DROP_MOVES``
 #: says. ``rj_fstat_search`` is the DESIGNATED UPDATER
-#: (``leaf_cap_update=True``) and the only move that runs the level-3
+#: (``leaf_cap_update=True``) and the only operator that runs the level-3
 #: judge and the stage-end check, so dropping it would leave the stage
 #: silently unable to END -- the failure would look like "the gate never
 #: latches", which is exactly the class of bug this run has already spent
@@ -68,17 +68,17 @@ _DROP_LOGGED = set()
 
 
 def _dropped_search_moves() -> frozenset:
-    """``GB_SEARCH_DROP_MOVES`` -- comma-separated move names to omit.
+    """``GB_SEARCH_DROP_MOVES`` -- comma-separated operator names to omit.
 
     Cost knob for a long search stage. 6mo v9 job 662 spent 1392 s in
     ``in_model`` plus 1248 s in ``in_model_fstat`` out of a 5564 s
     iteration (47%); the two are the SAME CLASS -- one pure in-model
-    polish per RJ move -- so with cold births at ~1e-4 acceptance a
+    polish per RJ operator -- so with cold births at ~1e-4 acceptance a
     single group-rule polish per iteration is enough and the second is
     ~1250 s of duplication.
 
     Applies to the pure in-model SLOTS only, which is where both stage
-    assemblies in this file gate their optional moves. A name this
+    assemblies in this file gate their optional operators. A name this
     cannot honour is reported rather than ignored: a knob that silently
     reaches nothing is the recurring failure mode in this run.
     """
@@ -91,7 +91,7 @@ def _dropped_search_moves() -> frozenset:
         raise SystemExit(
             f"GB_SEARCH_DROP_MOVES lists {sorted(bad)}, which cannot be "
             f"dropped: rj_fstat_search is the designated updater "
-            f"(leaf_cap_update=True) and the only move that runs the "
+            f"(leaf_cap_update=True) and the only operator that runs the "
             f"level-3 valve judge and the stage-end check. Dropping it "
             f"leaves gb_search unable to end, and the symptom is "
             f"indistinguishable from a broken gate.")
@@ -101,7 +101,7 @@ def _dropped_search_moves() -> frozenset:
 def _inmodel_after_removal() -> bool:
     """``GB_SEARCH_INMODEL_AFTER_REMOVAL`` -- default ON.
 
-    ``rj_prior_removal`` is the ONLY RJ move with no in-model partner,
+    ``rj_prior_removal`` is the ONLY RJ operator with no in-model partner,
     so until now the saved state -- and the residual the NEXT
     iteration's births are drawn against -- was the post-death state
     with no group-rule pass over it. The surviving twin of a killed
@@ -134,11 +134,11 @@ def _pe_combine_kwargs() -> dict:
 
     PE cycle style (user ruling 2026-08-26): the SEARCH-style single
     propose per iteration -- the backend stores ONE row per iteration,
-    fixing the 1-row-per-move PE storage the random_choice mode produced
-    -- but the cycle composition is DRAWN each iteration: ``len(moves)``
+    fixing the 1-row-per-operator PE storage the random_choice mode produced
+    -- but the cycle composition is DRAWN each iteration: ``len(operators)``
     weighted draws WITH replacement, all proposals equal weight by
     default. FULL_PE_WEIGHTED_CYCLE=0 + FULL_PE_RANDOM_CHOICE=1 restores
-    the legacy one-move-per-step mode; search stages pass neither flag
+    the legacy one-operator-per-step mode; search stages pass neither flag
     and are untouched.
     """
     return dict(
@@ -195,7 +195,7 @@ def _apply_smoke_defaults() -> None:
 # mbh/emri/sobbh arming (campaign S6): branch -> (env, mojito class), in the
 # sobbh -> mbh -> emri BANKING order (user ruling 2026-08-27: the cheap
 # branch banks its progress before the minutes-per-leaf MBH/EMRI proposals
-# put the iteration at risk; move order is not a sampling statement).
+# put the iteration at risk; operator order is not a sampling statement).
 _SOURCE_BRANCH_ENVS = (
     ("sobbh", "SOBHB_IDS", "SOBHB"),
     ("mbh", "MBHB_IDS", "MBHB"),
@@ -230,9 +230,9 @@ def _source_ids_from_env() -> dict:
 #:     keep 8" -- a boundary of 5 measurably ballooned the hot ladder with
 #:     noise births), 5 once the loud population is assembled and the faint
 #:     tail must become reachable.
-#:   * ``peak_min_snr`` -- the F-stat peak-selection floor. Moves with the
+#:   * ``peak_min_snr`` -- the F-stat peak-selection floor. Operators with the
 #:     opt-SNR boundary; 6.25 is the landed 2026-09-23 knee value.
-#:   * samples noise -- whether the psd/galfor moves are in the stage at all.
+#:   * samples noise -- whether the psd/galfor operators are in the stage at all.
 #:
 #: ⚠ ``peak_min_snr`` is consumed when the F-stat grid is FITTED and stamped
 #: into the stage-B cache, whose loader refuses a mismatch. The stage entry
@@ -244,8 +244,8 @@ def _source_ids_from_env() -> dict:
 #: silently. 6.25 is what the design wants here (an assembled model's faint
 #: tail must stay reachable) -- this makes choosing it explicit. ``None``
 #: would clear the override and hand the stage back to FSTAT_PEAK_MIN_SNR.
-#: Since 2026-10-12 it is the floor of the LIVE-residual move
-#: (``rj_fstat_pe_residual``); the GB-free galaxy move ``rj_fstat_pe`` carries
+#: Since 2026-10-12 it is the floor of the LIVE-residual operator
+#: (``rj_fstat_pe_residual``); the GB-free galaxy operator ``rj_fstat_pe`` carries
 #: its OWN floor, GB_FSTAT_PEAK_MIN_SNR_PE_GB_FREE (6.5), scoped around its
 #: fit and applied to a loaded epoch as a cut on the cached peaks.
 _PE_PEAK_MIN_SNR = 6.25
@@ -256,7 +256,7 @@ def _pe_rj_flip_fraction() -> float:
     (the launcher's 0.1) or the recipe's 0.2 code default.
 
     Declared per stage because, with the GB branch in search mode, the
-    recipe builds the PE-named RJ moves with the SEARCH fraction
+    recipe builds the PE-named RJ operators with the SEARCH fraction
     (``_rj_flip_default`` follows ``gb_info.mode``), so the PE knob would
     otherwise reach nothing in a v9 run (user ruling 2026-10-02: "make sure
     for GBs, during full PE all RJ moves sample 0.1 of the available slots").
@@ -287,15 +287,15 @@ def _replica_pe_knobs() -> dict:
 
 
 def _pe_inmodel_repeats():
-    """``{branch: n}`` full_pe declares for its moves' in-model repeats, or None.
+    """``{branch: n}`` full_pe declares for its operators' in-model repeats, or None.
 
-    ``PE_INMODEL_REPEATS`` (int; unset = leave every move as built) applies to
+    ``PE_INMODEL_REPEATS`` (int; unset = leave every operator as built) applies to
     the branches in ``PE_INMODEL_REPEATS_BRANCHES`` (comma list; default
     ``gb,vgb,sobbh,mbh,psd,galfor`` -- user ruling 2026-10-02: "in-model
     repeats of 25 for all sources except emris for right now for PE. This
     includes VGBs and GBs ... that way we have a general 'thinning' factor
     of 25", so the noise branches are in the set and EMRI is not). Per
-    STAGE, not process-global: the built moves are shared with the search
+    STAGE, not process-global: the built operators are shared with the search
     stages, whose repeat counts stay what their knobs say.
     """
     raw = read_env("PE_INMODEL_REPEATS", "").strip()
@@ -312,11 +312,11 @@ def _pe_inmodel_repeats():
 V9_SEARCH_STAGE_PROFILES = (
     # prior_births (user ruling 2026-10-02: "set it specifically for gb search
     # 3 ... prior removal only for gb search 1"): what rj_prior_removal
-    # proposes in the stage -- False = deaths only (the pruning move), True =
+    # proposes in the stage -- False = deaths only (the pruning operator), True =
     # births AND deaths from the prior container. Stated for EVERY stage
-    # because the move object is shared across them (a stage without the key
+    # because the operator object is shared across them (a stage without the key
     # would inherit whatever the previous stage left); GB_SEARCH_{N}_PRIOR_BIRTHS
-    # overrides a row. Applied move-scoped by SearchStageProfileStep, never
+    # overrides a row. Applied operator-scoped by SearchStageProfileStep, never
     # broadcast (rj_removal_only on rj_fstat_search = no births).
     ("gb_search_1",
      dict(phase_maximize=True, opt_snr=8.0, peak_min_snr=8.0,
@@ -353,7 +353,7 @@ V9_SEARCH_STAGE_PROFILES = (
 #: Added 2026-09-29 for Mike's "let's test a gb search 3 rerun with snr
 #: limit 3 and see what happens". Until now the profile row hard-coded
 #: 5.0 and ``SearchStageProfileStep._apply_profile`` writes it onto every
-#: GB move on stage entry, so ``GB_OPT_SNR_LIMIT_SEARCH`` was overridden
+#: GB operator on stage entry, so ``GB_OPT_SNR_LIMIT_SEARCH`` was overridden
 #: and there was no per-stage way in.
 #:
 #: Stage 2 gets the symmetric knob because it costs one table row and
@@ -365,7 +365,7 @@ _SEARCH_STAGE_OPT_SNR_KNOBS = {
 }
 
 #: Per-stage override of the profile's ``prior_births`` (1/0): what the
-#: shared ``rj_prior_removal`` move proposes in that stage. Resolved by
+#: shared ``rj_prior_removal`` operator proposes in that stage. Resolved by
 #: :func:`search_stage_profiles` beside the opt-SNR knobs.
 _SEARCH_STAGE_PRIOR_BIRTHS_KNOBS = {
     "gb_search_1": "GB_SEARCH_1_PRIOR_BIRTHS",
@@ -465,7 +465,7 @@ def search_stage_noise_mode(name: str, table_sampled: bool) -> str:
 def search_stage_source_every(name: str):
     """``GB_SEARCH_{N}_SOURCE_EVERY``: the stage's sobbh/mbh/emri cadence.
 
-    None = unset (the global GB_SEARCH_SOURCE_EVERY); 0 = no source moves in
+    None = unset (the global GB_SEARCH_SOURCE_EVERY); 0 = no source operators in
     the stage; N >= 1 = every Nth iteration of the stage (1 = every one).
     """
     knob = _stage_knob(name, "GB_SEARCH_{N}_SOURCE_EVERY")
@@ -477,13 +477,13 @@ def search_stage_source_every(name: str):
     except ValueError:
         raise ValueError(f"{knob}={raw!r} must be an integer >= 0.") from None
     if n < 0:
-        raise ValueError(f"{knob}={n} must be >= 0 (0 = no source moves).")
+        raise ValueError(f"{knob}={n} must be >= 0 (0 = no source operators).")
     return n
 
 
 #: the variable -> the stage profile's ``inmodel_budget`` key
 #: (``recipe.INMODEL_BUDGET_KEYS``: the first two reach the pure in-model
-#: moves, the third the RJ moves' newborn polish).
+#: operators, the third the RJ operators' newborn polish).
 _INMODEL_BUDGET_KNOBS = (
     ("GB_SEARCH_{N}_NUM_REPEAT_PROPOSALS", "num_repeat_proposals"),
     ("GB_SEARCH_{N}_INMODEL_GROUP_ITERS", "inmodel_group_iters"),
@@ -497,8 +497,8 @@ def search_stage_inmodel_budget(name: str):
     key ``inmodel_budget`` (``{attribute: int}``, only the knobs that are
     set; None when none is). Applied at the stage entry by
     ``recipe.apply_inmodel_budget``: repeats per pass and the group window
-    (passes) on the pure in-model moves, the newborn polish window (repeats)
-    on the RJ moves. A stage that sets none runs the moves as built, so
+    (passes) on the pure in-model operators, the newborn polish window (repeats)
+    on the RJ operators. A stage that sets none runs the operators as built, so
     gb_search_1 is untouched by a gb_search_2 budget (Mike 2026-10-16).
     """
     out = {}
@@ -565,7 +565,7 @@ def search_stage_noise_max_rounds(name: str) -> int:
 # search 1. However, it will only run MBHBs, SOBHBs, and EMRIs, until the
 # maximum likelihood of each walker converges ... Over say 10 iterations, make
 # sure the logL has not changed by more than 10." That stage is ``source_search``
-# (the joint max-lnL search over the armed source PE moves); these give it ITS
+# (the joint max-lnL search over the armed source PE operators); these give it ITS
 # OWN plateau rule and a position. Read only when the stage composes (the 6mo
 # exports STAGE_SKIP_SOURCE_SEARCH=1); each unset = today's composition.
 

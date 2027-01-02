@@ -226,14 +226,14 @@
     BranchDeclaration
     CONTRACT_VERSION
     Containers
-    EveryRankMove
+    EveryRankOperator
     Model
-    MoveEntry
-    MoveFunction
+    OperatorEntry
+    OperatorFunction
     Prior
     RULES
     Residual
-    RuntimeMove
+    RuntimeOperator
     SignalGen
     State
     Template
@@ -269,7 +269,7 @@
     Finding
     Report
     check_branch
-    check_move
+    check_operator
     check_signal_gen
 [experimental] lisatools.globalfit.stock.base.StockGlobalFit
     add_block

@@ -5,7 +5,7 @@ fits made by ``erebor.blank`` with a synthetic signal, and look whether the rule
 
 * :func:`check_signal_gen`: a template function;
 * :func:`check_branch`: a branch, with its prior, its starting point and what it stores;
-* :func:`check_move`: a sampler, a few steps at a time.
+* :func:`check_operator`: a sampler, a few steps at a time.
 
 Each returns a :class:`Report`, which can be printed. If a rule is broken, it raises a
 :class:`ContractError` that says what the contract asks, what happened, and where to look::
@@ -14,7 +14,7 @@ Each returns a :class:`Report`, which can be printed. If a rule is broken, it ra
 
     print(check_signal_gen(**LINE))
     print(check_branch("line", **LINE))
-    print(check_move(my_sampler, "line", **LINE))
+    print(check_operator(my_sampler, "line", **LINE))
 
 A check that could not run says so in the report ("not run"). It has not been passed.
 
@@ -37,7 +37,7 @@ from copy import deepcopy
 
 import numpy as np
 
-__all__ = ["ContractError", "Finding", "Report", "check_branch", "check_move", "check_signal_gen"]
+__all__ = ["ContractError", "Finding", "Report", "check_branch", "check_operator", "check_signal_gen"]
 
 #: A residual may be off by a signal of this SNR, and a log-likelihood by this much.
 TOLERANCE = 1e-3
@@ -140,7 +140,7 @@ class _Stop(Exception):
 
 
 class _NotFixed(Exception):
-    """The move asked for random numbers that cannot be fixed."""
+    """The operator asked for random numbers that cannot be fixed."""
 
 
 @contextlib.contextmanager
@@ -163,10 +163,16 @@ def _workshop():
 @contextlib.contextmanager
 def _user_code(report, check, what):
     """Turns an error in the code of the plug-in into a line of the report."""
+    from .globalfit.branchview import NotAskedFor
+
     try:
         yield
     except (_Stop, _NotFixed):
         raise
+    except NotAskedFor as error:
+        report._cause = report._cause or error
+        report._add("own branches", "FAILED", f"{what} stopped. {error}")
+        raise _Stop from error
     except Exception as error:
         report._cause = report._cause or error
         report._add(check, "FAILED", f"{what} stopped with {type(error).__name__}: {error}")
@@ -192,7 +198,7 @@ def _blank(**settings):
 
 
 def _stay(model, state):
-    """A move that does nothing."""
+    """An operator that does nothing."""
     return state, None
 
 
@@ -217,7 +223,7 @@ class _Lab:
     branch is taken as it is, and there is no second source.
     """
 
-    def __init__(self, folder, branch, fit, declaration, moves):
+    def __init__(self, folder, branch, fit, declaration, operators, asked=None):
         from .globalfit.stock import StockGlobalFit
 
         self.folder, self.branch, self.declaration = folder, branch, dict(declaration)
@@ -229,8 +235,9 @@ class _Lab:
         if self.ready_made and self.declaration:
             raise TypeError(f"the fit has a branch {branch!r} already, so {sorted(self.declaration)} "
                             "cannot be given.")
-        self.moves = moves
-        self.declaration.pop("moves", None)
+        self.operators, self.asked = operators, asked or {}  # and what fit.add_operator gets with them
+        for key in ("operators", "moves"):
+            self.declaration.pop(key, None)
         self.single = None  # a declaration to use in place of the branch's own, see _Problem
         self.shared = {}  # what the second source needs; a function may read it after a deepcopy
         self.count, self.truth = 0, None
@@ -238,6 +245,7 @@ class _Lab:
         probe = self.fit(os.path.join(folder, "probe"))
         # a ready-made fit completes its settings when it is built
         self.settings = probe.build().source_info[branch] if self.ready_made else probe.branches[branch]
+        self.branches = set(probe.branches)
         self.ndim = int(self.settings.ndim)
         self.nleaves = int(self.settings.nleaves_max)
         self.nleaves_min = int(self.settings.nleaves_min)
@@ -268,44 +276,43 @@ class _Lab:
         return np.broadcast_to(rows, (self.nleaves, self.ndim)) if len(rows) == 1 else rows
 
     def fit(self, folder, **general):
-        """A new fit, not built, in which the moves under test are the only ones that change something."""
-        from .globalfit import FunctionMove
+        """A new fit, not built, in which the operators under test are the only ones that change something."""
+        from .globalfit import FunctionOperator
 
         fit = self.template(file_store_dir=str(folder), make_diagnostic_plots=False, **general)
         fit.general.progress, fit.general.random_seed = False, 5
-        moves = deepcopy(list(self.moves))
-        names = {move for move in moves if isinstance(move, str)}  # moves that a ready-made fit has
+        operators = deepcopy(list(self.operators))
+        names = {operator for operator in operators if isinstance(operator, str)}  # those of a ready-made fit
         for stage in fit.recipe.stages:
-            stage.moves[:] = [move for move in stage.moves if move.name in names]
-            names -= {move.name for move in stage.moves}
-        moves = [move for move in moves if not isinstance(move, str) or move in names]
+            stage.operators[:] = [operator for operator in stage.operators if operator.name in names]
+            names -= {operator.name for operator in stage.operators}
+        operators = [operator for operator in operators if not isinstance(operator, str) or operator in names]
         others = [name for name in fit._info_branches if name != self.branch]
         last = fit.recipe.stages[-1].name if fit.recipe.stages else None
-        if self.ready_made:
-            for move in moves:
-                fit.add_move(move, branch=self.branch, stage=last)
-        else:
+        if not self.ready_made:
             declaration = {**self.declaration, **(self.single or {})}
             if declaration.get("injection") is None and self.truth is not None and self.single is None:
                 declaration["injection"] = self.truth
-            fit.add_branch(self.branch, moves=moves, stage=last, **declaration)
+            fit.add_branch(self.branch, operators=[], **declaration)
             if declaration.get("signal_gen") is not None:
                 from eryn.priors import UniformDistribution
 
                 shared = self.shared
                 number = shared.get("ndim", 1)
-                fit.add_branch(NEIGHBOUR, ndim=number, moves=[],
+                fit.add_branch(NEIGHBOUR, ndim=number, operators=[],
                                priors={i: UniformDistribution(-50.0, 50.0) for i in range(number)},
                                signal_gen=lambda *x: shared["neighbour"](*x))
                 others.append(NEIGHBOUR)
+        for operator in operators:
+            fit.add_operator(operator, branch=self.branch, stage=last, **self.asked)
         for name in others:
-            # without sync_log_like: what the move under test leaves in the state has to stay there
-            stay = FunctionMove(_stay, name=f"{name}_stays", sync_log_like=False)
-            fit.add_move(stay, branch=name, stage=last)
-        fit.recipe.stages[:] = [stage for stage in fit.recipe.stages if stage.moves]
+            # without sync_log_like: what the operator under test leaves in the state has to stay there
+            stay = FunctionOperator(_stay, name=f"{name}_stays", sync_log_like=False)
+            fit.add_operator(stay, branch=name, stage=last)
+        fit.recipe.stages[:] = [stage for stage in fit.recipe.stages if stage.operators]
         for stage in fit.recipe.stages:
-            for move in stage.moves:
-                move.every = 1  # a step of the check is a step of the move
+            for operator in stage.operators:
+                operator.every = 1  # a step of the check is a step of the operator
         return fit
 
     def add_data(self, fit):
@@ -343,7 +350,7 @@ class _Lab:
     def start(self, folder=None, state=None, fixed=None, iterations=None, comm=None, fit=None):
         """A run that is ready for its first step. ``state`` is where it starts, instead of the usual place.
 
-        With ``fixed`` the move gets these numbers in place of random ones.
+        With ``fixed`` the operator gets these numbers in place of random ones.
         """
         from .globalfit.run import GlobalFit
 
@@ -377,12 +384,12 @@ class _Lab:
 
     def runtime(self, run):
         """The object that samples the branch."""
-        moves = [move for stage in run.curr.recipe.stages for move in stage.moves]
-        return next(move.runtime for move in moves if move.branch == self.branch)
+        operators = [operator for stage in run.curr.recipe.stages for operator in stage.operators]
+        return next(operator.runtime for operator in operators if operator.branch == self.branch)
 
 
 def _hand_out(fit, fixed):
-    """Let the moves of ``fit`` get ``fixed`` as their ``model.random``."""
+    """Let the operators of ``fit`` get ``fixed`` as their ``model.random``."""
     from .globalfit.moves.walkerfanout import WalkerFanoutMixin
 
     def wrap(entry):
@@ -390,22 +397,25 @@ def _hand_out(fit, fixed):
 
         def with_fixed_numbers(ctx):
             runtime = materialize(ctx)
-            name = "propose_local" if isinstance(runtime, WalkerFanoutMixin) else "propose"
-            body = getattr(runtime, name)
-            setattr(runtime, name, lambda model, state: body(model._replace(random=fixed), state))
+            service = getattr(runtime, "gf_service", None)  # it calls the operator, with residual=
+            target = runtime if service is None else service
+            name = "fn" if service is not None else (
+                "propose_local" if isinstance(runtime, WalkerFanoutMixin) else "propose")
+            body = getattr(target, name)
+            setattr(target, name, lambda model, state: body(model._replace(random=fixed), state))
             return runtime
 
         entry.materialize = with_fixed_numbers
 
     for stage in fit.recipe.stages:
-        for entry in stage.moves:
+        for entry in stage.operators:
             wrap(entry)
 
 
 class _FixedNumbers:
     """Takes the place of ``model.random``: every draw of one kind gives the same number.
 
-    So a move has no random draws any more, and every walker gets the same numbers, in any order.
+    So an operator has no random draws any more, and every walker gets the same numbers, in any order.
 
     Args:
         u: The number that a uniform draw between 0 and 1 gives.
@@ -418,7 +428,7 @@ class _FixedNumbers:
     def _full(self, value, size):
         self.calls += 1
         if self.calls > 20000:
-            raise _NotFixed("the move draws again and again until something is fulfilled")
+            raise _NotFixed("the operator draws again and again until something is fulfilled")
         return value if size is None else np.full(size, value)
 
     def random_sample(self, size=None):
@@ -480,7 +490,7 @@ class _FixedNumbers:
     def __getattr__(self, name):
         if name.startswith("_"):
             raise AttributeError(name)
-        raise _NotFixed(f"the move uses model.random.{name}, which this check cannot fix")
+        raise _NotFixed(f"the operator uses model.random.{name}, which this check cannot fix")
 
 
 # ----------------------------------------------------------------------
@@ -505,7 +515,7 @@ def _numbers(state, everything=True):
         arrays = {"chain": np.where(there[..., None], sub.coords, 0.0), "inds": there}
         axes = {"chain": 1, "inds": 1}
         if everything:
-            # an array that the move makes when it is set up may not be there yet
+            # an array that the operator makes when it is set up may not be there yet
             arrays = {**{k: v for k, v in sub.storage_arrays().items() if v is not None}, **arrays}
             axes = {**sub.walker_axes, **axes}
         for key, value in arrays.items():
@@ -677,7 +687,7 @@ def _template(report, lab, fit, row):
 
 
 def check_branch(branch, *, fit=None, seed=1, **declaration):
-    """Check what ``fit.add_branch(branch, **declaration)`` declares. Its moves are not run.
+    """Check what ``fit.add_branch(branch, **declaration)`` declares. Its operators are not run.
 
     The template function is checked as in :func:`check_signal_gen`. Then a small fit with the
     branch is made, stored and loaded again.
@@ -710,7 +720,7 @@ def check_branch(branch, *, fit=None, seed=1, **declaration):
             _check_templates(report, lab, os.path.join(folder, "template"), 8)
         _check_prior(report, lab)
         _check_stored(report, lab)
-        report._add("moves", "note", "the moves of the branch are not part of this check: use check_move")
+        report._add("operators", "note", "the operators of the branch are not part of this check: use check_operator")
     return report._finish()
 
 
@@ -768,9 +778,9 @@ def _compare_by_hand(report, lab, run, state):
     data = run.curr.general_info.input_data_residual_array
     for w in range(lab.nwalkers):
         left = type(data)(data.arr.copy(), data.settings)
-        for name, generator in ((lab.branch, lab.signal_gen), (NEIGHBOUR, lab.shared["neighbour"])):
-            branch = state.branches[name]
-            for row in branch.coords[0, w][branch.inds[0, w]]:
+        for name, branch in state.branches.items():
+            generator = getattr(run.curr.source_info[name], "signal_gen", None)
+            for row in branch.coords[0, w][branch.inds[0, w]] if generator is not None else ():
                 left.add_signal(generator(*row).transform(data.settings), sign=-1)
         container = run.model.analysis_container_arr[w]
         left.arr[:] -= container.data.arr
@@ -784,13 +794,14 @@ def _compare_by_hand(report, lab, run, state):
 
 
 # ----------------------------------------------------------------------
-# The move
+# The operator
 # ----------------------------------------------------------------------
 
 
-def check_move(move, branch, *, fit=None, also_changes=(), reads_other_walkers=False, own_templates=False,
-               samples=True, silence=None, steps=5, starts=200, seed=1, **declaration):
-    """Check a move: what ``moves=[move]`` in ``fit.add_branch(branch, ...)`` or ``fit.add_move`` takes.
+def check_operator(operator, branch, *, residual=None, drift="keep", stay_open=None, fit=None, also_changes=(),
+                   reads_other_walkers=False, own_templates=False, samples=True, silence=None, steps=5,
+                   starts=200, seed=1, **declaration):
+    """Check an operator: what ``fit.add_operator`` or ``operators=[...]`` of ``fit.add_branch`` takes.
 
     In this order, by the names of :data:`lisatools.globalfit.api.RULES`:
 
@@ -804,63 +815,78 @@ def check_move(move, branch, *, fit=None, also_changes=(), reads_other_walkers=F
     * ``no data``: the noise is made so strong that the data say nothing. Walkers start at draws of the
       prior, make a few steps, and have to be distributed like the prior afterwards. This is done
       ``starts`` times;
-    * ``data``: the same with data, for which the posterior is known. The steps of the move, as
+    * ``data``: the same with data, for which the posterior is known. The steps of the operator, as
       measured before, set its width.
 
-    The fit has a second source, which the move must leave alone. It differs from walker to walker, so
+    The fit has a second source, which the operator must leave alone. It differs from walker to walker, so
     their residuals do.
 
     Args:
-        move: A function ``fn(model, state)``, a :class:`~lisatools.globalfit.Move`, a move of eryn, or
-            the name of a move of a ready-made ``fit``.
+        operator: A function ``fn(model, state)``, an :class:`~lisatools.globalfit.Operator`, a move of eryn, or
+            the name of an operator of a ready-made ``fit``.
         branch: Name of the branch that it samples.
-        fit: In which fit the move is tried: settings of ``erebor.blank``, as a dictionary, or a fit of
+        residual, drift, stay_open: As for ``fit.add_operator``: which sources are back in the residual when the
+            operator is called. Default: none. The branches in a list count as its own. If they are not in the
+            small fit, give a ``fit`` that has them.
+        fit: In which fit the operator is tried: settings of ``erebor.blank``, as a dictionary, or a fit of
             :mod:`lisatools.globalfit.stock` that has not been built. Default: ``erebor.blank()``. Take a small
             grid, ``dict(nf=64, nt=32)``, if the template allows. A fit that has the branch already is taken as
             it is.
-        also_changes: Names of other branches that the move changes.
-        reads_other_walkers: The move uses the parameters of other walkers, as a stretch move does. Then
+        also_changes: Names of other branches that the operator changes. Then ``data`` is left out, which knows
+            the posterior of one branch alone.
+        reads_other_walkers: The operator uses the parameters of other walkers, as a stretch move does. Then
             ``walkers`` and ``ranks`` cannot be checked with fixed numbers, and are left out.
-        own_templates: The move makes its templates itself and does not use the ``signal_gen`` of the
+        own_templates: The operator makes its templates itself and does not use the ``signal_gen`` of the
             fit. Then ``data`` is left out, which puts a template of its own into the fit.
-        samples: ``False`` for a move of a search, which need not leave the posterior unchanged. Then
+        samples: ``False`` for an operator of a search, which need not leave the posterior unchanged. Then
             ``no data`` and ``data`` are left out.
-        silence: Only for a move that changes the noise. A function that is called with the object that
+        silence: Only for an operator that changes the noise. A function that is called with the object that
             samples, before ``no data``, and makes every likelihood in it the same number. Without it that
-            check is left out: for other moves the check makes the noise strong, and here that is not
+            check is left out: for other operators the check makes the noise strong, and here that is not
             possible.
         steps: Number of steps between two looks.
         starts: How many times the walkers start from new draws in the last two checks.
         seed: Seed of the random numbers. The result is the same each time.
-        **declaration: The arguments of ``fit.add_branch`` for the branch. ``moves`` is not used.
+        **declaration: The arguments of ``fit.add_branch`` for the branch. ``operators`` is not used.
 
     Returns:
         Report: What was found.
 
     Raises:
-        ContractError: The move breaks the contract.
+        ContractError: The operator breaks the contract.
 
     Example:
         .. code-block:: python
 
             LINE = dict(ndim=2, priors=PRIORS, signal_gen=line_template, injection=[[-22.0, 3.0]])
-            print(check_move(my_sampler, "line", **LINE))
+            print(check_operator(my_sampler, "line", **LINE))
+            print(check_operator(my_joint_step, "line", residual="own", **LINE))
     """
-    name = move if isinstance(move, str) else getattr(move, "name", None) or getattr(
-        move, "__name__", type(move).__name__)
-    report = Report(f"check_move: {name}, on the branch {branch!r}")
-    declaration.pop("moves", None)
+    name = operator if isinstance(operator, str) else getattr(operator, "name", None) or getattr(
+        operator, "__name__", type(operator).__name__)
+    handed = residual if residual is not None else getattr(operator, "residual", None)
+    title = f"check_operator: {name}, on the branch {branch!r}"
+    if handed not in (None, "full"):
+        title += f", residual={getattr(handed, '__name__', None) or repr(handed)}"
+    report = Report(title)
     with _workshop() as folder:
-        lab = _Lab(folder, branch, fit, declaration, [move])
-        lab.steps, lab.seed = int(steps), int(seed)
-        lab.own, lab.silence = {branch, *also_changes}, silence
+        lab = _Lab(folder, branch, fit, declaration, [operator],
+                   dict(residual=residual, drift=drift, stay_open=stay_open))
+        lab.steps, lab.seed, lab.silence = int(steps), int(seed), silence
+        lab.own = {branch, *also_changes, *(handed if isinstance(handed, (list, tuple)) else ())}
+        if missing := lab.own - lab.branches:
+            raise ValueError(
+                f"The small fit has the branches {sorted(lab.branches)}, and not {sorted(missing)}. Give one that has "
+                "them: fit = erebor.blank(...), fit.add_branch(..., operators=[]), and then fit=fit here.")
+        lab.picks = callable(handed)
+        lab.handed = handed not in (None, "full")
         end = None
         with contextlib.suppress(_Stop):
             end = _check_steps(report, lab)
         if end is not None:
             if reads_other_walkers:
                 for check in ("walkers", "ranks"):
-                    report._add(check, "not run", "the move reads the parameters of other walkers")
+                    report._add(check, "not run", "the operator reads the parameters of other walkers")
             else:
                 _check_fixed(report, lab, end)
             if samples:
@@ -868,7 +894,10 @@ def check_move(move, branch, *, fit=None, also_changes=(), reads_other_walkers=F
                 with contextlib.suppress(_Stop):
                     step = _check_no_data(report, lab, int(starts))
                 if own_templates:
-                    report._add("data", "not run", "the move makes its templates itself")
+                    report._add("data", "not run", "the operator makes its templates itself")
+                elif len(lab.own) > 1:
+                    report._add("data", "not run", "the operator changes several branches, and the check knows the "
+                                                   "posterior of one alone")
                 elif lab.ready_made or lab.signal_gen is None:
                     report._add("data", "not run", "the check needs a branch with a signal_gen that it can replace")
                 elif step is None:
@@ -877,13 +906,15 @@ def check_move(move, branch, *, fit=None, also_changes=(), reads_other_walkers=F
                     with contextlib.suppress(_Stop):
                         _check_data(report, lab, int(starts), step)
             else:
-                report._add("no data", "not run", "the move is for a search")
-                report._add("data", "not run", "the move is for a search")
+                report._add("no data", "not run", "the operator is for a search")
+                report._add("data", "not run", "the operator is for a search")
     return report._finish()
 
 
 def _check_steps(report, lab):
     """``residual``, ``numbers``, ``own branches`` and ``restart``. Returns the last state."""
+    from .globalfit.branchview import _open_work
+
     with _user_code(report, "residual", "The run"):
         run, folder, before, worst, moved = _some_steps(report, lab, "steps")
         if not moved and lab.raise_noise():
@@ -895,12 +926,17 @@ def _check_steps(report, lab):
         if not moved:
             report._add("residual", "FAILED", (
                 f"No walker moved in {lab.steps} steps, so nothing could be checked.\n"
-                "Are the steps too large? Does the move start near the source (injection=...)? Or give more "
+                "Are the steps too large? Does the operator start near the source (injection=...)? Or give more "
                 "steps=."))
             raise _Stop
         report._add("residual", "ok", f"after each of {lab.steps} steps, to an SNR of {worst:.1g}")
+        if _open_work(run.model.analysis_container_arr).warned:
+            report._add("residual", "note", (
+                "the first thing that the operator does to a residual is to add a template. Its own sources are in "
+                "there already: the fit has put them back. If this is one of them, it is there twice"))
         report._add("numbers", "ok", f"after each of {lab.steps} steps")
-        report._add("own branches", "ok", f"only {', '.join(map(repr, sorted(lab.own)))} changed")
+        report._add("own branches", "ok", f"only {', '.join(map(repr, sorted(lab.own)))} changed"
+                    + ", and there only the sources that were handed over" * lab.handed)
 
         end = deepcopy(before)
         in_memory = _go_on(lab, run, lab.seed + 1)
@@ -916,12 +952,13 @@ def _check_steps(report, lab):
             twice = _go_on(lab, lab.start(folder), lab.seed + 1)
         if _difference(from_file, twice):
             reason = ("Two fits that were loaded from the same file, with the same random numbers, differ as "
-                      "well. So the move has random numbers of its own, or remembers something in a "
+                      "well. So the operator has random numbers of its own, or remembers something in a "
                       "global variable.\nDraw from model.random.")
         else:
-            reason = ("The move remembers something from one step to the next that is not in the state, for "
+            reason = ("The operator remembers something from one step to the next that is not in the state, for "
                       "example a counter, a step size or a log-likelihood.\nPut it into a sub-state "
-                      "(add_branch(..., sub_state=..., sub_backend=...)), or do without.")
+                      "(add_branch(..., sub_state=..., sub_backend=...)), or do without."
+                      + "\nWith stay_open=True: a restart forgets which sources the operator has had." * lab.picks)
         report._add("restart", "FAILED", (
             f"{lab.steps} steps in memory and {lab.steps} steps from the file end at different places: "
             + "; ".join(wrong[:3]) + f".\n{reason}"))
@@ -984,8 +1021,8 @@ def _look(report, lab, run, state, before, step):
             before.branches[b].inds, state.branches[b].inds)
         if b not in lab.own and not same:
             report._add("own branches", "FAILED", (
-                f"In step {step} the move changed the branch {b!r}.\nIf this is meant, name it: "
-                f"check_move(..., also_changes=[{b!r}])."))
+                f"In step {step} the operator changed the branch {b!r}.\nIf this is meant, name it: "
+                f"check_operator(..., also_changes=[{b!r}])."))
     mine = state.branches[lab.branch]
     _inside(report, lab, np.array(mine.coords[0]), np.array(mine.inds[0], dtype=bool))
     stored = np.array(state.log_like[0], dtype=float)
@@ -994,7 +1031,7 @@ def _look(report, lab, run, state, before, step):
         w = bad[0]
         report._add("numbers", "FAILED", (
             f"After step {step}, state.log_like of walker {w} is {stored[w]:.8g}, and the log-likelihood of its "
-            f"residual is {log_like[w]:.8g}.\nA full move ends with\n"
+            f"residual is {log_like[w]:.8g}.\nA full operator ends with\n"
             "state.log_like[:] = asnumpy(model.analysis_container_arr.likelihood(complex=False))"))
     for name, sub in (getattr(state, "sub_states", None) or {}).items():
         if sub is None or not getattr(sub, "tempered_initialized", False):
@@ -1028,7 +1065,7 @@ def _check_fixed(report, lab, end):
         with _user_code(report, "walkers", "The run"):
             one, two = (_numbers(result(end, ROUNDS[0], seed), False) for seed in (1, 2))
             if _difference(one, two):
-                reason = "the move draws random numbers from somewhere else than model.random"
+                reason = "the operator draws random numbers from somewhere else than model.random"
                 report._add("walkers", "not run", reason)
                 report._add("ranks", "not run", reason)
                 return
@@ -1050,8 +1087,8 @@ def _check_fixed(report, lab, end):
     elif wrong:
         report._add("walkers", "FAILED", (
             "With the walkers in another order, the same step gives another result: " + "; ".join(wrong[:3])
-            + ".\nDoes a walker use the residual, the noise or the log-likelihood of another one? If the move "
-            "reads the parameters of other walkers on purpose, say so: check_move(..., "
+            + ".\nDoes a walker use the residual, the noise or the log-likelihood of another one? If the operator "
+            "reads the parameters of other walkers on purpose, say so: check_operator(..., "
             "reads_other_walkers=True)."))
     else:
         report._add("walkers", "ok", f"{len(ROUNDS)} steps with the walkers in two orders; "
@@ -1064,18 +1101,18 @@ def _check_ranks(report, lab, end, result):
     """One process with all walkers against one rank for each walker."""
     from .globalfit.communication.fakecomm import FakeWorld
     from .globalfit.hdfbackend import GFHDFBackend
-    from .globalfit.moves import GlobalFitMove
+    from .globalfit.moves import GlobalFitOperator
     from .globalfit.moves.globalfitmove import _does_its_own_bookkeeping
 
     runtime = lab.runtime(lab.start(state=end))
-    if any(getattr(move, "on", None) == "head" for move in (*lab.moves, runtime)):
+    if any(getattr(operator, "on", None) == "head" for operator in (*lab.operators, runtime)):
         report._add("ranks", "not run", 'it runs on the first rank only (on="head")')
         return
-    serves = isinstance(runtime, GlobalFitMove) and type(runtime).gf_serve is not GlobalFitMove.gf_serve
+    serves = isinstance(runtime, GlobalFitOperator) and type(runtime).gf_serve is not GlobalFitOperator.gf_serve
     if not serves and _does_its_own_bookkeeping(runtime):
         report._add("ranks", "not run", (
-            "the move inherits from one that works in one process. For several ranks, write a full move with\n"
-            "WalkerFanoutMixin, see the page \"Ranks and GPUs in a proposal\""))
+            "the operator inherits from one that works in one process. For several ranks, write a full operator with\n"
+            "WalkerFanoutMixin, see the page \"Ranks and GPUs in an operator\""))
         return
     steps, wrong = 2, []
     for fixed in ROUNDS[1:5]:
@@ -1094,14 +1131,14 @@ def _check_ranks(report, lab, end, result):
     if wrong:
         report._add("ranks", "FAILED", (
             f"{lab.nwalkers} ranks with one walker each do not give what one process gives: "
-            + "; ".join(wrong[:3]) + ".\nDoes the move take a mean or a spread over the walkers, or count them? "
+            + "; ".join(wrong[:3]) + ".\nDoes the operator take a mean or a spread over the walkers, or count them? "
             "On a rank it sees only some of them."))
     else:
         report._add("ranks", "ok", f"{lab.nwalkers} ranks with one walker each give what one process gives")
 
 
 # ----------------------------------------------------------------------
-# The distribution that a move leaves
+# The distribution that an operator leaves
 # ----------------------------------------------------------------------
 
 
@@ -1168,7 +1205,7 @@ def _check_no_data(report, lab, starts):
     if lab.silence is None:
         if levels is None or {"psd", "galfor", "sgwb"} & set(lab.template.branches):
             report._add("no data", "not run", "the noise of this fit is not fixed, so the data cannot be made "
-                                              "silent: see silence= of check_move")
+                                              "silent: see silence= of check_operator")
             return None
         strong["fixed_psd_params"] = [1e15 * x for x in levels]
     problem = _Problem(lab)
@@ -1357,7 +1394,7 @@ def _judge(report, lab, check, problem, chain, there, what):
     if largest > ERRORS_ALLOWED:
         label, i = names[which]
         text = (f"{starts} times, {nwalkers} walkers started at draws of {what} and made {lab.steps} step(s). They "
-                f"are not distributed\nlike {what} any more: {label} has changed, by {largest:.0f} times its "
+                f"are not distributed like {what} any more: {label} has changed, by {largest:.0f} times its "
                 "statistical error.")
         if i is not None:
             pick, who = (slice(None), "all walkers") if walker == nwalkers else (walker, f"walker {walker}")
@@ -1366,9 +1403,12 @@ def _judge(report, lab, check, problem, chain, there, what):
                      f"{old.std():.3g} before and {new.std():.3g} after.")
         hints = {
             "no data": "Is the step as likely as the step back? If not, the ratio of the two belongs into the "
-                       "acceptance,\nand so does the ratio of the priors. What happens at the edge of the prior?",
+                       "acceptance, and so does the ratio of the priors. What happens at the edge of the prior?"
+                       + "\nDoes a source leave the selection of residual= during a step? Here no other operator "
+                         "brings it back. See stay_open= and drift= of fit.add_operator." * lab.picks,
             "data": "Is the log-likelihood the one of view.log_like, with its factor 1/2? Is it the one of this "
-                    "walker?",
+                    "walker?" + "\nIs a source in the residual twice, because the operator puts back what the fit has "
+                                "put back already?" * lab.handed,
         }
         report._add(check, "FAILED", f"{text}\n{hints[check]}")
         raise _Stop

@@ -15,7 +15,7 @@ The global fit is experimental, and so are these checks.
 |---|---|
 | a template function | `check_signal_gen` |
 | a source: a template function, priors, a starting point | `check_branch` |
-| a sampler | `check_move` |
+| a sampler, so an operator | `check_operator` |
 
 Each of them makes small fits with a synthetic signal, in a temporary folder. It prints what it
 found, or stops with an error that says what is wrong.
@@ -65,7 +65,7 @@ check_branch: line (contract 0.1, 3 s)
                          0.876 ms for one, with its transformation to the data; 0.0492 MB
   ok       prior         1000 draws; the injection is inside
   ok       stored        the fit was loaded from its file with the same residuals and the same numbers (0.1 MB)
-  note     moves         the moves of the branch are not part of this check: use check_move
+  note     operators     the operators of the branch are not part of this check: use check_operator
 ```
 
 `check_signal_gen(fit=small, **LINE)` checks the first line alone.
@@ -102,13 +102,13 @@ def sampler(step):
 ```
 
 ```python
-from lisatools.testing import check_move
+from lisatools.testing import check_operator
 
-print(check_move(sampler(step=[8e-3, 2e-3]), "line", fit=small, **LINE))
+print(check_operator(sampler(step=[8e-3, 2e-3]), "line", fit=small, **LINE))
 ```
 
 ```text
-check_move: metropolis, on the branch 'line' (contract 0.1, 27 s)
+check_operator: metropolis, on the branch 'line' (contract 0.1, 27 s)
   ok       residual      after each of 5 steps, to an SNR of 2e-14
   ok       numbers       after each of 5 steps
   ok       own branches  only 'line' changed
@@ -129,7 +129,7 @@ so small that no walker came near the edge of the prior. So we check once more, 
 prior:
 
 ```python
-print(check_move(sampler(step=[0.8, 0.25]), "line", fit=small, **LINE))
+print(check_operator(sampler(step=[0.8, 0.25]), "line", fit=small, **LINE))
 ```
 
 ### A mistake
@@ -146,21 +146,51 @@ def forgetful(model, state):
 
 
 try:
-    check_move(forgetful, "line", fit=small, **LINE)
+    check_operator(forgetful, "line", fit=small, **LINE)
 except ContractError as error:
     print(error)
 ```
 
 ```text
 the plug-in breaks: residual
-check_move: forgetful, on the branch 'line' (contract 0.1, 1 s)
+check_operator: forgetful, on the branch 'line' (contract 0.1, 1 s)
   FAILED   residual      After step 1, the residual of walker(s) [0, 1, 2, 3] is not the data minus the templates
                          of the state. In walker 2 a signal of SNR 0.155 is too much or missing.
                          Was a template subtracted and not the old one put back, or were coordinates written
                          without the residual? branch_view(...).commit(w, x) does both.
                          The contract: After a step, the residual of every walker is the data minus the templates
-                         of the parameters in the state, and its noise is the one of the noise parameters there.
+                         of the sources in the state, and its noise is the one of the noise parameters there. A
+                         source that was removed (inds false) is not subtracted.
 ```
+
+### Several sources in one step
+
+An operator that changes several sources together gets them back in the residual, with the argument `residual` of
+`fit.add_operator` ([Several sources in one step](three_ways_in.md#several-sources-in-one-step)). Give the check the
+same argument:
+
+```python
+def joint(model, state):
+    accepted = np.zeros(state.log_like.shape)
+    for w, walker in enumerate(model.analysis_container_arr):
+        old = state.branches["line"].coords[0, w].copy()          # [slot, parameter]; every slot has a line
+        new = old + [4e-3, 1e-3] * model.random.randn(*old.shape)
+        if not all(np.isfinite(log_prior(one)) for one in new):
+            continue
+        change = (walker.calculate_signal_likelihood({"line": new})
+                  - walker.calculate_signal_likelihood({"line": old}))
+        if np.log(model.random.rand()) < change:                  # flat priors
+            state.branches["line"].coords[0, w] = new
+            accepted[0, w] = 1
+    return state, accepted
+
+
+TWO = dict(LINE, nleaves_max=2, injection=[[-21.5, 2.9], [-21.5, 3.1]])
+print(check_operator(joint, "line", residual="own", fit=small, **TWO))
+```
+
+`joint` puts nothing back and subtracts nothing. If it did, the line `data` would find it: each source would be in the
+residual twice.
 
 ## What is checked
 
@@ -170,13 +200,13 @@ check_move: forgetful, on the branch 'line' (contract 0.1, 1 s)
 | `prior` | finite for its own draws; the starting point is inside | parameters in another order |
 | `stored` | the fit can be loaded from its file | a sub-state without `sub_backend` |
 | `residual` | data minus the templates of the stored parameters, after every step | parameters written without the residual |
-| `numbers` | the stored log-likelihood is that of the residual | a full move that does not update `state.log_like` |
-| `own branches` | the other sources stay | |
-| `restart` | the run goes on from its file as if it had not stopped | a counter, a step size or a cache in the move; random numbers that are not from `model.random` |
+| `numbers` | the stored log-likelihood is that of the residual | a full operator that does not update `state.log_like` |
+| `own branches` | the other sources stay | with `residual=`: a change of a source that the operator was not handed |
+| `restart` | the run goes on from its file as if it had not stopped | a counter, a step size or a cache in the operator; random numbers that are not from `model.random` |
 | `walkers` | each walker uses its own residual and noise | walker 0 in the place of `w` |
 | `ranks` | four ranks with one walker each do the same as one process | a mean over the walkers |
 | `no data` | without information in the data, the sampler gives back the prior | a step that is not as likely as the step back; the edges of the prior; a forgotten ratio of priors |
-| `data` | with data, it gives back the posterior | a factor in the log-likelihood; the residual of another walker |
+| `data` | with data, it gives back the posterior | a factor in the log-likelihood; the residual of another walker; a source that is put back twice |
 
 The last two are the most important ones. The check starts four walkers at independent draws of the right
 distribution, lets them make five steps, and does this 200 times. Afterwards the walkers must still have
@@ -192,12 +222,15 @@ The rules in full: [The contract](../user/plugins.rst).
 | Your sampler | Tell the check |
 |---|---|
 | uses the parameters of other walkers, as a stretch move does | `reads_other_walkers=True` |
-| changes two sources together, or signal and noise | `also_changes=["the_other"]` |
+| is added with `residual=` | the same `residual=` |
+| changes sources of several branches in one step | `residual=["line", "second"]`, and a `fit` that has the branch `second`, added with `operators=[]`. The line `data` is left out |
+| picks its sources with a function | `residual=` with this function, and `stay_open=True` or `drift="undo"`. The operator is alone in the check, so no other one brings back a source that has left the selection |
+| changes signal and noise together | `also_changes=["psd"]` |
 | makes its templates itself, and not with the `signal_gen` of the fit | `own_templates=True` |
 | is made to search, and not to sample | `samples=False` |
 | needs longer until it moves | `steps=20` |
-| is a full move | the entry for the recipe: `check_move(MyMove("my_move"), ...)` |
-| belongs into a ready-made fit | that fit: `check_move("psd_pe", "psd", fit=erebor.noise_only_lite(data_mode="synthetic"), ...)` |
+| is a full operator | the entry for the recipe: `check_operator(MyOperator("my_operator"), ...)` |
+| belongs into a ready-made fit | that fit: `check_operator("psd_pe", "psd", fit=erebor.noise_only_lite(data_mode="synthetic"), ...)` |
 
 With `reads_other_walkers=True`, the lines `walkers` and `ranks` are left out. The line `data` still finds
 a sampler that uses the residual of another walker.
@@ -208,7 +241,7 @@ Put it into a test, and run it after every change:
 
 ```python
 def test_my_sampler():
-    check_move(sampler(step=[0.8, 0.25]), "line", fit=small, **LINE)
+    check_operator(sampler(step=[0.8, 0.25]), "line", fit=small, **LINE)
 ```
 
 The random numbers have a fixed seed. So the result is the same every time, until your code changes.

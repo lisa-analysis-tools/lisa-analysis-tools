@@ -416,7 +416,7 @@ def check_residual_option(residual, drift="keep"):
     return list(dict.fromkeys(names))
 
 
-class _NotAskedFor(ValueError):
+class NotAskedFor(ValueError):
     """An operator changed a source that it had not asked for."""
 
 
@@ -456,7 +456,7 @@ def settle(branch, start, end, picked, again):
                 f"slot(s) {np.flatnonzero(changed[walker]).tolist()}.")
         if np.any(changed & again):
             text += " It is in your selection now, and was not when the call began."
-        raise _NotAskedFor(text)
+        raise NotAskedFor(text)
     return inds & ~others, np.any((inds & ~again) != others, axis=-1)
 
 
@@ -728,7 +728,7 @@ class OwnResidual:
                 if name in self._picked:
                     sources[name] = subtract
                 elif subtract.any():
-                    raise _NotAskedFor(f"your operator added a source to {name!r}, which it did not ask for.")
+                    raise NotAskedFor(f"your operator added a source to {name!r}, which it did not ask for.")
                 drifted |= differs
             if callable(self._residual) and self._drift == "undo":
                 self._undo(np.flatnonzero(drifted), sources)
@@ -737,9 +737,9 @@ class OwnResidual:
             if self._stay_open:
                 _open_work(self._containers).had[self._name, self._residual] = {
                     name: (_who(self.state, name), mask) for name, mask in sources.items()}
-        except _NotAskedFor as error:
+        except NotAskedFor as error:
             self._restore()
-            raise ValueError(
+            raise NotAskedFor(
                 f"{self._name!r}: {error} model.own_sources says which ones are yours. The residual would not "
                 'match the parameters. Ask for this source, too (residual=["line", ...], or in your function that '
                 'picks the sources), or pass residual="full" and do the bookkeeping in your operator.') from None

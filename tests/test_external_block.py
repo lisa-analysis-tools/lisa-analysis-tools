@@ -21,7 +21,7 @@ import lisatools
 from lisatools.domains import TDSettings, TDSignal, WDMSettings, WDMSignal
 from lisatools.globalfit import branch_view
 from lisatools.globalfit.blocks import BlockState
-from lisatools.globalfit.moves import BlockError, ExternalBlockMove
+from lisatools.globalfit.moves import BlockError, ExternalBlockOperator
 from lisatools.globalfit.moves.externalblock import first_generator
 from lisatools.globalfit.recipe import Recipe, Stage
 from lisatools.globalfit.singlewalker import EnchiladaOrchestrator
@@ -89,7 +89,7 @@ class FitTest(unittest.TestCase):
         from eryn.priors import UniformDistribution
 
         fit.add_branch("line", ndim=1, priors={0: UniformDistribution(-1.0, 1.0)}, signal_gen=other_line,
-                       moves=[lambda model, state: (state, None)])
+                       operators=[lambda model, state: (state, None)])
         run = fit.prepare()
         view = branch_view(run.model, run.state, "line")
         for w in view.walkers:
@@ -322,7 +322,7 @@ class KnownPosteriorTest(FitTest):
 @unittest.skipUnless(os.environ.get("RUN_GF_SMOKE", "") not in ("", "0"), "set RUN_GF_SMOKE=1 (3.5 GB)")
 class SampledNoiseTest(FitTest):
     def test_a_signal_block_beside_the_noise_of_a_ready_made_fit(self):
-        """The block gets the noise that the moves of lisatools have left in its walker."""
+        """The block gets the noise that the operators of lisatools have left in its walker."""
         seen = {}
 
         class Spy(Sine):
@@ -450,14 +450,14 @@ class FailureTest(FitTest):
         data = make_data()
         fit = self.fit(("noise", White), ("sine", Fails), data=data)
         run = fit.prepare()
-        move = next(m for m in fit.recipe.stages[0].moves if m.name == "sine")
+        operator = next(m for m in fit.recipe.stages[0].operators if m.name == "sine")
         list(run.sample(1))
         model, state = run.model, run.state
         before = [self.everything(run, w) for w in range(4)]
         calls.clear()
         Fails.fail_at = 3                                   # walker 2
         with self.assertRaisesRegex(BlockError, r"Block 'sine', walker 2: sample\(\) failed.*RuntimeError: on purpose"):
-            move.propose(model, state)
+            operator.propose(model, state)
         for w in (2, 3):
             for now, then in zip(self.everything(run, w), before[w]):
                 np.testing.assert_array_equal(now, then)
@@ -466,12 +466,12 @@ class FailureTest(FitTest):
         self.assert_consistent(model, state, data, {"sine": FREQUENCY})
 
         # the next step of walker 2 has the same random numbers as the one that failed
-        move.propose(model, state)
+        operator.propose(model, state)
         after = state.branches["sine"].coords[0, 2, 0, 0]
         without = self.fit(("noise", White), ("sine", Sine), data=data, name="without")
         again = without.prepare()
         list(again.sample(1))
-        next(m for m in without.recipe.stages[0].moves if m.name == "sine").propose(again.model, again.state)
+        next(m for m in without.recipe.stages[0].operators if m.name == "sine").propose(again.model, again.state)
         self.assertAlmostEqual(after, again.state.branches["sine"].coords[0, 2, 0, 0], places=12)
 
         # an iteration of a run that fails takes its state with it, and the residuals are ahead of the last
@@ -562,9 +562,9 @@ class FailureTest(FitTest):
 
 
 class SomebodyElseTest(FitTest):
-    """Another move may change the parameters of a block between two of its steps."""
+    """Another operator may change the parameters of a block between two of its steps."""
 
-    def test_another_move_changes_the_parameters(self):
+    def test_another_operator_changes_the_parameters(self):
         """A template that was kept would be out of date, and leave an error in the residual."""
         data, started, wanted = make_data(), [], []
 
@@ -589,7 +589,7 @@ class SomebodyElseTest(FitTest):
                 started.clear()
                 wanted.clear()
                 fit = self.fit(("noise", White), data=data)
-                fit.add_move(exchange)
+                fit.add_operator(exchange)
                 fit.add_block("sine", Spy, **kwargs)
                 steps = 1 if "walkers_per_visit" in kwargs else 4
                 for i, (model, state) in enumerate(fit.sample(4)):
@@ -597,7 +597,7 @@ class SomebodyElseTest(FitTest):
                     turn = [i] if steps == 1 else range(4)
                     self.assertEqual(started[-steps:], [wanted[4 * i + w] for w in turn])
 
-    def test_another_move_changes_a_noise_block(self):
+    def test_another_operator_changes_a_noise_block(self):
         """The next step of any noise block brings the whole noise of the walker up to date."""
         def louder(model, state):
             for target in (state.branches["b"], state.sub_states["b"]):
@@ -610,15 +610,15 @@ class SomebodyElseTest(FitTest):
                 return current
 
         fit = self.fit(("b", Still))
-        fit.add_move(louder)
+        fit.add_operator(louder)
         fit.add_block("a", Still)
-        move = fit.recipe.stages[0].moves[-1]
+        operator = fit.recipe.stages[0].operators[-1]
         for model, state in fit.sample(2):
             rows = self.rows(state)
             for w, container in enumerate(model.analysis_container_arr):
                 want = rows["a"][w, 0] + rows["b"][w, 0]
                 np.testing.assert_allclose(container.sens_mat.sens_mat, want * DT, rtol=1e-12)
-                self.assertAlmostEqual(move._blocks[w].others / rows["b"][w, 0], 1.0, places=12)
+                self.assertAlmostEqual(operator._blocks[w].others / rows["b"][w, 0], 1.0, places=12)
 
     def test_kept_templates_change_nothing_but_the_time(self):
         calls = []
@@ -641,7 +641,7 @@ class SomebodyElseTest(FitTest):
             self.assertEqual("No template stays in memory" in log.output[-1], not keep)
             calls.clear()
             rows = [self.rows(state)["sine"] for _, state in run.sample(3, store=False)]
-            found[keep] = np.array(rows), len(calls), len(fit.recipe.stages[0].moves[-1]._kept)
+            found[keep] = np.array(rows), len(calls), len(fit.recipe.stages[0].operators[-1]._kept)
         np.testing.assert_array_equal(found[True][0], found[False][0])
         self.assertEqual(found[True][1:], (12, 4))      # the new template of 3 steps of 4 walkers
         self.assertEqual(found[False][1:], (24, 0))     # the old one as well
@@ -674,14 +674,14 @@ class SomebodyElseTest(FitTest):
 
 
 class WhichObjectTest(FitTest):
-    def move(self, fit, name="sine"):
-        return next(move for stage in fit.recipe.stages for move in stage.moves if move.name == name)
+    def operator(self, fit, name="sine"):
+        return next(operator for stage in fit.recipe.stages for operator in stage.operators if operator.name == name)
 
     def objects(self, fit):
-        return {id(block) for block in self.move(fit)._blocks}
+        return {id(block) for block in self.operator(fit)._blocks}
 
     def log(self, fit, name="sine"):
-        """What the move says in the log when the run is prepared."""
+        """What the operator says in the log when the run is prepared."""
         with self.assertLogs("lisatools.globalfit.moves.externalblock", "INFO") as log:
             fit.prepare()
         return "\n".join(line for line in log.output if f"block '{name}'" in line)
@@ -723,7 +723,7 @@ class WhichObjectTest(FitTest):
         self.assertIn("a copy of the object for each walker", self.log(fit))
         self.assertEqual((block.seen, len(self.objects(fit))), ([], 4))
         rows = self.rows(fit._runner.state)["sine"][:, 0]
-        self.assertEqual([each.seen for each in self.move(fit)._blocks], [[row] for row in rows])
+        self.assertEqual([each.seen for each in self.operator(fit)._blocks], [[row] for row in rows])
 
     def test_an_object_that_serves_all_walkers(self):
         data = make_data()
@@ -933,7 +933,7 @@ class RestartTest(FitTest):
         fit = self.fit(recipe=Recipe([Stage("first", kind="search"), Stage("main", kind="pe")]))
         fit.add_block("noise", White)
         fit.add_block("sine", Counted)
-        self.assertEqual([stage.move_names() for stage in fit.recipe.stages], [["noise", "sine"]] * 2)
+        self.assertEqual([stage.operator_names() for stage in fit.recipe.stages], [["noise", "sine"]] * 2)
         for model, state in fit.sample(3):
             self.assert_consistent(model, state, make_data(), {"sine": FREQUENCY})
         self.assertEqual(len(starts), 5)    # one for each walker, and the spare one

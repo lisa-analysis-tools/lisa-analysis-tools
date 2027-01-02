@@ -3,7 +3,7 @@
 :func:`build_fit` returns the composed fit, :func:`describe_recipe` its recipe as text. The
 command ``lisatools_globalfit`` and the script ``scripts/fstat_proposal/run_combined_staged.py``,
 which the launchers start, run it. The files: ``settings`` reads the environment, ``moves`` has
-the moves and the stop rule that only this run needs, ``compose`` makes the stages,
+the operators and the stop rule that only this run needs, ``compose`` makes the stages,
 ``describe`` prints them, and ``command`` starts the run.
 
 This package is not part of :mod:`lisatools.globalfit.stock.erebor` because an import of that
@@ -41,7 +41,7 @@ make a missing brick a hard error instead of a silent fallback to the stock
 levels) -> ``fixed_psd_kwargs`` -> run.py setup_acs's no-psd-branch path
 builds every walker AC from it, and the ACA's ``linear_psd_arr`` (built from
 each AC's invC) is the ONLY sensitivity the GB band engine, the sig-het
-in-model scorer, the in-move F-stat grid fit, and the SNR rejection gates
+in-model scorer, the in-operator F-stat grid fit, and the SNR rejection gates
 read. Consequences, accepted by the ruling: the unmodeled confusion
 foreground and the VGBs simply sit in the residual (unwhitened -- the fixed
 PSD carries no galaxy term), and the reported lnL is source-only
@@ -76,11 +76,11 @@ Key env knobs::
                          ~1150 cells renders thousands of figures per proposal
     GB_WARM_START_COMPONENTS  warm-start components npz (workstream B):
                          when set, the gb_search stage runs the
-                         ``rj_warm_search`` birth move IMMEDIATELY BEFORE
+                         ``rj_warm_search`` birth operator IMMEDIATELY BEFORE
                          ``rj_fstat_search`` (user ruling 2026-08-24);
                          unset = stage lists unchanged, bit-identical run.
                          full_pe is NOT touched (the ruling names search;
-                         the warm move is search-configured).
+                         the warm operator is search-configured).
     MBHB_IDS / EMRI_IDS / SOBHB_IDS
                          comma id lists arming the mbh/emri/sobbh branches
                          (campaign gate S6, docs/6mo-campaign.md; user
@@ -88,16 +88,16 @@ Key env knobs::
                          SOBHB"). Absent/empty = branch dropped (today's
                          4-branch behavior, bit-identical). Armed: a
                          ``source_search`` stage (joint max-lnL over the
-                         armed source PE moves) runs FIRST -- sources
+                         armed source PE operators) runs FIRST -- sources
                          converge and subtract before the noise stages
                          fit the PSD ("MBH search first, full_year
-                         pattern") -- and the armed PE moves join
+                         pattern") -- and the armed PE operators join
                          gb_search + full_pe in the sobbh -> mbh -> emri
                          banking order. Ids land on
                          ``general.mojito_source_ids``; SOURCE_TYPES
                          defaults gain the armed classes (explicit env
                          still wins). Incompatible with GB_ONLY=1.
-    GB_SEARCH_RJ_REPLACE gb_search F-stat REPLACEMENT move (default 0,
+    GB_SEARCH_RJ_REPLACE gb_search F-stat REPLACEMENT operator (default 0,
                          2026-08-24 exact-MH reinstatement): ``rj_replace``
                          runs IMMEDIATELY AFTER ``rj_fstat_search`` in the
                          gb_search cycle -- full 9-column candidates from
@@ -126,7 +126,7 @@ Key env knobs::
                          rounds, nats, round ceiling over the stage. Unset =
                          NOISE_SEARCH_CHECKS / MAXLOGL_TOL / MAXLOGL_MAX_ITER
                          (the globals, as before). A round = one pass of the
-                         armed source PE moves at their in-model repeats;
+                         armed source PE operators at their in-model repeats;
                          MAXLOGL_ITERS_PER_STEP rounds per stored row
     GB_SEARCH_SAMPLE_NOISE_ALL_STAGES=1  every v9 GB search stage samples
                          the noise, not just gb_search_3: the leading joint
@@ -140,7 +140,7 @@ Key env knobs::
     GB_SEARCH_STAGES     numbered search stages composed, ascending comma
                          list (default 1,2,3); the kept ones keep their names
     GB_SEARCH_{N}_SOURCE_EVERY  sobbh/mbh/emri cadence in stage N: 0 = no
-                         source moves there (vgb + warm start stay), 1 =
+                         source operators there (vgb + warm start stay), 1 =
                          every iteration; unset = GB_SEARCH_SOURCE_EVERY
     GB_SEARCH_{N}_NOISE_MODE  fixed | interleaved | cycle_end. interleaved =
                          the leading rider + 4 noise slots (the table's stage
@@ -156,12 +156,12 @@ Key env knobs::
     GB_SEARCH_{N}_NUM_REPEAT_PROPOSALS / _INMODEL_GROUP_ITERS /
     _INMODEL_CONVERGE_ITERS  the stage's in-model budget (profile key
                          ``inmodel_budget``, 2026-10-16): the pure in-model
-                         moves' repeats per pass and group window (passes),
-                         the RJ moves' newborn polish window (repeats); set
+                         operators' repeats per pass and group window (passes),
+                         the RJ operators' newborn polish window (repeats); set
                          at EVERY entry of the stage, the other stages run
-                         the moves as built (gb_search_1 untouched)
+                         the operators as built (gb_search_1 untouched)
     --print-recipe / GF_PRINT_RECIPE=1  print the resolved recipe (stages,
-                         stop rules, profiles, noise, source cadence, moves)
+                         stop rules, profiles, noise, source cadence, operators)
                          and exit: no data, no MPI
     STAGE_NOISE_PSD_ONLY=1  the STANDALONE noise stage samples psd ALONE;
                          galfor stays frozen at GALFOR_START_PARAMS (which it
@@ -177,7 +177,7 @@ Key env knobs::
                          bounded by NUM_ITERATIONS
     REMOVE_BRANCHES      comma list of whole branches to drop: gb, galfor,
                          vgb, psd. Removed branches leave the fit, every
-                         stage move list, AND the DEFAULT injection stream
+                         stage operator list, AND the DEFAULT injection stream
                          list ("we will not inject them"). Removing psd
                          (2026-09-14, the TRUTH-INJECTION NULL TEST) also
                          drops both noise stages and the NOISE stream, and

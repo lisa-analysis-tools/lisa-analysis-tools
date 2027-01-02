@@ -1,6 +1,6 @@
 """The checks of lisatools.testing find planted defects, one for each rule, and pass what is right.
 
-Our own moves are checked in test_plugin_contract_own_moves.py.
+Our own operators are checked in test_plugin_contract_own_moves.py.
 """
 
 import contextlib
@@ -16,12 +16,12 @@ from scipy import stats
 
 from lisatools import testing
 from lisatools.domains import TDSettings, TDSignal
-from lisatools.globalfit import FunctionMove, Move, api, branch_view
+from lisatools.globalfit import Operator, api, branch_view
 from lisatools.globalfit.hdfbackend import ModuleSubBackend
-from lisatools.globalfit.moves import GlobalFitMove
+from lisatools.globalfit.moves import FunctionOperator, GlobalFitOperator
 from lisatools.globalfit.moves.walkerfanout import WalkerFanoutMixin
 from lisatools.globalfit.state import GFState, ModuleSubState
-from lisatools.testing import ContractError, check_branch, check_move, check_signal_gen
+from lisatools.testing import ContractError, check_branch, check_operator, check_signal_gen
 from lisatools.utils.exceptions import WaveformDomainError
 from tests._line_fit import DT, GRID, PRIORS, TRUTH, T, blank_fit, line_template
 
@@ -81,11 +81,30 @@ class Wide(Metropolis):
     step = np.array([0.8, 0.25])
 
 
-class FullMove(WalkerFanoutMixin, GlobalFitMove, ErynMove):
-    """The same sampler as a full move that runs on every rank."""
+class Handed(Metropolis):
+    """The same sampler for ``residual=``: its source is in the residual, and it changes nothing but parameters."""
+
+    def log_ratio(self, walker, old, new):
+        return walker.calculate_signal_likelihood({"line": new}) - walker.calculate_signal_likelihood({"line": old})
+
+    def __call__(self, model, state):
+        accepted, x = np.zeros(state.log_like.shape), state.branches["line"].coords[0]
+        for w, walker in enumerate(model.analysis_container_arr):
+            if not model.own_sources["line"][w, 0]:
+                continue
+            old = x[w, 0].copy()
+            new, _ = self.draw(old, model.random)
+            if np.isfinite(log_prior(new)) and np.log(model.random.rand()) < self.log_ratio(walker, old, new):
+                x[w, 0] = new
+                accepted[0, w] = 1
+        return state, accepted
+
+
+class FullOperator(WalkerFanoutMixin, GlobalFitOperator, ErynMove):
+    """The same sampler as a full operator that runs on every rank."""
 
     def __init__(self, sampler, nwalkers):
-        GlobalFitMove.__init__(self, name="full")
+        GlobalFitOperator.__init__(self, name="full")
         ErynMove.__init__(self)
         self.sampler, self.accepted = sampler, np.zeros((1, nwalkers))
 
@@ -98,8 +117,8 @@ class FullMove(WalkerFanoutMixin, GlobalFitMove, ErynMove):
         return new, accepted
 
 
-class Full(Move):
-    def __init__(self, sampler, kind=FullMove):
+class Full(Operator):
+    def __init__(self, sampler, kind=FullOperator):
         super().__init__("full")
         self.sampler, self.kind = sampler, kind
 
@@ -186,6 +205,11 @@ class BranchTest(Checks):
                 report = check_branch("line", fit=self.fit, **{**LINE, **more})
                 self.assertEqual([f.check for f in report.findings if f.status == "ok"], ["template", "prior", "stored"])
 
+    def test_a_fit_with_another_source(self):
+        self.fit.add_branch("second", ndim=2, priors=PRIORS, signal_gen=line_template, injection=[[-22.0, 3.3]],
+                            operators=[])
+        self.assertTrue(check_branch("line", fit=self.fit, **LINE).ok)
+
     def test_the_starting_point(self):
         text = self.broken("prior", check_branch, "line", injection=TRUTH[None, ::-1])
         self.assertIn("is outside the prior", text)
@@ -214,19 +238,19 @@ class BranchTest(Checks):
 class MoveTest(Checks):
     """The rules of one step. Each of these takes a few seconds."""
 
-    def find(self, rule, text, move, **kwargs):
-        self.assertIn(text, self.broken(rule, check_move, move, "line", **{"samples": False, **kwargs}))
+    def find(self, rule, text, operator, **kwargs):
+        self.assertIn(text, self.broken(rule, check_operator, operator, "line", **{"samples": False, **kwargs}))
 
     def test_a_correct_one(self):
-        report = check_move(Full(Metropolis()), "line", fit=self.fit, **LINE)
+        report = check_operator(Full(Metropolis()), "line", fit=self.fit, **LINE)
         self.assertEqual({f.check for f in report.findings if f.status == "ok"},
                          set(api.RULES) - {"template", "prior", "stored"}, str(report))
         self.assertEqual(report.not_run(), [])
 
-    def test_an_error_in_the_move(self):
+    def test_an_error_in_the_operator(self):
         self.find("residual", "stopped with ZeroDivisionError", lambda model, state: 1 / 0)
 
-    def test_a_move_that_does_not_move(self):
+    def test_an_operator_that_does_not_move(self):
         self.find("residual", "No walker moved", lambda model, state: None)
 
     # -- residual and numbers ------------------------------------------------------------
@@ -249,7 +273,7 @@ class MoveTest(Checks):
         self.find("residual", "is not the data minus the templates", defect)
 
     def test_a_log_likelihood_that_is_not_brought_up_to_date(self):
-        class Defect(FullMove):
+        class Defect(FullOperator):
             def propose_local(self, model, state):
                 return self.sampler(model, GFState(state, copy=True))
 
@@ -276,12 +300,12 @@ class MoveTest(Checks):
                 return super().__call__(model, state)
 
         self.find("own branches", "changed the branch 'check_neighbour'", Defect())
-        report = check_move(Defect(), "line", fit=self.fit, also_changes=["check_neighbour"], samples=False, **LINE)
+        report = check_operator(Defect(), "line", fit=self.fit, also_changes=["check_neighbour"], samples=False, **LINE)
         self.assertTrue(report.ok)
 
     # -- restart -------------------------------------------------------------------------
 
-    def test_a_step_size_that_only_the_move_knows(self):
+    def test_a_step_size_that_only_the_operator_knows(self):
         class Defect(Metropolis):
             def __call__(self, model, state):
                 self.step = 0.9 * self.step
@@ -306,8 +330,8 @@ class MoveTest(Checks):
                 with view.conditional_residual(0):
                     return super().log_ratio(view, 0, old, new)
 
-        for move in (Defect(), Full(Defect())):
-            self.find(["walkers", "ranks"], "in another order", move)
+        for operator in (Defect(), Full(Defect())):
+            self.find(["walkers", "ranks"], "in another order", operator)
 
     def test_a_number_from_all_walkers(self):
         # the mean over the walkers does not depend on their order, but on a rank there is one
@@ -316,12 +340,12 @@ class MoveTest(Checks):
                 self.step = Metropolis.step * (1 + np.ptp(state.branches["line"].coords[0, :, 0, 0]) / 1e-2)
                 return super().__call__(model, state)
 
-        for move in (Defect(), Full(Defect())):
-            self.find("ranks", "4 ranks with one walker each do not give", move)
+        for operator in (Defect(), Full(Defect())):
+            self.find("ranks", "4 ranks with one walker each do not give", operator)
 
     def test_what_cannot_be_checked_says_so(self):
-        def report(move, **kwargs):
-            return check_move(move, "line", fit=self.fit, samples=False, **{**LINE, **kwargs})
+        def report(operator, **kwargs):
+            return check_operator(operator, "line", fit=self.fit, samples=False, **{**LINE, **kwargs})
 
         class Numpys(Metropolis):
             def draw(self, old, random):
@@ -334,7 +358,7 @@ class MoveTest(Checks):
                 return super().draw(old, random)
 
         self.assertEqual(report(Metropolis()).not_run(), ["no data", "data"])
-        looks = report(FunctionMove(Metropolis(), name="looks", on="head"))
+        looks = report(FunctionOperator(Metropolis(), name="looks", on="head"))
         self.assertIn("ranks", looks.not_run())
         self.assertIn("somewhere else than model.random", words(report(Numpys())))
         self.assertIn("draws again and again", words(report(Until())))
@@ -367,21 +391,21 @@ class FalseAlarmTest(unittest.TestCase):
 class DistributionTest(Checks):
     """The prior and the posterior come back. Each of these takes 5 to 15 seconds."""
 
-    def find(self, rule, text, move, **kwargs):
+    def find(self, rule, text, operator, **kwargs):
         text = text if isinstance(text, list) else [text]
-        found = self.broken(rule, check_move, move, "line", **{"reads_other_walkers": True, **kwargs})
+        found = self.broken(rule, check_operator, operator, "line", **{"reads_other_walkers": True, **kwargs})
         for part in text:
             self.assertIn(part, found)
 
     def test_correct_ones(self):
         normal = {0: Normal(-21.5, 0.5), 1: PRIORS[1]}
         for priors in (PRIORS, normal):
-            report = check_move(Wide(priors), "line", fit=self.fit, reads_other_walkers=True, **{**LINE, "priors": priors})
+            report = check_operator(Wide(priors), "line", fit=self.fit, reads_other_walkers=True, **{**LINE, "priors": priors})
             self.assertEqual(report.not_run(), ["walkers", "ranks"])
             self.assertNotIn("stays unseen", words(report))
 
     def test_small_steps_are_noted(self):
-        report = check_move(Metropolis(), "line", fit=self.fit, reads_other_walkers=True, **LINE)
+        report = check_operator(Metropolis(), "line", fit=self.fit, reads_other_walkers=True, **LINE)
         self.assertIn("stays unseen", words(report))
 
     def test_steps_that_are_not_as_likely_as_the_step_back(self):
@@ -398,7 +422,7 @@ class DistributionTest(Checks):
                 new, _ = super().draw(old, random)
                 return new, np.log((new[0] + 23.0) / (old[0] + 23.0))
 
-        self.assertTrue(check_move(Right(), "line", fit=self.fit, reads_other_walkers=True, **LINE).ok)
+        self.assertTrue(check_operator(Right(), "line", fit=self.fit, reads_other_walkers=True, **LINE).ok)
 
     def test_a_step_that_is_drawn_again_at_the_edge(self):
         class Defect(Wide):
@@ -430,7 +454,7 @@ class DistributionTest(Checks):
 
         self.find("no data", "outside the prior", Defect())
 
-    def test_a_move_that_only_climbs(self):
+    def test_an_operator_that_only_climbs(self):
         class Defect(Wide):
             def log_ratio(self, view, w, old, new):
                 change = super().log_ratio(view, w, old, new)
@@ -475,9 +499,88 @@ class DistributionTest(Checks):
             death = 0.5
 
         kwargs = dict(nleaves_max=1, nleaves_min=0, injection=None, own_templates=True)
-        report = check_move(BirthAndDeath(), "line", fit=self.fit, reads_other_walkers=True, **{**LINE, **kwargs})
+        report = check_operator(BirthAndDeath(), "line", fit=self.fit, reads_other_walkers=True, **{**LINE, **kwargs})
         self.assertEqual(report.not_run(), ["walkers", "ranks", "data"])
         self.find("no data", "the number of sources has changed", Defect(), **kwargs)
+
+
+class HandedTest(Checks):
+    """Operators that are added with ``residual=``."""
+
+    def find(self, rule, text, operator, **kwargs):
+        found = self.broken(rule, check_operator, operator, "line", **{"reads_other_walkers": True, **kwargs})
+        for part in text:
+            self.assertIn(part, found)
+
+    def test_correct_ones(self):
+        report = check_operator(Full(Handed()), "line", residual="own", fit=self.fit, **LINE)
+        self.assertEqual(report.not_run(), [])
+        self.assertIn("residual='own'", report.title)
+        self.assertNotIn("twice", words(report))
+        report = check_operator(FunctionOperator(Handed(), residual=["line"]), "line", fit=self.fit, samples=False, **LINE)
+        self.assertEqual(report.not_run(), ["no data", "data"])
+        self.assertIn("residual=['line']", report.title)
+
+    def test_two_branches_in_one_step(self):
+        def both(model, state):
+            names = "line", "second"
+            for w, walker in enumerate(model.analysis_container_arr):
+                old = {name: state.branches[name].coords[0, w, 0].copy() for name in names}
+                new = {name: x + Metropolis.step * model.random.randn(2) for name, x in old.items()}
+                change = walker.calculate_signal_likelihood(new) - walker.calculate_signal_likelihood(old)
+                if all(np.isfinite(log_prior(x)) for x in new.values()) and np.log(model.random.rand()) < change:
+                    for name, x in new.items():
+                        state.branches[name].coords[0, w, 0] = x
+            return state
+
+        kwargs = dict(residual=["line", "second"], starts=50, **LINE)
+        with self.assertRaisesRegex(ValueError, r"not \['second'\]. Give one that has them"):
+            check_operator(both, "line", fit=self.fit, **kwargs)
+        self.fit.add_branch("second", ndim=2, priors=PRIORS, signal_gen=line_template, injection=[[-22.0, 3.3]],
+                            operators=[])
+        report = check_operator(both, "line", fit=self.fit, **kwargs)
+        self.assertEqual(report.not_run(), ["data"])
+        self.assertIn("only 'line', 'second' changed", words(report))
+
+    def test_a_source_that_it_was_not_handed(self):
+        class Defect(Handed):
+            def __call__(self, model, state):
+                state.branches["check_neighbour"].coords[0, :, 0] += 0.1
+                return super().__call__(model, state)
+
+        self.find("own branches", ["did not ask for: branch 'check_neighbour', walker 0"], Defect(), residual="own")
+
+        def strong(state):
+            return state.branches["line"].coords[..., 0] > TRUTH[0]
+
+        def all_of_them(model, state):
+            state.branches["line"].coords[0, :, 0, 1] += 1e-3
+
+        self.find("own branches", ["did not ask for: branch 'line'"], all_of_them, residual=strong)
+
+    def test_its_source_put_back_a_second_time(self):
+        class Defect(Handed):
+            def __call__(self, model, state):
+                for w, walker in enumerate(model.analysis_container_arr):
+                    walker.add_signal_to_data({"line": state.branches["line"].coords[0, w, 0].copy()})
+                return super().__call__(model, state)
+
+        self.find("data", ["it is there twice", "puts back what the fit has put back already"], Defect(), residual="own")
+
+    def test_a_selection_that_loses_its_sources(self):
+        class Steps(Handed):
+            step = Wide.step
+
+        def strong(state):
+            return state.branches["line"].coords[..., 0] > -22.0
+
+        self.find("no data", ["brings it back", "stay_open="], Steps(), residual=strong)
+        report = check_operator(Steps(), "line", fit=self.fit, residual=strong, drift="undo", reads_other_walkers=True, **LINE)
+        self.assertIn("residual=strong", report.title)
+
+    def test_a_wrong_value(self):
+        with self.assertRaisesRegex(ValueError, "For the sources of one branch write"):
+            check_operator(Handed(), "line", residual="line", fit=self.fit, **LINE)
 
 
 class ContractTest(unittest.TestCase):
@@ -488,15 +591,15 @@ class ContractTest(unittest.TestCase):
         self.assertIsInstance(run.model, api.Model)
         self.assertIsInstance(run.state, api.State)
         self.assertIsInstance(fit.line.priors["line"], api.Prior)
-        for entry in fit.recipe.stages[0].moves:
-            self.assertIsInstance(entry, api.MoveEntry)
-            self.assertIsInstance(entry.runtime, api.RuntimeMove)
-        self.assertIsInstance(FullMove(Metropolis(), 4), api.EveryRankMove)
+        for entry in fit.recipe.stages[0].operators:
+            self.assertIsInstance(entry, api.OperatorEntry)
+            self.assertIsInstance(entry.runtime, api.RuntimeOperator)
+        self.assertIsInstance(FullOperator(Metropolis(), 4), api.EveryRankOperator)
         self.assertIsInstance(line_template, api.SignalGen)
         for name in ("likelihood", "add_signal_to_residual", "remove_signal_from_residual", "__len__", "__getitem__"):
             self.assertTrue(callable(getattr(run.model.analysis_container_arr, name)), name)
         declared = set(api.BranchDeclaration.__annotations__)
-        fields = set(type(fit.line).__dataclass_fields__) | {"moves", "sub_state", "sub_backend"}
+        fields = set(type(fit.line).__dataclass_fields__) | {"operators", "sub_state", "sub_backend"}
         self.assertLessEqual(declared, fields)
 
     def test_nothing_is_printed_or_left(self):

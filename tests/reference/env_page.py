@@ -42,7 +42,7 @@ KINDS = {int: "whole number", float: "number", str: "text", bool: "yes or no"}
 USES = {"user": "fit", "cluster": "*for the cluster*", "debug": "*for debugging*", "launcher": "*job script*"}
 #: names of files in which the staged run is put together
 STAGED = ("compose", "settings")
-#: and the files of the moves, which the ready-made fits give their settings
+#: and the files of the operators, which the ready-made fits give their settings
 MOVES = ("addremovemove", "chol_cache", "move", "psdmove", "steps")
 
 
@@ -63,7 +63,7 @@ def _place(place) -> str:
         return when
     if name in STAGED:
         return "in the staged run"
-    return "in a move that you make yourself" if name in MOVES else f"in `{name}`"
+    return "in an operator that you make yourself" if name in MOVES else f"in `{name}`"
 
 
 def _row(entry) -> str:

@@ -1,16 +1,16 @@
 """The contract between the global fit and a plug-in: what each side may rely on.
 
-A plug-in is a *branch* (a kind of source, or a part of the noise), a *move* (a sampler), or both.
-It is plugged in inside the ``propose`` of a move. Anything may be called there: another sampler,
-another package, a GPU. Three things are declared outside, because the fit needs them when the move
+A plug-in is a *branch* (a kind of source, or a part of the noise), an *operator* (it samples), or both.
+It is plugged in inside the ``propose`` of an operator. Anything may be called there: another sampler,
+another package, a GPU. Three things are declared outside, because the fit needs them when the operator
 does not run: how to build a template from stored parameters, the prior, and the numbers that have
 to survive a restart. This module writes that down:
 
 * :data:`RULES`, the rules in words. :mod:`lisatools.testing` checks them one by one.
 * the shapes of the arrays, below, and the types :class:`SignalGen`, :class:`Prior`, :class:`Model`,
-  :class:`Containers`, :class:`State`, :class:`RuntimeMove`, :class:`EveryRankMove`,
-  :class:`MoveEntry` and :class:`BranchDeclaration`. They are for reading and for a type checker.
-  There is nothing to inherit from: any object with these parts will do.
+  :class:`Containers`, :class:`State`, :class:`OperatorFunction`, :class:`RuntimeOperator`,
+  :class:`EveryRankOperator`, :class:`OperatorEntry` and :class:`BranchDeclaration`. They are for reading
+  and for a type checker. There is nothing to inherit from: any object with these parts will do.
 * :data:`CONTRACT_VERSION`.
 
 **Experimental**, like the rest of the global fit: it may change in any release.
@@ -18,7 +18,7 @@ to survive a restart. This module writes that down:
 **Walkers.** A walker is a complete version of the fit, with parameters of every source, a residual
 and a noise model of its own. All branches have the same walkers, and walker ``w`` of one branch
 belongs to walker ``w`` of every other. So every array has an axis for the walkers, also when there
-is one. One walker is allowed. Under several MPI ranks a move is handed the walkers of its rank
+is one. One walker is allowed. Under several MPI ranks an operator is handed the walkers of its rank
 alone, so their number is read from the state and never assumed.
 
 ========================================  ===================================================
@@ -30,29 +30,55 @@ Array                                     Shape
 ``state.log_like``, ``state.log_prior``   ``(ntemps, nwalkers)``
 ``model.analysis_container_arr``          ``nwalkers`` containers: a residual and a noise model
                                           for each walker
-``accepted``, returned by a move          ``(ntemps, nwalkers)``, numbers
+``model.own_sources[name]``               ``(nwalkers, nleaves_max)``, true for a source that is
+                                          back in the residual
+``accepted``, returned by an operator     ``(ntemps, nwalkers)``, numbers
 ========================================  ===================================================
 
 Temperature 0 is the result, and the only one that is subtracted from the data. A branch with
 temperatures of its own keeps them in its sub-state, where row 0 repeats the row of the state.
 
-**What a move may read and write.**
+**The residual that an operator is handed** is the data minus the templates of *all* sources. To work on one
+source, the operator builds its template from the parameters in the state, puts it back, and subtracts the
+new one at the end. :func:`~lisatools.globalfit.branch_view` does this, for one ``source`` at a time. A step
+that changes several sources together asks for them with ``residual=`` of ``fit.add_operator``. The fit
+then puts them back before the step, and ``model.own_sources`` says which they are:
+
+================================  ===========================================================
+``residual=``                     The operator is handed the data minus
+================================  ===========================================================
+``"full"``, the default           everything
+``["line", "other"]``             everything except the sources of these branches
+``"own"``                         everything except the sources of its own ``branch``
+a function of the state           everything except the sources that it picks
+================================  ===========================================================
+
+With the last three, the operator changes parameters and nothing else. It may change or remove the sources
+that it was handed, and add new ones in free places. It does not put back what is back already. After the step
+the fit makes the residual again: the sources that were handed over and are still there are subtracted, and
+so are the new ones. A source that was removed (``inds`` false) is not subtracted.
+
+**What an operator may read and write.**
 
 =============================================  ======  ======================================
 Part                                           Read    Write
 =============================================  ======  ======================================
-``coords`` and ``inds`` of its own branches    yes     yes
+``coords`` and ``inds`` of its own sources     yes     yes
 the sub-states of its own branches             yes     yes
-``state.log_like``, ``state.log_prior``        yes     yes; a function move need not
-residual and noise of its walkers              yes     so that they match the state again
+``state.log_like``, ``state.log_prior``        yes     yes; need not in a function, nor
+                                                       with ``residual=``
+residual of its walkers                        yes     so that it matches the state again; with
+                                                       ``residual=``, as it likes
+noise of its walkers                           yes     so that it matches the state again
 ``model.random``                               yes     by drawing from it
-the other branches and their sub-states        yes     no
+``model.own_sources``                          yes     no
+the other sources and their sub-states         yes     no
 the prior, the data, the settings of the run   yes     no
 =============================================  ======  ======================================
 
-A move may have several branches of its own, and of any kind: signal and noise may change together
-in one step. The names of the branches with sub-states are in ``fanout_branches`` of a move that
-runs on every rank.
+Its own sources are those that it was handed, or with the full residual those of its own branches. There may
+be several branches, of any kind: signal and noise may change together in one step. The names of the
+branches with sub-states are in ``fanout_branches`` of an operator that runs on every rank.
 
 **Memory.** With many sources and walkers, the arrays of full size decide whether a run fits on its
 GPU. So for each walker the fit keeps one residual and one noise model, and not the template of each
@@ -86,13 +112,13 @@ __all__ = [
     "RULES",
     "BranchDeclaration",
     "Containers",
-    "EveryRankMove",
+    "EveryRankOperator",
     "Model",
-    "MoveEntry",
-    "MoveFunction",
+    "OperatorEntry",
+    "OperatorFunction",
     "Prior",
     "Residual",
-    "RuntimeMove",
+    "RuntimeOperator",
     "SignalGen",
     "State",
     "Template",
@@ -112,18 +138,20 @@ RULES: typing.Dict[str, str] = {
     "stored": "The fit can rebuild the branch from its file: the residual from the parameters, and "
               "a sub-state from the arrays that it declares.",
     "residual": "After a step, the residual of every walker is the data minus the templates of the "
-                "parameters in the state, and its noise is the one of the noise parameters there.",
+                "sources in the state, and its noise is the one of the noise parameters there. A source "
+                "that was removed (inds false) is not subtracted.",
     "numbers": "After a step, state.log_like is the log-likelihood of the residuals, and row 0 of a "
                "sub-state is the row of the state.",
-    "own branches": "A move changes the branches that it names as its own, and no other.",
-    "restart": "What a move needs for its next step is in the state, and its random numbers come from "
+    "own branches": "An operator changes the branches that it names as its own, and no other. With residual= it "
+                    "changes, of the sources that were there, only those that it was handed.",
+    "restart": "What an operator needs for its next step is in the state, and its random numbers come from "
                "model.random. So a run that is loaded from its file goes on as if it had not stopped.",
     "walkers": "A walker is updated with its own residual and its own noise. So the order of the "
                "walkers makes no difference.",
-    "ranks": "A move works on the walkers that it is handed, be it one. So four ranks with one walker "
+    "ranks": "An operator works on the walkers that it is handed, be it one. So four ranks with one walker "
              "each do what one process does with four.",
-    "no data": "When the data say nothing, the move samples the prior.",
-    "data": "With data, the move samples the posterior: it leaves a walker that is distributed like "
+    "no data": "When the data say nothing, the operator samples the prior.",
+    "data": "With data, the operator samples the posterior: it leaves a walker that is distributed like "
             "the posterior distributed like the posterior.",
 }
 
@@ -188,7 +216,7 @@ class BranchDeclaration(typing.TypedDict, total=False):
     injection: typing.Any
     nleaves_max: int
     nleaves_min: int
-    moves: typing.Sequence[typing.Any]
+    operators: typing.Sequence[typing.Any]
     #: class of the numbers that survive a restart (:class:`~lisatools.globalfit.state.ModuleSubState`),
     #: and the class that stores them (:class:`~lisatools.globalfit.hdfbackend.ModuleSubBackend`)
     sub_state: typing.Any
@@ -198,12 +226,12 @@ class BranchDeclaration(typing.TypedDict, total=False):
     ntemps: int
 
 
-class MoveFunction(typing.Protocol):
-    """The simplest move: ``fn(model, state)``.
+class OperatorFunction(typing.Protocol):
+    """The simplest operator: ``fn(model, state)``.
 
     It returns ``(state, accepted)``, or the state alone, or ``None`` for the state that it was given.
-    The log-likelihood and the log-prior in the state are brought up to date after it. It runs in
-    one process; under several MPI ranks it would see the walkers of the first rank alone.
+    The log-likelihood and the log-prior in the state are brought up to date after it. Under several
+    MPI ranks it is called on every rank, and ``model`` and ``state`` hold the walkers of this rank.
     """
 
     def __call__(
@@ -212,35 +240,36 @@ class MoveFunction(typing.Protocol):
 
 
 @typing.runtime_checkable
-class RuntimeMove(typing.Protocol):
-    """The object that samples. Derive from ``GlobalFitMove`` and eryn's ``Move`` to get the rest."""
+class RuntimeOperator(typing.Protocol):
+    """The object that samples. Derive from ``GlobalFitOperator`` and eryn's ``Move`` to get the rest."""
 
     def propose(self, model: "Model", state: "State") -> Proposed:
         """One step: the new state, and how often each walker accepted.
 
         When it starts, the residuals match the state, and when it returns, they match the state
-        that it returns. That may be the state that it got, changed in place, or a copy
-        (``GFState(state, copy=True)``).
+        that it returns. With ``residual=``, the sources in ``model.own_sources`` are back in them when it
+        starts, and the fit makes them match afterwards. The state that it returns may be the one that it
+        got, changed in place, or a copy (``GFState(state, copy=True)``).
         """
 
 
 @typing.runtime_checkable
-class EveryRankMove(typing.Protocol):
-    """What a move with ``WalkerFanoutMixin`` provides in place of ``propose``."""
+class EveryRankOperator(typing.Protocol):
+    """What an operator with ``WalkerFanoutMixin`` provides in place of ``propose``."""
 
-    #: the branches whose sub-states the move reads or writes
+    #: the branches whose sub-states the operator reads or writes
     fanout_branches: typing.Optional[typing.Sequence[str]]
 
     def propose_local(self, model: "Model", state: "State") -> Proposed:
-        """:meth:`RuntimeMove.propose` for the walkers of this rank."""
+        """:meth:`RuntimeOperator.propose` for the walkers of this rank."""
 
     def fanout_temperature_controls(self) -> typing.Sequence[typing.Any]:
-        """The temperature ladders that the move adapts; an empty list without any."""
+        """The temperature ladders that the operator adapts; an empty list without any."""
 
 
 @typing.runtime_checkable
-class MoveEntry(typing.Protocol):
-    """The entry of a full move in the recipe: a :class:`~lisatools.globalfit.Move`.
+class OperatorEntry(typing.Protocol):
+    """The entry of a full operator in the recipe: an :class:`~lisatools.globalfit.Operator`.
 
     It is made with the fit, on every rank, and is small: it has to survive ``copy.deepcopy``.
     """
@@ -248,10 +277,10 @@ class MoveEntry(typing.Protocol):
     name: str
     branch: typing.Optional[str]
 
-    def setup(self, ctx: typing.Any) -> typing.Optional[RuntimeMove]:
-        """Build the runtime move, once, when the run is prepared; ``None`` means the entry itself.
+    def setup(self, ctx: typing.Any) -> typing.Optional[RuntimeOperator]:
+        """Build the runtime operator, once, when the run is prepared; ``None`` means the entry itself.
 
-        ``ctx`` is a :class:`~lisatools.globalfit.MoveBuildContext`. Heavy work belongs here.
+        ``ctx`` is a :class:`~lisatools.globalfit.OperatorBuildContext`. Heavy work belongs here.
         """
 
 
@@ -288,7 +317,7 @@ class Containers(typing.Protocol):
 
 @typing.runtime_checkable
 class Model(typing.Protocol):
-    """What a move receives beside the state, and what ``fit.sample()`` yields."""
+    """What an operator receives beside the state, and what ``fit.sample()`` yields."""
 
     @property
     def analysis_container_arr(self) -> Containers:
@@ -297,6 +326,11 @@ class Model(typing.Protocol):
     @property
     def random(self) -> np.random.RandomState:
         """The random numbers of this rank."""
+
+    @property
+    def own_sources(self) -> typing.Mapping[str, np.ndarray]:
+        """``{branch: boolean array (nwalkers, nleaves_max)}``: the sources that are back in the residual during
+        this step, as they were when it began. Empty with the full residual, the default."""
 
 
 @typing.runtime_checkable
