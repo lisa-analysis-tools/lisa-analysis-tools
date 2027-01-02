@@ -54,33 +54,33 @@ def _describe_move(m) -> str:
 
 
 def _describe_noise(st) -> str:
-    names = [m.name for m in st.moves]
-    gate = [m for m in st.moves if isinstance(m, GatedNoiseSearch)]
-    end = [m for m in st.moves if isinstance(m, JointMaxLogLSearch)
+    names = [m.name for m in st.operators]
+    gate = [m for m in st.operators if isinstance(m, GatedNoiseSearch)]
+    end = [m for m in st.operators if isinstance(m, JointMaxLogLSearch)
            and getattr(m, "restart_each_propose", False)]
     slots = [n for n in names if n.startswith("noise_joint_search_")]
     if gate:
         return "SAMPLED: ONE galfor-ratchet gate at the head of the cycle (GALFOR_RATCHET=1)"
     if end:
-        where = "LAST" if st.moves[-1] is end[-1] else "NOT last (!)"
+        where = "LAST" if st.operators[-1] is end[-1] else "NOT last (!)"
         return (f"SAMPLED at the END of the cycle: ONE {'+'.join(end[0].inner_names)} "
-                f"search to convergence ({where} in the move list); no rider, no slots")
+                f"search to convergence ({where} in the operator list); no rider, no slots")
     if "noise_vgb_joint_search" in names or slots:
         return (f"SAMPLED, interleaved: leading psd+galfor+vgb rider + {len(slots)} "
-                f"noise convergence slot(s) after the in-model moves")
+                f"noise convergence slot(s) after the in-model operators")
     pe = [n for n in names if n in ("psd_pe", "galfor_pe")]
     if pe:
-        return f"SAMPLED by the PE moves {pe}"
+        return f"SAMPLED by the PE operators {pe}"
     if st.kind == "search":
-        return "the stage's own joint max-lnL search (see moves)"
-    return "FIXED (no psd/galfor move: held where the last noise stage / start pin left it)"
+        return "the stage's own joint max-lnL search (see operators)"
+    return "FIXED (no psd/galfor operator: held where the last noise stage / start pin left it)"
 
 
 def _describe_sources(st) -> str:
-    ev = {m.name: int(getattr(m, "every", 1) or 1) for m in st.moves
+    ev = {m.name: int(getattr(m, "every", 1) or 1) for m in st.operators
           if m.name in _SOURCE_MOVES}
     if not ev:
-        return "none (no sobbh/mbh/emri move in this stage)"
+        return "none (no sobbh/mbh/emri operator in this stage)"
     if len(set(ev.values())) == 1:
         e = next(iter(ev.values()))
         return (f"{'/'.join(ev)} " + ("EVERY iteration" if e == 1
@@ -90,7 +90,7 @@ def _describe_sources(st) -> str:
 
 def _describe_source_search_stop(st) -> str:
     """The fixed-dim source seed's plateau rule, resolved, with its knobs."""
-    m = next(mv for mv in st.moves if isinstance(mv, JointMaxLogLSearch))
+    m = next(mv for mv in st.operators if isinstance(mv, JointMaxLogLSearch))
     if m.num_checks is not None:
         checks, ck = m.num_checks, f"SOURCE_SEARCH_CHECKS={m.num_checks}"
     else:
@@ -121,12 +121,12 @@ def _describe_source_search_stop(st) -> str:
 
 
 def _describe_pe_fstat(st) -> str:
-    """A PE stage's F-stat birth moves: what each fits, its cadence and floor,
+    """A PE stage's F-stat birth operators: what each fits, its cadence and floor,
     and its share of the PE RJ draw (ruling 2026-10-12), resolved."""
     from lisatools.globalfit.moves.globalfitmove import pe_rj_fstat_residual_split
     from lisatools.globalfit.recipe import PE_FSTAT_RESIDUAL_MOVE, pe_fstat_move_config
 
-    names = [m.name for m in st.moves]
+    names = [m.name for m in st.operators]
     f_tot = float(read_env("GB_PE_RJ_FSTAT_FRACTION"))
     split = pe_rj_fstat_residual_split()
     both = "rj_fstat_pe" in names and PE_FSTAT_RESIDUAL_MOVE in names
@@ -184,7 +184,7 @@ def _describe_stop(st) -> str:
     if st.kind == "search" and st.name == "source_search":
         return _describe_source_search_stop(st)
     if st.kind == "search":
-        return "the joint max-lnL plateau inside the stage's move (done on its first check)"
+        return "the joint max-lnL plateau inside the stage's operator (done on its first check)"
     if st.kind == "rj":
         return f"nleaves plateau (convergence_iter={kw.get('convergence_iter')})"
     return "?"
@@ -196,7 +196,7 @@ def describe_recipe(fit) -> str:
     Per stage, in order: name, kind, stop rule, the search profile (opt_snr,
     peak_min_snr, phase_maximize, prior_births, reset flags), the valves,
     whether the noise is sampled and how, the sobbh/mbh/emri cadence, the PE
-    declarations, and the move list in execution order. Read off
+    declarations, and the operator list in execution order. Read off
     ``fit.recipe`` itself, never re-derived from the knobs.
     """
     stages = list(fit.recipe.stages)
@@ -231,16 +231,16 @@ def describe_recipe(fit) -> str:
             lines.append(f"  sources:  {_describe_sources(st)}")
         elif st.kind == "search":
             # a joint max-lnL search stage: read what its search WRAPS
-            inner = {n for m in st.moves for n in (getattr(m, "inner_names", ()) or ())}
+            inner = {n for m in st.operators for n in (getattr(m, "inner_names", ()) or ())}
             lines.append("  noise:    " + (
                 "SAMPLED inside the stage's joint max-lnL search"
                 if inner & {"psd_pe", "galfor_pe"} else
-                "FIXED (no psd/galfor move: held at the start pin "
+                "FIXED (no psd/galfor operator: held at the start pin "
                 "PSD_START_PARAMS/GALFOR_START_PARAMS or where the last noise stage left it)"))
             src = [n for n in _SOURCE_MOVES if n in inner]
             lines.append("  sources:  " + (
                 f"{'/'.join(src)} inside the joint max-lnL search, EVERY round"
-                if src else "none (no sobbh/mbh/emri move in this stage)"))
+                if src else "none (no sobbh/mbh/emri operator in this stage)"))
         if kw.get("ratchet") is not None:
             lines.append(f"  ratchet:  {kw['ratchet']}")
         if st.kind in ("pe", "replica_pe"):
@@ -253,7 +253,7 @@ def describe_recipe(fit) -> str:
         lines.append(
             "  combine:  " + (" ".join(f"{k}={ck[k]}" for k in sorted(ck))
                               or "(GFCombineMove defaults)"))
-        lines.append(f"  moves ({len(st.moves)}):")
-        for j, m in enumerate(st.moves, 1):
+        lines.append(f"  operators ({len(st.operators)}):")
+        for j, m in enumerate(st.operators, 1):
             lines.append(f"      {j:2d}. {_describe_move(m)}")
     return "\n".join(lines)
