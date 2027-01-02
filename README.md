@@ -75,6 +75,8 @@ Questions, bugs and ideas: open an
 and [Known issues](https://lisa-analysis-tools.github.io/lisa-analysis-tools/about/known_issues.html)
 may already have the answer. If you want to change something, read
 [CONTRIBUTING.md](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/CONTRIBUTING.md).
+Who decides what, and how you can take on a part, is in [GOVERNANCE.md](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/GOVERNANCE.md), a draft for
+your comments. There is a [code of conduct](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/CODE_OF_CONDUCT.md).
 The people who made this package are in
 [CONTRIBUTORS.md](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/CONTRIBUTORS.md).
 
