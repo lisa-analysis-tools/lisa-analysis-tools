@@ -135,7 +135,7 @@ The samples are the same for all three. With the switch on,
 - the store keeps the seconds of each move with the row, about 100 bytes per iteration::
 
       run = lisatools.open_store(path)
-      run.seconds_per_move().mean()
+      run.seconds_per_operator().mean()
 
 The log lines ``[GB_TIMING]`` and ``[PSD_TIMING]``, with the parts of a single proposal, are always there;
 ``"exact"`` makes them exact as well. In your own code, ``with stage("name"):`` from
