@@ -102,8 +102,10 @@ level, each with a `setup(ctx)` hook run at materialization; a plain
 `fn(model, state)` function wraps as a `FunctionOperator`, and `fit.add_branch`
 takes plain branch info — no Settings class needed for simple modules, and no
 operator either: `SliceMove` is the default). Operators were called moves before
-2.0.0b1; the old names still work. `branch_view` (`globalfit/branchview.py`)
-is what a function uses to sample one branch.
+2.0.0b1; the old names still work. An operator gets the data minus everything. `branch_view`
+(`globalfit/branchview.py`) is what it uses to sample one source, or one branch. For a step in several sources
+together, `residual=` of `add_operator` has them put back for the whole call (`OwnResidual` there, `SubBand` in
+`globalfit/subbands.py`).
 `.build()` → `GlobalFitSetup` (formerly `CurrentInfoGlobalFit`, still an alias);
 `GlobalFit(curr, comm).run_global_fit()`, or single-process
 `for model, state in fit.sample(...)` (the generator run mode). `fit.prepare()`
@@ -298,7 +300,8 @@ templated kernels.
   branches temper on the engine ladder). "The sub-state IS the schema": a
   sub-state's setup methods + name lists define its datasets; no Spec layer.
   Cold-row agreement is checked at every stage entry (`GF_SUBSTATE_CHECK=0`
-  disables). Pre-rework files cannot be resumed (clean break).
+  disables). `GF_RESIDUAL_CHECK=1` compares the residuals with the parameters
+  after every function operator (slow, off by default). Pre-rework files cannot be resumed (clean break).
 - **`gbspecialstretch.py`** — GB/VGB special moves. One-walker replica mode
   (`layout.replica_mode`): static per-rank band ranges (`replica_band_ranges`,
   `_owned_rows_mask`), a per-unit cold-chain delta ledger (`_ledger_*`), a

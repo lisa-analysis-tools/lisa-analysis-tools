@@ -12,6 +12,8 @@ User-facing recipe-layer API (one concept per level, each with a required
   callable).
 * :func:`branch_view` — what a function needs to sample one branch: the residual
   without it, the noise, the parameters, and ``commit`` for the new ones.
+* :class:`SubBand`, :class:`SubBands` — pick the sources in a range of one parameter for an
+  operator.
 * :class:`Stage` — one phase of the recipe (its operators run together).
 * :class:`Recipe` — the declarative stage list AND the runtime step engine,
   one object (``fit.recipe`` is literally what runs).
@@ -54,6 +56,7 @@ from .moves import (
     OperatorBuildContext,
 )
 from .recipe import Recipe, Stage
+from .subbands import SubBand, SubBands
 
 __all__ = [
     "FunctionMove",
@@ -64,6 +67,8 @@ __all__ = [
     "OperatorBuildContext",
     "Recipe",
     "Stage",
+    "SubBand",
+    "SubBands",
     "branch_view",
 ]
 

@@ -56,7 +56,12 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   `fit.add_branch("mine", ndim=..., priors=..., signal_gen=...)`. The default operator `SliceMove`
   samples it. (#115)
 - `branch_view` gives your own sampler the residual, the noise and the parameters of one kind of
-  source. (#115)
+  source, or of one source: `view.conditional_residual(w, source=i)` puts back only this one. It also works for the
+  black holes, EMRIs and stellar-mass binaries of the ready-made fits. (#115)
+- A step that changes several sources together: `fit.add_operator(my_operator, residual=["mine", "other"])`.
+  lisatools puts them back into the residual before the call, and computes it again from the parameters that come
+  back. `residual` can also be `"own"` or a function that picks sources (`SubBand` is a ready-made one for a range
+  of one parameter). The default is the data minus everything, as before.
 - `fit.prepare()` loads the data and makes the residuals. You can change them before
   `run.sample(...)`. (#115)
 - `lisatools.open_store("my_run.h5")` reads the output of a fit: samples as tables with named columns,
@@ -152,6 +157,7 @@ These lines concern things that were never in a released version.
 
 **Changed**
 
+- After `view.commit`, the residual stays without the branch until the end of the `with` block of the view.
 - **What a stage runs is called an operator now, not a move.** An *operator* receives the state and the
   residuals and generates the next state; a *move* is one proposal of a sampler inside it. The names are
   `Operator`, `FunctionOperator`, `GlobalFitOperator`, `OperatorBuildContext`, `fit.add_operator(...)`,

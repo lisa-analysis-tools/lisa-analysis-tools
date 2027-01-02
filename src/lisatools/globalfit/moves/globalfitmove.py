@@ -51,6 +51,7 @@ import numpy as np
 from eryn.moves import CombineMove
 
 from .._oldnames import old_argument
+from ..branchview import OwnResidual
 
 logger = logging.getLogger(__name__)
 
@@ -306,6 +307,14 @@ class Operator:
         self.every = every
         self._runtime = None
 
+    #: Which sources are back in the residual when ``propose`` of an operator of your own is called: the argument
+    #: ``residual`` of ``fit.add_operator``, see
+    #: :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`. ``None`` is ``"full"``: none.
+    #: A class can set it, also as a method ``residual(self, state)`` that picks sources.
+    residual = None
+    #: The arguments of the same names of ``fit.add_operator``.
+    drift, stay_open, keep_templates = "keep", None, True
+
     @property
     def is_stock(self) -> bool:
         """True when this operator resolves through the stock-name lookup (base ``setup``)."""
@@ -370,7 +379,38 @@ class Operator:
         if runtime is None:
             runtime = self
         self._runtime = runtime
+        self._hand_over_own_sources(ctx, runtime)
         return runtime
+
+    def _hand_over_own_sources(self, ctx, runtime):
+        """Have lisatools put sources back into the residual for an operator that asks for it, whenever it runs.
+
+        A :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator` around its ``propose`` does it. It is
+        noted on ``runtime`` as ``gf_service``, and :func:`run_operator` uses it.
+        """
+        from .functionmove import FunctionOperator
+        from .walkerfanout import WalkerFanoutMixin
+
+        if isinstance(runtime, FunctionOperator) or not hasattr(runtime, "propose"):
+            return
+        vars(runtime).pop("gf_service", None)  # of an earlier run
+        asked = self.residual if self.residual is not None else getattr(runtime, "residual", None)
+        if asked is None or (isinstance(asked, str) and asked == "full"):
+            return
+        if _does_its_own_bookkeeping(runtime):
+            if self.residual is None:  # an attribute of its own that is called residual
+                return
+            raise ValueError(
+                f"Operator {self.name!r} is a ready-made one ({type(runtime).__name__}). It does its own "
+                "bookkeeping of the residual and cannot be given residual=.")
+        every_rank = isinstance(runtime, WalkerFanoutMixin)
+        service = FunctionOperator(
+            runtime.propose_local if every_rank else runtime.propose, name=self.name,
+            branch=self.branch or getattr(runtime, "branch", None) or getattr(runtime, "branch_name", None),
+            residual=asked, drift=self.drift, stay_open=self.stay_open, keep_templates=self.keep_templates)
+        service.every_rank = every_rank
+        service.setup(ctx)
+        runtime.gf_service = service
 
     @property
     def runtime(self):
@@ -380,6 +420,7 @@ class Operator:
     def __getstate__(self):
         state = self.__dict__.copy()
         state["_runtime"] = None
+        state.pop("gf_service", None)
         return state
 
     def __repr__(self):
@@ -391,6 +432,30 @@ class Operator:
 
 #: The name of :class:`Operator` before 2.0.0b1.
 Move = Operator
+
+
+def _does_its_own_bookkeeping(runtime) -> bool:
+    """Whether ``runtime`` is an operator of lisatools or eryn, or inherits from one.
+
+    These change the residual themselves. The base classes that are made for operators of your own do not count:
+    :class:`Operator`, :class:`GlobalFitOperator` and the walker fan-out.
+    """
+    from .._oldnames import OldMethodNames
+    from .walkerfanout import WalkerFanoutMixin
+
+    classes = type(runtime).__mro__
+    if any(c.__module__.startswith("lisatools.") for c in classes
+           if c not in (Operator, GlobalFitOperator, WalkerFanoutMixin, OldMethodNames)):
+        return True
+    return next(c for c in classes if "propose" in vars(c)).__module__.startswith("eryn.")
+
+
+def run_operator(operator, model, state):
+    """``operator.propose(model, state)``, for an operator of a user with its own sources in the residual."""
+    service = getattr(operator, "__dict__", {}).get("gf_service")
+    if service is None or service.every_rank:  # then every rank does it, see WalkerFanoutMixin
+        return operator.propose(model, state)
+    return service.propose(model, state)
 
 
 class _RuntimeOperator(Operator):
@@ -444,6 +509,8 @@ class GlobalFitOperator:
       samples, :meth:`_sync_cold_row` mirrors the sub-state's row 0 back into
       the main state after a write, and :meth:`_check_substate_consistency`
       verifies the two agree (``GF_SUBSTATE_CHECK``);
+    * :meth:`own_residual`, the residual in which the operator's own sources are still
+      present, for a class of your own;
     * :meth:`gf_serve`, the multi-rank fan-out hook (the base raises; the
       walker fan-out mixin and the GB operators override it);
     * :meth:`set_debug`, the uniform operator / stage debug switch.
@@ -511,6 +578,49 @@ class GlobalFitOperator:
         sub = sub_states.get(name)
         if sub is not None and getattr(sub, "tempered_initialized", False):
             sub.sync_cold_row(state, name)
+
+    def own_residual(self, model, state, residual="own", *, drift="keep", stay_open=None,
+                     keep_templates=True):
+        """Have several of your sources back in the residual for a part of ``propose``, to change them together.
+
+        For the whole of ``propose`` use ``fit.add_operator(..., residual=...)``, see
+        :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`. For one source at a time use
+        :func:`~lisatools.globalfit.branchview.branch_view`, which builds no template of the others.
+        Inside the block you change parameters, and nothing else::
+
+            def propose(self, model, state):
+                with self.own_residual(model, state, ["line"]) as own:
+                    state, own.accepted = self.step(own.model, state)
+                    own.state = state             # only needed if it is another object
+                return own.state, own.accepted
+
+        lisatools builds the templates of your sources from the parameters in ``state``, and adds
+        them to the residuals. At the end of the block it computes the residuals again: what
+        they were at the start of the block, minus the templates of the parameters that are in the
+        state then. Inside, the residual is yours to change. Where lisatools has put the same sources back
+        already, the block does nothing. You can open several blocks one after the other, each for other
+        sources. Templates are built for these sources only, not for the rest of the branch.
+
+        Args:
+            model: What ``propose`` receives.
+            state (GFState): What ``propose`` receives.
+            residual: Which sources are put back: ``"own"`` (the branch of this class, its attribute
+                ``branch`` or ``branch_name``), a list of branches, a function of the state that
+                picks sources, or ``"full"``: none, and nothing is done for you.
+            drift (str): For a function that picks sources: ``"keep"`` or ``"undo"`` a step in
+                which sources leave or enter the selection.
+            stay_open (bool): For a function that picks sources: also hand over the sources that this
+                operator has had before.
+            keep_templates (bool): Keep the last templates for the next call. They take the memory of
+                one residual per walker and branch.
+
+        Returns:
+            OwnResidual: The context manager, see :class:`~lisatools.globalfit.branchview.OwnResidual`
+            for its attributes and its errors.
+        """
+        return OwnResidual(
+            model, state, residual, drift=drift, stay_open=stay_open, keep_templates=keep_templates, name=self.name,
+            branch=getattr(self, "branch", None) or getattr(self, "branch_name", None), owner=self)
 
     def _check_substate_consistency(self, state, branch_names=None):
         """Verify main-state cold rows match each sub-state's row 0.
@@ -1377,7 +1487,7 @@ class GFCombineMove(CombineMove, GlobalFitOperator):
                         flush=True,
                     )
                 self._gf_precondition(move, model)
-                state, accepted = move.propose(model, state)
+                state, accepted = run_operator(move, model, state)
                 accepted_out = (
                     accepted.copy() if accepted_out is None
                     else accepted_out + accepted
@@ -1397,7 +1507,7 @@ class GFCombineMove(CombineMove, GlobalFitOperator):
                 print(f"[GF_TIMING] stage={getattr(self, 'gf_stage_name', '?')} "
                       f"random_choice -> {name}", flush=True)
             self._gf_precondition(move, model)
-            return move.propose(model, state)
+            return run_operator(move, model, state)
 
         return self._run_sequence(model, state, self.moves)
 
@@ -1561,7 +1671,7 @@ class GFCombineMove(CombineMove, GlobalFitOperator):
             rss0 = _gf_rss_mb()
             t0 = time.perf_counter()
             self._gf_precondition(move, model)
-            state, accepted = move.propose(model, state)
+            state, accepted = run_operator(move, model, state)
             if sync and "cupy" in sys.modules:
                 try:
                     sys.modules["cupy"].cuda.get_current_stream().synchronize()

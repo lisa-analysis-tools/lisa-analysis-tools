@@ -99,6 +99,7 @@ from ..sources.utils import icrs_to_ecliptic, evolve_galactic_binary
 from ..utils.deprecation import deprecated
 from ..utils.utility import asnumpy
 from ._oldnames import OldMethodNames, old_argument
+from .branchview import check_residual_option
 from .moves import (
     FunctionMove,  # noqa: F401 -- the three old names: launchers import them from here
     FunctionOperator,
@@ -658,23 +659,35 @@ class Recipe(OldMethodNames):
     # -- declarative editing API ------------------------------------------------
 
     @staticmethod
-    def _coerce_move(operator, *, name=None, branch=None, sync_log_like=True) -> Operator:
+    def _coerce_move(operator, *, name=None, branch=None, sync_log_like=True, residual=None,
+                     drift="keep", stay_open=None) -> Operator:
         """Coerce anything operator-like into an :class:`Operator`.
 
         :class:`Operator` -> as-is; ``str`` -> a stock operator; an object with
         ``.propose`` -> a private runtime wrapper (pickle caveat); a plain
         callable -> :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`.
         """
+        check_residual_option("full" if residual is None else residual, drift)
+        if isinstance(operator, str):
+            if residual not in (None, "full"):
+                raise ValueError(
+                    f"{operator!r} is a ready-made operator. It does its own bookkeeping of the residual and "
+                    "cannot be given residual=.")
+            return Operator(operator, branch=branch)
+        if hasattr(operator, "propose") and not isinstance(operator, Operator):
+            operator = _RuntimeOperator(operator, name=name, branch=branch)
         if isinstance(operator, Operator):
             if branch is not None and operator.branch is None:
                 operator.branch = branch
+            given = dict(residual=residual, drift=None if drift == "keep" else drift, stay_open=stay_open)
+            for key, value in given.items():
+                if value is not None:
+                    setattr(operator, key, check_residual_option(value) if key == "residual" else value)
             return operator
-        if isinstance(operator, str):
-            return Operator(operator, branch=branch)
-        if hasattr(operator, "propose"):
-            return _RuntimeOperator(operator, name=name, branch=branch)
         if callable(operator):
-            return FunctionOperator(operator, name=name, branch=branch, sync_log_like=sync_log_like)
+            return FunctionOperator(operator, name=name, branch=branch, sync_log_like=sync_log_like,
+                                    residual="full" if residual is None else residual, drift=drift,
+                                    stay_open=stay_open)
         raise TypeError(
             "add_operator expects an Operator, the name of a stock operator, a constructed "
             f"eryn move, or a plain fn(model, state); got {type(operator).__name__}."
@@ -967,6 +980,9 @@ class Recipe(OldMethodNames):
         name: typing.Optional[str] = None,
         branch: typing.Optional[str] = None,
         sync_log_like: bool = True,
+        residual=None,
+        drift: str = "keep",
+        stay_open: typing.Optional[bool] = None,
     ) -> Operator:
         """Add an operator to the recipe — the single entrance.
 
@@ -996,13 +1012,23 @@ class Recipe(OldMethodNames):
             sync_log_like: Forwarded to
                 :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`
                 for a plain function.
+            residual: For a function or a class of your own: which sources lisatools puts back into
+                the residual for the whole call. ``"full"`` (default): none, it is the data minus
+                everything, and you put back one source at a time (``branch_view``). For a step that
+                changes several sources together: ``"own"`` (those of ``branch``), a list of
+                branches, or a function of the state that picks sources. See
+                :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`.
+            drift: For a ``residual`` that picks sources: ``"keep"`` (default) or
+                ``"undo"`` a step in which sources leave or enter the selection.
+            stay_open: For a ``residual`` that picks sources: also hand over the
+                sources that the operator has had before. Default ``False``.
 
         Returns:
             Operator: The declarative operator as stored in the stage.
 
         Raises:
             TypeError: ``operator`` is none of the accepted kinds.
-            ValueError: More than one position given, several stages and no
+            ValueError: A wrong ``residual``; more than one position given, several stages and no
                 ``stage`` (nor ``before`` / ``after``), the name already present
                 in the target stage, or, with ``stage`` given, a ``before`` /
                 ``after`` operator that is not in that stage.
@@ -1021,7 +1047,8 @@ class Recipe(OldMethodNames):
             ['psd_pe', 'rj_fstat_pe', 'rj_prior_pe']
         """
         operator = self._coerce_move(
-            operator, name=name, branch=branch, sync_log_like=sync_log_like)
+            operator, name=name, branch=branch, sync_log_like=sync_log_like, residual=residual,
+            drift=drift, stay_open=stay_open)
         if sum(x is not None for x in (before, after, index)) > 1:
             raise ValueError("Pass at most one of before=, after=, index=.")
 
@@ -1113,7 +1140,7 @@ class Recipe(OldMethodNames):
         # Every branch appended with plain branch info must actually be
         # adjusted by at least one operator: the default one, if the user named none.
         info_branches = tuple(getattr(ctx.curr, "_info_branches", ()) or ())
-        targeted = {m.branch for st in self.stages for m in st.operators if m.branch is not None}
+        targeted = {name for st in self.stages for op in st.operators for name in _named_branches(op)}
         missing = [b for b in info_branches if b not in targeted]
         without = getattr(ctx.curr, "_default_move_branches", ())
         for name in [b for b in missing if b in without]:
@@ -1165,7 +1192,7 @@ class Recipe(OldMethodNames):
             (combined,) = self.get_step(st.name).moves
             for operator, runtime in zip(st.operators, combined.moves):
                 names = {b for m in iter_move_tree([runtime]) for b in move_branches(m)}
-                names |= {operator.branch} - {None}
+                names |= _named_branches(operator)
                 if not names:
                     return
                 sampled |= names
@@ -2460,6 +2487,12 @@ def iter_move_tree(moves):
             continue
         yield m
         yield from iter_move_tree(getattr(m, "moves", None))
+
+
+def _named_branches(operator) -> set:
+    """The branches that a recipe entry names: its ``branch``, and those in a list ``residual=[...]``."""
+    residual = getattr(operator, "residual", None)
+    return ({operator.branch} | set(residual if isinstance(residual, list) else ())) - {None}
 
 
 def move_branches(move) -> tuple:

@@ -102,10 +102,15 @@ for model, state in run.sample(iterations=100):
     ...
 ```
 
-A function that samples a branch uses `branch_view(model, state, "line")`
-(`globalfit/branchview.py`): the residual without the branch, a likelihood, and
-`commit`, which keeps residual and parameters in step. The how-to page "Three
-ways in" has the full story.
+The residual is the data minus everything. A function that samples a branch uses
+`branch_view(model, state, "line")` (`globalfit/branchview.py`): it puts one source
+back (`source=i`), or the whole branch, computes a likelihood, and `commit` keeps
+residual and parameters in step. Templates are always built from the newest parameters,
+and those of the other sources are not needed. For a step that changes several sources
+together, `residual=` of `add_operator` has them all put back for the whole call: a list of
+branches, `"own"`, or a function of the state that picks sources (`OwnResidual`). It is the same
+for a function and for a class with `propose`. The how-to page "Three ways in" has the
+full story.
 
 Bookkeeping the framework owns for a function operator: acceptance normalization
 and re-syncing `state.log_like` from the residual after each call (opt out

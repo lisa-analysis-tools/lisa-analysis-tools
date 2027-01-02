@@ -1087,7 +1087,8 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
             **kwargs: Forwarded to :meth:`Recipe.add_operator
                 <lisatools.globalfit.recipe.Recipe.add_operator>`: ``stage``,
                 ``before`` / ``after`` (operator names) or ``index``, ``name``,
-                ``branch``, ``sync_log_like``.
+                ``branch``, ``sync_log_like``, and ``residual``, ``drift``, ``stay_open``
+                for an operator that changes several sources together.
 
         Returns:
             Operator: The recipe entry that was added.

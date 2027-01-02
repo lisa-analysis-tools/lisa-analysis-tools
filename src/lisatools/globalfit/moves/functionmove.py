@@ -1,11 +1,12 @@
 """Plain-function global-fit operator: ``fn(model, state)`` wrapped as an Operator.
 
 The simplest way to put your own operator inside a global fit: write a
-function with the signature of an eryn move, store whatever you need in your own
-closure/object, and only touch ``model.analysis_container_arr`` (read the
-residual, adjust it, write it back). The framework owns the bookkeeping —
-acceptance normalization and keeping ``state.log_like`` consistent with the
-residual so HDF5 persistence stays correct.
+function with the signature of an eryn move. It gets the state and the residuals, the data minus the
+templates of all sources. To work on one source, put this one back, with its newest parameters, and subtract
+it again with the new ones: :func:`~lisatools.globalfit.branchview.branch_view` does it. The framework owns the
+rest of the bookkeeping: acceptance normalization, and a ``state.log_like`` and ``state.log_prior`` that match the
+residual, so that what is stored is correct. For a step that changes several sources together,
+``residual=`` has them all put back before the call.
 
 Entry point: :class:`FunctionOperator`. It is created for you whenever a plain
 callable is passed to :meth:`Recipe.add_operator <lisatools.globalfit.recipe.Recipe.add_operator>`
@@ -16,13 +17,19 @@ no function operators; this is user-facing API.
 ``FunctionMove``, the name before 2.0.0b1, is the same class and still works.
 """
 
+import logging
+from types import SimpleNamespace
+
 import numpy as np
 from eryn.moves import Move as ErynMove
 
 from ...utils.utility import asnumpy
+from ..branchview import OwnResidual, check_residual_option
 from .globalfitmove import GlobalFitOperator, Operator, OperatorBuildContext
 
 __all__ = ["FunctionMove", "FunctionOperator"]
+
+logger = logging.getLogger(__name__)
 
 
 class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
@@ -36,22 +43,88 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
     The user contract for ``fn``::
 
         def my_operator(model, state):
-            aca = model.analysis_container_arr   # read residual, adjust, write back
-            return state, None                    # or (new_state, accepted)
+            view = branch_view(model, state, "line")
+            for w in view.walkers:
+                for i, old in enumerate(view.coords(w)):          # one source at a time
+                    with view.conditional_residual(w, source=i):  # only this one is put back
+                        ...
+                        view.commit(w, new, source=i)
+            return state, None                                    # or (new_state, accepted)
 
     ``fn`` may return ``(state, accepted)``, a bare state, or ``None`` (keep
-    the input state); a missing/None ``accepted`` becomes zeros. After each
-    call the framework re-syncs ``state.log_like`` from the residual
-    (``acs.likelihood()``, the run convention) unless ``sync_log_like=False``
-    — this is what keeps the saved chain consistent with whatever ``fn`` did
-    to the residual buffers. It also computes ``state.log_prior`` from the
+    the input state); a missing/None ``accepted`` becomes zeros.
+
+    **What the residual is** (``residual``). ``model.analysis_container_arr`` has the residual of every walker.
+    What is stored and shared between the operators is the data minus *all* templates, and that is what ``fn``
+    gets by default, ``"full"``. The parameters are the record of a source: another operator may have changed them, so a
+    template has to be computed from those in the state. Templates of black holes and EMRIs are
+    expensive. For one source of ``N`` you need two: to put this one back, and to subtract the new one. The
+    other ``N-1`` are not touched. So for sources that you change one after the other, ``"full"`` is right.
+
+    The other values are for a step that changes several sources *together*. lisatools puts them all back before the
+    call, for the whole call, so every likelihood in ``fn`` has to contain the templates of all of them:
+
+    - ``"own"``: all sources of ``branch``;
+    - ``["line", "mbh"]``: all sources of these branches;
+    - ``choose``, a function of the state: the sources that it picks. It returns an
+      array like ``state.branches[branch].inds``, ``True`` for a source that you want to
+      have, or ``{branch: array}`` for several branches.
+
+    Then you change parameters, and nothing else. lisatools builds the templates
+    from the parameters in the state and adds them to the residual. While your function runs, the
+    residual is yours to change. When it returns, lisatools computes it again from the parameters,
+    also for sources that were born or have died (``inds``). When your function raises, residual and
+    parameters are as before. ``model.own_sources`` is ``{branch: boolean array (walkers,
+    sources)}``, the sources that were put back (empty with ``"full"``). A change of any other source is an error.
+
+    **All of this is the same for a class of your own with** ``propose(self, model, state)``. Everything that
+    is said here about the function is true for ``propose``: ``fit.add_operator(MyOperator(...), branch="line",
+    residual=...)``. The class may also set the values itself, as attributes ``residual``, ``drift`` and ``stay_open``,
+    or pick its sources in a method ``residual(self, state)``. In an operator that runs on every rank it is true for
+    ``propose_local``. An operator that inherits from a ready-made one of lisatools or eryn does its
+    own bookkeeping, and cannot be given ``residual=``.
+
+    The answer of ``choose`` at the start is a list of sources, and lisatools goes by this list. It does not
+    need to know why they were picked. While your function runs, a source may change so that ``choose`` would not pick it
+    any more, or be born like that. That is fine: everything that was handed over and is still alive, and everything
+    that was born, is subtracted again, whatever its parameters are then. But your function will not get this source at the
+    next call, so it alone cannot bring it back, and that shifts the posterior. There are four remedies:
+
+    - keep an operator in the stage that changes all sources, and does as much work as this one. Then the
+      shift is negligible;
+    - reject every inner step after which ``choose`` would pick other sources. Then there is none;
+    - ``stay_open=True``: a source that your function has had once is handed over again at every call, until it
+      dies. There is no shift either. It is for an operator that always wants the same kind of
+      sources. One that goes through different ones from call to call would collect them all. After a restart
+      the memory is empty;
+    - ``drift="undo"``: when ``choose`` picks other sources after the step, the step of this walker is undone. No
+      shift.
+
+    ``choose`` must not draw random numbers. :class:`~lisatools.globalfit.subbands.SubBand` is a ready-made one for a
+    range of one parameter.
+
+    Under ``"full"`` what your function leaves in the residual stays there, and it has to match the
+    parameters. ``branch_view`` takes care of it, or you add and subtract the templates yourself. **Such a function goes
+    wrong in the other modes:** if it puts a source back that lisatools has put back already, the source is in the residual
+    twice, and what it accepts is wrong, although the residual is right afterwards. A warning in the log says so when the
+    first change of a residual is a template that is added (``add_signal_to_data``,
+    ``remove_signal_from_residual``, ``signal_operation``). What is written into the array directly is not seen.
+
+    After each call ``state.log_like`` is computed from the residual
+    (``acs.likelihood()``, the run convention) unless ``sync_log_like=False``, and
+    ``state.log_prior`` from the
     priors when every branch of the fit was added with plain branch info; in
     the other fits that number belongs to the noise operator, which stores the
-    prior of the noise there. A function operator does not write any branch
-    sub-state and does not mirror cold rows (``sync_cold_row``): if ``fn``
-    edits a tempered branch it must keep the sub-state's row 0 equal to the
+    prior of the noise there. Your function reads and writes the cold chain. The cold
+    row of a branch's sub-state (black holes, EMRIs) follows. Only under ``"full"`` a function
+    that edits a tempered branch without ``branch_view`` must keep the sub-state's row 0 equal to the
     main state's cold row itself, or the next stage-entry check
     (``GF_SUBSTATE_CHECK``) raises.
+
+    Memory, except with ``"full"``: during the call a copy of every walker's residual, and between the calls
+    one template per walker and branch (``keep_templates``). Each is channels x
+    pixels x 8 bytes in the wavelet domain. ``GF_RESIDUAL_CHECK=1`` compares the residual with
+    the parameters after every call, which is slow.
 
     Picklability: the pre-build fit stays picklable when ``fn`` is a named
     module-level callable (same config rule as everywhere else); the
@@ -67,15 +140,27 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
             :class:`~lisatools.globalfit.moves.globalfitmove.Operator`).
         sync_log_like: Re-sync ``state.log_like`` from the residual after
             each call. Default ``True``.
+        residual (str, list or callable): Which sources are put back into the residual for the whole call,
+            see above. Default ``"full"``: none.
+        drift (str): For a function that picks sources, see above: ``"keep"`` (default) or ``"undo"``.
+        stay_open (bool): For a function that picks sources, see above. Default: the attribute ``stay_open``
+            of that function, if it has one, else ``False``.
+        keep_templates (bool): Keep the last template of each walker and branch between
+            the calls, and use it again when the parameters are bitwise the same. Saves one
+            template per walker and call. Default ``True``.
         **move_kwargs: Forwarded to :class:`eryn.moves.Move` (e.g.
             ``periodic``, ``temperature_control``).
 
     Raises:
         TypeError: ``fn`` is not callable.
+        ValueError: ``residual`` is none of the four values.
 
     Attributes:
         fn (callable): The wrapped function.
         sync_log_like (bool): See ``sync_log_like``.
+        residual, drift, stay_open, keep_templates: See there.
+        own_sources (dict): ``{branch: boolean array (walkers, sources)}``: the sources that the function had at
+            the end of its last call.
         acs: The run's :class:`~lisatools.analysiscontainer.AnalysisContainerArray`,
             set by :meth:`setup` (``None`` before).
         fanout: The run's walker fan-out (``ctx.fanout``; ``None`` single-process).
@@ -89,7 +174,9 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
         see/adjust the cold-chain residual set.
 
         Under several compute ranks a function operator runs on the HEAD only
-        (``run.py`` lists it in its head-only warning): ``fn`` sees the head's
+        (``run.py`` lists it in its head-only warning), where the residuals of the other
+        walkers are not. So only ``"full"`` works there, and the other values raise when the run is
+        prepared: ``fn`` sees the head's
         walker-block ACA, and the log-like re-sync gathers every rank's
         block through ``fanout.gather_likelihood``.
 
@@ -115,6 +202,7 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
             fit.add_branch("line", ndim=2,
                            priors={0: UniformDistribution(0.0, 1.0), 1: UniformDistribution(0.0, 1.0)},
                            operators=[nudge])
+            fit.add_operator(nudge, name="both", residual=["line", "other"])   # a joint step
             fit.add_operator(FunctionOperator(nudge, name="nudge_again", sync_log_like=False),
                          branch="line")
             fit.run()
@@ -128,6 +216,10 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
         branch=None,
         debug=None,
         sync_log_like: bool = True,
+        residual="full",
+        drift: str = "keep",
+        stay_open: bool = None,
+        keep_templates: bool = True,
         **move_kwargs,
     ):
         if not callable(fn):
@@ -138,6 +230,10 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
         ErynMove.__init__(self, **move_kwargs)
         self.fn = fn
         self.sync_log_like = sync_log_like
+        self.residual, self.drift = check_residual_option(residual, drift), drift
+        self.stay_open, self.keep_templates = stay_open, keep_templates
+        self.own_sources = {}
+        self.every_rank = False  # it is around propose_local of an operator that runs on every rank
         self.acs = None
         self.priors = None
 
@@ -146,33 +242,65 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
 
         Stores ``ctx.acs``, ``ctx.ntemps``, ``ctx.nwalkers`` and ``ctx.fanout``
         and, when the sampler shape is known, zeroes ``accepted`` at
-        ``(ntemps, nwalkers)``.
+        ``(ntemps, nwalkers)``. Checks that lisatools can serve ``residual``, and logs what
+        the function will get.
 
         Args:
             ctx: The recipe build context.
 
         Returns:
             None: always (the base :meth:`Operator.materialize` then uses ``self``).
+
+        Raises:
+            ValueError: lisatools cannot build the templates of the sources that ``residual``
+                asks for.
+            RuntimeError: There are several compute ranks, and ``residual`` is not ``"full"``.
         """
         self.acs = ctx.acs
         self.ntemps = ctx.ntemps
         self.nwalkers = ctx.nwalkers
         # multi-rank: the head's ACA holds only its walker block, so the
         # log_like re-sync must gather every rank's block (None single-process)
-        self.fanout = getattr(ctx, "fanout", None)
+        self.fanout = None if self.every_rank else getattr(ctx, "fanout", None)
         if ctx.ntemps is not None and ctx.nwalkers is not None:
             self.accepted = np.zeros((ctx.ntemps, ctx.nwalkers))
         curr = getattr(ctx, "curr", None)
         simple = set(getattr(curr, "_info_branches", None) or ())
         if simple and simple >= set(curr.engine_info.branch_names):
             self.priors = ctx.priors
+        self._check_residual_option(ctx)
         return None  # self IS the runtime operator
+
+    def _check_residual_option(self, ctx):
+        """Say what the operator gets, or why it cannot get it."""
+        own = self.residual
+        if isinstance(own, str) and own == "full":
+            logger.info("Operator %r gets the data minus everything.", self.name)
+            return
+        layout, containers, state = getattr(ctx, "layout", None), ctx.acs, getattr(ctx, "state", None)
+        several = layout is not None and not layout.is_single()
+        if several and not self.every_rank:
+            raise RuntimeError(
+                f"Operator {self.name!r} runs in one process only, which does not hold the residuals of all "
+                "walkers. So residual= does not work here. Use one process and fit.sample(), or an operator that runs "
+                'on every rank (WalkerFanoutMixin), or leave residual= out (residual="full").')
+        if several:
+            state = ctx.state_local
+        sources = OwnResidual(SimpleNamespace(analysis_container_arr=containers), state, own,
+                              branch=self.branch, name=self.name)
+        if containers is not None and state is not None:
+            sources.check()
+        text = (f"that {getattr(own, '__name__', own)} picks" if callable(own) else
+                f"of {', '.join(own if isinstance(own, list) else [self.branch])}")
+        logger.info("Operator %r gets the residual with the sources %s put back.", self.name, text)
 
     def propose(self, model, state):
         """Call ``fn`` and normalize its output to eryn's ``(state, accepted)``.
 
         The ``propose(model, state)`` contract: one call per iteration of the
-        owning stage (from its ``GFCombineMove``). ``fn``'s return is
+        owning stage (from its ``GFCombineMove``). ``fn`` runs inside
+        :meth:`own_residual`, which gives it the residual and makes the one that
+        matches the returned parameters. ``fn``'s return is
         normalized (see the class docstring), then, with ``sync_log_like``,
         ``new_state.log_like[:]`` is overwritten with the per-walker
         likelihood of the current residual, broadcast over every rung. With
@@ -191,16 +319,17 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
             RuntimeError: ``sync_log_like`` is on and no
                 ``AnalysisContainerArray`` is available.
         """
-        out = self.fn(model, state)
-        if isinstance(out, tuple):
-            new_state = out[0] if len(out) > 0 else None
-            accepted = out[1] if len(out) > 1 else None
-        else:
-            new_state, accepted = out, None
-        if new_state is None:
-            new_state = state
-        if accepted is None:
-            accepted = np.zeros_like(np.asarray(state.log_like))
+        with self.own_residual(model, state, self.residual, drift=self.drift, stay_open=self.stay_open,
+                               keep_templates=self.keep_templates) as own:
+            out = self.fn(own.model, state)
+            if isinstance(out, tuple):
+                new_state = out[0] if len(out) > 0 else None
+                accepted = out[1] if len(out) > 1 else None
+            else:
+                new_state, accepted = out, None
+            own.state = state if new_state is None else new_state
+            own.accepted = np.zeros_like(np.asarray(state.log_like)) if accepted is None else accepted
+        new_state, accepted, self.own_sources = own.state, own.accepted, own.sources
         if self.sync_log_like:
             acs = getattr(model, "analysis_container_arr", None)
             if acs is None:

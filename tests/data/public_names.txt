@@ -219,6 +219,8 @@
     OperatorBuildContext
     Recipe
     Stage
+    SubBand
+    SubBands
     branch_view
 [experimental] lisatools.globalfit.hdfbackend
     EMRIHDFBackend

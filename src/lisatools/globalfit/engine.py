@@ -1139,14 +1139,18 @@ class EngineInfo:
 #: :class:`~lisatools.analysiscontainer.AnalysisContainerArray`, the residuals
 #: the moves score against), ``map_fn`` (the pool's ``map`` or the builtin) and
 #: ``random`` (the RNG, a ``numpy.random.RandomState``). Unlike eryn's ``Model``
-#: it carries no likelihood or prior callables.
+#: it carries no likelihood or prior callables. ``own_sources`` says which sources lisatools has left
+#: in the residual for the operator that receives the model: ``{branch: boolean array (walkers,
+#: sources)}``, see :class:`~lisatools.globalfit.branchview.OwnResidual`. It is empty elsewhere.
 GlobalFitInfo = namedtuple(
     "GlobalFitInfo",
     (
         "analysis_container_arr",
         "map_fn",
         "random",
+        "own_sources",
     ),
+    defaults=({},),
 )
 
 
