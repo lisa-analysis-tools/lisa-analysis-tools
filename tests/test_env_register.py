@@ -1,7 +1,9 @@
 """The register of the environment variables is complete, and the code reads through it."""
 
 import ast
+import importlib.util
 import os
+import pathlib
 import re
 import unittest
 import warnings
@@ -234,6 +236,21 @@ class MisspeltTest(unittest.TestCase):
     def test_no_warning_for_what_belongs_to_others_or_is_known(self):
         self.assertEqual(self._warnings(PATH="/bin", GBGPU_X="1", MYBRANCH_START_FACTOR="0", GB_NTEMPS="3",
                                         GF_NUM_ITER="3", GF_SEED_STORE="x", GB_SIGHET_FOLD_MAX_BYTES="5"), [])
+
+    def test_the_variables_of_the_other_packages_are_known(self):
+        """GBGPU and BBHx read some with names like ours. They must not count as misspelt."""
+        pattern = re.compile(r"""(?:environ\.get|infomat_knob|getenv)\(\s*["']([A-Z][A-Z0-9_]+)["']""")
+        for package in ("gbgpu", "bbhx"):
+            spec = importlib.util.find_spec(package)
+            if spec is None:
+                continue
+            read = set()
+            for folder in spec.submodule_search_locations:
+                for file in pathlib.Path(folder).rglob("*"):
+                    if file.suffix in (".py", ".cu", ".cxx", ".cc", ".hh", ".hpp"):
+                        read.update(pattern.findall(file.read_text(errors="ignore")))
+            self.assertEqual({name for name in read if name.startswith(register.PREFIXES)} - set(register._DEFAULTS),
+                             set(), f"{package}: write an entry with package={package!r}")
 
     def test_the_launchers_set_only_known_variables(self):
         folder = os.path.join(env_reads.ROOT, "scripts", "flagship")
