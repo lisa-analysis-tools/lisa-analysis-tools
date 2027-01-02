@@ -1,62 +1,6 @@
 [
  {
-  "name": "1e5early",
-  "run": "python $CODE/mbh_accuracy.py --source 1e5early --orbits esa --out 1e5early.json"
- },
- {
-  "name": "1e5late",
-  "run": "python $CODE/mbh_accuracy.py --source 1e5late --orbits esa --out 1e5late.json"
- },
- {
-  "name": "3e5early",
-  "run": "python $CODE/mbh_accuracy.py --source 3e5early --orbits esa --out 3e5early.json"
- },
- {
-  "name": "3e5late",
-  "run": "python $CODE/mbh_accuracy.py --source 3e5late --orbits esa --out 3e5late.json"
- },
- {
-  "name": "1e6",
-  "run": "python $CODE/mbh_accuracy.py --source 1e6 --orbits esa --out 1e6.json"
- },
- {
-  "name": "1p5e6",
-  "run": "python $CODE/mbh_accuracy.py --source 1p5e6 --orbits esa --out 1p5e6.json --epoch 0.7"
- },
- {
-  "name": "3e6",
-  "run": "python $CODE/mbh_accuracy.py --source 3e6 --orbits esa --out 3e6.json --epoch 0.7"
- },
- {
-  "name": "1e7",
-  "run": "python $CODE/mbh_accuracy.py --source 1e7 --orbits esa --out 1e7.json"
- },
- {
-  "name": "3e5earlyequal",
-  "run": "python $CODE/mbh_accuracy.py --source 3e5early --orbits equal --out 3e5earlyequal.json"
- },
- {
-  "name": "1p5e6equal",
-  "run": "python $CODE/mbh_accuracy.py --source 1p5e6 --orbits equal --out 1p5e6equal.json"
- },
- {
-  "name": "1e7equal",
-  "run": "python $CODE/mbh_accuracy.py --source 1e7 --orbits equal --out 1e7equal.json"
- },
- {
-  "name": "3e5earlylong",
-  "run": "python $CODE/mbh_accuracy.py --source 3e5early --orbits esa --days 180 --merger 150.3 --dt 5 --before 174 --out 3e5earlylong.json"
- },
- {
-  "name": "1e6long",
-  "run": "python $CODE/mbh_accuracy.py --source 1e6 --orbits esa --days 180 --merger 150.3 --dt 5 --before 174 --out 1e6long.json"
- },
- {
-  "name": "3e6long",
-  "run": "python $CODE/mbh_accuracy.py --source 3e6 --orbits esa --days 180 --merger 150.3 --dt 5 --before 174 --out 3e6long.json"
- },
- {
-  "name": "posterior",
-  "run": "python $CODE/mbh_accuracy.py --posterior --days 30 --dt 5 --points 120 --out posterior.json"
+  "name": "test",
+  "run": "T=../LISAanalysistools/tests/test_mbh_paths_accuracy.py; python -m pytest -s -q --durations=6 -p no:cacheprovider $T || true; cp $CODE/waveformbase_repaired.txt $(python -c 'import lisatools.sources.waveformbase as w; print(w.__file__)'); echo REPAIRED; python -m pytest -s -q --durations=6 -p no:cacheprovider $T"
  }
 ]

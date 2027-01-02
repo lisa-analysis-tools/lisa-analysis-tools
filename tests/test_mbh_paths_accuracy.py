@@ -184,42 +184,43 @@ def _path_b(row, t):
                           upsample_t_arr=T0 + t, combine=True))
 
 
+def _row(m1, m2):
+    """A binary behind the Sun: the merger reaches LISA some 480 s after the barycentre of the solar system."""
+    orbits, merger = _data()[0], 25.3 * HOUR + 1.234
+    lisa = np.mean([CubicSpline(orbits.t_base, orbits.x_base[:, i])(T0 + merger) for i in range(3)], axis=0)
+    longitude = np.arctan2(lisa[1], lisa[0]) + np.pi
+    # m1, m2, s1, s2, distance [Mpc], phase, inclination, psi, longitude, latitude, merger [s]
+    return np.array([m1, m2, 0.5, 0.3, 1.0e4, 1.0, np.pi / 3, 0.5, longitude, 0.3, merger])
+
+
 @unittest.skipUnless(_there("jax", "phentax"), "needs jax and phentax")
 class MBHPathsAccuracyTest(unittest.TestCase):
-
-    # m1, m2, s1, s2, distance [Mpc], phase, inclination, psi, longitude, latitude, merger [s]
-    ROW = np.array([1.0e6, 5.0e5, 0.5, 0.3, 1.0e4, 1.0, np.pi / 3, 0.5, 1.5, 0.3, 25.3 * HOUR + 1.234])
+    """1.5e6 solar masses, as in the ready-made synthetic fits; in the last test 1.5e5."""
 
     @classmethod
     def setUpClass(cls):
-        cls.exact = _exact(cls.ROW)
+        cls.row = _row(1.0e6, 5.0e5)
+        cls.exact = _exact(cls.row)
 
     def test_path_a(self):
-        loss = _loss(_path_a(self.ROW), self.exact)
+        loss = _loss(_path_a(self.row), self.exact)
         print(f"A: loss in ln L at SNR 1000: {loss:.1e}")
         self.assertLess(loss, 1e-3)
 
     @unittest.skipUnless(_there("bbhx"), "needs bbhx")
     def test_path_b(self):
-        """Its signal is right, and it is sampled without a low-pass filter."""
-        h = _path_b(self.ROW, np.concatenate([np.arange(N) * DT, _near_merger(self.ROW)[2]]))
-        as_it_is, filtered = _loss(h[:, :N], self.exact), _loss(_filter(h[:, :N], h[:, N:], self.ROW), self.exact)
+        """The signal of B is right here. What it loses, it loses because it samples without a filter."""
+        h = _path_b(self.row, np.concatenate([np.arange(N) * DT, _near_merger(self.row)[2]]))
+        as_it_is, filtered = _loss(h[:, :N], self.exact), _loss(_filter(h[:, :N], h[:, N:], self.row), self.exact)
         print(f"B: loss in ln L at SNR 1000: {as_it_is:.1e}, with a low-pass filter {filtered:.1e}")
         self.assertLess(filtered, 1e-3)
         self.assertLess(as_it_is, 20.0)
 
-    def test_path_a_has_the_merger_of_a_light_binary_behind_the_sun(self):
-        """1.5e5 solar masses. The merger reaches LISA 480 s after the barycentre of the solar system,
-
-        and the waveform ends 370 s after the merger.
-        """
-        row = self.ROW.copy()
-        row[:2] = 1.0e5, 5.0e4
-        orbits = _data()[0]
-        lisa = np.mean([CubicSpline(orbits.t_base, orbits.x_base[:, i])(T0 + row[10]) for i in range(3)], axis=0)
-        row[8] = np.arctan2(lisa[1], lisa[0]) + np.pi
+    def test_path_a_has_the_merger_of_a_light_binary(self):
+        """The waveform ends 370 s after the merger at the barycentre, before LISA has seen the merger."""
+        row = _row(1.0e5, 5.0e4)
         loss = _loss(_path_a(row), _exact(row))
-        print(f"A, 1.5e5 solar masses, behind the Sun: loss in ln L at SNR 1000: {loss:.1e}")
+        print(f"A, 1.5e5 solar masses: loss in ln L at SNR 1000: {loss:.1e}")
         self.assertLess(loss, 100.0)
 
 
