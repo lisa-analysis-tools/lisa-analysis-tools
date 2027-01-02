@@ -20,6 +20,7 @@ from ..domains import (
 from . import row_storage
 from .state import (
     EMRIState,
+    ExternalBlockState,
     GBState,
     GFState,
     MBHState,
@@ -36,8 +37,8 @@ logger = logging.getLogger(__name__)
 logger = getLogger(__name__)
 
 __all__ = [
-    "EMRIHDFBackend", "GBHDFBackend", "GFHDFBackend", "MBHHDFBackend", "ModuleSubBackend",
-    "PerLeafLadderHDFBackend", "SOBBHHDFBackend",
+    "EMRIHDFBackend", "ExternalBlockHDFBackend", "GBHDFBackend", "GFHDFBackend", "MBHHDFBackend",
+    "ModuleSubBackend", "PerLeafLadderHDFBackend", "SOBBHHDFBackend",
 ]
 
 #: on-disk storage-format version written by GFHDFBackend.reset. 2 = the
@@ -1935,6 +1936,12 @@ class PerLeafLadderHDFBackend(ModuleSubBackend):
         of :meth:`get_value`.
         """
         return self.get_value("betas_all", **kwargs)
+
+
+class ExternalBlockHDFBackend(ModuleSubBackend):
+    """Sub-backend of a branch that is sampled by a block of another package."""
+
+    state_class = ExternalBlockState
 
 
 class GBHDFBackend(ModuleSubBackend):

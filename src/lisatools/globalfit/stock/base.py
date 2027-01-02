@@ -946,6 +946,56 @@ class StockGlobalFit(GlobalFitSetup):
         for mv in moves or ():
             self.add_move(mv, stage=stage, branch=name)
 
+    def add_block(self, name: str, block, settings=None, *, stage=None, **options) -> Move:
+        """Add a signal or a noise component that is sampled by a block of another package.
+
+        A block is written for one state, and has a sampler of its own. One that was written for
+        `enchilada <https://github.com/nsgs-analysis-center/enchilada>`_ works without a change.
+        Each walker of the fit gets a state of the block of its own. The page "Use a block written
+        for enchilada" has an example.
+
+        With a noise block, the noise of the fit is the sum over its noise blocks, and nothing else.
+        Add noise blocks before signal blocks: for its first state, a signal block gets the noise of
+        those that came before it.
+
+        Args:
+            name: Name of the branch that gets the parameters of the block, in the state and in the
+                store.
+            block: A class, or a function that makes a block: every walker gets one of its own. Or a
+                block: every walker gets a copy. What to do if it cannot be copied:
+                :class:`~lisatools.globalfit.moves.externalblock.ExternalBlockMove`.
+            settings (dict, optional): Arguments for the class or the function.
+            stage: The stage in which it is sampled. Default: every stage that the recipe has now.
+            **options: ``data_domain``, ``channels``, ``parameters``, ``priors``, ``anchor``,
+                ``walkers_per_visit`` and ``every``: see
+                :class:`~lisatools.globalfit.moves.externalblock.ExternalBlockMove`.
+
+        Returns:
+            ExternalBlockMove: The move, as it is in the recipe.
+
+        Raises:
+            RuntimeError: The fit is built already.
+            ValueError: The fit has a branch or a move with this name.
+
+        Example:
+            .. code-block:: python
+
+                fit = erebor.blank(nwalkers=4, ntemps=1)
+                fit.add_block("sine", SineBlock, dict(name="sine", freq=0.004), data_domain="wdm")
+                for model, state in fit.sample(iterations=100):
+                    print(state.branches["sine"].coords[0, :, 0])
+        """
+        from ..moves import ExternalBlockMove
+
+        if self.built:
+            raise RuntimeError("Add blocks before the fit is built, or call reset_build() first.")
+        if name in self._branch_names:
+            raise ValueError(f"The fit has a branch {name!r} already.")
+        move = ExternalBlockMove(name, block, settings, **options)
+        for each in [stage] if stage is not None else [st.name for st in self.recipe.stages] or [None]:
+            self.add_move(move, stage=each)
+        return move
+
     def _coerce_priors(
         self, name: str, priors, ndim: int, signal_gen=None
     ) -> typing.Dict[str, ProbDistContainer]:
@@ -1361,6 +1411,8 @@ class StockGlobalFit(GlobalFitSetup):
         if force:
             self.reset_build()
         general_setup = self.build_general(force=force)
+        for move in {id(mv): mv for st in self.recipe.stages for mv in st.moves}.values():
+            move.before_build(self, general_setup)
         source_info = self.build_sources(force=False)
         if self.setup_function is None:
             raise ValueError(

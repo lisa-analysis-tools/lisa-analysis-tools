@@ -217,7 +217,8 @@ class BlankGlobalFit(EreborFit):
         Returns:
             BlankGlobalFit: ``self``.
         """
-        if not self._branch_names and not self.built:
+        moves = [move for stage in self.recipe.stages for move in stage.moves]
+        if not (self._branch_names or self.built or any(move.adds_branch for move in moves)):
             # Bare canvas: the engine needs at least one branch and the recipe
             # at least one move — inject the hidden no-op pair so the
             # sample() loop can drive everything itself.

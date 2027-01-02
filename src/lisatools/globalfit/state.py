@@ -1775,6 +1775,46 @@ class ModuleSubState(eryn_State):
         return out
 
 
+class ExternalBlockState(ModuleSubState):
+    """What a branch keeps that is sampled by a block of another package.
+
+    See :class:`~lisatools.globalfit.moves.externalblock.ExternalBlockMove`. In addition to the
+    parameters of each walker:
+
+    Attributes:
+        streams (np.ndarray): ``(nwalkers, 6)`` unsigned integers: the random generator of each
+            walker, a NumPy ``PCG64``, as it was after the last step that was taken over. Zeros: the
+            walker has not started.
+        visits (np.ndarray): ``(nwalkers,)``: how many steps of each walker were taken over.
+        state_from_walker (np.ndarray): ``(nwalkers,)``: the walker whose state this is. Its own
+            number, unless the block is shared: then all have the number of the one that is sampled.
+    """
+
+    own_array_names: tuple = ("streams", "visits", "state_from_walker")
+    tempered_array_names = ModuleSubState.tempered_array_names + own_array_names
+    walker_axes = {**ModuleSubState.walker_axes, **dict.fromkeys(own_array_names, 0)}
+
+    def initialize_tempered(self, ntemps, nwalkers, *args, **kwargs):
+        """See :meth:`ModuleSubState.initialize_tempered`; the arrays above start afresh."""
+        fresh = not self.tempered_initialized
+        super().initialize_tempered(ntemps, nwalkers, *args, **kwargs)
+        if fresh:
+            self.streams = np.zeros((self.nwalkers, 6), dtype=np.uint64)
+            self.visits = np.zeros(self.nwalkers, dtype=np.int64)
+            self.state_from_walker = np.arange(self.nwalkers)
+
+    def storage_arrays(self) -> dict:
+        """The arrays above with those of the base class."""
+        arrays = super().storage_arrays()
+        return {**arrays, **{name: getattr(self, name) for name in self.own_array_names if arrays}}
+
+    def _load_tempered_from_stored(self, arrays):
+        super()._load_tempered_from_stored(arrays)
+        for name in self.own_array_names:
+            if name in arrays:
+                getattr(self, name)[:] = arrays[name][0]
+
+
 class GBState(ModuleSubState):
     """Galactic-binary (GB) sampler state with per-band bookkeeping.
 

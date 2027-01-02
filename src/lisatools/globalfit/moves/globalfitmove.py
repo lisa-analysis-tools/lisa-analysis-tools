@@ -307,6 +307,20 @@ class Move:
         """
         return []
 
+    #: Whether :meth:`before_build` adds a branch to the fit.
+    adds_branch: bool = False
+
+    def before_build(self, fit, general) -> None:
+        """Called by ``fit.build()`` when the data are loaded, before the branches are built.
+
+        For a move that adds the branch that it samples, because what the branch looks like depends
+        on the data. The base class does nothing.
+
+        Args:
+            fit: The :class:`~lisatools.globalfit.stock.base.StockGlobalFit`.
+            general: Its :class:`~lisatools.globalfit.engine.GeneralSetup`, with the data.
+        """
+
     def setup(self, ctx: MoveBuildContext):
         """Build/return the runtime eryn move (``None`` -> ``self`` IS the runtime move).
 

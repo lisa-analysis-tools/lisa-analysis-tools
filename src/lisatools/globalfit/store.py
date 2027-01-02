@@ -46,6 +46,7 @@ from ..sensitivity import (
 from ..utils.optional import optional_import
 from .hdfbackend import (
     EMRIHDFBackend,
+    ExternalBlockHDFBackend,
     GBHDFBackend,
     GFHDFBackend,
     MBHHDFBackend,
@@ -75,7 +76,7 @@ _BLOCK_SIZE = 12_500_000
 
 _SUB_BACKENDS = {cls.__name__: cls for cls in (
     ModuleSubBackend, PerLeafLadderHDFBackend, GBHDFBackend, MBHHDFBackend, EMRIHDFBackend,
-    SOBBHHDFBackend)}
+    SOBBHHDFBackend, ExternalBlockHDFBackend)}
 
 #: For stores that do not record the class.
 _SUB_BACKEND_OF_BRANCH = {

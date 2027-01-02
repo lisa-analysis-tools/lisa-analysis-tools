@@ -24,7 +24,7 @@ import numpy as np
 
 from ..utils.device import device_context
 from ..utils.exceptions import WaveformDomainError
-from .state import EMRIState, GBState, MBHState, SOBBHState
+from .state import EMRIState, ExternalBlockState, GBState, MBHState, SOBBHState
 
 __all__ = ["BranchView", "branch_view"]
 
@@ -61,6 +61,11 @@ def branch_view(model, state, branch: str) -> "BranchView":
             "one to fit.add_branch(..., signal_gen=...). Noise branches have no template."
         )
     sub_state = (getattr(state, "sub_states", None) or {}).get(branch)
+    if isinstance(sub_state, ExternalBlockState):
+        raise ValueError(
+            f"Branch {branch!r} is sampled by a block of another package, which keeps the template "
+            "that it has subtracted. A view would subtract another one."
+        )
     if isinstance(sub_state, (GBState, MBHState, EMRIState, SOBBHState)):
         raise ValueError(
             f"Branch {branch!r} is a stock branch with a {type(sub_state).__name__}, which holds "
