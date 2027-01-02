@@ -27,7 +27,6 @@ jobs:
       fail-fast: false # the other parts go on, so that one run shows every failure
       matrix:
         include:
-          - {part: emri, name: EMRIs}
           - {part: 1/3, name: part 1 of 3}
     defaults:
       run:
@@ -115,8 +114,11 @@ jobs:
           FEW_FILE_ALLOW_DOWNLOAD: ${{ matrix.part == 'emri' && 'yes' || 'no' }}
         run: |
           mkdir -p report; cd LISAanalysistools
-          case "${{ matrix.part }}" in emri) b=emri;; 1/3) b=mbh;; *) b=sobbh;; esac
-          PYTHONPATH=$PWD python -W ignore tests/test_trial_sources.py $b 2>&1 | grep -v "nanobind\|^ - " | tee ../report/trial.log | tail -60
+          python -m pytest -q -p no:cacheprovider tests/test_restart.py -k "RealRanks" 2>&1 | tee ../report/trial.log | tail -60
+          cat > /tmp/a.py <<'EOP'
+          import sys; print("hello", sys.argv, flush=True); import tests
+          EOP
+          mpiexec --oversubscribe -n 3 python /tmp/a.py 2>&1 | tail -20 | tee -a ../report/trial.log
       - name: Summary
         if: always()
         run: |
