@@ -195,4 +195,20 @@ class Orbits {
   void dealloc(){};
 };
 
+// Objects such as Orbits are passed to a kernel by value: `KERNEL_OBJECT Orbits orbits_in`. They then lie in the
+// constant memory of the GPU, and no call needs cudaMalloc, cudaMemcpy and cudaFree. __grid_constant__ keeps one
+// copy for all threads. Without it every thread copies the object to its stack, because its methods need an address.
+// A class with virtual methods cannot be passed: build that object in the kernel.
+#ifdef __CUDACC__
+#define KERNEL_OBJECT const __grid_constant__
+#else
+#define KERNEL_OBJECT const
+#endif
+
+// The address of such an object. The methods are not marked const, but must not change it.
+template <class T>
+CUDA_CALLABLE_MEMBER T* in_place(const T& object) {
+  return const_cast<T*>(&object);
+}
+
 #endif  // __DETECTOR_HPP__
