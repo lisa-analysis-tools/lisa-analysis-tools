@@ -4,7 +4,7 @@ One run makes all steps in one go. The other one stops in the middle, and a new 
 process whose random numbers are somewhere else. Both have to end at the same numbers, to rounding: after a restart
 the residuals are made again, and not with the same last digits.
 
-The checks of lisatools.testing ("restart") do this for every operator with new random numbers after the stop, see
+The check "restart" of lisatools.testing does this for every operator with new random numbers after the stop, see
 test_plugin_contract_own_moves.py. What is kept, and when it may not be used, is tested here too.
 """
 
@@ -16,13 +16,15 @@ import sys
 import tempfile
 import threading
 import unittest
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
 from eryn.moves import EigenAxisMove, StretchMove
 from eryn.utils import TransformContainer
 
-from lisatools.globalfit import Operator
+from lisatools.globalfit import Operator, SubBand
+from lisatools.globalfit.branchview import _open_work, had_for_restart, take_back_had
 from lisatools.globalfit.communication.fakecomm import FakeWorld
 from lisatools.globalfit.communication.ranks import prepare_rank
 from lisatools.globalfit.hdfbackend import GFHDFBackend, PerLeafLadderHDFBackend
@@ -338,6 +340,24 @@ class RecordTest(Runs):
             np.testing.assert_equal((mine.randn(3) == there[1]).all(), same)
 
 
+class SourcesThatWereHandedOverTest(unittest.TestCase):
+    """What an operator with ``stay_open`` has had. test_plugin_contract.py restarts one."""
+
+    def test_there_and_back(self):
+        one, other = SimpleNamespace(), SimpleNamespace()
+        slots, mask = np.array([[0, -1, 2]] * 2), np.array([[True, True, False]] * 2)
+        band = SubBand("line", 3.0, 3.1)
+        first, second = (lambda state: None for _ in range(2))  # with one name
+        _open_work(one).had.update({("a", band): {"line": (slots, mask)}, ("b", first): {"line": (slots, mask)},
+                                    ("c", first): {"line": (slots, mask)}, ("c", second): {"line": (slots, ~mask)}})
+        take_back_had(other, had_for_restart(one))
+        then = _open_work(other).had_then
+        self.assertEqual({name for name, _ in then}, {"a", "b"})  # the two of "c" cannot be told apart
+        who, had = then["a", repr(SubBand("line", 3.0, 3.1))]["line"]
+        np.testing.assert_array_equal(had, [[True, False, False]] * 2)  # the second one was dead
+        np.testing.assert_array_equal(who, [[0, 1, 2]] * 2)
+
+
 class VerificationBinariesTest(unittest.TestCase):
     """What is kept of their operator. test_plugin_contract_binaries.py runs it in a fit."""
 
@@ -448,14 +468,15 @@ class RealRanksTest(Runs):
     def test_the_same_chain(self):
         for name in RANK_FITS:
             with self.subTest(name):
-                last = []
+                last, root = [], os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                env = {**os.environ, "PYTHONPATH": os.pathsep.join(
+                    [root, *filter(None, [os.environ.get("PYTHONPATH")])])}
                 for folder, parts in (("whole", ((12, 1),)), ("parts", ((6, 1), (6, 77)))):
                     folder = self.path(f"{name}_{folder}")
                     for iterations, seed in parts:
                         command = ["mpiexec", "--oversubscribe", "-n", "3", sys.executable, "-W", "ignore",
                                    os.path.abspath(__file__), "rank", name, folder, str(iterations), str(seed)]
-                        done = subprocess.run(command, capture_output=True, text=True, timeout=600,
-                                              cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+                        done = subprocess.run(command, capture_output=True, text=True, timeout=600, cwd=root, env=env)
                         self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-3000:])
                     fit = RANK_FITS[name](folder)
                     fit.build()

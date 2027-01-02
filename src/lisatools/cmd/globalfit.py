@@ -64,7 +64,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "run: 3mo, 6mo, 9mo, 12mo, 18mo or 24mo")
     show = parser.add_mutually_exclusive_group()
     show.add_argument("--print-recipe", action="store_true",
-                      help="print the stages and their moves; needs no data")
+                      help="print the stages and their operators; needs no data")
     show.add_argument("--describe", action="store_true",
                       help="print every setting of the fit; needs no data")
     options = parser.parse_args(argv)

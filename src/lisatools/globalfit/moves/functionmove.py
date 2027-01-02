@@ -95,8 +95,8 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
     - reject every inner step after which ``choose`` would pick other sources. Then there is none;
     - ``stay_open=True``: a source that your function has had once is handed over again at every call, until it
       dies. There is no shift either. It is for an operator that always wants the same kind of
-      sources. One that goes through different ones from call to call would collect them all. After a restart
-      the memory is empty;
+      sources. One that goes through different ones from call to call would collect them all. The store keeps
+      which ones they are, so a restart changes nothing;
     - ``drift="undo"``: when ``choose`` picks other sources after the step, the step of this walker is undone. No
       shift.
 

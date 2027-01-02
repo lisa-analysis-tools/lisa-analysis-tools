@@ -62,7 +62,7 @@ Read in `globalfit/communication/ranks.py`, `globalfit/moves/gb/propose.py`, `gl
 | `GF_ONE_WALKER_REPLICAS` | `1`<br>*1 or 0* | Allow several ranks for a fit with one walker. (*for the cluster*) |
 | `GF_LEGACY_RANK_LAYOUT` | `0`<br>*1 or 0* | The older layout, in which one rank samples with all GPUs. (*for the cluster*) |
 | `GF_LAYOUT_DRY_RUN` | `0`<br>*1 or 0* | Print what each rank would do and stop before the data are loaded. (*for the cluster*) |
-| `MBH_LIKELIHOOD_FANOUT`<br>`EMRI_LIKELIHOOD_FANOUT`<br>`SOBBH_LIKELIHOOD_FANOUT`<br>`PSD_LIKELIHOOD_FANOUT`<br>`GALFOR_LIKELIHOOD_FANOUT`<br>`SGWB_LIKELIHOOD_FANOUT`<br>`GB_LIKELIHOOD_FANOUT`<br>`VGB_LIKELIHOOD_FANOUT` | not set<br>*1 or 0* | With several ranks for the same walkers: share the likelihoods of this branch out to them. Not set: as the move says, which is yes. (*for the cluster*) |
+| `MBH_LIKELIHOOD_FANOUT`<br>`EMRI_LIKELIHOOD_FANOUT`<br>`SOBBH_LIKELIHOOD_FANOUT`<br>`PSD_LIKELIHOOD_FANOUT`<br>`GALFOR_LIKELIHOOD_FANOUT`<br>`SGWB_LIKELIHOOD_FANOUT`<br>`GB_LIKELIHOOD_FANOUT`<br>`VGB_LIKELIHOOD_FANOUT` | not set<br>*1 or 0* | With several ranks for the same walkers: share the likelihoods of this branch out to them. Not set: as the operator says, which is yes. (*for the cluster*) |
 | `GB_PROPOSE_ORCHESTRATE` | `0`<br>*1 or 0* | Send the steps of the galactic binaries through the code for several ranks also when there is only one. For tests. (*for debugging*) |
 | `GF_FANOUT_DIGEST` | `0`<br>*1 or 0* | Log a line in every iteration that shows whether all ranks have the same state. (*for debugging*) |
 
@@ -119,7 +119,7 @@ Read in `cmd/globalfit.py`, `globalfit/monitor/_generator.py`, `globalfit/run.py
 | `UNEQUAL_ARM_STRIDE`<br>in Python: `fit.general.unequal_arm_stride` | `200`<br>*whole number* | Of the table of the arm lengths, every so many-th point is used. The table has a point every 2.5 s. |
 | `WDM_PSD_METHOD`<br>in Python: `fit.general.wdm_psd_method` | `layer_calibrated`<br>*text* | How the noise is brought onto the wavelet grid: `fold` is exact, `layer_constant` and `layer_calibrated` are faster. *Other defaults:* in `noise` not set. |
 | `FIT_SGWB`<br>in Python: `fit.general.fit_sgwb` | no<br>*yes or no* | Also fit a stochastic background with a power law. |
-| `JOINT_NOISE_MOVE`<br>in Python: `fit.general.joint_noise_move` | no<br>*yes or no* | One move for the instrument and the foreground together. Needs `PSD_NTEMPS` equal to `GALFOR_NTEMPS`. |
+| `JOINT_NOISE_MOVE`<br>in Python: `fit.general.joint_noise_move` | no<br>*yes or no* | One operator for the instrument and the foreground together. Needs `PSD_NTEMPS` equal to `GALFOR_NTEMPS`. |
 | `PSD_BUILD_THREADS`<br>in Python: `fit.general.psd_build_threads` | `1`<br>*whole number* | CPU threads that build the noise of the walkers. (*for the cluster*) |
 | `KEEP_NOISE_ESTIMATES`<br>in Python: `fit.general.keep_noise_estimates` | no<br>*yes or no* | `noise_mojito`: keep the noise estimate of the mojito file and the raw noise. |
 | `GALFOR_MODULATION_PATH`<br>in Python: `fit.general.galfor_modulation_path` | `auto`<br>*text* | File with the change of the foreground over the year. `auto`: the one in lisatools. `none`: no change over the year. *Other defaults:* in `noise` not set. |
@@ -131,7 +131,7 @@ Read in `cmd/globalfit.py`, `globalfit/monitor/_generator.py`, `globalfit/run.py
 | `GALFOR_F1_PRIOR` | not set<br>*two numbers in Hz* | Prior range of f_1 alone. |
 | `GALFOR_F2_PRIOR` | not set<br>*two numbers in Hz* | Prior range of f_2 alone. |
 | `PSD_START_PARAMS`<br>`GALFOR_START_PARAMS` | not set<br>*numbers, with commas* | Start every walker at these values. Instrument: Soms_d and Sa_a, not squared. Foreground: amplitude, f_k, alpha, f_1, f_2. Never logarithms. |
-| `PSD_FIXED_PARAMS`<br>`GALFOR_FIXED_PARAMS`<br>in Python: `fit.general.fixed_psd_kwargs` | not set<br>*numbers, with commas* | Staged run without noise moves: the fixed noise, in the same form as `PSD_START_PARAMS` and `GALFOR_START_PARAMS`. |
+| `PSD_FIXED_PARAMS`<br>`GALFOR_FIXED_PARAMS`<br>in Python: `fit.general.fixed_psd_kwargs` | not set<br>*numbers, with commas* | Staged run without noise operators: the fixed noise, in the same form as `PSD_START_PARAMS` and `GALFOR_START_PARAMS`. |
 | `PSD_TRUTH` | not set<br>*two numbers* | The true Soms_d and Sa_a of the noise in the data, for the lines in the plots. Not set: those fitted to the mojito noise. |
 | `MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM` | `1`<br>*1 or 0* | These reference levels were fitted with the real arm lengths. 0: the older fit with equal arms, to continue a run that began with it. |
 | `MOJITO_PSD_FIT_UNEQUAL_ARM` | not set<br>*1 or 0* | The older name of `MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM`. |
@@ -145,36 +145,36 @@ Read in `globalfit/moves/addremovemove.py`, `globalfit/moves/eigen_table_persist
 | `PSD_NTEMPS`<br>`GALFOR_NTEMPS`<br>`SGWB_NTEMPS`<br>`MBH_NTEMPS`<br>`EMRI_NTEMPS`<br>`SOBBH_NTEMPS`<br>`GB_NTEMPS`<br>`VGB_NTEMPS`<br>in Python: `.ntemps` | PSD `12`<br>GALFOR `12`<br>SGWB `12`<br>MBH `8`<br>EMRI `12`<br>SOBBH `8`<br>GB `24`<br>VGB `8`<br>*whole number* | Number of temperatures of this branch. *Other defaults:* GB with `GB_DEBUG=1` `2`. |
 | `PSD_NUM_PROP_REPEATS`<br>`GALFOR_NUM_PROP_REPEATS`<br>`SGWB_NUM_PROP_REPEATS`<br>`MBH_NUM_PROP_REPEATS`<br>`EMRI_NUM_PROP_REPEATS`<br>`SOBBH_NUM_PROP_REPEATS`<br>in Python: `.num_prop_repeats` | PSD `10`<br>GALFOR `10`<br>SGWB `50`<br>MBH `25`<br>EMRI `25`<br>SOBBH `25`<br>*whole number* | Steps in each iteration. For the sources: steps of each source. |
 | `PSD_INNER_MOVE_KIND`<br>`GALFOR_INNER_MOVE_KIND`<br>`SGWB_INNER_MOVE_KIND`<br>`MBH_INNER_MOVE_KIND`<br>`EMRI_INNER_MOVE_KIND`<br>`SOBBH_INNER_MOVE_KIND`<br>in Python: `.inner_move_kind` | PSD not set<br>GALFOR not set<br>SGWB not set<br>MBH `eigen`<br>EMRI `eigen`<br>SOBBH `eigen`<br>*text* | `eigen`: steps along the axes of the information matrix. `stretch`: the stretch move. Not set, for the noise: from the number of walkers. |
-| `PSD_EIGEN_REFRESH`<br>`GALFOR_EIGEN_REFRESH`<br>`SGWB_EIGEN_REFRESH`<br>`MBH_EIGEN_REFRESH`<br>`EMRI_EIGEN_REFRESH`<br>`SOBBH_EIGEN_REFRESH`<br>in Python: `.eigen_refresh_every` | `10`<br>*whole number* | The information matrix is built again after so many calls of the move. |
-| `PSD_EIGEN_INFO`<br>`GALFOR_EIGEN_INFO`<br>`SGWB_EIGEN_INFO`<br>`MBH_EIGEN_INFO`<br>`EMRI_EIGEN_INFO`<br>`SOBBH_EIGEN_INFO`<br>in Python: `.eigen_info` | PSD `expected`<br>GALFOR `expected`<br>SGWB `ll`<br>MBH `gram`<br>EMRI `gram`<br>SOBBH `gram`<br>*text* | How the information matrix is made. `ll`: second differences of the log-likelihood. `gram`, for the sources: inner products of the derivatives of the template. `expected`, for the noise: the formula. *Other defaults:* in a move that you make yourself `ll`. |
+| `PSD_EIGEN_REFRESH`<br>`GALFOR_EIGEN_REFRESH`<br>`SGWB_EIGEN_REFRESH`<br>`MBH_EIGEN_REFRESH`<br>`EMRI_EIGEN_REFRESH`<br>`SOBBH_EIGEN_REFRESH`<br>in Python: `.eigen_refresh_every` | `10`<br>*whole number* | The information matrix is built again after so many calls of the operator. |
+| `PSD_EIGEN_INFO`<br>`GALFOR_EIGEN_INFO`<br>`SGWB_EIGEN_INFO`<br>`MBH_EIGEN_INFO`<br>`EMRI_EIGEN_INFO`<br>`SOBBH_EIGEN_INFO`<br>in Python: `.eigen_info` | PSD `expected`<br>GALFOR `expected`<br>SGWB `ll`<br>MBH `gram`<br>EMRI `gram`<br>SOBBH `gram`<br>*text* | How the information matrix is made. `ll`: second differences of the log-likelihood. `gram`, for the sources: inner products of the derivatives of the template. `expected`, for the noise: the formula. *Other defaults:* in an operator that you make yourself `ll`. |
 | `PSD_EIGEN_EPS_REL`<br>`GALFOR_EIGEN_EPS_REL`<br>`SGWB_EIGEN_EPS_REL`<br>`MBH_EIGEN_EPS_REL`<br>`EMRI_EIGEN_EPS_REL`<br>`SOBBH_EIGEN_EPS_REL`<br>in Python: `.eigen_eps_rel` of psd, galfor, sgwb | `0.0001`<br>*number* | Step of the differences for `ll`, as a share of the width of the prior. |
 | `PSD_EIGEN_SCOPE`<br>`GALFOR_EIGEN_SCOPE`<br>`SGWB_EIGEN_SCOPE`<br>`MBH_EIGEN_SCOPE`<br>`EMRI_EIGEN_SCOPE`<br>`SOBBH_EIGEN_SCOPE`<br>in Python: `.eigen_table_scope` of mbh, emri, sobbh | PSD `cold_per_walker`<br>GALFOR `cold_per_walker`<br>SGWB `cold_per_walker`<br>MBH `walker_max`<br>EMRI `walker_max`<br>SOBBH `walker_max`<br>*text* | Sources: one information matrix, at the walker with the highest log-likelihood (`walker_max`), or one for each walker and temperature (`per_walker`). Noise: one for each walker (`cold_per_walker`), or for each temperature (`per_temp`). |
-| `PSD_EIGEN_TEMPER_SIGMAS`<br>`GALFOR_EIGEN_TEMPER_SIGMAS`<br>`SGWB_EIGEN_TEMPER_SIGMAS`<br>`MBH_EIGEN_TEMPER_SIGMAS`<br>`EMRI_EIGEN_TEMPER_SIGMAS`<br>`SOBBH_EIGEN_TEMPER_SIGMAS`<br>in Python: `.eigen_temper_sigmas` of mbh, emri, sobbh | yes<br>*yes or no* | Longer steps at higher temperatures. *Other defaults:* in a move that you make yourself no. |
+| `PSD_EIGEN_TEMPER_SIGMAS`<br>`GALFOR_EIGEN_TEMPER_SIGMAS`<br>`SGWB_EIGEN_TEMPER_SIGMAS`<br>`MBH_EIGEN_TEMPER_SIGMAS`<br>`EMRI_EIGEN_TEMPER_SIGMAS`<br>`SOBBH_EIGEN_TEMPER_SIGMAS`<br>in Python: `.eigen_temper_sigmas` of mbh, emri, sobbh | yes<br>*yes or no* | Longer steps at higher temperatures. *Other defaults:* in an operator that you make yourself no. |
 | `MBH_EIGEN_GRAM_TARGET`<br>`EMRI_EIGEN_GRAM_TARGET`<br>`SOBBH_EIGEN_GRAM_TARGET` | `0.001`<br>*number* | For `gram`: the step of the differences is chosen so that it changes the template by this share. 0: the step of `EIGEN_GRAM_EPS_REL`. |
 | `MBH_EIGEN_GRAM_EPS_REL`<br>`EMRI_EIGEN_GRAM_EPS_REL`<br>`SOBBH_EIGEN_GRAM_EPS_REL` | not set<br>*number* | For `gram`: the first step of the differences, as a share of the width of the prior. Not set: as `EIGEN_EPS_REL`. |
 | `MBH_EIGEN_JUMP_MIX`<br>`EMRI_EIGEN_JUMP_MIX`<br>`SOBBH_EIGEN_JUMP_MIX`<br>in Python: `.eigen_jump_mix` | `0.1`<br>*number* | Share of the steps that are longer. |
 | `MBH_EIGEN_JUMP_FACTOR`<br>`EMRI_EIGEN_JUMP_FACTOR`<br>`SOBBH_EIGEN_JUMP_FACTOR`<br>in Python: `.eigen_jump_factor` | `3`<br>*number* | These are longer by this factor. |
-| `MBH_EIGEN_AXIS_ADAPT`<br>`EMRI_EIGEN_AXIS_ADAPT`<br>`SOBBH_EIGEN_AXIS_ADAPT`<br>in Python: `.eigen_axis_adapt` | yes<br>*yes or no* | Fit the length of the steps along each axis to the width of the chain. *Other defaults:* in a move that you make yourself no. |
-| `MBH_EIGEN_ADAPT_POOL`<br>`EMRI_EIGEN_ADAPT_POOL`<br>`SOBBH_EIGEN_ADAPT_POOL`<br>in Python: `.eigen_adapt_pool` | yes<br>*yes or no* | With several ranks: use the walkers of all of them for that. *Other defaults:* in a move that you make yourself no. |
+| `MBH_EIGEN_AXIS_ADAPT`<br>`EMRI_EIGEN_AXIS_ADAPT`<br>`SOBBH_EIGEN_AXIS_ADAPT`<br>in Python: `.eigen_axis_adapt` | yes<br>*yes or no* | Fit the length of the steps along each axis to the width of the chain. *Other defaults:* in an operator that you make yourself no. |
+| `MBH_EIGEN_ADAPT_POOL`<br>`EMRI_EIGEN_ADAPT_POOL`<br>`SOBBH_EIGEN_ADAPT_POOL`<br>in Python: `.eigen_adapt_pool` | yes<br>*yes or no* | With several ranks: use the walkers of all of them for that. *Other defaults:* in an operator that you make yourself no. |
 | `MBH_EIGEN_ADAPT_VISITS`<br>`EMRI_EIGEN_ADAPT_VISITS`<br>`SOBBH_EIGEN_ADAPT_VISITS` | `50`<br>*whole number* | Use the last so many visits to a source for it. |
 | `MBH_EIGEN_ADAPT_MIN_VISITS`<br>`EMRI_EIGEN_ADAPT_MIN_VISITS`<br>`SOBBH_EIGEN_ADAPT_MIN_VISITS` | `10`<br>*whole number* | Begin with it after so many visits. |
 | `MBH_EIGEN_ADAPT_MAX_FACTOR`<br>`EMRI_EIGEN_ADAPT_MAX_FACTOR`<br>`SOBBH_EIGEN_ADAPT_MAX_FACTOR`<br>in Python: `.eigen_adapt_max_factor` | `100`<br>*number* | A step gets at most this much longer than the information matrix says. 0: no limit. |
-| `MBH_EIGEN_AXIS_ACC_LOG`<br>`EMRI_EIGEN_AXIS_ACC_LOG`<br>`SOBBH_EIGEN_AXIS_ACC_LOG`<br>in Python: `.eigen_axis_acc_log` | yes<br>*yes or no* | Log the accepted share for each axis. *Other defaults:* in a move that you make yourself no. |
-| `MBH_EIGEN_AXIS_ACC_TUNE`<br>`EMRI_EIGEN_AXIS_ACC_TUNE`<br>`SOBBH_EIGEN_AXIS_ACC_TUNE`<br>in Python: `.eigen_axis_acc_tune` | yes<br>*yes or no* | Change the length of the steps along an axis when its accepted share is too low or too high. *Other defaults:* in a move that you make yourself no. |
+| `MBH_EIGEN_AXIS_ACC_LOG`<br>`EMRI_EIGEN_AXIS_ACC_LOG`<br>`SOBBH_EIGEN_AXIS_ACC_LOG`<br>in Python: `.eigen_axis_acc_log` | yes<br>*yes or no* | Log the accepted share for each axis. *Other defaults:* in an operator that you make yourself no. |
+| `MBH_EIGEN_AXIS_ACC_TUNE`<br>`EMRI_EIGEN_AXIS_ACC_TUNE`<br>`SOBBH_EIGEN_AXIS_ACC_TUNE`<br>in Python: `.eigen_axis_acc_tune` | yes<br>*yes or no* | Change the length of the steps along an axis when its accepted share is too low or too high. *Other defaults:* in an operator that you make yourself no. |
 | `MBH_EIGEN_AXIS_ACC_MIN`<br>`EMRI_EIGEN_AXIS_ACC_MIN`<br>`SOBBH_EIGEN_AXIS_ACC_MIN`<br>in Python: `.eigen_axis_acc_min` | `0.1`<br>*number* | Too low is below this. |
 | `MBH_EIGEN_AXIS_ACC_MAX`<br>`EMRI_EIGEN_AXIS_ACC_MAX`<br>`SOBBH_EIGEN_AXIS_ACC_MAX`<br>in Python: `.eigen_axis_acc_max` | `0.5`<br>*number* | Too high is above this. |
 | `MBH_EIGEN_AXIS_ACC_FACTOR`<br>`EMRI_EIGEN_AXIS_ACC_FACTOR`<br>`SOBBH_EIGEN_AXIS_ACC_FACTOR`<br>in Python: `.eigen_axis_acc_factor` | `2`<br>*number* | The length is changed by this factor. |
 | `MBH_DE_JUMP_MIX`<br>`EMRI_DE_JUMP_MIX`<br>`SOBBH_DE_JUMP_MIX`<br>in Python: `.de_jump_mix` | MBH `0.1`<br>EMRI `0.2`<br>SOBBH `0.2`<br>*number* | Share of the steps that go along the difference of two other walkers. |
 | `MBH_DE_JUMP_MODE_FRAC`<br>`EMRI_DE_JUMP_MODE_FRAC`<br>`SOBBH_DE_JUMP_MODE_FRAC`<br>in Python: `.de_jump_mode_frac` | `0.5`<br>*number* | Share of these that have the full length of the difference, to get from one maximum to another. |
-| `MBH_LADDER_TMAX`<br>`EMRI_LADDER_TMAX`<br>`SOBBH_LADDER_TMAX`<br>in Python: `.ladder_tmax` | MBH `10`<br>EMRI `625`<br>SOBBH `6`<br>*number* | Highest temperature. *Other defaults:* in a move that you make yourself not set. |
+| `MBH_LADDER_TMAX`<br>`EMRI_LADDER_TMAX`<br>`SOBBH_LADDER_TMAX`<br>in Python: `.ladder_tmax` | MBH `10`<br>EMRI `625`<br>SOBBH `6`<br>*number* | Highest temperature. *Other defaults:* in an operator that you make yourself not set. |
 | `MBH_LADDER_TOP_SNR`<br>`EMRI_LADDER_TOP_SNR`<br>`SOBBH_LADDER_TOP_SNR`<br>in Python: `.ladder_top_snr` | `0`<br>*a number, yes or no* | Above 0: each source gets a highest temperature of its own, (its SNR / this number) squared. Yes means 2. |
 | `MBH_LADDER_TMAX_MIN`<br>`EMRI_LADDER_TMAX_MIN`<br>`SOBBH_LADDER_TMAX_MIN`<br>in Python: `.ladder_tmax_min` | `4`<br>*number* | With `LADDER_TOP_SNR`: a highest temperature is at least this. |
 | `MBH_LADDER_TOP_SNR_REFRESH`<br>`EMRI_LADDER_TOP_SNR_REFRESH`<br>`SOBBH_LADDER_TOP_SNR_REFRESH`<br>in Python: `.ladder_top_snr_refresh` | `0`<br>*whole number* | With `LADDER_TOP_SNR`: take the SNR of the chain again after so many calls. 0: never. |
 | `MBH_LADDER_TOP_SNR_REFRESH_PE`<br>`EMRI_LADDER_TOP_SNR_REFRESH_PE`<br>`SOBBH_LADDER_TOP_SNR_REFRESH_PE`<br>in Python: `.ladder_top_snr_refresh_pe` | no<br>*yes or no* | Do that also while posterior samples are taken. They are then not exact. |
 | `MBH_LADDER_RESET_ON_RESUME`<br>`EMRI_LADDER_RESET_ON_RESUME`<br>`SOBBH_LADDER_RESET_ON_RESUME`<br>in Python: `.ladder_reset_on_resume` | no<br>*yes or no* | When a run is continued, take the temperatures of the settings and not those of the store. |
-| `MBH_LADDER_REANCHOR_NATS`<br>`EMRI_LADDER_REANCHOR_NATS`<br>`SOBBH_LADDER_REANCHOR_NATS`<br>in Python: `.ladder_reanchor_nats` | MBH `0`<br>EMRI `100`<br>SOBBH `60`<br>*number* | A temperature whose log-likelihood is this far below that of the cold chain, more than its temperature explains, starts again from the cold chain. 0: never. *Other defaults:* in a move that you make yourself `200`. |
+| `MBH_LADDER_REANCHOR_NATS`<br>`EMRI_LADDER_REANCHOR_NATS`<br>`SOBBH_LADDER_REANCHOR_NATS`<br>in Python: `.ladder_reanchor_nats` | MBH `0`<br>EMRI `100`<br>SOBBH `60`<br>*number* | A temperature whose log-likelihood is this far below that of the cold chain, more than its temperature explains, starts again from the cold chain. 0: never. *Other defaults:* in an operator that you make yourself `200`. |
 | `MBH_COLD_TO_HOT_EVERY`<br>`EMRI_COLD_TO_HOT_EVERY`<br>`SOBBH_COLD_TO_HOT_EVERY` | `125`<br>*whole number* | In a search, the cold chain is copied to the hottest temperature after so many steps of a source. 0: never. |
-| `MBH_PERMUTE_EVERY`<br>`EMRI_PERMUTE_EVERY`<br>`SOBBH_PERMUTE_EVERY` | not set<br>*whole number* | Exchange temperatures between different walkers at every so many-th call of the move. 0: only within a walker. Not set: as the move says. |
+| `MBH_PERMUTE_EVERY`<br>`EMRI_PERMUTE_EVERY`<br>`SOBBH_PERMUTE_EVERY` | not set<br>*whole number* | Exchange temperatures between different walkers at every so many-th call of the operator. 0: only within a walker. Not set: as the operator says. |
 | `ADDREMOVE_PERMUTE_EVERY` | not set<br>*whole number* | The same for black holes, EMRIs and stellar-mass binaries together. |
 | `EIGEN_TABLES_PERSIST` | yes<br>*yes or no* | Keep the lengths of the steps in a file beside the store, for a run that is continued. |
 | `PE_INMODEL_REPEATS` | not set<br>*whole number* | Staged run, last stage: steps in each iteration for the branches in `PE_INMODEL_REPEATS_BRANCHES`. Not set: as in the searches. |
@@ -237,7 +237,7 @@ Read in `globalfit/moves/addremovemove.py`, `globalfit/moves/mbhbatchedmove.py`,
 | `MBH_WINDOW_DECIMATE`<br>in Python: `fit.mbh.window_decimate` | not set<br>*whole number* | Compute the window with every so many-th point in time. Not set: 2 for data with 2.5 s between two points, else 1. |
 | `MBH_WAVEFORM_DURATION`<br>in Python: `fit.mbh.waveform_duration` | `2629845.8136287997`<br>*seconds, or none* | Length of the waveforms for `full`. `none`: as long as the data. |
 | `MBH_MERGER_TIME_BUFFER`<br>in Python: `fit.mbh.mbh_merger_time_buffer` | `1209600`<br>*number* | Also fit black holes that merge up to so many seconds after the end of the data. |
-| `MBH_PROPOSAL_FRAME`<br>in Python: `fit.mbh.proposal_frame` | `lisa`<br>*text* | Take the steps in the coordinates of LISA (`lisa`) or in those that are sampled (`sampling`). *Other defaults:* in a move that you make yourself `sampling`. |
+| `MBH_PROPOSAL_FRAME`<br>in Python: `fit.mbh.proposal_frame` | `lisa`<br>*text* | Take the steps in the coordinates of LISA (`lisa`) or in those that are sampled (`sampling`). *Other defaults:* in an operator that you make yourself `sampling`. |
 | `MBH_SKY_MOVE_BOTH_WEIGHT`<br>in Python: `fit.mbh.sky_move_both_weight` | `0.02`<br>*number* | Share of the steps that hop to another of the eight similar sky positions. |
 | `MBH_SKY_MOVE_LAT_WEIGHT`<br>in Python: `fit.mbh.sky_move_lat_weight` | `0.04`<br>*number* | Share of the hops to the other side of the plane of LISA. |
 | `MBH_SKY_MOVE_LONG_WEIGHT`<br>in Python: `fit.mbh.sky_move_long_weight` | `0.02`<br>*number* | Share of the hops by 0, 90, 180 or 270 degrees in this plane. |
@@ -322,28 +322,28 @@ Read in `globalfit/moves/gb/bands.py`, `globalfit/moves/gb/move.py`, `globalfit/
 | `GB_TWO_GROUP_STEP_FRACTION` | `0.2`<br>*number* | With it: share of the steps that go from one group to the other. |
 | `GB_USE_GALAXY_PRIOR`<br>in Python: `fit.gb.use_galaxy_prior` | yes<br>*yes or no* | Prior of distance and sky position from a model of the Galaxy. No: uniform. |
 | `GB_OPT_SNR_LIMIT` | `5`<br>*number* | Smallest optimal SNR of a binary. It belongs to the prior. *Other defaults:* in a search `8`. |
-| `GB_OPT_SNR_LIMIT_SEARCH` | not set<br>*number* | The same for the moves of a search. Not set: `GB_OPT_SNR_LIMIT`, or 8. |
-| `GB_OPT_SNR_LIMIT_PE` | not set<br>*number* | The same for the moves that take posterior samples. Not set: `GB_OPT_SNR_LIMIT`, or 5. |
+| `GB_OPT_SNR_LIMIT_SEARCH` | not set<br>*number* | The same for the operators of a search. Not set: `GB_OPT_SNR_LIMIT`, or 8. |
+| `GB_OPT_SNR_LIMIT_PE` | not set<br>*number* | The same for the operators that take posterior samples. Not set: `GB_OPT_SNR_LIMIT`, or 5. |
 | `GB_SNR_REJ_DETECTED` | `0`<br>*1 or 0* | Also refuse binaries whose SNR measured in the data is below the limit. |
 
-## Galactic binaries: moves
+## Galactic binaries: operators
 
 Read in `globalfit/moves/gb/births.py`, `globalfit/moves/gb/fstat_births.py`, `globalfit/moves/gb/move.py`, `globalfit/moves/gb/optional/replace.py`, `globalfit/moves/gb/passes.py`, `globalfit/moves/globalfitmove.py`, `globalfit/recipe.py`, `globalfit/staged/compose.py`, `globalfit/staged/describe.py`, `globalfit/staged/settings.py`, `globalfit/stock/erebor/gb.py`, `globalfit/stock/erebor/variants/gb_no_fg.py`.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `GB_PE_MOVES_STRICT` | `0`<br>*1 or 0* | Moves with `pe` in their name take right posterior samples also in a fit in search mode. *Other defaults:* in the staged run `1`. |
-| `GB_SEARCH_IN_MODEL`<br>in Python: `fit.gb.search_in_model` | yes<br>*yes or no* | In a search, a move with steps only, before the one that removes binaries. |
-| `GB_SEARCH_PRIOR_REMOVAL`<br>in Python: `fit.gb.search_prior_removal` | yes<br>*yes or no* | In a search, a move that removes binaries. |
-| `GB_SEARCH_PRIOR_REMOVAL_ONLY`<br>in Python: `fit.gb.search_prior_removal_only` | yes<br>*yes or no* | This move only removes them. No: it also draws new ones from the prior. |
-| `GB_SEARCH_RJ_REPLACE`<br>in Python: `fit.gb.search_rj_replace` | no<br>*yes or no* | In a search, a move that puts a new binary in the place of an old one. |
+| `GB_PE_MOVES_STRICT` | `0`<br>*1 or 0* | Operators with `pe` in their name take right posterior samples also in a fit in search mode. *Other defaults:* in the staged run `1`. |
+| `GB_SEARCH_IN_MODEL`<br>in Python: `fit.gb.search_in_model` | yes<br>*yes or no* | In a search, an operator with steps only, before the one that removes binaries. |
+| `GB_SEARCH_PRIOR_REMOVAL`<br>in Python: `fit.gb.search_prior_removal` | yes<br>*yes or no* | In a search, an operator that removes binaries. |
+| `GB_SEARCH_PRIOR_REMOVAL_ONLY`<br>in Python: `fit.gb.search_prior_removal_only` | yes<br>*yes or no* | This operator only removes them. No: it also draws new ones from the prior. |
+| `GB_SEARCH_RJ_REPLACE`<br>in Python: `fit.gb.search_rj_replace` | no<br>*yes or no* | In a search, an operator that puts a new binary in the place of an old one. |
 | `GB_PE_RJ_REPLACE`<br>in Python: `fit.gb.pe_rj_replace` | no<br>*yes or no* | The same while posterior samples are taken. |
-| `GB_RIDGE_GIBBS` | `1`<br>*1 or 0* | A move along the line on which distance, chirp mass and frequency derivative change together and the signal stays the same. |
+| `GB_RIDGE_GIBBS` | `1`<br>*1 or 0* | Steps along the line on which distance, chirp mass and frequency derivative change together and the signal stays the same. |
 | `GB_RIDGE_GIBBS_LEAF_FRACTION` | `1`<br>*number* | Share of the binaries that it moves in each iteration. |
-| `GB_RJ_FLIP_FRACTION`<br>`VGB_RJ_FLIP_FRACTION` | not set<br>*number* | Share of the places for binaries at which a birth or a death is tried in one round, for every move. Not set: one of the next two. |
-| `GB_SEARCH_RJ_FLIP_FRACTION` | `0.2`<br>*number* | The same for the moves of a search. |
-| `GB_PE_RJ_FLIP_FRACTION` | `0.2`<br>*number* | The same for the moves that take posterior samples. |
-| `GB_PE_RJ_DRAW_ONE` | `0`<br>*1 or 0* | While posterior samples are taken, draw one of the birth moves in each iteration. 0: all of them run. |
+| `GB_RJ_FLIP_FRACTION`<br>`VGB_RJ_FLIP_FRACTION` | not set<br>*number* | Share of the places for binaries at which a birth or a death is tried in one round, for every operator. Not set: one of the next two. |
+| `GB_SEARCH_RJ_FLIP_FRACTION` | `0.2`<br>*number* | The same for the operators of a search. |
+| `GB_PE_RJ_FLIP_FRACTION` | `0.2`<br>*number* | The same for the operators that take posterior samples. |
+| `GB_PE_RJ_DRAW_ONE` | `0`<br>*1 or 0* | While posterior samples are taken, draw one of the birth operators in each iteration. 0: all of them run. |
 | `GB_PE_RJ_FSTAT_FRACTION` | `0.8`<br>*number* | With it: chance of births from the map of the F-statistic. |
 | `GB_PE_RJ_WARM_FRACTION` | `0`<br>*number* | Chance of births from the warm start. |
 | `GB_PE_RJ_PARA_FRACTION` | `0`<br>*number* | Chance of births from `GB_PARA_SEARCH`. What is left goes to births from the prior. |
@@ -354,7 +354,7 @@ Read in `globalfit/moves/gb/births.py`, `globalfit/moves/gb/fstat_births.py`, `g
 | `GB_RJ_PHASE_MAXIMIZE` | `0`<br>*1 or 0* | Births take the best phase. Only for a search. *Other defaults:* in a search with `gb_no_fg` `1`. |
 | `GB_RJ_AMP_MAXIMIZE` | `0`<br>*1 or 0* | Births take the best amplitude. Only for a search. |
 | `GB_PE_PHASE_MAXIMIZE` | `0`<br>*1 or 0* | Let births take the best phase while posterior samples are taken. The samples are then wrong. For tests. (*for debugging*) |
-| `GB_RJ_FSTAT_DIST_BIRTH` | not set<br>*1 or 0* | Births draw the distance around the best one of the F-statistic, and not from the prior. Not set: each move as it was built. |
+| `GB_RJ_FSTAT_DIST_BIRTH` | not set<br>*1 or 0* | Births draw the distance around the best one of the F-statistic, and not from the prior. Not set: each operator as it was built. |
 | `GB_RJ_SNR_TRUNC_DIST` | `1`<br>*1 or 0* | With it: do not draw distances at which the SNR would be below the limit. |
 | `GB_RJ_GROUPED_INMODEL` | `1`<br>*1 or 0* | Try all births and deaths of a round first, and then take steps with all binaries together. 0: in turns. |
 | `GB_RJ_DIRECT_BATCH` | `1`<br>*1 or 0* | With it: in batches of a fixed size. 0: in rounds, until the steps have converged; the searches need that. |
@@ -367,7 +367,7 @@ Read in `globalfit/moves/gb/bands.py`, `globalfit/moves/gb/chol_cache.py`, `glob
 
 | Variable | Default | What it does |
 |---|---|---|
-| `GB_NUM_REPEAT_PROPOSALS`<br>`VGB_NUM_REPEAT_PROPOSALS`<br>in Python: `.num_repeat_proposals` | GB `25`<br>VGB `1`<br>*whole number* | Steps of each binary in one call of a move. |
+| `GB_NUM_REPEAT_PROPOSALS`<br>`VGB_NUM_REPEAT_PROPOSALS`<br>in Python: `.num_repeat_proposals` | GB `25`<br>VGB `1`<br>*whole number* | Steps of each binary in one call of an operator. |
 | `GB_INMODEL_REPEATS_NEWBORN`<br>`VGB_INMODEL_REPEATS_NEWBORN` | not set<br>*whole number* | Steps of a binary that was just born. Not set: 200 in a search, else `NUM_REPEAT_PROPOSALS`. |
 | `GB_INMODEL_REPEATS_SURVIVOR`<br>`VGB_INMODEL_REPEATS_SURVIVOR` | not set<br>*whole number* | Steps of every other binary after the births and deaths. Not set: 25 in a search, else `NUM_REPEAT_PROPOSALS`. |
 | `GB_INMODEL_PROPOSAL` | `observable`<br>*text* | `observable`: steps in what the data measure. `legacy`: steps in the sampled parameters. |
@@ -379,11 +379,11 @@ Read in `globalfit/moves/gb/bands.py`, `globalfit/moves/gb/chol_cache.py`, `glob
 | `GB_INMODEL_OBSERVABLE_SHEAR` | `0.5`<br>*number* | For `observable`: the frequency is taken at this part of the observation; 0.5 is the middle. |
 | `GB_INMODEL_OBSERVABLE_MC_STEP` | `0.05`<br>*number* | For `observable`: step of the chirp mass, as a share of its prior range. |
 | `GB_INMODEL_OBSERVABLE_FIBER_WEIGHT` | `0`<br>*number* | For `observable`: share of the steps along the line on which the signal stays the same. 0: `GB_RIDGE_GIBBS` does that. |
-| `GB_JUMP_FACTOR` | not set<br>*number* | For `legacy`: factor on the length of the steps. Not set: as the move says. |
-| `GB_STRETCH_PROBABILITY` | not set<br>*number* | Share of stretch moves among the steps. Not set: as the move says. It also holds for the verification binaries. |
+| `GB_JUMP_FACTOR` | not set<br>*number* | For `legacy`: factor on the length of the steps. Not set: as the operator says. |
+| `GB_STRETCH_PROBABILITY` | not set<br>*number* | Share of stretch moves among the steps. Not set: as the operator says. It also holds for the verification binaries. |
 | `GB_INMODEL_EIGEN_AXIS` | `0`<br>*1 or 0* | For `legacy`: one axis of the information matrix in each step. |
-| `GB_INFOMAT_PER_BLOCK`<br>in Python: `fit.gb.infomat_per_block` | yes<br>*yes or no* | Build the information matrix for the binaries of each batch. No: one table for all, from the cold chain. *Other defaults:* in a move that you make yourself no. |
-| `GB_CHOL_CACHE`<br>in Python: `fit.gb.chol_cache` | yes<br>*yes or no* | Keep the information matrix of a binary from one call to the next. *Other defaults:* in a move that you make yourself no. |
+| `GB_INFOMAT_PER_BLOCK`<br>in Python: `fit.gb.infomat_per_block` | yes<br>*yes or no* | Build the information matrix for the binaries of each batch. No: one table for all, from the cold chain. *Other defaults:* in an operator that you make yourself no. |
+| `GB_CHOL_CACHE`<br>in Python: `fit.gb.chol_cache` | yes<br>*yes or no* | Keep the information matrix of a binary from one call to the next. *Other defaults:* in an operator that you make yourself no. |
 | `GB_CHOL_CACHE_EVERY` | `40`<br>*whole number* | With it: build all matrices again after so many calls. |
 | `GB_CHOL_CACHE_TOL` | `5`<br>*number* | With it: a binary without a number is found again by its parameters, when they are within so many widths. |
 | `GB_CHOL_CACHE_WINDOW` | `32`<br>*whole number* | With it: how many neighbours in frequency are looked at for that. |
@@ -415,7 +415,7 @@ Read in `globalfit/moves/gb/in_model.py`, `globalfit/moves/gb/move.py`.
 | `GB_INMODEL_CONVERGE_REFILL`<br>`VGB_INMODEL_CONVERGE_REFILL` | yes<br>*yes or no* | Put waiting binaries in the places of those that have converged. |
 | `GB_INMODEL_POST_GATE_NEWBORN`<br>`VGB_INMODEL_POST_GATE_NEWBORN` | `100`<br>*whole number* | After that, the other temperatures take so many more steps. |
 | `GB_INMODEL_POST_GATE_SURVIVOR`<br>`VGB_INMODEL_POST_GATE_SURVIVOR` | `0`<br>*whole number* | The same for binaries that were not just born. |
-| `GB_INMODEL_GROUP`<br>`VGB_INMODEL_GROUP` | no<br>*yes or no* | Repeat a move with steps only until each walker has converged in each sub-band. |
+| `GB_INMODEL_GROUP`<br>`VGB_INMODEL_GROUP` | no<br>*yes or no* | Repeat an operator with steps only until each walker has converged in each sub-band. |
 | `GB_INMODEL_GROUP_ITERS`<br>`VGB_INMODEL_GROUP_ITERS` | `3`<br>*whole number* | Converged: no rise by `_DLL` in so many rounds. |
 | `GB_INMODEL_GROUP_DLL`<br>`VGB_INMODEL_GROUP_DLL` | not set<br>*number* | How much it has to rise to go on. Not set: as for a single binary. |
 | `GB_INMODEL_GROUP_MAX_PASSES`<br>`VGB_INMODEL_GROUP_MAX_PASSES` | `20`<br>*whole number* | At most so many rounds. |
@@ -428,10 +428,10 @@ Read in `globalfit/moves/gb/in_model.py`, `globalfit/moves/gb/move.py`, `globalf
 | Variable | Default | What it does |
 |---|---|---|
 | `GB_LADDER_RATIO` | `1.2`<br>*number* | Ratio of two neighbouring temperatures in a block `GBSettings` that is set up by itself. The ready-made fits do not use it. |
-| `GB_TEMPER_EVERY_PROPOSES` | `1`<br>*whole number* | Exchange temperatures after every so many-th call of a move that takes posterior samples. |
-| `GB_TEMPER_ALL_MOVES` | `1`<br>*1 or 0* | In a search, exchange in all moves with births and deaths, not in one of them. |
-| `GB_TEMPER_ON_REMOVAL` | `1`<br>*1 or 0* | Without `GB_TEMPER_ALL_MOVES`: exchange in the move that removes binaries, which is the last one. |
-| `GB_RUN_FANCY_TEMPERING`<br>`VGB_RUN_FANCY_TEMPERING` | not set<br>*1 or 0* | 0: no exchange between different walkers. Not set: as the move says. |
+| `GB_TEMPER_EVERY_PROPOSES` | `1`<br>*whole number* | Exchange temperatures after every so many-th call of an operator that takes posterior samples. |
+| `GB_TEMPER_ALL_MOVES` | `1`<br>*1 or 0* | In a search, exchange in all operators with births and deaths, not in one of them. |
+| `GB_TEMPER_ON_REMOVAL` | `1`<br>*1 or 0* | Without `GB_TEMPER_ALL_MOVES`: exchange in the operator that removes binaries, which is the last one. |
+| `GB_RUN_FANCY_TEMPERING`<br>`VGB_RUN_FANCY_TEMPERING` | not set<br>*1 or 0* | 0: no exchange between different walkers. Not set: as the operator says. |
 | `GB_TEMPER_VERTICAL`<br>`VGB_TEMPER_VERTICAL` | no<br>*yes or no* | Also exchange within a walker, after each step. |
 | `GB_TEMPER_CELL_ORDER`<br>`VGB_TEMPER_CELL_ORDER` | `band`<br>*text* | With it: put the temperatures of a sub-band next to each other in the memory (`band`), so that they can be exchanged, or those with most binaries first (`count`). (*for debugging*) |
 | `GB_VERTICAL_ADAPT_LADDER`<br>`VGB_VERTICAL_ADAPT_LADDER` | `auto`<br>*auto, 1 or 0* | Adapt the temperatures with the exchange within a walker. `auto`: when there is no other exchange. |
@@ -480,10 +480,10 @@ Read in `chunked_het.py`, `globalfit/moves/gb/bands.py`, `globalfit/moves/gb/fst
 | `GB_FSTAT_PE_REF` | `random`<br>*text* | The same for posterior samples: `random`, `rotate`, `min` or `max`. |
 | `GB_FSTAT_PE_REF_SEED` | `0`<br>*whole number* | Seed for `random`. |
 | `GB_FSTAT_FIT_WALKERS` | `1`<br>*whole number* | Number of walkers whose residuals go into one map. |
-| `GB_FSTAT_GB_FREE` | `1`<br>*1 or 0* | Put the binaries back into the residual before the map is made. The moves that work on the residual do not do that. |
-| `GB_FSTAT_FIT_PER_MOVE` | `0`<br>*1 or 0* | A map for each move. 0: moves of the same kind share one. |
+| `GB_FSTAT_GB_FREE` | `1`<br>*1 or 0* | Put the binaries back into the residual before the map is made. The operators that work on the residual do not do that. |
+| `GB_FSTAT_FIT_PER_MOVE` | `0`<br>*1 or 0* | A map for each operator. 0: operators of the same kind share one. |
 | `GB_FSTAT_FORCE_REFIT` | `0`<br>*1 or 0* | Make a new map when a run is continued, once. |
-| `GB_FSTAT_KEEP_NODES` | not set<br>*1 or 0* | Keep the values of the map in memory. Not set: only when a move needs them. (*for the cluster*) |
+| `GB_FSTAT_KEEP_NODES` | not set<br>*1 or 0* | Keep the values of the map in memory. Not set: only when an operator needs them. (*for the cluster*) |
 | `FSTAT_PEAK_MIN_SNR` | `8`<br>*number* | Smallest SNR of a peak that is used. The stages of the staged run have their own. |
 | `FSTAT_PEAK_MIN_F` | not set<br>*number* | The same as a value of the F-statistic, which is SNR squared, over 2. Counts only when `FSTAT_PEAK_MIN_SNR` is not set. |
 | `GB_FSTAT_PEAK_MIN_SNR_PE_GB_FREE` | `6.5`<br>*a number, or none* | The same for the map of the whole Galaxy, while posterior samples are taken. `none`: as in the stage. |
@@ -572,8 +572,8 @@ Read in `globalfit/recipe.py`, `globalfit/run_record.py`, `globalfit/staged/comp
 | `GB_WARM_SELF_EVERY_SEARCH`<br>in Python: `fit.gb.warm_self_every_search` | `1`<br>*whole number* | In a search: after so many rows. 0: never. |
 | `GB_WARM_SELF_EVERY_PE`<br>in Python: `fit.gb.warm_self_every_pe` | `25`<br>*whole number* | While posterior samples are taken: after so many rows. |
 | `GB_WARM_SELF_LAST_K`<br>in Python: `fit.gb.warm_self_last_k` | `50`<br>*whole number* | Use the last so many rows. |
-| `GB_WARM_SELF_AT_ENTRY`<br>in Python: `fit.gb.warm_self_at_entry` | yes<br>*yes or no* | Do it when the move begins. No: on the rank that saves, after a save. |
-| `GB_WARM_SELF_ADOPT_LAG`<br>in Python: `fit.gb.warm_self_adopt_lag` | yes<br>*yes or no* | The move that made a new fit still draws from the one before. |
+| `GB_WARM_SELF_AT_ENTRY`<br>in Python: `fit.gb.warm_self_at_entry` | yes<br>*yes or no* | Do it when the operator begins. No: on the rank that saves, after a save. |
+| `GB_WARM_SELF_ADOPT_LAG`<br>in Python: `fit.gb.warm_self_adopt_lag` | yes<br>*yes or no* | The operator that made a new fit still draws from the one before. |
 | `GB_WARM_SELF_SPLIT_SEARCH`<br>in Python: `fit.gb.warm_self_split_search` | `0.5,0,0.5`<br>*three weights* | In a search: shares of births from the earlier run, from this run, and from this run without the binaries that every walker has. |
 | `GB_WARM_SELF_SPLIT_PE`<br>in Python: `fit.gb.warm_self_split_pe` | `1,1,1`<br>*three weights* | The same while posterior samples are taken. |
 | `GB_WARM_SELF_CONSENSUS`<br>in Python: `fit.gb.warm_self_consensus` | `0.95`<br>*number* | Every walker has a binary when it is in more than this share of the samples. |
@@ -616,7 +616,7 @@ Read in `globalfit/monitor/_generator.py`, `globalfit/moves/gb/move.py`, `global
 | Variable | Default | What it does |
 |---|---|---|
 | `GB_SEARCH_BAND_SHUTOFF_PER_WALKER`<br>in Python: `fit.gb.search_shutoff_per_walker` | yes<br>*yes or no* | Close a sub-band of a walker, so that no births, deaths and exchanges are tried there, when its log-likelihood no longer rises. |
-| `GB_SEARCH_BAND_SHUTOFF_CONV_ITER`<br>in Python: `fit.gb.search_shutoff_conv_iter` | `3`<br>*whole number* | No rise for so many iterations. *Other defaults:* in a move that you make yourself `5`. |
+| `GB_SEARCH_BAND_SHUTOFF_CONV_ITER`<br>in Python: `fit.gb.search_shutoff_conv_iter` | `3`<br>*whole number* | No rise for so many iterations. *Other defaults:* in an operator that you make yourself `5`. |
 | `GB_SEARCH_BAND_SHUTOFF_LL_TOL` | not set<br>*number* | A rise is more than this. Not set: half of `GB_LEAF_CAP_NDIM`, which is 4. *Other defaults:* on the page that shows a run `4`. |
 | `GB_SEARCH_BAND_SHUTOFF_REQUIRE_OCC` | `1`<br>*1 or 0* | Do not close a sub-band without binaries by this rule. |
 | `GB_SEARCH_BAND_SHUTOFF_ALL_WALKERS` | yes<br>*yes or no* | Close it only when that is so for every walker. |
@@ -624,7 +624,7 @@ Read in `globalfit/monitor/_generator.py`, `globalfit/moves/gb/move.py`, `global
 | `GB_PLATEAU_ITERS` | `5`<br>*whole number* | The stage also ends when the number of binaries did not grow for so many iterations. |
 | `GB_SEARCH_STAGE_PER_WALKER`<br>in Python: `fit.gb.search_stage_per_walker` | no<br>*yes or no* | Two parts of the search for each walker and sub-band: first binaries with a higher SNR, then fainter ones. |
 | `GB_SEARCH_STAGE_MIN_ITERS`<br>in Python: `fit.gb.search_stage_min_iters` | `20`<br>*whole number* | With it: the second part begins when the number did not change for so many iterations. |
-| `GB_OPT_SNR_LIMIT_SEARCH_COARSE`<br>in Python: `fit.gb.opt_snr_limit_search_coarse` | not set<br>*number* | With it: smallest SNR in the first part. Not set: that of the move. |
+| `GB_OPT_SNR_LIMIT_SEARCH_COARSE`<br>in Python: `fit.gb.opt_snr_limit_search_coarse` | not set<br>*number* | With it: smallest SNR in the first part. Not set: that of the operator. |
 | `GB_OPT_SNR_LIMIT_SEARCH_FINE`<br>in Python: `fit.gb.opt_snr_limit_search_fine` | `5`<br>*number* | With it: smallest SNR in the second part. |
 | `GB_RJ_BAND_SHUTOFF_SCOPE` | `search`<br>*text* | Another rule, for high frequencies: try no births in a sub-band that stays empty. `search`: in searches. `all`: always. `off`: never. |
 | `GB_RJ_BAND_SHUTOFF_ITERS` | `2`<br>*whole number* | Empty in every walker for so many iterations. 0: never. |
@@ -633,7 +633,7 @@ Read in `globalfit/monitor/_generator.py`, `globalfit/moves/gb/move.py`, `global
 | `GB_RJ_BAND_SHUTOFF_RESET_ITERS` | `10`<br>*whole number* | After so many iterations, open them again if the noise has changed. |
 | `GB_RJ_BAND_SHUTOFF_NOISE_TOL` | `0.001`<br>*number* | Changed: a parameter of the noise by more than this share. |
 | `GB_RJ_BAND_SHUTOFF_EPOCH_REVIVE` | `0`<br>*1 or 0* | Open them again with every new map of the F-statistic. |
-| `GB_COLD_RESEED_EVERY` | `0`<br>*whole number* | In the move that replaces binaries: start the hottest temperature again from the cold chain after so many iterations. 0: never. |
+| `GB_COLD_RESEED_EVERY` | `0`<br>*whole number* | In the operator that replaces binaries: start the hottest temperature again from the cold chain after so many iterations. 0: never. |
 | `GB_COLD_RESEED_REPLACE_PASSES` | `3`<br>*whole number* | With it: rounds of replacing before that. |
 
 ## Searches: replacing a binary
@@ -674,7 +674,7 @@ Read in `globalfit/recipe.py`, `globalfit/run.py`, `globalfit/staged/command.py`
 |---|---|---|
 | `COMBINED_SMOKE` | `0`<br>*1 or 0* | A small run with all stages, for a test. (*for debugging*) |
 | `COMBINED_DRY_RUN` | `0`<br>*1 or 0* | Put the fit together and stop. (*for debugging*) |
-| `GF_PRINT_RECIPE` | `0`<br>*1 or 0* | Print the stages with their moves and stop, as `--print-recipe`. (*for debugging*) |
+| `GF_PRINT_RECIPE` | `0`<br>*1 or 0* | Print the stages with their operators and stop, as `--print-recipe`. (*for debugging*) |
 | `NULL_CHECK_ONLY` | no<br>*yes or no* | Compute the log-likelihood of the start and stop. With all sources at the true values it has to be that of the noise alone. (*for debugging*) |
 | `GB_ONLY` | `0`<br>*1 or 0* | Sample only galactic binaries, with fixed noise (`erebor.gb_no_fg`). |
 | `REMOVE_BRANCHES` | empty<br>*names, as gb,vgb* | Leave these out: of the fit, and of the default for `SOURCE_TYPES`. |
@@ -695,7 +695,7 @@ Read in `globalfit/recipe.py`, `globalfit/run.py`, `globalfit/staged/command.py`
 | `GB_SEARCH_SOURCE_EVERY` | `5`<br>*whole number* | In the searches for binaries, the other sources take steps in every so many-th iteration. |
 | `GB_SEARCH_1_SOURCE_EVERY`<br>`GB_SEARCH_2_SOURCE_EVERY`<br>`GB_SEARCH_3_SOURCE_EVERY` | not set<br>*whole number* | The same for one stage. 0: never. Not set: `GB_SEARCH_SOURCE_EVERY`. |
 | `GB_SEARCH_2_OPT_SNR`<br>`GB_SEARCH_3_OPT_SNR` | `5`<br>*number* | Smallest optimal SNR of a binary in this stage. Stage 1 has 8. |
-| `GB_SEARCH_1_PRIOR_BIRTHS`<br>`GB_SEARCH_2_PRIOR_BIRTHS`<br>`GB_SEARCH_3_PRIOR_BIRTHS` | 1 no<br>2 yes<br>3 yes<br>*yes or no* | The move that removes binaries also draws new ones from the prior. |
+| `GB_SEARCH_1_PRIOR_BIRTHS`<br>`GB_SEARCH_2_PRIOR_BIRTHS`<br>`GB_SEARCH_3_PRIOR_BIRTHS` | 1 no<br>2 yes<br>3 yes<br>*yes or no* | The operator that removes binaries also draws new ones from the prior. |
 | `GB_SEARCH_1_NOISE_MODE`<br>`GB_SEARCH_2_NOISE_MODE`<br>`GB_SEARCH_3_NOISE_MODE` | not set<br>*text* | The noise in this stage: `fixed`, `interleaved` (searched several times in an iteration) or `cycle_end` (at its end, until it has converged). Not set: `fixed`, and `interleaved` in stage 3. |
 | `GB_SEARCH_1_NOISE_MAX_ROUNDS`<br>`GB_SEARCH_2_NOISE_MAX_ROUNDS`<br>`GB_SEARCH_3_NOISE_MAX_ROUNDS` | `5000`<br>*whole number* | For `cycle_end`: at most so many rounds. |
 | `GB_SEARCH_1_RESET_VALVES`<br>`GB_SEARCH_2_RESET_VALVES`<br>`GB_SEARCH_3_RESET_VALVES` | no<br>*yes or no* | Open all closed sub-bands when this stage begins. |
@@ -707,17 +707,17 @@ Read in `globalfit/recipe.py`, `globalfit/run.py`, `globalfit/staged/command.py`
 | `GB_SEARCH_SAMPLE_NOISE_ALL_STAGES` | `0`<br>*1 or 0* | `interleaved` in all three stages. |
 | `GB_SEARCH_NOISE_CHECKS` | `1`<br>*whole number* | As `NOISE_SEARCH_CHECKS`, for the noise within these stages. |
 | `GB_SEARCH_NOISE_ITERS_PER_STEP` | `0`<br>*whole number* | As `MAXLOGL_ITERS_PER_STEP`, for the same. 0: the same number. |
-| `GB_SEARCH_LEGS` | `0`<br>*1 or 0* | Store a row after each group of moves, and not only after all of them. A run that is stopped then loses less. |
-| `GB_SEARCH_DROP_MOVES` | empty<br>*names* | Leave these moves out of the search stages. |
-| `GB_SEARCH_INMODEL_AFTER_REMOVAL` | yes<br>*yes or no* | Take steps after the move that removes binaries. |
-| `GB_SEARCH_IN_MODEL_REPLACE` | no<br>*yes or no* | Take steps after the move that replaces them. |
+| `GB_SEARCH_LEGS` | `0`<br>*1 or 0* | Store a row after each group of operators, and not only after all of them. A run that is stopped then loses less. |
+| `GB_SEARCH_DROP_MOVES` | empty<br>*names* | Leave these operators out of the search stages. |
+| `GB_SEARCH_INMODEL_AFTER_REMOVAL` | yes<br>*yes or no* | Take steps after the operator that removes binaries. |
+| `GB_SEARCH_IN_MODEL_REPLACE` | no<br>*yes or no* | Take steps after the operator that replaces them. |
 | `STAGE_REPLICA_PE` | `1`<br>*1 or 0* | A stage before the last one that takes samples until nothing drifts any more. |
 | `REPLICA_PE_WINDOW` | `10`<br>*whole number* | For it: look at the last so many rows. |
 | `REPLICA_PE_LEAF_TOL` | `10`<br>*number* | For it: the number of binaries may change by this much. |
 | `REPLICA_PE_LNL_TOL` | `100`<br>*number* | For it: the log-likelihood may change by this much. |
 | `REPLICA_PE_MIN_ITERS` | not set<br>*whole number* | For it: at least so many iterations. Not set: `REPLICA_PE_WINDOW`. |
-| `FULL_PE_WEIGHTED_CYCLE` | `1`<br>*1 or 0* | Last stage: draw in each iteration which moves run, as many as there are. |
-| `FULL_PE_RANDOM_CHOICE` | `0`<br>*1 or 0* | Last stage: one move, drawn at random, in each iteration. |
+| `FULL_PE_WEIGHTED_CYCLE` | `1`<br>*1 or 0* | Last stage: draw in each iteration which operators run, as many as there are. |
+| `FULL_PE_RANDOM_CHOICE` | `0`<br>*1 or 0* | Last stage: one operator, drawn at random, in each iteration. |
 | `GF_PERSIST_STAGE_START` | no<br>*yes or no* | A stage of a run that is continued goes on counting its iterations, and does not begin at 0. |
 
 ## The staged run: lowering the foreground again and again
@@ -917,15 +917,15 @@ Read in `chunked_het.py`, `globalfit/branchview.py`, `globalfit/moves/addremovem
 | `GB_DEBUG_PLOT_BAND` | not set<br>*whole number* | The sub-band that is plotted. Not set: all in the staged run, which makes thousands of plots, and the middle one in `gb_no_fg`. (*for debugging*) |
 | `GB_DEBUG_SEQ_PICK` | `first`<br>*first, loudest or a number in mHz* | The binary in it whose steps are plotted. (*for debugging*) |
 | `MBH_SWAP_DEBUG`<br>`EMRI_SWAP_DEBUG`<br>`SOBBH_SWAP_DEBUG` | `0`<br>*1 or 0* | Log every exchange between temperatures. (*for debugging*) |
-| `MBH_RECORD_DH`<br>`EMRI_RECORD_DH`<br>`SOBBH_RECORD_DH` | `1`<br>*1 or 0* | Store the SNR of each source with every row. *Other defaults:* in a move that you make yourself `0`. (*for debugging*) |
+| `MBH_RECORD_DH`<br>`EMRI_RECORD_DH`<br>`SOBBH_RECORD_DH` | `1`<br>*1 or 0* | Store the SNR of each source with every row. *Other defaults:* in an operator that you make yourself `0`. (*for debugging*) |
 | `MBH_CHECK_LL`<br>`EMRI_CHECK_LL`<br>`SOBBH_CHECK_LL` | not set<br>*1, 0 or strict* | Compare the fast log-likelihood with the full one at every source, and warn. `strict`: stop. Not set: as `ADDREMOVE_CHECK_LL`. (*for debugging*) |
 | `ADDREMOVE_CHECK_LL` | `1`<br>*1, 0 or strict* | The same for black holes, EMRIs and stellar-mass binaries together. (*for debugging*) |
-| `MBH_CHECK_LL_EVERY`<br>`EMRI_CHECK_LL_EVERY`<br>`SOBBH_CHECK_LL_EVERY` | not set<br>*whole number* | With it: only at every so many-th time. Not set: as the move says. (*for debugging*) |
+| `MBH_CHECK_LL_EVERY`<br>`EMRI_CHECK_LL_EVERY`<br>`SOBBH_CHECK_LL_EVERY` | not set<br>*whole number* | With it: only at every so many-th time. Not set: as the operator says. (*for debugging*) |
 | `MBH_CHECK_LL_TOL`<br>`EMRI_CHECK_LL_TOL`<br>`SOBBH_CHECK_LL_TOL` | MBH `0.5`<br>EMRI `1`<br>SOBBH `0.5`<br>*number* | With it: the largest difference. (*for debugging*) |
 | `EMRI_CHECK_LL_MM` | `0.0003`<br>*number* | With it: also allow this share of the SNR squared. (*for debugging*) |
 | `ADDREMOVE_ROUNDTRIP` | not set<br>*1 or 0* | Check that subtracting a source and adding it again changes nothing. (*for debugging*) |
 | `GF_RESIDUAL_CHECK` | `0`<br>*number* | Compare every residual with the data minus all templates after each operator of your own. 1: to 1e-8 of the largest number in the data; another number: to this fraction. Slow. (*for debugging*) |
-| `GF_SUBSTATE_CHECK` | `1`<br>*1 or 0* | Check after each move that the two copies of the cold chain are the same. (*for debugging*) |
+| `GF_SUBSTATE_CHECK` | `1`<br>*1 or 0* | Check after each operator that the two copies of the cold chain are the same. (*for debugging*) |
 | `GB_CELL_LL_CREDIT` | `1`<br>*1 or 0* | Take the change of a sub-band's log-likelihood from the data before and after, and not from the sum of the steps. (*for debugging*) |
 | `GB_CELL_LL_REP_TOL` | `0.05`<br>*number* | With it: warn when the two differ by more than this. (*for debugging*) |
 | `GB_CELL_LL_TEMP_SCALED` | `1`<br>*1 or 0* | With it: allow more at higher temperatures. (*for debugging*) |

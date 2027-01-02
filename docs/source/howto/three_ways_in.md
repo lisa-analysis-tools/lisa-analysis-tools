@@ -351,7 +351,7 @@ made 25 steps for each step of the others, and by 0.001 widths when the others m
 - reject every inner step after which your function would pick other sources. Then nothing is shifted;
 - pass `stay_open=True` to `fit.add_operator`. A source that this operator has had once is handed over again
   at every call, until it dies. Nothing is shifted. This is for an operator that always wants the same kind of sources. One that
-  goes through different ones from call to call would collect them all. After a restart the memory is empty;
+  goes through different ones from call to call would collect them all;
 - pass `drift="undo"`. lisatools asks `loud` again after the step, and undoes the step of a walker where it picks
   other sources than before. Nothing is shifted either, but the work is lost.
 

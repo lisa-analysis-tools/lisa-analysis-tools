@@ -1592,7 +1592,7 @@ class InModelAfterRemovalTest(unittest.TestCase):
         # call was moved BEFORE it -- the spec's own mutation did not
         # fail. This pattern cannot be satisfied by the wrong order.
         pat = re.compile(
-            r'Move\("rj_prior_removal",\s*branch="gb"\)\]\s*\+\s*'
+            r'Operator\("rj_prior_removal",\s*branch="gb"\)\]\s*\+\s*'
             r'(?:gb_only_)?in_model\("in_model_removal"\)')
         self.assertEqual(
             len(pat.findall(src)), 2,

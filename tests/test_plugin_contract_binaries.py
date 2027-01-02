@@ -1,4 +1,4 @@
-"""The checks of lisatools.testing on the moves of galactic binaries, in the small ready-made fits."""
+"""The checks of lisatools.testing on the operators of galactic binaries, in the small ready-made fits."""
 
 import os
 import unittest
@@ -25,9 +25,9 @@ class BinariesTest(OwnMoves):
     def test_binaries_of_a_fixed_number(self):
         fit = self.fit(erebor.vgb_lite)
         self.assertTrue(check_branch("vgb", fit=fit).ok)
-        for move, starts in (("vgb_ridge_gibbs", 200), ("vgb_pe", 30)):
-            with self.subTest(move):
-                self.check(move, "vgb", ["walkers", "ranks", "data"], fit=fit, reads_other_walkers=True, steps=2,
+        for operator, starts in (("vgb_ridge_gibbs", 200), ("vgb_pe", 30)):
+            with self.subTest(operator):
+                self.check(operator, "vgb", ["walkers", "ranks", "data"], fit=fit, reads_other_walkers=True, steps=2,
                            starts=starts)
 
 

@@ -123,7 +123,7 @@ class RunTest(TimerCase):
             if mode == "off":
                 self.assertEqual(found, {})
                 with self.assertRaisesRegex(NotInStore, "general.stage_timing"):
-                    run.seconds_per_move()
+                    run.seconds_per_operator()
                 continue
 
             # recipe stage / move / part of the proposal, and the levels add up
@@ -139,7 +139,7 @@ class RunTest(TimerCase):
             self.assertGreater(sum(found[path][0] for path in moves), 0.9 * stage_seconds)
 
             # the store has the same seconds as the table and as the log
-            table = run.seconds_per_move()
+            table = run.seconds_per_operator()
             self.assertEqual(list(table.index), [0, 1])
             self.assertEqual({f"{stages[0]}/{name}" for name in table}, moves)
             for name in table:
@@ -168,8 +168,8 @@ class RunTest(TimerCase):
         with environment():
             self.run_it(stage_timing="on")
             _, path, run = self.run_it(iterations=1)
-            self.assertTrue(run.seconds_per_move().loc[[0, 1]].notna().all(axis=None))
-            self.assertTrue(run.seconds_per_move().loc[2].isna().all())
+            self.assertTrue(run.seconds_per_operator().loc[[0, 1]].notna().all(axis=None))
+            self.assertTrue(run.seconds_per_operator().loc[2].isna().all())
 
     def test_a_rank_that_only_saves(self):
         from lisatools.globalfit.communication.fakecomm import FakeWorld
@@ -190,7 +190,7 @@ class RunTest(TimerCase):
 
         FakeWorld(3, timeout=120.0).run(rank_body)
         (path,) = paths
-        table = lisatools.open_store(path).seconds_per_move()
+        table = lisatools.open_store(path).seconds_per_operator()
         self.assertEqual(table.shape[0], 2)
         self.assertTrue((table > 0).all(axis=None))
 
@@ -276,11 +276,11 @@ class SecondsTest(TimerCase):
         run = lisatools.open_store(self.path)
         with h5py.File(self.path, "a") as f:
             write_seconds(f["global_fit"], 1, {"a": 1.0})
-        self.assertEqual(run.seconds_per_move().a.fillna(-1).tolist(), [-1, 1, -1])
+        self.assertEqual(run.seconds_per_operator().a.fillna(-1).tolist(), [-1, 1, -1])
         with h5py.File(self.path, "a") as f:
             write_seconds(f["global_fit"], 7, {"a": 8.0})
-        self.assertEqual(run.seconds_per_move().a.fillna(-1).tolist(), [-1, 1, -1])
-        self.assertEqual(run.seconds_per_move(thin=2).a.to_dict(), {1: 1.0})
+        self.assertEqual(run.seconds_per_operator().a.fillna(-1).tolist(), [-1, 1, -1])
+        self.assertEqual(run.seconds_per_operator(thin=2).a.to_dict(), {1: 1.0})
         self.assertNotIn("seconds", run.record().index)
 
     def test_it_is_small_and_goes_into_a_shared_copy(self):
@@ -293,7 +293,7 @@ class SecondsTest(TimerCase):
         self.assertLess(os.path.getsize(self.path) - before, 100 * 300 + 8000)
         target = os.path.join(self.folder, "copy.h5")
         copy_for_sharing(self.path, target)
-        self.assertEqual(lisatools.open_store(target).seconds_per_move().move_number_3[0], 4.0)
+        self.assertEqual(lisatools.open_store(target).seconds_per_operator().move_number_3[0], 4.0)
 
 
 class ResponseTest(TimerCase):
