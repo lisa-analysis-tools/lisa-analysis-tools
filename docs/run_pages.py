@@ -30,6 +30,7 @@ PAGES = [
     "docs/source/howto/three_ways_in.md",
     "docs/source/howto/check_your_plugin.md",
     "docs/source/howto/configure_a_run.md",
+    "docs/source/howto/ranks_and_gpus.md",
     "docs/source/concepts/how_the_global_fit_works.md",
     "docs/source/concepts/memory.md",
     "docs/source/about/coming_from_1.2.md",

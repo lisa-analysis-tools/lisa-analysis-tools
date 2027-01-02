@@ -76,6 +76,7 @@ Example:
 from __future__ import annotations
 
 import dataclasses
+import importlib.metadata
 import inspect
 import logging
 import os
@@ -1904,12 +1905,27 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
 # ---------------------------------------------------------------------------
 
 
+#: The entry points by which another package offers a ready-made fit, see :class:`StockRegistry`.
+STOCK_ENTRY_POINTS = "lisatools.stock"
+
+
 class StockRegistry:
     """Name -> StockGlobalFit-class registry for one stock family (e.g. erebor).
 
     The erebor package builds one at import (``erebor._registry``), registers
     every variant class, and exposes :meth:`get` / :meth:`options` as
     ``erebor.get_stock`` / ``erebor.get_stock_options``.
+
+    **Fits of other packages.** An installed package can offer a fit under a name, with an
+    entry point of the group ``lisatools.stock`` in its ``pyproject.toml``::
+
+        [project.entry-points."lisatools.stock"]
+        my_fit = "my_package.fits:my_fit"
+
+    It names a function that returns a fit that is not built, or a
+    :class:`StockGlobalFit` class. The packages are imported the first time that somebody asks
+    for the list, or for a name that lisatools does not have. One that cannot be used, or a name
+    that is taken, gives a warning and is left out.
 
     Args:
         family: Family name used in error messages (``"erebor"``).
@@ -1929,6 +1945,9 @@ class StockRegistry:
     def __init__(self, family: str):
         self.family = family
         self._classes: typing.Dict[str, type] = {}
+        #: the fits of other packages, and why one was left out; ``None`` until somebody asks
+        self._plugins: typing.Optional[typing.Dict[str, typing.Callable]] = None
+        self._left_out: typing.Dict[str, str] = {}
 
     def register(self, cls: type) -> type:
         """Class decorator: register ``cls`` under its ``option_name``.
@@ -1951,13 +1970,41 @@ class StockRegistry:
         self._classes[name] = cls
         return cls
 
+    def _of_other_packages(self) -> typing.Dict[str, typing.Callable]:
+        """The fits that other packages offer, by name. They are looked up once."""
+        if self._plugins is None:
+            found, left_out = {}, {}
+            for point in importlib.metadata.entry_points(group=STOCK_ENTRY_POINTS):
+                package = point.dist.name if point.dist is not None else point.module
+                try:
+                    if point.name in self._classes:
+                        raise ValueError("lisatools has a fit with this name. Choose another one.")
+                    if point.name in found:
+                        raise ValueError("Another package offers a fit with this name.")
+                    offer = point.load()
+                    if not callable(offer) or (isinstance(offer, type) and not issubclass(offer, StockGlobalFit)):
+                        raise TypeError(f"{point.value} is neither a function nor a StockGlobalFit class.")
+                except Exception as error:  # whatever is wrong in a package must not stop the others
+                    left_out.setdefault(point.name, f"{type(error).__name__}: {error}")
+                    warnings.warn(
+                        f"The ready-made fit {point.name!r} of the package {package} ({point.value}) is left out. "
+                        f"{type(error).__name__}: {error}", UserWarning, stacklevel=3)
+                else:
+                    found[point.name] = offer
+            self._plugins, self._left_out = found, left_out
+        return self._plugins
+
     def options(self) -> typing.List[typing.Tuple[str, str]]:
-        """List of ``(option_name, description)`` pairs, sorted by option name."""
-        return [(name, self._classes[name].description) for name in sorted(self._classes)]
+        """List of ``(option_name, description)`` pairs, sorted by option name.
+
+        For the function of another package, the description is the first line of its docstring."""
+        fits = {**self._of_other_packages(), **self._classes}
+        return [(name, getattr(fit, "description", None) or (inspect.getdoc(fit) or "").partition("\n")[0])
+                for name, fit in sorted(fits.items())]
 
     def names(self) -> typing.List[str]:
         """Registered option names, alphabetically sorted."""
-        return sorted(self._classes)
+        return sorted({**self._of_other_packages(), **self._classes})
 
     def get(self, option: str, *args, **kwargs) -> StockGlobalFit:
         """Instantiate the stock fit registered under ``option``.
@@ -1978,12 +2025,17 @@ class StockRegistry:
         Raises:
             ValueError: For an unknown option name (the message lists the
                 available ones).
+            TypeError: The function of another package did not return a fit.
         """
-        try:
-            cls = self._classes[option]
-        except KeyError:
+        make = self._classes.get(option) or self._of_other_packages().get(option)
+        if make is None:
+            why = f"It was left out. {self._left_out[option]} " if option in self._left_out else ""
             raise ValueError(
-                f"Unknown stock option {option!r} in family {self.family!r}. "
+                f"Unknown stock option {option!r} in family {self.family!r}. {why}"
                 f"Available: {self.names()}."
-            ) from None
-        return cls(*args, **kwargs)
+            )
+        fit = make(*args, **kwargs)
+        if not isinstance(fit, StockGlobalFit):
+            raise TypeError(f"The ready-made fit {option!r} of another package has to return a fit, such as "
+                            f"erebor.blank(...), not {type(fit).__name__}.")
+        return fit
