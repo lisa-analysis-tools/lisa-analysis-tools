@@ -30,16 +30,16 @@ export GB_NTEMPS=12
 - **A misspelt name** has no effect. The first fit that you make warns about it, and names the nearest ones.
 - **Values:** *yes or no* understands 1/0, true/false, yes/no and on/off. Where *1 or 0* stands, write only these. An empty
   value counts as not set for the variables that have an attribute in Python.
-- **Other defaults in some fits** stand behind the first one, with the name of the fit.
-- **The last column** says what a variable is for. *fit*: it changes what is sampled, or how. *cluster*: memory, devices, files, and
-  the watching of a run. *debugging*: checks, and ways back to older code. *job script*: only the scripts in `scripts/flagship` read it.
-
-Variables without an attribute in Python work only as variables so far.
+- **"In Python"** is the attribute of the same setting. `.ntemps` stands for `fit.gb.ntemps`, `fit.mbh.ntemps` and so on. Variables
+  without one work only as variables so far.
+- **What a variable is for** stands at the end, when it does not change what is sampled or how. *For the cluster*: memory, devices,
+  files, and the watching of a run. *For debugging*: checks, and ways back to older code. *Job script*: only the scripts in
+  `scripts/flagship` read it.
 
 """
 
 KINDS = {int: "whole number", float: "number", str: "text", bool: "yes or no"}
-USES = {"user": "fit", "cluster": "cluster", "debug": "debugging", "launcher": "job script"}
+USES = {"user": "fit", "cluster": "*for the cluster*", "debug": "*for debugging*", "launcher": "*job script*"}
 #: names of files in which the staged run is put together
 STAGED = ("compose", "settings")
 #: and the files of the moves, which the ready-made fits give their settings
@@ -68,24 +68,31 @@ def _place(place) -> str:
 
 def _row(entry) -> str:
     names = entry.names()
-    values = set(map(as_text, names.values()))
-    if len(values) == 1:
+    if len(set(map(as_text, names.values()))) == 1:
         default = _default(next(iter(names.values())), entry.kind)
     else:
-        default = ", ".join(f"{part} {_default(value, entry.kind)}" for part, value in zip(entry.of, names.values()))
-    other = dict.fromkeys(f"; {_place(place)} {_default(value, entry.kind)}" for place, value in entry.elsewhere.items())
-    default += "".join(other)
-    field = ""
-    if entry.field:
-        block, attribute = entry.field.split(".")
-        field = f"`fit.{entry.field}`"
-        if block == "{branch}":
-            field = f"`{attribute}` of the branch"
-        elif "|" in block:
-            field = f"`{attribute}` of {', '.join(f'`{name}`' for name in block.split('|'))}"
-    return " | ".join(["| " + "<br>".join(f"`{name}`" for name in names), f"{KINDS.get(entry.kind, entry.kind)}: {default}",
-                       entry.text.replace("|", "\\|") + (f" Read by {entry.package}." if entry.package else ""), field,
-                       USES[entry.use] + " |"])
+        default = "<br>".join(f"{part} {_default(value, entry.kind)}" for part, value in zip(entry.of, names.values()))
+    text = entry.text.replace("|", "\\|")
+    if entry.elsewhere:
+        others = dict.fromkeys(f"{_place(place)} {_default(value, entry.kind)}" for place, value in entry.elsewhere.items())
+        text += f" *Other defaults:* {'; '.join(others)}."
+    if entry.package:
+        text += f" Read by {entry.package}."
+    if entry.use != "user":
+        text += f" ({USES[entry.use]})"
+    return (f"| {'<br>'.join(f'`{name}`' for name in names)}{_attribute(entry)} "
+            f"| {default}<br>*{KINDS.get(entry.kind, entry.kind)}* | {text} |")
+
+
+def _attribute(entry) -> str:
+    if not entry.field:
+        return ""
+    block, attribute = entry.field.split(".")
+    if block == "{branch}":
+        return f"<br>in Python: `.{attribute}`"
+    if "|" in block:
+        return f"<br>in Python: `.{attribute}` of {', '.join(block.split('|'))}"
+    return f"<br>in Python: `fit.{entry.field}`"
 
 
 def page(register) -> str:
@@ -105,7 +112,7 @@ def page(register) -> str:
         if read_in:
             short = sorted(file.replace("src/lisatools/", "") for file in read_in)
             out.append("Read in " + ", ".join(f"`{file}`" for file in short) + ".\n")
-        out.append("| Variable | Value: default | What it does | In Python | For |\n|---|---|---|---|---|")
+        out.append("| Variable | Default | What it does |\n|---|---|---|")
         out += [_row(entry) for entry in entries]
         out.append("")
     out.append("## Older names\n\nThey still work, with a warning.\n\n| Older name | Now |\n|---|---|")
