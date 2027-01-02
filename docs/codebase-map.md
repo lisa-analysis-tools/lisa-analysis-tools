@@ -239,7 +239,7 @@ source in `chunked_het.py`, with its gradient and second derivatives;
 wdm_settings/domain, wavelet_lookup, fast_inner). Pure-Python; no compiled wheel.
 Designed with JAX-native idioms and validated against C++ at the inner-product
 level (`tests/test_jax_chunked_het.py`, `tests/test_tdi_fly_against_jax.py`; see §7).
-Downstream backends (`gbgpu_jax`) are built from `jax/backend.py`.
+Downstream backends (`gbgpu_jax`, `bbhx_jax`) are built from `jax/backend.py`.
 
 ---
 

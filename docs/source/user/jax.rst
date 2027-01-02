@@ -3,9 +3,9 @@ JAX Backend
 
 The pure-JAX backend (``lisatools_jax``), and the response and the wavelet-domain likelihood in JAX.
 They take the source as an argument, so they work for any waveform that you can write in JAX as an
-amplitude and a phase. ``gbgpu`` adds galactic binaries and the backend ``gbgpu_jax``: for the
-likelihood of galactic binaries with its gradient and second derivatives, read the page on JAX in
-the documentation of ``gbgpu``, which has an example.
+amplitude and a phase. ``gbgpu`` adds galactic binaries and the backend ``gbgpu_jax``, and ``bbhx``
+stellar-mass black hole binaries and ``bbhx_jax``. For their likelihoods with the gradient and the
+second derivatives, read the page on JAX in the documentation of ``gbgpu``, which has an example.
 
 The JAX code may be written differently from the C++/CUDA code, but the inner products agree to about
 1e-12 of the norms (tested). The 9-month and 12-month runs compute on ``cuda13x``; from this package they
