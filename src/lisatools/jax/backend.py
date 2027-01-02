@@ -20,8 +20,8 @@ which makes their callers take the route without the kernel.
 
 Other packages build their backend on this one, as in C++ (``gbgpu_jax``): their
 table is that of :func:`jax_methods` with their own classes added,
-:func:`fill_table` puts the stand-ins into the slots that are left, and
-:class:`JaxBackend` takes the place of ``CpuBackend``.
+:func:`fill_table` puts the stand-ins (:func:`not_in_jax`) into the slots that are
+left, and :class:`JaxBackend` takes the place of ``CpuBackend``.
 """
 from __future__ import annotations
 
@@ -53,8 +53,8 @@ def _check_jax():
     return jnp
 
 
-def _unimplemented(name, package):
-    """Return a stand-in for the class or function ``name``: using it raises ``NotImplementedError``."""
+def not_in_jax(name, package):
+    """Return a stand-in for the class, function or method ``name``: using it raises ``NotImplementedError``."""
     class _NotImpl:
         def __init__(self, *args, **kwargs):
             raise NotImplementedError(
@@ -91,7 +91,7 @@ def fill_table(table, package, **methods):
     """
     for slot in dataclasses.fields(table):
         if slot.name not in methods and slot.default is dataclasses.MISSING:
-            methods[slot.name] = _unimplemented(slot.name, package)
+            methods[slot.name] = not_in_jax(slot.name, package)
     return table(**methods)
 
 
