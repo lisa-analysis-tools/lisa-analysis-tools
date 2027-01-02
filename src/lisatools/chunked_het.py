@@ -901,6 +901,11 @@ class WDMComputationsBase(LISAToolsParallelModule):
             f"got {type(wdm_holder).__name__}"
         )
 
+    def _sky_to_icrs(self, params):
+        """``params`` with the last two columns converted from ecliptic to ICRS (deprecated)."""
+        warn_deprecated_frame_conversion()
+        return self.xp.column_stack([params[:, :-2], *ecliptic_to_icrs(params[:, -2], params[:, -1])])
+
     # ---- per-source in-model likelihood setup hooks -----------------------
     #
     # The GB special move calls setup_in_model() once per picked source
@@ -993,12 +998,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
         nparams = int(self._NPARAMS)
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            lam = params_tmp[:, -2].copy()
-            beta = params_tmp[:, -1].copy()
-            lam, beta = ecliptic_to_icrs(lam, beta)
-            params_tmp[:, -2] = lam
-            params_tmp[:, -1] = beta
+            params_tmp = self._sky_to_icrs(params_tmp)
 
         d_h_out = self._results(num_bin)
         h_h_out = self._results(num_bin)
@@ -1135,13 +1135,8 @@ class WDMComputationsBase(LISAToolsParallelModule):
         nparams = int(self._NPARAMS)
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            for p_tmp in (params_add_tmp, params_remove_tmp):
-                lam = p_tmp[:, -2].copy()
-                beta = p_tmp[:, -1].copy()
-                lam, beta = ecliptic_to_icrs(lam, beta)
-                p_tmp[:, -2] = lam
-                p_tmp[:, -1] = beta
+            params_add_tmp = self._sky_to_icrs(params_add_tmp)
+            params_remove_tmp = self._sky_to_icrs(params_remove_tmp)
 
         d_h_a, d_h_r, aa, rr, ar = (self._results(num_bin) for _ in range(5))
         if self._FUSED_QUAD_KERNELS:
@@ -1234,9 +1229,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
             f"params has {params_tmp.shape[1]} columns, expected {nparams}")
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            lam, beta = ecliptic_to_icrs(params_tmp[:, -2], params_tmp[:, -1])
-            params_tmp = self.xp.column_stack([params_tmp[:, :-2], lam, beta])
+            params_tmp = self._sky_to_icrs(params_tmp)
 
         wdm_holder = self._as_wdm_holder(wdm_holder)
         num_data = num_noise = len(wdm_holder)
@@ -1410,10 +1403,8 @@ class WDMComputationsBase(LISAToolsParallelModule):
             f"params has {params_add_tmp.shape[1]} columns, expected {nparams}")
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            params_add_tmp, params_remove_tmp = (
-                self.xp.column_stack([p[:, :-2], *ecliptic_to_icrs(p[:, -2], p[:, -1])])
-                for p in (params_add_tmp, params_remove_tmp))
+            params_add_tmp = self._sky_to_icrs(params_add_tmp)
+            params_remove_tmp = self._sky_to_icrs(params_remove_tmp)
 
         wdm_holder = self._as_wdm_holder(wdm_holder)
         num_data = num_noise = len(wdm_holder)
@@ -1609,12 +1600,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
             f"params has {params_tmp.shape[1]} columns, expected {nparams}")
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            lam = params_tmp[:, -2].copy()
-            beta = params_tmp[:, -1].copy()
-            lam, beta = ecliptic_to_icrs(lam, beta)
-            params_tmp[:, -2] = lam
-            params_tmp[:, -1] = beta
+            params_tmp = self._sky_to_icrs(params_tmp)
 
         params_in = params_tmp.flatten().copy()
 
@@ -1716,12 +1702,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
         nparams = int(self._NPARAMS)
 
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            lam = params_tmp[:, -2].copy()
-            beta = params_tmp[:, -1].copy()
-            lam, beta = ecliptic_to_icrs(lam, beta)
-            params_tmp[:, -2] = lam
-            params_tmp[:, -1] = beta
+            params_tmp = self._sky_to_icrs(params_tmp)
 
         # Outputs (kernel writes both re + im; we drop im since WDM is real).
         N_re = self._results(num_bin, 4)
@@ -1847,10 +1828,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
         assert p.shape[1] == nparams, (
             f"params has {p.shape[1]} columns, expected {nparams}")
         if convert_to_ra_dec:
-            warn_deprecated_frame_conversion()
-            lam = p[:, -2].copy(); beta = p[:, -1].copy()
-            lam, beta = ecliptic_to_icrs(lam, beta)
-            p[:, -2] = lam; p[:, -1] = beta
+            p = self._sky_to_icrs(p)
 
         if inds is None:
             inds = list(range(nparams))
@@ -1859,12 +1837,9 @@ class WDMComputationsBase(LISAToolsParallelModule):
         num_derivs = len(inds)
         eps = self._info_matrix_param_eps(nparams, param_eps)
 
-        plus, minus = [], []
-        for ind in inds:
-            ei = float(eps[ind])
-            up = p.copy(); up[:, ind] += ei
-            dn = p.copy(); dn[:, ind] -= ei
-            plus.append(up); minus.append(dn)
+        steps = self.xp.diag(eps)
+        plus = [p + steps[ind] for ind in inds]
+        minus = [p - steps[ind] for ind in inds]
 
         def _ar(pa, pb):
             # <h(pa) | h(pb)> per binary (index 6 of the get_swap_ll_wdm tuple).
@@ -1877,8 +1852,7 @@ class WDMComputationsBase(LISAToolsParallelModule):
                 **swap_kwargs)
             return self.xp.asarray(out[6]).real
 
-        info = self.xp.zeros((num_bin, num_derivs, num_derivs),
-                             dtype=self.xp.float64)
+        info = self._results(num_bin, num_derivs, num_derivs)
         for i in range(num_derivs):
             ei = float(eps[inds[i]])
             for j in range(i, num_derivs):
@@ -1889,6 +1863,6 @@ class WDMComputationsBase(LISAToolsParallelModule):
                      + _ar(minus[i], minus[j])) / (4.0 * ei * ej)
                 info[:, i, j] = g
                 info[:, j, i] = g
-        return info
+        return self.xp.asarray(info)
 
 

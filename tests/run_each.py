@@ -49,7 +49,7 @@ EMRI_FILES = {
 LONG = {
     "test_plugin_contract.py": 580, "test_check_fit.py": 410,
     "test_sobbh_chunked_move.py": 240, "test_multirank_gb_smoke.py": 125,
-    "test_gb_para_search_integration.py": 85, "test_sighet_gate_center.py": 80,
+    "test_jax_chunked_het.py": 95, "test_gb_para_search_integration.py": 85, "test_sighet_gate_center.py": 80,
     "test_mbh_windowed_signal_gen.py": 80, "test_monitor_live_store.py": 75,
 }
 

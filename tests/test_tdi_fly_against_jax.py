@@ -10,9 +10,9 @@ import unittest
 import numpy as np
 
 T_REF, YEAR = 9.7e7, 365.25 * 86400.0
-#: A time of 1e8 s is rounded to 1.5e-8 s, and the channel is a small difference of large terms. The
-#: inner products agree much better (test_jax_chunked_het).
-TOLERANCE = 1e-7
+#: A time of 3e8 s, at the end of the orbits, is rounded to 6e-8 s, and the channel is a small
+#: difference of large terms. The inner products agree much better (test_jax_chunked_het).
+TOLERANCE = 5e-7
 
 # amplitude, f0, fdot, fddot, phi0, inclination, psi, longitude, latitude
 PARAMS = np.array([[1e-22, 2e-3, 1e-17, 0.0, 0.4, 0.3, 0.2, 1.0, 0.5],
