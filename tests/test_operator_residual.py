@@ -1418,10 +1418,13 @@ class SeveralRanksTest(unittest.TestCase):
                     for x in coords]
         np.testing.assert_allclose(last.log_like[0], expected, rtol=1e-8)
 
-    def test_a_function_says_what_to_do(self):
-        with self.assertRaisesRegex(RuntimeError, 'every rank.*residual="full"'):
-            self.run_on_three_ranks(lambda: FunctionOperator(do_nothing, residual="own"))
-        self.run_on_three_ranks(lambda: FunctionOperator(do_nothing))
+    def test_a_function_has_them_too(self):
+        def look(model, state):
+            seen.append(model.own_sources["line"].tolist())
+
+        seen = []
+        self.run_on_three_ranks(lambda: FunctionOperator(look, residual="own"))
+        self.assertEqual(seen, [[[True]] * 2] * 6)
 
 
 # -- does it sample the right distribution? --------------------------------------------------

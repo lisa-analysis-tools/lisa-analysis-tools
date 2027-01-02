@@ -81,7 +81,7 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   `general.hot_rows_every = 1` keeps every row. (#127)
 - A run that was stopped goes on as if it had not been stopped: the store keeps the tables of step sizes, the
   clocks of the temperatures, other counters and the random numbers. Up to rounding, on a CPU, and not yet with
-  galactic binaries. A full operator of your own can take part with `for_restart` and `after_restart`.
+  galactic binaries. A class of your own can take part with `for_restart` and `after_restart`.
 - `SingleWalkerTestGlobalFit`, a small fit of blocks for tests, not for results. It also runs blocks
   that were written for `enchilada`. (#126)
 - `fit.add_block(name, TheClass, settings)` puts a block that was written for `enchilada` into a fit with
@@ -176,6 +176,11 @@ These lines concern things that were never in a released version.
 
 **Changed**
 
+- **A function operator runs on every MPI rank,** for the walkers of this rank, and so does a class of your own with
+  `propose`. Before, a function was called on the first rank only and reached the walkers there, and a class stopped with an
+  error. The default operator `SliceMove`, `branch_view` and `residual=` work under several ranks, too. A function that only
+  looks at the fit, to print or to plot, is added with `on="head"`; it must not change anything.
+- A run on several ranks stops at the start if an operator does not exist on all of them, and names it.
 - After `view.commit`, the residual stays without the branch until the end of the `with` block of the view.
 - **What a stage runs is called an operator now, not a move.** An *operator* receives the state and the
   residuals and generates the next state; a *move* is one proposal of a sampler inside it. The names are
@@ -284,6 +289,7 @@ These lines concern things that were never in a released version.
 
 **Fixed**
 
+- A stage in which no operator is due in an iteration (`every=2` for the only one) stopped with an `AttributeError`.
 - **Births of galactic binaries from a warm start were priced wrong by a factor of 1000,** so faint
   binaries were removed again and again. It concerns every run with a warm start since September
   2026. (#134)

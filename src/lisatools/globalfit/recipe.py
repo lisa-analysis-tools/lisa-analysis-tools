@@ -122,6 +122,7 @@ from .moves import (
 )
 from .moves.gbbands import closed_band_sources
 from .moves.gbspecialstretch import GBSpecialBase
+from .moves.functionmove import check_on
 from .moves.globalfitmove import _RuntimeOperator
 from ..utils.env_register import default_of, read_env
 
@@ -659,7 +660,7 @@ class Recipe(OldMethodNames):
 
     @staticmethod
     def _coerce_move(operator, *, name=None, branch=None, sync_log_like=True, residual=None,
-                     drift="keep", stay_open=None) -> Operator:
+                     drift="keep", stay_open=None, on=None) -> Operator:
         """Coerce anything operator-like into an :class:`Operator`.
 
         :class:`Operator` -> as-is; ``str`` -> a stock operator; an object with
@@ -668,17 +669,18 @@ class Recipe(OldMethodNames):
         """
         check_residual_option("full" if residual is None else residual, drift)
         if isinstance(operator, str):
-            if residual not in (None, "full"):
+            if residual not in (None, "full") or on is not None:
                 raise ValueError(
-                    f"{operator!r} is a ready-made operator. It does its own bookkeeping of the residual and "
-                    "cannot be given residual=.")
+                    f"{operator!r} is a ready-made operator. It does its own bookkeeping of the residual and of the "
+                    "ranks, and cannot be given residual= or on=.")
             return Operator(operator, branch=branch)
         if hasattr(operator, "propose") and not isinstance(operator, Operator):
             operator = _RuntimeOperator(operator, name=name, branch=branch)
         if isinstance(operator, Operator):
             if branch is not None and operator.branch is None:
                 operator.branch = branch
-            given = dict(residual=residual, drift=None if drift == "keep" else drift, stay_open=stay_open)
+            given = dict(residual=residual, drift=None if drift == "keep" else drift, stay_open=stay_open,
+                         on=on and check_on(on))
             for key, value in given.items():
                 if value is not None:
                     setattr(operator, key, check_residual_option(value) if key == "residual" else value)
@@ -686,7 +688,7 @@ class Recipe(OldMethodNames):
         if callable(operator):
             return FunctionOperator(operator, name=name, branch=branch, sync_log_like=sync_log_like,
                                     residual="full" if residual is None else residual, drift=drift,
-                                    stay_open=stay_open)
+                                    stay_open=stay_open, on=on or "every_rank")
         raise TypeError(
             "add_operator expects an Operator, the name of a stock operator, a constructed "
             f"eryn move, or a plain fn(model, state); got {type(operator).__name__}."
@@ -982,6 +984,7 @@ class Recipe(OldMethodNames):
         residual=None,
         drift: str = "keep",
         stay_open: typing.Optional[bool] = None,
+        on: typing.Optional[str] = None,
     ) -> Operator:
         """Add an operator to the recipe — the single entrance.
 
@@ -1021,6 +1024,9 @@ class Recipe(OldMethodNames):
                 ``"undo"`` a step in which sources leave or enter the selection.
             stay_open: For a ``residual`` that picks sources: also hand over the
                 sources that the operator has had before. Default ``False``.
+            on: For a function or a class of your own, under several MPI ranks. ``"every_rank"``
+                (default): it is called on every rank, for the walkers of this rank. ``"head"``: on
+                the first rank only, for an operator that looks at the fit and changes nothing.
 
         Returns:
             Operator: The declarative operator as stored in the stage.
@@ -1047,7 +1053,7 @@ class Recipe(OldMethodNames):
         """
         operator = self._coerce_move(
             operator, name=name, branch=branch, sync_log_like=sync_log_like, residual=residual,
-            drift=drift, stay_open=stay_open)
+            drift=drift, stay_open=stay_open, on=on)
         if sum(x is not None for x in (before, after, index)) > 1:
             raise ValueError("Pass at most one of before=, after=, index=.")
 

@@ -70,8 +70,8 @@ class OwnMovesTest(OwnMoves):
                 break
         branch = dict(ndim=2, priors=names["PRIORS"], signal_gen=names["line_template"],
                       injection=names["TRUTH"][None, :])
-        self.check(names["metropolis"], "line", ["ranks"], starts=100, **branch)
-        self.check(names["MetropolisOperator"]("full", repeats=2), "line", ["ranks"], starts=50, **branch)
+        self.check(names["metropolis"], "line", [], starts=100, **branch)
+        self.check(names["MetropolisOperator"]("full", repeats=2), "line", [], starts=50, **branch)
 
     def test_the_move_of_single_sources(self):
         """The operator behind massive black holes, EMRIs and stellar-mass binaries, with our sine wave."""
@@ -152,7 +152,7 @@ class OwnMovesTest(OwnMoves):
         branch = dict(ndim=2, signal_gen=line, injection=[[-20.5, 3.0]], priors={
             0: UniformDistribution(-22.0, -19.0), 1: UniformDistribution(2.5, 3.5)})
         kwargs = dict(fit=fit, also_changes=["psd"], samples=False, **branch)
-        self.check(Entry("both"), "line", ["ranks", "no data", "data"], **kwargs)
+        self.check(Entry("both"), "line", ["no data", "data"], **kwargs)
         with self.assertRaisesRegex(ContractError, "noise model of walker"):
             check_operator(Forgets("forgets"), "line", **kwargs)
 

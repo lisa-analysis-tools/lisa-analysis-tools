@@ -10,11 +10,15 @@ The global fit is experimental, and so is the interface on this page.
 
 | You write | It runs on | It sees |
 |---|---|---|
-| a function `fn(model, state)` | the head rank only | the residuals of the head's walkers; the parameters of all walkers |
-| an operator built on `WalkerFanoutMixin` | every compute rank | on each rank, the residuals and parameters of that rank's walkers |
+| a function `fn(model, state)`, or a class with `propose` | every compute rank | on each rank, the residuals and parameters of that rank's walkers |
+| the same, added with `on="head"` | the head rank only | the residuals of the head's walkers; the parameters of all walkers. It must not change anything |
+| an operator built on `WalkerFanoutMixin` | every compute rank | the same as a function. You also decide what travels |
 
 In a single process (a laptop, or `fit.sample()`) one rank holds every walker, so
-both see everything. The difference only appears under `mpiexec`.
+all see everything. The difference only appears under `mpiexec`.
+
+**Most operators need nothing from this page.** [Three ways in](three_ways_in.md) explains where a function
+runs. Read on if your operator has temperatures of its own that adapt, or has to send something between the ranks.
 
 ## Which rank does what
 
@@ -49,8 +53,9 @@ head sends them out and collects them again.
 `propose` belongs to `WalkerFanoutMixin`. You write `propose_local`. With one
 compute rank, `propose` simply calls `propose_local` on the whole state.
 
-A function operator skips all of this: it is called once, on the head. It changes the
-head's walkers and no others. The run logs a warning that names every such operator.
+A function operator, and a class of your own with `propose`, goes the same way. lisatools writes the
+`propose_local` around it. Only with `on="head"` it is called once, on the head; the run logs a warning that
+names every such operator.
 
 ## The same operator in three shapes
 
@@ -64,7 +69,7 @@ So never assume the number of walkers. Read it from the state you are handed.
 Two less common shapes exist: one rank that owns several GPUs, and several ranks
 that share the same walkers. Both are described in the launch guide.
 
-## An operator that runs on every rank
+## An operator that decides what travels
 
 ```python
 import numpy as np

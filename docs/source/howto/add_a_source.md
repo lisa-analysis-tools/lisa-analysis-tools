@@ -162,9 +162,8 @@ also how to change the residual before the first iteration.
   residual per walker, so use `ntemps=1`.
 - **The number of sources is fixed for the default operator.** A changing number needs an operator
   of your own.
-- **With several MPI ranks, a function sees only some walkers,** and the default operator stops with
-  an error. Use one process and `fit.sample()`. See
-  [Ranks and GPUs in an operator](ranks_and_gpus.md).
+- **With one walker for each MPI rank, the default operator is slower** if the parameters are correlated. It follows
+  the differences between the walkers, and a rank sees only its own.
 - **Branches must be added before the run starts.** Operators can be added while it is running.
 
 ## When this is not enough

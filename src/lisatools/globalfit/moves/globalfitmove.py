@@ -313,8 +313,9 @@ class Operator:
     #: :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`. ``None`` is ``"full"``: none.
     #: A class can set it, also as a method ``residual(self, state)`` that picks sources.
     residual = None
-    #: The arguments of the same names of ``fit.add_operator``.
-    drift, stay_open, keep_templates = "keep", None, True
+    #: The arguments of the same names of ``fit.add_operator``. ``on``: for an operator of your own that is not a
+    #: :class:`~lisatools.globalfit.moves.walkerfanout.WalkerFanoutMixin`.
+    drift, stay_open, keep_templates, on = "keep", None, True, "every_rank"
 
     @property
     def is_stock(self) -> bool:
@@ -395,39 +396,50 @@ class Operator:
         runtime = self.setup(ctx)
         if runtime is None:
             runtime = self
-        self._runtime = runtime
-        self._hand_over_own_sources(ctx, runtime)
+        self._runtime = runtime = self._serve_the_operator(ctx, runtime)
         return runtime
 
-    def _hand_over_own_sources(self, ctx, runtime):
-        """Have lisatools put sources back into the residual for an operator that asks for it, whenever it runs.
+    def _serve_the_operator(self, ctx, runtime):
+        """Do for a user's class what a function gets, and return the operator that runs.
 
-        A :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator` around its ``propose`` does it. It is
-        noted on ``runtime`` as ``gf_service``, and :func:`run_operator` uses it.
+        That is: sources that are put back into the residual (``residual=``), and under several ranks a call
+        on every rank, for the walkers of this rank. A
+        :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator` around its ``propose`` does both. In one
+        process it is noted on ``runtime`` as ``gf_service``, and :func:`run_operator` uses it. Under several ranks
+        it runs in the place of ``runtime``, because it is what the ranks talk about.
         """
         from .functionmove import FunctionOperator
         from .walkerfanout import WalkerFanoutMixin
 
         if isinstance(runtime, FunctionOperator) or not hasattr(runtime, "propose"):
-            return
+            return runtime
         vars(runtime).pop("gf_service", None)  # of an earlier run
         asked = self.residual if self.residual is not None else getattr(runtime, "residual", None)
-        if asked is None or (isinstance(asked, str) and asked == "full"):
-            return
+        full = asked is None or (isinstance(asked, str) and asked == "full")
+        layout = getattr(ctx, "layout", None)
+        every_rank = isinstance(runtime, WalkerFanoutMixin)
+        several = layout is not None and not layout.is_single() and not every_rank
+        if self.on == "head" and (every_rank or _does_its_own_bookkeeping(runtime)):
+            raise ValueError(
+                f"Operator {self.name!r} ({type(runtime).__name__}) decides itself on which ranks it runs, and cannot be "
+                'given on="head".')
+        if full and not several:
+            return runtime
         if _does_its_own_bookkeeping(runtime):
-            if self.residual is None:  # an attribute of its own that is called residual
-                return
+            if full or self.residual is None:  # None: an attribute of its own that is called residual
+                return runtime
             raise ValueError(
                 f"Operator {self.name!r} is a ready-made one ({type(runtime).__name__}). It does its own "
                 "bookkeeping of the residual and cannot be given residual=.")
-        every_rank = isinstance(runtime, WalkerFanoutMixin)
         service = FunctionOperator(
             runtime.propose_local if every_rank else runtime.propose, name=self.name,
             branch=self.branch or getattr(runtime, "branch", None) or getattr(runtime, "branch_name", None),
-            residual=asked, drift=self.drift, stay_open=self.stay_open, keep_templates=self.keep_templates)
+            residual="full" if full else asked, drift=self.drift, stay_open=self.stay_open,
+            keep_templates=self.keep_templates, on=self.on)
         service.every_rank = every_rank
         service.setup(ctx)
         runtime.gf_service = service
+        return service if several else runtime
 
     @property
     def runtime(self):
@@ -1511,7 +1523,7 @@ class GFCombineMove(CombineMove, GlobalFitOperator):
                     f"[GF_TIMING] stage={getattr(self, 'gf_stage_name', '?')} "
                     f"cadence skip: {','.join(_skipped)}", flush=True)
             if not due:  # every wrapped move cadenced off this iteration
-                return state, np.zeros_like(self.accepted)
+                return state, np.zeros(np.shape(state.log_like))
             return self._run_sequence(model, state, due)
 
         if getattr(self, "weighted_cycle", False) and len(self.moves) > 1:

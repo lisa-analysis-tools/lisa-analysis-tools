@@ -1,11 +1,14 @@
-"""FunctionMove re-syncs log_like from ALL walker blocks under several compute ranks."""
+"""What a function operator does with the fan-out of a run, without a run."""
 
+import pickle
 import types
 import unittest
 
 import numpy as np
 
+from lisatools.globalfit.moves import GlobalFitOperator
 from lisatools.globalfit.moves.functionmove import FunctionMove
+from lisatools.globalfit.moves.walkerfanout import WalkerFanoutMixin
 
 
 class _Acs:
@@ -16,62 +19,48 @@ class _Acs:
         return self.values
 
 
-class _Fanout:
-    """Stands in for WalkerFanout: the head's block plus one fixed worker block."""
-
-    def __init__(self, single, worker_values=()):
-        self.single = single
-        self.worker_values = list(worker_values)
-        self.calls = 0
-
-    def gather_likelihood(self, acs):
-        self.calls += 1
-        return np.concatenate([acs.likelihood(complex=False), self.worker_values])
-
-
 def _fn(model, state):
     return state, None
 
 
-class FunctionMoveFanoutTest(unittest.TestCase):
-    def _propose(self, fanout, acs_values):
-        move = FunctionMove(_fn, name="f")
-        move.fanout = fanout
-        model = types.SimpleNamespace(analysis_container_arr=_Acs(acs_values))
-        state = types.SimpleNamespace(log_like=np.zeros((2, 4)))
-        new_state, accepted = move.propose(model, state)
-        return new_state.log_like, accepted
+def _ctx(single, replicas=False):
+    layout = types.SimpleNamespace(is_single=lambda: single, replica_mode=replicas)
+    fanout = types.SimpleNamespace(single=single, layout=layout, is_head=True)
+    return types.SimpleNamespace(
+        acs=_Acs([0.0]), ntemps=2, nwalkers=4, layout=layout, fanout=fanout,
+        state=types.SimpleNamespace(sub_states={}), curr=types.SimpleNamespace(fanout=fanout, rank=0))
 
-    def test_no_fanout_reads_the_full_aca_directly(self):
-        ll, accepted = self._propose(None, [1.0, 2.0, 3.0, 4.0])
-        np.testing.assert_array_equal(ll, [[1.0, 2.0, 3.0, 4.0]] * 2)
+
+class FunctionMoveFanoutTest(unittest.TestCase):
+    def test_in_one_process_the_log_likelihood_comes_from_its_containers(self):
+        move = FunctionMove(_fn, name="f")
+        move.setup(_ctx(single=True))
+        model = types.SimpleNamespace(analysis_container_arr=_Acs([1.0, 2.0, 3.0, 4.0]))
+        new_state, accepted = move.propose(model, types.SimpleNamespace(log_like=np.zeros((2, 4)), branches={}))
+        np.testing.assert_array_equal(new_state.log_like, [[1.0, 2.0, 3.0, 4.0]] * 2)
         self.assertEqual(accepted.shape, (2, 4))
 
-    def test_single_compute_rank_reads_the_aca_directly(self):
-        fo = _Fanout(single=True)
-        ll, _ = self._propose(fo, [1.0, 2.0, 3.0, 4.0])
-        np.testing.assert_array_equal(ll, [[1.0, 2.0, 3.0, 4.0]] * 2)
-        self.assertEqual(fo.calls, 0)
-
-    def test_several_compute_ranks_gather_every_block(self):
-        # the head's ACA holds walkers 0-1 only; the worker holds 2-3
-        fo = _Fanout(single=False, worker_values=[3.0, 4.0])
-        ll, _ = self._propose(fo, [1.0, 2.0])
-        np.testing.assert_array_equal(ll, [[1.0, 2.0, 3.0, 4.0]] * 2)
-        self.assertEqual(fo.calls, 1)
-
-    def test_setup_captures_the_context_fanout_and_pickle_drops_it(self):
-        import pickle
-
+    def test_it_uses_the_fan_out_of_the_other_operators(self):
         move = FunctionMove(_fn, name="f")
-        fo = _Fanout(single=False)
-        ctx = types.SimpleNamespace(acs=_Acs([0.0]), ntemps=2, nwalkers=4, fanout=fo)
-        self.assertIsNone(move.setup(ctx))
-        self.assertIs(move.fanout, fo)
-        self.assertEqual(move.accepted.shape, (2, 4))
+        self.assertIs(type(move).propose, WalkerFanoutMixin.propose)
+        self.assertIsNot(type(move).gf_serve, GlobalFitOperator.gf_serve)
+        for single, active in ((True, False), (False, True)):
+            ctx = _ctx(single)
+            self.assertIsNone(move.setup(ctx))
+            self.assertEqual((move.fanout_active, move.gf_head_only), (active, False))
+            self.assertEqual(move.accepted.shape, (2, 4))
         back = pickle.loads(pickle.dumps(move))
         self.assertIsNone(back.fanout)
         self.assertIsNone(back.acs)
+
+    def test_on_the_head(self):
+        for single in (True, False):
+            move = FunctionMove(_fn, name="f", on="head")
+            move.setup(_ctx(single))
+            self.assertEqual((move.fanout_active, move.gf_head_only), (False, not single))
+        with self.assertRaisesRegex(RuntimeError, "several ranks share a walker"):
+            FunctionMove(_fn, name="f").setup(_ctx(False, replicas=True))
+        FunctionMove(_fn, name="f", on="head").setup(_ctx(False, replicas=True))
 
 
 if __name__ == "__main__":

@@ -21,14 +21,15 @@ from types import SimpleNamespace
 import h5py
 import numpy as np
 from eryn.moves import EigenAxisMove, StretchMove
+from eryn.moves import Move as ErynMove
 from eryn.utils import TransformContainer
 
-from lisatools.globalfit import Operator, SubBand
+from lisatools.globalfit import Operator, SubBand, branch_view
 from lisatools.globalfit.branchview import _open_work, had_for_restart, take_back_had
 from lisatools.globalfit.communication.fakecomm import FakeWorld
 from lisatools.globalfit.communication.ranks import prepare_rank
 from lisatools.globalfit.hdfbackend import GFHDFBackend, PerLeafLadderHDFBackend
-from lisatools.globalfit.moves import SliceMove, VGBSpecialStretchMove, eigen_table_persist
+from lisatools.globalfit.moves import GlobalFitOperator, SliceMove, VGBSpecialStretchMove, eigen_table_persist
 from lisatools.globalfit.recipe import SingleSourcePEBuilder
 from lisatools.globalfit.restart import RestartValues, _numbers_as_then, _numbers_now, _vgb_after_restart, _vgb_for_restart
 from lisatools.globalfit.run import GlobalFit
@@ -94,12 +95,21 @@ ADAPT = dict(table=small_table, eigen_refresh_every=4, eigen_axis_adapt=True, ei
 
 
 def line_fit(operators):
+    """A fit of the sine wave as a single source with temperatures."""
     def make(folder):
         fit = blank_fit(folder)
-        more = {} if isinstance(operators()[0], SliceMove) else dict(
-            transform=TransformContainer(input_basis=["a", "f"], output_basis=["a", "f"]),
-            sub_state=LineState, sub_backend=LineBackend, ntemps=3)
-        fit.add_branch("line", operators=operators(), **LINE, **more)
+        fit.add_branch(
+            "line", operators=operators(), **LINE, sub_state=LineState, sub_backend=LineBackend, ntemps=3,
+            transform=TransformContainer(input_basis=["a", "f"], output_basis=["a", "f"]))
+        return fit
+    return make
+
+
+def plain_fit(operator):
+    """The same without temperatures, for a simple operator."""
+    def make(folder):
+        fit = blank_fit(folder)
+        fit.add_branch("line", operators=[operator()], **LINE)
         return fit
     return make
 
@@ -173,7 +183,7 @@ class TheSameChainTest(Runs):
         self.assertSame(whole, last)
 
     def test_the_default_operator(self):
-        self.check(line_fit(lambda: [SliceMove("line")]), 3, 6)
+        self.check(plain_fit(lambda: SliceMove("line")), 3, 6)
 
     def test_the_operator_of_single_sources(self):
         # the tables are made every fourth time, the swaps between walkers come every third time, and the two
@@ -499,7 +509,37 @@ class RealRanksTest(Runs):
                 self.assertSame(*last)
 
 
-RANK_FITS = {"noise": noise_fit, "source": line_fit(lambda: [Source(mixture, **ADAPT)])}
+class Shrinking(GlobalFitOperator, ErynMove):
+    """A class of a user for one process. On several ranks lisatools calls it on each, inside an operator of its own."""
+
+    def __init__(self):
+        GlobalFitOperator.__init__(self, name="shrinking")
+        ErynMove.__init__(self)
+        self.step = np.array([8e-3, 2e-3])
+
+    def propose(self, model, state):
+        view, self.step = branch_view(model, state, "line"), 0.9 * self.step
+        for w in view.walkers:
+            new = view.coords(w)[0] + self.step * model.random.randn(2)
+            with view.conditional_residual(w):
+                if np.log(model.random.rand()) < view.log_like(w, new) - view.log_like(w, view.coords(w)[0]):
+                    view.commit(w, new)
+        return state, np.zeros(state.log_like.shape)
+
+    def for_restart(self):
+        return {"step": self.step}, {}
+
+    def after_restart(self, shared, own):
+        self.step = shared["step"]
+
+
+class OfAUser(Operator):
+    def setup(self, ctx):
+        return Shrinking()
+
+
+RANK_FITS = {"noise": noise_fit, "source": line_fit(lambda: [Source(mixture, **ADAPT)]),
+             "default": plain_fit(lambda: SliceMove("line")), "of a user": plain_fit(lambda: OfAUser("shrinking"))}
 
 
 def one_rank(name, folder, iterations, seed):

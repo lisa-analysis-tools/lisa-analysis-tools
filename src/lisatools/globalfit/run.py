@@ -190,7 +190,7 @@ from .engine import (EngineInfo, GeneralSetup, GlobalFitEngine, GlobalFitInfo,
 from .hdfbackend import (GFHDFBackend, promote_backup_if_store_unreadable,
                          save_to_backend_asynchronously_and_plot)
 from .loginfo import dump_settings, init_logger, setup_root_file_handler
-from .moves import FunctionOperator, GFCombineMove, GlobalFitOperator, OperatorBuildContext
+from .moves import GFCombineMove, GlobalFitOperator, OperatorBuildContext
 from .postprocessing import GlobalFitPlotter, RunMetadata, SubmissionWriter, save_residuals
 from .recipe import Recipe
 from .restart import RESTART_OP, RestartValues
@@ -512,16 +512,15 @@ def _fanout_unready_moves(moves):
     ``unready``: ``GlobalFitOperator`` leaves whose class still has the default
     ``gf_serve`` (they must be ported before running with several compute
     ranks). ``head_only``: every leaf that runs on the HEAD ALONE -- leaves
-    that are not ``GlobalFitOperator`` at all (plain eryn moves),
-    ``FunctionOperator`` and anything that opts in via ``gf_head_only``. They are named in the
+    that are not ``GlobalFitOperator`` at all (plain eryn moves), a
+    ``FunctionOperator`` with ``on="head"`` and anything else that opts in via ``gf_head_only``. They are named in the
     warning rather than silently skipped: "head-only" is a real semantic
     change under multi-rank, and who starts the run has to see what takes it.
 
     "Head-only" means two DIFFERENT things, and the difference matters:
 
-    * a ``FunctionOperator``'s ``fn`` reads the head's ACA, which under the
-      walker-block layout holds this rank's B rows only -- so it really does
-      act on the head's walker block alone;
+    * a ``FunctionOperator`` with ``on="head"`` only looks: it gets the full state and the head's ACA, which
+      under the walker-block layout holds this rank's B rows only, and it must not change either;
     * a plain eryn move gets the head's ``GFState``, which is the FULL
       ensemble (all N walkers). A zero-likelihood eryn move such as
       ``gb_ridge_gibbs`` / ``vgb_ridge_gibbs`` therefore acts on EVERY
@@ -539,8 +538,8 @@ def _fanout_unready_moves(moves):
     unready, head_only = [], []
     for move in _leaf_moves(moves):
         # set ``gf_head_only = True`` on a GlobalFitOperator subclass to declare it
-        # head-only; nothing sets it today.
-        if isinstance(move, FunctionOperator) or getattr(move, "gf_head_only", False):
+        # head-only; a FunctionOperator with ``on="head"`` does.
+        if getattr(move, "gf_head_only", False):
             head_only.append(_move_label(move))
             continue
         if not isinstance(move, GlobalFitOperator):
@@ -614,6 +613,12 @@ def _serve_registry(recipe):
         if len(objs) == 1:
             registry[name] = objs[0]
     return registry
+
+
+def _served_by_every_rank(registry):
+    """The ``(stage, name)`` pairs of a registry, without the operators that run on the head only."""
+    return {key for key, move in registry.items() if isinstance(key, tuple)
+            and isinstance(move, GlobalFitOperator) and not getattr(move, "gf_head_only", False)}
 
 
 def _rank_log_filenames(layout, rank):
@@ -3414,8 +3419,8 @@ class GlobalFit:
             if head_only:
                 self.logger.warning(
                     "multi-rank run: these operators run on the HEAD ALONE (plain eryn "
-                    "moves, FunctionOperators, gf_head_only): %s. A FunctionOperator's fn "
-                    "sees the head's walker-block ACA; a plain eryn move instead "
+                    "moves, operators with on='head', gf_head_only): %s. One with on='head' "
+                    "may only look, and sees the residuals of the head's walkers; a plain eryn move instead "
                     "gets the FULL ensemble state and no ACA at all, so a "
                     "zero-likelihood operator (gb_ridge_gibbs, vgb_ridge_gibbs) acts on "
                     "every walker's coords -- but one that DID call the likelihood "
@@ -3726,6 +3731,8 @@ class GlobalFit:
         if self.fanout is not None:
             self.fanout.model = sampler_mix.get_model()
             self.fanout.ping()
+            if not self.fanout.single:
+                self.fanout.check_operators(_served_by_every_rank(_serve_registry(self.recipe)))
 
         # The last thing before the first step: after it nothing may draw a random number.
         remembered = self._after_restart(state, acs)
@@ -3904,6 +3911,7 @@ class GlobalFit:
 
         from .communication.fanout import (
             LIKELIHOOD_OP,
+            OPERATORS_OP,
             RESIDUAL_HASH_OP,
             ComputeService,
             residual_hash,
@@ -3919,7 +3927,7 @@ class GlobalFit:
             model=model,
             builtins={
                 # answers WalkerFanout.gather_likelihood (head-side "all
-                # walkers" residual reads during sampling, e.g. FunctionOperator)
+                # walkers" residual reads during sampling)
                 LIKELIHOOD_OP: lambda payload, clock, model: np.asarray(
                     asnumpy(model.analysis_container_arr.likelihood(complex=False))
                 ),
@@ -3928,6 +3936,7 @@ class GlobalFit:
                 RESIDUAL_HASH_OP: lambda payload, clock, model: residual_hash(
                     model.analysis_container_arr
                 ),
+                OPERATORS_OP: lambda payload, clock, model: _served_by_every_rank(registry),
                 # answers residual_snapshot.take_snapshot: a block's lead
                 # returns its walkers' residuals (GF_RESIDUAL_SNAPSHOT_EVERY)
                 RESIDUAL_SNAPSHOT_OP: lambda payload, clock, model: walker_residual(

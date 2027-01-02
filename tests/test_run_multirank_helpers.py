@@ -50,17 +50,15 @@ class HelpersTest(unittest.TestCase):
         self.assertEqual(leaves, [a, b, a])
 
     def test_fanout_unready_names_default_gf_serve_only(self):
-        # FunctionMove(Move, GlobalFitMove, ErynMove) lives in moves/functionmove.py; read
-        # its constructor (fn first, keyword name) and adapt this line if it differs.
-        fn_move = FunctionMove(_fn, name="fn")
+        fn_move, looks = FunctionMove(_fn, name="fn"), FunctionMove(_fn, name="looks", on="head")
+        looks.gf_head_only = True  # as its setup does it under several ranks
         plain_eryn = CombineMove(moves=[])  # a non-GlobalFitMove leaf: head-only, not refused
         names, head_only = _fanout_unready_moves(
-            [_Combine([_Served(name="a"), _Unserved(name="b"), fn_move]), plain_eryn]
+            [_Combine([_Served(name="a"), _Unserved(name="b"), fn_move, looks]), plain_eryn]
         )
         self.assertEqual(names, ["unserved"])
-        # FunctionMove is NAMED head-only (it runs fn on the head's block), in
-        # encounter order ahead of the plain eryn leaf.
-        self.assertEqual(head_only, ["fn", "CombineMove"])
+        # a function runs on every rank, unless it was added with on="head"
+        self.assertEqual(head_only, ["looks", "CombineMove"])
 
     def test_rank_log_filenames(self):
         lay = FakeWorld(3).run(lambda r, c: build_layout(c, 4, [0, 1], legacy=False))[0]

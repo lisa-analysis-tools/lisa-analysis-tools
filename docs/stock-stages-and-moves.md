@@ -114,6 +114,10 @@ full story.
 `lisatools.testing.check_operator` checks any operator, a function or a full one, in small synthetic fits, also
 with `residual=`.
 
+Under several MPI ranks a function, and a class of your own with `propose`, is called on every rank
+for the walkers of this rank, through the walker fan-out of the ready-made operators
+(`FunctionOperator` is a `WalkerFanoutMixin`). `on="head"` keeps one that only looks on the head.
+
 Bookkeeping the framework owns for a function operator: acceptance normalization
 and re-syncing `state.log_like` from the residual after each call (opt out
 with `sync_log_like=False`), so the saved chain stays consistent with whatever

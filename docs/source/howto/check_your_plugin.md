@@ -114,8 +114,7 @@ check_operator: metropolis, on the branch 'line' (contract 0.1, 27 s)
   ok       own branches  only 'line' changed
   ok       restart       5 steps in memory and from the file give the same
   ok       walkers       6 steps with the walkers in two orders; 3 of 24 were accepted
-  not run  ranks         the operator works in one process. For several ranks, write a full operator with
-                         WalkerFanoutMixin, see the page "Ranks and GPUs in an operator"
+  ok       ranks         4 ranks with one walker each give what one process gives
   ok       no data       200 x 4 walkers still follow the prior after 5 step(s); largest difference 2.5 errors
                          one step is 0.9 %, 0.7 % of the width, for each parameter
   note     no data       in 5 steps a walker went only 1 % of the width of the prior. What goes wrong over a

@@ -16,8 +16,6 @@ checked is on the [TODO page](todos.md) instead.
 
 ## Global fit (experimental)
 
-- **A function operator reaches only some walkers under MPI.** It runs on the head rank and
-  sees the head's walkers. See [Ranks and GPUs in an operator](../howto/ranks_and_gpus.md).
 - **With galactic binaries, a run that was stopped and goes on is not the same chain** as one that was never
   stopped. Their operators draw random numbers that the store does not have, and some of their counters start
   again. The same holds on a GPU, where some random numbers come from CuPy. Both chains sample the same

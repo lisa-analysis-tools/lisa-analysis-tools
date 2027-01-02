@@ -17,22 +17,55 @@ no function operators; this is user-facing API.
 ``FunctionMove``, the name before 2.0.0b1, is the same class and still works.
 """
 
+import copy
 import logging
 from types import SimpleNamespace
 
 import numpy as np
 from eryn.moves import Move as ErynMove
 
+from ...utils.device import device_context
 from ...utils.utility import asnumpy
 from ..branchview import OwnResidual, check_residual_option
+from ..state import GBState
 from .globalfitmove import GlobalFitOperator, Operator, OperatorBuildContext
+from .walkerfanout import WalkerFanoutMixin
 
 __all__ = ["FunctionMove", "FunctionOperator"]
 
 logger = logging.getLogger(__name__)
 
 
-class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
+def check_on(on):
+    """Check the argument ``on`` of ``fit.add_operator``, and return it."""
+    if on not in ("every_rank", "head"):
+        raise ValueError(f'on={on!r} is not known. It is "every_rank" (the default) or "head".')
+    return on
+
+
+def _several(ctx) -> bool:
+    """Whether several ranks share the walkers of this run."""
+    layout = getattr(ctx, "layout", None)
+    return layout is not None and not layout.is_single()
+
+
+def _cold(state, name):
+    """The sources of a branch in the cold chain: ``(inds, parameters of those in use)``."""
+    branch = state.branches[name]
+    return branch.inds, branch.coords[branch.inds]
+
+
+def _differ(containers, residuals) -> bool:
+    """Whether the residuals are others than ``residuals``, by more than rounding errors."""
+    xp, gpus = containers.xp, containers.gpus
+    for i, (now, before) in enumerate(zip(containers.linear_data_arr, residuals)):
+        with device_context(xp, None if gpus is None else int(gpus[i])):
+            if now.size and not bool(xp.abs(now - before).max() <= 1e-9 * xp.abs(before).max()):
+                return True
+    return False
+
+
+class FunctionOperator(WalkerFanoutMixin, Operator, GlobalFitOperator, ErynMove):
     """Wraps ``fn(model, state) -> (new_state, accepted)`` as a global-fit operator.
 
     One class, two lives: it is the declarative recipe entry (cheap,
@@ -148,6 +181,9 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
         keep_templates (bool): Keep the last template of each walker and branch between
             the calls, and use it again when the parameters are bitwise the same. Saves one
             template per walker and call. Default ``True``.
+        on (str): ``"every_rank"`` (default), or ``"head"`` for a function that only looks at the fit. Then it runs
+            once, on the first rank. It sees the parameters of all walkers and the residuals of the walkers of this rank,
+            and must not change either. Without several ranks this makes no difference.
         **move_kwargs: Forwarded to :class:`eryn.moves.Move` (e.g.
             ``periodic``, ``temperature_control``).
 
@@ -163,7 +199,7 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
             the end of its last call.
         acs: The run's :class:`~lisatools.analysiscontainer.AnalysisContainerArray`,
             set by :meth:`setup` (``None`` before).
-        fanout: The run's walker fan-out (``ctx.fanout``; ``None`` single-process).
+        fanout: The run's walker fan-out (``None`` in one process, and with ``on="head"``).
         priors (dict): ``{branch: prior}`` when ``state.log_prior`` is computed here,
             else ``None``. Set by :meth:`setup`.
 
@@ -173,12 +209,12 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
         (exactly what the stock run does at startup). Function operators therefore
         see/adjust the cold-chain residual set.
 
-        Under several compute ranks a function operator runs on the HEAD only
-        (``run.py`` lists it in its head-only warning), where the residuals of the other
-        walkers are not. So only ``"full"`` works there, and the other values raise when the run is
-        prepared: ``fn`` sees the head's
-        walker-block ACA, and the log-like re-sync gathers every rank's
-        block through ``fanout.gather_likelihood``.
+        Under several compute ranks ``fn`` is called on every rank. ``model`` and ``state`` are about the walkers of this
+        rank and no others, and the head merges what comes back
+        (:class:`~lisatools.globalfit.moves.walkerfanout.WalkerFanoutMixin`). Every rank has to add the same function
+        under the same name before ``fit.run()``: nothing sends it. ``model.random`` is another stream on every rank.
+        All parameters travel, and the sub-states with the temperatures, except those of galactic binaries: these
+        only for an operator whose ``branch`` they are. Ranks that share a walker are refused.
 
     Example:
         >>> from lisatools.globalfit import FunctionOperator, Recipe
@@ -220,6 +256,7 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
         drift: str = "keep",
         stay_open: bool = None,
         keep_templates: bool = True,
+        on: str = "every_rank",
         **move_kwargs,
     ):
         if not callable(fn):
@@ -233,7 +270,10 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
         self.residual, self.drift = check_residual_option(residual, drift), drift
         self.stay_open, self.keep_templates = stay_open, keep_templates
         self.own_sources = {}
+        self.on = check_on(on)
         self.every_rank = False  # it is around propose_local of an operator that runs on every rank
+        self.gf_head_only = False  # whether there are several ranks, and it runs on the first one only
+        self._left_behind = []  # the branches whose temperatures do not travel to the ranks
         self.acs = None
         self.priors = None
 
@@ -254,14 +294,13 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
         Raises:
             ValueError: lisatools cannot build the templates of the sources that ``residual``
                 asks for.
-            RuntimeError: There are several compute ranks, and ``residual`` is not ``"full"``.
+            RuntimeError: Several compute ranks share a walker; or there are several, and an operator that runs on the
+                first one only asks for sources.
         """
         self.acs = ctx.acs
         self.ntemps = ctx.ntemps
         self.nwalkers = ctx.nwalkers
-        # multi-rank: the head's ACA holds only its walker block, so the
-        # log_like re-sync must gather every rank's block (None single-process)
-        self.fanout = None if self.every_rank else getattr(ctx, "fanout", None)
+        self._choose_the_ranks(ctx)
         if ctx.ntemps is not None and ctx.nwalkers is not None:
             self.accepted = np.zeros((ctx.ntemps, ctx.nwalkers))
         curr = getattr(ctx, "curr", None)
@@ -277,15 +316,15 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
         if isinstance(own, str) and own == "full":
             logger.info("Operator %r gets the data minus everything.", self.name)
             return
-        layout, containers, state = getattr(ctx, "layout", None), ctx.acs, getattr(ctx, "state", None)
-        several = layout is not None and not layout.is_single()
-        if several and not self.every_rank:
+        containers, state = ctx.acs, getattr(ctx, "state", None)
+        if self.gf_head_only:
             raise RuntimeError(
-                f"Operator {self.name!r} runs in one process only, which does not hold the residuals of all "
-                "walkers. So residual= does not work here. Use one process and fit.sample(), or an operator that runs "
-                'on every rank (WalkerFanoutMixin), or leave residual= out (residual="full").')
-        if several:
-            state = ctx.state_local
+                f'Operator {self.name!r} runs on the first rank only (on="head"), which does not hold the residuals of '
+                "all walkers. So residual= does not work here. Leave on= out, and it runs on every rank.")
+        if _several(ctx):
+            # the walkers of this rank, and the kinds of the sub-states
+            state, whole = copy.copy(ctx.state_local), state
+            state.sub_states = getattr(whole, "sub_states", None)
         sources = OwnResidual(SimpleNamespace(analysis_container_arr=containers), state, own,
                               branch=self.branch, name=self.name)
         if containers is not None and state is not None:
@@ -294,11 +333,95 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
                 f"of {', '.join(own if isinstance(own, list) else [self.branch])}")
         logger.info("Operator %r gets the residual with the sources %s put back.", self.name, text)
 
-    def propose(self, model, state):
+    # -- several ranks ------------------------------------------------------------
+
+    def _choose_the_ranks(self, ctx):
+        """Bind the fan-out of the run, so that ``fn`` runs on every rank for the walkers of this rank."""
+        self.fanout, self.fanout_branches, self._left_behind = None, [], []
+        self.gf_head_only = False
+        if not _several(ctx) or self.every_rank:  # every_rank: the operator around which it is does it
+            return
+        if self.on == "head":
+            self.gf_head_only = True
+            return
+        if ctx.layout.replica_mode:
+            raise RuntimeError(
+                f"Operator {self.name!r} cannot run when several ranks share a walker (ranks_per_block, "
+                "GF_GPU_ROUTING): the residuals of the others would not follow. Use one rank for each group of "
+                'walkers, or on="head" if it only looks at the fit.')
+        named = {self.branch, *(self.residual if isinstance(self.residual, list) else ())}
+        for name, sub_state in (getattr(ctx.state, "sub_states", None) or {}).items():
+            if getattr(sub_state, "tempered_initialized", False):
+                # those of the galactic binaries are large
+                stays = isinstance(sub_state, GBState) and name not in named
+                (self._left_behind if stays else self.fanout_branches).append(name)
+        self.install_walker_fanout(ctx.curr)
+
+    def fanout_temperature_controls(self):
+        """None: a function has no ladder that the fit adapts."""
+        return []
+
+    def fanout_reply_extra(self, part):
+        """:attr:`own_sources` of this rank."""
+        return self.own_sources
+
+    def fanout_merge_extra(self, replies, new_state):
+        """:attr:`own_sources` of all walkers."""
+        self.own_sources = {}
+        for rank, sources in replies.items():
+            for name, mask in sources.items():
+                everybody = self.own_sources.setdefault(
+                    name, np.zeros(new_state.branches[name].inds.shape[1:], dtype=bool))
+                everybody[slice(*self.fanout.layout.block_of(rank))] = mask
+
+    def _look(self, model, state):
+        """Call ``fn`` on the first of several ranks. It must not change anything: the others would not know."""
+        containers = getattr(model, "analysis_container_arr", None)
+        residuals = None if containers is None else containers.snapshot_linear_data_arr()
+        before = copy.deepcopy({name: _cold(state, name) for name in state.branches})
+        out = self.fn(model, state)
+        new_state = out[0] if isinstance(out, tuple) and out else out
+        new_state = state if new_state is None or isinstance(new_state, tuple) else new_state
+        changed = [name for name, old in before.items()
+                   if not all(np.array_equal(a, b) for a, b in zip(old, _cold(new_state, name)))]
+        what = [f"the parameters of {', '.join(map(repr, changed))}"] if changed else []
+        if residuals is not None:
+            if _differ(containers, residuals):
+                what.append("a residual")
+            containers.restore_linear_data_arr(residuals)  # log_like of a view leaves rounding errors
+        if what:
+            raise ValueError(
+                f"Operator {self.name!r} was added with on=\"head\" and changed {' and '.join(what)}. It runs on the "
+                "first rank only, and the other ranks would not know. Leave on= out, and it runs on every rank, for "
+                "the walkers of that rank.")
+        return state, np.zeros(np.shape(state.log_like))
+
+    # -- restart ------------------------------------------------------------------
+
+    def _remembers(self):
+        """The object with ``for_restart`` behind ``fn``: a callable of yours, or your class around which this is."""
+        behind = getattr(self.fn, "__self__", self.fn)
+        return None if behind is self or not hasattr(behind, "for_restart") else behind
+
+    def for_restart(self):
+        """What the object behind ``fn`` remembers, see :meth:`GlobalFitOperator.for_restart`."""
+        behind = self._remembers()
+        return ({}, {}) if behind is None else behind.for_restart()
+
+    def after_restart(self, shared, own):
+        """See :meth:`for_restart`."""
+        behind = self._remembers()
+        if behind is not None:
+            behind.after_restart(shared, own)
+
+    # -- one call -----------------------------------------------------------------
+
+    def propose_local(self, model, state):
         """Call ``fn`` and normalize its output to eryn's ``(state, accepted)``.
 
         The ``propose(model, state)`` contract: one call per iteration of the
-        owning stage (from its ``GFCombineMove``). ``fn`` runs inside
+        owning stage (from its ``GFCombineMove``), on every rank for the walkers of this
+        rank. ``fn`` runs inside
         :meth:`own_residual`, which gives it the residual and makes the one that
         matches the returned parameters. ``fn``'s return is
         normalized (see the class docstring), then, with ``sync_log_like``,
@@ -319,6 +442,9 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
             RuntimeError: ``sync_log_like`` is on and no
                 ``AnalysisContainerArray`` is available.
         """
+        if self.gf_head_only:
+            return self._look(model, state)
+        behind = copy.deepcopy({name: _cold(state, name) for name in self._left_behind})
         with self.own_residual(model, state, self.residual, drift=self.drift, stay_open=self.stay_open,
                                keep_templates=self.keep_templates) as own:
             out = self.fn(own.model, state)
@@ -330,6 +456,11 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
             own.state = state if new_state is None else new_state
             own.accepted = np.zeros_like(np.asarray(state.log_like)) if accepted is None else accepted
         new_state, accepted, self.own_sources = own.state, own.accepted, own.sources
+        for name, old in behind.items():
+            if not all(np.array_equal(a, b) for a, b in zip(old, _cold(new_state, name))):
+                raise ValueError(
+                    f"Operator {self.name!r} changed the parameters of {name!r} on a rank where the temperatures of this "
+                    f"branch are not. Say that it works on this branch: fit.add_operator(..., branch={name!r}).")
         if self.sync_log_like:
             acs = getattr(model, "analysis_container_arr", None)
             if acs is None:
@@ -340,13 +471,7 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
                     "to sync log_like from (run setup(ctx) first, or pass "
                     "sync_log_like=False)."
                 )
-            fanout = getattr(self, "fanout", None)
-            if fanout is not None and not fanout.single:
-                # head-only operator under several compute ranks: ``fn`` ran on the
-                # head's block; every rank reports its block's current likelihood
-                new_state.log_like[:] = fanout.gather_likelihood(acs)[None, :]
-            else:
-                new_state.log_like[:] = asnumpy(acs.likelihood(complex=False))[None, :]
+            new_state.log_like[:] = asnumpy(acs.likelihood(complex=False))[None, :]
         if self.priors is not None:
             new_state.log_prior = self._log_prior(new_state)
         return new_state, np.asarray(accepted)
@@ -365,6 +490,7 @@ class FunctionOperator(Operator, GlobalFitOperator, ErynMove):
         state = super().__getstate__()
         state["acs"] = None
         state["fanout"] = None
+        state["own_sources"] = {}
         state["priors"] = None
         return state
 

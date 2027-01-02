@@ -325,9 +325,21 @@ class MoveTest(Checks):
             def after_restart(self, shared, own):
                 self.sampler.step = shared["step"]
 
-        report = check_operator(Full(Metropolis(), Keeps), "line", fit=self.fit, samples=False, **LINE)
-        self.assertNotIn("restart", report.failed())
-        self.assertNotIn("restart", report.not_run())
+        class Shrinks(Metropolis):  # the same as a callable, without a full operator
+            def __call__(self, model, state):
+                self.step = 0.9 * self.step
+                return super().__call__(model, state)
+
+            def for_restart(self):
+                return {"step": self.step}, {}
+
+            def after_restart(self, shared, own):
+                self.step = shared["step"]
+
+        for operator in (Full(Metropolis(), Keeps), Shrinks()):
+            report = check_operator(operator, "line", fit=self.fit, samples=False, **LINE)
+            self.assertNotIn("restart", report.failed())
+            self.assertNotIn("restart", report.not_run())
 
     def test_random_numbers_of_its_own(self):
         own = np.random.default_rng(3)
@@ -346,8 +358,8 @@ class MoveTest(Checks):
                 with view.conditional_residual(0):
                     return super().log_ratio(view, 0, old, new)
 
-        self.find(["walkers"], "in another order", Defect())
-        self.find(["walkers", "ranks"], "in another order", Full(Defect()))
+        for operator in (Defect(), Full(Defect())):
+            self.find(["walkers", "ranks"], "in another order", operator)
 
     def test_a_number_from_all_walkers(self):
         # the mean over the walkers does not depend on their order, but on a rank there is one
@@ -356,7 +368,8 @@ class MoveTest(Checks):
                 self.step = Metropolis.step * (1 + np.ptp(state.branches["line"].coords[0, :, 0, 0]) / 1e-2)
                 return super().__call__(model, state)
 
-        self.find("ranks", "4 ranks with one walker each do not give", Full(Defect()))
+        for operator in (Defect(), Full(Defect())):
+            self.find("ranks", "4 ranks with one walker each do not give", operator)
 
     def test_what_cannot_be_checked_says_so(self):
         def report(operator, **kwargs):
@@ -372,8 +385,9 @@ class MoveTest(Checks):
                     pass
                 return super().draw(old, random)
 
-        self.assertIn("ranks", report(Metropolis()).not_run())
-        self.assertEqual(report(Metropolis()).not_run(), ["ranks", "no data", "data"])
+        self.assertEqual(report(Metropolis()).not_run(), ["no data", "data"])
+        looks = report(FunctionOperator(Metropolis(), name="looks", on="head"))
+        self.assertIn("ranks", looks.not_run())
         self.assertIn("somewhere else than model.random", words(report(Numpys())))
         self.assertIn("draws again and again", words(report(Until())))
         self.assertIn("parameters of other walkers", words(report(Metropolis(), reads_other_walkers=True)))
@@ -532,7 +546,7 @@ class HandedTest(Checks):
         self.assertIn("residual='own'", report.title)
         self.assertNotIn("twice", words(report))
         report = check_operator(FunctionOperator(Handed(), residual=["line"]), "line", fit=self.fit, samples=False, **LINE)
-        self.assertEqual(report.not_run(), ["ranks", "no data", "data"])
+        self.assertEqual(report.not_run(), ["no data", "data"])
         self.assertIn("residual=['line']", report.title)
 
     def test_two_branches_in_one_step(self):
@@ -553,7 +567,7 @@ class HandedTest(Checks):
         self.fit.add_branch("second", ndim=2, priors=PRIORS, signal_gen=line_template, injection=[[-22.0, 3.3]],
                             operators=[])
         report = check_operator(both, "line", fit=self.fit, **kwargs)
-        self.assertEqual(report.not_run(), ["ranks", "data"])
+        self.assertEqual(report.not_run(), ["data"])
         self.assertIn("only 'line', 'second' changed", words(report))
 
     def test_a_source_that_it_was_not_handed(self):

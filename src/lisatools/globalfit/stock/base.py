@@ -1125,7 +1125,8 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
                 <lisatools.globalfit.recipe.Recipe.add_operator>`: ``stage``,
                 ``before`` / ``after`` (operator names) or ``index``, ``name``,
                 ``branch``, ``sync_log_like``, and ``residual``, ``drift``, ``stay_open``
-                for an operator that changes several sources together.
+                for an operator that changes several sources together, and ``on`` for
+                several MPI ranks.
 
         Returns:
             Operator: The recipe entry that was added.

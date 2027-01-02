@@ -4,6 +4,8 @@
 the run is prepared (:meth:`Recipe.setup <lisatools.globalfit.recipe.Recipe.setup>`).
 """
 
+import threading
+
 import numpy as np
 
 from ...utils.utility import asnumpy
@@ -11,6 +13,9 @@ from ..branchview import branch_view
 from .functionmove import FunctionOperator
 
 __all__ = ["SliceMove"]
+
+#: The random numbers belong to the process, and ranks can be threads of it (``communication.fakecomm``).
+_ONE_AT_A_TIME = threading.Lock()
 
 
 class SliceMove(FunctionOperator):
@@ -28,8 +33,9 @@ class SliceMove(FunctionOperator):
 
     The branch needs a ``signal_gen`` and a fixed number of sources. A phase needs nothing
     special: give it a uniform prior over one period. Only the cold chain is sampled; with
-    ``ntemps`` above 1 the other temperatures stay where they started. Several MPI ranks are
-    not supported yet.
+    ``ntemps`` above 1 the other temperatures stay where they started. Under several MPI
+    ranks the lines follow the walkers of the same rank. With one walker on each there are
+    none, and it changes one parameter at a time, which is slower if they are correlated.
 
     Args:
         branch: The branch to sample.
@@ -57,7 +63,7 @@ class SliceMove(FunctionOperator):
         Raises:
             ValueError: The branch has no ``signal_gen``, a varying number of sources, or a
                 sub-state.
-            RuntimeError: There are several compute ranks.
+            RuntimeError: Several compute ranks share a walker.
         """
         info, why = ctx.curr.source_info[self.branch], None
         if info.signal_gen is None:
@@ -71,23 +77,19 @@ class SliceMove(FunctionOperator):
                 f"Branch {self.branch!r} was added without an operator, and the default one cannot "
                 f"sample it: {why}. Give it an operator: fit.add_branch(..., operators=[...])."
             )
-        if ctx.layout is not None and not ctx.layout.is_single():
-            raise RuntimeError(
-                f"The default operator of branch {self.branch!r} works in one process only. Use "
-                "fit.sample(), or give the branch an operator that runs on every rank."
-            )
         super().setup(ctx)
         self.prior = ctx.priors[self.branch]
         self.prior_width = self._prior_width()
 
     def _prior_width(self):
-        """The range of 1000 draws, the same ones each time: a restart must not change the steps."""
-        numbers = np.random.get_state()
-        np.random.seed(0)
-        try:
-            return np.ptp(asnumpy(self.prior.rvs(size=(1000,))), axis=0)
-        finally:
-            np.random.set_state(numbers)  # the run goes on with its own
+        """The range of 1000 draws, the same ones after a restart and on every rank."""
+        with _ONE_AT_A_TIME:
+            numbers = np.random.get_state()
+            np.random.seed(0)
+            try:
+                return np.ptp(asnumpy(self.prior.rvs(size=(1000,))), axis=0)
+            finally:
+                np.random.set_state(numbers)  # the run goes on with its own
 
     def _update_all(self, model, state):
         """One call of the operator: ``ndim`` updates of every source of every walker."""

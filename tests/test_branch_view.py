@@ -8,7 +8,7 @@ import numpy as np
 from eryn.moves import Move as ErynMove
 from eryn.priors import UniformDistribution
 
-from lisatools.globalfit import Move, branch_view
+from lisatools.globalfit import FunctionMove, Move, branch_view
 from lisatools.globalfit.communication.fakecomm import FakeWorld
 from lisatools.globalfit.communication.ranks import prepare_rank
 from lisatools.globalfit.hdfbackend import GFHDFBackend, ModuleSubBackend
@@ -251,14 +251,17 @@ class SeveralRanksTest(unittest.TestCase):
                     for x in coords]
         np.testing.assert_allclose(last.log_like[0], expected, rtol=1e-8)
 
-    def test_a_function_and_the_default_move_say_what_to_do(self):
+    def test_a_function_and_the_default_move_work(self):
         def look(model, state):
-            branch_view(model, state, "line")
+            seen.append(len(branch_view(model, state, "line").walkers))
 
-        for moves, message in (([look], "an operator that runs on every rank"),
-                               (None, "one process only")):
-            with self.assertRaisesRegex(RuntimeError, message):
-                self.run_on_three_ranks(moves)
+        seen = []
+        self.run_on_three_ranks([look])
+        self.assertEqual(seen, [2] * 6)
+        _, last = self.run_on_three_ranks(None)
+        self.assertEqual(len(np.unique(last.branches["line"].coords[0, :, 0, 0])), 4)
+        with self.assertRaisesRegex(RuntimeError, "an operator that runs on every rank"):
+            self.run_on_three_ranks([FunctionMove(look, on="head")])
 
 
 if __name__ == "__main__":

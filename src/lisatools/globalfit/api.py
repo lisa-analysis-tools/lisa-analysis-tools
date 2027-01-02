@@ -230,8 +230,8 @@ class OperatorFunction(typing.Protocol):
     """The simplest operator: ``fn(model, state)``.
 
     It returns ``(state, accepted)``, or the state alone, or ``None`` for the state that it was given.
-    The log-likelihood and the log-prior in the state are brought up to date after it. It runs in
-    one process; under several MPI ranks it would see the walkers of the first rank alone.
+    The log-likelihood and the log-prior in the state are brought up to date after it. Under several
+    MPI ranks it is called on every rank, and ``model`` and ``state`` hold the walkers of this rank.
     """
 
     def __call__(
