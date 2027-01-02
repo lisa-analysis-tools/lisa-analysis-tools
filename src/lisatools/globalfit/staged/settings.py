@@ -7,6 +7,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+from lisatools.utils.env_register import default_of, read_env
 
 logger = logging.getLogger("combined_staged")
 
@@ -46,12 +47,12 @@ def seed_environment() -> None:
     # HERE, before any stock.erebor import snapshots the env -- a bare NITER
     # was silently ignored (the smoke "NITER=12" never applied; runs ended at
     # whatever NUM_ITERATIONS resolved to, looking like silent deaths).
-    if os.environ.get("NITER") and not os.environ.get("NUM_ITERATIONS"):
-        os.environ["NUM_ITERATIONS"] = os.environ["NITER"]
+    if read_env("NITER") and not read_env("NUM_ITERATIONS", None):
+        os.environ["NUM_ITERATIONS"] = read_env("NITER")
 
 
-def _env_flag(name: str, default: str = "0") -> bool:
-    return os.environ.get(name, default).strip() in ("1", "true", "True")
+def _env_flag(name: str) -> bool:
+    return read_env(name).strip() in ("1", "true", "True")
 
 
 #: Moves that must never be dropped, whatever ``GB_SEARCH_DROP_MOVES``
@@ -81,7 +82,7 @@ def _dropped_search_moves() -> frozenset:
     cannot honour is reported rather than ignored: a knob that silently
     reaches nothing is the recurring failure mode in this run.
     """
-    raw = os.environ.get("GB_SEARCH_DROP_MOVES", "").strip()
+    raw = read_env("GB_SEARCH_DROP_MOVES").strip()
     if not raw:
         return frozenset()
     want = {p.strip() for p in raw.split(",") if p.strip()}
@@ -111,9 +112,7 @@ def _inmodel_after_removal() -> bool:
     one: deaths are still JUDGED on the unadjusted residual. This is
     correctness of the saved state and better births from it.
     """
-    return os.environ.get(
-        "GB_SEARCH_INMODEL_AFTER_REMOVAL", "1").strip() in (
-            "1", "true", "True", "yes", "on")
+    return read_env("GB_SEARCH_INMODEL_AFTER_REMOVAL").strip() in ("1", "true", "True", "yes", "on")
 
 
 def _drop_slot(slot: str) -> bool:
@@ -144,8 +143,8 @@ def _pe_combine_kwargs() -> dict:
     """
     return dict(
         share_temperature_control=False,
-        weighted_cycle=_env_flag("FULL_PE_WEIGHTED_CYCLE", "1"),
-        random_choice=_env_flag("FULL_PE_RANDOM_CHOICE", "0"),
+        weighted_cycle=_env_flag("FULL_PE_WEIGHTED_CYCLE"),
+        random_choice=_env_flag("FULL_PE_RANDOM_CHOICE"),
     )
 
 
@@ -213,7 +212,7 @@ def _source_ids_from_env() -> dict:
     """
     armed = {}
     for branch, env, _cls in _SOURCE_BRANCH_ENVS:
-        raw = os.environ.get(env, "")
+        raw = read_env(env, "")
         ids = [int(x) for x in raw.split(",") if x.strip() != ""]
         if ids:
             armed[branch] = ids
@@ -277,10 +276,10 @@ def _replica_pe_knobs() -> dict:
     REPLICA_PE_LNL_TOL (100): the same for min/mean/max cold lnL, nats;
     REPLICA_PE_MIN_ITERS (= window): rows in-stage before the check runs.
     """
-    window = int(os.environ.get("REPLICA_PE_WINDOW", "10").strip() or 10)
-    leaf_tol = float(os.environ.get("REPLICA_PE_LEAF_TOL", "10").strip() or 10)
-    lnl_tol = float(os.environ.get("REPLICA_PE_LNL_TOL", "100").strip() or 100)
-    min_iters = int(os.environ.get("REPLICA_PE_MIN_ITERS", "").strip() or window)
+    window = int(read_env("REPLICA_PE_WINDOW").strip() or default_of("REPLICA_PE_WINDOW"))
+    leaf_tol = float(read_env("REPLICA_PE_LEAF_TOL").strip() or default_of("REPLICA_PE_LEAF_TOL"))
+    lnl_tol = float(read_env("REPLICA_PE_LNL_TOL").strip() or default_of("REPLICA_PE_LNL_TOL"))
+    min_iters = int(read_env("REPLICA_PE_MIN_ITERS", "").strip() or window)
     if window < 3 or leaf_tol <= 0 or lnl_tol <= 0 or min_iters < window:
         raise ValueError(
             f"REPLICA_PE_WINDOW={window} must be >= 3, REPLICA_PE_LEAF_TOL={leaf_tol} and "
@@ -300,14 +299,13 @@ def _pe_inmodel_repeats():
     STAGE, not process-global: the built moves are shared with the search
     stages, whose repeat counts stay what their knobs say.
     """
-    raw = os.environ.get("PE_INMODEL_REPEATS", "").strip()
+    raw = read_env("PE_INMODEL_REPEATS", "").strip()
     if not raw:
         return None
     n = int(raw)
     if n < 1:
         raise ValueError(f"PE_INMODEL_REPEATS={n} must be >= 1.")
-    branches = [b.strip() for b in os.environ.get(
-        "PE_INMODEL_REPEATS_BRANCHES", "gb,vgb,sobbh,mbh,psd,galfor").split(",") if b.strip()]
+    branches = [b.strip() for b in read_env("PE_INMODEL_REPEATS_BRANCHES").split(",") if b.strip()]
     if not branches:
         raise ValueError("PE_INMODEL_REPEATS_BRANCHES is empty.")
     return {b: n for b in branches}
@@ -323,7 +321,7 @@ V9_SEARCH_STAGE_PROFILES = (
     # broadcast (rj_removal_only on rj_fstat_search = no births).
     ("gb_search_1",
      dict(phase_maximize=True, opt_snr=8.0, peak_min_snr=8.0,
-          prior_births=False), False),
+          prior_births=default_of("GB_SEARCH_1_PRIOR_BIRTHS")), False),
     # ⚠ STAGE 2 DOES NOT PHASE-MAXIMIZE, and the reason is the row itself.
     # It is the stage that DROPS the floors -- opt SNR 8 -> 5, F-stat peak
     # 8 -> 6.25 -- so it is already reaching for weaker, more marginal
@@ -335,8 +333,8 @@ V9_SEARCH_STAGE_PROFILES = (
     # "1 and 2" to stage 1 only). Only stage 1 -- the high-floor, high-
     # confidence pass -- maximizes.
     ("gb_search_2",
-     dict(phase_maximize=False, opt_snr=5.0, peak_min_snr=6.25,
-          prior_births=True), False),
+     dict(phase_maximize=False, opt_snr=default_of("GB_SEARCH_2_OPT_SNR"), peak_min_snr=6.25,
+          prior_births=default_of("GB_SEARCH_2_PRIOR_BIRTHS")), False),
     # reset_band_max (user ruling 2026-09-30): stage 3 is the stage whose noise
     # MOVES, so the shutoff valve's per-(walker, band) cold-lnL max carried in
     # from the fixed-noise stages is re-learned from -inf at entry instead of
@@ -345,8 +343,8 @@ V9_SEARCH_STAGE_PROFILES = (
     # iterations because every band sat below a max earned under the old
     # noise. The galfor ratchet resets it again at every nudge.
     ("gb_search_3",
-     dict(phase_maximize=False, opt_snr=5.0, peak_min_snr=6.25,
-          reset_band_max=True, prior_births=True), True),
+     dict(phase_maximize=False, opt_snr=default_of("GB_SEARCH_3_OPT_SNR"), peak_min_snr=6.25,
+          reset_band_max=True, prior_births=default_of("GB_SEARCH_3_PRIOR_BIRTHS")), True),
 )
 
 #: Per-stage override of the profile's ``opt_snr`` -- the OPTIMAL-SNR
@@ -400,20 +398,20 @@ SEARCH_NOISE_MODES = ("fixed", "interleaved", "cycle_end")
 #: The cycle-end convergence's round ceiling per propose (``GB_SEARCH_{N}_
 #: NOISE_MAX_ROUNDS``). A safety cap, never the stop: the plateau rule ends it.
 #: The ratchet release's ceiling, same ruling ("we do not want it to hit that").
-_CYCLE_END_MAX_ROUNDS = 5000
+_CYCLE_END_MAX_ROUNDS = default_of("GB_SEARCH_{N}_NOISE_MAX_ROUNDS")
 
 
-def _stage_knob(name: str, suffix: str):
-    """``GB_SEARCH_{N}_{suffix}`` for a numbered search stage, else None."""
+def _stage_knob(name: str, knob: str):
+    """``knob``, which begins with ``GB_SEARCH_{N}_``, for a numbered search stage, else None."""
     head, _, num = name.rpartition("_")
     if head != "gb_search" or not num.isdigit():
         return None
-    return f"GB_SEARCH_{num}_{suffix}"
+    return knob.replace("{N}", num)
 
 
 def _env_bool(knob: str):
     """1/0-style env bool; None when unset or empty; raises on anything else."""
-    raw = os.environ.get(knob)
+    raw = read_env(knob, None)
     if raw is None or raw.strip() == "":
         return None
     v = raw.strip().lower()
@@ -431,7 +429,7 @@ def _search_stage_numbers():
     deduplicated, because a stage list that silently differs from the one typed
     is the failure this whole file guards against.
     """
-    raw = os.environ.get("GB_SEARCH_STAGES", "").strip()
+    raw = read_env("GB_SEARCH_STAGES", "").strip()
     if not raw:
         return None
     table = [int(n.rpartition("_")[2]) for n, _, _ in V9_SEARCH_STAGE_PROFILES]
@@ -454,8 +452,8 @@ def search_stage_noise_mode(name: str, table_sampled: bool) -> str:
     ``GB_SEARCH_{N}_NOISE_MODE`` wins; unset = the table (``interleaved`` for a
     sampled row or under GB_SEARCH_SAMPLE_NOISE_ALL_STAGES=1, else ``fixed``).
     """
-    knob = _stage_knob(name, "NOISE_MODE")
-    raw = (os.environ.get(knob) or "").strip().lower() if knob else ""
+    knob = _stage_knob(name, "GB_SEARCH_{N}_NOISE_MODE")
+    raw = (read_env(knob, None) or "").strip().lower() if knob else ""
     if not raw:
         return ("interleaved"
                 if (table_sampled or _env_flag("GB_SEARCH_SAMPLE_NOISE_ALL_STAGES"))
@@ -471,8 +469,8 @@ def search_stage_source_every(name: str):
     None = unset (the global GB_SEARCH_SOURCE_EVERY); 0 = no source moves in
     the stage; N >= 1 = every Nth iteration of the stage (1 = every one).
     """
-    knob = _stage_knob(name, "SOURCE_EVERY")
-    raw = (os.environ.get(knob) or "").strip() if knob else ""
+    knob = _stage_knob(name, "GB_SEARCH_{N}_SOURCE_EVERY")
+    raw = (read_env(knob, None) or "").strip() if knob else ""
     if not raw:
         return None
     try:
@@ -484,13 +482,13 @@ def search_stage_source_every(name: str):
     return n
 
 
-#: ``GB_SEARCH_{N}_<SUFFIX>`` -> the stage profile's ``inmodel_budget`` key
+#: the variable -> the stage profile's ``inmodel_budget`` key
 #: (``recipe.INMODEL_BUDGET_KEYS``: the first two reach the pure in-model
 #: moves, the third the RJ moves' newborn polish).
 _INMODEL_BUDGET_KNOBS = (
-    ("NUM_REPEAT_PROPOSALS", "num_repeat_proposals"),
-    ("INMODEL_GROUP_ITERS", "inmodel_group_iters"),
-    ("INMODEL_CONVERGE_ITERS", "inmodel_converge_iters"),
+    ("GB_SEARCH_{N}_NUM_REPEAT_PROPOSALS", "num_repeat_proposals"),
+    ("GB_SEARCH_{N}_INMODEL_GROUP_ITERS", "inmodel_group_iters"),
+    ("GB_SEARCH_{N}_INMODEL_CONVERGE_ITERS", "inmodel_converge_iters"),
 )
 
 
@@ -505,9 +503,9 @@ def search_stage_inmodel_budget(name: str):
     gb_search_1 is untouched by a gb_search_2 budget (Mike 2026-10-16).
     """
     out = {}
-    for suffix, attr in _INMODEL_BUDGET_KNOBS:
-        knob = _stage_knob(name, suffix)
-        raw = (os.environ.get(knob) or "").strip() if knob else ""
+    for knob, attr in _INMODEL_BUDGET_KNOBS:
+        knob = _stage_knob(name, knob)
+        raw = (read_env(knob, None) or "").strip() if knob else ""
         if not raw:
             continue
         try:
@@ -532,8 +530,8 @@ def search_stage_fstat_refit_every(name: str):
     ``GB_SEARCH_LEGS=1`` a search cycle is three rows, so 4 refits every
     second cycle. None when unset.
     """
-    knob = _stage_knob(name, "FSTAT_REFIT_EVERY")
-    raw = (os.environ.get(knob) or "").strip() if knob else ""
+    knob = _stage_knob(name, "GB_SEARCH_{N}_FSTAT_REFIT_EVERY")
+    raw = (read_env(knob, None) or "").strip() if knob else ""
     if not raw:
         return None
     try:
@@ -548,8 +546,8 @@ def search_stage_fstat_refit_every(name: str):
 
 def search_stage_noise_max_rounds(name: str) -> int:
     """``GB_SEARCH_{N}_NOISE_MAX_ROUNDS``: the cycle-end convergence's ceiling."""
-    knob = _stage_knob(name, "NOISE_MAX_ROUNDS")
-    raw = (os.environ.get(knob) or "").strip() if knob else ""
+    knob = _stage_knob(name, "GB_SEARCH_{N}_NOISE_MAX_ROUNDS")
+    raw = (read_env(knob, None) or "").strip() if knob else ""
     if not raw:
         return _CYCLE_END_MAX_ROUNDS
     try:
@@ -583,9 +581,9 @@ SOURCE_SEARCH_POSITIONS = ("first", "after_seed")
 
 def source_search_position() -> str:
     """``SOURCE_SEARCH_POSITION`` (first | after_seed; unset = first)."""
-    raw = (os.environ.get("SOURCE_SEARCH_POSITION") or "").strip().lower()
+    raw = (read_env("SOURCE_SEARCH_POSITION", None) or "").strip().lower()
     if not raw:
-        return "first"
+        return default_of("SOURCE_SEARCH_POSITION")
     if raw not in SOURCE_SEARCH_POSITIONS:
         raise ValueError(f"SOURCE_SEARCH_POSITION={raw!r} must be one of "
                          f"{SOURCE_SEARCH_POSITIONS}.")
@@ -602,7 +600,7 @@ def source_search_rule():
     the gb_search_2 cycle-end noise slot's.
     """
     def _read(knob, cast, ok, what):
-        raw = (os.environ.get(knob) or "").strip()
+        raw = (read_env(knob, None) or "").strip()
         if not raw:
             return None
         try:
@@ -635,7 +633,7 @@ def _seed_profile(profiles):
             return dict(p)
     raise ValueError(
         "gb_search_seed takes gb_search_1's profile, but GB_SEARCH_STAGES="
-        f"{os.environ.get('GB_SEARCH_STAGES')!r} drops stage 1. Keep 1 in the "
+        f"{read_env('GB_SEARCH_STAGES')!r} drops stage 1. Keep 1 in the "
         "list or export GB_SEARCH_SEED_ITERS=0.")
 
 
@@ -665,7 +663,7 @@ def search_stage_profiles():
         _dropped = [n for n, _, _ in V9_SEARCH_STAGE_PROFILES
                     if int(n.rpartition("_")[2]) not in keep]
         _inert = sorted(k for k in os.environ
-                        for n in _dropped if k.startswith(_stage_knob(n, "")))
+                        for n in _dropped if k.startswith(_stage_knob(n, "GB_SEARCH_{N}_")))
         print(f"[V9-STAGE] GB_SEARCH_STAGES={','.join(map(str, keep))}: "
               f"{_dropped} NOT composed" + (f"; their knobs {_inert} are inert"
                                             if _inert else ""), flush=True)
@@ -674,7 +672,7 @@ def search_stage_profiles():
         if keep is not None and int(name.rpartition("_")[2]) not in keep:
             continue
         knob = _SEARCH_STAGE_OPT_SNR_KNOBS.get(name)
-        raw = os.environ.get(knob) if knob else None
+        raw = read_env(knob, None) if knob else None
         if raw is not None and raw.strip() != "":
             try:
                 val = float(raw)
@@ -694,7 +692,7 @@ def search_stage_profiles():
                   f"peak_min_snr={prof['peak_min_snr']} is NOT affected)",
                   flush=True)
         pknob = _SEARCH_STAGE_PRIOR_BIRTHS_KNOBS.get(name)
-        praw = os.environ.get(pknob) if pknob else None
+        praw = read_env(pknob, None) if pknob else None
         if praw is not None and praw.strip() != "":
             _v = praw.strip().lower()
             if _v in ("1", "true", "yes", "on"):
@@ -710,7 +708,7 @@ def search_stage_profiles():
         # reset_valves (2026-10-07): written only when ON, so every other
         # profile dict stays byte-identical; applied by SearchStageProfileStep
         # at a FRESH stage entry (never on a resume inside the stage).
-        vknob = _stage_knob(name, "RESET_VALVES")
+        vknob = _stage_knob(name, "GB_SEARCH_{N}_RESET_VALVES")
         if _env_bool(vknob):
             print(f"[V9-STAGE {name}] profile reset_valves=True from {vknob}: "
                   f"at the stage's fresh entry the per-(walker, band) cold-lnL max "
@@ -749,7 +747,7 @@ def _seed_iters() -> int:
     ``GB_SEARCH_SEED_ITERS=0`` drops the stage entirely, which is the
     pre-2026-09-26 recipe exactly.
     """
-    n = int(os.environ.get("GB_SEARCH_SEED_ITERS", "5"))
+    n = int(read_env("GB_SEARCH_SEED_ITERS"))
     if n < 0:
         raise ValueError(f"GB_SEARCH_SEED_ITERS={n} must be >= 0.")
     return n
@@ -758,5 +756,4 @@ def _seed_iters() -> int:
 def _v9_search_enabled() -> bool:
     """Is the v9 three-stage GB search on? ``STAGE_V9_SEARCH=0`` restores the
     single legacy ``gb_search`` stage, bit-identically."""
-    return os.environ.get("STAGE_V9_SEARCH", "1").strip() not in (
-        "0", "false", "False", "off")
+    return read_env("STAGE_V9_SEARCH").strip() not in ("0", "false", "False", "off")
