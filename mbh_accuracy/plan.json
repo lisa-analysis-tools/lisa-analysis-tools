@@ -1,6 +1,10 @@
 [
  {
-  "name": "test",
-  "run": "T=../LISAanalysistools/tests/test_mbh_paths_accuracy.py; python -m pytest -s -q --durations=6 -p no:cacheprovider $T || true; cp $CODE/waveformbase_repaired.txt $(python -c 'import lisatools.sources.waveformbase as w; print(w.__file__)'); echo REPAIRED; python -m pytest -s -q --durations=6 -p no:cacheprovider $T"
+  "name": "patched",
+  "run": "F=$(python -c 'import bbhx,os; print(os.path.dirname(os.path.dirname(bbhx.__file__)))'); patch -p2 -d $F < $CODE/bbhx_path_b.patch; python $CODE/mbh_accuracy.py --source 3e5early --orbits esa --days 6 --merger 4 --no-shift --out patched_light.json; python $CODE/mbh_accuracy.py --source 1e5late --mass 2e5 --orbits equal --days 6 --merger 4 --no-shift --out patched_late.json"
+ },
+ {
+  "name": "patchedissue",
+  "run": "F=$(python -c 'import bbhx,os; print(os.path.dirname(os.path.dirname(bbhx.__file__)))'); patch -p2 -d $F < $CODE/bbhx_path_b.patch; python $CODE/mbh_accuracy.py --issue --days 30 --dt 5 --points 6 --out patchedissue.json"
  }
 ]

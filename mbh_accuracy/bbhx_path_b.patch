@@ -1,0 +1,175 @@
+--- a/src/bbhx/mbhtdionfly.py	2027-01-02 03:01:41
++++ b/src/bbhx/mbhtdionfly.py	2027-01-02 03:19:05
+@@ -24,20 +24,15 @@
+ which the production launchers do not set.
+ """
+ 
+-import time
+ from typing import Optional
+ 
+ import numpy as np
+ from lisatools.response.tdionfly import TDTDIonTheFly
+ 
+-# Optional stage timing (off unless MBHTDIONFLY_TIMING=1), shared with the
+-# response-side timers so one report covers the whole evaluation path.
+-from lisatools.utils.stagetimer import (
+-    TIMER_COUNTS,
+-    TIMERS,
+-    TIMING,
+-    report_timing,
+-)
++from lisatools.utils.constants import C_SI
++
++# Optional stage timing (GF_STAGE_TIMING), shared with the response-side timers so one report
++# covers the whole evaluation path.
+ from lisatools.utils.stagetimer import stage as _stage
+ 
+ from .utils.parallelbase import BBHxParallelModule
+@@ -166,6 +161,14 @@
+     def dt(self, dt: float):
+         self._dt = dt
+         self.sampling_frequency = 1 / dt
++
++    def _arrival(self, ra, dec, t_merge) -> float:
++        """Time from the merger at the barycentre of the solar system to the merger at LISA (sec)."""
++        t = float(t_merge) + float(self.t0)
++        x = sum(self.orbits.get_pos(t, sc) for sc in (1, 2, 3)) / 3.0
++        x = x.get() if hasattr(x, "get") else x
++        to_source = np.array([np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)], dtype=float)
++        return -float(np.dot(x, to_source)) / C_SI
+ 
+     # ------------------------------------------------------------------
+     # Batched evaluation
+@@ -205,7 +208,6 @@
+             ``(W, nmodes, 3, len(upsample_t_arr))``.
+         """
+         xp = self.xp
+-        t_total0 = time.perf_counter() if TIMING else None
+ 
+         p = [np.atleast_1d(np.asarray(v, dtype=float)) for v in
+              (m1, m2, s1z, s2z, distance, phi_ref, inclination, ra, dec, psi,
+@@ -220,7 +222,7 @@
+         else:
+             waveform_duration = np.full(W, self.waveform_duration)
+ 
+-        with _stage("1_wave_gen_amp_phase", xp):
++        with _stage("1_wave_gen_amp_phase"):
+             new_times, new_mask, sc_amp, sc_phase = (
+                 self.wave_gen.compute_strain_components_amp_phase(
+                     m1, m2, s1z, s2z, distance, phi_ref, inclination, psi,
+@@ -229,7 +231,7 @@
+                 )
+             )
+ 
+-        with _stage("2_array_prep_pad", xp):
++        with _stage("2_array_prep_pad"):
+             mode_amp = sc_amp / 2.0          # AMP_FACTOR = 1/2
+             mode_phase = np.pi - sc_phase    # negate and add pi
+ 
+@@ -283,7 +285,7 @@
+             tdi_buffer = int(1000 / self.dt)
+             eval_t_arr = t_input[:, tdi_buffer:-(tdi_buffer + n_tail)]
+ 
+-        with _stage("3_tdigen_construct", xp):
++        with _stage("3_tdigen_construct"):
+             tdi_gen = TDTDIonTheFly(
+                 eval_t_arr,
+                 amp,
+@@ -303,17 +305,14 @@
+         ra_arr = xp.repeat(xp.asarray(ra), nmodes)
+         dec_arr = xp.repeat(xp.asarray(dec), nmodes)
+ 
+-        with _stage("4_tdi_kernel", xp):
++        with _stage("4_tdi_kernel"):
+             output = tdi_gen(inc, polarization, ra_arr, dec_arr,
+                              return_spline=True)
+ 
+         if upsample_t_arr is None:
+-            if TIMING:
+-                TIMERS["total"] += time.perf_counter() - t_total0
+-                TIMER_COUNTS["total"] += 1
+             return output
+ 
+-        with _stage("5_upsample_eval_tdi", xp):
++        with _stage("5_upsample_eval_tdi"):
+             upsample_t_arr = xp.asarray(upsample_t_arr)
+             nt = upsample_t_arr.shape[-1]
+ 
+@@ -340,10 +339,6 @@
+             new_tdi = new_tdi.reshape(W, nmodes, 3, nt)
+             if combine:
+                 new_tdi = new_tdi.sum(axis=1)
+-
+-        if TIMING:
+-            TIMERS["total"] += time.perf_counter() - t_total0
+-            TIMER_COUNTS["total"] += 1
+ 
+         return new_tdi
+ 
+@@ -420,15 +415,14 @@
+         # convention.  t_ref=0.0 left a ~sin^2(inc), frequency-growing
+         # mismatch vs pyResponse (~11% edge-on, dominated by the higher modes);
+         # t_ref=-t_merge brings the signal-band agreement to ~3e-4.
+-        t_total0 = time.perf_counter() if TIMING else None
+ 
+-        with _stage("1_wave_gen_amp_phase", xp):
++        with _stage("1_wave_gen_amp_phase"):
+             new_times, new_mask, sc_amp, sc_phase = self.wave_gen.compute_strain_components_amp_phase(
+                 m1, m2, s1z, s2z, distance, phi_ref, inclination, psi,
+                 delta_t=self.dt_min, t_min=-waveform_duration, t_ref=-t_merge,
+             )
+ 
+-        with _stage("2_array_prep_pad", xp):
++        with _stage("2_array_prep_pad"):
+             mode_amp = sc_amp / 2.0          # AMP_FACTOR = 1/2
+             mode_phase = np.pi - sc_phase    # negate and add π
+ 
+@@ -461,14 +455,13 @@
+ 
+             sampling_frequency = 1 / self.dt
+ 
+-            # Eval window: same slice of the ORIGINAL (unpadded) grid as always
+-            # -- [tdi_buffer : N_orig - tdi_buffer] samples. The appended tail
+-            # only serves the spline reads beyond the eval window.
+-            tdi_buffer = int(1000 / self.dt)  # samples (~1000 s at the coarse ends)
++            # The grid is dense at the merger and after it. LISA sees the merger up to 500 s earlier
++            # or later than the barycentre, so the evaluation points move with it. They end with the
++            # waveform, and start 1200 s after it, for what the response reads at earlier times.
++            first = int((_new_times < _new_times[0] + 1200.0).sum())
++            eval_t_arr = new_times_arr[:, first:-n_tail] + self._arrival(ra, dec, t_merge)
+ 
+-            eval_t_arr = new_times_arr[:, tdi_buffer:-(tdi_buffer + n_tail)]
+-
+-        with _stage("3_tdigen_construct", xp):
++        with _stage("3_tdigen_construct"):
+             tdi_gen = TDTDIonTheFly(
+                 eval_t_arr,
+                 amp,
+@@ -486,16 +479,13 @@
+         ra_arr = xp.full(nmodes, ra)
+         dec_arr = xp.full(nmodes, dec)
+ 
+-        with _stage("4_tdi_kernel", xp):
++        with _stage("4_tdi_kernel"):
+             output = tdi_gen(inc, polarization, ra_arr, dec_arr, return_spline=True)
+ 
+         if upsample_t_arr is None:
+-            if TIMING:
+-                TIMERS["total"] += time.perf_counter() - t_total0
+-                TIMER_COUNTS["total"] += 1
+             return output
+ 
+-        with _stage("5_upsample_eval_tdi", xp):
++        with _stage("5_upsample_eval_tdi"):
+             upsample_t_arr = xp.asarray(upsample_t_arr)
+             new_tdi = xp.zeros((output.t_arr.shape[0], 3, upsample_t_arr.shape[-1]))
+             keep = (upsample_t_arr >= output.t_arr.min().item()) & (upsample_t_arr <= output.t_arr.max().item())
+@@ -504,8 +494,4 @@
+             if combine:
+                 new_tdi = new_tdi.sum(axis=0)
+ 
+-        if TIMING:
+-            TIMERS["total"] += time.perf_counter() - t_total0
+-            TIMER_COUNTS["total"] += 1
+-
+         return new_tdi
