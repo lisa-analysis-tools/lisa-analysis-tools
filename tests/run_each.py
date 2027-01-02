@@ -4,6 +4,7 @@
     python tests/run_each.py -j 3 tests/test_a*.py  # these files, three at a time
     python tests/run_each.py -j 3 --tier library    # the library without the global fit: 3 minutes
     python tests/run_each.py --tier cluster --list  # only name the files
+    python tests/run_each.py -j 3 --part 2/3        # the second of three parts, for three machines
 
 The tiers are "library", "globalfit" (whatever uses the global fit or its scripts) and "cluster"
 (more than 6 GB of memory, or skipped without a GPU, private data or a switch).
@@ -12,6 +13,9 @@ A test file cannot change the environment or the memory of the next one this way
 takes too long or too much memory is stopped, and counts as failed; the others go on. The
 report (``--out``) holds the output of every file that failed, a table of all of them, and the
 tests that were skipped, with the reason: a test that did not run is not one that passed.
+
+The parts are "emri" (the files of EMRI_FILES) and "1/3", "2/3", "3/3": the other files, in three
+parts of about equal time. Together they are all files.
 """
 
 import argparse
@@ -34,6 +38,34 @@ CLUSTER = {
     # minutes long; switched on with RUN_GF_PARA_INTEGRATION=1 and RUN_GF_GB_SMOKE=1
     "test_gb_para_search_integration.py", "test_multirank_gb_smoke.py",
 }
+
+#: Files that read the mode amplitudes of FastEMRIWaveforms (5 GB, `few_files fetch`). On GitHub only
+#: one machine has them, and the others may not download them: a file that is missing here fails there.
+EMRI_FILES = {
+    "test_emri.py", "test_emri_dense_inputs.py", "test_emri_orbit.py", "test_emri_tof_feed.py",
+    "test_stock_waveform_alignment.py",
+}
+#: Minutes long, so they start first and no two of them are in one part. Seconds on GitHub.
+LONG = {
+    "test_sobbh_chunked_move.py": 240, "test_multirank_gb_smoke.py": 125,
+    "test_gb_para_search_integration.py": 85, "test_sighet_gate_center.py": 80,
+    "test_mbh_windowed_signal_gen.py": 80, "test_monitor_live_store.py": 75,
+}
+
+
+def in_part(files, part):
+    """The files of one part, see the top of this file."""
+    emri = [f for f in files if os.path.basename(f) in EMRI_FILES]
+    if part == "emri":
+        return emri
+    number, parts = (int(x) for x in part.split("/"))
+    if not 1 <= number <= parts:
+        raise SystemExit(f"--part {part}: the first number goes from 1 to {parts}")
+    rest = [f for f in files if f not in emri]
+    long = sorted((f for f in rest if os.path.basename(f) in LONG), key=lambda f: -LONG[os.path.basename(f)])
+    # the others are dealt out from the last part on, which has the shortest of the long ones
+    short = [f for f in rest if f not in long]
+    return long[number - 1::parts] + short[parts - number::parts]
 
 
 def tier(path):
@@ -87,6 +119,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("files", nargs="*")
     parser.add_argument("--tier", choices=["library", "globalfit", "cluster"], help="only these files")
+    parser.add_argument("--part", help='"emri", or "2/3" for the second of three parts')
     parser.add_argument("--list", action="store_true", help="name the files and stop")
     parser.add_argument("-j", type=int, default=1, help="files at a time")
     parser.add_argument("--timeout", type=float, default=1200, help="seconds per file")
@@ -99,6 +132,8 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     files = args.files or sorted(glob.glob(os.path.join(here, "test_*.py")) +
                                  glob.glob(os.path.join(here, "reference", "test_*.py")))
+    if args.part:
+        files = in_part(files, args.part)
     waiting = [f for f in files if os.path.basename(f) not in args.skip + args.alone]
     alone = [f for f in files if os.path.basename(f) in args.alone]
     if args.tier:
