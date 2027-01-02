@@ -111,7 +111,8 @@ together, `residual=` of `add_operator` has them all put back for the whole call
 branches, `"own"`, or a function of the state that picks sources (`OwnResidual`). It is the same
 for a function and for a class with `propose`. The how-to page "Three ways in" has the
 full story.
-`lisatools.testing.check_move` checks any operator, a function or a full one, in small synthetic fits.
+`lisatools.testing.check_operator` checks any operator, a function or a full one, in small synthetic fits, also
+with `residual=`.
 
 Bookkeeping the framework owns for a function operator: acceptance normalization
 and re-syncing `state.log_like` from the residual after each call (opt out
@@ -128,13 +129,13 @@ the default operator, `SliceMove` (`moves/slicemove.py`), in every stage. It
 refuses, with an error that says why, a branch without a `signal_gen`, with a
 varying number of leaves, or with a sub-state. `operators=[]` turns it off.
 
-A move can add the branch that it samples itself: `Move.adds_branch` is true, and
-`Move.before_build(fit, general)` is called by `fit.build()` when the data are loaded.
-`ExternalBlockMove` (`moves/externalblock.py`, made by `fit.add_block`) does this, because the
+An operator can add the branch that it samples itself: `Operator.adds_branch` is true, and
+`Operator.before_build(fit, general)` is called by `fit.build()` when the data are loaded.
+`ExternalBlockOperator` (`moves/externalblock.py`, made by `fit.add_block`) does this, because the
 parameters of a block are known only when it has been asked for its first state. The parameters in
-the state are the record: the move makes the template from them, adds it back, and subtracts the one
-of the new parameters. It may keep the last templates (`keep_templates`), to save time. Another move
-may change the branch with `branch_view`.
+the state are the record: the operator makes the template from them, adds it back, and subtracts the one
+of the new parameters. It may keep the last templates (`keep_templates`), to save time. Another
+operator may change the branch with `branch_view`.
 
 ## The three classes
 

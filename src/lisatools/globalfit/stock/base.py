@@ -945,7 +945,7 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
         for op in operators or ():
             self.add_operator(op, stage=stage, branch=name)
 
-    def add_block(self, name: str, block, settings=None, *, stage=None, **options) -> Move:
+    def add_block(self, name: str, block, settings=None, *, stage=None, **options) -> Operator:
         """Add a signal or a noise component that is sampled by a block of another package.
 
         A block is written for one state, and has a sampler of its own. One that was written for
@@ -962,19 +962,19 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
                 store.
             block: A class, or a function that makes a block: every walker gets one of its own. Or a
                 block: every walker gets a copy. What to do if it cannot be copied:
-                :class:`~lisatools.globalfit.moves.externalblock.ExternalBlockMove`.
+                :class:`~lisatools.globalfit.moves.externalblock.ExternalBlockOperator`.
             settings (dict, optional): Arguments for the class or the function.
             stage: The stage in which it is sampled. Default: every stage that the recipe has now.
             **options: ``data_domain``, ``channels``, ``parameters``, ``priors``, ``anchor``,
                 ``walkers_per_visit``, ``keep_templates`` and ``every``: see
-                :class:`~lisatools.globalfit.moves.externalblock.ExternalBlockMove`.
+                :class:`~lisatools.globalfit.moves.externalblock.ExternalBlockOperator`.
 
         Returns:
-            ExternalBlockMove: The move, as it is in the recipe.
+            ExternalBlockOperator: The operator, as it is in the recipe.
 
         Raises:
             RuntimeError: The fit is built already.
-            ValueError: The fit has a branch or a move with this name.
+            ValueError: The fit has a branch or an operator with this name.
 
         Example:
             .. code-block:: python
@@ -984,16 +984,16 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
                 for model, state in fit.sample(iterations=100):
                     print(state.branches["sine"].coords[0, :, 0])
         """
-        from ..moves import ExternalBlockMove
+        from ..moves import ExternalBlockOperator
 
         if self.built:
             raise RuntimeError("Add blocks before the fit is built, or call reset_build() first.")
         if name in self._branch_names:
             raise ValueError(f"The fit has a branch {name!r} already.")
-        move = ExternalBlockMove(name, block, settings, **options)
+        operator = ExternalBlockOperator(name, block, settings, **options)
         for each in [stage] if stage is not None else [st.name for st in self.recipe.stages] or [None]:
-            self.add_move(move, stage=each)
-        return move
+            self.add_operator(operator, stage=each)
+        return operator
 
     def _coerce_priors(
         self, name: str, priors, ndim: int, signal_gen=None
@@ -1413,8 +1413,8 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
         if force:
             self.reset_build()
         general_setup = self.build_general(force=force)
-        for move in {id(mv): mv for st in self.recipe.stages for mv in st.moves}.values():
-            move.before_build(self, general_setup)
+        for operator in {id(op): op for st in self.recipe.stages for op in st.operators}.values():
+            operator.before_build(self, general_setup)
         source_info = self.build_sources(force=False)
         if self.setup_function is None:
             raise ValueError(

@@ -12,7 +12,7 @@ stage of a :class:`~lisatools.globalfit.recipe.Recipe` runs its operators inside
   ``GlobalFitMove``, which still work);
 * simple branches (:mod:`~lisatools.globalfit.moves.slicemove`): ``SliceMove``, for a branch that
   was added without an operator;
-* blocks of other packages (:mod:`~lisatools.globalfit.moves.externalblock`): ``ExternalBlockMove``,
+* blocks of other packages (:mod:`~lisatools.globalfit.moves.externalblock`): ``ExternalBlockOperator``,
   which ``fit.add_block`` makes;
 * GB / VGB (:mod:`~lisatools.globalfit.moves.gbspecialstretch`): ``GBSpecialStretchMove``
   (``in_model*``), ``VGBSpecialStretchMove`` (``vgb_pe``), ``GBSpecialRJPriorMove``
@@ -41,7 +41,7 @@ _DEFINED_IN = {
     "ResidualAddOneRemoveOneMove": "addremovemove",
     "BlockError": "externalblock",
     "EMRIDirectLikeMove": "emridirectmove",
-    "ExternalBlockMove": "externalblock",
+    "ExternalBlockOperator": "externalblock",
     "FunctionMove": "functionmove",
     "FunctionOperator": "functionmove",
     "GBSpecialRJFStatGridMove": "gbspecialstretch",

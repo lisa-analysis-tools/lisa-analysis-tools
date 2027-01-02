@@ -184,7 +184,7 @@ rank 4   saver      writes the store, so that the others need not wait
 
 A walker's residual and noise stay on its GPU. Only parameters travel. So more GPUs allow more walkers, or
 fewer walkers on each GPU, which is faster. [Run on a cluster](../howto/run_on_a_cluster.md) has the job
-script, and [Ranks and GPUs in a proposal](../howto/ranks_and_gpus.md) the details for somebody who
+script, and [Ranks and GPUs in an operator](../howto/ranks_and_gpus.md) the details for somebody who
 writes an operator.
 
 ## A run to read
