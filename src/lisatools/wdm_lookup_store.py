@@ -49,6 +49,7 @@ import socket
 import threading
 import time
 from typing import Optional
+from lisatools.utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -147,8 +148,7 @@ def resolve_gb_lookup_table(table: Optional[str] = None,
     """
     if table:
         return os.path.abspath(os.path.expanduser(str(table)))
-    d = (table_dir or os.environ.get("LISATOOLS_LOOKUP_TABLE_DIR")
-         or os.path.expanduser("~/.cache/gb_lookup_tables"))
+    d = (table_dir or read_env("LISATOOLS_LOOKUP_TABLE_DIR") or os.path.expanduser("~/.cache/gb_lookup_tables"))
     nf, dt = GB_TABLE_GRID
     path = lookup_table_path(None, d, nf, dt, recipe=GB_TABLE_RECIPE)
     ensure_lookup_table(path, Nf=nf, dt=dt, recipe=GB_TABLE_RECIPE)
@@ -160,8 +160,7 @@ def shared_table_dir() -> str:
 
     ``LISATOOLS_LOOKUP_TABLE_DIR``, or ``~/.cache/lisatools/lookup_tables``.
     """
-    return os.path.expanduser(os.environ.get("LISATOOLS_LOOKUP_TABLE_DIR", "")
-                              or "~/.cache/lisatools/lookup_tables")
+    return os.path.expanduser(read_env("LISATOOLS_LOOKUP_TABLE_DIR", "") or "~/.cache/lisatools/lookup_tables")
 
 
 def find_or_build_lookup_table(run_dir: Optional[str], *, Nf: int, dt: float,

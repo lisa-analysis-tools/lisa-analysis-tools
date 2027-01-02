@@ -66,6 +66,7 @@ import typing
 import warnings
 
 import numpy as np
+from lisatools.utils.env_register import read_env
 
 LEGACY_ENV = "GF_LEGACY_RANK_LAYOUT"
 
@@ -123,8 +124,7 @@ def gpu_routing_enabled(env=None) -> bool:
         >>> gpu_routing_enabled({})
         False
     """
-    raw = (os.environ if env is None else env).get(GPU_ROUTING_ENV, "")
-    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+    return str(read_env(GPU_ROUTING_ENV, env=env)).strip().lower() in ("1", "true", "yes", "on")
 
 
 class RankRole(enum.Enum):
@@ -881,7 +881,7 @@ def build_layout(
             print(layouts[0].describe())
     """
     if legacy is None:
-        legacy = os.environ.get(LEGACY_ENV, "0") == "1"
+        legacy = read_env(LEGACY_ENV) == "1"
     if gpu_routing is None:
         gpu_routing = gpu_routing_enabled()
     gpu_routing = bool(gpu_routing)
@@ -927,7 +927,7 @@ def build_layout(
     for _note in notes[_n_notes:]:
         warnings.warn(_note, UserWarning, stacklevel=2)
     if R > 1:
-        _one_walker_env = os.environ.get(ONE_WALKER_ENV, "1")
+        _one_walker_env = read_env(ONE_WALKER_ENV)
         if _one_walker_env.strip() in ("0", "false", "False", ""):
             raise ValueError(
                 f"nwalkers={nwalkers} on {n_compute} compute ranks resolves to "
@@ -1207,7 +1207,7 @@ def select_rank_device(
     if layout.legacy:
         return list(placement.devices), "legacy"
 
-    previous = environ.get("CUDA_VISIBLE_DEVICES")
+    previous = read_env("CUDA_VISIBLE_DEVICES", env=environ)
     if previous is None:
         # the env var is genuinely unset: the pool ids are physical device ids
         physical = [str(d) for d in placement.devices]
@@ -1335,8 +1335,7 @@ def prepare_rank(
         main_rank=int(getattr(fit, "main_rank", 0) or 0),
     )
     # capture BEFORE select_rank_device narrows/restores it in place
-    env = os.environ if environ is None else environ
-    inherited_cvd = env.get("CUDA_VISIBLE_DEVICES", "<unset>")
+    inherited_cvd = read_env("CUDA_VISIBLE_DEVICES", "<unset>", env=environ)
     gpus, mode = select_rank_device(
         layout,
         int(comm.Get_rank()),
@@ -1388,8 +1387,7 @@ def layout_dry_run(layout, comm, *, environ=None, out=print) -> bool:
         bool: ``True`` when ``GF_LAYOUT_DRY_RUN=1`` (the table was printed and
         the caller must stop), else ``False``.
     """
-    env = os.environ if environ is None else environ
-    if env.get("GF_LAYOUT_DRY_RUN", "0") != "1":
+    if read_env("GF_LAYOUT_DRY_RUN", env=environ) != "1":
         return False
     text = layout.describe()
     if comm is not None:

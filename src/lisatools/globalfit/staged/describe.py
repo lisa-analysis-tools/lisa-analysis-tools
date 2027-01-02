@@ -1,10 +1,9 @@
 """The recipe of a composed fit as text."""
 from __future__ import annotations
 
-import os
-
 from .moves import FixedIterationStop, GatedNoiseSearch, JointMaxLogLSearch
 from .settings import _source_ids_from_env
+from ...utils.env_register import read_env
 
 
 # ---- THE RECIPE PRINTOUT (2026-10-07) ---------------------------------------
@@ -17,7 +16,7 @@ _SOURCE_MOVES = ("sobbh_pe", "mbh_pe", "emri_pe")
 
 
 def _envv(knob, default="unset"):
-    v = os.environ.get(knob)
+    v = read_env(knob, None)
     return f"{knob}={v if v not in (None, '') else default}"
 
 
@@ -28,10 +27,10 @@ def _describe_move(m) -> str:
         label += f"  [galfor RATCHET gate over {inner}]"
     elif isinstance(m, JointMaxLogLSearch):
         checks = (m.num_checks if m.num_checks is not None
-                  else int(os.environ.get("NOISE_SEARCH_CHECKS", "5")))
+                  else int(read_env("NOISE_SEARCH_CHECKS")))
         cap = (m.iters_per_step if m.iters_per_step is not None
-               else int(os.environ.get("MAXLOGL_ITERS_PER_STEP", "10")))
-        tol = os.environ.get("MAXLOGL_TOL", "5 (code default)")
+               else int(read_env("MAXLOGL_ITERS_PER_STEP")))
+        tol = read_env("MAXLOGL_TOL", "5 (code default)")
         # the instance's OWN tolerance / ceiling when it carries one (the
         # source_search stage); otherwise the globals, worded as before
         own_tol = getattr(m, "tol", None)
@@ -95,24 +94,23 @@ def _describe_source_search_stop(st) -> str:
     if m.num_checks is not None:
         checks, ck = m.num_checks, f"SOURCE_SEARCH_CHECKS={m.num_checks}"
     else:
-        checks = int(os.environ.get("NOISE_SEARCH_CHECKS", "5"))
+        checks = int(read_env("NOISE_SEARCH_CHECKS"))
         ck = f"SOURCE_SEARCH_CHECKS unset -> NOISE_SEARCH_CHECKS={checks}"
     if m.tol is not None:
         tol, tk = f"{m.tol:g}", f"SOURCE_SEARCH_TOL={m.tol:g}"
     else:
-        tol = os.environ.get("MAXLOGL_TOL", "5 (code default)")
+        tol = read_env("MAXLOGL_TOL", "5 (code default)")
         tk = f"SOURCE_SEARCH_TOL unset -> MAXLOGL_TOL={tol}"
-    _mi = int(os.environ.get("MAXLOGL_MAX_ITER", "0") or 0)
+    _mi = int(read_env("MAXLOGL_MAX_ITER") or 0)
     if m.max_rounds is not None:
         cap = f"{m.max_rounds} rounds (SOURCE_SEARCH_MAX_ROUNDS={m.max_rounds})"
     elif _mi:
         cap = f"{_mi} rounds (SOURCE_SEARCH_MAX_ROUNDS unset -> MAXLOGL_MAX_ITER={_mi})"
     else:
         cap = "none (SOURCE_SEARCH_MAX_ROUNDS and MAXLOGL_MAX_ITER unset: unbounded)"
-    per_walker = os.environ.get("MAXLOGL_PER_WALKER", "1").strip() not in (
-        "0", "false", "False", "no", "off", "")
+    per_walker = read_env("MAXLOGL_PER_WALKER").strip() not in ("0", "false", "False", "no", "off", "")
     chunk = (m.iters_per_step if m.iters_per_step is not None
-             else int(os.environ.get("MAXLOGL_ITERS_PER_STEP", "10")))
+             else int(read_env("MAXLOGL_ITERS_PER_STEP")))
     return (f"every walker's cold lnL gains no more than {tol} nats over its baseline "
             f"for {checks} consecutive round(s) ({ck}; {tk}; "
             f"{_envv('MAXLOGL_PER_WALKER', '1')}: "
@@ -129,10 +127,10 @@ def _describe_pe_fstat(st) -> str:
     from lisatools.globalfit.recipe import PE_FSTAT_RESIDUAL_MOVE, pe_fstat_move_config
 
     names = [m.name for m in st.moves]
-    f_tot = float(os.environ.get("GB_PE_RJ_FSTAT_FRACTION", "0.8"))
+    f_tot = float(read_env("GB_PE_RJ_FSTAT_FRACTION"))
     split = pe_rj_fstat_residual_split()
     both = "rj_fstat_pe" in names and PE_FSTAT_RESIDUAL_MOVE in names
-    draw_one = os.environ.get("GB_PE_RJ_DRAW_ONE", "0") == "1"
+    draw_one = read_env("GB_PE_RJ_DRAW_ONE") == "1"
     parts = []
     for name, what in (("rj_fstat_pe", "GB-FREE residual (the whole galaxy), root shared"),
                        (PE_FSTAT_RESIDUAL_MOVE,

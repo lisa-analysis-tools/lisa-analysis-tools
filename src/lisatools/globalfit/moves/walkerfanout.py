@@ -44,12 +44,12 @@ single-process body.
 from __future__ import annotations
 
 import logging
-import os
 
 import numpy as np
 
 from ..communication.walkerslice import merge_state, slice_state
 from ..state import GFState
+from ...utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -332,7 +332,7 @@ class WalkerFanoutMixin:
             from ..communication.rowfanout import RowFanout
 
             self.row_fanout = RowFanout(self.fanout, self)
-            env = os.environ.get(f"{self.fanout_knob_prefix()}_LIKELIHOOD_FANOUT")
+            env = read_env("{BRANCH}_LIKELIHOOD_FANOUT", of=self.fanout_knob_prefix())
             if env is not None:
                 self.likelihood_fanout = env.strip() not in ("0", "false", "False", "")
             if not self.likelihood_fanout and int(getattr(layout, "n_blocks", 1)) > 1:

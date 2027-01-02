@@ -160,12 +160,8 @@ class FullYearGeneralSettings(EreborGeneralSettings):
     # tobs_target=None -> resolved from chop_window / active source at
     # construction (full span = 1 yr by default); env TOBS_TARGET wins.
     tobs_target: typing.Optional[float] = None
-    wavelet_duration_min: float = dataclasses.field(
-        default_factory=env_default("WAVELET_DURATION_MIN", 40000.0, float)
-    )
-    wavelet_duration_max: float = dataclasses.field(
-        default_factory=env_default("WAVELET_DURATION_MAX", 48000.0, float)
-    )
+    wavelet_duration_min: float = dataclasses.field(default_factory=env_default("WAVELET_DURATION_MIN", 40000.0))
+    wavelet_duration_max: float = dataclasses.field(default_factory=env_default("WAVELET_DURATION_MAX", 48000.0))
     # env-wired (2026-09-06, THIRD shadow of the same bug -- see the
     # EDGE_CROP_WAVELETS note just below, and nf/nt before it). A plain
     # ``= 1e-4`` here SHADOWED the base EreborGeneralSettings env factory, so
@@ -180,12 +176,8 @@ class FullYearGeneralSettings(EreborGeneralSettings):
     # alpha = sqrt(mean(q/3)) = 1.389, which IS the observed S_oms bias
     # (1.3874 measured, 0.21% agreement). MIN_FREQ=4e-4 -> layer 3 predicts
     # alpha -> 1.049.
-    min_freq: float = dataclasses.field(
-        default_factory=env_default("MIN_FREQ", 1e-4, float)
-    )
-    max_freq: float = dataclasses.field(
-        default_factory=env_default("MAX_FREQ", 2.5e-2, float)
-    )
+    min_freq: float = dataclasses.field(default_factory=env_default("MIN_FREQ"))
+    max_freq: float = dataclasses.field(default_factory=env_default("MAX_FREQ"))
     window_tukey_alpha: float = 0.0  # rectangular window
     # env-wired (2026-08-19): this variant's plain ``= 20`` default SHADOWED
     # the base class's EDGE_CROP_WAVELETS env factory, so the knob was
@@ -193,30 +185,22 @@ class FullYearGeneralSettings(EreborGeneralSettings):
     # edge-exclusion guard the first time a run needed a bigger crop (the
     # 1-yr launch: alpha 0.01 on Nt=8640 tapers 44 layers, needs crop >= 52).
     edge_crop_wavelets: typing.Optional[int] = dataclasses.field(
-        default_factory=env_default("EDGE_CROP_WAVELETS", 20, int)
+        default_factory=env_default("EDGE_CROP_WAVELETS", 20)
     )
-    nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS", 6, int))
+    nwalkers: int = dataclasses.field(default_factory=env_default("NWALKERS", 6))
     # engine ntemps inherited from EreborGeneralSettings: retired to 1
     # (branches temper internally; see the per-branch <BRANCH>_NTEMPS knobs)
-    file_store_dir: str = dataclasses.field(
-        default_factory=env_default("FILE_STORE_DIR", "./gf_output/")
-    )
-    base_file_name: str = dataclasses.field(
-        default_factory=env_default("BASE_FILE_NAME", "full_year_combined_run")
-    )
+    file_store_dir: str = dataclasses.field(default_factory=env_default("FILE_STORE_DIR"))
+    base_file_name: str = dataclasses.field(default_factory=env_default("BASE_FILE_NAME", "full_year_combined_run"))
 
     # --- data source ---
     # "mojito": L1 loader + synthetic noise/foreground; "synthetic": build
     # every stream in-process (no mojito folder needed).
-    data_mode: str = dataclasses.field(
-        default_factory=env_default("DATA_MODE", "mojito", str)
-    )
+    data_mode: str = dataclasses.field(default_factory=env_default("DATA_MODE"))
     mojito_source_ids: dict = dataclasses.field(default_factory=default_source_ids)
     # Mojito data window chopping (test/validation path): a merger-centered
     # snippet for MBH, ~6 months for SOBBH/EMRI.
-    chop_window: bool = dataclasses.field(
-        default_factory=env_default("CHOP_WINDOW", False, bool)
-    )
+    chop_window: bool = dataclasses.field(default_factory=env_default("CHOP_WINDOW"))
     # Backend for the SYNTHETIC injection build (build_synthetic_source_
     # streams -- the exact TD generation of the injected sources at
     # fit.build()). "cpu" (default) = the validated path; "auto" (or
@@ -225,9 +209,7 @@ class FullYearGeneralSettings(EreborGeneralSettings):
     # passes through asnumpy() before host accumulation); an explicit
     # backend string is passed through verbatim. Sampling backends are
     # untouched either way.
-    synthetic_injection_backend: str = dataclasses.field(
-        default_factory=env_default("SYNTHETIC_INJECTION_BACKEND", "cpu", str)
-    )
+    synthetic_injection_backend: str = dataclasses.field(default_factory=env_default("SYNTHETIC_INJECTION_BACKEND"))
     merger_frac: float = 0.72
     # synthetic_t_start inherits the Erebor default (10,000 s: keeps the
     # TDI2 warm-up look-back inside the orbit span).
@@ -357,7 +339,7 @@ class FullYearCombinedGlobalFit(EreborFit):
                 default_tobs = 48 * 86400.0  # merger-centered snippet
             else:
                 default_tobs = 0.5 * YRSID_SI  # SOBBH / EMRI: ~6 months
-            gs.tobs_target = env_resolve("TOBS_TARGET", default_tobs, float)
+            gs.tobs_target = env_resolve("TOBS_TARGET", default_tobs)
         # Drop branches with zero injected leaves.
         for cls, branch in (("MBHB", "mbh"), ("EMRI", "emri"), ("SOBHB", "sobbh")):
             if gs.n_injections[cls] == 0 and branch in self._branch_names:

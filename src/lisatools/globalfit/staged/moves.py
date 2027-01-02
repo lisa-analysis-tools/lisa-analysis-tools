@@ -1,9 +1,8 @@
 """The moves and the stop rule that only the staged run has."""
 from __future__ import annotations
 
-import os
-
 from lisatools.globalfit.moves.globalfitmove import Move
+from lisatools.utils.env_register import read_env
 
 
 class JointMaxLogLSearch(Move):
@@ -82,7 +81,7 @@ class JointMaxLogLSearch(Move):
         mv = MaxLogLCombineMove(
             [ctx.stock_moves[n] for n in self.inner_names],
             num_checks=(
-                int(os.environ.get("NOISE_SEARCH_CHECKS", "5"))
+                int(read_env("NOISE_SEARCH_CHECKS"))
                 if self.num_checks is None else int(self.num_checks)
             ),
             share_temperature_control=False,

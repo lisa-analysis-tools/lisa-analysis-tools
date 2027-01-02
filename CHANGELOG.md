@@ -82,6 +82,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   `Majoburo`)
 - `lisatools_globalfit --run 9mo --print-recipe` shows the stages of a long run without data, and
   `--describe` every setting. The recipe is now `lisatools.globalfit.staged`. (#139)
+- A page with every environment variable, its default and what it does. The list is
+  `lisatools.utils.env_register`. A misspelt variable gives a warning that names the nearest ones, when the first fit
+  is made. (#170)
 - Realistic arm lengths for synthetic data: `fit.general.orbits = ESAOrbits()`. (#108)
 - The verification binaries of Kupfer et al. (2024), used where the mojito data are missing. (#124)
 

@@ -46,7 +46,7 @@ and `fit.galfor` (the foreground of the galactic binaries). Nothing heavy happen
 `fit.run()` or `fit.build()`. Make all changes before that.
 
 A misspelt setting is an error that names the nearest one, `fit.psd.ntempss = 3` as well as
-`erebor.noise_only_lite(nwalker=8)`. Only a misspelt environment variable is not noticed.
+`erebor.noise_only_lite(nwalker=8)`. For a misspelt environment variable there is a warning.
 `print(fit.describe(full=True))` shows all settings and their values.
 
 Use one fit in a Python session. A second one writes into the log of the first as well.
@@ -101,17 +101,19 @@ comes first:
 | `fit.emri.eps` | `EMRI_EPS` |
 
 Yes and no are written `1` and `0`. A list of numbers is written `0,1`.
+[All variables](../user/environment_variables.md), with their defaults and what they do, are on a page of their own.
 
 Three things to know:
 
-- **A name that nobody reads is ignored without a message.** That is so for a typing error, and for
-  `general.random_seed`, which has no variable. [Below](#what-did-a-run-really-use) is how to find out.
+- **A misspelt name has no effect.** The first fit that you make gives a warning with the nearest names, if the name begins like
+  one of ours (`GB_`, `MBH_`, `GF_`, ...). A misspelt `NWALKERS` cannot be told from a variable of another program.
+  `general.random_seed` has no variable. [Below](#what-did-a-run-really-use) is how to find out what was used.
 - **The variables are read when a fit is made.** `erebor.NAME(...)` copies a fit that was made when
   `erebor` was imported. So a variable that you set later, inside Python, comes too late. In a notebook use
   `erebor.get_stock("NAME", ...)`, which makes a new fit.
 - Some variables are not settings of a fit but switches of the code, for example `GF_MOVE_TIMING=1`, which
-  prints the time of every move on the screen. They often start with `GF_`. They are internal and may
-  change at any time.
+  prints the time of every move on the screen. On that page they have no attribute in Python. They are internal
+  and may change at any time.
 
 ## Which one wins
 

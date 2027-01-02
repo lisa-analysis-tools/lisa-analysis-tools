@@ -147,7 +147,7 @@ class RecipeStampSiteTest(unittest.TestCase):
         self.assertIn(
             "gb_pe_residual_move.rj_fstat_dist_birth = _fstat_dist_birth_stamp()",
             src)
-        self.assertNotIn('os.environ.get("GB_RJ_FSTAT_DIST_BIRTH")', src)
+        self.assertNotIn('"GB_RJ_FSTAT_DIST_BIRTH")', src)
 
     def test_moves_deliberately_left_alone(self):
         # rj_prior_pe is the PURE-PRIOR complement of rj_fstat_pe (its

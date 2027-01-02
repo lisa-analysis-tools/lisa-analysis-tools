@@ -38,6 +38,7 @@ plan-cache wipe inside the FD -> WDM transform; default off), ``WDM_BUILD_KIND``
 """
 
 from __future__ import annotations
+from .utils.env_register import read_env
 
 __all__ = [
     "DomainBase", "DomainBaseArray", "DomainSettingsBase", "FDSettings", "FDSignal",
@@ -97,7 +98,7 @@ _WDM_LAYER_BUDGET = 256 * 1024 * 1024
 
 # Opt-in restoration of the per-transform cuFFT plan-cache wipe (see
 # wdmtransform). Default OFF: it cost 172 ms/call and the cache never hit.
-_WDM_CLEAR_FFT_CACHE = os.environ.get("LISATOOLS_WDM_CLEAR_FFT_CACHE", "0") not in ("0", "", "false", "False")
+_WDM_CLEAR_FFT_CACHE = read_env("LISATOOLS_WDM_CLEAR_FFT_CACHE") not in ("0", "", "false", "False")
 
 
 def _check_settings(settings, kind) -> None:
@@ -5019,7 +5020,7 @@ class WDMLookupTable(WDMSettings):
     # the older per-time-pixel / per-m_diff build that does not support
     # fdot at lookup time. Override per-instance via the build_kind kwarg
     # or globally via env var WDM_BUILD_KIND.
-    BUILD_KIND = os.environ.get("WDM_BUILD_KIND", "n_ref_only")
+    BUILD_KIND = read_env("WDM_BUILD_KIND")
 
     # n_ref eval rule: "quarter_turn" (derived, see get_wdm_coeffs) or "legacy_2way"
     # (the historical (-1)^dn + parity swap; negative-control only).
@@ -5027,7 +5028,7 @@ class WDMLookupTable(WDMSettings):
     # (fdot, f) interpolation of the n_ref tables: "linear" (historical), "cubic"
     # (scipy RegularGridInterpolator; mid-node fdot error converges far faster) or
     # "spline" (_UniformCubicSpline: prefiltered cubic B-spline, CPU or GPU).
-    INTERP_METHOD = os.environ.get("WDM_LOOKUP_INTERP", "linear")
+    INTERP_METHOD = read_env("WDM_LOOKUP_INTERP")
 
     def __init__(self, settings: WDMSettings, nchannels: int, m_ref: int = None, norm_freq_single_layer: np.ndarray = None, m_diffs: np.ndarray = None, fdot_vals: np.ndarray = None, store_path: Optional[str] = None, batch_size_gen: Optional[int] = 20, td_window: Optional[np.ndarray] = None, verbose: bool = False, build_kind: Optional[str] = None, time_layers: Optional[int] = None):
         WDMSettings.__init__(self, *settings.args, **settings.kwargs)

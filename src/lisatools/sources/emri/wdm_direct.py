@@ -63,6 +63,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 
 from .few_interface import dense_output, last_orbit, mode_data, orbit_phases
+from ...utils.env_register import read_env
 
 
 @dataclasses.dataclass
@@ -281,17 +282,17 @@ def tracer_from_tof_output(out, t_pixels, h=30.0, h_fdot=None, max_elems=None, s
     """
     xp = getattr(out, "xp", np)
     t = xp.asarray(t_pixels, dtype=float)
-    hd = float(os.environ.get("EMRI_TRACER_H_FDOT", "300")) if h_fdot is None else float(h_fdot)
+    hd = float(read_env("EMRI_TRACER_H_FDOT")) if h_fdot is None else float(h_fdot)
     P = int(t.size)
     try:
         S = int(np.size(subs)) if subs is not None else int(np.shape(out.x)[0])
         nch = int(getattr(out, "nch", 0) or np.shape(out.tdi_amp)[1])
     except AttributeError:                                  # a minimal output: one pass
         S = nch = 1
-    budget = float(os.environ.get("EMRI_TRACER_MAX_ELEMS", 6e7)) if max_elems is None else float(max_elems)
+    budget = float(read_env("EMRI_TRACER_MAX_ELEMS")) if max_elems is None else float(max_elems)
     block = max(1, int(budget // max(1, S * nch)))
     if method is None:
-        method = os.environ.get("EMRI_TRACER", "analytic")
+        method = read_env("EMRI_TRACER")
     if method not in ("analytic", "stencil"):
         raise ValueError("tracer method must be 'analytic' or 'stencil'")
     analytic = method == "analytic" and hasattr(out, "eval_tracer")
@@ -402,7 +403,7 @@ def accumulate_harmonic_batch(acc, table, tracks, tracer, n_ok, tail_td, *, Nf, 
         sel = before[:, None, :] & (xp.abs(fdot) <= fdot_axis_max) & (f > 2 * layer_df)  # (S, C, P)
         stats["dropped_pixels"] = int(nch * int(before.sum()) - int(sel.sum()))
         s_all, c_all, p_all = xp.nonzero(sel)
-        chunk = int(lookup_chunk or os.environ.get("EMRI_DIRECT_LOOKUP_CHUNK", 2_000_000))
+        chunk = int(lookup_chunk or read_env("EMRI_DIRECT_LOOKUP_CHUNK"))
         sub_row_x = None if sub_row is None else xp.asarray(sub_row)
         for j0 in range(0, int(s_all.size), chunk):
             s_i, c_i, p_i = s_all[j0:j0 + chunk], c_all[j0:j0 + chunk], p_all[j0:j0 + chunk]
@@ -1222,7 +1223,7 @@ class EMRIDirectWDM:
         self.mode_batch = None if mode_batch is None else int(mode_batch)   # None: all modes in one batch
         # layers m-num_m_layers..m+num_m_layers per pixel: a chirping carrier near a layer edge
         # puts ~2.5e-4 of its energy two layers away (A8 gate); needs table support [-2, 3) df
-        self.num_m_layers = int(os.environ.get("EMRI_DIRECT_NUM_M_LAYERS", num_m_layers))
+        self.num_m_layers = int(read_env("EMRI_DIRECT_NUM_M_LAYERS", num_m_layers))
         span = wdm_set.Nt * wdm_set.layer_dt
         if feed not in ("knots", "fine"):
             raise ValueError("feed must be 'knots' or 'fine'")
@@ -1244,12 +1245,12 @@ class EMRIDirectWDM:
         # whole channel phase (the original construction)
         # (explicit argument > env EMRI_DIRECT_RESPONSE_GRID / EMRI_DIRECT_SPARSE_DT > default)
         if response_grid is None:
-            response_grid = os.environ.get("EMRI_DIRECT_RESPONSE_GRID", "sparse")
+            response_grid = read_env("EMRI_DIRECT_RESPONSE_GRID")
         if response_grid not in ("sparse", "pixels"):
             raise ValueError("response_grid must be 'sparse' or 'pixels'")
         self.response_grid = response_grid if response == "dense" else "pixels"
         if sparse_dt is None:
-            sparse_dt = os.environ.get("EMRI_DIRECT_SPARSE_DT", 43200.0)
+            sparse_dt = read_env("EMRI_DIRECT_SPARSE_DT")
         self.sparse_dt = float(sparse_dt)
         self.n_fine_fixed = int(n_fine) if n_fine is not None else None
         self.fine_dt, self.fine_dt_plunge = float(fine_dt), float(fine_dt_plunge)
@@ -1268,7 +1269,7 @@ class EMRIDirectWDM:
         # scatter-add in blocks of harmonics. A kernel request falls back to Python (warned
         # once) when the backend module, the response or the table cannot run it.
         if lookup is None:
-            lookup = os.environ.get("EMRI_DIRECT_LOOKUP", "kernel")
+            lookup = read_env("EMRI_DIRECT_LOOKUP")
         if lookup not in ("kernel", "python"):
             raise ValueError("lookup must be 'kernel' or 'python'")
         self.lookup = lookup
@@ -1279,7 +1280,7 @@ class EMRIDirectWDM:
         # source-frame taper [s] over the last stretch of EMISSION time before the trajectory's
         # end, on every delay term of the plunge chunk's channels (_dense_tail_fn; env
         # EMRI_DIRECT_PLUNGE_TAPER_S, 0 = the hard stop)
-        self.plunge_taper_s = float(os.environ.get("EMRI_DIRECT_PLUNGE_TAPER_S", 120.0))
+        self.plunge_taper_s = float(read_env("EMRI_DIRECT_PLUNGE_TAPER_S"))
         self.last_stats = {}
         self.last_failed_rows = []
 
@@ -1396,7 +1397,7 @@ class EMRIDirectWDM:
         means :func:`handoff_pixel` cannot trip for any of them (no tracks needed); True means
         it may (the exact per-harmonic tracks decide). Env ``EMRI_DIRECT_HANDOFF_BOUND=0``
         always answers True (exact tracks every call)."""
-        if os.environ.get("EMRI_DIRECT_HANDOFF_BOUND", "1") == "0":
+        if read_env("EMRI_DIRECT_HANDOFF_BOUND") == "0":
             return True
         integ = last_orbit(self.few_gen)
         M = np.max(np.abs(np.stack([np.asarray(H.ms), np.asarray(H.ks), np.asarray(H.ns)])), axis=1).astype(float)
@@ -1590,7 +1591,7 @@ class EMRIDirectWDM:
         S = 1 if sum_subs else int(item[0][2].shape[0])
         ts = xp.asarray(ts, dtype=float)
         out = xp.empty((S, nch, int(ts.size)))
-        blk = max(1, int(float(os.environ.get("EMRI_DIRECT_TAIL_BLOCK_ELEMS", 2e7)) // (S * nch)))
+        blk = max(1, int(float(read_env("EMRI_DIRECT_TAIL_BLOCK_ELEMS")) // (S * nch)))
         for b0 in range(0, int(ts.size), blk):
             tb = ts[b0:b0 + blk]
             dense, par = self._dense_kernel([item], tb[None, :])[:2]
@@ -1985,7 +1986,7 @@ class EMRIDirectWDM:
         # nch, pixels), whatever the number of rows and the duration
         # (EMRI_DIRECT_MODE_BLOCK_ELEMS elements per such array, default 2e7 = 160 MB)
         if isinstance(out, SplinedTDIOutput):
-            budget = float(os.environ.get("EMRI_DIRECT_MODE_BLOCK_ELEMS", 2e7))
+            budget = float(read_env("EMRI_DIRECT_MODE_BLOCK_ELEMS"))
             blk = max(1, int(budget // max(1, nch * P)))
         else:                                                # spline response: no subset evaluation
             blk = S

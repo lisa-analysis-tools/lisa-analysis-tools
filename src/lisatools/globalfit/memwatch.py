@@ -76,6 +76,7 @@ import socket
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
+from lisatools.utils.env_register import default_of, read_env
 
 logger = logging.getLogger(__name__)
 
@@ -92,12 +93,12 @@ _DUMP_SIGNAL = getattr(signal, "SIGWINCH", None)
 _STARTED: Optional["MemWatch"] = None
 
 
-def _env_float(name: str, default: float) -> float:
-    """``float(os.environ[name])``, or ``default`` when unset or unreadable."""
+def _env_float(name: str) -> float:
+    """The variable ``name`` as a number, or its default when it is unset or unreadable."""
     try:
-        return float(os.environ.get(name, default))
+        return float(read_env(name))
     except (TypeError, ValueError):
-        return float(default)
+        return float(default_of(name))
 
 
 def read_meminfo_fields(root: str = "/proc") -> Optional[Dict[str, float]]:
@@ -229,7 +230,7 @@ def _descendants_rss(table, pid: int) -> Tuple[float, int]:
 def _local_rank() -> Optional[int]:
     """The node-local rank from the first set integer of ``_LOCAL_RANK_ENVS``, else ``None``."""
     for k in _LOCAL_RANK_ENVS:
-        v = os.environ.get(k)
+        v = read_env(k, None)
         if v is not None and str(v).strip().lstrip("-").isdigit():
             return int(v)
     return None
@@ -242,7 +243,7 @@ def default_registry_dir() -> str:
         str: ``/tmp/gf_memwatch_{SLURM_JOB_ID}`` (``local`` when the job id
         is unset).
     """
-    job = os.environ.get("SLURM_JOB_ID") or "local"
+    job = read_env("SLURM_JOB_ID") or "local"
     return os.path.join("/tmp", f"gf_memwatch_{job}")
 
 
@@ -539,15 +540,15 @@ def start(tag: Optional[str] = None, *, root: str = "/proc",
     global _STARTED
     if _STARTED is not None:
         return _STARTED
-    if os.environ.get("GF_MEMWATCH", "1").strip().lower() in ("0", "false", "no", "off"):
+    if read_env("GF_MEMWATCH").strip().lower() in ("0", "false", "no", "off"):
         return None
     if read_meminfo(root) is None:
         return None
     if tag is None:
-        r = next((os.environ[k] for k in ("PMI_RANK", "OMPI_COMM_WORLD_RANK", "PMIX_RANK")
-                  if k in os.environ), None)
+        ranks = (read_env(k, None) for k in ("PMI_RANK", "OMPI_COMM_WORLD_RANK", "PMIX_RANK"))
+        r = next((rank for rank in ranks if rank is not None), None)
         tag = f"w{r}" if r is not None else f"pid{os.getpid()}"
-    dump = os.environ.get("GF_MEMWATCH_DUMP", "1").strip().lower() not in ("0", "false", "no", "off")
+    dump = read_env("GF_MEMWATCH_DUMP").strip().lower() not in ("0", "false", "no", "off")
     sig = _DUMP_SIGNAL if dump else None
     if sig is not None:
         try:
@@ -560,15 +561,15 @@ def start(tag: Optional[str] = None, *, root: str = "/proc",
     lr = _local_rank()
     w = MemWatch(
         tag, root=root,
-        period=_env_float("GF_MEMWATCH_PERIOD", 30.0),
-        fast_period=_env_float("GF_MEMWATCH_FAST_PERIOD", 5.0),
-        press_frac=_env_float("GF_MEMWATCH_PRESS_FRAC", 0.30),
-        delta_gb=_env_float("GF_MEMWATCH_DELTA_GB", 2.0),
-        heartbeat_s=_env_float("GF_MEMWATCH_HEARTBEAT_S", 600.0),
-        top_s=_env_float("GF_MEMWATCH_TOP_S", 600.0),
-        low_frac=_env_float("GF_MEMWATCH_LOW_FRAC", 0.15),
-        low_s=_env_float("GF_MEMWATCH_LOW_S", 15.0),
-        dump_gap_s=_env_float("GF_MEMWATCH_DUMP_GAP_S", 120.0),
+        period=_env_float("GF_MEMWATCH_PERIOD"),
+        fast_period=_env_float("GF_MEMWATCH_FAST_PERIOD"),
+        press_frac=_env_float("GF_MEMWATCH_PRESS_FRAC"),
+        delta_gb=_env_float("GF_MEMWATCH_DELTA_GB"),
+        heartbeat_s=_env_float("GF_MEMWATCH_HEARTBEAT_S"),
+        top_s=_env_float("GF_MEMWATCH_TOP_S"),
+        low_frac=_env_float("GF_MEMWATCH_LOW_FRAC"),
+        low_s=_env_float("GF_MEMWATCH_LOW_S"),
+        dump_gap_s=_env_float("GF_MEMWATCH_DUMP_GAP_S"),
         node_reporter=(lr is None or lr == 0),
         registry_dir=registry_dir if registry_dir is not None else default_registry_dir(),
         dump_signal=sig)

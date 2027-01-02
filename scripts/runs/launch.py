@@ -28,6 +28,7 @@ import glob
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -49,9 +50,9 @@ STORE = "gf_prod_9mo_testing.h5"
 #: entries of site.cfg that may stay empty
 MAY_BE_EMPTY = ("before", "sbatch")
 VERSIONS = os.path.join(HERE, "versions.txt")
-#: every environment variable that lisatools reads; tests/reference keeps the list current
-KNOWN = os.path.join(ROOT, "tests", "data", "reference", "knobs.json")
-#: names that are put together at run time, as GB_PERMUTE_EVERY, are not in that list
+#: every environment variable that lisatools reads
+REGISTER = os.path.join(ROOT, "src", "lisatools", "utils", "env_register.py")
+#: also a misspelt one
 OF_A_BRANCH = re.compile(r"^(GB|VGB|MBH|EMRI|SOBBH|PSD|GALFOR|SGWB)_")
 #: of these, the ones that describe the machine and not the run, and some that only the launcher reads
 MACHINE = re.compile(r"^(CUDA|SLURM|OMP|OPENBLAS|VECLIB|XLA|LISATOOLS)_|^TMPDIR$")
@@ -134,8 +135,8 @@ def clean_environment(text: str) -> dict:
     A job inherits the environment. A setting that somebody exported for another fit would reach the run
     without a message, because the launchers leave out what is the default of lisatools.
     """
-    with open(KNOWN) as f:
-        known = (set(json.load(f)) | exports(text)).union(OF_THE_LAUNCHER)
+    register = runpy.run_path(REGISTER)    # from its file: the package need not be installed here
+    known = (register["our_names"]() | exports(text)).union(OF_THE_LAUNCHER)
     left_out = sorted(k for k in os.environ if (k in known or OF_A_BRANCH.match(k)) and not MACHINE.match(k))
     if left_out:
         print("  set in this shell, and not passed on (use --set for a setting of the run): " + " ".join(left_out))

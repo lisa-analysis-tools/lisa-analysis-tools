@@ -154,9 +154,12 @@ recipe change therefore reaches only NEW stores.
 | `variants/all_sources.py` | the production variant (every branch: `gb`, `vgb`, `psd`, `galfor`, `mbh`, `emri`, `sobbh`, + `sgwb` with `FIT_SGWB=1`); the driver replaces its default recipe. `gb_no_fg` (GB only; its module-level `prepare_gb_branch` / `setup_gb_moves` ARE the production GB path), `full_year_combined` (MBH / EMRI / SOBBH on fixed noise), `vgb`, `noise*`, `blank` are the smaller ones. |
 | `stock/base.py` | `StockGlobalFit`, `ENV_ALIASES`, `add_move` / `add_branch` / `sample`. The knob-naming rule: **env knob = the capitalized attribute name**, branch-prefixed. |
 
-To find which code reads a knob: `grep -rn '"KNOB_NAME"' src/lisatools`.
-Three spellings occur: `env_default("K", ...)` (stock fields),
-`os.environ.get("K")` (moves, recipe, driver), and `${K:-v}` (launchers).
+Every knob, with its default and a sentence, is in `src/lisatools/utils/env_register.py`.
+To find which code reads it: `grep -rn '"KNOB_NAME"' src/lisatools`.
+Three spellings occur: `env_default("K")` (stock fields), `read_env("K")` (moves, recipe,
+driver; the files in `moves/gb` still have `os.environ.get("K", default)`), and `${K:-v}`
+(launchers). Where the branch is part of the name, the code has `"{BRANCH}_K"`, and where
+the number of a search stage is, `"GB_SEARCH_{N}_K"`.
 
 ### 2.4 The recipe layer: `src/lisatools/globalfit/recipe.py`
 

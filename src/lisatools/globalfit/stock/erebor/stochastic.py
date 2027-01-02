@@ -88,15 +88,13 @@ class SGWBSettings(Settings):
     """
 
     # the sgwb move's OWN ladder size (noise-move split 2026-07)
-    ntemps: int = dataclasses.field(default_factory=env_default("SGWB_NTEMPS", 12, int))
+    ntemps: int = dataclasses.field(default_factory=env_default("SGWB_NTEMPS"))
     sgwb_kwargs: typing.Dict = dataclasses.field(default_factory=dict)
     transform: Optional[TransformContainer] = None
     nleaves_max: int = 1
     nleaves_min: int = 1
     ndim: int = 2
-    num_prop_repeats: int = dataclasses.field(
-        default_factory=env_default("SGWB_NUM_PROP_REPEATS", 50, int)
-    )
+    num_prop_repeats: int = dataclasses.field(default_factory=env_default("SGWB_NUM_PROP_REPEATS"))
     injection: Optional[np.ndarray] = None
     # SGWB spectral-template choice for this branch — swap it the way a source
     # branch swaps its waveform (``fit.sgwb.stochastic_fn = "LogNormalSGWB"``,
@@ -106,18 +104,10 @@ class SGWBSettings(Settings):
     # Inner proposal of the PSDMove sampling this block: `eigen` (per-rung
     # info-matrix axes; the one-walker default) or `stretch` (needs >= 2
     # walkers). See PSDMove._resolve_inner_kind.
-    inner_move_kind: typing.Optional[str] = dataclasses.field(
-        default_factory=env_default("SGWB_INNER_MOVE_KIND", None, str)
-    )
-    eigen_refresh_every: int = dataclasses.field(
-        default_factory=env_default("SGWB_EIGEN_REFRESH", 10, int)
-    )
-    eigen_info: str = dataclasses.field(
-        default_factory=env_default("SGWB_EIGEN_INFO", "ll", eigen_info_route)
-    )
-    eigen_eps_rel: float = dataclasses.field(
-        default_factory=env_default("SGWB_EIGEN_EPS_REL", 1e-4, float)
-    )
+    inner_move_kind: typing.Optional[str] = dataclasses.field(default_factory=env_default("SGWB_INNER_MOVE_KIND"))
+    eigen_refresh_every: int = dataclasses.field(default_factory=env_default("SGWB_EIGEN_REFRESH"))
+    eigen_info: str = dataclasses.field(default_factory=env_default("SGWB_EIGEN_INFO", cast=eigen_info_route))
+    eigen_eps_rel: float = dataclasses.field(default_factory=env_default("SGWB_EIGEN_EPS_REL"))
 
 
 class SGWBSetup(Setup):

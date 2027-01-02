@@ -64,11 +64,12 @@ import shutil
 import sys
 import tarfile
 import time
+from ...utils.env_register import read_env
 
 
 def _default_scratch() -> str:
     """``$TMPDIR/gf_monitor_from_tar`` (``/tmp`` when ``TMPDIR`` is unset)."""
-    base = (os.environ.get("TMPDIR") or "/tmp").rstrip("/")
+    base = (read_env("TMPDIR", None) or "/tmp").rstrip("/")
     return os.path.join(base, "gf_monitor_from_tar")
 
 

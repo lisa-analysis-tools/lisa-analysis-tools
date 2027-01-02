@@ -106,7 +106,6 @@ owning shard (phentax is JAX).
 from __future__ import annotations
 
 import logging
-import os
 import time
 from contextlib import contextmanager
 
@@ -119,6 +118,7 @@ from ...utils.device import device_context, jax_device_context
 from ...utils.exceptions import BatchNotLaunchable, WaveformDomainError
 from ...utils.utility import asnumpy, get_array_module
 from .addremovemove import ResidualAddOneRemoveOneMove
+from ...utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -403,16 +403,14 @@ class MBHBatchedLikeMove(ResidualAddOneRemoveOneMove):
         self.n_generate_failures = 0
         self.last_generate_error = None
         self._gen_fail_logged = {}
-        self.check_ll_tol = float(
-            os.environ.get(f"{self._dbg_prefix}_CHECK_LL_TOL", "0.5")
-        )
+        self.check_ll_tol = float(read_env("{BRANCH}_CHECK_LL_TOL", "0.5", of=self._dbg_prefix))
         #: rows whose in-data merger falls outside the locked kept box are
         #: scored at the floor (rejected) instead of through a truncated
         #: template; on by default, ``{BRANCH}_REJECT_OUTSIDE_BOX=0``
         #: (``MBH_REJECT_OUTSIDE_BOX``) restores the truncated scoring (module
         #: docstring: the job 769 phantom).
         self.reject_outside_box = (
-            os.environ.get(f"{self._dbg_prefix}_REJECT_OUTSIDE_BOX", "1").strip().lower()
+            read_env("{BRANCH}_REJECT_OUTSIDE_BOX", of=self._dbg_prefix).strip().lower()
             not in ("0", "false", "off", "no")
         )
         gen_kwargs = dict(self.waveform_gen_kwargs or {})
@@ -978,7 +976,7 @@ class MBHBatchedLikeMove(ResidualAddOneRemoveOneMove):
         One ``[MBH_FILL]`` line per call.
         """
         what = "EXPOSE (r += h)" if sign > 0 else "FOLD-BACK (r -= h)"
-        if os.environ.get("MBH_BATCHED_FILL", "1").strip() != "1":
+        if read_env("MBH_BATCHED_FILL").strip() != "1":
             logger.info(
                 "[MBH_FILL] %s via the DENSE per-row path (MBH_BATCHED_FILL=0): %d rows",
                 what, int(np.shape(coords)[0]),

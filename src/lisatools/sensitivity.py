@@ -93,7 +93,6 @@ except (ModuleNotFoundError, ImportError):
 
     cp_gaussian_filter1d = np_gaussian_filter1d
 
-
 from . import detector as lisa_models
 from . import _unequal_arm_expressions as _ua_expr
 from ._unequal_arm_fused import unequal_arm_tdi2_unit_covariances
@@ -7114,7 +7113,7 @@ class MojitoNoiseEstimates(NoiseComponent):
         ratio = np.moveaxis(ratio, (0, 1, 2, 3), (3, 2, 0, 1))
         return xp.asarray(folded[..., None] * ratio)
 
-    def _resolve_fit_ltts(self, ltts, tdi_generation: int, honor_resume_pin: bool = True):
+    def _resolve_fit_ltts(self, ltts, tdi_generation: int, unequal_arms: bool = True):
         """Six link delays for :meth:`fit_scalar_params`, or ``None``.
 
         An explicit ``ltts`` always wins. Otherwise the brick's own ``/ltts``
@@ -7125,56 +7124,10 @@ class MojitoNoiseEstimates(NoiseComponent):
         generated for gen 2 only), a non-XYZ table, or a file without the
         group.
 
-        ``MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM=0`` forces the equal-arm
-        fallback even when delays are available or were passed explicitly.
-
-        NOTE WHAT THIS KNOB IS NOT. It does not touch the run's noise MODEL.
-        ``UNEQUAL_ARM=1`` selects :class:`UnequalArmInstrumentNoise` as the
-        component the likelihood whitens with, and that is unaffected here.
-        This knob governs only the REFERENCE fit -- the least-squares
-        extraction of a single ``(Soms_d, Sa_a)`` pair from the brick's
-        tabulated estimates, which becomes ``general.psd_injection``.
-
-        THIS EXISTS TO LET AN IN-FLIGHT RUN RESUME. The coarse
-        delayed-acceptance fiducial digest is a SHA-256 over those levels'
-        raw float64 bytes, so moving them by the 0.26% / 0.59% the arm model
-        is worth changes the digest and ``_open_run_backend`` refuses the
-        resume ("stored noise-model identity differs from the configured
-        one"). Measured on the mojito-light NOISE brick 2026-09-23:
-
-            unequal arms (default)  1.500004011496e-11  3.000107254658e-15
-            equal arms   (=0)       1.496182116469e-11  2.982411739286e-15
-
-        A store written before 2026-09-23 carries the second pair. Set the
-        knob to 0 for that store; leave it alone for anything new, where the
-        arm model is simply the better answer.
-
-        ``honor_resume_pin=False`` ignores the knob: for the diagnostic truth
-        line (:func:`~lisatools.globalfit.stock.erebor.noise.psd_truth_levels`),
-        which must be the unequal-arm fit even inside a pinned run's
-        environment -- the monitor rank inherits the launcher's ``=0`` and
-        used to draw the equal-arm pair as "injected" (2026-10-09).
+        ``unequal_arms=False`` forces the equal-arm fallback even when delays are
+        available or were passed explicitly.
         """
-        if not honor_resume_pin:
-            _ref_fit = None
-        else:
-            _ref_fit = os.environ.get("MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM")
-        if _ref_fit is None and honor_resume_pin:
-            # Legacy spelling, shipped 2026-09-23 in 1ec78bda and renamed the
-            # same day. Honoured rather than ignored: an unrecognised env var
-            # is SILENT, so a hard rename would quietly hand a runbook the
-            # unequal-arm levels and fail its resume all over again -- the
-            # exact failure this knob was added to fix.
-            _ref_fit = os.environ.get("MOJITO_PSD_FIT_UNEQUAL_ARM")
-            if _ref_fit is not None:
-                warnings.warn(
-                    "MOJITO_PSD_FIT_UNEQUAL_ARM is deprecated; use "
-                    "MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM (same values). The "
-                    "old name is still honoured.",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
-        if _ref_fit == "0":
+        if not unequal_arms:
             return None
         if ltts is not None:
             arr = np.asarray(ltts, dtype=float)
@@ -7209,7 +7162,7 @@ class MojitoNoiseEstimates(NoiseComponent):
         band: Tuple[float, float] = (1e-4, 2.5e-2),
         tdi_generation: int = 2,
         ltts=None,
-        honor_resume_pin: bool = True,
+        unequal_arms: bool = True,
     ) -> Tuple[float, float]:
         """Estimate scalar ``(Soms_d, Sa_a)`` from the tabulated estimates.
 
@@ -7245,10 +7198,9 @@ class MojitoNoiseEstimates(NoiseComponent):
                 path -- the unequal-arm closed forms are TDI-2 only.
             ltts: Optional ``(6,)`` link delays in :data:`UNEQUAL_ARM_LINKS`
                 order, overriding the brick's own table.
-            honor_resume_pin: ``False`` ignores
-                ``MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM`` (see
-                :meth:`_resolve_fit_ltts`); for diagnostics, never for a
-                run's ``general.psd_injection``.
+            unequal_arms: ``False`` fits with one armlength although the delays
+                are there. The stock fits need that to continue an old run
+                (:func:`~lisatools.globalfit.stock.erebor.noise.noise_params_from_file`).
 
         Returns:
             tuple[float, float]: ``(Soms_d, Sa_a)`` in linear (square-root) units, the
@@ -7270,7 +7222,7 @@ class MojitoNoiseEstimates(NoiseComponent):
             raise ValueError(f"band {band} has no overlap with the tabulated grid.")
         fb = est_f[mask]
 
-        delays = self._resolve_fit_ltts(ltts, tdi_generation, honor_resume_pin)
+        delays = self._resolve_fit_ltts(ltts, tdi_generation, unequal_arms)
         if delays is None:
             Xsens = _XYZ_ELEMENT_SENS[tdi_generation][0]
             orbits = lisa_models.DefaultOrbits()
@@ -7314,14 +7266,13 @@ def estimate_noise_params_from_file(
     band: Tuple[float, float] = (1e-4, 2.5e-2),
     tdi_generation: int = 2,
     ltts=None,
-    honor_resume_pin: bool = True,
+    unequal_arms: bool = True,
 ) -> Tuple[float, float]:
     """``(Soms_d, Sa_a)`` fit to a mojito NOISE brick's tabulated estimates.
 
     Thin wrapper over :meth:`MojitoNoiseEstimates.fit_scalar_params`, which
     uses the brick's own ``/ltts`` (unequal arms) whenever they are there --
-    see that method for why the arm model is worth 0.26% / 0.59%, and
-    :meth:`MojitoNoiseEstimates._resolve_fit_ltts` for ``honor_resume_pin``.
+    see that method for why the arm model is worth 0.26% / 0.59%.
     The stock noise setup (:mod:`lisatools.globalfit.stock.erebor.noise`) uses it for
     the reference levels of a mojito run.
 
@@ -7331,8 +7282,7 @@ def estimate_noise_params_from_file(
             ``(1e-4, 2.5e-2)``.
         tdi_generation: 1 or 2. Default ``2``.
         ltts: Optional ``(6,)`` link delays overriding the brick's ``/ltts``.
-        honor_resume_pin: Whether ``MOJITO_PSD_REFERENCE_FIT_UNEQUAL_ARM`` is honoured.
-            Default ``True``.
+        unequal_arms: ``False``: fit with one armlength. Default ``True``.
 
     Returns:
         tuple[float, float]: ``(Soms_d, Sa_a)`` in linear (square-root) units.
@@ -7346,7 +7296,7 @@ def estimate_noise_params_from_file(
     """
     return MojitoNoiseEstimates(path).fit_scalar_params(
         band=band, tdi_generation=tdi_generation, ltts=ltts,
-        honor_resume_pin=honor_resume_pin,
+        unequal_arms=unequal_arms,
     )
 
 

@@ -71,6 +71,7 @@
    :caption: Reference: global fit
 
    user/globalfitstock
+   user/environment_variables
    user/globalfit
    user/globalfitmoves
    user/plugins
