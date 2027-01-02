@@ -17,6 +17,9 @@ Public entry points:
   :func:`~lisatools.jax.response.amp_phase_extract.extract_and_unwrap`
   — post-processing, the JAX ports of the C++ ``new_extract_amplitude_and_phase``
   / ``new_unwrap_phase`` (was ``fastlisaresponse.jax.amp_phase_extract``).
+* :mod:`~lisatools.jax.response.tdi_on_the_fly` — the whole signal of any source:
+  :func:`~lisatools.jax.response.tdi_on_the_fly.run_wave_tdi` and the class with the interface of
+  the C++ ``*TDIonTheFlyWrap`` classes.
 
 The consumers are the GBGPU / BBHx JAX paths (``gbgpu.jax``,
 ``bbhx.jax.sources``); the global-fit runs do not use this subpackage.
@@ -32,6 +35,7 @@ from .amp_phase_extract import (
     extract_and_unwrap,
     unwrap_phase,
 )
+from .tdi_on_the_fly import TDIonTheFlyWrapJAX, run_wave_tdi
 
 __all__ = [
     "JaxAmpPhaseSource",
@@ -42,4 +46,6 @@ __all__ = [
     "extract_amplitude_and_phase",
     "extract_and_unwrap",
     "unwrap_phase",
+    "TDIonTheFlyWrapJAX",
+    "run_wave_tdi",
 ]
