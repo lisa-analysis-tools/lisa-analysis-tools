@@ -164,6 +164,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   not load. (#113)
 - Noise curves on a Fourier grid no longer print warnings about a division by zero, also with the
   galactic foreground. (#152)
+- A fit with fixed noise no longer warns after every step of the black holes, EMRIs or stellar-mass
+  binaries that the log-likelihood should be positive. Without the term of the noise it is always
+  negative. (#77, `Majoburo`)
 - `snr`, `AnalysisContainer.snr` and `template_snr` warn if much of the SNR comes from below 0.1 mHz
   or from next to a multiple of 30 mHz, where the noise model goes to zero. The message gives the SNR
   without it. (#151)
