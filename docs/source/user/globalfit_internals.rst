@@ -95,6 +95,10 @@ What a store says about its run
 .. automodule:: lisatools.globalfit.run_record
     :members:
 
+.. automodule:: lisatools.globalfit.restart
+    :members:
+    :show-inheritance:
+
 .. automodule:: lisatools.globalfit.store_record
     :members:
 

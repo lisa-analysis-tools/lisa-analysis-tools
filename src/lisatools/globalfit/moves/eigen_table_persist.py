@@ -21,6 +21,11 @@ frame (``{BRANCH}_PROPOSAL_FRAME``; an entry without one is
 ``"sampling"``), ``ntemps`` / ``nwalkers`` for a per-(temperature, walker)
 stash only, and — when both sides know it — the data identity.
 
+After a restart this file comes second. The store itself has the tables of every
+rank as they were at its last row (:mod:`lisatools.globalfit.restart`); an entry
+here serves when the store has none for that row, or when a setting of the tables
+has changed.
+
 Callers: :class:`~lisatools.globalfit.moves.addremovemove.ResidualAddOneRemoveOneMove`
 (``_adopt_persisted_eigen_table`` on a leaf's first visit, every rank;
 ``_persist_eigen_table`` after every build, the head only). On the

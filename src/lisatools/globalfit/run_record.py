@@ -59,6 +59,7 @@ branches/NAME/        the parameters of a branch: names, units, priors, how they
 sessions/000, 001 ..  one for each start of the run: its first row, versions of the code, settings,
                       environment, ranks and devices, and what changed since the start before it
 seconds/              how long each move took, for each row; only if the run measured it
+restart/              what the operators remember after the last row, replaced with every row
 
 The hot temperatures of a large branch may be kept only for every so many-th row and the latest: then
 hot_rows/BRANCH (outside this group) says which. sessions/... has the number that was in force.

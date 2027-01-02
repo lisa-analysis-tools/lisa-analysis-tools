@@ -18,10 +18,11 @@ checked is on the [TODO page](todos.md) instead.
 
 - **A function operator reaches only some walkers under MPI.** It runs on the head rank and
   sees the head's walkers. See [Ranks and GPUs in an operator](../howto/ranks_and_gpus.md).
-- **A run that was stopped and goes on is not the same chain** as one that was never stopped. Some operators make
-  their table of step sizes again at the start, and the temperatures of black holes and EMRIs adapt as fast as in
-  a new run. So two such runs cannot be compared number by number. Parameters, residuals and log-likelihoods are
-  the stored ones.
+- **With galactic binaries, a run that was stopped and goes on is not the same chain** as one that was never
+  stopped. Their operators draw random numbers that the store does not have, and some of their counters start
+  again. The same holds on a GPU, where some random numbers come from CuPy. Both chains sample the same
+  posterior, but they cannot be compared number by number. Without galactic binaries and on a CPU they are the
+  same up to rounding: the residuals are made again after a restart, and their last digits differ.
 - **Only the estimation stages give samples of the posterior.** The search stages climb, and some of
   their operators do not keep detailed balance. Do not use their rows for results.
 - **Galactic binaries need one MPI rank per GPU** with the default likelihood. Its copy for a second GPU

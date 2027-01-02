@@ -28,18 +28,11 @@ from tests._line_fit import PRIORS, TRUTH, blank_fit, line_template
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LINE = dict(ndim=2, priors=PRIORS, signal_gen=line_template, injection=TRUTH[None, :])
 
-#: (move, rule) -> what breaks it. After a restart these chains go on differently from how they would have gone
+#: (operator, rule) -> what breaks it. After a restart this chain goes on differently from how it would have gone
 #: on. Both are samples of the same posterior.
 KNOWN = {
-    ("line_slice", "restart"): "it measures the width of the prior with 1000 random draws whenever it is set up",
-    ("galfor_pe", "restart"): "its table of step sizes is made at every tenth step, and again at the start; with "
-                              "eigen_refresh_every=1 the rule holds",
-    ("source", "restart"): "the clock that slows the adaptation of its temperatures is not stored, and starts again "
-                           "at zero; with the clock set by hand the rule holds",
     ("rj_fstat_pe", "restart"): "its proposals draw random numbers of their own: two starts from the same file "
                                 "differ, also with general.random_seed",
-    ("vgb_pe", "restart"): "by reading, not tried: the information matrices of its steps are kept in memory and "
-                           "made again at the start",
 }
 
 
@@ -107,9 +100,11 @@ class OwnMovesTest(OwnMoves):
         for name in ("psd", "galfor"):
             with self.subTest(name):
                 fit = erebor.noise_only_lite(data_mode="synthetic")
+                fit.branches[name].ntemps, fit.branches[name].betas = 4, None  # with two, no temperature can adapt
                 self.assertTrue(check_branch(name, fit=fit).ok)
+                # the tables of step sizes are made at the steps 1 and 11, and the restart is after step 6
                 self.check(f"{name}_pe", name, ["walkers", "ranks", "data"], fit=fit, reads_other_walkers=True,
-                           silence=silence, starts=100)
+                           silence=silence, starts=100, steps=6)
 
     def test_signal_and_noise_in_one_step(self):
         """A move may change them together. It names both branches, and publishes the noise of each walker."""

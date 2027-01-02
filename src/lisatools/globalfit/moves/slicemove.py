@@ -78,7 +78,16 @@ class SliceMove(FunctionOperator):
             )
         super().setup(ctx)
         self.prior = ctx.priors[self.branch]
-        self.prior_width = np.ptp(asnumpy(self.prior.rvs(size=(1000,))), axis=0)
+        self.prior_width = self._prior_width()
+
+    def _prior_width(self):
+        """The range of 1000 draws, the same ones each time: a restart must not change the steps."""
+        numbers = np.random.get_state()
+        np.random.seed(0)
+        try:
+            return np.ptp(asnumpy(self.prior.rvs(size=(1000,))), axis=0)
+        finally:
+            np.random.set_state(numbers)  # the run goes on with its own
 
     def _update_all(self, model, state):
         """One call of the operator: ``ndim`` updates of every source of every walker."""

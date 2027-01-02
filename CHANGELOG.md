@@ -78,6 +78,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - The store of a large fit keeps every 10th row of the hot temperatures, which are most of it, and the latest. It gets
   about five times smaller. The cold chain has every row, and the run can be continued at any time.
   `general.hot_rows_every = 1` keeps every row. (#127)
+- A run that was stopped goes on as if it had not been stopped: the store keeps the tables of step sizes, the
+  clocks of the temperatures, other counters and the random numbers. Up to rounding, on a CPU, and not yet with
+  galactic binaries. A full operator of your own can take part with `for_restart` and `after_restart`.
 - `SingleWalkerTestGlobalFit`, a small fit of blocks for tests, not for results. It also runs blocks
   that were written for `enchilada`. (#126)
 - `fit.add_block(name, TheClass, settings)` puts a block that was written for `enchilada` into a fit with
@@ -180,6 +183,9 @@ These lines concern things that were never in a released version.
   the same things and still work. Two places have only the new name, `operators`: the column of
   `open_store(...).stages()`, and the key in `fit.all_settings()["recipe"]`. The names of the stock classes
   (`PSDMove`, ...), of the operators in a recipe and of the environment variables stay, and so does the log.
+- After a restart the instrument noise and the foreground go on with the temperatures that they have
+  adapted to. They went back to those of the settings. And `SliceMove` takes the same 1000 draws every time to
+  measure the width of a prior, so its chains are others than before.
 - The stock global fits start from the settings of the long runs, with unequal arms and
   `eigen_refresh_every=10` for every source. (#108)
 - `eigen_info` says for every kind of source how the information matrix of the proposal is made:

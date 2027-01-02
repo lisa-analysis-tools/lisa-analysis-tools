@@ -173,7 +173,7 @@ check_move: forgetful, on the branch 'line' (contract 0.1, 1 s)
 | `residual` | data minus the templates of the stored parameters, after every step | parameters written without the residual |
 | `numbers` | the stored log-likelihood is that of the residual | a full move that does not update `state.log_like` |
 | `own branches` | the other sources stay | |
-| `restart` | the run goes on from its file as if it had not stopped | a counter, a step size or a cache in the move; random numbers that are not from `model.random` |
+| `restart` | the run goes on from its file as if it had not stopped | a counter, a step size or a cache in the operator, without [`for_restart`](three_ways_in.md#what-your-sampler-promises); random numbers that are not from `model.random` |
 | `walkers` | each walker uses its own residual and noise | walker 0 in the place of `w` |
 | `ranks` | four ranks with one walker each do the same as one process | a mean over the walkers |
 | `no data` | without information in the data, the sampler gives back the prior | a step that is not as likely as the step back; the edges of the prior; a forgotten ratio of priors |

@@ -191,9 +191,12 @@ Tests: `tests/test_sobbh_chunked_move.py::SOBBHGramInfoTest`,
 control, exactly flat columns, routing, fallback). The ll route:
 `tests/test_eigen_refresh.py`, `tests/test_eigen_table_persist.py`.
 
-The eigen-table sidecar does not record which route built a table: after a
-restart the persisted table serves until the leaf's next refresh, whichever
-route is selected (valid for the same frozen-proposal reason as above).
+Neither the store nor the eigen-table sidecar records which route built a
+table: after a restart the persisted table serves until the leaf's next
+refresh, whichever route is selected (valid for the same frozen-proposal reason
+as above). The store (`record/restart`) has the tables of every rank as of the
+last row and wins; the sidecar, with the tables of the head as they were built,
+serves when the store has none for that row, or for other settings.
 
 ## Add/remove source branches: the adapted step scale (`{BRANCH}_EIGEN_AXIS_ADAPT`)
 
@@ -388,8 +391,9 @@ every table refresh (_eigen_adapt_table), on the rank's OWN axes:
   byte-identical). Pooled ring shorter than the minimum (the first proposes,
   or a rank that never received a payload): the rank's own ring, exactly as
   before. A failed note or append warns (`pooled adaptation sample not
-  shipped / not recorded`) and the own ring serves. Never persisted: after a
-  restart the pooled ring refills like the own ring.
+  shipped / not recorded`) and the own ring serves. After a restart both rings
+  come back from the store (`record/restart`, `globalfit/restart.py`); without
+  it, as with a store of an older version, they refill.
 - Detailed balance: the buffer only feeds the table refresh, which happens at
   a leaf-visit boundary, so every repeat sweep still runs a frozen symmetric
   proposal.

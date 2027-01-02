@@ -289,6 +289,22 @@ class MoveTest(Checks):
 
         self.find("restart", "remembers something from one step to the next", Defect())
 
+    def test_a_step_size_that_the_store_keeps(self):
+        class Keeps(FullMove):
+            def propose_local(self, model, state):
+                self.sampler.step = 0.9 * self.sampler.step
+                return super().propose_local(model, state)
+
+            def for_restart(self):
+                return {"step": self.sampler.step}, {}
+
+            def after_restart(self, shared, own):
+                self.sampler.step = shared["step"]
+
+        report = check_move(Full(Metropolis(), Keeps), "line", fit=self.fit, samples=False, **LINE)
+        self.assertNotIn("restart", report.failed())
+        self.assertNotIn("restart", report.not_run())
+
     def test_random_numbers_of_its_own(self):
         own = np.random.default_rng(3)
 

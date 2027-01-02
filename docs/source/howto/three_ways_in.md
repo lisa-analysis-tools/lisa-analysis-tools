@@ -485,7 +485,8 @@ and a restart begins at the starting points.
 2. You change the sources that you have put back, and no others.
 3. A step leaves the posterior unchanged, as in any Markov chain. A sampler that keeps adapting,
    or that remembers things between calls, is yours to justify. What it remembers is also lost
-   at a restart.
+   at a restart. A full operator can keep it: lisatools stores what its method `for_restart()` returns with
+   every row, and gives it to `after_restart()` when the run goes on.
 
 ## Limits today
 
