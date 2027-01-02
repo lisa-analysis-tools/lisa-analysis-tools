@@ -55,13 +55,13 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - A new source needs a template function, priors and a starting point:
   `fit.add_branch("mine", ndim=..., priors=..., signal_gen=...)`. The default operator `SliceMove`
   samples it. (#115)
-- **A sampler of your own is a function that changes parameters, and nothing else.** lisatools hands it
-  the residual in which its own sources are still present, and computes the residual again from the parameters that it
-  returns: `fit.add_operator(my_function, branch="mine")`. The argument `residual` asks for other sources:
-  a list of branches for a joint step, a function that picks some of the sources, or `"full"` for the data minus
-  everything. `self.own_residual(...)` does the same in a class.
 - `branch_view` gives your own sampler the residual, the noise and the parameters of one kind of
-  source, one walker at a time, also in the loop over `fit.sample()`. (#115)
+  source, or of one source: `view.conditional_residual(w, source=i)` puts back only this one. It also works for the
+  black holes, EMRIs and stellar-mass binaries of the ready-made fits. (#115)
+- A step that changes several sources together: `fit.add_operator(my_operator, residual=["mine", "other"])`.
+  lisatools puts them back into the residual before the call, and computes it again from the parameters that come
+  back. `residual` can also be `"own"` or a function that picks sources (`SubBand` is a ready-made one for a range
+  of one parameter). The default is the data minus everything, as before.
 - `fit.prepare()` loads the data and makes the residuals. You can change them before
   `run.sample(...)`. (#115)
 - `lisatools.open_store("my_run.h5")` reads the output of a fit: samples as tables with named columns,
@@ -157,15 +157,7 @@ These lines concern things that were never in a released version.
 
 **Changed**
 
-- **A function in a fit gets another residual than before.** It is the data minus everything *except the sources of
-  its branch*. Before, it was the data minus everything, and the function had to add its old templates and
-  subtract the new ones. What to do: delete these lines, or pass `residual="full"` to `fit.add_operator`. If you do
-  neither, your source is in the residual twice while the function runs, and it accepts and rejects the wrong
-  steps, although the residual is right again afterwards. A warning in the log says so in most cases. Functions
-  that use `branch_view` go on working. Under several MPI ranks, and for galactic binaries and the noise, a function
-  needs `residual="full"`. `SliceMove` and the ready-made operators are as before.
-- `branch_view` also serves the black holes, EMRIs and stellar-mass binaries of the ready-made fits. After
-  `view.commit`, the residual stays without the branch until the end of the `with` block.
+- After `view.commit`, the residual stays without the branch until the end of the `with` block of the view.
 - **What a stage runs is called an operator now, not a move.** An *operator* receives the state and the
   residuals and generates the next state; a *move* is one proposal of a sampler inside it. The names are
   `Operator`, `FunctionOperator`, `GlobalFitOperator`, `OperatorBuildContext`, `fit.add_operator(...)`,

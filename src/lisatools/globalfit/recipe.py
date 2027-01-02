@@ -99,6 +99,7 @@ from ..sources.utils import icrs_to_ecliptic, evolve_galactic_binary
 from ..utils.deprecation import deprecated
 from ..utils.utility import asnumpy
 from ._oldnames import OldMethodNames, old_argument
+from .branchview import check_residual_option
 from .moves import (
     FunctionMove,  # noqa: F401 -- the three old names: launchers import them from here
     FunctionOperator,
@@ -659,31 +660,34 @@ class Recipe(OldMethodNames):
 
     @staticmethod
     def _coerce_move(operator, *, name=None, branch=None, sync_log_like=True, residual=None,
-                     drift="keep") -> Operator:
+                     drift="keep", stay_open=None) -> Operator:
         """Coerce anything operator-like into an :class:`Operator`.
 
         :class:`Operator` -> as-is; ``str`` -> a stock operator; an object with
         ``.propose`` -> a private runtime wrapper (pickle caveat); a plain
         callable -> :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`.
         """
-        plain = (callable(operator) and not isinstance(operator, Operator)
-                 and not hasattr(operator, "propose"))
-        if residual is not None and not plain:
-            raise ValueError(
-                "residual= is for a plain function. Give it to the FunctionOperator if you made one: "
-                "FunctionOperator(function, residual=...). A class of your own calls self.own_residual(...) "
-                "in its propose, and the ready-made operators do their own bookkeeping.")
+        check_residual_option("full" if residual is None else residual, drift)
+        if isinstance(operator, str):
+            if residual not in (None, "full"):
+                raise ValueError(
+                    f"{operator!r} is a ready-made operator. It does its own bookkeeping of the residual and "
+                    "cannot be given residual=.")
+            return Operator(operator, branch=branch)
+        if hasattr(operator, "propose") and not isinstance(operator, Operator):
+            operator = _RuntimeOperator(operator, name=name, branch=branch)
         if isinstance(operator, Operator):
             if branch is not None and operator.branch is None:
                 operator.branch = branch
+            given = dict(residual=residual, drift=None if drift == "keep" else drift, stay_open=stay_open)
+            for key, value in given.items():
+                if value is not None:
+                    setattr(operator, key, check_residual_option(value) if key == "residual" else value)
             return operator
-        if isinstance(operator, str):
-            return Operator(operator, branch=branch)
-        if hasattr(operator, "propose"):
-            return _RuntimeOperator(operator, name=name, branch=branch)
         if callable(operator):
             return FunctionOperator(operator, name=name, branch=branch, sync_log_like=sync_log_like,
-                                    residual="own" if residual is None else residual, drift=drift)
+                                    residual="full" if residual is None else residual, drift=drift,
+                                    stay_open=stay_open)
         raise TypeError(
             "add_operator expects an Operator, the name of a stock operator, a constructed "
             f"eryn move, or a plain fn(model, state); got {type(operator).__name__}."
@@ -978,6 +982,7 @@ class Recipe(OldMethodNames):
         sync_log_like: bool = True,
         residual=None,
         drift: str = "keep",
+        stay_open: typing.Optional[bool] = None,
     ) -> Operator:
         """Add an operator to the recipe — the single entrance.
 
@@ -1007,13 +1012,16 @@ class Recipe(OldMethodNames):
             sync_log_like: Forwarded to
                 :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`
                 for a plain function.
-            residual: For a plain function: which sources are still in the residual
-                that it is handed. ``"own"`` (default): those of ``branch``. A list
-                of branches, or a function of the state that picks sources: those.
-                ``"full"``: none (data minus everything). See
+            residual: For a function or a class of your own: which sources lisatools puts back into
+                the residual for the whole call. ``"full"`` (default): none, it is the data minus
+                everything, and you put back one source at a time (``branch_view``). For a step that
+                changes several sources together: ``"own"`` (those of ``branch``), a list of
+                branches, or a function of the state that picks sources. See
                 :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`.
             drift: For a ``residual`` that picks sources: ``"keep"`` (default) or
                 ``"undo"`` a step in which sources leave or enter the selection.
+            stay_open: For a ``residual`` that picks sources: also hand over the
+                sources that the operator has had before. Default ``False``.
 
         Returns:
             Operator: The declarative operator as stored in the stage.
@@ -1040,7 +1048,7 @@ class Recipe(OldMethodNames):
         """
         operator = self._coerce_move(
             operator, name=name, branch=branch, sync_log_like=sync_log_like, residual=residual,
-            drift=drift)
+            drift=drift, stay_open=stay_open)
         if sum(x is not None for x in (before, after, index)) > 1:
             raise ValueError("Pass at most one of before=, after=, index=.")
 

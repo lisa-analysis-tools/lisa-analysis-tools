@@ -73,7 +73,7 @@ fit = erebor.gb_no_fg(nwalkers=4)      # or get_stock("gb_no_fg", ...); also
 fit.gb.center_freq = 8e-3              #   blank, all_sources (production), ...
 fit.add_operator("rj_prior_pe", branch="gb", stage="gb_pe")  # named operators
 fit.recipe.pop_operator("rj_prior_pe") #   per recipe stage (gb_pe: rj_fstat_pe)
-fit.add_operator(my_fn, branch="mbh", stage="main")  # fn(model, state) -> (new_state, accepted)
+fit.add_operator(my_fn, branch="gb")   # fn(model, state) -> (new_state, accepted)
 fit.build(); fit.run()                 # heavy work only on command; or the
 for model, state in fit.sample(iterations=10):   # single-process generator
     ...

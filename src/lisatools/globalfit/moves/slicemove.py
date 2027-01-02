@@ -49,8 +49,7 @@ class SliceMove(FunctionOperator):
     # step sizes come from the prior and the other walkers: nothing to tune, to adapt, or to lose at a restart.
 
     def __init__(self, branch: str, name: str = None):
-        # the view does the bookkeeping
-        super().__init__(self._update_all, name=name or f"{branch}_slice", branch=branch, residual="full")
+        super().__init__(self._update_all, name=name or f"{branch}_slice", branch=branch)
 
     def setup(self, ctx):
         """Check that the branch can be sampled this way, and measure the width of its prior.

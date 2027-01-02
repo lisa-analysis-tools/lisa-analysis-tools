@@ -1,7 +1,7 @@
-"""What a function of the user is handed: the residual in which its own sources are still present.
+"""What an operator of the user is handed: the data minus everything, or a residual with its own sources back in it.
 
-lisatools puts the templates of these sources back before the function runs, and computes the
-residual again from the parameters that the function returns.
+With ``residual=``, lisatools puts the templates of these sources back before the operator runs, and computes the
+residual again from the parameters that it returns. Otherwise the operator puts back one source at a time.
 """
 
 import copy
@@ -15,9 +15,10 @@ from unittest import mock
 
 import numpy as np
 from eryn.moves import Move as ErynMove
+from eryn.moves import StretchMove
 from eryn.priors import UniformDistribution
 
-from lisatools.globalfit import FunctionOperator, Operator, Recipe, branch_view
+from lisatools.globalfit import FunctionOperator, Operator, Recipe, SubBand, SubBands, branch_view
 from lisatools.globalfit.branchview import settle
 from lisatools.globalfit.communication.fakecomm import FakeWorld
 from lisatools.globalfit.communication.ranks import prepare_rank
@@ -27,10 +28,18 @@ from lisatools.globalfit.hdfbackend import (
     MBHHDFBackend,
     SOBBHHDFBackend,
 )
-from lisatools.globalfit.moves import GlobalFitOperator
+from lisatools.globalfit.moves import (
+    GBSpecialStretchMove,
+    GlobalFitOperator,
+    PSDMove,
+    ResidualAddOneRemoveOneMove,
+    SliceMove,
+)
+from lisatools.globalfit.moves.globalfitmove import _does_its_own_bookkeeping, run_operator
 from lisatools.globalfit.moves.walkerfanout import WalkerFanoutMixin
 from lisatools.globalfit.run import GlobalFit
 from lisatools.globalfit.state import EMRIState, GBState, GFState, MBHState, SOBBHState
+from lisatools.sampling.ridge_fiber import RidgeGibbsMove
 from tests._line_fit import (
     PRIORS,
     TRUTH,
@@ -74,7 +83,8 @@ class InAFit(unittest.TestCase):
         np.random.seed(3)
 
     def prepared(self, *moves):
-        """A run with these moves, each ``(function, keywords of add_operator)``."""
+        """A run with these operators, each ``(operator, keywords of add_operator)``. Those with a branch ask for
+        ``residual="own"`` here, if they say nothing else."""
         fit = self.fit = blank_fit(self._dir.name, nwalkers=self.NWALKERS)
         fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=counted,
                        injection=TRUTH[None, :], operators=[])
@@ -83,9 +93,9 @@ class InAFit(unittest.TestCase):
         fit.add_branch("still", ndim=2, priors={0: WIDE[0], 1: UniformDistribution(11.0, 13.0)},
                        signal_gen=counted, injection=STILL[None, :], operators=[])
         for name in NAMES:
-            fit.add_operator(do_nothing, name=f"nothing_{name}", branch=name, residual="full")
+            fit.add_operator(do_nothing, name=f"nothing_{name}", branch=name)
         for function, keywords in moves:
-            fit.add_operator(function, **keywords)
+            fit.add_operator(function, **{"residual": "own" if "branch" in keywords else None, **keywords})
         fit.build()
         self.data = add_to_data(fit, line_template(*TRUTH), line_template(*STILL),
                                 *[line_template(*p) for p in OTHER])
@@ -123,6 +133,10 @@ class InAFit(unittest.TestCase):
 
     def check(self, array, expected):
         np.testing.assert_allclose(array, expected, rtol=0, atol=1e-12 * np.abs(self.data.arr).max())
+
+    def check_residuals(self):
+        for w in range(self.NWALKERS):
+            self.check(self.live(w), self.by_hand(w))
 
     def check_all(self, state=None):
         state = state or self.state
@@ -204,8 +218,9 @@ class ResidualTest(InAFit):
             return function
 
         everything = np.ones((3, 2), dtype=bool)
+        self.assertEqual(FunctionOperator(do_nothing, branch="line").residual, "full")
         self.prepared(
-            (look("line"), dict(name="line", branch="line")),
+            (look("default"), dict(name="default", branch="line", residual=None)),
             (look("own"), dict(name="own", branch="line", residual="own")),
             (look("joint"), dict(name="joint", branch="line", residual=["line", "pair"])),
             (look("full"), dict(name="full", branch="line", residual="full")),
@@ -217,7 +232,7 @@ class ResidualTest(InAFit):
         self.set_pair(OTHER, [[True, True], [True, True], [True, False]])
         second = [[False, True], [False, True], [False, False]]
         for name, without, own in (
-            ("line", ["line"], {"line": [[True]] * 3}),
+            ("default", [], {}),
             ("own", ["line"], {"line": [[True]] * 3}),
             ("joint", ["line", "pair"], {"line": [[True]] * 3, "pair": [[True, True], [True, True], [True, False]]}),
             ("full", [], {}),
@@ -324,7 +339,7 @@ class ResidualTest(InAFit):
                     self.call(f.__name__)
                     self.check_all()
             self.assertEqual(len(logs.output), 1)  # once
-            self.assertRegex(logs.output[0], f"'{f.__name__}' adds.*there twice.*Delete the line.*residual=\"full\"")
+            self.assertRegex(logs.output[0], f"'{f.__name__}' adds.*there twice.*Delete the line.*residual=")
         with self.assertNoLogs(name, logging.WARNING):
             for f in good:
                 self.call(f.__name__)
@@ -496,6 +511,99 @@ class ResidualTest(InAFit):
             self.call("moves_the_wrong_one")
         self.check_all()
 
+    def test_stay_open(self):
+        """A source that the operator has had is handed over again, until it dies."""
+        had = []
+
+        def loud(state):
+            return state.branches["pair"].coords[..., 0] > -21.1
+
+        def step(model, state):
+            had.append(model.own_sources["pair"].tolist())
+            own = model.own_sources["pair"]
+            if fainter:
+                state.branches["pair"].coords[0][own] -= [0.5, 0.0]
+            return state, None
+
+        keywords = dict(branch="pair", residual=loud)
+        self.prepared((step, dict(name="stays", stay_open=True, **keywords)), (step, dict(name="forgets", **keywords)),
+                      (step, dict(name="by attribute", branch="pair", residual=SubBand("pair", 6.5, 7.5))))
+        pair, both, first, none = self.state.branches["pair"], [True, True], [True, False], [False, False]
+        operator = self.fit.recipe.get_operator("stays")
+
+        fainter = True  # both operators make the first source fainter than what they pick
+        for name, second_time in (("stays", first), ("forgets", none)):
+            had.clear()
+            self.set_pair(OTHER)
+            self.call(name)
+            self.call(name)
+            with self.subTest(name=name):
+                self.assertEqual(had, [[first] * 3, [second_time] * 3])
+                self.check_all()
+        fainter = False
+        self.set_pair(OTHER - [1.0, 0.0])
+        had.clear()
+        self.call("stays")  # somebody else has made it faint
+        self.assertEqual(had, [[first] * 3])
+        np.testing.assert_array_equal(operator.own_sources["pair"], [first] * 3)
+        self.set_pair(OTHER - [1.0, 0.0], [[False, True]] * 3)
+        self.call("stays")  # it is dead
+        self.set_pair(OTHER - [1.0, 0.0])
+        self.call("stays")  # a faint new one in its slot
+        self.assertEqual(had[1:], [[none] * 3, [none] * 3])
+        self.check_all()
+
+        had.clear()
+        self.set_pair(OTHER)
+        self.call("by attribute")
+        pair.coords[0, 1, 0, 1] = 9.5  # moved out of the sub-band by somebody else
+        self.set_pair(pair.coords[0].copy())
+        self.call("by attribute")
+        self.assertEqual(had, [[first] * 3, [first] * 3])
+        self.set_pair([[-21.0, 9.5], OTHER[1]])
+        for w in range(3):
+            self.live(w)[:] = self.by_hand(w)
+        again = self.fit.prepare()  # a new run: the memory is empty
+        had.clear()
+        again.state.branches["pair"].coords[0], again.state.branches["pair"].inds[0] = [[-21.0, 9.5], OTHER[1]], both
+        self.model, self.state = again.model, again.state
+        for w in range(3):
+            self.live(w)[:] = self.by_hand(w)
+        self.call("by attribute")
+        self.assertEqual(had, [[none] * 3])
+
+    def test_sub_bands(self):
+        bands = SubBands("pair", [6.0, 7.5, 8.5])
+        seen = []
+
+        def step(model, state):
+            own = model.own_sources["pair"]
+            seen.append((own.tolist(), bands.numbers(state, own).tolist()))
+            state.branches["pair"].coords[0][own] = np.array([[-21.0, 8.9]] * 6)[own.ravel()]
+            return state, None
+
+        self.prepared((step, dict(branch="pair", residual=bands)))
+        x = np.array([[[-21.0, 7.0], [-21.0, 8.0]],       # one in each sub-band
+                      [[-21.0, 7.5], [-21.0, 8.5]],       # an edge belongs to the upper one
+                      [[-21.0, 5.0], [-21.0, 8.8]]])      # both are outside
+        self.set_pair(x)
+        self.call("step")
+        own = self.fit.recipe.get_operator("step").own_sources["pair"]
+        self.assertEqual(seen, [([[True, True], [True, False], [False, False]], [[0, 1], [1, -1], [-1, -1]])])
+        np.testing.assert_array_equal(own, seen[0][0])
+        # both have left for 8.9 in walker 0. A neighbour that lies inside the wider range is not handed over
+        np.testing.assert_array_equal(bands.actual_edges(self.state, own), [
+            [[6.0, 7.5], [7.5, 8.9]], [[6.0, 7.5], [7.5, 8.9]], [[6.0, 7.5], [7.5, 8.5]]])
+        self.call("step")
+        self.assertEqual(seen[1], (seen[0][0], [[1, 1], [1, -1], [-1, -1]]))
+        self.check_all()
+
+        self.assertEqual(repr(pickle.loads(pickle.dumps(bands))), "SubBands('pair', [6.0, 7.5, 8.5], parameter=1)")
+        self.assertEqual(repr(SubBand("gb", 3, np.inf, parameter=0)), "SubBand('gb', 3.0, inf, parameter=0)")
+        for edges in ([1.0], [1.0, 1.0], [2.0, 1.0]):
+            with self.assertRaisesRegex(ValueError, "increase"):
+                SubBands("gb", edges)
+
     def test_a_step_that_changes_the_choice_can_be_undone(self):
         def above_8(state):
             return state.branches["pair"].coords[..., 1] > 8.0
@@ -635,7 +743,7 @@ class ResidualTest(InAFit):
         self.prepared(
             (walk(["line"]), dict(name="moves", branch="line")),
             (do_nothing, dict(branch="line")),
-            (FunctionOperator(walk(["line"]), name="forgets", branch="line", keep_templates=False), {}),
+            (FunctionOperator(walk(["line"]), name="forgets", branch="line", residual="own", keep_templates=False), {}),
         )
         self.call("forgets")
         templates = self.model.analysis_container_arr._open_work.templates
@@ -652,6 +760,94 @@ class ResidualTest(InAFit):
         self.call("do_nothing")
         self.check_all()
         self.assertEqual(len(CALLS), 1)
+
+
+class OneSourceTest(InAFit):
+    """The recommended way: under the full residual, put back one source at a time."""
+
+    def test_two_templates_for_each_source(self):
+        """Not one for every source of the branch."""
+        def one_after_the_other(model, state):
+            view = branch_view(model, state, "pair")
+            accepted = np.zeros(state.log_like.shape)
+            for w in view.walkers:
+                for i, old in enumerate(view.coords(w)):
+                    new = old + [2e-3, 2e-4] * model.random.randn(2)
+                    with view.conditional_residual(w, source=i) as residual:
+                        seen.append((w, i, residual.arr.copy()))
+                        change = view.log_like(w, new, source=i) - view.log_like(w, old, source=i)
+                        if np.log(model.random.rand()) < change:
+                            view.commit(w, new, source=i)
+                            accepted[0, w] += 1
+            return state, accepted
+
+        self.prepared((one_after_the_other, dict(branch="pair", residual=None)))
+        inds = np.array([[True, True], [False, True], [False, False]])
+        self.set_pair(OTHER, inds)
+        total = 0
+        for _ in range(6):
+            seen, before = [], self.state.branches["pair"].coords.copy()
+            CALLS.clear()
+            accepted = self.call("one_after_the_other")
+            total += accepted.sum()
+            self.assertEqual(len(CALLS), 2 * 3)  # three sources
+            self.check_all()
+            np.testing.assert_array_equal(self.state.branches["pair"].inds[0], inds)
+            self.assertEqual([(w, i) for w, i, _ in seen], [(0, 0), (0, 1), (1, 0)])
+            for w, i, residual in seen:  # the data minus everything but this one. The first has its new parameters
+                expected = self.by_hand(w, without=["pair"])
+                if (w, i) != (1, 0):
+                    other = self.state.branches["pair"].coords[0, 0, 0] if i else before[0, 0, 1]
+                    expected -= in_domain(line_template(*other), self.data.settings)
+                self.check(residual, expected)
+        self.assertGreater(total, 3)
+
+    def test_the_numbers_of_one_source_are_those_of_the_branch(self):
+        self.prepared()
+        self.set_pair(OTHER)
+        view = branch_view(self.model, self.state, "pair")
+        live = self.live(1).copy()
+        new = OTHER[1] + [1e-2, 1e-3]
+        expected = view.log_like(1, [OTHER[0], new])
+        self.assertAlmostEqual(view.log_like(1, new, source=1), expected, delta=1e-9 * abs(expected))
+        self.check(self.live(1), live)
+        with view.conditional_residual(1, source=0):  # a block in a block: both are out
+            with view.conditional_residual(1, source=1):
+                self.check(self.live(1), self.by_hand(1, without=["pair"]))
+            with view.conditional_residual(1):
+                self.check(self.live(1), self.by_hand(1, without=["pair"]))
+                view.commit(1, new, source=1)
+                self.check(self.live(1), self.by_hand(1, without=["pair"]))
+            view.commit(1, OTHER[0] + 1e-3, source=0)
+        np.testing.assert_array_equal(view.coords(1), [OTHER[0] + 1e-3, new])
+        self.check(self.live(1), self.by_hand(1))
+        copied = None
+        with view.conditional_residual(1, source=1, copy=True) as copied:
+            self.check(self.live(1), self.by_hand(1))
+        self.check(copied.arr, self.by_hand(1) + in_domain(line_template(*new), self.data.settings))
+        with self.assertRaisesRegex(KeyError, "the user's code"):
+            with view.conditional_residual(1, source=1):
+                raise KeyError("the user's code")
+        self.check(self.live(1), self.by_hand(1))
+
+        for call, error, text in ((lambda: view.log_like(1, new, source=2), IndexError, r"2 source\(s\) in 'pair'.*no source 2"),
+                                  (lambda: view.commit(1, [new, new], source=1), ValueError, "at most 1 source"),
+                                  (lambda: view.commit(1, [], source=1), ValueError, "at most 1 source")):
+            with self.assertRaisesRegex(error, text):
+                call()
+        self.check(self.live(1), self.by_hand(1))
+
+    def test_in_a_branch_with_a_ladder(self):
+        """The cold row of the sub-state follows, and only the inner products of this source are forgotten."""
+        with tempfile.TemporaryDirectory(prefix="gf_own_") as folder:
+            ready_made = ReadyMadeSourcesTest()
+            _, run = ready_made.prepared("mbh", do_nothing, folder, residual=None)
+            sub = run.state.sub_states["mbh"]
+            sub.d_h[:] = 5.0
+            view = branch_view(run.model, run.state, "mbh")
+            view.commit(2, view.coords(2)[1] + 1e-3, source=1)
+            ready_made.check(run, run.state, "mbh")
+            np.testing.assert_array_equal(np.isnan(sub.d_h), [[False, False], [False, False], [False, True]])
 
 
 class SettleTest(unittest.TestCase):
@@ -701,8 +897,143 @@ class SettleTest(unittest.TestCase):
                 self.settle(fine=(3.0, True, 4.0, True), x=what)
 
 
+class SameBody(GlobalFitOperator, ErynMove):
+    """A class of the user: its ``propose`` does what a function does."""
+
+    def __init__(self, function, name="class"):
+        GlobalFitOperator.__init__(self, name=name)
+        ErynMove.__init__(self)
+        self.function, self.seen = function, []
+
+    def propose(self, model, state):
+        self.seen.append((model.own_sources, [c.data.arr.copy() for c in model.analysis_container_arr]))
+        state, accepted = self.function(model, state)
+        return state, np.zeros(state.log_like.shape) if accepted is None else accepted
+
+
+class PicksItself(SameBody):
+    stay_open = True
+
+    def residual(self, state):
+        return state.branches["pair"].coords[..., 1] > 8.0
+
+
+class EntryAndRuntime(Operator):
+    """One object that is the entry of the recipe and runs."""
+
+    residual = ["line", "still"]
+
+    def setup(self, ctx):
+        return None
+
+    def propose(self, model, state):
+        self.seen = model.own_sources
+        return walk(["line", "still"])(model, state)
+
+
+class ClassTest(InAFit):
+    """``propose`` of a class is called with its own sources in the residual, as a function is."""
+
+    @staticmethod
+    def metropolis(model, state):
+        x, accepted = state.branches["line"].coords[0], np.zeros(state.log_like.shape)
+        for w, walker in enumerate(model.analysis_container_arr):
+            old, new = x[w, 0].copy(), x[w, 0] + [4e-3, 3e-4] * model.random.randn(2)
+            change = (walker.calculate_signal_likelihood({"line": new})
+                      - walker.calculate_signal_likelihood({"line": old}))
+            if np.log(model.random.rand()) < change:
+                x[w, 0], accepted[0, w] = new, 1
+        return state, accepted
+
+    def test_the_same_chain_as_with_a_function(self):
+        chains = []
+        for operator in (self.metropolis, SameBody(self.metropolis)):
+            np.random.seed(8)
+            with tempfile.TemporaryDirectory(prefix="gf_own_") as folder:
+                self._dir = SimpleNamespace(name=folder)
+                run = self.prepared((operator, dict(branch="line")))
+                chain = [np.concatenate([state.branches["line"].coords[0, :, 0].ravel(), state.log_like[0],
+                                         state.log_prior[0]])
+                         for _, state in run.sample(iterations=15, store=False) for _ in [self.check_all(state)]]
+            chains.append(np.array(chain))
+        np.testing.assert_array_equal(*chains)
+        self.assertGreater(len(np.unique(chains[0][:, 0])), 3)  # it moves
+        self.assertTrue(np.all(chains[0][:, -3:] != 0))  # the log-prior
+
+    def test_what_is_there_when_propose_is_called(self):
+        operators = {
+            "own": (SameBody(walk(["line"])), dict(branch="line"), ["line"]),
+            "default": (SameBody(do_nothing), dict(branch="line", residual=None), []),
+            "list": (SameBody(walk(["line", "pair"])), dict(residual=["line", "pair"]), ["line", "pair"]),
+            "choose": (SameBody(move_second), dict(branch="pair", residual=second_slot), []),
+            "itself": (PicksItself(move_second), dict(branch="pair", residual=None), []),
+        }
+        both = EntryAndRuntime("both")
+        self.prepared(*[(o, dict(name=name, **keywords)) for name, (o, keywords, _) in operators.items()], (both, {}))
+        self.set_pair(OTHER)
+        second = [[False, True]] * 3
+        for name, own in (("own", {"line": [[True]] * 3}), ("list", {"line": [[True]] * 3, "pair": [[True, True]] * 3}),
+                          ("choose", {"pair": second}), ("itself", {"pair": second}), ("default", {})):
+            operator, _, without = operators[name]
+            expected = [self.by_hand(w, without=without) for w in range(3)]
+            if own == {"pair": second}:
+                for w in range(3):
+                    x = self.sources(self.state, w, "pair")[1]
+                    expected[w] += in_domain(line_template(*x), self.data.settings)
+            self.state, _ = run_operator(operator, self.model, self.state)
+            self.state.log_like[0] = self.model.analysis_container_arr.likelihood(complex=False)
+            with self.subTest(name=name):
+                sources, residuals = operator.seen[-1]
+                self.assertEqual({key: mask.tolist() for key, mask in sources.items()}, own)
+                for w in range(3):
+                    self.check(residuals[w], expected[w])
+                self.check_all()
+        self.assertFalse(hasattr(operators["default"][0], "gf_service"))
+        for _, state in self.run_.sample(iterations=3):  # all of them in a run that is stored
+            self.check_all(state)
+        self.assertEqual(sorted(both.seen), ["line", "still"])
+        pickle.loads(pickle.dumps(both))
+
+    def test_ready_made_operators_do_their_own_bookkeeping(self):
+        class Inherits(SliceMove):
+            pass
+
+        for operator, ready_made in ((SameBody(do_nothing), False), (LocalStep(SimpleNamespace(ntemps=1, nwalkers=3), "line"), False),
+                                     (SliceMove("line"), True), (Inherits("line"), True), (StretchMove(), True),
+                                     (RidgeGibbsMove.__new__(RidgeGibbsMove), True), (PSDMove.__new__(PSDMove), True),
+                                     (ResidualAddOneRemoveOneMove.__new__(ResidualAddOneRemoveOneMove), True),
+                                     (GBSpecialStretchMove.__new__(GBSpecialStretchMove), True)):
+            with self.subTest(operator=type(operator).__name__):
+                self.assertEqual(_does_its_own_bookkeeping(operator), ready_made)
+        with self.assertRaisesRegex(ValueError, "'stretch' is a ready-made one.*StretchMove"):
+            self.prepared((StretchMove(), dict(name="stretch", branch="line", residual="own")))
+
+    def test_own_residual_inside(self):
+        """Where lisatools has done it already, the block does nothing."""
+        inside = []
+
+        class OpensItself(SameBody):
+            def propose(self, model, state):
+                before = model.analysis_container_arr[0].data.arr.copy()
+                with self.own_residual(model, state, ["line"]) as own:
+                    inside.append(np.array_equal(before, model.analysis_container_arr[0].data.arr))
+                    return self.function(own.model, state)
+
+        self.prepared((OpensItself(walk(["line"])), dict(name="same", branch="line")),
+                      (OpensItself(walk(["line"])), dict(name="full", branch="line", residual="full")),
+                      (OpensItself(walk(["line"])), dict(name="other", branch="pair")))
+        for name, same in (("same", True), ("full", False)):
+            self.state, _ = run_operator(self.fit.recipe.get_operator(name).runtime, self.model, self.state)
+            self.state.log_like[0] = self.model.analysis_container_arr.likelihood(complex=False)
+            self.assertEqual(inside.pop(), same)
+            self.check_all()
+        with self.assertRaisesRegex(RuntimeError, r"'class' opens own_residual.*\['pair'\].*Delete the block"):
+            run_operator(self.fit.recipe.get_operator("other").runtime, self.model, self.state)
+        self.check_all()
+
+
 class FullMove(GlobalFitOperator, ErynMove):
-    """A class of the user, with the helper in its own ``propose``."""
+    """A class of the user that opens the block itself."""
 
     def __init__(self, sources):
         GlobalFitOperator.__init__(self, name="full_move")
@@ -730,7 +1061,7 @@ class HelperTest(InAFit):
 
     def test_in_a_class_of_ones_own(self):
         move = FullMove(["line"])
-        self.prepared((move, dict(branch="line")))
+        self.prepared((move, dict(branch="line", residual="full")))
         for _ in range(3):
             expected = self.by_hand(0, without=["line"])
             self.state, _ = move.propose(self.model, self.state)
@@ -738,7 +1069,7 @@ class HelperTest(InAFit):
             self.check_all()
 
         move.sources = "own"
-        with self.assertRaisesRegex(ValueError, "own_residual.*names of the branches"):
+        with self.assertRaisesRegex(ValueError, "'full_move' has no branch.*names of the branches"):
             move.propose(self.model, self.state)
         move.branch_name = "line"  # as the classes of lisatools have it
         move.propose(self.model, self.state)
@@ -749,10 +1080,41 @@ class HelperTest(InAFit):
             move.propose(self.model, self.state)
         self.check_all()
 
+    def test_one_group_of_sources_after_the_other(self):
+        """Several blocks in one ``propose``, as the operator of the galactic binaries works."""
+        groups = [SubBand("pair", 6.0, 8.0), SubBand("pair", 8.0, 10.0)]
+        seen = []
+
+        class Groups(SameBody):
+            def propose(self, model, state):
+                for group in groups:
+                    with self.own_residual(model, state, group, keep_templates=False) as own:
+                        mine = own.model.own_sources["pair"]
+                        seen.append(mine.tolist())
+                        state.branches["pair"].coords[0][mine] += shift
+                return state, np.ones(state.log_like.shape)
+
+        operator = Groups(None)
+        self.prepared((operator, dict(branch="pair", residual="full")))
+        self.set_pair(OTHER, [[True, True], [True, False], [True, True]])
+        first, second = [[True, False]] * 3, [[False, True], [False, False], [False, True]]
+        shift = [0.0, 0.5]
+        CALLS.clear()
+        run_operator(operator, self.model, self.state)
+        self.assertEqual(seen, [first, second])
+        self.assertEqual(len(CALLS), 2 * 5)  # only the templates of the group, before and after
+        self.check_residuals()
+        shift = [0.0, 1.0]  # 7.5 -> 8.5 and 9.5 -> 10.5: each group keeps what it has had, and takes what comes
+        run_operator(operator, self.model, self.state)
+        self.assertEqual(seen[2:], [first, [[True, True], [True, False], [True, True]]])
+        run_operator(operator, self.model, self.state)
+        self.assertEqual(seen[4:], [first, [[True, True], [True, False], [True, True]]])
+        self.check_residuals()
+
     def test_undone_walkers(self):
         """Without a function around it, the class reads the acceptance after the block."""
         move = FullMove(None)
-        self.prepared((move, dict(branch="line")))
+        self.prepared((move, dict(branch="line", residual="full")))
         edge = self.state.branches["line"].coords[0, :, 0, 1].max()
         with move.own_residual(self.model, self.state, lambda state: {
                 "line": state.branches["line"].coords[0, ..., 1] <= edge}, drift="undo") as own:
@@ -777,21 +1139,22 @@ class ErrorsTest(InAFit):
         fit = blank_fit(self._dir.name)
         for value, text in (
             ("line", r'residual=\["line"\]'),
-            ("all", r'"own".*"full"'),
+            ("all", r'"full".*"own"'),
             ([], r'"full"'),
             (["line", 3], "names of branches"),
             (3, "names of branches"),
         ):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, text):
                 fit.add_operator(do_nothing, name="x", residual=value)
-        self.assertEqual(fit.add_operator(do_nothing, residual=None).residual, "own")
+        self.assertEqual(fit.add_operator(do_nothing, branch="line").residual, "full")
         with self.assertRaisesRegex(ValueError, '"keep" or "undo"'):
             fit.add_operator(do_nothing, name="x", drift="forget")
-        for move in ("psd_pe", Operator("other"), FunctionOperator(do_nothing, name="one"), FullMove("own")):
-            with self.assertRaisesRegex(ValueError, "plain function"):
-                fit.add_operator(move, residual="full")
-        with self.assertRaisesRegex(ValueError, "plain function"):
-            Recipe().add_operator("psd_pe", residual="full")
+        with self.assertRaisesRegex(ValueError, "'psd_pe' is a ready-made operator"):
+            Recipe().add_operator("psd_pe", residual="own")
+        Recipe().add_operator("psd_pe", residual="full")  # what it does anyway
+        given = FunctionOperator(do_nothing, name="given")
+        self.assertIs(fit.add_operator(given, residual=["line"], drift="undo", stay_open=True), given)
+        self.assertEqual((given.residual, given.drift, given.stay_open), (["line"], "undo", True))
 
     def test_when_the_run_is_prepared(self):
         for keywords, text in (
@@ -820,22 +1183,19 @@ class ErrorsTest(InAFit):
                                   curr=SimpleNamespace(_info_branches=[], engine_info=SimpleNamespace(
                                       branch_names=[name])))
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, text):
-                FunctionOperator(do_nothing, branch=name).setup(ctx)
-            FunctionOperator(do_nothing, branch=name, residual="full").setup(ctx)
+                FunctionOperator(do_nothing, branch=name, residual="own").setup(ctx)
+            FunctionOperator(do_nothing, branch=name).setup(ctx)
 
     def test_a_branch_that_was_added_without_signal_gen(self):
-        """Its function has always looked after the residual, so it is handed the full one."""
+        for residual in ("own", ["mine"]):
+            fit = blank_fit(self._dir.name)
+            fit.add_branch("mine", ndim=1, priors={0: PRIORS[0]}, operators=[])
+            fit.add_operator(do_nothing, branch="mine", residual=residual)
+            with self.assertRaisesRegex(ValueError, "signal_gen"):
+                fit.prepare()
         fit = blank_fit(self._dir.name)
-        fit.add_branch("mine", ndim=1, priors={0: PRIORS[0]}, operators=[do_nothing])
-        with self.assertLogs("lisatools.globalfit.moves.functionmove", logging.INFO) as logs:
-            run = fit.prepare()
-        self.assertRegex("\n".join(logs.output), "do_nothing.*mine.*no signal_gen.*itself")
-        for _ in run.sample(iterations=1, store=False):
-            pass
-        fit = blank_fit(self._dir.name)
-        fit.add_branch("mine", ndim=1, priors={0: PRIORS[0]}, operators=[])
-        fit.add_operator(do_nothing, branch="mine", residual=["mine"])
-        with self.assertRaisesRegex(ValueError, "signal_gen"):
+        fit.add_operator(do_nothing, residual="own")
+        with self.assertRaisesRegex(ValueError, "no branch"):
             fit.prepare()
 
     def test_one_line_says_what_each_function_gets(self):
@@ -846,7 +1206,7 @@ class ErrorsTest(InAFit):
                           (do_nothing, dict(name="d", branch="line", residual="full")))
         lines = [line for line in logs.output if "nothing_" not in line]
         self.assertEqual(len(lines), 4)
-        for line, text in zip(lines, ("'a'.*of line", "'b'.*of line, pair", "'c'.*second_slot", "'d'.*everything")):
+        for line, text in zip(lines, ("Operator 'a'.*of line", "'b'.*of line, pair", "'c'.*second_slot", "'d'.*everything")):
             self.assertRegex(line, text)
 
     def test_pickle(self):
@@ -867,7 +1227,7 @@ class ReadyMadeSourcesTest(unittest.TestCase):
         fit.add_branch(name, ndim=2, nleaves_max=2, priors=WIDE, signal_gen=line_template, ntemps=3,
                        injection=OTHER, operators=[], sub_state=self.STATES[name][0],
                        sub_backend=self.STATES[name][1])
-        fit.add_operator(function, **{"branch": name, **keywords})
+        fit.add_operator(function, **{"branch": name, "residual": "own", **keywords})
         fit.build()
         self.data = add_to_data(fit, *[line_template(*p) for p in OTHER])
         return fit, fit.prepare()
@@ -974,7 +1334,7 @@ class ReadyMadeSourcesTest(unittest.TestCase):
         fit = blank_fit(folder.name, nwalkers=2)
         fit.add_branch("other", ndim=2, nleaves_max=2, nleaves_min=0, signal_gen=Generator(), operators=[],
                        priors={0: WIDE[0], 1: UniformDistribution(-0.1, 0.1)})
-        fit.add_operator(walk(["other"]), name="walk", branch="other")
+        fit.add_operator(walk(["other"]), name="walk", branch="other", residual="own")
         fit.build()
         data = add_to_data(fit, *[line_template(*p) for p in OTHER])
         run = fit.prepare()
@@ -998,7 +1358,9 @@ class ReadyMadeSourcesTest(unittest.TestCase):
 
 
 class LocalStep(WalkerFanoutMixin, GlobalFitOperator, ErynMove):
-    """The helper in a move that runs on every rank, on the walkers of the rank."""
+    """An operator that runs on every rank, on the walkers of the rank."""
+
+    residual = "own"
 
     def __init__(self, ctx, branch):
         GlobalFitOperator.__init__(self, name="every_rank")
@@ -1010,9 +1372,8 @@ class LocalStep(WalkerFanoutMixin, GlobalFitOperator, ErynMove):
 
     def propose_local(self, model, state):
         new = GFState(state, copy=True)
-        with self.own_residual(model, new, "own"):
-            walk(["line"], size=(0.01, 0.001))(model, new)
-        new.log_like[:] = model.analysis_container_arr.likelihood(complex=False)
+        LocalStep.seen.append(model.own_sources["line"].tolist())
+        walk(["line"], size=(0.01, 0.001))(model, new)
         return new, np.ones(new.log_like.shape)
 
 
@@ -1042,12 +1403,14 @@ class SeveralRanksTest(unittest.TestCase):
             fit = FakeWorld(3, timeout=60.0).run(one_rank)[0]
             return fit, GFHDFBackend(fit.general_info.main_file_path).get_last_sample()
 
-    def test_the_helper_serves_the_walkers_of_each_rank(self):
+    def test_every_rank_has_the_sources_of_its_walkers(self):
+        LocalStep.seen = []
         fit, last = self.run_on_three_ranks(lambda: EveryRank("every_rank"))
         data = fit.general_info.input_data_residual_array
         noise = fit.general_info.sensitivity_backend("test", **fit.general_info.fixed_psd_kwargs)
         coords = last.branches["line"].coords[0, :, 0]
         self.assertEqual(len(coords), 4)
+        self.assertEqual(LocalStep.seen, [[[True]] * 2] * 6)  # two ranks with two walkers each, three times
         self.assertTrue(np.all(np.abs(coords - TRUTH) > 1e-5))  # every walker has moved
         expected = [log_like_by_hand(data.arr - in_domain(line_template(*x), data.settings), noise)
                     for x in coords]
@@ -1055,8 +1418,8 @@ class SeveralRanksTest(unittest.TestCase):
 
     def test_a_function_says_what_to_do(self):
         with self.assertRaisesRegex(RuntimeError, 'every rank.*residual="full"'):
-            self.run_on_three_ranks(lambda: FunctionOperator(do_nothing))
-        self.run_on_three_ranks(lambda: FunctionOperator(do_nothing, residual="full"))
+            self.run_on_three_ranks(lambda: FunctionOperator(do_nothing, residual="own"))
+        self.run_on_three_ranks(lambda: FunctionOperator(do_nothing))
 
 
 # -- does it sample the right distribution? --------------------------------------------------
@@ -1105,8 +1468,8 @@ class PosteriorTest(unittest.TestCase):
         state.log_like = np.zeros((1, nwalkers))
         containers = Containers(DATA, np.array([SHAPE, SHAPE]), state)
         model = SimpleNamespace(analysis_container_arr=containers, random=np.random.RandomState(seed + 1))
-        moves = [FunctionOperator(f, name="f", branch="mine", residual=residual, sync_log_like=False, drift=drift)
-                 for f, residual, *more in operators for drift in (more or ["keep"])]
+        moves = [FunctionOperator(f, name=f"operator {i}", branch="mine", residual=residual, sync_log_like=False,
+                                  drift=(*more, "keep")[0]) for i, (f, residual, *more) in enumerate(operators)]
         out = []
         for _ in range(iterations):
             for move in moves:
@@ -1146,7 +1509,7 @@ class PosteriorTest(unittest.TestCase):
 
     def test_a_choice_that_depends_on_the_parameters(self):
         """Operator 1 moves the positive amplitudes, operator 2 moves both. Operator 1 takes amplitudes
-        below zero and never back, so the result depends on who does more work."""
+        below zero and never back, so the result depends on who does more work. Three remedies."""
         positive = lambda state: state.branches["mine"].coords[..., 0] > 0
         a_little, a_lot = (self.metropolis(0.3), "own"), (self.metropolis(1.2, steps=25), "own")
         some = self.metropolis(1.0, steps=5)
@@ -1156,6 +1519,10 @@ class PosteriorTest(unittest.TestCase):
         # the function may reject the inner steps that leave the selection: then there is nothing to undo
         inside = self.metropolis(1.0, steps=3, stay_inside=lambda x: x > 0)
         check_moments(self, self.chain([(inside, positive), a_little], 6000)[100:], self.mean, self.cov)
+
+        # an operator that keeps what it has had does not need anybody else to bring it back
+        stays = SubBand("mine", 0.0, np.inf, parameter=0)
+        check_moments(self, self.chain([(some, stays), a_little], 6000)[100:], self.mean, self.cov)
 
         wrong = self.chain([(some, positive, "keep"), a_little], 6000)[100:]
         self.assertGreater(errors_off(wrong[..., 0], self.mean[0]), LIMIT)

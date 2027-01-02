@@ -520,7 +520,7 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
             from lisatools.globalfit.stock import erebor
 
             def nudge(model, state):              # an operator
-                aca = model.analysis_container_arr  # the data minus everything: see residual="full"
+                aca = model.analysis_container_arr  # read / adjust the residual
                 return state, None                # (new_state, accepted)
 
             erebor.get_stock_options()            # [(name, description), ...]
@@ -528,7 +528,7 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
             fit.gb.center_freq = 8e-3             # per-branch field
             fit.general.num_iterations = 100      # general field
             print(fit.list_operators())               # [pe] gb_pe: rj_fstat_pe ...
-            fit.add_operator(nudge, branch="gb", residual="full")  # one stage -> lands in gb_pe
+            fit.add_operator(nudge, branch="gb")      # one stage -> lands in gb_pe
             fit.recipe.pop_operator("nudge")          # and out again
             fit.build()                           # heavy stage, on command
             fit.run()                             # MPI: GlobalFit.run_global_fit
@@ -1074,9 +1074,8 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
         ``operator`` is an :class:`~lisatools.globalfit.moves.globalfitmove.Operator`,
         the name of a stock operator, a constructed eryn move, or a plain
         ``fn(model, state) -> (new_state, accepted)`` function (wrapped in a
-        :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`: it is handed the
-        residual in which the sources of ``branch`` are still present, and only changes
-        their parameters). Works before
+        :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator` that
+        only needs to touch ``model.analysis_container_arr``). Works before
         build, after build, and mid-run (a live add starts firing on the next
         iteration). See :meth:`Recipe.add_operator
         <lisatools.globalfit.recipe.Recipe.add_operator>` for placement kwargs
@@ -1088,8 +1087,8 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
             **kwargs: Forwarded to :meth:`Recipe.add_operator
                 <lisatools.globalfit.recipe.Recipe.add_operator>`: ``stage``,
                 ``before`` / ``after`` (operator names) or ``index``, ``name``,
-                ``branch``, ``sync_log_like``, and for a function ``residual``
-                (which sources are still in the residual that it gets) and ``drift``.
+                ``branch``, ``sync_log_like``, and ``residual``, ``drift``, ``stay_open``
+                for an operator that changes several sources together.
 
         Returns:
             Operator: The recipe entry that was added.
@@ -1098,13 +1097,11 @@ class StockGlobalFit(OldMethodNames, GlobalFitSetup):
             .. code-block:: python
 
                 def my_operator(model, state):
-                    x = state.branches["mbh"].coords[0]       # [walker, source, parameter]
-                    for w, walker in enumerate(model.analysis_container_arr):
-                        ...                                   # the black holes are still in it
-                    return state, None                        # with other parameters in x
+                    aca = model.analysis_container_arr
+                    return state, None
 
                 fit = erebor.all_sources(nwalkers=4)   # stage full_pe
-                fit.add_operator(my_operator, stage="full_pe", branch="mbh")
+                fit.add_operator(my_operator, stage="full_pe", branch="gb")
         """
         entry = self.recipe.add_operator(operator, **kwargs)
         self._materialize_live(entry)

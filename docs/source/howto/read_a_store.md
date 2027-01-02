@@ -54,14 +54,18 @@ def line(log10_amp, f_mhz):
 
 def line_operator(model, state):
     accepted = np.zeros(state.log_like.shape, dtype=bool)
-    for w, residual in enumerate(model.analysis_container_arr):    # the line is still in it
+    for w, residual in enumerate(model.analysis_container_arr):
         now = state.branches["line"].coords[0, w, 0]
         new = now + np.array([5e-3, 3e-4]) * model.random.randn(2)
-        change = (residual.calculate_signal_likelihood({"line": new})
-                  - residual.calculate_signal_likelihood({"line": now}))
-        if np.log(model.random.rand()) < change:
+        before = residual.likelihood(complex=False)
+        residual.add_signal_to_data({"line": now.copy()})
+        residual.subtract_signal_from_data({"line": new})
+        if np.log(model.random.rand()) < residual.likelihood(complex=False) - before:
             now[:] = new
             accepted[0, w] = True
+        else:
+            residual.add_signal_to_data({"line": new})
+            residual.subtract_signal_from_data({"line": now.copy()})
     return state, accepted
 
 

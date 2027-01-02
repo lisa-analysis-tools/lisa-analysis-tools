@@ -34,8 +34,7 @@ def sine_template(A, f0, phi0):
 
 
 def sine_move(model, state):
-    """Your proposal. The sine is still in the residuals of ``model.analysis_container_arr``: change
-    its parameters, ``state.branches["sine"].coords[0]``, and lisatools subtracts the new template."""
+    """Your proposal: read model.analysis_container_arr (the residuals), adjust, write back."""
     return state, None
 
 

@@ -102,10 +102,10 @@ level, each with a `setup(ctx)` hook run at materialization; a plain
 `fn(model, state)` function wraps as a `FunctionOperator`, and `fit.add_branch`
 takes plain branch info — no Settings class needed for simple modules, and no
 operator either: `SliceMove` is the default). Operators were called moves before
-2.0.0b1; the old names still work. A function is handed the residual in which its
-own sources are still present (`residual=` of `add_operator`; `OwnResidual` in
-`globalfit/branchview.py`, also `self.own_residual(...)` for a class). In the loop over
-`fit.sample()` the residual is the full one, and `branch_view` is the tool.
+2.0.0b1; the old names still work. An operator gets the data minus everything. `branch_view`
+(`globalfit/branchview.py`) is what it uses to sample one source, or one branch. For a step in several sources
+together, `residual=` of `add_operator` has them put back for the whole call (`OwnResidual` there, `SubBand` in
+`globalfit/subbands.py`).
 `.build()` → `GlobalFitSetup` (formerly `CurrentInfoGlobalFit`, still an alias);
 `GlobalFit(curr, comm).run_global_fit()`, or single-process
 `for model, state in fit.sample(...)` (the generator run mode). `fit.prepare()`

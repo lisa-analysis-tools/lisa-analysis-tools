@@ -27,17 +27,21 @@ Base and combination
     :members:
     :show-inheritance:
 
-The residual with your own sources in it
-++++++++++++++++++++++++++++++++++++++++++++
+Your own sampler for a source
+++++++++++++++++++++++++++++++++++++
 
-A function operator is handed the residual in which its own sources are still present, and a class gets
-it with ``self.own_residual(...)``: :class:`~lisatools.globalfit.branchview.OwnResidual`.
-``branch_view`` does the same for one branch and one walker at a time, also in the loop over
-``fit.sample()``. ``SliceMove`` is built on it and samples a branch that was added
-without an operator. The page :doc:`../howto/three_ways_in` shows how to use them.
+An operator gets the data minus the templates of all sources. ``branch_view`` puts one source back, or one branch, and
+writes the new parameters together with the residual. ``SliceMove`` is built on it and samples a branch that was added
+without an operator. For a step that changes several sources together, ``residual=`` of ``fit.add_operator`` has
+them put back for the whole call (:class:`~lisatools.globalfit.branchview.OwnResidual`).
+The page :doc:`../howto/three_ways_in` shows how to use them.
 
 .. automodule:: lisatools.globalfit.branchview
     :members:
+
+.. automodule:: lisatools.globalfit.subbands
+    :members:
+    :show-inheritance:
 
 .. automodule:: lisatools.globalfit.moves.slicemove
     :members:

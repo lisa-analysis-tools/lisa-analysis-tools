@@ -13,7 +13,7 @@ Usage::
     fit = erebor.blank(nwalkers=4, ntemps=1)
 
     def my_operator(model, state):
-        x = state.branches["line"].coords[0]  # [walker, source, parameter]: change them
+        aca = model.analysis_container_arr   # read residual, adjust, write back
         return state, None
 
     fit.add_branch(

@@ -56,9 +56,7 @@ fit = erebor.blank(nwalkers=4, ntemps=2)      # zero branches, zero data
                                               #  synthetic noise realization)
 
 def my_operator(model, state):
-    x = state.branches["line"].coords[0]      # [walker, source, parameter]: change them
-    for w, walker in enumerate(model.analysis_container_arr):
-        ...                                   # walker.data: the residual with the line still in it
+    aca = model.analysis_container_arr        # the residual
     return state, None                        # or (new_state, accepted)
 
 # branch info + the operator(s) that adjust it, one call — no Settings classes:
@@ -104,23 +102,20 @@ for model, state in run.sample(iterations=100):
     ...
 ```
 
-A function that samples a branch is handed the residual in which the sources of this
-branch are still present, and only changes parameters. lisatools builds the templates from
-the parameters in the state, adds them before the call, and computes the residual again
-afterwards (`OwnResidual` in `globalfit/branchview.py`). `residual=` of `add_operator` says
-which sources stay in: `"own"` (default), a list of branches, a function of the state
-that picks sources, or `"full"`: the data minus everything, and the function does the
-bookkeeping. A class does the same with `with self.own_residual(model, state, [...]):` in its
-`propose`. The ready-made operators do their own bookkeeping.
+The residual is the data minus everything. A function that samples a branch uses
+`branch_view(model, state, "line")` (`globalfit/branchview.py`): it puts one source
+back (`source=i`), or the whole branch, computes a likelihood, and `commit` keeps
+residual and parameters in step. Templates are always built from the newest parameters,
+and those of the other sources are not needed. For a step that changes several sources
+together, `residual=` of `add_operator` has them all put back for the whole call: a list of
+branches, `"own"`, or a function of the state that picks sources (`OwnResidual`). It is the same
+for a function and for a class with `propose`. The how-to page "Three ways in" has the
+full story.
 
-In the loop over `fit.sample()` the residual is the full one. There, and for one branch and
-walker at a time, use `branch_view(model, state, "line")`: the residual without the
-branch, a likelihood, and `commit`, which keeps residual and parameters in step. The
-how-to page "Three ways in" has the full story.
-
-The other bookkeeping the framework owns for a function operator: acceptance normalization
+Bookkeeping the framework owns for a function operator: acceptance normalization
 and re-syncing `state.log_like` from the residual after each call (opt out
-with `sync_log_like=False`). When every branch was added with plain
+with `sync_log_like=False`), so the saved chain stays consistent with whatever
+the function did to the residual buffers. When every branch was added with plain
 branch info, `state.log_prior` is computed too. Note the ACS is per-walker and
 shared across temperature rungs — a function operator sees the cold-chain
 residual set.

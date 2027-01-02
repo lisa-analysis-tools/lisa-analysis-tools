@@ -1,25 +1,26 @@
 """Your own sources in a running fit: :func:`branch_view` and :class:`OwnResidual`.
 
-Every walker has a residual: the data minus the templates of all sources. Whoever samples some of
-the sources works on the residual in which these sources are still present, and has to leave
-behind a residual that matches the new parameters. There are two tools for this bookkeeping.
+Every walker has a residual: the data minus the templates of all sources. It is what the operators share, and
+the parameters in the state are the only record of a source. Whoever samples a source works on
+the residual in which this source is still present, and has to leave behind a residual that matches the new
+parameters. So its template is built from the newest parameters, put back, and the new one is subtracted. There are two
+tools for this bookkeeping.
 
-A function that is given to ``fit.add_operator(function, branch="mine")`` needs neither of them.
-It is called inside an :class:`OwnResidual`, which puts its sources back before the call and computes the
-residual again afterwards, from the parameters that it finds. A class does the same with
+:func:`branch_view` puts back one source, or one branch, of one walker at a time. All others stay subtracted, and
+their templates are not needed. It works in an operator and in the loop over ``fit.sample()``::
+
+    def my_operator(model, state):
+        view = branch_view(model, state, "mine")
+        for w in view.walkers:
+            for i, old in enumerate(view.coords(w)):
+                with view.conditional_residual(w, source=i) as residual:
+                    new = other_code.step(residual, view.noise(w), old)
+                    view.commit(w, new, source=i)
+        return state, None
+
+:class:`OwnResidual` puts back several sources at the same time, for the whole call of an operator that changes
+them together: ``fit.add_operator(my_operator, residual=["mine", "other"])``, and
 :meth:`GlobalFitOperator.own_residual <lisatools.globalfit.moves.globalfitmove.GlobalFitOperator.own_residual>`.
-
-:func:`branch_view` is for one branch and one walker at a time, and it also works in the loop over
-``fit.sample()``, where the residual is the full one::
-
-    view = branch_view(model, state, "mine")
-    for w in view.walkers:
-        with view.conditional_residual(w) as residual:
-            x = other_code.step(residual, view.noise(w), view.coords(w))
-        view.commit(w, x)
-
-Both build every template from the parameters in the state, which are the only record of a source.
-So several operators may change the same source, and one operator several kinds of sources.
 """
 
 from __future__ import annotations
@@ -81,14 +82,29 @@ def _check_walkers(containers, state, branch):
 def _open_work(containers):
     """What is out of the model of the walkers at this moment, noted on their container array.
 
-    ``own``: the :class:`OwnResidual` that is open. ``views``: for each walker the branches with an
-    open view, and what the view did to the residual. ``templates``: ``{(branch, walker): (what it
+    ``own``: the :class:`OwnResidual` that is open. ``out``: ``{walker: {branch: boolean array over the
+    slots}}``, what open views have left out. ``changes``: what they did to the residual for it. ``templates``: ``{(branch, walker): (what it
     was built for, template)}``, the last ones that an :class:`OwnResidual` used. ``undone``:
     ``{operator: (undone steps, steps, when to speak about it)}``. ``warned``: the operators that
-    have been told of sources that are in the residual twice.
+    have been told of sources that are in the residual twice. ``had``: ``{(operator,
+    function that picks): {branch: (who, boolean array)}}``, the sources that each operator had at the end
+    of its last call (``stay_open``).
     """
-    return vars(containers).setdefault(
-        "_open_work", SimpleNamespace(own=None, views={}, templates={}, undone={}, warned=set()))
+    return vars(containers).setdefault("_open_work", SimpleNamespace(
+        own=None, out={}, changes={}, templates={}, undone={}, warned=set(), had={}))
+
+
+def _who(state, branch):
+    """``[walker, slot]``: a number that stays with a source of the cold chain, -1 where there is none.
+
+    It is the slot, as long as the slot is in use at every call. Galactic binaries change their slots and
+    have a number of their own.
+    """
+    alive = state.branches[branch].inds[0]
+    sub_state = (getattr(state, "sub_states", None) or {}).get(branch)
+    if isinstance(sub_state, GBState):
+        return np.where(alive, sub_state.ensure_source_uid()[0], -1)
+    return np.where(alive, np.arange(alive.shape[1]), -1)
 
 
 def branch_view(model, state, branch: str) -> "BranchView":
@@ -155,51 +171,64 @@ class BranchView:
         return self._containers[w].sens_mat
 
     @contextmanager
-    def conditional_residual(self, w: int, copy: bool = False):
-        """The data minus every source except this branch: what this branch has to explain.
+    def conditional_residual(self, w: int, source: int = None, copy: bool = False):
+        """The data minus every source except this branch, or except one source of it.
 
-        For the ``with`` block, the branch's templates are added back to the live residual of
-        walker ``w``, which is a :class:`~lisatools.domains.DomainBase` signal. At the end of the
+        It is what this branch, or this source, has to explain. For the ``with`` block, the templates
+        are added back to the live residual of walker ``w``, which is a
+        :class:`~lisatools.domains.DomainBase` signal. At the end of the
         block, also when your code raises, they are subtracted again: the old ones, or those of
         the last :meth:`commit`. Do not change the live residual yourself.
 
+        For a branch with several sources that you change one after the other, name the ``source``.
+        Then only its own template is built and put back, and the others stay subtracted.
+
         Args:
             w: Walker.
+            source: Which source, a row of :meth:`coords`. Default: all sources of the branch.
             copy: Give a copy in host memory instead, which you may keep and change.
         """
         if copy:
-            with self.conditional_residual(w) as live:
+            with self.conditional_residual(w, source) as live:
                 own = live.with_backend("cpu")
                 if own is live:
                     own = type(live)(live.arr.copy(), live.settings)
             yield own
             return
-        views = _open_work(self._containers).views.setdefault(w, {})
-        if self.branch in views:  # a block inside a block
-            yield self._containers[w].data
-            return
-        changes = self._what_leaves_this_branch_out(w, first=not views)
-        for sign, _, template in changes:
-            self._change_residual(sign, w, template)
-        views[self.branch] = changes
+        work = _open_work(self._containers)
+        before = work.out.get(w)
+        out, changes = self._leave_out(w, self._scope(w, source), before)
+        for change in changes:
+            self._change_residual(change.sign, w, change.built[1])
+        work.out[w] = out
+        work.changes[w] = work.changes.get(w, []) + changes
         try:
             yield self._containers[w].data
         finally:
-            del views[self.branch]
-            for sign, _, template in reversed(changes):
-                self._change_residual(-sign, w, template)
+            if before is None:
+                del work.out[w], work.changes[w]
+            else:
+                work.out[w], work.changes[w] = before, work.changes[w][:-len(changes)]
+            for change in reversed(changes):
+                self._change_residual(-change.sign, w, change.built[1])
 
-    def log_like(self, w: int, coords) -> float:
+    def log_like(self, w: int, coords, source: int = None) -> float:
         """The log-likelihood that walker ``w`` would have with ``coords``; changes nothing.
 
         Faster inside ``with view.conditional_residual(w)``, which spares the rebuilding of
         the present template. ``-inf`` where the template function raises
         :class:`~lisatools.utils.exceptions.WaveformDomainError`.
+
+        Args:
+            w: Walker.
+            coords: The parameters of all sources of the branch, one row per source, or those of
+                the one ``source``.
+            source: Which source, a row of :meth:`coords`. Default: all sources of the branch.
         """
-        with self.conditional_residual(w):
-            rows = self._rows(coords)
+        with self.conditional_residual(w, source):
+            rows = self._rows(coords, source)
             try:
-                template = self._template(w, self._slots(w, len(rows)), rows)
+                template = self._find(w, self._slots(w, len(rows), source), rows)[1]
             except WaveformDomainError:
                 return -np.inf
             self._change_residual(-1, w, template)
@@ -209,108 +238,125 @@ class BranchView:
             finally:
                 self._change_residual(+1, w, template)
 
-    def commit(self, w: int, new_coords) -> None:
+    def commit(self, w: int, new_coords, source: int = None) -> None:
         """Give walker ``w`` new parameters and subtract the new templates from its residual.
 
         Writes the coordinates and the ``inds`` of the cold chain, also in the branch's
         sub-state when it has one. Inside ``with view.conditional_residual(w)`` the residual stays
-        without this branch until the end of the block. The log-likelihood follows from the
+        without these sources until the end of the block. The log-likelihood follows from the
         residual after the operator, or at the next iteration of the loop.
 
         Args:
             w: Walker.
             new_coords: One row per source, shape ``(sources, ndim)``, or ``(ndim,)`` for a
                 single one. The number of sources may differ from before.
+            source: Change this source only, a row of :meth:`coords`. Default: all sources of the branch.
         """
-        rows = self._rows(new_coords)
-        slots = self._slots(w, len(rows))
+        rows = self._rows(new_coords, source)
+        slots = self._slots(w, len(rows), source)
         work = _open_work(self._containers)
         new = self._find(w, slots, rows)  # before any change, because it may raise
-        with self.conditional_residual(w):
+        with self.conditional_residual(w, source):
             self._built = new
-            if (self.branch, w) in work.templates:
+            if source is None and (self.branch, w) in work.templates:
                 work.templates[self.branch, w] = new
             sub_state = _sub_state(self._state, self.branch)
             target = self._state.branches[self.branch] if sub_state is None else sub_state
-            target.inds[0, w] = False
-            target.inds[0, w, slots] = True
+            if source is None:
+                target.inds[0, w] = False
+                target.inds[0, w, slots] = True
             target.coords[0, w, slots] = rows
             if sub_state is not None:
                 sub_state.sync_cold_row(self._state, self.branch)
                 _forget_inner_products(sub_state, (w, slots))
-            for changes in work.views[w].values():
-                for change in changes:
-                    if change[1] == self.branch:  # the new ones are subtracted at the end of the block
-                        change[2] = self._template(w, self._split(w)[0])
+            for change in work.changes[w]:
+                if change.branch == self.branch:  # the new ones are subtracted at the end of the block
+                    change.built = self._find(w, self._alive(w, change.scope))
 
     # -- inside -----------------------------------------------------------------
 
-    def _rows(self, coords) -> np.ndarray:
+    def _rows(self, coords, source=None) -> np.ndarray:
         """``coords`` as ``(sources, ndim)``; raises ``ValueError`` when they do not fit."""
         nleaves_max, ndim = self._state.branches[self.branch].coords.shape[-2:]
         rows = np.atleast_2d(np.array(coords, dtype=float))
         if rows.size == 0:
             rows = rows.reshape(0, ndim)
-        if rows.ndim != 2 or rows.shape[1] != ndim or len(rows) > nleaves_max:
+        most = nleaves_max if source is None else 1
+        if rows.ndim != 2 or rows.shape[1] != ndim or len(rows) > most or (source is not None and len(rows) == 0):
             raise ValueError(
-                f"Branch {self.branch!r} takes at most {nleaves_max} source(s) of {ndim} "
-                f"parameter(s); got an array of shape {np.shape(coords)}."
+                f"Branch {self.branch!r} takes at most {most} source(s) of {ndim} "
+                f"parameter(s)" + (" here" if source is not None else "")
+                + f"; got an array of shape {np.shape(coords)}."
             )
         return rows
 
-    def _slots(self, w: int, number: int) -> np.ndarray:
-        """The slots that ``number`` sources get: those in use, if it is their number."""
-        slots = np.flatnonzero(self._state.branches[self.branch].inds[0, w])
-        return slots if len(slots) == number else np.arange(number)
+    def _alive(self, w: int, scope=True) -> np.ndarray:
+        """The slots that are in use, of those in ``scope`` (a boolean array over the slots)."""
+        return np.flatnonzero(self._state.branches[self.branch].inds[0, w] & scope)
 
-    def _split(self, w: int):
-        """The slots in use: those that may change, and those that an operator has not asked for."""
-        alive = self._state.branches[self.branch].inds[0, w]
-        own = _open_work(self._containers).own
-        others = np.zeros_like(alive) if own is None else own._others[self.branch][w]
-        return np.flatnonzero(alive & ~others), np.flatnonzero(alive & others)
+    def _slots(self, w: int, number: int, source=None) -> np.ndarray:
+        """The slots that ``number`` sources get (those in use, if it is their number), or that of ``source``."""
+        slots = self._alive(w)
+        if source is None:
+            return slots if len(slots) == number else np.arange(number)
+        if not 0 <= source < len(slots):
+            raise IndexError(f"Walker {w} has {len(slots)} source(s) in {self.branch!r}, so there is no source {source}.")
+        return slots[source:source + 1]
 
-    def _what_leaves_this_branch_out(self, w: int, first: bool) -> list:
-        """What to do with the residual, so that exactly the branches with an open view are out.
+    def _scope(self, w: int, source=None) -> np.ndarray:
+        """The slots of the branch, or of one ``source``, as a boolean array."""
+        scope = np.ones(self._state.branches[self.branch].inds.shape[-1], dtype=bool)
+        if source is not None:
+            slot = self._slots(w, 1, source)
+            scope[:] = False
+            scope[slot] = True
+        return scope
 
-        ``[[sign, branch, template], ...]``. The branch is ``None`` where the template cannot change.
-        ``first``: there is no other open view.
+    def _leave_out(self, w: int, scope: np.ndarray, out):
+        """What to do with the residual, so that the sources in ``scope`` are out of the model.
+
+        ``out`` is what is out of it already, by views that are open: ``{branch: scope}``, or ``None`` if there
+        are none. Those stay out, and everything else is in the model: also the sources that an operator
+        has been handed (:class:`OwnResidual`), for as long as the first view is open. Returns the new
+        ``out`` and the changes.
         """
-        own, (mine, others) = _open_work(self._containers).own, self._split(w)
-        if own is None:
-            return [[+1, self.branch, self._template(w, mine)]]
-        changes = [[+1, None, self._template(w, others)]]
-        if not first:  # the first view has taken the operator's sources into the model
-            return changes + [[+1, self.branch, self._template(w, mine)]]
-        for name in own.sources:
-            if name != self.branch:
-                view = BranchView(self._containers, self._state, name)
-                changes.append([-1, name, view._template(w, view._split(w)[0])])
-        return changes
+        work, changes = _open_work(self._containers), []
+        if out is None:
+            out = {}
+            for name in (() if work.own is None else work.own.sources):
+                mine = ~work.own._others[name][w]
+                if name == self.branch:
+                    out[name] = mine & scope
+                    changes.append(self._change(-1, w, mine & ~scope))
+                else:
+                    changes.append(BranchView(self._containers, self._state, name)._change(-1, w, mine))
+        before = out.get(self.branch, np.zeros_like(scope))
+        changes.append(self._change(+1, w, scope & ~before))
+        return {**out, self.branch: scope | before}, changes
+
+    def _change(self, sign: int, w: int, scope: np.ndarray):
+        return SimpleNamespace(sign=sign, branch=self.branch, scope=scope, built=self._find(w, self._alive(w, scope)))
 
     def _device(self, w: int):
         """Context in which the arrays of walker ``w`` are made."""
         c = self._containers
         return device_context(c.xp, None if c.gpus is None else c.gpu_map[w])
 
-    def _template(self, w: int, slots: np.ndarray, rows: np.ndarray = None):
+    def _find(self, w: int, slots: np.ndarray, rows: np.ndarray = None):
         """Sum of the templates of the sources in ``slots``, in the domain of the data.
 
-        ``rows`` are their parameters, by default those of the state. ``None`` without sources.
+        ``rows`` are their parameters, by default those of the state. Returns ``(what it was built for,
+        template)``, the template ``None`` without sources. It is built only if there is none for these parameters.
         """
-        return self._find(w, slots, rows)[1]
-
-    def _find(self, w: int, slots: np.ndarray, rows: np.ndarray = None):
-        """``(what it was built for, template)``, built only if there is none for these parameters."""
         if rows is None:
             rows = self._state.branches[self.branch].coords[0, w][slots]
-        made_for = w, slots.tobytes(), rows.tobytes()
-        kept = _open_work(self._containers).templates.get((self.branch, w), (None, None))
-        for found in (self._built, kept):
-            if found[0] == made_for:
-                return found
+        made_for = self.branch, w, slots.tobytes(), rows.tobytes()
         if len(rows) == 0:
             return made_for, None
+        work = _open_work(self._containers)
+        for found in (self._built, work.templates.get((self.branch, w)), *(c.built for c in work.changes.get(w, []))):
+            if found is not None and found[0] == made_for:
+                return found
         with self._device(w):
             self._built = made_for, self._build(w, slots, rows)
         return self._built
@@ -361,12 +407,12 @@ def check_residual_option(residual, drift="keep"):
     if isinstance(residual, str):
         raise ValueError(
             f'residual={residual!r} is not known. For the sources of one branch write residual=["{residual}"]. '
-            'The other values are "own", "full" (data minus everything), or a function of the state.')
+            'The other values are "full" (data minus everything, the default), "own", or a function of the state.')
     names = list(residual) if isinstance(residual, (list, tuple, set)) else []
     if not names or not all(isinstance(name, str) for name in names):
         raise ValueError(
-            f"residual={residual!r} is not a list of names of branches. Write \"own\", a list like "
-            '["line", "mbh"], a function of the state that picks the sources, or "full" (data minus everything).')
+            f"residual={residual!r} is not a list of names of branches. Write \"full\" (data minus everything, the "
+            'default), "own", a list like ["line", "mbh"], or a function of the state that picks the sources.')
     return list(dict.fromkeys(names))
 
 
@@ -409,24 +455,26 @@ def settle(branch, start, end, picked, again):
         text = (f"your operator changed a source that it did not ask for: branch {branch!r}, walker {walker}, "
                 f"slot(s) {np.flatnonzero(changed[walker]).tolist()}.")
         if np.any(changed & again):
-            text += (" It is in your selection now, and was not when the call began. Change only the sources "
-                     "in model.own_sources.")
+            text += " It is in your selection now, and was not when the call began."
         raise _NotAskedFor(text)
     return inds & ~others, np.any((inds & ~again) != others, axis=-1)
 
 
 class OwnResidual:
-    """The residuals with an operator's own sources still in them, for the length of one call.
+    """The residuals with several of an operator's sources back in them, for the length of one call.
+
+    It is for an operator that changes these sources together. For one source at a time use
+    :func:`branch_view`, which builds no template of the others.
 
     ``with OwnResidual(...)``: lisatools adds the templates of these sources to the residual of every
     walker. Inside the block the residual is yours to change. At the end of the block it is computed
     again: what it was at the start of the block, minus the templates of the parameters that are in
     :attr:`state` then. So you change parameters, and nothing else has to be right.
 
-    You need this class only through
-    :meth:`GlobalFitOperator.own_residual <lisatools.globalfit.moves.globalfitmove.GlobalFitOperator.own_residual>`,
-    and a function does not need it at all: :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`
-    calls it inside such a block.
+    You rarely write this block yourself. ``fit.add_operator(my_operator, residual=...)`` calls your function or class
+    inside of it (:class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`), and
+    :meth:`GlobalFitOperator.own_residual <lisatools.globalfit.moves.globalfitmove.GlobalFitOperator.own_residual>`
+    opens one for a part of ``propose``.
 
     When your code raises, the residuals and the parameters are as before. An error follows if you
     changed a source that you had not asked for.
@@ -441,14 +489,19 @@ class OwnResidual:
         drift (str): What happens when sources have left or entered the selection that a function
             of the state has made. ``"keep"``: nothing, the step is kept. ``"undo"``: the step of that
             walker is undone, see :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`.
+        stay_open (bool): For a function that picks sources: hand over again every source that the operator
+            has had with this function, wherever it is now. So pass the same function object every time. Default:
+            what the attribute ``stay_open`` of the function says, else ``False``.
         keep_templates (bool): Keep the last template of each walker and branch for the next call.
             It saves one template per walker when no one else has changed the parameters, and costs
             the memory of one residual per walker and branch.
         name (str): Name of the operator, for messages.
+        owner: The operator.
 
     Attributes:
         model: The model to use inside: a copy whose ``own_sources`` is :attr:`sources`.
-        sources (dict): ``{branch: boolean array (walkers, sources)}``: what was left in.
+        sources (dict): ``{branch: boolean array (walkers, sources)}``: what was left in. After the block:
+            the operator's sources then, those that were born included.
         state: The state that the block leaves behind. Set it if your step returns another object.
         accepted (np.ndarray): Set it ``[temperature, walker]``, if you have it. Walkers whose step is
             undone get 0.
@@ -463,18 +516,20 @@ class OwnResidual:
         pixels x 8 bytes each in the wavelet domain.
     """
 
-    def __init__(self, model, state, residual, *, branch=None, drift="keep", keep_templates=True,
-                 name="operator"):
+    def __init__(self, model, state, residual, *, branch=None, drift="keep", stay_open=None,
+                 keep_templates=True, name="operator", owner=None):
         residual = check_residual_option(residual, drift)
         if isinstance(residual, str) and residual == "own":
             if branch is None:
                 raise ValueError(
-                    f'{name!r} has no branch, so own_residual(..., "own") does not know its sources. '
-                    "Give the names of the branches: own_residual(model, state, [...]).")
+                    f'{name!r} has no branch, so residual="own" does not know its sources. Give a branch=, or the '
+                    "names of the branches: residual=[...].")
             residual = [branch]
         self.model, self.state, self.accepted, self.sources = model, state, None, {}
-        self._residual, self._branch, self._name = residual, branch, name
+        self._residual, self._branch, self._name, self._owner = residual, branch, name, owner
         self._drift, self._keep = drift, keep_templates
+        self._stay_open = callable(residual) and (
+            getattr(residual, "stay_open", False) if stay_open is None else stay_open)
         self._containers = getattr(model, "analysis_container_arr", None)
 
     def check(self):
@@ -487,11 +542,16 @@ class OwnResidual:
             return self
         containers, state = self._containers, self.state
         work = _open_work(containers)
-        if work.own is not None or any(work.views.values()):
+        self._same = None
+        if work.own is not None and work.own._owner is getattr(self._owner, "gf_service", self):
+            self._check_the_same(work.own, state)
+            self._same = work.own
+            return work.own
+        if work.own is not None or work.out:
             raise RuntimeError(
                 f"{self._name!r} was called inside another operator, or inside a view, that has its "
                 "sources in the residual. Call them one after the other.")
-        picked = self._ask(state)
+        picked = self._with_those_of_before(self._ask(state), state)
         self._start = state
         self._old = {name: (b.coords.copy(), b.inds.copy()) for name, b in state.branches.items()}
         self._old_values = {name: np.array(getattr(state, name)) for name in ("log_like", "log_prior")
@@ -525,6 +585,8 @@ class OwnResidual:
             if kind is None and residual_check_enabled():
                 check_residual(self._containers, self.state)
             return
+        if self._same is not None:
+            return
         self._containers.on_change = None
         for container, _, _ in self._live:
             container.on_change = None
@@ -541,6 +603,17 @@ class OwnResidual:
 
     # -- inside -----------------------------------------------------------------
 
+    def _check_the_same(self, outer, state):
+        """An operator opens the block itself, and lisatools has done it before the call."""
+        mine = self._ask(state)
+        if self._residual is not outer._residual and (
+                set(mine) != set(outer._picked)
+                or not all(np.array_equal(mask, outer._picked[name]) for name, mask in mine.items())):
+            raise RuntimeError(
+                f"{self._name!r} opens own_residual(...) for other sources than those that lisatools has put into the "
+                f"residual before the call: {outer._residual}. Delete the block, or leave residual= out of "
+                "fit.add_operator and keep the block.")
+
     def _watch(self, w, sign):
         """Called before your code adds or subtracts a signal: does it put back what is there already?
 
@@ -555,7 +628,7 @@ class OwnResidual:
                 "%r adds a template to the residual before it has subtracted one. Its own sources are in the "
                 "residual already: lisatools has put them back. If this is one of them, it is there twice now, and "
                 "the operator accepts and rejects the wrong steps, although the residual is right afterwards. "
-                'Delete the line that puts it back, or pass residual="full".', self._name)
+                "Delete the line that puts it back, or leave residual= out of fit.add_operator.", self._name)
         self._untouched.discard(w)
 
     def _ask(self, state) -> dict:
@@ -580,7 +653,7 @@ class OwnResidual:
             if why is not None:
                 raise ValueError(
                     f"{self._name!r} cannot be handed the sources of {name!r}: this branch {why}. Pass "
-                    'residual="full" and subtract and add its templates in your function.')
+                    'residual="full" (the default), and add and subtract its templates in your operator.')
             _check_walkers(self._containers, state, name)
             inds = state.branches[name].inds
             if mask is None:
@@ -597,6 +670,17 @@ class OwnResidual:
                     f"shape {mask.shape}.")
             out[name] = mask.copy()
         return out
+
+    def _with_those_of_before(self, picked, state):
+        """Add the sources that the operator had at the end of its last call, with ``stay_open``."""
+        if self._stay_open:
+            had_before = _open_work(self._containers).had.get((self._name, self._residual), {})
+            for name, (before, had) in had_before.items():
+                now = _who(state, name)
+                mask = picked.setdefault(name, np.zeros(now.shape, dtype=bool))
+                for w in range(len(now)):
+                    mask[w] |= (now[w] >= 0) & np.isin(now[w], before[w][had[w]])
+        return picked
 
     def _mask(self, masks, name):
         """``masks[name]``, or all ``False`` for a branch that is not in it."""
@@ -630,7 +714,7 @@ class OwnResidual:
         """Check what comes out of the block, and make the residuals that match it."""
         try:
             self._let_the_sub_states_follow()
-            again = self._ask(self.state)
+            again = self._with_those_of_before(self._ask(self.state), self.state)
             sources, drifted = {}, np.zeros(len(self._containers), dtype=bool)
             for name, branch in self.state.branches.items():
                 start = tuple(a[0] for a in self._old[name])
@@ -644,12 +728,16 @@ class OwnResidual:
             if callable(self._residual) and self._drift == "undo":
                 self._undo(np.flatnonzero(drifted), sources)
             self._write(self.state, sources)
+            self.sources = sources
+            if self._stay_open:
+                _open_work(self._containers).had[self._name, self._residual] = {
+                    name: (_who(self.state, name), mask) for name, mask in sources.items()}
         except _NotAskedFor as error:
             self._restore()
             raise ValueError(
-                f"{self._name!r}: {error} The residual would not match the parameters. Ask for this source, "
-                'too (residual=["line", ...], or in your function that picks the sources), or pass '
-                'residual="full" and do the bookkeeping in your operator.') from None
+                f"{self._name!r}: {error} model.own_sources says which ones are yours. The residual would not "
+                'match the parameters. Ask for this source, too (residual=["line", ...], or in your function that '
+                'picks the sources), or pass residual="full" and do the bookkeeping in your operator.') from None
         except BaseException:
             self._restore()
             raise
@@ -742,9 +830,9 @@ def check_residual(containers, state) -> None:
             expected = type(live)(to_current_device(xp, data.arr).copy(), live.settings)
             largest = float(xp.max(xp.abs(expected.arr)))
             for view in views:
-                slots = np.flatnonzero(state.branches[view.branch].inds[0, w])
-                if len(slots):
-                    expected.add_signal(view._template(w, slots), sign=-1)
+                template = view._find(w, view._alive(w))[1]
+                if template is not None:
+                    expected.add_signal(template, sign=-1)
             off = float(xp.max(xp.abs(live.arr - expected.arr)))
         if not off <= 1e-8 * largest:
             raise ValueError(
