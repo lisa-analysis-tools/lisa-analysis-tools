@@ -387,19 +387,22 @@ def where(grid, h, ref, t_merge):
                      for a, b in zip(bands[:-1], bands[1:])})
 
 
-def filtered_minus_sampled(h, fine):
-    """What a low-pass filter at half the sampling frequency changes.
+def filtered_minus_sampled(h, fine, edges=(0.5, 0.95)):
+    """What a low-pass filter changes that removes all above half the sampling frequency.
 
-    ``h``: samples that are ``fine`` times as dense. Result: at every ``fine``-th of them.
+    ``h``: samples that are ``fine`` times as dense. Result: at every ``fine``-th of them. The
+    filter is 1 up to ``edges[0]`` of half the sampling frequency and 0 from ``edges[1]`` on.
     """
     n = h.shape[-1] // fine
     x = np.arange(h.shape[-1]) / h.shape[-1]
-    h = h * np.clip(np.minimum(x, 1 - x) / 0.1, 0, 1)
-    low = np.fft.irfft(np.fft.rfft(h, axis=-1)[..., :n // 2 + 1], n=n, axis=-1) / fine
+    h = h * np.sin(0.5 * np.pi * np.clip(np.minimum(x, 1 - x) / 0.1, 0, 1)) ** 2
+    f = np.arange(n // 2 + 1) / (n // 2)
+    keep = np.cos(0.5 * np.pi * np.clip((f - edges[0]) / (edges[1] - edges[0]), 0, 1)) ** 2
+    low = np.fft.irfft(np.fft.rfft(h, axis=-1)[..., :n // 2 + 1] * keep, n=n, axis=-1) / fine
     return low - h[..., ::fine]
 
 
-def aliasing(grid, ref_gen, row, fine=16, hours=4):
+def aliasing(grid, ref_gen, row, fine=32, hours=4, edges=(0.5, 0.95)):
     """Samples of the exact signal, minus samples of the exact signal after a low-pass filter.
 
     What the signal has above half the sampling frequency falls into the band of the analysis when
@@ -410,15 +413,21 @@ def aliasing(grid, ref_gen, row, fine=16, hours=4):
     i0 = min(int(round(row[10] / grid.dt)) - 3 * n // 4, grid.N - n)
     t = i0 * grid.dt + np.arange(n * fine) * grid.dt / fine
     out = np.zeros((3, grid.N))
-    out[:, i0:i0 + n] = -filtered_minus_sampled(ref_gen(t), fine)
+    out[:, i0:i0 + n] = -filtered_minus_sampled(ref_gen(t), fine, edges)
     return grid.white(grid.pixels(out))
 
 
-def a_filtered(grid, row, order=8, fine=16, hours=2):
-    """A with a low-pass filter for h+ and hx: dense samples only in the last two hours."""
+def a_longer(grid, row, order=8, fine=0, hours=2):
+    """A (the generator for all of the data) with zeros after the end of the signal.
+
+    Without them the output stops 500 M after the merger at the barycentre of the solar system. LISA
+    sees the merger up to 500 s later. ``fine``: also with a low-pass filter for h+ and hx, from
+    samples ``fine`` times as dense in the last two hours.
+    """
     from lisatools.domains import place_td_signal_on_grid
     from lisatools.globalfit.stock.erebor import wrappers
 
+    wrappers._MBH_PHENOM_GEN_CACHE.clear()
     gen = wrappers.get_mbh_phenom_wave_gen(
         data_td_settings=grid.td, waveform_t0=T0, dt=grid.dt, orbits=grid.orbits,
         waveform_duration=90 * DAY, response_order=order)
@@ -431,8 +440,9 @@ def a_filtered(grid, row, order=8, fine=16, hours=2):
         t = np.concatenate([t, t[-1] + dt * np.arange(1, n // 4 + 1)])
         h = np.zeros((2, t.size))
         h[0, :plus.size], h[1, :cross.size] = plus, cross
-        dense = np.array(exact.strain(t[-n] + np.arange(n * fine) * dt / fine))
-        h[:, -n:] += filtered_minus_sampled(dense, fine)
+        if fine:
+            dense = np.array(exact.strain(t[-n] + np.arange(n * fine) * dt / fine))
+            h[:, -n:] += filtered_minus_sampled(dense, fine)
         return t, h[0], h[1]
 
     gen.wave_gen = wave_gen
@@ -440,8 +450,11 @@ def a_filtered(grid, row, order=8, fine=16, hours=2):
     return np.asarray(place_td_signal_on_grid(np.asarray(channels), grid.td, times=np.asarray(times)).arr)
 
 
-def b_shifted(grid, row, arrival, scale=48.0, fine=0, hours=4):
+def b_other(grid, row, arrival=None, scale=48.0, fine=0, hours=4):
     """B with its points in time moved to where the merger arrives at LISA, and cut by seconds.
+
+    ``arrival``: seconds from the merger at the barycentre to the merger at LISA. ``None``: the
+    points of BBHx as they are.
 
     ``fine``: and with a low-pass filter around the merger, from samples ``fine`` times as dense.
 
@@ -466,7 +479,11 @@ def b_shifted(grid, row, arrival, scale=48.0, fine=0, hours=4):
     t_in = np.tile(np.concatenate([t, t[-1] + tail]), (n, 1))
     amp = np.concatenate([amp, np.zeros((n, tail.size))], axis=1)
     phase = np.concatenate([phase, np.repeat(phase[:, -1:], tail.size, axis=1)], axis=1)
-    t_eval = t[t > t[0] + 1200.0] + arrival
+    if arrival is None:
+        cut = int(1000 / grid.dt)
+        t_eval = t[cut:-cut]
+    else:
+        t_eval = t[t > t[0] + 1200.0] + arrival
     out = TDTDIonTheFly(np.tile(t_eval, (n, 1)), amp, phase, sampling_frequency=1 / grid.dt, num_sub=n,
                         t_input=t_in, tdi_config=gen.tdi_config, orbits=gen.orbits, force_backend="cpu")(
         np.zeros(n), np.full(n, psi), np.full(n, lon), np.full(n, lat), return_spline=True)
@@ -476,9 +493,9 @@ def b_shifted(grid, row, arrival, scale=48.0, fine=0, hours=4):
     h[:, keep] = np.asarray(out.eval_tdi(now[keep])).sum(axis=0)
     if fine:
         size = int(hours * 3600 / grid.dt)
-        i0 = min(int((tm + arrival) / grid.dt) - 3 * size // 4, grid.N - size)
+        i0 = min(int(tm / grid.dt) - 3 * size // 4, grid.N - size)
         dense = now[i0] + np.arange(size * fine) * grid.dt / fine
-        keep = dense <= t_eval[-1]
+        keep = (dense >= t_eval[0]) & (dense <= t_eval[-1])
         x = np.zeros((3, dense.size))
         x[:, keep] = np.asarray(out.eval_tdi(dense[keep])).sum(axis=0)
         h[:, i0:i0 + size] += filtered_minus_sampled(x, fine)
@@ -555,13 +572,15 @@ def run(args):
         add("A full", grid.white(path.a_full(row)))
         t1 = time.time(); h = path.b_time(row); log(f"B {time.time() - t1:.1f} s")
         add("B", grid.white(grid.pixels(h)))
-        add("B shifted", grid.white(grid.pixels(b_shifted(grid, row, res["arrival"]))))
-        add("A filtered", grid.white(grid.pixels(a_filtered(grid, row))))
-        add("B shifted, filtered", grid.white(grid.pixels(b_shifted(grid, row, res["arrival"], fine=16))))
+        add("A longer", grid.white(grid.pixels(a_longer(grid, row))))
+        add("A longer, filtered", grid.white(grid.pixels(a_longer(grid, row, fine=32))))
+        add("B filtered", grid.white(grid.pixels(b_other(grid, row, fine=32))))
+        add("B shifted", grid.white(grid.pixels(b_other(grid, row, res["arrival"]))))
+        add("B shifted, filtered", grid.white(grid.pixels(b_other(grid, row, res["arrival"], fine=32))))
 
         # the references themselves
         add("unfiltered samples", sampled)
-        add("filter, other numbers", sampled - aliasing(grid, gen, row, fine=32, hours=6), place=False)
+        add("filter, other numbers", sampled - aliasing(grid, gen, row, fine=64, hours=6, edges=(0.6, 0.9)), place=False)
         if args.conventions:
             nested = Reference(row, tables, grid.Tobs + MARGIN, nested=True)
             add("ref nested delays", grid.white(grid.pixels(nested(grid.t))))
@@ -575,7 +594,7 @@ def run(args):
         for scale in args.scales:
             add(f"B scale {scale:g}", grid.white(grid.pixels(b_variant(grid, row, coarse_scale=scale))), place=False)
         for scale in args.shifted:
-            add(f"B shifted, scale {scale:g}", grid.white(grid.pixels(b_shifted(grid, row, res["arrival"], scale))), place=False)
+            add(f"B shifted, filtered, scale {scale:g}", grid.white(grid.pixels(b_other(grid, row, res["arrival"], scale, fine=32))), place=False)
         with open(args.out, "w") as f:
             json.dump(res, f, indent=1)
     log("done")
