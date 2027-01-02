@@ -504,16 +504,20 @@ class OpeningValuesTest(unittest.TestCase):
                    "ll0": np.array([-100.0, -300.0]), "led0": np.array([-10.0, -30.0]),
                    "rep0": np.array([7, 9])}
         booked = {self.X: -99.0, self.Y: -98.0, self.E: 4.0}
+        # the cell in slot 0 has gone from -100 to -189 by its own steps, the one in slot 1 from -300 to -368
+        brought = [booked[self.X if k == 0 else self.Y if k == 1 else self.E] for k in new]
         credit = g._ar_move_cell_ll(
             self.st, np.array(new), np.array(old), np.full(len(labels), self.BARE), np.array(labels),
-            np.array([booked[k] for k in labels]), np.array([11] * len(labels)), np)
+            np.array([booked[k] for k in labels]), np.array(brought), np)
         return {k: v.tolist() for k, v in self.st.items()}, credit.tolist()
 
     def test_two_slots_trade_everything(self):
-        """With ``spec`` alone the credit is short by the jump of the swap."""
-        st, _ = self._move([self.X, self.Y], new=[1, 0], old=[0, 1])
+        """With ``spec`` alone the credit is short by the jump of the swap. Each label
+        is credited what its new cell is worth, and the repeats are those of the cell."""
+        st, credit = self._move([self.X, self.Y], new=[1, 0], old=[0, 1])
         self.assertEqual(st, {"spec": [self.Y, self.X], "ll0": [-300.0, -100.0],
-                              "led0": [-30.0, -10.0], "rep0": [9, 7]})
+                              "led0": [-30.0, -10.0], "rep0": [7, 9]})
+        self.assertEqual(credit, [-10.0 + (-368.0 - -100.0), -30.0 + (-189.0 - -300.0)])
 
     def test_a_swap_with_an_empty_rung_without_a_slot(self):
         """The cell of slot 0 goes to the empty rung. E opened with the empty
@@ -521,8 +525,8 @@ class OpeningValuesTest(unittest.TestCase):
         and its credit is settled at once."""
         st, credit = self._move([self.X, self.E], new=[-1, 0], old=[0, -1])
         self.assertEqual(st, {"spec": [self.E, self.Y], "ll0": [self.BARE, -300.0],
-                              "led0": [4.0, -30.0], "rep0": [11, 9]})
-        self.assertEqual(credit[0], -10.0 + (self.BARE - -100.0))
+                              "led0": [4.0, -30.0], "rep0": [7, 9]})
+        self.assertEqual(credit, [-10.0 + (self.BARE - -100.0), 4.0 + (-189.0 - self.BARE)])
 
     def test_two_empty_rungs_change_nothing(self):
         st, credit = self._move([self.E], new=[-1], old=[-1])

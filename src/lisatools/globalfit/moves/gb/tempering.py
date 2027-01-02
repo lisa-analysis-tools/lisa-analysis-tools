@@ -715,14 +715,15 @@ def _assert_active_slot_labels_unique(scheduler, name, xp):
             "slab.")
 
 
-def _ar_move_cell_ll(st, slot_new, slot_old, bare, labels, booked, reps, xp):
-    """Let every label keep its opening values through a pass; credits of slotless labels.
+def _ar_move_cell_ll(st, slot_new, slot_old, bare, labels, booked, brought, xp):
+    """Let every label keep its opening values through a pass; what each label is credited now.
 
     ``_cell_ll_finalize`` credits ``ll_change_log[spec] = led0 + (lls - ll0)``
     per open slot: what the LABEL was credited when its cell came into the
     buffer, plus the change of its total since then, the jumps of the swaps
-    included. So the opening values (``ll0``, ``led0``, ``rep0``) stay with the
-    label, and the slot whose cell now carries that label takes them over.
+    included. So the opening values (``ll0``, ``led0``) stay with the label, and
+    the slot whose cell now carries that label takes them over. The count of
+    repeats travels with the cell, so its opening value ``rep0`` stays in the slot.
     Every piece of this has been wrong before, and each showed up as a drift
     between the credited and the recomputed likelihood (``[GB_ORTHO_LL]``): a
     slot that was not touched (2026-09-28), a label that moved without its
@@ -733,7 +734,13 @@ def _ar_move_cell_ll(st, slot_new, slot_old, bare, labels, booked, reps, xp):
     all others), so its opening value is known: the total of the empty cell,
     and what the label is credited now. The other way round, a label that is
     left without a slot is worth the empty cell from now on. No later step
-    would credit that, so it is returned here.
+    would credit that, so the value returned here is final for it.
+
+    A label with a slot is credited the jump as well: the total that the steps of
+    the new cell add up to, minus the total that the label opened with.
+    ``_cell_ll_finalize`` replaces this by the measured change, but compares the
+    two first (``[GB_CELL_LL]``). Until January 2027 the jump was missing there, and
+    every cell with an accepted swap gave a warning.
 
     Args:
         st (dict): The cell-ll state, edited in place.
@@ -744,20 +751,22 @@ def _ar_move_cell_ll(st, slot_new, slot_old, bare, labels, booked, reps, xp):
         labels (xp.ndarray): ``(K,)`` the labels.
         booked (xp.ndarray): ``(K,)`` ``ll_change_log`` of each label before
             the pass.
-        reps (xp.ndarray): ``(K,)`` its in-model count before the pass.
+        brought (xp.ndarray): ``(K,)`` ``ll_change_log`` of the label that the
+            new cell had before the pass.
         xp (module): Array module.
 
     Returns:
-        xp.ndarray: ``(K,)`` the credit of each label if an empty cell without
-        a slot has got it; meaningless elsewhere.
+        xp.ndarray: ``(K,)`` the new ``ll_change_log`` of each label.
     """
     had, has = slot_old >= 0, slot_new >= 0
     opened = {key: xp.where(had, st[key][slot_old], other)
-              for key, other in (("ll0", bare), ("led0", booked), ("rep0", reps))}
+              for key, other in (("ll0", bare), ("led0", booked))}
+    # what the cell is worth by its own steps, in the terms of the label it had
+    worth = xp.where(has, st["ll0"][slot_new] + (brought - st["led0"][slot_new]), bare)
     st["spec"][slot_new[has]] = labels[has]
     for key, value in opened.items():
         st[key][slot_new[has]] = value[has]
-    return opened["led0"] + (bare - opened["ll0"])
+    return opened["led0"] + (worth - opened["ll0"])
 
 
 def _vert_all_rung_cached(cols, carrier, occupied, slots, num_bands, nwalkers,
@@ -1792,15 +1801,13 @@ class TemperingMixin:
         credit = None
         if cell_ll_state is not None:
             slot = _ar_slot_of_rung(carrier, ar_slot, slots, xp)
-            slot_new = slot[col, t_old]
             credit = _ar_move_cell_ll(
-                cell_ll_state, slot_new, slot[col, t_new], bare[col], label,
-                ll_change_log[t_new, w, b], prop_counts[1][t_new, w, b], xp)
+                cell_ll_state, slot[col, t_old], slot[col, t_new], bare[col], label,
+                ll_change_log[t_new, w, b], ll_change_log[t_old, w, b], xp)
         for arr in (ll_change_log, prop_counts[1], acc_counts[1]):
             arr[t_new, w, b] = arr[t_old, w, b]
         if credit is not None:
-            ll_change_log[t_new, w, b] = xp.where(
-                slot_new < 0, credit, ll_change_log[t_new, w, b])
+            ll_change_log[t_new, w, b] = credit
         for table in (carrier, cached, occupied, scorable, frozen, ar_slot):
             table[col, t_new] = table[col, t_old]
         if places is not None:
