@@ -48,6 +48,8 @@ import os
 import sys
 import time
 
+from lisatools.utils.env_register import read_env
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -78,8 +80,7 @@ def _any_source():
 
 
 def monitor_rank_enabled(environ=None) -> bool:
-    env = os.environ if environ is None else environ
-    return str(env.get("GF_MONITOR_RANK", "0")).strip() in (
+    return str(read_env("GF_MONITOR_RANK", env=environ)).strip() in (
         "1", "true", "True", "yes", "on")
 
 
@@ -165,7 +166,7 @@ def _due(i, last_built, every):
 
 def _every(environ):
     try:
-        return max(int(float(environ.get("GF_MONITOR_ITER", "") or 1)), 1)
+        return max(int(float(read_env("GF_MONITOR_ITER", env=environ) or 1)), 1)
     except ValueError:
         return 1
 
@@ -189,7 +190,6 @@ def run_monitor_rank(world, *, build=None, environ=None, poll_s=2.0,
     says the run is over: it completes only once every run rank, the saver
     included, has finished.
     """
-    env = os.environ if environ is None else environ
     _configure_logging()
     if hide_gpus:
         # This process needs no GPU. Hide the node's devices before
@@ -205,7 +205,7 @@ def run_monitor_rank(world, *, build=None, environ=None, poll_s=2.0,
     builds = 0
     logger.info("[GF_MONITOR_RANK] rank %d: monitor rank up (GF_MONITOR_ITER="
                 "%d, GF_MONITOR_AFTER_SAVE=%s).", int(world.Get_rank()),
-                _every(env), env.get("GF_MONITOR_AFTER_SAVE", "0"))
+                _every(environ), read_env("GF_MONITOR_AFTER_SAVE", env=environ))
     while True:
         try:
             while world.iprobe(source=src, tag=MONITOR_TAG):
@@ -225,8 +225,8 @@ def run_monitor_rank(world, *, build=None, environ=None, poll_s=2.0,
                 pass
             break
         want = (latest is not None
-                and env.get("GF_MONITOR_AFTER_SAVE", "0") == "1"
-                and _due(latest["saved"], last_built, _every(env)))
+                and read_env("GF_MONITOR_AFTER_SAVE", env=environ) == "1"
+                and _due(latest["saved"], last_built, _every(environ)))
         if not want:
             sleep(poll_s)
             continue

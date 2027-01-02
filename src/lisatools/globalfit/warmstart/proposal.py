@@ -115,6 +115,7 @@ import warnings
 import numpy as np
 
 from ...utils.device import current_device, device_context
+from ...utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -132,8 +133,7 @@ CIRCULAR_COLS = {3: 2.0 * np.pi, 5: np.pi, 6: 2.0 * np.pi}
 # (GB_SIGHET_FOLD_MAX_BYTES). Raise it only with measured headroom: the pair
 # count is n x D x images, and a 6-month run hit 19.7M pairs = 12.8 GB in a
 # single unchunked allocation. See _mixture_logpdf.
-_LOGPDF_MAX_BYTES = int(
-    os.environ.get("GB_WARM_START_LOGPDF_MAX_BYTES", 1 << 30))
+_LOGPDF_MAX_BYTES = int(read_env("GB_WARM_START_LOGPDF_MAX_BYTES"))
 
 # Bytes the candidate-gather stage of the logpdf holds PER (coord, depth)
 # cell before any pair is scored: cand_pos + kk (int64), the win_lo / win_hi
@@ -415,8 +415,7 @@ class WarmStartComponents:
         self.df_col1 = (1.0 / self.tobs if self.basis == "observable"
                         else self.df_mhz)
         if window_df is None:
-            window_df = float(os.environ.get(
-                "GB_WARM_START_F0_WINDOW_DF", str(DEFAULT_F0_WINDOW_DF)))
+            window_df = float(read_env("GB_WARM_START_F0_WINDOW_DF"))
         self.window_df = float(window_df)
         sigma_f0 = np.sqrt(covs[:, 1, 1])
         # SEARCH structure only: the guard keeps every omitted component

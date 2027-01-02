@@ -98,6 +98,7 @@ import sys
 import time
 from logging import getLogger
 from typing import Optional
+from ...utils.env_register import read_env
 
 logger = getLogger(__name__)
 
@@ -204,7 +205,7 @@ def resolve_mojito_path(run_dir=None, explicit=None):
     hit = _mojito_try(explicit)
     if hit:
         return hit, "--mojito"
-    hit = _mojito_try(os.environ.get("MOJITO_INFO_PATH"))
+    hit = _mojito_try(read_env("MOJITO_INFO_PATH"))
     if hit:
         return hit, "MOJITO_INFO_PATH"
     if run_dir:
@@ -212,7 +213,7 @@ def resolve_mojito_path(run_dir=None, explicit=None):
         if hit:
             return hit, "the run's own run_settings.log"
     for name in ("MOJITO_CAT", "MOJITO_DATA_PATH", "MOJITO_CACHE_DIR"):
-        v = os.environ.get(name)
+        v = read_env(name, None)
         if v:
             # MOJITO_CAT may name the catalogue FILE; its tree is two up.
             v = os.path.expanduser(v)
@@ -527,7 +528,7 @@ def build_truth_set(run_dir, extra_argv=()):
     # to the ANALYTIC ephemeris and then died on the catalogue, which is
     # exactly what happened on the cluster (2026-09-27): "env set: NONE".
     _moj, _src = resolve_mojito_path(run_dir=run_dir)
-    _saved = os.environ.get("MOJITO_INFO_PATH")
+    _saved = read_env("MOJITO_INFO_PATH")
     if _moj:
         os.environ["MOJITO_INFO_PATH"] = _moj
         logger.info("build_truth: mojito data from %s (%s)", _moj, _src)
@@ -613,8 +614,8 @@ def build_monitor_in_process(run_dir: str, out_path: str,
     from ._add_info import ENV as _ADD_ENV
 
     argv = [generator_path(), str(run_dir), str(out_path)]
-    saved_argv, saved_env = sys.argv, os.environ.get("MOJITO_INFO_PATH")
-    saved_add = os.environ.get(_ADD_ENV)
+    saved_argv, saved_env = sys.argv, read_env("MOJITO_INFO_PATH")
+    saved_add = read_env(_ADD_ENV, None)
     _moj, _src = resolve_mojito_path(run_dir=run_dir, explicit=mojito)
     sys.argv = argv
     if _moj:
@@ -802,8 +803,7 @@ def build_monitor(run_dir: str, out_path: Optional[str] = None, *,
     # GF_MONITOR_SUBPROCESS=1 is the escape hatch for a caller that wants
     # the ~2.5 GB peak and any matplotlib fault kept out of its own
     # process -- the saver rank is the case that might.
-    _inproc = in_process and os.environ.get(
-        "GF_MONITOR_SUBPROCESS", "0").strip() not in ("1", "true", "yes", "on")
+    _inproc = in_process and read_env("GF_MONITOR_SUBPROCESS").strip() not in ("1", "true", "yes", "on")
     try:
         if _inproc:
             build_monitor_in_process(run_dir, tmp, mojito=_moj, add_info=add_info)

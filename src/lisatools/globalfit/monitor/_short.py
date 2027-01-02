@@ -120,6 +120,7 @@ from typing import Optional
 import numpy as np
 
 from ._png import shrink_png
+from ...utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -951,7 +952,7 @@ def _l1_orbits_from(mojito_tree):
     tree handed over through ``MOJITO_INFO_PATH`` for the duration of the call."""
     from .build_truth import l1_orbits
 
-    saved = os.environ.get("MOJITO_INFO_PATH")
+    saved = read_env("MOJITO_INFO_PATH")
     try:
         if mojito_tree:
             os.environ["MOJITO_INFO_PATH"] = mojito_tree
@@ -1622,8 +1623,8 @@ def build_glance(run_dir: str, *, mojito: Optional[str] = None) -> dict:
         notes.append(f"source table failed: {type(e).__name__}: {_e(e)}")
     _lap("sources")
 
-    show_match = os.environ.get("GF_MONITOR_MATCH_STATS", "1") != "0"
-    thresh = float(os.environ.get("GF_MONITOR_MATCH_MM", "0.8"))
+    show_match = read_env("GF_MONITOR_MATCH_STATS") != "0"
+    thresh = float(read_env("GF_MONITOR_MATCH_MM"))
     ov = None
     ov_note = ""
     if not show_match:

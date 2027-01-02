@@ -183,6 +183,7 @@ import traceback
 import typing
 
 import numpy as np
+from lisatools.utils.env_register import read_env
 
 logger = logging.getLogger(__name__)
 
@@ -1233,8 +1234,7 @@ class WarmSelfHook:
 
 def _parent_warm_start(gb) -> str:
     """The run's parent warm-start npz path ('' when it has none)."""
-    return str(getattr(gb, "warm_start_components", "")
-               or os.environ.get("GB_WARM_START_COMPONENTS", "") or "").strip()
+    return str(getattr(gb, "warm_start_components", "") or read_env("GB_WARM_START_COMPONENTS") or "").strip()
 
 
 def _report_no_warm_start(what: str) -> None:

@@ -76,24 +76,25 @@ import os
 import time
 from logging import getLogger
 from typing import Optional
+from lisatools.utils.env_register import default_of, read_env
 
 logger = getLogger(__name__)
 
 __all__ = ["after_save", "build_products", "MonitorWatchdog"]
 
 
-def _flag(name: str, default: str = "0") -> bool:
-    """``True`` when env ``name`` (or ``default`` when unset) is exactly ``"1"``."""
-    return os.environ.get(name, default) == "1"
+def _flag(name: str) -> bool:
+    """``True`` when env ``name`` (or its default when unset) is exactly ``"1"``."""
+    return read_env(name) == "1"
 
 
-def _num(name: str, default: float) -> float:
-    """Env ``name`` as a float; ``default`` when unset or empty (warned when unparsable)."""
+def _num(name: str) -> float:
+    """Env ``name`` as a float; its default when unset or empty (warned when unparsable)."""
     try:
-        return float(os.environ.get(name, "") or default)
+        return float(read_env(name, "") or default_of(name))
     except ValueError:
-        logger.warning("%s is not a number; using %s", name, default)
-        return default
+        logger.warning("%s is not a number; using %s", name, default_of(name))
+        return default_of(name)
 
 
 class MonitorWatchdog:
@@ -154,7 +155,7 @@ class MonitorWatchdog:
             return False
         if not _flag("GF_MONITOR_AFTER_SAVE"):
             return False
-        every = max(int(_num("GF_MONITOR_ITER", 1)), 1)
+        every = max(int(_num("GF_MONITOR_ITER")), 1)
         return i > 0 and (i % every) == 0
 
     # -- the report ----------------------------------------------------
@@ -175,7 +176,7 @@ class MonitorWatchdog:
         self.builds += 1
         self.total_build_s += elapsed
         frac = (elapsed / self.save_interval) if self.save_interval else None
-        warn_frac = _num("GF_MONITOR_WARN_FRAC", 0.25)
+        warn_frac = _num("GF_MONITOR_WARN_FRAC")
 
         if dropped_delta > 0:
             self.disabled_reason = (
@@ -315,8 +316,8 @@ def build_products(run_dir, watchdog=None):
 
             seconds = build_products("/data/gf_prod_9mo_v9")
     """
-    out = os.environ.get("GF_MONITOR_OUT")
-    timeout = _num("GF_MONITOR_TIMEOUT", 1800.0)
+    out = read_env("GF_MONITOR_OUT")
+    timeout = _num("GF_MONITOR_TIMEOUT")
 
     # TAR-ONLY MODE (GF_MONITOR_PAGE=0). The two products cost very
     # different amounts: the tar is an extract plus a gzip, the page is a
@@ -325,8 +326,8 @@ def build_products(run_dir, watchdog=None):
     # `python -m lisatools.globalfit.monitor.from_tar SNAP.tar.gz` is the
     # cheap way to keep per-iteration snapshots; GF_MONITOR_SNAPSHOT can
     # likewise turn the tar off while keeping the page.
-    _want_page = _flag("GF_MONITOR_PAGE", "1")
-    _want_snap = _flag("GF_MONITOR_SNAPSHOT", "1")
+    _want_page = _flag("GF_MONITOR_PAGE")
+    _want_snap = _flag("GF_MONITOR_SNAPSHOT")
     if not _want_page and not _want_snap:
         # Not an error, but it is certainly not what anyone meant: the
         # hook is armed and would produce nothing at all.
