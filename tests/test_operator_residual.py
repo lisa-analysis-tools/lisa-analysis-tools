@@ -367,6 +367,8 @@ class ResidualTest(InAFit):
             for name in ("later", "removes_a_glitch"):
                 with self.assertRaisesRegex(ValueError, "walker 0 .*by hand"):
                     self.call(name)
+        with mock.patch.dict(os.environ, GF_RESIDUAL_CHECK="0.999"):  # so much is allowed
+            self.call("later")
 
     def test_a_new_state_may_come_back(self):
         def copies(model, state):

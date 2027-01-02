@@ -477,7 +477,8 @@ and a restart begins at the starting points.
 
 1. The residual of every walker matches the parameters you return. The view takes care of it, or lisatools if you
    pass `residual=`. To see that all is well, run a few iterations with `GF_RESIDUAL_CHECK=1` in the environment: then every
-   residual is compared with the data minus all templates after each call, which is slow.
+   residual is compared with the data minus all templates after each call, which is slow. Beside the ready-made operators
+   of black holes, write `GF_RESIDUAL_CHECK=1e-5`: their templates are made in a faster way and differ by a few millionths.
 2. You change the sources that you have put back, and no others.
 3. A step leaves the posterior unchanged, as in any Markov chain. A sampler that keeps adapting,
    or that remembers things between calls, is yours to justify. What it remembers is also lost

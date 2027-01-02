@@ -802,8 +802,8 @@ def _with_own_sources(model, sources):
 
 
 def residual_check_enabled() -> bool:
-    """Whether the residuals are computed again after every function operator, to compare (``GF_RESIDUAL_CHECK=1``)."""
-    return os.environ.get("GF_RESIDUAL_CHECK", "0") == "1"
+    """Whether the residuals are computed again after every function operator, to compare (``GF_RESIDUAL_CHECK``)."""
+    return os.environ.get("GF_RESIDUAL_CHECK", "0") != "0"
 
 
 def check_residual(containers, state) -> None:
@@ -813,9 +813,15 @@ def check_residual(containers, state) -> None:
     operator. It says nothing when the templates of a branch cannot be built here, and a signal that
     you have subtracted by hand counts as a difference.
 
+    The ready-made operators of black holes subtract templates that are made in a faster way, and slightly different. Beside
+    them, allow for it: ``GF_RESIDUAL_CHECK=1e-5``.
+
     Raises:
-        ValueError: A residual differs by more than 1e-8 of the largest number in the data.
+        ValueError: A residual differs by more than 1e-8 of the largest number in the data, or by more than the
+            number in ``GF_RESIDUAL_CHECK``, if it is not 1.
     """
+    allowed = float(os.environ.get("GF_RESIDUAL_CHECK", "1"))
+    allowed = allowed if 0 < allowed < 1 else 1e-8
     names = [name for name, b in state.branches.items() if name not in NOISE_BRANCHES and b.inds[0].any()]
     unknown = [name for name in names if _why_not(containers, state, name) is not None]
     if unknown:
@@ -834,8 +840,8 @@ def check_residual(containers, state) -> None:
                 if template is not None:
                     expected.add_signal(template, sign=-1)
             off = float(xp.max(xp.abs(live.arr - expected.arr)))
-        if not off <= 1e-8 * largest:
+        if not off <= allowed * largest:
             raise ValueError(
                 f"The residual of walker {w} does not match the parameters: it differs from the data minus "
                 f"all templates by {off:.3g}, and the largest number in the data is {largest:.3g}. "
-                "A signal that was subtracted by hand counts, too (GF_RESIDUAL_CHECK=1).")
+                "A signal that was subtracted by hand counts, too. To allow more: GF_RESIDUAL_CHECK=1e-5.")
