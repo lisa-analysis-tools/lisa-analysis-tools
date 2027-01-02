@@ -58,7 +58,7 @@ HERE = {
     "FullGaussianMixtureModel", "ColumnPermutedProposal",
 }
 NOT_A_BIRTH = {
-    "_Start": "places the first sample of a single-walker fit",
+    "StartValue": "places the first sample of a block",
     "GMMFit": "a fit whose mixture goes into FullGaussianMixtureModel",
     "BaseSourcePrior": "a container of other priors", "_GPUPriorWrapper": "a container of other priors",
     "LogUniformLinear": "prior of the black hole mergers and the EMRIs, whose number is fixed",

@@ -343,7 +343,8 @@ class SampledNoiseTest(FitTest):
                 np.testing.assert_allclose(seen[w], container.sens_mat.sens_mat, rtol=1e-12)
                 template = held[w].template.arr
                 off = np.abs(container.data.arr + template - data).max()
-                self.assertLess(off, 1e-9 * np.abs(template).max())
+                self.assertLess(off, 1e-12 * np.abs(data).max())       # rounding
+                self.assertGreater(np.abs(template).max(), 1e-9 * np.abs(data).max())
             seen.clear()
         after = self.rows(state)
         self.assertEqual(len(set(after["sine"][:, 0])), 4)
