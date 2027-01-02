@@ -46,7 +46,7 @@ from gpubackendtools import wrapper
         
 import time
 import h5py
-from .directresponse import ecliptic_to_icrs, warn_deprecated_frame_conversion
+from .directresponse import _check_orbits, ecliptic_to_icrs, warn_deprecated_frame_conversion
 
 try:
     import cupy as cp
@@ -224,15 +224,16 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
             (:class:`~lisatools.detector.EqualArmlengthOrbits`). Default the
             :class:`~lisatools.detector.EqualArmlengthOrbits` class; the global
             fit passes the unequal-arm mojito orbits.
-        tdi_chan (str, optional): Stored as ``tdi_chan`` only; the channels
-            returned are always the configuration's X, Y, Z. Default ``"XYZ"``.
+        tdi_chan (str, optional): Must be ``"XYZ"``, the channels that come out.
+            :func:`lisatools.utils.utility.AET` makes A, E and T of them.
         force_backend (str, optional): Backend name (``"cpu"``,
             ``"cuda12x"``, ``"cuda13x"``, ``"jax"``, ...). Default ``None``
             (first available of :meth:`supported_backends`).
 
     Raises:
         ValueError: ``tdi_config`` is neither ``None``, a string nor a
-            :class:`~lisatools.response.tdiconfig.TDIConfig`.
+            :class:`~lisatools.response.tdiconfig.TDIConfig`, or ``tdi_chan`` is not ``"XYZ"``.
+        TypeError: ``orbits`` are no orbits.
 
     Attributes:
         cpp_orbits (object): Backend ``OrbitsWrap`` of the configured orbits.
@@ -259,6 +260,9 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
         self.num_sub = num_sub
 
         # setup TDI information
+        if tdi_chan != "XYZ":
+            raise ValueError(f"TDI on the fly gives the channels X, Y and Z (tdi_chan='XYZ'); got {tdi_chan!r}. "
+                             "lisatools.utils.utility.AET(X, Y, Z) makes A, E and T.")
         self.tdi_chan = tdi_chan
         super().__init__(force_backend=force_backend)
 
@@ -281,7 +285,8 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
         elif isinstance(tdi_config, str):
             tdi_config = TDIConfig(tdi_config)
         elif not isinstance(tdi_config, TDIConfig):
-            raise ValueError("TDI Config needs to be a string or an instnace of TDIConfig.")
+            raise ValueError("tdi_config must be '1st generation', '2nd generation' or a TDIConfig; got "
+                             f"{type(tdi_config).__name__}.")
         self._tdi_config = tdi_config
 
         self.cpp_tdi_config = self.backend.TDIConfigWrap(*self._tdi_config.pytdiconfig_args)
@@ -302,12 +307,12 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
         if orbits is None:
             orbits = EqualArmlengthOrbits()
         
-        elif not isinstance(orbits, Orbits) and issubclass(orbits, Orbits):
+        elif isinstance(orbits, type) and issubclass(orbits, Orbits):
             # assumed default arguments if not initialized as input
             orbits = orbits()
 
         else:
-            assert isinstance(orbits, Orbits)
+            _check_orbits(orbits)
 
         # Reuses an identically-configured Orbits instead of re-splining the
         # orbit tables on every waveform call. See _get_configured_orbits.
@@ -336,6 +341,16 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
         # JAX backend in fastlisaresponse.jax via force_backend='jax'.
         return [cls._BACKEND_PREFIX + "_" + _tmp for _tmp in cls.GPU_RECOMMENDED_WITH_JAX()]
 
+    def _check_sizes(self, params, names: str) -> None:
+        """A ``ValueError`` unless each source has a value of each parameter, and a row of times."""
+        sources, num = self.num_sub, len(names.split(", "))
+        if len(params) != num * sources:
+            raise ValueError(f"num_sub = {sources}: {names} must have {sources} value(s) each; got "
+                             f"{len(params) / num:g} on average.")
+        if int(np.prod(self.t_arr.shape)) != self.N * sources:
+            raise ValueError(f"num_sub = {sources}: the times t must have one row, or one for each source; got "
+                             f"{self.t_arr.shape[0]}.")
+
     def __call__(self, inc, psi, lam, beta, return_spline: bool =False) -> TDIOutput:
         """Run the subclass kernel (``wave_gen``) for ``num_sub`` sources.
 
@@ -360,13 +375,12 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
         
         params = self.xp.asarray([inc, psi, lam, beta]).T.flatten().copy()
 
-        assert len(params) == 4 * self.num_sub
+        self._check_sizes(params, "inc, psi, lam, beta")
 
         tdi_channels_arr = self.xp.zeros((self.N * self.tdi_config.nchannels * self.num_sub), dtype=complex)
         tdi_amp = self.xp.zeros((self.N * self.tdi_config.nchannels * self.num_sub), dtype=float)
         tdi_phase = self.xp.zeros((self.N * self.tdi_config.nchannels * self.num_sub), dtype=float)
         phase_ref = self.xp.zeros((self.N * self.num_sub), dtype=float)
-        assert int(np.prod(self.t_arr.shape)) == self.N * self.num_sub
 
         _wg = self.wave_gen
         with _stage("4b_run_wave_tdi_kernel"):
@@ -403,6 +417,16 @@ class TDIonTheFly(LISAToolsParallelModule, Citable):
         return tdi_output
 
 
+def _check_samples(amp, **others) -> None:
+    """A ``TypeError`` unless ``others`` are arrays of the library of ``amp`` (NumPy or CuPy)."""
+    kind = np.ndarray if isinstance(amp, np.ndarray) else cp.ndarray
+    wrong = [f"{name} is {'missing' if value is None else type(value).__name__}"
+             for name, value in others.items() if not isinstance(value, kind)]
+    if wrong:
+        raise TypeError(f"amp is an array of {kind.__module__}, so {', '.join(others)} have to be, too; "
+                        f"{', '.join(wrong)}. (t_input has the times of the samples of amp.)")
+
+
 # Knot-spacing codes of the C++ cubic splines (``FDTDIonTheFly.spline_type``).
 CUBIC_SPLINE_LINEAR_SPACING = 1
 CUBIC_SPLINE_LOG10_SPACING = 2
@@ -436,7 +460,7 @@ class TDTDIonTheFly(TDIonTheFly):
             ``orbits``, ``force_backend``, ...).
 
     Raises:
-        AssertionError: Mixed numpy / cupy inputs, or a missing ``t_input``.
+        TypeError: Mixed numpy / cupy inputs, or a missing ``t_input``.
         NotImplementedError: Spline-object inputs.
         ValueError: Any other input type.
 
@@ -466,13 +490,8 @@ class TDTDIonTheFly(TDIonTheFly):
         self.amp_input = amp
 
         if isinstance(amp, np.ndarray) or isinstance(amp, cp.ndarray):
-            if isinstance(amp, np.ndarray):
-                assert isinstance(phase, np.ndarray) and isinstance(t, np.ndarray)
-                assert t_input is not None and isinstance(t_input, np.ndarray)
-            else:
-                assert isinstance(phase, cp.ndarray) and isinstance(t, cp.ndarray)
-                assert t_input is not None and isinstance(t_input, cp.ndarray)
-            
+            _check_samples(amp, phase=phase, t=t, t_input=t_input)
+
             self.spline_length = len(phase)
 
             t_input = self.xp.atleast_2d(self.xp.asarray(t_input))
@@ -540,6 +559,9 @@ class TDTDIonTheFly(TDIonTheFly):
         )
     
 
+_ONLY_XYZ = "The output has the channels X, Y and Z. lisatools.utils.utility.AET(X, Y, Z) makes A, E and T."
+
+
 class TDIOutput(LISAToolsParallelModule):
     """Amplitude / phase representation of TDI-on-the-fly channels.
 
@@ -578,7 +600,8 @@ class TDIOutput(LISAToolsParallelModule):
         
     def _get_spl(self, key: str) -> CubicSpline:
         """Return the spline stored under ``key`` (requires ``fill_splines``)."""
-        assert self.fill_splines
+        if not self.fill_splines:
+            raise ValueError("This output was made without splines. Call the generator with return_spline=True.")
         return self._splines[key]
     
     @property
@@ -702,27 +725,27 @@ class TDIOutput(LISAToolsParallelModule):
     @property
     def Aamp(self):
         """Not implemented (A/E/T channels are not provided); raises ``NotImplementedError``."""
-        raise NotImplementedError
+        raise NotImplementedError(_ONLY_XYZ)
     @property
     def Aphase(self):
         """Not implemented; raises ``NotImplementedError``."""
-        raise NotImplementedError
+        raise NotImplementedError(_ONLY_XYZ)
     @property
     def Eamp(self):
         """Not implemented; raises ``NotImplementedError``."""
-        raise NotImplementedError
+        raise NotImplementedError(_ONLY_XYZ)
     @property
     def Ephase(self):
         """Not implemented; raises ``NotImplementedError``."""
-        raise NotImplementedError
+        raise NotImplementedError(_ONLY_XYZ)
     @property
     def Tamp(self):
         """Not implemented; raises ``NotImplementedError``."""
-        raise NotImplementedError
+        raise NotImplementedError(_ONLY_XYZ)
     @property
     def Tphase(self):
         """Not implemented; raises ``NotImplementedError``."""
-        raise NotImplementedError
+        raise NotImplementedError(_ONLY_XYZ)
     
     def eval_spline_vals(self, x_new: np.ndarray, **kwargs) -> np.ndarray:
         """Evaluate the amplitude, phase and reference-phase splines at ``x_new``.
@@ -753,7 +776,7 @@ class TDIOutput(LISAToolsParallelModule):
     
     def eval_tdi(self, x_new: np.ndarray, **kwargs) -> np.ndarray:
         """Evaluate the channels at ``x_new`` (implemented by the TD / FD subclasses)."""
-        raise NotImplementedError
+        raise NotImplementedError("Use TDTDIOutput (a grid in time) or FDTDIOutput (in frequency).")
     
 class TDTDIOutput(TDIOutput):
     """Time-domain :class:`TDIOutput`: ``x`` is the time grid [s].
@@ -842,7 +865,7 @@ class FDTDIonTheFly(TDIonTheFly):
         **kwargs: Forwarded to :class:`TDIonTheFly`.
 
     Raises:
-        AssertionError: Mixed numpy / cupy inputs or a missing ``t_input``.
+        TypeError: Mixed numpy / cupy inputs or a missing ``t_input``.
         NotImplementedError: scipy ``CubicSpline`` inputs.
         ValueError: Any other input type.
     """
@@ -864,13 +887,8 @@ class FDTDIonTheFly(TDIonTheFly):
         self.phase_ref = phase_ref
         
         if isinstance(amp, np.ndarray) or isinstance(amp, cp.ndarray):
-            if isinstance(amp, np.ndarray):
-                assert isinstance(freq, np.ndarray) and isinstance(t, np.ndarray)
-                assert t_input is not None and isinstance(t_input, np.ndarray)
-            else:
-                assert isinstance(freq, cp.ndarray) and isinstance(t, cp.ndarray)
-                assert t_input is not None and isinstance(t_input, cp.ndarray)
-            
+            _check_samples(amp, freq=freq, t=t, t_input=t_input)
+
             self.spline_length = len(freq)
 
             t_input = self.xp.atleast_2d(self.xp.asarray(t_input))
@@ -890,7 +908,8 @@ class FDTDIonTheFly(TDIonTheFly):
             raise NotImplementedError("Give amp and freq as arrays, and their times as t_input, not as splines of scipy.")
 
         elif isinstance(amp, CubicSplineInterpolant):
-            assert isinstance(freq, CubicSplineInterpolant)
+            if not isinstance(freq, CubicSplineInterpolant):
+                raise TypeError(f"amp is a CubicSplineInterpolant, so freq has to be one, too; got {type(freq).__name__}.")
             # f = freq.y, t = freq.x
 
         else:
@@ -923,8 +942,9 @@ class FDTDIonTheFly(TDIonTheFly):
     
     @spline_type.setter
     def spline_type(self, spline_type: int):
-        assert isinstance(spline_type, int)
-        assert spline_type in [CUBIC_SPLINE_LINEAR_SPACING, CUBIC_SPLINE_LOG10_SPACING, CUBIC_SPLINE_GENERAL_SPACING]
+        codes = (CUBIC_SPLINE_LINEAR_SPACING, CUBIC_SPLINE_LOG10_SPACING, CUBIC_SPLINE_GENERAL_SPACING)
+        if spline_type not in codes:
+            raise ValueError(f"spline_type must be one of {codes} (linear, log10, general spacing); got {spline_type!r}.")
         self._spline_type = spline_type
     
     def from_tdi_output(self, tdi_output: TDIOutput, fill_splines: Optional[bool] = False) -> FDTDIOutput:
@@ -1209,7 +1229,7 @@ class GBTDIonTheFly(TDIonTheFly):
             lam, beta = ecliptic_to_icrs(lam, beta)
         params = self.xp.asarray([amp, f0, fdot0, fddot0, phi0, inc, psi, lam, beta]).T.flatten().copy()
 
-        assert len(params) == 9 * self.num_sub
+        self._check_sizes(params, "amp, f0, fdot0, fddot0, phi0, inc, psi, lam, beta")
         reshape_shape = (self.num_sub, self.tdi_config.nchannels, self.N)
 
         # The JAX backend exposes a pure-functional wave_gen.run_wave_tdi
@@ -1243,7 +1263,6 @@ class GBTDIonTheFly(TDIonTheFly):
         tdi_amp = self.xp.zeros((self.N * self.tdi_config.nchannels * self.num_sub), dtype=float)
         tdi_phase = self.xp.zeros((self.N * self.tdi_config.nchannels * self.num_sub), dtype=float)
         phase_ref = self.xp.zeros((self.N * self.num_sub), dtype=float)
-        assert int(np.prod(self.t_arr.shape)) == self.N * self.num_sub
 
         self.wave_gen.run_wave_tdi_wrap(
             tdi_channels_arr,
@@ -1352,7 +1371,7 @@ class SOBBHTDIonTheFly(TDIonTheFly):
             lam, beta = ecliptic_to_icrs(lam, beta)
         params = self.xp.asarray([m1, m2, s1, s2, distance, f_low, phi_c, inc, psi, lam, beta]).T.flatten().copy()
 
-        assert len(params) == 11 * self.num_sub
+        self._check_sizes(params, "m1, m2, s1, s2, distance, f_low, phi_c, inc, psi, lam, beta")
         reshape_shape = (self.num_sub, self.tdi_config.nchannels, self.N)
 
         # JAX branch: functional wave_gen.run_wave_tdi (see GBTDIonTheFly).
@@ -1376,7 +1395,6 @@ class SOBBHTDIonTheFly(TDIonTheFly):
         tdi_amp = self.xp.zeros((self.N * self.tdi_config.nchannels * self.num_sub), dtype=float)
         tdi_phase = self.xp.zeros((self.N * self.tdi_config.nchannels * self.num_sub), dtype=float)
         phase_ref = self.xp.zeros((self.N * self.num_sub), dtype=float)
-        assert int(np.prod(self.t_arr.shape)) == self.N * self.num_sub
 
         self.wave_gen.run_wave_tdi_wrap(
             tdi_channels_arr,

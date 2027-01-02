@@ -25,10 +25,25 @@ import h5py
 
 from scipy.interpolate import CubicSpline
 
-from lisatools.detector import EqualArmlengthOrbits, Orbits
+from lisatools.detector import LINKS, EqualArmlengthOrbits, Orbits
 from lisatools.utils.utility import AET
 
 from ..utils.parallelbase import LISAToolsParallelModule
+
+
+def _check_term(term) -> None:
+    """A ``ValueError`` unless ``term`` is one term of a TDI combination, as :class:`TDIConfig` describes it."""
+    wrong = None
+    if not isinstance(term, dict) or not {"link", "links_for_delay", "sign"} <= set(term):
+        wrong = "it has to be a dictionary with 'link', 'links_for_delay' and 'sign'"
+    elif not set([term["link"], *term["links_for_delay"]]) <= set(LINKS):
+        wrong = f"the links are {LINKS}"
+    elif term["sign"] not in (1, -1):
+        wrong = "the sign is 1 or -1"
+    elif term.get("type", "delay") != "delay":
+        wrong = "all terms are delays, there are no advances"
+    if wrong:
+        raise ValueError(f"Wrong term in the TDI combination, {term!r}: {wrong}.")
 
 
 class TDIConfig(LISAToolsParallelModule):
@@ -51,18 +66,20 @@ class TDIConfig(LISAToolsParallelModule):
             ``"link"`` (int) is the link index (12, 21, 13, 31, 23, 32) of the
             projection :math:`y_{ij}`; ``"links_for_delay"`` (list of int) the
             links whose delays are applied, in order (empty for none);
-            ``"sign"`` (``+1`` or ``-1``) the sign of the term. Any other key
-            (e.g. a ``"type"``) is ignored: every term is a delay. Required
+            ``"sign"`` (``+1`` or ``-1``) the sign of the term. Every term is a delay: a
+            ``"type"`` may be given, and has to be ``"delay"``. Required
             (no default).
         force_backend: Backend name (``"cpu"``, ``"cuda12x"``, ``"cuda13x"``,
             ...; prefixed with ``"lisatools_"`` when needed). ``None``
             (default) takes the first available backend.
 
     Raises:
-        ValueError: ``tdi`` is neither a supported string nor a list.
+        ValueError: ``tdi`` is neither a supported string nor a list, or a term of the list is not
+            as above.
 
     Attributes:
         nchannels (int): ``3``.
+        generation (int or None): ``1`` or ``2``; ``None`` for a list of terms.
         num_units (int): Number of (channel, term) units, ``3 * len(terms)``.
         tdi_base_links (xp.ndarray): ``(num_units,)`` int32 projected link per unit.
         tdi_link_combinations (xp.ndarray): int32 delay links, units
@@ -88,6 +105,8 @@ class TDIConfig(LISAToolsParallelModule):
         6
     """
 
+    generation: Optional[int] = None
+
     @classmethod
     def supported_backends(cls):
         """Return the backend names this class can run on, in preference order.
@@ -105,6 +124,7 @@ class TDIConfig(LISAToolsParallelModule):
 
         # setup the actual TDI combination
         if tdi in ["1st generation", "2nd generation"]:
+            self.generation = 1 if tdi == "1st generation" else 2
             # tdi 1.0
             tdi_combinations = [
                 {"link": 13, "links_for_delay": [], "sign": +1},
@@ -148,10 +168,13 @@ class TDIConfig(LISAToolsParallelModule):
 
         elif isinstance(tdi, list):
             tdi_combinations = tdi
+            for term in tdi:
+                _check_term(term)
 
         else:
             raise ValueError(
-                "tdi kwarg should be '1st generation', '2nd generation', or a list with a specific tdi combination."
+                "tdi kwarg should be '1st generation', '2nd generation', or a list with a specific tdi combination; "
+                f"got {tdi!r}."
             )
         
         self.tdi_combinations = tdi_combinations

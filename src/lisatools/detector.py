@@ -182,7 +182,8 @@ class Orbits(LISAToolsParallelModule, ABC):
             ``tcb/ltt`` datasets plus ``size`` / ``dt`` attributes). A path that does not
             exist is looked up in the packaged ``orbit_files/`` directory (and fetched from
             GitHub when missing there).
-        armlength: Nominal armlength in metres; must be a ``float``. Default ``2.5e9``.
+        armlength: Nominal armlength in metres; must be a ``float``. Default ``2.5e9``. It does not change
+            the arms, which are those of the file; a value that is not theirs gives a warning.
         force_backend: Backend name (``"cpu"``, ``"cuda12x"``, ``"cuda"``, ``"gpu"``, ...),
             see :class:`~lisatools.utils.parallelbase.LISAToolsParallelModule`. ``None``
             picks the first available of ``cuda13x``, ``cuda12x``, ``cuda11x``, ``cpu``.
@@ -336,11 +337,10 @@ class Orbits(LISAToolsParallelModule, ABC):
         """armlength setter."""
 
         if isinstance(armlength, float):
-            # TODO: put error check that it is close
             self._armlength = armlength
 
         else:
-            raise ValueError("armlength must be float.")
+            raise ValueError(f"armlength must be a float, in metres; got {armlength!r}.")
 
     @property
     def LINKS(self) -> List[int]:
@@ -368,6 +368,11 @@ class Orbits(LISAToolsParallelModule, ABC):
             for key in f.attrs.keys():
                 setattr(self, key + "_base", f.attrs[key])
             self._file_frame = _measured_frame(f["tcb"]["x"][0], f["tcb"]["v"][0])
+            arm = float(np.mean(f["tcb"]["ltt"][0])) * C_SI
+        if abs(self.armlength / arm - 1.0) > 0.03:
+            warnings.warn(f"armlength = {self.armlength:.4g} m, and the arms in {os.path.basename(self.filename)} are "
+                          f"{arm:.4g} m. It does not change them: the response has the arms of the file. Only noise "
+                          "models for equal arms read armlength.")
         if self._file_frame is None:
             warnings.warn(f"{self.filename}: the plane of the orbit is neither that of ecliptic nor "
                           f"that of ICRS coordinates. The data are used as {self.frame}, unchanged.")
@@ -389,7 +394,8 @@ class Orbits(LISAToolsParallelModule, ABC):
         fallback does not produce a readable orbit file.
         """
 
-        assert isinstance(filename, str)
+        if not isinstance(filename, str):
+            raise TypeError(f"filename must be a string, the path of an orbit file; got {type(filename).__name__}.")
 
         if os.path.exists(filename):
             self._filename = filename
@@ -571,7 +577,7 @@ class Orbits(LISAToolsParallelModule, ABC):
         (``LISATOOLS_ORBITS_CACHE=0``: each has its own).
 
         Args:
-            t_arr: New time array; must lie inside the file's time span (asserted). Its step
+            t_arr: New time array; must lie inside the file's time span (``ValueError``). Its step
                 is taken from the first two entries.
             dt: New time step. The grid goes as far as the file, in whole steps.
             linear_interp_setup: If ``True``, it will create a dense grid designed for linear
@@ -592,7 +598,10 @@ class Orbits(LISAToolsParallelModule, ABC):
             t_arr = self._times_in_steps(dt)
         elif t_arr is not None:
             # check array inputs and fill dt
-            assert np.all(t_arr >= self.t_base[0]) and np.all(t_arr <= self.t_base[-1])
+            first, last = self.t_base[[0, -1]]
+            if np.any(t_arr < first) or np.any(t_arr > last):
+                raise ValueError(f"t_arr goes from {np.min(t_arr)} s to {np.max(t_arr)} s, and the orbits of "
+                                 f"{os.path.basename(self.filename)} only from {first} s to {last} s.")
             make_cpp = True
             dt = abs(t_arr[1] - t_arr[0])
 

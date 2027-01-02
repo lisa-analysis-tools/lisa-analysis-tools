@@ -116,6 +116,126 @@ def _same_step(a: float, b: float, n: int) -> bool:
     return abs(a - b) * n < 0.5 * b
 
 
+def _check_band(first: int, last: int, low, high, step: float, what: str = "freq") -> None:
+    """A ``ValueError`` if the part of a grid between ``low`` and ``high`` has no point."""
+    if last < first:
+        unit = "Hz" if what == "freq" else "s"
+        raise ValueError(f"min_{what} = {low} {unit} and max_{what} = {high} {unit} have no point of the grid between "
+                         f"them. The points are {step:.6g} {unit} apart, and the grid may end before min_{what}.")
+
+
+#: Two start times closer than this are the same [s]. A phase at 0.1 Hz changes by 6e-4 in it. A relative
+#: tolerance does not do: times count from a date years ago, and 1e-5 of that is a quarter of an hour.
+_SAME_START = 1e-3
+
+
+def _known_start(t0) -> Optional[float]:
+    """``t0`` in seconds, or ``None`` if it says nothing.
+
+    0 is the default of all grids, and also what one writes to count the time from the first sample. A number on
+    a GPU is left alone: to read it, the program would have to wait.
+    """
+    return float(t0) if isinstance(t0, (int, float, np.number)) and t0 != 0 else None
+
+
+def _whole_steps(t0: float, t0_data: float, step: float) -> int:
+    """How many steps after ``t0_data`` the time ``t0`` is. Not a whole number of them is an error."""
+    shift = float(t0 - t0_data) / step
+    if abs(shift - round(shift)) > 1e-3:
+        raise ValueError(
+            f"The template starts at t0 = {t0} s and the data at {t0_data} s: {shift:.4g} steps of {step} s apart, "
+            "which has to be a whole number. Make the template on the times of the data."
+        )
+    return int(round(shift))
+
+
+#: What has to be equal in two grids: the steps, each with the number of them, and the numbers of points.
+_GRID_NUMBERS = (
+    ("WDMSettings", (("data_dt", "N"),),
+     ("Nf", "Nt", "ind_min_f", "ind_max_f", "ind_min_t", "ind_max_t")),
+    ("FDSettings", (("df", "N"),), ("ind_min", "ind_max")),
+    ("TDSettings", (("dt", "N"),), ("N",)),
+    ("STFTSettings", (("dt", "NT"), ("df", "NF")), ("NT", "ind_min", "ind_max")),
+)
+
+#: How a message calls them.
+_NUMBER_NAMES = {
+    "data_dt": "dt", "ind_min": "min_freq at bin", "ind_max": "max_freq at bin",
+    "ind_min_f": "min_freq at layer", "ind_max_f": "max_freq at layer",
+    "ind_min_t": "min_time at pixel", "ind_max_t": "max_time at pixel",
+}
+
+
+def _grid_difference(a, b) -> Optional[str]:
+    """What differs between two grids, in words; ``None`` if nothing does.
+
+    ``a`` and ``b`` are settings or signals. It compares a few numbers and no array, so it may stand in a
+    likelihood. Two steps are equal if the grids stay together to the end (:func:`_same_step`).
+    """
+    if a is b:
+        return None
+    for name, steps, numbers in _GRID_NUMBERS:
+        kind = globals()[name]
+        if isinstance(a, kind):
+            break
+    else:
+        return None         # a grid of the user's own; its class has to compare it
+    if not isinstance(b, kind):
+        return f"one is {name}, the other {_kind_of_grid(b)}"
+    other = [key for key in numbers if getattr(a, key) != getattr(b, key)]
+    for step, size in steps:
+        one, two = getattr(a, step), getattr(b, step)
+        if one != two and not _same_step(one, two, max(getattr(a, size), getattr(b, size))):
+            other.insert(0, step)
+    if not other:
+        return None
+    one, two = (", ".join(f"{_NUMBER_NAMES.get(key, key)} = {getattr(grid, key)}" for key in other) for grid in (a, b))
+    return f"one has {one}, the other {two}"
+
+
+def _kind_of_grid(grid) -> str:
+    """The name of the settings class of ``grid``, which is settings or a signal."""
+    return next((name for name, *_ in _GRID_NUMBERS if isinstance(grid, globals()[name])), type(grid).__name__)
+
+
+def _check_same_data(a: "DomainBase", b, start: bool = True) -> None:
+    """A ``ValueError`` if ``a`` and ``b`` say that they belong to other data, or have other channels.
+
+    Only what both of them know is compared: the start time (unless ``start`` is ``False``), the channels and the
+    generation of TDI. ``b`` can be a noise matrix.
+    """
+    start, other = (a.start_time, b.start_time) if start else (None, None)
+    if start is not None and other is not None and abs(start - other) > _SAME_START:
+        raise ValueError(
+            f"Different start times: one has t0 = {start} s, the other ({type(b).__name__}) has {other} s. Make both for "
+            "the same data. If you count the time from the first sample, leave t0 out."
+        )
+    for name, text in (("tdi_channels", "channels"), ("tdi_generation", "TDI generation")):
+        one, two = getattr(a, name), getattr(b, name)
+        if one is not None and two is not None and one != two:
+            raise ValueError(
+                f"Different {text}: one has {one}, the other ({type(b).__name__}) has {two}. Make both with the same."
+            )
+
+
+def _check_start_of_target(signal: "DomainBase", settings) -> None:
+    """A ``ValueError`` if the grid ``settings`` is known to start at another time than ``signal``."""
+    start, target = signal.start_time, _known_start(settings.t0)
+    if start is not None and target is not None and abs(start - target) > _SAME_START:
+        raise ValueError(
+            f"The signal starts at t0 = {start} s and the target grid at {target} s. A transform does not move a "
+            "signal in time. Cut it, or fill it with zeros, with transform(TDSettings(N=..., dt=..., t0=...)) first."
+        )
+
+
+def _labelled(new: "DomainBase", old: "DomainBase") -> "DomainBase":
+    """``new``, a signal made from ``old``, with what ``old`` knows about its data."""
+    new.tdi_channels, new.tdi_generation = old.tdi_channels, old.tdi_generation
+    if isinstance(new, (FDSettings, WDMSettings)):
+        new._start_time = old.start_time
+    return new
+
+
 def _on_grid(arr, settings, target) -> "DomainBase":
     """``arr``, an FD or TD signal on ``settings``, on another grid with the same step.
 
@@ -254,10 +374,30 @@ class DomainBase:
         outer_shape (tuple): The leading (non-basis) shape, ``(nchannels,)`` or
             ``(nbatch, nchannels)``.
         nchannels (int): Number of channels.
+        tdi_channels (str or None): What the channels are, ``"XYZ"``, ``"AET"`` or ``"AE"``. ``None``: not known.
+            Nobody can see it in the numbers, so set it yourself: ``data.tdi_channels = "XYZ"``. Signals made from
+            this one keep it. A noise matrix, or another signal, that is known to have others is then refused.
+        tdi_generation (int or None): The generation of the TDI, 1 or 2, in the same way.
     """
+
+    tdi_channels: Optional[str] = None
+    tdi_generation: Optional[int] = None
+    _start_time: Optional[float] = None
 
     def __init__(self, arr):
         self.arr = arr
+
+    @property
+    def start_time(self) -> Optional[float]:
+        """Time of the first sample of the data [s], or ``None`` if it is not known.
+
+        This is ``t0`` of the grid. A spectrum has no such number, so it remembers that of the signal in time that
+        it was made from, and so do wavelets on a grid without ``t0``. A ``t0`` of 0 is the default, and counts
+        as not known. Two signals that are known to start at different times are not subtracted from each
+        other, and have no inner product.
+        """
+        known = _known_start(getattr(self, "t0", 0.0))
+        return self._start_time if known is None else known
 
     @staticmethod
     def get(x: np.ndarray) -> np.ndarray:
@@ -399,7 +539,7 @@ class DomainBase:
             new_arr = new_settings.xp.asarray(self.arr)
         else:
             new_arr = asnumpy(self.arr)
-        return type(self)(new_arr, new_settings)
+        return _labelled(type(self)(new_arr, new_settings), self)
 
     def _coerce_transform_backend(
         self, new_domain: DomainSettingsBase, window: np.ndarray | cp.ndarray = None
@@ -439,29 +579,40 @@ class DomainBase:
         """Shape of :attr:`arr`."""
         return self.arr.shape
     
-    def __add__(self, other: DomainBase):
+    def _check_partner(self, other, doing: str) -> None:
+        """An error unless ``other`` is a signal on the grid of this one, of the same data."""
         if not isinstance(other, DomainBase):
-            raise ValueError("Can only add another DomainBase object.")
+            raise ValueError(f"Can only {doing} another signal (FDSignal, WDMSignal, ...); got "
+                             f"{type(other).__name__}.")
         if self.settings != other.settings:
-            raise ValueError("Can only add another DomainBase object with the same settings.")
-        return self.__class__(self.arr + other.arr, settings=self.settings)
+            why = _grid_difference(self, other) or "; ".join(
+                f"one has {key} = {getattr(self, key)}, the other {getattr(other, key)}"
+                for key in ("N", "dt", "df", "data_dt", "t0", "is_complex")
+                if getattr(self, key, None) != getattr(other, key, None)
+            )
+            raise ValueError(f"Can only {doing} a signal on the same grid: {why}.")
+        if self.nchannels != other.nchannels:
+            raise ValueError(f"Can only {doing} a signal with as many channels; got {self.nchannels} and "
+                             f"{other.nchannels}.")
+        _check_same_data(self, other)
+
+    def __add__(self, other: DomainBase):
+        self._check_partner(other, "add")
+        return _labelled(self.__class__(self.arr + other.arr, settings=self.settings), self)
     
     def __sub__(self, other: DomainBase):
-        if not isinstance(other, DomainBase):
-            raise ValueError("Can only subtract another DomainBase object.")
-        if self.settings != other.settings:
-            raise ValueError("Can only subtract another DomainBase object with the same settings.")
-        return self.__class__(self.arr - other.arr, settings=self.settings) 
+        self._check_partner(other, "subtract")
+        return _labelled(self.__class__(self.arr - other.arr, settings=self.settings), self)
     
     def __mul__(self, other: float):
         if not isinstance(other, (int, float)):
-            raise ValueError("Can only multiply by a scalar.")
-        return self.__class__(self.arr * other, settings=self.settings)
+            raise ValueError(f"Can only multiply by a number; got {type(other).__name__}.")
+        return _labelled(self.__class__(self.arr * other, settings=self.settings), self)
 
     def __truediv__(self, other: float):
         if not isinstance(other, (int, float)):
-            raise ValueError("Can only divide by a scalar.")
-        return self.__class__(self.arr / other, settings=self.settings)
+            raise ValueError(f"Can only divide by a number; got {type(other).__name__}.")
+        return _labelled(self.__class__(self.arr / other, settings=self.settings), self)
 
     def get_array_slice(self, index: tuple) -> DomainBase:
         """Return a sliced signal with both the array and its settings restricted to ``index``.
@@ -478,7 +629,7 @@ class DomainBase:
         """
         new_arr = self.arr[(Ellipsis,) + index]
         new_settings = self.settings.get_slice(index)
-        return self.settings.associated_class(new_arr, new_settings)
+        return _labelled(self.settings.associated_class(new_arr, new_settings), self)
 
     # ------------------------------------------------------------------
     # Data-residual / signal-handling capabilities
@@ -641,12 +792,15 @@ class DomainBase:
             tuple: ``(fig, ax)``.
 
         Raises:
-            AssertionError: If the signal is not in the FD domain.
+            ValueError: If the signal is not in the frequency domain.
         """
         import matplotlib.pyplot as plt
 
-        assert isinstance(self.settings, FDSettings), \
-            "loglog is only defined on FD-domain signals."
+        if not isinstance(self.settings, FDSettings):
+            raise ValueError(
+                f"loglog draws a signal against frequency, and this one has the grid {_kind_of_grid(self)}. "
+                "Transform it to FDSettings first."
+            )
         if ax is None:
             fig, ax = plt.subplots(1, self.shape[0], sharex=True, sharey=True)
             ax = np.atleast_1d(ax).ravel()
@@ -675,7 +829,8 @@ class DomainBase:
 
         Domain-aware: FD, TD and STFT templates are added over the overlap of
         their frequency / time range with ``self`` (``df`` / ``dt`` must match; no
-        overlap warns and does nothing). A WDM template must be on the same
+        overlap warns and does nothing). In time, and with short Fourier transforms, the
+        template goes to its own times, which must be times of ``self``. A WDM template must be on the same
         wavelet grid and its active box must equal ``self``'s or lie inside it
         (added into that sub-box, see :meth:`WDMSettings.sub_box_slices`).
 
@@ -690,7 +845,8 @@ class DomainBase:
 
         Raises:
             ValueError: If ``sign`` is not +1 / -1, the settings classes or the numbers of
-                channels differ, the grid spacings differ, or a WDM template box does not fit.
+                channels differ, the grid spacings differ, a WDM template box does not fit, or the two
+                are known to have other start times (:attr:`start_time`) or other TDI channels.
             TypeError: If ``template`` is not a :class:`DomainBase`.
         """
         if sign not in (+1, -1):
@@ -702,7 +858,7 @@ class DomainBase:
 
         target = self
         if copy:
-            target = self.__class__(self.arr.copy(), self.settings)
+            target = _labelled(self.__class__(self.arr.copy(), self.settings), self)
 
         t_settings = template.settings
         s_settings = target.settings
@@ -715,6 +871,8 @@ class DomainBase:
             raise ValueError(
                 f"The template has {template.nchannels} channel(s), and the data have {target.nchannels}."
             )
+        # in time and STFT the template goes to its own times, below
+        _check_same_data(self, template, start=not isinstance(s_settings, (TDSettings, STFTSettings)))
 
         if isinstance(s_settings, FDSettings):
             _apply_fd_add(target, sign, template.arr, t_settings)
@@ -778,13 +936,13 @@ def _apply_fd_add(target, sign, template_arr, template_settings):
 def _apply_td_add(target, sign, template_arr, template_settings):
     """Add ``sign * template_arr`` (TD) to ``target.arr`` over the time-range overlap."""
     data_settings = target.settings
-    if not np.isclose(data_settings.dt, template_settings.dt):
+    if not _same_step(data_settings.dt, template_settings.dt, max(data_settings.N, template_settings.N)):
         raise ValueError(
             f"Data dt ({data_settings.dt}) and template dt "
             f"({template_settings.dt}) must match for TD add_signal."
         )
 
-    time_offset = int(round((template_settings.t0 - data_settings.t0) / data_settings.dt))
+    time_offset = _whole_steps(template_settings.t0, data_settings.t0, data_settings.dt)
     t_start_data = max(0, time_offset)
     t_end_data = min(data_settings.N, time_offset + template_settings.N)
     if t_start_data >= t_end_data:
@@ -801,18 +959,17 @@ def _apply_td_add(target, sign, template_arr, template_settings):
 def _apply_stft_add(target, sign, template_arr, template_settings):
     """Add ``sign * template_arr`` (STFT) to ``target.arr`` over the (t, f) overlap."""
     data_settings = target.settings
-    if not np.isclose(data_settings.df, template_settings.df):
-        raise ValueError(
-            f"Data df ({data_settings.df}) and template df "
-            f"({template_settings.df}) must match for STFT add_signal."
-        )
+    for name, size in (("dt", "NT"), ("df", "NF")):
+        ours, theirs = getattr(data_settings, name), getattr(template_settings, name)
+        if not _same_step(ours, theirs, max(getattr(data_settings, size), getattr(template_settings, size))):
+            raise ValueError(f"Data {name} ({ours}) and template {name} ({theirs}) must match for STFT add_signal.")
     if data_settings.NF != template_settings.NF:
         raise ValueError(
             f"Data NF ({data_settings.NF}) and template NF "
             f"({template_settings.NF}) must match for STFT add_signal."
         )
 
-    time_offset = int(round((template_settings.t0 - data_settings.t0) / data_settings.dt))
+    time_offset = _whole_steps(template_settings.t0, data_settings.t0, data_settings.dt)
     t_start_data = max(0, time_offset)
     t_end_data = min(data_settings.NT, time_offset + template_settings.NT)
     if t_start_data >= t_end_data:
@@ -845,7 +1002,7 @@ def _apply_stft_add(target, sign, template_arr, template_settings):
 def _apply_wdm_add(target, sign, template_arr, template_settings):
     """Add ``sign * template_arr`` (WDM) to ``target.arr``.
 
-    Same active box: plain in-place add (unchanged behaviour). A template whose
+    Same active box: plain in-place add, on the same grid (``Nf``, ``Nt``, ``dt``). A template whose
     active box is a SUB-BOX of the target's -- same grid (``Nf``, ``Nt``,
     ``dt``, ``t0``), ``ind_min/max`` inside -- is added into that box (the MBH
     batched windowed templates, 2026-09-29). Anything else raises.
@@ -856,6 +1013,9 @@ def _apply_wdm_add(target, sign, template_arr, template_settings):
         and int(ts.ind_min_t) == int(target.ind_min_t)
     )
     if target.arr.shape[-2:] == template_arr.shape[-2:] and same_origin:
+        difference = _grid_difference(target, ts)
+        if difference:
+            raise ValueError(f"The data and the template have different wavelet grids: {difference}.")
         target.arr[...] += sign * template_arr
         return
     f_sl, t_sl = target.sub_box_slices(ts)
@@ -955,7 +1115,7 @@ class TDSettings(DomainSettingsBase):
             return False
 
         return (
-            (value.N == self.N) and (value.dt == self.dt) and (self.xp.isclose(value.t0, self.t0))
+            (value.N == self.N) and (value.dt == self.dt) and (abs(value.t0 - self.t0) <= _SAME_START)
         )
 
     @property
@@ -996,13 +1156,14 @@ class TDSettings(DomainSettingsBase):
     def get_slice(self, index=None, tmin: float = None, tmax: float = None) -> TDSettings:
         """Return TD settings for a slice of the time samples.
 
-        The new grid starts at ``t0 + start * dt`` and has
-        ``(stop - start) // step`` samples. When ``index`` is given it is used and
+        The new grid starts at ``t0 + start * dt``, and its samples are ``step * dt`` apart.
+        When ``index`` is given it is used and
         ``tmin`` / ``tmax`` are ignored; otherwise the slice comes from
         :meth:`compute_slice_indices`.
 
         Args:
-            index (slice, optional): Slice of the time axis, e.g. ``slice(0, 10)``.
+            index (slice, optional): Slice of the time axis, e.g. ``slice(0, 10)``, or a tuple with
+                this slice, as :meth:`DomainBase.get_array_slice` has it.
             tmin: Start time (s); used with ``tmax`` when ``index`` is ``None``.
             tmax: End time (s); used with ``tmin`` when ``index`` is ``None``.
 
@@ -1010,13 +1171,9 @@ class TDSettings(DomainSettingsBase):
             TDSettings: Settings for the sliced grid.
 
         Raises:
-            ValueError: If ``index`` is ``None`` and ``tmin`` / ``tmax`` are not both given.
+            ValueError: If ``index`` is ``None`` and ``tmin`` / ``tmax`` are not both given, or if it
+                is empty or goes backwards.
             TypeError: If ``index`` is not a ``slice``.
-
-        Warning:
-            The return statement passes ``(new_t0, new_N, self.dt)`` positionally to
-            ``TDSettings(N, dt, t0)``, so the returned object currently has
-            ``N = new_t0``, ``dt = new_N`` and ``t0 = self.dt``.
         """
 
         if index is None:
@@ -1024,14 +1181,16 @@ class TDSettings(DomainSettingsBase):
                 raise ValueError("If index is not provided, both tmin and tmax must be provided.")
             index = self.compute_slice_indices(tmin, tmax)
 
+        if isinstance(index, tuple) and len(index) == 1:
+            index = index[0]
         if not isinstance(index, slice):
-            raise TypeError("index must be a slice object")
+            raise TypeError(f"index must be a slice of the time samples; got {index!r}.")
 
-        start, stop, step = index.indices(self.N)
-        new_N = (stop - start) // step
-        new_t0 = self.t0 + start * self.dt
-
-        return TDSettings(new_t0, new_N, self.dt, force_backend=self.backend)
+        samples = range(*index.indices(self.N))
+        if len(samples) == 0 or samples.step < 0:
+            raise ValueError(f"{index} of {self.N} samples is empty or goes backwards.")
+        return TDSettings(len(samples), self.dt * samples.step, t0=self.t0 + samples.start * self.dt,
+                          force_backend=self.backend)
 
 
 class TDSignal(DomainBase, TDSettings):
@@ -1046,6 +1205,9 @@ class TDSignal(DomainBase, TDSettings):
             ``(nbatch, nchannels, N)``; a 1-D array gets a channel axis.
         settings: :class:`TDSettings` describing the time grid.
 
+    Raises:
+        ValueError: If the last axis does not have ``N`` samples.
+
     Example:
         >>> import numpy as np
         >>> from lisatools.domains import TDSettings, TDSignal, WDMSettings
@@ -1059,6 +1221,9 @@ class TDSignal(DomainBase, TDSettings):
     def __init__(self, arr, settings: TDSettings):
         TDSettings.__init__(self, *settings.args, **settings.kwargs)
         DomainBase.__init__(self, arr)
+        if self.arr.shape[-1] != self.N:
+            raise ValueError(f"The last axis of a TDSignal must have N = {self.N} samples; got the shape "
+                             f"{self.arr.shape}.")
 
     @property
     def settings(self) -> TDSettings:
@@ -1115,7 +1280,7 @@ class TDSignal(DomainBase, TDSettings):
             df = 1 / (self.N * self.dt)
             fd_settings = FDSettings(fd_arr.shape[-1], df, force_backend=self.backend)
 
-        return FDSignal(fd_arr[..., fd_settings.active_slice], fd_settings)
+        return _labelled(FDSignal(fd_arr[..., fd_settings.active_slice], fd_settings), self)
 
     def stft(self, settings=None, window=None):
         """Short-time Fourier transform of the time-domain signal.
@@ -1138,11 +1303,13 @@ class TDSignal(DomainBase, TDSettings):
             ValueError: If ``settings`` is ``None`` or the signal has fewer than
                 ``NT * nperseg`` samples.
             TypeError: If ``settings`` is not an :class:`STFTSettings`.
-            ValueError: If the segment length is not a multiple of ``dt``.
+            ValueError: If the segment length is not a multiple of ``dt``, or the segments start at
+                another time than this signal (a ``t0`` of 0, the default, is not compared).
         """
         if settings is None:
             raise ValueError("Must provide STFTSettings for stft transform.")
         _check_settings(settings, STFTSettings)
+        _check_start_of_target(self, settings)
         big_dt = settings.dt
 
         # Validate that big_dt is an integer multiple of self.dt
@@ -1180,7 +1347,8 @@ class TDSignal(DomainBase, TDSettings):
             axis=-1,
         )
 
-        return STFTSignal(stft_arr[..., settings.active_slice], settings)  # (nchannels, NT, NF)
+        out = STFTSignal(stft_arr[..., settings.active_slice], settings)  # (nchannels, NT, NF)
+        return _labelled(out, self)
 
     def wdmtransform(self, settings=None, window=None):
         """Transform to the WDM wavelet basis: :meth:`fft` then :meth:`FDSignal.wdmtransform`.
@@ -1242,7 +1410,7 @@ class TDSignal(DomainBase, TDSettings):
             if window is None:
                 window = self.xp.ones(self.arr.shape, dtype=float)
             if new_domain == self.settings:
-                return self.settings.associated_class(self.arr * window, self.settings)
+                return _labelled(self.settings.associated_class(self.arr * window, self.settings), self)
             if not _same_step(new_domain.dt, self.dt, max(new_domain.N, self.N)):
                 raise ValueError(f"The signal has dt = {self.dt} and the target dt = {new_domain.dt}. "
                                  "A transform does not resample.")
@@ -1250,7 +1418,7 @@ class TDSignal(DomainBase, TDSettings):
             if abs(shift - round(shift)) > 1e-3:
                 raise ValueError(f"The signal starts at t0 = {self.t0} and the target at {new_domain.t0}: "
                                  f"not a whole number of samples (dt = {self.dt}) apart.")
-            return _on_grid(self.arr * window, self.settings, new_domain)
+            return _labelled(_on_grid(self.arr * window, self.settings, new_domain), self)
 
         elif isinstance(new_domain, FDSettings):
             return self.fft(settings=new_domain, window=window)
@@ -1475,8 +1643,8 @@ class FDSettings(DomainSettingsBase):
     time samples when ``N`` comes from an rFFT). The active band is the bin range
     ``[ind_min, ind_max]``, snapped inward from the requested edges:
     ``ind_min = ceil(min_freq / df)`` (``0`` for ``None``) and
-    ``ind_max = int(max_freq / df)`` (floor; ``N - 1`` for ``None``). The snapped
-    indices are not clipped to the grid. Signal arrays carry only the active band,
+    ``ind_max = int(max_freq / df)`` (floor; ``N - 1``, the last bin, for ``None`` and for
+    anything above it). Signal arrays carry only the active band,
     ``basis_shape_active == (N_active,)``. Coefficients are complex one-sided (FD
     Whittle convention), so :attr:`~DomainSettingsBase.logdet_factor` is ``1.0``.
 
@@ -1489,7 +1657,7 @@ class FDSettings(DomainSettingsBase):
         **kwargs: Forwarded to :class:`DomainSettingsBase` (e.g. ``force_backend``).
 
     Raises:
-        ValueError: If ``min_freq`` or ``max_freq`` is negative.
+        ValueError: If ``min_freq`` or ``max_freq`` is negative, or no bin lies between them.
 
     Attributes:
         N (int): Total number of bins.
@@ -1524,6 +1692,7 @@ class FDSettings(DomainSettingsBase):
         self.df = df
         self.min_freq = min_freq
         self.max_freq = max_freq
+        _check_band(self.ind_min, self.ind_max, min_freq, max_freq, df)
         super().__init__(**kwargs)
 
     @staticmethod
@@ -1598,7 +1767,7 @@ class FDSettings(DomainSettingsBase):
     def max_freq(self) -> Optional[float]:
         """Requested upper band edge (Hz) or ``None``.
 
-        Setting it snaps :attr:`ind_max` to ``int(max_freq / df)`` (``N - 1`` for
+        Setting it snaps :attr:`ind_max` to ``min(N - 1, int(max_freq / df))`` (``N - 1`` for
         ``None``); negative values raise ``ValueError``.
         """
         return self._max_freq
@@ -1612,7 +1781,7 @@ class FDSettings(DomainSettingsBase):
         # set it to the closest frequency bin
         self.max_freq_input = value
         if value is not None:
-            self.ind_max = int(value / self.df)
+            self.ind_max = min(int(value / self.df), self.N - 1)
         else:
             self.ind_max = (self.N - 1)
         self._max_freq = value
@@ -1746,9 +1915,7 @@ class FDSignal(FDSettings, DomainBase):
 
     Args:
         arr: NumPy or CuPy array of shape ``(..., N_active)``. A full-grid
-            ``(nchannels, N)`` array is accepted and trimmed to the active band
-            (the trim indexes ``arr[:, active_slice]``, i.e. assumes exactly one
-            leading axis).
+            ``(..., N)`` array is accepted and trimmed to the active band.
         settings: :class:`FDSettings` describing the frequency grid and band.
 
     Raises:
@@ -1772,8 +1939,7 @@ class FDSignal(FDSettings, DomainBase):
                                  f"or {self.N} bins; got {arr.shape[-1]}.")
             _arr = self._arr.copy()
             del self._arr
-            self.arr = _arr[:, self.active_slice]
-            # self.arr = 
+            self.arr = _arr[..., self.active_slice]
 
     @property
     def settings(self) -> FDSettings:
@@ -1850,7 +2016,7 @@ class FDSignal(FDSettings, DomainBase):
             settings = TDSettings(Nobs, dt, force_backend=self.backend)
 
         td_arr = _tmp / settings.dt
-        return TDSignal(td_arr, settings)
+        return _labelled(TDSignal(td_arr, settings), self)
 
     def __repr__(self) -> str:
         return (
@@ -1880,7 +2046,7 @@ class FDSignal(FDSettings, DomainBase):
             omega = i*domega
             window[i] = settings.phitilde(omega)
 
-        raise NotImplementedError
+        raise NotImplementedError("The transforms use the window of the grid, settings.window.")
 
         # normalize
         # for(i=-wdm->Nt/2; i<= wdm->Nt/2; i++) norm += window[abs(i)]*window[abs(i)];
@@ -1926,8 +2092,9 @@ class FDSignal(FDSettings, DomainBase):
             complex ``xp.ndarray`` of the same shape.
 
         Raises:
-            ValueError: If ``settings`` is ``None``, or belongs to another number of samples
-                or another ``dt``.
+            ValueError: If ``settings`` is ``None``, or belongs to another number of samples,
+                another ``dt`` or another start time (:attr:`~DomainBase.start_time`; a ``t0`` of 0, the
+                default, is not compared).
             TypeError: If ``settings`` is not a :class:`WDMSettings`.
         """
         if settings is None:
@@ -1941,6 +2108,7 @@ class FDSignal(FDSettings, DomainBase):
                 f"signal comes from {2 * (self.N - 1)} samples with dt = {1 / (2 * (self.N - 1) * self.df)}. "
                 "They must be the same."
             )
+        _check_start_of_target(self, settings)
         # MULTI-GPU (2026-10-09): run the whole transform on the device that
         # OWNS this signal, with the settings' cached arrays (window, fold
         # map) brought there through the host. They live on the settings
@@ -2145,7 +2313,7 @@ class FDSignal(FDSettings, DomainBase):
         output = (w_mn_active[..., settings.active_slice_t]
                   if _slice_at_end else w_mn_active)
 
-        return WDMSignal(output, settings=settings)
+        return _labelled(WDMSignal(output, settings=settings), self)
 
     def transform(self, new_domain: DomainSettingsBase, window: np.ndarray | cp.ndarray = None):
         """Dispatch to :meth:`ifft` or :meth:`wdmtransform` based on ``new_domain``.
@@ -2177,20 +2345,20 @@ class FDSignal(FDSettings, DomainBase):
 
         if isinstance(new_domain, FDSettings):
             if new_domain == self.settings:
-                return self.settings.associated_class(self.arr * window, self.settings)
+                return _labelled(self.settings.associated_class(self.arr * window, self.settings), self)
             if not _same_step(new_domain.df, self.df, max(new_domain.N, self.N)):
                 raise ValueError(
                     f"The signal has df = {self.df} and the target df = {new_domain.df}: they belong to "
                     "data of different lengths. Start from the signal in time (TDSignal)."
                 )
-            return _on_grid(self.arr * window, self.settings, new_domain)
+            return _labelled(_on_grid(self.arr * window, self.settings, new_domain), self)
 
         elif isinstance(new_domain, TDSettings):
             return self.ifft(settings=new_domain, window=window)
 
         elif isinstance(new_domain, STFTSettings):
-            raise NotImplementedError
-            return self.stft()
+            raise NotImplementedError("There is no transform from a spectrum to short Fourier transforms. Go back to "
+                                      "time first: signal.ifft().transform(...).")
 
         elif isinstance(new_domain, WDMSettings):
             return self.wdmtransform(settings=new_domain, window=new_domain.window)
@@ -2236,7 +2404,7 @@ class STFTSettings(DomainSettingsBase):
     ``NT`` contiguous segments of duration ``dt`` starting at ``t0``, each carrying the
     one-sided frequency grid ``arange(0, NF) * df``. The active band is snapped
     like :class:`FDSettings`: ``ind_min = ceil(min_freq / df)`` (``0`` for ``None``) and
-    ``ind_max = int(max_freq / df)`` (``NF - 1`` for ``None``). Signal arrays have
+    ``ind_max = min(NF - 1, int(max_freq / df))`` (``NF - 1`` for ``None``). Signal arrays have
     trailing axes ``(NT, NF_active)``. Usually built from a time array with
     :func:`get_stft_settings` (``NF = nperseg // 2 + 1``, ``df = 1 / dt``).
 
@@ -2252,7 +2420,7 @@ class STFTSettings(DomainSettingsBase):
         **kwargs: Forwarded to :class:`DomainSettingsBase` (e.g. ``force_backend``).
 
     Raises:
-        ValueError: If ``min_freq`` or ``max_freq`` is negative.
+        ValueError: If ``min_freq`` or ``max_freq`` is negative, or no bin lies between them.
 
     Attributes:
         t0 (float): Start time of segment 0 (s).
@@ -2297,6 +2465,7 @@ class STFTSettings(DomainSettingsBase):
         self.NF = NF
         self.min_freq = min_freq
         self.max_freq = max_freq
+        _check_band(self.ind_min, self.ind_max, min_freq, max_freq, df)
         super().__init__(**kwargs)
 
     def __repr__(self):
@@ -2397,7 +2566,7 @@ class STFTSettings(DomainSettingsBase):
 
     @property
     def max_freq(self) -> Optional[float]:
-        """Requested upper band edge (Hz); setting it snaps ``ind_max = int(max_freq / df)``."""
+        """Requested upper band edge (Hz); setting it snaps ``ind_max = min(NF - 1, int(max_freq / df))``."""
         return self._max_freq
 
     @max_freq.setter
@@ -2409,7 +2578,7 @@ class STFTSettings(DomainSettingsBase):
         # set it to the closest frequency bin
         self.max_freq_input = value
         if value is not None:
-            self.ind_max = int(value / self.df)
+            self.ind_max = min(int(value / self.df), self.NF - 1)
         else:
             self.ind_max = (self.NF - 1)
         self._max_freq = value
@@ -2473,7 +2642,7 @@ class STFTSettings(DomainSettingsBase):
             and (value.NF == self.NF)
             and (value.dt == self.dt)
             and (value.df == self.df)
-            and (self.xp.isclose(value.t0, self.t0))
+            and (abs(value.t0 - self.t0) <= _SAME_START)
             and (value.active_slice == self.active_slice)
         )
 
@@ -2887,7 +3056,8 @@ class WDMSettings(DomainSettingsBase):
         **kwargs: Forwarded to :class:`DomainSettingsBase` (e.g. ``force_backend``).
 
     Raises:
-        ValueError: If ``Nf`` or ``Nt`` is odd, or a band edge is negative.
+        ValueError: If ``Nf`` or ``Nt`` is odd, a band edge is negative, or no layer or pixel lies
+            between the edges.
         ValueError: If ``window`` is given without ``omega`` or with a length
             other than ``Nt``.
 
@@ -2975,6 +3145,8 @@ class WDMSettings(DomainSettingsBase):
         self.max_freq = max_freq
         self.min_time = min_time
         self.max_time = max_time
+        _check_band(self.ind_min_f, self.ind_max_f, min_freq, max_freq, self.layer_df)
+        _check_band(self.ind_min_t, self.ind_max_t, min_time, max_time, self.layer_dt, "time")
         self.Nthalf = int(self.Nt / 2)
         self.oversample = oversample
 
@@ -3375,7 +3547,7 @@ class WDMSettings(DomainSettingsBase):
     # TODO check: keep/remove/document -- raises NotImplementedError on entry; no callers
     def wavelet(self, N: int, in_fd: Optional[bool] = True) -> np.ndarray:
         """Single WDM wavelet (not implemented; raises ``NotImplementedError``)."""
-        raise NotImplementedError
+        raise NotImplementedError("Transform a WDMSignal with a single 1 in it to time instead.")
         # Nt * Nf is even 
         # assert (self.Nt * self.Nf) % 2 == 0
         base_window = self.window[:-1]
@@ -3727,7 +3899,7 @@ class WDMSettings(DomainSettingsBase):
         # if forward:
         #     self.window *= 2. / self.Nf
 
-        assert 0.0 in omega
+        assert 0.0 in omega, "the window has no value at zero frequency"
 
     @property
     def min_freq(self) -> float:
@@ -4032,25 +4204,19 @@ class WDMSettings(DomainSettingsBase):
             ``xp.ndarray``: ``arr`` or its active-layer rows.
 
         Raises:
-            IndexError: If ``arr`` is 1-D (``arr.shape[-2]`` is read first, so the
-                ``ValueError`` branch for 1-D input is never reached).
+            ValueError: If ``arr`` has fewer than two axes.
             NotImplementedError: For a full-grid array with more than two dimensions.
         """
+        if arr.ndim < 2:
+            raise ValueError(f"The array needs the axes (..., frequency layer, time); got the shape {arr.shape}.")
         if arr.shape[-2] == self.Nf_active or self.frequency_layer_mask is None:
             return arr
-        elif arr.ndim == 1:
-            raise ValueError("arr must be at least 2D to apply frequency layer mask.")
         elif arr.ndim == 2:
             return arr[self.frequency_layer_mask]
-        elif arr.ndim > 2:
-            raise NotImplementedError
-            assert arr.shape[-2] == self.frequency_layer_mask.shape[0], "Last dimension of arr must match length of frequency_layer_mask."
-            dims_transpose = tuple(np.roll(np.arange(arr.ndim)))
-            _arr = arr.transpose(dims_transpose)
-            new_arr = _arr[self.frequency_layer_mask]
-            dims_back = tuple(np.roll(np.arange(arr.ndim), -1))
-            new_arr = new_arr.transpose(dims_back)
-            return new_arr
+        raise NotImplementedError(
+            f"Only an array (frequency layer, time) can be cut to the {self.Nf_active} active layers; got the shape "
+            f"{arr.shape}."
+        )
 
 
 class CoarseWDMSettings(WDMSettings):
@@ -4283,9 +4449,8 @@ class WDMSignal(WDMSettings, DomainBase):
         arr: NumPy or CuPy array with trailing axes ``(Nf_active, Nt_active)``:
             ``(nchannels, Nf_active, Nt_active)`` or
             ``(nbatch, nchannels, Nf_active, Nt_active)``. A full-grid
-            ``(nchannels, Nf, Nt)`` array (either axis full) is sliced to the active
-            box (the slice indexes ``arr[:, f, t]``, i.e. assumes exactly one leading
-            axis).
+            ``(..., Nf, Nt)`` array (either axis full) is sliced to the active
+            box.
         settings: :class:`WDMSettings` describing the wavelet grid.
 
     Raises:
@@ -4337,7 +4502,7 @@ class WDMSignal(WDMSettings, DomainBase):
 
             _arr = self._arr.copy()
             del self._arr
-            self.arr = _arr[:, f_slice, t_slice]
+            self.arr = _arr[..., f_slice, t_slice]
 
     @property
     def settings(self) -> WDMSettings:
@@ -4366,8 +4531,7 @@ class WDMSignal(WDMSettings, DomainBase):
     def wdm_to_fd(self, settings=None, window=None):
         """Inverse-transform from WDM to frequency domain.
 
-        Requires the full grid: the frequency band is checked explicitly, and a
-        narrowed time box fails on a shape mismatch. Works on an unbatched
+        Requires the full grid, in frequency and in time. Works on an unbatched
         ``(nchannels, Nf, Nt)`` array. A complex (quadrature) signal is inverted
         from its real part with a warning. The monitor pads band-limited snapshots
         to the full grid before calling this.
@@ -4383,7 +4547,7 @@ class WDMSignal(WDMSettings, DomainBase):
             FDSignal: Shape ``(nchannels, N // 2 + 1)``.
 
         Raises:
-            ValueError: If the active band is not the full ``[0, Nf - 1]``.
+            ValueError: If the active box is not the full grid, or the signal is a batch.
             ValueError: If ``settings`` is not the rFFT grid of ``N`` samples.
         """
         if self.settings.Nf_active != self.settings.Nf:
@@ -4392,6 +4556,14 @@ class WDMSignal(WDMSettings, DomainBase):
                 f"band [0, Nf-1]; got ind_min_f={self.settings.ind_min_f}, "
                 f"ind_max_f={self.settings.ind_max_f} (Nf={self.settings.Nf})."
             )
+        if self.Nt_active != self.Nt:
+            raise ValueError(
+                f"wdm_to_fd needs all Nt = {self.Nt} time pixels; this signal has {self.ind_min_t} to "
+                f"{self.ind_max_t} (min_time, max_time)."
+            )
+        if self.is_batched:
+            raise ValueError(f"wdm_to_fd takes one signal, (channel, Nf, Nt), and no batch; got the shape "
+                             f"{self.arr.shape}.")
         if getattr(self, "is_complex", False):
             warnings.warn(
                 "wdm_to_fd called on a complex/quadrature WDMSignal; inverting "
@@ -4400,7 +4572,7 @@ class WDMSignal(WDMSettings, DomainBase):
                 "this warning."
             )
             real_settings = WDMSettings(*self.args, **{**self.kwargs, "is_complex": False})
-            real_signal = WDMSignal(self.xp.real(self.arr).copy(), real_settings)
+            real_signal = _labelled(WDMSignal(self.xp.real(self.arr).copy(), real_settings), self)
             return real_signal.wdm_to_fd(settings=settings, window=window)
         if settings is None:
             _tmp_fd = np.fft.rfftfreq(self.N, self.data_dt)
@@ -4457,7 +4629,7 @@ class WDMSignal(WDMSettings, DomainBase):
 
         # add dt factor for units
         arr_fd *= self.data_dt
-        return FDSignal(arr_fd, settings)
+        return _labelled(FDSignal(arr_fd, settings), self)
 
     def transform(self, new_domain: DomainSettingsBase, window: np.ndarray | cp.ndarray = None):
         """Dispatch to the correct WDM-to-X conversion based on ``new_domain``.
@@ -5605,7 +5777,11 @@ class WDMLookupTable(WDMSettings):
         """Absolute table frequencies: one layer of offsets per ``m_diffs`` block (Hz, uniform)."""
         freq_single_layer = self.norm_freq_single_layer + self.f_ref
         f_vals = self.xp.concatenate([freq_single_layer + m_tmp * self.layer_df for m_tmp in self.m_diffs])
-        assert self.xp.allclose(_tmp := self.xp.diff(f_vals), _tmp[0])
+        if not self.xp.allclose(_tmp := self.xp.diff(f_vals), _tmp[0]):
+            raise ValueError(
+                "The frequencies of a lookup table must be evenly spaced: norm_freq_single_layer in equal steps over one "
+                f"layer ({self.layer_df} Hz), and m_diffs in steps of 1."
+            )
         return f_vals
         
     
@@ -6140,8 +6316,8 @@ class DomainBaseArray:
             transformed_batched = self._batched.transform(target_settings, window=window)
             # unstack along the batch axis
             transformed_signals = [
-                target_settings.associated_class(transformed_batched.arr[i], target_settings)
-                for i in range(len(self.signals))
+                _labelled(target_settings.associated_class(transformed_batched.arr[i], target_settings), one)
+                for i, one in enumerate(self.signals)
             ]
             return DomainBaseArray(transformed_signals)
         else:

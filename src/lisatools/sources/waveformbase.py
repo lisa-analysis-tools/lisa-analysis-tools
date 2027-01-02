@@ -192,7 +192,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
     Raises:
         NotImplementedError: If ``output_domain_settings`` is not a
             :class:`~lisatools.domains.WDMSettings`.
-        AssertionError: If both ``stft_dt`` and ``output_domain_settings`` are given, or
+        ValueError: If both ``stft_dt`` and ``output_domain_settings`` are given, or
             ``stft_dt`` is smaller than or not a multiple of ``dt``.
     """
     #: Whether this generator can evaluate a BATCH of independent parameter
@@ -261,16 +261,12 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
             self.nperseg = None
 
         else:
-            assert output_domain_settings is None, (
-                "Pass either stft_dt (STFT target) or output_domain_settings "
-                "(settings-object target), not both."
-            )
-            assert self.dt <= stft_dt
+            if output_domain_settings is not None:
+                raise ValueError("Pass either stft_dt (STFT target) or output_domain_settings "
+                                 "(settings-object target), not both.")
             nperseg = round(stft_dt / self.dt)
-
-            assert (
-                abs(nperseg * self.dt - stft_dt) < 1e-10 * stft_dt
-            ), f"stft_dt={stft_dt} must be an integer multiple of dt={self.dt}"
+            if nperseg < 1 or abs(nperseg * self.dt - stft_dt) >= 1e-10 * stft_dt:
+                raise ValueError(f"stft_dt={stft_dt} must be an integer multiple of dt={self.dt}")
 
             logger.info(
                 f"STFT timestep set to {stft_dt}. This corresponds to {nperseg} points per time segment"
@@ -662,6 +658,11 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
         t0_here = times_in[0]
         dt_here = self.dt #float(times_in[2] - times_in[0])
 
+        def with_tdi(signal):
+            """``signal`` with the TDI of this waveform; what is made from it keeps it."""
+            signal.tdi_channels, signal.tdi_generation = self.tdi_channels, self.tdi_config.generation
+            return signal
+
         if use_default_domain and isinstance(self.output_domain_settings, WDMSettings):
             # Settings-object target (sprint rule: no domain strings). Place
             # the signal on the full data grid, then run the canonical
@@ -682,15 +683,15 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 if self.tukey_alpha
                 else None
             )
-            return padded_td_signal.transform(self.output_domain_settings, window=window)
+            return with_tdi(padded_td_signal).transform(self.output_domain_settings, window=window)
 
         if output_domain == "TD":
-            return TDSignal(
+            return with_tdi(TDSignal(
                 arr=signal_in,
                 settings=TDSettings(
                     t0=t0_here, dt=dt_here, N=times_in.shape[-1], force_backend=self.force_backend
                 ),
-            )
+            ))
 
         elif output_domain == "STFT":
             nperseg = (
@@ -753,7 +754,7 @@ class TDWaveformBase(ABC, LISAToolsParallelModule):
                 force_backend=self.force_backend,
             ),
         )
-        return padded_td_signal.transform(out_settings, window=window)
+        return with_tdi(padded_td_signal).transform(out_settings, window=window)
 
     def fft(
         self, start_times: NDArrayLike, signal_in: NDArrayLike
@@ -911,7 +912,8 @@ class TDPyResponseWaveformBase(TDWaveformBase):
         data_td_settings: See :class:`TDWaveformBase`.
         tdi_generation: See :class:`TDWaveformBase`. Default ``"2nd generation"``.
         tdi_channels: See :class:`TDWaveformBase`. Default ``"XYZ"``.
-        sampling_frequency: Sampling frequency [Hz] of the response. Default ``0.4``.
+        sampling_frequency: Sampling frequency [Hz] of the response, one over the ``dt`` of the data.
+            Default ``0.4``.
         orbits: See :class:`TDWaveformBase`.
         order: Lagrange interpolation order of ``pyResponseTDI``. Default ``35``.
         tukey_alpha: See :class:`TDWaveformBase`. Default ``0.01``.
@@ -970,6 +972,12 @@ class TDPyResponseWaveformBase(TDWaveformBase):
             output_domain_settings=output_domain_settings,
             force_backend=force_backend,
         )
+
+        if abs(sampling_frequency * self.dt - 1.0) * data_td_settings.N > 0.5:
+            raise ValueError(
+                f"sampling_frequency = {sampling_frequency} Hz does not belong to the data, which have dt = {self.dt} s. "
+                f"Write sampling_frequency={1.0 / self.dt}."
+            )
 
         if signal_duration is None:
             signal_duration = self.Tobs
@@ -1831,7 +1839,9 @@ class TDTDIOnFlyWaveformBase(TDWaveformBase):
 
         if len(input_times.shape) == 2 and (input_times.shape[0] == num_binaries):
             input_times = self.xp.repeat(input_times, num_modes, axis=0)
-        assert input_times.shape[0] == num_sub, "Time array mismatch"
+        if input_times.shape[0] != num_sub:
+            raise ValueError(f"get_amp_phase must return a row of times for each of the {num_binaries} source(s), or for "
+                             f"each of the {num_sub} modes; got {input_times.shape[0]}.")
 
         input_amplitudes = input_amplitudes.reshape(num_sub, -1)
         input_phases = input_phases.reshape(num_sub, -1)

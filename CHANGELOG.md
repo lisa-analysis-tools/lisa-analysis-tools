@@ -147,6 +147,18 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   frequencies the largest number there is.
 - The released CPU code runs on every x86-64 processor since about 2011. 1.2.8 needed AVX-512. (#50,
   #110)
+- **Wrong input is a `TypeError` or a `ValueError`** that names the argument, what came, and what is expected.
+  It was an `AssertionError`, most often without a text, and no error at all with `python -O`. If your code
+  catches `AssertionError` from the signals, the noise, the response or the waveforms, change that.
+- **Signals, noise and orbits that do not belong together are refused,** with both values in the message. These
+  gave a wrong number before: a template in frequency or in wavelets that starts at another time than the data, a
+  wavelet template with layers of another width, two signals with another step in frequency, two noise
+  matrices on two grids or of two TDI generations. `AnalysisContainer` compares the grids of data and noise when it is
+  made. A `t0` of 0, the default, is not compared. The page "Domains" says what is compared, and what
+  nobody can see.
+- A signal can say what it is, `data.tdi_channels = "XYZ"` and `data.tdi_generation = 2`, and everything made from
+  it keeps that. Noise for other channels or the other generation is then an error. `start_time` is the
+  time of its first sample, also for a spectrum.
 
 ### Deprecated
 
@@ -182,6 +194,25 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `snr`, `AnalysisContainer.snr` and `template_snr` warn if much of the SNR comes from below 0.1 mHz
   or from next to a multiple of 30 mHz, where the noise model goes to zero. The message gives the SNR
   without it. (#151)
+- `TDSignal` refuses an array of another length than its grid.
+- A batch of spectra or wavelets on the whole grid, `(batch, channel, frequency)`, is cut to the band. The cut went
+  along the channels, and the result had none or other ones.
+- `FDSettings` and `STFTSettings` with a `max_freq` above the last bin end with the last bin. They counted bins that no
+  signal had. A band without any point is an error, also in `WDMSettings`.
+- Two time grids that start up to a quarter of an hour apart counted as equal, if their `t0` was that of real data:
+  the comparison was relative to the number of seconds since a date years ago.
+- `TDSettings.get_slice` exchanged the number of samples, the step and the start.
+- `SensitivityMatrix.update_stochastic` and `loglog` with a single axis failed for every matrix.
+- `pyResponseTDI.get_tdi_delays(t_arr=..., y_gw=...)` stopped for an attribute that does not exist.
+- `pyResponseTDI(tdi_orbits=...)` is an error if these are not the `orbits`. They had no effect. So are a `tdi_chan` other
+  than `"XYZ"` for the response on the fly, and a term of the type `"advance"` in a list of TDI terms.
+- A waveform that goes through the response in the time domain (`TDPyResponseWaveformBase`) refuses a
+  `sampling_frequency` that is not that of the data. With the default, which is for steps of 2.5 s, and data of 10 s, all
+  delays in the response were four times too long.
+- Orbits warn if `armlength` is not that of their file. It looked as if it changed the arms, and the response has
+  always had those of the file.
+- `ResponseWrapper` says when the orbits do not cover the data. Before the start of the orbits the signal was zero,
+  without a word.
 - Orbits give zero before their first time and after their last one, and so do the samples of a
   response at such a time. Less than one step outside, the numbers were wrong, and a response in the
   time domain contained NaN. With `ESAOrbits` the last 75 s were wrong by up to 25 s. Inside, nothing

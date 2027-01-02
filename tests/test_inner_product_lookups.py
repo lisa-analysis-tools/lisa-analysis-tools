@@ -64,7 +64,7 @@ class LookupsTest(unittest.TestCase):
         self.assertEqual(low.basis_shape_active, high.basis_shape_active)
         a, _, noise = example(low)
         b, _, _ = example(high)
-        with self.assertRaisesRegex(ValueError, "frequency layer mask"):
+        with self.assertRaisesRegex(ValueError, "min_freq at layer = 4.*min_freq at layer = 5"):
             inner_product(a, b, psd=noise)
 
     def test_the_mask_keeps_the_active_layers(self):

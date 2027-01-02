@@ -272,6 +272,13 @@ def _check_stochastic_arguments(stochastic_params=(), stochastic_kwargs=None, st
         )
 
 
+def _check_noise_units(noise_levels) -> None:
+    """Refuse noise levels in metres: the transfer functions here are for relative frequency."""
+    if noise_levels.units != "relative_frequency":
+        raise ValueError(f"The noise levels are in units of {noise_levels.units!r}, and the TDI noise needs "
+                         "'relative_frequency': model.lisanoises(f, unit='relative_frequency').")
+
+
 NUM_SPLINE_THREADS = 256
 
 class Sensitivity(ABC):
@@ -298,6 +305,8 @@ class Sensitivity(ABC):
     """
 
     channel: str = None
+    #: The generation of the TDI, 1 or 2; ``None`` for a curve that is not of a TDI channel.
+    tdi_generation: Optional[int] = None
     #: What a background given as an energy density gets on top of :meth:`stochastic_transform`.
     background_factor = 1.0
 
@@ -341,14 +350,15 @@ class Sensitivity(ABC):
             f: Frequency in Hz (scalar or array; numpy or cupy).
             noise_levels: Noise levels at ``f`` from
                 :meth:`~lisatools.detector.LISAModel.lisanoises`, in
-                ``"relative_frequency"`` units (the stock transforms assert this).
+                ``"relative_frequency"`` units (the stock transforms raise a ``ValueError`` for others).
             **kwargs: Ignored; accepted so :meth:`get_Sn` can forward its keywords.
 
         Returns:
             float | np.ndarray: Instrument-noise PSD (or CSD) of the channel, in fractional
             frequency units (1/Hz), same shape as ``f``.
         """
-        raise NotImplementedError
+        raise NotImplementedError("A noise curve needs its own method transform(f, noise_levels), or a get_Sn of its "
+                                  "own. The stock ones are in get_stock_sensitivity_options().")
 
     @classmethod
     def get_Sn(
@@ -407,7 +417,8 @@ class Sensitivity(ABC):
             if hasattr(model, "Sn_spl") and model.Sn_spl is not None:
                 spl = model.Sn_spl
                 if cls.channel not in spl:
-                    raise ValueError("Calling a channel that is not available.")
+                    raise ValueError(f"The noise model has splines for the channels {sorted(spl)}, and not for "
+                                     f"{cls.channel!r}, which {cls.__name__} needs.")
 
                 Sout = spl[cls.channel](f)
 
@@ -506,7 +517,7 @@ class Sensitivity(ABC):
             shape as ``f`` (zeros when no stochastic term is requested).
 
         Raises:
-            AssertionError: The default fitted foreground is used with a number of
+            ValueError: The default fitted foreground is used with a number of
                 parameters other than one.
         """
         xp = cls.get_xp(f)
@@ -525,7 +536,11 @@ class Sensitivity(ABC):
         ):
             if stochastic_function is None:
                 stochastic_function = FittedHyperbolicTangentGalacticForeground
-                assert len(stochastic_params) == 1
+                if len(stochastic_params) != 1:
+                    raise ValueError(
+                        "Without stochastic_function, the foreground is the fitted one of the Galaxy, with one "
+                        f"parameter, the length of the data in seconds; got stochastic_params={stochastic_params!r}."
+                    )
 
             stochastic_function = check_stochastic(stochastic_function)
 
@@ -567,6 +582,7 @@ class X1TDISens(Sensitivity):
     """
 
     channel: str = "X"
+    tdi_generation = 1
     #: ``stochastic_transform`` times this is the response to an isotropic background with the
     #: spectrum ``S_h`` in each polarization (``Omega_gw = 4 pi^2 f^3 S_h / (3 H0^2)``). At low
     #: frequency ``S_X = 4.8 x^2 sin^2(x) S_h``, right to 1 % up to 3 mHz and 10 % too large at 10 mHz.
@@ -612,7 +628,7 @@ class X1TDISens(Sensitivity):
         )
 
         xp = Sensitivity.get_xp(f)
-        assert noise_levels.units == "relative_frequency"
+        _check_noise_units(noise_levels)
         Cxx = X1TDISens.Cxx(f)
 
         x = 2 * np.pi * f * L_SI / C_SI
@@ -685,6 +701,7 @@ class XY1TDISens(Sensitivity):
     """
 
     channel: str = "XY"
+    tdi_generation = 1
     background_factor = X1TDISens.background_factor
 
     @staticmethod
@@ -725,7 +742,7 @@ class XY1TDISens(Sensitivity):
             + Sensitivity.transform.__doc__.split("PSDs.\n\n")[-1]
         )
 
-        assert noise_levels.units == "relative_frequency"
+        _check_noise_units(noise_levels)
         Cxy = XY1TDISens.Cxy(f)
 
         isi_rfi_readout_transfer = Cxy
@@ -807,6 +824,7 @@ class X2TDISens(Sensitivity):
     """
 
     channel: str = "X"
+    tdi_generation = 2
     #: As for :class:`X1TDISens`, with ``S_X = 19.2 x^2 sin^2(x) sin^2(2x) S_h``.
     background_factor = 4.8
 
@@ -854,7 +872,7 @@ class X2TDISens(Sensitivity):
         )
 
         xp = Sensitivity.get_xp(f)
-        assert noise_levels.units == "relative_frequency"
+        _check_noise_units(noise_levels)
         Cxx = X2TDISens.Cxx(f)
 
         x = 2 * np.pi * f * L_SI / C_SI
@@ -958,6 +976,7 @@ class XY2TDISens(Sensitivity):
     """
 
     channel: str = "XY"
+    tdi_generation = 2
     background_factor = X2TDISens.background_factor
 
     @staticmethod
@@ -997,7 +1016,7 @@ class XY2TDISens(Sensitivity):
         Returns:
             float | np.ndarray: Real CSD (1/Hz), same shape as ``f``.
         """
-        assert noise_levels.units == "relative_frequency"
+        _check_noise_units(noise_levels)
         Cxy = XY2TDISens.Cxy(f)
 
         isi_rfi_readout_transfer = Cxy
@@ -1145,7 +1164,7 @@ class A1TDISens(X1TDISens, Sensitivity):
             )
 
         xp = Sensitivity.get_xp(f)
-        assert noise_levels.units == "relative_frequency"
+        _check_noise_units(noise_levels)
         Cxx = X1TDISens.Cxx(f)
 
         x = 2 * np.pi * f * L_SI / C_SI
@@ -1220,6 +1239,7 @@ class T1TDISens(Sensitivity):
     """
 
     channel: str = "T"
+    tdi_generation = 1
     background_factor = X1TDISens.background_factor
 
     @staticmethod
@@ -1251,7 +1271,7 @@ class T1TDISens(Sensitivity):
         )
 
         xp = Sensitivity.get_xp(f)
-        assert noise_levels.units == "relative_frequency"
+        _check_noise_units(noise_levels)
 
         Cxx = X1TDISens.Cxx(f)
 
@@ -1361,7 +1381,7 @@ class A2TDISens(X2TDISens, Sensitivity):
         )
 
         xp = Sensitivity.get_xp(f)
-        assert noise_levels.units == "relative_frequency"
+        _check_noise_units(noise_levels)
         Cxx = X2TDISens.Cxx(f)
 
         x = 2 * np.pi * f * L_SI / C_SI
@@ -1474,7 +1494,7 @@ class T2TDISens(X2TDISens, Sensitivity):
         )
 
         xp = Sensitivity.get_xp(f)
-        assert noise_levels.units == "relative_frequency"
+        _check_noise_units(noise_levels)
         Cxx = X2TDISens.Cxx(f)
 
         x = 2 * np.pi * f * L_SI / C_SI
@@ -1750,7 +1770,14 @@ class SensitivityMatrixBase:
         channel_shape (tuple): Leading (channel) axes of :attr:`sens_mat`.
         can_redo (bool): Whether the matrix was built from PSD classes (so the
             ``update_*`` methods can re-evaluate it) rather than from arrays.
+        tdi_channels (str or None): The channels, ``"XYZ"``, ``"AET"`` or ``"AE"``, if the noise curves say so.
+            ``None`` for a matrix from arrays; you may set it.
+        tdi_generation (int or None): The generation of the TDI, 1 or 2, in the same way. Data and templates that
+            are known to have others are refused.
     """
+
+    tdi_channels: Optional[str] = None
+    tdi_generation: Optional[int] = None
 
     def __init__(
         self,
@@ -1776,8 +1803,15 @@ class SensitivityMatrixBase:
     @basis_settings.setter
     def basis_settings(self, basis_settings: domains.DomainSettingsBase) -> None:
         """Set the domain settings (must be a :class:`~lisatools.domains.DomainSettingsBase`)."""
-        assert isinstance(basis_settings, domains.DomainSettingsBase)
+        if not isinstance(basis_settings, domains.DomainSettingsBase):
+            raise TypeError("A noise matrix needs the settings of a domain, for example FDSettings(N=..., df=...) or "
+                            f"data.settings; got {type(basis_settings).__name__}.")
         self._basis_settings = basis_settings
+
+    @property
+    def start_time(self) -> Optional[float]:
+        """``t0`` of the grid [s]; ``None`` if it is 0, which is not compared with the data, or if there is none."""
+        return domains._known_start(getattr(self.basis_settings, "t0", 0.0))
 
     def check_update(self):
         """Raise if the original input was raw arrays (rather than callables) and cannot be re-evaluated."""
@@ -1825,14 +1859,10 @@ class SensitivityMatrixBase:
 
         Raises:
             ValueError: The matrix was built from arrays, not PSD classes.
-
-        Warning:
-            The merge loop unpacks each element's keyword dict as ``(i, tmp_kwargs)``
-            instead of enumerating, so this method fails for any matrix as written.
         """
         self.check_update()
         tmptmp = self.sens_kwargs.flatten()
-        for i, tmp_kwargs in tmptmp:
+        for i, tmp_kwargs in enumerate(tmptmp):
             tmptmp[i] = {**tmp_kwargs, **kwargs}
         self.sens_kwargs = tmptmp.reshape(self.sens_kwargs.shape)
         self.sens_mat = self.sens_mat_input
@@ -1866,8 +1896,10 @@ class SensitivityMatrixBase:
         if (isinstance(sens_mat, np.ndarray) or isinstance(
             sens_mat, cp.ndarray)
         ) and sens_mat.dtype != object:
-            assert sens_mat.shape[-len(self.data_shape):] == self.data_shape
-            
+            if sens_mat.shape[-len(self.data_shape):] != self.data_shape:
+                raise ValueError(f"The last axes of the noise matrix must be those of its grid, {self.data_shape}; got "
+                                 f"the shape {sens_mat.shape}.")
+
             self._sens_mat = sens_mat
             if not hasattr(self, "sens_mat_input"):
                 self.can_redo = False
@@ -1933,22 +1965,26 @@ class SensitivityMatrixBase:
                     self.can_redo = True
                     self.is_array_base = False
                     sensitivity = check_sensitivity(_layer[0])
-                    assert hasattr(sensitivity, "get_Sn")
+                    assert hasattr(sensitivity, "get_Sn")       # every Sensitivity class has it
                     continue
 
                 else:
                     raise ValueError(
-                        "Matrix element must be Sensitivity object, string representing a sensitivity object, or an array with values."
+                        "Matrix element must be a Sensitivity class, the name of one, or an array with values; got "
+                        f"{type(_layer[0]).__name__}."
                     )
 
             if isinstance(self.sens_kwargs, np.ndarray) or isinstance(self.sens_kwargs, list):
                 tmp_kwargs = np.asarray(self.sens_kwargs, dtype=object)
-                assert tmp_kwargs.shape == tuple(outer_shape)
+                if tmp_kwargs.shape != tuple(outer_shape):
+                    raise ValueError(f"sens_kwargs_mat must have one dictionary for each element of the matrix, "
+                                     f"{tuple(outer_shape)}; got {tmp_kwargs.shape}.")
 
             elif isinstance(self.sens_kwargs, dict):
                 tmp_kwargs = np.full(outer_shape, self.sens_kwargs, dtype=object)
             else:
-                raise ValueError("sens_kwargs Must be numpy object array, list, or dict.")
+                raise ValueError("sens_kwargs must be a dictionary, or a list or object array of them; got "
+                                 f"{type(self.sens_kwargs).__name__}.")
 
             # TODO: sens_kwargs property setup
             self.sens_kwargs = tmp_kwargs
@@ -1958,6 +1994,9 @@ class SensitivityMatrixBase:
             # xp = np
             if self.is_array_base:
                 _sens_mat = xp.asarray(sens_mat)
+                if _sens_mat.size != num_components * np.prod(self.data_shape):
+                    raise ValueError(f"Each array of the noise matrix needs the values on its grid, "
+                                     f"{self.data_shape}; got arrays of {_sens_mat.shape[len(outer_shape):]}.")
 
             else:
                 _flattened_arr = np.asarray(sens_mat, dtype=object).flatten()
@@ -1973,7 +2012,9 @@ class SensitivityMatrixBase:
                         )
 
                     else:
-                        raise ValueError
+                        raise ValueError("The elements of a noise matrix must be all arrays, or all Sensitivity "
+                                         f"classes or their names; element {i} is a {type(matrix_member).__name__}.")
+                self._read_tdi(np.asarray(sens_mat, dtype=object))
             # setup in array form
             self._sens_mat = _sens_mat.reshape(tuple(outer_shape) + self.basis_settings.basis_shape_active)
 
@@ -1987,6 +2028,15 @@ class SensitivityMatrixBase:
         # ``A + B + C`` pay the inverse cost only at the final access, not
         # after every intermediate operation.
         self._inv_det_dirty = True
+
+    def _read_tdi(self, curves) -> None:
+        """Take the channels and the TDI generation from the noise curves, where all agree."""
+        curves = [check_sensitivity(c) if isinstance(c, str) else c
+                  for c in (np.diagonal(curves) if curves.ndim == 2 else curves.ravel())]
+        generations = {getattr(c, "tdi_generation", None) for c in curves}
+        self.tdi_generation = generations.pop() if len(generations) == 1 else None
+        channels = "".join(getattr(c, "channel", None) or "?" for c in curves)
+        self.tdi_channels = channels if channels in ("XYZ", "AET", "AE") else None
 
     @property
     def differential_component(self) -> float:
@@ -2010,6 +2060,7 @@ class SensitivityMatrixBase:
         """
         new_settings = self.basis_settings.get_slice(index)
         new_mat = SensitivityMatrixBase(new_settings, skip_inv_det=True)
+        new_mat.tdi_channels, new_mat.tdi_generation = self.tdi_channels, self.tdi_generation
 
         # Normalize index to a tuple so that multi-dimensional basis slices
         # (e.g. (time_slice, freq_slice) for STFT) unpack correctly when
@@ -2076,7 +2127,9 @@ class SensitivityMatrixBase:
 
         # TODO switch to Cholesky decomposition and inversion!
         else:
-            assert len(self.channel_shape) == 2
+            if len(self.channel_shape) != 2:
+                raise ValueError("A noise matrix has one axis of channels (channels without correlation) or two "
+                                 f"(with); got the channel shape {tuple(self.channel_shape)}.")
             full_shape = tuple(range(len(self.sens_mat.shape)))
 
             basis_axes = full_shape[-len(self.data_shape):]
@@ -2200,6 +2253,13 @@ class SensitivityMatrixBase:
         """
         if isinstance(other, SensitivityMatrixBase):
             other_arr = other.sens_mat
+            difference = domains._grid_difference(self.basis_settings, other.basis_settings)
+            if difference:
+                raise ValueError(f"The two noise matrices are on different grids: {difference}.")
+            for name in ("tdi_channels", "tdi_generation"):
+                one, two = getattr(self, name), getattr(other, name)
+                if one is not None and two is not None and one != two:
+                    raise ValueError(f"The two noise matrices have different {name}: {one} and {two}.")
         elif isinstance(other, (np.ndarray, cp.ndarray)):
             other_arr = other
         else:
@@ -2213,6 +2273,7 @@ class SensitivityMatrixBase:
             )
 
         new = SensitivityMatrixBase(self.basis_settings)
+        new.tdi_channels, new.tdi_generation = self.tdi_channels, self.tdi_generation
         new.sens_mat = op(self.sens_mat, other_arr)
         return new
 
@@ -2284,12 +2345,8 @@ class SensitivityMatrixBase:
 
         Raises:
             NotImplementedError: The basis is not FD, or ``fig`` is given without ``ax``.
-            TypeError: ``ax`` is a single Axes (see the note).
-
-        Note:
-            The single-Axes branch tests ``isinstance(ax, plt.axes)``; ``plt.axes`` is a
-            function, not a class, so passing a single Axes raises :class:`TypeError`
-            before its ``inds`` check (a :class:`ValueError` as written) is reached.
+            ValueError: ``ax`` has another number of axes than the matrix has elements, or is a single
+                one without ``inds``.
         """
         import matplotlib.pyplot as plt
 
@@ -2314,7 +2371,8 @@ class SensitivityMatrixBase:
                     ax = [ax]  # just one axis object, no list
 
             else:
-                assert len(ax) == np.prod(self.shape[:-1])
+                if len(ax) != np.prod(self.shape[:-1]):
+                    raise ValueError(f"ax has {len(ax)} axes, and the noise matrix {np.prod(self.shape[:-1])} elements.")
 
             for i in range(np.prod(self.shape[:-1])):
                 plot_in = self.flatten()[i]
@@ -2322,21 +2380,21 @@ class SensitivityMatrixBase:
                     plot_in = np.sqrt(self.basis_settings.f_arr * plot_in)
                 ax[i].loglog(self.basis_settings.f_arr, plot_in, **kwargs)
 
-        elif fig is not None:
-            raise NotImplementedError
-
-        elif isinstance(ax, plt.axes):
+        elif isinstance(ax, plt.Axes):
             if inds is None:
-                raise ValueError(
-                    "When passing a single axes object for `ax`, but also pass `inds` kwarg."
-                )
+                raise ValueError("With a single axis, say with inds which element of the matrix to draw, for example "
+                                 "inds=(0, 0).")
             plot_in = self.sens_mat[inds]
             if char_strain:
                 plot_in = np.sqrt(self.basis_settings.f_arr * plot_in)
             ax.loglog(self.basis_settings.f_arr, plot_in, **kwargs)
+            ax = [ax]
+
+        elif ax is None:
+            raise NotImplementedError("Give the axes with ax=..., not only the figure.")
 
         else:
-            raise ValueError("ax must be a list of axes objects or a single axes object.")
+            raise ValueError(f"ax must be a list of matplotlib axes or a single one; got {type(ax).__name__}.")
 
         return (fig, ax)
 
@@ -2802,11 +2860,11 @@ def get_sensitivity(
     if isinstance(basis_settings, domains.FDSettings):
         PSD = sensitivity.get_Sn(basis_settings.f_arr, *args, **kwargs)
 
-    elif isinstance(basis_settings, domains.TDSettings):
-        raise NotImplementedError
-    elif isinstance(basis_settings, domains.STFTSettings):
-        raise NotImplementedError
-        PSD = sensitivity.get_Sn(basis_settings.f_arr, *args, **kwargs)
+    elif isinstance(basis_settings, (domains.TDSettings, domains.STFTSettings)):
+        raise NotImplementedError(
+            f"There is no noise curve on a grid {type(basis_settings).__name__}. Use FDSettings or WDMSettings, and "
+            "transform the data to it."
+        )
     elif isinstance(basis_settings, domains.WDMSettings):
         fold_settings = (
             basis_settings.fine_settings
@@ -2816,7 +2874,9 @@ def get_sensitivity(
         if kwargs_list is None:
             kwargs_list = _ConstantSequence(kwargs, basis_settings.Nt)
         else:
-            assert isinstance(kwargs_list, list)
+            if not isinstance(kwargs_list, list):
+                raise TypeError("kwargs_list must be a list with a dictionary for each time column; got "
+                                f"{type(kwargs_list).__name__}.")
             valid_lengths = {basis_settings.Nt}
             if isinstance(basis_settings, domains.CoarseWDMSettings):
                 valid_lengths.add(basis_settings.Ncoarse)
@@ -2834,7 +2894,9 @@ def get_sensitivity(
         if args_list is None:
             args_list = _ConstantSequence(args, basis_settings.Nt)
         else:
-            assert isinstance(args_list, list)
+            if not isinstance(args_list, list):
+                raise TypeError("args_list must be a list with a tuple for each time column; got "
+                                f"{type(args_list).__name__}.")
             valid_lengths = {basis_settings.Nt}
             if isinstance(basis_settings, domains.CoarseWDMSettings):
                 valid_lengths.add(basis_settings.Ncoarse)
@@ -2929,7 +2991,8 @@ def get_sensitivity(
         )
 
     if fill_nans is not None:
-        assert isinstance(fill_nans, float)
+        if not isinstance(fill_nans, float):
+            raise TypeError(f"fill_nans must be a float (or None); got {fill_nans!r}.")
         PSD[np.isnan(PSD)] = fill_nans
 
     if return_type == "PSD":
@@ -3176,7 +3239,7 @@ class SensitivityBackendBase(LISAToolsParallelModule):
         may ignore it (the native XYZ backend shares its kernel-bound arrays
         by shallow copy and does).
         """
-        raise NotImplementedError
+        raise NotImplementedError(f"{type(self).__name__} needs its own method _build_matrix.")
 
 
 class XYZSensitivityBackend(SensitivityBackendBase, SensitivityMatrixBase):
@@ -3240,11 +3303,14 @@ class XYZSensitivityBackend(SensitivityBackendBase, SensitivityMatrixBase):
         )
         SensitivityMatrixBase.__init__(self, settings)
 
-        assert self.backend.xp == orbits.xp, "Orbits and Sensitivity backend mismatch."
+        if self.backend.xp != orbits.xp:
+            raise ValueError(f"The noise is on {self.backend_name!r} and the orbits are on {orbits.backend_name!r}. "
+                             "Make both with the same force_backend.")
 
         self.orbits = orbits  # configures lazily on first use
 
         self.tdi_generation = tdi_generation
+        self.tdi_channels = "XYZ"
         self.channel_shape = (3, 3)
 
         _use_gpu = force_backend != "cpu"
@@ -3490,8 +3556,11 @@ class XYZSensitivityBackend(SensitivityBackendBase, SensitivityMatrixBase):
     def _setup_window(self):
         """Setup window values for the c++ backend."""
         if self.window_values is not None:
-            assert isinstance(self.window_values, np.ndarray) or isinstance(self.window_values, cp.ndarray)
-            assert self.window_values.ndim == 1
+            if not isinstance(self.window_values, (np.ndarray, cp.ndarray)):
+                raise TypeError(f"window_values must be an array; got {type(self.window_values).__name__}.")
+            if self.window_values.ndim != 1:
+                raise ValueError("window_values must have one axis, the time samples; got the shape "
+                                 f"{self.window_values.shape}.")
 
             self.window_values = self.xp.asarray(self.window_values)
 
@@ -3775,7 +3844,8 @@ class XYZSensitivityBackend(SensitivityBackendBase, SensitivityMatrixBase):
         c12 = xp.empty(total_terms, dtype=xp.complex128)
 
         if self.use_splines:
-            assert knots_position_all is not None and knots_amplitude_all is not None
+            if knots_position_all is None or knots_amplitude_all is None:
+                raise ValueError("With use_splines=True, knots_position_all and knots_amplitude_all are needed.")
             splines_out = self.spline_interpolant(xp.log10(freqs), knots_position_all, knots_amplitude_all)
             splines_in_isi_oms = splines_out[0]
             spline_in_testmass = splines_out[1]
@@ -4690,10 +4760,13 @@ class NoiseComponent:
 
     name: str = "component"
     nchannels: int = 3
+    #: The channels (``"XYZ"``) and the TDI generation (1 or 2), if the component says so. Those of a sum must agree.
+    tdi_channels: Optional[str] = None
+    tdi_generation: Optional[int] = None
 
     def covariance(self, settings: domains.DomainSettingsBase) -> np.ndarray:
         """Contribution on ``settings``: ``(nch, nch, *basis_shape_active)``, backend ``xp``."""
-        raise NotImplementedError
+        raise NotImplementedError(f"{type(self).__name__} needs its own method covariance(settings).")
 
 
 class SeparableComponent(NoiseComponent):
@@ -4710,7 +4783,7 @@ class SeparableComponent(NoiseComponent):
 
     def base_covariance(self, settings: domains.DomainSettingsBase) -> np.ndarray:
         """Stationary covariance in the domain basis: ``(nch, nch, *basis_shape_active)``."""
-        raise NotImplementedError
+        raise NotImplementedError(f"{type(self).__name__} needs its own method base_covariance(settings).")
 
     def time_modulation(self, settings: domains.DomainSettingsBase):
         """Per-element modulation: ``None``, ``(nch,nch)``, or ``(nch,nch,Ntime)``."""
@@ -4789,6 +4862,7 @@ class InstrumentNoise(SeparableComponent):
     """
 
     name = "instrument"
+    tdi_channels = "XYZ"
 
     def __init__(
         self,
@@ -6379,6 +6453,7 @@ class GalacticForeground(SeparableComponent):
     """
 
     name = "galactic_foreground"
+    tdi_channels = "XYZ"
 
     def __init__(
         self,
@@ -6830,6 +6905,7 @@ class SGWB(SeparableComponent):
     """
 
     name = "sgwb"
+    tdi_channels = "XYZ"
 
     def __init__(
         self,
@@ -7000,6 +7076,7 @@ class MojitoNoiseEstimates(NoiseComponent):
             raise ValueError(f"which must be 'xyz' or 'aet', got {which!r}.")
         self.path = str(path)
         self.which = which
+        self.tdi_channels = which.upper()
         self.time_dependent = bool(time_dependent)
         self.t_offset = float(t_offset)
         self.fill_value = float(fill_value)
@@ -7314,7 +7391,8 @@ class CompositeSensitivityMatrix(SensitivityMatrixBase):
         skip_inv_det: Skip determinant/inverse computation (e.g. for slicing).
 
     Raises:
-        ValueError: ``components`` is empty.
+        ValueError: ``components`` is empty, or two of them are for other channels or another TDI
+            generation.
     """
 
     def __init__(
@@ -7327,6 +7405,13 @@ class CompositeSensitivityMatrix(SensitivityMatrixBase):
         self.components = list(components)
         if not self.components:
             raise ValueError("CompositeSensitivityMatrix needs at least one component.")
+        for name in ("tdi_channels", "tdi_generation"):
+            said = [(value, type(component).__name__) for component in self.components
+                    if (value := getattr(component, name, None)) is not None]
+            if len({value for value, _ in said}) > 1:
+                raise ValueError(f"The parts of the noise have different {name}: "
+                                 f"{', '.join(f'{part} has {value}' for value, part in said)}.")
+            setattr(self, name, said[0][0] if said else None)
         # Per-component contribution cache: a param change only recomputes the
         # touched component before re-summing (the expensive det/inv runs once).
         self._contrib_cache: dict[int, np.ndarray] = {}

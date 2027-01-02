@@ -62,7 +62,7 @@ class ForegroundTest(unittest.TestCase):
 
 class GridsTest(unittest.TestCase):
     def test_signal_and_noise_on_two_grids(self):
-        with self.assertRaisesRegex(ValueError, "the same settings object"):
+        with self.assertRaisesRegex(ValueError, "min_freq at bin = .*Make the noise with the settings of the data"):
             AnalysisContainer(signal(grid()), XYZ2SensitivityMatrix(grid(2e-3))).snr()
 
     def test_numbers_of_channels(self):

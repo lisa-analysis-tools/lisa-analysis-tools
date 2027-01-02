@@ -59,6 +59,7 @@ It is a matrix because the 3 channels in LISA will be correlated. Therefore, in 
 When working with AET channels (uncorrelated in idealized noise situations), then the sensitivity matrix will be an array of length 2 for AE or 3 for AET. 
 The :func:`lisatools.diagnostic.inner_product` will adjust its computation based on the shape of the sensitivity matrix input. 
 The user does not have to do anything special for this change to work. It happens under the hood.
+What is compared between the data and this matrix, and what cannot be, is in :ref:`which-conventions-are-checked`.
 
 .. autoclass:: lisatools.sensitivity.SensitivityMatrixBase
     :members:

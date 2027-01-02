@@ -65,6 +65,9 @@ def _as_signal(sig, basis_settings) -> domains.DomainBase:
         raise ValueError(
             "inner_product: raw-array inputs require ``basis_settings``."
         )
+    if not isinstance(basis_settings, domains.DomainSettingsBase):
+        raise TypeError("basis_settings says on which grid the arrays are, for example FDSettings(N=..., df=...); "
+                        f"got {type(basis_settings).__name__}.")
     if isinstance(sig, (list, tuple)):
         # A per-channel list/tuple of 1D arrays (a documented input form,
         # produced e.g. by ``info_matrix`` when it stacks the waveform
@@ -128,7 +131,7 @@ def inner_product(
             per-channel list of arrays laid out as the domain's signals
             (``(nchannels, *basis_shape_active)``, optionally with a leading batch axis),
             which requires ``basis_settings``.
-        sig2: Second signal, same forms and the same ``data_shape`` and channel count as
+        sig2: Second signal, same forms, and on the same grid and with the same channels as
             ``sig1``.
         basis_settings: :class:`~lisatools.domains.DomainSettingsBase` describing the
             domain of raw-array ``sig1`` / ``sig2`` (ignored for
@@ -156,11 +159,13 @@ def inner_product(
         inputs.
 
     Raises:
-        ValueError: Raw arrays without ``basis_settings``, mismatched channel counts,
-            mixed array modules, mismatched ``data_shape``, a ``psd`` matrix on a
-            different basis or with a different channel count, a ``psd`` matrix whose
-            channel layout is neither 1D nor 2D, mismatched frequency-layer masks, or an
+        ValueError: Raw arrays without ``basis_settings``, other numbers of channels,
+            arrays of NumPy and of CuPy together, two signals on different grids or known to start at
+            different times, a ``psd`` matrix on a
+            different basis, with a different channel count or known to be for other TDI channels,
+            a ``psd`` matrix whose channel layout is neither 1D nor 2D, or an
             invalid ``normalize``.
+        TypeError: If ``basis_settings`` is needed and not the settings of a domain.
 
     Example:
         >>> import numpy as np
@@ -207,21 +212,19 @@ def inner_product(
 
     xp = get_array_module(_channel(sig1, 0))
 
-    # checks
-    for i in range(sig1.nchannels):
-        if not type(_channel(sig1, 0)) == type(_channel(sig1, i)) and type(
-            _channel(sig1, 0)
-        ) == type(_channel(sig2, i)):
-            raise ValueError(
-                "Array in sig1, index 0 sets array module. Not all arrays match that module type (Numpy or Cupy)"
-            )
+    # checks: a few numbers, never an array
+    if sig2 is not sig1:
+        modules = [get_array_module(sig.arr).__name__ for sig in (sig1, sig2)]
+        if sorted(modules) == ["cupy", "numpy"]:
+            raise ValueError(f"One signal is an array of {modules[0]} and the other one of {modules[1]}. "
+                             "Move one of them: signal.with_backend(other.backend).")
+        difference = domains._grid_difference(sig1, sig2)
+        if difference:
+            raise ValueError(f"The two signals are on different grids: {difference}. Make both with the same "
+                             "settings object.")
+        domains._check_same_data(sig1, sig2)
 
     basis = sig1.data_res_arr.settings
-
-    if basis.basis_shape_active != sig2.data_shape:
-        raise ValueError(
-            "The two signals are two different lengths. Must be the same length."
-        )
 
     # get psd weighting. ``XYZSensitivityBackend`` and friends are
     # ``SensitivityMatrixBase`` subclasses but not ``SensitivityMatrix``
@@ -245,11 +248,14 @@ def inner_product(
                     "Number of channels in PSD not equal to number of channels in signal: "
                     f"{type(psd).__name__} has {i}, and the signal has {nchannels}."
                 )
+        domains._check_same_data(sig1, psd)
+        if sig2 is not sig1:
+            domains._check_same_data(sig2, psd)
 
     operational_sets = []
 
     if len(psd.channel_shape) == 2:
-        assert psd.shape[0] == psd.shape[1] == sig1.nchannels == sig2.nchannels
+        assert psd.shape[0] == psd.shape[1] == sig1.nchannels == sig2.nchannels     # compared above
 
         for i in range(psd.shape[0]):
             for j in range(i if each_pair_once else 0, psd.shape[1]):
@@ -260,7 +266,7 @@ def inner_product(
 
     elif len(psd.channel_shape) == 1:
         # one noise curve serves every channel
-        assert psd.shape[0] in (1, nchannels)
+        assert psd.shape[0] in (1, nchannels)       # a matrix was compared above, and a curve makes one
         for i in range(nchannels):
             psd_ind = i if psd.shape[0] > 1 else 0
             operational_sets.append(
@@ -309,7 +315,7 @@ def inner_product(
     ]
     masked = [(sig, mask) for sig, mask in masked if mask is not None]
     if len(masked) == 2 and not np.array_equal(masked[0][1], masked[1][1]):
-        raise ValueError("If both signals have a frequency layer mask, they must be the same.")
+        raise ValueError("The two signals have different active frequency layers (min_freq, max_freq).")
     apply_mask = masked[0][0].apply_frequency_layer_mask if masked else None
 
     tmp = []
@@ -525,7 +531,7 @@ def noise_likelihood_term(psd: SensitivityMatrixBase) -> float:
         array on GPU).
 
     Raises:
-        AssertionError: The covariance has non-finite entries other than exactly
+        ValueError: The covariance has non-finite entries other than exactly
             ``prod(psd.shape[:-1])`` of them (one per trailing-axis line, e.g. the
             ``f = 0`` bin).
     """
@@ -535,10 +541,13 @@ def noise_likelihood_term(psd: SensitivityMatrixBase) -> float:
 
     fix = xp.isnan(psd[:]) | xp.isinf(psd[:])
 
-    # assert np.sum(fix) == np.prod(psd.shape[:len(psd.basis_settings.basis_shape)]) or np.sum(fix) == 0, f"sum fix: {np.sum(fix)}; psd shape: {psd.shape}; basis shape: {psd.basis_settings.basis_shape}" #todo fix this
-    assert (
-        int(xp.sum(fix)) == int(np.prod(psd.shape[:-1])) or int(xp.sum(fix)) == 0
-    ), f"sum fix: {int(xp.sum(fix))}; psd shape: {psd.shape}; basis shape: {psd.basis_settings.basis_shape}"
+    num_bad, one_each = int(xp.sum(fix)), int(np.prod(psd.shape[:-1]))
+    if num_bad not in (0, one_each):
+        raise ValueError(
+            f"The noise matrix (shape {psd.shape}) has {num_bad} values that are nan or inf. Only one for each of its "
+            f"{one_each} rows is allowed, which is zero frequency. Look at the noise, or start the band higher "
+            "(min_freq)."
+        )
     # Bins without an inverse count in neither term. The matrix has said so when it was
     # inverted (SensitivityMatrixBase._setup_det_and_inv): there inf and nan became 1, so
     # that only a determinant of exactly zero is left to skip here.
@@ -1179,7 +1188,8 @@ def covariance(
 
             mp.mp.dps = 500
         except ModuleNotFoundError:
-            print("mpmath module not installed. Defaulting to low precision...")
+            warnings.warn("precision=True needs mpmath, which is not installed (pip install mpmath). The matrix is "
+                          "inverted with normal precision.", stacklevel=2)
             precision = False
 
     if precision:
@@ -1350,7 +1360,8 @@ def get_eigeninfo(
 
             mp.mp.dps = 500
         except ModuleNotFoundError:
-            print("mpmath is not installed - using low-precision eigen decomposition.")
+            warnings.warn("high_precision=True needs mpmath, which is not installed (pip install mpmath). The "
+                          "eigenvalues have normal precision.", stacklevel=2)
             high_precision = False
 
     if high_precision:
@@ -1486,8 +1497,10 @@ def cutler_vallisneri_bias(
     elif isinstance(h_approx, np.ndarray) and h_approx.ndim == 2:
         h_approx = list(h_approx)
 
-    assert len(h_approx) == len(h_true)
-    assert np.all(np.asarray([len(h_approx[i]) == len(h_true[i]) for i in range(len(h_true))]))
+    lengths = [[len(channel) for channel in h] for h in (h_true, h_approx)]
+    if lengths[0] != lengths[1]:
+        raise ValueError("The true and the approximate waveform must have the same channels and lengths; got the "
+                         f"lengths {lengths[0]} and {lengths[1]}.")
 
     # difference in the waveforms
     diff = [h_true[i] - h_approx[i] for i in range(len(h_approx))]

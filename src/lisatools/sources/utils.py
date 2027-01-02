@@ -107,7 +107,9 @@ class CalculationController:
         """Set the parameter transform container (must be a ``TransformContainer``)."""
         from eryn.utils import TransformContainer
 
-        assert isinstance(parameter_transforms, TransformContainer)
+        if not isinstance(parameter_transforms, TransformContainer):
+            raise TypeError("parameter_transforms must be a TransformContainer of Eryn; got "
+                            f"{type(parameter_transforms).__name__}.")
         self._parameter_transforms = parameter_transforms
 
     def get_snr(self, *params: Any, **kwargs: Any) -> float:
@@ -274,11 +276,12 @@ class BBHCalculationController(CalculationController):
             ``deriv_inds`` and their covariance matrix.
 
         Raises:
-            AssertionError: If ``len(params) != 12``.
+            ValueError: If ``len(params) != 12``.
         """
 
         # setup all bbh specific quantities.
-        assert len(params) == 12
+        if len(params) != 12:
+            raise ValueError(f"A black hole binary has 12 parameters here; got {len(params)}.")
 
         if isinstance(params, tuple):
             params = list(params)
@@ -423,10 +426,11 @@ class GBCalculationController(CalculationController):
             ``deriv_inds`` and their covariance matrix.
 
         Raises:
-            AssertionError: If ``len(params) != 9``.
+            ValueError: If ``len(params) != 9``.
             NotImplementedError: If ``fddot != 0``.
         """
-        assert len(params) == 9
+        if len(params) != 9:
+            raise ValueError(f"A galactic binary has 9 parameters here; got {len(params)}.")
 
         if isinstance(params, tuple):
             params = list(params)
@@ -574,13 +578,11 @@ class EMRICalculationController(CalculationController):
             ``deriv_inds`` and their covariance matrix.
 
         Raises:
-            AssertionError: If ``len(params) != 14``, or if the generator's ``response.dt`` is
-                not ``dt``.
-            AttributeError: The next check reads ``aet_template_gen.response.T``, which the
-                current :class:`~lisatools.response.directresponse.ResponseWrapper` does not
-                define (it stores ``Tobs``).
+            ValueError: If ``len(params) != 14``, or if the time step or the length of the generator's
+                response is not ``dt`` or ``Tobs``.
         """
-        assert len(params) == 14
+        if len(params) != 14:
+            raise ValueError(f"An EMRI has 14 parameters here; got {len(params)}.")
 
         if isinstance(params, tuple):
             params = list(params)
@@ -594,8 +596,10 @@ class EMRICalculationController(CalculationController):
 
         kwargs["return_array"] = True
 
-        assert self.aet_template_gen.response.dt == self.dt
-        assert self.aet_template_gen.response.T == self.Tobs
+        response = self.aet_template_gen.response
+        if response.dt != self.dt or abs(response.Tobs - self.Tobs) * YRSID_SI > self.dt:
+            raise ValueError(f"The response of the generator has dt = {response.dt} s and Tobs = {response.Tobs} years, "
+                             f"and this controller {self.dt} s and {self.Tobs} years.")
 
         cov = covariance(
             eps,
@@ -870,7 +874,8 @@ def evolve_galactic_binary(
         Tuple of (f_end, phi_end, fdot_end).
         (Tuple[float | np.ndarray, float | np.ndarray, float | np.ndarray])
     """
-    assert phase_sign in [1, -1], "phase_sign must be either +1 or -1"
+    if phase_sign not in (1, -1):
+        raise ValueError(f"phase_sign must be +1 or -1; got {phase_sign!r}.")
     
     if Mc is None:
        delta_t = t_end - t_start
