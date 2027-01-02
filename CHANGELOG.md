@@ -71,6 +71,9 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
   `general.hot_rows_every = 1` keeps every row. (#127)
 - `SingleWalkerTestGlobalFit`, a small fit of blocks for tests, not for results. It also runs blocks
   that were written for `enchilada`. (#126)
+- `fit.add_block(name, TheClass, settings)` puts a block that was written for `enchilada` into a fit with
+  several walkers, next to the sources of lisatools. Signal blocks and noise blocks. Each walker gets a
+  state of its own.
 - A prior for galactic binaries with two groups, detached and mass-transferring. It is off by default:
   `fit.gb.two_group_prior = True`. (#143)
 - `fit.general.stage_timing = "on"` measures how long the parts of a run take, from its stages to the

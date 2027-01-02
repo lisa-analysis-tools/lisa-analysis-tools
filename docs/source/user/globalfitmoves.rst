@@ -36,6 +36,19 @@ without a move. The page :doc:`../howto/three_ways_in` shows how to use them.
     :members:
     :show-inheritance:
 
+Blocks of other packages
+++++++++++++++++++++++++
+
+A block has a sampler of its own and knows one state. ``fit.add_block`` gives each walker one of its own.
+The page :doc:`../howto/use_an_enchilada_block` shows how.
+
+.. automodule:: lisatools.globalfit.moves.externalblock
+    :members:
+    :show-inheritance:
+
+.. automodule:: lisatools.globalfit.blocks
+    :members:
+
 Add / remove — the single-source PE choreography
 ++++++++++++++++++++++++++++++++++++++++++++++++++++
 

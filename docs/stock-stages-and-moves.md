@@ -115,6 +115,12 @@ the default move, `SliceMove` (`moves/slicemove.py`), in every stage. It
 refuses, with an error that says why, a branch without a `signal_gen`, with a
 varying number of leaves, or with a sub-state. `moves=[]` turns it off.
 
+A move can add the branch that it samples itself: `Move.adds_branch` is true, and
+`Move.before_build(fit, general)` is called by `fit.build()` when the data are loaded.
+`ExternalBlockMove` (`moves/externalblock.py`, made by `fit.add_block`) does this, because the
+parameters of a block are known only when it has been asked for its first state. Its template is
+added back and subtracted by the move and is kept for each walker; nobody else may change it.
+
 ## The three classes
 
 **`Move(name, *, branch=None, debug=None, every=1)`** — a move IS a proposal.

@@ -37,6 +37,7 @@
    howto/add_a_source
    howto/three_ways_in
    howto/one_walker
+   howto/use_an_enchilada_block
    howto/ranks_and_gpus
 
 .. toctree::

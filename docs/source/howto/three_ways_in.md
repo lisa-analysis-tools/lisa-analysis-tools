@@ -13,7 +13,8 @@ The global fit is experimental, and this interface will change.
 | 3. A full move | a class with a setup step | it needs heavy preparation, settings, its own place in the order of the moves, or several GPUs |
 
 If you have a source but no sampler, you need none of them:
-[Add a source](add_a_source.md) works without a move.
+[Add a source](add_a_source.md) works without a move. If you have a block that was written for the package
+enchilada, `fit.add_block` takes it as it is: [Use a block written for enchilada](use_an_enchilada_block.md).
 
 ## The source and the sampler
 

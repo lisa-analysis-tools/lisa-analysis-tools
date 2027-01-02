@@ -121,6 +121,7 @@ A sampler can be wrong and look healthy. So its parts are run on problems whose 
 | Exchange between temperatures | all arrangements of a small ladder, counted | the distribution stays as it is | `test_vertical_ladder_pass.py` |
 | The step of a galactic binary, whose size depends on where the chain was | 13 runs with one binary each | inclination off by 0.022 ± 0.007 widths, amplitude by 0.026 ± 0.008, frequency and position right to 0.007 | `test_gb_prior_width.py` tests the rule |
 | The single-walker test fit | **independent**: the package enchilada 0.4, same blocks and seed | 2e-16 in every parameter of 12 cycles | `test_single_walker_fit.py` |
+| Blocks of enchilada in a fit with several walkers (`fit.add_block`) | **independent**: enchilada 0.4, same blocks and random numbers, one walker; and with four walkers the posterior of a signal and its noise, known exactly | 2e-14 in every parameter of 50 cycles; means and widths within their statistical errors | `test_external_block.py` |
 | A run that is stopped and continued | its own log-likelihood | differs by less than 1e-13 | `test_store_record.py` |
 
 The row about the step of a galactic binary is a known, small error: strictly, the size of a step must not depend on the history of

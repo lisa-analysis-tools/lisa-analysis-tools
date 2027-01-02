@@ -102,7 +102,8 @@ level, each with a `setup(ctx)` hook run at materialization; a plain
 `fn(model, state)` function wraps as a `FunctionMove`, and `fit.add_branch`
 takes plain branch info — no Settings class needed for simple modules, and no
 move either: `SliceMove` is the default). `branch_view` (`globalfit/branchview.py`)
-is what a function uses to sample one branch.
+is what a function uses to sample one branch. `fit.add_block` adds a block of another package
+(`moves/externalblock.py`; what a block is: `globalfit/blocks.py`).
 `.build()` → `GlobalFitSetup` (formerly `CurrentInfoGlobalFit`, still an alias);
 `GlobalFit(curr, comm).run_global_fit()`, or single-process
 `for model, state in fit.sample(...)` (the generator run mode). `fit.prepare()`

@@ -196,7 +196,8 @@ A block of [enchilada](https://github.com/nsgs-analysis-center/enchilada) runs h
 change, next to blocks of the kind above. Install the package with
 `pip install "enchilada>=0.4,<0.5"`. `EnchiladaOrchestrator` is a second name for the same class,
 and `add` one for `add_block`. Here `observed` is an `L1Data` object of enchilada, and
-`their_noise` and `their_sine` are two of its blocks:
+`their_noise` and `their_sine` are two of its blocks. To use them in a fit with several walkers and with
+the sources of lisatools, see [Use a block written for enchilada](use_an_enchilada_block.md):
 
 ```py
 from lisatools.globalfit.singlewalker import EnchiladaOrchestrator
