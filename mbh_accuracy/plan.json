@@ -1,0 +1,3 @@
+[
+ {"name": "tiny", "run": "python ../code/mbh_accuracy/mbh_accuracy.py --source 1p5e6 --orbits esa --days 6 --merger 4 --dt 5 --no-shift --check 4:20 --out tiny.json"}
+]

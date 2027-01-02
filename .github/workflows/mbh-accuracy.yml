@@ -1,0 +1,94 @@
+# ONLY ON THIS TEST BRANCH: one measurement, described in mbh_accuracy/mbh_accuracy.py.
+name: Accuracy of the black hole signals
+on:
+  push:
+    branches: [trial-mbh-accuracy]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: mbh-accuracy
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults: {run: {shell: bash}}
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {path: LISAanalysistools, fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12"}
+      - name: What to run
+        id: plan
+        run: echo "plan=$(python -c 'import json;print(json.dumps(json.load(open("LISAanalysistools/mbh_accuracy/plan.json"))))')" >> "$GITHUB_OUTPUT"
+      - name: Take the wheels of an earlier run, or build them
+        run: |
+          earlier=$(cat LISAanalysistools/mbh_accuracy/wheels_run.txt 2>/dev/null || true)
+          if [ -n "$earlier" ]; then
+            gh run download "$earlier" -n wheels -D wheels -R "$GITHUB_REPOSITORY"
+          else
+            sudo apt-get update -q
+            sudo apt-get install -y -q gfortran liblapacke-dev pkg-config
+            git clone -q --branch beta-2 https://github.com/lisa-analysis-tools/GPUBackendTools.git
+            git clone -q --branch batch-2 https://github.com/lisa-analysis-tools/Eryn.git
+            git clone -q --branch batch-2 https://github.com/lisa-analysis-tools/BBHx.git
+            export PIP_CONSTRAINT="$PWD/LISAanalysistools/constraints/sprint.txt"
+            python -m pip install -q scikit_build_core setuptools_scm nanobind numpy Cython h5py uv_build lisaconstants==2.0.2
+            for package in GPUBackendTools Eryn LISAanalysistools BBHx; do
+              python -m pip wheel --no-deps --no-build-isolation -w wheels "./$package" \
+                --config-settings=cmake.define.GBT_LAPACKE_DETECT_WITH=PKGCONFIG
+              # the next ones are compiled against the headers of these
+              python -m pip install -q wheels/*.whl
+            done
+            for d in GPUBackendTools Eryn LISAanalysistools BBHx; do echo "$d $(git -C $d rev-parse --short HEAD)"; done > wheels/commits.txt
+          fi
+          ls -l wheels; cat wheels/commits.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: wheels, path: wheels, retention-days: 7}
+  measure:
+    needs: build
+    name: ${{ matrix.job.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        job: ${{ fromJSON(needs.build.outputs.plan) }}
+    defaults: {run: {shell: bash}}
+    env: {JAX_PLATFORMS: cpu, MPLBACKEND: Agg}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {path: code, persist-credentials: false}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: {python-version: "3.12"}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: wheels, path: wheels}
+      - name: Install
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q liblapacke
+          lat=$(ls "$PWD"/wheels/lisaanalysistools-*.whl)
+          python -m pip install -q wheels/gpubackendtools-*.whl wheels/eryn-*.whl wheels/bbhx-*.whl \
+            "lisaanalysistools[globalfit] @ file://$lat" pytest
+          python -m pip install -q git+https://github.com/asantini29/phentax.git
+          python -m pip freeze | grep -iE "phentax|jax|lisaconstants|numpy|scipy|diffrax|equinox|optimistix" | tee versions.txt
+          nproc; free -g | head -2
+      - name: Measure
+        run: |
+          mkdir -p out && cd out
+          cp ../versions.txt ../wheels/commits.txt .
+          ${{ matrix.job.run }} 2>&1 | tee ${{ matrix.job.name }}.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: result-${{ matrix.job.name }}
+          path: |
+            out/*.txt
+            out/*.log
+            out/*.json
