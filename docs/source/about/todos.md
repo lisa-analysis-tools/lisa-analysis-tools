@@ -37,13 +37,20 @@ have one every 2.5 s. At 100,000 solar masses the mass ratio is off by 14 widths
 *To settle it:* a low-pass filter for h₊ and hₓ in `GridAlignedPhenomTHMTDIWaveform`, from denser samples in the last
 two hours. In a trial it took the error away, for 3 % more waveform.
 
+**What a light black hole binary did more than 90 days before its merger**
+The fit computes the last 90 days (`MBH_WINDOW_BEFORE_DAYS`). In a year of data a binary of 100,000 to 300,000 solar masses
+leaves a signal with an SNR of 12 to 25 in the residual, counted without the foreground of the Galaxy. Its own
+parameters hardly notice (0.03 widths, in 180 days of data). Other sources could take it up.
+*To settle it:* a longer window for binaries below a million solar masses, or a measurement with the foreground which
+shows that it does not matter.
+
 **Repair the signal of a massive black hole binary on the fly, or remove it?**
 `USE_TDIONFLY=1` is the less accurate of the two ways, and it made the difference in issue #77. At SNR 1000 it loses up
 to 20 in the log-likelihood from 1 million solar masses on, and far more below. There are two causes. Its points in time
 are dense where the barycentre of the solar system sees the merger, but LISA sees it up to 500 s earlier or later. And it
 takes samples without a low-pass filter, so that what lies above half the sampling frequency is folded into the band.
-*To settle it:* repair both in `bbhx.mbhtdionfly`, or take the switch away. In a trial with both repairs the error was
-as small as that of the default from 300,000 solar masses on.
+*To settle it:* repair both in `bbhx.mbhtdionfly`, or take the switch away. In a trial with both repairs it lost less
+than 0.5 from 300,000 solar masses on, and less than 0.04 from 1 million on.
 
 **Is the zero-crossing test right?**
 `new_extract_amplitude_and_phase` in `cutils/lat_tdi_on_the_fly.cu` finds the samples where an
