@@ -97,12 +97,15 @@ kernels; source-specific subclasses (`GBWDMComputations`,
 picklable, unbuilt run config; the `erebor` family (`EreborFit`,
 `EreborGeneralSettings`) plus per-branch `*Settings`/`*Setup` dataclasses
 (`GBSettings`, `MBHSettings`, `EMRISettings`, `SOBBHSettings`, `PSDSettings`,
-`GalForSettings`) and a `Recipe` of `Stage`/`Move` blocks (one concept per
+`GalForSettings`) and a `Recipe` of `Stage`/`Operator` blocks (one concept per
 level, each with a `setup(ctx)` hook run at materialization; a plain
-`fn(model, state)` function wraps as a `FunctionMove`, and `fit.add_branch`
+`fn(model, state)` function wraps as a `FunctionOperator`, and `fit.add_branch`
 takes plain branch info — no Settings class needed for simple modules, and no
-move either: `SliceMove` is the default). `branch_view` (`globalfit/branchview.py`)
-is what a function uses to sample one branch.
+operator either: `SliceMove` is the default). Operators were called moves before
+2.0.0b1; the old names still work. A function is handed the residual in which its
+own sources are still present (`residual=` of `add_operator`; `OwnResidual` in
+`globalfit/branchview.py`, also `self.own_residual(...)` for a class). In the loop over
+`fit.sample()` the residual is the full one, and `branch_view` is the tool.
 `.build()` → `GlobalFitSetup` (formerly `CurrentInfoGlobalFit`, still an alias);
 `GlobalFit(curr, comm).run_global_fit()`, or single-process
 `for model, state in fit.sample(...)` (the generator run mode). `fit.prepare()`
@@ -119,7 +122,7 @@ DomainSettingsBase ──paired──> DomainBase (TD/FD/STFT/WDM Signal)
 
 signal_gen  ← response.* (pyResponseTDI / *TDIonTheFly) ← sources.* waveforms
 
-Global fit:  *Settings (branch blocks) + Recipe (Stages of Moves)
+Global fit:  *Settings (branch blocks) + Recipe (Stages of Operators)
              └─ StockGlobalFit.build() ─> GlobalFitSetup
                 └─ GlobalFit.run_global_fit()  [eryn EnsembleSampler + moves/]
                    (or fit.sample() — the single-process generator run mode)
@@ -148,12 +151,12 @@ from lisatools.globalfit.stock import erebor
 erebor.get_stock_options()                 # [(name, description), ...]
 fit = erebor.gb_no_fg(nwalkers=4)          # or erebor.get_stock("gb_no_fg", ...)
 fit.gb.min_freq = 9.8e-3                    # plain attribute access on blocks
-fit.add_move("rj_fstat_mcmc", branch="gb", stage="gb_pe")
+fit.add_operator("rj_fstat_mcmc", branch="gb", stage="gb_pe")
 fit.build()                                 # heavy: load + pour data
 fit.run()                                   # build -> GlobalFit -> run_global_fit
 ```
 The simple entrances (`erebor.blank` + `fit.add_branch(ndim=..., priors=...,
-moves=[my_fn])` + `fit.sample()` generator) are documented in
+operators=[my_fn])` + `fit.sample()` generator) are documented in
 [`docs/stock-stages-and-moves.md`](stock-stages-and-moves.md).
 Registered variants (`globalfit/stock/erebor/variants/`): `blank`, `gb_no_fg`,
 `vgb`, `all_sources` (THE production variant of the 9mo / 12mo runs),
@@ -297,7 +300,8 @@ templated kernels.
   branches temper on the engine ladder). "The sub-state IS the schema": a
   sub-state's setup methods + name lists define its datasets; no Spec layer.
   Cold-row agreement is checked at every stage entry (`GF_SUBSTATE_CHECK=0`
-  disables). Pre-rework files cannot be resumed (clean break).
+  disables). `GF_RESIDUAL_CHECK=1` compares the residuals with the parameters
+  after every function operator (slow, off by default). Pre-rework files cannot be resumed (clean break).
 - **`gbspecialstretch.py`** — GB/VGB special moves. One-walker replica mode
   (`layout.replica_mode`): static per-rank band ranges (`replica_band_ranges`,
   `_owned_rows_mask`), a per-unit cold-chain delta ledger (`_ledger_*`), a
@@ -348,7 +352,7 @@ templated kernels.
 | Global-fit run config / stock variants | `globalfit/stock/base.py`, `globalfit/stock/erebor/`, `.../variants/` |
 | Global-fit engine / run loop / recipe | `globalfit/engine.py`, `globalfit/run.py`, `globalfit/recipe.py`, `globalfit/hdfbackend.py` |
 | Read the output of a run | `globalfit/store.py` (`lisatools.open_store`), a facade over `globalfit/hdfbackend.py`; the names of the transforms in `globalfit/named_transforms.py` |
-| MCMC moves (GB/MBH/PSD special moves) | `globalfit/moves/`, `sampling/moves/`, `sampling/prior.py` |
+| Operators (GB/MBH/PSD `...Move` classes) and the moves inside them | `globalfit/moves/`, `sampling/moves/`, `sampling/prior.py` |
 | Proposal information matrices / eigen tables (which route, which knob) | [`docs/eigen-info-routes.md`](https://github.com/lisa-analysis-tools/lisa-analysis-tools/blob/dev/docs/eigen-info-routes.md); `globalfit/moves/eigen_refresh.py`, `addremovemove.py`, `psdmove.py`, `gb_chol_cache.py` |
 | Downstream C++ header consumption (GBGPU/BBHx) | `cutils/orbits_view.hpp`, `cutils/lisatools_header_abi.hpp`, `get_include()` in `__init__.py` |
 | JAX response / WDM implementations | `jax/response/`, `jax/wdm/` |

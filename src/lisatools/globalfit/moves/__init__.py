@@ -1,15 +1,17 @@
-"""Custom ``eryn`` MCMC moves used by the LISA global fit.
+"""The operators of the LISA global fit, built on the moves of ``eryn``.
 
-A move IS a proposal: every stage of a :class:`~lisatools.globalfit.recipe.Recipe` runs its moves
-inside one :class:`~lisatools.globalfit.moves.globalfitmove.GFCombineMove`, once per global-fit
-iteration. This package re-exports the classes the recipe builders
+An operator receives the state and the residuals, and generates the next statistical state. Every
+stage of a :class:`~lisatools.globalfit.recipe.Recipe` runs its operators inside one
+:class:`~lisatools.globalfit.moves.globalfitmove.GFCombineMove`, once per global-fit iteration. This package re-exports the classes the recipe builders
 (:mod:`lisatools.globalfit.recipe`, :mod:`lisatools.globalfit.stock`) construct:
 
 * recipe layer (:mod:`~lisatools.globalfit.moves.globalfitmove`,
-  :mod:`~lisatools.globalfit.moves.functionmove`): ``Move``, ``MoveBuildContext``,
-  ``FunctionMove``, the ``GlobalFitMove`` mixin and the per-stage ``GFCombineMove``;
+  :mod:`~lisatools.globalfit.moves.functionmove`): ``Operator``, ``OperatorBuildContext``,
+  ``FunctionOperator``, the ``GlobalFitOperator`` mixin and the per-stage ``GFCombineMove``
+  (until 2.0.0b1 the first four were ``Move``, ``MoveBuildContext``, ``FunctionMove`` and
+  ``GlobalFitMove``, which still work);
 * simple branches (:mod:`~lisatools.globalfit.moves.slicemove`): ``SliceMove``, for a branch that
-  was added without a move;
+  was added without an operator;
 * GB / VGB (:mod:`~lisatools.globalfit.moves.gbspecialstretch`): ``GBSpecialStretchMove``
   (``in_model*``), ``VGBSpecialStretchMove`` (``vgb_pe``), ``GBSpecialRJPriorMove``
   (``rj_prior_*``, ``rj_warm_*``), ``GBSpecialRJFStatGridMove`` (``rj_fstat_*``),
@@ -26,7 +28,7 @@ Legacy names kept in the import surface but built by no recipe builder: ``MBHSpe
 (a deprecated alias of ``PSDMove(acs, priors, dcga=...)``).
 
 The classes and the submodules are imported when they are asked for, so
-``from lisatools.globalfit.moves import PSDMove`` loads the noise move and not the others.
+``from lisatools.globalfit.moves import PSDMove`` loads the noise operator and not the others.
 """
 
 import importlib
@@ -37,6 +39,7 @@ _DEFINED_IN = {
     "ResidualAddOneRemoveOneMove": "addremovemove",
     "EMRIDirectLikeMove": "emridirectmove",
     "FunctionMove": "functionmove",
+    "FunctionOperator": "functionmove",
     "GBSpecialRJFStatGridMove": "gbspecialstretch",
     "GBSpecialRJPriorMove": "gbspecialstretch",
     "GBSpecialRJRefitMove": "gbspecialstretch",
@@ -45,8 +48,11 @@ _DEFINED_IN = {
     "VGBSpecialStretchMove": "gbspecialstretch",
     "GFCombineMove": "globalfitmove",
     "GlobalFitMove": "globalfitmove",
+    "GlobalFitOperator": "globalfitmove",
     "Move": "globalfitmove",
     "MoveBuildContext": "globalfitmove",
+    "Operator": "globalfitmove",
+    "OperatorBuildContext": "globalfitmove",
     "MBHBatchedLikeMove": "mbhbatchedmove",
     "MBHSpecialMove": "mbhspecialmove",
     "TDMBHSpecialMove": "mbhspecialmove",

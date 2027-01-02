@@ -53,10 +53,15 @@ library is meant to stay as it is during 2.x. The global fit is experimental.
 - `lisatools.globalfit`, with ready-made configurations in `lisatools.globalfit.stock.erebor`: from
   an empty fit (`blank`) to all sources at once (`all_sources`).
 - A new source needs a template function, priors and a starting point:
-  `fit.add_branch("mine", ndim=..., priors=..., signal_gen=...)`. The new default move `SliceMove`
+  `fit.add_branch("mine", ndim=..., priors=..., signal_gen=...)`. The default operator `SliceMove`
   samples it. (#115)
+- **A sampler of your own is a function that changes parameters, and nothing else.** lisatools hands it
+  the residual in which its own sources are still present, and computes the residual again from the parameters that it
+  returns: `fit.add_operator(my_function, branch="mine")`. The argument `residual` asks for other sources:
+  a list of branches for a joint step, a function that picks some of the sources, or `"full"` for the data minus
+  everything. `self.own_residual(...)` does the same in a class.
 - `branch_view` gives your own sampler the residual, the noise and the parameters of one kind of
-  source. (#115)
+  source, one walker at a time, also in the loop over `fit.sample()`. (#115)
 - `fit.prepare()` loads the data and makes the residuals. You can change them before
   `run.sample(...)`. (#115)
 - `lisatools.open_store("my_run.h5")` reads the output of a fit: samples as tables with named columns,
@@ -152,6 +157,22 @@ These lines concern things that were never in a released version.
 
 **Changed**
 
+- **A function in a fit gets another residual than before.** It is the data minus everything *except the sources of
+  its branch*. Before, it was the data minus everything, and the function had to add its old templates and
+  subtract the new ones. What to do: delete these lines, or pass `residual="full"` to `fit.add_operator`. If you do
+  neither, your source is in the residual twice while the function runs, and it accepts and rejects the wrong
+  steps, although the residual is right again afterwards. A warning in the log says so in most cases. Functions
+  that use `branch_view` go on working. Under several MPI ranks, and for galactic binaries and the noise, a function
+  needs `residual="full"`. `SliceMove` and the ready-made operators are as before.
+- `branch_view` also serves the black holes, EMRIs and stellar-mass binaries of the ready-made fits. After
+  `view.commit`, the residual stays without the branch until the end of the `with` block.
+- **What a stage runs is called an operator now, not a move.** An *operator* receives the state and the
+  residuals and generates the next state; a *move* is one proposal of a sampler inside it. The names are
+  `Operator`, `FunctionOperator`, `GlobalFitOperator`, `OperatorBuildContext`, `fit.add_operator(...)`,
+  `fit.list_operators()`, and `operators=[...]` in `Stage(...)` and `fit.add_branch(...)`. The old ones are
+  the same things and still work. Two places have only the new name, `operators`: the column of
+  `open_store(...).stages()`, and the key in `fit.all_settings()["recipe"]`. The names of the stock classes
+  (`PSDMove`, ...), of the operators in a recipe and of the environment variables stay, and so does the log.
 - The stock global fits start from the settings of the long runs, with unequal arms and
   `eigen_refresh_every=10` for every source. (#108)
 - `eigen_info` says for every kind of source how the information matrix of the proposal is made:
@@ -161,7 +182,7 @@ These lines concern things that were never in a released version.
   one MPI rank for each GPU. (#108)
 - Galactic binaries: one copy of the inverse noise covariance on each GPU, where there was one for
   each window. The results are the same, bit for bit. (#108)
-- Galactic binaries: in the moves with many repeats, every pair of neighbouring temperatures
+- Galactic binaries: in the operators with many repeats, every pair of neighbouring temperatures
   exchanges. It was every other pair. (#106)
 - Galactic binaries: the uniform priors count in the width of an in-model step, so fewer steps are
   refused at low frequencies. The shift of inclination and amplitude there is nearly gone in
@@ -196,7 +217,7 @@ These lines concern things that were never in a released version.
   order than the arguments of the template. (#151)
 - `StockGlobalFit.run` refuses an unknown keyword at the call, not after the whole build. (#114)
 - Errors where the program used to stop in the Python debugger. (#114)
-- A stock move followed by a function of your own may count acceptances in different types. (#114)
+- A stock operator followed by a function of your own may count acceptances in different types. (#114)
 - The laptop presets (`*_lite`) take less memory: `gb_no_fg_lite` 0.6 GB (4.6 GB before), and
   `all_sources_lite` 9 GB (more than 15 GB before). With synthetic data they use a grid of 600 s
   for the orbits, which changes the data by less than 1e-7.
@@ -252,7 +273,7 @@ These lines concern things that were never in a released version.
   So a binary was often described by two templates, and the walkers did not agree. The long runs take
   other steps, which are the default now. (#161)
 - **Ready-made fits did not sample the chirp masses of galactic and verification binaries.** Each kept
-  the one it started with, so its distance came out far too certain. Their recipes have the moves
+  the one it started with, so its distance came out far too certain. Their recipes have the operators
   `gb_ridge_gibbs` and `vgb_ridge_gibbs` now, as the long runs do. A recipe of your own needs them too;
   a warning says so. (#161)
 - **The small fits with noise, `noise_only_lite` and others, gave a wrong galactic foreground.** Its five
@@ -274,7 +295,7 @@ These lines concern things that were never in a released version.
   frequency derivative too narrow, by up to 13 % in the cases that were measured. (#144)
 - Verification binaries in the first and last frequency band never moved in phase, inclination and
   polarisation. (#121)
-- The noise moves did not get the number of steps in `PE_INMODEL_REPEATS`. They took 10. (#121)
+- The noise operators did not get the number of steps in `PE_INMODEL_REPEATS`. They took 10. (#121)
 - Galactic binaries: a swap between temperatures did not count the free places of a rung, so the
   number of binaries was slightly too small, and a small fit could stop with an `IndexError`. (#150)
 - Galactic binaries: with more ladders than places in the buffer, those at the highest frequencies
@@ -309,12 +330,12 @@ These lines concern things that were never in a released version.
 - `erebor.all_sources` samples its verification binaries. They were in a stage of their own, after one
   that never ends, so they stayed at their starting points. It has one stage now, as the long runs have,
   and refuses a store that was made with two.
-- A fit warns when a stage of its recipe is never reached, and when no move samples a kind of source.
-- `psd.num_prop_repeats` and `galfor.num_prop_repeats` count without a GPU too. The noise moves made 5
+- A fit warns when a stage of its recipe is never reached, and when no operator samples a kind of source.
+- `psd.num_prop_repeats` and `galfor.num_prop_repeats` count without a GPU too. The noise operators made 5
   steps there, whatever the settings said. So without a GPU `noise_only` makes 10 steps of each, and
   `noise_sgwb` also 50 of the background (`sgwb.num_prop_repeats`). The laptop presets set 5 for all three.
   The store has the numbers of each stage, under `recipe` in `run.settings()`: `steps` in one iteration, or
-  `steps_per_repetition` for a search, which repeats its moves until the likelihood does not improve any more.
+  `steps_per_repetition` for a search, which repeats its operators until the likelihood does not improve any more.
 - `fit.sample()` under `mpiexec` with several processes stops with a message. Each process ran a fit of its
   own, and all wrote into one file. `fit.sample(comm=MPI.COMM_SELF)` allows it, for fits in folders of their own.
 - `MIN_FREQ` and `MAX_FREQ` also set the band of the fits `blank`, `noise_only`, `noise_sgwb` and `vgb`, and

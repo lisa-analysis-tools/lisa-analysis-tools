@@ -344,7 +344,7 @@ class StagesTest(StoreCase):
         self.assertTrue(pandas.isna(table.end["pe"]))
         self.assertEqual(table.first_iteration["search"], 0)
         self.assertEqual(list(table.finished), [True, False])
-        self.assertEqual(table.moves["pe"], ["psd_pe"])
+        self.assertEqual(table.operators["pe"], ["psd_pe"])
         self.assertRegex(str(run), r"search +0 +3 +yes\npe +3 +- +no")
         with h5py.File(self.path, "a") as f:            # older runs did not record the start
             del f["global_fit/recipe/pe"].attrs["start_iteration"]

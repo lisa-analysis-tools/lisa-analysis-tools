@@ -71,13 +71,20 @@ files:
 from lisatools.globalfit.stock import erebor
 fit = erebor.gb_no_fg(nwalkers=4)      # or get_stock("gb_no_fg", ...); also
 fit.gb.center_freq = 8e-3              #   blank, all_sources (production), ...
-fit.add_move("rj_prior_pe", branch="gb", stage="gb_pe")  # named move stacks
-fit.recipe.pop_move("rj_prior_pe")     #   per recipe stage (gb_pe: rj_fstat_pe)
-fit.add_move(my_fn, branch="gb")       # a move IS a proposal: fn(model, state)
+fit.add_operator("rj_prior_pe", branch="gb", stage="gb_pe")  # named operators
+fit.recipe.pop_operator("rj_prior_pe") #   per recipe stage (gb_pe: rj_fstat_pe)
+fit.add_operator(my_fn, branch="mbh", stage="main")  # fn(model, state) -> (new_state, accepted)
 fit.build(); fit.run()                 # heavy work only on command; or the
 for model, state in fit.sample(iterations=10):   # single-process generator
     ...
 ```
+
+An **operator** receives the state and the residuals and generates the next
+statistical state. A **move** is one proposal of a sampler inside an operator.
+Before 2.0.0b1 operators were called moves. The old names (`Move`, `add_move`,
+`moves=`, ...) still work; write the new ones. Class names of the stock operators
+(`PSDMove`, ...), file names, environment variables, log lines and everything in a
+store keep the old word for now.
 
 A new run variant is a `StockGlobalFit` subclass under
 `lisatools/globalfit/stock/erebor/variants/` (knobs = documented dataclass
@@ -104,7 +111,7 @@ On-disk format `gf_format_version=2` (the cold-chain storage rework):
   default on the slow container path (it costs one extra `nwalkers`
   waveform batch per leaf per iteration; the datasets stay NaN), ON by
   default where it is cheap (the batched MBH, direct EMRI and chunked /
-  lookup SOBBH moves: one vectorized call) or free (GB's in-kernel capture,
+  lookup SOBBH operators: one vectorized call) or free (GB's in-kernel capture,
   always on).
 - **"The sub-state IS the schema"**: a sub-state declares its storage
   through setup methods + name lists (`storage_arrays`/`static_arrays`/
@@ -119,14 +126,14 @@ On-disk format `gf_format_version=2` (the cold-chain storage rework):
   branches temper on the engine ladder.
 - **Cold-row consistency is enforced**: every stage entry verifies the main
   state's cold row matches each sub-state's row 0
-  (`ModuleSubState.check_cold_row`; `GF_SUBSTATE_CHECK=0` disables). Moves
+  (`ModuleSubState.check_cold_row`; `GF_SUBSTATE_CHECK=0` disables). Operators
   write their sub-state and mirror row 0 via `sync_cold_row`.
 - **Clean break**: files written before format v2 cannot be resumed (the
   `load_info` gate raises with instructions); no migration tooling.
-- **Noise moves are split** (2026-07): psd, galfor, and sgwb each run their
+- **Noise operators are split** (2026-07): psd, galfor, and sgwb each run their
   OWN `PSDMove` instance (`sampled_branches=[...]`) with an independent
   ladder — `PSD_NTEMPS` / `GALFOR_NTEMPS` / `SGWB_NTEMPS` now govern both
-  the sub-state AND the move (mismatches raise at build; pre-split they
+  the sub-state AND the operator (mismatches raise at build; pre-split they
   silently sized only the sub-states). The likelihood always evaluates the
   FULL noise model with non-sampled branches frozen at their cold rows, so
   a noise branch's sub-state `log_like` is the full-noise-model tempered

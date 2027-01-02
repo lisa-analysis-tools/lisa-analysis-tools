@@ -4,10 +4,10 @@ Every walker has a residual: the data minus the templates of all sources. Whoeve
 the sources works on the residual in which these sources are still present, and has to leave
 behind a residual that matches the new parameters. There are two tools for this bookkeeping.
 
-A function that is given to ``fit.add_move(function, branch="mine")`` needs neither of them.
+A function that is given to ``fit.add_operator(function, branch="mine")`` needs neither of them.
 It is called inside an :class:`OwnResidual`, which puts its sources back before the call and computes the
 residual again afterwards, from the parameters that it finds. A class does the same with
-:meth:`GlobalFitMove.own_residual <lisatools.globalfit.moves.globalfitmove.GlobalFitMove.own_residual>`.
+:meth:`GlobalFitOperator.own_residual <lisatools.globalfit.moves.globalfitmove.GlobalFitOperator.own_residual>`.
 
 :func:`branch_view` is for one branch and one walker at a time, and it also works in the loop over
 ``fit.sample()``, where the residual is the full one::
@@ -56,7 +56,7 @@ def _why_not(containers, state, branch):
     """Why the templates of ``branch`` cannot be built here (``None``: they can)."""
     sub_state = (getattr(state, "sub_states", None) or {}).get(branch)
     if isinstance(sub_state, GBState):
-        return (f"holds galactic binaries ({type(sub_state).__name__}), which only their own moves "
+        return (f"holds galactic binaries ({type(sub_state).__name__}), which only their own operators "
                 "can change so far")
     if branch in NOISE_BRANCHES:
         return "describes the noise and has no template"
@@ -73,7 +73,7 @@ def _check_walkers(containers, state, branch):
     if len(containers) != nwalkers:
         raise RuntimeError(
             f"This process holds the residuals of {len(containers)} of {nwalkers} walkers. "
-            "Under several MPI ranks a view needs a move that runs on every rank "
+            "Under several MPI ranks a view needs an operator that runs on every rank "
             "(WalkerFanoutMixin). A function works in one process, with fit.sample()."
         )
 
@@ -98,7 +98,7 @@ def branch_view(model, state, branch: str) -> "BranchView":
     source, as in ``fit.add_branch(name, ndim=..., priors=..., signal_gen=...)``, with or
     without a sub-state of your own, and for the ready-made massive black holes, EMRIs and
     stellar-mass binaries. In a run on one process it works everywhere. Under
-    several MPI ranks it works in a move that runs on every rank
+    several MPI ranks it works in an operator that runs on every rank
     (:class:`~lisatools.globalfit.moves.walkerfanout.WalkerFanoutMixin`), on the walkers of
     that rank.
 
@@ -106,7 +106,7 @@ def branch_view(model, state, branch: str) -> "BranchView":
     what is in the residual already.
 
     Args:
-        model: What a move receives and ``fit.sample()`` yields.
+        model: What an operator receives and ``fit.sample()`` yields.
         state (GFState): The state that comes with it. :meth:`BranchView.commit` changes it.
         branch: Name of the branch.
 
@@ -115,7 +115,7 @@ def branch_view(model, state, branch: str) -> "BranchView":
         ValueError: The view cannot serve the branch: it has no ``signal_gen`` (the noise
             branches, for example), or it holds galactic binaries.
         RuntimeError: The state has more walkers than this process has residuals: a
-            function move under several MPI ranks.
+            function operator under several MPI ranks.
     """
     if branch not in state.branches:
         raise KeyError(f"No branch {branch!r} in this fit. Its branches: {list(state.branches)}.")
@@ -215,7 +215,7 @@ class BranchView:
         Writes the coordinates and the ``inds`` of the cold chain, also in the branch's
         sub-state when it has one. Inside ``with view.conditional_residual(w)`` the residual stays
         without this branch until the end of the block. The log-likelihood follows from the
-        residual after the move, or at the next iteration of the loop.
+        residual after the operator, or at the next iteration of the loop.
 
         Args:
             w: Walker.
@@ -349,7 +349,7 @@ def _forget_inner_products(sub_state, sources) -> None:
 
 
 def check_residual_option(residual, drift="keep"):
-    """Check the arguments ``residual`` and ``drift`` of ``fit.add_move``, and return ``residual``.
+    """Check the arguments ``residual`` and ``drift`` of ``fit.add_operator``, and return ``residual``.
 
     Raises:
         ValueError: It is none of the four values. The message says what to write.
@@ -424,15 +424,15 @@ class OwnResidual:
     :attr:`state` then. So you change parameters, and nothing else has to be right.
 
     You need this class only through
-    :meth:`GlobalFitMove.own_residual <lisatools.globalfit.moves.globalfitmove.GlobalFitMove.own_residual>`,
-    and a function does not need it at all: :class:`~lisatools.globalfit.moves.functionmove.FunctionMove`
+    :meth:`GlobalFitOperator.own_residual <lisatools.globalfit.moves.globalfitmove.GlobalFitOperator.own_residual>`,
+    and a function does not need it at all: :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`
     calls it inside such a block.
 
     When your code raises, the residuals and the parameters are as before. An error follows if you
     changed a source that you had not asked for.
 
     Args:
-        model: What a move receives.
+        model: What an operator receives.
         state (GFState): The state that comes with it.
         residual: Which sources stay in: ``"own"``, a list of branches, a function of the state, or
             ``"full"`` for none. With ``"full"`` nothing is done, neither before nor after.
@@ -440,7 +440,7 @@ class OwnResidual:
             returns one array.
         drift (str): What happens when sources have left or entered the selection that a function
             of the state has made. ``"keep"``: nothing, the step is kept. ``"undo"``: the step of that
-            walker is undone, see :class:`~lisatools.globalfit.moves.functionmove.FunctionMove`.
+            walker is undone, see :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`.
         keep_templates (bool): Keep the last template of each walker and branch for the next call.
             It saves one template per walker when no one else has changed the parameters, and costs
             the memory of one residual per walker and branch.
@@ -714,7 +714,7 @@ def _with_own_sources(model, sources):
 
 
 def residual_check_enabled() -> bool:
-    """Whether the residuals are computed again after every function move, to compare (``GF_RESIDUAL_CHECK=1``)."""
+    """Whether the residuals are computed again after every function operator, to compare (``GF_RESIDUAL_CHECK=1``)."""
     return os.environ.get("GF_RESIDUAL_CHECK", "0") == "1"
 
 
@@ -722,7 +722,7 @@ def check_residual(containers, state) -> None:
     """Compare every residual with the data minus the templates of all sources in ``state``.
 
     Slow: it builds every template. ``GF_RESIDUAL_CHECK=1`` calls it after every function
-    move. It says nothing when the templates of a branch cannot be built here, and a signal that
+    operator. It says nothing when the templates of a branch cannot be built here, and a signal that
     you have subtracted by hand counts as a difference.
 
     Raises:

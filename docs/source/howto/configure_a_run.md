@@ -110,7 +110,7 @@ Three things to know:
   `erebor` was imported. So a variable that you set later, inside Python, comes too late. In a notebook use
   `erebor.get_stock("NAME", ...)`, which makes a new fit.
 - Some variables are not settings of a fit but switches of the code, for example `GF_MOVE_TIMING=1`, which
-  prints the time of every move on the screen. They often start with `GF_`. They are internal and may
+  prints the time of every operator on the screen. They often start with `GF_`. They are internal and may
   change at any time.
 
 ## Which one wins
@@ -145,7 +145,7 @@ So if a job script should be able to change something, do not set it in your Pyt
 ```python
 fit = erebor.noise_only_lite(data_mode="synthetic")
 
-print(fit.describe())                    # the main settings, the sources and the moves
+print(fit.describe())                    # the main settings, the sources and the operators
 everything = fit.describe(full=True)     # every setting with its value
 print([line.strip() for line in everything.splitlines() if "freq" in line])
 ```
@@ -209,14 +209,15 @@ print(f"{frequencies} x {times}, a time step of {seconds:.0f} s, {length / 86400
 
 (`run_global.py --stock NAME` does this by itself when `TOBS_TARGET` is set.)
 
-## Change a stage or a move
+## Change a stage or an operator
 
-A run has *stages*, and a stage has *moves*, the updates that it makes at every iteration.
-[How the global fit works](../concepts/how_the_global_fit_works.md) explains both. Look at them first:
+A run has *stages*, and a stage has *operators*, which run at every iteration. An operator updates one kind of
+source, or the noise. [How the global fit works](../concepts/how_the_global_fit_works.md) explains both. Look at
+them first:
 
 ```python
 fit = erebor.all_sources(data_mode="synthetic")
-print(fit.list_moves())
+print(fit.list_operators())
 ```
 
 ```text
@@ -232,36 +233,36 @@ print(fit.list_moves())
     gb_ridge_gibbs  <- stock branch=gb
 ```
 
-`[pe]` is the kind of the stage, then come its name and its moves. Small changes:
+`[pe]` is the kind of the stage, then come its name and its operators. Small changes:
 
 ```python
-fit.recipe.get_move("mbh_pe").every = 5             # only at every fifth iteration
-fit.pop_move("sobbh_pe")                            # leave a move out
-fit.add_move("rj_prior_pe", branch="gb", stage="full_pe", after="rj_fstat_pe")
-fit.remove_branch("emri")                           # a whole kind of source, with its move
-print(fit.list_moves())
+fit.recipe.get_operator("mbh_pe").every = 5         # only at every fifth iteration
+fit.pop_operator("sobbh_pe")                        # leave an operator out
+fit.add_operator("rj_prior_pe", branch="gb", stage="full_pe", after="rj_fstat_pe")
+fit.remove_branch("emri")                           # a whole kind of source, with its operators
+print(fit.list_operators())
 ```
 
-Without its move, as `sobbh` here, a source stays at its starting point, and its template is still
+Without its operator, as `sobbh` here, a source stays at its starting point, and its template is still
 subtracted. `remove_branch` takes the source out of the model. A stage of kind `pe` never ends by itself, so a
-stage after it is not reached. In both cases the log has a warning at the start: `No move samples ['sobbh']` or
+stage after it is not reached. In both cases the log has a warning at the start: `No operator samples ['sobbh']` or
 `Stage(s) ... never run`.
 
-A new stage has a name, a kind and moves. Here a search for the best noise level comes before the
+A new stage has a name, a kind and operators. Here a search for the best noise level comes before the
 estimation. It takes some seconds and the start is much better. The search repeats
-its moves *inside one iteration* until the likelihood does not improve any more, so this iteration takes longer
+its operators *inside one iteration* until the likelihood does not improve any more, so this iteration takes longer
 than the others:
 
 ```python
-from lisatools.globalfit import Move, Stage
+from lisatools.globalfit import Operator, Stage
 
 
 def two_stages(iterations):
     fit = erebor.noise_only_lite(data_mode="synthetic", num_iterations=iterations,
                                  file_store_dir="two_stages", make_diagnostic_plots=False)
     search = Stage("noise_search", kind="search",
-                   moves=[Move("psd_search", branch="psd"),
-                          Move("galfor_search", branch="galfor")])
+                   operators=[Operator("psd_search", branch="psd"),
+                              Operator("galfor_search", branch="galfor")])
     fit.recipe.add_stage(search, before="noise_pe")
     return fit
 
@@ -277,10 +278,10 @@ for model, state in two_stages(iterations=12).sample():
 | `"pe"` | the results | never |
 
 Options of a stage go into `step_kwargs`, for example
-`Stage("gb_search", kind="rj", moves=[...], step_kwargs={"convergence_iter": 10})`. A misspelt option is
+`Stage("gb_search", kind="rj", operators=[...], step_kwargs={"convergence_iter": 10})`. A misspelt option is
 ignored without a message.
 
-Names of moves that the ready-made fits know:
+Names of operators that the ready-made fits know:
 
 | Name | What it does |
 |---|---|
@@ -288,11 +289,14 @@ Names of moves that the ready-made fits know:
 | `mbh_pe`, `emri_pe`, `sobbh_pe`, `vgb_pe` | the sources of fixed number |
 | `rj_fstat_pe`, `rj_fstat_search` | galactic binaries: births at peaks of the F-statistic, deaths, and steps of those that are there |
 | `rj_prior_pe` | the same, with births drawn from the prior |
-| `gb_ridge_gibbs`, `vgb_ridge_gibbs` | distance and chirp mass of each binary together, along the line on which its template stays the same. The steps of the moves above keep the chirp mass, so leave it in a recipe of your own: without it the distances come out far too certain |
+| `gb_ridge_gibbs`, `vgb_ridge_gibbs` | distance and chirp mass of each binary together, along the line on which its template stays the same. The steps of the operators above keep the chirp mass, so leave it in a recipe of your own: without it the distances come out far too certain |
 
 The full list, and the two further kinds of stages, are in
-[Stock global fits: stages vs. moves](../devguides/stock-stages-and-moves.md), which is written for
-developers. Your own move goes in with the same `add_move`: see [Three ways in](three_ways_in.md).
+[Stock global fits: stages vs. operators](../devguides/stock-stages-and-moves.md), which is written for
+developers. Your own operator goes in with the same `add_operator`: see [Three ways in](three_ways_in.md).
+
+Before version 2.0.0b1 the operators were called moves. The old names (`add_move`, `list_moves`, `Move`, `moves=`)
+still work, and the log and the store still use the old word in places.
 
 ## What did a run really use?
 
@@ -305,7 +309,7 @@ import lisatools
 run = lisatools.open_store("two_stages/noise_smoke_test_testing.h5")
 settings = run.settings()
 print(settings["general"]["nwalkers"], settings["branches"]["psd"]["ntemps"])
-print(settings["recipe"])                           # the stages, the moves, and the steps of each
+print(settings["recipe"])                           # the stages, the operators, and the steps of each
 print(run.record("sessions/000/environment"))       # the variables
 ```
 
@@ -354,7 +358,7 @@ next steps do. You may not change what the samples mean:
 |---|---|
 | the number of iterations, of repeats, the log, the plots | the number of walkers |
 | the number of processes and GPUs | the number of temperatures, and of places for sources |
-| the moves of a stage that is still running | the data, the frequency band and the length of the data |
+| the operators of a stage that is still running | the data, the frequency band and the length of the data |
 | | the noise model, `general.unequal_arm` |
 | | the kinds of sources, their priors and parameters |
 

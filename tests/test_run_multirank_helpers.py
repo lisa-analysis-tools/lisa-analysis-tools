@@ -126,7 +126,7 @@ class ServeRegistryTest(unittest.TestCase):
     def test_two_different_objects_in_one_stage_raise(self):
         a, b = _Served(name="a"), _Served(name="b")
         a.gf_move_name = b.gf_move_name = "psd_pe"
-        with self.assertRaisesRegex(RuntimeError, "two different moves named 'psd_pe'"):
+        with self.assertRaisesRegex(RuntimeError, "two different operators named 'psd_pe'"):
             _serve_registry(_steps(("pe", [a, b])))
 
     def test_leaves_without_a_move_name_are_skipped(self):

@@ -72,7 +72,7 @@ is measured in radians of phase over the whole observation:
 | 720 days, 5 mHz | 0.0005 | 0.001 | 0.003 | 0.01 |
 
 A step may end at most 40 rad away. In tests no accepted step was more than 20 rad away, and its error was 0.0001 to 0.001 in the
-middle and 0.02 at most. After every move the stored log-likelihood is computed from the complete residual again, so the errors do not
+middle and 0.02 at most. After every operator the stored log-likelihood is computed from the complete residual again, so the errors do not
 add up.
 
 **Modes of an EMRI that are left out.** This is the largest approximation that you control. The weakest
@@ -97,7 +97,7 @@ slower.
 | One galactic binary at 5 mHz, SNR 8 to 60, data of 90 to 720 days, against an exact sampler with a simple model of the signal | the width of the frequency derivative is 1.00 to 1.02 times the exact one (± 0.01) | `test_sighet_gate_center.py` tests the rule |
 | One known binary with SNR 20, against its exact posterior | every mean within 0.04 widths, about two standard errors | `test_vgb_kept_matrix.py` tests the rule |
 | One galactic binary at 10, 5 and 3 mHz, with the optional prior for two groups (detached binaries, and those whose frequency falls because one star loses mass to the other), against a separate sampler | chirp mass and distance within 0.08 widths; probability of the second group 0.19 instead of 0.23 in the worst case | measured once; `test_gb_two_groups.py` tests the prior |
-| A source in noise, sampled by the default move `SliceMove` | mean and covariance as in the exact posterior | `test_slice_move.py` |
+| A source in noise, sampled by the default operator `SliceMove` | mean and covariance as in the exact posterior | `test_slice_move.py` |
 | A sine wave and the unknown level of the noise together | mean and width as in the exact joint posterior | `test_single_walker_fit.py` |
 | Five galactic binaries in three days of data, births and deaths on, three random seeds | three of the five found by every walker | measured once |
 | Three galactic binaries in two weeks of data, empty start, twelve random seeds with four walkers each | after 60 iterations 47 of the 48 walkers have these three and no others. The last one has a fourth | [the run to read](../concepts/how_the_global_fit_works.md#and-the-result) |

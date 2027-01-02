@@ -68,7 +68,7 @@ Source leaves and noise pin
 GB parallel residual search
 ++++++++++++++++++++++++++++
 
-The ``rj_para_search_pe`` birth move and its CLI (``GB_PARA_SEARCH``; a documented option, off
+The ``rj_para_search_pe`` birth operator and its CLI (``GB_PARA_SEARCH``; a documented option, off
 in production; see ``docs/gb-para-search.md``).
 
 .. automodule:: lisatools.globalfit.warmstart.para_search

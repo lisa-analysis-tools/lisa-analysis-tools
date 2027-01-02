@@ -17,7 +17,7 @@ import numpy as np
 from eryn.moves import Move as ErynMove
 from eryn.priors import UniformDistribution
 
-from lisatools.globalfit import FunctionMove, Move, Recipe, branch_view
+from lisatools.globalfit import FunctionOperator, Operator, Recipe, branch_view
 from lisatools.globalfit.branchview import settle
 from lisatools.globalfit.communication.fakecomm import FakeWorld
 from lisatools.globalfit.communication.ranks import prepare_rank
@@ -27,7 +27,7 @@ from lisatools.globalfit.hdfbackend import (
     MBHHDFBackend,
     SOBBHHDFBackend,
 )
-from lisatools.globalfit.moves import GlobalFitMove
+from lisatools.globalfit.moves import GlobalFitOperator
 from lisatools.globalfit.moves.walkerfanout import WalkerFanoutMixin
 from lisatools.globalfit.run import GlobalFit
 from lisatools.globalfit.state import EMRIState, GBState, GFState, MBHState, SOBBHState
@@ -74,18 +74,18 @@ class InAFit(unittest.TestCase):
         np.random.seed(3)
 
     def prepared(self, *moves):
-        """A run with these moves, each ``(function, keywords of add_move)``."""
+        """A run with these moves, each ``(function, keywords of add_operator)``."""
         fit = self.fit = blank_fit(self._dir.name, nwalkers=self.NWALKERS)
         fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=counted,
-                       injection=TRUTH[None, :], moves=[])
+                       injection=TRUTH[None, :], operators=[])
         fit.add_branch("pair", ndim=2, nleaves_max=2, nleaves_min=0, priors=WIDE,
-                       signal_gen=counted, moves=[])
+                       signal_gen=counted, operators=[])
         fit.add_branch("still", ndim=2, priors={0: WIDE[0], 1: UniformDistribution(11.0, 13.0)},
-                       signal_gen=counted, injection=STILL[None, :], moves=[])
+                       signal_gen=counted, injection=STILL[None, :], operators=[])
         for name in NAMES:
-            fit.add_move(do_nothing, name=f"nothing_{name}", branch=name, residual="full")
+            fit.add_operator(do_nothing, name=f"nothing_{name}", branch=name, residual="full")
         for function, keywords in moves:
-            fit.add_move(function, **keywords)
+            fit.add_operator(function, **keywords)
         fit.build()
         self.data = add_to_data(fit, line_template(*TRUTH), line_template(*STILL),
                                 *[line_template(*p) for p in OTHER])
@@ -102,7 +102,7 @@ class InAFit(unittest.TestCase):
 
     def call(self, name):
         """One call of the move ``name``, as the fit does it."""
-        self.state, accepted = self.fit.recipe.get_move(name).propose(self.model, self.state)
+        self.state, accepted = self.fit.recipe.get_operator(name).propose(self.model, self.state)
         return accepted
 
     def sources(self, state, w, name):
@@ -470,7 +470,7 @@ class ResidualTest(InAFit):
                 self.check_all()
         self.set_pair([a, b], [one, none, one])  # the slot of a source that died gets a new one
         fit_sets = sets([[[-21.3, 9.9], b]] * 3, [one, one, one])
-        self.fit.recipe.get_move("has died").fn = fit_sets
+        self.fit.recipe.get_operator("has died").fn = fit_sets
         self.call("has died")
         self.check_all()
 
@@ -635,7 +635,7 @@ class ResidualTest(InAFit):
         self.prepared(
             (walk(["line"]), dict(name="moves", branch="line")),
             (do_nothing, dict(branch="line")),
-            (FunctionMove(walk(["line"]), name="forgets", branch="line", keep_templates=False), {}),
+            (FunctionOperator(walk(["line"]), name="forgets", branch="line", keep_templates=False), {}),
         )
         self.call("forgets")
         templates = self.model.analysis_container_arr._open_work.templates
@@ -701,11 +701,11 @@ class SettleTest(unittest.TestCase):
                 self.settle(fine=(3.0, True, 4.0, True), x=what)
 
 
-class FullMove(GlobalFitMove, ErynMove):
+class FullMove(GlobalFitOperator, ErynMove):
     """A class of the user, with the helper in its own ``propose``."""
 
     def __init__(self, sources):
-        GlobalFitMove.__init__(self, name="full_move")
+        GlobalFitOperator.__init__(self, name="full_move")
         ErynMove.__init__(self)
         self.sources = sources
 
@@ -722,8 +722,8 @@ class HelperTest(InAFit):
         """They need no other move, and nobody warns that they stay where they are."""
         fit = blank_fit(self._dir.name)
         for name in ("line", "second"):
-            fit.add_branch(name, ndim=2, priors=PRIORS, signal_gen=line_template, moves=[])
-        fit.add_move(walk(["line", "second"]), name="both", residual=["line", "second"])
+            fit.add_branch(name, ndim=2, priors=PRIORS, signal_gen=line_template, operators=[])
+        fit.add_operator(walk(["line", "second"]), name="both", residual=["line", "second"])
         with self.assertNoLogs("lisatools.globalfit.recipe", logging.WARNING):
             for _ in fit.sample(iterations=2, store=False):
                 pass
@@ -764,7 +764,7 @@ class HelperTest(InAFit):
 
     def test_one_at_a_time(self):
         def nested(model, state):
-            return self.fit.recipe.get_move("do_nothing").propose(model, state)
+            return self.fit.recipe.get_operator("do_nothing").propose(model, state)
 
         self.prepared((nested, dict(branch="line")), (do_nothing, dict(branch="pair")))
         with self.assertRaisesRegex(RuntimeError, "inside another"):
@@ -773,7 +773,7 @@ class HelperTest(InAFit):
 
 
 class ErrorsTest(InAFit):
-    def test_at_add_move(self):
+    def test_at_add_operator(self):
         fit = blank_fit(self._dir.name)
         for value, text in (
             ("line", r'residual=\["line"\]'),
@@ -783,15 +783,15 @@ class ErrorsTest(InAFit):
             (3, "names of branches"),
         ):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, text):
-                fit.add_move(do_nothing, name="x", residual=value)
-        self.assertEqual(fit.add_move(do_nothing, residual=None).residual, "own")
+                fit.add_operator(do_nothing, name="x", residual=value)
+        self.assertEqual(fit.add_operator(do_nothing, residual=None).residual, "own")
         with self.assertRaisesRegex(ValueError, '"keep" or "undo"'):
-            fit.add_move(do_nothing, name="x", drift="forget")
-        for move in ("psd_pe", Move("other"), FunctionMove(do_nothing, name="one"), FullMove("own")):
+            fit.add_operator(do_nothing, name="x", drift="forget")
+        for move in ("psd_pe", Operator("other"), FunctionOperator(do_nothing, name="one"), FullMove("own")):
             with self.assertRaisesRegex(ValueError, "plain function"):
-                fit.add_move(move, residual="full")
+                fit.add_operator(move, residual="full")
         with self.assertRaisesRegex(ValueError, "plain function"):
-            Recipe().add_move("psd_pe", residual="full")
+            Recipe().add_operator("psd_pe", residual="full")
 
     def test_when_the_run_is_prepared(self):
         for keywords, text in (
@@ -820,21 +820,21 @@ class ErrorsTest(InAFit):
                                   curr=SimpleNamespace(_info_branches=[], engine_info=SimpleNamespace(
                                       branch_names=[name])))
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, text):
-                FunctionMove(do_nothing, branch=name).setup(ctx)
-            FunctionMove(do_nothing, branch=name, residual="full").setup(ctx)
+                FunctionOperator(do_nothing, branch=name).setup(ctx)
+            FunctionOperator(do_nothing, branch=name, residual="full").setup(ctx)
 
     def test_a_branch_that_was_added_without_signal_gen(self):
         """Its function has always looked after the residual, so it is handed the full one."""
         fit = blank_fit(self._dir.name)
-        fit.add_branch("mine", ndim=1, priors={0: PRIORS[0]}, moves=[do_nothing])
+        fit.add_branch("mine", ndim=1, priors={0: PRIORS[0]}, operators=[do_nothing])
         with self.assertLogs("lisatools.globalfit.moves.functionmove", logging.INFO) as logs:
             run = fit.prepare()
         self.assertRegex("\n".join(logs.output), "do_nothing.*mine.*no signal_gen.*itself")
         for _ in run.sample(iterations=1, store=False):
             pass
         fit = blank_fit(self._dir.name)
-        fit.add_branch("mine", ndim=1, priors={0: PRIORS[0]}, moves=[])
-        fit.add_move(do_nothing, branch="mine", residual=["mine"])
+        fit.add_branch("mine", ndim=1, priors={0: PRIORS[0]}, operators=[])
+        fit.add_operator(do_nothing, branch="mine", residual=["mine"])
         with self.assertRaisesRegex(ValueError, "signal_gen"):
             fit.prepare()
 
@@ -850,7 +850,7 @@ class ErrorsTest(InAFit):
             self.assertRegex(line, text)
 
     def test_pickle(self):
-        move = FunctionMove(do_nothing, branch="line", residual=second_slot, keep_templates=False)
+        move = FunctionOperator(do_nothing, branch="line", residual=second_slot, keep_templates=False)
         clone = pickle.loads(pickle.dumps(copy.deepcopy(move)))
         self.assertIs(clone.residual, second_slot)
         self.assertFalse(clone.keep_templates)
@@ -865,9 +865,9 @@ class ReadyMadeSourcesTest(unittest.TestCase):
     def prepared(self, name, function, folder, **keywords):
         fit = blank_fit(folder, nwalkers=3)
         fit.add_branch(name, ndim=2, nleaves_max=2, priors=WIDE, signal_gen=line_template, ntemps=3,
-                       injection=OTHER, moves=[], sub_state=self.STATES[name][0],
+                       injection=OTHER, operators=[], sub_state=self.STATES[name][0],
                        sub_backend=self.STATES[name][1])
-        fit.add_move(function, **{"branch": name, **keywords})
+        fit.add_operator(function, **{"branch": name, **keywords})
         fit.build()
         self.data = add_to_data(fit, *[line_template(*p) for p in OTHER])
         return fit, fit.prepare()
@@ -925,7 +925,7 @@ class ReadyMadeSourcesTest(unittest.TestCase):
                 fit, run = self.prepared("mbh", function, folder)
                 before = run.state.sub_states["mbh"].coords.copy()
                 with self.assertRaisesRegex(error, text):
-                    fit.recipe.get_move(function.__name__).propose(run.model, run.state)
+                    fit.recipe.get_operator(function.__name__).propose(run.model, run.state)
                 np.testing.assert_array_equal(run.state.sub_states["mbh"].coords, before)
                 self.check(run, run.state, "mbh")
 
@@ -943,7 +943,7 @@ class ReadyMadeSourcesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="gf_own_") as folder:
             fit, run = self.prepared("mbh", swap, folder, residual=below_8, drift="undo")
             before = run.state.sub_states["mbh"].coords.copy()
-            _, accepted = fit.recipe.get_move("swap").propose(run.model, run.state)
+            _, accepted = fit.recipe.get_operator("swap").propose(run.model, run.state)
             after = run.state.sub_states["mbh"].coords
             np.testing.assert_array_equal(accepted, [[1, 0, 1]])
             np.testing.assert_array_equal(after[:, 1], before[:, 1])
@@ -972,9 +972,9 @@ class ReadyMadeSourcesTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory(prefix="gf_own_")
         self.addCleanup(folder.cleanup)
         fit = blank_fit(folder.name, nwalkers=2)
-        fit.add_branch("other", ndim=2, nleaves_max=2, nleaves_min=0, signal_gen=Generator(), moves=[],
+        fit.add_branch("other", ndim=2, nleaves_max=2, nleaves_min=0, signal_gen=Generator(), operators=[],
                        priors={0: WIDE[0], 1: UniformDistribution(-0.1, 0.1)})
-        fit.add_move(walk(["other"]), name="walk", branch="other")
+        fit.add_operator(walk(["other"]), name="walk", branch="other")
         fit.build()
         data = add_to_data(fit, *[line_template(*p) for p in OTHER])
         run = fit.prepare()
@@ -989,7 +989,7 @@ class ReadyMadeSourcesTest(unittest.TestCase):
         for w, c in enumerate(run.model.analysis_container_arr):
             c.data.arr[:] = by_hand(w)
         for _ in range(3):
-            fit.recipe.get_move("walk").propose(run.model, state)
+            fit.recipe.get_operator("walk").propose(run.model, state)
         view = branch_view(run.model, state, "other")
         view.commit(1, view.coords(1) + 1e-3)
         self.assertTrue(np.all(other.coords[0][other.inds[0]] != [-21.0, 0.01]))
@@ -997,11 +997,11 @@ class ReadyMadeSourcesTest(unittest.TestCase):
             np.testing.assert_allclose(c.data.arr, by_hand(w), rtol=0, atol=1e-12 * np.abs(data.arr).max())
 
 
-class LocalStep(WalkerFanoutMixin, GlobalFitMove, ErynMove):
+class LocalStep(WalkerFanoutMixin, GlobalFitOperator, ErynMove):
     """The helper in a move that runs on every rank, on the walkers of the rank."""
 
     def __init__(self, ctx, branch):
-        GlobalFitMove.__init__(self, name="every_rank")
+        GlobalFitOperator.__init__(self, name="every_rank")
         ErynMove.__init__(self)
         self.branch, self.accepted = branch, np.zeros((ctx.ntemps, ctx.nwalkers))
 
@@ -1016,7 +1016,7 @@ class LocalStep(WalkerFanoutMixin, GlobalFitMove, ErynMove):
         return new, np.ones(new.log_like.shape)
 
 
-class EveryRank(Move):
+class EveryRank(Operator):
     def setup(self, ctx):
         runtime = LocalStep(ctx, self.branch)
         runtime.fanout_branches = [self.branch]
@@ -1032,7 +1032,7 @@ class SeveralRanksTest(unittest.TestCase):
                 fit = blank_fit(folder)
                 fit.general.num_iterations = 3
                 fit.add_branch("line", ndim=2, priors=PRIORS, signal_gen=line_template,
-                               injection=TRUTH[None, :], moves=[move()])
+                               injection=TRUTH[None, :], operators=[move()])
                 prepare_rank(fit, comm)
                 fit.build()
                 add_to_data(fit, line_template(*TRUTH))
@@ -1055,8 +1055,8 @@ class SeveralRanksTest(unittest.TestCase):
 
     def test_a_function_says_what_to_do(self):
         with self.assertRaisesRegex(RuntimeError, 'every rank.*residual="full"'):
-            self.run_on_three_ranks(lambda: FunctionMove(do_nothing))
-        self.run_on_three_ranks(lambda: FunctionMove(do_nothing, residual="full"))
+            self.run_on_three_ranks(lambda: FunctionOperator(do_nothing))
+        self.run_on_three_ranks(lambda: FunctionOperator(do_nothing, residual="full"))
 
 
 # -- does it sample the right distribution? --------------------------------------------------
@@ -1105,7 +1105,7 @@ class PosteriorTest(unittest.TestCase):
         state.log_like = np.zeros((1, nwalkers))
         containers = Containers(DATA, np.array([SHAPE, SHAPE]), state)
         model = SimpleNamespace(analysis_container_arr=containers, random=np.random.RandomState(seed + 1))
-        moves = [FunctionMove(f, name="f", branch="mine", residual=residual, sync_log_like=False, drift=drift)
+        moves = [FunctionOperator(f, name="f", branch="mine", residual=residual, sync_log_like=False, drift=drift)
                  for f, residual, *more in operators for drift in (more or ["keep"])]
         out = []
         for _ in range(iterations):

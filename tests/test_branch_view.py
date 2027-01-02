@@ -255,7 +255,7 @@ class SeveralRanksTest(unittest.TestCase):
         def look(model, state):
             branch_view(model, state, "line")
 
-        for moves, message in (([look], "a move that runs on every rank"),
+        for moves, message in (([look], "an operator that runs on every rank"),
                                (None, "one process only")):
             with self.assertRaisesRegex(RuntimeError, message):
                 self.run_on_three_ranks(moves)

@@ -44,7 +44,8 @@ MODULES = {
 }
 #: Methods of a fit; the other attributes of the class are internal.
 FIT = "lisatools.globalfit.stock.base.StockGlobalFit"
-FIT_METHODS = ["add_branch", "add_move", "build", "list_moves", "remove_branch", "run", "sample"]
+FIT_METHODS = ["add_branch", "add_move", "add_operator", "build", "list_moves", "list_operators",
+               "remove_branch", "run", "sample"]
 
 
 def public_names():

@@ -213,7 +213,7 @@ class InAFitTest(unittest.TestCase):
         for fit in (own, later):
             fit.prepare()
             self.assertEqual(fit.recipe.move_names(), ["my_move"])
-        with self.assertRaisesRegex(ValueError, "no move targets"):
+        with self.assertRaisesRegex(ValueError, "no operator targets"):
             self.line_fit("none", moves=[]).prepare()
 
         gone = self.line_fit("gone")
@@ -233,7 +233,7 @@ class InAFitTest(unittest.TestCase):
             ("number of sources may change", dict(nleaves_max=3, nleaves_min=0, injection=None)),
             ("sub-state", dict(sub_state=ModuleSubState, sub_backend=ModuleSubBackend, ntemps=2)),
         ):
-            with self.assertRaisesRegex(ValueError, f"{why}.*moves="):
+            with self.assertRaisesRegex(ValueError, f"{why}.*operators="):
                 self.line_fit(why[:3], **branch).prepare()
         outside = self.line_fit("outside", injection=[[-19.0, 3.0]])
         with self.assertRaisesRegex(ValueError, "Start inside the prior"):

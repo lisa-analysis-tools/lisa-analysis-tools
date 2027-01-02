@@ -593,7 +593,7 @@ class Store(Mapping):
 
         Returns:
             pandas.DataFrame: One row per stage: ``first_iteration``, ``end`` (one past its last
-            iteration), ``finished`` and ``moves``. ``end`` is empty until a stage is finished,
+            iteration), ``finished`` and ``operators``. ``end`` is empty until a stage is finished,
             and what the run did not record is empty too.
         """
         def read(backend):
@@ -602,13 +602,13 @@ class Store(Mapping):
                     for name, record in recipe.items()]
 
         rows, previous_end = [], 0
-        for name, record, moves in self._read(read):
+        for name, record, operators in self._read(read):
             end = record.get("completed_iteration")
             rows.append((name, record.get("start_iteration", previous_end), end,
-                         bool(record["status"]), moves))
+                         bool(record["status"]), operators))
             previous_end = end
         table = self._pandas.DataFrame(
-            rows, columns=["stage", "first_iteration", "end", "finished", "moves"])
+            rows, columns=["stage", "first_iteration", "end", "finished", "operators"])
         return table.astype({"first_iteration": "Int64", "end": "Int64"}).set_index("stage")
 
     # -- what the run recorded about itself -------------------------------

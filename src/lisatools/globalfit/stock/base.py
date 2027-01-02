@@ -13,8 +13,8 @@ The stack, top-down::
     the fit      StockGlobalFit variant    (cheap, picklable config)
        |-- general   (GeneralSettings)                          run-wide
        |-- branches  (GBSettings, MBHSettings, ... dataclasses) per-branch
-       +-- recipe    (Recipe of Stages, each of Moves)          run-wide
-             each composed of atoms: transforms, priors, moves,
+       +-- recipe    (Recipe of Stages, each of Operators)      run-wide
+             each composed of atoms: transforms, priors, operators,
              injection tables
 
 ``general``, the branch blocks and ``recipe`` are **peers** — three
@@ -28,15 +28,16 @@ The one real ordering is **build-time resolution**, not hierarchy:
 :meth:`build` resolves ``general`` first (grid, ``Tobs``, domain, data); each
 branch then inherits any *unset* ``Tobs``/``dt`` — ``EreborFit`` also fills
 ``domain_settings``/``log_dir`` — from the built general setup; the recipe is
-materialized last, with every ``Move.branch`` validated against the
+materialized last, with every ``Operator.branch`` validated against the
 enabled branches. So general's run-wide choices flow *down* into the branches
 as defaults, but that is defaulting, not ownership.
 
 The recipe layer has **one concept per level, each with a required
 ``setup(ctx)`` hook run at materialization** (no separate "spec" classes):
-:class:`~lisatools.globalfit.moves.globalfitmove.Move` (a move IS a
-proposal; base = stock-name lookup, subclass+``setup(ctx)`` = custom,
-:class:`~lisatools.globalfit.moves.functionmove.FunctionMove` = a plain
+:class:`~lisatools.globalfit.moves.globalfitmove.Operator` (receives the state
+and the residuals, generates the next state; base = stock-name lookup,
+subclass+``setup(ctx)`` = custom,
+:class:`~lisatools.globalfit.moves.functionmove.FunctionOperator` = a plain
 ``fn(model, state)``), :class:`~lisatools.globalfit.recipe.Stage`, and the
 unified :class:`~lisatools.globalfit.recipe.Recipe` — declarative before the
 run, materializing itself into the runtime steps at run start. All of it is
@@ -85,6 +86,7 @@ from copy import deepcopy
 import numpy as np
 from eryn.priors import ProbDistContainer
 
+from .._oldnames import OldMethodNames, old_argument
 from ..engine import (
     GeneralSettings,
     GeneralSetup,
@@ -95,7 +97,7 @@ from ..engine import (
     did_you_mean,
 )
 from ..loginfo import init_logger
-from ..moves import FunctionMove, Move, MoveBuildContext
+from ..moves import FunctionOperator, Operator, OperatorBuildContext
 from ..recipe import Recipe, Stage
 from ..run import GlobalFitSetup
 
@@ -432,7 +434,7 @@ def _argument_names(function, number: int) -> typing.List[str]:
     return names[:number] if len(names) >= number else []
 
 
-class StockGlobalFit(GlobalFitSetup):
+class StockGlobalFit(OldMethodNames, GlobalFitSetup):
     """Base class for stock (configured-but-unbuilt) global fits.
 
     Subclasses fill in the default building blocks; ``__init__`` stays cheap
@@ -491,7 +493,7 @@ class StockGlobalFit(GlobalFitSetup):
         general: The run-wide :class:`~lisatools.globalfit.engine.GeneralSettings`
             block (Erebor: :class:`~lisatools.globalfit.stock.erebor.fit.EreborGeneralSettings`
             or a variant subclass). Its env-backed fields resolve at construction.
-        recipe: The :class:`~lisatools.globalfit.recipe.Recipe` (stages of moves).
+        recipe: The :class:`~lisatools.globalfit.recipe.Recipe` (stages of operators).
             The production driver replaces it wholesale before ``build()``.
         setup_function: Recipe-materialization function run at run start.
         head_rank: See Args.
@@ -517,17 +519,17 @@ class StockGlobalFit(GlobalFitSetup):
 
             from lisatools.globalfit.stock import erebor
 
-            def nudge(model, state):              # a move IS a proposal
-                aca = model.analysis_container_arr  # read / adjust the residual
+            def nudge(model, state):              # an operator
+                aca = model.analysis_container_arr  # the data minus everything: see residual="full"
                 return state, None                # (new_state, accepted)
 
             erebor.get_stock_options()            # [(name, description), ...]
             fit = erebor.gb_no_fg(nwalkers=4)     # clone of the module default
             fit.gb.center_freq = 8e-3             # per-branch field
             fit.general.num_iterations = 100      # general field
-            print(fit.list_moves())               # [pe] gb_pe: rj_fstat_pe ...
-            fit.add_move(nudge, branch="gb")      # one stage -> lands in gb_pe
-            fit.recipe.pop_move("nudge")          # and out again
+            print(fit.list_operators())               # [pe] gb_pe: rj_fstat_pe ...
+            fit.add_operator(nudge, branch="gb", residual="full")  # one stage -> lands in gb_pe
+            fit.recipe.pop_operator("nudge")          # and out again
             fit.build()                           # heavy stage, on command
             fit.run()                             # MPI: GlobalFit.run_global_fit
     """
@@ -551,6 +553,13 @@ class StockGlobalFit(GlobalFitSetup):
         "verbose",
     )
 
+    _OLD_NAMES = {
+        "add_operator": "add_move",
+        "pop_operator": "pop_move",
+        "list_operators": "list_moves",
+        "set_operator_debug": "set_move_debug",
+    }
+
     def __init__(
         self,
         *,
@@ -571,8 +580,8 @@ class StockGlobalFit(GlobalFitSetup):
         self.general = general if general is not None else self.default_general()
         self._branch_names: typing.List[str] = []
         # Branches appended with plain branch info (must be targeted by >= 1
-        # move — validated at recipe materialization), and those of them that
-        # may get the default move.
+        # operator — validated at recipe materialization), and those of them that
+        # may get the default operator.
         self._info_branches: typing.List[str] = []
         self._default_move_branches: typing.Set[str] = set()
         # Per-branch Setup-class overrides from add_branch(setup_class=...).
@@ -765,6 +774,7 @@ class StockGlobalFit(GlobalFitSetup):
         """Ordered mapping of branch name -> branch Settings block."""
         return {name: getattr(self, name) for name in self._branch_names}
 
+    @old_argument("operators", "moves")
     def add_branch(
         self,
         name: str,
@@ -774,7 +784,7 @@ class StockGlobalFit(GlobalFitSetup):
         nleaves_max: typing.Optional[int] = None,
         nleaves_min: typing.Optional[int] = None,
         priors=None,
-        moves: typing.Optional[typing.Sequence] = None,
+        operators: typing.Optional[typing.Sequence] = None,
         stage: typing.Optional[str] = None,
         injection=None,
         signal_gen: typing.Optional[typing.Callable] = None,
@@ -793,11 +803,11 @@ class StockGlobalFit(GlobalFitSetup):
           ``priors`` (+ optional ``nleaves_max``/``nleaves_min``/``injection``/
           ``signal_gen``). The branch is stored in the main HDF file
           (coords/inds/log_like) with no Settings/Setup subclassing. Pass
-          ``moves=[...]`` here (each entry is anything
-          :meth:`add_move` accepts; they land in the recipe wrapped in the
+          ``operators=[...]`` here (each entry is anything
+          :meth:`add_operator` accepts; they land in the recipe wrapped in the
           basic single-stage recipe, ``stage=`` disambiguating when several
           stages exist) or add them separately (``branch=name``). A branch
-          that has no move when the run is prepared gets the default one,
+          that has no operator when the run is prepared gets the default one,
           :class:`~lisatools.globalfit.moves.slicemove.SliceMove`, which needs
           a ``signal_gen`` and a fixed number of leaves.
 
@@ -827,10 +837,11 @@ class StockGlobalFit(GlobalFitSetup):
                 (the names then appear in the output). Also a
                 :class:`~eryn.priors.ProbDistContainer`, or ``{name: container}``
                 with the name of the branch.
-            moves: Moves to add for this branch (each anything
-                :meth:`add_move` accepts), placed with ``branch=name``. An
-                empty list turns the default move off.
-            stage: Stage for ``moves`` (required when several stages exist).
+            operators: Operators to add for this branch (each anything
+                :meth:`add_operator` accepts), placed with ``branch=name``. An
+                empty list turns the default operator off. ``moves=``, the name
+                before 2.0.0b1, works too.
+            stage: Stage for ``operators`` (required when several stages exist).
             injection (np.ndarray, optional): Simple path: sampling-basis
                 start rows (walkers start scattered around them;
                 ``<BRANCH>_START_FACTOR=0`` exactly).
@@ -852,7 +863,8 @@ class StockGlobalFit(GlobalFitSetup):
                 is running.
             TypeError: When neither a Settings instance nor ``ndim`` +
                 ``priors`` is given, ``settings`` is not a ``Settings``, or
-                ``branch_kwargs`` are passed alongside a Settings instance.
+                ``branch_kwargs`` are passed alongside a Settings instance. When
+                both ``operators`` and ``moves`` are given.
             ValueError: When ``name`` clashes with an existing fit attribute, or
                 ``priors`` does not fit the parameters.
 
@@ -866,7 +878,7 @@ class StockGlobalFit(GlobalFitSetup):
                     "line", ndim=2,
                     priors={0: UniformDistribution(0.0, 1.0), 1: UniformDistribution(-1.0, 1.0)},
                     signal_gen=my_line_template,   # fn(*params) -> DomainBase
-                    moves=[my_line_move],          # fn(model, state)
+                    operators=[my_line_operator],  # fn(model, state)
                 )
         """
         if getattr(self, "_runner", None) is not None:
@@ -898,7 +910,7 @@ class StockGlobalFit(GlobalFitSetup):
             )
             if name not in self._info_branches:
                 self._info_branches.append(name)
-            (self._default_move_branches.add if moves is None
+            (self._default_move_branches.add if operators is None
              else self._default_move_branches.discard)(name)
         else:
             if not isinstance(settings, Settings):
@@ -943,8 +955,8 @@ class StockGlobalFit(GlobalFitSetup):
             self._source_info[name] = setup  # also settings_dict.source_info
             self.current_info.source_info[name] = deepcopy(setup)
 
-        for mv in moves or ():
-            self.add_move(mv, stage=stage, branch=name)
+        for op in operators or ():
+            self.add_operator(op, stage=stage, branch=name)
 
     def _coerce_priors(
         self, name: str, priors, ndim: int, signal_gen=None
@@ -994,14 +1006,14 @@ class StockGlobalFit(GlobalFitSetup):
         return {name: priors}
 
     def remove_branch(self, name: str) -> Settings:
-        """Remove a branch block, and the recipe moves that sample it.
+        """Remove a branch block, and the recipe operators that sample it.
 
-        Composing a branch out is one call: the moves declared against it go
-        with it (a left-behind ``Move(..., branch=name)`` has no stock move to
+        Composing a branch out is one call: the operators declared against it go
+        with it (a left-behind ``Operator(..., branch=name)`` has no stock operator to
         resolve at materialization, so it would raise a KeyError there). A
         stage emptied by the removal is dropped too. Re-adding the branch with
-        :meth:`add_branch` does NOT restore its moves — pass them via
-        ``add_branch(..., moves=[...])``.
+        :meth:`add_branch` does NOT restore its operators — pass them via
+        ``add_branch(..., operators=[...])``.
 
         Only the configured fit is edited (the build products are not); call
         it before :meth:`build`. The production driver calls it only for an
@@ -1033,19 +1045,19 @@ class StockGlobalFit(GlobalFitSetup):
         settings = self.__dict__.pop(name)
 
         dropped = [
-            mv.name
+            op.name
             for st in self.recipe.stages
-            for mv in st.moves
-            if getattr(mv, "branch", None) == name
+            for op in st.operators
+            if getattr(op, "branch", None) == name
         ]
-        for mv_name in dropped:
-            self.recipe.pop_move(mv_name)
-        empty = [st.name for st in self.recipe.stages if not st.moves]
+        for op_name in dropped:
+            self.recipe.pop_operator(op_name)
+        empty = [st.name for st in self.recipe.stages if not st.operators]
         for st_name in empty:
             self.recipe.pop_stage(st_name)
         if dropped:
             logger.info(
-                "remove_branch(%r) also dropped move(s) %s%s.",
+                "remove_branch(%r) also dropped operator(s) %s%s.",
                 name,
                 ", ".join(repr(m) for m in dropped),
                 f" and now-empty stage(s) {', '.join(repr(s) for s in empty)}"
@@ -1055,67 +1067,73 @@ class StockGlobalFit(GlobalFitSetup):
         return settings
 
     # convenience aliases matching the recipe layer's add/pop vocabulary
-    def add_move(self, move, **kwargs) -> Move:
-        """Add a move (a.k.a. proposal) to the fit — the single entrance.
+    @old_argument("operator", "move")
+    def add_operator(self, operator, **kwargs) -> Operator:
+        """Add an operator to the fit — the single entrance.
 
-        ``move`` is a :class:`~lisatools.globalfit.moves.globalfitmove.Move`,
-        a stock-move name, a constructed eryn move, or a plain
+        ``operator`` is an :class:`~lisatools.globalfit.moves.globalfitmove.Operator`,
+        the name of a stock operator, a constructed eryn move, or a plain
         ``fn(model, state) -> (new_state, accepted)`` function (wrapped in a
-        :class:`~lisatools.globalfit.moves.functionmove.FunctionMove` that
-        only needs to touch ``model.analysis_container_arr``). Works before
+        :class:`~lisatools.globalfit.moves.functionmove.FunctionOperator`: it is handed the
+        residual in which the sources of ``branch`` are still present, and only changes
+        their parameters). Works before
         build, after build, and mid-run (a live add starts firing on the next
-        iteration). See :meth:`Recipe.add_move
-        <lisatools.globalfit.recipe.Recipe.add_move>` for placement kwargs
+        iteration). See :meth:`Recipe.add_operator
+        <lisatools.globalfit.recipe.Recipe.add_operator>` for placement kwargs
         (``stage=`` required when several stages exist).
 
         Args:
-            move (Move | str | callable | eryn.moves.Move): The move (see above).
-            **kwargs: Forwarded to :meth:`Recipe.add_move
-                <lisatools.globalfit.recipe.Recipe.add_move>`: ``stage``,
-                ``before`` / ``after`` (move names) or ``index``, ``name``,
-                ``branch``, ``sync_log_like``.
+            operator (Operator | str | callable | eryn.moves.Move): The operator
+                (see above).
+            **kwargs: Forwarded to :meth:`Recipe.add_operator
+                <lisatools.globalfit.recipe.Recipe.add_operator>`: ``stage``,
+                ``before`` / ``after`` (operator names) or ``index``, ``name``,
+                ``branch``, ``sync_log_like``, and for a function ``residual``
+                (which sources are still in the residual that it gets) and ``drift``.
 
         Returns:
-            Move: The recipe entry that was added.
+            Operator: The recipe entry that was added.
 
         Example:
             .. code-block:: python
 
-                def my_move(model, state):
-                    aca = model.analysis_container_arr
-                    return state, None
+                def my_operator(model, state):
+                    x = state.branches["mbh"].coords[0]       # [walker, source, parameter]
+                    for w, walker in enumerate(model.analysis_container_arr):
+                        ...                                   # the black holes are still in it
+                    return state, None                        # with other parameters in x
 
                 fit = erebor.all_sources(nwalkers=4)   # stage full_pe
-                fit.add_move(my_move, stage="full_pe", branch="gb")
+                fit.add_operator(my_operator, stage="full_pe", branch="mbh")
         """
-        mv = self.recipe.add_move(move, **kwargs)
-        self._materialize_live(mv)
-        return mv
+        entry = self.recipe.add_operator(operator, **kwargs)
+        self._materialize_live(entry)
+        return entry
 
-    def pop_move(self, *args, **kwargs):
-        """Remove and return a recipe move by name (alias of ``fit.recipe.pop_move``).
+    def pop_operator(self, *args, **kwargs):
+        """Remove and return a recipe operator by name (alias of ``fit.recipe.pop_operator``).
 
         Args:
-            *args: Forwarded to :meth:`Recipe.pop_move
-                <lisatools.globalfit.recipe.Recipe.pop_move>` (``name``, then
+            *args: Forwarded to :meth:`Recipe.pop_operator
+                <lisatools.globalfit.recipe.Recipe.pop_operator>` (``name``, then
                 optionally ``stage``).
             **kwargs: Forwarded likewise (``stage=`` disambiguates a name
                 present in several stages).
 
         Returns:
-            Move: The removed entry.
+            Operator: The removed entry.
 
         Raises:
             KeyError: When the name is absent, or present in several stages
                 and no ``stage`` is given.
         """
-        return self.recipe.pop_move(*args, **kwargs)
+        return self.recipe.pop_operator(*args, **kwargs)
 
-    def _materialize_live(self, move: Move) -> None:
-        """Materialize a just-added move into a live run (no-op pre-run).
+    def _materialize_live(self, operator: Operator) -> None:
+        """Materialize a just-added operator into a live run (no-op pre-run).
 
-        Mid-run (``sample()`` active), the move's ``setup(ctx)`` runs with the
-        live context and the runtime move is appended into its stage's live
+        Mid-run (``sample()`` active), the operator's ``setup(ctx)`` runs with the
+        live context and the runtime operator is appended into its stage's live
         ``GFCombineMove`` — it proposes from the next iteration on. A whole
         new stage is materialized and registered on the running recipe
         (stages before the currently running one cannot be inserted mid-run).
@@ -1124,7 +1142,7 @@ class StockGlobalFit(GlobalFitSetup):
         ctx = getattr(runner, "live_ctx", None) if runner is not None else None
         if ctx is None:
             return  # pre-run: declarative only, materialized at run start
-        stage, _ = self.recipe._find_move(move.name)
+        stage, _ = self.recipe._find_move(operator.name)
         try:
             step = self.recipe.get_step(stage.name)
         except KeyError:
@@ -1133,7 +1151,7 @@ class StockGlobalFit(GlobalFitSetup):
             self.recipe.add_recipe_component(stage.setup(ctx), name=stage.name)
             return
         combined = step.moves[0]
-        runtime = move.materialize(ctx)
+        runtime = operator.materialize(ctx)
         if getattr(runtime, "accepted", None) is None:
             runtime.accepted = np.zeros((ctx.ntemps, ctx.nwalkers))
         if not hasattr(runtime, "progress"):
@@ -1155,23 +1173,23 @@ class StockGlobalFit(GlobalFitSetup):
             runtime.temperature_control = combined.temperature_control
         combined.moves.append(runtime)
 
-    def set_move_debug(self, *args, **kwargs):
-        """Toggle one move's debug instrumentation (alias of ``fit.recipe.set_move_debug``).
+    def set_operator_debug(self, *args, **kwargs):
+        """Toggle one operator's debug output (alias of ``fit.recipe.set_operator_debug``).
 
         Args:
-            *args: Forwarded to :meth:`Recipe.set_move_debug
-                <lisatools.globalfit.recipe.Recipe.set_move_debug>` (``name``,
+            *args: Forwarded to :meth:`Recipe.set_operator_debug
+                <lisatools.globalfit.recipe.Recipe.set_operator_debug>` (``name``,
                 ``enabled=True``).
             **kwargs: Forwarded likewise (``stage=``, plus ``plot_dir`` /
                 ``plot_walker`` / ``plot_leaf`` / ``plot_band`` / ``every``).
 
         Returns:
-            Move: The edited recipe entry.
+            Operator: The edited recipe entry.
         """
-        return self.recipe.set_move_debug(*args, **kwargs)
+        return self.recipe.set_operator_debug(*args, **kwargs)
 
     def set_stage_debug(self, *args, **kwargs):
-        """Toggle debug for every move of a stage (alias of ``fit.recipe.set_stage_debug``).
+        """Toggle debug for every operator of a stage (alias of ``fit.recipe.set_stage_debug``).
 
         Args:
             *args: Forwarded to :meth:`Recipe.set_stage_debug
@@ -1184,14 +1202,14 @@ class StockGlobalFit(GlobalFitSetup):
         """
         return self.recipe.set_stage_debug(*args, **kwargs)
 
-    def list_moves(self) -> str:
-        """Stage-grouped, human-readable recipe summary (``fit.recipe.list_moves()``).
+    def list_operators(self) -> str:
+        """Stage-grouped, human-readable recipe summary (``fit.recipe.list_operators()``).
 
         Returns:
-            str: One ``[kind] stage:`` header per stage, then one line per move
+            str: One ``[kind] stage:`` header per stage, then one line per operator
             (``name  <- stock|ClassName branch=...``).
         """
-        return self.recipe.list_moves()
+        return self.recipe.list_operators()
 
     # -- lifecycle ---------------------------------------------------------------
 
@@ -1378,7 +1396,7 @@ class StockGlobalFit(GlobalFitSetup):
         GlobalFitSetup.__init__(self, settings)
         # GlobalFitSetup.__init__ deepcopies the settings into current_info,
         # which would freeze the recipe at build time. Re-point the copy at
-        # the LIVE recipe object so post-build edits (add_move / add_branch)
+        # the LIVE recipe object so post-build edits (add_operator / add_branch)
         # reach the run.
         self.current_info.source_metadata["recipe"] = self.recipe
         # Post-deepcopy hook: attach runtime-only objects (e.g. per-branch
@@ -1560,8 +1578,8 @@ class StockGlobalFit(GlobalFitSetup):
 
         Single-process (no MPI rank roles; ``run()`` owns MPI) — inside the
         loop you may do whatever you need, including your own MPI, as long as
-        control returns synchronously. Moves added mid-loop via
-        :meth:`add_move` start firing on the next iteration. See
+        control returns synchronously. Operators added mid-loop via
+        :meth:`add_operator` start firing on the next iteration. See
         :meth:`GlobalFit.sample <lisatools.globalfit.run.GlobalFit.sample>`
         for the keyword arguments and the backend-saving cadence. To change the
         residual before the first iteration, use :meth:`prepare`.
@@ -1641,7 +1659,7 @@ class StockGlobalFit(GlobalFitSetup):
             {"option_name": ..., "headline": {knob: value, ...},
              "general": {field: value, ...},
              "branches": {name: {field: value, ...}, ...},
-             "recipe": [{"stage": ..., "kind": ..., "moves": [...]}, ...],
+             "recipe": [{"stage": ..., "kind": ..., "operators": [...]}, ...],
              "setup_function": name}
 
         Values are the live configured objects (use ``describe(full=True)``
@@ -1663,7 +1681,7 @@ class StockGlobalFit(GlobalFitSetup):
             "general": general,
             "branches": branches,
             "recipe": [
-                {"stage": st.name, "kind": st.kind, "moves": st.move_names()}
+                {"stage": st.name, "kind": st.kind, "operators": st.operator_names()}
                 for st in self.recipe.stages
             ],
             "setup_function": getattr(self.setup_function, "__name__", None),
@@ -1732,7 +1750,7 @@ class StockGlobalFit(GlobalFitSetup):
                         f"      {f.name} = {self._describe_value(getattr(blk, f.name))}"
                     )
         lines.append("  recipe:")
-        for ln in self.list_moves().splitlines():
+        for ln in self.list_operators().splitlines():
             lines.append(f"    {ln}")
         lines.append(f"  setup_function: {getattr(self.setup_function, '__name__', None)}")
         return "\n".join(lines)
